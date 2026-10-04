@@ -1,0 +1,16 @@
+{
+  "name": "@workspace/macos-eventkit",
+  "version": "0.0.1",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    },
+    "./test": {
+      "types": "./dist/fake-eventkit-helper.d.ts",
+      "default": "./dist/fake-eventkit-helper.js"
+    }
+  }
+}
