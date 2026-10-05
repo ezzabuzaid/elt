@@ -11,7 +11,7 @@
       "path": "../macos"
     },
     {
-      "path": "../../../sdks/apple/app-database"
+      "path": "../../../sdks/apple/messages"
     },
     {
       "path": "../../../sdks/apple/plist"
