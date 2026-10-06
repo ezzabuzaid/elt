@@ -8,19 +8,13 @@
   "include": ["src/**/*.ts"],
   "references": [
     {
+      "path": "../../../sdks/apple/books"
+    },
+    {
       "path": "../macos"
     },
     {
-      "path": "../../../sdks/apple/app-database"
-    },
-    {
-      "path": "../../../sdks/apple/plist"
-    },
-    {
       "path": "../../../elt"
-    },
-    {
-      "path": "../../../codecs/protobuf"
     },
     {
       "path": "../../../destinations/sqlite"
