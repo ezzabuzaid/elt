@@ -11,13 +11,10 @@
       "path": "../macos"
     },
     {
-      "path": "../../../sdks/apple/app-database"
+      "path": "../../../sdks/apple/notes"
     },
     {
       "path": "../../../elt"
-    },
-    {
-      "path": "../../../codecs/protobuf"
     },
     {
       "path": "../../../destinations/sqlite"
