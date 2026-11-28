@@ -142,9 +142,12 @@ Matches carry the Slack link as well as the message text.
 saved cursor over each position of the warehouse since the last run. So a run
 after a pause tells each match that became true meanwhile, also one that
 stopped and became true again.
-The cursors are in `proactive.cursors`, by the name each automation is added
-with, and a cursor is saved after the actions of its run: a run that stops
-between them acts again rather than not at all. A cursor older than the
+Each cursor is the position of a checkpoint of `@zukhruf/checkpoint` in the
+schema `proactive`, claimed by the name each automation is added with, and it
+is committed after the actions of its run: a run that stops between them acts
+again rather than not at all. A newer run claims each automation from an older
+one, and the older run stops at its next commit, so two runs never act on the
+same match. A cursor older than the
 warehouse's retention starts again from now, and the run counts it as a
 failure, so the gap is not silent. Conditions read as `agent_reader`, which the
 run grants read access to the numbering in `_warehouse` and nothing else of it.
