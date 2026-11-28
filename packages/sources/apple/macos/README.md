@@ -39,7 +39,7 @@ await using _workers = new PoolWorkers({
       fileURLToPath(
         import.meta.resolve('@eltjs/source-apple-macos/vision-worker'),
       ),
-      globalThis,
+      { env: process.env, clock: globalThis },
     ),
 });
 await using ocr = new Pool({ kind: visionKind, store, clock: globalThis });
@@ -133,7 +133,11 @@ await using _ocrWorkers = new PoolWorkers({
   }),
   startup: new LeaderFirst(),
   eviction: new NoEviction(),
-  create: () => new VisionWorker('/path/to/vision-worker', globalThis),
+  create: () =>
+    new VisionWorker('/path/to/vision-worker', {
+      env: process.env,
+      clock: globalThis,
+    }),
 });
 await using ocr = new Pool({ kind: visionKind, store, clock: globalThis });
 const speech = transcriptionKind(configuration);
@@ -145,7 +149,9 @@ await using _engines = new PoolWorkers({
   startup: new Parallel(),
   eviction: new NoEviction(),
   create: () =>
-    new TranscriptionWorker('/path/to/transcribe-local', configuration),
+    new TranscriptionWorker('/path/to/transcribe-local', configuration, {
+      env: process.env,
+    }),
 });
 await using engines = new Pool({ kind: speech, store, clock: globalThis });
 const parser = new MacOSDocumentParser([
@@ -173,6 +179,7 @@ The host offers the native workers through `@zukhruf/pool`. For each kind of wor
   - `Gradient` starts with two, and adds one while a job takes at most half again the best time, as `concurrency-limits` of Netflix does.
 - The two sizings that learn measure only while jobs wait and each worker is ready, in windows of at least 20 jobs and 2 seconds. Each step measures the size until then, one more, and the size until then again, and compares one more with the mean of the two. Thus work that changes while it is measured, for example files that come grouped by kind, does not decide. The worker that a step tries stays alive between the measures. They learn one time for each owner, and never go past the capacity of the Mac.
 - `VisionWorker.memory` is the memory by which to size a Vision pool.
+- A `VisionWorker` and a `TranscriptionWorker` start their helper with `env` as its whole environment.
 
 ## Coverage
 

@@ -1,11 +1,10 @@
 import assert from 'node:assert/strict';
-import { spawn, spawnSync } from 'node:child_process';
-import { once } from 'node:events';
 import { join } from 'node:path';
 import { test } from 'node:test';
 
 import { Latch } from '@zukhruf/async';
 import { TemporaryFiles } from '@zukhruf/fs';
+import { Command } from '@zukhruf/process';
 import { open } from '@zukhruf/sqlite-open';
 import { waitFor } from '@zukhruf/testing/async';
 
@@ -162,9 +161,10 @@ function notesPipeline(directory: string) {
       }),
     ],
   });
-  // What the sqlite3 shell that agents read with finds in shouts.
-  const shouts = () => {
-    const { stdout } = spawnSync(
+  // What the sqlite3 shell that agents read with finds in shouts. For no rows,
+  // sqlite3 -json prints nothing, not [].
+  const shouts = async (signal: AbortSignal) => {
+    const { stdout } = await new Command(
       '/usr/bin/sqlite3',
       [
         '-readonly',
@@ -172,13 +172,13 @@ function notesPipeline(directory: string) {
         destination.path,
         'SELECT id, status, loud FROM shouts ORDER BY id',
       ],
-      { encoding: 'utf8' },
-    );
-    return JSON.parse(stdout || '[]');
+      { env: process.env, clock: globalThis },
+    ).run({ signal });
+    return stdout === '' ? [] : JSON.parse(stdout);
   };
   // How the history recorded each pass.
-  const passes = () => {
-    const { stdout } = spawnSync(
+  const passes = async (signal: AbortSignal) => {
+    const { stdout } = await new Command(
       '/usr/bin/sqlite3',
       [
         '-readonly',
@@ -186,9 +186,9 @@ function notesPipeline(directory: string) {
         destination.path,
         'SELECT status FROM sync_attempts',
       ],
-      { encoding: 'utf8' },
-    );
-    return JSON.parse(stdout || '[]');
+      { env: process.env, clock: globalThis },
+    ).run({ signal });
+    return JSON.parse(stdout);
   };
   return { source, shout, pipeline, shouts, passes };
 }
@@ -200,8 +200,8 @@ test('during a long run, a computed dataset holds the outputs of the rows the fi
   const run = pipeline.run();
   try {
     await waitFor(
-      () => {
-        assert.deepEqual(shouts(), [
+      async () => {
+        assert.deepEqual(await shouts(t.signal), [
           { id: 'n1', status: 'computed', loud: 'N1' },
         ]);
       },
@@ -212,7 +212,7 @@ test('during a long run, a computed dataset holds the outputs of the rows the fi
     await run;
   }
 
-  assert.deepEqual(shouts(), [
+  assert.deepEqual(await shouts(t.signal), [
     { id: 'n1', status: 'computed', loud: 'N1' },
     { id: 'n2', status: 'computed', loud: 'N2' },
   ]);
@@ -227,8 +227,8 @@ test('under a watch, a consumer reads the outputs of the rows the first checkpoi
   const first = watching.next();
   try {
     await waitFor(
-      () => {
-        assert.deepEqual(shouts(), [
+      async () => {
+        assert.deepEqual(await shouts(t.signal), [
           { id: 'n1', status: 'computed', loud: 'N1' },
         ]);
       },
@@ -241,7 +241,7 @@ test('under a watch, a consumer reads the outputs of the rows the first checkpoi
     await watching.return(undefined);
   }
 
-  assert.deepEqual(shouts(), [
+  assert.deepEqual(await shouts(t.signal), [
     { id: 'n1', status: 'computed', loud: 'N1' },
     { id: 'n2', status: 'computed', loud: 'N2' },
   ]);
@@ -254,8 +254,8 @@ test('a row that fails during a pass is tried again only by the refresh after th
   const first = pipeline.run();
   try {
     await waitFor(
-      () => {
-        assert.deepEqual(shouts(), [
+      async () => {
+        assert.deepEqual(await shouts(t.signal), [
           { id: 'n1', status: 'failed', loud: null },
         ]);
       },
@@ -266,7 +266,7 @@ test('a row that fails during a pass is tried again only by the refresh after th
     await first;
   }
   const triedInFirst = shout.calls.filter((id) => id === 'n1').length;
-  const failedAfterFirst = shouts()[0];
+  const failedAfterFirst = (await shouts(t.signal))[0];
   shout.failing.clear();
   source.rest = new Latch();
   source.first = ['n1', 'n3'];
@@ -275,12 +275,11 @@ test('a row that fails during a pass is tried again only by the refresh after th
   try {
     // n3 is new, so a refresh during the pass makes it; n1 waits.
     await waitFor(
-      () => {
+      async () => {
         assert.deepEqual(
-          shouts().map(({ id, status }: { id: string; status: string }) => [
-            id,
-            status,
-          ]),
+          (await shouts(t.signal)).map(
+            ({ id, status }: { id: string; status: string }) => [id, status],
+          ),
           [
             ['n1', 'failed'],
             ['n2', 'computed'],
@@ -301,7 +300,7 @@ test('a row that fails during a pass is tried again only by the refresh after th
     status: 'failed',
     loud: null,
   });
-  assert.deepEqual(shouts(), [
+  assert.deepEqual(await shouts(t.signal), [
     { id: 'n1', status: 'computed', loud: 'N1' },
     { id: 'n2', status: 'computed', loud: 'N2' },
     { id: 'n3', status: 'computed', loud: 'N3' },
@@ -325,8 +324,8 @@ test('a run that its signal stops after its pass, while a refresh reads, resolve
   const run = pipeline.run({ signal: stop.signal });
   try {
     await waitFor(
-      () => {
-        assert.deepEqual(passes(), [{ status: 'succeeded' }]);
+      async () => {
+        assert.deepEqual(await passes(t.signal), [{ status: 'succeeded' }]);
         assert.deepEqual(shout.calls, ['n1']);
       },
       { signal: t.signal, interval: 10 },
@@ -342,7 +341,7 @@ test('a run that its signal stops after its pass, while a refresh reads, resolve
     [2],
   );
   // The read that the stop ended kept nothing; the next run reads it.
-  assert.deepEqual(shouts(), []);
+  assert.deepEqual(await shouts(t.signal), []);
 });
 
 test('a row that a refresh during a stopped pass failed is tried again by the refresh after the pass of a restarted pipeline, once', async (t) => {
@@ -356,8 +355,8 @@ test('a row that a refresh during a stopped pass failed is tried again by the re
   );
   try {
     await waitFor(
-      () => {
-        assert.deepEqual(before.shouts(), [
+      async () => {
+        assert.deepEqual(await before.shouts(t.signal), [
           { id: 'n1', status: 'failed', loud: null },
         ]);
       },
@@ -380,7 +379,7 @@ test('a row that a refresh during a stopped pass failed is tried again by the re
     after.shout.calls.filter((id) => id === 'n1'),
     ['n1'],
   );
-  assert.deepEqual(after.shouts(), [
+  assert.deepEqual(await after.shouts(t.signal), [
     { id: 'n1', status: 'computed', loud: 'N1' },
     { id: 'n2', status: 'computed', loud: 'N2' },
   ]);
@@ -734,7 +733,7 @@ const loadingProcess = `
     async *extract({ stream }) {
       for (let id = 0; id < 1000; id += 1) {
         if (id === 500 && DIE !== undefined) {
-          process.stdout.write('loading');
+          process.stdout.write('loading\\n');
           await new Promise(() => setInterval(() => {}, 1000));
         }
         yield { stream: stream.name, data: { id: String(id), load: LOAD } };
@@ -762,18 +761,18 @@ test(
     await using scratch = await new TemporaryFiles().directory('elt-killed-');
     const data = join(scratch.path, 'data.sqlite');
     const load = (extra: Record<string, string>) =>
-      spawn(process.execPath, ['--input-type=module', '-e', loadingProcess], {
-        env: {
-          ...process.env,
-          ELT_SQLITE: import.meta.resolve('./index.ts'),
-          DATA: data,
-          ...extra,
+      new Command(
+        process.execPath,
+        ['--input-type=module', '-e', loadingProcess],
+        {
+          env: {
+            ...process.env,
+            ELT_SQLITE: import.meta.resolve('./index.ts'),
+            DATA: data,
+            ...extra,
+          },
+          clock: globalThis,
         },
-        stdio: ['ignore', 'pipe', 'inherit'],
-      });
-    const exited = (child: ReturnType<typeof load>) =>
-      new Promise<number | null>((resolve) =>
-        child.once('exit', (code) => resolve(code)),
       );
     const seen = () => {
       using database = open(data, { readOnly: true });
@@ -792,15 +791,17 @@ test(
           .map(({ error }) => error),
       };
     };
-    assert.equal(await exited(load({ LOAD: 'first' })), 0);
+    assert.equal((await load({ LOAD: 'first' }).run()).exitCode, 0);
 
-    const killed = load({ LOAD: 'killed', DIE: '1' });
-    const gone = exited(killed);
-    await once(killed.stdout, 'data');
-    killed.kill('SIGKILL');
-    await gone;
+    const killed = await load({ LOAD: 'killed', DIE: '1' }).start({
+      stdin: 'ignore',
+      stderr: 'inherit',
+      ready: { line: 'loading' },
+    });
+    killed.signal('SIGKILL');
+    await killed.ended;
     const afterKill = seen();
-    assert.equal(await exited(load({ LOAD: 'next' })), 0);
+    assert.equal((await load({ LOAD: 'next' }).run()).exitCode, 0);
     const afterNext = seen();
 
     assert.deepEqual(afterKill.integrity, 'ok');

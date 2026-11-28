@@ -43,14 +43,15 @@ test('real decoding and native model failures reject, and disposing the engines 
     size: new Fixed(1),
     startup: new Parallel(),
     eviction: new NoEviction(),
-    create: () => new TranscriptionWorker(helper, configuration),
+    create: () =>
+      new TranscriptionWorker(helper, configuration, { env: process.env }),
   });
   await using engines = new Pool({ kind, store, clock: globalThis });
   const model = new LocalTranscriptionModel(configuration, engines, globalThis);
   const audio = await readFile(path);
   await assert.rejects(
     model.doGenerate({ audio, mediaType: 'audio/aiff' }),
-    /Local transcription exited/,
+    /Local transcription ended/,
   );
   // A failed worker can be recreated for the next request.
   await assert.rejects(
@@ -58,7 +59,7 @@ test('real decoding and native model failures reject, and disposing the engines 
       audio: audio.toString('base64'),
       mediaType: 'audio/aiff',
     }),
-    /Local transcription exited/,
+    /Local transcription ended/,
   );
   await assert.rejects(
     model.doGenerate({
@@ -93,7 +94,9 @@ test('a cancelled call never borrows an engine and invalid configuration is refu
     eviction: new NoEviction(),
     create: () => {
       engines++;
-      return new TranscriptionWorker(helper, configuration);
+      return new TranscriptionWorker(helper, configuration, {
+        env: process.env,
+      });
     },
   });
   await using pool = new Pool({ kind, store, clock: globalThis });

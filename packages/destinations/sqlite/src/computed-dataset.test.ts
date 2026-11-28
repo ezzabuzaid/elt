@@ -1,5 +1,4 @@
 import assert from 'node:assert/strict';
-import { spawnSync } from 'node:child_process';
 import {
   copyFile,
   mkdir,
@@ -14,6 +13,7 @@ import { setImmediate, setTimeout as sleep } from 'node:timers/promises';
 import { Latch, untilAborted } from '@zukhruf/async';
 import { TemporaryFiles } from '@zukhruf/fs';
 import { test } from '@zukhruf/parameterized-test';
+import { Command } from '@zukhruf/process';
 import { open } from '@zukhruf/sqlite-open';
 import { waitFor } from '@zukhruf/testing/async';
 import { Vector } from '@zukhruf/vectors';
@@ -198,23 +198,25 @@ async function filesImport(directory: string) {
       parser = next;
     },
     file: (name: string, text: string) => writeFile(join(store, name), text),
-    read: (sql: string) => shell(destination.path, sql).rows,
+    read: async (sql: string, signal: AbortSignal) =>
+      (await shell(destination.path, sql, signal)).rows,
   };
 }
 
-// The sqlite3 shell agents read with.
-function shell(database: string, sql: string) {
-  const { stdout, stderr } = spawnSync(
+// The sqlite3 shell agents read with. For no rows, sqlite3 -json prints
+// nothing, not [].
+async function shell(database: string, sql: string, signal: AbortSignal) {
+  const { stdout, stderr } = await new Command(
     '/usr/bin/sqlite3',
     ['-readonly', '-json', database, sql],
-    { encoding: 'utf8' },
-  );
-  return { rows: JSON.parse(stdout || '[]'), stderr };
+    { env: process.env, clock: globalThis },
+  ).run({ signal });
+  return { rows: stdout === '' ? [] : JSON.parse(stdout), stderr };
 }
 
 const text = 'SELECT ref, status, content, error FROM file_text ORDER BY ref';
 
-test('a computed dataset stores the text of each file its input rows name, once for each file, and readers find it in the catalog', async () => {
+test('a computed dataset stores the text of each file its input rows name, once for each file, and readers find it in the catalog', async (t) => {
   await using scratch = await new TemporaryFiles().directory('elt-computed-');
   const files = await filesImport(scratch.path);
   await files.file('a.txt', 'invoice 123');
@@ -229,7 +231,7 @@ test('a computed dataset stores the text of each file its input rows name, once 
 
   await files.pipeline.run();
 
-  assert.deepEqual(files.read(text), [
+  assert.deepEqual(await files.read(text, t.signal), [
     { ref: 'a.txt', status: 'computed', content: 'invoice 123', error: null },
     { ref: 'b.txt', status: 'computed', content: 'receipt', error: null },
     { ref: 'photo.txt', status: 'empty', content: null, error: null },
@@ -240,11 +242,12 @@ test('a computed dataset stores the text of each file its input rows name, once 
     'photo.txt',
   ]);
   assert.deepEqual(
-    files
-      .read(
+    (
+      await files.read(
         "SELECT name FROM catalog WHERE name LIKE 'file_text%' ORDER BY name",
+        t.signal,
       )
-      .map(({ name }: { name: string }) => name),
+    ).map(({ name }: { name: string }) => name),
     [
       'file_text',
       'file_text.content',
@@ -257,7 +260,7 @@ test('a computed dataset stores the text of each file its input rows name, once 
   );
 });
 
-test('a computed dataset reads a view declared before it: the text of each file the view names, and none once the view stops naming it', async () => {
+test('a computed dataset reads a view declared before it: the text of each file the view names, and none once the view stops naming it', async (t) => {
   await using scratch = await new TemporaryFiles().directory('elt-computed-');
   const store = join(scratch.path, 'files');
   await mkdir(store);
@@ -310,7 +313,7 @@ test('a computed dataset reads a view declared before it: the text of each file 
   ];
 
   await pipeline.run();
-  const first = shell(destination.path, text).rows;
+  const first = (await shell(destination.path, text, t.signal)).rows;
   host.rows = [{ id: '1', ref: 'a.txt' }];
   await pipeline.run();
 
@@ -318,13 +321,13 @@ test('a computed dataset reads a view declared before it: the text of each file 
     { ref: 'a.txt', status: 'computed', content: 'invoice 123', error: null },
     { ref: 'b.txt', status: 'computed', content: 'receipt', error: null },
   ]);
-  assert.deepEqual(shell(destination.path, text).rows, [
+  assert.deepEqual((await shell(destination.path, text, t.signal)).rows, [
     { ref: 'a.txt', status: 'computed', content: 'invoice 123', error: null },
   ]);
   assert.deepEqual(parser.parsed.toSorted(), ['a.txt', 'b.txt']);
 });
 
-test('the next run reads only the files that are new or that another parser would read otherwise, and drops the text of a file no row names', async () => {
+test('the next run reads only the files that are new or that another parser would read otherwise, and drops the text of a file no row names', async (t) => {
   await using scratch = await new TemporaryFiles().directory('elt-computed-');
   const files = await filesImport(scratch.path);
   await files.file('a.txt', 'invoice 123');
@@ -347,13 +350,16 @@ test('the next run reads only the files that are new or that another parser woul
 
   assert.deepEqual(second, ['a.txt', 'b.txt', 'c.txt']);
   assert.deepEqual(files.parser().parsed.toSorted(), ['a.txt', 'c.txt']);
-  assert.deepEqual(files.read('SELECT ref, rule FROM file_text ORDER BY ref'), [
-    { ref: 'a.txt', rule: 'text-v2' },
-    { ref: 'c.txt', rule: 'text-v2' },
-  ]);
+  assert.deepEqual(
+    await files.read('SELECT ref, rule FROM file_text ORDER BY ref', t.signal),
+    [
+      { ref: 'a.txt', rule: 'text-v2' },
+      { ref: 'c.txt', rule: 'text-v2' },
+    ],
+  );
 });
 
-test('a file that rows name and the files folder does not have fails its row with how to store it again, both on a read by a new parser and on a first read, and the run still succeeds', async () => {
+test('a file that rows name and the files folder does not have fails its row with how to store it again, both on a read by a new parser and on a first read, and the run still succeeds', async (t) => {
   await using scratch = await new TemporaryFiles().directory('elt-computed-');
   const files = await filesImport(scratch.path);
   await files.file('a.txt', 'invoice 123');
@@ -376,8 +382,9 @@ test('a file that rows name and the files folder does not have fails its row wit
   const missing = (ref: string) =>
     `The files folder ${join(scratch.path, 'files')} has no file ${ref}. Reload the copy that stored it to store the file again.`;
   assert.deepEqual(
-    files.read(
+    await files.read(
       'SELECT ref, rule, status, content, error FROM file_text ORDER BY ref',
+      t.signal,
     ),
     [
       {
@@ -439,8 +446,8 @@ test('under a watch, a file that a commit removes with its rows while the file i
     // The refresh that read b.txt counts two inputs; the one after the
     // commit that removed b.txt counts one.
     const after = await waitFor(
-      () => {
-        const [row] = files.read(status);
+      async () => {
+        const [row] = await files.read(status, t.signal);
         assert.deepEqual(row, {
           state: 'current',
           inputs: 1,
@@ -460,7 +467,7 @@ test('under a watch, a file that a commit removes with its rows while the file i
       failed: 0,
       pending: 0,
     });
-    assert.deepEqual(files.read(text), [
+    assert.deepEqual(await files.read(text, t.signal), [
       { ref: 'a.txt', status: 'computed', content: 'invoice 123', error: null },
     ]);
   } finally {
@@ -470,7 +477,7 @@ test('under a watch, a file that a commit removes with its rows while the file i
   }
 });
 
-test('a file the parser fails on is stored failed with why, the run still succeeds, and the next run reads it again', async () => {
+test('a file the parser fails on is stored failed with why, the run still succeeds, and the next run reads it again', async (t) => {
   await using scratch = await new TemporaryFiles().directory('elt-computed-');
   const files = await filesImport(scratch.path);
   await files.file('a.txt', 'invoice 123');
@@ -482,7 +489,7 @@ test('a file the parser fails on is stored failed with why, the run still succee
   files.parser().failing.add('bad.txt');
 
   await files.pipeline.run();
-  const failed = files.read(text);
+  const failed = await files.read(text, t.signal);
   files.parser().failing.clear();
   await files.pipeline.run();
 
@@ -495,7 +502,7 @@ test('a file the parser fails on is stored failed with why, the run still succee
       error: 'bad.txt is damaged',
     },
   ]);
-  assert.deepEqual(files.read(text), [
+  assert.deepEqual(await files.read(text, t.signal), [
     { ref: 'a.txt', status: 'computed', content: 'invoice 123', error: null },
     { ref: 'bad.txt', status: 'computed', content: 'contract', error: null },
   ]);
@@ -524,8 +531,8 @@ test('under a watch, a file whose parse escalates a failure ends the watch with 
   // it made of the file, the test stops it.
   const held = new AbortController();
   const holding = waitFor(
-    () => {
-      const [row] = files.read(status);
+    async () => {
+      const [row] = await files.read(status, t.signal);
       assert.ok(row !== undefined && row.state !== 'refreshing', 'refreshing');
     },
     { signal: AbortSignal.any([t.signal, held.signal]), interval: 10 },
@@ -549,8 +556,8 @@ test('under a watch, a file whose parse escalates a failure ends the watch with 
     {
       kinds,
       parsed: files.parser().parsed,
-      rows: files.read(text),
-      status: files.read(status),
+      rows: await files.read(text, t.signal),
+      status: await files.read(status, t.signal),
     },
     {
       kinds: ['pass'],
@@ -561,7 +568,7 @@ test('under a watch, a file whose parse escalates a failure ends the watch with 
   );
 });
 
-test('a run whose parse of a file escalates a failure rejects with that failure, not a dataset failure, once its pass ended, and refreshes no more: the file is parsed once and gets no row, and the dataset does not fail', async () => {
+test('a run whose parse of a file escalates a failure rejects with that failure, not a dataset failure, once its pass ended, and refreshes no more: the file is parsed once and gets no row, and the dataset does not fail', async (t) => {
   await using scratch = await new TemporaryFiles().directory('elt-computed-');
   const files = await filesImport(scratch.path);
   await files.file('a.txt', 'invoice 123');
@@ -580,10 +587,11 @@ test('a run whose parse of a file escalates a failure rejects with that failure,
   assert.deepEqual(
     {
       parsed: files.parser().parsed,
-      rows: files.read(text),
-      loaded: files.read('SELECT id, ref FROM files'),
-      status: files.read(
+      rows: await files.read(text, t.signal),
+      loaded: await files.read('SELECT id, ref FROM files', t.signal),
+      status: await files.read(
         `SELECT state, error, pending FROM derived_status WHERE dataset = 'file_text'`,
+        t.signal,
       ),
     },
     {
@@ -624,9 +632,10 @@ test('a run whose parse escalates a failure in the refresh that a commit started
   assert.deepEqual(
     {
       parsed: files.parser().parsed,
-      notes: files.read('SELECT count(*) AS n FROM notes'),
-      status: files.read(
+      notes: await files.read('SELECT count(*) AS n FROM notes', t.signal),
+      status: await files.read(
         `SELECT state, error, pending FROM derived_status WHERE dataset = 'file_text'`,
+        t.signal,
       ),
     },
     {
@@ -651,8 +660,8 @@ test('under a watch, a file whose parse fails with an error that is not escalate
   try {
     await watching.next();
     failed = await waitFor(
-      () => {
-        const rows = files.read(text);
+      async () => {
+        const rows = await files.read(text, t.signal);
         assert.equal(rows.length, 1);
         return rows;
       },
@@ -679,7 +688,7 @@ test('under a watch, a file whose parse fails with an error that is not escalate
   );
 });
 
-test('a format the parser stops handling keeps the text read before, and a file it never read is stored empty as unsupported', async () => {
+test('a format the parser stops handling keeps the text read before, and a file it never read is stored empty as unsupported', async (t) => {
   await using scratch = await new TemporaryFiles().directory('elt-computed-');
   const files = await filesImport(scratch.path);
   await files.file('a.txt', 'invoice 123');
@@ -695,7 +704,10 @@ test('a format the parser stops handling keeps the text read before, and a file 
   await files.pipeline.run();
 
   assert.deepEqual(
-    files.read('SELECT ref, status, rule, content FROM file_text ORDER BY ref'),
+    await files.read(
+      'SELECT ref, status, rule, content FROM file_text ORDER BY ref',
+      t.signal,
+    ),
     [
       {
         ref: 'a.txt',
@@ -726,7 +738,7 @@ class HeadParser extends TextParser {
   }
 }
 
-test('a parser identifies a stored file by its file name, with its extension, and by the first bytes that it asks the storage for', async () => {
+test('a parser identifies a stored file by its file name, with its extension, and by the first bytes that it asks the storage for', async (t) => {
   await using scratch = await new TemporaryFiles().directory('elt-computed-');
   const files = await filesImport(scratch.path);
   await mkdir(join(scratch.path, 'files', 'scans'));
@@ -748,7 +760,7 @@ test('a parser identifies a stored file by its file name, with its extension, an
     ),
     { 'a.txt': ['inv', 'invoice'], 'b.md': ['not', 'note'] },
   );
-  assert.deepEqual(files.read(text), [
+  assert.deepEqual(await files.read(text, t.signal), [
     {
       ref: 'scans/a.txt',
       status: 'computed',
@@ -759,7 +771,7 @@ test('a parser identifies a stored file by its file name, with its extension, an
   ]);
 });
 
-test('a parser that identifies a file by its first bytes fails only the row of a file that the storage does not hold, with how to store it again, and the run still succeeds', async () => {
+test('a parser that identifies a file by its first bytes fails only the row of a file that the storage does not hold, with how to store it again, and the run still succeeds', async (t) => {
   await using scratch = await new TemporaryFiles().directory('elt-computed-');
   const files = await filesImport(scratch.path);
   await files.file('a.txt', 'invoice 123');
@@ -782,7 +794,7 @@ test('a parser that identifies a file by its first bytes fails only the row of a
 
   const missing = (ref: string) =>
     `The files folder ${join(scratch.path, 'files')} has no file ${ref}. Reload the copy that stored it to store the file again.`;
-  assert.deepEqual(files.read(text), [
+  assert.deepEqual(await files.read(text, t.signal), [
     { ref: 'a.txt', status: 'failed', content: null, error: missing('a.txt') },
     { ref: 'b.txt', status: 'computed', content: 'receipt', error: null },
     { ref: 'c.txt', status: 'failed', content: null, error: missing('c.txt') },
@@ -888,11 +900,12 @@ async function copyingImport(directory: string, parser: TextParser) {
     copies,
     file: (name: string, content: string) =>
       writeFile(join(held, name), content),
-    read: (sql: string) => shell(destination.path, sql).rows,
+    read: async (sql: string, signal: AbortSignal) =>
+      (await shell(destination.path, sql, signal)).rows,
   };
 }
 
-test('the rule reads each file through its storage: the parser gets a path that the storage opened, the storage removes it after the parse, and a parser that identifies by name reads no bytes', async () => {
+test('the rule reads each file through its storage: the parser gets a path that the storage opened, the storage removes it after the parse, and a parser that identifies by name reads no bytes', async (t) => {
   await using scratch = await new TemporaryFiles().directory('elt-computed-');
   const files = await copyingImport(scratch.path, new TextParser('text-v1'));
   await files.file('a.txt', 'invoice 123');
@@ -904,7 +917,7 @@ test('the rule reads each file through its storage: the parser gets a path that 
 
   await files.pipeline.run();
 
-  assert.deepEqual(files.read(text), [
+  assert.deepEqual(await files.read(text, t.signal), [
     { ref: 'a.txt', status: 'computed', content: 'invoice 123', error: null },
     { ref: 'b.txt', status: 'computed', content: 'receipt', error: null },
   ]);
@@ -917,7 +930,7 @@ test('the rule reads each file through its storage: the parser gets a path that 
   assert.equal(files.storage.heads, 0);
 });
 
-test('a storage that fails to open a file for a reason other than not holding it fails the refresh, as a failure of the storage and not of the row of the file', async () => {
+test('a storage that fails to open a file for a reason other than not holding it fails the refresh, as a failure of the storage and not of the row of the file', async (t) => {
   await using scratch = await new TemporaryFiles().directory('elt-computed-');
   const files = await copyingImport(scratch.path, new TextParser('text-v1'));
   await files.file('a.txt', 'invoice 123');
@@ -931,7 +944,7 @@ test('a storage that fails to open a file for a reason other than not holding it
 
   assert.ok(error instanceof DerivedDatasetError, String(error));
   assert.deepEqual(
-    { message: error.message, rows: files.read(text) },
+    { message: error.message, rows: await files.read(text, t.signal) },
     {
       message:
         'Derived dataset file_text failed: the held folder is unreachable',
@@ -940,7 +953,7 @@ test('a storage that fails to open a file for a reason other than not holding it
   );
 });
 
-test('a storage that fails to read the first bytes of a file for a reason other than not holding it fails the refresh, when a parser identifies the file by those bytes', async () => {
+test('a storage that fails to read the first bytes of a file for a reason other than not holding it fails the refresh, when a parser identifies the file by those bytes', async (t) => {
   await using scratch = await new TemporaryFiles().directory('elt-computed-');
   const files = await copyingImport(scratch.path, new HeadParser('text-v1'));
   await files.file('a.txt', 'invoice 123');
@@ -954,7 +967,7 @@ test('a storage that fails to read the first bytes of a file for a reason other 
 
   assert.ok(error instanceof DerivedDatasetError, String(error));
   assert.deepEqual(
-    { message: error.message, rows: files.read(text) },
+    { message: error.message, rows: await files.read(text, t.signal) },
     {
       message:
         'Derived dataset file_text failed: the held folder is unreachable for a read of a head',
@@ -978,9 +991,9 @@ test('a refresh that its watch stops while a file is parsed stores no row for th
   try {
     await watching.next();
     held = await waitFor(
-      () => {
+      async () => {
         assert.deepEqual(files.parser().parsed, ['a.txt']);
-        return files.read(status);
+        return await files.read(status, t.signal);
       },
       { signal: t.signal, interval: 10 },
     );
@@ -993,10 +1006,11 @@ test('a refresh that its watch stops while a file is parsed stores no row for th
   assert.deepEqual(
     {
       held,
-      stopped: files.read(
+      stopped: await files.read(
         `SELECT state, error FROM derived_status WHERE dataset = 'file_text'`,
+        t.signal,
       ),
-      rows: files.read(text),
+      rows: await files.read(text, t.signal),
     },
     {
       held: [{ state: 'refreshing', error: null, pending: 1 }],
@@ -1021,9 +1035,10 @@ test('a file that is slow to read holds only its own place: the text of the file
 
   const running = files.pipeline.run();
   await waitFor(
-    () => {
-      const landed = files.read(
+    async () => {
+      const landed = await files.read(
         "SELECT ref FROM file_text WHERE status = 'computed'",
+        t.signal,
       );
       assert.ok(
         landed.length >= names.length,
@@ -1032,15 +1047,19 @@ test('a file that is slow to read holds only its own place: the text of the file
     },
     { signal: t.signal, interval: 10 },
   );
-  const whileHeld = files.read(
+  const whileHeld = await files.read(
     "SELECT ref FROM file_text WHERE ref = 'slow.txt'",
+    t.signal,
   );
   released.open();
   await running;
 
   assert.deepEqual(whileHeld, []);
   assert.deepEqual(
-    files.read("SELECT ref, status FROM file_text WHERE ref = 'slow.txt'"),
+    await files.read(
+      "SELECT ref, status FROM file_text WHERE ref = 'slow.txt'",
+      t.signal,
+    ),
     [{ ref: 'slow.txt', status: 'computed' }],
   );
 });
@@ -1061,8 +1080,8 @@ test('while a file is slow to read, derived_status says that the dataset refresh
 
   const running = files.pipeline.run();
   const whileHeld = await waitFor(
-    () => {
-      const [row] = files.read(status);
+    async () => {
+      const [row] = await files.read(status, t.signal);
       assert.equal(row?.pending, 1);
       return row;
     },
@@ -1072,7 +1091,7 @@ test('while a file is slow to read, derived_status says that the dataset refresh
   await running;
 
   assert.deepEqual(
-    { whileHeld, after: files.read(status) },
+    { whileHeld, after: await files.read(status, t.signal) },
     {
       whileHeld: {
         kind: 'computed',
@@ -1098,7 +1117,7 @@ test('while a file is slow to read, derived_status says that the dataset refresh
   );
 });
 
-test('a parser that fails on every file leaves the dataset current in derived_status, with each failure counted', async () => {
+test('a parser that fails on every file leaves the dataset current in derived_status, with each failure counted', async (t) => {
   await using scratch = await new TemporaryFiles().directory('elt-computed-');
   const files = await filesImport(scratch.path);
   await files.file('a.txt', 'invoice');
@@ -1113,8 +1132,9 @@ test('a parser that fails on every file leaves the dataset current in derived_st
   await files.pipeline.run();
 
   assert.deepEqual(
-    files.read(
+    await files.read(
       `SELECT state, error, inputs, computed, failed, pending FROM derived_status WHERE dataset = 'file_text'`,
+      t.signal,
     ),
     [
       {
@@ -1129,7 +1149,7 @@ test('a parser that fails on every file leaves the dataset current in derived_st
   );
 });
 
-test('a run whose other copy failed still stores the text of the files its loaded rows name, and then rejects with that copy’s failure', async () => {
+test('a run whose other copy failed still stores the text of the files its loaded rows name, and then rejects with that copy’s failure', async (t) => {
   await using scratch = await new TemporaryFiles().directory('elt-computed-');
   const files = await filesImport(scratch.path);
   await files.file('a.txt', 'invoice 123');
@@ -1146,7 +1166,7 @@ test('a run whose other copy failed still stores the text of the files its loade
     error.errors.map(({ message }: Error) => message),
     ['the notes store is gone'],
   );
-  assert.deepEqual(files.read(text), [
+  assert.deepEqual(await files.read(text, t.signal), [
     { ref: 'a.txt', status: 'computed', content: 'invoice 123', error: null },
   ]);
 });
@@ -1181,12 +1201,17 @@ test('under a watch, a file that is slow to read holds no pass back: the next pa
     ];
     files.host.version.current += 1;
     const second = await pass();
-    const whileHeld = files.read(text);
+    const whileHeld = await files.read(text, t.signal);
     released.open();
     await waitFor(
-      () => {
+      async () => {
         assert.notEqual(
-          files.read("SELECT ref FROM file_text WHERE ref = 'b.txt'").length,
+          (
+            await files.read(
+              "SELECT ref FROM file_text WHERE ref = 'b.txt'",
+              t.signal,
+            )
+          ).length,
           0,
           'b.txt never got its text',
         );
@@ -1198,7 +1223,7 @@ test('under a watch, a file that is slow to read holds no pass back: the next pa
     assert.equal(second.done, false);
     assert.deepEqual(whileHeld, []);
     assert.deepEqual(files.parser().parsed.toSorted(), ['b.txt', 'slow.txt']);
-    assert.deepEqual(files.read(text), [
+    assert.deepEqual(await files.read(text, t.signal), [
       { ref: 'b.txt', status: 'computed', content: 'receipt', error: null },
       { ref: 'slow.txt', status: 'computed', content: 'contract', error: null },
     ]);
@@ -1226,16 +1251,16 @@ test('derived_status gives as_of as the time the last refresh began to read, whi
 
   const running = files.pipeline.run();
   const [whileHeld] = await waitFor(
-    () => {
+    async () => {
       assert.equal(files.parser().parsed.length, 2);
-      return files.read(status);
+      return await files.read(status, t.signal);
     },
     { signal: t.signal, interval: 10 },
   );
   await sleep(20);
   released.open();
   await running;
-  const [after] = files.read(status);
+  const [after] = await files.read(status, t.signal);
 
   assert.equal(whileHeld.state, 'refreshing');
   assert.equal(typeof whileHeld.refreshing_since, 'string');
@@ -1333,11 +1358,12 @@ function modelImport(directory: string, model: Rule<string, RuleColumns>) {
     host,
     pipeline,
     path: destination.path,
-    read: (sql: string) => shell(destination.path, sql).rows,
+    read: async (sql: string, signal: AbortSignal) =>
+      (await shell(destination.path, sql, signal)).rows,
   };
 }
 
-test('a rule call that fails stops the calls after it in its refresh: the call beside it lands its row, the refresh after the pass tries the failed file again beside the next one, the last file never reaches the model, and the run rejects with the failure', async () => {
+test('a rule call that fails stops the calls after it in its refresh: the call beside it lands its row, the refresh after the pass tries the failed file again beside the next one, the last file never reaches the model, and the run rejects with the failure', async (t) => {
   await using scratch = await new TemporaryFiles().directory('elt-computed-');
   const model = new Model(2);
   const answers = modelImport(scratch.path, model);
@@ -1356,8 +1382,9 @@ test('a rule call that fails stops the calls after it in its refresh: the call b
     {
       message: error.message,
       calls: model.calls,
-      rows: answers.read(
+      rows: await answers.read(
         'SELECT ref, status, answer FROM answers ORDER BY ref',
+        t.signal,
       ),
     },
     {
@@ -1383,7 +1410,7 @@ void test.each(
     ],
   ] as const,
   ([order, first]) =>
-    test(`a refresh whose calls fail beside each other, ${order}, rejects with the escalated failure: the run rejects with it, not a dataset failure, and the dataset does not fail`, async () => {
+    test(`a refresh whose calls fail beside each other, ${order}, rejects with the escalated failure: the run rejects with it, not a dataset failure, and the dataset does not fail`, async (t) => {
       await using scratch = await new TemporaryFiles().directory(
         'elt-computed-',
       );
@@ -1421,8 +1448,9 @@ void test.each(
       assert.deepEqual(
         {
           calls: model.calls,
-          status: answers.read(
+          status: await answers.read(
             `SELECT state, error FROM derived_status WHERE dataset = 'answers'`,
+            t.signal,
           ),
         },
         {
@@ -1449,9 +1477,9 @@ test('a refresh that its watch stops while the model answers stays refreshing in
     const first = await watching.next();
     if (!first.done) kinds.push(first.value.kind);
     held = await waitFor(
-      () => {
+      async () => {
         assert.deepEqual(model.calls, [['a.txt']]);
-        return answers.read(status);
+        return await answers.read(status, t.signal);
       },
       { signal: t.signal, interval: 10 },
     );
@@ -1461,7 +1489,7 @@ test('a refresh that its watch stops while the model answers stays refreshing in
   }
 
   assert.deepEqual(
-    { held, stopped: answers.read(status), kinds },
+    { held, stopped: await answers.read(status, t.signal), kinds },
     {
       held: [{ state: 'refreshing', error: null, pending: 1 }],
       stopped: [{ state: 'refreshing', error: null, pending: 1 }],
@@ -1470,7 +1498,7 @@ test('a refresh that its watch stops while the model answers stays refreshing in
   );
 });
 
-test('a computed dataset whose rule cannot read an input row fails in derived_status with the error, and the run rejects with that dataset failure', async () => {
+test('a computed dataset whose rule cannot read an input row fails in derived_status with the error, and the run rejects with that dataset failure', async (t) => {
   await using scratch = await new TemporaryFiles().directory('elt-computed-');
   // A rule with a bug in how it reads a loaded row.
   class Misread extends Model {
@@ -1490,8 +1518,9 @@ test('a computed dataset whose rule cannot read an input row fails in derived_st
   assert.deepEqual(
     {
       message: error.message,
-      status: answers.read(
+      status: await answers.read(
         `SELECT state, error FROM derived_status WHERE dataset = 'answers'`,
+        t.signal,
       ),
     },
     {
@@ -1501,7 +1530,7 @@ test('a computed dataset whose rule cannot read an input row fails in derived_st
   );
 });
 
-test('a computed dataset whose input table a person dropped waits in derived_status, and keeps the rows it made', async () => {
+test('a computed dataset whose input table a person dropped waits in derived_status, and keeps the rows it made', async (t) => {
   await using scratch = await new TemporaryFiles().directory('elt-computed-');
   const answers = modelImport(scratch.path, new Model(1));
   answers.host.rows = [{ id: '0', ref: 'a.txt' }];
@@ -1518,10 +1547,14 @@ test('a computed dataset whose input table a person dropped waits in derived_sta
 
   assert.deepEqual(
     {
-      status: answers.read(
+      status: await answers.read(
         `SELECT state, error FROM derived_status WHERE dataset = 'answers'`,
+        t.signal,
       ),
-      rows: answers.read('SELECT ref, status, answer FROM answers'),
+      rows: await answers.read(
+        'SELECT ref, status, answer FROM answers',
+        t.signal,
+      ),
     },
     {
       status: [{ state: 'waiting', error: null }],
@@ -1639,7 +1672,7 @@ function measuredRows(path: string) {
     }));
 }
 
-test('an integer column keeps each value as an INTEGER, and a vector column keeps the bytes that fromSql of @zukhruf/vectors/sqlite reads back', async () => {
+test('an integer column keeps each value as an INTEGER, and a vector column keeps the bytes that fromSql of @zukhruf/vectors/sqlite reads back', async (t) => {
   await using scratch = await new TemporaryFiles().directory('elt-computed-');
   const measure = new Measure();
   const answers = modelImport(scratch.path, measure);
@@ -1657,8 +1690,9 @@ test('an integer column keeps each value as an INTEGER, and a vector column keep
   assert.deepEqual(
     {
       rows: measuredRows(answers.path),
-      declared: answers.read(
+      declared: await answers.read(
         "SELECT name, type FROM pragma_table_info('raw_answers') WHERE name IN ('size', 'vector') ORDER BY name",
+        t.signal,
       ),
     },
     {

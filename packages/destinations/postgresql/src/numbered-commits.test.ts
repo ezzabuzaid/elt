@@ -1,10 +1,9 @@
 import assert from 'node:assert/strict';
-import { spawn } from 'node:child_process';
-import { once } from 'node:events';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { pathToFileURL } from 'node:url';
 
+import { Command } from '@zukhruf/process';
 import { waitFor } from '@zukhruf/testing/async';
 import { Postgres } from '@zukhruf/testing/postgres';
 import postgres from 'postgres';
@@ -353,18 +352,17 @@ test('a load that a killed process left open hides every later position, until t
       history: new PostgresSyncHistory({ url }),
     }).run();
   `;
-  const killed = spawn(process.execPath, ['--input-type=module', '-e', pass], {
-    cwd: import.meta.dirname,
-    env: { ...process.env, DATABASE: url },
-    stdio: ['ignore', 'pipe', 'inherit'],
-  });
-  const exited = once(killed, 'exit');
-  await Promise.race([
-    once(killed.stdout, 'data'),
-    exited.then(() => assert.fail('the process ended before its commit')),
-  ]);
-  killed.kill('SIGKILL');
-  await exited;
+  const killed = await new Command(
+    process.execPath,
+    ['--input-type=module', '-e', pass],
+    {
+      cwd: import.meta.dirname,
+      env: { ...process.env, DATABASE: url },
+      clock: globalThis,
+    },
+  ).start({ stdin: 'ignore', stderr: 'inherit', ready: { line: 'committed' } });
+  killed.signal('SIGKILL');
+  await killed.ended;
   const stream = notes('notes');
   const next = connector(url, 'raw', [stream], {
     notes: [note('notes', 'n2'), checkpoint('notes', 2)],

@@ -34,7 +34,9 @@ await using _workers = new PoolWorkers({
   startup: new Parallel(),
   eviction: new NoEviction(),
   create: () =>
-    new TranscriptionWorker('/path/to/transcribe-local', configuration),
+    new TranscriptionWorker('/path/to/transcribe-local', configuration, {
+      env: process.env,
+    }),
 });
 await using engines = new Pool({ kind, store, clock: globalThis });
 const { text } = await transcribe({
@@ -47,7 +49,7 @@ const { text } = await transcribe({
 
 - The model converts the input with `afconvert` of macOS to 16 kHz mono 32-bit float samples. Thus a Mac needs nothing installed.
 - It then sends the file to the pool of its model's kind. An engine keeps the weights loaded across calls, and transcribes one file at a time. Each model is a kind of its own, `transcriptionKind(configuration)`, so the programs on the Mac that chose the same model share its engine. The host builds the pool and its workers, and disposes them.
-- `TranscriptionWorker.check(helper)` checks that the engine runs on this Mac, and loads no weights.
+- `TranscriptionWorker.check(helper, { env })` checks that the engine runs on this Mac, and loads no weights.
 - Cohere decodes at most 512 tokens in one run. Thus audio longer than 40 s is cut at pauses that Silero VAD finds, into pieces of about 30 s, and the engine decodes each piece by itself. The Silero model is part of the worker.
 - The transcript has no segments, because Cohere marks no timings.
 - A cancel stops the decode or the inference.

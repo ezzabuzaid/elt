@@ -1,3 +1,4 @@
+import { Command, ExitError, type Process } from '@zukhruf/process';
 import type { Calendars, Reminders } from '@zukhruf/tcc';
 
 import type {
@@ -9,7 +10,6 @@ import type {
 } from './documents.ts';
 import { EventKitChangingError } from './errors.ts';
 import { EventKitChanges } from './eventkit-changes.ts';
-import nativeProcess from './native-process.ts';
 
 const attempts = 5;
 
@@ -163,7 +163,7 @@ export abstract class EventKitStore<Query extends EventKitQuery, Contents> {
     signal: AbortSignal | undefined,
   ): AsyncGenerator<string> {
     try {
-      yield* nativeProcess.lines(this.#helper, args, this.#environment, signal);
+      yield* this.#helperLines(args, signal);
     } catch (error) {
       const stderr = helperStderr(error);
       if (!stderr.includes(this.accessMarker) || !askable.test(stderr))
@@ -172,8 +172,37 @@ export abstract class EventKitStore<Query extends EventKitQuery, Contents> {
       await this.service.request({
         signal: signal ?? new AbortController().signal,
       });
-      yield* nativeProcess.lines(this.#helper, args, this.#environment, signal);
+      yield* this.#helperLines(args, signal);
     }
+  }
+
+  // Each stdout line of the helper as it arrives. A helper that ends other
+  // than with exit code 0 rejects with its ExitError, unless the signal
+  // stopped it.
+  async *#helperLines(
+    args: readonly string[],
+    signal: AbortSignal | undefined,
+  ): AsyncGenerator<string> {
+    const command = new Command(this.#helper, args, {
+      env: this.#environment,
+      clock: globalThis,
+    });
+    let started: Process;
+    try {
+      started = await command.start({ stdin: 'ignore', signal });
+    } catch (error) {
+      // A stopped helper ends its lines quietly.
+      if (signal?.aborted === true && error === signal.reason) return;
+      throw error;
+    }
+    await using helper = started;
+    yield* helper.lines();
+    const end = await helper.ended;
+    if (signal?.aborted !== true && end.exitCode !== 0)
+      throw new ExitError(helper.name, {
+        ...end,
+        stderr: helper.stderrTail(),
+      });
   }
 }
 

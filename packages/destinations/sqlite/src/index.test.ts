@@ -1,5 +1,4 @@
 import assert from 'node:assert/strict';
-import { spawn, spawnSync } from 'node:child_process';
 import { hash } from 'node:crypto';
 import { EventEmitter, on, once } from 'node:events';
 import { readFileSync, rmSync, statSync } from 'node:fs';
@@ -11,6 +10,7 @@ import { createClock } from '@sinonjs/fake-timers';
 import { Latch } from '@zukhruf/async';
 import { TemporaryFiles } from '@zukhruf/fs';
 import { test } from '@zukhruf/parameterized-test';
+import { Command } from '@zukhruf/process';
 import {
   ClosedWorld,
   Coverage,
@@ -156,7 +156,7 @@ test('the public ELT API copies source records into SQLite', async () => {
   assert.deepEqual({ ...row }, { id: 'record-1', name: 'Test record' });
 });
 
-test('the macOS sqlite3 shell reads the catalog of a loaded file: every described view and column', async () => {
+test('the macOS sqlite3 shell reads the catalog of a loaded file: every described view and column', async (t) => {
   class DescribedSource extends LiveSource {
     override coverage() {
       return { description: 'test', selection: {} };
@@ -216,7 +216,7 @@ test('the macOS sqlite3 shell reads the catalog of a loaded file: every describe
   }).run();
 
   // The shell readers use; it refuses virtual tables inside a view.
-  const { stdout, stderr } = spawnSync(
+  const { stdout, stderr } = await new Command(
     '/usr/bin/sqlite3',
     [
       '-readonly',
@@ -224,8 +224,8 @@ test('the macOS sqlite3 shell reads the catalog of a loaded file: every describe
       destination.path,
       "SELECT kind, name, data_type, description FROM catalog WHERE name LIKE 'records%' OR name = 'stream_status.status' ORDER BY name",
     ],
-    { encoding: 'utf8' },
-  );
+    { env: process.env, clock: globalThis },
+  ).run({ signal: t.signal });
   assert.equal(stderr, '');
   const rows = JSON.parse(stdout);
   assert.deepEqual(
@@ -254,7 +254,7 @@ test('the macOS sqlite3 shell reads the catalog of a loaded file: every describe
   assert.ok(column('stream_status.status').description);
 });
 
-test('every name is sanitized as Airbyte does, around the names SQLite takes as one, and the catalog names each source field', async () => {
+test('every name is sanitized as Airbyte does, around the names SQLite takes as one, and the catalog names each source field', async (t) => {
   const sha8 = (name: string) => hash('sha256', name).slice(0, 8);
   const long = 'z'.repeat(200);
   // Each field, in field order, and the column the documented rule gives it.
@@ -387,7 +387,7 @@ test('every name is sanitized as Airbyte does, around the names SQLite takes as 
     assert.deepEqual(ids(`dbo_a_b_${sha8('dbo.a b')}`), ['spaced']);
     assert.deepEqual(ids(`dbo_a_b_${sha8('dbo.a_b')}`), ['underscored']);
   }
-  const { stdout, stderr } = spawnSync(
+  const { stdout, stderr } = await new Command(
     '/usr/bin/sqlite3',
     [
       '-readonly',
@@ -395,8 +395,8 @@ test('every name is sanitized as Airbyte does, around the names SQLite takes as 
       destination.path,
       "SELECT name, data_type, description FROM catalog WHERE kind = 'column' AND name LIKE 'odd.%'",
     ],
-    { encoding: 'utf8' },
-  );
+    { env: process.env, clock: globalThis },
+  ).run({ signal: t.signal });
   assert.equal(stderr, '');
   const described = new Map(
     JSON.parse(stdout).map(
@@ -4084,8 +4084,8 @@ test('two loads into one SQLite file commit side by side across their commits, a
 
 // A reader such as an agent's sqlite3 -readonly query, holding the file
 // mid-read in another process until it finishes 300 ms after it started.
-const readerInAnotherProcess = async (path: string) => {
-  const reader = spawn(
+const readerInAnotherProcess = (path: string) =>
+  new Command(
     process.execPath,
     [
       '--input-type=module',
@@ -4094,15 +4094,12 @@ const readerInAnotherProcess = async (path: string) => {
       const database = new DatabaseSync(process.argv[1], { readOnly: true });
       database.exec('BEGIN');
       database.prepare('SELECT count(*) FROM sqlite_schema').get();
-      process.stdout.write('reading');
+      process.stdout.write('reading\\n');
       setTimeout(() => database.exec('COMMIT'), 300);`,
       path,
     ],
-    { stdio: ['ignore', 'pipe', 'inherit'] },
-  );
-  await once(reader.stdout, 'data');
-  return { [Symbol.dispose]: () => reader.kill() };
-};
+    { env: process.env, clock: globalThis },
+  ).start({ stdin: 'ignore', stderr: 'inherit', ready: { line: 'reading' } });
 
 test('a commit waits for a reader in another process instead of failing', async () => {
   await using scratch = await new TemporaryFiles().directory(
@@ -4123,7 +4120,7 @@ test('a commit waits for a reader in another process instead of failing', async 
   });
 
   await stage.apply({ type: 'RECORD', data: { id: 'a', version: 1 } });
-  using _reader = await readerInAnotherProcess(destination.path);
+  await using _reader = await readerInAnotherProcess(destination.path);
 
   await stage.commit();
 
@@ -4151,7 +4148,7 @@ test('a clear waits for a reader in another process instead of failing', async (
     await stage.apply({ type: 'RECORD', data: { id: 'a', version: 1 } });
     await stage.commit();
   }
-  using _reader = await readerInAnotherProcess(destination.path);
+  await using _reader = await readerInAnotherProcess(destination.path);
 
   await destination.clear(copy.configuration, copy.to, {
     writer: 'writer',

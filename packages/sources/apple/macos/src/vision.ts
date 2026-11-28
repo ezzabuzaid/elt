@@ -1,6 +1,11 @@
-import type { Clock } from '@zukhruf/async';
-import { Coprocess } from '@zukhruf/coprocess';
+import { type Clock, Future } from '@zukhruf/async';
 import type { Worker } from '@zukhruf/pool';
+import {
+  Command,
+  Coprocess,
+  type ProcessEndedError,
+  StartError,
+} from '@zukhruf/process';
 import { z } from 'zod';
 
 import type { VisionRead, VisionText } from './vision-kind.ts';
@@ -14,19 +19,26 @@ const response = z.union([
 // request with one line. Vision compiles its models once per helper binary and
 // caches them, so a host pools these workers with LeaderFirst: the first fills
 // that cache and the others read it.
-export class VisionWorker
-  extends Coprocess
-  implements Worker<VisionRead, VisionText>
-{
+export class VisionWorker implements Worker<VisionRead, VisionText> {
   // The memory a host sizes its pool by: a worker's own and the allocations
   // Vision makes for it outside the process, with headroom for the imports.
   static readonly memory = 2 * 1024 ** 3;
   // The deadlines of the warm-up and of each read run on it.
   readonly #clock: Clock;
+  readonly #helper: Future<Coprocess>;
 
-  constructor(helper: string, clock: Clock) {
-    super(helper, [], { name: 'Vision worker' });
+  // env is the whole environment of the helper.
+  constructor(
+    helper: string,
+    { env, clock }: { env: NodeJS.ProcessEnv; clock: Clock },
+  ) {
     this.#clock = clock;
+    const command = new Command(helper, [], {
+      name: 'Vision worker',
+      env,
+      clock,
+    });
+    this.#helper = Future.run(async () => new Coprocess(await command.start()));
   }
 
   // The helper says it is ready once its models are compiled. The pool asks
@@ -38,7 +50,8 @@ export class VisionWorker
   async ready(): Promise<void> {
     const deadline = this.#clock.setTimeout(() => this.kill(), 600_000);
     try {
-      z.object({ ready: z.literal(true) }).parse(await this.receive());
+      const helper = await this.#helper.wait();
+      z.object({ ready: z.literal(true) }).parse(await helper.receive());
     } finally {
       this.#clock.clearTimeout(deadline);
     }
@@ -49,11 +62,39 @@ export class VisionWorker
   async run({ path }: VisionRead): Promise<VisionText> {
     const deadline = this.#clock.setTimeout(() => this.kill(), 120_000);
     try {
-      const result = response.parse(await this.request({ path }));
+      const helper = await this.#helper.wait();
+      const result = response.parse(await helper.request({ path }));
       if ('error' in result) throw new Error(result.error);
       return { text: result.text };
     } finally {
       this.#clock.clearTimeout(deadline);
     }
+  }
+
+  // The end of the helper, or the StartError of a helper that did not start.
+  async exited(): Promise<ProcessEndedError | StartError> {
+    try {
+      return await (await this.#helper.wait()).exited();
+    } catch (error) {
+      if (error instanceof StartError) return error;
+      throw error;
+    }
+  }
+
+  // SIGTERM, and SIGKILL when the helper is still there after the grace. A
+  // helper that did not start has nothing to stop: ready() and run() reject
+  // with its StartError.
+  kill(): void {
+    void this.#helper.wait().then(
+      (helper) => helper.process.stop(),
+      (error: unknown) => {
+        if (!(error instanceof StartError)) throw error;
+      },
+    );
+  }
+
+  // Ends stdin, which asks the helper to finish, and waits for its end.
+  async close(): Promise<void> {
+    await (await this.#helper.wait()).close();
   }
 }

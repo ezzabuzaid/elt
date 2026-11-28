@@ -443,7 +443,7 @@ test(
           fileURLToPath(
             import.meta.resolve('@eltjs/source-apple-macos/vision-worker'),
           ),
-          globalThis,
+          { env: process.env, clock: globalThis },
         ),
     });
     await using ocr = new Pool({
@@ -681,7 +681,7 @@ test('Messages exports every stream by guid, decodes archived text and streams l
         fileURLToPath(
           import.meta.resolve('@eltjs/source-apple-macos/vision-worker'),
         ),
-        globalThis,
+        { env: process.env, clock: globalThis },
       ),
   });
   await using ocr = new Pool({

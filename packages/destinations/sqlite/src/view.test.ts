@@ -1,11 +1,11 @@
 import assert from 'node:assert/strict';
-import { spawnSync } from 'node:child_process';
 import { chmodSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
 
 import { createClock } from '@sinonjs/fake-timers';
 import { TemporaryFiles } from '@zukhruf/fs';
+import { Command } from '@zukhruf/process';
 import { open } from '@zukhruf/sqlite-open';
 import { waitFor } from '@zukhruf/testing/async';
 
@@ -114,14 +114,15 @@ function recordsPipeline(path: string, source: Records, sql: string) {
   });
 }
 
-// The sqlite3 shell agents read with.
-function shell(database: string, sql: string) {
-  const { stdout, stderr } = spawnSync(
+// The sqlite3 shell agents read with. For no rows, sqlite3 -json prints
+// nothing, not [].
+async function shell(database: string, sql: string, signal: AbortSignal) {
+  const { stdout, stderr } = await new Command(
     '/usr/bin/sqlite3',
     ['-readonly', '-json', database, sql],
-    { encoding: 'utf8' },
-  );
-  return { rows: JSON.parse(stdout || '[]'), stderr };
+    { env: process.env, clock: globalThis },
+  ).run({ signal });
+  return { rows: stdout === '' ? [] : JSON.parse(stdout), stderr };
 }
 
 const views = (path: string) => {
@@ -137,7 +138,7 @@ const schemaVersion = (path: string) => {
   return database.prepare('PRAGMA schema_version').get()?.schema_version;
 };
 
-test('a view a pipeline declares appears once the tables it reads have loaded, with its columns in the catalog, and a run that changes nothing leaves it as it was', async () => {
+test('a view a pipeline declares appears once the tables it reads have loaded, with its columns in the catalog, and a run that changes nothing leaves it as it was', async (t) => {
   await using scratch = await new TemporaryFiles().directory('elt-view-');
   const path = join(scratch.path, 'data.sqlite');
   const pipeline = recordsPipeline(
@@ -150,11 +151,17 @@ test('a view a pipeline declares appears once the tables it reads have loaded, w
   const version = schemaVersion(path);
   await pipeline.run();
 
-  assert.deepEqual(shell(path, 'SELECT n FROM record_count').rows, [{ n: 2 }]);
   assert.deepEqual(
-    shell(
-      path,
-      "SELECT kind, name, description FROM catalog WHERE name LIKE 'record_count%' ORDER BY name",
+    (await shell(path, 'SELECT n FROM record_count', t.signal)).rows,
+    [{ n: 2 }],
+  );
+  assert.deepEqual(
+    (
+      await shell(
+        path,
+        "SELECT kind, name, description FROM catalog WHERE name LIKE 'record_count%' ORDER BY name",
+        t.signal,
+      )
     ).rows,
     [
       {
@@ -247,7 +254,7 @@ test(
   },
 );
 
-test('a view that reads a table no copy of the pipeline makes fails the run with the error of SQLite, after the copies loaded', async () => {
+test('a view that reads a table no copy of the pipeline makes fails the run with the error of SQLite, after the copies loaded', async (t) => {
   await using scratch = await new TemporaryFiles().directory('elt-view-');
   const path = join(scratch.path, 'data.sqlite');
   const pipeline = recordsPipeline(
@@ -264,11 +271,14 @@ test('a view that reads a table no copy of the pipeline makes fails the run with
   assert.ok(!(error instanceof PipelineError), String(error));
   assert.ok(Error.isError(error));
   assert.match(error.message, /no such table: (main\.)?recordz/);
-  assert.deepEqual(shell(path, 'SELECT id FROM records').rows, [{ id: 'r1' }]);
+  assert.deepEqual(
+    (await shell(path, 'SELECT id FROM records', t.signal)).rows,
+    [{ id: 'r1' }],
+  );
   assert.equal(views(path).includes('record_count'), false);
 });
 
-test('a view whose input has not loaded yet stays absent, and appears with the run that loads it', async () => {
+test('a view whose input has not loaded yet stays absent, and appears with the run that loads it', async (t) => {
   await using scratch = await new TemporaryFiles().directory('elt-view-');
   const path = join(scratch.path, 'data.sqlite');
   const source = new Records(['r1']);
@@ -289,10 +299,13 @@ test('a view whose input has not loaded yet stays absent, and appears with the r
 
   assert.ok(failed instanceof PipelineError);
   assert.equal(before.includes('record_count'), false);
-  assert.deepEqual(shell(path, 'SELECT n FROM record_count').rows, [{ n: 1 }]);
+  assert.deepEqual(
+    (await shell(path, 'SELECT n FROM record_count', t.signal)).rows,
+    [{ n: 1 }],
+  );
 });
 
-test('derived_status says that a view waits while its input has not loaded, that it is current once it appears, and that it failed, with the error of SQLite, when its SQL does not compile', async () => {
+test('derived_status says that a view waits while its input has not loaded, that it is current once it appears, and that it failed, with the error of SQLite, when its SQL does not compile', async (t) => {
   await using scratch = await new TemporaryFiles().directory('elt-view-');
   const path = join(scratch.path, 'data.sqlite');
   const source = new Records(['r1']);
@@ -302,14 +315,14 @@ test('derived_status says that a view waits while its input has not loaded, that
     recordsPipeline(path, source, 'SELECT count(*) AS n FROM records').run(),
     PipelineError,
   );
-  const waiting = shell(path, status).rows;
+  const waiting = (await shell(path, status, t.signal)).rows;
   source.failing = false;
   await recordsPipeline(
     path,
     source,
     'SELECT count(*) AS n FROM records',
   ).run();
-  const current = shell(path, status).rows;
+  const current = (await shell(path, status, t.signal)).rows;
 
   await assert.rejects(
     recordsPipeline(path, source, 'SELECT count(*) AS n FROM recordz').run(),
@@ -317,7 +330,7 @@ test('derived_status says that a view waits while its input has not loaded, that
   );
 
   assert.deepEqual(
-    { waiting, current, failed: shell(path, status).rows },
+    { waiting, current, failed: (await shell(path, status, t.signal)).rows },
     {
       waiting: [
         { dataset: 'record_count', kind: 'view', state: 'waiting', failing: 0 },
@@ -332,7 +345,7 @@ test('derived_status says that a view waits while its input has not loaded, that
   );
 });
 
-test('a run refreshes the views beside two views that SQLite refuses, and then rejects with both dataset failures, in declared order', async () => {
+test('a run refreshes the views beside two views that SQLite refuses, and then rejects with both dataset failures, in declared order', async (t) => {
   await using scratch = await new TemporaryFiles().directory('elt-view-');
   const path = join(scratch.path, 'data.sqlite');
   const source = new Records(['r1', 'r2']);
@@ -379,13 +392,19 @@ test('a run refreshes the views beside two views that SQLite refuses, and then r
         cause: Error.isError(cause) ? cause.message : cause,
       })),
       first: error.cause === error.errors[0],
-      status: shell(
-        path,
-        'SELECT dataset, state, error FROM derived_status ORDER BY dataset',
+      status: (
+        await shell(
+          path,
+          'SELECT dataset, state, error FROM derived_status ORDER BY dataset',
+          t.signal,
+        )
       ).rows,
-      counts: shell(
-        path,
-        'SELECT (SELECT n FROM before_count) AS first, (SELECT n FROM between_count) AS middle, (SELECT n FROM after_count) AS last',
+      counts: (
+        await shell(
+          path,
+          'SELECT (SELECT n FROM before_count) AS first, (SELECT n FROM between_count) AS middle, (SELECT n FROM after_count) AS last',
+          t.signal,
+        )
       ).rows,
     },
     {
@@ -422,7 +441,7 @@ test('a run refreshes the views beside two views that SQLite refuses, and then r
   );
 });
 
-test('a view that reads a view still waiting for its copy waits too, and both appear with the run that loads the copy', async () => {
+test('a view that reads a view still waiting for its copy waits too, and both appear with the run that loads the copy', async (t) => {
   await using scratch = await new TemporaryFiles().directory('elt-view-');
   const path = join(scratch.path, 'data.sqlite');
   const source = new Records(['r1', 'r2']);
@@ -470,9 +489,10 @@ test('a view that reads a view still waiting for its copy waits too, and both ap
     before.filter((name) => name.startsWith('record_')),
     [],
   );
-  assert.deepEqual(shell(path, 'SELECT many FROM record_load').rows, [
-    { many: 1 },
-  ]);
+  assert.deepEqual(
+    (await shell(path, 'SELECT many FROM record_load', t.signal)).rows,
+    [{ many: 1 }],
+  );
 });
 
 // The records of a second store, which a second connection loads.
@@ -528,7 +548,7 @@ function judgedPipeline(
   });
 }
 
-test('a view redeclared over a table its copy has not loaded yet leaves no view of its earlier declaration, so a view that reads it waits too, not fails', async () => {
+test('a view redeclared over a table its copy has not loaded yet leaves no view of its earlier declaration, so a view that reads it waits too, not fails', async (t) => {
   await using scratch = await new TemporaryFiles().directory('elt-view-');
   const path = join(scratch.path, 'data.sqlite');
   const sources = { records: new Records(['r1']), inputs: new Inputs(['r1']) };
@@ -567,13 +587,19 @@ test('a view redeclared over a table its copy has not loaded yet leaves no view 
       before,
       error: error.errors.map(({ message }: Error) => message),
       after: ownViews(views(path)),
-      status: shell(
-        path,
-        `SELECT dataset, state FROM derived_status ORDER BY dataset`,
+      status: (
+        await shell(
+          path,
+          `SELECT dataset, state FROM derived_status ORDER BY dataset`,
+          t.signal,
+        )
       ).rows,
-      described: shell(
-        path,
-        `SELECT DISTINCT name FROM catalog WHERE name IN ('candidates', 'judgment_inputs')`,
+      described: (
+        await shell(
+          path,
+          `SELECT DISTINCT name FROM catalog WHERE name IN ('candidates', 'judgment_inputs')`,
+          t.signal,
+        )
       ).rows,
     },
     {
@@ -589,7 +615,7 @@ test('a view redeclared over a table its copy has not loaded yet leaves no view 
   );
 });
 
-test('a view that reads a view declared after it is published by the refresh after the passes, once the later view is there', async () => {
+test('a view that reads a view declared after it is published by the refresh after the passes, once the later view is there', async (t) => {
   await using scratch = await new TemporaryFiles().directory('elt-view-');
   const path = join(scratch.path, 'data.sqlite');
   const source = new Records(['r1', 'r2']);
@@ -628,9 +654,10 @@ test('a view that reads a view declared after it is published by the refresh aft
   // again once record_count is there.
   await pipeline.run();
 
-  assert.deepEqual(shell(path, 'SELECT many FROM record_load').rows, [
-    { many: 1 },
-  ]);
+  assert.deepEqual(
+    (await shell(path, 'SELECT many FROM record_load', t.signal)).rows,
+    [{ many: 1 }],
+  );
 });
 
 test('under a watch, a view that reads a view still waiting for its copy waits too, and the later checks of the watch do not reject it', async () => {
@@ -729,5 +756,8 @@ test('under a watch, a view appears after the pass that loads its input, without
   await watching.return(undefined);
 
   assert.equal(pass.done, false);
-  assert.deepEqual(shell(path, 'SELECT n FROM record_count').rows, [{ n: 2 }]);
+  assert.deepEqual(
+    (await shell(path, 'SELECT n FROM record_count', t.signal)).rows,
+    [{ n: 2 }],
+  );
 });

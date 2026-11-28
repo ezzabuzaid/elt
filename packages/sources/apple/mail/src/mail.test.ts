@@ -2704,7 +2704,7 @@ test(
           fileURLToPath(
             import.meta.resolve('@eltjs/source-apple-macos/vision-worker'),
           ),
-          globalThis,
+          { env: process.env, clock: globalThis },
         ),
     });
     await using ocr = new Pool({

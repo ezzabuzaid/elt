@@ -58,7 +58,7 @@ async function ocr(clock: Clock = globalThis) {
     size: new Fixed(workers),
     startup: new LeaderFirst(),
     eviction: new NoEviction(),
-    create: () => new VisionWorker(helper, clock),
+    create: () => new VisionWorker(helper, { env: process.env, clock }),
   });
   const pool = new Pool({ kind: visionKind, store, clock: globalThis });
   let closed: Promise<void> | undefined;
@@ -635,13 +635,16 @@ test(
     );
     const path = join(directory.path, 'note.png');
     await image(path, 'Meet tomorrow');
-    const worker = new VisionWorker(helper, globalThis);
+    const worker = new VisionWorker(helper, {
+      env: process.env,
+      clock: globalThis,
+    });
     try {
       await worker.ready();
       const reading = worker.run({ path });
       await worker.close();
       assert.deepEqual(await reading, { text: 'Meet tomorrow' });
-      assert.match((await worker.exited()).message, /exited \(0\)/);
+      assert.match((await worker.exited()).message, /ended \(exit code 0\)/);
     } finally {
       worker.kill();
     }

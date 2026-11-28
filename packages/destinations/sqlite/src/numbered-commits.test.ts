@@ -1,12 +1,11 @@
 import assert from 'node:assert/strict';
-import { spawn } from 'node:child_process';
-import { once } from 'node:events';
 import { rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { pathToFileURL } from 'node:url';
 
 import { TemporaryFiles } from '@zukhruf/fs';
+import { Command } from '@zukhruf/process';
 import { open } from '@zukhruf/sqlite-open';
 
 import {
@@ -323,18 +322,17 @@ test('a load that a killed process left open hides every later position, until t
       history: new SQLiteSyncHistory(),
     }).run();
   `;
-  const killed = spawn(process.execPath, ['--input-type=module', '-e', pass], {
-    cwd: import.meta.dirname,
-    env: { ...process.env, DATABASE: path, STATE: state },
-    stdio: ['ignore', 'pipe', 'inherit'],
-  });
-  const exited = once(killed, 'exit');
-  await Promise.race([
-    once(killed.stdout, 'data'),
-    exited.then(() => assert.fail('the process ended before its commit')),
-  ]);
-  killed.kill('SIGKILL');
-  await exited;
+  const killed = await new Command(
+    process.execPath,
+    ['--input-type=module', '-e', pass],
+    {
+      cwd: import.meta.dirname,
+      env: { ...process.env, DATABASE: path, STATE: state },
+      clock: globalThis,
+    },
+  ).start({ stdin: 'ignore', stderr: 'inherit', ready: { line: 'committed' } });
+  killed.signal('SIGKILL');
+  await killed.ended;
   const destination = new SQLiteDestination({ path });
   const stream = notes('notes');
 
