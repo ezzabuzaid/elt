@@ -4,6 +4,7 @@ import { join } from 'node:path';
 import { test } from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
 
+import { Latch } from '@zukhruf/async';
 import { TemporaryFiles } from '@zukhruf/fs';
 import { Postgres } from '@zukhruf/testing/postgres';
 import postgres from 'postgres';
@@ -277,6 +278,69 @@ test('a restart goes on from each saved cursor, so a key that stopped and matche
 
   assert.equal(failures, 0);
   assert.deepEqual(await shown.read(), ['b: hello again']);
+});
+
+// An automation whose first act waits until the test lets it go, so a second
+// run can claim the automations while the first run acts.
+class Holds extends Automation<{ key: string }> {
+  readonly acting = new Latch();
+  readonly release = new Latch();
+  #acts = 0;
+
+  async evaluate(before: Reading<postgres.Sql>, after: Reading<postgres.Sql>) {
+    return (await appeared(before, after, 'holds')).map(({ key }) => ({
+      key,
+    }));
+  }
+
+  async act({ key }: { key: string }): Promise<string> {
+    this.#acts += 1;
+    if (this.#acts === 1) {
+      this.acting.open();
+      await this.release.wait();
+    }
+    return `${key}: held`;
+  }
+}
+
+test('a run whose automations a newer run claimed stops at its next commit, so the automations after it do not act twice', async () => {
+  await using database = await postgresql.database();
+  await using clients = new AsyncDisposableStack();
+  const cursors = client(database.connectionString, clients);
+  await using directory = await new TemporaryFiles().directory(
+    'proactive-test-',
+  );
+  const shown = await notifications(directory.path);
+  const { load, port } = warehouse(database.connectionString);
+  const holds = new Holds();
+  const host = () => {
+    const automations = new Automations({
+      warehouse: port,
+      cursors,
+      osascript: shown.executable,
+    });
+    automations.add('holds', holds);
+    automations.add('says', new Says());
+    return automations;
+  };
+  await load({ key: 'old', kind: 'quiet' });
+  await host().run(new AbortController().signal);
+  await load(
+    { key: 'a', kind: 'holds' },
+    { key: 'b', kind: 'says', text: 'hello' },
+  );
+
+  const older = host().run(new AbortController().signal);
+  await holds.acting.wait();
+  const newer = await host().run(new AbortController().signal);
+  holds.release.open();
+
+  assert.equal(await older, 0);
+  assert.equal(newer, 0);
+  assert.deepEqual(
+    (await shown.read()).filter((line) => line === 'b: hello'),
+    ['b: hello'],
+  );
 });
 
 test('an automation whose cursor is older than the retention starts again from now, and the run counts it', async () => {
