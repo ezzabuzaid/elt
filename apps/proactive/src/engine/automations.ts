@@ -1,6 +1,17 @@
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 
+import {
+  CheckpointFencedError,
+  ConsumerGroup,
+  type Format,
+  type PartitionContext,
+} from '@zukhruf/checkpoint';
+import {
+  PostgresCheckpointStore,
+  type PostgresSession,
+  type PostgresWrite,
+} from '@zukhruf/checkpoint/postgres';
 import type postgres from 'postgres';
 
 import { Eca, type Rule, type Warehouse } from '@eltjs/eca';
@@ -9,14 +20,31 @@ import type { Automation } from './automation.ts';
 
 type Command = (signal: AbortSignal) => Promise<string>;
 
-// An automation as an eca rule, named for its saved cursor.
+// An automation as an eca rule, named for its checkpoint.
 type Named = Rule<postgres.Sql, Command> & { readonly name: string };
+
+// An automation of one run, with the partition that the run claimed for it.
+type Claimed = Named & {
+  readonly context: PartitionContext<string, PostgresWrite>;
+};
+
+// The cursor of an eca rule is opaque text.
+const cursorFormat: Format<string> = {
+  version: 1,
+  encode: (cursor) => cursor,
+  decode: (version, json) => {
+    if (version !== 1 || typeof json !== 'string')
+      throw new TypeError(`A cursor of version ${version} is not a cursor`);
+    return json;
+  },
+};
 
 // Runs the automations over one warehouse. Each automation is an eca
 // condition, and its rule gives each match with the automation's act bound
 // to it, so a match is a command the loop runs, and eca stays unaware of
-// actions. The cursor of each automation is kept in proactive.cursors, by the
-// name it was added with, so a restart goes on where the last run stopped.
+// actions. The cursor of each automation is the position of its checkpoint
+// in the schema proactive, by the name it was added with, so a restart goes
+// on where the last run stopped.
 export class Automations {
   readonly #eca: Eca<postgres.Sql, Command>;
   readonly #cursors: postgres.Sql;
@@ -29,7 +57,7 @@ export class Automations {
     osascript = '/usr/bin/osascript',
   }: {
     warehouse: Warehouse<postgres.Sql>;
-    // A session that may write the cursors' table.
+    // A session that may create the schema proactive and write in it.
     cursors: postgres.Sql;
     osascript?: string;
   }) {
@@ -58,37 +86,44 @@ export class Automations {
   // automation that fails, in its condition or its action, is told on stderr
   // and counted; the others still act. A cursor the warehouse no longer
   // reads starts again from now, and is counted too, so a gap is never
-  // silent. Each cursor is saved after its actions, so a run that stops
-  // between them acts again rather than not at all. Resolves to the number
-  // of failures.
+  // silent. Each cursor is committed after its actions, so a run that stops
+  // between them acts again rather than not at all. A newer run claims each
+  // automation from this one; this run then stops at its next commit.
+  // Resolves to the number of failures.
   async run(signal: AbortSignal): Promise<number> {
     await this.#cursors`CREATE SCHEMA IF NOT EXISTS proactive`;
-    await this
-      .#cursors`CREATE TABLE IF NOT EXISTS proactive.cursors (automation text PRIMARY KEY, cursor text NOT NULL)`;
-    const saved = new Map(
-      (
-        await this.#cursors<
-          { automation: string; cursor: string }[]
-        >`SELECT automation, cursor FROM proactive.cursors`
-      ).map(({ automation, cursor }) => [automation, cursor]),
+    const group = new ConsumerGroup(
+      'proactive',
+      await PostgresCheckpointStore.open({
+        session: sessionOf(this.#cursors),
+        schema: 'proactive',
+        signal,
+      }),
     );
-    const rules: { rule: Named; cursor: string }[] = [];
-    for (const rule of this.#rules.values()) {
-      const cursor = saved.get(rule.name);
-      if (cursor === undefined)
-        await this.#save(rule.name, await this.#eca.start());
-      else rules.push({ rule, cursor });
+    const rules: { rule: Claimed; cursor: string }[] = [];
+    for (const named of this.#rules.values()) {
+      const context = await group.claim(
+        { stream: named.name, partition: '0' },
+        cursorFormat,
+        { signal },
+      );
+      const cursor = context.checkpoint?.position;
+      if (cursor === undefined) {
+        if (!(await committed(context, await this.#eca.start(), signal)))
+          return 0;
+      } else rules.push({ rule: { ...named, context }, cursor });
     }
     let failures = 0;
     for await (const outcome of this.#eca.evaluate(rules)) {
       if (signal.aborted) break;
-      const { name } = outcome.rule;
+      const { name, context } = outcome.rule;
       if ('expired' in outcome) {
         failures += 1;
         process.stderr.write(
           `The automation ${name} starts again from now: ${outcome.expired}\n`,
         );
-        await this.#save(name, await this.#eca.start());
+        if (!(await committed(context, await this.#eca.start(), signal)))
+          return failures;
         continue;
       }
       if ('error' in outcome) {
@@ -115,14 +150,79 @@ export class Automations {
             `The automation ${name} failed: ${String(error)}\n`,
           );
         }
-      await this.#save(name, outcome.cursor);
+      if (!(await committed(context, outcome.cursor, signal))) return failures;
     }
     return failures;
   }
+}
 
-  async #save(name: string, cursor: string): Promise<void> {
-    await this.#cursors`
-      INSERT INTO proactive.cursors (automation, cursor) VALUES (${name}, ${cursor})
-      ON CONFLICT (automation) DO UPDATE SET cursor = excluded.cursor`;
+// Whether the cursor was committed; false when a newer run claimed the
+// automation, which then owns it.
+async function committed(
+  context: PartitionContext<string, PostgresWrite>,
+  cursor: string,
+  signal: AbortSignal,
+): Promise<boolean> {
+  try {
+    await context.commit(cursor, { signal });
+    return true;
+  } catch (error) {
+    if (error instanceof CheckpointFencedError) return false;
+    throw error;
   }
+}
+
+// The session of the checkpoint store over postgres.js.
+function sessionOf(sql: postgres.Sql): PostgresSession {
+  return {
+    query: (text, parameters, options) =>
+      queried(sql, text, parameters, options?.signal),
+    transaction: async (work) => {
+      await sql.begin(async (transaction) => {
+        const inner: PostgresSession = {
+          query: (text, parameters, options) =>
+            queried(transaction, text, parameters, options?.signal),
+          transaction: (nested) => nested(inner),
+        };
+        await work(inner);
+      });
+    },
+  };
+}
+
+async function queried(
+  sql: postgres.Sql | postgres.TransactionSql,
+  text: string,
+  parameters: readonly unknown[],
+  signal: AbortSignal | undefined,
+): Promise<readonly Record<string, unknown>[]> {
+  const pending = sql.unsafe(
+    text,
+    parameters.map((value) => parameter(sql, value)),
+  );
+  const cancel = () => pending.cancel();
+  signal?.addEventListener('abort', cancel, { once: true });
+  try {
+    return await pending;
+  } finally {
+    signal?.removeEventListener('abort', cancel);
+  }
+}
+
+// The store sends text, numbers, bigints, booleans and null. The types of
+// postgres.js leave bigint out, so a bigint goes as a typed int8 (oid 20),
+// the type postgres.js gives one at run time.
+function parameter(
+  sql: postgres.Sql | postgres.TransactionSql,
+  value: unknown,
+): postgres.ParameterOrJSON<never> {
+  if (typeof value === 'bigint') return sql.typed(value, 20);
+  if (
+    value === null ||
+    typeof value === 'string' ||
+    typeof value === 'number' ||
+    typeof value === 'boolean'
+  )
+    return value;
+  throw new TypeError(`The checkpoint store sent a ${typeof value} parameter`);
 }
