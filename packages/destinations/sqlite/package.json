@@ -37,6 +37,7 @@
   },
   "dependencies": {
     "@eltjs/elt": "^0.12.0",
+    "@zukhruf/checkpoint": "^0.8.208",
     "@zukhruf/mutex": "^0.8.208",
     "@zukhruf/sqlite-drift": "^0.8.208",
     "@zukhruf/sqlite-open": "^0.8.208",
