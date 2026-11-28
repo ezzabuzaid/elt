@@ -1,8 +1,9 @@
 import assert from 'node:assert/strict';
-import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { join } from 'node:path';
 import { test } from 'node:test';
+
+import { Command } from '@zukhruf/process';
 
 import {
   BrowserSession,
@@ -214,27 +215,26 @@ test('a read while the browser commits its cookies waits for the commit instead 
   );
   // Another process takes the database's exclusive lock, as the browser does
   // while it commits, and commits a second later.
-  const browser = spawn(process.execPath, [
-    '-e',
-    `const { DatabaseSync } = require('node:sqlite');
+  await using _browser = await new Command(
+    process.execPath,
+    [
+      '-e',
+      `const { DatabaseSync } = require('node:sqlite');
      const db = new DatabaseSync(process.argv[1]);
      db.exec('BEGIN EXCLUSIVE');
-     process.stdout.write('locked');
+     process.stdout.write('locked\\n');
      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 1000);
      db.exec('COMMIT');`,
-    store,
-  ]);
-  try {
-    await new Promise((resolve) => browser.stdout.once('data', resolve));
+      store,
+    ],
+    { env: process.env, clock: globalThis },
+  ).start({ ready: { line: 'locked' } });
 
-    const session = await BrowserSession.newest(
-      'https://www.instagram.com/',
-      'sessionid',
-      { home: mac.path, now },
-    );
+  const session = await BrowserSession.newest(
+    'https://www.instagram.com/',
+    'sessionid',
+    { home: mac.path, now },
+  );
 
-    assert.equal(session.cookies.get('sessionid'), 's');
-  } finally {
-    browser.kill();
-  }
+  assert.equal(session.cookies.get('sessionid'), 's');
 });

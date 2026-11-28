@@ -1,6 +1,4 @@
 import assert from 'node:assert/strict';
-import { spawn, spawnSync } from 'node:child_process';
-import { once } from 'node:events';
 import { chmodSync, mkdirSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
@@ -8,6 +6,7 @@ import { pathToFileURL } from 'node:url';
 
 import { createClock } from '@sinonjs/fake-timers';
 import { TemporaryFiles } from '@zukhruf/fs';
+import { Command } from '@zukhruf/process';
 import { HttpServer } from '@zukhruf/testing/http';
 
 import {
@@ -60,13 +59,13 @@ abstract class LiveSource<
 }
 
 // The sqlite3 shell agents read with, which refuses writes.
-function shell(database: string, sql: string) {
-  const { stdout, stderr } = spawnSync(
+async function shell(database: string, sql: string, signal: AbortSignal) {
+  const { stdout, stderr } = await new Command(
     '/usr/bin/sqlite3',
     ['-readonly', '-json', database, sql],
-    { encoding: 'utf8' },
-  );
-  return { rows: JSON.parse(stdout || '[]'), stderr };
+    { env: process.env, clock: globalThis },
+  ).run({ signal });
+  return { rows: JSON.parse(stdout), stderr };
 }
 
 test('a pass and each of its streams read running while it runs and cancelled once it is stopped', async () => {
@@ -158,7 +157,7 @@ test('a pass and each of its streams read running while it runs and cancelled on
   );
 });
 
-test('a pass killed in the middle of a commit leaves a file that the sqlite3 shell and readPassStatus read at once, with only the committed rows', async () => {
+test('a pass killed in the middle of a commit leaves a file that the sqlite3 shell and readPassStatus read at once, with only the committed rows', async (t) => {
   await using scratch = await new TemporaryFiles().directory('elt-passes-');
   class Notes extends LiveSource {
     override coverage() {
@@ -199,7 +198,7 @@ test('a pass killed in the middle of a commit leaves a file that the sqlite3 she
   }).run();
   // The connection of a load dies inside its commit, after SQLite spilled
   // the change to the write-ahead log.
-  const killed = spawnSync(
+  const killed = await new Command(
     process.execPath,
     [
       '--input-type=module',
@@ -213,15 +212,18 @@ test('a pass killed in the middle of a commit leaves a file that the sqlite3 she
     {
       cwd: import.meta.dirname,
       env: { ...process.env, DATABASE: destination.path },
-      encoding: 'utf8',
+      clock: globalThis,
     },
-  );
+  ).run({ signal: t.signal });
   assert.equal(killed.signal, 'SIGKILL', killed.stderr);
 
-  assert.deepEqual(shell(destination.path, 'SELECT id FROM notes'), {
-    rows: [{ id: 'kept' }],
-    stderr: '',
-  });
+  assert.deepEqual(
+    await shell(destination.path, 'SELECT id FROM notes', t.signal),
+    {
+      rows: [{ id: 'kept' }],
+      stderr: '',
+    },
+  );
   assert.equal(readPassStatus(destination.path).pass?.state, 'succeeded');
   // The killed connection had spilled its change, which the reads skipped.
   assert.ok(statSync(`${destination.path}-wal`).size > 0);
@@ -236,7 +238,7 @@ test('readPassStatus of a path with no file reads no pass and no streams', async
   });
 });
 
-test("a pass that did not load says whether its failures are the user's to fix, as the source classifies them", async () => {
+test("a pass that did not load says whether its failures are the user's to fix, as the source classifies them", async (t) => {
   await using scratch = await new TemporaryFiles().directory('elt-passes-');
   // What an SDK throws when macOS denies its store.
   class StoreDeniedError extends Error {}
@@ -303,9 +305,12 @@ test("a pass that did not load says whether its failures are the user's to fix, 
     broken: new Error('The store is corrupt.'),
   };
   const both = await pass();
-  const coverage = shell(
-    destination.path,
-    "SELECT stream, json_extract(value, '$.failure_type') AS failure_type FROM extraction_coverage, json_each(failures) WHERE attempt_id = (SELECT latest_attempt_id FROM sync_status) ORDER BY stream",
+  const coverage = (
+    await shell(
+      destination.path,
+      "SELECT stream, json_extract(value, '$.failure_type') AS failure_type FROM extraction_coverage, json_each(failures) WHERE attempt_id = (SELECT latest_attempt_id FROM sync_status) ORDER BY stream",
+      t.signal,
+    )
   ).rows;
   source.failures = { broken: new Error('The store is corrupt.') };
   const systemOnly = await pass();
@@ -332,9 +337,12 @@ test("a pass that did not load says whether its failures are the user's to fix, 
   );
   assert.deepEqual([loaded?.state, loaded?.failureType], ['succeeded', null]);
   assert.deepEqual(
-    shell(
-      destination.path,
-      'SELECT status, failure_type FROM sync_attempts ORDER BY attempt_id',
+    (
+      await shell(
+        destination.path,
+        'SELECT status, failure_type FROM sync_attempts ORDER BY attempt_id',
+        t.signal,
+      )
     ).rows,
     [
       { status: 'failed', failure_type: 'config' },
@@ -415,7 +423,7 @@ test('each stream reads with the error of its latest attempt, which a later atte
   ]);
 });
 
-test('each recorded failure keeps the causes its error chains, such as why a connection failed', async () => {
+test('each recorded failure keeps the causes its error chains, such as why a connection failed', async (t) => {
   await using scratch = await new TemporaryFiles().directory('elt-passes-');
   // A real fetch to a port nobody listens on: undici's "fetch failed",
   // whose cause says the connection was refused.
@@ -470,9 +478,12 @@ test('each recorded failure keeps the causes its error chains, such as why a con
   });
   const failures = async () => {
     await assert.rejects(pipeline.run(), PipelineError);
-    return shell(
-      destination.path,
-      "SELECT json_extract(value, '$.error') AS error, json_extract(value, '$.stacktrace') AS stacktrace FROM extraction_coverage, json_each(failures) WHERE attempt_id = (SELECT latest_attempt_id FROM sync_status)",
+    return (
+      await shell(
+        destination.path,
+        "SELECT json_extract(value, '$.error') AS error, json_extract(value, '$.stacktrace') AS stacktrace FROM extraction_coverage, json_each(failures) WHERE attempt_id = (SELECT latest_attempt_id FROM sync_status)",
+        t.signal,
+      )
     ).rows;
   };
 
@@ -539,18 +550,17 @@ test('a pass a killed process left running stays running, until a history that i
       history: new SQLiteSyncHistory(),
     }).run();
   `;
-  const killed = spawn(process.execPath, ['--input-type=module', '-e', pass], {
-    cwd: import.meta.dirname,
-    env: { ...process.env, DATABASE: path },
-    stdio: ['ignore', 'pipe', 'inherit'],
-  });
-  const exited = once(killed, 'exit');
-  await Promise.race([
-    once(killed.stdout, 'data'),
-    exited.then(() => assert.fail('the process ended before its pass read')),
-  ]);
-  killed.kill('SIGKILL');
-  await exited;
+  const killed = await new Command(
+    process.execPath,
+    ['--input-type=module', '-e', pass],
+    {
+      cwd: import.meta.dirname,
+      env: { ...process.env, DATABASE: path },
+      clock: globalThis,
+    },
+  ).start({ stdin: 'ignore', stderr: 'inherit', ready: { line: 'reading' } });
+  killed.signal('SIGKILL');
+  await killed.ended;
   const source = new Finishing();
   const destination = new SQLiteDestination({ path });
   const connection = new Connection({
@@ -625,7 +635,7 @@ class Finishing extends LiveSource {
   }
 }
 
-test('a sync history dates each pass on the clock of its pipeline, not on the clock of the database', async () => {
+test('a sync history dates each pass on the clock of its pipeline, not on the clock of the database', async (t) => {
   await using scratch = await new TemporaryFiles().directory('elt-passes-');
   const clock = createClock(Date.parse('2001-02-03T04:05:06.000Z'));
   // Each read takes two seconds of the pipeline's clock.
@@ -645,10 +655,13 @@ test('a sync history dates each pass on the clock of its pipeline, not on the cl
     destination,
     steps: [new Copy(source.notes, destination.table('notes'))],
   });
-  const attempts = () =>
-    shell(
-      destination.path,
-      'SELECT connector, started_at, completed_at, status FROM sync_attempts ORDER BY attempt_id',
+  const attempts = async () =>
+    (
+      await shell(
+        destination.path,
+        'SELECT connector, started_at, completed_at, status FROM sync_attempts ORDER BY attempt_id',
+        t.signal,
+      )
     ).rows;
 
   await new Pipeline({
@@ -698,7 +711,7 @@ test('a sync history dates each pass on the clock of its pipeline, not on the cl
     TypeError,
   );
 
-  assert.deepEqual(attempts(), [
+  assert.deepEqual(await attempts(), [
     {
       connector: 'notes',
       started_at: '2001-02-03T04:05:06.000Z',
@@ -726,7 +739,7 @@ test('a sync history dates each pass on the clock of its pipeline, not on the cl
   ]);
 });
 
-test('a file that several connections load reads as one pass, which is only as good as its worst connection', async () => {
+test('a file that several connections load reads as one pass, which is only as good as its worst connection', async (t) => {
   await using scratch = await new TemporaryFiles().directory('elt-passes-');
   // A source that loads one record, as current as its upstream says, and
   // fails or waits as the test tells it to.
@@ -802,15 +815,18 @@ test('a file that several connections load reads as one pass, which is only as g
     });
     return readPassStatus(destination.path).pass;
   };
-  const attempts = () =>
-    shell(
-      destination.path,
-      'SELECT connector, started_at, completed_at, last_successful_sync_at FROM sync_status ORDER BY connector',
+  const attempts = async () =>
+    (
+      await shell(
+        destination.path,
+        'SELECT connector, started_at, completed_at, last_successful_sync_at FROM sync_status ORDER BY connector',
+        t.signal,
+      )
     ).rows;
 
   tasks.failing = new StoreDeniedError('Tasks are behind Full Disk Access.');
   const denied = await pass();
-  const deniedRows = attempts();
+  const deniedRows = await attempts();
   tasks.failing = new Error('The tasks store is corrupt.');
   notes.failing = new Error('The notes store is corrupt.');
   const broken = await pass();
@@ -824,7 +840,7 @@ test('a file that several connections load reads as one pass, which is only as g
   notes.upstream = new Date('2026-10-02T00:00:00.000Z');
   tasks.upstream = new Date('2026-10-01T00:00:00.000Z');
   const loaded = await pass();
-  const loadedRows = attempts();
+  const loadedRows = await attempts();
   const reading = Promise.withResolvers<void>();
   const waiting = Promise.withResolvers<void>();
   tasks.afterRead = () => {
@@ -909,7 +925,7 @@ test('a file that several connections load reads as one pass, which is only as g
   assert.match(stopped?.error ?? '', /stopped by the test/);
 });
 
-test('a connection that copies one stream twice is recorded as a failed pass and published as one, with the reason that its validation gave', async () => {
+test('a connection that copies one stream twice is recorded as a failed pass and published as one, with the reason that its validation gave', async (t) => {
   await using scratch = await new TemporaryFiles().directory('elt-passes-');
   class Notes extends LiveSource {
     override coverage() {
@@ -989,9 +1005,12 @@ test('a connection that copies one stream twice is recorded as a failed pass and
   assert.deepEqual([pass?.state, pass?.error], ['failed', why]);
   // The failed attempt covers its stream once, through the first copy of it.
   assert.deepEqual(
-    shell(
-      destination.path,
-      'SELECT stream, target_table, status FROM extraction_coverage WHERE attempt_id = (SELECT latest_attempt_id FROM sync_status)',
+    (
+      await shell(
+        destination.path,
+        'SELECT stream, target_table, status FROM extraction_coverage WHERE attempt_id = (SELECT latest_attempt_id FROM sync_status)',
+        t.signal,
+      )
     ).rows,
     [{ stream: 'notes', target_table: 'notes', status: 'failed' }],
   );
@@ -1245,7 +1264,7 @@ test('a load whose checkpoints fail for another reason, such as a copy that anot
   }
 });
 
-test('a load that a SQLite file refuses for another reason, such as a table that another source writes, has the failure type system in the sync history of the file', async () => {
+test('a load that a SQLite file refuses for another reason, such as a table that another source writes, has the failure type system in the sync history of the file', async (t) => {
   await using scratch = await new TemporaryFiles().directory('elt-passes-');
   const destination = new SQLiteDestination({
     path: join(scratch.path, 'data.sqlite'),
@@ -1268,9 +1287,12 @@ test('a load that a SQLite file refuses for another reason, such as a table that
   await assert.rejects(run(new Recording('second')), PipelineError);
 
   assert.deepEqual(
-    shell(
-      destination.path,
-      'SELECT connector, status, failure_type FROM sync_attempts ORDER BY attempt_id',
+    (
+      await shell(
+        destination.path,
+        'SELECT connector, status, failure_type FROM sync_attempts ORDER BY attempt_id',
+        t.signal,
+      )
     ).rows,
     [
       { connector: 'first', status: 'succeeded', failure_type: null },

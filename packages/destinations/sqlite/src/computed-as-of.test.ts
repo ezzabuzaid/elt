@@ -1,12 +1,11 @@
 import assert from 'node:assert/strict';
-import { spawn } from 'node:child_process';
-import { once } from 'node:events';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { pathToFileURL } from 'node:url';
 
 import { Latch } from '@zukhruf/async';
 import { TemporaryFiles } from '@zukhruf/fs';
+import { Command } from '@zukhruf/process';
 
 import {
   Connection,
@@ -360,22 +359,17 @@ test('a refresh that a killed process left open hides every later position, unti
       derived: [new ComputedDataset({ into: destination, name: 'loud_notes', description: 'Each note in capitals.', from: [target], compute: new Shout() })],
     }).run();
   `;
-  const killed = spawn(
+  const killed = await new Command(
     process.execPath,
     ['--input-type=module', '-e', killedRun],
     {
       cwd: import.meta.dirname,
       env: { ...process.env, DATABASE: path },
-      stdio: ['ignore', 'pipe', 'inherit'],
+      clock: globalThis,
     },
-  );
-  const exited = once(killed, 'exit');
-  await Promise.race([
-    once(killed.stdout, 'data'),
-    exited.then(() => assert.fail('the process ended before its commit')),
-  ]);
-  killed.kill('SIGKILL');
-  await exited;
+  ).start({ stdin: 'ignore', stderr: 'inherit', ready: { line: 'committed' } });
+  killed.signal('SIGKILL');
+  await killed.ended;
   const { host, destination, pipeline } = shouted(scratch.path);
   const [a] = committed(destination);
   const left = walkable(destination);

@@ -217,6 +217,7 @@ async function transcribe(
           import.meta.resolve('@eltjs/transcription-local/transcribe-local'),
         ),
         model.configuration,
+        { env: process.env },
       ),
   });
   await using engines = new Pool({ kind, store, clock: globalThis });

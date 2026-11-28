@@ -1,10 +1,10 @@
 import assert from 'node:assert/strict';
-import { spawnSync } from 'node:child_process';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { pathToFileURL } from 'node:url';
 
 import { TemporaryFiles } from '@zukhruf/fs';
+import { Command } from '@zukhruf/process';
 
 import { storedRows } from './testing/stored-rows.ts';
 
@@ -80,7 +80,7 @@ const passes = `
   await pipeline.run();
 `;
 
-function runPasses(
+async function runPasses(
   out: string,
   {
     streams,
@@ -95,8 +95,9 @@ function runPasses(
     syncMode?: 'incremental' | 'full_refresh';
     grouped?: boolean;
   },
+  signal: AbortSignal,
 ) {
-  const run = spawnSync(
+  const run = await new Command(
     process.execPath,
     [`--max-old-space-size=${heapMb}`, '--input-type=module', '-e', passes],
     {
@@ -111,15 +112,14 @@ function runPasses(
         SYNC_MODE: syncMode,
         GROUPED: grouped ? '1' : '0',
       },
-      encoding: 'utf8',
-      timeout: 180_000,
+      clock: globalThis,
     },
-  );
+  ).run({ signal });
   // V8 names a heap limit it reached in the first lines it writes.
   assert.equal(
-    run.status,
+    run.exitCode,
     0,
-    `${run.signal ?? ''} ${run.error?.message ?? ''}\n${run.stderr.slice(0, 1000)}`,
+    `${run.signal ?? ''}\n${run.stderr.slice(0, 1000)}`,
   );
   return storedRows(
     join(out, 'data.sqlite'),
@@ -127,7 +127,7 @@ function runPasses(
   );
 }
 
-test('a snapshot pass holds its saved state once, so a large snapshot diffs in a heap little larger than the diff needs', async () => {
+test('a snapshot pass holds its saved state once, so a large snapshot diffs in a heap little larger than the diff needs', async (t) => {
   await using directory = await new TemporaryFiles().directory(
     'elt-snapshot-memory-',
   );
@@ -135,18 +135,22 @@ test('a snapshot pass holds its saved state once, so a large snapshot diffs in a
   // 200,000 keys save about 38 MB of state, and comparing a scan with it
   // takes the differential itself about 110 MB. A pass that copies the
   // state, or keeps one it no longer needs, runs out of the cap.
-  const loaded = runPasses(directory.path, {
-    streams: 1,
-    keys: 200_000,
-    heapMb: 160,
-  });
+  const loaded = await runPasses(
+    directory.path,
+    {
+      streams: 1,
+      keys: 200_000,
+      heapMb: 160,
+    },
+    t.signal,
+  );
 
   assert.deepEqual(loaded, [
     { stream: 'parameters0', status: 'succeeded', written_count: 1 },
   ]);
 });
 
-test('a pass holds only the saved state of the stream it reads, so many large snapshots diff in a heap that one fits', async () => {
+test('a pass holds only the saved state of the stream it reads, so many large snapshots diff in a heap that one fits', async (t) => {
   await using directory = await new TemporaryFiles().directory(
     'elt-snapshot-memory-',
   );
@@ -154,11 +158,15 @@ test('a pass holds only the saved state of the stream it reads, so many large sn
   // Each stream's 100,000 keys save about 19 MB of state; a pass that diffs
   // them one at a time needs about 80 MB, and one that holds all eight
   // states at once needs over 128 MB.
-  const loaded = runPasses(directory.path, {
-    streams: 8,
-    keys: 100_000,
-    heapMb: 100,
-  });
+  const loaded = await runPasses(
+    directory.path,
+    {
+      streams: 8,
+      keys: 100_000,
+      heapMb: 100,
+    },
+    t.signal,
+  );
 
   assert.deepEqual(
     loaded,
@@ -170,7 +178,7 @@ test('a pass holds only the saved state of the stream it reads, so many large sn
   );
 });
 
-test('a full refresh holds no snapshot, so it loads a scan in a heap far smaller than a diff of it needs', async () => {
+test('a full refresh holds no snapshot, so it loads a scan in a heap far smaller than a diff of it needs', async (t) => {
   await using directory = await new TemporaryFiles().directory(
     'elt-snapshot-memory-',
   );
@@ -178,30 +186,38 @@ test('a full refresh holds no snapshot, so it loads a scan in a heap far smaller
   // A full refresh yields each record as the scan does: 400,000 of them load
   // in about 8 MB. Holding the scan takes over 64 MB, and diffing it with
   // the empty snapshot of a full refresh over 96 MB.
-  const loaded = runPasses(directory.path, {
-    streams: 1,
-    keys: 400_000,
-    heapMb: 24,
-    syncMode: 'full_refresh',
-  });
+  const loaded = await runPasses(
+    directory.path,
+    {
+      streams: 1,
+      keys: 400_000,
+      heapMb: 24,
+      syncMode: 'full_refresh',
+    },
+    t.signal,
+  );
 
   assert.deepEqual(loaded, [
     { stream: 'parameters0', status: 'succeeded', written_count: 400_000 },
   ]);
 });
 
-test('a grouped full refresh reads its groups one record at a time, in the same small heap', async () => {
+test('a grouped full refresh reads its groups one record at a time, in the same small heap', async (t) => {
   await using directory = await new TemporaryFiles().directory(
     'elt-snapshot-memory-',
   );
 
-  const loaded = runPasses(directory.path, {
-    streams: 1,
-    keys: 400_000,
-    heapMb: 24,
-    syncMode: 'full_refresh',
-    grouped: true,
-  });
+  const loaded = await runPasses(
+    directory.path,
+    {
+      streams: 1,
+      keys: 400_000,
+      heapMb: 24,
+      syncMode: 'full_refresh',
+      grouped: true,
+    },
+    t.signal,
+  );
 
   assert.deepEqual(loaded, [
     { stream: 'parameters0', status: 'succeeded', written_count: 400_000 },

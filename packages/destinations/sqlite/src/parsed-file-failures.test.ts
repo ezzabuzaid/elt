@@ -1,10 +1,10 @@
 import assert from 'node:assert/strict';
-import { spawnSync } from 'node:child_process';
 import { readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { test } from 'node:test';
 
 import { TemporaryFiles } from '@zukhruf/fs';
+import { Command } from '@zukhruf/process';
 import { waitFor } from '@zukhruf/testing/async';
 
 import {
@@ -129,13 +129,13 @@ async function parsedImport(
         }),
       ],
     }),
-    read: (sql: string) => {
-      const { stdout } = spawnSync(
+    read: async (sql: string, signal: AbortSignal) => {
+      const { stdout } = await new Command(
         '/usr/bin/sqlite3',
         ['-readonly', '-json', destination.path, sql],
-        { encoding: 'utf8' },
-      );
-      return JSON.parse(stdout || '[]');
+        { env: process.env, clock: globalThis },
+      ).run({ signal });
+      return JSON.parse(stdout);
     },
   };
 }
@@ -161,16 +161,17 @@ test('under a watch, a file whose parse escalates a failure ends the watch with 
   // A watch that holds the failure watches on, to load the copy again
   // later: once a pass ended, the test stops it.
   const held = new AbortController();
+  const holdingLimit = AbortSignal.any([t.signal, held.signal]);
   const holding = waitFor(
-    () => {
+    async () => {
       assert.ok(
-        imported
-          .read(copies)
-          .some(({ attempt }: { attempt: string }) => attempt !== 'running'),
+        (await imported.read(copies, holdingLimit)).some(
+          ({ attempt }: { attempt: string }) => attempt !== 'running',
+        ),
         'no pass ended',
       );
     },
-    { signal: AbortSignal.any([t.signal, held.signal]), interval: 10 },
+    { signal: holdingLimit, interval: 10 },
   ).then(() => controller.abort());
 
   let error;
@@ -185,12 +186,12 @@ test('under a watch, a file whose parse escalates a failure ends the watch with 
   }
 
   assert.equal(error, escalated);
-  assert.deepEqual(imported.read(copies), [
+  assert.deepEqual(await imported.read(copies, t.signal), [
     { attempt: 'cancelled', failure_type: null, copy: 'cancelled' },
   ]);
 });
 
-test('a run whose parse of a file escalates a failure rejects with that failure, and the sync history records no failed copy', async () => {
+test('a run whose parse of a file escalates a failure rejects with that failure, and the sync history records no failed copy', async (t) => {
   await using scratch = await new TemporaryFiles().directory('elt-parsed-');
   const escalated = new EscalatedFailure(new Error('a newer host runs'));
   const imported = await parsedImport(
@@ -205,12 +206,12 @@ test('a run whose parse of a file escalates a failure rejects with that failure,
   );
 
   assert.equal(error, escalated);
-  assert.deepEqual(imported.read(copies), [
+  assert.deepEqual(await imported.read(copies, t.signal), [
     { attempt: 'cancelled', failure_type: null, copy: 'cancelled' },
   ]);
 });
 
-test('a run whose parse of a file fails with an error that is not escalated records the copy failed with why, and rejects with a PipelineError', async () => {
+test('a run whose parse of a file fails with an error that is not escalated records the copy failed with why, and rejects with a PipelineError', async (t) => {
   await using scratch = await new TemporaryFiles().directory('elt-parsed-');
   const imported = await parsedImport(
     scratch.path,
@@ -230,7 +231,7 @@ test('a run whose parse of a file fails with an error that is not escalated reco
     error.message,
     'The following copies did not load completely: documents: b.txt is damaged',
   );
-  assert.deepEqual(imported.read(copies), [
+  assert.deepEqual(await imported.read(copies, t.signal), [
     { attempt: 'failed', failure_type: 'system', copy: 'failed' },
   ]);
 });
