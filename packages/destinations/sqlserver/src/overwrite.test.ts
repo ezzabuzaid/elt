@@ -22,7 +22,6 @@ import {
 } from '@eltjs/sdk-microsoft-sql-server';
 
 import {
-  SqlServerCheckpointStore,
   SqlServerDestination,
   type SqlServerLogin,
   SqlServerSyncHistory,
@@ -148,7 +147,6 @@ function overwriting(
           name: 'notes',
           source,
           destination: warehouse,
-          checkpoints: new SqlServerCheckpointStore({ login }),
           steps: [
             new Copy(stream, warehouse.table(stream.name), {
               id: `notes:${stream.name}`,

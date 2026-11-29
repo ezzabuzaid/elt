@@ -20,11 +20,7 @@ import {
   PipelineError,
   type Source,
 } from '@eltjs/elt';
-import {
-  SQLiteCheckpointStore,
-  SQLiteDestination,
-  SQLiteSyncHistory,
-} from '@eltjs/elt-sqlite';
+import { SQLiteDestination, SQLiteSyncHistory } from '@eltjs/elt-sqlite';
 import {
   type ChromiumBrowser,
   chrome,
@@ -49,9 +45,6 @@ async function chromiumImport(source: Source, directory: string) {
     name: 'chromium',
     source,
     destination,
-    checkpoints: new SQLiteCheckpointStore({
-      path: join(directory, 'checkpoints.sqlite'),
-    }),
     steps: streams.map(
       (stream) =>
         new Copy(stream, destination.table(snake(stream.name)), {
@@ -1314,7 +1307,7 @@ test('a Chromium pass over a large History holds one visit at a time, so it load
   // resolve.
   const pass = `
     const { Connection, Copy, Pipeline } = await import('@eltjs/elt');
-    const { SQLiteCheckpointStore, SQLiteDestination, SQLiteSyncHistory } = await import('@eltjs/elt-sqlite');
+    const { SQLiteDestination, SQLiteSyncHistory } = await import('@eltjs/elt-sqlite');
     const { dia } = await import('@eltjs/sdk-chromium-browser');
     const { ChromiumSource } = await import(process.env.SOURCE);
     const source = new ChromiumSource({ browser: dia, home: process.env.HOME_FOLDER });
@@ -1326,7 +1319,6 @@ test('a Chromium pass over a large History holds one visit at a time, so it load
           name: 'chromium',
           source,
           destination,
-          checkpoints: new SQLiteCheckpointStore({ path: process.env.OUT + '/checkpoints.sqlite' }),
           steps: [new Copy(source.historyVisits, destination.table('historyVisits'), {
             id: 'historyVisits',
             syncMode: 'incremental',

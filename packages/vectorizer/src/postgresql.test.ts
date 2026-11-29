@@ -41,7 +41,6 @@ import {
 } from '@eltjs/elt';
 import {
   type Hnsw,
-  PostgresCheckpointStore,
   PostgresDestination,
   PostgresSyncHistory,
 } from '@eltjs/elt-postgresql';
@@ -135,7 +134,6 @@ function rowsPipeline<Schema extends StreamSchema>({
         name: 'rows',
         source,
         destination,
-        checkpoints: new PostgresCheckpointStore({ url }),
         steps: [
           new Copy(
             source.streams.rows,
@@ -1070,7 +1068,6 @@ test('the status view counts the files whose text the parser failed, and the nex
           name: 'notes',
           source,
           destination,
-          checkpoints: new PostgresCheckpointStore({ url }),
           steps: [new Copy(source.notes, notes)],
         }),
       ],

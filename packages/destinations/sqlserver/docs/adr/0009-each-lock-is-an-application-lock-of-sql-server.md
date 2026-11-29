@@ -1,5 +1,7 @@
 # Each lock is an application lock of SQL Server, and each copy holds a lease
 
+Superseded in part on 2026-11-28 (#6281) for the lease of a copy. No lease keeps a copy: a newer claim of its checkpoint fences the older run, and the checkpoints are on the load's connection ([ADR 0018](./0018-the-checkpoints-are-kept-on-the-connection-of-the-load.md)).
+
 Status: accepted by Ezz (2026-11-19); the lease of a copy accepted by Ezz (2026-11-25, datahub #5617).
 
 The siblings hold three kinds of lock:

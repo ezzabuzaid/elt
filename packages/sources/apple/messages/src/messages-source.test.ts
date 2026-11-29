@@ -8,6 +8,11 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
 import { createClock } from '@sinonjs/fake-timers';
+import {
+  ConsumerGroup,
+  type Format,
+  MemoryCheckpointStore,
+} from '@zukhruf/checkpoint';
 import { TemporaryFiles } from '@zukhruf/fs';
 import {
   Fixed,
@@ -22,10 +27,12 @@ import { waitFor } from '@zukhruf/testing/async';
 import {
   Connection,
   Copy,
+  type CopyConfiguration,
   LocalFiles,
   Pipeline,
   PipelineError,
   type ReadMessage,
+  type ResumedPartition,
   type Source,
   type SourceReadOptions,
   type Stream,
@@ -34,7 +41,6 @@ import {
   syncHistoryRelations,
 } from '@eltjs/elt';
 import {
-  SQLiteCheckpointStore,
   SQLiteColumns,
   SQLiteDestination,
   SQLiteSyncHistory,
@@ -46,8 +52,44 @@ import { visionKind } from '@eltjs/source-apple-macos/vision-kind';
 
 import { AppleMessagesSource } from './apple-messages-source.ts';
 
-// The saved entries of a read that resumes from no checkpoint.
-const noEntries: SourceReadOptions['entries'] = async () => new Map();
+// Reads catalog from no checkpoint: each extract of each stream starts from
+// no state, with the map states of a claim that no run commits.
+async function* readFromStart(
+  source: Source,
+  catalog: readonly CopyConfiguration[],
+  options: SourceReadOptions,
+): AsyncGenerator<ReadMessage> {
+  const group = new ConsumerGroup('test', new MemoryCheckpointStore());
+  const none: Format<null> = {
+    version: 1,
+    encode: () => null,
+    decode: () => null,
+  };
+  const resumed = new Map(
+    await Promise.all(
+      catalog.map(
+        async (configuration): Promise<[string, ResumedPartition[]]> => [
+          configuration.stream.name,
+          await Promise.all(
+            (configuration.stream.partitionKey === undefined
+              ? [{ scope: '0', partition: null }]
+              : source.partitionsOf(configuration)
+            ).map(async ({ scope, partition }) => ({
+              scope,
+              partition,
+              state: null,
+              states: await group.claim(
+                { stream: configuration.stream.name, partition: scope },
+                none,
+              ),
+            })),
+          ),
+        ],
+      ),
+    ),
+  );
+  yield* source.read(catalog, resumed, options);
+}
 
 // Test support shared by the Apple source packages' tests.
 
@@ -67,9 +109,6 @@ async function appleImport(source: Source, directory: string) {
     name: 'apple',
     source,
     destination,
-    checkpoints: new SQLiteCheckpointStore({
-      path: join(directory, 'checkpoints.sqlite'),
-    }),
     steps: streams.map(
       (stream) =>
         new Copy(
@@ -122,10 +161,10 @@ async function appleImport(source: Source, directory: string) {
 // Each stream's records from one full-refresh read of streams.
 async function readRows(source: Source, streams: readonly Stream[]) {
   const rows = new Map<string, Record<string, unknown>[]>();
-  for await (const message of source.read(
+  for await (const message of readFromStart(
+    source,
     streams.map((stream) => configured(stream)),
-    new Map(),
-    { clock: globalThis, entries: noEntries },
+    { clock: globalThis },
   )) {
     if (message instanceof StreamStatus && message.status === 'FAILED')
       throw message.error;
@@ -162,10 +201,10 @@ const acrossStreams = async (
       )
       .sort();
   const pinned: ReadMessage[] = [];
-  for await (const message of source.read(
+  for await (const message of readFromStart(
+    source,
     [configured(first), configured(second)],
-    new Map(),
-    { clock: globalThis, entries: noEntries },
+    { clock: globalThis },
   )) {
     pinned.push(message);
     if (
@@ -176,9 +215,8 @@ const acrossStreams = async (
       write();
   }
   const later = await Array.fromAsync(
-    source.read([configured(second)], new Map(), {
+    readFromStart(source, [configured(second)], {
       clock: globalThis,
-      entries: noEntries,
     }),
   );
   return { during: values(pinned), after: values(later) };
@@ -630,9 +668,6 @@ test('Messages scope filters chat and native dates before decoding attachments a
         name: 'scope',
         source,
         destination,
-        checkpoints: new SQLiteCheckpointStore({
-          path: join(scratch.path, 'state.sqlite'),
-        }),
         steps: (await source.discover()).streams.map(
           (stream) =>
             new Copy(stream, destination.table(stream.name), {
@@ -654,8 +689,9 @@ test('Messages scope filters chat and native dates before decoding attachments a
   );
   const saved = JSON.stringify(
     messagesRows(
-      join(scratch.path, 'state.sqlite'),
-      'SELECT state FROM checkpoints',
+      join(scratch.path, 'out.sqlite'),
+      // The keys of the snapshots that the checkpoints keep.
+      `SELECT key FROM zukhruf_checkpoint_states WHERE state = 'snapshot'`,
     ),
   );
   assert.ok(saved.includes('m-plain'));
@@ -938,9 +974,6 @@ test('Messages loads edits and unsends incrementally and deletes removed message
         name: 'test',
         source,
         destination,
-        checkpoints: new SQLiteCheckpointStore({
-          path: join(scratch.path, 'state.sqlite'),
-        }),
         steps: [copy],
       }),
     ],
@@ -1039,9 +1072,8 @@ test(
 
     try {
       const opening = Array.fromAsync(
-        source.read([configured(source.messages)], new Map(), {
+        readFromStart(source, [configured(source.messages)], {
           clock: globalThis,
-          entries: noEntries,
         }),
       );
 
@@ -1068,9 +1100,8 @@ test('Messages says chat.db is not there, and does not name Full Disk Access, wh
   });
 
   const opening = Array.fromAsync(
-    source.read([configured(source.messages)], new Map(), {
+    readFromStart(source, [configured(source.messages)], {
       clock: globalThis,
-      entries: noEntries,
     }),
   );
 
@@ -1193,9 +1224,6 @@ test(
           name: 'test',
           source,
           destination,
-          checkpoints: new SQLiteCheckpointStore({
-            path: join(scratch.path, 'state.sqlite'),
-          }),
           steps: [
             new Copy(source.messages, destination.table('messages'), {
               id: 'messages',
@@ -1391,7 +1419,7 @@ test('a Messages pass over a large chat.db holds one message at a time, so it lo
   // themselves; the pass itself needs about 20 MB.
   const pass = `
     const { Connection, Copy, Pipeline } = await import('@eltjs/elt');
-    const { SQLiteCheckpointStore, SQLiteDestination, SQLiteSyncHistory } = await import('@eltjs/elt-sqlite');
+    const { SQLiteDestination, SQLiteSyncHistory } = await import('@eltjs/elt-sqlite');
     const { AppleMessagesSource } = await import(process.env.SOURCE);
     const source = new AppleMessagesSource({ path: process.env.CHAT, home: process.env.OUT, scope: { startAt: process.env.SINCE } });
     const destination = new SQLiteDestination({ path: process.env.OUT + '/data.sqlite' });
@@ -1404,7 +1432,6 @@ test('a Messages pass over a large chat.db holds one message at a time, so it lo
           name: 'messages',
           source,
           destination,
-          checkpoints: new SQLiteCheckpointStore({ path: process.env.OUT + '/checkpoints.sqlite' }),
           steps: streams.map((stream) => new Copy(stream, destination.table(stream.name), {
             id: stream.name,
             syncMode: 'incremental',
@@ -1473,9 +1500,6 @@ test('a Messages watch keeps every stream current while chat.db holds still', as
         name: 'test',
         source,
         destination,
-        checkpoints: new SQLiteCheckpointStore({
-          path: join(dir.path, 'state.sqlite'),
-        }),
         steps: streams.map(
           (stream) => new Copy(stream, destination.table(stream.name)),
         ),

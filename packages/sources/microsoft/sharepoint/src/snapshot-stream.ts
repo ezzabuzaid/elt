@@ -2,6 +2,7 @@ import { ClosedWorld } from '@zukhruf/snapshot-differential';
 
 import {
   type CopyConfiguration,
+  type PartitionStates,
   type SourceMessage,
   diffSnapshot,
 } from '@eltjs/elt';
@@ -19,10 +20,11 @@ import { SharePointStream } from './sharepoint-stream.ts';
 export abstract class SnapshotStream extends SharePointStream {
   async *extract(
     configuration: CopyConfiguration,
-    state: unknown,
+    _state: unknown,
     siteUrl: string,
     run: SharePointRun,
     signal: AbortSignal,
+    states: PartitionStates,
   ): AsyncGenerator<SourceMessage> {
     const scope = await run.scope(siteUrl, signal);
     yield* diffSnapshot(
@@ -30,7 +32,7 @@ export abstract class SnapshotStream extends SharePointStream {
       this.restricted && scope !== 'site'
         ? []
         : this.#records(siteUrl, run, signal),
-      state,
+      states,
       { policy: new ClosedWorld(), signal },
     );
   }

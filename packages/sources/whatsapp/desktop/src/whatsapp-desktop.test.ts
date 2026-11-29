@@ -8,6 +8,12 @@ import { dirname, join } from 'node:path';
 import type { DatabaseSync, SQLInputValue } from 'node:sqlite';
 import { pathToFileURL } from 'node:url';
 
+import {
+  ConsumerGroup,
+  type Format,
+  type Json,
+  MemoryCheckpointStore,
+} from '@zukhruf/checkpoint';
 import { TemporaryFiles } from '@zukhruf/fs';
 import { test } from '@zukhruf/parameterized-test';
 import { RollbackJournal, open } from '@zukhruf/sqlite-open';
@@ -19,8 +25,12 @@ import {
   type CopyResult,
   type DestinationSyncMode,
   LocalFiles,
+  type PartitionStates,
   Pipeline,
   PipelineError,
+  type ReadMessage,
+  type ResumedPartition,
+  Source,
   type SourceReadOptions,
   type StateMessage,
   type Stream,
@@ -29,7 +39,6 @@ import {
   type Target,
 } from '@eltjs/elt';
 import {
-  SQLiteCheckpointStore,
   SQLiteColumns,
   SQLiteDestination,
   SQLiteSyncHistory,
@@ -42,8 +51,44 @@ import type { ImportScope } from '@eltjs/source-apple-macos/import-scope';
 
 import { WhatsAppDesktopSource } from './whatsapp-desktop-source.ts';
 
-// The saved entries of a read that resumes from no checkpoint.
-const noEntries: SourceReadOptions['entries'] = async () => new Map();
+// Reads catalog from no checkpoint: each extract of each stream starts from
+// no state, with the map states of a claim that no run commits.
+async function* readFromStart(
+  source: Source,
+  catalog: readonly CopyConfiguration[],
+  options: SourceReadOptions,
+): AsyncGenerator<ReadMessage> {
+  const group = new ConsumerGroup('test', new MemoryCheckpointStore());
+  const none: Format<null> = {
+    version: 1,
+    encode: () => null,
+    decode: () => null,
+  };
+  const resumed = new Map(
+    await Promise.all(
+      catalog.map(
+        async (configuration): Promise<[string, ResumedPartition[]]> => [
+          configuration.stream.name,
+          await Promise.all(
+            (configuration.stream.partitionKey === undefined
+              ? [{ scope: '0', partition: null }]
+              : source.partitionsOf(configuration)
+            ).map(async ({ scope, partition }) => ({
+              scope,
+              partition,
+              state: null,
+              states: await group.claim(
+                { stream: configuration.stream.name, partition: scope },
+                none,
+              ),
+            })),
+          ),
+        ],
+      ),
+    ),
+  );
+  yield* source.read(catalog, resumed, options);
+}
 
 // Each WhatsApp store, with the tables this reader reads as WhatsApp 26.38's
 // models create them, in WAL mode as WhatsApp keeps them.
@@ -1059,9 +1104,6 @@ async function pipeline(
         name: 'test',
         source,
         destination,
-        checkpoints: new SQLiteCheckpointStore({
-          path: join(directory, 'state.sqlite'),
-        }),
         steps: streams
           .filter((stream) => only?.(stream) ?? true)
           .map(
@@ -2653,8 +2695,8 @@ test('compact message scans keep unchanged groups across reopened pipelines and 
   const groups = () =>
     Object.fromEntries(
       rows(
-        join(dir.path, 'state.sqlite'),
-        "SELECT id, json_group_object(key, json(value)) AS groups FROM checkpoint_entries WHERE space = 'diff' GROUP BY id ORDER BY id",
+        join(dir.path, 'out.sqlite'),
+        "SELECT stream ->> '$.copy' AS id, json_group_object(key ->> '$', json(value)) AS groups FROM zukhruf_checkpoint_states WHERE state = 'diff' GROUP BY id ORDER BY id",
       ).map(({ id, groups }) => [String(id), JSON.parse(String(groups))]),
     );
   const first = await open();
@@ -2989,9 +3031,9 @@ test('compact message scans keep the last checkpoint after a decode failure and 
   // The state and the entries, where the stream keeps its snapshot.
   const checkpoint = () =>
     [
-      'SELECT state FROM checkpoints',
-      'SELECT space, key, value FROM checkpoint_entries ORDER BY space, key',
-    ].map((sql) => rows(join(dir.path, 'state.sqlite'), sql));
+      `SELECT position -> '$.state' AS state FROM zukhruf_checkpoints WHERE position IS NOT NULL`,
+      `SELECT state AS space, key ->> '$' AS key, value FROM zukhruf_checkpoint_states ORDER BY space, key`,
+    ].map((sql) => rows(join(dir.path, 'out.sqlite'), sql));
   const before = checkpoint();
   const saved = table(out, 'messageReactions', 'reactionStanzaId');
   whatsapp.exec(
@@ -3694,7 +3736,7 @@ test('large WhatsApp passes stream payloads and reuse compact metadata within a 
   // Load the built source where its workspace dependencies resolve.
   const pass = `
     const { Connection, Copy, Pipeline } = await import('@eltjs/elt');
-    const { SQLiteCheckpointStore, SQLiteDestination, SQLiteSyncHistory } = await import('@eltjs/elt-sqlite');
+    const { SQLiteDestination, SQLiteSyncHistory } = await import('@eltjs/elt-sqlite');
     const { WhatsAppDesktopSource } = await import(process.env.SOURCE);
     const source = new WhatsAppDesktopSource({ container: process.env.CONTAINER });
     const destination = new SQLiteDestination({ path: process.env.OUT + '/data.sqlite' });
@@ -3707,7 +3749,6 @@ test('large WhatsApp passes stream payloads and reuse compact metadata within a 
           name: 'whatsapp',
           source,
           destination,
-          checkpoints: new SQLiteCheckpointStore({ path: process.env.OUT + '/checkpoints.sqlite' }),
           steps: streams.map((stream) => new Copy(stream, destination.table(stream.name), {
             id: stream.name,
             syncMode: 'incremental',
@@ -3755,6 +3796,46 @@ test('large WhatsApp passes stream payloads and reuse compact metadata within a 
   );
 });
 
+// Claims each stream of catalog in a memory store, as a read whose map
+// states no run committed, and what the read resumes: the state saved for
+// each stream, or none.
+async function claimed(
+  catalog: readonly CopyConfiguration[],
+  saved: ReadonlyMap<string, unknown>,
+) {
+  const group = new ConsumerGroup('test', new MemoryCheckpointStore());
+  const contexts = new Map<string, PartitionStates>();
+  const resumed = new Map<string, ResumedPartition[]>();
+  for (const { stream } of catalog) {
+    const states = await group.claim(
+      { stream: stream.name, partition: '0' },
+      { version: 1, encode: () => null, decode: () => null },
+    );
+    contexts.set(stream.name, states);
+    resumed.set(stream.name, [
+      {
+        scope: '0',
+        partition: null,
+        state: saved.get(stream.name) ?? null,
+        states,
+      },
+    ]);
+  }
+  return { contexts, resumed };
+}
+
+// The groups of a snapshot's diff map state, as a grouped stream keeps them.
+const diffGroups = (states: PartitionStates | undefined) =>
+  Array.fromAsync(
+    states
+      ?.state<Json>('diff', {
+        version: 1,
+        encode: (value) => value,
+        decode: (_version, json) => json,
+      })
+      .entries() ?? [],
+  );
+
 test('message streams reuse one completed metadata scan and refresh file availability on the next pass', async () => {
   const { dir, whatsapp } = await scratch();
   await using _ = dir;
@@ -3774,24 +3855,24 @@ test('message streams reuse one completed metadata scan and refresh file availab
       }),
   );
   const states = new Map<string, unknown>();
-  // The fingerprint of each group a STATE puts: a read with no saved
-  // entries puts every group of the scan.
-  const fingerprints = ({ entries }: StateMessage) =>
+  // The fingerprint of each group of the stream's diff map state after a
+  // STATE: a read with no committed map states puts every group of the scan.
+  const fingerprints = async (states: PartitionStates | undefined) =>
     Object.fromEntries(
-      [...(entries?.diff?.put ?? [])].map(([key, group]) => [
+      (await diffGroups(states)).map(([key, group]) => [
         key,
-        JSON.parse(JSON.stringify(group)).fingerprint,
+        Reflect.get(Object(group), 'fingerprint'),
       ]),
     );
   const first: unknown[] = [];
-  for await (const message of source.read(catalog, states, {
+  const reading = await claimed(catalog, states);
+  for await (const message of source.read(catalog, reading.resumed, {
     clock: globalThis,
-    entries: noEntries,
   })) {
     if (message instanceof StreamStatus)
       assert.notEqual(message.status, 'FAILED');
     else if ('type' in message && message.type === 'STATE') {
-      first.push(fingerprints(message));
+      first.push(await fingerprints(reading.contexts.get(message.stream)));
       states.set(message.stream, message.state);
       // SQLite stays pinned, but files can change between streams. Their saved
       // fingerprints reveal a repeated native scan without mocking the SDK.
@@ -3807,14 +3888,14 @@ test('message streams reuse one completed metadata scan and refresh file availab
   assert.equal(first.length, 4);
   for (const snapshot of first) assert.deepEqual(snapshot, first[0]);
   const next: unknown[] = [];
-  for await (const message of source.read(catalog, states, {
+  const again = await claimed(catalog, states);
+  for await (const message of source.read(catalog, again.resumed, {
     clock: globalThis,
-    entries: noEntries,
   })) {
     if (message instanceof StreamStatus)
       assert.notEqual(message.status, 'FAILED');
     else if ('type' in message && message.type === 'STATE')
-      next.push(fingerprints(message));
+      next.push(await fingerprints(again.contexts.get(message.stream)));
   }
   assert.equal(next.length, 4);
   for (const snapshot of next) assert.deepEqual(snapshot, next[0]);
@@ -3865,8 +3946,8 @@ void test.each(
       // Each stream keeps its groups as the entries of its diff space.
       const diffKeys = (id: string) =>
         rows(
-          join(dir.path, 'state.sqlite'),
-          `SELECT key FROM checkpoint_entries WHERE id = '${id}' AND space = 'diff' ORDER BY key`,
+          join(dir.path, 'out.sqlite'),
+          `SELECT key ->> '$' AS key FROM zukhruf_checkpoint_states WHERE stream ->> '$.copy' = '${id}' AND state = 'diff' ORDER BY key`,
         ).map(({ key }) => key);
       assert.deepEqual(
         {
@@ -3919,11 +4000,11 @@ test('cancelling a metadata build or replay publishes no partial checkpoint and 
     const reason = new Error('Stop the metadata pass');
     const committed: string[] = [];
     const failed: string[] = [];
-    for await (const message of source.read(catalog, new Map(), {
-      signal: controller.signal,
-      clock: globalThis,
-      entries: noEntries,
-    })) {
+    for await (const message of source.read(
+      catalog,
+      (await claimed(catalog, new Map())).resumed,
+      { signal: controller.signal, clock: globalThis },
+    )) {
       if (message instanceof StreamStatus) {
         if (message.status === 'FAILED') {
           assert.equal(message.error, reason);
@@ -3940,16 +4021,16 @@ test('cancelling a metadata build or replay publishes no partial checkpoint and 
       catalog.slice(committed.length).map(({ stream }) => stream.name),
     );
     const recovered = new Map<string, number>();
-    for await (const message of source.read(catalog, new Map(), {
+    const fresh = await claimed(catalog, new Map());
+    for await (const message of source.read(catalog, fresh.resumed, {
       clock: globalThis,
-      entries: noEntries,
     })) {
       if (message instanceof StreamStatus)
         assert.notEqual(message.status, 'FAILED');
       else if ('type' in message && message.type === 'STATE')
         recovered.set(
           message.stream,
-          [...(message.entries?.diff?.put ?? [])].length,
+          (await diffGroups(fresh.contexts.get(message.stream))).length,
         );
     }
     assert.deepEqual(
@@ -3957,10 +4038,11 @@ test('cancelling a metadata build or replay publishes no partial checkpoint and 
       catalog.map(({ stream }) => [stream.name, 8]),
     );
     // Closing the consumer early also closes the underlying SQLite iterators.
-    for await (const message of source.read(catalog, new Map(), {
-      clock: globalThis,
-      entries: noEntries,
-    })) {
+    for await (const message of source.read(
+      catalog,
+      (await claimed(catalog, new Map())).resumed,
+      { clock: globalThis },
+    )) {
       if (!(message instanceof StreamStatus) && !('type' in message)) break;
     }
     using database = open(whatsapp.path('chatStorage'));
@@ -3990,9 +4072,9 @@ void test.each(['Z_OPT', 'ZMESSAGETYPE'], (column) =>
     // The states and the entries, where the streams keep their snapshots.
     const checkpoints = () =>
       [
-        'SELECT id, state FROM checkpoints ORDER BY id',
-        'SELECT id, space, key, value FROM checkpoint_entries ORDER BY id, space, key',
-      ].map((sql) => rows(join(dir.path, 'state.sqlite'), sql));
+        `SELECT stream ->> '$.copy' AS id, position -> '$.state' AS state FROM zukhruf_checkpoints WHERE position IS NOT NULL ORDER BY id`,
+        `SELECT stream ->> '$.copy' AS id, state AS space, key ->> '$' AS key, value FROM zukhruf_checkpoint_states ORDER BY id, space, key`,
+      ].map((sql) => rows(join(dir.path, 'out.sqlite'), sql));
     const saved = checkpoints();
     const original = table(out, 'messages', 'stanzaId');
     // Fail after a valid prefix; accepting that prefix would delete later groups.

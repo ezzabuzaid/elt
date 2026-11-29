@@ -29,11 +29,7 @@ import { HttpServer } from '@zukhruf/testing/http';
 import { Sqlite } from '@zukhruf/testing/sqlite';
 
 import { Connection, Copy, Pipeline } from '@eltjs/elt';
-import {
-  SQLiteCheckpointStore,
-  SQLiteDestination,
-  SQLiteSyncHistory,
-} from '@eltjs/elt-sqlite';
+import { SQLiteDestination, SQLiteSyncHistory } from '@eltjs/elt-sqlite';
 import {
   AlwaysRevisit,
   CrawlHandedOff,
@@ -145,7 +141,6 @@ async function connection(
   source: WebSource,
   streams: readonly string[],
   database: string,
-  checkpoints: string,
 ) {
   const destination = new SQLiteDestination({ path: database });
   const catalog = await source.discover();
@@ -153,7 +148,6 @@ async function connection(
     name,
     source,
     destination,
-    checkpoints: new SQLiteCheckpointStore({ path: checkpoints }),
     steps: streams.map(
       (stream) =>
         new Copy(catalog.get(stream), destination.table(stream), {
@@ -216,9 +210,7 @@ test("each crawl's span is a child of its own pass's span when two passes run at
   await using north = await new HttpServer().start(site(['/report'], hold));
   await using south = await new HttpServer().start(site(['/report'], hold));
   await using northData = await new Sqlite().database();
-  await using northCheckpoints = await new Sqlite().database();
   await using southData = await new Sqlite().database();
-  await using southCheckpoints = await new Sqlite().database();
   const source = (origin: string, file: string) =>
     new WebSource({
       cachePath: join(cache.path, file),
@@ -233,14 +225,12 @@ test("each crawl's span is a child of its own pass's span when two passes run at
         source(north.origin, 'north.sqlite'),
         ['articles'],
         northData.path,
-        northCheckpoints.path,
       ),
       await connection(
         'south',
         source(south.origin, 'south.sqlite'),
         ['articles'],
         southData.path,
-        southCheckpoints.path,
       ),
     ],
   });
@@ -278,7 +268,6 @@ test("each request's and each extraction's span is a child of its own crawl's sp
   await using north = await new HttpServer().start(site(['/report'], hold));
   await using south = await new HttpServer().start(site(['/report'], hold));
   await using data = await new Sqlite().database();
-  await using checkpoints = await new Sqlite().database();
   const source = new WebSource({
     cachePath: join(cache.path, 'web-http.sqlite'),
     streams: [
@@ -290,13 +279,7 @@ test("each request's and each extraction's span is a child of its own crawl's sp
     clock: globalThis,
     history: new SQLiteSyncHistory(),
     connections: [
-      await connection(
-        'web',
-        source,
-        ['north', 'south'],
-        data.path,
-        checkpoints.path,
-      ),
+      await connection('web', source, ['north', 'south'], data.path),
     ],
   });
 
@@ -340,7 +323,6 @@ test('a request that gets no answer is an error span, a warning and a request co
     }),
   );
   await using data = await new Sqlite().database();
-  await using checkpoints = await new Sqlite().database();
   const pipeline = new Pipeline({
     clock: globalThis,
     history: new SQLiteSyncHistory(),
@@ -355,7 +337,6 @@ test('a request that gets no answer is an error span, a warning and a request co
         }),
         ['articles'],
         data.path,
-        checkpoints.path,
       ),
     ],
   });
@@ -416,7 +397,6 @@ test('an origin that answers 429 is a block counted for the origin and a warning
     }),
   );
   await using data = await new Sqlite().database();
-  await using checkpoints = await new Sqlite().database();
   const pipeline = new Pipeline({
     clock: globalThis,
     history: new SQLiteSyncHistory(),
@@ -431,7 +411,6 @@ test('an origin that answers 429 is a block counted for the origin and a warning
         }),
         ['articles'],
         data.path,
-        checkpoints.path,
       ),
     ],
   });
@@ -477,8 +456,8 @@ test('a connection that makes no pass is an error span of the pass and an error 
     streams: [{ stream: articles(), inputs: ['https://example.com/feed.xml'] }],
   });
   const destination = new SQLiteDestination({ path: data.path });
-  // A wiring mistake: an incremental copy in a connection with no checkpoint
-  // store, so the connection never reads.
+  // A wiring mistake: an incremental copy with no id, so the connection
+  // never reads.
   const pipeline = new Pipeline({
     clock: globalThis,
     history: new SQLiteSyncHistory(),
@@ -492,7 +471,6 @@ test('a connection that makes no pass is an error span of the pass and an error 
             (await source.discover()).get('articles'),
             destination.table('articles'),
             {
-              id: 'miswired:articles',
               syncMode: 'incremental',
               destinationSyncMode: 'append_dedup',
             },
@@ -501,7 +479,7 @@ test('a connection that makes no pass is an error span of the pass and an error 
       }),
     ],
   });
-  const why = 'Incremental copies require a stable id and checkpoint store';
+  const why = 'Incremental copies require a stable id';
 
   await assert.rejects(pipeline.run(), new TypeError(why));
 
@@ -551,7 +529,6 @@ test('disabling exports the spans of the pass and the crawl that are open, and a
   await using cache = await new TemporaryFiles().directory('web-cache-');
   await using upstream = await new HttpServer().start(site(['/report']));
   await using data = await new Sqlite().database();
-  await using checkpoints = await new Sqlite().database();
   const pipeline = new Pipeline({
     clock: globalThis,
     history: new SQLiteSyncHistory(),
@@ -566,7 +543,6 @@ test('disabling exports the spans of the pass and the crawl that are open, and a
         }),
         ['articles'],
         data.path,
-        checkpoints.path,
       ),
     ],
   });
@@ -611,7 +587,6 @@ test('a pass holds its crawl, which holds each request, timed by its HTTP exchan
     }),
   );
   await using data = await new Sqlite().database();
-  await using checkpoints = await new Sqlite().database();
   const pipeline = new Pipeline({
     clock: globalThis,
     history: new SQLiteSyncHistory(),
@@ -626,7 +601,6 @@ test('a pass holds its crawl, which holds each request, timed by its HTTP exchan
         }),
         ['articles'],
         data.path,
-        checkpoints.path,
       ),
     ],
   });
@@ -726,7 +700,6 @@ test("requests are counted and timed in seconds by origin, lane and status, and 
     }),
   );
   await using data = await new Sqlite().database();
-  await using checkpoints = await new Sqlite().database();
   const pipeline = new Pipeline({
     clock: globalThis,
     history: new SQLiteSyncHistory(),
@@ -741,7 +714,6 @@ test("requests are counted and timed in seconds by origin, lane and status, and 
         }),
         ['articles'],
         data.path,
-        checkpoints.path,
       ),
     ],
   });
@@ -832,7 +804,6 @@ test("the consumer's time with each entry, each page's extraction and each copy'
     }),
   );
   await using data = await new Sqlite().database();
-  await using checkpoints = await new Sqlite().database();
   const source = new WebSource({
     cachePath: join(cache.path, 'web-http.sqlite'),
     streams: [
@@ -851,15 +822,7 @@ test("the consumer's time with each entry, each page's extraction and each copy'
   const pipeline = new Pipeline({
     clock: globalThis,
     history: new SQLiteSyncHistory(),
-    connections: [
-      await connection(
-        'web',
-        source,
-        ['articles'],
-        data.path,
-        checkpoints.path,
-      ),
-    ],
+    connections: [await connection('web', source, ['articles'], data.path)],
   });
 
   const handedOff: CrawlHandedOff[] = [];
@@ -977,7 +940,6 @@ test("the frontier's waiting and held URLs are gauged while a crawl runs, and no
     ),
   );
   await using data = await new Sqlite().database();
-  await using checkpoints = await new Sqlite().database();
   const pipeline = new Pipeline({
     clock: globalThis,
     history: new SQLiteSyncHistory(),
@@ -992,7 +954,6 @@ test("the frontier's waiting and held URLs are gauged while a crawl runs, and no
         }),
         ['articles'],
         data.path,
-        checkpoints.path,
       ),
     ],
   });
@@ -1022,7 +983,6 @@ test("a pass's and its crawl's starts and ends are records in the trace of their
   await using cache = await new TemporaryFiles().directory('web-cache-');
   await using upstream = await new HttpServer().start(site(['/report']));
   await using data = await new Sqlite().database();
-  await using checkpoints = await new Sqlite().database();
   const pipeline = new Pipeline({
     clock: globalThis,
     history: new SQLiteSyncHistory(),
@@ -1037,7 +997,6 @@ test("a pass's and its crawl's starts and ends are records in the trace of their
         }),
         ['articles'],
         data.path,
-        checkpoints.path,
       ),
     ],
   });
@@ -1101,7 +1060,6 @@ test("a request that the origin's record served is internal, waited for nothing,
     else response.writeHead(404).end();
   });
   await using data = await new Sqlite().database();
-  await using checkpoints = await new Sqlite().database();
   const pipeline = new Pipeline({
     clock: globalThis,
     history: new SQLiteSyncHistory(),
@@ -1114,7 +1072,6 @@ test("a request that the origin's record served is internal, waited for nothing,
         }),
         ['articles'],
         data.path,
-        checkpoints.path,
       ),
     ],
   });

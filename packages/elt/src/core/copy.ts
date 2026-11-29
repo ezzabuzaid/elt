@@ -1,4 +1,5 @@
-import type { CheckpointStore } from '../state/checkpoint-store.ts';
+import { ConsumerGroup } from '@zukhruf/checkpoint';
+
 import { errorMessage } from '../state/sync-history.ts';
 import type { PipelineClock } from './clock.ts';
 import type { Connection } from './connection.ts';
@@ -86,29 +87,61 @@ export class Copy<Target extends DestinationTarget> {
     );
   }
 
-  validate(
-    source: Source,
-    destination: Destination<Target>,
-    checkpoints?: CheckpointStore,
-  ): void {
+  validate(source: Source, destination: Destination<Target>): void {
     source.validate(this.configuration);
     destination.validate(this.configuration, this.to);
-    if (
-      this.configuration.syncMode === 'incremental' &&
-      (this.id === undefined || checkpoints === undefined)
-    )
-      throw new TypeError(
-        'Incremental copies require a stable id and checkpoint store',
-      );
+    if (this.configuration.syncMode === 'incremental' && this.id === undefined)
+      throw new TypeError('Incremental copies require a stable id');
   }
 
-  // Empties the target and removes this copy's checkpoint together, so the
-  // next run reloads from scratch.
-  async clear(
-    { name, source, destination, checkpoints }: Connection<Target>,
+  // The id that names an incremental copy's checkpoint in what a run says
+  // of it; validate requires one.
+  checkpointId(): string {
+    if (this.id === undefined)
+      throw new TypeError('Incremental copies require a stable id');
+    return this.id;
+  }
+
+  // The stream of the copy's checkpoints in its connection's consumer group:
+  // the copy, its source, its target's location and its selection, so a copy
+  // whose input changes identity has a new checkpoint, as Kafka Connect keys
+  // an offset by its source partition (checkpoint ADR 0003). The old one stays
+  // until a reset.
+  checkpointStream(source: Source, destination: Destination<Target>): string {
+    return JSON.stringify({
+      copy: this.id,
+      source: source.identity,
+      target: destination.location(this.to),
+      selection: selection(this.configuration),
+    });
+  }
+
+  // Forgets the copy's progress but keeps its rows, as Airbyte's refresh that
+  // keeps records: the next run reads from no checkpoint. It also accepts a
+  // stream whose declarations changed, keeping its rows under them. The reset
+  // fences a live run of the copy (checkpoint ADR 0009). A full refresh keeps
+  // no checkpoint.
+  async reset(
+    { name, source, destination }: Connection<Target>,
     clock: PipelineClock,
   ): Promise<void> {
-    this.validate(source, destination, checkpoints);
+    this.validate(source, destination);
+    if (this.configuration.syncMode !== 'incremental') return;
+    await using checkpoints = await destination.checkpoints({ clock });
+    await new ConsumerGroup(name, checkpoints.store).reset({
+      stream: this.checkpointStream(source, destination),
+    });
+  }
+
+  // Airbyte's Clear: forgets the copy's checkpoint, then empties the target,
+  // so the next run reloads from scratch. The reset comes first: it fences a
+  // live run, whose commits then land nothing, and a crash between the two
+  // leaves rows with no checkpoint, which the next run reads again.
+  async clear(
+    connection: Connection<Target>,
+    clock: PipelineClock,
+  ): Promise<void> {
+    const { name, source, destination } = connection;
     const writer = this.writer(source);
     const files = new FileTransfer(
       source,
@@ -116,21 +149,41 @@ export class Copy<Target extends DestinationTarget> {
       destination.location(this.to),
       writer,
     );
-    const drop = () =>
-      destination.clear(
+    // A clear records no failure, so it throws what a file storage raised as
+    // the storage threw it.
+    try {
+      await this.reset(connection, clock);
+      await destination.clear(
         this.configuration,
         this.to,
         { writer, clock, connection: name },
         (values) => files.reconcile(values),
       );
-    // A clear records no failure, so it throws what a file storage raised as
-    // the storage threw it.
-    try {
-      if (this.id !== undefined && checkpoints !== undefined)
-        await checkpoints.clear(this.id, drop);
-      else await drop();
     } catch (error) {
       throw error instanceof RaisedFailure ? error.error : error;
     }
   }
+}
+
+// What a copy selects of its stream, apart from the stream's shape: a change
+// gives the copy a new checkpoint. A key the stream declares is part of its
+// shape.
+function selection(configuration: CopyConfiguration): object {
+  const {
+    stream,
+    fileReads,
+    syncMode,
+    destinationSyncMode,
+    cursorField,
+    primaryKey,
+    dedupPolicy,
+  } = configuration;
+  return {
+    fileReads,
+    syncMode,
+    destinationSyncMode,
+    cursorField,
+    dedupPolicy,
+    primaryKey: stream.primaryKey.length > 0 ? undefined : primaryKey,
+  };
 }

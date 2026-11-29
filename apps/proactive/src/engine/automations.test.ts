@@ -12,7 +12,6 @@ import postgres from 'postgres';
 import type { Reading, Warehouse } from '@eltjs/eca';
 import { Connection, Copy, IterableSource, Pipeline } from '@eltjs/elt';
 import {
-  PostgresCheckpointStore,
   PostgresDestination,
   PostgresSyncHistory,
 } from '@eltjs/elt-postgresql';
@@ -45,7 +44,6 @@ function warehouse(url: string, retention?: Temporal.Duration) {
     url,
     ...(retention === undefined ? {} : { retention }),
   });
-  const checkpoints = new PostgresCheckpointStore({ url });
   // Reads the things a test lists, all of them each time, as an upstream that
   // replaces its table whole.
   let listed: readonly Thing[] = [];
@@ -75,7 +73,6 @@ function warehouse(url: string, retention?: Temporal.Duration) {
           name: 'things',
           source,
           destination,
-          checkpoints,
           steps: [copy],
         }),
       ],

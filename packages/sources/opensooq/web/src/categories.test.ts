@@ -7,11 +7,7 @@ import { HttpServer } from '@zukhruf/testing/http';
 import { Sqlite } from '@zukhruf/testing/sqlite';
 
 import { Connection, Copy, Pipeline, PipelineError } from '@eltjs/elt';
-import {
-  SQLiteCheckpointStore,
-  SQLiteDestination,
-  SQLiteSyncHistory,
-} from '@eltjs/elt-sqlite';
+import { SQLiteDestination, SQLiteSyncHistory } from '@eltjs/elt-sqlite';
 import { WebSource } from '@eltjs/source-web-pages/web-source';
 
 import { categories } from './categories.ts';
@@ -37,7 +33,7 @@ async function homePage(body: string) {
   return Object.assign(upstream, { requests });
 }
 
-async function pipeline(source: WebSource, path: string, checkpoints: string) {
+async function pipeline(source: WebSource, path: string) {
   const destination = new SQLiteDestination({ path });
   return new Pipeline({
     clock: globalThis,
@@ -47,7 +43,6 @@ async function pipeline(source: WebSource, path: string, checkpoints: string) {
         name: 'opensooq',
         source,
         destination,
-        checkpoints: new SQLiteCheckpointStore({ path: checkpoints }),
         steps: (await source.discover()).streams.map(
           (stream) =>
             new Copy(stream, destination.table(stream.name), {
@@ -65,7 +60,6 @@ test('a home page without its hidden category menu fails, and stores no categori
   await using cache = await new TemporaryFiles().directory('web-cache-');
   await using upstream = await homePage('<div id="menu"></div>');
   await using database = await new Sqlite().database();
-  await using checkpoints = await new Sqlite().database();
   const ingestion = await pipeline(
     new WebSource({
       cachePath: join(cache.path, 'web-http.sqlite'),
@@ -73,7 +67,6 @@ test('a home page without its hidden category menu fails, and stores no categori
       streams: [{ stream: categories, inputs: [`${upstream.origin}/en`] }],
     }),
     database.path,
-    checkpoints.path,
   );
 
   await assert.rejects(ingestion.run(), (error) => {
@@ -94,7 +87,6 @@ test('the categories are read from the home page alone, and no category page is 
   await using cache = await new TemporaryFiles().directory('web-cache-');
   await using upstream = await homePage(menu);
   await using database = await new Sqlite().database();
-  await using checkpoints = await new Sqlite().database();
   const ingestion = await pipeline(
     new WebSource({
       cachePath: join(cache.path, 'web-http.sqlite'),
@@ -102,7 +94,6 @@ test('the categories are read from the home page alone, and no category page is 
       streams: [{ stream: categories, inputs: [`${upstream.origin}/en`] }],
     }),
     database.path,
-    checkpoints.path,
   );
 
   await ingestion.run();
@@ -119,7 +110,6 @@ test('each category of the hidden menu is stored with its absolute URL, its name
   await using cache = await new TemporaryFiles().directory('web-cache-');
   await using upstream = await homePage(menu);
   await using database = await new Sqlite().database();
-  await using checkpoints = await new Sqlite().database();
   const ingestion = await pipeline(
     new WebSource({
       cachePath: join(cache.path, 'web-http.sqlite'),
@@ -127,7 +117,6 @@ test('each category of the hidden menu is stored with its absolute URL, its name
       streams: [{ stream: categories, inputs: [`${upstream.origin}/en`] }],
     }),
     database.path,
-    checkpoints.path,
   );
 
   await ingestion.run();
@@ -173,7 +162,6 @@ test('a category that the hidden menu links twice is stored at each of its menu 
     '<div id="megaMenuRaw"><a href="/en/cars">Autos</a><a href="/en/cars/motorcycles">Motorcycles</a><a href="/en/cars/motorcycles">Bikes</a></div>',
   );
   await using database = await new Sqlite().database();
-  await using checkpoints = await new Sqlite().database();
   const ingestion = await pipeline(
     new WebSource({
       cachePath: join(cache.path, 'web-http.sqlite'),
@@ -181,7 +169,6 @@ test('a category that the hidden menu links twice is stored at each of its menu 
       streams: [{ stream: categories, inputs: [`${upstream.origin}/en`] }],
     }),
     database.path,
-    checkpoints.path,
   );
 
   await ingestion.run();

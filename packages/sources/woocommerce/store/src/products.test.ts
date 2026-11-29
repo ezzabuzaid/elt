@@ -7,11 +7,7 @@ import { HttpServer } from '@zukhruf/testing/http';
 import { Sqlite } from '@zukhruf/testing/sqlite';
 
 import { Connection, Copy, Pipeline } from '@eltjs/elt';
-import {
-  SQLiteCheckpointStore,
-  SQLiteDestination,
-  SQLiteSyncHistory,
-} from '@eltjs/elt-sqlite';
+import { SQLiteDestination, SQLiteSyncHistory } from '@eltjs/elt-sqlite';
 import { day } from '@eltjs/sdk-web-crawler';
 import { WebSource } from '@eltjs/source-web-pages/web-source';
 
@@ -88,7 +84,7 @@ function shop(pages: readonly (readonly object[] | object)[]) {
   });
 }
 
-async function pipeline(source: WebSource, path: string, checkpoints: string) {
+async function pipeline(source: WebSource, path: string) {
   const destination = new SQLiteDestination({ path });
   return new Pipeline({
     clock: globalThis,
@@ -98,7 +94,6 @@ async function pipeline(source: WebSource, path: string, checkpoints: string) {
         name: 'woocommerce',
         source,
         destination,
-        checkpoints: new SQLiteCheckpointStore({ path: checkpoints }),
         steps: (await source.discover()).streams.map(
           (stream) =>
             new Copy(stream, destination.table(stream.name), {
@@ -112,12 +107,7 @@ async function pipeline(source: WebSource, path: string, checkpoints: string) {
   });
 }
 
-async function ingestion(
-  origin: string,
-  database: string,
-  checkpoints: string,
-  cache: string,
-) {
+async function ingestion(origin: string, database: string, cache: string) {
   return pipeline(
     new WebSource({
       cachePath: join(cache, 'web-http.sqlite'),
@@ -130,7 +120,6 @@ async function ingestion(
       ],
     }),
     database,
-    checkpoints,
   );
 }
 
@@ -146,13 +135,7 @@ test('a page of the Store API whose body is not a list of products fails the run
     },
   ]);
   await using database = await new Sqlite().database();
-  await using checkpoints = await new Sqlite().database();
-  const run = await ingestion(
-    upstream.origin,
-    database.path,
-    checkpoints.path,
-    cache.path,
-  );
+  const run = await ingestion(upstream.origin, database.path, cache.path);
 
   await assert.rejects(
     run.run(),
@@ -294,13 +277,7 @@ test("the products of every page of a shop's Store API are stored, with their pr
     [cable, onRequest],
   ]);
   await using database = await new Sqlite().database();
-  await using checkpoints = await new Sqlite().database();
-  const run = await ingestion(
-    upstream.origin,
-    database.path,
-    checkpoints.path,
-    cache.path,
-  );
+  const run = await ingestion(upstream.origin, database.path, cache.path);
 
   assert.equal((await run.run())[0]?.count, 7);
   const rows = database.connection
@@ -424,14 +401,10 @@ test('a product that the shop removes is deleted, and the product that moves to 
   const pages = [[laptop, second], [third]];
   await using upstream = await shop(pages);
   await using database = await new Sqlite().database();
-  await using checkpoints = await new Sqlite().database();
   const run = () =>
-    ingestion(
-      upstream.origin,
-      database.path,
-      checkpoints.path,
-      cache.path,
-    ).then((ingested) => ingested.run());
+    ingestion(upstream.origin, database.path, cache.path).then((ingested) =>
+      ingested.run(),
+    );
   await run();
   // The shop removes the laptop: the third product moves to the first page.
   pages.splice(0, pages.length, [second, third]);

@@ -10,11 +10,7 @@ import { TemporaryFiles } from '@zukhruf/fs';
 import { open } from '@zukhruf/sqlite-open';
 
 import { Connection, Copy, Pipeline } from '@eltjs/elt';
-import {
-  SQLiteCheckpointStore,
-  SQLiteDestination,
-  SQLiteSyncHistory,
-} from '@eltjs/elt-sqlite';
+import { SQLiteDestination, SQLiteSyncHistory } from '@eltjs/elt-sqlite';
 import { ArcDesktopSource } from '@eltjs/source-arc-desktop/arc-desktop-source';
 
 await using folder = await new TemporaryFiles().directory('arc-');
@@ -29,9 +25,6 @@ const pipeline = new Pipeline({
       name: 'arc',
       source,
       destination,
-      checkpoints: new SQLiteCheckpointStore({
-        path: join(folder.path, 'arc-state.sqlite'),
-      }),
       steps: [source.spaces, source.sidebarItems].map(
         (stream) =>
           new Copy(stream, destination.table(stream.name), {
@@ -63,11 +56,11 @@ console.table(
 );
 ```
 
-Output on 2026-11-17, on this Mac:
+Output on 2026-11-29, on this Mac:
 
 ```text
 first spaces { count: 9, deleted: 0 }
-first sidebarItems { count: 881, deleted: 0 }
+first sidebarItems { count: 875, deleted: 0 }
 second spaces { count: 0, deleted: 0 }
 second sidebarItems { count: 0, deleted: 0 }
 ┌─────────┬─────────────┬─────────────┬─────────────┬───────┐
@@ -77,8 +70,8 @@ second sidebarItems { count: 0, deleted: 0 }
 │ 1       │ 'Default'   │ 'pinned'    │ 'folder'    │ 101   │
 │ 2       │ 'Default'   │ 'pinned'    │ 'note'      │ 14    │
 │ 3       │ 'Default'   │ 'pinned'    │ 'splitView' │ 1     │
-│ 4       │ 'Default'   │ 'pinned'    │ 'tab'       │ 728   │
-│ 5       │ 'Default'   │ 'unpinned'  │ 'tab'       │ 31    │
+│ 4       │ 'Default'   │ 'pinned'    │ 'tab'       │ 723   │
+│ 5       │ 'Default'   │ 'unpinned'  │ 'tab'       │ 30    │
 │ 6       │ 'Profile 2' │ 'favorites' │ 'tab'       │ 2     │
 └─────────┴─────────────┴─────────────┴─────────────┴───────┘
 ```

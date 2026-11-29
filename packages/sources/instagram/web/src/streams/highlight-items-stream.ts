@@ -57,7 +57,6 @@ export class HighlightItemsStream extends InstagramStream<typeof properties> {
     if (owner === null)
       throw new TypeError('Instagram highlights are read by profile');
     const ids = (await run.highlights(owner, signal)).map(({ id }) => id);
-    let state = context.state;
     let after: string | null = null;
     do {
       const page: Page<HighlightItems> =
@@ -66,18 +65,20 @@ export class HighlightItemsStream extends InstagramStream<typeof properties> {
           : await run.web.highlightItems(ids, after, signal);
       const { records, images } = this.#part(owner, page.items, range);
       for await (const message of this.withImages(
-        diffSnapshot(context.configuration, this.validated(records), state, {
-          policy: new ClosedWorld(),
-          continues: page.next !== null,
-          signal,
-        }),
+        diffSnapshot(
+          context.configuration,
+          this.validated(records),
+          context.states,
+          {
+            policy: new ClosedWorld(),
+            continues: page.next !== null,
+            signal,
+          },
+        ),
         images,
         context,
-      )) {
-        if ('type' in message && message.type === 'STATE')
-          state = message.state;
+      ))
         yield message;
-      }
       after = page.next;
     } while (after !== null);
   }

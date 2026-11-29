@@ -12,6 +12,11 @@ import { promisify } from 'node:util';
 import { gzipSync } from 'node:zlib';
 
 import { createClock } from '@sinonjs/fake-timers';
+import {
+  ConsumerGroup,
+  type Format,
+  MemoryCheckpointStore,
+} from '@zukhruf/checkpoint';
 import { TemporaryFiles } from '@zukhruf/fs';
 import { RollbackJournal, open } from '@zukhruf/sqlite-open';
 import { waitFor } from '@zukhruf/testing/async';
@@ -19,16 +24,17 @@ import { waitFor } from '@zukhruf/testing/async';
 import {
   Connection,
   Copy,
+  type CopyConfiguration,
   LocalFiles,
   Pipeline,
   type ReadMessage,
+  type ResumedPartition,
   type Source,
   type SourceReadOptions,
   type Stream,
   StreamStatus,
 } from '@eltjs/elt';
 import {
-  SQLiteCheckpointStore,
   SQLiteColumns,
   SQLiteDestination,
   SQLiteSyncHistory,
@@ -37,8 +43,44 @@ import { launchNotesHidden, notesRunning } from '@eltjs/sdk-apple-notes';
 
 import { AppleNotesSource } from './apple-notes-source.ts';
 
-// The saved entries of a read that resumes from no checkpoint.
-const noEntries: SourceReadOptions['entries'] = async () => new Map();
+// Reads catalog from no checkpoint: each extract of each stream starts from
+// no state, with the map states of a claim that no run commits.
+async function* readFromStart(
+  source: Source,
+  catalog: readonly CopyConfiguration[],
+  options: SourceReadOptions,
+): AsyncGenerator<ReadMessage> {
+  const group = new ConsumerGroup('test', new MemoryCheckpointStore());
+  const none: Format<null> = {
+    version: 1,
+    encode: () => null,
+    decode: () => null,
+  };
+  const resumed = new Map(
+    await Promise.all(
+      catalog.map(
+        async (configuration): Promise<[string, ResumedPartition[]]> => [
+          configuration.stream.name,
+          await Promise.all(
+            (configuration.stream.partitionKey === undefined
+              ? [{ scope: '0', partition: null }]
+              : source.partitionsOf(configuration)
+            ).map(async ({ scope, partition }) => ({
+              scope,
+              partition,
+              state: null,
+              states: await group.claim(
+                { stream: configuration.stream.name, partition: scope },
+                none,
+              ),
+            })),
+          ),
+        ],
+      ),
+    ),
+  );
+  yield* source.read(catalog, resumed, options);
+}
 
 // The configured stream a full-refresh copy of stream reads.
 const configured = (stream: Stream) =>
@@ -64,10 +106,10 @@ const acrossStreams = async (
       )
       .sort();
   const pinned: ReadMessage[] = [];
-  for await (const message of source.read(
+  for await (const message of readFromStart(
+    source,
     [configured(first), configured(second)],
-    new Map(),
-    { clock: globalThis, entries: noEntries },
+    { clock: globalThis },
   )) {
     pinned.push(message);
     if (
@@ -78,9 +120,8 @@ const acrossStreams = async (
       write();
   }
   const later = await Array.fromAsync(
-    source.read([configured(second)], new Map(), {
+    readFromStart(source, [configured(second)], {
       clock: globalThis,
-      entries: noEntries,
     }),
   );
   return { during: values(pinned), after: values(later) };
@@ -333,9 +374,6 @@ const notesPipeline = async (source: AppleNotesSource, directory: string) => {
           name: 'test',
           source,
           destination,
-          checkpoints: new SQLiteCheckpointStore({
-            path: join(directory, 'notes-state.sqlite'),
-          }),
           steps: [
             source.accounts,
             source.folders,
@@ -390,8 +428,9 @@ test('Notes scope excludes other folders from records, attachments and checkpoin
   );
   const saved = JSON.stringify(
     noteRows(
-      join(scratch.path, 'notes-state.sqlite'),
-      'SELECT state FROM checkpoints',
+      destination.path,
+      // The keys of the snapshots that the checkpoints keep.
+      `SELECT key FROM zukhruf_checkpoint_states WHERE state = 'snapshot'`,
     ),
   );
   assert.ok(saved.includes('NOTE-TRASHED'));
@@ -797,9 +836,8 @@ test(
 
     try {
       const opening = Array.fromAsync(
-        source.read([configured(source.notes)], new Map(), {
+        readFromStart(source, [configured(source.notes)], {
           clock: globalThis,
-          entries: noEntries,
         }),
       );
 
@@ -823,9 +861,8 @@ test('Notes says its store is not there, and does not name Full Disk Access, whe
   const source = new AppleNotesSource({ path });
 
   const opening = Array.fromAsync(
-    source.read([configured(source.notes)], new Map(), {
+    readFromStart(source, [configured(source.notes)], {
       clock: globalThis,
-      entries: noEntries,
     }),
   );
 
@@ -852,9 +889,8 @@ test('Notes refuses a store in a layout it does not know, naming a column it nee
   const other = new AppleNotesSource({ path: unknown });
 
   const reading = Array.fromAsync(
-    other.read([configured(other.notes)], new Map(), {
+    readFromStart(other, [configured(other.notes)], {
       clock: globalThis,
-      entries: noEntries,
     }),
   );
 
@@ -885,9 +921,6 @@ test(
           name: 'test',
           source,
           destination,
-          checkpoints: new SQLiteCheckpointStore({
-            path: join(scratch.path, 'state.sqlite'),
-          }),
           steps: [
             new Copy(source.notes, destination.table('notes'), {
               id: 'notes',
@@ -1021,9 +1054,6 @@ test(
           name: 'test',
           source,
           destination,
-          checkpoints: new SQLiteCheckpointStore({
-            path: join(scratch.path, 'state.sqlite'),
-          }),
           steps: [new Copy(source.notes, destination.table('notes'))],
         }),
       ],
@@ -1106,9 +1136,6 @@ test('a Notes watch keeps every stream current while Notes runs and the note sto
         name: 'test',
         source,
         destination,
-        checkpoints: new SQLiteCheckpointStore({
-          path: join(dir.path, 'state.sqlite'),
-        }),
         steps: streams.map(
           (stream) => new Copy(stream, destination.table(stream.name)),
         ),
@@ -1196,7 +1223,7 @@ test('a Notes pass over a large store holds one note at a time, so it loads in a
   // built source from this package's folder, where its dependencies resolve.
   const pass = `
     const { Connection, Copy, Pipeline } = await import('@eltjs/elt');
-    const { SQLiteCheckpointStore, SQLiteDestination, SQLiteSyncHistory } = await import('@eltjs/elt-sqlite');
+    const { SQLiteDestination, SQLiteSyncHistory } = await import('@eltjs/elt-sqlite');
     const { AppleNotesSource } = await import(process.env.SOURCE);
     const source = new AppleNotesSource({ path: process.env.STORE });
     const destination = new SQLiteDestination({ path: process.env.OUT + '/data.sqlite' });
@@ -1209,7 +1236,6 @@ test('a Notes pass over a large store holds one note at a time, so it loads in a
           name: 'notes',
           source,
           destination,
-          checkpoints: new SQLiteCheckpointStore({ path: process.env.OUT + '/checkpoints.sqlite' }),
           steps: streams.map((stream) => new Copy(stream, destination.table(stream.name), {
             id: stream.name,
             syncMode: 'incremental',

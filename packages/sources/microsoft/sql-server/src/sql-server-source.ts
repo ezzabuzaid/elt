@@ -5,6 +5,7 @@ import {
   type CopyConfiguration,
   type ExtractionCoverage,
   type Partition,
+  type PartitionStates,
   type PipelineClock,
   Source,
   type SourceMessage,
@@ -187,12 +188,14 @@ export class SqlServerSource extends Source<OpenRead> {
     _partition: Partition | null,
     { session, clock }: OpenRead,
     signal: AbortSignal | undefined,
+    states: PartitionStates,
   ): AsyncIterable<SourceMessage> {
     return this.#reader(configuration.stream).extract(
       configuration,
       state,
       session,
       { clock, signal },
+      states,
     );
   }
 

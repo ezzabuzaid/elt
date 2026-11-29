@@ -2,7 +2,7 @@
 
 **Use case.** You load the posts of a blog today. Tomorrow you sync again. The second pipeline run must not extract every post again. It must load the posts that changed, and keep the rows of the others.
 
-**What you need.** A `WebSource` in a pipeline with a checkpoint store. The checkpoint keeps the crawl memento in the state of the source and a record of each URL in its `crawl` entries, so the next pipeline run knows each URL that the last crawl visited. The default revisit policy is `AdaptiveRevisit`.
+**What you need.** A `WebSource` in a pipeline whose destination keeps its checkpoints. The checkpoint keeps the crawl memento in the state of the source and a record of each URL in its `crawl` map state, so the next pipeline run knows each URL that the last crawl visited. The default revisit policy is `AdaptiveRevisit`.
 
 ## What the second pipeline run does
 
@@ -25,11 +25,7 @@ import { TemporaryFiles } from '@zukhruf/fs';
 import { open } from '@zukhruf/sqlite-open';
 
 import { Connection, Copy, Pipeline } from '@eltjs/elt';
-import {
-  SQLiteCheckpointStore,
-  SQLiteDestination,
-  SQLiteSyncHistory,
-} from '@eltjs/elt-sqlite';
+import { SQLiteDestination, SQLiteSyncHistory } from '@eltjs/elt-sqlite';
 import { ListingReader } from '@eltjs/sdk-web-crawler';
 import { ArticleExtractor } from '@eltjs/source-web-pages/article-extractor';
 import { WebSource } from '@eltjs/source-web-pages/web-source';
@@ -102,9 +98,6 @@ const pipeline = new Pipeline({
       name: 'web',
       source,
       destination,
-      checkpoints: new SQLiteCheckpointStore({
-        path: join(folder.path, 'checkpoints.sqlite'),
-      }),
       steps: [
         new Copy(
           (await source.discover()).get('articles'),
@@ -177,7 +170,7 @@ On day 2, the crawl knew both posts from their URL records in the checkpoint. On
 - **A page that a listing no longer names keeps its rows.** It can still exist, so the crawl still requests it when it is due, and it loses its rows only once it is gone. See [ADR 0005](../adr/0005-an-absent-page-is-not-a-deletion.md). Each row has `loaded_at`, the time when elt last wrote it. A page that did not change is not written again, so `loaded_at` does not show when a crawl last saw the page.
 - **An interrupted pipeline run continues.** The checkpoint keeps the crawl memento and the URL records of the frontier. The next pipeline run continues the same crawl, and it hands back the page that was in progress again. See [Resume an interrupted crawl](../../../../../sdks/web/crawler/docs/recipes/resume-an-interrupted-crawl.md).
 - **A failed page keeps its rows.** The revisit policy makes it due again two hours later.
-- **The state is in the checkpoint store.** If you delete the checkpoint store, the next pipeline run requests every page again, and each revisit interval starts again from one day.
+- **The state is in the checkpoint.** If you reset the copy, the next pipeline run requests every page again, and each revisit interval starts again from one day.
 - **A full refresh requests every page.** With `syncMode: 'full_refresh'`, a read has no state, so its crawl knows no URL. The `revisit` policy of the web stream still says when the stream is due again.
 - **To change when pages are due, give `revisit` to the web stream.** See the policies in the [crawler README](../../../../../sdks/web/crawler/README.md#revisits) and [Check some pages every hour and the rest by change](../../../../../sdks/web/crawler/docs/recipes/check-some-pages-every-hour.md).
 - **The source does not sync by itself.** Your host starts each pipeline run. See [Refresh from a Sync button or a watch](./refresh-from-a-sync-button-or-a-watch.md).

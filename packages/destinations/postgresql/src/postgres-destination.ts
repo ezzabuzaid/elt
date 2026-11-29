@@ -1,4 +1,9 @@
 import {
+  PostgresCheckpointStore,
+  type PostgresWrite,
+} from '@zukhruf/checkpoint/postgres';
+
+import {
   type CopyConfiguration,
   Destination,
   type FailureType,
@@ -11,6 +16,10 @@ import {
 
 import { PostgresAppendWriter } from './postgres-append-writer.ts';
 import { type PostgresReading, readAsOf } from './postgres-as-of.ts';
+import {
+  checkpointSession,
+  inTransaction,
+} from './postgres-checkpoint-session.ts';
 import type { PostgresColumn } from './postgres-column.ts';
 import { PostgresColumns } from './postgres-columns.ts';
 import { PostgresDeduplicatingWriter } from './postgres-deduplicating-writer.ts';
@@ -19,14 +28,25 @@ import { PostgresFiles } from './postgres-files.ts';
 import { PostgresLoad } from './postgres-load.ts';
 import { postgresDatabase, readNumbering } from './postgres-numbering.ts';
 import { PostgresOverwriteWriter } from './postgres-overwrite-writer.ts';
-import { PostgresSession, connectionUrl } from './postgres-session.ts';
+import { warehouse } from './postgres-schemas.ts';
+import {
+  PostgresSession,
+  connectionUrl,
+  makeSchema,
+} from './postgres-session.ts';
 import { PostgresTable } from './postgres-table.ts';
 import type { PostgresWriter } from './postgres-writer.ts';
 
 // Loads into one database: each target is a reader view in marts over a raw
 // table in _warehouse (ADR 0010). The URL carries credentials, so it stays
 // private and out of location(), which is persisted with checkpoints.
-export class PostgresDestination extends Destination<PostgresTable> {
+// The copies' checkpoints live in _warehouse, on the load's one connection,
+// so a stage commits its rows in the write of the checkpoint commit (ADR
+// 0038).
+export class PostgresDestination extends Destination<
+  PostgresTable,
+  PostgresWrite
+> {
   readonly supportedDestinationSyncModes = Object.freeze([
     'overwrite',
     'append',
@@ -77,17 +97,51 @@ export class PostgresDestination extends Destination<PostgresTable> {
   override async load(owner: {
     clock: PipelineClock;
     connection: string;
-  }): Promise<Load<PostgresTable>> {
+  }): Promise<Load<PostgresTable, PostgresWrite>> {
     const load = await PostgresLoad.open(
       this.#url,
       { connector: owner.connection },
       { clock: owner.clock, retention: this.retention },
     );
+    let checkpoints: PostgresCheckpointStore;
+    try {
+      await makeSchema(load.sql, warehouse);
+      checkpoints = await PostgresCheckpointStore.open({
+        session: checkpointSession(load.sql, (work) => load.transaction(work)),
+        schema: warehouse,
+      });
+    } catch (error) {
+      await load[Symbol.asyncDispose]();
+      throw error;
+    }
     return {
+      checkpoints,
       prepare: (configuration, target, binding) =>
         this.createWriter(configuration, target).prepare(load, binding),
       [Symbol.asyncDispose]: () => load[Symbol.asyncDispose](),
     };
+  }
+
+  override async checkpoints(): Promise<
+    AsyncDisposable & { readonly store: PostgresCheckpointStore }
+  > {
+    const session = new PostgresSession(this.#url, 'elt-checkpoints');
+    try {
+      await makeSchema(session.sql, warehouse);
+      const store = await PostgresCheckpointStore.open({
+        session: checkpointSession(session.sql, (work) =>
+          inTransaction(session.sql, work),
+        ),
+        schema: warehouse,
+      });
+      return {
+        store,
+        [Symbol.asyncDispose]: () => session[Symbol.asyncDispose](),
+      };
+    } catch (error) {
+      await session[Symbol.asyncDispose]();
+      throw error;
+    }
   }
 
   override failureType(error: unknown): FailureType {

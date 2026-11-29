@@ -24,7 +24,6 @@ import {
 } from '@eltjs/elt';
 
 import {
-  PostgresCheckpointStore,
   PostgresDestination,
   PostgresSyncHistory,
   type PostgresTable,
@@ -228,7 +227,6 @@ function connector(
       name,
       source: new Scripted(streams, steps),
       destination,
-      checkpoints: new PostgresCheckpointStore({ url }),
       steps: streams.map((stream) => copy(stream, destination)),
     }),
   };
@@ -320,7 +318,7 @@ test('a load that a killed process left open hides every later position, until t
   // reads.
   const pass = `
     import { Catalog, Connection, Copy, Gauge, Pipeline, Source, Stream } from '@eltjs/elt';
-    import { PostgresCheckpointStore, PostgresDestination, PostgresSyncHistory } from ${JSON.stringify(pathToFileURL(join(import.meta.dirname, 'index.ts')).href)};
+    import { PostgresDestination, PostgresSyncHistory } from ${JSON.stringify(pathToFileURL(join(import.meta.dirname, 'index.ts')).href)};
     class Hanging extends Source {
       identity = 'scripted';
       notes = new Stream({
@@ -347,7 +345,6 @@ test('a load that a killed process left open hides every later position, until t
     const destination = new PostgresDestination({ url });
     await new Pipeline({ clock: globalThis,
       connections: [new Connection({ name: 'raw', source, destination,
-        checkpoints: new PostgresCheckpointStore({ url }),
         steps: [new Copy(source.notes, destination.table('notes'), { id: 'notes', syncMode: 'incremental', destinationSyncMode: 'append_dedup', cursorField: 'version' })] })],
       history: new PostgresSyncHistory({ url }),
     }).run();
@@ -629,7 +626,6 @@ test('each row of an append, an overwrite, a deduplicated copy and a reset parti
   const url = database.connectionString;
   const sql = client(url, clients);
   const destination = new PostgresDestination({ url });
-  const checkpoints = new PostgresCheckpointStore({ url });
   const appended = notes('appended');
   const replaced = notes('replaced');
   const deduplicated = notes('deduplicated');
@@ -664,7 +660,6 @@ test('each row of an append, an overwrite, a deduplicated copy and a reset parti
           { owner: 'bob' },
         ]),
         destination,
-        checkpoints,
         steps: [
           new Copy(appended, destination.table('appended'), {
             syncMode: 'full_refresh',

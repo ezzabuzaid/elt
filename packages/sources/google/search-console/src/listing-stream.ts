@@ -3,6 +3,7 @@ import { ClosedWorld } from '@zukhruf/snapshot-differential';
 import {
   type CopyConfiguration,
   type Partition,
+  type PartitionStates,
   type SourceMessage,
   diffSnapshot,
   validateRecords,
@@ -23,16 +24,17 @@ export abstract class ListingStream extends SearchConsoleStream {
 
   async *extract(
     configuration: CopyConfiguration,
-    state: unknown,
+    _state: unknown,
     partition: Partition | null,
     scan: SearchConsoleScan,
     signal: AbortSignal | undefined,
+    states: PartitionStates,
   ): AsyncGenerator<SourceMessage> {
     const rows = await this.list(partition, scan, signal);
     yield* diffSnapshot(
       configuration,
       validateRecords(this.stream, rows, 'Search Console'),
-      state,
+      states,
       { policy: new ClosedWorld(), signal },
     );
   }

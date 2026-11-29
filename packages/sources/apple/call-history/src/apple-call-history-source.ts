@@ -4,6 +4,7 @@ import type {
   ChangeSignal,
   CopyConfiguration,
   ExtractionCoverage,
+  PartitionStates,
   SourceMessage,
   Stream,
 } from '@eltjs/elt';
@@ -91,17 +92,18 @@ export class AppleCallHistorySource extends Source<CallHistoryScan> {
 
   protected override async *extract(
     configuration: CopyConfiguration,
-    state: unknown,
+    _state: unknown,
     _partition: null,
     scan: CallHistoryScan,
     signal: AbortSignal | undefined,
+    states: PartitionStates,
   ): AsyncGenerator<SourceMessage> {
     const { stream } = configuration;
     const reader = readersByName.get(stream.name);
     if (reader === undefined)
       throw new Error(`Apple Call History has no stream ${stream.name}`);
     const records = reader.read(scan);
-    yield* diffSnapshot(configuration, records, state, {
+    yield* diffSnapshot(configuration, records, states, {
       policy: new ClosedWorld(),
       signal,
     });

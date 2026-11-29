@@ -8,11 +8,7 @@ The words in these documents have one meaning each. See the glossary in [CONTEXT
 import { homedir } from 'node:os';
 
 import { Connection, Copy, Pipeline } from '@eltjs/elt';
-import {
-  SQLiteCheckpointStore,
-  SQLiteDestination,
-  SQLiteSyncHistory,
-} from '@eltjs/elt-sqlite';
+import { SQLiteDestination, SQLiteSyncHistory } from '@eltjs/elt-sqlite';
 import { AccountsStore, accountsStorePath } from '@eltjs/sdk-apple-accounts';
 import { mailDirectory } from '@eltjs/sdk-apple-mail';
 import { AppleMailSource } from '@eltjs/source-apple-mail/apple-mail-source';
@@ -30,9 +26,6 @@ await new Pipeline({
       name: 'apple-mail',
       source,
       destination,
-      checkpoints: new SQLiteCheckpointStore({
-        path: './outputs/mail-state.sqlite',
-      }),
       steps: [
         source.mailboxes,
         source.messages,

@@ -7,11 +7,7 @@ import { HttpServer } from '@zukhruf/testing/http';
 import { Sqlite } from '@zukhruf/testing/sqlite';
 
 import { Connection, Copy, Pipeline } from '@eltjs/elt';
-import {
-  SQLiteCheckpointStore,
-  SQLiteDestination,
-  SQLiteSyncHistory,
-} from '@eltjs/elt-sqlite';
+import { SQLiteDestination, SQLiteSyncHistory } from '@eltjs/elt-sqlite';
 import { AlwaysRevisit, ListingReader } from '@eltjs/sdk-web-crawler';
 
 import { ArticleExtractor } from './article-extractor.ts';
@@ -37,14 +33,8 @@ test('an RSS item gives its page the pubDate as the publication time, and a pubD
     else response.writeHead(404).end();
   });
   await using database = await new Sqlite().database();
-  await using checkpoints = await new Sqlite().database();
 
-  await run(
-    [`${upstream.origin}/feed.xml`],
-    cache.path,
-    database.path,
-    checkpoints.path,
-  );
+  await run([`${upstream.origin}/feed.xml`], cache.path, database.path);
 
   assert.deepEqual(
     database.connection
@@ -95,13 +85,11 @@ test('an Atom entry gives published as the publication time and updated only as 
     else response.writeHead(404).end();
   });
   await using database = await new Sqlite().database();
-  await using checkpoints = await new Sqlite().database();
 
   await run(
     [`${upstream.origin}/atom.xml`, `${upstream.origin}/sitemap.xml`],
     cache.path,
     database.path,
-    checkpoints.path,
   );
 
   assert.deepEqual(
@@ -161,14 +149,8 @@ test('a JSON Feed item gives date_published as the publication time and date_mod
     else response.writeHead(404).end();
   });
   await using database = await new Sqlite().database();
-  await using checkpoints = await new Sqlite().database();
 
-  await run(
-    [`${upstream.origin}/feed.json`],
-    cache.path,
-    database.path,
-    checkpoints.path,
-  );
+  await run([`${upstream.origin}/feed.json`], cache.path, database.path);
 
   assert.deepEqual(
     database.connection
@@ -206,14 +188,8 @@ test('a page that shows its date only as text under its title gets it as the inf
     else response.writeHead(404).end();
   });
   await using database = await new Sqlite().database();
-  await using checkpoints = await new Sqlite().database();
 
-  await run(
-    [`${upstream.origin}/feed.xml`],
-    cache.path,
-    database.path,
-    checkpoints.path,
-  );
+  await run([`${upstream.origin}/feed.xml`], cache.path, database.path);
 
   assert.deepEqual(
     database.connection
@@ -233,12 +209,7 @@ test('a page that shows its date only as text under its title gets it as the inf
   );
 });
 
-async function run(
-  inputs: readonly string[],
-  cache: string,
-  database: string,
-  checkpoints: string,
-) {
+async function run(inputs: readonly string[], cache: string, database: string) {
   const source = new WebSource({
     cachePath: join(cache, 'web-http.sqlite'),
     userAgent: 'elt-test/1.0',
@@ -264,7 +235,6 @@ async function run(
         name: 'web',
         source,
         destination,
-        checkpoints: new SQLiteCheckpointStore({ path: checkpoints }),
         steps: (await source.discover()).streams.map(
           (stream) =>
             new Copy(stream, destination.table(stream.name), {

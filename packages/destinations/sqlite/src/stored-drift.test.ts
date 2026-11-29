@@ -18,7 +18,6 @@ import {
 } from '@eltjs/elt';
 
 import {
-  SQLiteCheckpointStore,
   SQLiteDestination,
   SQLiteSyncHistory,
   readPassStatus,
@@ -86,8 +85,8 @@ class Counting extends LiveSource {
   }
 }
 
-// An import as the Apple hosts keep one: data.sqlite with its sync history,
-// and checkpoints.sqlite beside it.
+// An import as the Apple hosts keep one: data.sqlite with its sync history
+// and its checkpoints.
 function importIn(directory: string) {
   const source = new Counting();
   const destination = new SQLiteDestination({
@@ -108,16 +107,12 @@ function importIn(directory: string) {
             destinationSyncMode: 'append_dedup',
           }),
         ],
-        checkpoints: new SQLiteCheckpointStore({
-          path: join(directory, 'checkpoints.sqlite'),
-        }),
       }),
     ],
     history,
   });
   return {
     path: destination.path,
-    checkpoints: join(directory, 'checkpoints.sqlite'),
     // How many records the pass read.
     pass: async () => {
       const [result] = await pipeline.run();
@@ -130,19 +125,6 @@ function edit(path: string, sql: string): void {
   using database = open(path);
   database.exec(sql);
 }
-
-test('a checkpoints table another version declared otherwise is replaced, so its copies start over', async () => {
-  await using scratch = await new TemporaryFiles().directory('drift-');
-  const imported = importIn(scratch.path);
-  await imported.pass();
-  edit(
-    imported.checkpoints,
-    `DROP TABLE checkpoints;
-    CREATE TABLE checkpoints (id TEXT PRIMARY KEY NOT NULL, state TEXT NOT NULL) STRICT`,
-  );
-
-  assert.equal(await imported.pass(), 2);
-});
 
 test('a sync history view another version installed reads as no status, and the next pass installs it again with the history kept', async () => {
   await using scratch = await new TemporaryFiles().directory('drift-');

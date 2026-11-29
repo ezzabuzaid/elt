@@ -8,11 +8,7 @@ The words in these documents have one meaning each. See the glossary in [CONTEXT
 import { homedir } from 'node:os';
 
 import { Connection, Copy, Pipeline } from '@eltjs/elt';
-import {
-  SQLiteCheckpointStore,
-  SQLiteDestination,
-  SQLiteSyncHistory,
-} from '@eltjs/elt-sqlite';
+import { SQLiteDestination, SQLiteSyncHistory } from '@eltjs/elt-sqlite';
 import { clockLocation } from '@eltjs/sdk-apple-clock/clock-store';
 import { AppleClockSource } from '@eltjs/source-apple-clock/apple-clock-source';
 
@@ -26,7 +22,6 @@ await new Pipeline({
       name: 'apple-clock',
       source,
       destination,
-      checkpoints: new SQLiteCheckpointStore({ path: './clock-state.sqlite' }),
       steps: [source.alarms, source.timers, source.worldClocks].map(
         (stream) =>
           new Copy(stream, destination.table(stream.name), {
@@ -98,7 +93,7 @@ On macOS 27, a launchd probe that the user approved ran outside the host that ha
 
 ## Changes, deletions and history
 
-Each stream supports full refresh and snapshot incremental. An incremental copy uses `append_dedup`, a checkpoint store and the key of the stream, with no cursor field. It scans the full local contents of each selected stream, writes only new and changed rows, deletes the keys that are gone, and saves the new snapshot. The scan and checkpoint costs increase with the stored rows. No sample, date window, cap or pagination applies. A full refresh replaces its output with the current full scan. A failure keeps the rows and the checkpoint of the last successful run.
+Each stream supports full refresh and snapshot incremental. An incremental copy uses `append_dedup`, a copy `id` and the key of the stream, with no cursor field. It scans the full local contents of each selected stream, writes only new and changed rows, deletes the keys that are gone, and saves the new snapshot. The scan and checkpoint costs increase with the stored rows. No sample, date window, cap or pagination applies. A full refresh replaces its output with the current full scan. A failure keeps the rows and the checkpoint of the last successful run.
 
 Clock keeps mostly the current state:
 

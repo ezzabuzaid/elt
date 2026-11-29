@@ -5,11 +5,6 @@ import type { Stream } from './stream.ts';
 // One slice of a partitioned stream: a value for every partitionKey field.
 export type Partition = Readonly<Record<string, KeyValue>>;
 
-export type PartitionState = {
-  readonly partition: Partition;
-  readonly state: unknown;
-};
-
 // The partitionKey fields reuse deduplication's scalar key rules and encoding.
 export function partitionIdentity(stream: Stream): Deduplication {
   if (stream.partitionKey === undefined)
@@ -91,28 +86,4 @@ export function assertInPartition(
         `Stream ${stream.name} record for partition ${JSON.stringify(partition)} carries ${field} ${JSON.stringify(actual)}`,
       );
   }
-}
-
-// The checkpoint of a partitioned stream, as Source.read wrote it: each
-// partition's own source state.
-export function readPartitionStates(
-  stream: Stream,
-  state: unknown,
-): Map<string, PartitionState> {
-  const identity = partitionIdentity(stream);
-  const partitions: unknown = Reflect.get(Object(state), 'partitions');
-  if (partitions === undefined) return new Map();
-  if (!Array.isArray(partitions))
-    throw new TypeError(
-      `Stream ${stream.name} checkpoint holds partitions that are not a list`,
-    );
-  return new Map(
-    partitions.map((entry: unknown) => {
-      const { key, partition } = readPartition(
-        identity,
-        Reflect.get(Object(entry), 'partition'),
-      );
-      return [key, { partition, state: Reflect.get(Object(entry), 'state') }];
-    }),
-  );
 }

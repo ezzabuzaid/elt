@@ -1,6 +1,7 @@
 import { hash } from 'node:crypto';
 import type { DatabaseSync, SQLInputValue } from 'node:sqlite';
 
+import type { SqliteWrite } from '@zukhruf/checkpoint/sqlite';
 import { Declaration } from '@zukhruf/sqlite-drift';
 import { transaction } from '@zukhruf/sqlite-transaction';
 
@@ -667,7 +668,7 @@ export abstract class SQLiteWriter extends Writer {
   prepare(
     load: SQLiteLoad,
     { writer, reloading }: { writer: string; reloading: boolean },
-  ): Stage {
+  ): Stage<SqliteWrite> {
     const { database, loadedAt } = load;
     const name = quote(`_elt_stage_${this.hash}`);
     const stage = `temp.${name}`;
@@ -791,104 +792,120 @@ export abstract class SQLiteWriter extends Writer {
         const values = this.encode(operation.data);
         record.run(...values, rowHash(this.table.columns, values));
       },
-      // Each commit is one transaction; a failed one leaves the database as
-      // the last commit left it.
-      commit: async () => {
-        transaction(
-          database,
-          () => {
-            const committedIn = load.commit();
-            if (mode === 'reload') {
-              database.exec(`DROP TABLE IF EXISTS ${hidden}`);
-              database.exec(`CREATE TABLE ${this.table.definition(hidden)}`);
-              this.build(database, hidden);
-            }
-            if (open(mode)) this.#reload(database, reloads);
-            const replacing = claim();
-            // The rows of a hidden target were never shown, so only the
-            // target keeps the rows a commit replaces.
-            const history = open(mode) ? null : this.history;
-            for (const partition of resets) {
-              const [rows, values] = this.#scope(partition);
-              history?.keep(
-                database,
-                committedIn,
-                `FROM ${into()} AS "_elt_old"${rows}`,
-                values,
-              );
-              database.prepare(`DELETE FROM ${into()}${rows}`).run(...values);
-            }
-            const stamp = { loadedAt, committedIn };
-            if (replacing) this.#replace(database, stage, stamp);
-            else if (open(mode) && reloads instanceof SomePartitions) {
-              // The rows of the reloaded partitions go to the hidden target,
-              // the others to the target. A DELETE whose key does not name
-              // its partition goes to both, so the reload cannot bring back
-              // a row that the source deleted.
-              const [within, values] = this.#within(reloads.partitions);
-              database
-                .prepare(
-                  `INSERT INTO ${reloadStage} SELECT * FROM ${stage} WHERE (${within}) IS TRUE OR (${op} = 'D' AND (${within}) IS NULL)`,
-                )
-                .run(...values, ...values);
-              database
-                .prepare(`DELETE FROM ${stage} WHERE (${within}) IS TRUE`)
-                .run(...values);
-              this.merge(
-                database,
-                stage,
-                stamp,
-                this.table.quotedRaw,
-                this.history,
-              );
-              this.merge(database, reloadStage, stamp, hidden, null);
-              database.exec(`DELETE FROM ${reloadStage}`);
-            } else this.merge(database, stage, stamp, into(), history);
-            drop();
-          },
-          { mode: 'immediate' },
-        );
+      // Each commit is one transaction, the checkpoint's when one commits
+      // with it; a failed one leaves the database as the last commit left it.
+      commit: async (checkpoint) => {
+        const merge = () =>
+          transaction(
+            database,
+            () => {
+              const committedIn = load.commit();
+              if (mode === 'reload') {
+                database.exec(`DROP TABLE IF EXISTS ${hidden}`);
+                database.exec(`CREATE TABLE ${this.table.definition(hidden)}`);
+                this.build(database, hidden);
+              }
+              if (open(mode)) this.#reload(database, reloads);
+              const replacing = claim();
+              // The rows of a hidden target were never shown, so only the
+              // target keeps the rows a commit replaces.
+              const history = open(mode) ? null : this.history;
+              for (const partition of resets) {
+                const [rows, values] = this.#scope(partition);
+                history?.keep(
+                  database,
+                  committedIn,
+                  `FROM ${into()} AS "_elt_old"${rows}`,
+                  values,
+                );
+                database.prepare(`DELETE FROM ${into()}${rows}`).run(...values);
+              }
+              const stamp = { loadedAt, committedIn };
+              if (replacing) this.#replace(database, stage, stamp);
+              else if (open(mode) && reloads instanceof SomePartitions) {
+                // The rows of the reloaded partitions go to the hidden target,
+                // the others to the target. A DELETE whose key does not name
+                // its partition goes to both, so the reload cannot bring back
+                // a row that the source deleted.
+                const [within, values] = this.#within(reloads.partitions);
+                database
+                  .prepare(
+                    `INSERT INTO ${reloadStage} SELECT * FROM ${stage} WHERE (${within}) IS TRUE OR (${op} = 'D' AND (${within}) IS NULL)`,
+                  )
+                  .run(...values, ...values);
+                database
+                  .prepare(`DELETE FROM ${stage} WHERE (${within}) IS TRUE`)
+                  .run(...values);
+                this.merge(
+                  database,
+                  stage,
+                  stamp,
+                  this.table.quotedRaw,
+                  this.history,
+                );
+                this.merge(database, reloadStage, stamp, hidden, null);
+                database.exec(`DELETE FROM ${reloadStage}`);
+              } else this.merge(database, stage, stamp, into(), history);
+              drop();
+            },
+            { mode: 'immediate' },
+          );
+        if (checkpoint === undefined) merge();
+        else
+          await checkpoint(() => {
+            merge();
+            return undefined;
+          });
         claim = claimed;
         // Its first commit made the hidden target, so the reload continues.
         if (mode === 'reload') mode = 'continue';
         committed = { mode, reloads };
       },
-      complete: async () => {
+      // The swap is one transaction, the checkpoint's when one commits with
+      // it.
+      complete: async (checkpoint) => {
         if (!open(mode)) return;
-        transaction(
-          database,
-          () => {
-            // Readers see the rows from this commit on, and the rows of the
-            // target it replaces up to it.
-            const committedIn = load.commit();
-            this.history.create(database, this.written);
-            // A target of another shape cannot take the rows of the hidden
-            // target in place. A reload of partitions keeps the target's
-            // shape: prepare evolves a stored target before it loads.
-            const fits =
-              this.#declaration(this.table.raw).drift(database) === 'fits';
-            if (reloads instanceof SomePartitions && fits)
-              this.#reloadPartitionsInPlace(
-                database,
-                hidden,
-                reloads.partitions,
-                committedIn,
-              );
-            else if (reloads instanceof SomePartitions)
-              throw new TypeError(
-                `${this.table.quotedRaw} changed its shape while some of its partitions reloaded; clear the copy to load it again`,
-              );
-            else if (fits) this.#reloadInPlace(database, hidden, committedIn);
-            else this.#swap(database, hidden, committedIn);
-            this.#reloaded(database);
-            this.#view.install(database);
-            this.describe(database);
-            mode = 'load';
-            reloads = wholeStream;
-            committed = { mode, reloads };
-          },
-          { mode: 'immediate' },
-        );
+        const swap = () =>
+          transaction(
+            database,
+            () => {
+              // Readers see the rows from this commit on, and the rows of the
+              // target it replaces up to it.
+              const committedIn = load.commit();
+              this.history.create(database, this.written);
+              // A target of another shape cannot take the rows of the hidden
+              // target in place. A reload of partitions keeps the target's
+              // shape: prepare evolves a stored target before it loads.
+              const fits =
+                this.#declaration(this.table.raw).drift(database) === 'fits';
+              if (reloads instanceof SomePartitions && fits)
+                this.#reloadPartitionsInPlace(
+                  database,
+                  hidden,
+                  reloads.partitions,
+                  committedIn,
+                );
+              else if (reloads instanceof SomePartitions)
+                throw new TypeError(
+                  `${this.table.quotedRaw} changed its shape while some of its partitions reloaded; clear the copy to load it again`,
+                );
+              else if (fits) this.#reloadInPlace(database, hidden, committedIn);
+              else this.#swap(database, hidden, committedIn);
+              this.#reloaded(database);
+              this.#view.install(database);
+              this.describe(database);
+            },
+            { mode: 'immediate' },
+          );
+        if (checkpoint === undefined) swap();
+        else
+          await checkpoint(() => {
+            swap();
+            return undefined;
+          });
+        mode = 'load';
+        reloads = wholeStream;
+        committed = { mode, reloads };
       },
       // A RESET that no commit took is undone with the operations after it:
       // the source's checkpoint does not know it.

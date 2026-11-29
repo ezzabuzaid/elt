@@ -1,6 +1,6 @@
 # elt-postgresql
 
-A host wants the data that elt copies in a Postgres database, with typed columns, which readers query while the loads run. The Postgres destination loads each stream into a raw table in `_warehouse`, keeps a reader view of each raw table in `marts`, and keeps the views and computed datasets that the pipeline derives from them. Its checkpoint store and its sync history keep their data in the same database. The words that all of elt uses, for example pass, commit, writer and checkpoint, are in the glossary of [elt](../../elt/CONTEXT.md).
+A host wants the data that elt copies in a Postgres database, with typed columns, which readers query while the loads run. The Postgres destination loads each stream into a raw table in `_warehouse`, keeps a reader view of each raw table in `marts`, and keeps the views and computed datasets that the pipeline derives from them. It keeps the checkpoints of its copies, and its sync history keeps its data, in the same database. The words that all of elt uses, for example pass, commit, writer and checkpoint, are in the glossary of [elt](../../elt/CONTEXT.md).
 
 ## Language
 

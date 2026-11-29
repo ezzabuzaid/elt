@@ -1,5 +1,6 @@
 import { hash } from 'node:crypto';
 
+import type { Format, Json } from '@zukhruf/checkpoint';
 import type { SnapshotGroup } from '@zukhruf/snapshot-differential';
 import { z } from 'zod';
 
@@ -9,16 +10,19 @@ import {
   type FailedGroup,
   type KeptGroup,
   type Partition,
+  type PartitionStates,
   type PipelineClock,
-  type SavedEntries,
+  type ReadStates,
+  type ResumedPartition,
   Source,
   type SourceMessage,
   type SourceReadOptions,
-  type StateMessage,
   Stream,
   diffGroupedSnapshot,
+  lossless,
   resumeGroupedSnapshot,
   validateRecords,
+  wellFormed,
 } from '@eltjs/elt';
 
 import { crawlRecords, crawlsStream } from './crawls-stream.ts';
@@ -87,22 +91,52 @@ const saved = z.object({
   outbox,
 });
 
-// The space of the checkpoint's entries that keeps the crawl's URL records,
-// one for each URL; elt scopes it to the input's partition (ADR 0035).
-const crawlSpace = 'crawl';
+// The map state of the checkpoint that keeps the crawl's URL records, one
+// for each URL, in the input's partition.
+const crawlState = 'crawl';
 
-// A partitioned stream's saved state, as elt's PartitionState gives each
-// partition's state; null before the stream committed any partition.
-const partitionStates = z
-  .object({
-    partitions: z.array(
-      z.object({
-        partition: z.object({ inputUrl: z.string() }),
-        state: routesState,
-      }),
-    ),
-  })
-  .nullable();
+// The JSON of a URL record; the crawl checks each record as it reads it back.
+const urlRecord: Format<Json> = {
+  version: 1,
+  encode: (value) => value,
+  decode: (version, json) => {
+    if (version !== 1)
+      throw new TypeError(`A URL record of version ${version} is unknown`);
+    return json;
+  },
+};
+
+// The URL records that the crawl's last STATE committed.
+async function savedUrls(states: PartitionStates): Promise<Map<string, Json>> {
+  const urls = new Map<string, Json>();
+  for await (const [url, record] of states
+    .state(crawlState, urlRecord)
+    .entries())
+    urls.set(url, record);
+  return urls;
+}
+
+// Writes what changed of the crawl's URL records into their map state, for
+// the next STATE to commit. Each record is JSON as a STATE's state is. A
+// copy of written in elt's snapshot.ts (docs/copied-checkpoint-adapters.md).
+function writtenUrls(
+  states: PartitionStates,
+  changes: {
+    readonly put: ReadonlyMap<string, unknown>;
+    readonly remove: ReadonlySet<string>;
+  },
+): void {
+  const state = states.state(crawlState, urlRecord);
+  for (const [url, record] of changes.put) {
+    if (!lossless(record))
+      throw new TypeError(
+        `Checkpoint state ${crawlState} value ${url} must be losslessly JSON serializable`,
+      );
+    wellFormed(record, `Checkpoint state ${crawlState} value ${url}`);
+    state.set(url, record);
+  }
+  for (const url of changes.remove) state.delete(url);
+}
 
 // A page that the stream's extractor could not read: recorded and failed back to the crawler, while the other pages continue.
 class PageFailure extends Error {
@@ -320,7 +354,7 @@ export class WebSource extends Source<WebRead> {
   protected async open(
     streams: readonly Stream[],
     signal: AbortSignal | undefined,
-    states: { get(stream: string): unknown },
+    states: ReadStates,
     clock: PipelineClock,
   ) {
     // The host's function gives the inputs of each web stream once for the
@@ -346,14 +380,11 @@ export class WebSource extends Source<WebRead> {
       const entry = this.#routes.get(name);
       if (entry === undefined) continue;
       routed.push(entry.stream.name);
-      // Source.read reads a state that is not there as null too.
-      const saved = partitionStates.parse((await states.get(name)) ?? null);
-      if (saved !== null)
-        for (const { partition, state } of saved.partitions)
-          undelivered.set(
-            `${entry.stream.name}\0${partition.inputUrl}`,
-            state.undelivered,
-          );
+      for (const { partition, state } of states.partitions(name))
+        undelivered.set(
+          `${entry.stream.name}\0${z.string().parse(partition['inputUrl'])}`,
+          routesState.parse(state).undelivered,
+        );
     }
     const scan = new WebScan(crawled, routed, undelivered);
     const http = this.#http;
@@ -373,7 +404,7 @@ export class WebSource extends Source<WebRead> {
   // select reads last, and gives nothing.
   override read(
     catalog: readonly CopyConfiguration[],
-    states: { get(stream: string): unknown },
+    resumed: ReadonlyMap<string, readonly ResumedPartition[]>,
     options: SourceReadOptions,
   ) {
     const ordered = catalog
@@ -395,12 +426,15 @@ export class WebSource extends Source<WebRead> {
       ]);
     return super.read(
       [...ordered, ...catalog.filter((entry) => !ordered.includes(entry))],
-      states,
+      resumed,
       options,
     );
   }
+  // The inputs that the host's function gives now: the engine claims the
+  // partitions of a read before the read opens, so an input that the host
+  // added since the last read is claimed and crawled in this one.
   protected override partitions(stream: Stream) {
-    return [...this.#inputs(this.#entry(stream))].map((inputUrl) => ({
+    return [...this.#entry(stream).inputs()].map((inputUrl) => ({
       inputUrl,
     }));
   }
@@ -446,25 +480,14 @@ export class WebSource extends Source<WebRead> {
     partition: Partition | null,
     { scan, client, clock, signal: requestSignal }: WebRead,
     signal: AbortSignal | undefined,
-    entries: SavedEntries,
+    states: PartitionStates,
   ): AsyncGenerator<SourceMessage> {
     const inputUrl = z.string().parse(partition?.inputUrl);
     const { stream } = this.#entry(configuration.stream);
     if (this.#routes.has(configuration.stream.name)) {
       // The routes of a crawl that did not run in this read stay as they are.
-      let latest = state;
       for await (const groups of scan.take(stream.name, inputUrl, signal) ?? [])
-        for await (const message of routeRecords(
-          configuration,
-          latest,
-          inputUrl,
-          groups,
-          signal,
-        )) {
-          if ('type' in message && message.type === 'STATE')
-            latest = message.state;
-          yield message;
-        }
+        yield* routeRecords(configuration, states, inputUrl, groups, signal);
       return;
     }
     if (this.#crawls.has(configuration.stream.name)) {
@@ -480,7 +503,7 @@ export class WebSource extends Source<WebRead> {
       if (crawl !== undefined && crawl !== null)
         yield* failureRecords(
           configuration,
-          state,
+          states,
           inputUrl,
           crawl.failures,
           signal,
@@ -509,7 +532,7 @@ export class WebSource extends Source<WebRead> {
     try {
       const previous = state === null ? null : saved.parse(state);
       // The snapshot of the pages the scan diffed, as the last STATE left it.
-      let diff = await resumeGroupedSnapshot(configuration, entries);
+      let diff = await resumeGroupedSnapshot(configuration, states);
       // A read without the routes stream keeps the outbox as it is, and adds
       // nothing. A read with it leaves out the groups that the routes stream
       // committed, and numbers new groups after every group it knows, so a
@@ -541,7 +564,7 @@ export class WebSource extends Source<WebRead> {
           ? null
           : {
               memento: previous.crawl,
-              urls: await entries.space(crawlSpace),
+              urls: await savedUrls(states),
             },
         {
           signal: requestSignal,
@@ -559,17 +582,13 @@ export class WebSource extends Source<WebRead> {
       // Pages that are not due: the scan keeps their records unread.
       const kept: KeptGroup[] = [];
       let savedAt = clock.performance.now();
-      // The state and the crawl's URL records that changed since the last
-      // STATE, beside the diff's entries when the STATE is the diff's.
-      const checkpoint = (
-        diffed: StateMessage['entries'] = {},
-      ): Pick<StateMessage, 'state' | 'entries'> => {
+      // The state of a STATE, with the crawl's URL records that changed since
+      // the last STATE written into their map state.
+      const checkpoint = () => {
         savedAt = clock.performance.now();
         const { memento, urls } = crawl.snapshot();
-        return {
-          state: { crawl: memento, outbox: routes },
-          entries: { ...diffed, [crawlSpace]: urls },
-        };
+        writtenUrls(states, urls);
+        return { state: { crawl: memento, outbox: routes } };
       };
       const policy = new ListedPages();
       // The diff of groups of the scan, as one part of it or as its last
@@ -584,6 +603,7 @@ export class WebSource extends Source<WebRead> {
           configuration,
           groups,
           diff,
+          states,
           { continues: !last, signal, policy },
         ))
           if ('type' in message && message.type === 'STATE') {
@@ -591,7 +611,7 @@ export class WebSource extends Source<WebRead> {
             yield {
               type: 'STATE',
               stream: message.stream,
-              ...checkpoint(message.entries),
+              ...checkpoint(),
             };
             await committed();
           } else yield message;

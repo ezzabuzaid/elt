@@ -27,7 +27,6 @@ import {
 } from '@eltjs/sdk-microsoft-sql-server';
 
 import {
-  SqlServerCheckpointStore,
   SqlServerDestination,
   type SqlServerLogin,
   SqlServerSyncHistory,
@@ -154,9 +153,6 @@ function pass(
         name: 'notes',
         source,
         destination,
-        ...(syncMode === 'incremental'
-          ? { checkpoints: new SqlServerCheckpointStore({ login }) }
-          : {}),
         steps: [
           new Copy(source.stream, destination.table('notes'), {
             id: 'notes:notes',
@@ -252,11 +248,11 @@ test(
       await passing;
     }
 
-    // The history holds the lock of the attempt; the checkpoints, the load
-    // and the pool that renews the lease of the checkpoint hold none.
+    // The history holds the lock of the attempt; the load, which keeps the
+    // checkpoints on its own connection, holds none.
     assert.deepEqual(
       before.map(({ locks }) => locks).toSorted(),
-      [0, 0, 0, 1],
+      [0, 1],
       inspect(before),
     );
     assert.deepEqual(

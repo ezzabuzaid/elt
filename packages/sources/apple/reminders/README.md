@@ -6,11 +6,7 @@ An ELT source for Apple Reminders. It reads reminder lists and reminders through
 import { fileURLToPath } from 'node:url';
 
 import { Connection, Copy, Pipeline } from '@eltjs/elt';
-import {
-  SQLiteCheckpointStore,
-  SQLiteDestination,
-  SQLiteSyncHistory,
-} from '@eltjs/elt-sqlite';
+import { SQLiteDestination, SQLiteSyncHistory } from '@eltjs/elt-sqlite';
 import { RemindersStore } from '@eltjs/sdk-apple-eventkit';
 import { AppleRemindersSource } from '@eltjs/source-apple-reminders/apple-reminders-source';
 
@@ -33,9 +29,6 @@ await new Pipeline({
       name: 'apple-reminders',
       source,
       destination,
-      checkpoints: new SQLiteCheckpointStore({
-        path: './outputs/reminders-state.sqlite',
-      }),
       steps: (await source.discover()).streams.map(
         (stream) =>
           new Copy(stream, destination.table(stream.name), {

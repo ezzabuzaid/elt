@@ -42,7 +42,6 @@ import {
   Stream,
 } from '@eltjs/elt';
 import {
-  SQLiteCheckpointStore,
   SQLiteDestination,
   SQLiteSyncHistory,
   type SQLiteTable,
@@ -144,9 +143,6 @@ function tasksPipeline({
         name: 'tasks',
         source,
         destination,
-        checkpoints: new SQLiteCheckpointStore({
-          path: join(directory, 'state.sqlite'),
-        }),
         steps: [
           new Copy(
             source.streams.tasks,

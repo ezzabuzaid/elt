@@ -16,7 +16,7 @@ import { storedRows } from './testing/stored-rows.ts';
 // the snapshot the first saved.
 const passes = `
   const { Catalog, Connection, Copy, Gauge, Pipeline, Source, Stream, diffGroupedSnapshot, diffSnapshot, resumeGroupedSnapshot } = await import('@eltjs/elt');
-  const { SQLiteCheckpointStore, SQLiteDestination, SQLiteSyncHistory } = await import(process.env.DESTINATION);
+  const { SQLiteDestination, SQLiteSyncHistory } = await import(process.env.DESTINATION);
   const { ClosedWorld } = await import('@zukhruf/snapshot-differential');
   const keys = Number(process.env.KEYS);
   const fullRefresh = process.env.SYNC_MODE === 'full_refresh';
@@ -38,7 +38,7 @@ const passes = `
     async currentAsOf() { return null; }
     async open() { return new AsyncDisposableStack(); }
     changeSignals(streams) { return [{ gauge: new (class extends Gauge { async read() { return 0; } })(), streams, interval: 1000, timeout: 1000 }]; }
-    async *extract(configuration, state, partition, context, signal, entries) {
+    async *extract(configuration, state, partition, context, signal, states) {
       const pass = this.pass;
       function* records(from, to) {
         for (let key = from; key < to; key++)
@@ -56,8 +56,9 @@ const passes = `
           };
       }
       if (grouped)
-        yield* diffGroupedSnapshot(configuration, groups(), await resumeGroupedSnapshot(configuration, entries), { policy: new ClosedWorld() });
-      else yield* diffSnapshot(configuration, records(0, keys), state, { policy: new ClosedWorld() });
+        yield* diffGroupedSnapshot(configuration, groups(), await resumeGroupedSnapshot(configuration, states),
+ states, { policy: new ClosedWorld() });
+      else yield* diffSnapshot(configuration, records(0, keys), states, { policy: new ClosedWorld() });
     }
   }
   const source = new Parameters();
@@ -69,7 +70,6 @@ const passes = `
       name: 'parameters',
       source,
       destination,
-      checkpoints: new SQLiteCheckpointStore({ path: process.env.OUT + '/checkpoints.sqlite' }),
       steps: source.streams.map((stream) => new Copy(stream, destination.table(stream.name), fullRefresh
         ? { id: stream.name, syncMode: 'full_refresh', destinationSyncMode: 'overwrite' }
         : { id: stream.name, syncMode: 'incremental', destinationSyncMode: 'append_dedup' })),

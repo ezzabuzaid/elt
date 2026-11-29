@@ -5,7 +5,6 @@ import { Postgres } from '@zukhruf/testing/postgres';
 
 import { Connection, Copy, IterableSource, Pipeline } from '@eltjs/elt';
 import {
-  PostgresCheckpointStore,
   PostgresDestination,
   PostgresSyncHistory,
 } from '@eltjs/elt-postgresql';
@@ -56,7 +55,6 @@ type Row = readonly [
 // them as of two loads.
 function workspace(url: string) {
   const destination = new PostgresDestination({ url });
-  const checkpoints = new PostgresCheckpointStore({ url });
   const history = new PostgresSyncHistory({ url });
   const postedMessages: SlackMessage[] = [];
   const postedReplies: SlackMessage[] = [];
@@ -123,7 +121,6 @@ function workspace(url: string) {
             name: 'slack',
             source,
             destination,
-            checkpoints,
             steps: copies,
           }),
         ],

@@ -22,11 +22,7 @@ import {
   PipelineError,
   type Target,
 } from '@eltjs/elt';
-import {
-  SQLiteCheckpointStore,
-  SQLiteDestination,
-  SQLiteSyncHistory,
-} from '@eltjs/elt-sqlite';
+import { SQLiteDestination, SQLiteSyncHistory } from '@eltjs/elt-sqlite';
 import {
   StoreUnavailableError,
   notificationCenterStorePath,
@@ -325,9 +321,6 @@ async function pipeline(
         name: 'test',
         source,
         destination,
-        checkpoints: new SQLiteCheckpointStore({
-          path: join(directory, 'state.sqlite'),
-        }),
         steps: streams.map(
           (stream) =>
             new Copy(stream, destination.table(stream.name), {
@@ -1159,9 +1152,6 @@ test('a Notification Center watch keeps every stream current while usernoted cha
         name: 'test',
         source,
         destination,
-        checkpoints: new SQLiteCheckpointStore({
-          path: join(dir.path, 'state.sqlite'),
-        }),
         steps: streams.map(
           (stream) => new Copy(stream, destination.table(stream.name)),
         ),
@@ -1245,7 +1235,7 @@ test('a Notification Center pass over a large store holds one notification at a 
   // this package's folder, where its dependencies resolve.
   const pass = `
     const { Connection, Copy, Pipeline } = await import('@eltjs/elt');
-    const { SQLiteCheckpointStore, SQLiteDestination, SQLiteSyncHistory } = await import('@eltjs/elt-sqlite');
+    const { SQLiteDestination, SQLiteSyncHistory } = await import('@eltjs/elt-sqlite');
     const { AppleNotificationCenterSource } = await import(process.env.SOURCE);
     const source = new AppleNotificationCenterSource({ path: process.env.STORE });
     const destination = new SQLiteDestination({ path: process.env.OUT + '/out.sqlite' });
@@ -1258,7 +1248,6 @@ test('a Notification Center pass over a large store holds one notification at a 
           name: 'notification-center',
           source,
           destination,
-          checkpoints: new SQLiteCheckpointStore({ path: process.env.OUT + '/state.sqlite' }),
           steps: streams.map((stream) => new Copy(stream, destination.table(stream.name), {
             id: stream.name,
             syncMode: 'incremental',

@@ -5,8 +5,8 @@ import {
 
 import {
   type CopyConfiguration,
+  type PartitionStates,
   type Properties,
-  type SavedEntries,
   type SchemaRecord,
   diffGroupedSnapshot,
   type diffSnapshot,
@@ -30,9 +30,9 @@ export abstract class WhatsAppMessageStream<
     scan: WhatsAppScan,
     _state: unknown,
     signal: AbortSignal | undefined,
-    entries: SavedEntries,
+    states: PartitionStates,
   ): ReturnType<typeof diffSnapshot<SchemaRecord<P>>> {
-    const snapshot = await resumeGroupedSnapshot(configuration, entries);
+    const snapshot = await resumeGroupedSnapshot(configuration, states);
     yield* diffGroupedSnapshot(
       configuration,
       this.#groups(
@@ -40,6 +40,7 @@ export abstract class WhatsAppMessageStream<
         snapshot.groups.size === 0 || configuration.syncMode !== 'incremental',
       ),
       snapshot,
+      states,
       {
         policy: new ClosedWorld(),
         signal,

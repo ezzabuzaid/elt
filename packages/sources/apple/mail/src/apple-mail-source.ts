@@ -2,7 +2,7 @@ import type {
   ChangeSignal,
   CopyConfiguration,
   ExtractionCoverage,
-  SavedEntries,
+  PartitionStates,
   SourceMessage,
   Stream,
 } from '@eltjs/elt';
@@ -224,13 +224,13 @@ export class AppleMailSource extends Source<MailScan> {
     _partition: null,
     scan: MailScan,
     signal: AbortSignal | undefined,
-    entries: SavedEntries,
+    states: PartitionStates,
   ): AsyncGenerator<SourceMessage> {
     const { name } = configuration.stream;
     const reader = readersByName.get(name);
     if (reader === undefined)
       throw new TypeError(`Unknown Mail stream ${name}`);
-    yield* reader.extract(configuration, state, scan, signal, entries);
+    yield* reader.extract(configuration, state, scan, signal, states);
   }
 
   // Full Disk Access opens both stores Mail reads: its own and the system's

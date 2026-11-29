@@ -2,7 +2,7 @@
 
 **Use case.** A host loads a table into SQL Server and wants to search its rows by meaning and by words, with the retrievers of `@zukhruf/retrieval`. Those retrievers read a passage contract: the passages of each source row, the vector of each passage, and a keyword index. Without the vectorizer, the host must cut the passages, embed them, and keep a full-text index in step with each load itself.
 
-**What you need.** A source, an `SqlServerDestination`, an `SqlServerSyncHistory` and an `SqlServerCheckpointStore` of [elt-sqlserver](../../../destinations/sqlserver/README.md), all with one login. A `Vectorizer` of `@eltjs/vectorizer/sqlserver`, and an AI SDK embedding model. The database must be SQL Server 2025 with Full-Text Search, and with `READ_COMMITTED_SNAPSHOT` and `ALLOW_SNAPSHOT_ISOLATION` on (elt-sqlserver README, "Load a stream into SQL Server").
+**What you need.** A source, an `SqlServerDestination` and an `SqlServerSyncHistory` of [elt-sqlserver](../../../destinations/sqlserver/README.md), both with one login. A `Vectorizer` of `@eltjs/vectorizer/sqlserver`, and an AI SDK embedding model. The database must be SQL Server 2025 with Full-Text Search, and with `READ_COMMITTED_SNAPSHOT` and `ALLOW_SNAPSHOT_ISOLATION` on (elt-sqlserver README, "Load a stream into SQL Server").
 
 ## The steps
 
@@ -62,7 +62,6 @@ import mssql from 'mssql';
 
 import { Connection, Copy, IterableSource, Pipeline } from '@eltjs/elt';
 import {
-  SqlServerCheckpointStore,
   SqlServerDestination,
   SqlServerSyncHistory,
 } from '@eltjs/elt-sqlserver';
@@ -169,7 +168,6 @@ await new Pipeline({
       name: 'terminal-bench',
       source,
       destination,
-      checkpoints: new SqlServerCheckpointStore({ login }),
       steps: [
         new Copy(source.streams.tasks, table, {
           syncMode: 'full_refresh',
@@ -235,7 +233,24 @@ try {
 }
 ```
 
-This version of the program has not run yet, so no output is pasted here. It takes the API of `@zukhruf/retrieval` 0.8.137, and it type checks against that version. SQL Server 2025 runs only where Docker runs amd64 natively, and on the Mac of the build Docker emulates amd64, which Microsoft does not support (#5469). `src/sqlserver.test.ts` makes the same calls with SQL Server 2025 and Full-Text Search, and CI runs it on amd64.
+Output, from a run on SQL Server 2025 (RTM-CU11, Express Edition) in Docker on an amd64 engine, with `@zukhruf/retrieval` 0.8.228:
+
+```
+git-multibranch:0 system-administration 0.0328
+git-multibranch:1 system-administration 0.0161
+fix-git:2 software-engineering 0.0159
+"Deploy two git branches\nSet up a git server where a push to main or dev deploys that branch to its own web folder."
+{
+  state: 'current',
+  as_of: 2026-11-29T19:07:18.232Z,
+  pending_sources: '0',
+  pending_vectors: '0',
+  failed_sources: '0',
+  failed_vectors: '0',
+  pending_files: '0',
+  failed_files: '0'
+}
+```
 
 ## Why it works
 

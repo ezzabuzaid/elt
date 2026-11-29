@@ -14,7 +14,6 @@ import {
 } from '@eltjs/elt';
 import {
   ComputedDataset,
-  SQLiteCheckpointStore,
   SQLiteColumns,
   SQLiteDestination,
   SQLiteSyncHistory,
@@ -83,9 +82,6 @@ test(
           name: 'sharepoint',
           source,
           destination,
-          checkpoints: new SQLiteCheckpointStore({
-            path: join(dir.path, 'checkpoints.sqlite'),
-          }),
           steps: streams.map(
             (stream) =>
               new Copy(

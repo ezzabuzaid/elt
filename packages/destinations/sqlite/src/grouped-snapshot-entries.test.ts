@@ -12,9 +12,9 @@ import {
   Copy,
   type CopyConfiguration,
   type Partition,
+  type PartitionStates,
   Pipeline,
   PipelineError,
-  type SavedEntries,
   Source,
   type SourceMessage,
   Stream,
@@ -22,11 +22,7 @@ import {
   resumeGroupedSnapshot,
 } from '@eltjs/elt';
 
-import {
-  SQLiteCheckpointStore,
-  SQLiteDestination,
-  SQLiteSyncHistory,
-} from './index.ts';
+import { SQLiteDestination, SQLiteSyncHistory } from './index.ts';
 import { storedRows } from './testing/stored-rows.ts';
 
 // The items of a site's pages, by site and id. With partitioned, each site
@@ -105,7 +101,7 @@ class Site extends Source {
     partition: Partition | null,
     _context: AsyncDisposable,
     signal: AbortSignal | undefined,
-    entries: SavedEntries,
+    states: PartitionStates,
   ): AsyncGenerator<SourceMessage> {
     const site = String(partition?.site ?? configuration.stream.name);
     const groups = (this.pages[site] ?? []).map((page) => ({
@@ -114,9 +110,15 @@ class Site extends Source {
       records: () => page.items.map((id) => ({ site, id })),
     }));
     const options = { policy: new ClosedWorld(), signal };
-    let snapshot = await resumeGroupedSnapshot(configuration, entries);
+    let snapshot = await resumeGroupedSnapshot(configuration, states);
     if (!this.parts) {
-      yield* diffGroupedSnapshot(configuration, groups, snapshot, options);
+      yield* diffGroupedSnapshot(
+        configuration,
+        groups,
+        snapshot,
+        states,
+        options,
+      );
       return;
     }
     const from =
@@ -134,6 +136,7 @@ class Site extends Source {
         configuration,
         group === undefined ? [] : [group],
         snapshot,
+        states,
         { ...options, continues: group !== undefined },
       ))
         if ('type' in message && message.type === 'STATE') {
@@ -142,20 +145,19 @@ class Site extends Source {
             type: 'STATE',
             stream: message.stream,
             state: { next: group === undefined ? 0 : index + 1 },
-            entries: message.entries,
           };
         } else yield message;
     }
   }
 }
 
-// A destination, its checkpoints, and a run of an incremental copy of each
-// stream of source, whose id is the stream's name.
+// A destination, which keeps the copies' checkpoints, and a run of an
+// incremental copy of each stream of source, whose id is the stream's name.
 function siteFile(directory: string) {
   const destination = new SQLiteDestination({
     path: join(directory, 'data.sqlite'),
   });
-  const statePath = join(directory, 'state.sqlite');
+  const path = destination.path;
   const run = async (source: Site) =>
     (
       await new Pipeline({
@@ -166,7 +168,6 @@ function siteFile(directory: string) {
             name: 'site',
             source,
             destination,
-            checkpoints: new SQLiteCheckpointStore({ path: statePath }),
             steps: source.streams.map(
               (stream) =>
                 new Copy(stream, destination.table(stream.name), {
@@ -183,13 +184,13 @@ function siteFile(directory: string) {
     storedRows(destination.path, 'SELECT site, id FROM items')
       .map(({ site, id }) => `${String(site)}${String(id)}`)
       .sort();
-  // The keys of a space of the copy's checkpoint entries.
-  const keys = (space: string, id = 'items') =>
+  // The keys of a map state of the copy's checkpoint, each stored as JSON.
+  const keys = (state: string, id = 'items') =>
     storedRows(
-      statePath,
-      `SELECT key FROM checkpoint_entries WHERE id = '${id}' AND space = '${space}' ORDER BY key`,
-    ).map(({ key }) => String(key));
-  return { statePath, run, loaded, keys };
+      path,
+      `SELECT key FROM zukhruf_checkpoint_states WHERE json_extract(stream, '$.copy') = '${id}' AND state = '${state}' ORDER BY key`,
+    ).map(({ key }): unknown => JSON.parse(String(key)));
+  return { path, run, loaded, keys };
 }
 
 const page = (url: string, version: string, ...ids: string[]): Page => ({
@@ -220,6 +221,56 @@ test('a scan in parts that a failed run leaves open goes on in the next run with
   assert.deepEqual(loaded(), ['itemsx', 'itemsy', 'itemsz']);
 });
 
+void test.each(
+  [
+    {
+      version: 'a Date',
+      fingerprint: new Date(0),
+      error:
+        /Checkpoint state diff value p2 must be losslessly JSON serializable/,
+    },
+    {
+      version: 'a lone surrogate',
+      fingerprint: 'v\uD800',
+      error:
+        /Checkpoint state diff value p2 field fingerprint has a lone surrogate/,
+    },
+  ],
+  ({ version, fingerprint, error }) =>
+    test(`a page whose version is ${version} fails the copy before its records commit, and the next run reads the map state values saved before it`, async () => {
+      await using scratch = await new TemporaryFiles().directory(
+        'elt-grouped-',
+      );
+      const { run, loaded, keys } = siteFile(scratch.path);
+      const source = new Site(items());
+      source.parts = false;
+      source.pages = { items: [page('p1', 'v1', 'x')] };
+      await run(source);
+      // The version as a source in JavaScript can send it, past the type
+      // that refuses it.
+      const p2 = page('p2', 'v2', 'y');
+      Reflect.set(p2, 'version', fingerprint);
+      source.pages = { items: [page('p1', 'v1', 'x'), p2] };
+
+      const failure = await run(source).then(
+        () => assert.fail('the run committed the version'),
+        (failure: unknown) => failure,
+      );
+      const refused = { loaded: loaded(), diff: keys('diff') };
+      source.pages = {
+        items: [page('p1', 'v1', 'x'), page('p2', 'v1', 'y')],
+      };
+      const resumed = await run(source);
+
+      assert.ok(failure instanceof PipelineError, String(failure));
+      assert.match(String(failure.errors[0]), error);
+      assert.deepEqual(refused, { loaded: ['itemsx'], diff: ['p1'] });
+      // p1 is unchanged since the values saved before, so only y loads.
+      assert.deepEqual(resumed, [{ count: 1, deleted: 0 }]);
+      assert.deepEqual(loaded(), ['itemsx', 'itemsy']);
+    }),
+);
+
 void test.each([{ parts: true }, { parts: false }], ({ parts }) =>
   test(`a resumed scan ${parts ? 'in parts' : 'in one diff'} deletes the records of a page it no longer finds and its saved group, and loads nothing for the pages that did not change`, async () => {
     await using scratch = await new TemporaryFiles().directory('elt-grouped-');
@@ -243,51 +294,58 @@ void test.each([{ parts: true }, { parts: false }], ({ parts }) =>
   }),
 );
 
-test('each page save of a scan in parts writes that page’s diff entry and its listed entry and no other entry, the save that ends the scan removes the listed entries, and a later scan writes the diff entry of a changed page only', async () => {
+test('each page commit of a scan in parts writes that page’s diff value and its listed value and no other value, the commit that ends the scan removes the listed values, and a later scan writes the diff value of a changed page only', async () => {
   await using scratch = await new TemporaryFiles().directory('elt-grouped-');
-  const { statePath, run } = siteFile(scratch.path);
+  const { path, run } = siteFile(scratch.path);
   const source = new Site(items());
   // A scan of no page makes the checkpoint store's tables.
   await run(source);
-  // Each write of an entry, with the state of the save that writes it: the
-  // store writes the checkpoint's row before its entries.
+  // Each write of a map state's value, and each commit of a position: the
+  // store writes the values of a commit before its position.
   {
-    using database = open(statePath);
+    using database = open(path);
     database.exec(`
-      CREATE TABLE writes (seq INTEGER PRIMARY KEY, kind TEXT, space TEXT, key TEXT, state TEXT);
-      CREATE TRIGGER put AFTER INSERT ON checkpoint_entries BEGIN
-        INSERT INTO writes (kind, space, key, state) VALUES ('put', new.space, new.key, (SELECT state FROM checkpoints WHERE id = new.id));
+      CREATE TABLE writes (seq INTEGER PRIMARY KEY, kind TEXT, space TEXT, key TEXT);
+      CREATE TRIGGER put AFTER INSERT ON zukhruf_checkpoint_states BEGIN
+        INSERT INTO writes (kind, space, key) VALUES ('put', new.state, new.key);
       END;
-      CREATE TRIGGER put_again AFTER UPDATE ON checkpoint_entries BEGIN
-        INSERT INTO writes (kind, space, key, state) VALUES ('put', new.space, new.key, (SELECT state FROM checkpoints WHERE id = new.id));
+      CREATE TRIGGER put_again AFTER UPDATE ON zukhruf_checkpoint_states BEGIN
+        INSERT INTO writes (kind, space, key) VALUES ('put', new.state, new.key);
       END;
-      CREATE TRIGGER removed AFTER DELETE ON checkpoint_entries BEGIN
-        INSERT INTO writes (kind, space, key, state) VALUES ('remove', old.space, old.key, (SELECT state FROM checkpoints WHERE id = old.id));
+      CREATE TRIGGER removed AFTER DELETE ON zukhruf_checkpoint_states BEGIN
+        INSERT INTO writes (kind, space, key) VALUES ('remove', old.state, old.key);
+      END;
+      CREATE TRIGGER saved AFTER UPDATE OF position ON zukhruf_checkpoints BEGIN
+        INSERT INTO writes (kind, key) VALUES ('save', json_extract(new.position, '$.state'));
       END;
     `);
   }
-  // The writes of each save, in the order of the saves, as the state of the
-  // save and the writes it made of spaces, in any order within the save.
-  const written = (spaces = ['diff', 'diff:unknown', 'diff:listed']) => {
-    using database = open(statePath);
-    const saves: { state: string; writes: string[] }[] = [];
-    for (const { kind, space, key, state } of database
-      .prepare('SELECT kind, space, key, state FROM writes ORDER BY seq')
+  // The writes of each commit that wrote a map state of names, in the order
+  // of the commits, as the state of the commit and its writes, in any order
+  // within the commit. Writes that no save follows are listed as unsaved, so
+  // a value written outside a commit fails the assertion.
+  const written = (names = ['diff', 'diff:unknown', 'diff:listed']) => {
+    using database = open(path);
+    const saves: string[] = [];
+    let writes: string[] = [];
+    for (const { kind, space, key } of database
+      .prepare('SELECT kind, space, key FROM writes ORDER BY seq')
       .all()) {
-      if (!spaces.includes(String(space))) continue;
-      let save = saves.at(-1);
-      if (save?.state !== String(state)) {
-        save = { state: String(state), writes: [] };
-        saves.push(save);
-      }
-      save.writes.push(`${String(kind)} ${String(space)} ${String(key)}`);
+      if (kind === 'save') {
+        if (writes.length > 0)
+          saves.push(`${String(key)} ${writes.toSorted().join(', ')}`);
+        writes = [];
+      } else if (names.includes(String(space)))
+        writes.push(
+          `${String(kind)} ${String(space)} ${String(JSON.parse(String(key)))}`,
+        );
     }
-    return saves.map(
-      ({ state, writes }) => `${state} ${writes.toSorted().join(', ')}`,
-    );
+    if (writes.length > 0)
+      saves.push(`unsaved ${writes.toSorted().join(', ')}`);
+    return saves;
   };
   const forget = () => {
-    using database = open(statePath);
+    using database = open(path);
     database.exec('DELETE FROM writes');
   };
   const pages = [
@@ -318,23 +376,27 @@ test('each page save of a scan in parts writes that page’s diff entry and its 
 
 // A source that diffs in parts writes a state of its own; one that yields
 // the messages of one diff as they are saves the diff's.
-test('a grouped stream that yields the messages of its diff as they are saves null as its checkpoint state, and its snapshot in its entries', async () => {
+test('a grouped stream that yields the messages of its diff as they are commits null as its checkpoint state, and its snapshot in its map states', async () => {
   await using scratch = await new TemporaryFiles().directory('elt-grouped-');
-  const { statePath, run, keys } = siteFile(scratch.path);
+  const { path, run, keys } = siteFile(scratch.path);
   const source = new Site(items());
   source.parts = false;
   source.pages = { items: [page('a', 'v1', '1'), page('b', 'v1', '2')] };
 
   await run(source);
 
-  assert.deepEqual(storedRows(statePath, 'SELECT state FROM checkpoints'), [
-    { state: 'null' },
-  ]);
+  assert.deepEqual(
+    storedRows(
+      path,
+      "SELECT json_extract(position, '$.state') AS state FROM zukhruf_checkpoints",
+    ),
+    [{ state: null }],
+  );
   assert.deepEqual(keys('diff'), ['a', 'b']);
 });
 
-// Each stream keeps its own entries (ADR 0035, checkpoint-entries.test.ts);
-// within one, Source.read scopes them to the partition.
+// Each partition of a stream keeps its own map states (ADR 0038,
+// checkpoint-entries.test.ts).
 test('two partitions of one stream that give one page key keep their own snapshots: one that no longer gives the page deletes only its own records', async () => {
   await using scratch = await new TemporaryFiles().directory('elt-grouped-');
   const { run, loaded } = siteFile(scratch.path);

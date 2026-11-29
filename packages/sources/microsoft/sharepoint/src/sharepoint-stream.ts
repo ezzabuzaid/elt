@@ -1,5 +1,6 @@
 import {
   type CopyConfiguration,
+  type PartitionStates,
   type Properties,
   type SourceMessage,
   Stream,
@@ -111,6 +112,7 @@ export abstract class SharePointStream {
     siteUrl: string,
     run: SharePointRun,
     signal: AbortSignal,
+    states: PartitionStates,
   ): AsyncGenerator<SourceMessage>;
 
   // One record, checked against the schema as it is read, so a read holds

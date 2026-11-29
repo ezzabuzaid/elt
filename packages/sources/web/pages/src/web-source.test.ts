@@ -2,16 +2,18 @@ import assert from 'node:assert/strict';
 import { subscribe, unsubscribe } from 'node:diagnostics_channel';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { type TestContext, test } from 'node:test';
+import type { TestContext } from 'node:test';
 import { setImmediate, setTimeout } from 'node:timers/promises';
 
 import { ClientRequestInterceptor } from '@mswjs/interceptors/ClientRequest';
 import { type TimerId, createClock } from '@sinonjs/fake-timers';
 import { TemporaryFiles } from '@zukhruf/fs';
+import { test } from '@zukhruf/parameterized-test';
 import { waitFor } from '@zukhruf/testing/async';
 import { HttpServer } from '@zukhruf/testing/http';
 import { Sqlite } from '@zukhruf/testing/sqlite';
 import type { Response } from 'got';
+import { z } from 'zod';
 
 import {
   Connection,
@@ -22,11 +24,7 @@ import {
   PipelineError,
   passChannels,
 } from '@eltjs/elt';
-import {
-  SQLiteCheckpointStore,
-  SQLiteDestination,
-  SQLiteSyncHistory,
-} from '@eltjs/elt-sqlite';
+import { SQLiteDestination, SQLiteSyncHistory } from '@eltjs/elt-sqlite';
 import {
   ArticleError,
   HTMLExtraction,
@@ -37,12 +35,15 @@ import {
   ArchiveReader,
   CompositeRevisit,
   CrawlError,
+  type Finding,
   FixedRevisit,
   LinkReader,
   ListingReader,
   OnceRevisit,
   PaginationReader,
+  Reader,
   StartReader,
+  type Visit,
   day,
   hour,
 } from '@eltjs/sdk-web-crawler';
@@ -76,7 +77,6 @@ test('native articles persist clean text and refresh independently changing HTML
     }
   });
   await using database = await new Sqlite().database();
-  await using checkpoints = await new Sqlite().database();
   const ingestion = await pipeline(
     new WebSource({
       cachePath: join(cache.path, 'web-http.sqlite'),
@@ -86,7 +86,6 @@ test('native articles persist clean text and refresh independently changing HTML
       ],
     }),
     database.path,
-    checkpoints.path,
   );
   assert.equal((await ingestion.run())[0]?.count, 1);
   const article = database.connection
@@ -126,13 +125,12 @@ test('archive articles persist Markdown and an unchanged rerun writes no records
     else response.writeHead(404).end();
   });
   await using database = await new Sqlite().database();
-  await using checkpoints = await new Sqlite().database();
   const source = new WebSource({
     cachePath: join(cache.path, 'web-http.sqlite'),
     userAgent: 'elt-test/1.0',
     streams: [{ stream: articles(), inputs: [upstream.origin] }],
   });
-  const ingestion = await pipeline(source, database.path, checkpoints.path);
+  const ingestion = await pipeline(source, database.path);
   assert.equal((await ingestion.run())[0]?.count, 1);
   assert.equal(
     database.connection.prepare('SELECT markdown FROM articles').get()
@@ -168,7 +166,6 @@ test('the pipeline prefers native Markdown, keeps HTML fallback and writes nothi
     }
   });
   await using database = await new Sqlite().database();
-  await using checkpoints = await new Sqlite().database();
   const ingestion = await pipeline(
     new WebSource({
       cachePath: join(cache.path, 'web-http.sqlite'),
@@ -178,7 +175,6 @@ test('the pipeline prefers native Markdown, keeps HTML fallback and writes nothi
       ],
     }),
     database.path,
-    checkpoints.path,
   );
   assert.equal((await ingestion.run())[0]?.count, 2);
   assert.deepEqual(
@@ -232,7 +228,6 @@ test('a page whose Markdown request a site redirects to an HTML app shell, sayin
     else response.writeHead(404).end();
   });
   await using database = await new Sqlite().database();
-  await using checkpoints = await new Sqlite().database();
   const ingestion = await pipeline(
     new WebSource({
       cachePath: join(cache.path, 'web-http.sqlite'),
@@ -242,7 +237,6 @@ test('a page whose Markdown request a site redirects to an HTML app shell, sayin
       ],
     }),
     database.path,
-    checkpoints.path,
   );
 
   await ingestion.run();
@@ -289,7 +283,6 @@ test('a page asked again as a browser after a failed Markdown redirect is extrac
     else response.writeHead(404).end();
   });
   await using database = await new Sqlite().database();
-  await using checkpoints = await new Sqlite().database();
   const ingestion = await pipeline(
     new WebSource({
       cachePath: join(cache.path, 'web-http.sqlite'),
@@ -299,7 +292,6 @@ test('a page asked again as a browser after a failed Markdown redirect is extrac
       ],
     }),
     database.path,
-    checkpoints.path,
   );
   await ingestion.run();
 
@@ -351,7 +343,6 @@ test('an article that a feed and a sitemap list with and without a trailing slas
     else response.writeHead(404).end();
   });
   await using database = await new Sqlite().database();
-  await using checkpoints = await new Sqlite().database();
   const ingestion = await pipeline(
     new WebSource({
       cachePath: join(cache.path, 'web-http.sqlite'),
@@ -359,7 +350,6 @@ test('an article that a feed and a sitemap list with and without a trailing slas
       streams: [{ stream: articles(), inputs: [upstream.origin] }],
     }),
     database.path,
-    checkpoints.path,
   );
   await ingestion.run();
 
@@ -447,7 +437,6 @@ async function ran(run: Promise<unknown>, time: Clock) {
 async function pipeline(
   source: WebSource,
   path: string,
-  checkpoints: string,
   time: PipelineClock = globalThis,
 ) {
   const destination = new SQLiteDestination({ path });
@@ -460,7 +449,6 @@ async function pipeline(
         name: 'web',
         source,
         destination,
-        checkpoints: new SQLiteCheckpointStore({ path: checkpoints }),
         steps: (await source.discover()).streams.map(
           (stream) =>
             new Copy(stream, destination.table(stream.name), {
@@ -507,7 +495,6 @@ test('temporary listing and article failures recover in the run after their Retr
     }
   });
   await using database = await new Sqlite().database();
-  await using checkpoints = await new Sqlite().database();
   const ingestion = await pipeline(
     new WebSource({
       cachePath: join(cache.path, 'web-http.sqlite'),
@@ -517,7 +504,6 @@ test('temporary listing and article failures recover in the run after their Retr
       ],
     }),
     database.path,
-    checkpoints.path,
   );
 
   // Got retries no refusal: each one holds the origin until its Retry-After,
@@ -568,7 +554,6 @@ test('a site that refuses the first connection, as during a short network drop, 
   subscribe('http.client.request.error', reopen);
   try {
     await using database = await new Sqlite().database();
-    await using checkpoints = await new Sqlite().database();
     const ingestion = await pipeline(
       new WebSource({
         cachePath: join(cache.path, 'web-http.sqlite'),
@@ -578,7 +563,6 @@ test('a site that refuses the first connection, as during a short network drop, 
         ],
       }),
       database.path,
-      checkpoints.path,
     );
 
     assert.equal((await ingestion.run())[0]?.count, 1);
@@ -626,7 +610,6 @@ test('a page whose read fails with EADDRNOTAVAIL, as when the Mac sleeps, is tri
   interceptor.apply();
   try {
     await using database = await new Sqlite().database();
-    await using checkpoints = await new Sqlite().database();
     const ingestion = await pipeline(
       new WebSource({
         cachePath: join(cache.path, 'web-http.sqlite'),
@@ -636,7 +619,6 @@ test('a page whose read fails with EADDRNOTAVAIL, as when the Mac sleeps, is tri
         ],
       }),
       database.path,
-      checkpoints.path,
     );
 
     assert.equal((await ingestion.run())[0]?.count, 1);
@@ -680,17 +662,12 @@ test('failed articles do not block later articles or later refreshes', async () 
     }
   });
   await using database = await new Sqlite().database();
-  await using checkpoints = await new Sqlite().database();
   const options = {
     cachePath: join(cache.path, 'web-http.sqlite'),
     userAgent: 'elt-test/1.0',
     streams: [{ stream: articles(), inputs: [`${upstream.origin}/feed.xml`] }],
   };
-  const first = await pipeline(
-    new WebSource(options),
-    database.path,
-    checkpoints.path,
-  );
+  const first = await pipeline(new WebSource(options), database.path);
   await assert.rejects(first.run(), (error) => {
     assert(error instanceof PipelineError);
     assert.equal(error.results[0]?.count, 2);
@@ -708,11 +685,7 @@ test('failed articles do not block later articles or later refreshes', async () 
   // Feed order: the article after the failure still downloads, and a 503 is not retried within the run.
   assert.deepEqual(requests, ['/feed.xml', '/c', '/b', '/a']);
   added = true;
-  const refresh = await pipeline(
-    new WebSource(options),
-    database.path,
-    checkpoints.path,
-  );
+  const refresh = await pipeline(new WebSource(options), database.path);
   await assert.rejects(refresh.run(), (error) => {
     assert(error instanceof PipelineError);
     assert.equal(
@@ -726,11 +699,7 @@ test('failed articles do not block later articles or later refreshes', async () 
   // (crawler ADR 0008), so it answers now.
   failing = false;
   requests.length = 0;
-  const resumed = await pipeline(
-    new WebSource(options),
-    database.path,
-    checkpoints.path,
-  );
+  const resumed = await pipeline(new WebSource(options), database.path);
   assert.equal((await resumed.run())[0]?.count, 1);
   // The listing is read first, then its pages in feed order; the earlier failure is one of them.
   assert.deepEqual(requests, ['/feed.xml', '/c', '/b', '/a', '/aa']);
@@ -790,7 +759,6 @@ test(
       }
     });
     await using database = await new Sqlite().database();
-    await using checkpoints = await new Sqlite().database();
     const options = {
       cachePath: join(cache.path, 'web-http.sqlite'),
       userAgent: 'elt-test/1.0',
@@ -798,11 +766,7 @@ test(
         { stream: articles(), inputs: [`${upstream.origin}/feed.json`] },
       ],
     };
-    const first = await pipeline(
-      new WebSource(options),
-      database.path,
-      checkpoints.path,
-    );
+    const first = await pipeline(new WebSource(options), database.path);
     await assert.rejects(first.run(), (error) => {
       assert(error instanceof PipelineError);
       assert.equal(error.results[0]?.count, 2);
@@ -825,11 +789,7 @@ test(
 
     phase = 1;
     requests.length = 0;
-    const retry = await pipeline(
-      new WebSource(options),
-      database.path,
-      checkpoints.path,
-    );
+    const retry = await pipeline(new WebSource(options), database.path);
     const controller = new AbortController();
     const reason = new Error('Stop after the first recovered article');
     const stopAfterOne = (message: unknown) => {
@@ -858,11 +818,7 @@ test(
 
     phase = 2;
     requests.length = 0;
-    const resumed = await pipeline(
-      new WebSource(options),
-      database.path,
-      checkpoints.path,
-    );
+    const resumed = await pipeline(new WebSource(options), database.path);
     // The interrupted crawl resumes: /a, handed out last, downloads once more
     // unchanged, then the known pages that the feed no longer names, unchanged too.
     // The feed is due, so the run reads it again and finds /e.
@@ -918,7 +874,6 @@ test(
       }
     });
     await using database = await new Sqlite().database();
-    await using checkpoints = await new Sqlite().database();
     const ingestion = await pipeline(
       new WebSource({
         cachePath: join(cache.path, 'web-http.sqlite'),
@@ -928,7 +883,6 @@ test(
         ],
       }),
       database.path,
-      checkpoints.path,
       time,
     );
     const running = ingestion.run();
@@ -983,7 +937,6 @@ test(
       } else response.writeHead(500).end('This request should never start');
     });
     await using database = await new Sqlite().database();
-    await using checkpoints = await new Sqlite().database();
     const ingestion = await pipeline(
       new WebSource({
         cachePath: join(cache.path, 'web-http.sqlite'),
@@ -993,7 +946,6 @@ test(
         ],
       }),
       database.path,
-      checkpoints.path,
     );
     const controller = new AbortController();
     const reason = new Error('Stop this pass');
@@ -1052,7 +1004,6 @@ test(
       },
     );
     await using database = await new Sqlite().database();
-    await using checkpoints = await new Sqlite().database();
     const ingestion = await pipeline(
       new WebSource({
         cachePath: join(cache.path, 'web-http.sqlite'),
@@ -1062,7 +1013,6 @@ test(
         ],
       }),
       database.path,
-      checkpoints.path,
     );
     const controller = new AbortController();
     const running = ingestion.run({ signal: controller.signal });
@@ -1111,17 +1061,12 @@ test('a completed scan retains successful articles and retries failures on the n
     } else response.writeHead(404).end();
   });
   await using database = await new Sqlite().database();
-  await using checkpoints = await new Sqlite().database();
   const options = {
     cachePath: join(cache.path, 'web-http.sqlite'),
     userAgent: 'elt-test/1.0',
     streams: [{ stream: articles(), inputs: [`${upstream.origin}/feed.json`] }],
   };
-  const first = await pipeline(
-    new WebSource(options),
-    database.path,
-    checkpoints.path,
-  );
+  const first = await pipeline(new WebSource(options), database.path);
 
   await assert.rejects(first.run(), PipelineError);
   assert.deepEqual(
@@ -1139,11 +1084,7 @@ test('a completed scan retains successful articles and retries failures on the n
   );
   failing = false;
   requests.length = 0;
-  const resumed = await pipeline(
-    new WebSource(options),
-    database.path,
-    checkpoints.path,
-  );
+  const resumed = await pipeline(new WebSource(options), database.path);
   assert.equal((await resumed.run())[0]?.count, 1);
   assert.deepEqual(
     database.connection
@@ -1194,7 +1135,6 @@ test(
       } else response.writeHead(404).end();
     });
     await using database = await new Sqlite().database();
-    await using checkpoints = await new Sqlite().database();
     const options = {
       cachePath: join(cache.path, 'web-http.sqlite'),
       userAgent: 'elt-test/1.0',
@@ -1202,11 +1142,7 @@ test(
         { stream: articles(), inputs: [`${upstream.origin}/feed.xml`] },
       ],
     };
-    const first = await pipeline(
-      new WebSource(options),
-      database.path,
-      checkpoints.path,
-    );
+    const first = await pipeline(new WebSource(options), database.path);
     const controller = new AbortController();
     const reason = new Error('User stopped ingestion');
     const stopped = assert.rejects(
@@ -1226,11 +1162,7 @@ test(
       );
       blocking = false;
       requests.length = 0;
-      const resumed = await pipeline(
-        new WebSource(options),
-        database.path,
-        checkpoints.path,
-      );
+      const resumed = await pipeline(new WebSource(options), database.path);
       // The crawl resumes and reads the due feed again; /a, handed out last, downloads once more and writes nothing.
       assert.equal((await resumed.run())[0]?.count, 1);
       assert.equal(
@@ -1272,17 +1204,12 @@ test('chosen websites and feeds persist article metadata, make unchanged reruns 
   for (const input of ['/', '/feed.xml']) {
     revised = false;
     await using database = await new Sqlite().database();
-    await using checkpoints = await new Sqlite().database();
     const options = {
       cachePath: join(cache.path, 'web-http.sqlite'),
       userAgent: 'elt-test/1.0',
       streams: [{ stream: articles(), inputs: [`${upstream.origin}${input}`] }],
     };
-    const first = await pipeline(
-      new WebSource(options),
-      database.path,
-      checkpoints.path,
-    );
+    const first = await pipeline(new WebSource(options), database.path);
     assert.equal((await first.run())[0]?.count, 1);
     assert.deepEqual(
       database.connection
@@ -1314,11 +1241,7 @@ test('chosen websites and feeds persist article metadata, make unchanged reruns 
       ),
       /<p>Original research findings/,
     );
-    const rerun = await pipeline(
-      new WebSource(options),
-      database.path,
-      checkpoints.path,
-    );
+    const rerun = await pipeline(new WebSource(options), database.path);
     const emitted: number[] = [];
     const count = (message: unknown) => {
       if (
@@ -1349,11 +1272,7 @@ test('chosen websites and feeds persist article metadata, make unchanged reruns 
       1,
     );
     revised = true;
-    const changed = await pipeline(
-      new WebSource(options),
-      database.path,
-      checkpoints.path,
-    );
+    const changed = await pipeline(new WebSource(options), database.path);
     assert.equal((await changed.run())[0]?.count, 2);
     assert.deepEqual(
       database.connection
@@ -1402,7 +1321,6 @@ test('feed rollover retains articles and independent inputs keep their own progr
     } else response.writeHead(404).end();
   });
   await using database = await new Sqlite().database();
-  await using checkpoints = await new Sqlite().database();
   const first = await pipeline(
     new WebSource({
       cachePath: join(cache.path, 'web-http.sqlite'),
@@ -1418,7 +1336,6 @@ test('feed rollover retains articles and independent inputs keep their own progr
       ],
     }),
     database.path,
-    checkpoints.path,
   );
   await assert.rejects(first.run(), PipelineError);
   assert.deepEqual(
@@ -1445,7 +1362,6 @@ test('feed rollover retains articles and independent inputs keep their own progr
       ],
     }),
     database.path,
-    checkpoints.path,
   );
   assert.equal((await extended.run())[0]?.count, 2);
   assert.deepEqual(
@@ -1582,7 +1498,6 @@ test(
       }
     });
     await using database = await new Sqlite().database();
-    await using checkpoints = await new Sqlite().database();
     const ingestion = await pipeline(
       new WebSource({
         cachePath: join(cache.path, 'web-http.sqlite'),
@@ -1600,7 +1515,6 @@ test(
         ],
       }),
       database.path,
-      checkpoints.path,
     );
     const controller = new AbortController();
     const watch = ingestion.watch({ signal: controller.signal });
@@ -1639,7 +1553,6 @@ test(
       } else response.writeHead(404).end();
     });
     await using database = await new Sqlite().database();
-    await using checkpoints = await new Sqlite().database();
     const ingestion = await pipeline(
       new WebSource({
         cachePath: join(cache.path, 'web-http.sqlite'),
@@ -1659,7 +1572,6 @@ test(
         ],
       }),
       database.path,
-      checkpoints.path,
     );
     const controller = new AbortController();
     const watch = ingestion.watch({ signal: controller.signal });
@@ -1751,7 +1663,6 @@ test(
       },
     );
     await using database = await new Sqlite().database();
-    await using checkpoints = await new Sqlite().database();
     const source = new WebSource({
       cachePath: join(cache.path, 'web-http.sqlite'),
       userAgent: 'elt-test/1.0',
@@ -1775,7 +1686,6 @@ test(
           name: 'web',
           source,
           destination,
-          checkpoints: new SQLiteCheckpointStore({ path: checkpoints.path }),
           steps: (await source.discover()).streams.map(
             (stream) =>
               new Copy(stream, destination.table(stream.name), {
@@ -1859,7 +1769,6 @@ test(
           .end(`<article><p>${observation}</p></article>`);
     });
     await using database = await new Sqlite().database();
-    await using checkpoints = await new Sqlite().database();
     const source = new WebSource({
       cachePath: join(cache.path, 'web-http.sqlite'),
       userAgent: 'elt-test/1.0',
@@ -1890,7 +1799,6 @@ test(
           name: 'web',
           source,
           destination,
-          checkpoints: new SQLiteCheckpointStore({ path: checkpoints.path }),
           // A full refresh: the routes, crawls and failures streams read only
           // incrementally.
           steps: [
@@ -1933,7 +1841,6 @@ test(
     const requests: string[] = [];
     await using upstream = await twoBlogs(requests, () => observation);
     await using database = await new Sqlite().database();
-    await using checkpoints = await new Sqlite().database();
     const ingestion = await pipeline(
       new WebSource({
         cachePath: join(cache.path, 'web-http.sqlite'),
@@ -1952,7 +1859,6 @@ test(
         ],
       }),
       database.path,
-      checkpoints.path,
     );
     const controller = new AbortController();
     const watch = ingestion.watch({ signal: controller.signal });
@@ -2041,7 +1947,6 @@ test(
       else response.writeHead(404).end();
     });
     await using database = await new Sqlite().database();
-    await using checkpoints = await new Sqlite().database();
     const clock = createClock(0);
     const ingestion = await pipeline(
       new WebSource({
@@ -2061,7 +1966,6 @@ test(
         ],
       }),
       database.path,
-      checkpoints.path,
       clock,
     );
     const controller = new AbortController();
@@ -2133,7 +2037,6 @@ test(
       else response.writeHead(404).end();
     });
     await using database = await new Sqlite().database();
-    await using checkpoints = await new Sqlite().database();
     const ingestion = await pipeline(
       new WebSource({
         cachePath: join(cache.path, 'web-http.sqlite'),
@@ -2152,7 +2055,6 @@ test(
         ],
       }),
       database.path,
-      checkpoints.path,
     );
     const controller = new AbortController();
     const watch = ingestion.watch({ signal: controller.signal });
@@ -2211,7 +2113,6 @@ test(
       else response.writeHead(404).end();
     });
     await using database = await new Sqlite().database();
-    await using checkpoints = await new Sqlite().database();
     const ingestion = await pipeline(
       new WebSource({
         cachePath: join(cache.path, 'web-http.sqlite'),
@@ -2230,7 +2131,6 @@ test(
         ],
       }),
       database.path,
-      checkpoints.path,
       clock,
     );
     const controller = new AbortController();
@@ -2311,7 +2211,6 @@ test("an article's row keeps the language copies that the page declares, as loca
     else response.writeHead(404).end();
   });
   await using database = await new Sqlite().database();
-  await using checkpoints = await new Sqlite().database();
   const ingestion = await pipeline(
     new WebSource({
       cachePath: join(cache.path, 'web-http.sqlite'),
@@ -2321,7 +2220,6 @@ test("an article's row keeps the language copies that the page declares, as loca
       ],
     }),
     database.path,
-    checkpoints.path,
   );
 
   await ingestion.run();
@@ -2380,7 +2278,6 @@ test('a page whose last visit failed is a row of the failures stream until a vis
     else response.writeHead(404).end();
   });
   await using database = await new Sqlite().database();
-  await using checkpoints = await new Sqlite().database();
   const input = `${upstream.origin}/sitemap.xml`;
   const ingestion = await pipeline(
     new WebSource({
@@ -2401,7 +2298,6 @@ test('a page whose last visit failed is a row of the failures stream until a vis
       ],
     }),
     database.path,
-    checkpoints.path,
   );
   const failures = () =>
     database.connection
@@ -2468,7 +2364,6 @@ test('explicit URL patterns restrict article downloads and preserve matching que
     } else response.writeHead(503).end('Out of scope');
   });
   await using database = await new Sqlite().database();
-  await using checkpoints = await new Sqlite().database();
   const options = {
     cachePath: join(cache.path, 'web-http.sqlite'),
     userAgent: 'elt-test/1.0',
@@ -2479,11 +2374,7 @@ test('explicit URL patterns restrict article downloads and preserve matching que
       },
     ],
   };
-  const ingestion = await pipeline(
-    new WebSource(options),
-    database.path,
-    checkpoints.path,
-  );
+  const ingestion = await pipeline(new WebSource(options), database.path);
   assert.equal((await ingestion.run())[0]?.count, 2);
   assert(
     !requests.includes('/excluded'),
@@ -2535,7 +2426,6 @@ test('a category page that matches the URL patterns is stored as a list, beside 
       );
   });
   await using database = await new Sqlite().database();
-  await using checkpoints = await new Sqlite().database();
   const ingestion = await pipeline(
     new WebSource({
       cachePath: join(cache.path, 'web-http.sqlite'),
@@ -2548,7 +2438,6 @@ test('a category page that matches the URL patterns is stored as a list, beside 
       ],
     }),
     database.path,
-    checkpoints.path,
   );
 
   await ingestion.run();
@@ -2587,7 +2476,6 @@ test("a web stream's expand patterns load the program page that the home page of
     else response.writeHead(404).end();
   });
   await using database = await new Sqlite().database();
-  await using checkpoints = await new Sqlite().database();
   const ingestion = await pipeline(
     new WebSource({
       cachePath: join(cache.path, 'web-http.sqlite'),
@@ -2611,7 +2499,6 @@ test("a web stream's expand patterns load the program page that the home page of
       ],
     }),
     database.path,
-    checkpoints.path,
   );
 
   await ingestion.run();
@@ -2646,7 +2533,6 @@ test('a Latin-1 article page is stored with its text and leaves nothing to retry
     } else response.writeHead(404).end();
   });
   await using database = await new Sqlite().database();
-  await using checkpoints = await new Sqlite().database();
   const ingestion = await pipeline(
     new WebSource({
       cachePath: join(cache.path, 'web-http.sqlite'),
@@ -2656,7 +2542,6 @@ test('a Latin-1 article page is stored with its text and leaves nothing to retry
       ],
     }),
     database.path,
-    checkpoints.path,
   );
   // A crawl or article failure would reject the run and keep the page for a retry.
   assert.equal((await ingestion.run())[0]?.count, 1);
@@ -2668,6 +2553,130 @@ test('a Latin-1 article page is stored with its text and leaves nothing to retry
     /crème brûlée/,
   );
 });
+
+// Hands back the starting URL as a page, as StartReader does, with note as
+// its record of why it wants the page: a host's own reader, whose notes the
+// crawl keeps in the URL's record.
+class NotingReader extends Reader<unknown, null> {
+  readonly notes = z.unknown();
+  readonly states = z.null();
+  readonly #note: unknown;
+
+  constructor(note: unknown) {
+    super();
+    this.#note = note;
+  }
+
+  open() {
+    return null;
+  }
+
+  wants() {
+    return false;
+  }
+
+  read({ request }: Visit<unknown>): readonly Finding<unknown>[] {
+    if (!request.start || request.page) return [];
+    return [
+      {
+        url: request.url,
+        naming: null,
+        lastModified: null,
+        published: null,
+        localizedVersions: [],
+        page: true,
+        list: false,
+        linked: false,
+        tolerate: [],
+        note: this.#note,
+        priority: 'page',
+      },
+    ];
+  }
+}
+
+void test.each(
+  [
+    {
+      note: 'a Date',
+      value: new Date(0),
+      error:
+        /Checkpoint state crawl value .* must be losslessly JSON serializable/,
+    },
+    {
+      note: 'a list that holds undefined',
+      value: [undefined],
+      error:
+        /Checkpoint state crawl value .* must be losslessly JSON serializable/,
+    },
+    {
+      note: 'a lone surrogate',
+      value: 'a\uD800',
+      error: /Checkpoint state crawl value .* has a lone surrogate/,
+    },
+  ],
+  ({ note, value, error }) =>
+    test(`a reader's note that is ${note} fails the copy before its records commit, and a run whose note JSON holds loads the page`, async () => {
+      await using cache = await new TemporaryFiles().directory('web-cache-');
+      await using upstream = await new HttpServer().start(
+        (request, response) => {
+          response.setHeader('content-type', 'text/html');
+          if (request.url === '/')
+            response.end(
+              '<html><head><title>Report</title></head><body><article><h1>Report</h1><p>A report on what changed and why it matters.</p></article></body></html>',
+            );
+          else response.writeHead(404).end();
+        },
+      );
+      await using database = await new Sqlite().database();
+      const source = (noted: unknown) =>
+        new WebSource({
+          cachePath: join(cache.path, 'web-http.sqlite'),
+          userAgent: 'elt-test/1.0',
+          streams: [
+            {
+              stream: new WebStream({
+                name: 'articles',
+                primaryKey: ['pageUrl'],
+                readers: [new NotingReader(noted)],
+                revisit: new AlwaysRevisit(),
+                extractor: new ArticleExtractor(),
+              }),
+              inputs: [`${upstream.origin}/`],
+            },
+          ],
+        });
+      const loaded = () =>
+        database.connection
+          .prepare(
+            "SELECT name FROM sqlite_schema WHERE type = 'table' AND name = 'raw_articles'",
+          )
+          .get() === undefined
+          ? []
+          : database.connection
+              .prepare('SELECT pageUrl FROM articles')
+              .all()
+              .map((row) => row.pageUrl);
+
+      const failure = await (
+        await pipeline(source(value), database.path)
+      )
+        .run()
+        .then(
+          () => assert.fail('the run committed the note'),
+          (failure: unknown) => failure,
+        );
+      const refused = loaded();
+      await (await pipeline(source('kept'), database.path)).run();
+
+      assert.ok(failure instanceof PipelineError, String(failure));
+      assert.match(failure.errors.map(String).join('\n'), error);
+      assert.deepEqual(
+        { refused, loaded: loaded() },
+        { refused: [], loaded: [`${upstream.origin}/`] },
+      );
+    }),
+);
 
 test('by default an incremental crawl requests a known page again only when it is due, and the page keeps its row meanwhile', async (t) => {
   await using cache = await new TemporaryFiles().directory('web-cache-');
@@ -2695,7 +2704,6 @@ test('by default an incremental crawl requests a known page again only when it i
     }
   });
   await using database = await new Sqlite().database();
-  await using checkpoints = await new Sqlite().database();
   const options = {
     cachePath: join(cache.path, 'web-http.sqlite'),
     userAgent: 'elt-test/1.0',
@@ -2712,11 +2720,8 @@ test('by default an incremental crawl requests a known page again only when it i
     ],
   };
   const run = async () =>
-    (
-      await (
-        await pipeline(new WebSource(options), database.path, checkpoints.path)
-      ).run()
-    )[0]?.count;
+    (await (await pipeline(new WebSource(options), database.path)).run())[0]
+      ?.count;
   const text = () =>
     database.connection
       .prepare('SELECT textContent FROM articles')
@@ -2768,7 +2773,6 @@ test('a page that was not due keeps its fingerprint, so once due and unchanged i
     }
   });
   await using database = await new Sqlite().database();
-  await using checkpoints = await new Sqlite().database();
   const options = {
     cachePath: join(cache.path, 'web-http.sqlite'),
     userAgent: 'elt-test/1.0',
@@ -2785,11 +2789,8 @@ test('a page that was not due keeps its fingerprint, so once due and unchanged i
     ],
   };
   const run = async () =>
-    (
-      await (
-        await pipeline(new WebSource(options), database.path, checkpoints.path)
-      ).run()
-    )[0]?.count;
+    (await (await pipeline(new WebSource(options), database.path)).run())[0]
+      ?.count;
 
   const first = await run();
   later(hour);
@@ -2833,7 +2834,6 @@ test('a host that answers 429 stops the crawl there, keeps the loaded rows, and 
     }
   });
   await using database = await new Sqlite().database();
-  await using checkpoints = await new Sqlite().database();
   const options = {
     cachePath: join(cache.path, 'web-http.sqlite'),
     userAgent: 'elt-test/1.0',
@@ -2845,11 +2845,7 @@ test('a host that answers 429 stops the crawl there, keeps the loaded rows, and 
       .all()
       .map((row) => String(row.pageUrl).slice(upstream.origin.length));
 
-  const blocked = await pipeline(
-    new WebSource(options),
-    database.path,
-    checkpoints.path,
-  )
+  const blocked = await pipeline(new WebSource(options), database.path)
     .then((ingestion) => ingestion.run())
     .then(
       () => assert.fail('the blocked run must not succeed'),
@@ -2860,12 +2856,12 @@ test('a host that answers 429 stops the crawl there, keeps the loaded rows, and 
   later(120_000);
   blocking = false;
   const resumed = await (
-    await pipeline(new WebSource(options), database.path, checkpoints.path)
+    await pipeline(new WebSource(options), database.path)
   ).run();
   const resumedRequests = requests.splice(0);
   // The scan that the block interrupted kept /a and /b, so the next crawl finds them unchanged.
   const refresh = await (
-    await pipeline(new WebSource(options), database.path, checkpoints.path)
+    await pipeline(new WebSource(options), database.path)
   ).run();
 
   assert(blocked instanceof PipelineError);
@@ -2908,16 +2904,13 @@ test('a crawl that a block leaves unfinished does not end its scan: the pages it
     }
   });
   await using database = await new Sqlite().database();
-  await using checkpoints = await new Sqlite().database();
   const options = {
     cachePath: join(cache.path, 'web-http.sqlite'),
     userAgent: 'elt-test/1.0',
     streams: [{ stream: articles(), inputs: [`${upstream.origin}/feed.xml`] }],
   };
   const run = async () =>
-    (
-      await pipeline(new WebSource(options), database.path, checkpoints.path)
-    ).run();
+    (await pipeline(new WebSource(options), database.path)).run();
   const complete = () =>
     database.connection
       .prepare('SELECT complete FROM articles_crawls')
@@ -3014,7 +3007,6 @@ test('each web stream of a source loads its own target from its own inputs only'
   const requests: string[] = [];
   await using upstream = await twoBlogs(requests, () => observation);
   await using database = await new Sqlite().database();
-  await using checkpoints = await new Sqlite().database();
   const ingestion = await pipeline(
     new WebSource({
       cachePath: join(cache.path, 'web-http.sqlite'),
@@ -3031,7 +3023,6 @@ test('each web stream of a source loads its own target from its own inputs only'
       ],
     }),
     database.path,
-    checkpoints.path,
   );
 
   await ingestion.run();
@@ -3059,7 +3050,6 @@ test("the sync history names each web stream's own inputs as its coverage", asyn
   await using cache = await new TemporaryFiles().directory('web-cache-');
   await using upstream = await twoBlogs([], () => observation);
   await using database = await new Sqlite().database();
-  await using checkpoints = await new Sqlite().database();
   const ingestion = await pipeline(
     new WebSource({
       cachePath: join(cache.path, 'web-http.sqlite'),
@@ -3076,7 +3066,6 @@ test("the sync history names each web stream's own inputs as its coverage", asyn
       ],
     }),
     database.path,
-    checkpoints.path,
   );
 
   await ingestion.run();
@@ -3119,7 +3108,6 @@ test(
     let post = observation;
     await using upstream = await twoBlogs(requests, () => post);
     await using database = await new Sqlite().database();
-    await using checkpoints = await new Sqlite().database();
     const ingestion = await pipeline(
       new WebSource({
         cachePath: join(cache.path, 'web-http.sqlite'),
@@ -3138,7 +3126,6 @@ test(
         ],
       }),
       database.path,
-      checkpoints.path,
     );
     const controller = new AbortController();
     const watch = ingestion.watch({ signal: controller.signal });
@@ -3295,7 +3282,6 @@ test(
       }
     });
     await using database = await new Sqlite().database();
-    await using checkpoints = await new Sqlite().database();
     // The host's own list, which it changes while the source watches.
     const inputs = new Set<WebInput>();
     const ingestion = await pipeline(
@@ -3305,7 +3291,6 @@ test(
         streams: [{ stream: feedStream('articles'), inputs: () => inputs }],
       }),
       database.path,
-      checkpoints.path,
     );
     const controller = new AbortController();
     const watch = ingestion.watch({ signal: controller.signal });
@@ -3353,7 +3338,6 @@ test("a host's client is shared: an article read through it and a crawl of its o
     else response.writeHead(404).end();
   });
   await using database = await new Sqlite().database();
-  await using checkpoints = await new Sqlite().database();
   await using client = await WebClient.open(
     join(cache.path, 'web-http.sqlite'),
     'elt-test/1.0',
@@ -3368,7 +3352,6 @@ test("a host's client is shared: an article read through it and a crawl of its o
     await pipeline(
       new WebSource({ client, streams: [{ stream: pages(), inputs: [page] }] }),
       database.path,
-      checkpoints.path,
     )
   ).run();
   const after = await reader.fetch(page, t.signal);

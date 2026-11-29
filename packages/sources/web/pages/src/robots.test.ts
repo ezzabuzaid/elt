@@ -7,11 +7,7 @@ import { HttpServer } from '@zukhruf/testing/http';
 import { Sqlite } from '@zukhruf/testing/sqlite';
 
 import { Connection, Copy, Pipeline } from '@eltjs/elt';
-import {
-  SQLiteCheckpointStore,
-  SQLiteDestination,
-  SQLiteSyncHistory,
-} from '@eltjs/elt-sqlite';
+import { SQLiteDestination, SQLiteSyncHistory } from '@eltjs/elt-sqlite';
 import { AlwaysRevisit, ListingReader } from '@eltjs/sdk-web-crawler';
 
 import { ArticleExtractor } from './article-extractor.ts';
@@ -30,13 +26,11 @@ test('every request carries the user agent that the host gives', async () => {
     site(request.url, response, 'User-agent: *\nAllow: /\n');
   });
   await using database = await new Sqlite().database();
-  await using checkpoints = await new Sqlite().database();
 
   const result = await crawl(
     upstream.origin,
     cache.path,
     database.path,
-    checkpoints.path,
     userAgent,
   );
 
@@ -61,13 +55,11 @@ test('omitting the user agent sends no header and follows the default robots.txt
     );
   });
   await using database = await new Sqlite().database();
-  await using checkpoints = await new Sqlite().database();
 
   const result = await crawl(
     upstream.origin,
     cache.path,
     database.path,
-    checkpoints.path,
     undefined,
   );
 
@@ -91,13 +83,11 @@ test('a robots.txt group for the product token disallows the crawl, although the
     );
   });
   await using database = await new Sqlite().database();
-  await using checkpoints = await new Sqlite().database();
 
   const result = await crawl(
     upstream.origin,
     cache.path,
     database.path,
-    checkpoints.path,
     userAgent,
   );
 
@@ -114,13 +104,11 @@ test('a robots.txt group for another crawler only does not stop the crawl', asyn
     site(request.url, response, 'User-agent: ClaudeBot\nDisallow: /\n');
   });
   await using database = await new Sqlite().database();
-  await using checkpoints = await new Sqlite().database();
 
   const result = await crawl(
     upstream.origin,
     cache.path,
     database.path,
-    checkpoints.path,
     userAgent,
   );
 
@@ -141,13 +129,11 @@ test('Content-Signal search=no in the * group leaves the whole origin out', asyn
     );
   });
   await using database = await new Sqlite().database();
-  await using checkpoints = await new Sqlite().database();
 
   const result = await crawl(
     upstream.origin,
     cache.path,
     database.path,
-    checkpoints.path,
     userAgent,
   );
 
@@ -168,13 +154,11 @@ test('Content-Signal that allows search and refuses AI training does not stop th
     );
   });
   await using database = await new Sqlite().database();
-  await using checkpoints = await new Sqlite().database();
 
   const result = await crawl(
     upstream.origin,
     cache.path,
     database.path,
-    checkpoints.path,
     userAgent,
   );
 
@@ -208,7 +192,6 @@ async function crawl(
   origin: string,
   cache: string,
   database: string,
-  checkpoints: string,
   agent: string | undefined,
 ) {
   const source = new WebSource({
@@ -236,7 +219,6 @@ async function crawl(
         name: 'web',
         source,
         destination,
-        checkpoints: new SQLiteCheckpointStore({ path: checkpoints }),
         steps: (await source.discover()).streams.map(
           (stream) =>
             new Copy(stream, destination.table(stream.name), {

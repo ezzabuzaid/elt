@@ -3,6 +3,7 @@ import {
   type ChangeSignal,
   type CopyConfiguration,
   type ExtractionCoverage,
+  type PartitionStates,
   Source,
   type SourceMessage,
   Stream,
@@ -144,10 +145,11 @@ export class DiaDesktopSource extends Source<AsyncDisposableStack> {
   // deletes and every row it loaded stays.
   protected override async *extract(
     configuration: CopyConfiguration,
-    state: unknown,
+    _state: unknown,
     _partition: null,
     _context: AsyncDisposableStack,
     signal: AbortSignal | undefined,
+    states: PartitionStates,
   ): AsyncGenerator<SourceMessage> {
     const tabs = (await this.#archive.tabs()).filter(
       (tab) =>
@@ -157,7 +159,7 @@ export class DiaDesktopSource extends Source<AsyncDisposableStack> {
     yield* diffSnapshot(
       configuration,
       validateRecords(archivedTabs, tabs, 'Dia'),
-      state,
+      states,
       { signal },
     );
   }

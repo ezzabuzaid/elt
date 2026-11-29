@@ -1,5 +1,7 @@
 # A grouped snapshot is kept in three spaces of keyed entries
 
+Superseded on 2026-11-28 (#6281) by [ADR 0038](./0038-a-copys-checkpoint-is-a-partition-of-a-consumer-group-kept-by-the-destination-and-a-commit-writes-the-stage-in-its-transaction.md): the three spaces are three map states of the same names, `diff`, `diff:unknown` and `diff:listed`. `resumeGroupedSnapshot(configuration, states)` reads them, and `diffGroupedSnapshot` writes the changes of each STATE into them.
+
 Status: accepted (elt #4468, step 4).
 
 Decision-makers: the elt session that designed step 4 of #4468 ("2026-11-25 STEP 4 DESIGN"), from the evidence and the precedents below. Ezz chose keyed entries over one value on 2026-11-26 ("Keyed entries"), after a Five Whys and a study of the leaders.

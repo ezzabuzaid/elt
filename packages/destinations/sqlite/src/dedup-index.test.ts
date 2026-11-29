@@ -17,11 +17,7 @@ import {
   Stream,
 } from '@eltjs/elt';
 
-import {
-  SQLiteCheckpointStore,
-  SQLiteDestination,
-  SQLiteSyncHistory,
-} from './index.ts';
+import { SQLiteDestination, SQLiteSyncHistory } from './index.ts';
 
 // The upstream of a test source, which the test fills before it reads: a
 // watch finds it changed at its first check and unchanged after.
@@ -102,9 +98,6 @@ test('a deduplicating load that finds nothing new leaves the database schema as 
             destinationSyncMode: 'append_dedup',
           }),
         ],
-        checkpoints: new SQLiteCheckpointStore({
-          path: join(scratch.path, 'checkpoints.sqlite'),
-        }),
       }),
     ],
     history,

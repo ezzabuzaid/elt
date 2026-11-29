@@ -8,11 +8,7 @@ The words in these documents have one meaning each. See the glossary in [CONTEXT
 import { homedir } from 'node:os';
 
 import { Connection, Copy, Pipeline } from '@eltjs/elt';
-import {
-  SQLiteCheckpointStore,
-  SQLiteDestination,
-  SQLiteSyncHistory,
-} from '@eltjs/elt-sqlite';
+import { SQLiteDestination, SQLiteSyncHistory } from '@eltjs/elt-sqlite';
 import { accountsStorePath } from '@eltjs/sdk-apple-accounts';
 import { AppleAccountsSource } from '@eltjs/source-apple-accounts/apple-accounts-source';
 
@@ -28,9 +24,6 @@ await new Pipeline({
       name: 'apple-accounts',
       source,
       destination,
-      checkpoints: new SQLiteCheckpointStore({
-        path: './accounts-state.sqlite',
-      }),
       steps: [source.accounts, source.accountDataclasses].map(
         (stream) =>
           new Copy(stream, destination.table(stream.name), {

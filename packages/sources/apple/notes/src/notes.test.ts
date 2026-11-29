@@ -19,7 +19,6 @@ import {
   syncHistoryRelations,
 } from '@eltjs/elt';
 import {
-  SQLiteCheckpointStore,
   SQLiteColumns,
   SQLiteDestination,
   SQLiteSyncHistory,
@@ -43,9 +42,6 @@ async function appleImport(source: Source, directory: string) {
     name: 'apple',
     source,
     destination,
-    checkpoints: new SQLiteCheckpointStore({
-      path: join(directory, 'checkpoints.sqlite'),
-    }),
     steps: streams.map(
       (stream) =>
         new Copy(

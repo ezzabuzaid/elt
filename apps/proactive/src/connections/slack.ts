@@ -1,10 +1,7 @@
 import { homedir } from 'node:os';
 
 import { Connection } from '@eltjs/elt';
-import {
-  PostgresCheckpointStore,
-  PostgresDestination,
-} from '@eltjs/elt-postgresql';
+import { PostgresDestination } from '@eltjs/elt-postgresql';
 import { slackDesktopDirectory } from '@eltjs/sdk-slack-desktop';
 import { SlackDesktopSource } from '@eltjs/source-slack-desktop/slack-desktop-source';
 
@@ -20,7 +17,6 @@ export default new Connection({
   name: 'slack',
   source,
   destination,
-  checkpoints: new PostgresCheckpointStore({ url: warehouseUrl }),
   steps: [source.messages, source.threadReplies].map(
     martsCopy(destination, 'slack'),
   ),

@@ -23,11 +23,7 @@ import {
   PipelineError,
   type Source,
 } from '@eltjs/elt';
-import {
-  SQLiteCheckpointStore,
-  SQLiteDestination,
-  SQLiteSyncHistory,
-} from '@eltjs/elt-sqlite';
+import { SQLiteDestination, SQLiteSyncHistory } from '@eltjs/elt-sqlite';
 import { AppInFocus, BiomeStore, biomeDirectory } from '@eltjs/sdk-apple-biome';
 import { knowledgeStorePath } from '@eltjs/sdk-apple-knowledge';
 
@@ -58,9 +54,6 @@ async function appleImport(source: Source, directory: string) {
         name: 'apple',
         source,
         destination,
-        checkpoints: new SQLiteCheckpointStore({
-          path: join(directory, 'checkpoints.sqlite'),
-        }),
         steps: streams.map(
           (stream) =>
             new Copy(stream, destination.table(snake(stream.name)), {
@@ -1456,9 +1449,6 @@ test('an Activity watch wakes only the streams whose segments or database change
         name: 'test',
         source,
         destination,
-        checkpoints: new SQLiteCheckpointStore({
-          path: join(scratch.path, 'state.sqlite'),
-        }),
         steps: [
           source.appFocus,
           source.appMenuItems,
@@ -1605,9 +1595,6 @@ test('an Activity watch keeps every stream current while its stores hold still',
         name: 'test',
         source,
         destination,
-        checkpoints: new SQLiteCheckpointStore({
-          path: join(dir.path, 'state.sqlite'),
-        }),
         steps: streams.map(
           (stream) => new Copy(stream, destination.table(stream.name)),
         ),
@@ -1695,7 +1682,7 @@ test('an Activity pass over a large knowledgeC holds one event at a time, so it 
   // from this package's folder, where its dependencies resolve.
   const pass = `
     const { Connection, Copy, Pipeline } = await import('@eltjs/elt');
-    const { SQLiteCheckpointStore, SQLiteDestination, SQLiteSyncHistory } = await import('@eltjs/elt-sqlite');
+    const { SQLiteDestination, SQLiteSyncHistory } = await import('@eltjs/elt-sqlite');
     const { AppleActivitySource } = await import(process.env.SOURCE);
     const source = new AppleActivitySource({ biome: process.env.BIOME, knowledge: process.env.KNOWLEDGE });
     const destination = new SQLiteDestination({ path: process.env.OUT + '/data.sqlite' });
@@ -1708,7 +1695,6 @@ test('an Activity pass over a large knowledgeC holds one event at a time, so it 
           name: 'activity',
           source,
           destination,
-          checkpoints: new SQLiteCheckpointStore({ path: process.env.OUT + '/checkpoints.sqlite' }),
           steps: streams.map((stream) => new Copy(stream, destination.table(stream.name), {
             id: stream.name,
             syncMode: 'incremental',

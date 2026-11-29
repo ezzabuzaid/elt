@@ -658,7 +658,6 @@ import mssql from 'mssql';
 
 import { Connection, Copy, IterableSource, Pipeline } from '@eltjs/elt';
 import {
-  SqlServerCheckpointStore,
   SqlServerDestination,
   SqlServerSyncHistory,
 } from '@eltjs/elt-sqlserver';
@@ -723,7 +722,6 @@ await new Pipeline({
       name: 'terminal-bench',
       source,
       destination,
-      checkpoints: new SqlServerCheckpointStore({ login }),
       steps: [
         new Copy(source.streams.tasks, table, {
           syncMode: 'full_refresh',
@@ -778,7 +776,7 @@ for (const { passage, score } of passages)
 await pool.close();
 ```
 
-This program did not run when this section was written, so no output is pasted here. SQL Server 2025 runs only where Docker runs amd64 natively, and on the Mac of the build Docker emulates amd64, which Microsoft does not support (the tests skip there, #5469). `src/sqlserver.test.ts` makes the same calls with SQL Server 2025 and Full-Text Search, and CI runs it on amd64. This follows elt-sqlserver, whose recipe of a vector index ran on Azure SQL Database because the container could not run it.
+The full program of the recipe ran on SQL Server 2025 (RTM-CU11, Express Edition) in Docker on an amd64 engine, and the recipe gives its output. SQL Server 2025 runs only where Docker runs amd64 natively, and on the Mac of the build Docker emulates amd64, which Microsoft does not support (the tests skip there, #5469). `src/sqlserver.test.ts` makes the same calls with SQL Server 2025 and Full-Text Search, and CI runs it on amd64. This follows elt-sqlserver, whose recipe of a vector index ran on Azure SQL Database because the container could not run it.
 
 - `vectorizer.contract` is `{ schema: 'marts', passages, vectors, index: { table } }`, the options of `SqlServerPassageStore`, `SqlServerEmbeddingRetriever` and `SqlServerKeywordRetriever`.
 - `matching: { predicate: 'CONTAINS', operator: 'AND' }` finds only the passages that hold every word of the query, through `CONTAINSTABLE`. With no `matching`, it is `{ predicate: 'FREETEXT' }`: `FREETEXTTABLE` takes the text whole, adds the inflections of its words and ranks with BM25 (zukhruf retrieval ADR 0018).

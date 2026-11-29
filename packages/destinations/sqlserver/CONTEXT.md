@@ -1,6 +1,6 @@
 # elt-sqlserver
 
-A host wants the data that elt copies in a SQL Server or Azure SQL database, with typed columns, which readers query while the loads run, and the vectors of its computed datasets in a column that Azure SQL can search. The SQL Server destination loads each stream into a raw table in `_warehouse`, keeps a reader view of each raw table in `marts`, and keeps the views and computed datasets that the pipeline derives from them. Its checkpoint store and its sync history keep their data in the same database. The words that all of elt uses, for example pass, commit, writer and checkpoint, are in the glossary of [elt](../../elt/CONTEXT.md). The words that this context shares with [elt-postgresql](../postgresql/CONTEXT.md) have the same meaning; this glossary gives each one again only where SQL Server makes it different.
+A host wants the data that elt copies in a SQL Server or Azure SQL database, with typed columns, which readers query while the loads run, and the vectors of its computed datasets in a column that Azure SQL can search. The SQL Server destination loads each stream into a raw table in `_warehouse`, keeps a reader view of each raw table in `marts`, and keeps the views and computed datasets that the pipeline derives from them. It keeps the checkpoints of its copies, and its sync history keeps its data, in the same database. The words that all of elt uses, for example pass, commit, writer and checkpoint, are in the glossary of [elt](../../elt/CONTEXT.md). The words that this context shares with [elt-postgresql](../postgresql/CONTEXT.md) have the same meaning; this glossary gives each one again only where SQL Server makes it different.
 
 ## Language
 
@@ -129,7 +129,7 @@ A lock of `sp_getapplock` on a name, owned by a session or by a transaction. Eac
 _Avoid_: Advisory lock (Postgres's word), mutex (`@zukhruf/mutex` is the package that holds some of them)
 
 **Held session**:
-A session that a pass keeps from its start to its end: the session of the load, of the history's attempt, of the checkpoint store, and of each lock of a copy. Each one runs `SELECT 1` when it ran no statement for a minute, so a gateway that ends idle sessions keeps it (ADR 0016).
+A session that a pass keeps from its start to its end: the session of the load, which also keeps the checkpoints, and of the history's attempt. Each one runs `SELECT 1` when it ran no statement for a minute, so a gateway that ends idle sessions keeps it (ADR 0016).
 _Avoid_: Keepalive (TCP's own, which the gateway of Azure SQL does not count), connection pool (a held session is one connection)
 
 **Vector column**:

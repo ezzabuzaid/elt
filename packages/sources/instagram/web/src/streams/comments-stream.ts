@@ -74,7 +74,7 @@ export class CommentsStream extends InstagramStream<typeof properties> {
     run,
     state,
     configuration,
-    entries,
+    states,
     profileId: owner,
     range,
     signal,
@@ -86,7 +86,7 @@ export class CommentsStream extends InstagramStream<typeof properties> {
     const scanned = saved.extra.scan ?? 0;
     if (typeof scanned !== 'number') throw foreign(this.name);
     let scan = scanned;
-    let diff = await resumeGroupedSnapshot(configuration, entries);
+    let diff = await resumeGroupedSnapshot(configuration, states);
     const inRange = (item: TimelineMedia) =>
       within(range, instant(item.taken_at));
     const { startAt } = range;
@@ -109,6 +109,7 @@ export class CommentsStream extends InstagramStream<typeof properties> {
         configuration,
         groups,
         diff,
+        states,
         {
           policy: new ClosedWorld(),
           continues: !part.ends,
@@ -122,7 +123,6 @@ export class CommentsStream extends InstagramStream<typeof properties> {
             type: 'STATE',
             stream: message.stream,
             state: { lanes: { posts: lane }, scan },
-            entries: message.entries,
           };
         } else yield message;
     }

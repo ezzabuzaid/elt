@@ -1,7 +1,6 @@
 export { ComputedDataset } from './computed-dataset.ts';
 export { openDestination } from './open-destination.ts';
 export { installSQLiteCatalog } from './sqlite-catalog.ts';
-export { SQLiteCheckpointStore } from './sqlite-checkpoint-store.ts';
 export { SQLiteColumn } from './sqlite-column.ts';
 export { SQLiteColumns } from './sqlite-columns.ts';
 export { SQLiteDestination } from './sqlite-destination.ts';

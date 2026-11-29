@@ -5,6 +5,7 @@ import {
   type ChangeSignal,
   type CopyConfiguration,
   type ExtractionCoverage,
+  type PartitionStates,
   Source,
   type SourceMessage,
   type Stream,
@@ -106,15 +107,16 @@ export class ArcDesktopSource extends Source<SidebarRead> {
   // The file is the whole sidebar now, so an item that left it was removed.
   protected override async *extract(
     configuration: CopyConfiguration,
-    state: unknown,
+    _state: unknown,
     _partition: null,
     read: SidebarRead,
     signal: AbortSignal | undefined,
+    states: PartitionStates,
   ): AsyncGenerator<SourceMessage> {
     const records: readonly Record<string, unknown>[] = readerOf(
       configuration.stream,
     ).records(read.content, this.scope);
-    yield* diffSnapshot(configuration, records, state, {
+    yield* diffSnapshot(configuration, records, states, {
       policy: new ClosedWorld(),
       signal,
     });

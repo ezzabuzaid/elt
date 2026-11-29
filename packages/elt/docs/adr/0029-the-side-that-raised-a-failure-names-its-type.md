@@ -1,5 +1,7 @@
 # The side that raised a failure names its type
 
+Superseded in part on 2026-11-28 (#6281) for the checkpoint stores. The destination keeps the checkpoints, so the destination names the failure type of each error of its checkpoints ([ADR 0038](./0038-a-copys-checkpoint-is-a-partition-of-a-consumer-group-kept-by-the-destination-and-a-commit-writes-the-stage-in-its-transaction.md)).
+
 ADR 0012 let only the source name the failure type, and called each error of a destination `system`. Thus a destination could not say that a person must change its setup. The SQL Server destination refuses a database that keeps no row versions for readers, with the `ALTER DATABASE` statement to run (elt-sqlserver ADR 0010), and the sync history recorded that failure as `system`, which tells a host that a retry can help (#4736).
 
 The checkpoint stores and the file storages had the same gap: a Postgres role that may not create `_warehouse._elt_checkpoints` recorded `system` (#4964).

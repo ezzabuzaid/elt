@@ -14,7 +14,6 @@ import {
 } from '@eltjs/elt';
 import {
   ComputedDataset,
-  SQLiteCheckpointStore,
   SQLiteColumns,
   SQLiteDestination,
   SQLiteSyncHistory,
@@ -49,9 +48,6 @@ await new Pipeline({
       name: 'apple-messages',
       source,
       destination,
-      checkpoints: new SQLiteCheckpointStore({
-        path: './outputs/messages-state.sqlite',
-      }),
       steps: [
         ...[
           source.chats,

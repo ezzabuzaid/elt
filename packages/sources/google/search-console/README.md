@@ -10,7 +10,6 @@ import { join } from 'node:path';
 
 import { Connection, Copy, Pipeline } from '@eltjs/elt';
 import {
-  PostgresCheckpointStore,
   PostgresDestination,
   PostgresSyncHistory,
 } from '@eltjs/elt-postgresql';
@@ -42,7 +41,6 @@ await new Pipeline({
       name: 'google-search-console',
       source,
       destination,
-      checkpoints: new PostgresCheckpointStore({ url }),
       steps: streams.map(
         (stream) =>
           new Copy(
@@ -164,7 +162,7 @@ The descriptions of `clicks`, `ctr` and `position` give these formulas. Each rea
 
 Google changes the metrics of the last two or three days. Each response tells `firstIncompleteDate`, the first day that Google still collects. Thus the source does not guess a lookback:
 
-- The checkpoint is `{ date: '<last settled day>', diff }`. `diff` is the snapshot of the days from that date.
+- The checkpoint's position is `{ date: '<last settled day>' }`. The snapshot of the days from that date is in the map state `snapshot` of the checkpoint.
 - A run starts **at** the saved date, not after it. Thus the run reads the last settled day again.
 - Requests use `dataState: 'ALL'`. The checkpoint moves to `firstIncompleteDate` minus one day. When the API reports no `firstIncompleteDate`, the checkpoint moves to the end date.
 - The source reads 25000 rows on each page with `startRow`, until a page has fewer rows.

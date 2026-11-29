@@ -10,7 +10,6 @@ import postgres from 'postgres';
 
 import { Connection, Copy, Pipeline, PipelineError } from '@eltjs/elt';
 import {
-  PostgresCheckpointStore,
   PostgresDestination,
   PostgresSyncHistory,
 } from '@eltjs/elt-postgresql';
@@ -30,7 +29,6 @@ type Warehouse = {
   sql: postgres.Sql;
   history: PostgresSyncHistory;
   destination: PostgresDestination;
-  checkpoints: PostgresCheckpointStore;
 };
 
 // A real OAuth client over a stored grant: its first call mints an access
@@ -281,11 +279,7 @@ const inspected = ({ calls }: Google) =>
 
 async function inspectionRun(
   source: SearchConsoleSource,
-  {
-    history,
-    destination,
-    checkpoints,
-  }: Pick<Warehouse, 'history' | 'destination' | 'checkpoints'>,
+  { history, destination }: Pick<Warehouse, 'history' | 'destination'>,
   streams: readonly (typeof ALL_INSPECTIONS)[number][] = ['urlInspection'],
 ) {
   return new Pipeline({
@@ -296,7 +290,6 @@ async function inspectionRun(
         name: 'test',
         source,
         destination,
-        checkpoints,
         steps: streams.map(
           (name) =>
             new Copy(source[name], destination.table(name), {
@@ -432,11 +425,8 @@ test('a restated day replaces the loaded row, and the next read starts at the la
     ),
     history: new PostgresSyncHistory({ url: database.connectionString }),
     destination: new PostgresDestination({ url: database.connectionString }),
-    checkpoints: new PostgresCheckpointStore({
-      url: database.connectionString,
-    }),
   };
-  const { destination, checkpoints, sql } = warehouse;
+  const { destination, sql } = warehouse;
   const source = new SearchConsoleSource({
     requester: searchConsole.requester,
     searchTypes: ['WEB'],
@@ -459,7 +449,6 @@ test('a restated day replaces the loaded row, and the next read starts at the la
         name: 'test',
         source,
         destination,
-        checkpoints,
         steps: [copy],
       }),
     ],
@@ -535,11 +524,8 @@ test('a re-read deletes the query rows and days Google stopped reporting, and ke
     ),
     history: new PostgresSyncHistory({ url: database.connectionString }),
     destination: new PostgresDestination({ url: database.connectionString }),
-    checkpoints: new PostgresCheckpointStore({
-      url: database.connectionString,
-    }),
   };
-  const { destination, checkpoints, sql } = warehouse;
+  const { destination, sql } = warehouse;
   const source = new SearchConsoleSource({
     requester: searchConsole.requester,
     searchTypes: ['WEB'],
@@ -553,7 +539,6 @@ test('a re-read deletes the query rows and days Google stopped reporting, and ke
         name: 'test',
         source,
         destination,
-        checkpoints,
         steps: [
           new Copy(
             source.searchAnalyticsQueries,
@@ -630,11 +615,8 @@ test('a re-read day keeps its unchanged query and page rows beside the ones that
     ),
     history: new PostgresSyncHistory({ url: database.connectionString }),
     destination: new PostgresDestination({ url: database.connectionString }),
-    checkpoints: new PostgresCheckpointStore({
-      url: database.connectionString,
-    }),
   };
-  const { destination, checkpoints, sql } = warehouse;
+  const { destination, sql } = warehouse;
   const source = new SearchConsoleSource({
     requester: searchConsole.requester,
     searchTypes: ['WEB'],
@@ -654,7 +636,6 @@ test('a re-read day keeps its unchanged query and page rows beside the ones that
         name: 'test',
         source,
         destination,
-        checkpoints,
         steps: [
           incremental(source.searchAnalyticsQueries, 'queries'),
           incremental(source.searchAnalyticsPages, 'pages'),
@@ -720,11 +701,8 @@ test('a search type whose re-read day reports nothing loses that day’s total, 
     ),
     history: new PostgresSyncHistory({ url: database.connectionString }),
     destination: new PostgresDestination({ url: database.connectionString }),
-    checkpoints: new PostgresCheckpointStore({
-      url: database.connectionString,
-    }),
   };
-  const { destination, checkpoints, sql } = warehouse;
+  const { destination, sql } = warehouse;
   const source = new SearchConsoleSource({
     requester: searchConsole.requester,
     searchTypes: ['WEB', 'DISCOVER'],
@@ -738,7 +716,6 @@ test('a search type whose re-read day reports nothing loses that day’s total, 
         name: 'test',
         source,
         destination,
-        checkpoints,
         steps: [
           new Copy(source.searchAnalyticsDaily, destination.table('daily'), {
             id: 'daily',
@@ -1027,9 +1004,6 @@ test('a sitemap that reports one content type twice loads both entries, keyed by
         name: 'test',
         source,
         destination,
-        checkpoints: new PostgresCheckpointStore({
-          url: database.connectionString,
-        }),
         steps: [
           new Copy(source.sitemapContents, destination.table('contents'), {
             id: 'sitemapContents',
@@ -1204,9 +1178,6 @@ test('inspection covers every sitemap and search URL once, shared by all three s
     ),
     history: new PostgresSyncHistory({ url: database.connectionString }),
     destination: new PostgresDestination({ url: database.connectionString }),
-    checkpoints: new PostgresCheckpointStore({
-      url: database.connectionString,
-    }),
   };
   const { sql } = warehouse;
   const source = new SearchConsoleSource({
@@ -1427,11 +1398,8 @@ test('the country breakdown is a trailing snapshot, diffed rather than resumed b
     ),
     history: new PostgresSyncHistory({ url: database.connectionString }),
     destination: new PostgresDestination({ url: database.connectionString }),
-    checkpoints: new PostgresCheckpointStore({
-      url: database.connectionString,
-    }),
   };
-  const { destination, checkpoints, sql } = warehouse;
+  const { destination, sql } = warehouse;
   const source = new SearchConsoleSource({
     breakdownMonths: 3,
     requester: searchConsole.requester,
@@ -1454,7 +1422,6 @@ test('the country breakdown is a trailing snapshot, diffed rather than resumed b
         name: 'test',
         source,
         destination,
-        checkpoints,
         steps: [copy],
       }),
     ],
@@ -1564,11 +1531,8 @@ test('two properties share tables through one source without deleting each other
     ),
     history: new PostgresSyncHistory({ url: database.connectionString }),
     destination: new PostgresDestination({ url: database.connectionString }),
-    checkpoints: new PostgresCheckpointStore({
-      url: database.connectionString,
-    }),
   };
-  const { destination, checkpoints, sql } = warehouse;
+  const { destination, sql } = warehouse;
   const pipeline = (siteUrls: string[], name: string) => {
     const source = new SearchConsoleSource({
       requester: searchConsole.requester,
@@ -1589,7 +1553,6 @@ test('two properties share tables through one source without deleting each other
           name: 'test',
           source,
           destination,
-          checkpoints,
           steps: [
             incremental(source.sitemaps, 'sitemaps'),
             incremental(source.searchAnalyticsDaily, 'daily'),
@@ -2010,11 +1973,8 @@ test('an incremental sites copy deletes a property that is no longer listed', as
     ),
     history: new PostgresSyncHistory({ url: database.connectionString }),
     destination: new PostgresDestination({ url: database.connectionString }),
-    checkpoints: new PostgresCheckpointStore({
-      url: database.connectionString,
-    }),
   };
-  const { destination, checkpoints, sql } = warehouse;
+  const { destination, sql } = warehouse;
   const source = new SearchConsoleSource({
     requester: searchConsole.requester,
     siteUrls: [SITE],
@@ -2032,7 +1992,6 @@ test('an incremental sites copy deletes a property that is no longer listed', as
         name: 'test',
         source,
         destination,
-        checkpoints,
         steps: [copy],
       }),
     ],
@@ -2099,11 +2058,8 @@ test('one source loads every property; a newly listed one backfills while the ot
     ),
     history: new PostgresSyncHistory({ url: database.connectionString }),
     destination: new PostgresDestination({ url: database.connectionString }),
-    checkpoints: new PostgresCheckpointStore({
-      url: database.connectionString,
-    }),
   };
-  const { destination, checkpoints, sql } = warehouse;
+  const { destination, sql } = warehouse;
   const run = (siteUrls: string[]) => {
     const source = new SearchConsoleSource({
       requester: searchConsole.requester,
@@ -2118,7 +2074,6 @@ test('one source loads every property; a newly listed one backfills while the ot
           name: 'test',
           source,
           destination,
-          checkpoints,
           steps: [
             new Copy(source.searchAnalyticsDaily, destination.table('daily'), {
               id: 'daily',
@@ -2202,11 +2157,8 @@ test('a property without permission is reported by name while the others load an
     ),
     history: new PostgresSyncHistory({ url: database.connectionString }),
     destination: new PostgresDestination({ url: database.connectionString }),
-    checkpoints: new PostgresCheckpointStore({
-      url: database.connectionString,
-    }),
   };
-  const { destination, checkpoints, sql } = warehouse;
+  const { destination, sql } = warehouse;
   const source = new SearchConsoleSource({
     requester: searchConsole.requester,
     searchTypes: ['WEB'],
@@ -2220,7 +2172,6 @@ test('a property without permission is reported by name while the others load an
         name: 'test',
         source,
         destination,
-        checkpoints,
         steps: [
           new Copy(source.searchAnalyticsDaily, destination.table('daily'), {
             id: 'daily',
@@ -2293,11 +2244,8 @@ test('a property Google refuses to the user is a config failure, and a quota ref
   const warehouse = {
     history: new PostgresSyncHistory({ url: database.connectionString }),
     destination: new PostgresDestination({ url: database.connectionString }),
-    checkpoints: new PostgresCheckpointStore({
-      url: database.connectionString,
-    }),
   };
-  const { destination, checkpoints } = warehouse;
+  const { destination } = warehouse;
   const source = new SearchConsoleSource({
     requester: searchConsole.requester,
     searchTypes: ['WEB'],
@@ -2311,7 +2259,6 @@ test('a property Google refuses to the user is a config failure, and a quota ref
         name: 'test',
         source,
         destination,
-        checkpoints,
         steps: [
           new Copy(source.searchAnalyticsDaily, destination.table('daily'), {
             id: 'daily',
@@ -2381,11 +2328,8 @@ test('a grant Google no longer refreshes is a config failure, asked once', async
     const warehouse = {
       history: new PostgresSyncHistory({ url: database.connectionString }),
       destination: new PostgresDestination({ url: database.connectionString }),
-      checkpoints: new PostgresCheckpointStore({
-        url: database.connectionString,
-      }),
     };
-    const { destination, checkpoints } = warehouse;
+    const { destination } = warehouse;
     const source = new SearchConsoleSource({
       // The first call mints an access token, and Google refuses.
       requester: signedIn(),
@@ -2401,7 +2345,6 @@ test('a grant Google no longer refreshes is a config failure, asked once', async
           name: 'test',
           source,
           destination,
-          checkpoints,
           steps: [
             new Copy(source.searchAnalyticsDaily, destination.table('daily'), {
               id: 'daily',
@@ -2566,11 +2509,8 @@ test(
       ),
       history: new PostgresSyncHistory({ url: database.connectionString }),
       destination: new PostgresDestination({ url: database.connectionString }),
-      checkpoints: new PostgresCheckpointStore({
-        url: database.connectionString,
-      }),
     };
-    const { destination, checkpoints, sql } = warehouse;
+    const { destination, sql } = warehouse;
     const source = new SearchConsoleSource({
       pollIntervalMs: 1,
       requester: searchConsole.requester,
@@ -2595,7 +2535,6 @@ test(
           name: 'test',
           source,
           destination,
-          checkpoints,
           steps: [copy],
         }),
       ],
@@ -2683,9 +2622,6 @@ test('sitemaps in every format feed the inspection universe', async () => {
   const warehouse = {
     history: new PostgresSyncHistory({ url: database.connectionString }),
     destination: new PostgresDestination({ url: database.connectionString }),
-    checkpoints: new PostgresCheckpointStore({
-      url: database.connectionString,
-    }),
   };
 
   await inspectionRun(
@@ -2780,9 +2716,6 @@ void test.each(unreadableSitemaps, ([label, broken, reason]) =>
       ),
       history: new PostgresSyncHistory({ url: database.connectionString }),
       destination: new PostgresDestination({ url: database.connectionString }),
-      checkpoints: new PostgresCheckpointStore({
-        url: database.connectionString,
-      }),
     };
     const { destination, sql } = warehouse;
     const source = new SearchConsoleSource({
@@ -2952,9 +2885,6 @@ test('a pass that cannot read a sitemap deletes no URL it may list, and the next
     ),
     history: new PostgresSyncHistory({ url: database.connectionString }),
     destination: new PostgresDestination({ url: database.connectionString }),
-    checkpoints: new PostgresCheckpointStore({
-      url: database.connectionString,
-    }),
   };
   // The host builds a source for every run.
   const pass = async (sitemap: string | number, pages: string[]) => {
@@ -3004,9 +2934,6 @@ test('rolling refresh inspects new URLs first, then the stalest, and skips fresh
   const warehouse = {
     history: new PostgresSyncHistory({ url: database.connectionString }),
     destination: new PostgresDestination({ url: database.connectionString }),
-    checkpoints: new PostgresCheckpointStore({
-      url: database.connectionString,
-    }),
   };
   const refreshMs = 2000;
   // The host builds a source for every run.
@@ -3067,9 +2994,6 @@ test('the daily quota stops inspection cleanly, and no inspection stream makes a
     ),
     history: new PostgresSyncHistory({ url: database.connectionString }),
     destination: new PostgresDestination({ url: database.connectionString }),
-    checkpoints: new PostgresCheckpointStore({
-      url: database.connectionString,
-    }),
   };
   const source = new SearchConsoleSource({
     requester: searchConsole.requester,
@@ -3118,9 +3042,6 @@ test('with inspections in flight the daily quota keeps what loaded, and a source
     ),
     history: new PostgresSyncHistory({ url: database.connectionString }),
     destination: new PostgresDestination({ url: database.connectionString }),
-    checkpoints: new PostgresCheckpointStore({
-      url: database.connectionString,
-    }),
   };
   // The host builds a client and a source for every run.
   const run = async () => {
@@ -3207,9 +3128,6 @@ test(
       ),
       history: new PostgresSyncHistory({ url: database.connectionString }),
       destination: new PostgresDestination({ url: database.connectionString }),
-      checkpoints: new PostgresCheckpointStore({
-        url: database.connectionString,
-      }),
     };
 
     await inspectionRun(source, warehouse, ['urlInspection']);
@@ -3282,9 +3200,6 @@ test('the three inspection streams read together inspect each URL once', async (
     ),
     history: new PostgresSyncHistory({ url: database.connectionString }),
     destination: new PostgresDestination({ url: database.connectionString }),
-    checkpoints: new PostgresCheckpointStore({
-      url: database.connectionString,
-    }),
   };
 
   await inspectionRun(source, warehouse, ALL_INSPECTIONS);
@@ -3339,9 +3254,6 @@ test('inspections run concurrently, and a URL Google rejects becomes a row', asy
     ),
     history: new PostgresSyncHistory({ url: database.connectionString }),
     destination: new PostgresDestination({ url: database.connectionString }),
-    checkpoints: new PostgresCheckpointStore({
-      url: database.connectionString,
-    }),
   };
 
   await inspectionRun(
@@ -3383,9 +3295,6 @@ test('a server error during inspection fails the run and keeps none of its inspe
   const warehouse = {
     history: new PostgresSyncHistory({ url: database.connectionString }),
     destination: new PostgresDestination({ url: database.connectionString }),
-    checkpoints: new PostgresCheckpointStore({
-      url: database.connectionString,
-    }),
   };
   const run = () =>
     inspectionRun(
@@ -3473,11 +3382,8 @@ test(
     const warehouse = {
       history: new PostgresSyncHistory({ url: database.connectionString }),
       destination: new PostgresDestination({ url: database.connectionString }),
-      checkpoints: new PostgresCheckpointStore({
-        url: database.connectionString,
-      }),
     };
-    const { destination, checkpoints } = warehouse;
+    const { destination } = warehouse;
     const refreshMs = 2000;
     const source = new SearchConsoleSource({
       inspectionRefreshHours: refreshMs / 3_600_000,
@@ -3500,7 +3406,6 @@ test(
           name: 'test',
           source,
           destination,
-          checkpoints,
           steps: [
             incremental(source.urlInspection, 'inspection'),
             incremental(source.searchAnalyticsDaily, 'daily'),
@@ -3683,11 +3588,8 @@ test(
     const warehouse = {
       history: new PostgresSyncHistory({ url: database.connectionString }),
       destination: new PostgresDestination({ url: database.connectionString }),
-      checkpoints: new PostgresCheckpointStore({
-        url: database.connectionString,
-      }),
     };
-    const { destination, checkpoints } = warehouse;
+    const { destination } = warehouse;
     const controller = new AbortController();
     const watching = new Pipeline({
       clock: globalThis,
@@ -3697,7 +3599,6 @@ test(
           name: 'test',
           source,
           destination,
-          checkpoints,
           steps: [
             new Copy(source.urlInspection, destination.table('inspection'), {
               id: 'inspection',
@@ -3765,11 +3666,8 @@ test(
     const warehouse = {
       history: new PostgresSyncHistory({ url: database.connectionString }),
       destination: new PostgresDestination({ url: database.connectionString }),
-      checkpoints: new PostgresCheckpointStore({
-        url: database.connectionString,
-      }),
     };
-    const { destination, checkpoints } = warehouse;
+    const { destination } = warehouse;
     const controller = new AbortController();
     const watching = new Pipeline({
       clock: globalThis,
@@ -3779,7 +3677,6 @@ test(
           name: 'test',
           source,
           destination,
-          checkpoints,
           steps: [
             new Copy(source.urlInspection, destination.table('inspection'), {
               id: 'inspection',

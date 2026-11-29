@@ -8,11 +8,7 @@ The words in this README have one meaning each. See the glossary in [CONTEXT.md]
 import { homedir } from 'node:os';
 
 import { Connection, Copy, Pipeline } from '@eltjs/elt';
-import {
-  SQLiteCheckpointStore,
-  SQLiteDestination,
-  SQLiteSyncHistory,
-} from '@eltjs/elt-sqlite';
+import { SQLiteDestination, SQLiteSyncHistory } from '@eltjs/elt-sqlite';
 import { whatsappContainer } from '@eltjs/sdk-whatsapp-desktop';
 import { WhatsAppDesktopSource } from '@eltjs/source-whatsapp-desktop/whatsapp-desktop-source';
 
@@ -29,9 +25,6 @@ await new Pipeline({
       name: 'whatsapp',
       source,
       destination,
-      checkpoints: new SQLiteCheckpointStore({
-        path: './whatsapp-state.sqlite',
-      }),
       steps: [source.chats, source.messages, source.users].map(
         (stream) =>
           new Copy(stream, destination.table(stream.name), {

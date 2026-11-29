@@ -8,7 +8,6 @@ import { Postgres } from '@zukhruf/testing/postgres';
 
 import { Connection, Copy, IterableSource, Pipeline } from '@eltjs/elt';
 import {
-  PostgresCheckpointStore,
   PostgresDestination,
   PostgresSyncHistory,
 } from '@eltjs/elt-postgresql';
@@ -66,7 +65,6 @@ async function setup(
         name: 'messages',
         source,
         destination,
-        checkpoints: new PostgresCheckpointStore({ url }),
         steps: [
           new Copy(
             source.streams.messages_messages,

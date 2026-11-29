@@ -1,4 +1,5 @@
 import { Cond, type Gauge, delay } from '@zukhruf/async';
+import { CheckpointFencedError } from '@zukhruf/checkpoint';
 
 import {
   type StreamCheck,
@@ -144,7 +145,30 @@ export class Pipeline<Target extends DestinationTarget> {
     Object.freeze(this);
   }
 
-  // Airbyte's Clear for these copies: empties each target and removes its checkpoint.
+  // Airbyte's refresh that keeps records, for these copies: forgets each
+  // incremental copy's checkpoint and keeps its rows, so the next run reads
+  // from no checkpoint. A live run of a copy is fenced, and its next commit
+  // lands nothing (checkpoint ADR 0009).
+  async reset(
+    steps: readonly Copy<Target>[] = this.connections.flatMap(
+      (connection) => connection.steps,
+    ),
+  ): Promise<void> {
+    this.#assertDistinct();
+    for (const connection of this.connections) connection.validate();
+    for (const copy of steps) {
+      const connection = this.connections.find(({ steps }) =>
+        steps.includes(copy),
+      );
+      if (connection === undefined)
+        throw new TypeError("Only this pipeline's copies can be reset");
+      await copy.reset(connection, this.#clock);
+    }
+  }
+
+  // Airbyte's Clear for these copies: removes each checkpoint, then empties
+  // each target. The reset fences a live run of a copy, so nothing that run
+  // commits lands in the emptied target.
   async clear(
     steps: readonly Copy<Target>[] = this.connections.flatMap(
       (connection) => connection.steps,
@@ -215,7 +239,10 @@ export class Pipeline<Target extends DestinationTarget> {
     const results = passes.flatMap((pass) =>
       pass.status === 'fulfilled' ? pass.value.outcomes : [],
     );
-    if (results.some(({ cancelled }) => cancelled)) throw signal?.reason;
+    // A copy that a newer claim of its checkpoint fenced is cancelled too,
+    // with that failure, which the PipelineError below reports.
+    if (signal?.aborted === true && results.some(({ cancelled }) => cancelled))
+      throw signal.reason;
     await refreshes.refresh();
     const [first, second, ...rest] = refreshes.failing;
     if (first !== undefined)
@@ -535,8 +562,13 @@ export class Pipeline<Target extends DestinationTarget> {
           // A success, a failure only the user can fix, or the last failure
           // the limit allows ends the run of retries.
           const inARow = (retries.get(name)?.failures ?? 0) + 1;
+          // A copy that a newer claim of its checkpoint fenced is not
+          // loaded again: two watches would fence each other in turn.
           if (
             failures.some(({ failureType }) => failureType === 'system') &&
+            !failures.some(
+              ({ error }) => error instanceof CheckpointFencedError,
+            ) &&
             inARow < retryLimit
           )
             retries.set(name, {
@@ -611,7 +643,6 @@ export class Pipeline<Target extends DestinationTarget> {
         const { outcomes: read, escalated } = await replicate(
           source,
           connection.destination,
-          connection.checkpoints,
           asked.flatMap((answer) =>
             'upstream' in answer ? [answer.copy] : [],
           ),

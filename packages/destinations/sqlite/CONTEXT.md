@@ -64,9 +64,9 @@ _Avoid_: Buffer, batch, staging table (a stage is not in the SQLite file)
 The table `_elt_next_<hash>` that a reload commits into. When the stream ends with no failure, the raw table takes its rows by difference. The hidden table takes the place of a raw table of a different shape.
 _Avoid_: Shadow table, temp table
 
-**Checkpoint file**:
-The SQLite file of a `SQLiteCheckpointStore`. It is not a SQLite file of a destination.
-_Avoid_: State database
+**Checkpoint tables**:
+The tables `zukhruf_checkpoints` and `zukhruf_checkpoint_states` that keep the checkpoints of the copies in the destination's file.
+_Avoid_: Checkpoint file, state database
 
 **Sole writer**:
 A `SQLiteSyncHistory` whose host knows that no other process runs a pass of its connections. Its install fails the passes that it finds unfinished.

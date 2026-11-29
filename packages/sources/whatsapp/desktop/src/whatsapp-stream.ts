@@ -2,9 +2,9 @@ import { ClosedWorld, Retention } from '@zukhruf/snapshot-differential';
 
 import {
   type CopyConfiguration,
+  type PartitionStates,
   type Properties,
   type RecordDraft,
-  type SavedEntries,
   type SchemaRecord,
   Stream,
   type SyncMode,
@@ -57,7 +57,7 @@ export type WhatsAppReader = {
     scan: WhatsAppScan,
     state: unknown,
     signal: AbortSignal | undefined,
-    entries: SavedEntries,
+    states: PartitionStates,
   ): ReturnType<typeof diffSnapshot<Record<string, unknown>>>;
   file(record: Record<string, unknown>, scan: WhatsAppScan): string | null;
 };
@@ -96,12 +96,12 @@ export abstract class WhatsAppStream<P extends Properties, Row> {
   changes(
     configuration: CopyConfiguration,
     scan: WhatsAppScan,
-    state: unknown,
+    _state: unknown,
     signal: AbortSignal | undefined,
-    _entries: SavedEntries,
+    states: PartitionStates,
   ): ReturnType<typeof diffSnapshot<SchemaRecord<P>>> {
     const horizon = this.horizon(scan);
-    return diffSnapshot(configuration, this.read(scan), state, {
+    return diffSnapshot(configuration, this.read(scan), states, {
       policy:
         horizon === undefined ? new ClosedWorld() : new Retention(horizon),
       signal,

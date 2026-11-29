@@ -1,6 +1,7 @@
 import {
   type CopyConfiguration,
   type Partition,
+  type PartitionStates,
   type Properties,
   type SourceMessage,
   Stream,
@@ -102,6 +103,7 @@ export abstract class SearchConsoleStream {
     partition: Partition | null,
     scan: SearchConsoleScan,
     signal: AbortSignal | undefined,
+    states: PartitionStates,
   ): AsyncGenerator<SourceMessage>;
 
   // The property a partitioned stream's read is for.

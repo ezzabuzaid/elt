@@ -20,7 +20,6 @@ import {
 } from '@eltjs/elt';
 
 import {
-  SQLiteCheckpointStore,
   SQLiteDestination,
   SQLiteSyncHistory,
   View,
@@ -115,9 +114,6 @@ function notesImport(directory: string, retention?: Temporal.Duration) {
     path: join(directory, 'notes.sqlite'),
     ...(retention === undefined ? {} : { retention }),
   });
-  const checkpoints = new SQLiteCheckpointStore({
-    path: join(directory, 'state.sqlite'),
-  });
   const derived = [
     new View({
       into: destination,
@@ -148,7 +144,6 @@ function notesImport(directory: string, retention?: Temporal.Duration) {
           name: 'notes',
           source: new Scripted([notes], { notes: steps }),
           destination,
-          checkpoints,
           steps: [copy],
         }),
       ],

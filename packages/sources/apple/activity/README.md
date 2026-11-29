@@ -8,11 +8,7 @@ The words in these documents have one meaning each. See the glossary in [CONTEXT
 import { homedir } from 'node:os';
 
 import { Connection, Copy, Pipeline } from '@eltjs/elt';
-import {
-  SQLiteCheckpointStore,
-  SQLiteDestination,
-  SQLiteSyncHistory,
-} from '@eltjs/elt-sqlite';
+import { SQLiteDestination, SQLiteSyncHistory } from '@eltjs/elt-sqlite';
 import { biomeDirectory } from '@eltjs/sdk-apple-biome';
 import { knowledgeStorePath } from '@eltjs/sdk-apple-knowledge';
 import { AppleActivitySource } from '@eltjs/source-apple-activity/apple-activity-source';
@@ -32,9 +28,6 @@ await new Pipeline({
       name: 'apple-activity',
       source,
       destination,
-      checkpoints: new SQLiteCheckpointStore({
-        path: './outputs/activity-state.sqlite',
-      }),
       steps: [source.appFocus, source.webUsage, source.devices].map(
         (stream) =>
           new Copy(stream, destination.table(stream.name), {
@@ -135,7 +128,7 @@ Every stream [expires](../../../elt/README.md#expiring-upstreams) by `recordedAt
 
 - **Limits:** each stream also has a maximum number of events and a maximum size. `App.InFocus` keeps a maximum of 75,000 records, `Notification.Usage` 30,000, and Bluetooth, Safari navigations and the two Focus streams 10,000. A stream that gets to its maximum prunes records that are younger than its maximum age, and the source deletes their rows (backlog item 2243). The examined Mac held 31,772 `App.InFocus` records. Biome prunes once a day as a maintenance task. Thus records can stay after their maximum age until it runs.
 - **Rebuilding:** the rows of records that macOS dropped are only in the destination. If you clear a copy, rebuild the import, or turn the connector off, you lose them permanently. A change of the fields of a stream keeps them ([shape changes](../../../elt/README.md#shape-changes)).
-- **Cost:** the first load of this Mac (about 100,000 records) took 4.4 s. A second run with no new records took 0.7 s. The checkpoint store held 12 MB of snapshot state.
+- **Cost:** the first load of this Mac (about 100,000 records) took 4.4 s. A second run with no new records took 0.7 s. The checkpoint held 12 MB of snapshot state.
 
 ## Coverage
 

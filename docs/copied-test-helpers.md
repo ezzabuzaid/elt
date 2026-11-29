@@ -147,3 +147,14 @@ A package exports no test support. A third place decides where the helper goes. 
 | `packages/sources/apple/reminders` | `src/reminders-source.test.ts` | Nothing      |
 
 A third place decides where it goes. Until then, mirror each fix in both files and name both in the commit.
+
+## Snapshot map state reader
+
+A source's extract reads the keys of the snapshot that it resumes from in the map state `snapshot` of its `PartitionStates` (elt ADR 0038), so a test can tell a resumed partition from a new one: `Array.fromAsync(states.state('snapshot', format).entries())`, with a format whose values the test does not read.
+
+| Package                            | Place                                                                        | Gives                       |
+| ---------------------------------- | ---------------------------------------------------------------------------- | --------------------------- |
+| `packages/destinations/sqlite`     | `index.test.ts` (`Sites` of the partition tests), `relocated-import.test.ts` | the keys; the count of keys |
+| `packages/destinations/postgresql` | `relocated-warehouse.test.ts`                                                | the count of keys           |
+
+elt-sqlite has two places: its third moves to `src/testing/`. Until then, mirror every fix in both and name both files in the commit.

@@ -8,11 +8,7 @@ The words in this README have one meaning each. See the glossary in [CONTEXT.md]
 import { homedir } from 'node:os';
 
 import { Connection, Copy, Pipeline } from '@eltjs/elt';
-import {
-  SQLiteCheckpointStore,
-  SQLiteDestination,
-  SQLiteSyncHistory,
-} from '@eltjs/elt-sqlite';
+import { SQLiteDestination, SQLiteSyncHistory } from '@eltjs/elt-sqlite';
 import { slackDesktopDirectory } from '@eltjs/sdk-slack-desktop';
 import { SlackDesktopSource } from '@eltjs/source-slack-desktop/slack-desktop-source';
 
@@ -29,7 +25,6 @@ await new Pipeline({
       name: 'slack',
       source,
       destination,
-      checkpoints: new SQLiteCheckpointStore({ path: './slack-state.sqlite' }),
       steps: [source.channels, source.members, source.messages].map(
         (stream) =>
           new Copy(stream, destination.table(stream.name), {

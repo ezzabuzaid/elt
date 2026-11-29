@@ -2,7 +2,7 @@
 
 **Use case.** A host copies the tasks of a to-do app into SQL Server. A reader wants to know what changed between two passes, for example which task was done since Monday. The reader keeps a position, and later reads the tables as they were at that position and as they are now.
 
-**What you need.** A source, a `SqlServerDestination`, a `SqlServerSyncHistory` and a `SqlServerCheckpointStore`, all with one login. The database must be SQL Server 2025 or Azure SQL, with `READ_COMMITTED_SNAPSHOT` and `ALLOW_SNAPSHOT_ISOLATION` on (see "Load a stream into SQL Server" in the [README](../../README.md)).
+**What you need.** A source, a `SqlServerDestination`, and a `SqlServerSyncHistory`, both with one login. The database must be SQL Server 2025 or Azure SQL, with `READ_COMMITTED_SNAPSHOT` and `ALLOW_SNAPSHOT_ISOLATION` on (see "Load a stream into SQL Server" in the [README](../../README.md)).
 
 ## The steps
 
@@ -25,7 +25,6 @@ import {
   Stream,
 } from '@eltjs/elt';
 import {
-  SqlServerCheckpointStore,
   SqlServerDestination,
   SqlServerSyncHistory,
 } from '@eltjs/elt-sqlserver';
@@ -90,7 +89,6 @@ const pipeline = new Pipeline({
       name: 'todo',
       source: app,
       destination: warehouse,
-      checkpoints: new SqlServerCheckpointStore({ login }),
       steps: [
         new Copy(app.stream, warehouse.table('tasks'), {
           id: 'todo:tasks',
@@ -134,18 +132,18 @@ Output:
 ```
 {
   positions: [
-    '3240C191-2095-4355-A10B-977BBB34180F:2004',
-    '3240C191-2095-4355-A10B-977BBB34180F:2005'
+    '74ABD25B-72F8-4CB7-9C4D-1DC59AF0BF4E:10001',
+    '74ABD25B-72F8-4CB7-9C4D-1DC59AF0BF4E:18001'
   ]
 }
-marts.tasks as of 3240C191-2095-4355-A10B-977BBB34180F:2004:
+marts.tasks as of 74ABD25B-72F8-4CB7-9C4D-1DC59AF0BF4E:10001:
 ┌─────────┬──────┬────────────────────┬───────┐
 │ (index) │ id   │ title              │ done  │
 ├─────────┼──────┼────────────────────┼───────┤
 │ 0       │ 't1' │ 'Order the panels' │ false │
 │ 1       │ 't2' │ 'Book the crane'   │ false │
 └─────────┴──────┴────────────────────┴───────┘
-marts.tasks as of 3240C191-2095-4355-A10B-977BBB34180F:2005:
+marts.tasks as of 74ABD25B-72F8-4CB7-9C4D-1DC59AF0BF4E:18001:
 ┌─────────┬──────┬──────────────────┬───────┐
 │ (index) │ id   │ title            │ done  │
 ├─────────┼──────┼──────────────────┼───────┤
@@ -156,9 +154,9 @@ marts.tasks as of 3240C191-2095-4355-A10B-977BBB34180F:2005:
 
 ## Why it works
 
-Each pass is one commit, whose number is the `rowversion` of its row in `_warehouse._elt_commits` ([ADR 0002](../adr/0002-a-commit-number-is-the-rowversion-of-its-commit-row.md)). A position is `<epoch>:<number>`. The second pass is an `overwrite`: it deletes `t1` and the old `t2` by difference, and the same statement keeps them in the history of the table with `replaced_in` 2005.
+Each pass is one commit, whose number is the `rowversion` of its row in `_warehouse._elt_commits` ([ADR 0002](../adr/0002-a-commit-number-is-the-rowversion-of-its-commit-row.md)). A position is `<epoch>:<number>`. The second pass is an `overwrite`: it deletes `t1` and the old `t2` by difference, and the same statement keeps them in the history of the table with `replaced_in` 18001. The numbers are not consecutive: a new database of SQL Server Express has `AUTO_CLOSE` on, so SQL Server closes it when no session of the program is open, between the passes, and takes a new block of row versions when it opens it again.
 
-`reading(position)` opens a session of its own in a `SNAPSHOT` transaction and sets `elt.position` in its session context as a read-only key. The reader view `marts.tasks` reads the rows of the raw table with `committed_in <= 2004` and the rows of the history with `committed_in <= 2004 < replaced_in` ([ADR 0010](../adr/0010-a-reading-sets-its-position-in-the-session-context-and-reads-row-versions.md)). `reading()` with no position reads the newest position.
+`reading(position)` opens a session of its own in a `SNAPSHOT` transaction and sets `elt.position` in its session context as a read-only key. The reader view `marts.tasks` reads the rows of the raw table with `committed_in <= 10001` and the rows of the history with `committed_in <= 10001 < replaced_in` ([ADR 0010](../adr/0010-a-reading-sets-its-position-in-the-session-context-and-reads-row-versions.md)). `reading()` with no position reads the newest position.
 
 ## Things to know
 

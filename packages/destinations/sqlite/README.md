@@ -78,7 +78,7 @@ SQLite takes the `text().from(file).parse(parser)` and `text().from(file.store(s
 - The `-wal` and `-shm` files stay after the last connection closes. Thus `sqlite3 -readonly` reads the file also from a folder that it cannot write, for example the folder of an agent in a sandbox.
 - A connection that stops during a commit leaves only the committed rows. The next reader reads them at once, with no recovery step.
 - A connection waits up to 30 seconds for the commit of a different connection.
-- SQLite takes no lock other than its transactions. Loads into one file run side by side. A [checkpoint store](#checkpoints) keeps two runs of one copy apart.
+- SQLite takes no lock other than its transactions. Loads into one file run side by side. The [checkpoints](#checkpoints) fence the older of two runs of one copy.
 - No transaction stays open between commits, as in Postgres.
 - `prepare` only refuses and stages. It refuses the target of a different writer, a reader view that is not its own, and stored rows that a deduplicating load cannot keep.
 - Each commit is one write transaction. The first commit also makes the table, the index of its mode, its reader view, its descriptions and its writer. A full refresh commits one time, when its stream ends. Thus an overwrite replaces the rows of the table in that one commit, and a reader never sees a part of it.
@@ -140,13 +140,12 @@ new SQLiteDestination({
 
 ## Checkpoints
 
-`SQLiteCheckpointStore({ path })` keeps the checkpoints of incremental copies in a table `checkpoints` (`id`, `binding`, `reloading`, `state`) in its own file, and their [keyed entries](../../elt/README.md#incremental-copies-and-checkpoints) in a table `checkpoint_entries` (`id`, `space`, `key`, `value`), `STRICT` and `WITHOUT ROWID`, with the key (`id`, `space`, `key`). Use it with SQLite destinations.
+The destination keeps the [checkpoints](../../elt/README.md#checkpoints) of its incremental copies in its own file, in the tables `zukhruf_checkpoints` and `zukhruf_checkpoint_states` of `SqliteCheckpointStore` of `@zukhruf/checkpoint/sqlite`, on the connection of each load. See [ADR 0011](./docs/adr/0011-the-checkpoints-are-kept-in-the-file-of-the-destination-on-the-connection-of-the-load.md).
 
-- The checkpoint file and its `-wal` and `-shm` files are owner-only (`0600`). The checkpoint file has a write-ahead log, and SQLite deletes its `-wal` and `-shm` files when the last connection closes.
-- Use a file that is not a SQLite destination file. Its parent folder must exist. `:memory:` is refused.
-- The store holds one lock for each copy `id` through `SqliteStore` of `@zukhruf/mutex/sqlite`, in a `<path>.locks` folder beside the file. Different IDs run in parallel. A run that finds one ID in use releases the IDs that it took and fails with `Checkpoint <id> is in use by another run`. The kernel releases a lock when its process stops. See [ADR 0005](./docs/adr/0005-each-checkpointed-copy-has-its-own-lock.md).
-- Each save writes the checkpoint and its entries in one transaction of its own, so no checkpoint transaction stays open while the load runs.
-- When a different version declared `checkpoints` or `checkpoint_entries` in a different way, both tables are replaced with their rows, so each copy starts again.
+- A stage's merge runs in the store's `BEGIN IMMEDIATE`, as a savepoint, so its rows and its checkpoint commit together, exactly once.
+- No lock keeps a copy. A second run of a copy claims its checkpoint, and the older run's next commit throws `CheckpointFencedError` and writes nothing.
+- `isReserved` names the two tables, so a reader that follows the data of a file skips them, as it skips the tables of `_elt_`.
+- A checkpoint file of an earlier version, and its `.locks` folder, are not read.
 
 ## Sync history
 
@@ -162,7 +161,7 @@ new SQLiteDestination({
 
 ## Reserved names
 
-The destination and its sync history own each table, index and view whose name starts with `_elt_`, in any case. Examples are `_elt_writers`, `_elt_descriptions`, `_elt_commits` and the sync history's `_elt_sync_attempts`. A stream, a view or a computed dataset never has such a name, and `publishSQLiteViews` refuses one. A reader that follows the data of a file, such as a changefeed, skips these tables with `isReserved(name)`:
+The destination and its sync history own each table, index and view whose name starts with `_elt_`, in any case, and the two tables of the [checkpoints](#checkpoints), `zukhruf_checkpoints` and `zukhruf_checkpoint_states`. Examples are `_elt_writers`, `_elt_descriptions`, `_elt_commits` and the sync history's `_elt_sync_attempts`. A stream, a view or a computed dataset never has such a name, and `publishSQLiteViews` refuses one. A reader that follows the data of a file, such as a changefeed, skips these tables with `isReserved(name)`:
 
 ```ts
 import { isReserved } from '@eltjs/elt-sqlite';
@@ -290,7 +289,7 @@ A package can declare its own kind of derived dataset for a SQLite file, for exa
 - **A dataset failure**, for example a query that SQLite refuses, fails only its dataset: its row of `derived_status` has the state `failed` and the error, the other datasets still refresh, and the refresh after the next pass tries it again. A watch yields it as a `DatasetFailure`, and a run rejects with the `DerivedDatasetError` of the failed dataset, or a `DerivedDatasetsError` when more than one failed. See [elt ADR 0031](../../elt/docs/adr/0031-a-dataset-failure-fails-only-its-dataset-and-a-watch-gives-it-beside-its-passes.md).
 - **A table that is gone**, for example one that a person dropped by hand, is no failure. A computed dataset that reads it waits and keeps its output rows. When the copy loads the table again, the dataset asks the rule only for inputs that changed.
 - **A copy that failed** keeps its last committed rows. The derived datasets read those rows.
-- **The [failure type](../../elt/README.md#failure-types)** of an error of the destination or of `SQLiteCheckpointStore` is `config` when the file must change: a file that cannot be opened, which `@zukhruf/sqlite-open` gives as an `UnavailableError` (a folder on the path is not there, or the system denies access), a file that the process cannot write (SQLite `READONLY`, 8), a file that is not a database (SQLite `NOTADB`, 26), and a folder that the process cannot write (`EACCES`, `EPERM`, `EROFS`), such as the folder of the locks beside a checkpoint file. Each other error, for example a table that a different copy writes or a copy whose checkpoint another run holds, is `system`. The sync history is in the same file, so it records a failure only when the file opens and takes writes.
+- **The [failure type](../../elt/README.md#failure-types)** of an error of the destination or of its checkpoints is `config` when the file must change: a file that cannot be opened, which `@zukhruf/sqlite-open` gives as an `UnavailableError` (a folder on the path is not there, or the system denies access), a file that the process cannot write (SQLite `READONLY`, 8), a file that is not a database (SQLite `NOTADB`, 26), and a folder that the process cannot write (`EACCES`, `EPERM`, `EROFS`). Each other error, for example a table that a different copy writes or a commit that a newer run of the copy fenced, is `system`. The sync history is in the same file, so it records a failure only when the file opens and takes writes.
 
 ## Recipes
 
@@ -305,12 +304,13 @@ One use case each, with a full program that you can run:
 - [ADR 0002](./docs/adr/0002-a-computed-dataset-keeps-one-output-row-for-each-key.md): a computed dataset keeps one output row for each key.
 - [ADR 0003](./docs/adr/0003-each-rule-call-commits-as-it-settles.md): each rule call commits as it settles.
 - [ADR 0004](./docs/adr/0004-a-changed-declaration-makes-the-table-again.md): a changed declaration makes the table again.
-- [ADR 0005](./docs/adr/0005-each-checkpointed-copy-has-its-own-lock.md): each checkpointed copy has its own lock.
+- [ADR 0005](./docs/adr/0005-each-checkpointed-copy-has-its-own-lock.md): each checkpointed copy has its own lock (superseded by ADR 0011).
 - [ADR 0006](./docs/adr/0006-a-sole-writer-fails-the-passes-it-finds-unfinished.md): a sole writer fails the passes that it finds unfinished.
 - [ADR 0007](./docs/adr/0007-each-pass-tries-an-input-at-most-once.md): each pass tries an input at most once.
 - [ADR 0008](./docs/adr/0008-a-file-that-several-connections-load-shows-one-pass.md): a file that several connections load shows one pass.
 - [ADR 0009](./docs/adr/0009-the-sqlite-file-numbers-its-commits-and-keeps-a-history-of-each-row.md): the SQLite file numbers its commits and keeps a history of each row.
 - [ADR 0010](./docs/adr/0010-the-raw-table-shares-the-file-with-its-reader-view.md): the raw table shares the file with its reader view.
+- [ADR 0011](./docs/adr/0011-the-checkpoints-are-kept-in-the-file-of-the-destination-on-the-connection-of-the-load.md): the checkpoints are kept in the file of the destination, on the connection of the load.
 
 ## Development
 
@@ -333,7 +333,6 @@ src/
   sqlite-history.ts          SQLiteHistory: the history of a table, and the rows that the retention deletes
   sqlite-as-of.ts            readings, asOfSelect and asOfFunctions: the file as of a position
   sqlite-as-of-definitions.ts asOfDefinitions: the views of a position of an attached file
-  sqlite-checkpoint-store.ts SQLiteCheckpointStore
   sqlite-sync-history.ts     SQLiteSyncHistory
   sqlite-catalog.ts          installSQLiteCatalog
 ```

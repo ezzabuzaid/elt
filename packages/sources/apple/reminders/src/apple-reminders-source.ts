@@ -3,6 +3,7 @@ import { ClosedWorld } from '@zukhruf/snapshot-differential';
 import type {
   CopyConfiguration,
   ExtractionCoverage,
+  PartitionStates,
   SourceMessage,
   Stream,
 } from '@eltjs/elt';
@@ -126,15 +127,16 @@ export class AppleRemindersSource extends Source<RemindersScan> {
 
   protected override async *extract(
     configuration: CopyConfiguration,
-    state: unknown,
+    _state: unknown,
     _partition: null,
     scan: RemindersScan,
     signal: AbortSignal | undefined,
+    states: PartitionStates,
   ): AsyncGenerator<SourceMessage> {
     yield* diffSnapshot(
       configuration,
       readerOf(configuration.stream).read(scan),
-      state,
+      states,
       { policy: new ClosedWorld(), signal },
     );
   }

@@ -1,10 +1,7 @@
 import { fileURLToPath } from 'node:url';
 
 import { Connection } from '@eltjs/elt';
-import {
-  PostgresCheckpointStore,
-  PostgresDestination,
-} from '@eltjs/elt-postgresql';
+import { PostgresDestination } from '@eltjs/elt-postgresql';
 import { CalendarStore } from '@eltjs/sdk-apple-eventkit';
 import { AppleCalendarSource } from '@eltjs/source-apple-calendar/apple-calendar-source';
 
@@ -29,7 +26,6 @@ export default new Connection({
   name: 'apple-calendar',
   source,
   destination,
-  checkpoints: new PostgresCheckpointStore({ url: warehouseUrl }),
   steps: [source.calendars, source.events, source.attendees].map(
     martsCopy(destination, 'calendar'),
   ),

@@ -10,6 +10,11 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import { pathToFileURL } from 'node:url';
 
 import { createClock } from '@sinonjs/fake-timers';
+import {
+  ConsumerGroup,
+  type Format,
+  MemoryCheckpointStore,
+} from '@zukhruf/checkpoint';
 import { TemporaryFiles } from '@zukhruf/fs';
 import { open } from '@zukhruf/sqlite-open';
 import { Client, Contacts } from '@zukhruf/tcc';
@@ -18,14 +23,16 @@ import { waitFor } from '@zukhruf/testing/async';
 import {
   Connection,
   Copy,
+  type CopyConfiguration,
   LocalFiles,
   Pipeline,
   PipelineError,
+  type ReadMessage,
+  type ResumedPartition,
   type Source,
   type SourceReadOptions,
 } from '@eltjs/elt';
 import {
-  SQLiteCheckpointStore,
   SQLiteColumns,
   SQLiteDestination,
   SQLiteSyncHistory,
@@ -38,8 +45,44 @@ import { AppleContactsSource } from './apple-contacts-source.ts';
 // client that macOS charges this test process to.
 const contacts = new Contacts().remedy(Client.responsibleFor(process.pid));
 
-// The saved entries of a read that resumes from no checkpoint.
-const noEntries: SourceReadOptions['entries'] = async () => new Map();
+// Reads catalog from no checkpoint: each extract of each stream starts from
+// no state, with the map states of a claim that no run commits.
+async function* readFromStart(
+  source: Source,
+  catalog: readonly CopyConfiguration[],
+  options: SourceReadOptions,
+): AsyncGenerator<ReadMessage> {
+  const group = new ConsumerGroup('test', new MemoryCheckpointStore());
+  const none: Format<null> = {
+    version: 1,
+    encode: () => null,
+    decode: () => null,
+  };
+  const resumed = new Map(
+    await Promise.all(
+      catalog.map(
+        async (configuration): Promise<[string, ResumedPartition[]]> => [
+          configuration.stream.name,
+          await Promise.all(
+            (configuration.stream.partitionKey === undefined
+              ? [{ scope: '0', partition: null }]
+              : source.partitionsOf(configuration)
+            ).map(async ({ scope, partition }) => ({
+              scope,
+              partition,
+              state: null,
+              states: await group.claim(
+                { stream: configuration.stream.name, partition: scope },
+                none,
+              ),
+            })),
+          ),
+        ],
+      ),
+    ),
+  );
+  yield* source.read(catalog, resumed, options);
+}
 
 const snake = (name: string) =>
   name.replaceAll(/[A-Z]/g, (letter) => `_${letter.toLowerCase()}`);
@@ -57,9 +100,6 @@ async function appleImport(source: Source, directory: string) {
     name: 'apple',
     source,
     destination,
-    checkpoints: new SQLiteCheckpointStore({
-      path: join(directory, 'checkpoints.sqlite'),
-    }),
     steps: streams.map(
       (stream) =>
         new Copy(
@@ -101,15 +141,15 @@ const readFirst = async (source: AppleContactsSource) => {
   const [stream] = (await source.discover()).streams;
   if (stream === undefined) throw new TypeError('Contacts has no streams');
   return Array.fromAsync(
-    source.read(
+    readFromStart(
+      source,
       [
         new Copy(
           stream,
           new SQLiteDestination({ path: ':memory:' }).table(stream.name),
         ).configuration,
       ],
-      new Map(),
-      { clock: globalThis, entries: noEntries },
+      { clock: globalThis },
     ),
   );
 };
@@ -611,9 +651,6 @@ test('Contacts scope keeps only one container and its related records and images
         name: 'scope',
         source,
         destination,
-        checkpoints: new SQLiteCheckpointStore({
-          path: join(scratch.path, 'state.sqlite'),
-        }),
         steps: await copies(source, destination),
       }),
     ],
@@ -638,7 +675,11 @@ test('Contacts scope keeps only one container and its related records and images
   assert.deepEqual(rows(destination.path, 'SELECT id FROM groups'), []);
   assert.deepEqual(rows(destination.path, 'SELECT * FROM groupMembers'), []);
   const saved = JSON.stringify(
-    rows(join(scratch.path, 'state.sqlite'), 'SELECT state FROM checkpoints'),
+    rows(
+      join(scratch.path, 'out.sqlite'),
+      // The keys of the snapshots that the checkpoints keep.
+      `SELECT key FROM zukhruf_checkpoint_states WHERE state = 'snapshot'`,
+    ),
   );
   assert.ok(saved.includes('STORE-AddressBook'));
   assert.ok(
@@ -665,9 +706,6 @@ test('a Contacts container scope keeps every stream to what belongs to that cont
         name: 'scope',
         source,
         destination,
-        checkpoints: new SQLiteCheckpointStore({
-          path: join(scratch.path, 'state.sqlite'),
-        }),
         steps: await copies(source, destination),
       }),
     ],
@@ -770,9 +808,6 @@ test('Contacts reads subscribed records, every custom value type, archived vCard
           name,
           source,
           destination,
-          checkpoints: new SQLiteCheckpointStore({
-            path: join(scratch.path, `${name}-state.sqlite`),
-          }),
           steps: await copies(source, destination),
         }),
       ],
@@ -882,9 +917,6 @@ test('Contacts loads each unknown vCard line row, two equal lines on one record 
         name: 'odd',
         source,
         destination,
-        checkpoints: new SQLiteCheckpointStore({
-          path: join(scratch.path, 'state.sqlite'),
-        }),
         steps: await copies(source, destination),
       }),
     ],
@@ -946,9 +978,6 @@ test('Contacts loads each distribution-list choice row, two for one group, membe
         name: 'list',
         source,
         destination,
-        checkpoints: new SQLiteCheckpointStore({
-          path: join(scratch.path, 'state.sqlite'),
-        }),
         steps: await copies(source, destination),
       }),
     ],
@@ -1027,9 +1056,6 @@ test('Contacts loads each record row, two with one uniqueId in a store and the s
         name: 'twin',
         source,
         destination,
-        checkpoints: new SQLiteCheckpointStore({
-          path: join(scratch.path, 'state.sqlite'),
-        }),
         steps: await copies(source, destination),
       }),
     ],
@@ -1115,9 +1141,6 @@ test('Contacts exports every stream of every account store by identifier', async
         name: 'test',
         source,
         destination,
-        checkpoints: new SQLiteCheckpointStore({
-          path: join(scratch.path, 'state.sqlite'),
-        }),
         steps: await copies(source, destination),
       }),
     ],
@@ -1540,9 +1563,6 @@ test('Contacts loads edits incrementally, deletes removed rows and writes nothin
         name: 'test',
         source,
         destination,
-        checkpoints: new SQLiteCheckpointStore({
-          path: join(scratch.path, 'state.sqlite'),
-        }),
         steps: all.filter(({ from }) =>
           ['contacts', 'phoneNumbers', 'groupMembers', 'images'].includes(
             from.name,
@@ -1637,9 +1657,6 @@ test(
           name: 'test',
           source,
           destination,
-          checkpoints: new SQLiteCheckpointStore({
-            path: join(scratch.path, 'state.sqlite'),
-          }),
           steps: (await copies(source, destination)).filter(
             ({ from }) => from.name === 'contacts',
           ),
@@ -1798,9 +1815,6 @@ test('Contacts rejects image data in an encoding it does not know', async () => 
         name: 'test',
         source,
         destination,
-        checkpoints: new SQLiteCheckpointStore({
-          path: join(scratch.path, 'state.sqlite'),
-        }),
         steps: (await copies(source, destination)).filter(
           ({ from }) => from.name === 'images',
         ),
@@ -1843,9 +1857,6 @@ test(
           name: 'test',
           source,
           destination,
-          checkpoints: new SQLiteCheckpointStore({
-            path: join(scratch.path, 'state.sqlite'),
-          }),
           steps: (await copies(source, destination)).filter(
             ({ from }) => from.name === 'contacts',
           ),
@@ -2043,9 +2054,6 @@ test('a Contacts watch keeps every stream current while contactsd changes nothin
         name: 'test',
         source,
         destination,
-        checkpoints: new SQLiteCheckpointStore({
-          path: join(dir.path, 'state.sqlite'),
-        }),
         steps: streams.map(
           (stream) => new Copy(stream, destination.table(stream.name)),
         ),
@@ -2218,7 +2226,7 @@ test('a Contacts pass over a large store holds one contact at a time, so it load
   // where its dependencies resolve.
   const pass = `
     const { Connection, Copy, Pipeline } = await import('@eltjs/elt');
-    const { SQLiteCheckpointStore, SQLiteDestination, SQLiteSyncHistory } = await import('@eltjs/elt-sqlite');
+    const { SQLiteDestination, SQLiteSyncHistory } = await import('@eltjs/elt-sqlite');
     const { AppleContactsSource } = await import(process.env.SOURCE);
     const source = new AppleContactsSource({ directory: process.env.STORE, preferences: process.env.PREFERENCES });
     const destination = new SQLiteDestination({ path: process.env.OUT + '/data.sqlite' });
@@ -2235,7 +2243,6 @@ test('a Contacts pass over a large store holds one contact at a time, so it load
           name: 'contacts',
           source,
           destination,
-          checkpoints: new SQLiteCheckpointStore({ path: process.env.OUT + '/checkpoints.sqlite' }),
           steps: streams.map((stream) => new Copy(stream, destination.table(stream.name), {
             id: stream.name,
             syncMode: 'incremental',

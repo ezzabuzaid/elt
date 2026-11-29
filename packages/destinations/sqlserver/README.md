@@ -1,6 +1,6 @@
 # @eltjs/elt-sqlserver
 
-The SQL Server destination of elt. It loads each stream of a connection into a SQL Server or Azure SQL database, with typed columns, and it does not block readers while it loads. Each target is a reader view in `marts`, which the host names, over a raw table in `_warehouse`. It also keeps the views and computed datasets that the pipeline derives. A computed dataset can keep a vector column as a native `VECTOR(n)`, so Azure SQL searches it with `VECTOR_DISTANCE` or a DiskANN index. The checkpoint store and the sync history keep their data in the same database.
+The SQL Server destination of elt. It loads each stream of a connection into a SQL Server or Azure SQL database, with typed columns, and it does not block readers while it loads. Each target is a reader view in `marts`, which the host names, over a raw table in `_warehouse`. It also keeps the views and computed datasets that the pipeline derives. A computed dataset can keep a vector column as a native `VECTOR(n)`, so Azure SQL searches it with `VECTOR_DISTANCE` or a DiskANN index. The checkpoints of its copies and the sync history are in the same database.
 
 The destination gives the contract of [elt-postgresql](../postgresql/README.md): the same declarations, the same columns for readers, the same positions, history, retention and sync history. A host changes its destination and nothing else. Where SQL Server is different, this README says how and why ([ADR 0001](./docs/adr/0001-the-sql-server-destination-takes-the-declarations-of-elt-postgresql.md)).
 
@@ -13,7 +13,7 @@ The words in these documents have one meaning each. See the glossary in [CONTEXT
 | `SqlServerDestination`: the four destination sync modes, evolve, reload, reader views, extended properties                                                                                                                                                                       | Native `VECTOR` over TDS, when tedious has it ([tedious #1841](https://github.com/tediousjs/tedious/pull/1841))                     | A search API beyond the `_nearest` function of a vector index: any other search is the host's SQL (`@zukhruf/vectors/sqlserver`)                     |
 | Numbered commits, positions, history, readings, retention, a clear that forgets                                                                                                                                                                                                  | `float16` vector columns (`HalfVector`), for a model of more than 1,998 dimensions, such as `text-embedding-3-large` (3,072)        | System-versioned temporal tables as the history ([ADR 0001](./docs/adr/0001-the-sql-server-destination-takes-the-declarations-of-elt-postgresql.md)) |
 | `View` and `ComputedDataset`, with `vector(n)` rule columns as `VECTOR(n)` and declared indexes: nonclustered, and DiskANN with its search `marts.<name>_nearest`                                                                                                                | A bulk load through Azure Blob Storage and `BULK INSERT`, as the bulk mode of Airbyte, when a load is too slow through JSON batches | An ORM, or a query builder over the reader's SQL                                                                                                     |
-| `SqlServerCheckpointStore`, `SqlServerSyncHistory` (with `derived_status`, `catalog` and named readers), `readPassStatus`                                                                                                                                                        | Microsoft Entra ID logins (managed identity), which `mssql` supports through `authentication`                                       | An `mssql://` URL                                                                                                                                    |
+| The checkpoints of the copies, `SqlServerSyncHistory` (with `derived_status`, `catalog` and named readers), `readPassStatus`                                                                                                                                                     | Microsoft Entra ID logins (managed identity), which `mssql` supports through `authentication`                                       | An `mssql://` URL                                                                                                                                    |
 | The prerequisites in other packages: the `vector` rule column of elt, `dimensions` on `Embedding`, and the extraction of the rules that the destinations share ([ADR 0012](./docs/adr/0012-the-rules-that-the-destinations-share-move-into-elt-before-the-third-destination.md)) | SQL Server 2022 and older, which have no `VECTOR` and no `JSON` type                                                                | A migration of stored data between versions (elt AGENTS.md: stored data is disposable)                                                               |
 
 ### What the first release does
@@ -21,20 +21,19 @@ The words in these documents have one meaning each. See the glossary in [CONTEXT
 - `SqlServerDestination` with the four destination sync modes: the raw table with its `_elt_row` identity key (ADR 0003), the unique index on `_elt_key_hash` when the copy deduplicates or the columns declare a key (ADR 0004), the `MERGE` of a deduplicating commit (ADR 0005, see "Deduplication" below), the replacement by difference of an overwrite (see "Locks and commits" below), the history table, the `MS_Description` extended properties, the reader view, and `positions()`.
 - The JSON batches through `OPENJSON` (ADR 0011), the check of the engine and the row versioning at each load (ADR 0010), the numbering with the rowversion of the commit row and the mark of the database copy (ADR 0002), and the clear that forgets.
 - The reset and the reload: a `RESET` of the stream or of a partition, and an overwrite whose stored table no longer has the shape of its stream, load into a hidden table, which the end of the stream gives to the table by difference or swaps in (see "Shape changes" below).
-- `SqlServerCheckpointStore` and `SqlServerSyncHistory`, with the application locks of ADR 0009.
+- The [checkpoints](#checkpoints) of the copies, and `SqlServerSyncHistory` with the application locks of ADR 0009.
 - The evolve: a load that is not an overwrite, whose stored table no longer has the shape of its stream, changes the table in place with `ALTER TABLE`, in one commit of its own, and the history follows each widening (see "Shape changes" below).
 - The file columns: parsed text and references to the files of a storage (see "Files" below).
 - `reading(position?)`: a session of its own that reads the database as of a position (see "Commit numbers and positions" below), and `readPassStatus(login)`.
 - `View`, and its rows of `derived_status` (see "Declare a view" and "Derived status" below).
 - `ComputedDataset` of a `Rule` or a `TableRule`, with `text`, `blob`, `integer` and `vector(n)` rule columns, the parts table of a `TableRule`, declared indexes, and its rows of `derived_status` (see "Declare a computed dataset" below).
-- A failure of the setup of the database is a `SqlServerSetupError`. Its [failure type](../../elt/README.md#failure-types) is `config`. A login without a permission that a statement of the destination or of `SqlServerCheckpointStore` needs is also `config`: a `SqlServerPermissionError` of sdk-microsoft-sql-server, and the SQL Server errors 229 and 230 (a permission on an object or a column) and 262 (a permission in the database, such as `CREATE TABLE`). A login that the server refuses (`SqlServerLoginError`: wrong credentials, a disabled login, a database that it may not open) is `config` too, as a wrong password is in elt-postgresql. Each other error, for example a server that cannot be reached, is `system`.
+- A failure of the setup of the database is a `SqlServerSetupError`. Its [failure type](../../elt/README.md#failure-types) is `config`. A login without a permission that a statement of the destination or of its checkpoints needs is also `config`: a `SqlServerPermissionError` of sdk-microsoft-sql-server, and the SQL Server errors 229 and 230 (a permission on an object or a column) and 262 (a permission in the database, such as `CREATE TABLE`). A login that the server refuses (`SqlServerLoginError`: wrong credentials, a disabled login, a database that it may not open) is `config` too, as a wrong password is in elt-postgresql. Each other error, for example a server that cannot be reached, is `system`.
 
 ## Load a stream into SQL Server
 
 ```ts
 import { Connection, Copy, Pipeline } from '@eltjs/elt';
 import {
-  SqlServerCheckpointStore,
   SqlServerDestination,
   SqlServerSyncHistory,
 } from '@eltjs/elt-sqlserver';
@@ -54,7 +53,6 @@ await new Pipeline({
       name: 'sharepoint',
       source: sharepoint,
       destination: warehouse,
-      checkpoints: new SqlServerCheckpointStore({ login }),
       steps: [
         new Copy(sharepoint.driveItems, warehouse.table('drive_items'), {
           id: 'sharepoint:drive-items',
@@ -144,10 +142,6 @@ type SqlServerIndex = DatasetIndex<'nonclustered', Record<never, never>>;
 // = { type: 'nonclustered'; columns: readonly [string, ...string[]] }
 //   | { type: 'vector'; column: string; metric: VectorMetric }  // DiskANN
 
-class SqlServerCheckpointStore {
-  constructor(options: { login: SqlServerLogin });
-}
-
 class SqlServerSyncHistory {
   constructor(options: { login: SqlServerLogin; readers?: readonly string[] });
 }
@@ -179,7 +173,6 @@ function readPassStatus(login: SqlServerLogin): Promise<{
 | `reading(position)`                       | Opens a connection, checks the engine and the row versioning, reads the high-water mark, begins a `SNAPSHOT` transaction, and sets `elt.position` with `sp_set_session_context … @read_only = 1`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
 | a refresh of a `View`                     | Opens one connection. In one transaction under the lock of `marts`, reads `OBJECT_DEFINITION` of the view, and runs `CREATE OR ALTER VIEW` and `sp_refreshview` of each view over it only when the text differs. Writes each description whose stored value differs. Writes the row of `derived_status`                                                                                                                                                                                                                                                                                                                                                                                 |
 | a refresh of a `ComputedDataset`          | Opens a load of the dataset. In one transaction, makes the raw table, its history and its reader view, or makes the table again when its declaration changed, and removes the rows whose input is gone. Then reconciles the declared indexes with `sys.indexes`, one statement at a time outside a transaction. Then calls the rule, and for each settled call runs one transaction: it reads the row hashes of the call's keys, runs one `MERGE` of the changed rows from `OPENJSON`, whose `OUTPUT` the history keeps, and takes the settled inputs off `pending`. A `vector(n)` value goes as the JSON text of `@zukhruf/vectors/sqlserver` and lands through `CAST(… AS VECTOR(n))` |
-| `SqlServerCheckpointStore` acquire        | One lease row in `_warehouse._elt_checkpoint_leases` for each copy `id`, through `SqlServerStore` of `@zukhruf/mutex/sqlserver`, renewed every 10 seconds on a pool of the run ([ADR 0009](./docs/adr/0009-each-lock-is-an-application-lock-of-sql-server.md))                                                                                                                                                                                                                                                                                                                                                                                                                          |
 
 ## Columns
 
@@ -293,7 +286,7 @@ The descriptions of the source become `MS_Description` extended properties of ea
 ## Locks and commits
 
 - As in Postgres, a load takes no schema lock, and no transaction stays open between commits. Each commit is one short transaction.
-- A session that a pass holds, the load's, the history's, the checkpoint store's or a lock's, runs `SELECT 1` when it ran no statement for a minute, so the gateway of Azure SQL, which ends an idle session, keeps it for the whole pass. The load waits on the clock of the pipeline, the others on real time. When the server or the network ends the session of the history all the same, `finish` and `fail` record the outcome on a session of their own ([ADR 0016](./docs/adr/0016-a-session-that-runs-nothing-for-a-minute-runs-select-1.md)).
+- A session that a pass holds, the load's, the history's or a lock's, runs `SELECT 1` when it ran no statement for a minute, so the gateway of Azure SQL, which ends an idle session, keeps it for the whole pass. The load waits on the clock of the pipeline, the others on real time. When the server or the network ends the session of the history all the same, `finish` and `fail` record the outcome on a session of their own ([ADR 0016](./docs/adr/0016-a-session-that-runs-nothing-for-a-minute-runs-select-1.md)).
 - Readers never wait for a load: with `READ_COMMITTED_SNAPSHOT` on, a reader reads the last committed version of each row. A `DELETE` or a `MERGE` that escalates to a table lock does not block them.
 - Before the commits of a load, the writer makes the tables that the targets of one database share in `_warehouse`, when they are not there, in a transaction of its own that holds a transaction lock of `sp_getapplock` on `_warehouse`, as in Postgres. No commit holds that lock. The publication and the withdrawal of a view take the lock of `marts` ([ADR 0009](./docs/adr/0009-each-lock-is-an-application-lock-of-sql-server.md)).
 - The open of a load takes a transaction lock of `sp_getapplock` on `_warehouse._elt_loads` before it inserts the row of the load, so the opens of a database take turns. The open closes each open load of its owner with an `UPDATE`, which reads each row of the table with an update lock, because the owner is `NVARCHAR(MAX)` and has no index. Without the lock, two connections of one pipeline that open their loads at the same time each hold the row that it inserted and wait for the row of the other, and SQL Server stops one of them with error 1205 ([ADR 0009](./docs/adr/0009-each-lock-is-an-application-lock-of-sql-server.md)).
@@ -326,7 +319,7 @@ An `append_dedup` copy keeps one row for each key, as in [elt-postgresql](../pos
 - Then one statement changes the table and keeps the history: `INSERT INTO <history> SELECT … FROM (MERGE <table> USING <reduced stage> … OUTPUT deleted.*) WHERE committed_in IS NOT NULL` ([ADR 0005](./docs/adr/0005-a-commit-is-one-merge-whose-output-keeps-the-replaced-rows-in-the-history.md)). Under `replace`, a deletion deletes its row, a record after a deletion of its key replaces the row, and another record replaces the row when its row hash differs. Under `cursor_newer`, a deletion deletes its row only when its cursor is greater than the cursor of the row, and a record replaces the row only when its row hash differs and its cursor is greater. Thus on a tie the row stays. Only a record updates a row: a deletion that the guard refuses has nulls and no row hash, so the `UPDATE` clause requires a record. A record of a new key is inserted. An inserted row outputs a `deleted` row of nulls, which the history does not keep.
 - A record with the row hash of the stored row leaves the row, its `loaded_at` and its `committed_in` as they are, and the history keeps nothing. A commit that changes no row takes back its commit row, so it gives no position.
 - A text cursor compares by its UTF-8 bytes: `CONVERT(varchar(max), cursor COLLATE Latin1_General_100_BIN2_UTF8)`, as `COLLATE "C"` does in Postgres. Thus `B` comes before `a`, and `Ａ` (U+FF21) comes before an emoji.
-- The index of the key hash is named after the table, its key and the types of the key (`_elt_key_<hash>`). After a checkpoint reset that gives the copy another key, or a change of the type of a key field, the stored hashes are of the old key values, so the table no longer fits, and the copy fails with no change to the table; clear the copy to load it again.
+- The index of the key hash is named after the table, its key and the types of the key (`_elt_key_<hash>`). After a change that gives the copy another key, or a change of the type of a key field, the stored hashes are of the old key values, so the table no longer fits, and the copy fails with no change to the table; clear the copy to load it again.
 - A stored row with a null key or cursor fails the load with `Existing deduplication keys and cursors must be non-null`, as in Postgres.
 
 ## Commit numbers and positions
@@ -350,7 +343,13 @@ A reading as of a position:
 
 ## Checkpoints
 
-`SqlServerCheckpointStore({ login })` keeps the checkpoints of every connection in `_warehouse._elt_checkpoints`, beside the data, as in Postgres. The key is the id of the copy, so the copy ids of every connection of the database must be different. `binding` and `state` are `NVARCHAR(MAX)`, which keeps each UTF-16 code unit, also `\u0000` and lone surrogates; the `JSON` type would refuse such text. The [keyed entries](../../elt/README.md#incremental-copies-and-checkpoints) of each checkpoint are in `_warehouse._elt_checkpoint_entries` (`id`, `space`, `key`, `value`, each `NVARCHAR(MAX)`), unique by the SHA-256 of each of `id`, `space` and `key`, as a checkpoint is by its id. Each save writes the checkpoint and its entries in one transaction. The store holds one lease for each copy `id` through `SqlServerStore` of `@zukhruf/mutex/sqlserver`, as `SQLiteCheckpointStore` holds one lock through `SqliteStore` of `@zukhruf/mutex/sqlite`. The lease is a row of `_warehouse._elt_checkpoint_leases`, which the store makes beside the sequence of its fencing tokens, `_warehouse._elt_checkpoint_tokens`. A run that finds one ID in use fails with `Checkpoint <id> is in use by another run`. The run renews its leases every 10 seconds on the connections of a pool of its own, so a renewal logs in only when the pool has no idle connection, and the end of the run releases them. A lease ends 30 seconds (the `leaseDuration` of `SqlServerStore`) after its last renewal, on the clock of the server, also when the server never learns that the session of its holder ended, as behind the gateway of Azure SQL. Thus when the process of a run stops with no release, its copy stays in use for up to 30 seconds after the last renewal, and the first run after that takes it.
+The destination keeps the [checkpoints](../../elt/README.md#checkpoints) of its incremental copies in the warehouse's schema, in the tables `zukhruf_checkpoints` and `zukhruf_checkpoint_states` of `SqlServerCheckpointStore` of `@zukhruf/checkpoint/sqlserver`, on the connection of each load. See [ADR 0018](./docs/adr/0018-the-checkpoints-are-kept-on-the-connection-of-the-load.md).
+
+- The store's transaction runs on the load's connection, as a commit of the load does, so a stage's merge runs in the write of the checkpoint commit, and its rows and its checkpoint commit together, exactly once.
+- The store keys each row by the SHA-256 of its names, as `binary(32)`, so a key of any length fits. `SqlServerConnection.query` of sdk-microsoft-sql-server takes text, numbers, bytes and `null` for it.
+- No lease keeps a copy. A second run of a copy claims its checkpoint, and the older run's next commit throws `CheckpointFencedError` and writes nothing.
+- `pipeline.reset` and `pipeline.clear` open the store on a connection of their own.
+- `_warehouse._elt_checkpoints`, `_warehouse._elt_checkpoint_entries` and the lease rows of an earlier version are not read.
 
 ## Reader views
 
@@ -454,7 +453,7 @@ Checked on 2026-11-19 (Node.js 26.13.0; npm search for `sql server destination`,
 | `@prisma/adapter-mssql` 7.10.1               | 127,540          | A driver adapter of an ORM                                                                   |
 | Airbyte, dlt, Meltano, Debezium destinations | n/a              | Java, Kotlin and Python programs; none keeps elt's positions, history or derived datasets    |
 
-`@zukhruf/vectors/sqlserver` is adopted for the vector form (its ADR 0007, "SQL Server gets JSON text with the digits that keep each value"), and `@zukhruf/mutex/sqlserver` for the checkpoint locks.
+`@zukhruf/vectors/sqlserver` is adopted for the vector form (its ADR 0007, "SQL Server gets JSON text with the digits that keep each value").
 
 ## Who uses what
 
@@ -464,7 +463,6 @@ Checked on 2026-11-19 (Node.js 26.13.0; npm search for `sql server destination`,
 | `@eltjs/elt`                       | gives the `Destination` port, `Rule` with the `vector` column ([ADR 0007](./docs/adr/0007-a-rule-column-can-be-a-vector-with-a-fixed-number-of-dimensions.md)), and the rules that three destinations share ([ADR 0012](./docs/adr/0012-the-rules-that-the-destinations-share-move-into-elt-before-the-third-destination.md)) |
 | `@eltjs/embedding`                 | gives `Vector` values of its `dimensions`                                                                                                                                                                                                                                                                                     |
 | `@zukhruf/vectors`                 | `toSql` and the `VECTOR(n)` type of a column                                                                                                                                                                                                                                                                                  |
-| `@zukhruf/mutex`                   | `SqlServerStore` for the checkpoint locks                                                                                                                                                                                                                                                                                     |
 | `@zukhruf/testing`                 | `SqlServer`, the database of the tests (SQL Server 2025 in Docker; its DiskANN index is a preview that needs an `int` clustered key, so the tests run the exact search only)                                                                                                                                                  |
 
 ## Ezz's rulings
@@ -519,3 +517,4 @@ Each decision above that depends on the behavior of the server has a probe, whos
 - [ADR 0015](./docs/adr/0015-the-file-storage-compares-the-names-of-its-files-by-their-bytes.md): the file storage compares the names of its files by their bytes.
 - [ADR 0016](./docs/adr/0016-a-session-that-runs-nothing-for-a-minute-runs-select-1.md): a session that runs nothing for a minute runs `SELECT 1`.
 - [ADR 0017](./docs/adr/0017-a-start-writes-no-description-that-sql-server-already-holds.md): a start writes no description that SQL Server already holds.
+- [ADR 0018](./docs/adr/0018-the-checkpoints-are-kept-on-the-connection-of-the-load.md): the checkpoints are kept on the connection of the load.

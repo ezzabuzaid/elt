@@ -1,6 +1,8 @@
 import { hash } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 
+import type { PostgresWrite } from '@zukhruf/checkpoint/postgres';
+
 import {
   type Clearing,
   type CopyConfiguration,
@@ -735,7 +737,7 @@ export abstract class PostgresWriter extends Writer {
   async prepare(
     load: PostgresLoad,
     { writer, reloading }: { writer: string; reloading: boolean },
-  ): Promise<Stage> {
+  ): Promise<Stage<PostgresWrite>> {
     const { sql } = load;
     const stage = quote(`_elt_stage_${this.#hash}`);
     // The rows of a commit that belong to the partitions a reload reloads.
@@ -887,10 +889,12 @@ export abstract class PostgresWriter extends Writer {
         if (pending.length >= batchSize || pendingBytes >= batchBytes)
           await flush();
       },
-      commit: async () => {
+      // Each commit is one transaction, the checkpoint's when one commits
+      // with it, on the load's one connection.
+      commit: async (checkpoint) => {
         await flush();
         await claiming.before();
-        await load.commit(async (sql, committedIn) => {
+        const merge = async (sql: Transaction, committedIn: number) => {
           if (mode === 'reload') {
             await sql.unsafe(`DROP TABLE IF EXISTS ${this.#hidden}`);
             await sql.unsafe(`CREATE TABLE ${this.#tableSQL(this.#hidden)}`);
@@ -935,16 +939,23 @@ export abstract class PostgresWriter extends Writer {
           } else await this.merge(sql, stage, written, into(), history);
           await sql.unsafe(`TRUNCATE ${stage}`);
           await this.#history.expire(sql);
-        });
+        };
+        if (checkpoint === undefined) await load.commit(merge);
+        else
+          await checkpoint(async () =>
+            merge(load.sql, await load.number(load.sql)),
+          );
         claiming = claimed;
         // Its first commit made the hidden target, so the reload continues.
         if (mode === 'reload') mode = 'continue';
         committed = { mode, reloads };
         resets = [];
       },
-      complete: async () => {
+      // The swap is one transaction, the checkpoint's when one commits with
+      // it.
+      complete: async (checkpoint) => {
         if (!open()) return;
-        await load.commit(async (sql, committedIn) => {
+        const swap = async (sql: Transaction, committedIn: number) => {
           const target = await storedFit(
             sql,
             this.table,
@@ -968,7 +979,12 @@ export abstract class PostgresWriter extends Writer {
           else await this.#swap(sql, committedIn);
           await this.#reloaded(sql);
           await this.#history.expire(sql);
-        });
+        };
+        if (checkpoint === undefined) await load.commit(swap);
+        else
+          await checkpoint(async () =>
+            swap(load.sql, await load.number(load.sql)),
+          );
         mode = 'load';
         reloads = wholeStream;
         committed = { mode, reloads };

@@ -1,10 +1,7 @@
 import { homedir } from 'node:os';
 
 import { Connection } from '@eltjs/elt';
-import {
-  PostgresCheckpointStore,
-  PostgresDestination,
-} from '@eltjs/elt-postgresql';
+import { PostgresDestination } from '@eltjs/elt-postgresql';
 import { whatsappContainer } from '@eltjs/sdk-whatsapp-desktop';
 import { WhatsAppDesktopSource } from '@eltjs/source-whatsapp-desktop/whatsapp-desktop-source';
 
@@ -20,7 +17,6 @@ export default new Connection({
   name: 'whatsapp',
   source,
   destination,
-  checkpoints: new PostgresCheckpointStore({ url: warehouseUrl }),
   // The personal chats, with who the people in them are.
   steps: [
     source.chats,

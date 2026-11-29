@@ -2,6 +2,7 @@ import { Retention } from '@zukhruf/snapshot-differential';
 
 import {
   type CopyConfiguration,
+  type PartitionStates,
   type Properties,
   type RecordDraft,
   type SchemaRecord,
@@ -84,12 +85,13 @@ export abstract class KnowledgeActivityStream<P extends Properties, E> {
 
   async *messages(
     configuration: CopyConfiguration,
-    state: unknown,
+    _state: unknown,
     scan: ActivityScan,
     signal: AbortSignal | undefined,
+    states: PartitionStates,
   ): AsyncGenerator<SourceMessage> {
     const records = this.#read(scan);
-    yield* diffSnapshot(configuration, records, state, {
+    yield* diffSnapshot(configuration, records, states, {
       policy: new Retention(retainedSince(scan.startedAt, this.retentionDays)),
       signal,
     });

@@ -24,7 +24,6 @@ import {
 } from '@eltjs/sdk-microsoft-sql-server';
 
 import {
-  SqlServerCheckpointStore,
   SqlServerDestination,
   type SqlServerLogin,
   SqlServerSyncHistory,
@@ -104,7 +103,6 @@ function overwrite(login: SqlServerLogin, source: ReturnType<typeof notesOf>) {
         name: 'notes',
         source,
         destination,
-        checkpoints: new SqlServerCheckpointStore({ login }),
         steps: [new Copy(source.streams.notes, destination.table('notes'))],
       }),
     ],
@@ -389,7 +387,6 @@ function deduplicating(login: SqlServerLogin, source: Scripted) {
         name: 'accounts',
         source,
         destination,
-        checkpoints: new SqlServerCheckpointStore({ login }),
         steps: [
           new Copy(source.stream, destination.table('items'), {
             id: 'items',

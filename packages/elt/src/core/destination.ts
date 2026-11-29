@@ -1,5 +1,7 @@
 import { isDeepStrictEqual } from 'node:util';
 
+import type { CheckpointStore } from '@zukhruf/checkpoint';
+
 import type { PipelineClock } from './clock.ts';
 import type { CopyConfiguration } from './copy-configuration.ts';
 import type { FailureType } from './source.ts';
@@ -19,8 +21,14 @@ export type DestinationSyncMode =
 // fits is evolved to it, keeping its rows, as Airbyte's destinations alter a
 // table rather than reload it, unless an overwrite would replace those rows
 // anyway, which reloads it (see reloadMode); reloading continues the reload
-// the copy's last run left open.
-export type Load<Target extends DestinationTarget> = AsyncDisposable & {
+// the copy's last run left open. The load keeps the copies' checkpoints on
+// its own connection, as W writes there, so a stage commits its rows in the
+// write of the checkpoint commit (ADR 0038).
+export type Load<
+  Target extends DestinationTarget,
+  W = unknown,
+> = AsyncDisposable & {
+  readonly checkpoints: CheckpointStore<W>;
   prepare(
     configuration: CopyConfiguration,
     target: Target,
@@ -28,10 +36,15 @@ export type Load<Target extends DestinationTarget> = AsyncDisposable & {
       readonly writer: string;
       readonly reloading: boolean;
     },
-  ): Promise<Stage>;
+  ): Promise<Stage<W>>;
 };
 
-export abstract class Destination<Target extends DestinationTarget> {
+// W is the write that a commit of the destination's checkpoints runs in its
+// transaction (ADR 0038).
+export abstract class Destination<
+  Target extends DestinationTarget,
+  W = unknown,
+> {
   abstract readonly supportedDestinationSyncModes: readonly DestinationSyncMode[];
 
   // The stored object a target names, as an address inside its destination:
@@ -74,7 +87,14 @@ export abstract class Destination<Target extends DestinationTarget> {
   abstract load(options: {
     clock: PipelineClock;
     connection: string;
-  }): Promise<Load<Target>>;
+  }): Promise<Load<Target, W>>;
+
+  // The copies' checkpoints on a connection of their own, for a reset or a
+  // clear; disposing the result closes the connection. A connection that
+  // waits or keeps itself alive does it on clock.
+  abstract checkpoints(options: {
+    clock: PipelineClock;
+  }): Promise<AsyncDisposable & { readonly store: CheckpointStore<W> }>;
 
   // What kind of failure an error that this destination raised is: what its
   // load, its Load or a Stage threw. Only the destination knows which of its

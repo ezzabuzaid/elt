@@ -18,7 +18,6 @@ import {
 } from '@eltjs/elt';
 
 import {
-  PostgresCheckpointStore,
   PostgresDestination,
   PostgresSyncHistory,
   type PostgresTable,
@@ -123,12 +122,11 @@ function client(url: string, stack: AsyncDisposableStack): postgres.Sql {
   );
 }
 
-// A destination of the database, its checkpoints, and a pass of one copy
+// A destination of the database, which keeps the checkpoints, and a pass of one copy
 // that reads the messages a test scripts for it.
 function warehouse(url: string, stream = notes()) {
   const destination = new PostgresDestination({ url });
-  const checkpoints = new PostgresCheckpointStore({ url });
-  const pass = (
+  const pipelineOf = (
     messages: readonly SourceMessage[],
     copy: Copy<PostgresTable> = incremental(stream, destination),
   ) =>
@@ -140,12 +138,15 @@ function warehouse(url: string, stream = notes()) {
           name: 'notes',
           source: new Scripted(stream, messages),
           destination,
-          checkpoints,
           steps: [copy],
         }),
       ],
-    }).run();
-  return { destination, stream, checkpoints, pass };
+    });
+  const pass = (...pass: Parameters<typeof pipelineOf>) =>
+    pipelineOf(...pass).run();
+  // Forgets the copy's checkpoint, keeping its rows.
+  const reset = () => pipelineOf([]).reset();
+  return { destination, stream, pass, reset };
 }
 
 // The notes that readers see now. An integer version is stored as a
@@ -321,7 +322,7 @@ test('a replay after a reset of the checkpoint changes nothing: its old tombston
   await using database = await databases.database();
   await using clients = new AsyncDisposableStack();
   const sql = client(database.connectionString, clients);
-  const { checkpoints, pass } = warehouse(database.connectionString);
+  const { pass, reset } = warehouse(database.connectionString);
   const changes = [
     note('a', 1),
     checkpoint(1),
@@ -334,7 +335,7 @@ test('a replay after a reset of the checkpoint changes nothing: its old tombston
   const written = await commits(sql);
   const history = await replaced(sql);
 
-  await checkpoints.reset('notes');
+  await reset();
   await pass(changes);
 
   assert.deepEqual(await loaded(sql), [{ id: 'a', version: 3, body: 'a@3' }]);

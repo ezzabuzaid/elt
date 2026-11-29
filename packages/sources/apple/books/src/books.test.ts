@@ -20,6 +20,11 @@ import { pathToFileURL } from 'node:url';
 import { promisify } from 'node:util';
 
 import { createClock } from '@sinonjs/fake-timers';
+import {
+  ConsumerGroup,
+  type Format,
+  MemoryCheckpointStore,
+} from '@zukhruf/checkpoint';
 import { TemporaryFiles } from '@zukhruf/fs';
 import { open } from '@zukhruf/sqlite-open';
 import { Client, FullDiskAccess } from '@zukhruf/tcc';
@@ -29,17 +34,19 @@ import { referenceDate } from '@eltjs/codec-apple-reference-date';
 import {
   Connection,
   Copy,
+  type CopyConfiguration,
   type CopyOutcome,
   LocalFiles,
   Pipeline,
   PipelineError,
+  type ReadMessage,
+  type ResumedPartition,
   type Source,
   type SourceReadOptions,
   type Stream,
   StreamStatus,
 } from '@eltjs/elt';
 import {
-  SQLiteCheckpointStore,
   SQLiteColumns,
   SQLiteDestination,
   SQLiteSyncHistory,
@@ -59,8 +66,44 @@ const fullDiskAccess = new FullDiskAccess().remedy(
   Client.responsibleFor(process.pid),
 );
 
-// The saved entries of a read that resumes from no checkpoint.
-const noEntries: SourceReadOptions['entries'] = async () => new Map();
+// Reads catalog from no checkpoint: each extract of each stream starts from
+// no state, with the map states of a claim that no run commits.
+async function* readFromStart(
+  source: Source,
+  catalog: readonly CopyConfiguration[],
+  options: SourceReadOptions,
+): AsyncGenerator<ReadMessage> {
+  const group = new ConsumerGroup('test', new MemoryCheckpointStore());
+  const none: Format<null> = {
+    version: 1,
+    encode: () => null,
+    decode: () => null,
+  };
+  const resumed = new Map(
+    await Promise.all(
+      catalog.map(
+        async (configuration): Promise<[string, ResumedPartition[]]> => [
+          configuration.stream.name,
+          await Promise.all(
+            (configuration.stream.partitionKey === undefined
+              ? [{ scope: '0', partition: null }]
+              : source.partitionsOf(configuration)
+            ).map(async ({ scope, partition }) => ({
+              scope,
+              partition,
+              state: null,
+              states: await group.claim(
+                { stream: configuration.stream.name, partition: scope },
+                none,
+              ),
+            })),
+          ),
+        ],
+      ),
+    ),
+  );
+  yield* source.read(catalog, resumed, options);
+}
 
 const snake = (name: string) =>
   name.replaceAll(/[A-Z]/g, (letter) => `_${letter.toLowerCase()}`);
@@ -78,9 +121,6 @@ async function appleImport(source: Source, directory: string) {
     name: 'apple',
     source,
     destination,
-    checkpoints: new SQLiteCheckpointStore({
-      path: join(directory, 'checkpoints.sqlite'),
-    }),
     steps: streams.map(
       (stream) =>
         new Copy(
@@ -715,15 +755,15 @@ async function readStream(
   stream: Stream,
 ): Promise<Record<string, unknown>[]> {
   const messages = await Array.fromAsync(
-    source.read(
+    readFromStart(
+      source,
       [
         new Copy(
           stream,
           new SQLiteDestination({ path: ':memory:' }).table(stream.name),
         ).configuration,
       ],
-      new Map(),
-      { clock: globalThis, entries: noEntries },
+      { clock: globalThis },
     ),
   );
   for (const message of messages)
@@ -1285,7 +1325,8 @@ test(
       [{ details: 2, days: 2, goal: 1, annotations: 4 }],
     );
     const messages = await Array.fromAsync(
-      source.read(
+      readFromStart(
+        source,
         [
           new Copy(
             source.readingGoal,
@@ -1294,8 +1335,7 @@ test(
             }).table('goal'),
           ).configuration,
         ],
-        new Map(),
-        { clock: globalThis, entries: noEntries },
+        { clock: globalThis },
       ),
     );
     const status = messages.find(
@@ -1407,7 +1447,8 @@ test('Books refuses a store in a layout it does not know and a reading history f
     [{ details: 2, days: 2, goal: 1, annotations: 4 }],
   );
   const history = await Array.fromAsync(
-    source.read(
+    readFromStart(
+      source,
       [
         new Copy(
           source.readingMonths,
@@ -1416,8 +1457,7 @@ test('Books refuses a store in a layout it does not know and a reading history f
           }).table('months'),
         ).configuration,
       ],
-      new Map(),
-      { clock: globalThis, entries: noEntries },
+      { clock: globalThis },
     ),
   );
   const historyStatus = history.find(
@@ -1446,9 +1486,6 @@ function watchBooks(
         name: 'books',
         source,
         destination,
-        checkpoints: new SQLiteCheckpointStore({
-          path: join(directory, 'checkpoints.sqlite'),
-        }),
         steps: streams.map(
           (stream) => new Copy(stream, destination.table(stream.name)),
         ),
@@ -2960,9 +2997,6 @@ test('Books reads this Mac’s stores into SQLite without opening iCloud placeho
         name: 'live',
         source,
         destination,
-        checkpoints: new SQLiteCheckpointStore({
-          path: join(scratch.path, 'state.sqlite'),
-        }),
         steps: streams.map(
           (stream) =>
             new Copy(
@@ -3037,9 +3071,6 @@ test('a Books watch keeps every stream current while its stores hold still', asy
         name: 'test',
         source,
         destination,
-        checkpoints: new SQLiteCheckpointStore({
-          path: join(dir.path, 'state.sqlite'),
-        }),
         steps: streams.map(
           (stream) => new Copy(stream, destination.table(stream.name)),
         ),
@@ -3121,7 +3152,7 @@ test('a Books pass over a large annotation store holds one annotation at a time,
   // folder, where its dependencies resolve.
   const pass = `
     const { Connection, Copy, Pipeline } = await import('@eltjs/elt');
-    const { SQLiteCheckpointStore, SQLiteDestination, SQLiteSyncHistory } = await import('@eltjs/elt-sqlite');
+    const { SQLiteDestination, SQLiteSyncHistory } = await import('@eltjs/elt-sqlite');
     const { AppleBooksSource } = await import(process.env.SOURCE);
     const source = new AppleBooksSource({ container: process.env.CONTAINER, groupContainer: process.env.GROUP_CONTAINER });
     const destination = new SQLiteDestination({ path: process.env.OUT + '/data.sqlite' });
@@ -3134,7 +3165,6 @@ test('a Books pass over a large annotation store holds one annotation at a time,
           name: 'books',
           source,
           destination,
-          checkpoints: new SQLiteCheckpointStore({ path: process.env.OUT + '/checkpoints.sqlite' }),
           steps: streams.map((stream) => new Copy(stream, destination.table(stream.name), {
             id: stream.name,
             syncMode: 'incremental',

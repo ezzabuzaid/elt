@@ -5,6 +5,7 @@ import {
   type ChangeSignal,
   type CopyConfiguration,
   type ExtractionCoverage,
+  type PartitionStates,
   Source,
   type SourceMessage,
   type Stream,
@@ -93,10 +94,11 @@ export class AppleNotificationCenterSource extends Source<NotificationCenterScan
 
   protected override async *extract(
     configuration: CopyConfiguration,
-    state: unknown,
+    _state: unknown,
     _partition: null,
     scan: NotificationCenterScan,
     signal: AbortSignal | undefined,
+    states: PartitionStates,
   ): AsyncGenerator<SourceMessage> {
     const { stream } = configuration;
     const reader = readersByName.get(stream.name);
@@ -106,7 +108,7 @@ export class AppleNotificationCenterSource extends Source<NotificationCenterScan
     yield* diffSnapshot(
       configuration,
       records,
-      state,
+      states,
       stream.emitsDeletes ? { policy: new ClosedWorld(), signal } : { signal },
     );
   }

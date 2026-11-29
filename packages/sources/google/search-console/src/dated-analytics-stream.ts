@@ -3,6 +3,7 @@ import { ClosedWorld } from '@zukhruf/snapshot-differential';
 import {
   type CopyConfiguration,
   type Partition,
+  type PartitionStates,
   type SourceMessage,
   diffSnapshot,
   isCalendarDate,
@@ -41,6 +42,7 @@ export abstract class DatedAnalyticsStream extends SearchConsoleStream {
     partition: Partition | null,
     scan: SearchConsoleScan,
     signal: AbortSignal | undefined,
+    states: PartitionStates,
   ): AsyncGenerator<SourceMessage> {
     const siteUrl = this.siteUrl(partition);
     const endDate = today(new Date(scan.clock.Date.now()));
@@ -86,7 +88,7 @@ export abstract class DatedAnalyticsStream extends SearchConsoleStream {
     for await (const message of diffSnapshot(
       configuration,
       validateRecords(this.stream, rows, 'Search Console'),
-      saved === null ? null : saved.diff,
+      states,
       {
         policy: new ClosedWorld(),
         rereads: (record) => String(record.date) >= settled,
@@ -94,7 +96,7 @@ export abstract class DatedAnalyticsStream extends SearchConsoleStream {
       },
     ))
       yield 'type' in message && message.type === 'STATE'
-        ? { ...message, state: { date: settled, diff: message.state } }
+        ? { ...message, state: { date: settled } }
         : message;
   }
 
@@ -105,19 +107,16 @@ export abstract class DatedAnalyticsStream extends SearchConsoleStream {
   }
 
   // The checkpoint this stream wrote for a property, or null before its
-  // first: the day the next read starts from, the last settled one, and the
-  // diff's state for the days from it.
-  #checkpoint(
-    state: unknown,
-  ): { readonly date: string; readonly diff: unknown } | null {
+  // first: the day the next read starts from, the last settled one. The
+  // snapshot of the days from it is in the map states.
+  #checkpoint(state: unknown): { readonly date: string } | null {
     if (state === null) return null;
     if (
       typeof state === 'object' &&
       'date' in state &&
-      'diff' in state &&
       isCalendarDate(state.date)
     )
-      return { date: state.date, diff: state.diff };
+      return { date: state.date };
     throw new TypeError(
       `Search Console stream ${this.stream.name} has a checkpoint it did not write`,
     );

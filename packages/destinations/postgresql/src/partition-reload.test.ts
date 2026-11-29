@@ -17,11 +17,7 @@ import {
   Stream,
 } from '@eltjs/elt';
 
-import {
-  PostgresCheckpointStore,
-  PostgresDestination,
-  PostgresSyncHistory,
-} from './index.ts';
+import { PostgresDestination, PostgresSyncHistory } from './index.ts';
 
 const databases = new Postgres({ environment: process.env });
 
@@ -106,7 +102,6 @@ test('a reset of a partition reloads it into a hidden target: readers keep its o
         name: 'accounts',
         source,
         destination,
-        checkpoints: new PostgresCheckpointStore({ url }),
         steps: [
           new Copy(items, destination.table('items'), {
             id: 'items',
@@ -175,7 +170,6 @@ test('a reset of a partition that a failure discards before a commit opens no re
         name: 'accounts',
         source,
         destination,
-        checkpoints: new PostgresCheckpointStore({ url }),
         steps: [
           new Copy(items, destination.table('items'), {
             id: 'items',

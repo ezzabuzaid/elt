@@ -15,11 +15,7 @@ import {
   Pipeline,
   passChannels,
 } from '@eltjs/elt';
-import {
-  SQLiteCheckpointStore,
-  SQLiteDestination,
-  SQLiteSyncHistory,
-} from '@eltjs/elt-sqlite';
+import { SQLiteDestination, SQLiteSyncHistory } from '@eltjs/elt-sqlite';
 import {
   AlwaysRevisit,
   ArchiveReader,
@@ -74,7 +70,6 @@ test('ordinary links reach unlisted articles while feed pages and unchanged reru
     } else response.writeHead(404).end();
   });
   await using database = await new Sqlite().database();
-  await using checkpoints = await new Sqlite().database();
   const source = new WebSource({
     cachePath: join(cache.path, 'web-http.sqlite'),
     userAgent: 'elt-test/1.0',
@@ -95,7 +90,6 @@ test('ordinary links reach unlisted articles while feed pages and unchanged reru
         name: 'web',
         source,
         destination,
-        checkpoints: new SQLiteCheckpointStore({ path: checkpoints.path }),
         steps: (await source.discover()).streams.map(
           (stream) =>
             new Copy(stream, destination.table(stream.name), {
@@ -162,7 +156,6 @@ test('new URLs survive interruption, and only the page in flight and the due URL
     else response.writeHead(404).end();
   });
   await using database = await new Sqlite().database();
-  await using checkpoints = await new Sqlite().database();
   const source = new WebSource({
     cachePath: join(cache.path, 'web-http.sqlite'),
     userAgent: 'elt-test/1.0',
@@ -179,7 +172,6 @@ test('new URLs survive interruption, and only the page in flight and the due URL
     name: 'web',
     source,
     destination,
-    checkpoints: new SQLiteCheckpointStore({ path: checkpoints.path }),
     steps: (await source.discover()).streams.map(
       (stream) =>
         new Copy(stream, destination.table(stream.name), {
@@ -258,7 +250,6 @@ test("a read stopped after two pages resumes from the crawl's URL records in the
     else response.writeHead(404).end();
   });
   await using database = await new Sqlite().database();
-  await using checkpoints = await new Sqlite().database();
   const source = new WebSource({
     cachePath: join(cache.path, 'web-http.sqlite'),
     userAgent: 'elt-test/1.0',
@@ -284,7 +275,6 @@ test("a read stopped after two pages resumes from the crawl's URL records in the
     name: 'web',
     source,
     destination,
-    checkpoints: new SQLiteCheckpointStore({ path: checkpoints.path }),
     steps: (await source.discover()).streams.map(
       (stream) =>
         new Copy(stream, destination.table(stream.name), {
@@ -340,9 +330,9 @@ test("a read stopped after two pages resumes from the crawl's URL records in the
   // crawl space of the input, and none for the disallowed URL that left its
   // frontier.
   assert.deepEqual(
-    checkpoints.connection
+    database.connection
       .prepare(
-        `SELECT key FROM checkpoint_entries WHERE id = 'records:articles' AND space LIKE '%"crawl' ORDER BY key`,
+        `SELECT key ->> '$' AS key FROM zukhruf_checkpoint_states WHERE stream ->> '$.copy' = 'records:articles' AND state = 'crawl' ORDER BY key`,
       )
       .all()
       .map(({ key }) => new URL(String(key)).pathname),
@@ -406,7 +396,6 @@ test('Markdown pages supply links, and feeds declared on crawled pages are read 
     else response.writeHead(404).end();
   });
   await using database = await new Sqlite().database();
-  await using checkpoints = await new Sqlite().database();
   const source = new WebSource({
     cachePath: join(cache.path, 'web-http.sqlite'),
     userAgent: 'elt-test/1.0',
@@ -427,7 +416,6 @@ test('Markdown pages supply links, and feeds declared on crawled pages are read 
         name: 'web',
         source,
         destination,
-        checkpoints: new SQLiteCheckpointStore({ path: checkpoints.path }),
         steps: (await source.discover()).streams.map(
           (stream) =>
             new Copy(stream, destination.table(stream.name), {
@@ -534,7 +522,6 @@ test('an interruption during a long stretch of archive pages keeps the progress 
     else response.writeHead(404).end();
   });
   await using database = await new Sqlite().database();
-  await using checkpoints = await new Sqlite().database();
   const source = new WebSource({
     cachePath: join(cache.path, 'web-http.sqlite'),
     userAgent: 'elt-test/1.0',
@@ -569,7 +556,6 @@ test('an interruption during a long stretch of archive pages keeps the progress 
     name: 'web',
     source,
     destination,
-    checkpoints: new SQLiteCheckpointStore({ path: checkpoints.path }),
     steps: (await source.discover()).streams.map(
       (stream) =>
         new Copy(stream, destination.table(stream.name), {

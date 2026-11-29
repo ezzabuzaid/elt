@@ -1,10 +1,7 @@
 import { homedir } from 'node:os';
 
 import { Connection } from '@eltjs/elt';
-import {
-  PostgresCheckpointStore,
-  PostgresDestination,
-} from '@eltjs/elt-postgresql';
+import { PostgresDestination } from '@eltjs/elt-postgresql';
 import { chatDatabasePath } from '@eltjs/sdk-apple-messages';
 import { AppleMessagesSource } from '@eltjs/source-apple-messages/apple-messages-source';
 
@@ -24,6 +21,5 @@ export default new Connection({
   name: 'apple-messages',
   source,
   destination,
-  checkpoints: new PostgresCheckpointStore({ url: warehouseUrl }),
   steps: streams.map(martsCopy(destination, 'messages')),
 });

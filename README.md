@@ -4,7 +4,7 @@
 
 `elt` is a TypeScript library for declaring and running ELT pipelines. Connect a source stream to a destination with `Copy`, group one source's copies into one destination as a `Connection`, then execute the connections with `Pipeline`. It supports full refresh, incremental loading with persistent checkpoints, native change watching, and attachment extraction.
 
-The core `elt` package holds the contracts and pipeline, uses Node.js APIs, and has no runtime dependencies. Each destination is its own package, together with its checkpoint store: `elt-sqlite` and `elt-postgresql`, which adds the `postgres` driver. The included Apple sources use macOS scripting and EventKit; the Google sources call REST APIs through `google-auth`. Transformations, queries, and search indexes belong in the application consuming the exported data.
+The core `elt` package holds the contracts and pipeline, uses Node.js APIs, and has no runtime dependencies. Each destination is its own package, and keeps the checkpoints of its copies: `elt-sqlite` and `elt-postgresql`, which adds the `postgres` driver. The included Apple sources use macOS scripting and EventKit; the Google sources call REST APIs through `google-auth`. Transformations, queries, and search indexes belong in the application consuming the exported data.
 
 [Quick start](#quick-start) · [Incremental sync](#incremental-sync) · [Watch for changes](#watch-for-changes)
 
@@ -159,12 +159,6 @@ A full-refresh overwrite also removes deleted reminders; an incremental copy (`a
 To retain the latest version of each note across runs, keep the quick-start imports and its source, destination and history setup, then replace the pipeline declaration and execution with:
 
 ```ts
-import { SQLiteCheckpointStore } from '@eltjs/elt-sqlite';
-
-const checkpoints = new SQLiteCheckpointStore({
-  path: './outputs/checkpoints.sqlite',
-});
-
 const pipeline = new Pipeline({
   history,
   connections: [
@@ -172,7 +166,6 @@ const pipeline = new Pipeline({
       name: 'notes',
       source,
       destination,
-      checkpoints,
       steps: [
         new Copy(source.notes, destination.table('notes'), {
           id: 'notes-to-sqlite',
@@ -189,7 +182,7 @@ await pipeline.run();
 
 The Apple apps have no change feed, so an incremental copy compares each full scan with the snapshot saved by the previous run. The first run loads every note. Later runs write only new and changed notes and delete notes that disappeared, including edits that did not advance `modifiedAt`. These copies select no `cursorField` and need `append_dedup`, which deduplicates on the stream's own `id` key.
 
-Keep the copy ID and both SQLite files between runs. The checkpoint store must use a separate file from the destination. A Postgres destination keeps its checkpoints beside the data instead, with `PostgresCheckpointStore` from `elt-postgresql`; see [checkpoint stores](packages/elt/README.md#checkpoint-stores). Changing the source, target or copy configuration requires a new copy ID or an explicit checkpoint reset. A changed stream schema starts the copy over on its own, and a destination table deleted by hand reloads from scratch.
+Keep the copy ID and the SQLite file between runs: the destination keeps the checkpoints in its file, and a Postgres or SQL Server destination keeps them beside the data; see [checkpoints](packages/elt/README.md#checkpoints). Changing the source, target or copy configuration gives the copy a new checkpoint. A changed declaration of the stream stops the copy until `pipeline.reset([copy])` or a clear, and a destination table deleted by hand reloads from scratch.
 
 **Notes reads its whole store on each run.** That takes milliseconds for thousands of notes; the comparison reduces writes. Notes in **Recently Deleted** are notes in that folder, so they stay until permanently deleted.
 
@@ -340,7 +333,7 @@ Extraction and loading are separate choices:
 | `incremental`  | `append`              | Resume from saved state and retain every emitted observation.        |
 | `incremental`  | `append_dedup`        | Resume from saved state and retain the greatest cursor per key.      |
 
-Other combinations are rejected. An explicit options object requires both mode fields. Deduplication uses the key the stream declares; only for a stream that declares none does the copy select `primaryKey`. `cursor_newer` deduplication also requires `cursorField`, except on snapshot streams, which have no cursor field and deduplicate with `replace`. Incremental copies also require a stable `id` and checkpoint store.
+Other combinations are rejected. An explicit options object requires both mode fields. Deduplication uses the key the stream declares; only for a stream that declares none does the copy select `primaryKey`. `cursor_newer` deduplication also requires `cursorField`, except on snapshot streams, which have no cursor field and deduplicate with `replace`. Incremental copies also require a stable `id`.
 
 A target has one writer, across every connection of a pipeline: a copy into a target another copy owns fails before it extracts anything, and dropping the target releases it. See [target ownership](packages/elt/README.md#target-ownership).
 
@@ -428,9 +421,9 @@ Pass a crawled page's response to `new WebArticle([new MarkdownExtraction(), new
 ### Workspace
 
 ```text
-packages/elt/                     Core contracts, pipelines, and the checkpoint protocol
-packages/destinations/sqlite/     SQLite destination and checkpoint store (elt-sqlite)
-packages/destinations/postgresql/ Postgres destination and checkpoint store (elt-postgresql)
+packages/elt/                     Core contracts, pipelines, and the checkpoints of copies
+packages/destinations/sqlite/     SQLite destination, with its checkpoints (elt-sqlite)
+packages/destinations/postgresql/ Postgres destination, with its checkpoints (elt-postgresql)
 packages/vectorizer/              One declaration that writes the passage contract of @zukhruf/retrieval (vectorizer)
 packages/google-auth/  Google OAuth grants, consent, refresh, and grant storage
 packages/sdks/apple/      SDKs, one per Apple store (sdk-apple-<name>): accounts, biome,

@@ -28,7 +28,6 @@ import {
 } from '@eltjs/elt';
 import {
   ComputedDataset,
-  SQLiteCheckpointStore,
   SQLiteColumns,
   SQLiteDestination,
   SQLiteSyncHistory,
@@ -637,9 +636,6 @@ async function warehouse(
         name: 'sharepoint',
         source,
         destination,
-        checkpoints: new SQLiteCheckpointStore({
-          path: join(directory, 'checkpoints.sqlite'),
-        }),
         steps: [...targets].map(
           ([stream, target]) =>
             new Copy(stream, target, {
@@ -1498,43 +1494,32 @@ test('a field that a stream gained after its checkpoint was saved starts the sit
   const pipeline = await warehouse(source, dir.path);
   await pipeline.run();
   // An older version of the source, whose listItems had no contentTypeId, is
-  // platform setup that no operation exposes. So the checkpoint store's own
-  // run saves the state that version saved: this run's state without the
-  // field. The store accepts it only under the binding of the copy, which
-  // elt makes from the source, the target and the selection of the copy.
-  const [connection] = pipeline.connections;
-  const copy = connection?.steps.find((step) => step.from === source.listItems);
-  assert.ok(connection?.checkpoints !== undefined && copy !== undefined);
-  const { id } = copy;
-  assert.ok(id !== undefined);
-  const { fileReads, syncMode, destinationSyncMode, cursorField, dedupPolicy } =
-    copy.configuration;
-  const binding = {
-    copy: {
-      source: source.identity,
-      target: connection.destination.location(copy.to),
-      selection: {
-        fileReads,
-        syncMode,
-        destinationSyncMode,
-        cursorField,
-        dedupPolicy,
-      },
-    },
-    shape: copy.from,
-  };
-  await connection.checkpoints.run(new Map([[id, binding]]), async (run) =>
-    run.save(
-      id,
-      JSON.stringify(await run.state(id), (key, value: unknown) =>
-        key === 'fields' && Array.isArray(value)
-          ? value.filter((field) => field !== 'contentTypeId')
-          : value,
-      ),
-      { kind: 'update', clear: [], put: [], remove: [] },
-      false,
-    ),
-  );
+  // platform setup that no operation exposes. So the test writes the state
+  // that version committed into the position of the copy's checkpoint, in
+  // the destination's file: this run's state without the field.
+  {
+    using database = open(join(dir.path, 'warehouse.sqlite'));
+    const update = database.prepare(
+      'UPDATE zukhruf_checkpoints SET position = ? WHERE consumer_group = ? AND stream = ? AND partition = ?',
+    );
+    for (const row of database
+      .prepare(
+        `SELECT consumer_group, stream, partition, position FROM zukhruf_checkpoints WHERE stream ->> '$.copy' = ? AND position IS NOT NULL`,
+      )
+      .all(`${source.identity}/${source.listItems.name}`))
+      update.run(
+        JSON.stringify(
+          JSON.parse(String(row.position)),
+          (key, value: unknown) =>
+            key === 'fields' && Array.isArray(value)
+              ? value.filter((field) => field !== 'contentTypeId')
+              : value,
+        ),
+        String(row.consumer_group),
+        String(row.stream),
+        String(row.partition),
+      );
+  }
   const projects = sales.lists.find((list) => list.id === 'list-projects');
   assert.ok(projects !== undefined);
   // Changes that the saved links do not tell: only a load from the start
@@ -1613,7 +1598,7 @@ test('a pass over a large library holds one drive item at a time, so it loads in
   // dependencies resolve.
   const pass = `
     const { Connection, Copy, Pipeline } = await import('@eltjs/elt');
-    const { SQLiteCheckpointStore, SQLiteDestination, SQLiteSyncHistory } = await import('@eltjs/elt-sqlite');
+    const { SQLiteDestination, SQLiteSyncHistory } = await import('@eltjs/elt-sqlite');
     const { SharePointClient } = await import('@eltjs/sdk-microsoft-sharepoint');
     const { Msw } = await import('@zukhruf/testing/msw');
     const { http } = await import('msw');
@@ -1649,7 +1634,6 @@ test('a pass over a large library holds one drive item at a time, so it loads in
           name: 'sharepoint',
           source,
           destination,
-          checkpoints: new SQLiteCheckpointStore({ path: process.env.OUT + '/checkpoints.sqlite' }),
           steps: streams.map((stream) => new Copy(stream, destination.table(stream.name), {
             id: stream.name,
             syncMode: 'incremental',

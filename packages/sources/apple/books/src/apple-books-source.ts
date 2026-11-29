@@ -7,6 +7,7 @@ import { ClosedWorld } from '@zukhruf/snapshot-differential';
 import type {
   CopyConfiguration,
   ExtractionCoverage,
+  PartitionStates,
   SourceMessage,
   Stream,
 } from '@eltjs/elt';
@@ -132,15 +133,16 @@ export class AppleBooksSource extends Source<BooksScan> {
 
   protected override async *extract(
     configuration: CopyConfiguration,
-    state: unknown,
+    _state: unknown,
     _partition: null,
     scan: BooksScan,
     signal: AbortSignal | undefined,
+    states: PartitionStates,
   ): AsyncGenerator<SourceMessage> {
     const { stream } = configuration;
     const reader = readerOf(stream);
     const records = reader.read(scan);
-    const messages = diffSnapshot(configuration, records, state, {
+    const messages = diffSnapshot(configuration, records, states, {
       policy: new ClosedWorld(),
       signal,
     });

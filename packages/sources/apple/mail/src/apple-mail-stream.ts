@@ -3,7 +3,7 @@ import { ClosedWorld } from '@zukhruf/snapshot-differential';
 import {
   type CopyConfiguration,
   type FieldSchema,
-  type SavedEntries,
+  type PartitionStates,
   type SourceMessage,
   Stream,
   type SyncMode,
@@ -70,7 +70,7 @@ export abstract class AppleMailStream {
     state: unknown,
     scan: MailScan,
     signal: AbortSignal | undefined,
-    entries: SavedEntries,
+    states: PartitionStates,
   ): AsyncGenerator<SourceMessage> {
     const { stream } = configuration;
     const { selection } = scan;
@@ -90,7 +90,7 @@ export abstract class AppleMailStream {
       records,
       state,
       signal,
-      entries,
+      states,
     );
     for await (const message of messages)
       yield 'type' in message || configuration.fileReads.length === 0
@@ -99,16 +99,16 @@ export abstract class AppleMailStream {
   }
 
   // The scan as the copy reads it: in an incremental copy, compared with the
-  // saved snapshot, in state or in entries.
+  // saved snapshot in the map states.
   protected snapshot(
     configuration: CopyConfiguration,
     scan: MailScan,
     records: MailRecords,
-    state: unknown,
+    _state: unknown,
     signal: AbortSignal | undefined,
-    _entries: SavedEntries,
+    states: PartitionStates,
   ): AsyncIterable<SourceMessage> {
-    return diffSnapshot(configuration, records(this.entries(scan)), state, {
+    return diffSnapshot(configuration, records(this.entries(scan)), states, {
       policy: new ClosedWorld(),
       signal,
     });

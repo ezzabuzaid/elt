@@ -3,8 +3,8 @@ import {
   type ChangeSignal,
   type CopyConfiguration,
   type ExtractionCoverage,
+  type PartitionStates,
   type PipelineClock,
-  type SavedEntries,
   Source,
   type SourceMessage,
   type Stream,
@@ -217,17 +217,11 @@ export class WhatsAppDesktopSource extends Source<WhatsAppScan> {
     _partition: null,
     scan: WhatsAppScan,
     signal: AbortSignal | undefined,
-    entries: SavedEntries,
+    states: PartitionStates,
   ): AsyncGenerator<SourceMessage> {
     const { stream } = configuration;
     const reader = readerOf(stream);
-    const messages = reader.changes(
-      configuration,
-      scan,
-      state,
-      signal,
-      entries,
-    );
+    const messages = reader.changes(configuration, scan, state, signal, states);
     for await (const message of messages) {
       if ('type' in message || configuration.fileReads.length === 0)
         yield message;

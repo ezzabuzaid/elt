@@ -2,6 +2,7 @@ import { ClosedWorld } from '@zukhruf/snapshot-differential';
 
 import {
   type CopyConfiguration,
+  type PartitionStates,
   type RecordDraft,
   type SchemaRecord,
   type SourceMessage,
@@ -80,12 +81,13 @@ export class DevicesStream {
 
   async *messages(
     configuration: CopyConfiguration,
-    state: unknown,
+    _state: unknown,
     scan: ActivityScan,
     signal: AbortSignal | undefined,
+    states: PartitionStates,
   ): AsyncGenerator<SourceMessage> {
     const records = this.#read(scan);
-    yield* diffSnapshot(configuration, records, state, {
+    yield* diffSnapshot(configuration, records, states, {
       policy: new ClosedWorld(),
       signal,
     });

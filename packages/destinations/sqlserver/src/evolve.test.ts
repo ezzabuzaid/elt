@@ -18,7 +18,6 @@ import {
 import { SqlServerDatabase } from '@eltjs/sdk-microsoft-sql-server';
 
 import {
-  SqlServerCheckpointStore,
   SqlServerDestination,
   type SqlServerLogin,
   SqlServerSyncHistory,
@@ -159,7 +158,6 @@ function run(
         name: 'raw',
         source: new Measured(stream, records, number, states),
         destination,
-        checkpoints: new SqlServerCheckpointStore({ login }),
         steps: [
           new Copy(stream, destination.table('measures'), {
             id: 'measures',
@@ -528,9 +526,6 @@ test(
             name: 'raw',
             source: new Measured(stream, records, 1, []),
             destination,
-            checkpoints: new SqlServerCheckpointStore({
-              login: database.login,
-            }),
             steps: [
               new Copy(stream, destination.table('measures'), {
                 id: 'measures',

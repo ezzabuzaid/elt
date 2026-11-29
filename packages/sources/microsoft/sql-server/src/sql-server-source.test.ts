@@ -26,7 +26,6 @@ import {
   passChannels,
 } from '@eltjs/elt';
 import {
-  PostgresCheckpointStore,
   PostgresDestination,
   PostgresSyncHistory,
   type PostgresTable,
@@ -101,7 +100,6 @@ function syncer(
 ) {
   const database = new SqlServerDatabase(connectionString);
   const destination = new PostgresDestination({ url });
-  const checkpoints = new PostgresCheckpointStore({ url });
   return async () => {
     const source = await SqlServerSource.discover(database);
     const pipeline = new Pipeline({
@@ -112,7 +110,6 @@ function syncer(
           name: 'sql-server',
           source,
           destination,
-          checkpoints,
           steps: sqlServerCopies(source, (stream) =>
             destination.table(stream.replace('.', '_')),
           ),
@@ -139,7 +136,6 @@ function watchSqlServer(
         name: 'sql-server',
         source,
         destination,
-        checkpoints: new PostgresCheckpointStore({ url }),
         steps: sqlServerCopies(source, (stream) =>
           destination.table(stream.replace('.', '_')),
         ),
@@ -938,9 +934,6 @@ test('a login the server refuses after discovery fails the copy as config, for t
           name: 'sql-server',
           source,
           destination,
-          checkpoints: new PostgresCheckpointStore({
-            url: warehouse.connectionString,
-          }),
           steps: sqlServerCopies(source, (stream) =>
             destination.table(stream.replace('.', '_')),
           ),
@@ -1040,9 +1033,6 @@ test('a tracked table the login cannot track falls back to its rowversion or to 
           name: 'sql-server',
           source: discovered,
           destination,
-          checkpoints: new PostgresCheckpointStore({
-            url: warehouse.connectionString,
-          }),
           steps: sqlServerCopies(discovered, (stream) =>
             destination.table(stream.replace('.', '_')),
           ),
@@ -1396,9 +1386,6 @@ test('two databases that each hold a table of one name load side by side in one 
       name,
       source,
       destination,
-      checkpoints: new PostgresCheckpointStore({
-        url: warehouse.connectionString,
-      }),
       steps: sqlServerCopies(source, (stream) =>
         destination.table(`${name}_${stream.replace('.', '_')}`),
       ),
@@ -2264,9 +2251,6 @@ async function largeTableRead(
         name: 'sql-server',
         source,
         destination,
-        checkpoints: new PostgresCheckpointStore({
-          url: warehouse.connectionString,
-        }),
         steps: sqlServerCopies(source, (stream) =>
           destination.table(stream.replace('.', '_')),
         ),

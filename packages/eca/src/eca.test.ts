@@ -19,11 +19,7 @@ import {
   type SourceMessage,
   Stream,
 } from '@eltjs/elt';
-import {
-  SQLiteCheckpointStore,
-  SQLiteDestination,
-  SQLiteSyncHistory,
-} from '@eltjs/elt-sqlite';
+import { SQLiteDestination, SQLiteSyncHistory } from '@eltjs/elt-sqlite';
 
 import {
   type Condition,
@@ -123,9 +119,6 @@ function warehouse(directory: string, retention?: Temporal.Duration) {
     path: join(directory, 'data.sqlite'),
     ...(retention === undefined ? {} : { retention }),
   });
-  const checkpoints = new SQLiteCheckpointStore({
-    path: join(directory, 'state.sqlite'),
-  });
   const copy = new Copy(tasks, destination.table('tasks'), {
     id: 'tasks',
     syncMode: 'incremental',
@@ -141,7 +134,6 @@ function warehouse(directory: string, retention?: Temporal.Duration) {
           name: 'tasks',
           source: new Scripted(tasks, steps),
           destination,
-          checkpoints,
           steps: [copy],
         }),
       ],

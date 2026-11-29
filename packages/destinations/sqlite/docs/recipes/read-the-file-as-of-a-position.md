@@ -2,7 +2,7 @@
 
 **Use case.** A reader wants to know what changed in the SQLite file between two times, for example which prices changed since Monday. The reader keeps a position of the file, and later reads the file as it was at that position and as it is now. A reader that copies a table into a database of its own copies it as of the position, too.
 
-**What you need.** A source, a `SQLiteDestination` with a `retention`, and a `SQLiteCheckpointStore`. The retention is 30 days by default. This program sets 1 second, so that it can outwait it.
+**What you need.** A source, a `SQLiteDestination` with a `retention`, which keeps the checkpoints in its file. The retention is 30 days by default. This program sets 1 second, so that it can outwait it.
 
 ## The steps
 
@@ -32,7 +32,6 @@ import {
   Stream,
 } from '@eltjs/elt';
 import {
-  SQLiteCheckpointStore,
   SQLiteDestination,
   SQLiteSyncHistory,
   asOfSelect,
@@ -92,9 +91,6 @@ const destination = new SQLiteDestination({
   path: join(folder.path, 'shop.sqlite'),
   retention: Temporal.Duration.from({ seconds: 1 }),
 });
-const checkpoints = new SQLiteCheckpointStore({
-  path: join(folder.path, 'state.sqlite'),
-});
 const pass = (rows: readonly SourceMessage[]) =>
   new Pipeline({
     clock: globalThis,
@@ -104,7 +100,6 @@ const pass = (rows: readonly SourceMessage[]) =>
         name: 'shop',
         source: new Prices(rows),
         destination,
-        checkpoints,
         steps: [
           new Copy(prices, destination.table('prices'), {
             id: 'prices',
@@ -178,11 +173,11 @@ node read-as-of-a-position.ts
 The output (the epoch is a new UUID in each run):
 
 ```
-as of c66ef71a-32e8-4ade-bbbe-c2220e937705:1 [
+as of 790258c1-8bd8-4886-875e-d9021f6cf73b:1 [
   [Object: null prototype] { sku: 'milk', price: 120 },
   [Object: null prototype] { sku: 'tea', price: 300 }
 ]
-now c66ef71a-32e8-4ade-bbbe-c2220e937705:2 [
+now 790258c1-8bd8-4886-875e-d9021f6cf73b:2 [
   [Object: null prototype] { sku: 'milk', price: 120 },
   [Object: null prototype] { sku: 'tea', price: 350 }
 ]
@@ -191,11 +186,11 @@ copied [
   [Object: null prototype] { sku: 'tea', price: 300 }
 ]
 positions [
-  'c66ef71a-32e8-4ade-bbbe-c2220e937705:2',
-  'c66ef71a-32e8-4ade-bbbe-c2220e937705:3'
+  '790258c1-8bd8-4886-875e-d9021f6cf73b:2',
+  '790258c1-8bd8-4886-875e-d9021f6cf73b:3'
 ]
 {
-  expired: 'Position c66ef71a-32e8-4ade-bbbe-c2220e937705:1 is older than the retention of this file: its history keeps no row that only a reading before commit 2 reads'
+  expired: 'Position 790258c1-8bd8-4886-875e-d9021f6cf73b:1 is older than the retention of this file: its history keeps no row that only a reading before commit 2 reads'
 }
 ```
 

@@ -19,7 +19,6 @@ import {
 } from '@eltjs/elt';
 
 import {
-  SQLiteCheckpointStore,
   SQLiteDestination,
   SQLiteSyncHistory,
   type SQLiteTable,
@@ -111,16 +110,13 @@ const incremental = (destination: SQLiteDestination) =>
     cursorField: 'version',
   });
 
-// A file, its checkpoints, and a pass of one copy that reads the messages
+// A file, which keeps the checkpoints, and a pass of one copy that reads the messages
 // a test scripts for it.
 function notesFile(directory: string) {
   const destination = new SQLiteDestination({
     path: join(directory, 'data.sqlite'),
   });
-  const checkpoints = new SQLiteCheckpointStore({
-    path: join(directory, 'state.sqlite'),
-  });
-  const pass = (
+  const pipelineOf = (
     messages: readonly SourceMessage[],
     copy: Copy<SQLiteTable> = incremental(destination),
   ) =>
@@ -132,17 +128,20 @@ function notesFile(directory: string) {
           name: 'notes',
           source: new Scripted(notes, messages),
           destination,
-          checkpoints,
           steps: [copy],
         }),
       ],
-    }).run();
+    });
+  const pass = (...pass: Parameters<typeof pipelineOf>) =>
+    pipelineOf(...pass).run();
+  // Forgets the copy's checkpoint, keeping its rows.
+  const reset = () => pipelineOf([]).reset();
   const loaded = () =>
     storedRows(
       destination.path,
       'SELECT id, version, body FROM notes ORDER BY id',
     );
-  return { destination, checkpoints, pass, loaded };
+  return { destination, pass, reset, loaded };
 }
 
 // What each copy of a run read and deleted.
@@ -361,7 +360,7 @@ test('in one commit, of two tombstones the greatest cursor wins, whichever comes
 
 test('a replay after a reset of the checkpoint changes nothing: its old tombstone keeps the newer row, which keeps its commit, and the history gains no row', async () => {
   await using scratch = await new TemporaryFiles().directory('elt-guard-');
-  const { destination, checkpoints, pass, loaded } = notesFile(scratch.path);
+  const { destination, pass, reset, loaded } = notesFile(scratch.path);
   const changes = [
     note('a', 1),
     checkpoint(1),
@@ -374,7 +373,7 @@ test('a replay after a reset of the checkpoint changes nothing: its old tombston
   const written = commits(destination);
   const history = replaced(destination);
 
-  await checkpoints.reset('notes');
+  await reset();
   await pass(changes);
 
   assert.deepEqual(loaded(), [{ id: 'a', version: 3, body: 'a@3' }]);

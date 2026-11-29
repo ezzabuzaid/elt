@@ -23,7 +23,6 @@ import {
 } from '@eltjs/sdk-microsoft-sql-server';
 
 import {
-  SqlServerCheckpointStore,
   SqlServerDestination,
   type SqlServerLogin,
   SqlServerSyncHistory,
@@ -163,7 +162,6 @@ function deduplicating(
           name: 'notes',
           source,
           destination: warehouse,
-          checkpoints: new SqlServerCheckpointStore({ login }),
           steps: streams.map(
             ({ stream, dedupPolicy }) =>
               new Copy(stream, warehouse.table(stream.name), {
@@ -587,9 +585,7 @@ test(
     const written = await commitsOf(database.admin);
     const history = await historyOf(database.admin);
 
-    await new SqlServerCheckpointStore({ login: database.login }).reset(
-      'notes:notes',
-    );
+    await pipeline.reset();
     await pipeline.run();
 
     assert.deepEqual(await notesOf(database.admin, 'notes'), ['a:3:a']);
@@ -641,7 +637,6 @@ test(
           name: 'notes',
           source,
           destination: warehouse,
-          checkpoints: new SqlServerCheckpointStore({ login: database.login }),
           steps: [
             new Copy(stream, warehouse.table('notes'), {
               id: 'notes:notes',
@@ -843,9 +838,6 @@ test(
             name: 'notes',
             source,
             destination: warehouse,
-            checkpoints: new SqlServerCheckpointStore({
-              login: database.login,
-            }),
             steps: [
               new Copy(keyless, warehouse.table('notes'), {
                 id: 'notes:notes',
@@ -859,10 +851,8 @@ test(
       });
     };
     await keyed(['id']).run();
-    // A reset keeps the rows, and lets the copy bind its new key.
-    await new SqlServerCheckpointStore({ login: database.login }).reset(
-      'notes:notes',
-    );
+    // The new key is a new selection of the copy, so it has a new
+    // checkpoint, and the rows stay.
 
     const failure = await keyed(['body'])
       .run()
@@ -910,7 +900,6 @@ test(
           name: 'notes',
           source,
           destination: warehouse,
-          checkpoints: new SqlServerCheckpointStore({ login: database.login }),
           steps: [
             new Copy(unversioned, warehouse.table('notes'), {
               id: 'notes:notes',
@@ -968,9 +957,6 @@ test(
             name: 'notes',
             source,
             destination: warehouse,
-            checkpoints: new SqlServerCheckpointStore({
-              login: database.login,
-            }),
             steps: [
               new Copy(
                 unversioned,
@@ -995,10 +981,8 @@ test(
       }).run();
     };
     await run('append', [{ id: 'n1', version: null, body: 'no version' }]);
-    // A reset keeps the rows, and lets the copy bind its new mode.
-    await new SqlServerCheckpointStore({ login: database.login }).reset(
-      'notes:notes',
-    );
+    // The new mode is a new selection of the copy, so it has a new
+    // checkpoint, and the rows stay.
 
     const failure = await run('append_dedup', [
       { id: 'n1', version: 1, body: 'versioned' },

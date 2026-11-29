@@ -2,6 +2,7 @@ import { ClosedWorld } from '@zukhruf/snapshot-differential';
 
 import {
   type CopyConfiguration,
+  type PartitionStates,
   type SourceMessage,
   Stream,
   diffSnapshot,
@@ -44,7 +45,7 @@ export function failuresStream(name: string) {
 /** The rows of one input whose crawl ended in this read: the pages that it left failed replace the rows of its last crawl. */
 export async function* failureRecords(
   configuration: CopyConfiguration,
-  state: unknown,
+  states: PartitionStates,
   inputUrl: string,
   failures: readonly string[],
   signal: AbortSignal | undefined,
@@ -56,7 +57,7 @@ export async function* failureRecords(
       failures.map((url) => ({ inputUrl, url })),
       'Web',
     ),
-    state,
+    states,
     { policy: new ClosedWorld(), signal },
   );
 }

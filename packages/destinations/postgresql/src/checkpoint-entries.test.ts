@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { randomInt } from 'node:crypto';
 import { test } from 'node:test';
 
+import type { Format, Json } from '@zukhruf/checkpoint';
 import { Postgres } from '@zukhruf/testing/postgres';
 import postgres from 'postgres';
 
@@ -11,20 +12,16 @@ import {
   Copy,
   type CopyConfiguration,
   type Partition,
+  type PartitionStates,
   Pipeline,
   PipelineError,
-  type SavedEntries,
   Source,
   type SourceMessage,
   type StateMessage,
   Stream,
 } from '@eltjs/elt';
 
-import {
-  PostgresCheckpointStore,
-  PostgresDestination,
-  PostgresSyncHistory,
-} from './index.ts';
+import { PostgresDestination, PostgresSyncHistory } from './index.ts';
 
 const databases = new Postgres({ environment: process.env });
 
@@ -52,17 +49,55 @@ const pages = ({ name = 'pages', body = false, partitioned = false } = {}) =>
     emitsDeletes: true,
   });
 
+// The values of a map state as JSON, as a source keeps them.
+const json: Format<Json> = {
+  version: 1,
+  encode: (value) => value,
+  decode: (_version, value) => value,
+};
+
+// What a STATE commits of the map states it changed: for each state name,
+// the keys it sets and the keys it deletes.
+type Changes = Readonly<
+  Record<
+    string,
+    {
+      readonly put?: Iterable<readonly [string, Json]>;
+      readonly remove?: Iterable<string>;
+    }
+  >
+>;
+
+// A STATE of stream, after the extract makes changes to its map states.
+class Commit {
+  readonly changes: Changes;
+  readonly message: StateMessage;
+
+  constructor(changes: Changes, message: StateMessage) {
+    this.changes = changes;
+    this.message = message;
+  }
+}
+
+// One step of a scripted extract: a message to emit, a commit, an error to
+// throw, or work on the extract's map states.
+type Step =
+  SourceMessage | Commit | Error | ((states: PartitionStates) => Promise<void>);
+
 // Emits what the test scripts for each partition by its site, or for each
-// stream by its name when the stream is not partitioned, and keeps the
-// entries of spaces that each extract found when it started.
+// stream by its name when the stream is not partitioned, and keeps the state
+// and the values of the map states that each extract found when it started.
+// A RESET clears the extract's map states first, as a source that resets
+// forgets what it kept of the rows it reloads.
 class Keyed extends Source {
   readonly identity = 'keyed';
   readonly streams: readonly Stream[];
   protected readonly catalog: Catalog;
-  script: Record<string, readonly (SourceMessage | Error)[]> = {};
+  script: Record<string, readonly Step[]> = {};
   sites = ['a', 'b'];
   spaces = ['crawl', 'diff'];
   found: Record<string, Record<string, Record<string, unknown>>> = {};
+  states: Record<string, unknown> = {};
 
   constructor(...streams: Stream[]) {
     super();
@@ -93,64 +128,93 @@ class Keyed extends Source {
 
   protected override async *extract(
     configuration: CopyConfiguration,
-    _state: unknown,
+    state: unknown,
     partition: Partition | null,
     _context: AsyncDisposable,
     _signal: AbortSignal | undefined,
-    entries: SavedEntries,
+    states: PartitionStates,
   ) {
     const name = String(partition?.site ?? configuration.stream.name);
-    this.found[name] = Object.fromEntries(
-      await Promise.all(
-        this.spaces.map(async (space) => [
-          space,
-          Object.fromEntries(await entries.space(space)),
-        ]),
-      ),
-    );
-    for (const message of this.script[name] ?? []) {
-      if (Error.isError(message)) throw message;
-      yield message;
+    this.states[name] = state;
+    this.found[name] = await valuesOf(states, this.spaces);
+    for (const step of this.script[name] ?? []) {
+      if (Error.isError(step)) throw step;
+      if (typeof step === 'function') await step(states);
+      else if (step instanceof Commit) {
+        for (const [space, { put = [], remove = [] }] of Object.entries(
+          step.changes,
+        )) {
+          const values = states.state(space, json);
+          for (const [key, value] of put) values.set(key, value);
+          for (const key of remove) values.delete(key);
+        }
+        yield step.message;
+      } else {
+        if ('type' in step && step.type === 'RESET')
+          for (const space of this.spaces) states.state(space, json).clear();
+        yield step;
+      }
     }
   }
 }
 
-// A database of its own, its checkpoints, and a run of an incremental copy
+// The values of each map state of spaces, by key.
+async function valuesOf(
+  states: PartitionStates,
+  spaces: readonly string[],
+): Promise<Record<string, Record<string, unknown>>> {
+  return Object.fromEntries(
+    await Promise.all(
+      spaces.map(async (space) => [
+        space,
+        Object.fromEntries(
+          await Array.fromAsync(states.state(space, json).entries()),
+        ),
+      ]),
+    ),
+  );
+}
+
+// A database of its own, and a run of an incremental copy
 // of each stream of source, whose id is the stream's name.
 async function pagesDatabase() {
   const database = await databases.database();
   const url = database.connectionString;
   const sql = postgres(url, { max: 1, onnotice: () => {} });
   const destination = new PostgresDestination({ url });
-  const checkpoints = new PostgresCheckpointStore({ url });
-  const run = (source: Keyed) =>
-    new Pipeline({
-      clock: globalThis,
-      history: new PostgresSyncHistory({ url }),
-      connections: [
-        new Connection({
-          name: 'pages',
-          source,
-          destination,
-          checkpoints,
-          steps: source.streams.map(
-            (stream) =>
-              new Copy(stream, destination.table(stream.name), {
-                id: stream.name,
-                syncMode: 'incremental',
-                destinationSyncMode: 'append_dedup',
-              }),
-          ),
+  const pipeline = (source: Keyed) => {
+    const steps = source.streams.map(
+      (stream) =>
+        new Copy(stream, destination.table(stream.name), {
+          id: stream.name,
+          syncMode: 'incremental',
+          destinationSyncMode: 'append_dedup',
         }),
-      ],
-    }).run();
+    );
+    return {
+      steps,
+      pipeline: new Pipeline({
+        clock: globalThis,
+        history: new PostgresSyncHistory({ url }),
+        connections: [
+          new Connection({ name: 'pages', source, destination, steps }),
+        ],
+      }),
+    };
+  };
+  const run = (source: Keyed) => pipeline(source).pipeline.run();
+  // Forgets the checkpoint of the copy of stream, keeping its rows.
+  const forget = async (source: Keyed, stream: string) => {
+    const { steps, pipeline: resetting } = pipeline(source);
+    await resetting.reset(steps.filter((copy) => copy.from.name === stream));
+  };
   const loaded = async () =>
     (await sql`SELECT site, url FROM marts.pages ORDER BY url`).map(
       ({ site, url }) => `${String(site)}${String(url)}`,
     );
   return {
-    checkpoints,
     run,
+    forget,
     loaded,
     async [Symbol.asyncDispose]() {
       await sql.end();
@@ -163,88 +227,11 @@ const page = (url: string, site = 'a') => ({
   stream: 'pages',
   data: { site, url },
 });
-const state = (
-  entries?: StateMessage['entries'],
-  stream = 'pages',
-): StateMessage => ({
-  type: 'STATE',
-  stream,
-  state: {},
-  ...(entries === undefined ? {} : { entries }),
-});
+const state = (changes: Changes = {}, stream = 'pages'): Commit =>
+  new Commit(changes, { type: 'STATE', stream, state: {} });
 const reset = { type: 'RESET' as const, stream: 'pages' };
 
-// Whether a run failed with a TypeError of its copy whose message matches.
-const failedWith = (message: RegExp) => (error: unknown) =>
-  error instanceof PipelineError &&
-  error.errors[0] instanceof TypeError &&
-  message.test(error.errors[0].message);
-
-test('a STATE whose entries are not a valid shape fails the copy before its records commit, and the next run reads the entries saved before it', async () => {
-  await using database = await pagesDatabase();
-  const { run, loaded } = database;
-  const source = new Keyed(pages());
-  source.script = {
-    pages: [page('1'), state({ crawl: { put: [['1', 'seen']] } })],
-  };
-  await run(source);
-  // JSON.parse gives shapes that the type of a STATE refuses, as a source
-  // in JavaScript can send them.
-  const invalid: [StateMessage, RegExp][] = [
-    [state({ crawl: { put: [['2', 1]], remove: ['2'] } }), /both puts/],
-    [state({ crawl: { put: [['2', new Date(0)]] } }), /losslessly JSON/],
-    [state({ crawl: { put: [['2', undefined]] } }), /losslessly JSON/],
-    [
-      state({ crawl: { put: [['2', 'a\uD800']] } }),
-      /entry 2 of space crawl has a lone surrogate/,
-    ],
-    [state({ crawl: { put: [['\uD800', 1]] } }), /key .*lone surrogate/],
-    [state({ '\uD800': { put: [['2', 1]] } }), /space .*lone surrogate/],
-    [state({ crawl: { put: [['2\0', 1]] } }), /key .*has U\+0000/],
-    [state({ crawl: { remove: ['2\0'] } }), /key .*has U\+0000/],
-    [state({ 'cr\0awl': { put: [['2', 1]] } }), /space .*has U\+0000/],
-    [state({ crawl: { remove: '2' } }), /remove of space crawl/],
-    [
-      state(JSON.parse('{"crawl":{"put":[[2,1]]}}')),
-      /key of space crawl .*must be a string/,
-    ],
-    [state(JSON.parse('{"crawl":{"put":[["2"]]}}')), /pair/],
-    [
-      state(JSON.parse('{"crawl":{"remove":[2]}}')),
-      /key of space crawl .*must be a string/,
-    ],
-    [state(JSON.parse('{"crawl":{"put":{"2":1}}}')), /put of space crawl/],
-    [state(JSON.parse('{"crawl":[]}')), /space crawl/],
-    [state(JSON.parse('{"crawl":{"drop":["1"]}}')), /space crawl/],
-    [state(JSON.parse('[]')), /entries/],
-    [
-      JSON.parse('{"type":"STATE","stream":"pages","state":{},"clear":[""]}'),
-      /Only Source.read clears/,
-    ],
-  ];
-  const failures: boolean[] = [];
-
-  for (const [message, error] of invalid) {
-    source.script = { pages: [page('2'), message] };
-    failures.push(
-      await run(source).then(
-        () => false,
-        (failure: unknown) => failedWith(error)(failure),
-      ),
-    );
-  }
-  source.script = { pages: [] };
-  await run(source);
-
-  assert.deepEqual(
-    failures,
-    invalid.map(() => true),
-  );
-  assert.deepEqual(source.found.pages, { crawl: { '1': 'seen' }, diff: {} });
-  assert.deepEqual(await loaded(), ['a1']);
-});
-
-test('a run that fails after a STATE resumes from the entries that STATE saved, beside the records it committed', async () => {
+test('a run that fails after a STATE resumes from the map state values that STATE saved, beside the records it committed', async () => {
   await using database = await pagesDatabase();
   const { run, loaded } = database;
   const source = new Keyed(pages());
@@ -267,7 +254,7 @@ test('a run that fails after a STATE resumes from the entries that STATE saved, 
   );
 });
 
-test('a resumed run reads exactly the entries that its STATEs put and did not remove since', async () => {
+test('a resumed run reads exactly the map state values that its STATEs put and did not remove since', async () => {
   await using database = await pagesDatabase();
   const { run } = database;
   const source = new Keyed(pages());
@@ -305,7 +292,7 @@ test('a resumed run reads exactly the entries that its STATEs put and did not re
   );
 });
 
-test('the entries of two spaces do not meet: a key put or removed in one keeps its value in the other', async () => {
+test('the values of two map states do not meet: a key put or removed in one keeps its value in the other', async () => {
   await using database = await pagesDatabase();
   const { run } = database;
   const source = new Keyed(pages());
@@ -327,7 +314,7 @@ test('the entries of two spaces do not meet: a key put or removed in one keeps i
   });
 });
 
-test('a STATE with no entries keeps the entries saved before it', async () => {
+test('a STATE that changes no map state keeps the values committed before it', async () => {
   await using database = await pagesDatabase();
   const { run } = database;
   const source = new Keyed(pages());
@@ -344,9 +331,9 @@ test('a STATE with no entries keeps the entries saved before it', async () => {
   assert.deepEqual(source.found.pages, { crawl: { x: 1 }, diff: {} });
 });
 
-test('two incremental copies of one connection keep their entries apart, and a reset of one leaves the entries of the other', async () => {
+test('two incremental copies of one connection keep their map state values apart, and a reset of one leaves the map state values of the other', async () => {
   await using database = await pagesDatabase();
-  const { run, checkpoints } = database;
+  const { run, forget } = database;
   const source = new Keyed(pages(), pages({ name: 'posts' }));
   source.script = {
     pages: [state({ crawl: { put: [['k', 'page']] } })],
@@ -356,7 +343,7 @@ test('two incremental copies of one connection keep their entries apart, and a r
   source.script = {};
   await run(source);
   const apart = { ...source.found };
-  await checkpoints.reset('pages');
+  await forget(source, 'pages');
 
   await run(source);
 
@@ -375,7 +362,7 @@ test('two incremental copies of one connection keep their entries apart, and a r
   );
 });
 
-test('a whole-stream RESET forgets the entries saved before it: its next STATE keeps only its own', async () => {
+test('a source that clears its map states at a whole-stream RESET keeps only what its next STATE sets', async () => {
   await using database = await pagesDatabase();
   const { run, loaded } = database;
   const source = new Keyed(pages());
@@ -400,15 +387,15 @@ test('a whole-stream RESET forgets the entries saved before it: its next STATE k
   );
 });
 
-test('a reset checkpoint starts the next run with no entries', async () => {
+test('a reset checkpoint starts the next run with no map state values', async () => {
   await using database = await pagesDatabase();
-  const { run, checkpoints } = database;
+  const { run, forget } = database;
   const source = new Keyed(pages());
   source.script = {
     pages: [state({ crawl: { put: [['x', 1]] }, diff: { put: [['y', 1]] } })],
   };
   await run(source);
-  await checkpoints.reset('pages');
+  await forget(source, 'pages');
   source.script = { pages: [] };
 
   await run(source);
@@ -416,7 +403,7 @@ test('a reset checkpoint starts the next run with no entries', async () => {
   assert.deepEqual(source.found.pages, { crawl: {}, diff: {} });
 });
 
-test('a reload that starts over reads no entries, and its first STATE replaces the saved ones', async () => {
+test('a reload that starts over reads no map state values, and its first STATE replaces the saved ones', async () => {
   await using database = await pagesDatabase();
   const { run, loaded } = database;
   const before = new Keyed(pages());
@@ -455,7 +442,7 @@ test('a reload that starts over reads no entries, and its first STATE replaces t
   );
 });
 
-test('a reload that starts over and ends with no STATE leaves no entries', async () => {
+test('a reload that starts over and ends with no STATE leaves no map state values', async () => {
   await using database = await pagesDatabase();
   const { run } = database;
   const before = new Keyed(pages());
@@ -482,7 +469,7 @@ test('a reload that starts over and ends with no STATE leaves no entries', async
   assert.deepEqual(reshaped.found.pages, { crawl: {}, diff: {} });
 });
 
-test('the same key in two partitions keeps two entries', async () => {
+test('the same key in two partitions keeps two map state values', async () => {
   await using database = await pagesDatabase();
   const { run } = database;
   const source = new Keyed(pages({ partitioned: true }));
@@ -501,7 +488,7 @@ test('the same key in two partitions keeps two entries', async () => {
   });
 });
 
-test('a partition that the stream no longer lists has its entries cleared with its state', async () => {
+test('a partition that the stream no longer lists has its map state values cleared with its state', async () => {
   await using database = await pagesDatabase();
   const { run } = database;
   const source = new Keyed(pages({ partitioned: true }));
@@ -524,7 +511,7 @@ test('a partition that the stream no longer lists has its entries cleared with i
   });
 });
 
-test('a RESET of a partition clears only the entries of that partition', async () => {
+test('a source that clears its map states at a RESET of a partition clears only the map states of that partition', async () => {
   await using database = await pagesDatabase();
   const { run } = database;
   const source = new Keyed(pages({ partitioned: true }));
@@ -551,7 +538,7 @@ test('a RESET of a partition clears only the entries of that partition', async (
 // that ignores trailing spaces would take for one another.
 const lookalikes = ['A', 'a', 'a ', '%', '_', '\\', '😀'];
 
-test('partitions, spaces and keys whose names differ only in case, in a trailing space or in a LIKE wildcard keep their own entries when one is reset, cleared or removed', async () => {
+test('partitions, map states and keys whose names differ only in case, in a trailing space or in a LIKE wildcard keep their own map state values when one is reset, cleared or removed', async () => {
   await using database = await pagesDatabase();
   const { run } = database;
   const source = new Keyed(pages({ partitioned: true }));
@@ -606,7 +593,7 @@ test('partitions, spaces and keys whose names differ only in case, in a trailing
   });
 });
 
-test('an entry keeps its value exactly: nested objects, null, text beyond ASCII and U+0000 in a string', async () => {
+test('a map state value is kept exactly: nested objects, null, text beyond ASCII and U+0000 in a string', async () => {
   await using database = await pagesDatabase();
   const { run } = database;
   const source = new Keyed(pages());
@@ -634,7 +621,7 @@ const incompressible = () =>
     String.fromCodePoint(0x4e00 + randomInt(0x5000)),
   ).join('');
 
-test('a 5000-character key in a 5000-character space is saved, read and removed', async () => {
+test('a 5000-character key in a 5000-character map state is saved, read and removed', async () => {
   await using database = await pagesDatabase();
   const { run } = database;
   const source = new Keyed(pages());
@@ -663,6 +650,9 @@ test('a 5000-character key in a 5000-character space is saved, read and removed'
 
   assert.deepEqual(
     { saved, removed: source.found.pages },
-    { saved: { [space]: { [key]: 1, k: 2 } }, removed: { [space]: { k: 2 } } },
+    {
+      saved: { [space]: { [key]: 1, k: 2 } },
+      removed: { [space]: { k: 2 } },
+    },
   );
 });

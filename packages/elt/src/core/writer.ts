@@ -56,7 +56,7 @@ export type FieldValues = (field: string) => AsyncIterable<unknown>;
 
 // One stream's open load of its target. What is applied between two commits
 // becomes durable and visible together, or not at all.
-export type Stage = AsyncDisposable & {
+export type Stage<W = unknown> = AsyncDisposable & {
   // The target holds none of the copy's earlier rows: this load creates it,
   // or starts a reload over, so the copy reads from no checkpoint. A target
   // evolved to a changed shape keeps its rows and is not fresh.
@@ -67,16 +67,24 @@ export type Stage = AsyncDisposable & {
   // overwrite whose stored target no longer fits; prepare also continues the
   // one a copy's last run left open.
   readonly reloading: boolean;
-  // The stream ended without a failure: an open reload replaces the target.
-  complete(): Promise<void>;
+  // The stream ended without a failure: an open reload replaces the target,
+  // in a transaction of its own or in the write it gives checkpoint, as
+  // commit does, so the swap and the checkpoint that ends the reload commit
+  // together (ADR 0038).
+  complete(checkpoint?: (write: W | undefined) => Promise<void>): Promise<void>;
   // The values that the target keeps, excluding pending stage operations:
   // its rows, and the replaced rows that a destination keeps for readings as
   // of a position. Read while holding the target's write lock, including
   // after commit reacquires it.
   values: FieldValues;
   apply(operation: WriteOperation): Promise<void>;
-  // Makes everything applied so far durable and visible.
-  commit(): Promise<void>;
+  // Makes everything applied so far durable and visible, in a transaction of
+  // its own, or with the checkpoint that checkpoint commits. A stage whose
+  // load keeps the checkpoints on its own connection merges inside the write
+  // it gives checkpoint, so the rows and the checkpoint commit together,
+  // exactly once; any other stage commits first and gives undefined, at
+  // least once (ADR 0038).
+  commit(checkpoint?: (write: W | undefined) => Promise<void>): Promise<void>;
   // Drops everything applied since the last commit.
   discard(): Promise<void>;
 };
