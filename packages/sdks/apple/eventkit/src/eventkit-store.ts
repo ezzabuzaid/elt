@@ -187,7 +187,7 @@ export abstract class EventKitStore<Query extends EventKitQuery, Contents> {
       env: this.#environment,
       clock: globalThis,
     });
-    let started: Process;
+    let started: Process<'ignore', 'pipe', 'pipe'>;
     try {
       started = await command.start({ stdin: 'ignore', signal });
     } catch (error) {
