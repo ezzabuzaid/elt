@@ -1,4 +1,9 @@
 import {
+  SqlServerCheckpointStore,
+  type SqlServerWrite,
+} from '@zukhruf/checkpoint/sqlserver';
+
+import {
   type CopyConfiguration,
   Destination,
   type FailureType,
@@ -15,9 +20,15 @@ import {
 
 import { SqlServerAppendWriter } from './sql-server-append-writer.ts';
 import { type SqlServerReading, readAsOf } from './sql-server-as-of.ts';
+import { checkpointSession } from './sql-server-checkpoint-session.ts';
 import type { SqlServerColumn } from './sql-server-column.ts';
 import { SqlServerColumns } from './sql-server-columns.ts';
-import { type SqlServerLogin, connect } from './sql-server-connection.ts';
+import {
+  type SqlServerLogin,
+  connect,
+  makeSchema,
+  transaction,
+} from './sql-server-connection.ts';
 import { SqlServerDeduplicatingWriter } from './sql-server-deduplicating-writer.ts';
 import { failureType } from './sql-server-failure-type.ts';
 import { SqlServerFiles } from './sql-server-files.ts';
@@ -26,6 +37,7 @@ import { SqlServerLoad } from './sql-server-load.ts';
 import { readNumbering, sqlServerDatabase } from './sql-server-numbering.ts';
 import { SqlServerOverwriteDeduplicatingWriter } from './sql-server-overwrite-deduplicating-writer.ts';
 import { SqlServerOverwriteWriter } from './sql-server-overwrite-writer.ts';
+import { warehouse } from './sql-server-schemas.ts';
 import { SqlServerTable } from './sql-server-table.ts';
 import type { SqlServerWriter } from './sql-server-writer.ts';
 
@@ -38,7 +50,13 @@ export const database = Symbol('database');
 // over a raw table in _warehouse, as in elt-postgresql (ADR 0001). The login
 // carries credentials, so it stays private and out of location(), which is
 // persisted with checkpoints.
-export class SqlServerDestination extends Destination<SqlServerTable> {
+// The copies' checkpoints live in _warehouse, on the load's one connection,
+// so a stage commits its rows in the write of the checkpoint commit (ADR
+// 0038).
+export class SqlServerDestination extends Destination<
+  SqlServerTable,
+  SqlServerWrite
+> {
   readonly supportedDestinationSyncModes = Object.freeze([
     'append',
     'overwrite',
@@ -77,17 +95,55 @@ export class SqlServerDestination extends Destination<SqlServerTable> {
   override async load(owner: {
     clock: PipelineClock;
     connection: string;
-  }): Promise<Load<SqlServerTable>> {
+  }): Promise<Load<SqlServerTable, SqlServerWrite>> {
     const load = await SqlServerLoad.open(
       this[database],
       { connector: owner.connection },
       { clock: owner.clock, retention: this.retention },
     );
+    let checkpoints: SqlServerCheckpointStore;
+    try {
+      await makeSchema(load.connection, warehouse);
+      checkpoints = await SqlServerCheckpointStore.open({
+        session: checkpointSession(load.connection, (work) =>
+          load.transaction(work),
+        ),
+        schema: warehouse,
+      });
+    } catch (error) {
+      await load[Symbol.asyncDispose]();
+      throw error;
+    }
     return {
+      checkpoints,
       prepare: (configuration, target, binding) =>
         this.createWriter(configuration, target).prepare(load, binding),
       [Symbol.asyncDispose]: () => load[Symbol.asyncDispose](),
     };
+  }
+
+  override async checkpoints({
+    clock,
+  }: {
+    clock: PipelineClock;
+  }): Promise<AsyncDisposable & { readonly store: SqlServerCheckpointStore }> {
+    const connection = await connect(this[database], clock);
+    try {
+      await makeSchema(connection, warehouse);
+      const store = await SqlServerCheckpointStore.open({
+        session: checkpointSession(connection, (work) =>
+          transaction(connection, work),
+        ),
+        schema: warehouse,
+      });
+      return {
+        store,
+        [Symbol.asyncDispose]: () => connection[Symbol.asyncDispose](),
+      };
+    } catch (error) {
+      await connection[Symbol.asyncDispose]();
+      throw error;
+    }
   }
 
   override failureType(error: unknown): FailureType {

@@ -14,11 +14,7 @@ import { RollbackJournal, open } from '@zukhruf/sqlite-open';
 import { waitFor } from '@zukhruf/testing/async';
 
 import { Connection, Copy, Pipeline, PipelineError } from '@eltjs/elt';
-import {
-  SQLiteCheckpointStore,
-  SQLiteDestination,
-  SQLiteSyncHistory,
-} from '@eltjs/elt-sqlite';
+import { SQLiteDestination, SQLiteSyncHistory } from '@eltjs/elt-sqlite';
 import {
   StoreUnavailableError,
   accountsStorePath,
@@ -387,9 +383,6 @@ async function pipeline(source: AppleAccountsSource, directory: string) {
         name: 'test',
         source,
         destination,
-        checkpoints: new SQLiteCheckpointStore({
-          path: join(directory, 'state.sqlite'),
-        }),
         steps: streams.map(
           (stream) =>
             new Copy(stream, destination.table(stream.name), {
@@ -892,9 +885,6 @@ test('watching the Accounts store reports each commit to it', async (t) => {
         name: 'test',
         source,
         destination,
-        checkpoints: new SQLiteCheckpointStore({
-          path: join(dir.path, 'state.sqlite'),
-        }),
         steps: [source.accounts, source.accountProperties].map(
           (stream) => new Copy(stream, destination.table(stream.name)),
         ),
@@ -1014,9 +1004,6 @@ test('an Accounts watch keeps every stream current while the Accounts store hold
         name: 'test',
         source,
         destination,
-        checkpoints: new SQLiteCheckpointStore({
-          path: join(dir.path, 'state.sqlite'),
-        }),
         steps: streams.map(
           (stream) => new Copy(stream, destination.table(stream.name)),
         ),
@@ -1103,7 +1090,7 @@ test('an Accounts pass over a large store holds one authorization at a time, so 
   // source from this package's folder, where its dependencies resolve.
   const pass = `
     const { Connection, Copy, Pipeline } = await import('@eltjs/elt');
-    const { SQLiteCheckpointStore, SQLiteDestination, SQLiteSyncHistory } = await import('@eltjs/elt-sqlite');
+    const { SQLiteDestination, SQLiteSyncHistory } = await import('@eltjs/elt-sqlite');
     const { AppleAccountsSource } = await import(process.env.SOURCE);
     const source = new AppleAccountsSource({ path: process.env.STORE });
     const destination = new SQLiteDestination({ path: process.env.OUT + '/out.sqlite' });
@@ -1116,7 +1103,6 @@ test('an Accounts pass over a large store holds one authorization at a time, so 
           name: 'accounts',
           source,
           destination,
-          checkpoints: new SQLiteCheckpointStore({ path: process.env.OUT + '/state.sqlite' }),
           steps: streams.map((stream) => new Copy(stream, destination.table(stream.name), {
             id: stream.name,
             syncMode: 'incremental',

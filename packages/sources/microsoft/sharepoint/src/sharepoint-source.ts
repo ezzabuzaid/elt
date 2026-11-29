@@ -4,6 +4,7 @@ import {
   type CopyConfiguration,
   type ExtractionCoverage,
   type Partition,
+  type PartitionStates,
   Source,
   type SourceMessage,
   type Stream,
@@ -171,6 +172,7 @@ export class SharePointSource extends Source<SharePointRun> {
     partition: Partition | null,
     run: SharePointRun,
     signal: AbortSignal | undefined,
+    states: PartitionStates,
   ): AsyncIterable<SourceMessage> {
     const siteUrl = partition?.siteUrl;
     if (typeof siteUrl !== 'string')
@@ -183,6 +185,7 @@ export class SharePointSource extends Source<SharePointRun> {
       siteUrl,
       run,
       signal ?? new AbortController().signal,
+      states,
     );
   }
 

@@ -3,7 +3,9 @@ import { randomInt } from 'node:crypto';
 import { join } from 'node:path';
 import { test } from 'node:test';
 
+import type { Format, Json } from '@zukhruf/checkpoint';
 import { TemporaryFiles } from '@zukhruf/fs';
+import { open } from '@zukhruf/sqlite-open';
 
 import {
   Catalog,
@@ -11,20 +13,16 @@ import {
   Copy,
   type CopyConfiguration,
   type Partition,
+  type PartitionStates,
   Pipeline,
   PipelineError,
-  type SavedEntries,
   Source,
   type SourceMessage,
   type StateMessage,
   Stream,
 } from '@eltjs/elt';
 
-import {
-  SQLiteCheckpointStore,
-  SQLiteDestination,
-  SQLiteSyncHistory,
-} from './index.ts';
+import { SQLiteDestination, SQLiteSyncHistory } from './index.ts';
 import { storedRows } from './testing/stored-rows.ts';
 
 // Pages by URL, read incrementally; with body, a later shape of the same
@@ -51,13 +49,46 @@ const pages = ({ name = 'pages', body = false, partitioned = false } = {}) =>
     emitsDeletes: true,
   });
 
-// One step of a scripted extract: a message to emit, an error to throw, or
-// work on the extract's saved entries.
-type Step = SourceMessage | Error | ((entries: SavedEntries) => Promise<void>);
+// The values of a map state as JSON, as a source keeps them.
+const json: Format<Json> = {
+  version: 1,
+  encode: (value) => value,
+  decode: (_version, value) => value,
+};
+
+// What a STATE commits of the map states it changed: for each state name,
+// the keys it sets and the keys it deletes.
+type Changes = Readonly<
+  Record<
+    string,
+    {
+      readonly put?: Iterable<readonly [string, Json]>;
+      readonly remove?: Iterable<string>;
+    }
+  >
+>;
+
+// A STATE of stream, after the extract makes changes to its map states.
+class Commit {
+  readonly changes: Changes;
+  readonly message: StateMessage;
+
+  constructor(changes: Changes, message: StateMessage) {
+    this.changes = changes;
+    this.message = message;
+  }
+}
+
+// One step of a scripted extract: a message to emit, a commit, an error to
+// throw, or work on the extract's map states.
+type Step =
+  SourceMessage | Commit | Error | ((states: PartitionStates) => Promise<void>);
 
 // Emits what the test scripts for each partition by its site, or for each
 // stream by its name when the stream is not partitioned, and keeps the state
-// and the entries of spaces that each extract found when it started.
+// and the values of the map states that each extract found when it started.
+// A RESET clears the extract's map states first, as a source that resets
+// forgets what it kept of the rows it reloads.
 class Keyed extends Source {
   readonly identity = 'keyed';
   readonly streams: readonly Stream[];
@@ -101,150 +132,98 @@ class Keyed extends Source {
     partition: Partition | null,
     _context: AsyncDisposable,
     _signal: AbortSignal | undefined,
-    entries: SavedEntries,
+    states: PartitionStates,
   ) {
     const name = String(partition?.site ?? configuration.stream.name);
     this.states[name] = state;
-    this.found[name] = Object.fromEntries(
-      await Promise.all(
-        this.spaces.map(async (space) => [
-          space,
-          Object.fromEntries(await entries.space(space)),
-        ]),
-      ),
-    );
+    this.found[name] = await valuesOf(states, this.spaces);
     for (const step of this.script[name] ?? []) {
       if (Error.isError(step)) throw step;
-      if (typeof step === 'function') await step(entries);
-      else yield step;
+      if (typeof step === 'function') await step(states);
+      else if (step instanceof Commit) {
+        for (const [space, { put = [], remove = [] }] of Object.entries(
+          step.changes,
+        )) {
+          const values = states.state(space, json);
+          for (const [key, value] of put) values.set(key, value);
+          for (const key of remove) values.delete(key);
+        }
+        yield step.message;
+      } else {
+        if ('type' in step && step.type === 'RESET')
+          for (const space of this.spaces) states.state(space, json).clear();
+        yield step;
+      }
     }
   }
 }
 
-// A file, its checkpoints, and a run of an incremental copy of each stream
-// of source, whose id is the stream's name.
+// The values of each map state of spaces, by key.
+async function valuesOf(
+  states: PartitionStates,
+  spaces: readonly string[],
+): Promise<Record<string, Record<string, unknown>>> {
+  return Object.fromEntries(
+    await Promise.all(
+      spaces.map(async (space) => [
+        space,
+        Object.fromEntries(
+          await Array.fromAsync(states.state(space, json).entries()),
+        ),
+      ]),
+    ),
+  );
+}
+
+// A file, and a run of an incremental copy of each stream of source, whose
+// id is the stream's name; the file keeps the copies' checkpoints.
 function pagesFile(directory: string) {
   const destination = new SQLiteDestination({
     path: join(directory, 'data.sqlite'),
   });
-  const checkpoints = new SQLiteCheckpointStore({
-    path: join(directory, 'state.sqlite'),
-  });
-  const run = (source: Keyed) =>
-    new Pipeline({
-      clock: globalThis,
-      history: new SQLiteSyncHistory(),
-      connections: [
-        new Connection({
-          name: 'pages',
-          source,
-          destination,
-          checkpoints,
-          steps: source.streams.map(
-            (stream) =>
-              new Copy(stream, destination.table(stream.name), {
-                id: stream.name,
-                syncMode: 'incremental',
-                destinationSyncMode: 'append_dedup',
-              }),
-          ),
+  const pipeline = (source: Keyed) => {
+    const steps = source.streams.map(
+      (stream) =>
+        new Copy(stream, destination.table(stream.name), {
+          id: stream.name,
+          syncMode: 'incremental',
+          destinationSyncMode: 'append_dedup',
         }),
-      ],
-    }).run();
+    );
+    return {
+      steps,
+      pipeline: new Pipeline({
+        clock: globalThis,
+        history: new SQLiteSyncHistory(),
+        connections: [
+          new Connection({ name: 'pages', source, destination, steps }),
+        ],
+      }),
+    };
+  };
+  const run = (source: Keyed) => pipeline(source).pipeline.run();
+  // Forgets the checkpoint of the copy of stream, keeping its rows.
+  const forget = async (source: Keyed, stream: string) => {
+    const { steps, pipeline: resetting } = pipeline(source);
+    await resetting.reset(steps.filter((copy) => copy.from.name === stream));
+  };
   const loaded = () =>
     storedRows(
       destination.path,
       'SELECT site, url FROM pages ORDER BY url',
     ).map(({ site, url }) => `${String(site)}${String(url)}`);
-  return { checkpoints, run, loaded };
+  return { run, forget, loaded };
 }
 
 const page = (url: string, site = 'a') => ({
   stream: 'pages',
   data: { site, url },
 });
-const state = (
-  entries?: StateMessage['entries'],
-  stream = 'pages',
-): StateMessage => ({
-  type: 'STATE',
-  stream,
-  state: {},
-  ...(entries === undefined ? {} : { entries }),
-});
+const state = (changes: Changes = {}, stream = 'pages'): Commit =>
+  new Commit(changes, { type: 'STATE', stream, state: {} });
 const reset = { type: 'RESET' as const, stream: 'pages' };
 
-// Whether a run failed with a TypeError of its copy whose message matches.
-const failedWith = (message: RegExp) => (error: unknown) =>
-  error instanceof PipelineError &&
-  error.errors[0] instanceof TypeError &&
-  message.test(error.errors[0].message);
-
-test('a STATE whose entries are not a valid shape fails the copy before its records commit, and the next run reads the entries saved before it', async () => {
-  await using scratch = await new TemporaryFiles().directory('elt-entries-');
-  const { run, loaded } = pagesFile(scratch.path);
-  const source = new Keyed(pages());
-  source.script = {
-    pages: [page('1'), state({ crawl: { put: [['1', 'seen']] } })],
-  };
-  await run(source);
-  // JSON.parse gives shapes that the type of a STATE refuses, as a source
-  // in JavaScript can send them.
-  const invalid: [StateMessage, RegExp][] = [
-    [state({ crawl: { put: [['2', 1]], remove: ['2'] } }), /both puts/],
-    [state({ crawl: { put: [['2', new Date(0)]] } }), /losslessly JSON/],
-    [state({ crawl: { put: [['2', undefined]] } }), /losslessly JSON/],
-    [
-      state({ crawl: { put: [['2', 'a\uD800']] } }),
-      /entry 2 of space crawl has a lone surrogate/,
-    ],
-    [state({ crawl: { put: [['\uD800', 1]] } }), /key .*lone surrogate/],
-    [state({ '\uD800': { put: [['2', 1]] } }), /space .*lone surrogate/],
-    [state({ crawl: { put: [['2\0', 1]] } }), /key .*has U\+0000/],
-    [state({ crawl: { remove: ['2\0'] } }), /key .*has U\+0000/],
-    [state({ 'cr\0awl': { put: [['2', 1]] } }), /space .*has U\+0000/],
-    [state({ crawl: { remove: '2' } }), /remove of space crawl/],
-    [
-      state(JSON.parse('{"crawl":{"put":[[2,1]]}}')),
-      /key of space crawl .*must be a string/,
-    ],
-    [state(JSON.parse('{"crawl":{"put":[["2"]]}}')), /pair/],
-    [
-      state(JSON.parse('{"crawl":{"remove":[2]}}')),
-      /key of space crawl .*must be a string/,
-    ],
-    [state(JSON.parse('{"crawl":{"put":{"2":1}}}')), /put of space crawl/],
-    [state(JSON.parse('{"crawl":[]}')), /space crawl/],
-    [state(JSON.parse('{"crawl":{"drop":["1"]}}')), /space crawl/],
-    [state(JSON.parse('[]')), /entries/],
-    [
-      JSON.parse('{"type":"STATE","stream":"pages","state":{},"clear":[""]}'),
-      /Only Source.read clears/,
-    ],
-  ];
-  const failures: boolean[] = [];
-
-  for (const [message, error] of invalid) {
-    source.script = { pages: [page('2'), message] };
-    failures.push(
-      await run(source).then(
-        () => false,
-        (failure: unknown) => failedWith(error)(failure),
-      ),
-    );
-  }
-  source.script = { pages: [] };
-  await run(source);
-
-  assert.deepEqual(
-    failures,
-    invalid.map(() => true),
-  );
-  assert.deepEqual(source.found.pages, { crawl: { '1': 'seen' }, diff: {} });
-  assert.deepEqual(loaded(), ['a1']);
-});
-
-test('a run that fails after a STATE resumes from the entries that STATE saved, beside the records it committed', async () => {
+test('a run that fails after a STATE resumes from the map state values that STATE saved, beside the records it committed', async () => {
   await using scratch = await new TemporaryFiles().directory('elt-entries-');
   const { run, loaded } = pagesFile(scratch.path);
   const source = new Keyed(pages());
@@ -267,7 +246,7 @@ test('a run that fails after a STATE resumes from the entries that STATE saved, 
   );
 });
 
-test('a resumed run reads exactly the entries that its STATEs put and did not remove since', async () => {
+test('a resumed run reads exactly the map state values that its STATEs put and did not remove since', async () => {
   await using scratch = await new TemporaryFiles().directory('elt-entries-');
   const { run } = pagesFile(scratch.path);
   const source = new Keyed(pages());
@@ -329,7 +308,7 @@ test('within one STATE the last put of a key wins', async () => {
   assert.deepEqual(source.found.pages, { crawl: { k: 2 }, diff: {} });
 });
 
-test('the entries of two spaces do not meet: a key put or removed in one keeps its value in the other', async () => {
+test('the values of two map states do not meet: a key put or removed in one keeps its value in the other', async () => {
   await using scratch = await new TemporaryFiles().directory('elt-entries-');
   const { run } = pagesFile(scratch.path);
   const source = new Keyed(pages());
@@ -351,7 +330,7 @@ test('the entries of two spaces do not meet: a key put or removed in one keeps i
   });
 });
 
-test('a STATE with no entries keeps the entries saved before it', async () => {
+test('a STATE that changes no map state keeps the values committed before it', async () => {
   await using scratch = await new TemporaryFiles().directory('elt-entries-');
   const { run } = pagesFile(scratch.path);
   const source = new Keyed(pages());
@@ -368,9 +347,9 @@ test('a STATE with no entries keeps the entries saved before it', async () => {
   assert.deepEqual(source.found.pages, { crawl: { x: 1 }, diff: {} });
 });
 
-test('two incremental copies of one connection keep their entries apart, and a reset of one leaves the entries of the other', async () => {
+test('two incremental copies of one connection keep their map state values apart, and a reset of one leaves the map state values of the other', async () => {
   await using scratch = await new TemporaryFiles().directory('elt-entries-');
-  const { run, checkpoints } = pagesFile(scratch.path);
+  const { run, forget } = pagesFile(scratch.path);
   const source = new Keyed(pages(), pages({ name: 'posts' }));
   source.script = {
     pages: [state({ crawl: { put: [['k', 'page']] } })],
@@ -380,7 +359,7 @@ test('two incremental copies of one connection keep their entries apart, and a r
   source.script = {};
   await run(source);
   const apart = { ...source.found };
-  await checkpoints.reset('pages');
+  await forget(source, 'pages');
 
   await run(source);
 
@@ -399,7 +378,7 @@ test('two incremental copies of one connection keep their entries apart, and a r
   );
 });
 
-test('a whole-stream RESET forgets the entries saved before it: its next STATE keeps only its own', async () => {
+test('a source that clears its map states at a whole-stream RESET keeps only what its next STATE sets', async () => {
   await using scratch = await new TemporaryFiles().directory('elt-entries-');
   const { run, loaded } = pagesFile(scratch.path);
   const source = new Keyed(pages());
@@ -424,7 +403,7 @@ test('a whole-stream RESET forgets the entries saved before it: its next STATE k
   );
 });
 
-test('a reload that resumes reads the entries that its STATE after the RESET saved', async () => {
+test('a reload that resumes reads the map state values that its STATE after the RESET saved', async () => {
   await using scratch = await new TemporaryFiles().directory('elt-entries-');
   const { run } = pagesFile(scratch.path);
   const source = new Keyed(pages());
@@ -448,15 +427,15 @@ test('a reload that resumes reads the entries that its STATE after the RESET sav
   assert.deepEqual(source.found.pages, { crawl: { '2': 1 }, diff: {} });
 });
 
-test('a reset checkpoint starts the next run with no entries', async () => {
+test('a reset checkpoint starts the next run with no map state values', async () => {
   await using scratch = await new TemporaryFiles().directory('elt-entries-');
-  const { run, checkpoints } = pagesFile(scratch.path);
+  const { run, forget } = pagesFile(scratch.path);
   const source = new Keyed(pages());
   source.script = {
     pages: [state({ crawl: { put: [['x', 1]] }, diff: { put: [['y', 1]] } })],
   };
   await run(source);
-  await checkpoints.reset('pages');
+  await forget(source, 'pages');
   source.script = { pages: [] };
 
   await run(source);
@@ -464,7 +443,7 @@ test('a reset checkpoint starts the next run with no entries', async () => {
   assert.deepEqual(source.found.pages, { crawl: {}, diff: {} });
 });
 
-test('a reload that starts over reads no entries, and its first STATE replaces the saved ones', async () => {
+test('a reload that starts over reads no map state values, and its first STATE replaces the saved ones', async () => {
   await using scratch = await new TemporaryFiles().directory('elt-entries-');
   const { run, loaded } = pagesFile(scratch.path);
   const before = new Keyed(pages());
@@ -503,7 +482,7 @@ test('a reload that starts over reads no entries, and its first STATE replaces t
   );
 });
 
-test('a reload that starts over and ends with no STATE leaves no entries', async () => {
+test('a reload that starts over and ends with no STATE leaves no map state values', async () => {
   await using scratch = await new TemporaryFiles().directory('elt-entries-');
   const { run } = pagesFile(scratch.path);
   const before = new Keyed(pages());
@@ -530,7 +509,7 @@ test('a reload that starts over and ends with no STATE leaves no entries', async
   assert.deepEqual(reshaped.found.pages, { crawl: {}, diff: {} });
 });
 
-test('the same key in two partitions keeps two entries', async () => {
+test('the same key in two partitions keeps two map state values', async () => {
   await using scratch = await new TemporaryFiles().directory('elt-entries-');
   const { run } = pagesFile(scratch.path);
   const source = new Keyed(pages({ partitioned: true }));
@@ -549,9 +528,10 @@ test('the same key in two partitions keeps two entries', async () => {
   });
 });
 
-test('a partition that the stream no longer lists has its entries cleared with its state', async () => {
+test('a partition that the stream no longer lists has its checkpoint and its map state values removed, and the other partition keeps its own', async () => {
   await using scratch = await new TemporaryFiles().directory('elt-entries-');
   const { run } = pagesFile(scratch.path);
+  const path = join(scratch.path, 'data.sqlite');
   const source = new Keyed(pages({ partitioned: true }));
   source.script = {
     a: [state({ crawl: { put: [['k', 'a']] } })],
@@ -561,18 +541,49 @@ test('a partition that the stream no longer lists has its entries cleared with i
   source.sites = ['a'];
   source.script = { a: [state()] };
   await run(source);
+  // A reset keeps the row of the partition and raises its epoch, which fences
+  // a live owner; its checkpoint and its position are gone.
+  const checkpoints = storedRows(
+    path,
+    'SELECT partition, checkpoint_id IS NULL AS reset, position IS NULL AS cleared FROM zukhruf_checkpoints ORDER BY checkpoint_id IS NULL',
+  );
+  const values = storedRows(
+    path,
+    'SELECT partition, state, value FROM zukhruf_checkpoint_states',
+  );
   source.sites = ['a', 'b'];
   source.script = {};
 
   await run(source);
 
-  assert.deepEqual(source.found, {
-    a: { crawl: { k: 'a' }, diff: {} },
-    b: { crawl: {}, diff: {} },
-  });
+  const [kept, dropped] = checkpoints;
+  assert.notEqual(kept?.partition, dropped?.partition);
+  assert.deepEqual(
+    {
+      found: source.found,
+      states: source.states,
+      values,
+      checkpoints: checkpoints.map(({ reset, cleared }) => ({
+        reset,
+        cleared,
+      })),
+    },
+    {
+      found: {
+        a: { crawl: { k: 'a' }, diff: {} },
+        b: { crawl: {}, diff: {} },
+      },
+      states: { a: {}, b: null },
+      values: [{ partition: kept?.partition, state: 'crawl', value: '"a"' }],
+      checkpoints: [
+        { reset: 0, cleared: 0 },
+        { reset: 1, cleared: 1 },
+      ],
+    },
+  );
 });
 
-test('a RESET of a partition clears only the entries of that partition', async () => {
+test('a source that clears its map states at a RESET of a partition clears only the map states of that partition', async () => {
   await using scratch = await new TemporaryFiles().directory('elt-entries-');
   const { run } = pagesFile(scratch.path);
   const source = new Keyed(pages({ partitioned: true }));
@@ -595,12 +606,17 @@ test('a RESET of a partition clears only the entries of that partition', async (
   });
 });
 
-test('a partition that resets and then fails before its STATE keeps its entries and its state while another partition saves', async () => {
+test('a partition that resets and then fails before its STATE keeps its map state values and its state while another partition saves', async () => {
   await using scratch = await new TemporaryFiles().directory('elt-entries-');
   const { run } = pagesFile(scratch.path);
   const source = new Keyed(pages({ partitioned: true }));
   source.script = {
-    a: [{ ...state({ crawl: { put: [['x', 'a']] } }), state: { at: 1 } }],
+    a: [
+      new Commit(
+        { crawl: { put: [['x', 'a']] } },
+        { type: 'STATE', stream: 'pages', state: { at: 1 } },
+      ),
+    ],
     b: [state({ crawl: { put: [['x', 'b']] } })],
   };
   await run(source);
@@ -674,13 +690,13 @@ test('a second STATE after a whole-stream RESET keeps the puts of the first', as
   assert.deepEqual(source.found.pages, { crawl: { x: 1, y: 1 }, diff: {} });
 });
 
-test('a space that no STATE saved reads as an empty map, in a checkpoint never saved and in one saved with another space', async () => {
+test('a map state that no STATE saved reads as an empty map, in a checkpoint never saved and in one saved with another map state', async () => {
   await using scratch = await new TemporaryFiles().directory('elt-entries-');
   const { run } = pagesFile(scratch.path);
   const source = new Keyed(pages());
   const read: unknown[] = [];
-  const never = async (entries: SavedEntries) => {
-    read.push(await entries.space('never'));
+  const never = async (states: PartitionStates) => {
+    read.push(await valuesOf(states, ['never']));
   };
   source.script = { pages: [never, state({ crawl: { put: [['x', 1]] } })] };
   await run(source);
@@ -688,10 +704,10 @@ test('a space that no STATE saved reads as an empty map, in a checkpoint never s
 
   await run(source);
 
-  assert.deepEqual(read, [new Map(), new Map()]);
+  assert.deepEqual(read, [{ never: {} }, { never: {} }]);
 });
 
-test('an extract that reads a space after its STATE reads the entries that STATE saved', async () => {
+test('an extract that reads a map state after its STATE reads the map state values that STATE saved', async () => {
   await using scratch = await new TemporaryFiles().directory('elt-entries-');
   const { run } = pagesFile(scratch.path);
   const source = new Keyed(pages());
@@ -701,8 +717,8 @@ test('an extract that reads a space after its STATE reads the entries that STATE
   source.script = {
     pages: [
       state({ crawl: { put: [['y', 2]], remove: ['x'] } }),
-      async (entries) => {
-        read = Object.fromEntries(await entries.space('crawl'));
+      async (states) => {
+        read = (await valuesOf(states, ['crawl'])).crawl;
       },
     ],
   };
@@ -712,7 +728,7 @@ test('an extract that reads a space after its STATE reads the entries that STATE
   assert.deepEqual(read, { y: 2 });
 });
 
-test('an extract that changes the map of a space and a value in it reads the saved entries when it reads the space again', async () => {
+test('an extract that changes a value it read from a map state reads the committed value when it reads it again', async () => {
   await using scratch = await new TemporaryFiles().directory('elt-entries-');
   const { run } = pagesFile(scratch.path);
   const source = new Keyed(pages());
@@ -721,12 +737,9 @@ test('an extract that changes the map of a space and a value in it reads the sav
   let again: unknown;
   source.script = {
     pages: [
-      async (entries) => {
-        // The map is a Map, and its value an object, so a caller can change
-        // them.
-        const crawl = await entries.space('crawl');
-        assert.ok(crawl instanceof Map);
-        const x: unknown = crawl.get('x');
+      async (states) => {
+        const crawl = states.state('crawl', json);
+        const x = await crawl.get('x');
         assert.ok(
           typeof x === 'object' &&
             x !== null &&
@@ -734,18 +747,17 @@ test('an extract that changes the map of a space and a value in it reads the sav
             Array.isArray(x.due),
         );
         x.due.push(2);
-        crawl.set('y', 1);
-        again = Object.fromEntries(await entries.space('crawl'));
+        again = await crawl.get('x');
       },
     ],
   };
 
   await run(source);
 
-  assert.deepEqual(again, { x: { due: [1] } });
+  assert.deepEqual(again, { due: [1] });
 });
 
-test('the STATE after a RESET clears the saved entries before it puts its own, so a key it puts again keeps its new value', async () => {
+test('a source that clears its map states at a RESET and sets a key again keeps its new value', async () => {
   await using scratch = await new TemporaryFiles().directory('elt-entries-');
   const { run } = pagesFile(scratch.path);
   const source = new Keyed(pages());
@@ -775,7 +787,7 @@ test('the STATE after a RESET clears the saved entries before it puts its own, s
 // that ignores trailing spaces would take for one another.
 const lookalikes = ['A', 'a', 'a ', '%', '_', '\\', '😀'];
 
-test('partitions, spaces and keys whose names differ only in case, in a trailing space or in a LIKE wildcard keep their own entries when one is reset, cleared or removed', async () => {
+test('partitions, map states and keys whose names differ only in case, in a trailing space or in a LIKE wildcard keep their own map state values when one is reset, cleared or removed', async () => {
   await using scratch = await new TemporaryFiles().directory('elt-entries-');
   const { run } = pagesFile(scratch.path);
   const source = new Keyed(pages({ partitioned: true }));
@@ -830,7 +842,7 @@ test('partitions, spaces and keys whose names differ only in case, in a trailing
   });
 });
 
-test('an entry keeps its value exactly: nested objects, null, text beyond ASCII and U+0000 in a string', async () => {
+test('a map state value is kept exactly: nested objects, null, text beyond ASCII and U+0000 in a string', async () => {
   await using scratch = await new TemporaryFiles().directory('elt-entries-');
   const { run } = pagesFile(scratch.path);
   const source = new Keyed(pages());
@@ -858,7 +870,7 @@ const incompressible = () =>
     String.fromCodePoint(0x4e00 + randomInt(0x5000)),
   ).join('');
 
-test('a 5000-character key in a 5000-character space is saved, read and removed', async () => {
+test('a 5000-character key in a 5000-character map state is saved, read and removed', async () => {
   await using scratch = await new TemporaryFiles().directory('elt-entries-');
   const { run } = pagesFile(scratch.path);
   const source = new Keyed(pages());
@@ -888,5 +900,27 @@ test('a 5000-character key in a 5000-character space is saved, read and removed'
   assert.deepEqual(
     { saved, removed: source.found.pages },
     { saved: { [space]: { [key]: 1, k: 2 } }, removed: { [space]: { k: 2 } } },
+  );
+});
+
+test('a target dropped by hand makes its copy read from no checkpoint, with none of the map state values committed before', async () => {
+  await using scratch = await new TemporaryFiles().directory('elt-entries-');
+  const { run } = pagesFile(scratch.path);
+  const source = new Keyed(pages());
+  source.script = {
+    pages: [page('1'), state({ crawl: { put: [['1', 'seen']] } })],
+  };
+  await run(source);
+  {
+    using database = open(join(scratch.path, 'data.sqlite'));
+    database.exec('DROP TABLE raw_pages');
+  }
+  source.script = { pages: [] };
+
+  await run(source);
+
+  assert.deepEqual(
+    { found: source.found.pages, state: source.states.pages },
+    { found: { crawl: {}, diff: {} }, state: null },
   );
 });

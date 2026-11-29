@@ -25,7 +25,6 @@ import {
 } from '@eltjs/elt';
 
 import {
-  PostgresCheckpointStore,
   PostgresDestination,
   PostgresSyncHistory,
   type PostgresTable,
@@ -184,7 +183,6 @@ function client(url: string, stack: AsyncDisposableStack): postgres.Sql {
 // the stream with the steps a test scripts for it.
 function warehouse(url: string, stream = notes()) {
   const destination = new PostgresDestination({ url });
-  const checkpoints = new PostgresCheckpointStore({ url });
   const connection = (
     steps: Readonly<Record<string, readonly Step[]>>,
     copy: Copy<PostgresTable> = incremental(stream, destination),
@@ -198,7 +196,6 @@ function warehouse(url: string, stream = notes()) {
           name: stream.name,
           source: new Scripted([copy.from], steps, partitions),
           destination,
-          checkpoints,
           steps: [copy],
         }),
       ],

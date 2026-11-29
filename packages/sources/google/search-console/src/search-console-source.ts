@@ -6,6 +6,7 @@ import {
   type ExtractionCoverage,
   type FailureType,
   type Partition,
+  type PartitionStates,
   type PipelineClock,
   Source,
   type SourceMessage,
@@ -351,6 +352,7 @@ export class SearchConsoleSource extends Source<SearchConsoleScan> {
     partition: Partition | null,
     scan: SearchConsoleScan,
     signal: AbortSignal | undefined,
+    states: PartitionStates,
   ): AsyncIterable<SourceMessage> {
     return this.#reader(configuration.stream).extract(
       configuration,
@@ -358,6 +360,7 @@ export class SearchConsoleSource extends Source<SearchConsoleScan> {
       partition,
       scan,
       signal,
+      states,
     );
   }
 

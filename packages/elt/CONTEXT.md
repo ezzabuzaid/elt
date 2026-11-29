@@ -29,7 +29,7 @@ The rule that a deduplicating copy (`append_dedup` or `overwrite_dedup`) uses on
 _Avoid_: Merge strategy, conflict resolution, deletion policy (a deletion policy is for the vanished keys of a snapshot stream)
 
 **Connection**:
-The copies of one source into one destination, with the checkpoints that resume them, as Airbyte's connection is.
+The copies of one source into one destination, as Airbyte's connection is. Its name is the consumer group of its copies' checkpoints.
 _Avoid_: Integration, pipeline
 
 **Pipeline**:
@@ -101,16 +101,32 @@ The open load of one stream into its target in a pass, of the type `Stage`. What
 _Avoid_: Transaction (a stage has many commits), buffer, batch
 
 **Checkpoint**:
-The state of a source that a copy saved after the rows before it committed. The next pass resumes from it.
-_Avoid_: Cursor (a cursor is one field of a record), bookmark, offset
+The state of a source that a copy committed with the rows before it. The next pass resumes from it. It is a checkpoint of `@zukhruf/checkpoint`, which the destination keeps on the load's connection ([ADR 0038](./docs/adr/0038-a-copys-checkpoint-is-a-partition-of-a-consumer-group-kept-by-the-destination-and-a-commit-writes-the-stage-in-its-transaction.md)).
+_Avoid_: Cursor (a cursor is one field of a record), bookmark, offset, checkpoint store (the destination keeps it)
 
-**Checkpoint store**:
-The store that keeps the checkpoint of each incremental copy and its binding, for example `SQLiteCheckpointStore`. It belongs to the orchestration, not to the destination.
-_Avoid_: State file, state backend
+**Consumer group**:
+The reader whose checkpoints a run claims and commits, as Kafka's `group.id`: the connection, by its name. Renaming a connection starts its checkpoints over.
+_Avoid_: Owner, job
 
-**Binding**:
-What a checkpoint belongs to: the source identity, the location of the target, the configuration of the copy, and the shape of the stream. A changed binding fails the copy.
-_Avoid_: Fingerprint (a fingerprint names a record or a group), signature
+**Checkpoint stream**:
+What a copy reads, as the key of its checkpoints names it: the copy's id, the source identity, the location of the target and the selection of the copy. A copy whose input changes identity has a new checkpoint.
+_Avoid_: Binding, fingerprint (a fingerprint names a record or a group)
+
+**Partition** (of a checkpoint):
+The part of a checkpoint stream that one claim owns: the scope of a partition of a partitioned stream, or `'0'` for any other stream.
+_Avoid_: Shard, space
+
+**Position**:
+What a partition's checkpoint holds, `CopyPosition`: the source's state, whether the partition is reloading, and the declarations of its stream. A claim whose stored declarations differ fails the copy with `StreamChangeError`.
+_Avoid_: Offset, binding
+
+**Map state**:
+The keyed values of one name in a partition, such as the groups of a grouped snapshot, which an extract reads and changes through `PartitionStates`; the next STATE commits only the changed keys.
+_Avoid_: Space, keyed entries
+
+**Fenced**:
+A run whose claim a newer claim or a reset took: its next commit throws `CheckpointFencedError` and writes nothing, and its copy ends cancelled.
+_Avoid_: Busy, locked, lease
 
 **Shape**:
 The fields of a stream with their types, and its declarations. The descriptions are not part of it.

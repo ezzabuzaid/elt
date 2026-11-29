@@ -5,6 +5,7 @@ import {
   type ChangeSignal,
   type CopyConfiguration,
   type ExtractionCoverage,
+  type PartitionStates,
   Source,
   type SourceMessage,
   type Stream,
@@ -154,10 +155,11 @@ export class TeamsSource extends Source<TeamsScan> {
 
   protected override async *extract(
     configuration: CopyConfiguration,
-    state: unknown,
+    _state: unknown,
     _partition: null,
     scan: TeamsScan,
     signal: AbortSignal | undefined,
+    states: PartitionStates,
   ): AsyncGenerator<SourceMessage> {
     const { stream } = configuration;
     const reader = readersByName.get(stream.name);
@@ -167,7 +169,7 @@ export class TeamsSource extends Source<TeamsScan> {
     yield* diffSnapshot(
       configuration,
       records,
-      state,
+      states,
       stream.emitsDeletes
         ? {
             policy: new Coverage((record) => reader.covers(scan, record)),

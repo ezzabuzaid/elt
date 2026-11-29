@@ -16,7 +16,6 @@ import postgres from 'postgres';
 import {
   Catalog,
   type ChangeSignal,
-  type CheckpointEntryChanges,
   Connection,
   Copy,
   type CopyConfiguration,
@@ -24,6 +23,7 @@ import {
   Gauge,
   LocalFiles,
   type Partition,
+  type PartitionStates,
   Pipeline,
   PipelineError,
   type Properties,
@@ -35,19 +35,10 @@ import {
 } from '@eltjs/elt';
 
 import {
-  PostgresCheckpointStore,
   PostgresColumns,
   PostgresDestination,
   PostgresSyncHistory,
 } from './index.ts';
-
-// A save of a test that changes no keyed entry.
-const noChanges: CheckpointEntryChanges = {
-  kind: 'update',
-  clear: [],
-  put: [],
-  remove: [],
-};
 
 // The upstream of a test source, which the test fills before a watch and
 // writes again at each of the next checks, as many times as writes says: a
@@ -238,9 +229,6 @@ test('Postgres stores per-field attachment references and reconciles only the fi
         source,
         destination,
         steps: [copy],
-        checkpoints: new PostgresCheckpointStore({
-          url: database.connectionString,
-        }),
       }),
     ],
   });
@@ -372,9 +360,6 @@ test('a renamed stored-file column keeps its stored files through later commits'
         name: 'test',
         source,
         destination,
-        checkpoints: new PostgresCheckpointStore({
-          url: database.connectionString,
-        }),
         steps: [
           new Copy(
             stream,
@@ -687,9 +672,6 @@ test('file text survives replay, replacement and deletion with checkpoints', asy
         name: 'test',
         source,
         destination,
-        checkpoints: new PostgresCheckpointStore({
-          url: database.connectionString,
-        }),
         steps: [
           new Copy(stream, table, {
             id: 'attachments',
@@ -733,8 +715,9 @@ test('file text survives replay, replacement and deletion with checkpoints', asy
     initial,
   );
   assert.equal(
-    (await sql`SELECT count(*)::int AS n FROM _warehouse._elt_checkpoints`)[0]
-      ?.n,
+    (
+      await sql`SELECT count(*)::int AS n FROM _warehouse.zukhruf_checkpoints WHERE position IS NOT NULL`
+    )[0]?.n,
     1,
   );
 
@@ -775,8 +758,9 @@ test('file text survives replay, replacement and deletion with checkpoints', asy
     0,
   );
   assert.equal(
-    (await sql`SELECT count(*)::int AS n FROM _warehouse._elt_checkpoints`)[0]
-      ?.n,
+    (
+      await sql`SELECT count(*)::int AS n FROM _warehouse.zukhruf_checkpoints WHERE position IS NOT NULL`
+    )[0]?.n,
     0,
   );
 });
@@ -1045,9 +1029,6 @@ test('cursor_newer keeps the greatest cursor by byte order; replace keeps the ne
   const destination = new PostgresDestination({
     url: database.connectionString,
   });
-  const checkpoints = new PostgresCheckpointStore({
-    url: database.connectionString,
-  });
   const history = new PostgresSyncHistory({ url: database.connectionString });
   const load = (
     table: string,
@@ -1064,7 +1045,6 @@ test('cursor_newer keeps the greatest cursor by byte order; replace keeps the ne
           name: 'test',
           source,
           destination,
-          checkpoints,
           steps: [
             new Copy(stream, destination.table(table), {
               id: table,
@@ -1166,9 +1146,6 @@ test('deletions remove keyed rows in source order', async () => {
         name: 'test',
         source,
         destination,
-        checkpoints: new PostgresCheckpointStore({
-          url: database.connectionString,
-        }),
         steps: [
           new Copy(stream, destination.table('items'), {
             id: 'items',
@@ -1295,9 +1272,6 @@ test('a table has one writer, even when another loads only its own partitions', 
   const destination = new PostgresDestination({
     url: database.connectionString,
   });
-  const checkpoints = new PostgresCheckpointStore({
-    url: database.connectionString,
-  });
   const history = new PostgresSyncHistory({ url: database.connectionString });
   const upsert = (id: string, source: Owned) =>
     new Pipeline({
@@ -1308,7 +1282,6 @@ test('a table has one writer, even when another loads only its own partitions', 
           name: 'test',
           source,
           destination,
-          checkpoints,
           steps: [
             new Copy(stream, destination.table('records'), {
               id,
@@ -1490,9 +1463,6 @@ test('a stored column that is NOT NULL where the stream allows null is relaxed i
         name: 'test',
         source,
         destination,
-        checkpoints: new PostgresCheckpointStore({
-          url: database.connectionString,
-        }),
         steps: [
           new Copy(stream, destination.table('items'), {
             id: 'items',
@@ -1541,13 +1511,9 @@ test('an explicit primary key a target gains or drops after a reset is added to 
   const destination = new PostgresDestination({
     url: database.connectionString,
   });
-  const checkpoints = new PostgresCheckpointStore({
-    url: database.connectionString,
-  });
   const history = new PostgresSyncHistory({ url: database.connectionString });
-  const run = (keyed: boolean, data: readonly object[]) => {
-    source.messages = rows(stream, data);
-    return new Pipeline({
+  const pipelineOf = (keyed: boolean) =>
+    new Pipeline({
       clock: globalThis,
       history,
       connections: [
@@ -1555,7 +1521,6 @@ test('an explicit primary key a target gains or drops after a reset is added to 
           name: 'test',
           source,
           destination,
-          checkpoints,
           steps: [
             new Copy(
               stream,
@@ -1572,7 +1537,10 @@ test('an explicit primary key a target gains or drops after a reset is added to 
           ],
         }),
       ],
-    }).run();
+    });
+  const run = (keyed: boolean, data: readonly object[]) => {
+    source.messages = rows(stream, data);
+    return pipelineOf(keyed).run();
   };
   const key = async () =>
     (
@@ -1585,10 +1553,10 @@ test('an explicit primary key a target gains or drops after a reset is added to 
 
   // A changed column declaration changes the copy, so each change follows a
   // reset, which keeps the rows.
-  await checkpoints.reset('items');
+  await pipelineOf(true).reset();
   await run(true, [{ id: 'b', title: 'B' }]);
   const gained = await key();
-  await checkpoints.reset('items');
+  await pipelineOf(false).reset();
   // Only a table without the key takes b twice.
   await run(false, [{ id: 'b', title: 'B again' }]);
 
@@ -1737,76 +1705,8 @@ test('a reader view over an undescribed field it renamed names the field, before
 });
 
 // One copy's checkpoint binding, as a run of that copy alone passes it.
-const only = (id: string, copy: object = {}, shape: object = {}) =>
-  new Map([[id, { copy, shape }]]);
 
-test('a Postgres checkpoint store resumes from the last acknowledged state in the schema', async () => {
-  await using database = await databases.database();
-  await using clients = new AsyncDisposableStack();
-  const sql = clients.adopt(
-    postgres(database.connectionString, { max: 2, onnotice: () => {} }),
-    (sql) => sql.end(),
-  );
-  const store = new PostgresCheckpointStore({
-    url: database.connectionString,
-  });
-  const bindings = only('copy', { source: 'test', target: 'records' });
-  const received: unknown[] = [];
-  const run = (states: unknown[], fail = false) =>
-    store.run(bindings, async (checkpoints) => {
-      const state = await checkpoints.state('copy');
-      received.push(structuredClone(state));
-      if (state !== null && typeof state === 'object')
-        Reflect.set(state, 'mutated', true);
-      for (const next of states)
-        await checkpoints.save('copy', JSON.stringify(next), noChanges, false);
-      if (fail) throw new Error('source broke');
-    });
-
-  await run([{ page: 1 }, { page: 2 }]);
-  await run([]);
-  // What was acknowledged before a failure stays saved.
-  await assert.rejects(run([{ page: 3 }], true), /source broke/);
-  await run([]);
-
-  assert.deepEqual(received, [null, { page: 2 }, { page: 2 }, { page: 3 }]);
-  assert.deepEqual(
-    [
-      ...(await sql`SELECT id, state::text FROM _warehouse._elt_checkpoints`),
-    ].map((row) => ({ ...row })),
-    [{ id: 'copy', state: '{"page":3}' }],
-  );
-});
-
-test('a changed binding is refused until the Postgres checkpoint is reset', async () => {
-  await using database = await databases.database();
-  const store = new PostgresCheckpointStore({
-    url: database.connectionString,
-  });
-  const save = (target: string) =>
-    store.run(only('copy', { target }), async (checkpoints) =>
-      checkpoints.save(
-        'copy',
-        JSON.stringify({ from: await checkpoints.state('copy') }),
-        noChanges,
-        false,
-      ),
-    );
-
-  await save('a');
-  await assert.rejects(
-    save('b'),
-    /Checkpoint binding changed for copy; reset it or use a new copy ID/,
-  );
-  await store.reset('copy');
-  const resumed = await store.run(only('copy', { target: 'b' }), async (c) =>
-    c.state('copy'),
-  );
-
-  assert.equal(resumed, null);
-});
-
-test('a checkpoint that cannot be saved after its rows commit is reported with the committed rows', async () => {
+test('a checkpoint that fails inside its commit leaves neither its rows nor its checkpoint, and the next run replays them once into an append target', async () => {
   await using database = await databases.database();
   await using clients = new AsyncDisposableStack();
   const sql = clients.adopt(
@@ -1837,40 +1737,47 @@ test('a checkpoint that cannot be saved after its rows commit is reported with t
         name: 'test',
         source,
         destination,
-        checkpoints: new PostgresCheckpointStore({
-          url: database.connectionString,
-        }),
         steps: [
           new Copy(stream, destination.table('items'), {
             id: 'items',
             syncMode: 'incremental',
-            destinationSyncMode: 'append_dedup',
+            destinationSyncMode: 'append',
           }),
         ],
       }),
     ],
   });
+  const state = async () =>
+    (
+      await sql`SELECT (position::json -> 'state')::text AS state FROM _warehouse.zukhruf_checkpoints`
+    ).map((row) => row.state);
   source.messages = rows(stream, [{ id: 1 }]);
   await pipeline.run();
+  const saved = await state();
+  // The checkpoint store's commit fails after the stage merged its rows.
   await sql.unsafe(`
     CREATE FUNCTION _warehouse.refuse() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'disk full'; END $$;
-    CREATE TRIGGER refuse BEFORE INSERT OR UPDATE ON _warehouse._elt_checkpoints FOR EACH ROW EXECUTE FUNCTION _warehouse.refuse();
+    CREATE TRIGGER refuse BEFORE UPDATE OF position ON _warehouse.zukhruf_checkpoints FOR EACH ROW EXECUTE FUNCTION _warehouse.refuse();
   `);
   source.messages = rows(stream, [{ id: 2 }, { id: 3 }]);
 
   const failure = await pipeline.run().then(
-    () => assert.fail('run should report the unsaved checkpoint'),
+    () => assert.fail('run should report the failed commit'),
     (error: unknown) => error,
   );
+  const refused = {
+    rows: (await sql`SELECT id FROM marts.items ORDER BY id`).map(
+      (row) => row.id,
+    ),
+    state: await state(),
+  };
+  await sql.unsafe('DROP TRIGGER refuse ON _warehouse.zukhruf_checkpoints');
+  await pipeline.run();
 
   assert.ok(failure instanceof PipelineError, String(failure));
-  assert.equal(failure.results[0]?.count, 2);
-  assert.match(
-    String(failure.cause),
-    /was not saved after the destination committed/,
-  );
-  assert.ok(Error.isError(failure.cause));
-  assert.match(String(failure.cause.cause), /disk full/);
+  assert.equal(failure.results[0]?.count, 0);
+  assert.match(String(failure.cause), /disk full/);
+  assert.deepEqual(refused, { rows: ['1'], state: saved });
   assert.deepEqual(
     (await sql`SELECT id FROM marts.items ORDER BY id`).map((row) => row.id),
     ['1', '2', '3'],
@@ -1920,9 +1827,6 @@ test('a copy commits at each checkpoint, its rows share one loaded_at, and no ch
         name: 'test',
         source,
         destination,
-        checkpoints: new PostgresCheckpointStore({
-          url: database.connectionString,
-        }),
         steps: [
           new Copy(stream, destination.table('items'), {
             id: 'items',
@@ -1938,9 +1842,9 @@ test('a copy commits at each checkpoint, its rows share one loaded_at, and no ch
   // The first checkpoint's rows and state are already visible mid-load.
   const midway = {
     rows: (await sql`SELECT id FROM marts.items`).map((row) => row.id),
-    state: (await sql`SELECT state::text FROM _warehouse._elt_checkpoints`).map(
-      (row) => row.state,
-    ),
+    state: (
+      await sql`SELECT (position::json -> 'state')::text AS state FROM _warehouse.zukhruf_checkpoints`
+    ).map((row) => row.state),
     checkpoints: (
       await sql`SELECT state FROM pg_stat_activity WHERE application_name = 'elt-checkpoints' AND datname = current_database()`
     ).map((row) => row.state),
@@ -1951,78 +1855,13 @@ test('a copy commits at each checkpoint, its rows share one loaded_at, and no ch
   assert.deepEqual(midway, {
     rows: ['1'],
     state: ['{"page":1}'],
-    checkpoints: ['idle'],
+    checkpoints: [],
   });
   assert.deepEqual(
     (
       await sql`SELECT count(DISTINCT loaded_at)::int AS n, count(*)::int AS rows FROM marts.items`
     ).map((row) => ({ ...row })),
     [{ n: 1, rows: 2 }],
-  );
-});
-
-test('replications checkpoint in parallel, and one already running is refused', async () => {
-  await using database = await databases.database();
-  const store = new PostgresCheckpointStore({
-    url: database.connectionString,
-  });
-  const { promise: bothStarted, resolve: release } =
-    Promise.withResolvers<void>();
-  let started = 0;
-  const waiting = (id: string) =>
-    store.run(only(id), async (checkpoints) => {
-      if (++started === 2) release();
-      await bothStarted;
-      await checkpoints.save(
-        id,
-        JSON.stringify({ done: true }),
-        noChanges,
-        false,
-      );
-    });
-
-  // Both runs wait until the other has started, so both locks are held at once.
-  await Promise.all([waiting('a'), waiting('b')]);
-  const { promise: hold, resolve: finish } = Promise.withResolvers<void>();
-  const running = store.run(only('b'), async () => {
-    await hold;
-  });
-  await new Promise((resolve) => setTimeout(resolve, 200));
-  // A run of a and b fails on b and releases a, which a later run can take.
-  await assert.rejects(
-    store.run(
-      new Map([
-        ['a', { copy: {}, shape: {} }],
-        ['b', { copy: {}, shape: {} }],
-      ]),
-      async () => {},
-    ),
-    /Checkpoint b is in use by another run/,
-  );
-  await store.run(only('a'), async () => {});
-  finish();
-  await running;
-});
-
-test('checkpoint state keeps text JSONB would refuse, and the store holds no credentials', async () => {
-  await using database = await databases.database();
-  const store = new PostgresCheckpointStore({
-    url: database.connectionString,
-  });
-  const state = { nul: 'a\u0000b', lone: '\ud800' };
-
-  await store.run(only('copy'), (checkpoints) =>
-    checkpoints.save('copy', JSON.stringify(state), noChanges, false),
-  );
-  const resumed = await store.run(only('copy'), async (checkpoints) =>
-    checkpoints.state('copy'),
-  );
-
-  assert.deepEqual(resumed, state);
-  assert.doesNotMatch(JSON.stringify(store), /postgres:postgres/);
-  assert.throws(
-    () => new PostgresCheckpointStore({ url: 'mysql://x/y' }),
-    /postgres:\/\/ connection URL/,
   );
 });
 
@@ -2068,9 +1907,6 @@ test('clear empties a table and keeps views on it, releasing its owner and check
         name: 'test',
         source,
         destination,
-        checkpoints: new PostgresCheckpointStore({
-          url: database.connectionString,
-        }),
         steps: [
           new Copy(stream, destination.table('items'), {
             id: 'items',
@@ -2088,9 +1924,9 @@ test('clear empties a table and keeps views on it, releasing its owner and check
     owners: (await sql`SELECT target FROM _warehouse._elt_writers`).map(
       (row) => row.target,
     ),
-    checkpoints: (await sql`SELECT id FROM _warehouse._elt_checkpoints`).map(
-      (row) => row.id,
-    ),
+    checkpoints: (
+      await sql`SELECT stream::json ->> 'copy' AS id FROM _warehouse.zukhruf_checkpoints WHERE position IS NOT NULL`
+    ).map((row) => row.id),
   });
   await pipeline.run();
   await sql`CREATE VIEW public.items_view AS SELECT id FROM marts.items`;
@@ -2178,6 +2014,9 @@ class ScriptedSource extends LiveSource {
     configuration: CopyConfiguration,
     _state: unknown,
     _partition: Partition | null,
+    _context: AsyncDisposableStack,
+    _signal: AbortSignal | undefined,
+    _states: PartitionStates,
   ): AsyncGenerator<SourceMessage> {
     yield* this.play(configuration.stream.name);
   }
@@ -2230,7 +2069,7 @@ const loaded = async (sql: postgres.Sql, table: string) =>
 
 const savedStates = async (sql: postgres.Sql) =>
   (
-    await sql`SELECT id, state::text FROM _warehouse._elt_checkpoints ORDER BY id`
+    await sql`SELECT stream::json ->> 'copy' AS id, (position::json -> 'state')::text AS state FROM _warehouse.zukhruf_checkpoints WHERE position IS NOT NULL ORDER BY id`
   ).map(({ id, state }) => `${id}=${state}`);
 
 test('a stream that fails publishes none of its staged rows while its sibling commits, and a failing overwrite keeps the old table', async () => {
@@ -2257,9 +2096,6 @@ test('a stream that fails publishes none of its staged rows while its sibling co
         name: 'test',
         source,
         destination,
-        checkpoints: new PostgresCheckpointStore({
-          url: database.connectionString,
-        }),
         steps: [
           new Copy(broken, destination.table('broken'), incremental('broken')),
           new Copy(good, destination.table('good'), incremental('good')),
@@ -2364,9 +2200,6 @@ test("a failing partition's flushed rows are discarded while the next partition 
         name: 'test',
         source,
         destination,
-        checkpoints: new PostgresCheckpointStore({
-          url: database.connectionString,
-        }),
         steps: [
           new Copy(pages, destination.table('pages'), {
             id: 'pages',
@@ -2396,9 +2229,7 @@ test("a failing partition's flushed rows are discarded while the next partition 
     ),
     ['b/1'],
   );
-  assert.deepEqual(await savedStates(sql), [
-    'pages={"partitions":[{"partition":{"site":"b"},"state":{"page":1}}]}',
-  ]);
+  assert.deepEqual(await savedStates(sql), ['pages={"page":1}']);
 });
 
 test('a staged unit merges like its operations applied one at a time, under replace and cursor_newer', async () => {
@@ -2439,9 +2270,6 @@ test('a staged unit merges like its operations applied one at a time, under repl
         name: 'test',
         source,
         destination,
-        checkpoints: new PostgresCheckpointStore({
-          url: database.connectionString,
-        }),
         steps: [
           new Copy(
             replacing,
@@ -2669,9 +2497,6 @@ test('a key named last merges like its operations applied one at a time', async 
         name: 'test',
         source,
         destination,
-        checkpoints: new PostgresCheckpointStore({
-          url: database.connectionString,
-        }),
         steps: [
           new Copy(
             replacing,
@@ -2730,9 +2555,6 @@ test('renamed columns keep their table across runs, and a field added upstream i
   const destination = new PostgresDestination({
     url: database.connectionString,
   });
-  const checkpoints = new PostgresCheckpointStore({
-    url: database.connectionString,
-  });
   const history = new PostgresSyncHistory({ url: database.connectionString });
   const run = (stream: Stream, script: readonly Scripted[]) =>
     new Pipeline({
@@ -2743,7 +2565,6 @@ test('renamed columns keep their table across runs, and a field added upstream i
           name: 'test',
           source: new ScriptedSource([stream], { odd: script }),
           destination,
-          checkpoints,
           steps: [
             new Copy(stream, destination.table('odd'), incremental('odd')),
           ],
@@ -2855,9 +2676,6 @@ test('a key and cursor past 63 bytes merge under their renamed columns, which th
         name: 'test',
         source,
         destination,
-        checkpoints: new PostgresCheckpointStore({
-          url: database.connectionString,
-        }),
         steps: [
           new Copy(
             replacing,
@@ -2949,9 +2767,13 @@ test('a checkpoint lost between commit and save replays to the same rows', async
     rows: Record<string, unknown>[] = [];
     protected override async *extract(
       configuration: CopyConfiguration,
-      state: unknown,
+      _state: unknown,
+      _partition: unknown,
+      _context: unknown,
+      _signal: AbortSignal | undefined,
+      states: PartitionStates,
     ) {
-      yield* diffSnapshot(configuration, this.rows, state, {
+      yield* diffSnapshot(configuration, this.rows, states, {
         policy: new ClosedWorld(),
         signal: undefined,
       });
@@ -2969,9 +2791,6 @@ test('a checkpoint lost between commit and save replays to the same rows', async
         name: 'test',
         source,
         destination,
-        checkpoints: new PostgresCheckpointStore({
-          url: database.connectionString,
-        }),
         steps: [
           new Copy(items, destination.table('items'), incremental('items')),
         ],
@@ -2987,25 +2806,37 @@ test('a checkpoint lost between commit and save replays to the same rows', async
     { id: 'b', name: 'B' },
     { id: 'c', name: 'C' },
   ];
+  // The snapshot of the checkpoint, one row for each key of its map state.
+  const snapshot = async () =>
+    (
+      await sql`SELECT key, value FROM _warehouse.zukhruf_checkpoint_states ORDER BY key`
+    ).map(({ key, value }) => `${key}=${value}`);
   await pipeline.run();
   const [first] =
-    await sql`SELECT state::text FROM _warehouse._elt_checkpoints`;
+    await sql`SELECT position FROM _warehouse.zukhruf_checkpoints`;
+  const firstStates =
+    await sql`SELECT * FROM _warehouse.zukhruf_checkpoint_states`;
   source.rows = [
     { id: 'a', name: 'A' },
     { id: 'b', name: 'B2' },
     { id: 'd', name: 'D' },
   ];
   await pipeline.run();
-  const settled = { rows: await names(), states: await savedStates(sql) };
+  const settled = { rows: await names(), snapshot: await snapshot() };
 
   // The second run's rows committed but its checkpoint was never saved.
-  await sql`UPDATE _warehouse._elt_checkpoints SET state = ${first?.state}::text::json`;
+  await sql.begin(async (transaction) => {
+    await transaction`UPDATE _warehouse.zukhruf_checkpoints SET position = ${first?.position}`;
+    await transaction`DELETE FROM _warehouse.zukhruf_checkpoint_states`;
+    await transaction`INSERT INTO _warehouse.zukhruf_checkpoint_states ${transaction(firstStates)}`;
+  });
   const [replay] = await pipeline.run();
 
   assert.deepEqual(settled.rows, ['a:A', 'b:B2', 'd:D']);
+  assert.equal(settled.snapshot.length, 3);
   assert.deepEqual([replay?.count, replay?.deleted], [2, 1]);
   assert.deepEqual(
-    { rows: await names(), states: await savedStates(sql) },
+    { rows: await names(), snapshot: await snapshot() },
     settled,
   );
 });
@@ -3066,9 +2897,13 @@ test('array fields load as native arrays of their item type, in order, and an un
     rows: Record<string, unknown>[] = [];
     protected override async *extract(
       configuration: CopyConfiguration,
-      state: unknown,
+      _state: unknown,
+      _partition: unknown,
+      _context: unknown,
+      _signal: AbortSignal | undefined,
+      states: PartitionStates,
     ) {
-      yield* diffSnapshot(configuration, this.rows, state, {
+      yield* diffSnapshot(configuration, this.rows, states, {
         policy: new ClosedWorld(),
         signal: undefined,
       });
@@ -3086,9 +2921,6 @@ test('array fields load as native arrays of their item type, in order, and an un
         name: 'test',
         source,
         destination,
-        checkpoints: new PostgresCheckpointStore({
-          url: database.connectionString,
-        }),
         steps: [
           new Copy(lists, destination.table('lists'), incremental('lists')),
         ],
@@ -3238,9 +3070,13 @@ test('an array of objects loads as a jsonb array, each object with its fields, i
     rows: Record<string, unknown>[] = [];
     protected override async *extract(
       configuration: CopyConfiguration,
-      state: unknown,
+      _state: unknown,
+      _partition: unknown,
+      _context: unknown,
+      _signal: AbortSignal | undefined,
+      states: PartitionStates,
     ) {
-      yield* diffSnapshot(configuration, this.rows, state, {
+      yield* diffSnapshot(configuration, this.rows, states, {
         policy: new ClosedWorld(),
         signal: undefined,
       });
@@ -3269,9 +3105,6 @@ test('an array of objects loads as a jsonb array, each object with its fields, i
         name: 'test',
         source,
         destination,
-        checkpoints: new PostgresCheckpointStore({
-          url: database.connectionString,
-        }),
         steps: [
           new Copy(pages, destination.table('pages'), incremental('pages')),
         ],
@@ -3333,7 +3166,11 @@ test('an array item whose field is not a scalar fails its copy', async () => {
   class Snapshots extends ScriptedSource {
     protected override async *extract(
       configuration: CopyConfiguration,
-      state: unknown,
+      _state: unknown,
+      _partition: unknown,
+      _context: unknown,
+      _signal: AbortSignal | undefined,
+      states: PartitionStates,
     ) {
       yield* diffSnapshot(
         configuration,
@@ -3343,7 +3180,7 @@ test('an array item whose field is not a scalar fails its copy', async () => {
             copies: [{ language: 'en', url: { href: 'https://example.com/' } }],
           },
         ],
-        state,
+        states,
         { policy: new ClosedWorld(), signal: undefined },
       );
     }
@@ -3361,9 +3198,6 @@ test('an array item whose field is not a scalar fails its copy', async () => {
           name: 'test',
           source,
           destination,
-          checkpoints: new PostgresCheckpointStore({
-            url: database.connectionString,
-          }),
           steps: [
             new Copy(pages, destination.table('pages'), incremental('pages')),
           ],
@@ -3421,14 +3255,18 @@ test('an array element of the wrong type fails its copy for each item type a str
   class Snapshots extends ScriptedSource {
     protected override async *extract(
       configuration: CopyConfiguration,
-      state: unknown,
+      _state: unknown,
+      _partition: unknown,
+      _context: unknown,
+      _signal: AbortSignal | undefined,
+      states: PartitionStates,
     ) {
       const { element } =
         cases.find(({ kind }) => kind === configuration.stream.name) ?? {};
       yield* diffSnapshot(
         configuration,
         [{ id: 'a', values: [element] }],
-        state,
+        states,
         { policy: new ClosedWorld(), signal: undefined },
       );
     }
@@ -3448,9 +3286,6 @@ test('an array element of the wrong type fails its copy for each item type a str
             name: 'test',
             source,
             destination,
-            checkpoints: new PostgresCheckpointStore({
-              url: database.connectionString,
-            }),
             steps: [
               new Copy(
                 stream,
@@ -3511,9 +3346,6 @@ test("a statement that fails in one stream's merge does not erase a sibling's st
         name: 'test',
         source,
         destination,
-        checkpoints: new PostgresCheckpointStore({
-          url: database.connectionString,
-        }),
         steps: [
           new Copy(staged, destination.table('staged'), incremental('staged')),
           new Copy(dated, destination.table('dated'), incremental('dated')),
@@ -3693,9 +3525,6 @@ test('each recorded failure keeps the causes its error chains, such as why a con
         name: 'test',
         source,
         destination,
-        checkpoints: new PostgresCheckpointStore({
-          url: database.connectionString,
-        }),
         steps: [
           new Copy(files, destination.table('files'), incremental('files')),
         ],
@@ -3772,9 +3601,6 @@ test('a watch whose poll fails records the failure with the causes its error cha
         name: 'test',
         source,
         destination,
-        checkpoints: new PostgresCheckpointStore({
-          url: database.connectionString,
-        }),
         steps: [
           new Copy(files, destination.table('files'), incremental('files')),
         ],
@@ -3842,9 +3668,6 @@ test('warehouse sync history distinguishes unchanged success, partial commits, f
         name: 'test',
         source,
         destination,
-        checkpoints: new PostgresCheckpointStore({
-          url: database.connectionString,
-        }),
         steps: [good, bad].map(
           (stream) =>
             new Copy(
@@ -4060,9 +3883,6 @@ test('warehouse records failed partitions and validation errors without fabricat
       connections: [
         new Connection({
           ...connection,
-          checkpoints: new PostgresCheckpointStore({
-            url: database.connectionString,
-          }),
         }),
       ],
     }).run(),
@@ -4097,19 +3917,30 @@ test('warehouse records failed partitions and validation errors without fabricat
     null,
   );
 
+  // An incremental copy with no id is refused before it reads.
   await assert.rejects(
     new Pipeline({
       clock: globalThis,
       history,
-      connections: [new Connection(connection)],
+      connections: [
+        new Connection({
+          ...connection,
+          steps: [
+            new Copy(stream, destination.table('pages'), {
+              syncMode: 'incremental',
+              destinationSyncMode: 'append_dedup',
+            }),
+          ],
+        }),
+      ],
     }).run(),
-    /checkpoint store/,
+    /stable id/,
   );
   const [invalid] =
     await sql`SELECT c.status, c.written_count, c.failures FROM marts.extraction_coverage c JOIN marts.sync_status s ON s.latest_attempt_id = c.attempt_id`;
   assert.equal(invalid?.status, 'failed');
   assert.equal(invalid?.written_count, null);
-  assert.match(invalid?.failures[0].error, /checkpoint store/);
+  assert.match(invalid?.failures[0].error, /stable id/);
 });
 
 test('one pipeline loads each connection into its own target, and a failing connection leaves the other recorded as succeeded', async () => {
@@ -4131,9 +3962,6 @@ test('one pipeline loads each connection into its own target, and a failing conn
       name,
       source: new ScriptedSource([items], scripts),
       destination,
-      checkpoints: new PostgresCheckpointStore({
-        url: database.connectionString,
-      }),
       steps: [
         new Copy(
           items,
@@ -4205,9 +4033,6 @@ test('each watch pass is recorded under its own connection when it completes', a
         items: [record('items', name, 1), checkpoint('items', {})],
       }),
       destination,
-      checkpoints: new PostgresCheckpointStore({
-        url: database.connectionString,
-      }),
       steps: [
         new Copy(
           items,
@@ -4287,9 +4112,6 @@ test('stream_status keeps each stream own latest outcome when a watch pass reads
         name: 'notes',
         source,
         destination,
-        checkpoints: new PostgresCheckpointStore({
-          url: database.connectionString,
-        }),
         steps: [a, b].map(
           (stream) =>
             new Copy(
@@ -4386,9 +4208,6 @@ async function readerNotes(url: string, files: LocalFiles) {
         name: 'test',
         source,
         destination,
-        checkpoints: new PostgresCheckpointStore({
-          url,
-        }),
         steps: [copy],
       }),
     ],
@@ -4711,9 +4530,6 @@ test('string formats load exactly: microsecond times typed, finer ones as text t
         name: 'test',
         source,
         destination,
-        checkpoints: new PostgresCheckpointStore({
-          url: database.connectionString,
-        }),
         steps: [
           new Copy(ledger, destination.table('ledger'), {
             id: 'ledger',
@@ -4949,9 +4765,6 @@ test('a reset of a partition named by a renamed field replaces only that partiti
         name: 'test',
         source: new Accounts(),
         destination,
-        checkpoints: new PostgresCheckpointStore({
-          url: database.connectionString,
-        }),
         steps: [
           new Copy(items, destination.table('items'), {
             id: 'items',
@@ -5071,9 +4884,6 @@ test('a reset replaces its partition, or the whole table, at the next commit; a 
         name: 'test',
         source: new Resetting(),
         destination,
-        checkpoints: new PostgresCheckpointStore({
-          url: database.connectionString,
-        }),
         steps: [
           new Copy(items, destination.table('items'), {
             id: 'items',
@@ -5148,9 +4958,6 @@ test('a stream whose shape changes is evolved in place under its reader view, ke
   const destination = new PostgresDestination({
     url: database.connectionString,
   });
-  const checkpoints = new PostgresCheckpointStore({
-    url: database.connectionString,
-  });
   const received: unknown[] = [];
   // Each run discovers its stream anew, as a database source does.
   const history = new PostgresSyncHistory({ url: database.connectionString });
@@ -5191,7 +4998,6 @@ test('a stream whose shape changes is evolved in place under its reader view, ke
           name: 'test',
           source,
           destination,
-          checkpoints,
           steps: [
             new Copy(stream, destination.table('items'), {
               id: 'items',
@@ -5363,9 +5169,6 @@ test('a load holds no transaction while the source reads, so a run over many tab
         name: 'test',
         source: new Many(),
         destination,
-        checkpoints: new PostgresCheckpointStore({
-          url: database.connectionString,
-        }),
         steps: streams.map(
           (stream) =>
             new Copy(stream, destination.table(stream.name), {
@@ -5460,9 +5263,6 @@ test('a reset reloads into a hidden table: readers keep the old rows until the s
         name: 'test',
         source: new Scripted(),
         destination,
-        checkpoints: new PostgresCheckpointStore({
-          url: database.connectionString,
-        }),
         steps: [
           new Copy(items, destination.table('items'), {
             id: 'items',
@@ -5710,7 +5510,6 @@ async function checkedPipeline(url: string, sql: postgres.Sql) {
         name: 'checked',
         source,
         destination,
-        checkpoints: new PostgresCheckpointStore({ url }),
         steps: [
           new Copy(source.a, destination.table('a')),
           new Copy(source.b, destination.table('b')),

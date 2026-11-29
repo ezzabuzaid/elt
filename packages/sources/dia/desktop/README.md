@@ -10,7 +10,7 @@ import { DiaDesktopSource } from '@eltjs/source-dia-desktop/dia-desktop-source';
 const source = new DiaDesktopSource({ home: homedir() });
 ```
 
-Put the source in a `Connection` with a destination and a checkpoint store, and run a `Pipeline`. [Load the tabs that Dia archived](./docs/recipes/load-the-tabs-dia-archived.md) shows a full program.
+Put the source in a `Connection` with a destination, which keeps its checkpoints, and run a `Pipeline`. [Load the tabs that Dia archived](./docs/recipes/load-the-tabs-dia-archived.md) shows a full program.
 
 ## The stream
 

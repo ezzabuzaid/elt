@@ -4,6 +4,7 @@ import type {
   ChangeSignal,
   CopyConfiguration,
   ExtractionCoverage,
+  PartitionStates,
   SourceMessage,
   Stream,
 } from '@eltjs/elt';
@@ -111,17 +112,18 @@ export class AppleNotesSource extends Source<NotesScan> {
 
   protected override async *extract(
     configuration: CopyConfiguration,
-    state: unknown,
+    _state: unknown,
     _partition: null,
     scan: NotesScan,
     signal: AbortSignal | undefined,
+    states: PartitionStates,
   ): AsyncGenerator<SourceMessage> {
     const { stream } = configuration;
     const reader = readersByName.get(stream.name);
     if (reader === undefined)
       throw new Error(`Apple Notes has no stream ${stream.name}`);
     const records = reader.read(scan);
-    const messages = diffSnapshot(configuration, records, state, {
+    const messages = diffSnapshot(configuration, records, states, {
       policy: new ClosedWorld(),
       signal,
     });

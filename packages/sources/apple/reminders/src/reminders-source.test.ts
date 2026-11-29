@@ -10,6 +10,11 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 
+import {
+  ConsumerGroup,
+  type Format,
+  MemoryCheckpointStore,
+} from '@zukhruf/checkpoint';
 import { TemporaryFiles } from '@zukhruf/fs';
 import { test } from '@zukhruf/parameterized-test';
 import { UnchangedJournal, open } from '@zukhruf/sqlite-open';
@@ -18,9 +23,12 @@ import { waitFor } from '@zukhruf/testing/async';
 import {
   Connection,
   Copy,
+  type CopyConfiguration,
   LocalFiles,
   Pipeline,
   PipelineError,
+  type ReadMessage,
+  type ResumedPartition,
   type Source,
   type SourceReadOptions,
   Stream,
@@ -29,7 +37,6 @@ import {
   syncHistoryRelations,
 } from '@eltjs/elt';
 import {
-  SQLiteCheckpointStore,
   SQLiteColumns,
   SQLiteDestination,
   SQLiteSyncHistory,
@@ -51,8 +58,44 @@ import {
 
 import { AppleRemindersSource } from './apple-reminders-source.ts';
 
-// The saved entries of a read that resumes from no checkpoint.
-const noEntries: SourceReadOptions['entries'] = async () => new Map();
+// Reads catalog from no checkpoint: each extract of each stream starts from
+// no state, with the map states of a claim that no run commits.
+async function* readFromStart(
+  source: Source,
+  catalog: readonly CopyConfiguration[],
+  options: SourceReadOptions,
+): AsyncGenerator<ReadMessage> {
+  const group = new ConsumerGroup('test', new MemoryCheckpointStore());
+  const none: Format<null> = {
+    version: 1,
+    encode: () => null,
+    decode: () => null,
+  };
+  const resumed = new Map(
+    await Promise.all(
+      catalog.map(
+        async (configuration): Promise<[string, ResumedPartition[]]> => [
+          configuration.stream.name,
+          await Promise.all(
+            (configuration.stream.partitionKey === undefined
+              ? [{ scope: '0', partition: null }]
+              : source.partitionsOf(configuration)
+            ).map(async ({ scope, partition }) => ({
+              scope,
+              partition,
+              state: null,
+              states: await group.claim(
+                { stream: configuration.stream.name, partition: scope },
+                none,
+              ),
+            })),
+          ),
+        ],
+      ),
+    ),
+  );
+  yield* source.read(catalog, resumed, options);
+}
 
 const execFile = promisify(execFileCallback);
 
@@ -98,9 +141,6 @@ async function appleImport(source: Source, directory: string) {
     name: 'apple',
     source,
     destination,
-    checkpoints: new SQLiteCheckpointStore({
-      path: join(directory, 'checkpoints.sqlite'),
-    }),
     steps: streams.map(
       (stream) =>
         new Copy(
@@ -153,10 +193,10 @@ async function appleImport(source: Source, directory: string) {
 // Each stream's records from one full-refresh read of streams.
 async function readRows(source: Source, streams: readonly Stream[]) {
   const rows = new Map<string, Record<string, unknown>[]>();
-  for await (const message of source.read(
+  for await (const message of readFromStart(
+    source,
     streams.map((stream) => configured(stream)),
-    new Map(),
-    { clock: globalThis, entries: noEntries },
+    { clock: globalThis },
   )) {
     if (message instanceof StreamStatus && message.status === 'FAILED')
       throw message.error;
@@ -1265,9 +1305,6 @@ test(
           name: 'test',
           source,
           destination: sqlite,
-          checkpoints: new SQLiteCheckpointStore({
-            path: join(scratch.path, 's.sqlite'),
-          }),
           steps: [copy],
         }),
       ],
@@ -1576,9 +1613,6 @@ test(
           name: 'test',
           source,
           destination,
-          checkpoints: new SQLiteCheckpointStore({
-            path: join(dir.path, 'state.sqlite'),
-          }),
           steps: streams.map(
             (stream) => new Copy(stream, destination.table(stream.name)),
           ),

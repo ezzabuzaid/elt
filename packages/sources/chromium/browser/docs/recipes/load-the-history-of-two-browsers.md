@@ -2,7 +2,7 @@
 
 **Use case.** You want the visits and the bookmarks of Dia and of Chrome in one SQLite file. You also want to sync again later, and write only the rows that changed.
 
-**What you need.** Dia and Chrome on this Mac. Dia can run. The program uses one `ChromiumSource` for each browser, each with its own checkpoint store, and one SQLite destination. The source needs no Full Disk Access.
+**What you need.** Dia and Chrome on this Mac. Dia can run. The program uses one `ChromiumSource` for each browser, each in a connection of its own, and one SQLite destination. The source needs no Full Disk Access.
 
 ## What the program does
 
@@ -20,11 +20,7 @@ import { TemporaryFiles } from '@zukhruf/fs';
 import { open } from '@zukhruf/sqlite-open';
 
 import { Connection, Copy, Pipeline } from '@eltjs/elt';
-import {
-  SQLiteCheckpointStore,
-  SQLiteDestination,
-  SQLiteSyncHistory,
-} from '@eltjs/elt-sqlite';
+import { SQLiteDestination, SQLiteSyncHistory } from '@eltjs/elt-sqlite';
 import { chrome, dia } from '@eltjs/sdk-chromium-browser';
 import { ChromiumSource } from '@eltjs/source-chromium-browser/chromium-source';
 
@@ -37,9 +33,6 @@ const connections = [dia, chrome].map((browser) => {
     name: browser.id,
     source,
     destination,
-    checkpoints: new SQLiteCheckpointStore({
-      path: join(folder.path, `${browser.id}-checkpoints.sqlite`),
-    }),
     steps: [source.historyVisits, source.bookmarks].map(
       (stream) =>
         new Copy(stream, destination.table(`${browser.id}_${stream.name}`), {
@@ -82,14 +75,14 @@ database.close();
 
 ## The output
 
-Run it with `node load-the-history-of-two-browsers.ts` from a folder where the `@eltjs` packages resolve. On 2026-11-17, on macOS 27, with Dia running and Chrome closed, the output was:
+Run it with `node load-the-history-of-two-browsers.ts` from a folder where the `@eltjs` packages resolve. On 2026-11-29, on macOS 27.2, with Dia and Chrome running, the output was:
 
 ```text
 first pass:
-  dia:historyVisits: 86595 written, 0 deleted
-  dia:bookmarks: 956 written, 0 deleted
-  chrome:historyVisits: 320 written, 0 deleted
-  chrome:bookmarks: 577 written, 0 deleted
+  dia:historyVisits: 89388 written, 0 deleted
+  dia:bookmarks: 955 written, 0 deleted
+  chrome:historyVisits: 324 written, 0 deleted
+  chrome:bookmarks: 574 written, 0 deleted
 second pass:
   dia:historyVisits: 0 written, 0 deleted
   dia:bookmarks: 0 written, 0 deleted
@@ -98,8 +91,8 @@ second pass:
 ┌─────────┬──────────┬────────┬─────────────────┐
 │ (index) │ browser  │ visits │ olderThan90Days │
 ├─────────┼──────────┼────────┼─────────────────┤
-│ 0       │ 'dia'    │ 86595  │ 80767           │
-│ 1       │ 'chrome' │ 320    │ 0               │
+│ 0       │ 'dia'    │ 89388  │ 80933           │
+│ 1       │ 'chrome' │ 324    │ 0               │
 └─────────┴──────────┴────────┴─────────────────┘
 ```
 
@@ -107,4 +100,4 @@ second pass:
 
 - Dia held its History in exclusive locking mode while the program ran. The source read a checked copy of it.
 - Chrome removes old history, so its `historyVisits` has `expiresAt`. A visit that Chrome removes after 90 days stays in the table. Dia's `historyVisits` has no `expiresAt`, and a visit that the user removes is deleted.
-- Each browser has its own checkpoint store, because each source has its own identity (`chromium:dia`, `chromium:chrome`).
+- Each browser has its own checkpoints, because each source has its own identity (`chromium:dia`, `chromium:chrome`).

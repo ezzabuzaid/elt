@@ -2,9 +2,9 @@ import { Retention } from '@zukhruf/snapshot-differential';
 
 import {
   type CopyConfiguration,
+  type PartitionStates,
   type Properties,
   type RecordDraft,
-  type SavedEntries,
   type SchemaRecord,
   type SourceMessage,
   Stream,
@@ -106,7 +106,7 @@ export abstract class BiomeActivityStream<P extends Properties, E> {
     _state: unknown,
     scan: ActivityScan,
     signal: AbortSignal | undefined,
-    entries: SavedEntries,
+    states: PartitionStates,
   ): AsyncGenerator<SourceMessage> {
     const found = await scan.biome.segments(this.biome);
     const groups = await Promise.all(
@@ -119,7 +119,8 @@ export abstract class BiomeActivityStream<P extends Properties, E> {
     yield* diffGroupedSnapshot(
       configuration,
       groups,
-      await resumeGroupedSnapshot(configuration, entries),
+      await resumeGroupedSnapshot(configuration, states),
+      states,
       {
         policy: new Retention(
           retainedSince(scan.startedAt, this.retentionDays),

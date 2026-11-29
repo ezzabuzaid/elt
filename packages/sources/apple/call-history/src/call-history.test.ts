@@ -22,11 +22,7 @@ import {
   PipelineError,
   type Target,
 } from '@eltjs/elt';
-import {
-  SQLiteCheckpointStore,
-  SQLiteDestination,
-  SQLiteSyncHistory,
-} from '@eltjs/elt-sqlite';
+import { SQLiteDestination, SQLiteSyncHistory } from '@eltjs/elt-sqlite';
 import {
   CallHistorySchemaError,
   StoreUnavailableError,
@@ -282,9 +278,6 @@ async function pipeline(
         name: 'test',
         source,
         destination,
-        checkpoints: new SQLiteCheckpointStore({
-          path: join(directory, 'state.sqlite'),
-        }),
         steps: streams.map(
           (stream) =>
             new Copy(stream, destination.table(stream.name), {
@@ -1035,9 +1028,6 @@ test('a Call History watch keeps every stream current while callhistoryd changes
         name: 'test',
         source,
         destination,
-        checkpoints: new SQLiteCheckpointStore({
-          path: join(dir.path, 'state.sqlite'),
-        }),
         steps: streams.map(
           (stream) => new Copy(stream, destination.table(stream.name)),
         ),
@@ -1127,7 +1117,7 @@ test('a Call History pass over a large store holds one call at a time, so it loa
   // package's folder, where its dependencies resolve.
   const pass = `
     const { Connection, Copy, Pipeline } = await import('@eltjs/elt');
-    const { SQLiteCheckpointStore, SQLiteDestination, SQLiteSyncHistory } = await import('@eltjs/elt-sqlite');
+    const { SQLiteDestination, SQLiteSyncHistory } = await import('@eltjs/elt-sqlite');
     const { AppleCallHistorySource } = await import(process.env.SOURCE);
     const source = new AppleCallHistorySource({ path: process.env.STORE });
     const destination = new SQLiteDestination({ path: process.env.OUT + '/data.sqlite' });
@@ -1140,7 +1130,6 @@ test('a Call History pass over a large store holds one call at a time, so it loa
           name: 'calls',
           source,
           destination,
-          checkpoints: new SQLiteCheckpointStore({ path: process.env.OUT + '/checkpoints.sqlite' }),
           steps: streams.map((stream) => new Copy(stream, destination.table(stream.name), {
             id: stream.name,
             syncMode: 'incremental',

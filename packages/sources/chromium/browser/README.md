@@ -8,11 +8,7 @@ The words in this README have one meaning each. See the glossary in [CONTEXT.md]
 import { homedir } from 'node:os';
 
 import { Connection, Copy, Pipeline } from '@eltjs/elt';
-import {
-  SQLiteCheckpointStore,
-  SQLiteDestination,
-  SQLiteSyncHistory,
-} from '@eltjs/elt-sqlite';
+import { SQLiteDestination, SQLiteSyncHistory } from '@eltjs/elt-sqlite';
 import { dia } from '@eltjs/sdk-chromium-browser';
 import { ChromiumSource } from '@eltjs/source-chromium-browser/chromium-source';
 
@@ -27,7 +23,6 @@ await new Pipeline({
       name: 'dia',
       source,
       destination,
-      checkpoints: new SQLiteCheckpointStore({ path: './dia-state.sqlite' }),
       steps: streams.map(
         (stream) =>
           new Copy(stream, destination.table(stream.name), {

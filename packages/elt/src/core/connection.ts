@@ -1,16 +1,16 @@
-import type { CheckpointStore } from '../state/checkpoint-store.ts';
 import { Copy } from './copy.ts';
 import type { Destination } from './destination.ts';
 import type { Source } from './source.ts';
 import type { Target as DestinationTarget } from './target.ts';
 
-// Airbyte's connection: one source's copies into one destination, with the
-// checkpoints that resume them. Its name is what readers of sync history see.
+// Airbyte's connection: one source's copies into one destination. Its name is
+// what readers of sync history see, and the consumer group of its copies'
+// checkpoints, which the destination keeps (ADR 0038): renaming it starts
+// them over, as renaming a Kafka Connect connector does.
 export class Connection<Target extends DestinationTarget> {
   readonly name: string;
   readonly source: Source;
   readonly destination: Destination<Target>;
-  readonly checkpoints?: CheckpointStore;
   readonly steps: readonly Copy<Target>[];
 
   constructor({
@@ -18,13 +18,11 @@ export class Connection<Target extends DestinationTarget> {
     source,
     destination,
     steps,
-    checkpoints,
   }: {
     name: string;
     source: Source;
     destination: Destination<Target>;
     steps: readonly Copy<NoInfer<Target>>[];
-    checkpoints?: CheckpointStore;
   }) {
     if (!name.trim() || name.includes('\0'))
       throw new TypeError('A connection requires a name');
@@ -33,7 +31,6 @@ export class Connection<Target extends DestinationTarget> {
     this.name = name;
     this.source = source;
     this.destination = destination;
-    this.checkpoints = checkpoints;
     this.steps = Object.freeze([...steps]);
     Object.freeze(this);
   }
@@ -44,7 +41,6 @@ export class Connection<Target extends DestinationTarget> {
     const streams = this.steps.map((copy) => copy.from.name);
     if (new Set(streams).size !== streams.length)
       throw new TypeError(`Connection ${this.name} copies each stream once`);
-    for (const copy of this.steps)
-      copy.validate(this.source, this.destination, this.checkpoints);
+    for (const copy of this.steps) copy.validate(this.source, this.destination);
   }
 }

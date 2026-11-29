@@ -7,6 +7,7 @@ import {
 import type {
   CopyConfiguration,
   ExtractionCoverage,
+  PartitionStates,
   PipelineClock,
   SourceMessage,
   Stream,
@@ -192,15 +193,16 @@ export class AppleSafariSource extends Source<SafariScan> {
 
   protected override async *extract(
     configuration: CopyConfiguration,
-    state: unknown,
+    _state: unknown,
     _partition: null,
     scan: SafariScan,
     signal: AbortSignal | undefined,
+    states: PartitionStates,
   ): AsyncGenerator<SourceMessage> {
     const { stream } = configuration;
     const reader = readerOf(stream);
     const records = reader.read(scan);
-    const messages = diffSnapshot(configuration, records, state, {
+    const messages = diffSnapshot(configuration, records, states, {
       policy: policyFor(reader.horizon(scan)),
       signal,
     });

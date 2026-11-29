@@ -21,7 +21,6 @@ import {
 } from '@eltjs/elt';
 
 import {
-  PostgresCheckpointStore,
   PostgresDestination,
   PostgresSyncHistory,
   type PostgresTable,
@@ -132,7 +131,6 @@ function warehouse(
     url,
     ...(retention === undefined ? {} : { retention }),
   });
-  const checkpoints = new PostgresCheckpointStore({ url });
   const pass = (
     steps: Readonly<Record<string, readonly Step[]>>,
     copy: Copy<PostgresTable> = new Copy(
@@ -154,7 +152,6 @@ function warehouse(
           name: 'raw',
           source: new Scripted([copy.from], steps),
           destination,
-          checkpoints,
           steps: [copy],
         }),
       ],
@@ -320,7 +317,6 @@ test('the retention keeps an open load that has no commit yet, and that load com
           ],
         }),
         destination: drafts,
-        checkpoints: new PostgresCheckpointStore({ url }),
         steps: [copy],
       }),
     ],

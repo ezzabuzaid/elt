@@ -1,10 +1,13 @@
 import { setImmediate } from 'node:timers/promises';
+import { isDeepStrictEqual } from 'node:util';
 
+import type { Format, Json } from '@zukhruf/checkpoint';
 import {
   DeletionPolicy,
   type FailedGroup,
   type GroupedSnapshot,
   type KeptGroup,
+  type KeyedChanges,
   type SnapshotChange,
   SnapshotDifferential,
   type SnapshotGroup,
@@ -13,8 +16,9 @@ import {
 
 import type { CopyConfiguration } from './copy-configuration.ts';
 import { Deduplication } from './deduplication.ts';
+import { lossless, wellFormed } from './lossless-json.ts';
 import type {
-  SavedEntries,
+  PartitionStates,
   StateMessage,
   UnversionedDelete,
 } from './source.ts';
@@ -47,20 +51,23 @@ type SnapshotMessage<Data> = RowMessage<Data> | StateMessage;
 
 // Reads for a source without a change feed. An incremental copy compares one
 // complete scan with the previous snapshot, emits new or changed records, a
-// DELETE for every vanished key the policy judges deleted, then the new
-// snapshot as the only STATE. A full refresh replaces its target, so it emits
-// every record of the scan, one at a time as the scan yields it, and saves
-// nothing. rereads names the lookback window of a scan the next one repeats
-// only in part; continues makes the call one part of a scan.
+// DELETE for every vanished key the policy judges deleted, then a STATE. The
+// snapshot is in the map states of the extract, one value for each key, and
+// the STATE commits only the keys that changed, so a checkpoint's position
+// stays small however large the snapshot is (ADR 0038). A full refresh
+// replaces its target, so it emits every record of the scan, one at a time as
+// the scan yields it, and saves nothing. rereads names the lookback window of
+// a scan the next one repeats only in part; continues makes the call one part
+// of a scan.
 export function diffSnapshot<Data extends Record<string, unknown>>(
   configuration: CopyConfiguration,
   records: AsyncIterable<Data> | Iterable<Data>,
-  state: unknown,
+  states: PartitionStates,
   options: SnapshotDiffOptions & {
     readonly rereads?: (record: Data) => boolean;
   },
 ): AsyncGenerator<SnapshotMessage<Data>> {
-  return diffVersionedSnapshot(configuration, records, state, options);
+  return diffVersionedSnapshot(configuration, records, states, options);
 }
 
 // diffSnapshot that compares each record by what fingerprint gives for it,
@@ -72,7 +79,7 @@ export async function* diffVersionedSnapshot<
 >(
   { stream, syncMode }: CopyConfiguration,
   records: AsyncIterable<Data> | Iterable<Data>,
-  state: unknown,
+  states: PartitionStates,
   options: SnapshotDiffOptions & {
     readonly rereads?: (record: Data) => boolean;
     readonly fingerprint?: ((record: Data) => string) | undefined;
@@ -88,20 +95,100 @@ export async function* diffVersionedSnapshot<
     for await (const data of records) yield { stream: stream.name, data };
     return;
   }
+  // Read when the extract starts, so a pass holds the snapshot of the one
+  // stream it reads.
+  const saved = await savedSnapshot(states);
   for await (const change of differential.diff(
     untilStopped(records, options.signal),
-    state,
+    saved,
     options,
   ))
-    yield change.type === 'state'
-      ? { type: 'STATE', stream: stream.name, state: change.state }
-      : messageOf(deduplication, change);
+    if (change.type !== 'state') yield messageOf(deduplication, change);
+    else {
+      const { snapshot, listed = [] } = change.state;
+      writeChanges(
+        states,
+        snapshotStates.snapshot,
+        changesOf(saved.snapshot, snapshot),
+      );
+      writeChanges(
+        states,
+        snapshotStates.listed,
+        changesOf(flagged(saved.listed), flagged(listed)),
+      );
+      yield { type: 'STATE', stream: stream.name, state: null };
+    }
 }
 
-// The STATE of a grouped snapshot diff: what changed in each collection of
-// the snapshot, as the changes of its keyed entries, and the new snapshot,
-// for the next call of the same extract. state is null: the snapshot is in
-// the entries (ADR 0036).
+// The map states that keep a snapshot of diffSnapshot: what the last scan
+// saw of each key, and, while a scan in parts is open, the keys its earlier
+// parts listed.
+const snapshotStates = {
+  snapshot: 'snapshot',
+  listed: 'snapshot:listed',
+} as const;
+
+// The JSON a map state of a snapshot keeps; the differential checks each value
+// as it reads it back.
+const snapshotValue: Format<Json> = {
+  version: 1,
+  encode: (value) => value,
+  decode: (version, json) => {
+    if (version !== 1)
+      throw new TypeError(`A snapshot value of version ${version} is unknown`);
+    return json;
+  },
+};
+
+// What the map state name holds, as the last STATE that committed it left it.
+async function savedValues(
+  states: PartitionStates,
+  name: string,
+): Promise<Map<string, Json>> {
+  return new Map(
+    await Array.fromAsync(states.state(name, snapshotValue).entries()),
+  );
+}
+
+// The snapshot that the last STATE of the extract committed, in the shape
+// the differential reads; empty before the first scan.
+async function savedSnapshot(states: PartitionStates): Promise<{
+  readonly snapshot: Record<string, Json>;
+  readonly listed: string[];
+}> {
+  const snapshot = Object.fromEntries(
+    await savedValues(states, snapshotStates.snapshot),
+  );
+  const listed = await Array.fromAsync(
+    states.state(snapshotStates.listed, snapshotValue).entries(),
+    ([key]) => key,
+  );
+  return { snapshot, listed };
+}
+
+// The keys as a record of true, the shape of a map state of listed keys.
+function flagged(keys: readonly string[]): Record<string, boolean> {
+  return Object.fromEntries(keys.map((key) => [key, true]));
+}
+
+// What changed from the saved values to the new ones: each value that is
+// new or differs, and each key that is gone.
+function changesOf(
+  saved: Readonly<Record<string, unknown>>,
+  current: Readonly<Record<string, unknown>>,
+): KeyedChanges<unknown> {
+  const put = new Map<string, unknown>();
+  for (const key in current)
+    if (!isDeepStrictEqual(saved[key], current[key]))
+      put.set(key, current[key]);
+  const remove = new Set<string>();
+  for (const key in saved) if (!Object.hasOwn(current, key)) remove.add(key);
+  return { put, remove };
+}
+
+// The STATE of a grouped snapshot diff, and the new snapshot, for the next
+// call of the same extract. state is null: the snapshot is in the map states,
+// whose changes the STATE commits (ADR 0038).
 export type GroupedSnapshotState = StateMessage & {
   readonly state: null;
   readonly snapshot: GroupedSnapshot;
@@ -109,26 +196,25 @@ export type GroupedSnapshotState = StateMessage & {
 
 type GroupedSnapshotMessage<Data> = RowMessage<Data> | GroupedSnapshotState;
 
-// The spaces of the checkpoint's entries that keep a grouped snapshot, one
-// for each of its keyed collections. elt scopes them to the stream, or to
-// the partition, of the extract (ADR 0035).
-const spaces = {
+// The map states that keep a grouped snapshot, one for each of its keyed
+// collections, in the checkpoint of the stream, or of the partition, of the
+// extract.
+const groupedSnapshotStates = {
   groups: 'diff',
   unknown: 'diff:unknown',
   listed: 'diff:listed',
 } as const;
 
 // The grouped snapshot that the last STATE of the stream, or of the
-// partition, saved in entries; empty before the first scan. The differential
-// checks each entry as it reads it back.
+// partition, committed in its map states; empty before the first scan.
 export async function resumeGroupedSnapshot(
   { stream }: CopyConfiguration,
-  entries: SavedEntries,
+  states: PartitionStates,
 ): Promise<GroupedSnapshot> {
   const [groups, unknown, listed] = await Promise.all([
-    entries.space(spaces.groups),
-    entries.space(spaces.unknown),
-    entries.space(spaces.listed),
+    savedValues(states, groupedSnapshotStates.groups),
+    savedValues(states, groupedSnapshotStates.unknown),
+    savedValues(states, groupedSnapshotStates.listed),
   ]);
   // savedGroups reads only the name of the differential, so the policy of
   // the diff is not needed here.
@@ -144,7 +230,7 @@ export async function resumeGroupedSnapshot(
 // matches snapshot, and a kept group, which the source knows did not
 // change, keep their records without reading them. snapshot is what
 // resumeGroupedSnapshot gives, or the snapshot of the last STATE of this
-// extract; each STATE puts and removes only the entries that changed.
+// extract; each STATE commits only the values that changed.
 export async function* diffGroupedSnapshot<
   Data extends Record<string, unknown>,
 >(
@@ -153,6 +239,7 @@ export async function* diffGroupedSnapshot<
     | AsyncIterable<SnapshotGroup<Data> | KeptGroup | FailedGroup>
     | Iterable<SnapshotGroup<Data> | KeptGroup | FailedGroup>,
   snapshot: GroupedSnapshot,
+  states: PartitionStates,
   options: SnapshotDiffOptions,
 ): AsyncGenerator<GroupedSnapshotMessage<Data>> {
   const deduplication = deduplicationOf(stream);
@@ -183,18 +270,35 @@ export async function* diffGroupedSnapshot<
     if (change.type !== 'state') yield messageOf(deduplication, change);
     else {
       const { changes } = change.state;
+      writeChanges(states, groupedSnapshotStates.groups, changes.groups);
+      writeChanges(states, groupedSnapshotStates.unknown, changes.unknown);
+      writeChanges(states, groupedSnapshotStates.listed, changes.listed);
       yield {
         type: 'STATE',
         stream: stream.name,
         state: null,
-        entries: {
-          [spaces.groups]: changes.groups,
-          [spaces.unknown]: changes.unknown,
-          [spaces.listed]: changes.listed,
-        },
         snapshot: change.state.snapshot,
       };
     }
+}
+
+// Writes what changed in one collection of the snapshot into its map state,
+// for the next STATE to commit. Each value is JSON as a STATE's state is.
+function writeChanges(
+  states: PartitionStates,
+  name: string,
+  changes: KeyedChanges<unknown>,
+): void {
+  const state = states.state(name, snapshotValue);
+  for (const [key, value] of changes.put) {
+    if (!lossless(value))
+      throw new TypeError(
+        `Checkpoint state ${name} value ${key} must be losslessly JSON serializable`,
+      );
+    wellFormed(value, `Checkpoint state ${name} value ${key}`);
+    state.set(key, value);
+  }
+  for (const key of changes.remove) state.delete(key);
 }
 
 // Each item of a scan until signal aborts. A scan that finds nothing changed

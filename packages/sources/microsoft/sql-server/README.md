@@ -7,7 +7,6 @@ The words in this README have one meaning each. See the glossary in [CONTEXT.md]
 ```ts
 import { Connection, Pipeline } from '@eltjs/elt';
 import {
-  PostgresCheckpointStore,
   PostgresDestination,
   PostgresSyncHistory,
 } from '@eltjs/elt-postgresql';
@@ -30,7 +29,6 @@ await new Pipeline({
       name: 'sql-server',
       source,
       destination,
-      checkpoints: new PostgresCheckpointStore({ url }),
       steps: sqlServerCopies(source, (stream) =>
         destination.table(`shop_${stream}`),
       ),
@@ -44,7 +42,7 @@ await new Pipeline({
 1. Make a `SqlServerDatabase` from the parts of a login (`server`, `port`, `database`, `user`, `password`) or from an ADO.NET connection string, which [mssql](https://github.com/tediousjs/node-mssql) parses. It does not read an `mssql://` URL. Both must name a database. A password that holds `;` or braces gets to the server only through the parts (see the [SDK](../../../sdks/microsoft/sql-server/README.md)).
 2. Call `SqlServerSource.discover(database, { schemas, signal })`. The streams are the tables of the database, so the source is discovered. A host discovers it again on each run. Discovery has no time limit: an open `TRUNCATE` or `ALTER` of any table blocks its queries, and a server that stops sending stops them. Give a `signal` that aborts at the limit of the host, such as `AbortSignal.any([stop, AbortSignal.timeout(ms)])`. When it aborts, discovery cancels its queries on the server, closes its connections and fails with the reason of the signal. When the server sends nothing, discovery can fail up to 30 seconds after the signal: the driver has 5 seconds to cancel a query, 15 seconds to connect, and 30 seconds to lend a connection, which it first checks with `SELECT 1`.
 3. Call `sqlServerCopies` to make one copy for each discovered table, with the sync strategy that discovery selected.
-4. Connect the copies to a destination and a checkpoint store through `Connection` and `Pipeline`. The function that you give to `sqlServerCopies` names the target of each stream. For Postgres, that name is the reader view in `marts`, so a prefix such as `shop_` keeps the tables of two databases apart. The [naming rule](../../../elt/README.md#names) turns `shop_dbo.orders` into a name that Postgres can hold.
+4. Connect the copies to a destination through `Connection` and `Pipeline`. The function that you give to `sqlServerCopies` names the target of each stream. For Postgres, that name is the reader view in `marts`, so a prefix such as `shop_` keeps the tables of two databases apart. The [naming rule](../../../elt/README.md#names) turns `shop_dbo.orders` into a name that Postgres can hold.
 
 `@eltjs/sdk-microsoft-sql-server` owns the database: the login, discovery, exact reads, Change Tracking and the values that a watch reads. The source owns the streams, their schemas and the sync strategy. The SDK and the source hold no configuration from environment variables or for a standalone app.
 

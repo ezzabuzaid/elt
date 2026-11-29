@@ -3,6 +3,7 @@ import { z } from 'zod';
 
 import {
   type CopyConfiguration,
+  type PartitionStates,
   type SourceMessage,
   Stream,
   diffSnapshot,
@@ -80,7 +81,6 @@ export function routesStream(name: string) {
 
 /** What a routes stream saves for one input: its diff, and the number of the first group of routes that it did not commit. */
 export const routesState = z.object({
-  diff: z.unknown(),
   undelivered: z.number().int().nonnegative(),
 });
 
@@ -92,7 +92,7 @@ export const routesState = z.object({
  */
 export async function* routeRecords(
   configuration: CopyConfiguration,
-  state: unknown,
+  states: PartitionStates,
   inputUrl: string,
   groups: Outbox,
   signal: AbortSignal | undefined,
@@ -131,7 +131,7 @@ export async function* routeRecords(
       ),
       'Web',
     ),
-    state === null ? null : routesState.parse(state).diff,
+    states,
     {
       policy: new Coverage(
         ({ key }) =>
@@ -143,7 +143,7 @@ export async function* routeRecords(
     yield 'type' in message && message.type === 'STATE'
       ? {
           ...message,
-          state: { diff: message.state, undelivered: last.seq + 1 },
+          state: { undelivered: last.seq + 1 },
         }
       : message;
 }

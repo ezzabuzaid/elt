@@ -35,7 +35,7 @@ export abstract class SnapshotStream<
       await this.scan(context);
     const valid = this.validated(records);
     yield* this.withImages(
-      diffSnapshot(context.configuration, valid, context.state, {
+      diffSnapshot(context.configuration, valid, context.states, {
         policy: this.policy(context),
         signal: context.signal,
       }),

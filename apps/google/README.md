@@ -16,7 +16,7 @@ npx nx run google:start   # build, then run src/main.ts
 - It runs one `Pipeline` with a `PostgresSyncHistory`, which installs the history and `marts.catalog` before the pass.
 - The connection `google-search-console` reads a `SearchConsoleSource` for `sc-domain:ezz.sh`. It has one incremental `append_dedup` copy of each stream that `discover()` returns, with the id `search-console:<stream>`. Each copy names the reader view `marts.search_console_<snake_stream>`, over the raw table `_warehouse.raw_search_console_<snake_stream>`.
 - The connection `google-health` reads a `GoogleHealthSource`. It has one `full_refresh` `overwrite` copy of each stream, with the id `health:<stream>`. Each copy names the reader view `marts.health_<snake_stream>`, over the raw table `_warehouse.raw_health_<snake_stream>`.
-- Both connections write one `PostgresDestination` and keep their checkpoints in `_warehouse._elt_checkpoints`, with `PostgresCheckpointStore`; the copy ids differ across the two.
+- Both connections write one `PostgresDestination` and keep their checkpoints in `_warehouse.zukhruf_checkpoints`, which the destination keeps; the copy ids differ across the two.
 - The app catches no error. A missing variable, a refused grant or a `PipelineError` stops the app, and Node writes the error and exits with status 1.
 
 The coverage of each source is in its `coverage(stream)`. See [Search Console](../../packages/sources/google/search-console/README.md) and [Google Health](../../packages/sources/google/health/README.md).

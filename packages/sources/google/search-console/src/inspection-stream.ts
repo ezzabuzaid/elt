@@ -3,6 +3,7 @@ import { Coverage } from '@zukhruf/snapshot-differential';
 import {
   type CopyConfiguration,
   type Partition,
+  type PartitionStates,
   type SourceMessage,
   diffSnapshot,
   isTimestamp,
@@ -44,7 +45,6 @@ export type InspectionOptions = {
 type Saved = {
   readonly inspected: Map<string, string>;
   readonly quotaResetAt: number;
-  readonly diff: unknown;
 };
 
 /**
@@ -77,6 +77,7 @@ export abstract class InspectionStream extends SearchConsoleStream {
     partition: Partition | null,
     scan: SearchConsoleScan,
     signal: AbortSignal | undefined,
+    states: PartitionStates,
   ): AsyncGenerator<SourceMessage> {
     const siteUrl = this.siteUrl(partition);
     const saved = this.#saved(state);
@@ -154,7 +155,7 @@ export abstract class InspectionStream extends SearchConsoleStream {
     for await (const message of diffSnapshot(
       configuration,
       validateRecords(this.stream, rows, 'Search Console'),
-      saved.diff,
+      states,
       {
         policy: new Coverage(({ key }) => judged.has(key.inspectionUrl)),
         signal,
@@ -171,7 +172,6 @@ export abstract class InspectionStream extends SearchConsoleStream {
               quotaResetAt > scan.clock.Date.now()
                 ? new Date(quotaResetAt).toISOString()
                 : null,
-            diff: message.state,
           },
         };
       else yield message;
@@ -191,7 +191,6 @@ export abstract class InspectionStream extends SearchConsoleStream {
       return {
         inspected: new Map(),
         quotaResetAt: Number.NEGATIVE_INFINITY,
-        diff: null,
       };
     const invalid = () =>
       new TypeError(
@@ -201,7 +200,6 @@ export abstract class InspectionStream extends SearchConsoleStream {
       typeof state !== 'object' ||
       !('inspected' in state) ||
       !('quotaResetAt' in state) ||
-      !('diff' in state) ||
       typeof state.inspected !== 'object' ||
       state.inspected === null ||
       Array.isArray(state.inspected) ||
@@ -221,7 +219,6 @@ export abstract class InspectionStream extends SearchConsoleStream {
         state.quotaResetAt === null
           ? Number.NEGATIVE_INFINITY
           : Date.parse(state.quotaResetAt),
-      diff: state.diff,
     };
   }
 }

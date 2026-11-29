@@ -1,5 +1,7 @@
 import { hash } from 'node:crypto';
 
+import type { SqlServerWrite } from '@zukhruf/checkpoint/sqlserver';
+
 import {
   type Clearing,
   type CopyConfiguration,
@@ -858,7 +860,7 @@ export abstract class SqlServerWriter extends Writer {
   async prepare(
     load: SqlServerLoad,
     { writer, reloading }: { writer: string; reloading: boolean },
-  ): Promise<Stage> {
+  ): Promise<Stage<SqlServerWrite>> {
     const { connection } = load;
     const stage = `#elt_stage_${this.#hash}`;
     // The rows of a commit that belong to the partitions a reload reloads.
@@ -1084,11 +1086,13 @@ export abstract class SqlServerWriter extends Writer {
         if (pending.length >= batchSize || pendingBytes >= batchBytes)
           await flush();
       },
-      commit: async () => {
+      // Each commit is one transaction, the checkpoint's when one commits
+      // with it, on the load's one connection.
+      commit: async (checkpoint) => {
         await flush();
         const claim = claiming();
         await claim.before();
-        await load.commit(async (committedIn) => {
+        const merged = async (committedIn: number) => {
           if (mode === 'reload') await this.#createHidden(connection);
           if (open()) await this.#reload(connection, reloads);
           await claim.claim();
@@ -1120,17 +1124,21 @@ export abstract class SqlServerWriter extends Writer {
           await connection.query(`TRUNCATE TABLE ${stage}`);
           if (!changed) await claim.changedNone(committedIn);
           await this.history.expire(connection);
-        });
+        };
+        if (checkpoint === undefined) await load.commit(merged);
+        else await checkpoint(async () => merged(await load.number()));
         claiming = () => claimed;
         // Its first commit made the hidden target, so the reload continues.
         if (mode === 'reload') mode = 'continue';
         committed = { mode, reloads };
         resets = [];
       },
-      complete: async () => {
+      // The swap is one transaction, the checkpoint's when one commits with
+      // it.
+      complete: async (checkpoint) => {
         if (!open()) return;
         await makeSchema(connection, marts);
-        await load.commit(async (committedIn) => {
+        const swap = async (committedIn: number) => {
           const target = await fit(this.qualifiedName);
           // A reload of partitions keeps the target's shape: a load whose
           // stored target no longer fits refuses it in prepare.
@@ -1151,7 +1159,9 @@ export abstract class SqlServerWriter extends Writer {
           await this.#reloaded(connection);
           if (!changed) await forgetCommit(connection, committedIn);
           await this.history.expire(connection);
-        });
+        };
+        if (checkpoint === undefined) await load.commit(swap);
+        else await checkpoint(async () => swap(await load.number()));
         mode = 'load';
         reloads = wholeStream;
         committed = { mode, reloads };

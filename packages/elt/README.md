@@ -84,30 +84,24 @@ Output:
 
 ## Copy a stream
 
-This example copies two streams of Apple Notes into one SQLite file. The pipeline types come from `elt`. The SQLite destination, its checkpoint store and its sync history come from `elt-sqlite`. Each Apple source has its own package, `@eltjs/source-apple-<name>` in `packages/sources/apple`. The later examples use `notes`, `sqlite`, `checkpoints` and `history` from this example.
+This example copies two streams of Apple Notes into one SQLite file. The pipeline types come from `elt`. The SQLite destination, which keeps the checkpoints, and its sync history come from `elt-sqlite`. Each Apple source has its own package, `@eltjs/source-apple-<name>` in `packages/sources/apple`. The later examples use `notes`, `sqlite` and `history` from this example.
 
 ```ts
 import { homedir } from 'node:os';
 
 import { Connection, Copy, Pipeline } from '@eltjs/elt';
-import {
-  SQLiteCheckpointStore,
-  SQLiteDestination,
-  SQLiteSyncHistory,
-} from '@eltjs/elt-sqlite';
+import { SQLiteDestination, SQLiteSyncHistory } from '@eltjs/elt-sqlite';
 import { noteStorePath } from '@eltjs/sdk-apple-notes';
 import { AppleNotesSource } from '@eltjs/source-apple-notes/apple-notes-source';
 
 const notes = new AppleNotesSource({ path: noteStorePath(homedir()) });
 const sqlite = new SQLiteDestination({ path: './notes.sqlite' });
-const checkpoints = new SQLiteCheckpointStore({ path: './checkpoints.sqlite' });
 const history = new SQLiteSyncHistory();
 
 const connection = new Connection({
   name: 'apple-notes',
   source: notes,
   destination: sqlite,
-  checkpoints,
   steps: [
     new Copy(
       notes.accounts,
@@ -132,7 +126,7 @@ const pipeline = new Pipeline({
 const results = await pipeline.run(); // [{ copy, count, deleted }, ...] in declaration order
 ```
 
-- A `Connection` is the connection of Airbyte: the copies of one source into one destination, with the checkpoints that resume them. Readers of the sync history see its `name`.
+- A `Connection` is the connection of Airbyte: the copies of one source into one destination. Readers of the sync history see its `name`, and it is the consumer group of its copies' checkpoints.
 - A `Pipeline` is the orchestrator of one or more connections. See [Run and failures](#run-and-failures).
 - The pipeline waits and reads the time on its `clock`. A host gives `globalThis`. See [Run a pipeline on a clock](#run-a-pipeline-on-a-clock).
 - The copy of `accounts` declares its columns. The copy of `notes` infers its columns from the stream, and it deduplicates on the `id` key of the stream.
@@ -248,9 +242,9 @@ The shape of a stream is its fields and their types, and its declarations. The f
   - A snapshot diff emits again each record whose fields changed, because its fingerprint changed.
   - A cursor source whose cursor does not see a new column must record in its state the fields that it read. When a field is added, it reads all rows again, as the [SQL Server source](../sources/microsoft/sql-server/README.md) does. Airbyte leaves this to a [backfill](https://github.com/airbytehq/airbyte-platform/blob/090c5e993543735758a60184546fe87354af3d32/airbyte-commons-worker/src/main/kotlin/io/airbyte/workers/helper/BackfillHelper.kt#L100) setting that clears the state.
 - **Changed declarations** stop the copy with `StreamChangeError`, which names them. Airbyte also pauses a connection when its primary key or cursor was [removed](https://github.com/airbytehq/airbyte-platform/blob/090c5e993543735758a60184546fe87354af3d32/airbyte-commons-protocol/src/main/kotlin/io/airbyte/commons/protocol/CatalogDiffHelpers.kt#L320-L350). The host selects one action:
-  - `CheckpointStore.reset(id)` keeps the stored rows and loads again from no checkpoint. This is the refresh of Airbyte that keeps records.
+  - `pipeline.reset([copy])` keeps the stored rows and loads again from no checkpoint. This is the refresh of Airbyte that keeps records.
   - `pipeline.clear()` drops the rows. This is the Clear of Airbyte.
-- **A cursor field that the stream does not describe now** fails the copy before it reads. The copy must select a different cursor. That changes its binding, so the host also resets it.
+- **A cursor field that the stream does not describe now** fails the copy before it reads. The copy must select a different cursor, which gives it a new checkpoint.
 - **Stored nullability.** A stored table is `NOT NULL` only on `loaded_at`, on `committed_in` and on the explicit primary key columns, because a field that is added later has no value on earlier rows. The Postgres destination of Airbyte also adds columns as nullable, because it does not "know what constitutes a reasonable default value for preexisting records" ([source](https://github.com/airbytehq/airbyte/blob/f847ad015360face1837f5a77c64325f104157f0/airbyte-integrations/connectors/destination-postgres/src/main/kotlin/io/airbyte/integrations/destination/postgres/sql/PostgresDirectLoadSqlGenerator.kt#L608-L615)). The destination still checks each record that it writes for its required fields, and a deduplicating load refuses a NULL key or cursor.
 
 ### Target ownership
@@ -266,7 +260,7 @@ A target has one writer. Airbyte has the same rule: one stream owns one table, a
 To reset or reassign a target, clear it with the copy that owns it, as the Clear of Airbyte does:
 
 - `pipeline.clear()` clears every copy. `pipeline.clear([copy])` sends each copy to its connection. `connection.clear()` clears the copies of one connection.
-- A clear empties each target, releases its writer and removes the checkpoint of the copy. The next run loads again from the start.
+- A clear first resets the checkpoint of the copy, which fences a live run of it, and then empties each target and releases its writer. The next run loads again from the start.
 - A clear empties a table. It does not drop it. Thus views over the table, such as the [warehouse](../../infra/README.md) views, continue to work.
 - A clear forgets the rows that it removes, as Delta Lake's `VACUUM` after a `DELETE` does: the history of the table keeps none of them, their stored files go, and each position before the clear expires, because no reading can read it exactly. Thus a host that must keep nothing of a scope, such as data that it no longer may hold, clears the copy and loads it again ([ADR 0023](./docs/adr/0023-a-clear-forgets-the-rows-it-removes.md)).
 - A clear refuses a target that a different writer owns.
@@ -353,79 +347,77 @@ A SQL destination gives each column, table and reader view a name that it can ho
 
 ## Incremental copies and checkpoints
 
-- An incremental copy needs a stable `id` and a [checkpoint store](#checkpoint-stores).
+- An incremental copy needs a stable `id`. The destination keeps its checkpoints ([checkpoints](#checkpoints)).
 - The IDs must be different across all connections of a pipeline. Each ID has its own progress.
 - A connection copies each stream one time. To load one stream into two targets, use two connections with two IDs (see [read context](#read-context)).
 
 The read:
 
-- `Source.read(catalog, states, signal)` gives each incremental stream its saved state, or `null` on its first run. `extract` gets it as `state`.
+- `Source.read(catalog, resumed, options)` gives each extract of an incremental stream its committed state, or `null` on its first run. `extract` gets it as `state`.
 - `extract` emits records `{ stream, data }`, [deletions](#deletions) `{ type: 'DELETE', stream, key }` (with `cursor` for a `cursor_newer` copy), [resets](#resets) `{ type: 'RESET', stream }` and checkpoints `{ type: 'STATE', stream, state }`.
 - Their text must be well-formed Unicode. A string or a field name with a lone surrogate fails its stream, because SQLite would store U+FFFD and Postgres refuses it.
 - The state belongs to the source. It must go into JSON and come back with no change. Destinations do not read it.
 
-Keyed entries ([ADR 0035](./docs/adr/0035-a-checkpoint-keeps-keyed-entries-beside-its-state.md)):
+Map states ([ADR 0038](./docs/adr/0038-a-copys-checkpoint-is-a-partition-of-a-consumer-group-kept-by-the-destination-and-a-commit-writes-the-stage-in-its-transaction.md)):
 
-- A state that holds one record for each key, such as each URL that a crawl knows, can keep those records as entries beside `state`. A save then writes only what changed, not every key again.
-- A `STATE` can carry `entries`: for each space, `put`, pairs of a key and a value, and `remove`, keys. Each `put` and `remove` is an iterable, such as an array or a `Map`. A space names one consumer of the state, such as `crawl` or `diff`, so the keys of two spaces do not meet.
-- `{ type: 'STATE', stream, state, entries: { crawl: { put: [[url, known]], remove: [gone] } } }` changes these keys and keeps every other entry. A `STATE` with no `entries` changes no entry.
-- Keys and spaces are well-formed strings with no U+0000, and each value must go into JSON and come back with no change, as `state` must. One `STATE` puts or removes a key, not both; the last put of a key wins. Any other shape fails the stream before the records before the `STATE` commit, and the store saves nothing of that `STATE`.
-- `extract` gets the saved entries as its last argument, `entries: SavedEntries`. `await entries.space('crawl')` reads that space from the store when the extract asks, as a `ReadonlyMap`. The map is empty on the first run, after a [reset](#checkpoint-stores) and when the target is new or a reload starts over.
-- The entries belong to the stream, and to the partition for a [partitioned stream](#partitioned-streams): two partitions that put one key keep two entries, and each partition's `extract` reads only its own.
-- A partition that the stream no longer lists loses its entries in the save that drops its state. A `RESET` clears the entries of its partition, or of the whole stream, at the next `STATE`, before that `STATE`'s own changes; until then the extract still reads the saved entries, as its `state` stays the saved one. A reload that resumes keeps them.
-- The store saves the entries with the state in one transaction, after the writer committed the records before the `STATE`.
+- A state that holds one record for each key, such as each URL that a crawl knows, keeps those records in map states of `@zukhruf/checkpoint`. A commit then writes only what changed, not every key again.
+- `extract` gets the map states of its stream, or of its partition, as its last argument, `states: PartitionStates`. `states.state('crawl', format)` is the map state `crawl`, read and written with `format`, a `Format` with a version. `get`, `has` and `entries` read the committed values with the extract's changes over them; `set`, `delete` and `clear` change them.
+- The next `STATE` commits the changes with its state. A `STATE` carries no keyed values.
+- The map states belong to the partition: two partitions that set one key keep two values, and each partition's `extract` reads only its own. A partition that the stream no longer lists loses its checkpoint and its map states after the stream's first commit.
+- A source that RESETs clears its own map states, as a Flink operator does. A reset of the copy, a new target and a reload that starts over leave no map state.
+- A value of a map state of `diffGroupedSnapshot` or of the web source must go into JSON and come back with no change, or the stream fails with "Checkpoint state <name> value <key> must be losslessly JSON serializable". `lossless(value)` and `wellFormed(value, path)` of `@eltjs/elt` give the check.
 
 Each checkpoint is a commit point, as in Airbyte:
 
-- The writer commits all that came before the checkpoint, then it acknowledges the checkpoint. The store saves it before the load continues.
-- A run that fails later keeps each checkpoint that it acknowledged, and the next run resumes from the last one.
-- With no acknowledgement there is no progress, also when the source changes its input state.
+- The stage commits all that came before the checkpoint in the transaction of the checkpoint commit, so the rows and the checkpoint commit together.
+- A run that fails later keeps each checkpoint that it committed, and the next run resumes from the last one.
+- With no commit there is no progress, also when the source changes its input state.
 - When `extract` throws, `Source.read` does not throw. It reports a `FAILED` stream status for that partition or stream, as the error trace of Airbyte does. The stage of the stream discards what it staged after its last checkpoint, and it commits nothing more until the next checkpoint.
 - A source tells of a failed read with a throw. It never yields nothing in place of a throw.
 - A full refresh has no checkpoints. It commits one time, at the end, and a failure keeps the earlier target.
 
-The binding:
+The key of a checkpoint:
 
-- The store binds each ID to its copy: the source identity, the `location` of the target and the selected configuration.
-- The store also binds each ID to the shape of its stream: its schema, key and sync modes, without the descriptions.
-- The columns of a target are not part of the binding. Thus a changed field keeps the checkpoint, also when the target declares its columns, and the destination evolves its target.
-- A changed declaration stops the copy with `StreamChangeError` until the host resets or clears it ([shape changes](#shape-changes)).
+- The consumer group is the name of the connection. Renaming a connection starts its checkpoints over.
+- The stream of the checkpoint is the copy's `id`, the source identity, the `location` of the target and the selected configuration. A copy whose input changes any of them has a new checkpoint, and the old one stays until a reset.
+- The partition is the scope of a partition of a partitioned stream, or `'0'`.
+- The columns of a target are not part of the key. Thus a changed field keeps the checkpoint, also when the target declares its columns, and the destination evolves its target.
+- The position of each partition holds the declarations of its stream. A changed declaration stops the copy with `StreamChangeError` until the host resets or clears it ([shape changes](#shape-changes)).
 - A changed description only updates the comments of the target.
-- A changed copy fails before it extracts. Use a new ID, or reset the progress:
 
 ```ts
-await checkpoints.reset('notes-to-sqlite'); // The next read starts from null; the destination data stays.
+await pipeline.reset([copy]); // The next read starts from null; the destination data stays.
 await pipeline.run();
 ```
 
-- `reset` keeps the loaded rows, as the refresh of Airbyte that keeps records. A reset of append progress can duplicate data. A reset of deduplicated progress reconciles the records that the source gives again.
+- `pipeline.reset(steps)` keeps the loaded rows, as the refresh of Airbyte that keeps records. A reset of append progress can duplicate data. A reset of deduplicated progress reconciles the records that the source gives again.
 - To drop the rows also, [clear the copy](#target-ownership).
-- Do not share a state file between machines that are not related. The parent folder of the file must exist.
 
-Delivery is **at least once**:
+Delivery is **exactly once** in the destinations of this repository:
 
-- The store saves a checkpoint after its rows commit, in a different store.
-- When the rows commit and the save fails, the copy reports that failure with the committed counts. The next run starts again from the last saved checkpoint.
-- Append keeps the observations that come again. Deduplication reconciles them.
+- The SQLite, Postgres and SQL Server destinations commit a stage's rows in the transaction of the checkpoint commit.
+- A destination whose checkpoints are elsewhere than its rows commits the rows first and the checkpoint after. When the checkpoint commit then fails, the copy reports "Checkpoint <id> was not saved after the destination committed; the next run replays from the last saved checkpoint" with the committed counts: at least once.
 - elt has no full refresh that resumes.
 
-### Checkpoint stores
+### Checkpoints
 
-The state belongs to the orchestration, not to the destination, as in Airbyte. Thus any store works with any destination, also with a destination that cannot hold state. The replication saves each checkpoint only after the rows of its stream before it committed.
+A copy's checkpoint is a partition of a consumer group of `@zukhruf/checkpoint`, and the destination keeps it on the connection of its load ([ADR 0038](./docs/adr/0038-a-copys-checkpoint-is-a-partition-of-a-consumer-group-kept-by-the-destination-and-a-commit-writes-the-stage-in-its-transaction.md)).
 
-- `CheckpointStore.run(bindings, work)` does that protocol for all incremental copies of a pass together. It checks the binding of each copy, clones the input state, and moves forward only on a commit. `reset` and `clear` are also part of it.
-- A store gives a session that holds the lock of each copy for the full pass. A `save` of the session is durable when it resolves, and writes the checkpoint and the changes of its keyed entries in one transaction. A save whose read started from no checkpoint replaces every entry, and a save can clear a scope, the start of the spaces of a partition or of the whole stream; `reset`, `clear` and the end of a reload that started over with no `STATE` remove them.
-- With each checkpoint, the store saves whether a reload is open ([resets](#resets)).
-- `CheckpointStore.failureType(error)` gives the [failure type](#failure-types) of each error that the store raised. Each store must implement it.
+- `Load.checkpoints` is the destination's `CheckpointStore<W>`, and `Destination.checkpoints()` opens it on a connection of its own for a reset or a clear.
+- Each run claims every partition that it reads before it prepares the targets. The newest claim owns a partition: the older run's next commit throws `CheckpointFencedError` and writes nothing, and its copy ends cancelled with that failure. A watch does not load a fenced copy again under its retry.
+- With each checkpoint, the position records whether a reload is open ([resets](#resets)). The completion of the reload commits it closed.
+- A position that its format cannot read fails the copy with `IncompatibleCheckpointError`, and a stored row that does not parse with `CorruptCheckpointError`. A reset repairs both.
+- The destination names the [failure type](#failure-types) of each error of its checkpoints.
 
-| Store                              | Package                                                            |
-| ---------------------------------- | ------------------------------------------------------------------ |
-| `SQLiteCheckpointStore({ path })`  | [elt-sqlite](../destinations/sqlite/README.md#checkpoints)         |
-| `PostgresCheckpointStore({ url })` | [elt-postgresql](../destinations/postgresql/README.md#checkpoints) |
+| Destination            | Where the checkpoints are                                                 |
+| ---------------------- | ------------------------------------------------------------------------- |
+| `SQLiteDestination`    | [its file](../destinations/sqlite/README.md#checkpoints)                  |
+| `PostgresDestination`  | [`_warehouse`](../destinations/postgresql/README.md#checkpoints)          |
+| `SqlServerDestination` | [the warehouse's schema](../destinations/sqlserver/README.md#checkpoints) |
 
 ## Snapshot streams
 
-A source with no change feed can still load incrementally with `diffSnapshot(configuration, records, state, { policy, signal })`. This is a [snapshot differential](https://github.com/JanuaryLabs/zukhruf/tree/main/packages/snapshot-differential#readme) (Labio and Garcia-Molina, VLDB 1996). The recipe [Write a source for an upstream with no change feed](./docs/recipes/write-a-source-for-an-upstream-with-no-change-feed.md) gives a full source that uses it.
+A source with no change feed can still load incrementally with `diffSnapshot(configuration, records, states, { policy, signal })`. This is a [snapshot differential](https://github.com/JanuaryLabs/zukhruf/tree/main/packages/snapshot-differential#readme) (Labio and Garcia-Molina, VLDB 1996). The recipe [Write a source for an upstream with no change feed](./docs/recipes/write-a-source-for-an-upstream-with-no-change-feed.md) gives a full source that uses it.
 
 `SnapshotDifferential` of `@zukhruf/snapshot-differential` compares one scan with the earlier snapshot, and gives the inserts, the updates, the deletions and the new state. It knows nothing of a copy. `diffSnapshot` and `diffGroupedSnapshot` of elt use it, and add what a copy needs (`src/core/snapshot.ts`):
 
@@ -435,24 +427,24 @@ A source with no change feed can still load incrementally with `diffSnapshot(con
 - **The stop.** The diff gives the event loop a turn and checks `signal`, so a cancelled run stops (see **Stop** below).
 
 - The stream declares `sourceDefinedCursor`. It declares `emitsDeletes` when its upstream deletes records. A [forgetting upstream](#forgetting-upstreams) does not declare it.
-- The source gives one complete scan, the earlier state, a deletion policy, and the signal of the run that its `extract` gets:
+- The source gives one complete scan, the map states of its extract, a deletion policy, and the signal of the run that its `extract` gets:
 
 ```ts
 import { ClosedWorld } from '@zukhruf/snapshot-differential';
 
-protected override async *extract(configuration, state, partition, context, signal) {
+protected override async *extract(configuration, state, partition, context, signal, states) {
   // The scan lists every record, so a key it does not list was deleted.
-  yield* diffSnapshot(configuration, this.scan(configuration.stream), state, {
+  yield* diffSnapshot(configuration, this.scan(configuration.stream), states, {
     policy: new ClosedWorld(),
     signal,
   });
 }
 ```
 
-- The state is `{ snapshot: { <JSON of the key values>: <SHA-256 of the record> } }`.
-- Each run emits new or changed records, a `DELETE` for each vanished key that the policy judges deleted, and then the new snapshot as the only `STATE`.
+- The snapshot is the map state `snapshot` of the stream, or of the partition: one value for each key, the SHA-256 of the record under the JSON of the key values. The diff reads it when the extract starts, so a run holds the snapshot of the one stream that it reads.
+- Each run emits new or changed records, a `DELETE` for each vanished key that the policy judges deleted, and then one `STATE`, whose state is `null`. The `STATE` commits only the keys whose value changed, so the position of the checkpoint stays small.
 - Records that did not change make no writes.
-- The first run (state `null`) loads all records and deletes nothing.
+- The first run (an empty snapshot) loads all records and deletes nothing.
 
 The policy is a `DeletionPolicy`. It is a Strategy that gives each vanished key a verdict:
 
@@ -464,21 +456,22 @@ The policy is a `DeletionPolicy`. It is a Strategy that gives each vanished key 
 
 - **Replay:** when the checkpoint save fails after the data committed, the next run compares with the older snapshot. It applies the same upserts and deletions again and gets the same rows.
 - **Failures:** an empty scan deletes all rows. The source must throw on a failed read. It must never yield an empty collection in place of the read. The diff refuses a key that comes two times in one scan, so a source that reads windows that overlap must remove the duplicates first.
-- **Cost:** the source still reads all records on each run. Only the writes of the destination become fewer. The state holds one key and a fingerprint of 43 characters for each row, so it grows with the stream.
+- **Cost:** the source still reads all records on each run. Only the writes of the destination become fewer. The map state holds one key and a fingerprint of 43 characters for each row, so it grows with the stream, and a run that changes one record writes one key.
 - **Stop:** a scan that finds no change yields no message until its state. A scan that never waits for I/O would make all other tasks of the process wait until it ends, also the stop of the host. Thus the diff gives the event loop a turn (`setImmediate`) after each 1,000 items, and checks `signal` at each record or group. A count of items, not a time, sets the turns, so the diff reads no clock. An item diffs in microseconds, so a turn comes in a few milliseconds (5499b8cc). A cancelled run stops in moments. It never ends as a complete scan, which could delete the keys that it did not read. `signal` is required, so no source can leave it out.
 - **Reset:** a reset of the checkpoint makes the next run load all records again, but it forgets which rows exist. Rows that the upstream deleted in that time stay. Reset and clear the target together, or run a full refresh with `overwrite`.
 - **Full refresh:** the source calls `diffSnapshot` in the same way in the two sync modes. In a full refresh, the diff checks the declaration of the stream as an incremental copy does. Then it emits each record of the scan, one at a time, as the scan yields it, and it saves no state. The copy replaces its target, so it compares nothing. The CDK of Airbyte does the same: `Stream.read` selects its checkpoint reader by the sync mode, so the mode stays a concern of the framework and never gets to the code of the stream.
 
 ### Grouped snapshots
 
-Some records come from inputs that the source can fingerprint and not read, such as files whose stat identifies their content. For them, `diffGroupedSnapshot(configuration, groups, snapshot, { policy, signal })` does not read the unchanged inputs:
+Some records come from inputs that the source can fingerprint and not read, such as files whose stat identifies their content. For them, `diffGroupedSnapshot(configuration, groups, snapshot, states, { policy, signal })` does not read the unchanged inputs:
 
 ```ts
-protected override async *extract(configuration, state, partition, context, signal, entries) {
+protected override async *extract(configuration, state, partition, context, signal, states) {
   yield* diffGroupedSnapshot(
     configuration,
     this.files(configuration.stream),
-    await resumeGroupedSnapshot(configuration, entries),
+    await resumeGroupedSnapshot(configuration, states),
+    states,
     { policy: new ClosedWorld(), signal },
   );
 }
@@ -488,9 +481,9 @@ protected override async *extract(configuration, state, partition, context, sign
 - In an incremental copy, a group whose fingerprint is equal to the saved fingerprint of its key keeps its saved rows. The diff does not call its `records()`. The diff reads and compares each other group, and each group whose fingerprint is `null`, record by record.
 - A source that knows that a group did not change can give a kept group, `{ key, kept: true }`, with no fingerprint. The group keeps its saved rows. A kept group that the snapshot does not have fails the diff. A full refresh reads each group, so it refuses a kept group.
 - A source that could not read an input, such as a page that answered 503, can give a failed group, `{ key, failed: true }`. The group keeps its saved rows, so a failure deletes nothing, and a row that another group gives moved out of it. A failed group that the snapshot does not have keeps nothing. A full refresh gives no rows for a failed group: the failure fails the read, so the target keeps its last complete scan.
-- **The snapshot is in the keyed entries** ([ADR 0036](./docs/adr/0036-a-grouped-snapshot-is-kept-in-three-spaces-of-keyed-entries.md)). It has three keyed collections, each in its own space of the stream's [keyed entries](#incremental-copies-and-checkpoints), and of the partition's for a partitioned stream: `diff` has `<group key>: { fingerprint, snapshot }`, with `snapshot` as above; `diff:unknown` has `<key>: { saved, holder? }`, the keys that the policy judged unknown and the keys that wait for the last part of a scan in parts, with the group that held them; `diff:listed` has `<group key>: true`, the groups that the earlier parts of an open scan listed. `resumeGroupedSnapshot(configuration, entries)` reads the three spaces and checks each entry. The snapshot is empty on the first run.
-- **A save writes what changed.** The `STATE` of the diff has `state: null`, and its `entries` put and remove only the entries that changed: each group that the diff read and that changed, a group that a record moved out of, the unknown keys that changed, and the groups that a part lists for the first time in its scan. The part that ends a scan removes every listed group. Thus a part that reads one page writes the entry of that page and its listed entry, not the whole snapshot.
-- **A scan in several calls.** The `STATE` also has `snapshot`, the new snapshot. A source that diffs one scan in several calls of one `extract`, as the web source diffs each page of a crawl, gives it to the next call, and yields `{ type: 'STATE', stream, state, entries }` with a `state` of its own. A source that diffs once yields the messages as they are.
+- **The snapshot is in map states** ([ADR 0038](./docs/adr/0038-a-copys-checkpoint-is-a-partition-of-a-consumer-group-kept-by-the-destination-and-a-commit-writes-the-stage-in-its-transaction.md)). It has three keyed collections, each in its own [map state](#incremental-copies-and-checkpoints) of the stream, and of the partition for a partitioned stream: `diff` has `<group key>: { fingerprint, snapshot }`, with `snapshot` as above; `diff:unknown` has `<key>: { saved, holder? }`, the keys that the policy judged unknown and the keys that wait for the last part of a scan in parts, with the group that held them; `diff:listed` has `<group key>: true`, the groups that the earlier parts of an open scan listed. `resumeGroupedSnapshot(configuration, states)` reads the three map states and checks each value. The snapshot is empty on the first run.
+- **A commit writes what changed.** The `STATE` of the diff has `state: null`, and the diff sets and deletes in the map states only the values that changed: each group that the diff read and that changed, a group that a record moved out of, the unknown keys that changed, and the groups that a part lists for the first time in its scan. The part that ends a scan removes every listed group. Thus a part that reads one page writes the value of that page and its listed value, not the whole snapshot.
+- **A scan in several calls.** The `STATE` also has `snapshot`, the new snapshot. A source that diffs one scan in several calls of one `extract`, as the web source diffs each page of a crawl, gives it to the next call, and yields `{ type: 'STATE', stream, state }` with a `state` of its own. A source that diffs once yields the messages as they are.
 - **Deletions:** the policy judges each key that no group gave in this run, kept or read. With `ClosedWorld`, a vanished input deletes its rows, and a changed input deletes the rows that it does not give now. The groups must still come from a complete list: the source lists each input on each run, and it skips only the read.
 - **Fingerprints:** a fingerprint must change each time that the records of the group can change, also when the parse code of the source changes. A version constant in the fingerprint does this. A fingerprint that misses a change keeps old rows, and no error tells of it.
 - **Moves:** a row that moves to a different group is compared with its earlier fingerprint, wherever it was. Thus it loads only when it changed. The diff refuses a key that comes two times in one run, also from a kept group, and a group key that comes two times in one run.
@@ -498,7 +491,7 @@ protected override async *extract(configuration, state, partition, context, sign
 
 ### Expiring upstreams
 
-Some upstreams keep records only for a time, and then drop them with no deletion. For example, macOS keeps activity for 28 days, and Safari keeps history for the age that the user set. A snapshot diff would delete those rows also. A stream that declares `expiresBy` keeps them. `expiresBy` is the name of a millisecond `date-time` property that is not null. Its source gives each diff a retention from the horizon from which the upstream keeps records: `diffSnapshot(configuration, records, state, { policy: new Retention(horizon), signal })`, and the same for `diffGroupedSnapshot`. A diff of such a stream with no policy fails.
+Some upstreams keep records only for a time, and then drop them with no deletion. For example, macOS keeps activity for 28 days, and Safari keeps history for the age that the user set. A snapshot diff would delete those rows also. A stream that declares `expiresBy` keeps them. `expiresBy` is the name of a millisecond `date-time` property that is not null. Its source gives each diff a retention from the horizon from which the upstream keeps records: `diffSnapshot(configuration, records, states, { policy: new Retention(horizon), signal })`, and the same for `diffGroupedSnapshot`. A diff of such a stream with no policy fails.
 
 - **Expiry:** each snapshot entry also saves the `expiresBy` value of the record (`[fingerprint, expiresBy]`). The policy gets it as `{ key, expiresBy }`. A vanished key with a value before the horizon expired: it leaves the snapshot with no `DELETE`, and its row stays. A vanished key at or after the horizon is deleted. Thus a deletion that the upstream makes in its retention still gets to the destination.
 - **The horizon:** the source sets it on each read from the retention rule of the upstream. It never sets it from the oldest record that it finds, because a "clear all" leaves no old record and would make each deletion an expiry. An earlier horizon misses deletions of the oldest records. A later horizon deletes rows that the upstream only expired. Thus sources set it with a margin inside the retention.
@@ -514,9 +507,9 @@ Some upstreams hold only a part of their records, and they tell which part. For 
 ```ts
 import { Coverage } from '@zukhruf/snapshot-differential';
 
-protected override async *extract(configuration, state, partition, scan, signal) {
+protected override async *extract(configuration, state, partition, scan, signal, states) {
   // A vanished message is deleted only where the app still holds the history.
-  yield* diffSnapshot(configuration, this.scan(configuration.stream), state, {
+  yield* diffSnapshot(configuration, this.scan(configuration.stream), states, {
     policy: new Coverage(({ key }) => scan.holds(key.workspaceId, key.channelId, key.ts)),
     signal,
   });
@@ -537,14 +530,14 @@ Some reads ask for a window, and the next read asks for a part of it again. For 
 ```ts
 // The next read starts at the last settled day.
 yield *
-  diffSnapshot(configuration, rows, state, {
+  diffSnapshot(configuration, rows, states, {
     policy: new ClosedWorld(),
     rereads: (record) => String(record.date) >= nextStart,
     signal,
   });
 ```
 
-- **What stays:** only the records that `rereads` accepts stay in the saved snapshot. This is the lookback window. Thus the state holds no more than what the next read compares. A record that is not in the snapshot cannot vanish from that read, so its row stays and is never deleted.
+- **What stays:** only the records that `rereads` accepts stay in the saved snapshot. This is the lookback window. Thus the snapshot holds no more than what the next read compares. A record that is not in the snapshot cannot vanish from that read, so its row stays and is never deleted.
 - **What is deleted:** a kept record that the next read does not give now. An example is a query that Google stopped to report for a day that the source reads again, or each row of a day that comes back empty.
 - **Who decides:** the source sets where its next read starts, from its own checkpoint. Thus `rereads` and that start come from the same value. When the source keeps fewer records than the next read covers, rows that the read stopped to give stay. When it keeps more, the diff deletes rows that the read did not ask for.
 - **Precedent:** the Search Console source of Airbyte reads only final data, and it says that its ["syncs do not delete rows"](https://github.com/airbytehq/airbyte/blob/4bc984c55bafae1fdf1f09d9dcc62fbea0a98241/docs/integrations/sources/google-search-console.md#L246-L247). Fivetran syncs a rollback window of seven days again and does not find deletes. The [`delete-insert` of dlt](https://github.com/dlt-hub/dlt/blob/5084786a456038fab4b4e05f50492a718430d0a6/docs/website/docs/general-usage/merge-loading.md#L22-L29) with a merge key replaces at the destination each day that a load brings. A day that comes back empty brings no merge key, so it keeps its rows.
@@ -556,7 +549,7 @@ Some upstreams cannot list all records in one run. For example, an API pages slo
 ```ts
 for await (const page of profile.pages(after)) {
   yield *
-    diffSnapshot(configuration, page.posts, state.diff, {
+    diffSnapshot(configuration, page.posts, states, {
       policy: new ClosedWorld(),
       continues: page.hasNext, // more parts follow: delete nothing yet
       signal,
@@ -565,7 +558,7 @@ for await (const page of profile.pages(after)) {
 ```
 
 - **What a reader sees:** a new or changed record loads with the part that lists it. A record that no part of the scan listed is deleted when the part that ends the scan commits. Until then, each row stays.
-- **State:** while a scan is open, the snapshot also keeps the keys that its parts listed (`listed`). A part is a commit: a run that fails keeps the parts before it, and the next run continues after them.
+- **State:** while a scan is open, the map state `snapshot:listed` also keeps the keys that its parts listed. A part is a commit: a run that fails keeps the parts before it, and the next run continues after them.
 - **Lag:** a record that is deleted after a part listed it is deleted when the next scan ends. Two parts can list one key. One part cannot list it two times.
 - **Precedent:** the resumable full refresh of Airbyte keeps its page token only between the attempts of one job, and its truncate refresh keeps each row hidden until the sync ends. Neither lets one scan continue through syncs that succeed. See [ADR 0002 of snapshot-differential](https://github.com/JanuaryLabs/zukhruf/blob/main/packages/snapshot-differential/docs/adr/0002-a-scan-can-be-listed-in-parts.md).
 
@@ -692,8 +685,8 @@ third [ { name: 'fix-git', difficulty: 'hard', committed_in: 2 } ]
 - **The rows of a pass.** Each pass calls `snapshot({ signal })` one time and pulls the rows as the destination asks for them. The rows can be an `Iterable` or an `AsyncIterable`. elt keeps no buffer: a pass that fails reads the rows again from the host. `signal` is the signal of the run, so rows that wait on the host stop with the run.
 - **Deletions.** With `deletions: 'closed-world'`, the host gives every row that it holds, and a row that it stops giving is deleted. The stream then emits deletions. Without it, a row that the host stops giving stays loaded, as in a [forgetting upstream](#forgetting-upstreams). The source has no cleanup option: the sync modes of the copy and `deletions` are the cleanup.
 - **A key that comes two times** in one pass fails the read in both sync modes: `Snapshot tasks returned name a twice in one scan`. Two rows for one key show that the key of the host is wrong ([ADR 0022](./docs/adr/0022-a-stream-s-key-is-an-identity-its-upstream-enforces.md)). A key can have more than one field.
-- **Rows that did not change write nothing.** A full refresh with `overwrite_dedup` replaces rows by difference in each destination, so the third pass keeps `committed_in` 2. An incremental copy with `append_dedup` compares each row with the [snapshot](#snapshot-streams) in its checkpoint, and keeps that snapshot in the checkpoint store of the connection.
-- **Which mode.** `full_refresh` with `overwrite_dedup` needs no checkpoint store and no copy `id`. Use `incremental` with `append_dedup` when the target is so large that a comparison of the whole target at each pass costs more than a snapshot of about 55 bytes for each row. For 5,500 rows, an unchanged pass took 156-270 ms in a full refresh and 105-199 ms in an incremental copy.
+- **Rows that did not change write nothing.** A full refresh with `overwrite_dedup` replaces rows by difference in each destination, so the third pass keeps `committed_in` 2. An incremental copy with `append_dedup` compares each row with the [snapshot](#snapshot-streams) in its checkpoint, and keeps that snapshot in the checkpoint of the copy.
+- **Which mode.** `full_refresh` with `overwrite_dedup` needs no checkpoint and no copy `id`. Use `incremental` with `append_dedup` when the target is so large that a comparison of the whole target at each pass costs more than a snapshot of about 55 bytes for each row. For 5,500 rows, an unchanged pass took 156-270 ms in a full refresh and 105-199 ms in an incremental copy.
 - **`rowVersion`** names a column whose value changes each time the host changes the row, such as a version counter. An incremental copy then compares that value in place of the hash of the row (dlt `row_version_column_name`). **Hazard:** a row whose content changed but whose version did not change keeps its old content. The column must be in `jsonSchema`; the constructor refuses another name with a `TypeError`. A full refresh reads every row and does not use it.
 - **Watch.** `source.changed(stream)` tells a watch that the host's rows of the stream changed; the next check, at most one second later, starts a pass. A host whose rows are in a store that it can watch also gives `changeSignal: { gauge: (clock) => gauge, interval, timeout }`. The watch gets a new gauge for each watch, and `changed()` works beside it with the same interval.
 - **Coverage** of each pass is `{ description, selection: {} }`, with the `description` of the stream. `currentAsOf` is null, unless the stream gives `currentAsOf: () => Promise<Date | null>`. `configErrors` lists the error classes of the host that the user must fix; the failure type of other errors is `system`.
@@ -708,11 +701,7 @@ This example runs two passes over the change log of a host. The second pass give
 import { DatabaseSync } from 'node:sqlite';
 
 import { Connection, Copy, IterableSource, Pipeline } from '@eltjs/elt';
-import {
-  SQLiteCheckpointStore,
-  SQLiteDestination,
-  SQLiteSyncHistory,
-} from '@eltjs/elt-sqlite';
+import { SQLiteDestination, SQLiteSyncHistory } from '@eltjs/elt-sqlite';
 
 // The change log of the host: each change has the version that the host gave
 // it. A real host reads it from its own store.
@@ -758,7 +747,6 @@ const pipeline = new Pipeline({
       name: 'tasks',
       source,
       destination: sqlite,
-      checkpoints: new SQLiteCheckpointStore({ path: './state.sqlite' }),
       steps: [
         new Copy(source.streams.tasks, sqlite.table('tasks'), {
           id: 'tasks',
@@ -826,7 +814,7 @@ protected override async *extract(configuration, state, partition) {
 
 - **New partition:** it gets `null` and starts from the normal start of the source, for example a backfill of the full history. The other partitions resume.
 - **Removed partition:** it leaves the next checkpoint. Its rows stay. When a later read lists it again, it starts from `null`.
-- **Identity:** the list of partitions is not part of the source identity or of the checkpoint binding. Thus a partition that you add or remove never invalidates the checkpoints of the others.
+- **Identity:** the list of partitions is not part of the source identity or of the checkpoint stream. Thus a partition that you add or remove never invalidates the checkpoints of the others: each partition has its own.
 - **Rows:** each record and each `DELETE` key must hold the values of its partition. A row that names a different partition, or no partition, fails that partition. The `partitionKey` fields are members of the `primaryKey` of the stream, so the key of a deduplicating copy always has them.
 - **Failures:** as in Airbyte, a partition that fails does not stop the others in an incremental read. The rows of that partition after its last checkpoint are discarded, and it keeps its saved state. Thus the next run tries it again from there. The other partitions commit and move forward. The copy then reports the failed partitions, and the run fails and names each one. elt never skips a failed partition without a report.
 - **Full refresh:** the partitions are read in the same way, with no state. An overwrite replaces the full target with all listed partitions. A partition that fails in a full refresh stops the read of the stream, because a full refresh commits nothing after a failure.
@@ -934,7 +922,7 @@ new Copy(
 
 ### How a source gives files
 
-- `Source.read()` is the shared template method. A source implements `extract(configuration, state, partition, context, signal, entries)`, and yields metadata, an optional file path, and state.
+- `Source.read()` is the shared template method. A source implements `extract(configuration, state, partition, context, signal, states)`, and yields metadata, an optional file path, and state.
 - `Source.read()` resolves `configuration.fileReads` into parsed text or a `FileContent` before it yields the record. A `FileContent` is valid until the consumer takes the next record.
 - A path must stay readable until the consumer moves past its record. It can be a staged copy that the source removes after, or the original file when a copy would cost too much. Notes and Messages give their original attachment files.
 - The replication refuses a record that still holds a source file path (`Destinations cannot receive source file paths`).
@@ -1003,7 +991,7 @@ For a different storage, extend the exported `FileStorage`:
 
 | Member                       | Gives                                                                                                                        |
 | ---------------------------- | ---------------------------------------------------------------------------------------------------------------------------- |
-| `identity`                   | A stable identity. It is part of the checkpoint binding of the copy.                                                         |
+| `identity`                   | A stable identity. It is part of the checkpoint stream of the copy.                                                          |
 | `reference`                  | A sentence that tells readers what a ref is. Postgres writes it as the comment of the ref column.                            |
 | `save(scope, content)`       | Saves a `FileContent`, and returns a complete, immutable ref. A save again of the same content returns the same ref.         |
 | `flush(scope)`               | Makes the completed saves durable before their rows commit. It is safe to repeat, also for a scope with no saves.            |
@@ -1029,7 +1017,7 @@ Extend `DocumentParser` with `parse(path, signal?): Promise<string | null>`.
 - `identityFor({ name, head })` gives the identity of the format that reads one stored file, or `null` when the parser does not handle it. A composite parser uses it, so that a new audio model does not invalidate the text of other formats. `name` is the file name of the ref, with its extension. `head(length)` reads the first bytes of the file through its storage, and only when the parser calls it. The default gives the identity of the parser and reads no bytes, so `OfficeDocumentParser` reads nothing at a refresh. The type of the argument is `DocumentFile`.
 - `accepts(fileName)` tells a source, before it downloads a file, whether the parser can read a file of that name. It returns `true` by default: the parser then decides from the content, as `MacOSDocumentParser` does for a file with no extension.
 - A parser does not depend on a source or a destination.
-- The identity of the parser is part of the checkpoint binding of the copy. A new identity needs a new copy ID or a reset of the checkpoint.
+- The identity of the parser is part of the checkpoint stream of the copy, so a new identity gives the copy a new checkpoint.
 - Keys and cursors stay metadata fields. A checkpoint is acknowledged only after the rows before it commit.
 - `MacOSDocumentParser` is the parser of the Apple sources. See [source-apple-macos](../sources/apple/macos/README.md#parsing).
 
@@ -1165,7 +1153,7 @@ A pipeline waits and reads the time: a watch waits between its checks, before it
 Before a read, `run()` and `watch()` validate each declaration of each connection:
 
 - The connection names are different, and the copy IDs are different across the pipeline.
-- The copies of each connection: unknown streams, a stream that two copies read, pairs of modes that are not supported, schema declarations that are not valid, and missing keys, cursors, IDs or checkpoint stores.
+- The copies of each connection: unknown streams, a stream that two copies read, pairs of modes that are not supported, schema declarations that are not valid, and missing keys, cursors or IDs.
 - A connection that is not valid stops the full pipeline before it extracts or makes storage. Its [sync history](#sync-history) records a failed attempt for that connection.
 - The validation uses metadata. The run checks storage permissions, existing constraints, target ownership and record values when it executes.
 
@@ -1218,8 +1206,8 @@ The destination contract:
 - `Destination.failureType(error)` gives the [failure type](#failure-types) of each error that the destination raised. Each destination must implement it.
 - Each destination uses `reloadMode` to decide what to do with the target: load into it, make it, evolve a stored target that the stream does not fit now ([shape changes](#shape-changes)), open a reload for an overwrite whose stored target does not fit now, or continue the reload that the last run of the copy left open. A `RESET` of the full stream also opens a reload.
 - Destinations own connections, files and publication. `Copy` and `Pipeline` have no SQL or file system code of a load.
-- `Source.identity` and `Destination.location(target)` give stable checkpoint bindings. The scope of a stored file is the location of the target, the writer of the copy and the file field.
-- The identity of a source names what it reads, its kind and what changes which records exist (`sql-server:<database>`). It never names where its store is. Thus a store that moves to a different Mac or home folder keeps its checkpoints. A host that reads a second store of one kind keeps it apart with its own checkpoint store.
+- `Source.identity` and `Destination.location(target)` give stable checkpoint streams. The scope of a stored file is the location of the target, the writer of the copy and the file field.
+- The identity of a source names what it reads, its kind and what changes which records exist (`sql-server:<database>`). It never names where its store is. Thus a store that moves to a different Mac or home folder keeps its checkpoints. A host that reads a second store of one kind keeps it apart with a connection of its own, whose name is the consumer group of its checkpoints.
 - A custom destination names each stored object by its address in the destination, never by where the destination is.
 
 The locks and commits of each destination are in [elt-sqlite](../destinations/sqlite/README.md#locks-and-commits) and [elt-postgresql](../destinations/postgresql/README.md#locks-and-commits).
@@ -1233,7 +1221,7 @@ Live check on 2026-09-26 (macOS 26.6.2): the Apple exporter ran two times agains
 
 ## Sync history
 
-As the platform of Airbyte keeps the jobs and attempts of each connection apart from each connector, the orchestrator records each pass in a `SyncHistory`, from `elt`. Like a `CheckpointStore`, it belongs to the orchestration. Give it as `Pipeline({ connections, history })`. The SQLite history is in [elt-sqlite](../destinations/sqlite/README.md#sync-history), and the Postgres history is in [elt-postgresql](../destinations/postgresql/README.md#sync-history).
+As the platform of Airbyte keeps the jobs and attempts of each connection apart from each connector, the orchestrator records each pass in a `SyncHistory`, from `elt`. It belongs to the orchestration. Give it as `Pipeline({ connections, history })`. The SQLite history is in [elt-sqlite](../destinations/sqlite/README.md#sync-history), and the Postgres history is in [elt-postgresql](../destinations/postgresql/README.md#sync-history).
 
 The contract:
 
@@ -1250,7 +1238,6 @@ The contract:
 
 ```ts
 import {
-  PostgresCheckpointStore,
   PostgresDestination,
   PostgresSyncHistory,
 } from '@eltjs/elt-postgresql';
@@ -1268,7 +1255,6 @@ const recorded = new Pipeline({
       name: 'apple-notes',
       source: notes,
       destination: warehouse,
-      checkpoints: new PostgresCheckpointStore({ url }),
       steps: [
         new Copy(notes.notes, warehouse.table('notes'), {
           id: 'apple-notes:notes',
@@ -1320,11 +1306,11 @@ Each failure tells whose it is to fix, as the `failure_type` of Airbyte does (`A
 
 - Each `LoadFailure` has a `failureType`. The side that raised the error decides it with `failureType(error): FailureType`.
 - The destination decides for each error that a call into it throws: its `load`, the `prepare` and the dispose of its `Load`, and each call of a `Stage`.
-- The checkpoint store decides for each error that it throws while it opens the checkpoints of a run, and while it reads or saves one of them.
+- The destination also decides for each error of its checkpoints: a claim, a read and a commit.
 - A file storage decides for each error that its `save`, `flush` or `retain` throws. A read of the file content of the source inside a `save` stays the source's.
 - The source decides for each other error: its read, a message that breaks the contract, and a failure that ends a connection before a pass, such as a declaration that is not valid or a change signal that failed.
 - `config` means that the upstream or the destination refused what the user set up or granted, so only the user can fix it. `system` is for each other error.
-- `Destination.failureType`, `CheckpointStore.failureType` and `FileStorage.failureType` are abstract, so each side decides for its own errors. The destinations of this repository say which errors of the destination and of its checkpoint store are `config` in their READMEs.
+- `Destination.failureType` and `FileStorage.failureType` are abstract, so each side decides for its own errors. The destinations of this repository say which of their errors are `config` in their READMEs.
 - A source lists in `configErrors` the error classes that mean `config`. The default `failureType` returns `config` for an instance of a listed class and `system` for each other error. Thus a source that lists nothing calls each failure `system`.
 - The Apple sources list the `*UnavailableError` of their SDKs (the macOS access that the store of the app needs). SQL Server lists its permission and connection errors.
 - A source that decides from more than the class overrides `failureType`. Search Console maps a `401` or `403` from Google.
@@ -1624,18 +1610,18 @@ The `readPassStatus` of a destination reads its sync history and gives a `PassSt
 
 ## Errors
 
-| Error                                       | When                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
-| ------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `PipelineError`, an `AggregateError`        | `run()` rejects with it after each pass ends, when a copy did not load completely. `errors` holds each failure, `results` holds the committed counts and the failures of each copy, and `cause` is the first failure. See [Run and failures](#run-and-failures).                                                                                                                                                                                                                                 |
-| `StreamChangeError`, a `TypeError`          | A failure of a copy, in `PipelineError.errors`: the stream of the copy changed a declaration since its checkpoint was saved. The message names the declarations. Reset the copy to keep its rows, or clear it to drop them. See [Shape changes](#shape-changes).                                                                                                                                                                                                                                 |
-| `TargetOwnedError`, a `TypeError`           | A copy or a clear of a target that a different writer owns. The copy fails and reads nothing, and `pipeline.clear()` rejects. The message names the two writers. Clear the target with the copy that owns it. See [Target ownership](#target-ownership).                                                                                                                                                                                                                                         |
-| `WatchError`, an `AggregateError`           | `watch()` rejects with it when each connection stopped, or the signal aborted, and connections stopped. Each error has the error that stopped its connection as its `cause`. See [Watch for changes](#watch-for-changes).                                                                                                                                                                                                                                                                        |
-| `DerivedDatasetError`                       | `run()` rejects with it when the last refresh of one derived dataset failed, also when copies failed. `dataset` names the dataset, and `cause` is its own error, such as the error of the store. A watch does not reject: it yields a `DatasetFailure`. See [When a derived dataset fails](#when-a-derived-dataset-fails).                                                                                                                                                                       |
-| `EscalatedFailure`                          | `run()` and `watch()` reject with it as itself when a side, such as a document parser, escalated a failure. `cause` is the error of the side. No row, dataset or copy records it as failed. See [When a failure escalates](#when-a-failure-escalates).                                                                                                                                                                                                                                           |
-| `DerivedDatasetsError`, an `AggregateError` | `run()` rejects with it when the last refresh of more than one derived dataset failed. `errors` holds the `DerivedDatasetError` of each, in the order of the list.                                                                                                                                                                                                                                                                                                                               |
-| `StoredFileMissingError`                    | `open(ref)` or `head(ref, length)` of a file storage, for a ref that the storage does not hold. `DocumentText` makes it a rule failure of its row. The message tells you to reload the copy that stored the file. See [Files in the database](#files-in-the-database).                                                                                                                                                                                                                           |
-| `SuppressedError`                           | `run()` or `watch()` rejects with it when the sync history cannot record a failure. Its `error` is the error of the history, and its `suppressed` is the failure. See [Run and failures](#run-and-failures).                                                                                                                                                                                                                                                                                     |
-| `TypeError`                                 | A declaration that is not valid, found before a read: connection names or copy IDs that repeat, a stream that a connection copies two times, pairs of modes that are not supported, missing keys, cursors, IDs or checkpoint stores, or a derived dataset name that repeats. Also a copy whose checkpoint binding changed, and a message that breaks the contract of its stream, such as a `StreamStatus` from `extract` or a deletion that the copy refuses: these fail the copy or the stream. |
+| Error                                       | When                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
+| ------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `PipelineError`, an `AggregateError`        | `run()` rejects with it after each pass ends, when a copy did not load completely. `errors` holds each failure, `results` holds the committed counts and the failures of each copy, and `cause` is the first failure. See [Run and failures](#run-and-failures).                                                                                                                                                                                                                                      |
+| `StreamChangeError`, a `TypeError`          | A failure of a copy, in `PipelineError.errors`: the stream of the copy changed a declaration since its checkpoint was saved. The message names the declarations. Reset the copy to keep its rows, or clear it to drop them. See [Shape changes](#shape-changes).                                                                                                                                                                                                                                      |
+| `TargetOwnedError`, a `TypeError`           | A copy or a clear of a target that a different writer owns. The copy fails and reads nothing, and `pipeline.clear()` rejects. The message names the two writers. Clear the target with the copy that owns it. See [Target ownership](#target-ownership).                                                                                                                                                                                                                                              |
+| `WatchError`, an `AggregateError`           | `watch()` rejects with it when each connection stopped, or the signal aborted, and connections stopped. Each error has the error that stopped its connection as its `cause`. See [Watch for changes](#watch-for-changes).                                                                                                                                                                                                                                                                             |
+| `DerivedDatasetError`                       | `run()` rejects with it when the last refresh of one derived dataset failed, also when copies failed. `dataset` names the dataset, and `cause` is its own error, such as the error of the store. A watch does not reject: it yields a `DatasetFailure`. See [When a derived dataset fails](#when-a-derived-dataset-fails).                                                                                                                                                                            |
+| `EscalatedFailure`                          | `run()` and `watch()` reject with it as itself when a side, such as a document parser, escalated a failure. `cause` is the error of the side. No row, dataset or copy records it as failed. See [When a failure escalates](#when-a-failure-escalates).                                                                                                                                                                                                                                                |
+| `DerivedDatasetsError`, an `AggregateError` | `run()` rejects with it when the last refresh of more than one derived dataset failed. `errors` holds the `DerivedDatasetError` of each, in the order of the list.                                                                                                                                                                                                                                                                                                                                    |
+| `StoredFileMissingError`                    | `open(ref)` or `head(ref, length)` of a file storage, for a ref that the storage does not hold. `DocumentText` makes it a rule failure of its row. The message tells you to reload the copy that stored the file. See [Files in the database](#files-in-the-database).                                                                                                                                                                                                                                |
+| `SuppressedError`                           | `run()` or `watch()` rejects with it when the sync history cannot record a failure. Its `error` is the error of the history, and its `suppressed` is the failure. See [Run and failures](#run-and-failures).                                                                                                                                                                                                                                                                                          |
+| `TypeError`                                 | A declaration that is not valid, found before a read: connection names or copy IDs that repeat, a stream that a connection copies two times, pairs of modes that are not supported, missing keys, cursors or IDs, or a derived dataset name that repeats. Also a copy whose stream changed a declaration (`StreamChangeError`), and a message that breaks the contract of its stream, such as a `StreamStatus` from `extract` or a deletion that the copy refuses: these fail the copy or the stream. |
 
 ## What the package does not do
 
@@ -1720,7 +1706,6 @@ class Connection<Target extends DestinationTarget> {
     source: Source;
     destination: Destination<Target>;
     steps: readonly Copy<NoInfer<Target>>[];
-    checkpoints?: CheckpointStore;
   });
   validate(): void;
 }
@@ -1944,14 +1929,14 @@ function isCalendarDate(value: unknown): value is string;
 function diffSnapshot<Data extends Record<string, unknown>>(
   configuration: CopyConfiguration,
   records: AsyncIterable<Data> | Iterable<Data>,
-  state: unknown,
+  states: PartitionStates,
   options: SnapshotDiffOptions & {
     readonly rereads?: (record: Data) => boolean;
   },
 ): AsyncGenerator<RecordMessage | DeleteMessage | StateMessage>;
 function resumeGroupedSnapshot(
   configuration: CopyConfiguration,
-  entries: SavedEntries,
+  states: PartitionStates,
 ): Promise<GroupedSnapshot>; // GroupedSnapshot of @zukhruf/snapshot-differential
 function diffGroupedSnapshot<Data extends Record<string, unknown>>(
   configuration: CopyConfiguration,
@@ -1959,10 +1944,11 @@ function diffGroupedSnapshot<Data extends Record<string, unknown>>(
     | AsyncIterable<SnapshotGroup<Data> | KeptGroup | FailedGroup>
     | Iterable<SnapshotGroup<Data> | KeptGroup | FailedGroup>,
   snapshot: GroupedSnapshot,
+  states: PartitionStates,
   options: SnapshotDiffOptions,
 ): AsyncGenerator<RecordMessage | DeleteMessage | GroupedSnapshotState>;
-// GroupedSnapshotState: a StateMessage with state null, the entries that
-// changed, and snapshot, the new GroupedSnapshot.
+// GroupedSnapshotState: a StateMessage with state null and snapshot, the new
+// GroupedSnapshot; the changes of each STATE are in the map states.
 type SnapshotDiffOptions = {
   readonly policy?: DeletionPolicy; // of @zukhruf/snapshot-differential
   readonly continues?: boolean;
@@ -2083,42 +2069,18 @@ abstract class Writer {
 class TargetOwnedError extends TypeError {}
 class StreamChangeError extends TypeError {}
 
-// Checkpoints and the sync history
-abstract class CheckpointStore {
-  run<T>(
-    bindings: ReadonlyMap<string, CheckpointBinding>,
-    work: (run: CheckpointRun) => Promise<T>,
-  ): Promise<T>;
-  reset(id: string): Promise<void>;
-  clear(id: string, drop: () => Promise<void>): Promise<void>;
-  abstract failureType(error: unknown): FailureType;
-  protected abstract session<T>(
-    ids: readonly string[],
-    work: (session: CheckpointSession) => Promise<T>,
-  ): Promise<T>;
-}
-type CheckpointBinding = { readonly copy: object; readonly shape: object };
-type CheckpointRun = {
-  state(id: string): Promise<unknown>;
-  reloading(id: string): boolean;
-  save(id: string, state: string, reloading: boolean): Promise<void>;
-  reloaded(id: string): Promise<void>;
-};
-type CheckpointSession = {
-  read(id: string): Promise<StoredCheckpoint | undefined>;
-  state(id: string): Promise<string | undefined>;
-  save(
-    id: string,
-    checkpoint: StoredCheckpoint & { readonly state: string },
-  ): Promise<void>;
-  reloaded(id: string): Promise<void>;
-  remove(id: string): Promise<void>;
-};
-type StoredCheckpoint = {
-  readonly binding: string;
+// Checkpoints (ConsumerGroup, CheckpointStore and Format are of
+// @zukhruf/checkpoint)
+type CopyPosition = {
+  readonly state: Json;
   readonly reloading: boolean;
+  readonly declarations: Json;
 };
+type PartitionStates = Pick<PartitionContext<unknown, unknown>, 'state'>;
+function lossless(value: unknown): value is Json;
+function wellFormed(value: unknown, path: string): void;
 
+// The sync history
 abstract class SyncHistory<Target extends DestinationTarget> {
   validate(connection: Connection<Target>): void;
   abstract install(
@@ -2463,9 +2425,10 @@ One use case each, with a full program that you can run:
 - [ADR 0032](./docs/adr/0032-a-deletion-older-than-the-stored-row-deletes-nothing.md): a deletion older than the stored row deletes nothing.
 - [ADR 0033](./docs/adr/0033-a-host-loads-the-rows-it-holds-through-an-iterable-source.md): a host loads the rows that it holds through an `IterableSource`.
 - [ADR 0034](./docs/adr/0034-a-composite-dataset-refreshes-its-members-in-order-as-one-dataset.md): a composite dataset refreshes its members in order as one dataset.
-- [ADR 0035](./docs/adr/0035-a-checkpoint-keeps-keyed-entries-beside-its-state.md): a checkpoint keeps keyed entries beside its state.
-- [ADR 0036](./docs/adr/0036-a-grouped-snapshot-is-kept-in-three-spaces-of-keyed-entries.md): a grouped snapshot is kept in three spaces of keyed entries.
+- [ADR 0035](./docs/adr/0035-a-checkpoint-keeps-keyed-entries-beside-its-state.md): a checkpoint keeps keyed entries beside its state (superseded by ADR 0038).
+- [ADR 0036](./docs/adr/0036-a-grouped-snapshot-is-kept-in-three-spaces-of-keyed-entries.md): a grouped snapshot is kept in three spaces of keyed entries (superseded by ADR 0038).
 - [ADR 0037](./docs/adr/0037-an-escalated-failure-passes-every-bulkhead-and-the-run-or-the-watch-rejects-with-it.md): an escalated failure passes every bulkhead, and the run or the watch rejects with it.
+- [ADR 0038](./docs/adr/0038-a-copys-checkpoint-is-a-partition-of-a-consumer-group-kept-by-the-destination-and-a-commit-writes-the-stage-in-its-transaction.md): a copy's checkpoint is a partition of a consumer group, kept by the destination, and a commit writes the stage in its transaction.
 
 ## Development
 
@@ -2507,7 +2470,6 @@ src/core/
 src/storage/
   local-files.ts        LocalFiles
 src/state/
-  checkpoint-store.ts   CheckpointStore: the checkpoint protocol
   sync-history.ts       SyncHistory and its helpers
   sync-history-relations.ts  the descriptions of the history views
   pass-status.ts        PassStatus, combinedPass and the rows that give them: the latest pass that a history records

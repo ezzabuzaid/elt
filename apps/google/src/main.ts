@@ -3,7 +3,6 @@ import { join } from 'node:path';
 
 import { Connection, Copy, Pipeline } from '@eltjs/elt';
 import {
-  PostgresCheckpointStore,
   PostgresDestination,
   PostgresSyncHistory,
 } from '@eltjs/elt-postgresql';
@@ -66,7 +65,6 @@ await new Pipeline({
       name: 'google-search-console',
       source,
       destination,
-      checkpoints: new PostgresCheckpointStore({ url: warehouseUrl }),
       steps: streams.map(
         (stream) =>
           new Copy(
@@ -86,7 +84,6 @@ await new Pipeline({
       name: 'google-health',
       source: health,
       destination,
-      checkpoints: new PostgresCheckpointStore({ url: warehouseUrl }),
       steps: healthStreams.map(
         (stream) =>
           new Copy(

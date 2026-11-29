@@ -25,7 +25,6 @@ import {
   Pipeline,
 } from '@eltjs/elt';
 import {
-  SqlServerCheckpointStore,
   SqlServerDestination,
   type SqlServerLogin,
   SqlServerSetupError,
@@ -189,7 +188,6 @@ function tasksPipeline({
         name: 'tasks',
         source,
         destination,
-        checkpoints: new SqlServerCheckpointStore({ login }),
         steps: [
           new Copy(source.streams.tasks, target, {
             syncMode: 'full_refresh',

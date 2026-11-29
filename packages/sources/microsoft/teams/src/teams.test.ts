@@ -24,11 +24,7 @@ import {
   type Stream,
   type Target,
 } from '@eltjs/elt';
-import {
-  SQLiteCheckpointStore,
-  SQLiteDestination,
-  SQLiteSyncHistory,
-} from '@eltjs/elt-sqlite';
+import { SQLiteDestination, SQLiteSyncHistory } from '@eltjs/elt-sqlite';
 import {
   StoreUnavailableError,
   TeamsFormatError,
@@ -1048,9 +1044,6 @@ async function pipeline(
         name: 'test',
         source,
         destination,
-        checkpoints: new SQLiteCheckpointStore({
-          path: join(directory, 'state.sqlite'),
-        }),
         steps: streams.map(
           (stream: Stream) =>
             new Copy(stream, destination.table(stream.name), {

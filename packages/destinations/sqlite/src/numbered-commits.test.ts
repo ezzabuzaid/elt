@@ -24,7 +24,6 @@ import {
 } from '@eltjs/elt';
 
 import {
-  SQLiteCheckpointStore,
   SQLiteDestination,
   SQLiteSyncHistory,
   type SQLiteTable,
@@ -184,9 +183,6 @@ async function interleaved(directory: string) {
   const destination = new SQLiteDestination({
     path: join(directory, 'data.sqlite'),
   });
-  const checkpoints = new SQLiteCheckpointStore({
-    path: join(directory, 'state.sqlite'),
-  });
   const a = notes('a');
   const b = notes('b');
   const wait = latch();
@@ -195,7 +191,6 @@ async function interleaved(directory: string) {
       name: stream.name,
       source: new Scripted([stream], { [stream.name]: steps }),
       destination,
-      checkpoints,
       steps: [incremental(stream, destination)],
     });
   const first = run(
@@ -244,9 +239,6 @@ test('a pass that waits after its first commit shows no position of its load unt
   const destination = new SQLiteDestination({
     path: join(scratch.path, 'data.sqlite'),
   });
-  const checkpoints = new SQLiteCheckpointStore({
-    path: join(scratch.path, 'state.sqlite'),
-  });
   const stream = notes('notes');
   const wait = latch();
   const connection = (steps: readonly Step[]) =>
@@ -254,7 +246,6 @@ test('a pass that waits after its first commit shows no position of its load unt
       name: 'notes',
       source: new Scripted([stream], { notes: steps }),
       destination,
-      checkpoints,
       steps: [incremental(stream, destination)],
     });
   await run(connection([note('notes', 'n1'), checkpoint('notes', 1)]));
@@ -291,7 +282,7 @@ test('a load that a killed process left open hides every later position, until t
   // reads.
   const pass = `
     import { Catalog, Connection, Copy, Gauge, Pipeline, Source, Stream } from '@eltjs/elt';
-    import { SQLiteCheckpointStore, SQLiteDestination, SQLiteSyncHistory } from ${JSON.stringify(pathToFileURL(join(import.meta.dirname, 'index.ts')).href)};
+    import { SQLiteDestination, SQLiteSyncHistory } from ${JSON.stringify(pathToFileURL(join(import.meta.dirname, 'index.ts')).href)};
     class Hanging extends Source {
       identity = 'scripted';
       notes = new Stream({
@@ -317,7 +308,6 @@ test('a load that a killed process left open hides every later position, until t
     const destination = new SQLiteDestination({ path: process.env.DATABASE });
     await new Pipeline({ clock: globalThis,
       connections: [new Connection({ name: 'notes', source, destination,
-        checkpoints: new SQLiteCheckpointStore({ path: process.env.STATE }),
         steps: [new Copy(source.notes, destination.table('notes'), { id: 'notes', syncMode: 'incremental', destinationSyncMode: 'append_dedup', cursorField: 'version' })] })],
       history: new SQLiteSyncHistory(),
     }).run();
@@ -344,7 +334,6 @@ test('a load that a killed process left open hides every later position, until t
         notes: [note('notes', 'n2'), checkpoint('notes', 2)],
       }),
       destination,
-      checkpoints: new SQLiteCheckpointStore({ path: state }),
       steps: [incremental(stream, destination)],
     }),
   );
@@ -503,9 +492,6 @@ test('each row of an append, an overwrite, a deduplicated copy and a reset parti
   const destination = new SQLiteDestination({
     path: join(scratch.path, 'data.sqlite'),
   });
-  const checkpoints = new SQLiteCheckpointStore({
-    path: join(scratch.path, 'state.sqlite'),
-  });
   const appended = notes('appended');
   const replaced = notes('replaced');
   const deduplicated = notes('deduplicated');
@@ -539,7 +525,6 @@ test('each row of an append, an overwrite, a deduplicated copy and a reset parti
           { owner: 'bob' },
         ]),
         destination,
-        checkpoints,
         steps: [
           new Copy(appended, destination.table('appended'), {
             syncMode: 'full_refresh',
@@ -624,9 +609,6 @@ test('a deduplicated update moves the row to the commit that made it, and a row 
         ],
       }),
       destination,
-      checkpoints: new SQLiteCheckpointStore({
-        path: join(scratch.path, 'state.sqlite'),
-      }),
       steps: [incremental(stream, destination)],
     }),
   );
@@ -646,9 +628,6 @@ test("a reload's rows name the commit that swapped them in, not the commits that
   const destination = new SQLiteDestination({
     path: join(scratch.path, 'data.sqlite'),
   });
-  const checkpoints = new SQLiteCheckpointStore({
-    path: join(scratch.path, 'state.sqlite'),
-  });
   const stream = notes('notes');
   const pass = (steps: readonly Step[]) =>
     run(
@@ -656,7 +635,6 @@ test("a reload's rows name the commit that swapped them in, not the commits that
         name: 'notes',
         source: new Scripted([stream], { notes: steps }),
         destination,
-        checkpoints,
         steps: [incremental(stream, destination)],
       }),
     );

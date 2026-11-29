@@ -6,11 +6,7 @@ An ELT source for the calendars on this Mac: accounts, calendars, event occurren
 import { fileURLToPath } from 'node:url';
 
 import { Connection, Copy, Pipeline } from '@eltjs/elt';
-import {
-  SQLiteCheckpointStore,
-  SQLiteDestination,
-  SQLiteSyncHistory,
-} from '@eltjs/elt-sqlite';
+import { SQLiteDestination, SQLiteSyncHistory } from '@eltjs/elt-sqlite';
 import { CalendarStore } from '@eltjs/sdk-apple-eventkit';
 import { AppleCalendarSource } from '@eltjs/source-apple-calendar/apple-calendar-source';
 
@@ -33,9 +29,6 @@ await new Pipeline({
       name: 'apple-calendar',
       source,
       destination,
-      checkpoints: new SQLiteCheckpointStore({
-        path: './calendar-state.sqlite',
-      }),
       steps: [source.calendars, source.events, source.attendees].map(
         (stream) =>
           new Copy(stream, destination.table(stream.name), {

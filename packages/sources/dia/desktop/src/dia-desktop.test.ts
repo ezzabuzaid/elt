@@ -26,11 +26,7 @@ import {
   PipelineError,
   type Target,
 } from '@eltjs/elt';
-import {
-  SQLiteCheckpointStore,
-  SQLiteDestination,
-  SQLiteSyncHistory,
-} from '@eltjs/elt-sqlite';
+import { SQLiteDestination, SQLiteSyncHistory } from '@eltjs/elt-sqlite';
 import {
   DiaArchiveFormatError,
   StoreUnavailableError,
@@ -125,9 +121,6 @@ async function pipeline(
         name: 'test',
         source,
         destination,
-        checkpoints: new SQLiteCheckpointStore({
-          path: join(directory, 'state.sqlite'),
-        }),
         steps: streams.map(
           (stream) =>
             new Copy(stream, destination.table(stream.name), {

@@ -26,24 +26,8 @@ export function readLane(stream: string, value: unknown): LaneState {
   return { after: value.after, head: value.head, ended: value.ended };
 }
 
-// The state a scanned stream saves: where each list's scan stands, and the
-// snapshot of what the scan listed so far.
-export function readScan(
-  stream: string,
-  state: unknown,
-): {
-  lanes: Record<string, unknown>;
-  diff: unknown;
-  extra: Record<string, unknown>;
-} {
-  if (state === null) return { lanes: {}, diff: null, extra: {} };
-  if (!isPlainObject(state) || !('diff' in state)) throw foreign(stream);
-  const { diff, ...rest } = state;
-  return { ...readLanes(stream, rest), diff };
-}
-
-// The state of a scanned stream whose snapshot is in its entries: where each
-// list's scan stands.
+// The state of a scanned stream, whose snapshot is in its map states: where
+// each list's scan stands.
 export function readLanes(
   stream: string,
   state: unknown,

@@ -5,6 +5,7 @@ import {
   type ChangeSignal,
   type CopyConfiguration,
   type ExtractionCoverage,
+  type PartitionStates,
   Source,
   type SourceMessage,
   type Stream,
@@ -101,17 +102,18 @@ export class AppleWalletSource extends Source<WalletScan> {
 
   protected override async *extract(
     configuration: CopyConfiguration,
-    state: unknown,
+    _state: unknown,
     _partition: null,
     scan: WalletScan,
     signal: AbortSignal | undefined,
+    states: PartitionStates,
   ): AsyncGenerator<SourceMessage> {
     const { stream } = configuration;
     const reader = readersByName.get(stream.name);
     if (reader === undefined)
       throw new TypeError(`Wallet has no stream ${stream.name}`);
     const records = reader.read(scan);
-    const messages = diffSnapshot(configuration, records, state, {
+    const messages = diffSnapshot(configuration, records, states, {
       policy: new ClosedWorld(),
       signal,
     });

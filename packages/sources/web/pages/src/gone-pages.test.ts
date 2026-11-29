@@ -8,11 +8,7 @@ import { Sqlite } from '@zukhruf/testing/sqlite';
 import type { Response } from 'got';
 
 import { Connection, Copy, Pipeline, PipelineError } from '@eltjs/elt';
-import {
-  SQLiteCheckpointStore,
-  SQLiteDestination,
-  SQLiteSyncHistory,
-} from '@eltjs/elt-sqlite';
+import { SQLiteDestination, SQLiteSyncHistory } from '@eltjs/elt-sqlite';
 import {
   AlwaysRevisit,
   FixedRevisit,
@@ -118,7 +114,6 @@ async function runs(
             name: 'web',
             source: web,
             destination,
-            checkpoints: new SQLiteCheckpointStore({ path: checkpoints.path }),
             steps: (await web.discover()).streams.map(
               (stream) =>
                 new Copy(stream, destination.table(stream.name), {

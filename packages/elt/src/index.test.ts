@@ -7,14 +7,24 @@ import { pathToFileURL } from 'node:url';
 import { promisify } from 'node:util';
 
 import { type Check, Gauge, Latch, untilAborted } from '@zukhruf/async';
+import {
+  CheckpointFencedError,
+  type CheckpointKey,
+  type CheckpointStore,
+  type CheckpointSummary,
+  ConsumerGroup,
+  MemoryCheckpointStore,
+  type StateChanges,
+  type StoredCheckpoint,
+  type StoredValue,
+} from '@zukhruf/checkpoint';
+import type { FencingToken } from '@zukhruf/fencing';
 import { test } from '@zukhruf/parameterized-test';
 import { waitFor } from '@zukhruf/testing/async';
 
 import {
   Catalog,
   type ChangeSignal,
-  type CheckpointSession,
-  CheckpointStore,
   Connection,
   Copy,
   CopyConfiguration,
@@ -39,11 +49,11 @@ import {
   type ReadMessage,
   type RecordedPass,
   type RefreshTrigger,
+  type ResumedPartition,
   Source,
   type SourceMessage,
   type SourceReadOptions,
   type Stage,
-  type StoredCheckpoint,
   Stream,
   StreamStatus,
   SyncHistory,
@@ -63,8 +73,36 @@ import {
   validateRecords,
 } from './index.ts';
 
-// The saved entries of a read that resumes from no checkpoint.
-const noEntries: SourceReadOptions['entries'] = async () => new Map();
+// What a read resumes, by stream: each stream is not partitioned, and its
+// extract resumes from its state here, with the map states of a claim that
+// no run commits.
+async function resumed(
+  states: Readonly<Record<string, unknown>>,
+): Promise<ReadonlyMap<string, readonly ResumedPartition[]>> {
+  const group = new ConsumerGroup('test', new MemoryCheckpointStore());
+  return new Map(
+    await Promise.all(
+      Object.entries(states).map(
+        async ([stream, state]): Promise<
+          [string, readonly ResumedPartition[]]
+        > => [
+          stream,
+          [
+            {
+              scope: '0',
+              partition: null,
+              state,
+              states: await group.claim(
+                { stream, partition: '0' },
+                { version: 1, encode: () => null, decode: () => null },
+              ),
+            },
+          ],
+        ],
+      ),
+    ),
+  );
+}
 
 // A source whose upstream is current whenever it is read.
 abstract class LiveSource<
@@ -747,7 +785,7 @@ class RecordingWriter extends Writer {
     this.refusal = refusal;
   }
 
-  async open(): Promise<Stage> {
+  async open(): Promise<Stage<never>> {
     const { log, refusal } = this;
     log.push('open');
     return {
@@ -764,9 +802,12 @@ class RecordingWriter extends Writer {
             : 'delete',
         );
       },
-      commit: async () => {
+      // The rows commit before the checkpoint, as a store elsewhere than
+      // the destination's database takes no write.
+      commit: async (checkpoint) => {
         log.push('commit');
         if (refusal !== undefined) throw refusal;
+        await checkpoint?.(undefined);
       },
       discard: async () => {
         log.push('discard');
@@ -782,12 +823,93 @@ class RecordingWriter extends Writer {
   }
 }
 
-class DrainingDestination extends Destination<NamedTarget> {
+// The memory store of @zukhruf/checkpoint, keeping the checkpoints of the
+// copies that DrainingDestination loads. It logs each commit's state as
+// "save <state>", keeps the last committed state of each copy's partition as
+// JSON in saved, by the copy's id (and the partition after it, for a
+// partitioned stream), refuses each commit of a copy in refusing, and each
+// claim once claims refuses.
+class RecordingCheckpoints implements CheckpointStore<never> {
+  readonly #store = new MemoryCheckpointStore();
+  readonly log: string[];
+  readonly saved = new Map<string, string>();
+  readonly refusing = new Map<string, Error>();
+  claims: Error | undefined = undefined;
+
+  constructor(log: string[]) {
+    this.log = log;
+  }
+
+  async claim(key: CheckpointKey): Promise<FencingToken> {
+    if (this.claims !== undefined) throw this.claims;
+    return this.#store.claim(key);
+  }
+
+  read(key: CheckpointKey): Promise<StoredCheckpoint | undefined> {
+    return this.#store.read(key);
+  }
+
+  get(
+    key: CheckpointKey,
+    state: string,
+    keys: readonly string[],
+  ): Promise<ReadonlyMap<string, StoredValue>> {
+    return this.#store.get(key, state, keys);
+  }
+
+  scan(
+    key: CheckpointKey,
+    state: string,
+  ): AsyncIterable<readonly [string, StoredValue]> {
+    return this.#store.scan(key, state);
+  }
+
+  async commit(
+    key: CheckpointKey,
+    epoch: FencingToken,
+    checkpoint: StoredCheckpoint,
+    changes: StateChanges,
+  ): Promise<void> {
+    const copy = String(Reflect.get(Object(JSON.parse(key.stream)), 'copy'));
+    const refusal = this.refusing.get(copy);
+    if (refusal !== undefined) throw refusal;
+    await this.#store.commit(key, epoch, checkpoint, changes);
+    const state = JSON.stringify(Reflect.get(Object(checkpoint.json), 'state'));
+    this.log.push(`save ${state}`);
+    this.saved.set(
+      key.partition === '0' ? copy : `${copy} ${key.partition}`,
+      state,
+    );
+  }
+
+  list(
+    consumerGroup: string,
+    options?: { readonly stream?: string },
+  ): AsyncIterable<CheckpointSummary> {
+    return this.#store.list(consumerGroup, options);
+  }
+
+  async reset(
+    consumerGroup: string,
+    target: { readonly stream: string; readonly partition?: string },
+  ): Promise<void> {
+    await this.#store.reset(consumerGroup, target);
+    for (const key of this.saved.keys())
+      if (
+        key.split(' ')[0] ===
+        Reflect.get(Object(JSON.parse(target.stream)), 'copy')
+      )
+        this.saved.delete(key);
+  }
+}
+
+class DrainingDestination extends Destination<NamedTarget, never> {
   readonly supportedDestinationSyncModes = Object.freeze([
     'overwrite',
     'append',
   ] as const);
   readonly log: string[] = [];
+  readonly store = new RecordingCheckpoints(this.log);
   // Targets whose stage commit throws the mapped error.
   readonly refusing = new Map<string, Error>();
 
@@ -807,12 +929,17 @@ class DrainingDestination extends Destination<NamedTarget> {
     );
   }
 
-  override async load(): Promise<Load<NamedTarget>> {
+  override async load(): Promise<Load<NamedTarget, never>> {
     return {
+      checkpoints: this.store,
       prepare: (configuration, target) =>
         this.createWriter(configuration, target).open(),
       [Symbol.asyncDispose]: async () => {},
     };
+  }
+
+  override async checkpoints() {
+    return { store: this.store, [Symbol.asyncDispose]: async () => {} };
   }
 
   override failureType(): FailureType {
@@ -894,8 +1021,8 @@ test('closing a read releases every active extract before its shared context', a
     [source.left, source.right].map(
       (stream) => new Copy(stream, new NamedTarget(stream.name)).configuration,
     ),
-    new Map(),
-    { clock: globalThis, entries: noEntries },
+    await resumed({ left: null, right: null }),
+    { clock: globalThis },
   );
 
   try {
@@ -911,7 +1038,6 @@ test('closing a read releases every active extract before its shared context', a
 });
 
 test('a stream that fails outside its extract ends the read, also while another stream of the read waits for it', async (t) => {
-  const unreadable = new Error('the saved state of left is unreadable');
   // right waits for what left would give it, as a routes stream waits for
   // its web stream, and stops only once its signal aborts.
   class WaitingSource extends ContextSource {
@@ -933,13 +1059,9 @@ test('a stream that fails outside its extract ends the read, also while another 
     [source.left, source.right].map(
       (stream) => new Copy(stream, new NamedTarget(stream.name)).configuration,
     ),
-    {
-      get: async (stream: string) => {
-        if (stream === 'left') throw unreadable;
-        return null;
-      },
-    },
-    { clock: globalThis, entries: noEntries },
+    // Nothing tells what left resumes.
+    await resumed({ right: null }),
+    { clock: globalThis },
   );
 
   const outcome = await untilAborted(
@@ -950,7 +1072,11 @@ test('a stream that fails outside its extract ends the read, also while another 
     t.signal,
   );
 
-  assert.equal(outcome, unreadable);
+  assert.ok(outcome instanceof TypeError, String(outcome));
+  assert.equal(
+    outcome.message,
+    'A read of left needs what its extracts resume',
+  );
 });
 
 test("a source's open reads the read's saved states, so a context can depend on a stream's checkpoint", async () => {
@@ -970,8 +1096,8 @@ test("a source's open reads the read's saved states, so a context can depend on 
     [source.left].map(
       (stream) => new Copy(stream, new NamedTarget(stream.name)).configuration,
     ),
-    new Map([['right', { offset: 7 }]]),
-    { clock: globalThis, entries: noEntries },
+    await resumed({ left: null, right: { offset: 7 } }),
+    { clock: globalThis },
   );
 
   for await (const message of read) void message;
@@ -1009,50 +1135,6 @@ test('a failed copy does not stop later copies, and the run reports it at the en
   ]);
   assert.deepEqual(source.closed, [1]);
 });
-
-class MemoryCheckpoints extends CheckpointStore {
-  readonly saved = new Map<
-    string,
-    StoredCheckpoint & { readonly state: string }
-  >();
-  // Ids whose save throws the mapped error.
-  readonly refusing = new Map<string, Error>();
-  readonly log: string[];
-
-  constructor(log: string[]) {
-    super();
-    this.log = log;
-  }
-
-  protected override async session<T>(
-    _ids: readonly string[],
-    work: (session: CheckpointSession) => Promise<T>,
-  ): Promise<T> {
-    return work({
-      read: async (id) => this.saved.get(id),
-      state: async (id) => this.saved.get(id)?.state,
-      entries: async () => [],
-      save: async (id, checkpoint) => {
-        const refusal = this.refusing.get(id);
-        if (refusal !== undefined) throw refusal;
-        this.log.push(`save ${checkpoint.state}`);
-        this.saved.set(id, checkpoint);
-      },
-      reloaded: async (id) => {
-        const saved = this.saved.get(id);
-        if (saved !== undefined)
-          this.saved.set(id, { ...saved, reloading: false });
-      },
-      remove: async (id) => {
-        this.saved.delete(id);
-      },
-    });
-  }
-
-  override failureType(): FailureType {
-    return 'system';
-  }
-}
 
 // Reads one record per site, then a checkpoint naming the run; sites listed
 // in down fail after emitting their record.
@@ -1110,7 +1192,7 @@ class Sites extends LiveSource {
 test('each checkpoint commits its partition, and a failing partition keeps its last checkpoint while the others load', async () => {
   const source = new Sites();
   const destination = new DrainingDestination();
-  const checkpoints = new MemoryCheckpoints(destination.log);
+  const checkpoints = destination.store;
   const pipeline = new Pipeline({
     clock: globalThis,
     history: new MemoryHistory(),
@@ -1119,7 +1201,6 @@ test('each checkpoint commits its partition, and a failing partition keeps its l
         name: 'test',
         source,
         destination,
-        checkpoints,
         steps: [
           new Copy(source.pages, new NamedTarget('pages'), {
             id: 'pages',
@@ -1145,18 +1226,16 @@ test('each checkpoint commits its partition, and a failing partition keeps its l
     result?.failures.map(({ partition }) => partition),
     [{ site: 'b' }],
   );
-  const a = { partition: { site: 'a' }, state: { run: 1 } };
-  const c = { partition: { site: 'c' }, state: { run: 1 } };
   assert.deepEqual(destination.log, [
     'open',
     'apply {"site":"a","run":1}',
     'commit',
-    `save ${JSON.stringify({ partitions: [a] })}`,
+    'save {"run":1}',
     'apply {"site":"b","run":1}',
     'discard',
     'apply {"site":"c","run":1}',
     'commit',
-    `save ${JSON.stringify({ partitions: [a, c] })}`,
+    'save {"run":1}',
     'close',
   ]);
 
@@ -1170,12 +1249,10 @@ test('each checkpoint commits its partition, and a failing partition keeps its l
     ['b', null],
     ['c', { run: 1 }],
   ]);
-  assert.deepEqual(JSON.parse(checkpoints.saved.get('pages')?.state ?? ''), {
-    partitions: ['a', 'b', 'c'].map((site) => ({
-      partition: { site },
-      state: { run: 2 },
-    })),
-  });
+  assert.deepEqual(
+    [...checkpoints.saved.values()],
+    ['{"run":2}', '{"run":2}', '{"run":2}'],
+  );
 });
 
 test('a full refresh commits once, and a failing partition commits nothing', async () => {
@@ -1232,8 +1309,8 @@ test('a read whose extract throws an escalated failure rejects with it and gives
     [source.left, source.right].map(
       (stream) => new Copy(stream, new NamedTarget(stream.name)).configuration,
     ),
-    { get: async () => null },
-    { clock: globalThis, entries: noEntries },
+    await resumed({ left: null, right: null }),
+    { clock: globalThis },
   );
   const statuses: string[] = [];
 
@@ -1281,7 +1358,6 @@ void test.each(['run', 'watch'] as const, (mode) =>
           name: 'test',
           source,
           destination,
-          checkpoints: new MemoryCheckpoints(destination.log),
           steps: [
             new Copy(source.pages, new NamedTarget('pages'), {
               id: 'pages',
@@ -1320,7 +1396,7 @@ void test.each(['run', 'watch'] as const, (mode) =>
     class ReportingSource extends ContextSource {
       override async *read(
         catalog: readonly CopyConfiguration[],
-        states: ReadonlyMap<string, unknown>,
+        states: ReadonlyMap<string, readonly ResumedPartition[]>,
         options: SourceReadOptions,
       ): AsyncGenerator<ReadMessage> {
         yield new StreamStatus('left', 'STARTED');
@@ -1536,7 +1612,7 @@ test('a load that the destination cannot open fails every copy with the failure 
       return 'config';
     }
 
-    override async load(): Promise<Load<NamedTarget>> {
+    override async load(): Promise<Load<NamedTarget, never>> {
       throw refusal;
     }
   }
@@ -1576,7 +1652,6 @@ test('a load that the destination cannot open fails every copy with the failure 
 const incrementalPipeline = (
   source: ContextSource,
   destination: DrainingDestination,
-  checkpoints: MemoryCheckpoints,
 ) =>
   new Pipeline({
     clock: globalThis,
@@ -1586,7 +1661,6 @@ const incrementalPipeline = (
         name: 'test',
         source,
         destination,
-        checkpoints,
         steps: [source.left, source.right].map(
           (stream) =>
             new Copy(stream, new NamedTarget(stream.name), {
@@ -1612,8 +1686,8 @@ test('a stage that fails to commit fails only its stream: its later messages are
   });
   const destination = new DrainingDestination();
   destination.refusing.set('left', refusal);
-  const checkpoints = new MemoryCheckpoints(destination.log);
-  const pipeline = incrementalPipeline(source, destination, checkpoints);
+  const checkpoints = destination.store;
+  const pipeline = incrementalPipeline(source, destination);
 
   const error = await pipeline.run().then(
     () => assert.fail('run should report the failed commit'),
@@ -1658,9 +1732,9 @@ test('a checkpoint that fails to save fails only its stream, which keeps what it
     right: [record('right', 'right-1'), checkpoint('right', 1)],
   });
   const destination = new DrainingDestination();
-  const checkpoints = new MemoryCheckpoints(destination.log);
+  const checkpoints = destination.store;
   checkpoints.refusing.set('left', refusal);
-  const pipeline = incrementalPipeline(source, destination, checkpoints);
+  const pipeline = incrementalPipeline(source, destination);
 
   const error = await pipeline.run().then(
     () => assert.fail('run should report the unsaved checkpoint'),
@@ -1673,7 +1747,10 @@ test('a checkpoint that fails to save fails only its stream, which keeps what it
   assert.equal(left?.failures.length, 1);
   const failure = left?.failures[0]?.error;
   assert.ok(Error.isError(failure), String(failure));
-  assert.match(failure.message, /Checkpoint left was not saved/);
+  assert.match(
+    failure.message,
+    /Checkpoint left was not saved after the destination committed/,
+  );
   assert.equal(failure.cause, refusal);
   assert.deepEqual([right?.count, right?.failures], [1, []]);
   assert.deepEqual(destination.log, [
@@ -1690,10 +1767,138 @@ test('a checkpoint that fails to save fails only its stream, which keeps what it
   assert.deepEqual([...checkpoints.saved.keys()], ['right']);
 });
 
-test('the checkpoint store names the failure type of a save that it refused, and the source names the failure type of what it raised', async () => {
-  // Every error is config to the store and system to the source, so each
-  // failure type shows which of the two the pipeline asked.
-  class Strict extends MemoryCheckpoints {
+test('a checkpoint that fails to save after the destination committed its rows leaves the last saved checkpoint, so the next run replays the rows from it', async () => {
+  class Resuming extends ContextSource {
+    readonly resumed: unknown[] = [];
+
+    protected override extract(
+      configuration: CopyConfiguration,
+      state: unknown,
+      partition: null,
+      context: ReadContext,
+    ): AsyncIterable<SourceMessage> {
+      if (configuration.stream === this.left) this.resumed.push(state);
+      return super.extract(configuration, state, partition, context);
+    }
+  }
+  const source = new Resuming({
+    left: [record('left', 'left-1'), checkpoint('left', 1)],
+    right: [],
+  });
+  const destination = new DrainingDestination();
+  const refusal = new Error('store is offline');
+  destination.store.refusing.set('left', refusal);
+  const pipeline = incrementalPipeline(source, destination);
+  const error = await pipeline.run().then(
+    () => assert.fail('run should report the unsaved checkpoint'),
+    (error: unknown) => error,
+  );
+  destination.store.refusing.delete('left');
+  destination.log.length = 0;
+
+  await pipeline.run();
+
+  assert.ok(error instanceof PipelineError, String(error));
+  const failure = error.results[0]?.failures[0]?.error;
+  assert.ok(Error.isError(failure), String(failure));
+  assert.match(
+    failure.message,
+    /Checkpoint left was not saved after the destination committed/,
+  );
+  assert.equal(failure.cause, refusal);
+  assert.deepEqual(source.resumed, [null, null]);
+  assert.deepEqual(destination.log, [
+    'open',
+    'open',
+    'apply {"id":"left-1"}',
+    'commit',
+    'save {"at":1}',
+    'close',
+    'commit',
+    'close',
+  ]);
+  assert.deepEqual(destination.store.saved.get('left'), '{"at":1}');
+});
+
+test('under a watch, a copy that a newer run of its checkpoint fenced is yielded cancelled with CheckpointFencedError and not loaded again by the retry of a system failure', async () => {
+  // The monotonic clock of the watch, which the test moves past any retry.
+  let monotonic = 0;
+  const clock = {
+    Date: globalThis.Date,
+    performance: { now: () => monotonic },
+    setTimeout: globalThis.setTimeout,
+    clearTimeout: globalThis.clearTimeout,
+  };
+  const destination = new DrainingDestination();
+  // The first extract of left runs another pipeline of the same copy, whose
+  // claim fences the watch's, before it emits its checkpoint.
+  class Fencing extends ContextSource {
+    extracts = 0;
+
+    override changeSignals(streams: readonly Stream[]): Iterable<ChangeSignal> {
+      return [
+        {
+          gauge: new Upstream(() => 0),
+          streams,
+          interval: 60_000,
+          timeout: 60_000,
+        },
+      ];
+    }
+
+    protected override async *extract(
+      configuration: CopyConfiguration,
+      state: unknown,
+      partition: null,
+      context: ReadContext,
+    ): AsyncGenerator<SourceMessage> {
+      if (configuration.stream === this.left && ++this.extracts === 1) {
+        yield record('left', 'left-1');
+        await incrementalPipeline(this, destination).run();
+      }
+      yield* super.extract(configuration, state, partition, context);
+    }
+  }
+  const source = new Fencing({
+    left: [checkpoint('left', 1)],
+    right: [checkpoint('right', 1)],
+  });
+  const pipeline = new Pipeline({
+    clock,
+    history: new MemoryHistory(),
+    connections: incrementalPipeline(source, destination).connections,
+  });
+  const controller = new AbortController();
+  const watching = pipeline.watch({ signal: controller.signal });
+  try {
+    const first = await watching.next();
+    monotonic += 3_600_000;
+    const again = await Promise.race([
+      watching.next().then(() => 'loaded again'),
+      sleep(200).then(() => 'not loaded again'),
+    ]);
+
+    const pass = first.value;
+    assert.ok(pass?.kind === 'pass');
+    const [left] = pass.outcomes;
+    assert.equal(left?.copy.from, source.left);
+    assert.equal(left?.cancelled, true);
+    assert.ok(
+      left?.failures[0]?.error instanceof CheckpointFencedError,
+      String(left?.failures[0]?.error),
+    );
+    assert.equal(again, 'not loaded again');
+    assert.equal(source.extracts, 2);
+  } finally {
+    controller.abort();
+    await watching.return(undefined);
+  }
+});
+
+test('the destination names the failure type of a save that its checkpoints refused, and the source names the failure type of what it raised', async () => {
+  // Every error is config to the destination and system to the source, so
+  // each failure type shows which of the two the pipeline asked.
+  class Strict extends DrainingDestination {
     override failureType(): FailureType {
       return 'config';
     }
@@ -1704,11 +1909,10 @@ test('the checkpoint store names the failure type of a save that it refused, and
     left: [record('left', 'left-1'), checkpoint('left', 1)],
     right: [broken],
   });
-  const destination = new DrainingDestination();
-  const checkpoints = new Strict(destination.log);
-  checkpoints.refusing.set('left', refusal);
+  const destination = new Strict();
+  destination.store.refusing.set('left', refusal);
 
-  const error = await incrementalPipeline(source, destination, checkpoints)
+  const error = await incrementalPipeline(source, destination)
     .run()
     .then(
       () => assert.fail('run should report both failures'),
@@ -1733,25 +1937,18 @@ test('the checkpoint store names the failure type of a save that it refused, and
   assert.equal(error.results[1]?.failures[0]?.error, broken);
 });
 
-test('a checkpoint store that cannot open the checkpoints of a run fails every copy with the failure type that the store names, before the source reads', async () => {
+test('checkpoints that cannot be claimed fail every copy with the failure type that the destination names, before the source reads', async () => {
   const refusal = new Error('the login may not create the checkpoint table');
-  class Unready extends MemoryCheckpoints {
+  class Unready extends DrainingDestination {
     override failureType(): FailureType {
       return 'config';
     }
-
-    protected override async session<T>(): Promise<T> {
-      throw refusal;
-    }
   }
   const source = new ContextSource();
-  const destination = new DrainingDestination();
+  const destination = new Unready();
+  destination.store.claims = refusal;
 
-  const error = await incrementalPipeline(
-    source,
-    destination,
-    new Unready(destination.log),
-  )
+  const error = await incrementalPipeline(source, destination)
     .run()
     .then(
       () => assert.fail('run should report the unopened checkpoints'),
@@ -1780,8 +1977,8 @@ test('a checkpoint whose state has a lone surrogate fails its stream before anyt
     right: [record('right', 'right-1'), checkpoint('right', 1)],
   });
   const destination = new DrainingDestination();
-  const checkpoints = new MemoryCheckpoints(destination.log);
-  const pipeline = incrementalPipeline(source, destination, checkpoints);
+  const checkpoints = destination.store;
+  const pipeline = incrementalPipeline(source, destination);
 
   const error = await pipeline.run().then(
     () => assert.fail('run should refuse the malformed state'),
@@ -1805,7 +2002,7 @@ test('a checkpoint whose state has a lone surrogate fails its stream before anyt
     ],
   );
   assert.deepEqual(
-    [...checkpoints.saved].map(([id, { state }]) => [id, state]),
+    [...checkpoints.saved],
     [
       ['left', '{"at":1}'],
       ['right', '{"at":1}'],
@@ -1842,8 +2039,8 @@ test('a checkpoint whose state JSON would not carry exactly fails its stream bef
       right: [record('right', 'right-1'), checkpoint('right', 1)],
     });
     const destination = new DrainingDestination();
-    const checkpoints = new MemoryCheckpoints(destination.log);
-    const pipeline = incrementalPipeline(source, destination, checkpoints);
+    const checkpoints = destination.store;
+    const pipeline = incrementalPipeline(source, destination);
 
     const error = await pipeline.run().then(
       () => assert.fail(`run should refuse a state with ${kind}`),
@@ -1868,7 +2065,7 @@ test('a checkpoint whose state JSON would not carry exactly fails its stream bef
       kind,
     );
     assert.deepEqual(
-      [...checkpoints.saved].map(([id, { state }]) => [id, state]),
+      [...checkpoints.saved],
       [
         ['left', '{"at":1}'],
         ['right', '{"at":1}'],
@@ -1936,7 +2133,7 @@ test('a read that breaks fails every stream it had not ended, while a stream tha
   class BreakingSource extends ContextSource {
     override async *read(
       catalog: readonly CopyConfiguration[],
-      states: ReadonlyMap<string, unknown>,
+      states: ReadonlyMap<string, readonly ResumedPartition[]>,
       options: SourceReadOptions,
     ): AsyncGenerator<ReadMessage> {
       for await (const message of super.read(catalog, states, options)) {
@@ -2230,7 +2427,6 @@ test('a run its signal stops keeps each commit and checkpoint, drops what was st
   }
   const source = new Waiting();
   const destination = new DrainingDestination();
-  const checkpoints = new MemoryCheckpoints(destination.log);
   const history = new MemoryHistory();
   const pipeline = new Pipeline({
     clock: globalThis,
@@ -2240,7 +2436,6 @@ test('a run its signal stops keeps each commit and checkpoint, drops what was st
         name: 'test',
         source,
         destination,
-        checkpoints,
         steps: [
           new Copy(source.left, new NamedTarget('left'), {
             id: 'left',
@@ -3607,7 +3802,6 @@ test(
           name: 'committing',
           source,
           destination: new DrainingDestination(),
-          checkpoints: new MemoryCheckpoints([]),
           steps: [
             new Copy(source.left, new NamedTarget('left'), {
               id: 'left',
@@ -3855,14 +4049,14 @@ test('an invalid connection stops the whole pipeline before any read, and is rec
   });
 
   await assert.rejects(pipeline.run(), {
-    message: 'Incremental copies require a stable id and checkpoint store',
+    message: 'Incremental copies require a stable id',
   });
 
   assert.deepEqual(valid.opened, []);
   assert.deepEqual(invalid.opened, []);
   assert.deepEqual(history.log, [
     'begin invalid left:test',
-    'fail invalid Incremental copies require a stable id and checkpoint store',
+    'fail invalid Incremental copies require a stable id',
   ]);
 });
 
@@ -3870,7 +4064,6 @@ test('a partitioned stream that lists no partitions reads nothing, and a later r
   const source = new Sites();
   source.sites.splice(0);
   const destination = new DrainingDestination();
-  const checkpoints = new MemoryCheckpoints(destination.log);
   const pipeline = new Pipeline({
     clock: globalThis,
     history: new MemoryHistory(),
@@ -3879,7 +4072,6 @@ test('a partitioned stream that lists no partitions reads nothing, and a later r
         name: 'test',
         source,
         destination,
-        checkpoints,
         steps: [
           new Copy(source.pages, new NamedTarget('pages'), {
             id: 'pages',

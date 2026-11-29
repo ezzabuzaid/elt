@@ -1,5 +1,9 @@
 import { isDeepStrictEqual } from 'node:util';
 
+import type { Json } from '@zukhruf/checkpoint';
+
+import type { Stream } from './stream.ts';
+
 // The declarations that say how a stream's records are identified, read and
 // deleted. Changing one changes what the stored rows mean, so their copy
 // cannot carry on from its checkpoint. Airbyte pauses a connection on the
@@ -29,8 +33,19 @@ export class StreamChangeError extends TypeError {
   }
 }
 
+// The declarations of a stream, as a copy's checkpoint keeps them (ADR 0038);
+// one the stream leaves out is left out.
+export function declarationsOf(stream: Stream): Json {
+  return Object.fromEntries(
+    declarations.flatMap((declaration) => {
+      const value = stream[declaration];
+      return value === undefined ? [] : [[declaration, value]];
+    }),
+  );
+}
+
 // The declarations a stream changed between two of its shapes, as a
-// checkpoint binding keeps them. Any other change, to its fields and their
+// copy's checkpoint keeps them. Any other change, to its fields and their
 // types, is one the destination evolves its target to.
 export function changedDeclarations(
   saved: unknown,

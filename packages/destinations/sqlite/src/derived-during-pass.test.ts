@@ -24,7 +24,6 @@ import {
 
 import {
   ComputedDataset,
-  SQLiteCheckpointStore,
   SQLiteDestination,
   SQLiteSyncHistory,
   View,
@@ -139,9 +138,6 @@ function notesPipeline(directory: string) {
         name: 'notes',
         source,
         destination,
-        checkpoints: new SQLiteCheckpointStore({
-          path: join(directory, 'checkpoints.sqlite'),
-        }),
         steps: [
           new Copy(source.notes, target, {
             id: 'notes',

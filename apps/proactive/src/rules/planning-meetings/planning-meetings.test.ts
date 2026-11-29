@@ -22,7 +22,6 @@ import {
   Stream,
 } from '@eltjs/elt';
 import {
-  PostgresCheckpointStore,
   PostgresDestination,
   PostgresSyncHistory,
 } from '@eltjs/elt-postgresql';
@@ -236,7 +235,6 @@ class Imports extends Source {
 // two loads.
 function imports(url: string) {
   const destination = new PostgresDestination({ url });
-  const checkpoints = new PostgresCheckpointStore({ url });
   const history = new PostgresSyncHistory({ url });
   const copies = tables.map((stream) => ({
     stream,
@@ -263,7 +261,6 @@ function imports(url: string) {
             name: 'imports',
             source: new Imports([...rows]),
             destination,
-            checkpoints,
             steps: copies
               .filter(({ stream }) => changed.includes(stream))
               .map(({ copy }) => copy),

@@ -5,8 +5,8 @@ import {
 
 import type {
   CopyConfiguration,
+  PartitionStates,
   RecordDraft,
-  SavedEntries,
   SourceMessage,
 } from '@eltjs/elt';
 import { diffGroupedSnapshot, resumeGroupedSnapshot } from '@eltjs/elt';
@@ -57,12 +57,13 @@ export abstract class MailMessageStream extends AppleMailStream {
     records: MailRecords,
     _state: unknown,
     signal: AbortSignal | undefined,
-    entries: SavedEntries,
+    states: PartitionStates,
   ): AsyncGenerator<SourceMessage> {
     yield* diffGroupedSnapshot(
       configuration,
       this.#accepted(scan, records),
-      await resumeGroupedSnapshot(configuration, entries),
+      await resumeGroupedSnapshot(configuration, states),
+      states,
       { policy: new ClosedWorld(), signal },
     );
   }

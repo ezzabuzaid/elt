@@ -8,7 +8,10 @@ export {
   SqlServerVersionError,
 } from './errors.ts';
 export { SqlServerColumn } from './sql-server-column.ts';
-export { SqlServerConnection } from './sql-server-connection.ts';
+export {
+  type QueryParameter,
+  SqlServerConnection,
+} from './sql-server-connection.ts';
 export { SqlServerDatabase } from './sql-server-database.ts';
 export { SqlServerPool, SqlServerPoolSession } from './sql-server-pool.ts';
 export { type SqlServerRead } from './sql-server-request.ts';

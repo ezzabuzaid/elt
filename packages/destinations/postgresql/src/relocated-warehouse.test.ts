@@ -10,17 +10,14 @@ import {
   Copy,
   type CopyConfiguration,
   Gauge,
+  type PartitionStates,
   Pipeline,
   Source,
   Stream,
   diffSnapshot,
 } from '@eltjs/elt';
 
-import {
-  PostgresCheckpointStore,
-  PostgresDestination,
-  PostgresSyncHistory,
-} from './index.ts';
+import { PostgresDestination, PostgresSyncHistory } from './index.ts';
 
 // The upstream of a test source, which the test fills before it reads: a
 // watch finds it changed at its first check and unchanged after.
@@ -37,7 +34,8 @@ const databases = new Postgres({
 // An app's store whose every scan lists all its notes, as Apple's stores do.
 class Notes extends Source {
   readonly identity = 'notes';
-  readonly received: unknown[] = [];
+  // The keys of the snapshot that each extract resumes from.
+  readonly received: number[] = [];
   readonly notes = new Stream({
     name: 'notes',
     jsonSchema: {
@@ -74,16 +72,32 @@ class Notes extends Source {
 
   protected override async *extract(
     configuration: CopyConfiguration,
-    state: unknown,
+    _state: unknown,
+    _partition: unknown,
+    _context: unknown,
+    _signal: AbortSignal | undefined,
+    states: PartitionStates,
   ) {
-    this.received.push(state);
+    this.received.push(
+      (
+        await Array.fromAsync(
+          states
+            .state('snapshot', {
+              version: 1,
+              encode: (value: null) => value,
+              decode: () => null,
+            })
+            .entries(),
+        )
+      ).length,
+    );
     yield* diffSnapshot(
       configuration,
       [
         { id: 'a', title: 'Groceries' },
         { id: 'b', title: 'Trip' },
       ],
-      state,
+      states,
       { policy: new ClosedWorld(), signal: undefined },
     );
   }
@@ -101,7 +115,6 @@ async function passInto(url: string, source: Notes) {
         name: 'notes',
         source,
         destination,
-        checkpoints: new PostgresCheckpointStore({ url }),
         steps: [
           new Copy(source.notes, destination.table('notes'), {
             id: 'notes',
@@ -130,5 +143,5 @@ test('a copy resumes when its warehouse is reached through another host name', a
     results.map(({ count, deleted }) => ({ count, deleted })),
     [{ count: 0, deleted: 0 }],
   );
-  assert.notEqual(source.received[1], null);
+  assert.deepEqual(source.received, [0, 2]);
 });

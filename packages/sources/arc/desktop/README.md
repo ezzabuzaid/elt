@@ -8,11 +8,7 @@ The words in these documents have one meaning each. See the glossary in [CONTEXT
 import { homedir } from 'node:os';
 
 import { Connection, Copy, Pipeline } from '@eltjs/elt';
-import {
-  SQLiteCheckpointStore,
-  SQLiteDestination,
-  SQLiteSyncHistory,
-} from '@eltjs/elt-sqlite';
+import { SQLiteDestination, SQLiteSyncHistory } from '@eltjs/elt-sqlite';
 import { ArcDesktopSource } from '@eltjs/source-arc-desktop/arc-desktop-source';
 
 const source = new ArcDesktopSource({ home: homedir() });
@@ -25,7 +21,6 @@ await new Pipeline({
       name: 'arc',
       source,
       destination,
-      checkpoints: new SQLiteCheckpointStore({ path: './arc-state.sqlite' }),
       steps: [source.spaces, source.sidebarItems].map(
         (stream) =>
           new Copy(stream, destination.table(stream.name), {

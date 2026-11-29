@@ -1,6 +1,6 @@
 # @eltjs/elt-postgresql
 
-The Postgres destination of elt. It loads each stream of a connection into a Postgres database, with typed columns, and it does not block readers while it loads. Each target is a reader view in `marts`, which the host names, over a raw table in `_warehouse`. The destination also publishes documented SQL views that the application defines. It also has a checkpoint store and a sync history that keep their data in the same database.
+The Postgres destination of elt. It loads each stream of a connection into a Postgres database, with typed columns, and it does not block readers while it loads. Each target is a reader view in `marts`, which the host names, over a raw table in `_warehouse`. The destination also publishes documented SQL views that the application defines. It keeps the checkpoints of its copies, and it has a sync history that keeps its data in the same database.
 
 This README tells about the Postgres destination. The pipeline itself is in [elt](../../elt/README.md). The database of the repository, its roles and its `marts` schema are in [infra](../../../infra/README.md).
 
@@ -75,7 +75,6 @@ The run loads the two rows into the raw table `_warehouse.raw_tasks`, and reader
 ```ts
 import { Connection, Copy, Pipeline } from '@eltjs/elt';
 import {
-  PostgresCheckpointStore,
   PostgresDestination,
   PostgresSyncHistory,
 } from '@eltjs/elt-postgresql';
@@ -90,7 +89,6 @@ await new Pipeline({
       name: 'apple-notes',
       source: notes,
       destination: warehouse,
-      checkpoints: new PostgresCheckpointStore({ url }),
       steps: [
         new Copy(notes.notes, warehouse.table('notes'), {
           id: 'apple-notes:notes',
@@ -182,11 +180,10 @@ Sources describe their data with the `description` of JSON Schema: at the root f
 
 ## Locks and commits
 
-A run holds one connection to the database and takes no lock. Loads into one database run side by side, and a [checkpoint store](#checkpoints) keeps two runs of one copy apart. See [ADR 0003](./docs/adr/0003-a-load-takes-no-schema-lock.md).
+A run holds one connection to the database and takes no lock. Loads into one database run side by side, and the [checkpoints](#checkpoints) fence the older of two runs of one copy. See [ADR 0003](./docs/adr/0003-a-load-takes-no-schema-lock.md).
 
 - Postgres refuses two sessions that make one schema or one table of one name at the same moment, with `23505`. Thus DDL that many targets share takes the advisory lock of its schema:
   - Before the commits of a load, the writer takes the lock of `_warehouse` in a transaction of its own to make `_warehouse._elt_writers` and `_warehouse._elt_reloads`, when they are not there. No commit holds the lock, so a commit that waits for its own target does not stop the loads of other connections.
-  - The checkpoint store takes the lock of `_warehouse` to make `_elt_checkpoints` and `_elt_checkpoint_entries`.
   - The publication and the withdrawal of a [view](#declare-a-view) take the lock of `marts`.
 - A schema is made in a transaction of its own, which begins only when the lock of the schema is held, because a transaction that waits for an advisory lock does not see the catalog changes that it waited for. The first commit of a target makes `marts` in this way. Connections that load into one database can start together.
 - As in the Postgres destination of Airbyte, no transaction stays open between commits. Thus the read of the source holds no locks on the targets and keeps nothing from vacuum, however many tables a run loads. See [ADR 0002](./docs/adr/0002-no-transaction-stays-open-between-commits.md).
@@ -264,14 +261,13 @@ A reading as of a position:
 
 ## Checkpoints
 
-`PostgresCheckpointStore({ url })` keeps the checkpoints of every connection in `_warehouse._elt_checkpoints`, beside the data. The key is the id of the copy. See [ADR 0001](./docs/adr/0001-checkpoints-are-kept-beside-the-data.md).
+The destination keeps the [checkpoints](../../elt/README.md#checkpoints) of its incremental copies in `_warehouse.zukhruf_checkpoints` and `_warehouse.zukhruf_checkpoint_states` of `PostgresCheckpointStore` of `@zukhruf/checkpoint/postgres`, on the `max: 1` connection of each load. See [ADR 0013](./docs/adr/0013-the-checkpoints-are-kept-on-the-connection-of-the-load.md).
 
-- The columns are `id`, `binding`, `reloading` and `state`. `binding` and `state` are `JSON`, which keeps state that `JSONB` would refuse, such as `\u0000` and lone surrogates.
-- The [keyed entries](../../elt/README.md#incremental-copies-and-checkpoints) of each checkpoint are in `_warehouse._elt_checkpoint_entries` (`id`, `space`, `key`, `value`), unique by the SHA-256 of each of `id`, `space` and `key` (`id_hash`, `space_hash`, `key_hash`, `BYTEA`), so a key of any length fits. `value` is `JSON`. `space` and `key` are `TEXT`, which refuses `\u0000`.
+- The store's transaction is the load's: `BEGIN` and `COMMIT` on that connection. A stage's merge runs in the write of the checkpoint commit, so its rows and its checkpoint commit together, exactly once. A failed commit lets go of the gate of the commit numbers, as a commit of the load does.
+- No lock keeps a copy. A second run of a copy claims its checkpoint, and the older run's next commit throws `CheckpointFencedError` and writes nothing.
+- `pipeline.reset` and `pipeline.clear` open the store on a connection of their own.
 - A connector cannot be reset by a drop of a schema. A [clear](../../elt/README.md#target-ownership) forgets the rows that it removes, and `nx run infra:reset` resets the warehouse.
-- The store takes a session advisory lock for each copy `id`, on its own connection, in sorted order. The lock has the namespace `elt-checkpoints` and the copy id, so the copy ids of every connection of the database must be different. Different IDs run in parallel. A run that finds one ID in use releases the IDs that it took and fails with `Checkpoint <id> is in use by another run`.
-- Each save writes the checkpoint and its entries in one transaction of its own, so no checkpoint transaction stays open while the load runs.
-- The store makes `_warehouse` and the table in their own committed transaction, under the lock of `_warehouse`. Thus two runs that make them at the same time take turns.
+- `_warehouse._elt_checkpoints` and `_warehouse._elt_checkpoint_entries` of an earlier version are not read.
 
 ## Reader views
 
@@ -482,10 +478,9 @@ Each error class that a caller handles differently:
 
 | Error                                                         | When                                                                                                                                                                                                                                                                                             |
 | ------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `TypeError`                                                   | `new PostgresDestination({ url })` or `new PostgresCheckpointStore({ url })` gets a URL that is not `postgres://` or `postgresql://` (`src/postgres-session.ts`; the test "declarations are checked before any connection" in `src/index.test.ts`).                                              |
+| `TypeError`                                                   | `new PostgresDestination({ url })` gets a URL that is not `postgres://` or `postgresql://` (`src/postgres-session.ts`; the test "declarations are checked before any connection" in `src/index.test.ts`).                                                                                        |
 | `TypeError`                                                   | A declaration that the destination cannot hold, such as a table with no columns, a reader name that the sync history publishes, a rule column with a name that the dataset keeps for itself, or an index on a column that the table does not have. The destination checks it before it connects. |
 | `TypeError`                                                   | A string that is not a position, or a commit inside a pass, goes to `positions(after)` or `reading(position)`. See [commit numbers and positions](#commit-numbers-and-positions).                                                                                                                |
-| `TypeError`                                                   | `Checkpoint <id> is in use by another run`: another run holds the checkpoint of the copy (`src/postgres-checkpoint-store.ts`; the test "replications checkpoint in parallel, and one already running is refused" in `src/index.test.ts`).                                                        |
 | `RangeError`                                                  | `new PostgresDestination({ url, retention })` gets a negative retention (`src/postgres-destination.ts`). A record that is too large to stage fails its stream with a `RangeError` too (`src/postgres-writer.ts`).                                                                                |
 | `PostgresSetupError`                                          | A computed dataset has a vector column, and the database has no type `vector` while `createExtension` is `false`, or the server has no pgvector installed. Its failure type is `config` (`src/computed-dataset.test.ts`). See [Store vectors](#store-vectors).                                   |
 | `DerivedDatasetError`, `DerivedDatasetsError` of `@eltjs/elt` | A run in which one dataset, or more than one, failed.                                                                                                                                                                                                                                            |
@@ -496,15 +491,15 @@ How each failure acts:
 - **A dataset failure**, for example a query that Postgres refuses, fails only its dataset: its row of `marts.derived_status` has the state `failed` and the error, the other datasets still refresh, and the refresh after the next pass tries it again. A watch yields it as a `DatasetFailure`, and a run rejects with the `DerivedDatasetError` of the failed dataset, or a `DerivedDatasetsError` when more than one failed. See [elt ADR 0031](../../elt/docs/adr/0031-a-dataset-failure-fails-only-its-dataset-and-a-watch-gives-it-beside-its-passes.md).
 - **A table that is gone**, for example one that a person dropped by hand, is no failure. A computed dataset that reads it waits and keeps its output rows. When the copy loads the table again, the dataset asks the rule only for inputs that changed.
 - **A copy that failed** keeps its last committed rows. The derived datasets read those rows.
-- **The [failure type](../../elt/README.md#failure-types)** of an error of the destination or of `PostgresCheckpointStore` is `config` when Postgres refuses the setup with one of these SQLSTATE codes: `42501` (the role does not have a privilege that a statement needs, for example to make the schemas `_warehouse` and `marts`, or the table `_warehouse._elt_checkpoints`), `28P01` (a wrong password), `28000` (a role that cannot log in) and `3D000` (a database that is not there). A `PostgresSetupError`, such as a database with no type `vector` while the destination may not create the extension, or a server with no pgvector installed, is `config` too. Each other error, for example a server that the load cannot reach, is `system`.
+- **The [failure type](../../elt/README.md#failure-types)** of an error of the destination or of its checkpoints is `config` when Postgres refuses the setup with one of these SQLSTATE codes: `42501` (the role does not have a privilege that a statement needs, for example to make the schemas `_warehouse` and `marts`, or the table `_warehouse.zukhruf_checkpoints`), `28P01` (a wrong password), `28000` (a role that cannot log in) and `3D000` (a database that is not there). A `PostgresSetupError`, such as a database with no type `vector` while the destination may not create the extension, or a server with no pgvector installed, is `config` too. Each other error, for example a server that the load cannot reach, is `system`.
 
 ## Who uses it
 
-| Consumer                                   | How                                                                                                                                                                                                                                                                                                                                               | Record                                   |
-| ------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------- |
-| `apps/google`                              | loads Search Console and Google Health into the warehouse with `PostgresDestination`, `PostgresCheckpointStore` and `PostgresSyncHistory` (`apps/google/src/main.ts:44`)                                                                                                                                                                          | commits 2e420801 and ad616615            |
-| `apps/proactive`                           | loads each connection, such as Slack, into the warehouse with `PostgresDestination` and `PostgresCheckpointStore` (`apps/proactive/src/connections/slack.ts:17`), and reads the warehouse as `agent_reader` through `positions()` and `reading()` of a second `PostgresDestination`, for the automations of eca (`apps/proactive/src/main.ts:38`) | commit 68c5fd13; #4253 (commit 5f4781c3) |
-| `@eltjs/vectorizer`, subpath `/postgresql` | declares its datasets with `ComputedDataset`, `View` and `hnsw` (`packages/vectorizer/src/postgresql/vectorizer.ts`), and its keyword index as a kind of derived dataset of its own, with `PostgresDerivedStatus`, `rawTable`, `inWarehouse` and `quote` (`packages/vectorizer/src/postgresql/keyword-index.ts:12`)                               | #5401, #5608 (commit f845aef6)           |
+| Consumer                                   | How                                                                                                                                                                                                                                                                                                                 | Record                                   |
+| ------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------- |
+| `apps/google`                              | loads Search Console and Google Health into the warehouse with `PostgresDestination` and `PostgresSyncHistory` (`apps/google/src/main.ts:44`)                                                                                                                                                                       | commits 2e420801 and ad616615            |
+| `apps/proactive`                           | loads each connection, such as Slack, into the warehouse with `PostgresDestination` (`apps/proactive/src/connections/slack.ts:17`), and reads the warehouse as `agent_reader` through `positions()` and `reading()` of a second `PostgresDestination`, for the automations of eca (`apps/proactive/src/main.ts:38`) | commit 68c5fd13; #4253 (commit 5f4781c3) |
+| `@eltjs/vectorizer`, subpath `/postgresql` | declares its datasets with `ComputedDataset`, `View` and `hnsw` (`packages/vectorizer/src/postgresql/vectorizer.ts`), and its keyword index as a kind of derived dataset of its own, with `PostgresDerivedStatus`, `rawTable`, `inWarehouse` and `quote` (`packages/vectorizer/src/postgresql/keyword-index.ts:12`) | #5401, #5608 (commit f845aef6)           |
 
 ## API
 
@@ -593,10 +588,6 @@ type Hnsw = {
 };
 function hnsw(options?: { m?: number; efConstruction?: number }): Hnsw;
 
-class PostgresCheckpointStore extends CheckpointStore {
-  constructor(options: { url: string });
-}
-
 class PostgresSyncHistory extends SyncHistory<PostgresTable> {
   constructor(options: { url: string; readers?: readonly string[] });
 }
@@ -642,7 +633,7 @@ function inWarehouse(name: string): string; // "_warehouse"."<name>"
 
 **Decisions**
 
-- [ADR 0001](./docs/adr/0001-checkpoints-are-kept-beside-the-data.md): checkpoints are kept beside the data.
+- [ADR 0001](./docs/adr/0001-checkpoints-are-kept-beside-the-data.md): checkpoints are kept beside the data (superseded by ADR 0013).
 - [ADR 0002](./docs/adr/0002-no-transaction-stays-open-between-commits.md): no transaction stays open between commits.
 - [ADR 0003](./docs/adr/0003-a-load-takes-no-schema-lock.md): a load takes no schema lock.
 - [ADR 0004](./docs/adr/0004-an-overwrite-deletes-rows-and-does-not-truncate.md): an overwrite deletes rows and does not truncate.
@@ -654,6 +645,7 @@ function inWarehouse(name: string): string; // "_warehouse"."<name>"
 - [ADR 0010](./docs/adr/0010-readers-look-in-marts-and-elt-keeps-its-tables-in-warehouse.md): readers look in `marts`, and elt keeps its tables in `_warehouse`.
 - [ADR 0011](./docs/adr/0011-a-vector-column-is-a-pgvector-vector-with-declared-indexes.md): a vector column is a `vector(n)` of pgvector, with declared indexes.
 - [ADR 0012](./docs/adr/0012-elt-postgresql-drops-in-where-elt-sqlite-was.md): elt-postgresql drops in where elt-sqlite was.
+- [ADR 0013](./docs/adr/0013-the-checkpoints-are-kept-on-the-connection-of-the-load.md): the checkpoints are kept on the connection of the load.
 
 **Copied code**
 
@@ -701,7 +693,7 @@ src/
   postgres-dependents.ts          the views over a table, made again over its change
   postgres-privileges.ts          the privileges of a relation, kept across its change
   postgres-derived-status.ts      PostgresDerivedStatus: the status that each derived dataset keeps of itself
-  postgres-checkpoint-store.ts    PostgresCheckpointStore
+  postgres-checkpoint-session.ts  the session of the checkpoints on a load's connection
   postgres-sync-history.ts        PostgresSyncHistory and the catalog
   postgres-sync-history-schema.ts the tables and views of the history
   postgres-passes.ts              readPassStatus

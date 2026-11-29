@@ -21,7 +21,6 @@ import {
   type Target,
 } from '@eltjs/elt';
 import {
-  SQLiteCheckpointStore,
   SQLiteColumns,
   SQLiteDestination,
   SQLiteSyncHistory,
@@ -695,9 +694,6 @@ async function pipeline(source: InstagramWebSource, directory: string) {
         name: 'test',
         source,
         destination,
-        checkpoints: new SQLiteCheckpointStore({
-          path: join(directory, 'state.sqlite'),
-        }),
         steps: streams.map(
           (stream: Stream) =>
             new Copy(

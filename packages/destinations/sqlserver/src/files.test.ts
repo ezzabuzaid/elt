@@ -22,7 +22,6 @@ import {
 import { SqlServerDatabase } from '@eltjs/sdk-microsoft-sql-server';
 
 import {
-  SqlServerCheckpointStore,
   SqlServerDestination,
   type SqlServerLogin,
   SqlServerSyncHistory,
@@ -152,7 +151,6 @@ test(
           name: 'test',
           source,
           destination,
-          checkpoints: new SqlServerCheckpointStore({ login: database.login }),
           steps: [
             new Copy(
               stream,
@@ -268,7 +266,6 @@ test(
           name: 'test',
           source,
           destination,
-          checkpoints: new SqlServerCheckpointStore({ login: database.login }),
           steps: [
             new Copy(
               stream,

@@ -14,7 +14,6 @@ import {
 } from '@eltjs/elt';
 import {
   ComputedDataset,
-  SQLiteCheckpointStore,
   SQLiteColumns,
   SQLiteDestination,
   SQLiteSyncHistory,
@@ -43,9 +42,6 @@ await new Pipeline({
       name: 'apple-notes',
       source,
       destination,
-      checkpoints: new SQLiteCheckpointStore({
-        path: './outputs/notes-state.sqlite',
-      }),
       steps: [
         ...[
           source.accounts,

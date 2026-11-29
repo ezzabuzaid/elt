@@ -22,7 +22,6 @@ import {
 } from '@eltjs/elt';
 
 import {
-  SQLiteCheckpointStore,
   SQLiteDestination,
   SQLiteSyncHistory,
   type SQLiteTable,
@@ -130,9 +129,6 @@ function file(
     path: join(directory, 'data.sqlite'),
     ...(retention === undefined ? {} : { retention }),
   });
-  const checkpoints = new SQLiteCheckpointStore({
-    path: join(directory, 'state.sqlite'),
-  });
   const copy = new Copy(stream, table(destination), {
     id: stream.name,
     syncMode: 'incremental',
@@ -147,7 +143,6 @@ function file(
           name: 'notes',
           source: new Scripted([stream], { [stream.name]: steps }),
           destination,
-          checkpoints,
           steps: [copy],
         }),
       ],
@@ -283,9 +278,6 @@ test('the retention keeps an open load that has no commit yet, and that load com
           notes: [wait.step, note('d1', 1, 'draft'), checkpoint('notes', 1)],
         }),
         destination,
-        checkpoints: new SQLiteCheckpointStore({
-          path: join(scratch.path, 'state.sqlite'),
-        }),
         steps: [
           new Copy(stream, destination.table('drafts'), {
             id: 'drafts',

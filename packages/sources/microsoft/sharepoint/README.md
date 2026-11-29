@@ -16,7 +16,6 @@ import {
 } from '@eltjs/elt';
 import {
   ComputedDataset,
-  SQLiteCheckpointStore,
   SQLiteColumns,
   SQLiteDestination,
   SQLiteSyncHistory,
@@ -62,9 +61,6 @@ await new Pipeline({
       name: 'sharepoint',
       source,
       destination,
-      checkpoints: new SQLiteCheckpointStore({
-        path: join(warehouse, 'checkpoints.sqlite'),
-      }),
       steps: streams.map(
         (stream) =>
           new Copy(

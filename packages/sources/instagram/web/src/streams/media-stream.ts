@@ -1,11 +1,6 @@
 import { ClosedWorld } from '@zukhruf/snapshot-differential';
 
-import {
-  type CopyConfiguration,
-  type RecordDraft,
-  type SourceMessage,
-  diffSnapshot,
-} from '@eltjs/elt';
+import { type RecordDraft, type SourceMessage, diffSnapshot } from '@eltjs/elt';
 import type {
   Image,
   ListMedia,
@@ -23,7 +18,7 @@ import {
 } from '../instagram-stream.ts';
 import type { LaneName } from '../lane.ts';
 import { type LaneState, walk } from '../list-walk.ts';
-import { readLane, readScan } from '../state.ts';
+import { readLane, readLanes } from '../state.ts';
 
 const { profileId, id, count, nullableText } = fields;
 
@@ -83,7 +78,7 @@ export class MediaStream extends InstagramStream<typeof properties> {
     const { run, state, profileId: owner, range, signal } = context;
     if (owner === null)
       throw new TypeError('Instagram media are read by profile');
-    const saved = readScan(this.name, state);
+    const saved = readLanes(this.name, state);
     const scan: MediaScan = {
       owner,
       profile: await run.profile(owner, signal),
@@ -93,7 +88,6 @@ export class MediaStream extends InstagramStream<typeof properties> {
         reposts: readLane(this.name, saved.lanes.reposts),
         tagged: readLane(this.name, saved.lanes.tagged),
       },
-      diff: saved.diff,
     };
     const { startAt } = range;
     yield* this.#lane(scan, run.posts, gridSlides, context, {
@@ -159,7 +153,7 @@ export class MediaStream extends InstagramStream<typeof properties> {
           images.set(this.keyOf(draft), slide.image.url);
         });
       yield* this.withImages(
-        this.#part(scan, context.configuration, drafts, ends, context.signal),
+        this.#part(scan, context, drafts, ends),
         images,
         context,
       );
@@ -168,21 +162,19 @@ export class MediaStream extends InstagramStream<typeof properties> {
 
   async *#part(
     scan: MediaScan,
-    configuration: CopyConfiguration,
+    { configuration, states, signal }: ReadContext,
     drafts: readonly RecordDraft<typeof properties>[],
     ends: boolean,
-    signal: AbortSignal | undefined,
   ): AsyncGenerator<SourceMessage> {
     for await (const message of diffSnapshot(
       configuration,
       this.validated(drafts),
-      scan.diff,
+      states,
       { policy: new ClosedWorld(), continues: !ends, signal },
     ))
-      if ('type' in message && message.type === 'STATE') {
-        scan.diff = message.state;
-        yield { ...message, state: { lanes: scan.lanes, diff: scan.diff } };
-      } else yield message;
+      yield 'type' in message && message.type === 'STATE'
+        ? { ...message, state: { lanes: scan.lanes } }
+        : message;
   }
 }
 
@@ -191,7 +183,6 @@ type MediaScan = {
   readonly owner: string;
   readonly profile: Profile;
   lanes: Record<LaneName, LaneState>;
-  diff: unknown;
 };
 
 function gridSlides(item: TimelineMedia): Slide[] {

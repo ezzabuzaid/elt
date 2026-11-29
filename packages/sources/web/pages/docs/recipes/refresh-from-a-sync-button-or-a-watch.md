@@ -26,11 +26,7 @@ import { join } from 'node:path';
 import { TemporaryFiles } from '@zukhruf/fs';
 
 import { Connection, Copy, Pipeline } from '@eltjs/elt';
-import {
-  SQLiteCheckpointStore,
-  SQLiteDestination,
-  SQLiteSyncHistory,
-} from '@eltjs/elt-sqlite';
+import { SQLiteDestination, SQLiteSyncHistory } from '@eltjs/elt-sqlite';
 import { FixedRevisit, ListingReader } from '@eltjs/sdk-web-crawler';
 import { ArticleExtractor } from '@eltjs/source-web-pages/article-extractor';
 import { WebSource } from '@eltjs/source-web-pages/web-source';
@@ -92,9 +88,6 @@ const pipeline = new Pipeline({
       name: 'web',
       source,
       destination,
-      checkpoints: new SQLiteCheckpointStore({
-        path: join(folder.path, 'checkpoints.sqlite'),
-      }),
       steps: [
         new Copy(
           (await source.discover()).get('articles'),

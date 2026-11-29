@@ -9,11 +9,7 @@ import { HttpServer } from '@zukhruf/testing/http';
 import { Sqlite } from '@zukhruf/testing/sqlite';
 
 import { Connection, Copy, Pipeline, PipelineError } from '@eltjs/elt';
-import {
-  SQLiteCheckpointStore,
-  SQLiteDestination,
-  SQLiteSyncHistory,
-} from '@eltjs/elt-sqlite';
+import { SQLiteDestination, SQLiteSyncHistory } from '@eltjs/elt-sqlite';
 import { FixedRevisit, ListingReader } from '@eltjs/sdk-web-crawler';
 
 import { ArticleExtractor } from './article-extractor.ts';
@@ -69,12 +65,7 @@ async function ran(run: Promise<unknown>, time: Clock) {
 }
 
 // Every web stream of the source, copied incrementally into SQLite.
-async function pipeline(
-  source: WebSource,
-  path: string,
-  checkpoints: string,
-  time: Clock,
-) {
+async function pipeline(source: WebSource, path: string, time: Clock) {
   const destination = new SQLiteDestination({ path });
   return new Pipeline({
     clock: time,
@@ -84,7 +75,6 @@ async function pipeline(
         name: 'web',
         source,
         destination,
-        checkpoints: new SQLiteCheckpointStore({ path: checkpoints }),
         steps: (await source.discover()).streams.map(
           (stream) =>
             new Copy(stream, destination.table(stream.name), {
@@ -135,7 +125,6 @@ test('two inputs on one origin share its robots.txt and its delay', async () => 
         .end(article(path));
   });
   await using database = await new Sqlite().database();
-  await using checkpoints = await new Sqlite().database();
   const ingestion = await pipeline(
     new WebSource({
       cachePath: join(cache.path, 'web-http.sqlite'),
@@ -147,7 +136,6 @@ test('two inputs on one origin share its robots.txt and its delay', async () => 
       ],
     }),
     database.path,
-    checkpoints.path,
     time,
   );
 
@@ -183,7 +171,6 @@ test("a 429 to one input holds another input's requests to that origin", async (
         .end(article(path));
   });
   await using database = await new Sqlite().database();
-  await using checkpoints = await new Sqlite().database();
   const ingestion = await pipeline(
     new WebSource({
       cachePath: join(cache.path, 'web-http.sqlite'),
@@ -195,7 +182,6 @@ test("a 429 to one input holds another input's requests to that origin", async (
       ],
     }),
     database.path,
-    checkpoints.path,
     time,
   );
 
@@ -231,7 +217,6 @@ test('a block and a slowdown outlive the source that met them', async () => {
         .end(article(path));
   });
   await using database = await new Sqlite().database();
-  await using checkpoints = await new Sqlite().database();
   // Each run is a new source, as a process that starts again makes one.
   const run = async (input: string) =>
     (
@@ -241,7 +226,6 @@ test('a block and a slowdown outlive the source that met them', async () => {
           streams: [{ stream: articles(), inputs: [input] }],
         }),
         database.path,
-        checkpoints.path,
         time,
       )
     ).run();
@@ -300,7 +284,6 @@ test("an article's extra requests pass the robots.txt and the delay of their ori
         .end(article(path));
   });
   await using database = await new Sqlite().database();
-  await using checkpoints = await new Sqlite().database();
   const ingestion = await pipeline(
     new WebSource({
       cachePath: join(cache.path, 'web-http.sqlite'),
@@ -309,7 +292,6 @@ test("an article's extra requests pass the robots.txt and the delay of their ori
       ],
     }),
     database.path,
-    checkpoints.path,
     time,
   );
 

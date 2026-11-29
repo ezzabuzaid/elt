@@ -8,7 +8,6 @@ import { Postgres } from '@zukhruf/testing/postgres';
 
 import { Connection, Copy, IterableSource, Pipeline } from '@eltjs/elt';
 import {
-  PostgresCheckpointStore,
   PostgresDestination,
   PostgresSyncHistory,
 } from '@eltjs/elt-postgresql';
@@ -36,7 +35,6 @@ const messagesSchema = {
 // every message so far, and a rule reads it as of two loads.
 function inbox(url: string) {
   const destination = new PostgresDestination({ url });
-  const checkpoints = new PostgresCheckpointStore({ url });
   const history = new PostgresSyncHistory({ url });
   const received: Text[] = [];
   // Reads every message so far, as an upstream that replaces its table whole.
@@ -81,7 +79,6 @@ function inbox(url: string) {
             name: 'messages',
             source,
             destination,
-            checkpoints,
             steps: [copy],
           }),
         ],

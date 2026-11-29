@@ -1,10 +1,7 @@
 import { homedir } from 'node:os';
 
 import { Connection } from '@eltjs/elt';
-import {
-  PostgresCheckpointStore,
-  PostgresDestination,
-} from '@eltjs/elt-postgresql';
+import { PostgresDestination } from '@eltjs/elt-postgresql';
 import { AccountsStore, accountsStorePath } from '@eltjs/sdk-apple-accounts';
 import { mailDirectory } from '@eltjs/sdk-apple-mail';
 import { AppleMailSource } from '@eltjs/source-apple-mail/apple-mail-source';
@@ -22,7 +19,6 @@ export default new Connection({
   name: 'apple-mail',
   source,
   destination,
-  checkpoints: new PostgresCheckpointStore({ url: warehouseUrl }),
   steps: [
     source.messages,
     source.addresses,

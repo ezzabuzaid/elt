@@ -7,11 +7,7 @@ import { HttpServer } from '@zukhruf/testing/http';
 import { Sqlite } from '@zukhruf/testing/sqlite';
 
 import { Connection, Copy, Pipeline, PipelineError } from '@eltjs/elt';
-import {
-  SQLiteCheckpointStore,
-  SQLiteDestination,
-  SQLiteSyncHistory,
-} from '@eltjs/elt-sqlite';
+import { SQLiteDestination, SQLiteSyncHistory } from '@eltjs/elt-sqlite';
 import { day, hour } from '@eltjs/sdk-web-crawler';
 import { WebSource } from '@eltjs/source-web-pages/web-source';
 
@@ -212,7 +208,7 @@ async function category(pages: Record<string, () => object[]>) {
   return Object.assign(upstream, { requests });
 }
 
-async function pipeline(source: WebSource, path: string, checkpoints: string) {
+async function pipeline(source: WebSource, path: string) {
   const destination = new SQLiteDestination({ path });
   const history = new SQLiteSyncHistory();
   return new Pipeline({
@@ -223,7 +219,6 @@ async function pipeline(source: WebSource, path: string, checkpoints: string) {
         name: 'opensooq',
         source,
         destination,
-        checkpoints: new SQLiteCheckpointStore({ path: checkpoints }),
         steps: (await source.discover()).streams.map(
           (stream) =>
             new Copy(stream, destination.table(stream.name), {
@@ -245,7 +240,6 @@ test('a listing whose stylesheet jsdom cannot parse is stored, and nothing is wr
     price: '4499',
   });
   await using database = await new Sqlite().database();
-  await using checkpoints = await new Sqlite().database();
   const errors = t.mock.method(console, 'error', () => {});
   const ingestion = await pipeline(
     new WebSource({
@@ -259,7 +253,6 @@ test('a listing whose stylesheet jsdom cannot parse is stored, and nothing is wr
       ],
     }),
     database.path,
-    checkpoints.path,
   );
 
   assert.equal((await ingestion.run())[0]?.count, 3);
@@ -274,7 +267,6 @@ test('every listing of a paginated category is stored with its JSON-LD fields', 
   await using cache = await new TemporaryFiles().directory('web-cache-');
   await using upstream = await market({ ad: 'Sponsored', price: '4499' });
   await using database = await new Sqlite().database();
-  await using checkpoints = await new Sqlite().database();
   const ingestion = await pipeline(
     new WebSource({
       cachePath: join(cache.path, 'web-http.sqlite'),
@@ -287,7 +279,6 @@ test('every listing of a paginated category is stored with its JSON-LD fields', 
       ],
     }),
     database.path,
-    checkpoints.path,
   );
 
   assert.equal((await ingestion.run())[0]?.count, 3);
@@ -329,7 +320,6 @@ test('listings that a listing page links as related ads are neither downloaded n
   await using cache = await new TemporaryFiles().directory('web-cache-');
   await using upstream = await market({ ad: 'Sponsored', price: '4499' });
   await using database = await new Sqlite().database();
-  await using checkpoints = await new Sqlite().database();
   const ingestion = await pipeline(
     new WebSource({
       cachePath: join(cache.path, 'web-http.sqlite'),
@@ -342,7 +332,6 @@ test('listings that a listing page links as related ads are neither downloaded n
       ],
     }),
     database.path,
-    checkpoints.path,
   );
 
   await ingestion.run();
@@ -364,7 +353,6 @@ test('every listing of a category without pagination is stored, and nothing else
     '287909011': () => [motorcycle('287909011', '3999')],
   });
   await using database = await new Sqlite().database();
-  await using checkpoints = await new Sqlite().database();
   const ingestion = await pipeline(
     new WebSource({
       cachePath: join(cache.path, 'web-http.sqlite'),
@@ -374,7 +362,6 @@ test('every listing of a category without pagination is stored, and nothing else
       ],
     }),
     database.path,
-    checkpoints.path,
   );
 
   assert.equal((await ingestion.run())[0]?.count, 2);
@@ -427,7 +414,6 @@ test('a category crawl reads only the category and its next pages, not the filte
       );
   });
   await using database = await new Sqlite().database();
-  await using checkpoints = await new Sqlite().database();
   const ingestion = await pipeline(
     new WebSource({
       cachePath: join(cache.path, 'web-http.sqlite'),
@@ -440,7 +426,6 @@ test('a category crawl reads only the category and its next pages, not the filte
       ],
     }),
     database.path,
-    checkpoints.path,
   );
 
   await ingestion.run();
@@ -472,7 +457,6 @@ test('listings of every real schema.org shape are stored with their mapped field
     '287015352': () => [service('287015352')],
   });
   await using database = await new Sqlite().database();
-  await using checkpoints = await new Sqlite().database();
   const ingestion = await pipeline(
     new WebSource({
       cachePath: join(cache.path, 'web-http.sqlite'),
@@ -482,7 +466,6 @@ test('listings of every real schema.org shape are stored with their mapped field
       ],
     }),
     database.path,
-    checkpoints.path,
   );
 
   assert.equal((await ingestion.run())[0]?.count, 4);
@@ -574,7 +557,6 @@ test('a listing page without an object for its listing fails, and the next run t
     '287909012': () => [motorcycle('287909012', '4499')],
   });
   await using database = await new Sqlite().database();
-  await using checkpoints = await new Sqlite().database();
   const source = () =>
     new WebSource({
       cachePath: join(cache.path, 'web-http.sqlite'),
@@ -583,7 +565,7 @@ test('a listing page without an object for its listing fails, and the next run t
         { stream: listings, inputs: [`${upstream.origin}/en/category`] },
       ],
     });
-  const ingestion = await pipeline(source(), database.path, checkpoints.path);
+  const ingestion = await pipeline(source(), database.path);
 
   await assert.rejects(ingestion.run(), (error) => {
     assert(error instanceof PipelineError);
@@ -606,7 +588,7 @@ test('a listing page without an object for its listing fails, and the next run t
 
   // A failed listing is due again two hours later.
   later(2 * hour);
-  const retry = await pipeline(source(), database.path, checkpoints.path);
+  const retry = await pipeline(source(), database.path);
   assert.equal((await retry.run())[0]?.count, 1);
 
   assert(upstream.requests.includes('/en/search/287909011'));
@@ -633,7 +615,6 @@ test('a listing whose offer has no price fails, and the next run tries it again'
     },
   });
   await using database = await new Sqlite().database();
-  await using checkpoints = await new Sqlite().database();
   const source = () =>
     new WebSource({
       cachePath: join(cache.path, 'web-http.sqlite'),
@@ -642,7 +623,7 @@ test('a listing whose offer has no price fails, and the next run tries it again'
         { stream: listings, inputs: [`${upstream.origin}/en/category`] },
       ],
     });
-  const ingestion = await pipeline(source(), database.path, checkpoints.path);
+  const ingestion = await pipeline(source(), database.path);
 
   await assert.rejects(ingestion.run(), (error) => {
     assert(error instanceof PipelineError);
@@ -665,7 +646,7 @@ test('a listing whose offer has no price fails, and the next run tries it again'
 
   // A failed listing is due again two hours later.
   later(2 * hour);
-  const retry = await pipeline(source(), database.path, checkpoints.path);
+  const retry = await pipeline(source(), database.path);
   assert.equal((await retry.run())[0]?.count, 1);
 
   assert(upstream.requests.includes('/en/search/287909011'));
@@ -684,7 +665,6 @@ test('an unchanged rerun writes nothing', async (t) => {
   const later = shiftedClock(t);
   await using upstream = await market({ ad: 'Sponsored', price: '4499' });
   await using database = await new Sqlite().database();
-  await using checkpoints = await new Sqlite().database();
   const ingestion = await pipeline(
     new WebSource({
       cachePath: join(cache.path, 'web-http.sqlite'),
@@ -697,7 +677,6 @@ test('an unchanged rerun writes nothing', async (t) => {
       ],
     }),
     database.path,
-    checkpoints.path,
   );
   assert.equal((await ingestion.run())[0]?.count, 3);
 
@@ -714,7 +693,6 @@ test('a listing whose JSON-LD changes after it is stored keeps its first values,
   const page = { ad: 'Sponsored', price: '4499' };
   await using upstream = await market(page);
   await using database = await new Sqlite().database();
-  await using checkpoints = await new Sqlite().database();
   const ingestion = await pipeline(
     new WebSource({
       cachePath: join(cache.path, 'web-http.sqlite'),
@@ -727,7 +705,6 @@ test('a listing whose JSON-LD changes after it is stored keeps its first values,
       ],
     }),
     database.path,
-    checkpoints.path,
   );
   assert.equal((await ingestion.run())[0]?.count, 3);
   page.price = '4299';
@@ -765,7 +742,6 @@ test('a rerun an hour later requests the category again and only the listings th
   };
   await using upstream = await category(pages);
   await using database = await new Sqlite().database();
-  await using checkpoints = await new Sqlite().database();
   const ingestion = await pipeline(
     new WebSource({
       cachePath: join(cache.path, 'web-http.sqlite'),
@@ -775,7 +751,6 @@ test('a rerun an hour later requests the category again and only the listings th
       ],
     }),
     database.path,
-    checkpoints.path,
   );
   assert.equal((await ingestion.run())[0]?.count, 2);
   pages['287909012'] = () => [motorcycle('287909012', '2999')];
@@ -802,7 +777,6 @@ test('the listing stored is the JSON-LD object whose url has the listing id of t
     ],
   });
   await using database = await new Sqlite().database();
-  await using checkpoints = await new Sqlite().database();
   const ingestion = await pipeline(
     new WebSource({
       cachePath: join(cache.path, 'web-http.sqlite'),
@@ -812,7 +786,6 @@ test('the listing stored is the JSON-LD object whose url has the listing id of t
       ],
     }),
     database.path,
-    checkpoints.path,
   );
 
   await ingestion.run();
@@ -859,7 +832,6 @@ test('a listing that a category links under /en/ and /ar/ is stored once for eac
     else response.writeHead(404).end();
   });
   await using database = await new Sqlite().database();
-  await using checkpoints = await new Sqlite().database();
   const ingestion = await pipeline(
     new WebSource({
       cachePath: join(cache.path, 'web-http.sqlite'),
@@ -869,7 +841,6 @@ test('a listing that a category links under /en/ and /ar/ is stored once for eac
       ],
     }),
     database.path,
-    checkpoints.path,
   );
 
   await ingestion.run();

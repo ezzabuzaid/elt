@@ -18,8 +18,8 @@ import { WebSource } from ${JSON.stringify(import.meta.resolve('@eltjs/source-we
 import { WebStream } from ${JSON.stringify(import.meta.resolve('@eltjs/source-web-pages/web-stream'))};
 import { AlwaysRevisit, ArchiveReader, LinkReader, ListingReader, PaginationReader } from ${JSON.stringify(import.meta.resolve('@eltjs/sdk-web-crawler'))};
 import { Connection, Copy, Pipeline } from ${JSON.stringify(import.meta.resolve('@eltjs/elt'))};
-import { SQLiteCheckpointStore, SQLiteDestination, SQLiteSyncHistory } from ${JSON.stringify(import.meta.resolve('@eltjs/elt-sqlite'))};
-const [input, path, checkpoints, id, syncMode, cachePath] = process.argv.slice(1);
+import { SQLiteDestination, SQLiteSyncHistory } from ${JSON.stringify(import.meta.resolve('@eltjs/elt-sqlite'))};
+const [input, path, id, syncMode, cachePath] = process.argv.slice(1);
 const stream = new WebStream({
   name: 'articles',
   primaryKey: ['pageUrl'],
@@ -32,7 +32,6 @@ const destination = new SQLiteDestination({ path });
 const history = new SQLiteSyncHistory();
 const result = await new Pipeline({ clock: globalThis, history, connections: [new Connection({
   name: 'web', source, destination,
-  checkpoints: new SQLiteCheckpointStore({ path: checkpoints }),
   steps: [new Copy((await source.discover()).get('articles'), destination.table('articles'), {
     id, syncMode, destinationSyncMode: syncMode === 'full_refresh' ? 'overwrite' : 'append_dedup',
   })],
@@ -137,14 +136,11 @@ test('production cache survives process restarts, revalidates fresh responses an
     }
   });
   await using database = await new Sqlite().database();
-  await using checkpoints = await new Sqlite().database();
   await using directory = await new TemporaryFiles().directory('web-cache-');
   await using cwd = await new TemporaryFiles().directory('web-cwd-');
   const cachePath = join(directory.path, 'http', 'web-http.sqlite');
-  async function run(
-    checkpointPath = checkpoints.path,
-    syncMode = 'incremental',
-  ) {
+  // A run into the file at path, which keeps the copy's checkpoint.
+  async function run(path = database.path, syncMode = 'incremental') {
     requests.length = 0;
     const result = await promisify(execFile)(
       process.execPath,
@@ -153,8 +149,7 @@ test('production cache survives process restarts, revalidates fresh responses an
         '--eval',
         scan,
         `${upstream.origin}/feed.xml`,
-        database.path,
-        checkpointPath,
+        path,
         'articles',
         syncMode,
         cachePath,
@@ -192,9 +187,9 @@ test('production cache survives process restarts, revalidates fresh responses an
       undefined,
     );
   }
-  assert.deepEqual(await run(`${checkpoints.path}.fresh`), [4]);
+  assert.deepEqual(await run(`${database.path}.fresh`), [4]);
   assert.equal(requests.find((row) => row.path === '/etag')?.status, 304);
-  assert.deepEqual(await run(checkpoints.path, 'full_refresh'), [4]);
+  assert.deepEqual(await run(database.path, 'full_refresh'), [4]);
   revision++;
   assert.deepEqual(await run(), [4]);
   assert(requests.every((row) => row.status === 200));
@@ -253,7 +248,6 @@ test('persistent HTTP cache respects negotiated Markdown and HTML metadata', asy
         );
   });
   await using database = await new Sqlite().database();
-  await using checkpoints = await new Sqlite().database();
   await using directory = await new TemporaryFiles().directory('web-cache-');
   for (const expected of [1, 0, 1]) {
     const result = await promisify(execFile)(
@@ -264,7 +258,6 @@ test('persistent HTTP cache respects negotiated Markdown and HTML metadata', asy
         scan,
         `${upstream.origin}/feed.xml`,
         database.path,
-        checkpoints.path,
         'articles',
         'incremental',
         join(directory.path, 'web-http.sqlite'),
@@ -286,7 +279,6 @@ void test.each([false, true], (revalidate) =>
   test(`a shared cache write failure fails a ${revalidate ? '304' : 'cold'} scan`, async () => {
     let fail = !revalidate;
     await using database = await new Sqlite().database();
-    await using checkpoints = await new Sqlite().database();
     await using directory = await new TemporaryFiles().directory('web-cache-');
     await using upstream = await new HttpServer().start((request, response) => {
       response.setHeader('cache-control', 'public, max-age=3600');
@@ -327,7 +319,6 @@ void test.each([false, true], (revalidate) =>
           scan,
           `${upstream.origin}/feed.xml`,
           database.path,
-          checkpoints.path,
           'articles',
           'incremental',
           join(directory.path, 'web-http.sqlite'),

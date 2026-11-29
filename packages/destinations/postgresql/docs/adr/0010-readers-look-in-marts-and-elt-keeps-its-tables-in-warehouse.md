@@ -1,5 +1,7 @@
 # Readers look in marts, and elt keeps its tables in _warehouse
 
+Superseded in part on 2026-11-28 (#6281) for the checkpoints. They are in `_warehouse.zukhruf_checkpoints` and `_warehouse.zukhruf_checkpoint_states`, and each commit of a stage is exactly once ([ADR 0013](./0013-the-checkpoints-are-kept-on-the-connection-of-the-load.md)).
+
 Status: accepted by Ezz (2026-11-19). Backlog #4886.
 
 Superseded in part on 2026-11-22 (#5170): `blob().from(file)` and its file tables are gone, so `_warehouse` and `marts` have no `_elt_files_<hash>`. The database file storage of #5170 step E3, `destination.files()`, keeps the bytes of files in `_warehouse._elt_files`.

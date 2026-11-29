@@ -3,8 +3,8 @@ import { Gauge } from '@zukhruf/async';
 import type {
   CopyConfiguration,
   ExtractionCoverage,
+  PartitionStates,
   PipelineClock,
-  SavedEntries,
   SourceMessage,
   Stream,
 } from '@eltjs/elt';
@@ -219,14 +219,14 @@ export class AppleActivitySource extends Source<ActivityScan> {
     _partition: null,
     scan: ActivityScan,
     signal: AbortSignal | undefined,
-    entries: SavedEntries,
+    states: PartitionStates,
   ): AsyncIterable<SourceMessage> {
     return readerOf(configuration.stream).messages(
       configuration,
       state,
       scan,
       signal,
-      entries,
+      states,
     );
   }
 }

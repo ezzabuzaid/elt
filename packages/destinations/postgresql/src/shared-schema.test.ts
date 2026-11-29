@@ -15,11 +15,7 @@ import {
   Stream,
 } from '@eltjs/elt';
 
-import {
-  PostgresCheckpointStore,
-  PostgresDestination,
-  PostgresSyncHistory,
-} from './index.ts';
+import { PostgresDestination, PostgresSyncHistory } from './index.ts';
 
 const databases = new Postgres({ environment: process.env });
 
@@ -145,7 +141,6 @@ test('incremental connections that keep their checkpoints in the shared _warehou
         name,
         source,
         destination,
-        checkpoints: new PostgresCheckpointStore({ url }),
         steps: [
           new Copy(source.stream, destination.table(name), {
             id: name,
@@ -158,7 +153,7 @@ test('incremental connections that keep their checkpoints in the shared _warehou
   }).run();
 
   const checkpoints = await sql.unsafe(
-    'SELECT id FROM _warehouse._elt_checkpoints ORDER BY id',
+    "SELECT stream::json ->> 'copy' AS id FROM _warehouse.zukhruf_checkpoints WHERE position IS NOT NULL ORDER BY id",
   );
   assert.deepEqual(
     checkpoints.map(({ id }) => id),

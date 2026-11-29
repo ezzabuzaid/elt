@@ -5,6 +5,13 @@ import type { DatabaseSync } from 'node:sqlite';
 import { test } from 'node:test';
 
 import { Latch } from '@zukhruf/async';
+import {
+  ConsumerGroup,
+  type Format,
+  type Json,
+  MemoryCheckpointStore,
+  type PartitionContext,
+} from '@zukhruf/checkpoint';
 import { TemporaryFiles } from '@zukhruf/fs';
 import { open } from '@zukhruf/sqlite-open';
 import { waitFor } from '@zukhruf/testing/async';
@@ -20,14 +27,11 @@ import {
   Pipeline,
   PipelineError,
   type ReadMessage,
+  type ResumedPartition,
   StreamStatus,
+  lossless,
 } from '@eltjs/elt';
-import {
-  SQLiteCheckpointStore,
-  SQLiteDestination,
-  SQLiteSyncHistory,
-  View,
-} from '@eltjs/elt-sqlite';
+import { SQLiteDestination, SQLiteSyncHistory, View } from '@eltjs/elt-sqlite';
 import {
   AdaptiveRevisit,
   AlwaysRevisit,
@@ -45,47 +49,72 @@ import { RecordExtractor } from './record-extractor.ts';
 import { WebSource } from './web-source.ts';
 import { WebStream } from './web-stream.ts';
 
-// Each stream's last state, and the entries that its STATEs saved, as a
-// checkpoint store keeps them, for reads that a test runs as the engine does.
+// The checkpoints of the reads that a test runs as the engine does: a
+// consumer group over a memory store, which claims every partition of a
+// read, commits each STATE of a partition with its map states, and keeps the
+// state that each partition last committed, by stream.
 class Checkpoints {
-  readonly states = new Map<string, unknown>();
-  // By stream, then by space.
-  readonly #entries = new Map<string, Map<string, Map<string, unknown>>>();
+  readonly #group = new ConsumerGroup('test', new MemoryCheckpointStore());
+  readonly #claims = new Map<string, PartitionContext<Json, never>>();
+  // By stream, then by partition.
+  readonly committed = new Map<string, Map<string, Json>>();
 
-  save({
-    stream,
-    state,
-    clear = [],
-    entries = {},
-  }: Extract<ReadMessage, { readonly type: 'STATE' }>) {
-    this.states.set(stream, state);
-    const spaces =
-      this.#entries.get(stream) ?? new Map<string, Map<string, unknown>>();
-    this.#entries.set(stream, spaces);
-    for (const scope of clear)
-      for (const space of [...spaces.keys()])
-        if (space.startsWith(scope)) spaces.delete(space);
-    for (const [space, { put = [], remove = [] }] of Object.entries(entries)) {
-      const saved = spaces.get(space) ?? new Map<string, unknown>();
-      spaces.set(space, saved);
-      for (const key of remove) saved.delete(key);
-      for (const [key, value] of put)
-        saved.set(key, JSON.parse(JSON.stringify(value)));
+  // What a read of catalog resumes, after it claims each partition.
+  async resumed(
+    source: WebSource,
+    catalog: readonly CopyConfiguration[],
+  ): Promise<ReadonlyMap<string, readonly ResumedPartition[]>> {
+    this.#claims.clear();
+    const resumed = new Map<string, ResumedPartition[]>();
+    for (const configuration of catalog) {
+      const stream = configuration.stream.name;
+      const partitions: ResumedPartition[] = [];
+      for (const { scope, partition } of source.partitionsOf(configuration)) {
+        const context = await this.#group.claim(
+          { stream, partition: scope },
+          position,
+        );
+        this.#claims.set(`${stream}\0${scope}`, context);
+        partitions.push({
+          scope,
+          partition,
+          state: context.checkpoint?.position ?? null,
+          states: context,
+        });
+      }
+      resumed.set(stream, partitions);
     }
+    return resumed;
   }
 
-  // The checkpoint of stream is removed, with its entries.
-  remove(stream: string) {
-    this.states.delete(stream);
-    this.#entries.delete(stream);
+  async save({
+    stream,
+    scope,
+    state,
+  }: Extract<ReadMessage, { readonly type: 'STATE' }>) {
+    const context = this.#claims.get(`${stream}\0${scope}`);
+    assert.ok(context !== undefined, `${stream} ${scope} was not claimed`);
+    assert.ok(lossless(state), 'A state is JSON');
+    await context.commit(state);
+    const partitions = this.committed.get(stream) ?? new Map<string, Json>();
+    partitions.set(scope, state);
+    this.committed.set(stream, partitions);
   }
 
-  readonly entries = async (
-    stream: string,
-    space: string,
-  ): Promise<ReadonlyMap<string, unknown>> =>
-    new Map(this.#entries.get(stream)?.get(space));
+  // The checkpoint of each partition of stream is removed, with its map
+  // states.
+  async remove(stream: string) {
+    await this.#group.reset({ stream });
+    this.committed.delete(stream);
+  }
 }
+
+// A STATE's state, which a read gives as JSON.
+const position: Format<Json> = {
+  version: 1,
+  encode: (value) => value,
+  decode: (_version, json) => json,
+};
 
 // One record for each page: its path.
 class PathExtractor extends RecordExtractor {
@@ -154,12 +183,7 @@ function website(
 }
 
 // The host may list the routes stream's copy before its web stream's.
-async function pipeline(
-  source: WebSource,
-  path: string,
-  checkpoints: string,
-  routesFirst: boolean,
-) {
+async function pipeline(source: WebSource, path: string, routesFirst: boolean) {
   const destination = new SQLiteDestination({ path });
   const { streams } = await source.discover();
   return new Pipeline({
@@ -170,7 +194,6 @@ async function pipeline(
         name: 'web',
         source,
         destination,
-        checkpoints: new SQLiteCheckpointStore({ path: checkpoints }),
         steps: (routesFirst ? streams.toReversed() : streams).map(
           (stream) =>
             new Copy(stream, destination.table(stream.name), {
@@ -206,7 +229,6 @@ test('the routes stream stores each URL a listing named, so a walk from the home
     })),
   );
   await using database = await new Sqlite().database();
-  await using checkpoints = await new Sqlite().database();
   const input = `${list.origin}/programs`;
   const ingestion = await pipeline(
     new WebSource({
@@ -215,7 +237,6 @@ test('the routes stream stores each URL a listing named, so a walk from the home
       streams: [{ stream: programs(site.origin), inputs: [input] }],
     }),
     database.path,
-    checkpoints.path,
     false,
   );
 
@@ -262,7 +283,6 @@ test('while the crawl of an input goes on, the routes of each checkpoint reach t
     })),
   );
   await using database = await new Sqlite().database();
-  await using checkpoints = await new Sqlite().database();
   const input = `${list.origin}/programs`;
   const source = new WebSource({
     cachePath: join(cache.path, 'web-http.sqlite'),
@@ -278,7 +298,6 @@ test('while the crawl of an input goes on, the routes of each checkpoint reach t
         name: 'web',
         source,
         destination,
-        checkpoints: new SQLiteCheckpointStore({ path: checkpoints.path }),
         steps: (await source.discover()).streams.map(
           (stream) =>
             new Copy(stream, destination.table(stream.name), {
@@ -372,7 +391,6 @@ test('an input whose crawl the expansion budget holds is reported incomplete, an
     })),
   );
   await using database = await new Sqlite().database();
-  await using checkpoints = await new Sqlite().database();
   const input = `${list.origin}/programs`;
   const ingestion = await pipeline(
     new WebSource({
@@ -381,7 +399,6 @@ test('an input whose crawl the expansion budget holds is reported incomplete, an
       streams: [{ stream: programs(site.origin), inputs: [input] }],
     }),
     database.path,
-    checkpoints.path,
     false,
   );
   const crawls = () =>
@@ -429,7 +446,6 @@ test('a list that links the program page and the home page keeps both routes to 
     })),
   );
   await using database = await new Sqlite().database();
-  await using checkpoints = await new Sqlite().database();
   const input = `${list.origin}/programs`;
   const ingestion = await pipeline(
     new WebSource({
@@ -438,7 +454,6 @@ test('a list that links the program page and the home page keeps both routes to 
       streams: [{ stream: programs(site.origin), inputs: [input] }],
     }),
     database.path,
-    checkpoints.path,
     true,
   );
 
@@ -469,7 +484,6 @@ test('a list that links one program page twice keeps a route for each link, with
     })),
   );
   await using database = await new Sqlite().database();
-  await using checkpoints = await new Sqlite().database();
   const input = `${list.origin}/programs`;
   const ingestion = await pipeline(
     new WebSource({
@@ -478,7 +492,6 @@ test('a list that links one program page twice keeps a route for each link, with
       streams: [{ stream: programs(site.origin), inputs: [input] }],
     }),
     database.path,
-    checkpoints.path,
     false,
   );
 
@@ -512,7 +525,6 @@ test('a list read again replaces its routes, and a listing that the run does not
     })),
   );
   await using database = await new Sqlite().database();
-  await using checkpoints = await new Sqlite().database();
   const input = `${list.origin}/programs`;
   // The list is read in every crawl; the pages of the website are due again
   // only the next day.
@@ -531,7 +543,6 @@ test('a list read again replaces its routes, and a listing that the run does not
       ],
     }),
     database.path,
-    checkpoints.path,
     false,
   );
   await ingestion.run();
@@ -557,8 +568,8 @@ test('a list read again replaces its routes, and a listing that the run does not
   );
 });
 
-// One read as the engine runs it, which keeps each stream's last state and
-// its entries in checkpoints. With stop, no commit of the routes stream
+// One read as the engine runs it, which commits each partition's state and
+// its map states in checkpoints. With stop, no commit of the routes stream
 // lands, as a process that stops after the web stream's commits and before
 // the routes stream's. It gives the routes that the read loaded, "listing
 // how url".
@@ -575,10 +586,11 @@ async function read(
       }),
   );
   const records: string[] = [];
-  for await (const message of source.read(catalog, checkpoints.states, {
-    clock: globalThis,
-    entries: checkpoints.entries,
-  })) {
+  for await (const message of source.read(
+    catalog,
+    await checkpoints.resumed(source, catalog),
+    { clock: globalThis },
+  )) {
     if (message instanceof StreamStatus) {
       assert.notEqual(message.status, 'FAILED', String(message.error));
     } else if ('type' in message) {
@@ -586,7 +598,7 @@ async function read(
         message.type === 'STATE' &&
         !(stop && message.stream === 'programs_routes')
       )
-        checkpoints.save(message);
+        await checkpoints.save(message);
     } else if (message.stream === 'programs_routes') {
       const { listingUrl, how, url } = route.parse(message.data);
       records.push(`${listingUrl} ${how} ${url}`);
@@ -661,9 +673,9 @@ test('the state of the web stream drops the routes that the routes stream commit
   const checkpoints = new Checkpoints();
   // The numbers of the groups of routes that the web stream's state holds.
   const held = () =>
-    outbox
-      .parse(checkpoints.states.get('programs'))
-      .partitions.flatMap(({ state }) => state.outbox.map(({ seq }) => seq));
+    [...(checkpoints.committed.get('programs')?.values() ?? [])].flatMap(
+      (state) => outbox.parse(state).outbox.map(({ seq }) => seq),
+    );
   await read(new WebSource(options), checkpoints, false);
   await read(new WebSource(options), checkpoints, false);
   const second = held();
@@ -708,7 +720,7 @@ test('a web stream whose state starts over numbers its routes after those the ro
   await read(new WebSource(options), checkpoints, false);
   // The web stream starts over, as after its checkpoint is removed, and the
   // run stops before the routes stream commits.
-  checkpoints.remove('programs');
+  await checkpoints.remove('programs');
   home = '/other';
   await read(new WebSource(options), checkpoints, true);
 
@@ -735,7 +747,6 @@ test('a page that LinkReader does not admit in a later run keeps the routes of i
     })),
   );
   await using database = await new Sqlite().database();
-  await using checkpoints = await new Sqlite().database();
   const input = `${site.origin}/`;
   // One admitted page for each crawl, and every page every crawl.
   const ingestion = await pipeline(
@@ -756,7 +767,6 @@ test('a page that LinkReader does not admit in a later run keeps the routes of i
       ],
     }),
     database.path,
-    checkpoints.path,
     false,
   );
   await ingestion.run();
@@ -792,7 +802,6 @@ test('a failure that the source reports says whether it is a page, so a host can
     })),
   );
   await using database = await new Sqlite().database();
-  await using checkpoints = await new Sqlite().database();
   const ingestion = await pipeline(
     new WebSource({
       cachePath: join(cache.path, 'web-http.sqlite'),
@@ -805,7 +814,6 @@ test('a failure that the source reports says whether it is a page, so a host can
       ],
     }),
     database.path,
-    checkpoints.path,
     false,
   );
 
@@ -835,11 +843,7 @@ const route = z.object({
 
 // The routes that the web stream's state holds, which only these tests read.
 const outbox = z.object({
-  partitions: z.array(
-    z.object({
-      state: z.object({ outbox: z.array(z.object({ seq: z.number() })) }),
-    }),
-  ),
+  outbox: z.array(z.object({ seq: z.number() })),
 });
 
 // The stored routes, one line each, "input | listing | how | url | text", in order.
@@ -871,7 +875,6 @@ test('an input whose crawl reaches its end with a page that failed is reported c
     })),
   );
   await using database = await new Sqlite().database();
-  await using checkpoints = await new Sqlite().database();
   const input = `${list.origin}/programs`;
   const ingestion = await pipeline(
     new WebSource({
@@ -880,7 +883,6 @@ test('an input whose crawl reaches its end with a page that failed is reported c
       streams: [{ stream: programs(site.origin), inputs: [input] }],
     }),
     database.path,
-    checkpoints.path,
     false,
   );
 

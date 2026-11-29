@@ -1,5 +1,7 @@
 # A checkpoint keeps keyed entries beside its state
 
+Superseded on 2026-11-28 (#6281) by [ADR 0038](./0038-a-copys-checkpoint-is-a-partition-of-a-consumer-group-kept-by-the-destination-and-a-commit-writes-the-stage-in-its-transaction.md): the spaces of keyed entries are the map states of `@zukhruf/checkpoint`. An extract changes the map states of its partition through `PartitionStates`, the next STATE commits only the changed keys, a STATE carries no entries, and a source that RESETs clears its own map states.
+
 Status: accepted (elt #4468, #2920).
 
 A checkpoint is one JSON value per replication, and each save writes it whole. A web stream saves after each page, and its state holds a record for every URL that its crawl knows and the diff's records of every page. One real checkpoint was measured at about 583 bytes for each known URL. From that value, the checkpoint of a crawl of City Center's 10,913 sitemap URLs grows to about 6.4 MB, so one full first crawl of that shop writes about 35 GB; a later crawl saves only for the pages that are due. A crawl of OpenSooq's ~160k listings would save about 93 MB after each page. These are calculations, not measurements of a shop crawl. This is write amplification: each save writes far more than what changed, as a program that rewrites a whole file to change one line.

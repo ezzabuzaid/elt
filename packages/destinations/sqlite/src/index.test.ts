@@ -8,6 +8,11 @@ import { setTimeout as sleep } from 'node:timers/promises';
 
 import { createClock } from '@sinonjs/fake-timers';
 import { Latch } from '@zukhruf/async';
+import {
+  ConsumerGroup,
+  type Format,
+  MemoryCheckpointStore,
+} from '@zukhruf/checkpoint';
 import { TemporaryFiles } from '@zukhruf/fs';
 import { test } from '@zukhruf/parameterized-test';
 import { Command } from '@zukhruf/process';
@@ -22,7 +27,6 @@ import { waitFor } from '@zukhruf/testing/async';
 import {
   Catalog,
   type ChangeSignal,
-  type CheckpointEntryChanges,
   Connection,
   Copy,
   CopyConfiguration,
@@ -33,10 +37,12 @@ import {
   Gauge,
   LocalFiles,
   type Partition,
+  type PartitionStates,
   Pipeline,
   PipelineError,
   type Properties,
-  type SavedEntries,
+  type ReadMessage,
+  type ResumedPartition,
   Source,
   type SourceMessage,
   type SourceReadOptions,
@@ -53,7 +59,6 @@ import {
 } from '@eltjs/elt';
 
 import {
-  SQLiteCheckpointStore,
   SQLiteColumns,
   SQLiteDestination,
   SQLiteSyncHistory,
@@ -62,16 +67,55 @@ import {
 } from './index.ts';
 import { storedRows } from './testing/stored-rows.ts';
 
-// The saved entries of a read that resumes from no checkpoint.
-const noEntries: SourceReadOptions['entries'] = async () => new Map();
-
-// A save of a test that changes no keyed entry.
-const noChanges: CheckpointEntryChanges = {
-  kind: 'update',
-  clear: [],
-  put: [],
-  remove: [],
+// The position of a claim that no run commits.
+const none: Format<null> = {
+  version: 1,
+  encode: () => null,
+  decode: () => null,
 };
+
+// Reads catalog from no checkpoint: each extract of each stream starts from
+// no state, with the map states of a claim that no run commits.
+async function* readFromStart(
+  source: Source,
+  catalog: readonly CopyConfiguration[],
+  options: SourceReadOptions,
+): AsyncGenerator<ReadMessage> {
+  const group = new ConsumerGroup('test', new MemoryCheckpointStore());
+  const resumed = new Map(
+    await Promise.all(
+      catalog.map(
+        async (configuration): Promise<[string, ResumedPartition[]]> => [
+          configuration.stream.name,
+          await Promise.all(
+            (configuration.stream.partitionKey === undefined
+              ? [{ scope: '0', partition: null }]
+              : source.partitionsOf(configuration)
+            ).map(async ({ scope, partition }) => ({
+              scope,
+              partition,
+              state: null,
+              states: await group.claim(
+                { stream: configuration.stream.name, partition: scope },
+                none,
+              ),
+            })),
+          ),
+        ],
+      ),
+    ),
+  );
+  yield* source.read(catalog, resumed, options);
+}
+
+// The map states of a claim that no run commits, for a diff that the test
+// reads itself.
+function freshStates(stream: string): Promise<PartitionStates> {
+  return new ConsumerGroup('test', new MemoryCheckpointStore()).claim(
+    { stream, partition: '0' },
+    none,
+  );
+}
 
 // The upstream of a test source, which the test fills before it reads: a
 // watch finds it changed at its first check and unchanged after.
@@ -308,9 +352,6 @@ test('every name is sanitized as Airbyte does, around the names SQLite takes as 
   const destination = new SQLiteDestination({
     path: join(scratch.path, 'out.sqlite'),
   });
-  const checkpoints = new SQLiteCheckpointStore({
-    path: join(scratch.path, 'state.sqlite'),
-  });
   const history = new SQLiteSyncHistory();
   const spaced = pair('spaced');
   const underscored = pair('underscored');
@@ -341,7 +382,6 @@ test('every name is sanitized as Airbyte does, around the names SQLite takes as 
             ],
           }),
           destination,
-          checkpoints,
           steps: [
             new Copy(odd, destination.table('odd'), {
               id: 'odd',
@@ -959,9 +999,6 @@ test('watch loads and checkpoints before yielding, coalesces edits during a load
   const destination = new SQLiteDestination({
     path: join(scratch.path, 'data.sqlite'),
   });
-  const checkpoints = new SQLiteCheckpointStore({
-    path: join(scratch.path, 'state.sqlite'),
-  });
   const copy = new Copy(source.records, destination.table('records'), {
     id: 'records',
     syncMode: 'incremental',
@@ -978,7 +1015,6 @@ test('watch loads and checkpoints before yielding, coalesces edits during a load
         name: 'test',
         source,
         destination,
-        checkpoints,
         steps: [copy, other],
       }),
     ],
@@ -1001,14 +1037,16 @@ test('watch loads and checkpoints before yielding, coalesces edits during a load
     { copy: other, count: 1, deleted: 0, failures: [], cancelled: false },
   ]);
   using database = open(destination.path, { readOnly: true });
-  using state = open(checkpoints.path, { readOnly: true });
+  using state = open(destination.path, { readOnly: true });
   const loadedVersion = () =>
     database.prepare('SELECT version FROM records').get()?.version;
   const savedVersion = () =>
     JSON.parse(
       String(
         state
-          .prepare('SELECT state FROM checkpoints WHERE id = ?')
+          .prepare(
+            `SELECT position -> '$.state' AS state FROM zukhruf_checkpoints WHERE stream ->> '$.copy' = ? AND position IS NOT NULL`,
+          )
           .get('records')?.state,
       ),
     );
@@ -1143,7 +1181,6 @@ test('watch loads and checkpoints before yielding, coalesces edits during a load
         name: 'test',
         source,
         destination,
-        checkpoints,
         steps: [copy, copy],
       }),
     ],
@@ -1198,9 +1235,6 @@ test('a cursor inside the primary key is rejected unless the policy replaces', a
   const destination = new SQLiteDestination({
     path: join(scratch.path, 'data.sqlite'),
   });
-  const checkpoints = new SQLiteCheckpointStore({
-    path: join(scratch.path, 'state.sqlite'),
-  });
   const guarded = {
     id: 'metrics',
     syncMode: 'incremental',
@@ -1224,7 +1258,6 @@ test('a cursor inside the primary key is rejected unless the policy replaces', a
           name: 'test',
           source,
           destination,
-          checkpoints,
           steps: [
             new Copy(source.metrics, destination.table(name), {
               ...modes,
@@ -1318,9 +1351,6 @@ test('replace loads a restated fact that cursor_newer discards', async () => {
   const destination = new SQLiteDestination({
     path: join(scratch.path, 'data.sqlite'),
   });
-  const checkpoints = new SQLiteCheckpointStore({
-    path: join(scratch.path, 'state.sqlite'),
-  });
   const replacing = new Copy(source.metrics, destination.table('replacing'), {
     id: 'replacing',
     syncMode: 'incremental',
@@ -1350,7 +1380,6 @@ test('replace loads a restated fact that cursor_newer discards', async () => {
               name: 'test',
               source,
               destination,
-              checkpoints,
               steps: [copy],
             }),
           ],
@@ -1443,9 +1472,6 @@ test('deletions remove keyed rows from a deduplicating SQLite table', async () =
         name: 'test',
         source,
         destination: sqlite,
-        checkpoints: new SQLiteCheckpointStore({
-          path: join(scratch.path, 'state.sqlite'),
-        }),
         steps: [
           new Copy(items, sqlite.table('items'), {
             id: 'sqlite',
@@ -1526,9 +1552,6 @@ test('deletion streams require keyed deduplicating copies and well-formed keys',
   const sqlite = new SQLiteDestination({
     path: join(scratch.path, 'd.sqlite'),
   });
-  const checkpoints = new SQLiteCheckpointStore({
-    path: join(scratch.path, 'state.sqlite'),
-  });
   const rejects = (
     options: Partial<ConstructorParameters<typeof Copy>[2]>,
     message: RegExp,
@@ -1540,7 +1563,7 @@ test('deletion streams require keyed deduplicating copies and well-formed keys',
           destinationSyncMode: 'append_dedup',
           id: 'items',
           ...options,
-        }).validate(source, sqlite, checkpoints),
+        }).validate(source, sqlite),
       message,
     );
 
@@ -1576,7 +1599,6 @@ test('deletion streams require keyed deduplicating copies and well-formed keys',
           name: 'test',
           source,
           destination: sqlite,
-          checkpoints,
           steps: [to],
         }),
       ],
@@ -1655,9 +1677,13 @@ test('snapshot diffs load only changes, delete vanished keys and survive replay'
     }
     protected override async *extract(
       configuration: CopyConfiguration,
-      state: unknown,
+      _state: unknown,
+      _partition: unknown,
+      _context: unknown,
+      _signal: AbortSignal | undefined,
+      states: PartitionStates,
     ) {
-      yield* diffSnapshot(configuration, rows, state, {
+      yield* diffSnapshot(configuration, rows, states, {
         policy: new ClosedWorld(),
         signal: undefined,
       });
@@ -1669,7 +1695,7 @@ test('snapshot diffs load only changes, delete vanished keys and survive replay'
   const destination = new SQLiteDestination({
     path: join(scratch.path, 'd.sqlite'),
   });
-  const statePath = join(scratch.path, 'state.sqlite');
+  const statePath = join(scratch.path, 'd.sqlite');
   const copy = new Copy(items, destination.table('items'), {
     id: 'items',
     syncMode: 'incremental',
@@ -1683,7 +1709,6 @@ test('snapshot diffs load only changes, delete vanished keys and survive replay'
         name: 'test',
         source,
         destination,
-        checkpoints: new SQLiteCheckpointStore({ path: statePath }),
         steps: [copy],
       }),
     ],
@@ -1693,11 +1718,20 @@ test('snapshot diffs load only changes, delete vanished keys and survive replay'
       destination.path,
       'SELECT id, name, loaded_at FROM items ORDER BY id',
     );
-  const savedState = () => {
-    using database = open(statePath, { readOnly: true });
-    return JSON.parse(
-      String(database.prepare('SELECT state FROM checkpoints').get()?.state),
-    );
+  // The keys of the snapshot in the map state of the copy's checkpoint; the
+  // store keeps each key as JSON.
+  const snapshotKeys = () =>
+    storedRows(
+      statePath,
+      `SELECT key FROM zukhruf_checkpoint_states WHERE state = 'snapshot' ORDER BY key`,
+    ).map(({ key }) => JSON.parse(String(key)));
+  // The copy's checkpoint, its position and the values of its map states,
+  // kept in a file beside the destination's, or put back from it.
+  const kept = join(scratch.path, 'kept.sqlite');
+  const checkpoint = (sql: string) => {
+    using database = open(statePath);
+    database.prepare('ATTACH ? AS kept').run(kept);
+    database.exec(sql);
   };
   const names = () => table().map(({ id, name }) => `${id}:${name}`);
 
@@ -1707,12 +1741,10 @@ test('snapshot diffs load only changes, delete vanished keys and survive replay'
     { id: 'c', name: 'C' },
   ];
   assert.deepEqual(await pipeline.run(), [{ copy, count: 3, deleted: 0 }]);
-  const firstState = savedState();
-  assert.deepEqual(Object.keys(firstState.snapshot), [
-    '["a"]',
-    '["b"]',
-    '["c"]',
-  ]);
+  checkpoint(
+    'CREATE TABLE kept.checkpoints AS SELECT * FROM zukhruf_checkpoints; CREATE TABLE kept.states AS SELECT * FROM zukhruf_checkpoint_states',
+  );
+  assert.deepEqual(snapshotKeys(), ['["a"]', '["b"]', '["c"]']);
 
   rows = [
     { name: 'A', id: 'a' },
@@ -1729,12 +1761,9 @@ test('snapshot diffs load only changes, delete vanished keys and survive replay'
 
   // A checkpoint save that failed after commit replays the older state: the
   // diff re-applies the same upserts and deletions and lands on the same rows.
-  {
-    using state = open(statePath);
-    state
-      .prepare('UPDATE checkpoints SET state = ?')
-      .run(JSON.stringify(firstState));
-  }
+  checkpoint(
+    'DELETE FROM zukhruf_checkpoints; INSERT INTO zukhruf_checkpoints SELECT * FROM kept.checkpoints; DELETE FROM zukhruf_checkpoint_states; INSERT INTO zukhruf_checkpoint_states SELECT * FROM kept.states',
+  );
   await pipeline.run();
   assert.deepEqual(names(), ['a:A', 'b:B2', 'd:D']);
 
@@ -1745,9 +1774,8 @@ test('snapshot diffs load only changes, delete vanished keys and survive replay'
   // A failed read ends the stream with a failure the stage discards, never a
   // partial scan that would delete keys.
   const messages = await Array.fromAsync(
-    source.read([copy.configuration], new Map(), {
+    readFromStart(source, [copy.configuration], {
       clock: globalThis,
-      entries: noEntries,
     }),
   );
   const failure = messages.find(
@@ -1768,7 +1796,7 @@ test('snapshot diffs load only changes, delete vanished keys and survive replay'
           destinationSyncMode: 'append_dedup',
         }),
         [],
-        null,
+        await freshStates('items'),
         { signal: undefined },
       ),
     ),
@@ -1808,9 +1836,13 @@ test('a snapshot stream that emits no deletions keeps the rows of keys its upstr
     }
     protected override async *extract(
       configuration: CopyConfiguration,
-      state: unknown,
+      _state: unknown,
+      _partition: unknown,
+      _context: unknown,
+      _signal: AbortSignal | undefined,
+      states: PartitionStates,
     ) {
-      yield* diffSnapshot(configuration, rows, state, { signal: undefined });
+      yield* diffSnapshot(configuration, rows, states, { signal: undefined });
     }
   }
 
@@ -1831,9 +1863,6 @@ test('a snapshot stream that emits no deletions keeps the rows of keys its upstr
         name: 'test',
         source: new ForgetfulSource(),
         destination,
-        checkpoints: new SQLiteCheckpointStore({
-          path: join(scratch.path, 'state.sqlite'),
-        }),
         steps: [copy],
       }),
     ],
@@ -1909,7 +1938,7 @@ test('a grouped snapshot stream that emits no deletions keeps the rows of a grou
       _partition: null,
       _context: AsyncDisposable,
       _signal: AbortSignal | undefined,
-      entries: SavedEntries,
+      states: PartitionStates,
     ) {
       yield* diffGroupedSnapshot(
         configuration,
@@ -1918,7 +1947,8 @@ test('a grouped snapshot stream that emits no deletions keeps the rows of a grou
           fingerprint: null,
           records: () => rows,
         })),
-        await resumeGroupedSnapshot(configuration, entries),
+        await resumeGroupedSnapshot(configuration, states),
+        states,
         { signal: undefined },
       );
     }
@@ -1941,9 +1971,6 @@ test('a grouped snapshot stream that emits no deletions keeps the rows of a grou
         name: 'test',
         source: new ForgetfulGroups(),
         destination,
-        checkpoints: new SQLiteCheckpointStore({
-          path: join(scratch.path, 'state.sqlite'),
-        }),
         steps: [copy],
       }),
     ],
@@ -2016,7 +2043,7 @@ test('grouped snapshot diffs keep unchanged groups without reading them, and sti
       _partition: null,
       _context: AsyncDisposable,
       _signal: AbortSignal | undefined,
-      entries: SavedEntries,
+      states: PartitionStates,
     ) {
       yield* diffGroupedSnapshot(
         configuration,
@@ -2028,7 +2055,8 @@ test('grouped snapshot diffs keep unchanged groups without reading them, and sti
             return rows;
           },
         })),
-        await resumeGroupedSnapshot(configuration, entries),
+        await resumeGroupedSnapshot(configuration, states),
+        states,
         { policy: new ClosedWorld(), signal: undefined },
       );
     }
@@ -2052,9 +2080,6 @@ test('grouped snapshot diffs keep unchanged groups without reading them, and sti
         name: 'test',
         source,
         destination,
-        checkpoints: new SQLiteCheckpointStore({
-          path: join(scratch.path, 'state.sqlite'),
-        }),
         steps: [copy],
       }),
     ],
@@ -2212,6 +2237,7 @@ test('a snapshot pass over an unchanged scan that the host stops partway ends lo
       _partition: null,
       _context: AsyncDisposable,
       signal: AbortSignal | undefined,
+      states: PartitionStates,
     ) {
       // The same 20,000 records every pass, so a diff yields nothing until
       // its state. While the scan reads record stopAt the host removes the
@@ -2223,7 +2249,7 @@ test('a snapshot pass over an unchanged scan that the host stops partway ends lo
           yield { id: String(index), name: 'unchanged' };
         }
       }
-      yield* diffSnapshot(configuration, records(), state, {
+      yield* diffSnapshot(configuration, records(), states, {
         policy: new ClosedWorld(),
         signal,
       });
@@ -2248,9 +2274,6 @@ test('a snapshot pass over an unchanged scan that the host stops partway ends lo
         name: 'test',
         source,
         destination,
-        checkpoints: new SQLiteCheckpointStore({
-          path: join(scratch.path, 'state.sqlite'),
-        }),
         steps: [copy],
       }),
     ],
@@ -2321,7 +2344,7 @@ test('a grouped pass whose groups are all unchanged, stopped by the host partway
       _partition: null,
       _context: AsyncDisposable,
       signal: AbortSignal | undefined,
-      entries: SavedEntries,
+      states: PartitionStates,
     ) {
       // The same 20,000 files every pass, so a diff reads none of them
       // again. While the scan lists file stopAt the host removes the
@@ -2340,7 +2363,8 @@ test('a grouped pass whose groups are all unchanged, stopped by the host partway
       yield* diffGroupedSnapshot(
         configuration,
         files(),
-        await resumeGroupedSnapshot(configuration, entries),
+        await resumeGroupedSnapshot(configuration, states),
+        states,
         {
           policy: new ClosedWorld(),
           signal,
@@ -2367,9 +2391,6 @@ test('a grouped pass whose groups are all unchanged, stopped by the host partway
         name: 'test',
         source,
         destination,
-        checkpoints: new SQLiteCheckpointStore({
-          path: join(scratch.path, 'state.sqlite'),
-        }),
         steps: [copy],
       }),
     ],
@@ -2444,17 +2465,17 @@ test('an expiring stream keeps the rows its upstream expired and deletes only wh
     }
     protected override async *extract(
       configuration: CopyConfiguration,
-      state: unknown,
+      _state: unknown,
       _partition: null,
       _context: AsyncDisposable,
       _signal: AbortSignal | undefined,
-      entries: SavedEntries,
+      states: PartitionStates,
     ) {
       if (configuration.stream === events)
         yield* diffSnapshot(
           configuration,
           scan.groups.flatMap(({ rows }) => rows),
-          state,
+          states,
           { policy: new Retention(scan.horizon), signal: undefined },
         );
       else
@@ -2465,7 +2486,8 @@ test('an expiring stream keeps the rows its upstream expired and deletes only wh
             fingerprint,
             records: () => rows,
           })),
-          await resumeGroupedSnapshot(configuration, entries),
+          await resumeGroupedSnapshot(configuration, states),
+          states,
           { policy: new Retention(scan.horizon), signal: undefined },
         );
     }
@@ -2475,7 +2497,7 @@ test('an expiring stream keeps the rows its upstream expired and deletes only wh
   const destination = new SQLiteDestination({
     path: join(scratch.path, 'd.sqlite'),
   });
-  const statePath = join(scratch.path, 'state.sqlite');
+  const statePath = join(scratch.path, 'd.sqlite');
   const copies = [events, grouped].map(
     (stream) =>
       new Copy(stream, destination.table(stream.name), {
@@ -2492,7 +2514,6 @@ test('an expiring stream keeps the rows its upstream expired and deletes only wh
         name: 'test',
         source: new ExpiringSource(),
         destination,
-        checkpoints: new SQLiteCheckpointStore({ path: statePath }),
         steps: copies,
       }),
     ],
@@ -2506,21 +2527,21 @@ test('an expiring stream keeps the rows its upstream expired and deletes only wh
   };
   const remembered = () => {
     using database = open(statePath, { readOnly: true });
+    // The plain stream keeps its keys in its snapshot map state.
     const events = database
-      .prepare("SELECT state FROM checkpoints WHERE id = 'events'")
+      .prepare(
+        `SELECT key FROM zukhruf_checkpoint_states WHERE stream ->> '$.copy' = 'events' AND state = 'snapshot' ORDER BY key`,
+      )
       .all()
-      .map(({ state }) => JSON.parse(String(state)));
-    // The grouped stream keeps its groups as entries of its diff space.
+      .map(({ key }) => JSON.parse(String(key)));
+    // The grouped stream keeps its groups in its diff map state.
     const groups = database
       .prepare(
-        "SELECT value FROM checkpoint_entries WHERE id = 'grouped' AND space = 'diff' ORDER BY key",
+        `SELECT value FROM zukhruf_checkpoint_states WHERE stream ->> '$.copy' = 'grouped' AND state = 'diff' ORDER BY key`,
       )
       .all()
       .map(({ value }) => JSON.parse(String(value)));
-    return [
-      events.flatMap(({ snapshot }) => Object.keys(snapshot)),
-      groups.flatMap(({ snapshot }) => Object.keys(snapshot)),
-    ];
+    return [events, groups.flatMap(({ snapshot }) => Object.keys(snapshot))];
   };
   const run = async (horizon: string, groups: Group[]) => {
     scan = { horizon, groups };
@@ -2571,9 +2592,10 @@ test('an expiring stream keeps the rows its upstream expired and deletes only wh
     syncMode: 'incremental',
     destinationSyncMode: 'append_dedup',
   });
+  const states = await freshStates('events');
   const failing: [() => AsyncIterable<unknown>, RegExp][] = [
     [
-      () => diffSnapshot(incrementalEvents, [], null, { signal: undefined }),
+      () => diffSnapshot(incrementalEvents, [], states, { signal: undefined }),
       /expires by seenAt, so its snapshot diff needs a policy/,
     ],
     [
@@ -2581,7 +2603,7 @@ test('an expiring stream keeps the rows its upstream expired and deletes only wh
         diffSnapshot(
           incrementalEvents,
           [{ id: 'x', seenAt: 'yesterday' }],
-          null,
+          states,
           {
             policy: new Retention(scan.horizon),
             signal: undefined,
@@ -2688,14 +2710,14 @@ test('a read that covers part of a stream deletes the vanished rows it covers, k
     }
     protected override async *extract(
       configuration: CopyConfiguration,
-      state: unknown,
+      _state: unknown,
       _partition: null,
       _context: AsyncDisposable,
       _signal: AbortSignal | undefined,
-      entries: SavedEntries,
+      states: PartitionStates,
     ) {
       if (configuration.stream === messages)
-        yield* diffSnapshot(configuration, scan.rows, state, {
+        yield* diffSnapshot(configuration, scan.rows, states, {
           policy: coverage,
           signal: undefined,
         });
@@ -2709,7 +2731,8 @@ test('a read that covers part of a stream deletes the vanished rows it covers, k
               records: () => scan.rows.filter((row) => row.channel === channel),
             }),
           ),
-          await resumeGroupedSnapshot(configuration, entries),
+          await resumeGroupedSnapshot(configuration, states),
+          states,
           { policy: coverage, signal: undefined },
         );
     }
@@ -2727,9 +2750,6 @@ test('a read that covers part of a stream deletes the vanished rows it covers, k
         name: 'test',
         source: new CachedSource(),
         destination,
-        checkpoints: new SQLiteCheckpointStore({
-          path: join(scratch.path, 'state.sqlite'),
-        }),
         steps: [messages, grouped].map(
           (stream) =>
             new Copy(stream, destination.table(stream.name), {
@@ -2811,7 +2831,7 @@ test('a read that covers part of a stream deletes the vanished rows it covers, k
           },
         ),
         [],
-        null,
+        await freshStates('messages'),
         { policy: coverage, signal: undefined },
       ),
     ),
@@ -2854,10 +2874,14 @@ test('a diff whose next read repeats only a lookback window deletes none of the 
     }
     protected override async *extract(
       configuration: CopyConfiguration,
-      state: unknown,
+      _state: unknown,
+      _partition: unknown,
+      _context: unknown,
+      _signal: AbortSignal | undefined,
+      states: PartitionStates,
     ) {
       const { next } = read;
-      yield* diffSnapshot(configuration, read.rows, state, {
+      yield* diffSnapshot(configuration, read.rows, states, {
         policy: new ClosedWorld(),
         rereads: ({ day }) => day >= next,
         signal: undefined,
@@ -2877,9 +2901,6 @@ test('a diff whose next read repeats only a lookback window deletes none of the 
         name: 'test',
         source: new WindowSource(),
         destination,
-        checkpoints: new SQLiteCheckpointStore({
-          path: join(scratch.path, 'state.sqlite'),
-        }),
         steps: [
           new Copy(days, destination.table('days'), {
             id: 'days',
@@ -2971,7 +2992,6 @@ test('a target has one writer, even when another loads only its own partitions',
     destination: Destination<T>,
     history: SyncHistory<T>,
     target: () => T,
-    checkpoints: SQLiteCheckpointStore,
     loaded: () => Promise<number>,
   ) => {
     const upsert = (id: string, source: Records) =>
@@ -2983,7 +3003,6 @@ test('a target has one writer, even when another loads only its own partitions',
             name: 'test',
             source,
             destination,
-            checkpoints,
             steps: [
               new Copy(source.records, target(), {
                 id,
@@ -3033,7 +3052,6 @@ test('a target has one writer, even when another loads only its own partitions',
       destination,
       new SQLiteSyncHistory(),
       () => destination.table('records'),
-      new SQLiteCheckpointStore({ path: join(scratch.path, 'state.sqlite') }),
       async () => {
         using database = open(destination.path, { readOnly: true });
         return database.prepare('SELECT id FROM records').all().length;
@@ -3361,14 +3379,22 @@ class Sites extends LiveSource {
   }
   protected override async *extract(
     configuration: CopyConfiguration,
-    state: unknown,
+    _state: unknown,
     partition: Partition | null,
+    _context: unknown,
+    _signal: AbortSignal | undefined,
+    states: PartitionStates,
   ) {
     const site = String(partition?.site);
-    this.received.push([site, state]);
+    // The snapshot that the partition resumes from, or null for none.
+    const snapshot = await Array.fromAsync(
+      states.state('snapshot', none).entries(),
+      ([key]) => key,
+    );
+    this.received.push([site, snapshot.length === 0 ? null : snapshot]);
     const pages = this.pagesOf[site];
     if (pages === undefined) throw new Error(`site ${site} is down`);
-    yield* diffSnapshot(configuration, pages, state, {
+    yield* diffSnapshot(configuration, pages, states, {
       policy: new ClosedWorld(),
       signal: undefined,
     });
@@ -3395,9 +3421,6 @@ test('a partitioned stream resumes each partition from its own state', async () 
     syncMode: 'incremental',
     destinationSyncMode: 'append_dedup',
   });
-  const checkpoints = new SQLiteCheckpointStore({
-    path: join(scratch.path, 'state.sqlite'),
-  });
   const pipeline = new Pipeline({
     clock: globalThis,
     history: new SQLiteSyncHistory(),
@@ -3406,7 +3429,6 @@ test('a partitioned stream resumes each partition from its own state', async () 
         name: 'test',
         source,
         destination,
-        checkpoints,
         steps: [copy],
       }),
     ],
@@ -3438,13 +3460,18 @@ test('a partitioned stream resumes each partition from its own state', async () 
   );
   // b left the partition list: its checkpoint is gone, its rows stay.
   assert.deepEqual(rows(), ['a/1=5', 'b/1=1', 'c/1=1']);
-  using state = open(checkpoints.path, { readOnly: true });
-  const saved = state.prepare('SELECT state FROM checkpoints').get();
+  using state = open(destination.path, { readOnly: true });
   assert.deepEqual(
-    JSON.parse(String(saved?.state)).partitions.map(
-      (entry: { partition: Partition }) => entry.partition,
-    ),
-    [{ site: 'a' }, { site: 'c' }],
+    state
+      .prepare(
+        'SELECT partition FROM zukhruf_checkpoints WHERE position IS NOT NULL ORDER BY partition',
+      )
+      .all()
+      // Each partition is the JSON text of its scope, itself a JSON text.
+      .map(({ partition }): unknown =>
+        JSON.parse(String(JSON.parse(String(partition)))),
+      ),
+    [['a'], ['c']],
   );
 });
 
@@ -3463,9 +3490,6 @@ test('a failing partition loads nothing and keeps its checkpoint, while the othe
   const destination = new SQLiteDestination({
     path: join(scratch.path, 'out.sqlite'),
   });
-  const checkpoints = new SQLiteCheckpointStore({
-    path: join(scratch.path, 'state.sqlite'),
-  });
   const copy = new Copy(source.pages, destination.table('pages'), {
     id: 'pages',
     syncMode: 'incremental',
@@ -3479,7 +3503,6 @@ test('a failing partition loads nothing and keeps its checkpoint, while the othe
         name: 'test',
         source,
         destination,
-        checkpoints,
         steps: [copy],
       }),
     ],
@@ -3491,16 +3514,16 @@ test('a failing partition loads nothing and keeps its checkpoint, while the othe
       .all()
       .map((row) => `${row.site}${row.path}=${row.views}`);
   };
+  // Each partition's snapshot, as the values of its map state.
   const saved = () => {
-    using state = open(checkpoints.path, { readOnly: true });
-    const { partitions } = JSON.parse(
-      String(state.prepare('SELECT state FROM checkpoints').get()?.state),
-    );
-    return new Map<string, unknown>(
-      partitions.map((entry: { partition: Partition; state: unknown }) => [
-        entry.partition.site,
-        entry.state,
-      ]),
+    using state = open(destination.path, { readOnly: true });
+    return Map.groupBy(
+      state
+        .prepare(
+          `SELECT json(partition ->> '$') ->> '$[0]' AS site, key, value FROM zukhruf_checkpoint_states WHERE state = 'snapshot' ORDER BY site, key`,
+        )
+        .all(),
+      ({ site }) => String(site),
     );
   };
   await pipeline.run();
@@ -3558,9 +3581,6 @@ test('clear drops a target with its checkpoint, and a target dropped by hand rel
   const destination = new SQLiteDestination({
     path: join(scratch.path, 'out.sqlite'),
   });
-  const checkpoints = new SQLiteCheckpointStore({
-    path: join(scratch.path, 'state.sqlite'),
-  });
   const copy = (id: string) =>
     new Copy(source.pages, destination.table('pages'), {
       id,
@@ -3575,14 +3595,17 @@ test('clear drops a target with its checkpoint, and a target dropped by hand rel
         name: 'test',
         source,
         destination,
-        checkpoints,
         steps: [copy('pages')],
       }),
     ],
   });
   const saved = () => {
-    using state = open(checkpoints.path, { readOnly: true });
-    return state.prepare('SELECT id FROM checkpoints').all().length;
+    using state = open(destination.path, { readOnly: true });
+    return state
+      .prepare(
+        'SELECT stream FROM zukhruf_checkpoints WHERE position IS NOT NULL',
+      )
+      .all().length;
   };
   await pipeline.run();
 
@@ -3602,7 +3625,6 @@ test('clear drops a target with its checkpoint, and a target dropped by hand rel
         name: 'test',
         source,
         destination,
-        checkpoints,
         steps: [copy('other')],
       }),
     ],
@@ -3690,7 +3712,8 @@ test('partition declarations are validated before extraction', async () => {
   const read = async (sites: string[]) => {
     const source = new Sites(sites, { a: [] });
     return await Array.fromAsync(
-      source.read(
+      readFromStart(
+        source,
         [
           new Copy(source.pages, destination.table('pages'), {
             id: 'pages',
@@ -3698,8 +3721,7 @@ test('partition declarations are validated before extraction', async () => {
             destinationSyncMode: 'append_dedup',
           }).configuration,
         ],
-        new Map(),
-        { clock: globalThis, entries: noEntries },
+        { clock: globalThis },
       ),
     );
   };
@@ -3750,9 +3772,6 @@ test('every table of a loaded file that no copy names is reserved: the sync hist
         name: 'test',
         source,
         destination,
-        checkpoints: new SQLiteCheckpointStore({
-          path: join(scratch.path, 'state.sqlite'),
-        }),
         steps: [
           new Copy(files, destination.table('files'), {
             id: 'files',
@@ -3780,193 +3799,6 @@ test('every table of a loaded file that no copy names is reserved: the sync hist
   assert.ok(tables.includes('_elt_sync_attempts'));
   assert.equal(isReserved('_ELT_writers'), true, 'SQLite names ignore case');
   assert.equal(isReserved('elt_files'), false);
-});
-
-// Each copy's checkpoint binding, its stream shape left out.
-const bound = (copies: readonly (readonly [string, object])[]) =>
-  new Map(copies.map(([id, copy]) => [id, { copy, shape: {} }]));
-
-test('a checkpoint store keeps each acknowledged state, durable at once, and holds its lock for the run', async () => {
-  await using scratch = await new TemporaryFiles().directory('elt-state-');
-  const path = join(scratch.path, 'state.sqlite');
-  const store = new SQLiteCheckpointStore({ path });
-  const bindings = bound([['copy', { source: 'test', target: 'records' }]]);
-  const received: unknown[] = [];
-  const run = (states: unknown[], fail = false) =>
-    store.run(bindings, async (checkpoints) => {
-      const state = await checkpoints.state('copy');
-      received.push(structuredClone(state));
-      if (state !== null && typeof state === 'object')
-        Reflect.set(state, 'mutated', true);
-      for (const next of states)
-        await checkpoints.save('copy', JSON.stringify(next), noChanges, false);
-      if (fail) throw new Error('source broke');
-    });
-  const saved = () => {
-    using database = open(path, { readOnly: true });
-    return database
-      .prepare('SELECT state FROM checkpoints WHERE id = ?')
-      .get('copy')?.state;
-  };
-
-  await run([{ page: 1 }, { page: 2 }]);
-  // No acknowledgement keeps the saved state, even though the input was mutated.
-  await run([]);
-  // What was acknowledged before a failure stays saved.
-  await assert.rejects(run([{ page: 3 }], true), /source broke/);
-  await store.run(bindings, async (checkpoints) => {
-    assert.deepEqual(await checkpoints.state('copy'), { page: 3 });
-    await checkpoints.save(
-      'copy',
-      JSON.stringify({ page: 4 }),
-      noChanges,
-      false,
-    );
-    assert.equal(saved(), '{"page":4}');
-    await assert.rejects(
-      store.run(bindings, async () => {}),
-      /Checkpoint copy is in use by another run/,
-    );
-  });
-  await run([]);
-
-  assert.deepEqual(received, [null, { page: 2 }, { page: 2 }, { page: 4 }]);
-});
-
-test('replications checkpoint in parallel, and one already running is refused', async () => {
-  await using scratch = await new TemporaryFiles().directory('elt-state-');
-  const path = join(scratch.path, 'state.sqlite');
-  const store = new SQLiteCheckpointStore({ path });
-  // A second store on the same file stands in for another process.
-  const other = new SQLiteCheckpointStore({ path });
-  const { promise: bothStarted, resolve: release } =
-    Promise.withResolvers<void>();
-  let started = 0;
-  const waiting = (runner: SQLiteCheckpointStore, id: string) =>
-    runner.run(bound([[id, {}]]), async (checkpoints) => {
-      if (++started === 2) release();
-      await bothStarted;
-      await checkpoints.save(
-        id,
-        JSON.stringify({ done: true }),
-        noChanges,
-        false,
-      );
-    });
-
-  // Both runs wait until the other has started, so both keys are held at once.
-  await Promise.all([waiting(store, 'a'), waiting(other, 'b')]);
-  const { promise: holding, resolve: held } = Promise.withResolvers<void>();
-  const { promise: hold, resolve: finish } = Promise.withResolvers<void>();
-  const running = store.run(bound([['b', {}]]), async () => {
-    held();
-    await hold;
-  });
-  await holding;
-  // A run of a and b fails on b and releases a, which a later run can take.
-  await assert.rejects(
-    other.run(
-      bound([
-        ['a', {}],
-        ['b', {}],
-      ]),
-      async () => {},
-    ),
-    /Checkpoint b is in use by another run/,
-  );
-  await other.run(bound([['a', {}]]), async () => {});
-  finish();
-  await running;
-
-  assert.deepEqual(
-    await store.run(
-      bound([
-        ['a', {}],
-        ['b', {}],
-      ]),
-      async (checkpoints) =>
-        Promise.all([checkpoints.state('a'), checkpoints.state('b')]),
-    ),
-    [{ done: true }, { done: true }],
-  );
-});
-
-test('one checkpoint run holds every copy of a run, each with its own state', async () => {
-  await using scratch = await new TemporaryFiles().directory('elt-state-');
-  const store = new SQLiteCheckpointStore({
-    path: join(scratch.path, 'state.sqlite'),
-  });
-  const bindings = bound([
-    ['left', { target: 'left' }],
-    ['right', { target: 'right' }],
-  ]);
-
-  await store.run(bindings, async (checkpoints) => {
-    await checkpoints.save(
-      'left',
-      JSON.stringify({ page: 1 }),
-      noChanges,
-      false,
-    );
-    await checkpoints.save(
-      'right',
-      JSON.stringify({ page: 7 }),
-      noChanges,
-      false,
-    );
-  });
-  const states = await store.run(bindings, async (checkpoints) =>
-    Promise.all([checkpoints.state('left'), checkpoints.state('right')]),
-  );
-  const unknown = store.run(bindings, async (checkpoints) =>
-    checkpoints.state('other'),
-  );
-
-  assert.deepEqual(states, [{ page: 1 }, { page: 7 }]);
-  await assert.rejects(unknown, /Checkpoint other is not part of this run/);
-});
-
-test('a changed binding is refused for its copy until the checkpoint is reset', async () => {
-  await using scratch = await new TemporaryFiles().directory('elt-state-');
-  const store = new SQLiteCheckpointStore({
-    path: join(scratch.path, 'state.sqlite'),
-  });
-  const save = (bindings: ReturnType<typeof bound>) =>
-    store.run(bindings, async (checkpoints) => {
-      for (const id of bindings.keys())
-        await checkpoints.save(
-          id,
-          JSON.stringify({ from: await checkpoints.state(id) }),
-          noChanges,
-          false,
-        );
-    });
-
-  await save(
-    bound([
-      ['copy', { target: 'a' }],
-      ['other', { target: 'x' }],
-    ]),
-  );
-  const changed = store.run(
-    bound([
-      ['copy', { target: 'b' }],
-      ['other', { target: 'x' }],
-    ]),
-    async (checkpoints) => {
-      assert.deepEqual(await checkpoints.state('other'), { from: null });
-      return checkpoints.state('copy');
-    },
-  );
-
-  await assert.rejects(
-    changed,
-    /Checkpoint binding changed for copy; reset it or use a new copy ID/,
-  );
-  await store.reset('copy');
-  await store.run(bound([['copy', { target: 'b' }]]), async (checkpoints) =>
-    assert.equal(await checkpoints.state('copy'), null),
-  );
 });
 
 // A stream of { id, version } rows keyed by id, deletable.
@@ -4173,9 +4005,6 @@ test('file flush failure or cancellation leaves SQLite rows and checkpoints at t
   const destination = new SQLiteDestination({
     path: join(scratch.path, 'out.sqlite'),
   });
-  const checkpoints = new SQLiteCheckpointStore({
-    path: join(scratch.path, 'state.sqlite'),
-  });
   const history = new SQLiteSyncHistory();
   const pipeline = (storage: LocalFiles) =>
     new Pipeline({
@@ -4186,7 +4015,6 @@ test('file flush failure or cancellation leaves SQLite rows and checkpoints at t
           name: 'test',
           source,
           destination,
-          checkpoints,
           steps: [
             new Copy(
               stream,
@@ -4213,9 +4041,11 @@ test('file flush failure or cancellation leaves SQLite rows and checkpoints at t
       .all();
   };
   const saved = () => {
-    using database = open(checkpoints.path, { readOnly: true });
+    using database = open(destination.path, { readOnly: true });
     return database
-      .prepare('SELECT state FROM checkpoints WHERE id = ?')
+      .prepare(
+        `SELECT position -> '$.state' AS state FROM zukhruf_checkpoints WHERE stream ->> '$.copy' = ? AND position IS NOT NULL`,
+      )
       .get('docs')?.state;
   };
   await writeFile(path, 'original');
@@ -4321,7 +4151,7 @@ test('stored file references follow committed SQLite rows and the rows of their 
   const destination = new SQLiteDestination({
     path: join(scratch.path, 'out.sqlite'),
   });
-  const statePath = join(scratch.path, 'state.sqlite');
+  const statePath = join(scratch.path, 'out.sqlite');
   assert.throws(
     () =>
       destination.table('invalid', (c) => [
@@ -4356,7 +4186,6 @@ test('stored file references follow committed SQLite rows and the rows of their 
         name: 'test',
         source,
         destination,
-        checkpoints: new SQLiteCheckpointStore({ path: statePath }),
         steps: [copy],
       }),
     ],
@@ -4368,8 +4197,11 @@ test('stored file references follow committed SQLite rows and the rows of their 
     );
   const saved = () => {
     using db = open(statePath, { readOnly: true });
-    return db.prepare('SELECT state FROM checkpoints WHERE id = ?').get('docs')
-      ?.state;
+    return db
+      .prepare(
+        `SELECT position -> '$.state' AS state FROM zukhruf_checkpoints WHERE stream ->> '$.copy' = ? AND position IS NOT NULL`,
+      )
+      .get('docs')?.state;
   };
   const storedFiles = async () =>
     (await readdir(directory, { recursive: true, withFileTypes: true })).filter(
@@ -4554,7 +4386,7 @@ test('a stored file field that accepts only what a parser accepts stores no othe
   );
 });
 
-test('stored files recover cleanup failures before checkpointing and isolate copies sharing a directory', async () => {
+test('stored files recover cleanup failures at the next run and isolate copies sharing a directory', async () => {
   await using scratch = await new TemporaryFiles().directory(
     'elt-local-recovery-',
   );
@@ -4586,7 +4418,7 @@ test('stored files recover cleanup failures before checkpointing and isolate cop
   const destination = new SQLiteDestination({
     path: join(scratch.path, 'out.sqlite'),
   });
-  const statePath = join(scratch.path, 'state.sqlite');
+  const statePath = join(scratch.path, 'out.sqlite');
   const target = (name: string) =>
     destination.table(name, (c) => [
       c.text('id'),
@@ -4608,7 +4440,6 @@ test('stored files recover cleanup failures before checkpointing and isolate cop
         source,
         destination,
         steps: [copy],
-        checkpoints: new SQLiteCheckpointStore({ path: statePath }),
       }),
     ],
   });
@@ -4618,8 +4449,11 @@ test('stored files recover cleanup failures before checkpointing and isolate cop
   };
   const saved = () => {
     using db = open(statePath, { readOnly: true });
-    return db.prepare('SELECT state FROM checkpoints WHERE id = ?').get('docs')
-      ?.state;
+    return db
+      .prepare(
+        `SELECT position -> '$.state' AS state FROM zukhruf_checkpoints WHERE stream ->> '$.copy' = ? AND position IS NOT NULL`,
+      )
+      .get('docs')?.state;
   };
   source.scripts = {
     docs: [
@@ -4631,7 +4465,8 @@ test('stored files recover cleanup failures before checkpointing and isolate cop
   await assert.rejects(pipeline.run(), PipelineError);
   const original = String(loaded('docs'));
   assert.deepEqual(await readFile(at(original)), content);
-  assert.equal(saved(), undefined);
+  // The checkpoint commits with the rows, before the cleanup that failed.
+  assert.equal(saved(), '{"at":1}');
   rejectCleanup = false;
   await pipeline.run();
   assert.equal(loaded('docs'), original);
@@ -4702,7 +4537,7 @@ test('a stream that fails publishes none of its staged rows while its sibling co
   const destination = new SQLiteDestination({
     path: join(scratch.path, 'out.sqlite'),
   });
-  const statePath = join(scratch.path, 'state.sqlite');
+  const statePath = join(scratch.path, 'out.sqlite');
   const broken = scripted('broken');
   const good = scripted('good');
   const snapshot = scripted('snapshot');
@@ -4723,7 +4558,6 @@ test('a stream that fails publishes none of its staged rows while its sibling co
         name: 'test',
         source,
         destination,
-        checkpoints: new SQLiteCheckpointStore({ path: statePath }),
         steps: [
           new Copy(broken, destination.table('broken'), incremental('broken')),
           new Copy(good, destination.table('good'), incremental('good')),
@@ -4742,7 +4576,9 @@ test('a stream that fails publishes none of its staged rows while its sibling co
   const saved = () => {
     using database = open(statePath, { readOnly: true });
     return database
-      .prepare('SELECT id, state FROM checkpoints ORDER BY id')
+      .prepare(
+        `SELECT stream ->> '$.copy' AS id, position -> '$.state' AS state FROM zukhruf_checkpoints WHERE position IS NOT NULL ORDER BY id`,
+      )
       .all()
       .map(({ id, state }) => `${id}=${state}`);
   };
@@ -4786,9 +4622,6 @@ test('a staged unit merges like its operations applied one at a time, under repl
   const destination = new SQLiteDestination({
     path: join(scratch.path, 'out.sqlite'),
   });
-  const checkpoints = new SQLiteCheckpointStore({
-    path: join(scratch.path, 'state.sqlite'),
-  });
   const script = (stream: string, versioned: boolean) => [
     record(stream, 'a', 1),
     removal(stream, 'a', versioned ? 1 : undefined),
@@ -4817,7 +4650,6 @@ test('a staged unit merges like its operations applied one at a time, under repl
         name: 'test',
         source,
         destination,
-        checkpoints,
         steps: [
           new Copy(replacing, destination.table('replacing'), {
             id: 'replacing',
@@ -4855,9 +4687,6 @@ test('a key named last merges like its operations applied one at a time', async 
   await using scratch = await new TemporaryFiles().directory('elt-last-');
   const destination = new SQLiteDestination({
     path: join(scratch.path, 'out.sqlite'),
-  });
-  const checkpoints = new SQLiteCheckpointStore({
-    path: join(scratch.path, 'state.sqlite'),
   });
   const keyed = (name: string, snapshot: boolean) =>
     new Stream({
@@ -4913,7 +4742,6 @@ test('a key named last merges like its operations applied one at a time', async 
         name: 'test',
         source,
         destination,
-        checkpoints,
         steps: [
           new Copy(replacing, destination.table('replacing'), {
             id: 'replacing',
@@ -5007,9 +4835,6 @@ test('a key and cursor that sanitizing renames merge under their renamed columns
           guarded: script('guarded', true),
         }),
         destination,
-        checkpoints: new SQLiteCheckpointStore({
-          path: join(scratch.path, 'state.sqlite'),
-        }),
         steps: [
           new Copy(replacing, destination.table('replacing'), {
             id: 'replacing',
@@ -5095,9 +4920,6 @@ test('a renamed stored-file column keeps its stored files through later commits,
         name: 'test',
         source: new Documents(),
         destination,
-        checkpoints: new SQLiteCheckpointStore({
-          path: join(scratch.path, 'state.sqlite'),
-        }),
         steps: [
           new Copy(
             docs,
@@ -5186,9 +5008,6 @@ test('a load holds no write transaction while the source reads, and a stream tha
         name: 'test',
         source: new Interleaved(),
         destination,
-        checkpoints: new SQLiteCheckpointStore({
-          path: join(scratch.path, 'state.sqlite'),
-        }),
         steps: [
           new Copy(kept, destination.table('kept'), {
             id: 'kept',
@@ -5263,9 +5082,6 @@ test('deduplicating a table whose history repeats a key is refused before the so
           name: 'test',
           source,
           destination,
-          checkpoints: new SQLiteCheckpointStore({
-            path: join(scratch.path, `${destinationSyncMode}.sqlite`),
-          }),
           steps: [
             new Copy(items, destination.table('items'), {
               id: 'items',
@@ -5356,9 +5172,6 @@ test('a reset of a partition named by a renamed field replaces only that partiti
         name: 'test',
         source: new Accounts(),
         destination,
-        checkpoints: new SQLiteCheckpointStore({
-          path: join(scratch.path, 'state.sqlite'),
-        }),
         steps: [
           new Copy(items, destination.table('items'), {
             id: 'items',
@@ -5563,7 +5376,7 @@ test('interleaved streams commit on their own: a checkpoint of one never publish
   const destination = new SQLiteDestination({
     path: join(scratch.path, 'out.sqlite'),
   });
-  const statePath = join(scratch.path, 'state.sqlite');
+  const statePath = join(scratch.path, 'out.sqlite');
   const pipeline = new Pipeline({
     clock: globalThis,
     history: new SQLiteSyncHistory(),
@@ -5572,7 +5385,6 @@ test('interleaved streams commit on their own: a checkpoint of one never publish
         name: 'test',
         source,
         destination,
-        checkpoints: new SQLiteCheckpointStore({ path: statePath }),
         steps: [source.a, source.b].map(
           (stream) =>
             new Copy(
@@ -5605,7 +5417,9 @@ test('interleaved streams commit on their own: a checkpoint of one never publish
   const saved = () => {
     using database = open(statePath, { readOnly: true });
     return database
-      .prepare('SELECT id FROM checkpoints ORDER BY id')
+      .prepare(
+        `SELECT stream ->> '$.copy' AS id FROM zukhruf_checkpoints WHERE position IS NOT NULL ORDER BY id`,
+      )
       .all()
       .map(({ id }) => id);
   };
@@ -5815,9 +5629,6 @@ function ledgerImport(directory: string) {
         name: 'ledger',
         source: new LedgerSource(),
         destination,
-        checkpoints: new SQLiteCheckpointStore({
-          path: join(directory, 'state.sqlite'),
-        }),
         steps: [
           new Copy(ledger, destination.table('ledger'), {
             id: 'ledger',
@@ -6008,9 +5819,6 @@ test('a reset replaces only its partition at the next commit, and one a failure 
         name: 'test',
         source: new Resetting(),
         destination,
-        checkpoints: new SQLiteCheckpointStore({
-          path: join(scratch.path, 'state.sqlite'),
-        }),
         steps: [
           new Copy(items, into, {
             id: 'items',
@@ -6116,9 +5924,6 @@ test('a reset of a partition reloads it into a hidden target: readers keep its o
         name: 'test',
         source: new Resetting(),
         destination,
-        checkpoints: new SQLiteCheckpointStore({
-          path: join(scratch.path, 'state.sqlite'),
-        }),
         steps: [
           new Copy(items, destination.table('items'), {
             id: 'items',
@@ -6225,9 +6030,6 @@ test('a reset of a partition that a failure discards before a commit opens no re
         name: 'test',
         source: new Resetting(),
         destination,
-        checkpoints: new SQLiteCheckpointStore({
-          path: join(scratch.path, 'state.sqlite'),
-        }),
         steps: [
           new Copy(items, destination.table('items'), {
             id: 'items',
@@ -6341,9 +6143,6 @@ async function shapeChanges(
   const destination = new SQLiteDestination({
     path: join(directory, 'items.sqlite'),
   });
-  const checkpoints = new SQLiteCheckpointStore({
-    path: join(directory, 'state.sqlite'),
-  });
   const history = new SQLiteSyncHistory();
   const received: unknown[] = [];
   const pipeline = (
@@ -6389,9 +6188,13 @@ async function shapeChanges(
       protected override async *extract(
         configuration: CopyConfiguration,
         state: unknown,
+        _partition: unknown,
+        _context: unknown,
+        _signal: AbortSignal | undefined,
+        states: PartitionStates,
       ) {
         received.push(state);
-        yield* diffSnapshot(configuration, rows, state, {
+        yield* diffSnapshot(configuration, rows, states, {
           ...(horizon !== undefined
             ? { policy: new Retention(horizon) }
             : stream.emitsDeletes
@@ -6409,7 +6212,6 @@ async function shapeChanges(
           name: 'test',
           source: new Discovered(),
           destination,
-          checkpoints,
           steps: [
             new Copy(stream, destination.table('items'), {
               id: 'items',
@@ -6449,21 +6251,17 @@ async function shapeChanges(
       .all()
       .map(({ name }) => String(name));
   };
-  // What the copy's checkpoint holds, as the store saved it.
+  // What the copy's checkpoint holds, as the store committed it.
   const saved = () => {
-    using database = open(join(directory, 'state.sqlite'), {
-      readOnly: true,
-    });
+    using database = open(destination.path, { readOnly: true });
     const row = database
-      .prepare('SELECT binding, state FROM checkpoints')
+      .prepare(
+        `SELECT position -> '$.state' AS state FROM zukhruf_checkpoints WHERE position IS NOT NULL`,
+      )
       .get();
-    return {
-      binding: String(row?.binding),
-      state: JSON.parse(String(row?.state)),
-    };
+    return { state: JSON.parse(String(row?.state)) };
   };
   return {
-    checkpoints,
     received,
     pipeline,
     run,
@@ -6668,7 +6466,7 @@ test('a stale table whose reader view was replaced by another is refused before 
   );
 });
 
-test('a changed declaration stops the copy with StreamChangeError naming it, and loads nothing', async () => {
+test('a changed declaration stops the copy with StreamChangeError naming it, loads nothing, and leaves its checkpoint as it was', async () => {
   const fields = { id: shape.id, seenAt: shape.seenAt };
   const changes = [
     [{ emitsDeletes: true }, {}, /emitsDeletes/],
@@ -6691,6 +6489,19 @@ test('a changed declaration stops the copy with StreamChangeError naming it, and
     await original.run(fields, [
       { id: 'a', seenAt: '2026-01-01T00:00:00.000Z' },
     ]);
+    // Every checkpoint of the file, but the epoch that each claim takes.
+    const checkpoints = () => {
+      using database = open(join(scratch.path, 'items.sqlite'), {
+        readOnly: true,
+      });
+      return database
+        .prepare(
+          'SELECT consumer_group, stream, partition, checkpoint_id, version, position FROM zukhruf_checkpoints ORDER BY stream, partition',
+        )
+        .all()
+        .map((row) => ({ ...row }));
+    };
+    const saved = checkpoints();
     const changed = await shapeChanges(scratch.path, after);
 
     await assert.rejects(
@@ -6707,12 +6518,14 @@ test('a changed declaration stops the copy with StreamChangeError naming it, and
     assert.deepEqual(changed.loaded(), [
       { id: 'a', seenAt: '2026-01-01T00:00:00.000Z' },
     ]);
+    assert.equal(saved.length, 1);
+    assert.deepEqual(checkpoints(), saved);
   }
 });
 
 test('a changed primary key fails the copy until it is reset, which keeps and re-keys the rows', async () => {
   await using scratch = await new TemporaryFiles().directory('elt-evolve-');
-  const { run, loaded, checkpoints } = await shapeChanges(scratch.path, {
+  const { run, pipeline, loaded } = await shapeChanges(scratch.path, {
     emitsDeletes: true,
   });
   const fields = { id: shape.id, title: shape.title };
@@ -6729,7 +6542,7 @@ test('a changed primary key fails the copy until it is reset, which keeps and re
     assert.match(String(error.errors[0]), /reset/);
     return true;
   });
-  await checkpoints.reset('items');
+  await pipeline(fields, [], byTitle).reset();
   const rekeyed = await run(fields, [{ id: 'c', title: 'A' }], byTitle);
 
   assert.deepEqual(rekeyed, [{ count: 1, deleted: 0 }]);
@@ -6741,19 +6554,16 @@ test('a changed primary key fails the copy until it is reset, which keeps and re
 
 test('rows that repeat a new primary key fail its reset loudly, and a clear reloads', async () => {
   await using scratch = await new TemporaryFiles().directory('elt-evolve-');
-  const { run, pipeline, loaded, checkpoints } = await shapeChanges(
-    scratch.path,
-    {
-      emitsDeletes: true,
-    },
-  );
+  const { run, pipeline, loaded } = await shapeChanges(scratch.path, {
+    emitsDeletes: true,
+  });
   const fields = { id: shape.id, title: shape.title };
   await run(fields, [
     { id: 'a', title: 'A' },
     { id: 'b', title: 'A' },
   ]);
   const byTitle = { primaryKey: ['title'] };
-  await checkpoints.reset('items');
+  await pipeline(fields, [], byTitle).reset();
 
   await assert.rejects(run(fields, [], byTitle), (error) => {
     assert.ok(error instanceof PipelineError);
@@ -6774,9 +6584,6 @@ test('an overwrite whose stored table no longer fits reloads it rather than evol
   await using scratch = await new TemporaryFiles().directory('elt-evolve-');
   const destination = new SQLiteDestination({
     path: join(scratch.path, 'items.sqlite'),
-  });
-  const checkpoints = new SQLiteCheckpointStore({
-    path: join(scratch.path, 'state.sqlite'),
   });
   // Each run discovers its stream anew and replaces every row.
   const history = new SQLiteSyncHistory();
@@ -6816,7 +6623,6 @@ test('an overwrite whose stored table no longer fits reloads it rather than evol
           name: 'test',
           source: new Snapshot(),
           destination,
-          checkpoints,
           steps: [
             new Copy(items, destination.table('items'), {
               id: 'items',
@@ -6917,9 +6723,6 @@ test('a reset reloads into a hidden table: readers keep the old rows until the s
         name: 'test',
         source: new Scripted(),
         destination,
-        checkpoints: new SQLiteCheckpointStore({
-          path: join(scratch.path, 'state.sqlite'),
-        }),
         steps: [
           new Copy(items, destination.table('items'), {
             id: 'items',
@@ -6980,9 +6783,6 @@ test('a copy that declares its columns from the stream and stores its files keep
   const destination = new SQLiteDestination({
     path: join(scratch.path, 'docs.sqlite'),
   });
-  const checkpoints = new SQLiteCheckpointStore({
-    path: join(scratch.path, 'state.sqlite'),
-  });
   const received: unknown[] = [];
   // As an Apple connector that keeps attachments declares its import: a
   // column for each field of the stream, then the stored file's reference.
@@ -7021,9 +6821,13 @@ test('a copy that declares its columns from the stream and stores its files keep
       protected override async *extract(
         configuration: CopyConfiguration,
         state: unknown,
+        _partition: unknown,
+        _context: unknown,
+        _signal: AbortSignal | undefined,
+        states: PartitionStates,
       ) {
         received.push(state);
-        for await (const message of diffSnapshot(configuration, rows, state, {
+        for await (const message of diffSnapshot(configuration, rows, states, {
           policy: new ClosedWorld(),
           signal: undefined,
         })) {
@@ -7057,7 +6861,6 @@ test('a copy that declares its columns from the stream and stores its files keep
           name: 'test',
           source: new Attachments(),
           destination,
-          checkpoints,
           steps: [copy],
         }),
       ],
@@ -7072,10 +6875,12 @@ test('a copy that declares its columns from the stream and stores its files keep
       .map(({ loaded_at: _, committed_in: __, ...row }) => ({ ...row }));
   };
   const saved = () => {
-    using database = open(join(scratch.path, 'state.sqlite'), {
-      readOnly: true,
-    });
-    const row = database.prepare('SELECT state FROM checkpoints').get();
+    using database = open(destination.path, { readOnly: true });
+    const row = database
+      .prepare(
+        `SELECT position -> '$.state' AS state FROM zukhruf_checkpoints WHERE position IS NOT NULL`,
+      )
+      .get();
     return JSON.parse(String(row?.state));
   };
   const scopes = () => readdir(join(scratch.path, 'files', '.elt-files'));
@@ -7240,9 +7045,6 @@ async function checkedPipeline(
         name: 'checked',
         source,
         destination,
-        checkpoints: new SQLiteCheckpointStore({
-          path: join(directory, 'state.sqlite'),
-        }),
         steps: [
           new Copy(source.a, destination.table('a')),
           new Copy(source.b, destination.table('b')),
@@ -7339,9 +7141,6 @@ test('under a watch, a stream whose change signal times out at one check and rea
         name: 'checked',
         source,
         destination,
-        checkpoints: new SQLiteCheckpointStore({
-          path: join(scratch.path, 'state.sqlite'),
-        }),
         steps: [
           new Copy(source.a, destination.table('a')),
           new Copy(source.b, destination.table('b')),
@@ -7603,9 +7402,6 @@ test('one sync history records each connection’s first unchanged check at once
         name: 'first',
         source: first,
         destination,
-        checkpoints: new SQLiteCheckpointStore({
-          path: join(scratch.path, 'first.sqlite'),
-        }),
         steps: [
           new Copy(first.a, destination.table('first_a')),
           new Copy(first.b, destination.table('first_b')),
@@ -7615,9 +7411,6 @@ test('one sync history records each connection’s first unchanged check at once
         name: 'second',
         source: second,
         destination,
-        checkpoints: new SQLiteCheckpointStore({
-          path: join(scratch.path, 'second.sqlite'),
-        }),
         steps: [new Copy(second.a, destination.table('second_a'))],
       }),
     ],
@@ -7945,28 +7738,5 @@ test(
       controller.abort();
       await watching.return(undefined);
     }
-  },
-);
-
-test(
-  'the checkpoint file and its -wal and -shm files are owner-only',
-  { skip: process.platform === 'win32' ? 'Windows has no file modes' : false },
-  async () => {
-    await using scratch = await new TemporaryFiles().directory('elt-state-');
-    const checkpoints = new SQLiteCheckpointStore({
-      path: join(scratch.path, 'state.sqlite'),
-    });
-
-    const modes = await checkpoints.run(
-      new Map([['copy', { copy: {}, shape: {} }]]),
-      async (run) => {
-        await run.save('copy', '{}', noChanges, false);
-        return ['', '-wal', '-shm'].map(
-          (suffix) => statSync(`${checkpoints.path}${suffix}`).mode & 0o777,
-        );
-      },
-    );
-
-    assert.deepEqual(modes, [0o600, 0o600, 0o600]);
   },
 );

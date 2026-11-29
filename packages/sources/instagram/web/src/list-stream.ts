@@ -14,7 +14,7 @@ import {
   type ReadContext,
 } from './instagram-stream.ts';
 import { walk } from './list-walk.ts';
-import { readLane, readScan } from './state.ts';
+import { readLane, readLanes } from './state.ts';
 
 // A stream of one of a profile's lists, scanned in parts: each page a run
 // reads is one part of the scan, committed on its own; edits show at once,
@@ -42,6 +42,7 @@ export abstract class ListStream<
   async *read({
     run,
     state,
+    states,
     configuration,
     profileId,
     range,
@@ -51,8 +52,7 @@ export abstract class ListStream<
       throw new TypeError(`Instagram's ${this.name} stream reads a profile`);
     const profile = await run.profile(profileId, signal);
     const reader = this.reader(run);
-    const saved = readScan(this.name, state);
-    let diff = saved.diff;
+    const saved = readLanes(this.name, state);
     for await (const part of walk(
       reader,
       profile,
@@ -66,18 +66,14 @@ export abstract class ListStream<
           .map((item) => this.record(item, profileId)),
       );
       const lane = part.ends ? { ...part.lane, ended: false } : part.lane;
-      for await (const message of diffSnapshot(configuration, records, diff, {
+      for await (const message of diffSnapshot(configuration, records, states, {
         policy: new ClosedWorld(),
         continues: !part.ends,
         signal,
       }))
-        if ('type' in message && message.type === 'STATE') {
-          diff = message.state;
-          yield {
-            ...message,
-            state: { lanes: { [reader.lane.name]: lane }, diff },
-          };
-        } else yield message;
+        yield 'type' in message && message.type === 'STATE'
+          ? { ...message, state: { lanes: { [reader.lane.name]: lane } } }
+          : message;
     }
   }
 }

@@ -20,6 +20,11 @@ import { fileURLToPath } from 'node:url';
 import { crc32, deflateSync } from 'node:zlib';
 
 import { createClock } from '@sinonjs/fake-timers';
+import {
+  ConsumerGroup,
+  type Format,
+  MemoryCheckpointStore,
+} from '@zukhruf/checkpoint';
 import { TemporaryFiles } from '@zukhruf/fs';
 import { test } from '@zukhruf/parameterized-test';
 import {
@@ -35,10 +40,12 @@ import { waitFor } from '@zukhruf/testing/async';
 import {
   Connection,
   Copy,
+  type CopyConfiguration,
   LocalFiles,
   Pipeline,
   PipelineError,
   type ReadMessage,
+  type ResumedPartition,
   type Source,
   type SourceReadOptions,
   type StateMessage,
@@ -46,7 +53,6 @@ import {
   StreamStatus,
 } from '@eltjs/elt';
 import {
-  SQLiteCheckpointStore,
   SQLiteColumns,
   SQLiteDestination,
   SQLiteSyncHistory,
@@ -64,8 +70,44 @@ import { visionKind } from '@eltjs/source-apple-macos/vision-kind';
 
 import { AppleMailSource } from './apple-mail-source.ts';
 
-// The saved entries of a read that resumes from no checkpoint.
-const noEntries: SourceReadOptions['entries'] = async () => new Map();
+// Reads catalog from no checkpoint: each extract of each stream starts from
+// no state, with the map states of a claim that no run commits.
+async function* readFromStart(
+  source: Source,
+  catalog: readonly CopyConfiguration[],
+  options: SourceReadOptions,
+): AsyncGenerator<ReadMessage> {
+  const group = new ConsumerGroup('test', new MemoryCheckpointStore());
+  const none: Format<null> = {
+    version: 1,
+    encode: () => null,
+    decode: () => null,
+  };
+  const resumed = new Map(
+    await Promise.all(
+      catalog.map(
+        async (configuration): Promise<[string, ResumedPartition[]]> => [
+          configuration.stream.name,
+          await Promise.all(
+            (configuration.stream.partitionKey === undefined
+              ? [{ scope: '0', partition: null }]
+              : source.partitionsOf(configuration)
+            ).map(async ({ scope, partition }) => ({
+              scope,
+              partition,
+              state: null,
+              states: await group.claim(
+                { stream: configuration.stream.name, partition: scope },
+                none,
+              ),
+            })),
+          ),
+        ],
+      ),
+    ),
+  );
+  yield* source.read(catalog, resumed, options);
+}
 
 const snake = (name: string) =>
   name.replaceAll(/[A-Z]/g, (letter) => `_${letter.toLowerCase()}`);
@@ -83,9 +125,6 @@ async function appleImport(source: Source, directory: string) {
     name: 'apple',
     source,
     destination,
-    checkpoints: new SQLiteCheckpointStore({
-      path: join(directory, 'checkpoints.sqlite'),
-    }),
     steps: streams.map(
       (stream) =>
         new Copy(
@@ -737,9 +776,6 @@ async function pipeline(source: AppleMailSource, directory: string) {
         name: 'test',
         source,
         destination,
-        checkpoints: new SQLiteCheckpointStore({
-          path: join(directory, 'state.sqlite'),
-        }),
         steps: streams.map(
           (stream) =>
             new Copy(
@@ -772,15 +808,15 @@ async function readStream(
   stream: Stream,
 ): Promise<Record<string, unknown>[]> {
   const messages = await Array.fromAsync(
-    source.read(
+    readFromStart(
+      source,
       [
         new Copy(
           stream,
           new SQLiteDestination({ path: ':memory:' }).table(stream.name),
         ).configuration,
       ],
-      new Map(),
-      { clock: globalThis, entries: noEntries },
+      { clock: globalThis },
     ),
   );
   for (const message of messages)
@@ -807,7 +843,8 @@ async function readAll(
   const selected = streams ?? (await source.discover()).streams;
   const records = new Map<string, Record<string, unknown>[]>();
   const failed = new Map<string, unknown>();
-  for await (const message of source.read(
+  for await (const message of readFromStart(
+    source,
     selected.map(
       (stream) =>
         new Copy(
@@ -815,8 +852,7 @@ async function readAll(
           new SQLiteDestination({ path: ':memory:' }).table(stream.name),
         ).configuration,
     ),
-    new Map(),
-    { clock: globalThis, entries: noEntries },
+    { clock: globalThis },
   )) {
     await during(message);
     if (message instanceof StreamStatus) {
@@ -1910,7 +1946,10 @@ test('Mail scope filters dates, message ownership and MIME before copying files 
   );
   assert.deepEqual(rows(output, 'SELECT * FROM smtpServers'), []);
   const saved = JSON.stringify(
-    rows(join(scratch.path, 'state.sqlite'), 'SELECT state FROM checkpoints'),
+    rows(
+      join(scratch.path, 'out.sqlite'),
+      `SELECT position -> '$.state' AS state FROM zukhruf_checkpoints WHERE position IS NOT NULL`,
+    ),
   );
   assert.ok(!saved.includes('not-downloaded.txt'));
   using native = open(input.index);
@@ -2111,25 +2150,32 @@ test('a Mail store copied to another folder keeps the identity of every unchange
   // Re-reading an unchanged message loads identical records, so only the
   // snapshot a read saves shows whether its messages kept their identity.
   const saved = async (source: AppleMailSource, state: unknown) => {
+    const { configuration } = new Copy(
+      source.messageHeaders,
+      new SQLiteDestination({ path: ':memory:' }).table('headers'),
+      {
+        id: 'messageHeaders',
+        syncMode: 'incremental',
+        destinationSyncMode: 'append_dedup',
+      },
+    );
+    const stream = configuration.stream.name;
+    const states = await new ConsumerGroup(
+      'test',
+      new MemoryCheckpointStore(),
+    ).claim(
+      { stream, partition: '0' },
+      { version: 1, encode: () => null, decode: () => null },
+    );
     const messages = await Array.fromAsync(
       source.read(
-        [
-          new Copy(
-            source.messageHeaders,
-            new SQLiteDestination({ path: ':memory:' }).table('headers'),
-            {
-              id: 'messageHeaders',
-              syncMode: 'incremental',
-              destinationSyncMode: 'append_dedup',
-            },
-          ).configuration,
-        ],
-        { get: () => state },
-        { clock: globalThis, entries: noEntries },
+        [configuration],
+        new Map([[stream, [{ scope: '0', partition: null, state, states }]]]),
+        { clock: globalThis },
       ),
     );
     return messages.findLast(
-      (message): message is StateMessage =>
+      (message): message is Extract<ReadMessage, { readonly type: 'STATE' }> =>
         'type' in message && message.type === 'STATE',
     )?.state;
   };
@@ -2176,8 +2222,8 @@ test('Mail message streams re-read only messages whose files or index attachment
   const groups = () =>
     Object.fromEntries(
       rows(
-        join(dir.path, 'state.sqlite'),
-        "SELECT id, json_group_object(key, json(value)) AS groups FROM checkpoint_entries WHERE id IN ('messageFiles','messageHeaders','messageParts','attachments') AND space = 'diff' GROUP BY id ORDER BY id",
+        join(dir.path, 'out.sqlite'),
+        "SELECT stream ->> '$.copy' AS id, json_group_object(key ->> '$', json(value)) AS groups FROM zukhruf_checkpoint_states WHERE stream ->> '$.copy' IN ('messageFiles','messageHeaders','messageParts','attachments') AND state = 'diff' GROUP BY id ORDER BY id",
       ).map(({ id, groups }) => [id, JSON.parse(String(groups))]),
     );
   await run.run();
@@ -2252,8 +2298,8 @@ test('Mail failures keep stored rows and checkpoints; absent stores and unknown 
   const run = await pipeline(source, dir.path);
   await run.run();
   const before = rows(
-    join(dir.path, 'state.sqlite'),
-    "SELECT * FROM checkpoints WHERE id='attachments'",
+    join(dir.path, 'out.sqlite'),
+    `SELECT stream ->> '$.copy' AS id, position -> '$.state' AS state FROM zukhruf_checkpoints WHERE stream ->> '$.copy' = 'attachments' AND position IS NOT NULL`,
   );
   await writeFile(
     join(store.data, 'Messages/1.partial.emlx'),
@@ -2282,8 +2328,8 @@ test('Mail failures keep stored rows and checkpoints; absent stores and unknown 
   // Checkpoints for the failed MIME streams are unchanged even if unrelated metadata commits.
   assert.deepEqual(
     rows(
-      join(dir.path, 'state.sqlite'),
-      "SELECT * FROM checkpoints WHERE id='attachments'",
+      join(dir.path, 'out.sqlite'),
+      `SELECT stream ->> '$.copy' AS id, position -> '$.state' AS state FROM zukhruf_checkpoints WHERE stream ->> '$.copy' = 'attachments' AND position IS NOT NULL`,
     ),
     before,
   );
@@ -2435,9 +2481,6 @@ function watchMail(
         name: 'mail',
         source,
         destination,
-        checkpoints: new SQLiteCheckpointStore({
-          path: join(directory, 'checkpoints.sqlite'),
-        }),
         steps: streams.map(
           (stream) => new Copy(stream, destination.table(stream.name)),
         ),
@@ -3222,9 +3265,6 @@ test('a Mail watch makes no pass while Mail and the Accounts store hold still, a
         name: 'test',
         source,
         destination,
-        checkpoints: new SQLiteCheckpointStore({
-          path: join(dir.path, 'state.sqlite'),
-        }),
         steps: streams.map(
           (stream) => new Copy(stream, destination.table(stream.name)),
         ),

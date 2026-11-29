@@ -5,6 +5,7 @@ import {
   type ChangeSignal,
   type CopyConfiguration,
   type ExtractionCoverage,
+  type PartitionStates,
   type PipelineClock,
   Source,
   type SourceMessage,
@@ -193,14 +194,15 @@ export class ChromiumSource extends Source<ChromiumScan> {
 
   protected override async *extract(
     configuration: CopyConfiguration,
-    state: unknown,
+    _state: unknown,
     _partition: null,
     scan: ChromiumScan,
     signal: AbortSignal | undefined,
+    states: PartitionStates,
   ): AsyncGenerator<SourceMessage> {
     const { stream } = configuration;
     const reader = this.#streams.readerOf(stream);
-    yield* diffSnapshot(configuration, reader.read(stream, scan), state, {
+    yield* diffSnapshot(configuration, reader.read(stream, scan), states, {
       policy: reader.policy(scan),
       signal,
     });

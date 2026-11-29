@@ -3,6 +3,7 @@ import { ClosedWorld } from '@zukhruf/snapshot-differential';
 import {
   type CopyConfiguration,
   type ExtractionCoverage,
+  type PartitionStates,
   type SourceMessage,
   diffSnapshot,
 } from '@eltjs/elt';
@@ -51,11 +52,12 @@ export class SnapshotStream extends SqlServerStream {
 
   extract(
     configuration: CopyConfiguration,
-    state: unknown,
+    _state: unknown,
     session: SqlServerSession,
     read: SqlServerRead,
+    states: PartitionStates,
   ): AsyncIterable<SourceMessage> {
-    return diffSnapshot(configuration, this.records(session, read), state, {
+    return diffSnapshot(configuration, this.records(session, read), states, {
       policy: new ClosedWorld(),
       signal: read.signal,
     });

@@ -1,22 +1,21 @@
 import { basename } from 'node:path';
 
+import type { PartitionContext } from '@zukhruf/checkpoint';
+
 import type { Catalog } from './catalog.ts';
 import type { ChangeSignal } from './change-signal.ts';
 import type { PipelineClock } from './clock.ts';
 import type { CopyConfiguration } from './copy-configuration.ts';
 import type { DocumentParser } from './document-parser.ts';
-import { plainObject } from './entry-name.ts';
 import { EscalatedFailure } from './escalated-failure.ts';
 import { FileContent } from './file-content.ts';
 import { interleave } from './interleave.ts';
 import {
   type Partition,
-  type PartitionState,
   assertInPartition,
   assertPartitions,
   partitionIdentity,
   readPartition,
-  readPartitionStates,
 } from './partition.ts';
 import type { Stream } from './stream.ts';
 import type { Upkeep } from './upkeep.ts';
@@ -26,12 +25,38 @@ export type SourceReadOptions = {
   readonly signal?: AbortSignal | undefined;
   // The clock of the pipeline: a source waits and reads the time on it.
   readonly clock: PipelineClock;
-  // The saved entries of a stream's space, by the space's name in the
-  // checkpoint (ADR 0035).
-  readonly entries: (
+};
+
+// The map states of what one extract reads, its stream or its partition of a
+// partitioned stream, so two partitions that name one key keep two values:
+// the state of the checkpoint's PartitionContext (checkpoint ADR 0006). A
+// source changes them as it reads, and the next STATE commits the changes. A
+// source that RESETs clears its own states, as a Flink operator does.
+export type PartitionStates = Pick<PartitionContext<unknown, unknown>, 'state'>;
+
+// A partition as the consumer group of a copy's checkpoints keys it: scope is
+// its key as a JSON string, or '0' for a stream that is not partitioned,
+// which no JSON string can be (ADR 0038).
+export type ListedPartition = {
+  readonly scope: string;
+  readonly partition: Partition | null;
+};
+
+// What one extract resumes from: its saved state, null for none, and its map
+// states.
+export type ResumedPartition = ListedPartition & {
+  readonly state: unknown;
+  readonly states: PartitionStates;
+};
+
+// The saved states of the streams of a read, as Source.open sees them: an
+// unpartitioned stream's state, null for none, and each saved state of the
+// partitions of a partitioned stream.
+export type ReadStates = {
+  get(stream: string): unknown;
+  partitions(
     stream: string,
-    space: string,
-  ) => Promise<ReadonlyMap<string, unknown>>;
+  ): readonly { readonly partition: Partition; readonly state: unknown }[];
 };
 
 export type RecordMessage = {
@@ -43,40 +68,16 @@ export type RecordMessage = {
   readonly file?: string | null;
 };
 
-// A checkpoint of the stream. Beside state, entries carries the changes of
-// its keyed entries since the last STATE: for each space, the keys to put
-// with their values and the keys to remove. A space names one consumer of the
-// stream's state, such as a crawl or a diff, so their keys do not meet. A
-// STATE with no entries changes no entry (ADR 0035).
+// A checkpoint of the stream: it commits state with the changes of the
+// extract's map states since the last STATE.
 export type StateMessage = {
   readonly type: 'STATE';
   readonly stream: string;
   readonly state: unknown;
-  readonly entries?: Readonly<
-    Record<
-      string,
-      {
-        readonly put?: Iterable<readonly [key: string, value: unknown]>;
-        readonly remove?: Iterable<string>;
-      }
-    >
-  >;
 };
 
-// The saved entries of what one extract reads: its stream, or its partition
-// of a partitioned stream, so two partitions that name one key keep two
-// entries (ADR 0035). space reads a space's entries from the checkpoint each
-// time it is asked, as the last save left them; they are empty for one never
-// saved.
-export type SavedEntries = {
-  space(name: string): Promise<ReadonlyMap<string, unknown>>;
-};
-
-// A checkpoint as Source.read emits it: clear names the scopes of the
-// partitions whose entries the save removes before it applies entries.
-export type ScopedState = StateMessage & {
-  readonly clear?: readonly string[];
-};
+// A checkpoint as Source.read emits it, for the partition of scope.
+export type ScopedState = StateMessage & { readonly scope: string };
 
 export type KeyValue = string | number | boolean;
 
@@ -192,6 +193,18 @@ export abstract class Source<
       assertPartitions(stream, this.partitions(stream));
   }
 
+  // The partitions a read of a partitioned stream claims and reads, in the
+  // order it reads them, as partitions lists them then.
+  partitionsOf({ stream }: CopyConfiguration): readonly ListedPartition[] {
+    const listed = this.partitions(stream);
+    assertPartitions(stream, listed);
+    const identity = partitionIdentity(stream);
+    return listed.map((entry) => {
+      const { key, partition } = readPartition(identity, entry);
+      return { scope: JSON.stringify(key), partition };
+    });
+  }
+
   // One consistent view of the upstream for reading these streams: a read
   // transaction, or every stream read up front. A source whose streams need
   // not agree returns an empty AsyncDisposableStack. signal is the run's: an
@@ -202,7 +215,7 @@ export abstract class Source<
   protected abstract open(
     streams: readonly Stream[],
     signal: AbortSignal | undefined,
-    states: { get(stream: string): unknown },
+    states: ReadStates,
     clock: PipelineClock,
   ): Promise<Context>;
 
@@ -275,25 +288,41 @@ export abstract class Source<
   // Must be lazy: the destination prepares its targets before pulling records.
   // Each checkpoint is a commit point. A full refresh carries none, so it
   // loads all or nothing; an incremental read that fails keeps what earlier
-  // checkpoints committed. states holds each incremental stream's saved state,
-  // or a promise of it, by stream name; a read asks for a stream's state when
-  // it starts that stream, so a state that grows with its upstream, such as a
-  // snapshot, is held only while its own stream reads. signal is the run's:
-  // each extract receives it, so one waiting on its upstream can stop once
-  // the run is cancelled. Streams that read together are one task group, as
-  // Python's asyncio.TaskGroup: the first one that throws aborts the signal
-  // the others read with, so a stream that waits on another, such as a
-  // consumer of a sibling's outbox, ends with the read.
+  // checkpoints committed. resumed holds, by stream name, what each extract
+  // of the stream resumes from: one for a stream that is not partitioned, and
+  // one for each partition the read reads, in order. A state that grows with
+  // its upstream, such as a snapshot, lives in map states, which an extract
+  // reads only as it needs them. signal is the run's: each extract receives
+  // it, so one waiting on its upstream can stop once the run is cancelled.
+  // Streams that read together are one task group, as Python's
+  // asyncio.TaskGroup: the first one that throws aborts the signal the others
+  // read with, so a stream that waits on another, such as a consumer of a
+  // sibling's outbox, ends with the read.
   async *read(
     catalog: readonly CopyConfiguration[],
-    states: { get(stream: string): unknown },
-    { signal, clock, entries }: SourceReadOptions,
+    resumed: ReadonlyMap<string, readonly ResumedPartition[]>,
+    { signal, clock }: SourceReadOptions,
   ): AsyncGenerator<ReadMessage> {
     for (const configuration of catalog) this.validate(configuration);
     if (
       new Set(catalog.map(({ stream }) => stream.name)).size !== catalog.length
     )
       throw new TypeError('A read selects each stream once');
+    const extracts = (name: string) => {
+      const found = resumed.get(name);
+      if (found === undefined)
+        throw new TypeError(`A read of ${name} needs what its extracts resume`);
+      return found;
+    };
+    const states: ReadStates = {
+      get: (name) =>
+        extracts(name).find(({ partition }) => partition === null)?.state ??
+        null,
+      partitions: (name) =>
+        extracts(name).flatMap(({ partition, state }) =>
+          partition === null || state === null ? [] : [{ partition, state }],
+        ),
+    };
     const group = new AbortController();
     const reading =
       signal === undefined
@@ -310,7 +339,12 @@ export abstract class Source<
     yield* interleave(
       catalog.map((configuration) =>
         grouped(
-          this.#stream(configuration, states, entries, context, reading),
+          this.#stream(
+            configuration,
+            extracts(configuration.stream.name),
+            context,
+            reading,
+          ),
           group,
         ),
       ),
@@ -320,43 +354,31 @@ export abstract class Source<
 
   async *#stream(
     configuration: CopyConfiguration,
-    states: { get(stream: string): unknown },
-    entries: Entries,
+    extracts: readonly ResumedPartition[],
     context: Context,
     signal: AbortSignal | undefined,
   ): AsyncGenerator<ReadMessage> {
     const { name } = configuration.stream;
     yield new StreamStatus(name, 'STARTED');
-    const state = (await states.get(name)) ?? null;
     if (configuration.stream.partitionKey !== undefined)
-      yield* this.partitioned(configuration, state, entries, context, signal);
+      yield* this.partitioned(configuration, extracts, context, signal);
     else {
       const incremental = configuration.syncMode === 'incremental';
-      // Whether the next STATE clears every space first: a RESET came
-      // before it.
-      let reset = false;
+      const resumed = extracts.find(({ partition }) => partition === null);
+      if (resumed === undefined)
+        throw new TypeError(`A read of ${name} needs what its extract resumes`);
+      const { scope, state, states } = resumed;
       try {
         for await (const message of this.resolved(
           configuration,
-          this.extract(
-            configuration,
-            state,
-            null,
-            context,
-            signal,
-            savedEntries(name, '', entries),
-          ),
+          this.extract(configuration, state, null, context, signal, states),
           signal,
         ))
           if (!('type' in message) || message.type === 'DELETE') yield message;
           else if (!incremental) continue;
-          else if (message.type === 'RESET') {
-            reset = true;
+          else if (message.type === 'RESET')
             yield { ...message, partition: null };
-          } else {
-            yield { ...message, ...scoped(message, '', reset ? [''] : []) };
-            reset = false;
-          }
+          else yield { ...message, scope };
       } catch (error) {
         // An escalated failure is no failure of the stream: it ends the read
         // (ADR 0037).
@@ -389,12 +411,6 @@ export abstract class Source<
         Object.hasOwn(message, 'partition')
       )
         throw new TypeError('Only Source.read scopes a reset to its partition');
-      if (
-        'type' in message &&
-        message.type === 'STATE' &&
-        Object.hasOwn(message, 'clear')
-      )
-        throw new TypeError('Only Source.read clears the entries of a STATE');
       if ('type' in message || configuration.fileReads.length === 0) {
         yield message;
         continue;
@@ -442,78 +458,42 @@ export abstract class Source<
     }
   }
 
-  // Reads each partition with its own saved state: null for a partition not
-  // seen before, so it starts from the source's normal beginning. Every
-  // checkpoint carries all listed partitions' latest states, so a partition
-  // not yet read, or one that failed, keeps what it had. Partitions no longer
-  // listed drop out of the next checkpoint with their entries; their rows
-  // stay loaded. Each partition's entries are under its own scope.
+  // Reads each partition the read resumes with its own saved state: null for
+  // a partition not seen before, so it starts from the source's normal
+  // beginning. Each STATE commits its own partition, so a partition not yet
+  // read, or one that failed, keeps what it had.
   private async *partitioned(
     configuration: CopyConfiguration,
-    state: unknown,
-    entries: Entries,
+    extracts: readonly ResumedPartition[],
     context: Context,
     signal: AbortSignal | undefined,
   ): AsyncGenerator<ReadMessage> {
     const { stream } = configuration;
     const incremental = configuration.syncMode === 'incremental';
-    const saved = incremental
-      ? readPartitionStates(stream, state)
-      : new Map<string, PartitionState>();
-    const identity = partitionIdentity(stream);
-    const listed = this.partitions(stream).map((entry) =>
-      readPartition(identity, entry),
-    );
-    const latest = new Map(saved);
-    const keys = new Set(listed.map((entry) => entry.key));
-    // The scopes of the partitions no longer listed: the first STATE drops
-    // them from the checkpoint, and clears them.
-    const unlisted = [...saved.keys()]
-      .filter((key) => !keys.has(key))
-      .map(partitionScope);
-    for (const { key, partition } of listed) {
-      const scope = partitionScope(key);
-      // Whether this partition's next STATE clears its scope first: the
-      // partition reset before it. A partition that fails before its STATE
-      // keeps its saved state, so it keeps its entries too.
-      let reset = false;
+    for (const { scope, partition, state, states } of extracts) {
+      if (partition === null)
+        throw new TypeError(
+          `A read of partitioned stream ${stream.name} resumes each partition`,
+        );
       try {
         for await (const message of this.resolved(
           configuration,
           this.extract(
             configuration,
-            saved.get(key)?.state ?? null,
+            state,
             partition,
             context,
             signal,
-            savedEntries(stream.name, scope, entries),
+            states,
           ),
           signal,
         )) {
           if ('type' in message && message.type === 'STATE') {
-            if (!incremental) continue;
-            latest.set(key, { partition, state: message.state });
-            yield {
-              type: 'STATE',
-              stream: stream.name,
-              state: {
-                partitions: listed.flatMap(
-                  (entry) => latest.get(entry.key) ?? [],
-                ),
-              },
-              ...scoped(message, scope, [
-                ...unlisted.splice(0),
-                ...(reset ? [scope] : []),
-              ]),
-            };
-            reset = false;
+            if (incremental) yield { ...message, scope };
             continue;
           }
           if ('type' in message && message.type === 'RESET') {
-            if (incremental) {
-              reset = true;
-              yield { ...message, partition };
-            }
+            if (incremental) yield { ...message, partition };
             continue;
           }
           assertInPartition(
@@ -533,7 +513,7 @@ export abstract class Source<
     }
   }
 
-  // entries holds the saved entries of the stream, or of partition when the
+  // states holds the map states of the stream, or of partition when the
   // stream is partitioned.
   protected abstract extract(
     configuration: CopyConfiguration,
@@ -541,54 +521,8 @@ export abstract class Source<
     partition: Partition | null,
     context: Context,
     signal: AbortSignal | undefined,
-    entries: SavedEntries,
+    states: PartitionStates,
   ): AsyncIterable<SourceMessage>;
-}
-
-type Entries = SourceReadOptions['entries'];
-
-// The scope of a partition's entries: its key as a JSON string, which ends
-// where the key ends, so no scope begins another. A stream that is not
-// partitioned has the empty scope, which begins every space.
-function partitionScope(key: string): string {
-  return JSON.stringify(key);
-}
-
-// The saved entries of one extract, in the checkpoint's spaces: each
-// space's name under scope. Until its next STATE, an extract that reset
-// still reads the saved entries, as its state stays the saved one.
-function savedEntries(
-  stream: string,
-  scope: string,
-  read: Entries,
-): SavedEntries {
-  return {
-    space: async (name) => read(stream, scope + name),
-  };
-}
-
-// What a STATE saves of the entries: its changes under scope, after the
-// scopes in clear are cleared.
-function scoped(
-  message: StateMessage,
-  scope: string,
-  clear: readonly string[],
-): Pick<ScopedState, 'entries' | 'clear'> {
-  const cleared = clear.length === 0 ? {} : { clear };
-  const { entries } = message;
-  if (entries === undefined) return cleared;
-  // Entries that are not an object go on as they are, for the copy's
-  // validation to refuse.
-  if (scope === '' || !plainObject(entries)) return { ...cleared, entries };
-  return {
-    ...cleared,
-    entries: Object.fromEntries(
-      Object.entries(entries).map(([space, changes]) => [
-        scope + space,
-        changes,
-      ]),
-    ),
-  };
 }
 
 // A stream that throws aborts its group before the throw reaches interleave,

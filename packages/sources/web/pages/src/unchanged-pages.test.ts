@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { join } from 'node:path';
 import { test } from 'node:test';
 
+import { ConsumerGroup, MemoryCheckpointStore } from '@zukhruf/checkpoint';
 import { TemporaryFiles } from '@zukhruf/fs';
 import {
   type GroupedSnapshot,
@@ -17,15 +18,10 @@ import {
   CopyConfiguration,
   type GroupedSnapshotState,
   Pipeline,
-  type SavedEntries,
   diffGroupedSnapshot,
   resumeGroupedSnapshot,
 } from '@eltjs/elt';
-import {
-  SQLiteCheckpointStore,
-  SQLiteDestination,
-  SQLiteSyncHistory,
-} from '@eltjs/elt-sqlite';
+import { SQLiteDestination, SQLiteSyncHistory } from '@eltjs/elt-sqlite';
 import {
   type ArticlePage,
   HTMLExtraction,
@@ -89,11 +85,20 @@ test('committed groups skip extraction after 304 and identical 200, but fresh an
     headers: { 'cache-control': 'no-cache' },
   });
   const signal = t.signal;
+  // The stream's checkpoint in a memory store: each scan claims it, and a
+  // scan's STATE commits its map states.
+  const group = new ConsumerGroup('test', new MemoryCheckpointStore());
+  const claim = () =>
+    group.claim(
+      { stream: 'articles', partition: '0' },
+      { version: 1, encode: () => null, decode: () => null },
+    );
   async function scan(
     snapshot: GroupedSnapshot,
     configuration = incremental,
     client = http,
   ) {
+    const states = await claim();
     const download = await new WebArticle([new CountedHTML()], client).download(
       upstream.origin,
       signal,
@@ -119,10 +124,14 @@ test('committed groups skip extraction after 304 and identical 200, but fresh an
         },
       ],
       snapshot,
+      states,
       // The web stream emits deletions, with the policy its source gives.
       { signal, policy: new ListedPages() },
     )) {
-      if ('type' in message && message.type === 'STATE') next = message;
+      if ('type' in message && message.type === 'STATE') {
+        next = message;
+        await states.commit(null);
+      }
       if ('data' in message) records++;
     }
     return { state: next, snapshot: next?.snapshot ?? snapshot, records };
@@ -131,18 +140,9 @@ test('committed groups skip extraction after 304 and identical 200, but fresh an
   assert.equal(first.records, 1);
   assert.equal(extractions, 1);
   assert.ok(first.state !== null);
-  // The first STATE's entries as a store keeps them, as JSON, read back.
-  const saved = new Map(
-    Object.entries(first.state.entries ?? {}).map(([space, { put = [] }]) => [
-      space,
-      new Map(JSON.parse(JSON.stringify([...put]))),
-    ]),
-  );
-  const entries: SavedEntries = {
-    space: async (name) => saved.get(name) ?? new Map(),
-  };
+  // The map states that the first STATE committed, read back from the store.
   const unchanged = await scan(
-    await resumeGroupedSnapshot(incremental, entries),
+    await resumeGroupedSnapshot(incremental, await claim()),
   );
   assert.equal(unchanged.records, 0);
   assert.equal(extractions, 1);
@@ -179,7 +179,6 @@ test('restarted source keeps unchanged rows and detects listing metadata and art
     }
   });
   await using database = await new Sqlite().database();
-  await using checkpoints = await new Sqlite().database();
   async function run() {
     const source = new WebSource({
       cachePath: join(cache.path, 'web-http.sqlite'),
@@ -198,7 +197,6 @@ test('restarted source keeps unchanged rows and detects listing metadata and art
           name: 'web',
           source,
           destination,
-          checkpoints: new SQLiteCheckpointStore({ path: checkpoints.path }),
           steps: [
             new Copy(
               (await source.discover()).get('articles'),
@@ -278,7 +276,6 @@ test('an unchanged native-Markdown page requested again on a due visit loads not
     }
   });
   await using database = await new Sqlite().database();
-  await using checkpoints = await new Sqlite().database();
   async function run() {
     const source = new WebSource({
       cachePath: join(cache.path, 'web-http.sqlite'),
@@ -300,7 +297,6 @@ test('an unchanged native-Markdown page requested again on a due visit loads not
           name: 'web',
           source,
           destination,
-          checkpoints: new SQLiteCheckpointStore({ path: checkpoints.path }),
           steps: [
             new Copy(
               (await source.discover()).get('articles'),

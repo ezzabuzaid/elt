@@ -36,7 +36,6 @@ import {
   type Target,
 } from '@eltjs/elt';
 import {
-  SQLiteCheckpointStore,
   SQLiteColumns,
   SQLiteDestination,
   SQLiteSyncHistory,
@@ -714,9 +713,6 @@ async function pipeline(
         name: 'test',
         source,
         destination,
-        checkpoints: new SQLiteCheckpointStore({
-          path: join(directory, 'state.sqlite'),
-        }),
         steps: streams.map(
           (stream: Stream) =>
             new Copy(stream, destination.table(stream.name), {
@@ -1808,9 +1804,6 @@ test('downloads stay after Slack clears its list, with the file’s bytes while 
         name: 'test',
         source,
         destination,
-        checkpoints: new SQLiteCheckpointStore({
-          path: join(dir.path, 'state.sqlite'),
-        }),
         steps: [
           new Copy(
             source.downloads,

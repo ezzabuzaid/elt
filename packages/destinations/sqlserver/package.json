@@ -42,7 +42,6 @@
     "@eltjs/sdk-microsoft-sql-server": "^0.12.0",
     "@zukhruf/async": "^0.8.228",
     "@zukhruf/checkpoint": "^0.8.228",
-    "@zukhruf/mutex": "^0.8.228",
     "@zukhruf/vectors": "^0.8.228"
   },
   "devDependencies": {

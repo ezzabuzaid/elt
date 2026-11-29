@@ -9,6 +9,11 @@ import {
   connectionFailure,
 } from './sql-server-request.ts';
 
+// A parameter of a batch: text, which goes as nvarchar(max), a number, as
+// bigint when it is a safe integer and as float otherwise, bytes, as
+// varbinary(max), or null.
+export type QueryParameter = string | number | Buffer | null;
+
 // How long a session runs nothing before it runs SELECT 1. Azure SQL's
 // gateway ends a session that runs nothing for a time: Microsoft documents 30
 // minutes, and on 2026-11-22 a session from a Mac that ran nothing for 20
@@ -98,7 +103,7 @@ export class SqlServerConnection
   // cancels the batch, and the session is free for the next batch.
   async query(
     text: string,
-    parameters: Readonly<Record<string, string | null>> = {},
+    parameters: Readonly<Record<string, QueryParameter>> = {},
     options?: { readonly signal?: AbortSignal },
   ): Promise<Record<string, unknown>[]> {
     const signal = options?.signal;
@@ -111,7 +116,15 @@ export class SqlServerConnection
     const request = this.#pool.request();
     const named = Object.entries(parameters);
     for (const [name, value] of named)
-      request.input(name, sql.NVarChar(sql.MAX), value);
+      if (typeof value === 'string' || value === null)
+        request.input(name, sql.NVarChar(sql.MAX), value);
+      else if (typeof value === 'number')
+        request.input(
+          name,
+          Number.isSafeInteger(value) ? sql.BigInt : sql.Float,
+          value,
+        );
+      else request.input(name, sql.VarBinary(sql.MAX), value);
     this.#clock.clearTimeout(this.#idle);
     this.#running++;
     try {

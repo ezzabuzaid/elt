@@ -18,11 +18,7 @@ import {
   Stream,
 } from '@eltjs/elt';
 
-import {
-  SQLiteCheckpointStore,
-  SQLiteDestination,
-  SQLiteSyncHistory,
-} from './index.ts';
+import { SQLiteDestination, SQLiteSyncHistory } from './index.ts';
 
 // The upstream of a test source, which the test fills before it reads.
 class Filled extends Gauge<number> {
@@ -120,9 +116,6 @@ const run = (
         name: 'measured',
         source: new Measured(stream, records, number, states),
         destination,
-        checkpoints: new SQLiteCheckpointStore({
-          path: join(directory, 'checkpoints.sqlite'),
-        }),
         steps: [
           new Copy(stream, destination.table('measures'), {
             id: 'measures',

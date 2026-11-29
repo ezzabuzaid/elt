@@ -1,5 +1,7 @@
 # A stream that starts over reloads into a hidden target
 
+Superseded in part on 2026-11-28 (#6281) for the saved `{ state, reloading }`. Each partition's position carries `reloading`, and the completion of the reload commits it `false`, the first partition in the transaction of the swap ([ADR 0038](./0038-a-copys-checkpoint-is-a-partition-of-a-consumer-group-kept-by-the-destination-and-a-commit-writes-the-stage-in-its-transaction.md)).
+
 Superseded in part on 2026-11-22 (#5170): `blob().from(file)` and the chunk tables of the destinations are gone, so no file chunk stays while a reload is open. A file storage in the database, the next step of #5170, keeps the bytes of files in the destination.
 
 A SQL Server table can be too large to reload in one commit, and its change history can expire. Before, a `RESET` of the full stream, a restart for a new schema, or a stale table replaced the rows at the first commit. Thus readers saw a part of the table while the reload ran, and a source could send no `STATE` until the reload was complete.

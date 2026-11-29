@@ -22,7 +22,6 @@ import {
 } from '@eltjs/sdk-microsoft-sql-server';
 
 import {
-  SqlServerCheckpointStore,
   SqlServerDestination,
   type SqlServerLogin,
   SqlServerSyncHistory,
@@ -150,7 +149,6 @@ function warehouse(login: SqlServerLogin) {
         name: 'notes',
         source,
         destination,
-        checkpoints: new SqlServerCheckpointStore({ login }),
         steps: [
           new Copy(notes, destination.table('notes'), {
             id: 'notes',

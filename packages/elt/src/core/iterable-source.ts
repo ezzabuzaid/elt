@@ -15,6 +15,7 @@ import { diffVersionedSnapshot } from './snapshot.ts';
 import {
   type ExtractionCoverage,
   type KeyValue,
+  type PartitionStates,
   Source,
   type SourceMessage,
 } from './source.ts';
@@ -289,11 +290,13 @@ export class IterableSource<
     _partition: unknown,
     _context: AsyncDisposable,
     signal: AbortSignal | undefined,
+    states: PartitionStates,
   ): AsyncIterable<SourceMessage> {
     return this.#member(configuration.stream).extract(
       configuration,
       state,
       signal,
+      states,
     );
   }
 
@@ -321,6 +324,7 @@ abstract class Member {
     configuration: CopyConfiguration,
     state: unknown,
     signal: AbortSignal | undefined,
+    states: PartitionStates,
   ): AsyncIterable<SourceMessage>;
 }
 
@@ -367,8 +371,9 @@ class SnapshotMember extends Member {
 
   override async *extract(
     configuration: CopyConfiguration,
-    state: unknown,
+    _state: unknown,
     signal: AbortSignal | undefined,
+    states: PartitionStates,
   ): AsyncIterable<SourceMessage> {
     const versions = this.#versions;
     const rows = this.declaration.snapshot({
@@ -379,7 +384,7 @@ class SnapshotMember extends Member {
       configuration.syncMode === 'incremental'
         ? rows
         : unrepeated(this.#deduplication, rows),
-      state,
+      states,
       {
         ...(this.declaration.deletions === 'closed-world'
           ? { policy: new ClosedWorld() }

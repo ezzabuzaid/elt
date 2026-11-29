@@ -9,11 +9,7 @@ import type { Response } from 'got';
 import { z } from 'zod';
 
 import { Connection, Copy, Pipeline } from '@eltjs/elt';
-import {
-  SQLiteCheckpointStore,
-  SQLiteDestination,
-  SQLiteSyncHistory,
-} from '@eltjs/elt-sqlite';
+import { SQLiteDestination, SQLiteSyncHistory } from '@eltjs/elt-sqlite';
 import {
   AlwaysRevisit,
   ListingReader,
@@ -71,7 +67,7 @@ function sections(accept: string | null) {
   });
 }
 
-async function pipeline(source: WebSource, path: string, checkpoints: string) {
+async function pipeline(source: WebSource, path: string) {
   const destination = new SQLiteDestination({ path });
   const history = new SQLiteSyncHistory();
   return new Pipeline({
@@ -82,7 +78,6 @@ async function pipeline(source: WebSource, path: string, checkpoints: string) {
         name: 'web',
         source,
         destination,
-        checkpoints: new SQLiteCheckpointStore({ path: checkpoints }),
         steps: (await source.discover()).streams.map(
           (stream) =>
             new Copy(stream, destination.table(stream.name), {
@@ -108,7 +103,6 @@ test('every record an extractor returns for a page is stored with the page prove
     else response.writeHead(200, { 'content-type': 'text/plain' }).end('Guide');
   });
   await using database = await new Sqlite().database();
-  await using checkpoints = await new Sqlite().database();
   const input = `${upstream.origin}/sitemap.xml`;
   const ingestion = await pipeline(
     new WebSource({
@@ -117,7 +111,6 @@ test('every record an extractor returns for a page is stored with the page prove
       streams: [{ stream: sections(null), inputs: [input] }],
     }),
     database.path,
-    checkpoints.path,
   );
 
   assert.equal((await ingestion.run())[0]?.count, 2);
@@ -195,7 +188,6 @@ void test.each(['application/vnd.sections+json', null], (accept) =>
         response.writeHead(200, { 'content-type': 'text/plain' }).end('Guide');
     });
     await using database = await new Sqlite().database();
-    await using checkpoints = await new Sqlite().database();
     const ingestion = await pipeline(
       new WebSource({
         cachePath: join(cache.path, 'web-http.sqlite'),
@@ -208,7 +200,6 @@ void test.each(['application/vnd.sections+json', null], (accept) =>
         ],
       }),
       database.path,
-      checkpoints.path,
     );
 
     await ingestion.run();
@@ -271,7 +262,6 @@ test('a web stream over a JSON list stores the records of every page that its Li
       .end(JSON.stringify([{ id: page * 2 - 1 }, { id: page * 2 }]));
   });
   await using database = await new Sqlite().database();
-  await using checkpoints = await new Sqlite().database();
   const page = (n: number) =>
     `${upstream.origin}/wp-json/wc/store/v1/products?per_page=2&page=${n}`;
   const ingestion = await pipeline(
@@ -292,7 +282,6 @@ test('a web stream over a JSON list stores the records of every page that its Li
       ],
     }),
     database.path,
-    checkpoints.path,
   );
 
   assert.equal((await ingestion.run())[0]?.count, 6);

@@ -17,11 +17,7 @@ import {
   PipelineError,
 } from '@eltjs/elt';
 
-import {
-  SQLiteCheckpointStore,
-  SQLiteDestination,
-  SQLiteSyncHistory,
-} from './index.ts';
+import { SQLiteDestination, SQLiteSyncHistory } from './index.ts';
 
 type Task = { name: string; text: string };
 
@@ -79,9 +75,6 @@ void test.each(modes, (mode) =>
           name: 'tasks',
           source,
           destination,
-          checkpoints: new SQLiteCheckpointStore({
-            path: join(scratch.path, 'state.sqlite'),
-          }),
           steps: [
             new Copy(source.streams.tasks, destination.table('tasks'), {
               id: 'tasks',
@@ -156,9 +149,6 @@ void test.each(modes, (mode) =>
           name: 'tasks',
           source,
           destination,
-          checkpoints: new SQLiteCheckpointStore({
-            path: join(scratch.path, 'state.sqlite'),
-          }),
           steps: [
             new Copy(source.streams.tasks, destination.table('tasks'), {
               id: 'tasks',
@@ -235,9 +225,6 @@ void test.each(modes, (mode) =>
             name: 'tasks',
             source,
             destination,
-            checkpoints: new SQLiteCheckpointStore({
-              path: join(scratch.path, 'state.sqlite'),
-            }),
             steps: [
               new Copy(source.streams.tasks, destination.table('tasks'), {
                 id: 'tasks',
@@ -310,9 +297,6 @@ void test.each(modes, (mode) =>
           name: 'tasks',
           source,
           destination,
-          checkpoints: new SQLiteCheckpointStore({
-            path: join(scratch.path, 'state.sqlite'),
-          }),
           steps: [
             new Copy(source.streams.tasks, destination.table('tasks'), {
               id: 'tasks',
@@ -373,9 +357,6 @@ void test.each(modes, (mode) =>
           name: 'tasks',
           source,
           destination,
-          checkpoints: new SQLiteCheckpointStore({
-            path: join(scratch.path, 'state.sqlite'),
-          }),
           steps: [
             new Copy(source.streams.tasks, destination.table('tasks'), {
               id: 'tasks',
@@ -425,9 +406,6 @@ void test.each(modes, (mode) =>
           name: 'tasks',
           source,
           destination,
-          checkpoints: new SQLiteCheckpointStore({
-            path: join(scratch.path, 'state.sqlite'),
-          }),
           steps: [
             new Copy(source.streams.tasks, destination.table('tasks'), {
               id: 'tasks',
@@ -474,9 +452,6 @@ test('an incremental copy of a stream that declares no deletions keeps the row t
         name: 'tasks',
         source,
         destination,
-        checkpoints: new SQLiteCheckpointStore({
-          path: join(scratch.path, 'state.sqlite'),
-        }),
         steps: [
           new Copy(source.streams.tasks, destination.table('tasks'), {
             id: 'tasks',
@@ -540,9 +515,6 @@ test('an incremental copy compares the rowVersion in place of the content: a row
         name: 'tasks',
         source,
         destination,
-        checkpoints: new SQLiteCheckpointStore({
-          path: join(scratch.path, 'state.sqlite'),
-        }),
         steps: [
           new Copy(source.streams.tasks, destination.table('tasks'), {
             id: 'tasks',
@@ -1100,7 +1072,7 @@ function failureMessages(error: unknown): string[] {
   );
 }
 
-test('a changes pass whose checkpoint save fails is read again from the greatest version saved before it, and the replay loads the same rows', async () => {
+test('a changes pass whose checkpoint commit fails lands none of its rows and is read again from the greatest version committed before it', async () => {
   // Not in version order: the pass saves its greatest version, not its last.
   let changes: Versioned[] = [
     { name: 'b', text: 'b v2', version: 2 },
@@ -1126,7 +1098,6 @@ test('a changes pass whose checkpoint save fails is read again from the greatest
   const destination = new SQLiteDestination({
     path: join(scratch.path, 'd.sqlite'),
   });
-  const checkpoints = join(scratch.path, 'state.sqlite');
   const pipeline = new Pipeline({
     clock: globalThis,
     history: new SQLiteSyncHistory(),
@@ -1135,7 +1106,6 @@ test('a changes pass whose checkpoint save fails is read again from the greatest
         name: 'tasks',
         source,
         destination,
-        checkpoints: new SQLiteCheckpointStore({ path: checkpoints }),
         steps: [
           new Copy(source.streams.tasks, destination.table('tasks'), {
             id: 'tasks',
@@ -1150,37 +1120,36 @@ test('a changes pass whose checkpoint save fails is read again from the greatest
   await pipeline.run();
   changes = [{ name: 'c', text: 'c v5', version: 5 }];
   {
-    // No operation of the store refuses a save; a full disk does.
-    using database = open(checkpoints);
+    // No operation of the store refuses a commit; a full disk does.
+    using database = open(destination.path);
     database.exec(
-      `CREATE TRIGGER refuse_insert BEFORE INSERT ON checkpoints BEGIN SELECT RAISE(ABORT, 'disk full'); END;
-       CREATE TRIGGER refuse_update BEFORE UPDATE ON checkpoints BEGIN SELECT RAISE(ABORT, 'disk full'); END;`,
+      `CREATE TRIGGER refuse BEFORE UPDATE OF position ON zukhruf_checkpoints BEGIN SELECT RAISE(ABORT, 'disk full'); END`,
     );
   }
   const failure = await pipeline.run().then(
     () => assert.fail('the run should report the unsaved checkpoint'),
     (error: unknown) => error,
   );
-  const afterFailure = versioned(destination.path);
+  const afterFailure = versionedContent(destination.path);
   {
-    using database = open(checkpoints);
-    database.exec('DROP TRIGGER refuse_insert; DROP TRIGGER refuse_update;');
+    using database = open(destination.path);
+    database.exec('DROP TRIGGER refuse');
   }
 
   await pipeline.run();
 
   assert.ok(failure instanceof PipelineError, String(failure));
-  assert.match(
-    String(failure.cause),
-    /was not saved after the destination committed/,
-  );
+  assert.match(String(failure.cause), /disk full/);
   assert.deepEqual(asked, [null, 2, 2]);
+  assert.deepEqual(afterFailure, [
+    { name: 'a', text: 'a v1', version: 1 },
+    { name: 'b', text: 'b v2', version: 2 },
+  ]);
   assert.deepEqual(versionedContent(destination.path), [
     { name: 'a', text: 'a v1', version: 1 },
     { name: 'b', text: 'b v2', version: 2 },
     { name: 'c', text: 'c v5', version: 5 },
   ]);
-  assert.deepEqual(versioned(destination.path), afterFailure);
 });
 
 test('a row may leave out a property that the schema does not require, and the property loads as null', async () => {
@@ -1271,9 +1240,6 @@ test('a tombstone older than the stored row deletes nothing, and a newer tombsto
         name: 'tasks',
         source,
         destination,
-        checkpoints: new SQLiteCheckpointStore({
-          path: join(scratch.path, 'state.sqlite'),
-        }),
         steps: [
           new Copy(source.streams.tasks, destination.table('tasks'), {
             id: 'tasks',
@@ -1327,9 +1293,6 @@ test('a row given again at an older version than the stored row changes nothing'
         name: 'tasks',
         source,
         destination,
-        checkpoints: new SQLiteCheckpointStore({
-          path: join(scratch.path, 'state.sqlite'),
-        }),
         steps: [
           new Copy(source.streams.tasks, destination.table('tasks'), {
             id: 'tasks',
@@ -1389,9 +1352,6 @@ test('an ordered stream that gives a version below the one before fails, naming 
         name: 'tasks',
         source,
         destination,
-        checkpoints: new SQLiteCheckpointStore({
-          path: join(scratch.path, 'state.sqlite'),
-        }),
         steps: [
           new Copy(source.streams.tasks, destination.table('tasks'), {
             id: 'tasks',
@@ -1452,9 +1412,6 @@ test('an ordered stream that gives a tombstone below the version before fails, n
         name: 'tasks',
         source,
         destination,
-        checkpoints: new SQLiteCheckpointStore({
-          path: join(scratch.path, 'state.sqlite'),
-        }),
         steps: [
           new Copy(source.streams.tasks, destination.table('tasks'), {
             id: 'tasks',
@@ -1514,9 +1471,6 @@ test('an ordered stream saves the rows that share a version together, so a pass 
         name: 'tasks',
         source,
         destination,
-        checkpoints: new SQLiteCheckpointStore({
-          path: join(scratch.path, 'state.sqlite'),
-        }),
         steps: [
           new Copy(source.streams.tasks, destination.table('tasks'), {
             id: 'tasks',
@@ -1581,9 +1535,6 @@ void test.each(
             name: 'tasks',
             source,
             destination,
-            checkpoints: new SQLiteCheckpointStore({
-              path: join(scratch.path, 'state.sqlite'),
-            }),
             steps: [
               new Copy(source.streams.tasks, destination.table('tasks'), {
                 id: 'tasks',
@@ -1644,9 +1595,6 @@ void test.each(
             name: 'tasks',
             source,
             destination,
-            checkpoints: new SQLiteCheckpointStore({
-              path: join(scratch.path, 'state.sqlite'),
-            }),
             steps: [
               new Copy(source.streams.tasks, destination.table('tasks'), {
                 id: 'tasks',

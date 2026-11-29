@@ -5,6 +5,7 @@ import {
   type ChangeSignal,
   type CopyConfiguration,
   type ExtractionCoverage,
+  type PartitionStates,
   Source,
   type SourceMessage,
   type Stream,
@@ -163,10 +164,11 @@ export class SlackDesktopSource extends Source<SlackDesktopScan> {
 
   protected override async *extract(
     configuration: CopyConfiguration,
-    state: unknown,
+    _state: unknown,
     _partition: null,
     scan: SlackDesktopScan,
     signal: AbortSignal | undefined,
+    states: PartitionStates,
   ): AsyncGenerator<SourceMessage> {
     const { stream } = configuration;
     const reader = readersByName.get(stream.name);
@@ -176,7 +178,7 @@ export class SlackDesktopSource extends Source<SlackDesktopScan> {
     const messages = diffSnapshot(
       configuration,
       records,
-      state,
+      states,
       stream.emitsDeletes
         ? {
             policy: new Coverage(({ key }) => reader.covers(scan, key)),

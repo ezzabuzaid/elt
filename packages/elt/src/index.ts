@@ -69,11 +69,8 @@ export { Int64Format } from './core/formats/int64-format.ts';
 export { LocalTimestampFormat } from './core/formats/local-timestamp-format.ts';
 export { isTimestamp } from './core/formats/timestamp-format.ts';
 export { Identifiers } from './core/identifiers.ts';
-export {
-  type Partition,
-  type PartitionState,
-  readPartitions,
-} from './core/partition.ts';
+export { lossless, wellFormed } from './core/lossless-json.ts';
+export { type Partition, readPartitions } from './core/partition.ts';
 export {
   type Pass,
   Pipeline,
@@ -141,10 +138,13 @@ export {
   type FailureType,
   type JsonValue,
   type KeyValue,
+  type ListedPartition,
+  type PartitionStates,
   type ReadMessage,
+  type ReadStates,
   type RecordMessage,
   type ResetMessage,
-  type SavedEntries,
+  type ResumedPartition,
   Source,
   type SourceMessage,
   type SourceReadOptions,
@@ -176,15 +176,6 @@ export {
   type WriteOperation,
   Writer,
 } from './core/writer.ts';
-export {
-  type CheckpointBinding,
-  type CheckpointEntry,
-  type CheckpointEntryChanges,
-  type CheckpointRun,
-  type CheckpointSession,
-  CheckpointStore,
-  type StoredCheckpoint,
-} from './state/checkpoint-store.ts';
 export {
   copyStatus,
   type DeclaredCopy,

@@ -8,11 +8,7 @@ The words in this README have one meaning each. See the glossary in [CONTEXT.md]
 import { homedir } from 'node:os';
 
 import { Connection, Copy, Pipeline } from '@eltjs/elt';
-import {
-  SQLiteCheckpointStore,
-  SQLiteDestination,
-  SQLiteSyncHistory,
-} from '@eltjs/elt-sqlite';
+import { SQLiteDestination, SQLiteSyncHistory } from '@eltjs/elt-sqlite';
 import { teamsDirectory } from '@eltjs/sdk-microsoft-teams';
 import { TeamsSource } from '@eltjs/source-microsoft-teams/teams-source';
 
@@ -27,7 +23,6 @@ await new Pipeline({
       name: 'teams',
       source,
       destination,
-      checkpoints: new SQLiteCheckpointStore({ path: './teams-state.sqlite' }),
       steps: [source.conversations, source.people, source.messages].map(
         (stream) =>
           new Copy(stream, destination.table(stream.name), {

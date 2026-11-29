@@ -9,7 +9,6 @@ import { homedir } from 'node:os';
 
 import { Connection, Copy, LocalFiles, Pipeline } from '@eltjs/elt';
 import {
-  SQLiteCheckpointStore,
   SQLiteColumns,
   SQLiteDestination,
   SQLiteSyncHistory,
@@ -29,9 +28,6 @@ await new Pipeline({
       name: 'apple-books',
       source,
       destination,
-      checkpoints: new SQLiteCheckpointStore({
-        path: './outputs/books-state.sqlite',
-      }),
       steps: [source.annotations, source.readingDays, source.bookFiles].map(
         (stream) =>
           new Copy(

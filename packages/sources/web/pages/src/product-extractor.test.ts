@@ -8,18 +8,14 @@ import { Sqlite } from '@zukhruf/testing/sqlite';
 import { z } from 'zod';
 
 import { Connection, Copy, Pipeline } from '@eltjs/elt';
-import {
-  SQLiteCheckpointStore,
-  SQLiteDestination,
-  SQLiteSyncHistory,
-} from '@eltjs/elt-sqlite';
+import { SQLiteDestination, SQLiteSyncHistory } from '@eltjs/elt-sqlite';
 import { AlwaysRevisit, ListingReader } from '@eltjs/sdk-web-crawler';
 
 import { ProductExtractor } from './product-extractor.ts';
 import { WebSource } from './web-source.ts';
 import { WebStream } from './web-stream.ts';
 
-async function pipeline(source: WebSource, path: string, checkpoints: string) {
+async function pipeline(source: WebSource, path: string) {
   const destination = new SQLiteDestination({ path });
   return new Pipeline({
     clock: globalThis,
@@ -29,7 +25,6 @@ async function pipeline(source: WebSource, path: string, checkpoints: string) {
         name: 'shops',
         source,
         destination,
-        checkpoints: new SQLiteCheckpointStore({ path: checkpoints }),
         steps: (await source.discover()).streams.map(
           (stream) =>
             new Copy(stream, destination.table(stream.name), {
@@ -136,7 +131,6 @@ test('a web stream with ProductExtractor stores one product per product page of 
     }
   });
   await using database = await new Sqlite().database();
-  await using checkpoints = await new Sqlite().database();
   const input = `${upstream.origin}/sitemap.xml`;
   const ingestion = await pipeline(
     new WebSource({
@@ -156,7 +150,6 @@ test('a web stream with ProductExtractor stores one product per product page of 
       ],
     }),
     database.path,
-    checkpoints.path,
   );
   const rows = () =>
     database.connection

@@ -3,6 +3,7 @@ import { ClosedWorld } from '@zukhruf/snapshot-differential';
 import {
   Catalog,
   type CopyConfiguration,
+  type PartitionStates,
   Source,
   type SourceMessage,
   type Stream,
@@ -91,15 +92,16 @@ export class AppleClockSource extends Source<ClockSnapshot> {
 
   protected override async *extract(
     configuration: CopyConfiguration,
-    state: unknown,
+    _state: unknown,
     _partition: null,
     snapshot: ClockSnapshot,
     signal: AbortSignal | undefined,
+    states: PartitionStates,
   ): AsyncGenerator<SourceMessage> {
     const records: Record<string, unknown>[] = readerOf(
       configuration.stream,
     ).read(snapshot);
-    yield* diffSnapshot(configuration, records, state, {
+    yield* diffSnapshot(configuration, records, states, {
       policy: new ClosedWorld(),
       signal,
     });

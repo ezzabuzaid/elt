@@ -3,6 +3,7 @@ import type { Gauge } from '@zukhruf/async';
 import {
   type CopyConfiguration,
   type ExtractionCoverage,
+  type PartitionStates,
   type SourceMessage,
   Stream,
   type SyncMode,
@@ -91,6 +92,7 @@ export abstract class SqlServerStream {
     state: unknown,
     session: SqlServerSession,
     read: SqlServerRead,
+    states: PartitionStates,
   ): AsyncIterable<SourceMessage>;
 
   protected message(row: SqlServerRow): SourceMessage {

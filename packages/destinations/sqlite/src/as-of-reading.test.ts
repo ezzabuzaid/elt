@@ -23,7 +23,6 @@ import {
 } from '@eltjs/elt';
 
 import {
-  SQLiteCheckpointStore,
   SQLiteDestination,
   SQLiteSyncHistory,
   type SQLiteTable,
@@ -179,14 +178,11 @@ const pipeline = (
     derived,
   });
 
-// A file, its checkpoints, and a pass of one copy of the stream with the
+// A file, which keeps the checkpoints, and a pass of one copy of the stream with the
 // steps a test scripts for it.
 function notesFile(directory: string, stream = notes('notes')) {
   const destination = new SQLiteDestination({
     path: join(directory, 'data.sqlite'),
-  });
-  const checkpoints = new SQLiteCheckpointStore({
-    path: join(directory, 'state.sqlite'),
   });
   const connection = (
     steps: Readonly<Record<string, readonly Step[]>>,
@@ -198,12 +194,11 @@ function notesFile(directory: string, stream = notes('notes')) {
         name: 'notes',
         source: new Scripted([copy.from], steps),
         destination,
-        checkpoints,
         steps: [copy],
       }),
       derived,
     );
-  return { destination, checkpoints, stream, connection };
+  return { destination, stream, connection };
 }
 
 // The newest position of the file.
@@ -575,9 +570,6 @@ test('the rows of a partition that a later pass resets read as of the position b
   const destination = new SQLiteDestination({
     path: join(scratch.path, 'data.sqlite'),
   });
-  const checkpoints = new SQLiteCheckpointStore({
-    path: join(scratch.path, 'state.sqlite'),
-  });
   const owned = new Stream({
     name: 'owned',
     jsonSchema: {
@@ -608,7 +600,6 @@ test('the rows of a partition that a later pass resets read as of the position b
           { owner: 'bob' },
         ]),
         destination,
-        checkpoints,
         steps: [incremental(owned, destination)],
       }),
     ).run();
@@ -930,9 +921,6 @@ test('a reload that opens the first pass under a new key loads in place rows tha
   const destination = new SQLiteDestination({
     path: join(scratch.path, 'data.sqlite'),
   });
-  const checkpoints = new SQLiteCheckpointStore({
-    path: join(scratch.path, 'state.sqlite'),
-  });
   // The stream keyed by id, then by title, as a stream that changes its key.
   const items = (primaryKey: string[]) =>
     new Stream({
@@ -955,20 +943,21 @@ test('a reload that opens the first pass under a new key loads in place rows tha
     stream: 'items',
     data: { id, title, version: 1 },
   });
-  const pass = (primaryKey: string[], steps: readonly Step[]) => {
+  const passing = (primaryKey: string[], steps: readonly Step[]) => {
     const stream = items(primaryKey);
     return pipeline(
       new Connection({
         name: 'items',
         source: new Scripted([stream], { items: steps }),
         destination,
-        checkpoints,
         steps: [incremental(stream, destination)],
       }),
-    ).run();
+    );
   };
+  const pass = (primaryKey: string[], steps: readonly Step[]) =>
+    passing(primaryKey, steps).run();
   await pass(['id'], [item('a', 'A'), item('b', 'B'), checkpoint('items', 1)]);
-  await checkpoints.reset('items');
+  await passing(['title'], []).reset();
 
   await pass(
     ['title'],

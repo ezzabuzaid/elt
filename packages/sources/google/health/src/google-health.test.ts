@@ -9,7 +9,6 @@ import postgres from 'postgres';
 
 import { Connection, Copy, Pipeline, PipelineError } from '@eltjs/elt';
 import {
-  PostgresCheckpointStore,
   PostgresDestination,
   PostgresSyncHistory,
 } from '@eltjs/elt-postgresql';
@@ -28,7 +27,6 @@ type Warehouse = {
   sql: postgres.Sql;
   history: PostgresSyncHistory;
   destination: PostgresDestination;
-  checkpoints: PostgresCheckpointStore;
 };
 
 // A real OAuth client over a stored grant; its first call mints a token at
@@ -184,7 +182,7 @@ function google(account: Account) {
 
 // Loads every stream the source offers into its own table, overwriting it.
 async function load(
-  warehouse: Pick<Warehouse, 'history' | 'destination' | 'checkpoints'>,
+  warehouse: Pick<Warehouse, 'history' | 'destination'>,
   source = new GoogleHealthSource({ requester: signedIn() }),
 ) {
   const { streams } = await source.discover();
@@ -196,7 +194,6 @@ async function load(
         name: 'google-health',
         source,
         destination: warehouse.destination,
-        checkpoints: warehouse.checkpoints,
         steps: streams.map(
           (stream) =>
             new Copy(stream, warehouse.destination.table(stream.name), {
@@ -306,9 +303,6 @@ test('every stream loads into a table of its own, and a type the account has no 
     ),
     history: new PostgresSyncHistory({ url: database.connectionString }),
     destination: new PostgresDestination({ url: database.connectionString }),
-    checkpoints: new PostgresCheckpointStore({
-      url: database.connectionString,
-    }),
   };
   await using _google = google({ profile });
   const source = new GoogleHealthSource({ requester: signedIn() });
@@ -352,9 +346,6 @@ test('a point deleted or changed upstream is gone or changed after the next run,
     ),
     history: new PostgresSyncHistory({ url: database.connectionString }),
     destination: new PostgresDestination({ url: database.connectionString }),
-    checkpoints: new PostgresCheckpointStore({
-      url: database.connectionString,
-    }),
   };
   const account: Account = {
     devices: [
@@ -437,9 +428,6 @@ test('an Apple Watch point relayed from Apple Health and a Fitbit point at the s
     ),
     history: new PostgresSyncHistory({ url: database.connectionString }),
     destination: new PostgresDestination({ url: database.connectionString }),
-    checkpoints: new PostgresCheckpointStore({
-      url: database.connectionString,
-    }),
   };
   const sampleTime = {
     civilTime: {
@@ -498,9 +486,6 @@ test('a daily type and the rollups start on the day the user joined, and the rol
     ),
     history: new PostgresSyncHistory({ url: database.connectionString }),
     destination: new PostgresDestination({ url: database.connectionString }),
-    checkpoints: new PostgresCheckpointStore({
-      url: database.connectionString,
-    }),
   };
   await using _google = google({
     everyDay: {
@@ -553,9 +538,6 @@ test('a day that lists one heart rate zone twice loads both entries, each at its
     ),
     history: new PostgresSyncHistory({ url: database.connectionString }),
     destination: new PostgresDestination({ url: database.connectionString }),
-    checkpoints: new PostgresCheckpointStore({
-      url: database.connectionString,
-    }),
   };
   // The Health API documents caloriesInHeartRateZones only as a list of the
   // calories in each zone; it does not make a zone unique within the list.
@@ -597,9 +579,6 @@ test('an account with no Google Health profile fails the run as a config failure
   const warehouse = {
     history: new PostgresSyncHistory({ url: database.connectionString }),
     destination: new PostgresDestination({ url: database.connectionString }),
-    checkpoints: new PostgresCheckpointStore({
-      url: database.connectionString,
-    }),
   };
   await using _google = google({
     profile,
@@ -640,9 +619,6 @@ test('a rate limit that outlasts the retries fails the run as a system failure, 
   const warehouse = {
     history: new PostgresSyncHistory({ url: database.connectionString }),
     destination: new PostgresDestination({ url: database.connectionString }),
-    checkpoints: new PostgresCheckpointStore({
-      url: database.connectionString,
-    }),
   };
   await using _google = google({
     profile,
@@ -695,9 +671,6 @@ test('a measured instant to the microsecond, a session instant to the nanosecond
     ),
     history: new PostgresSyncHistory({ url: database.connectionString }),
     destination: new PostgresDestination({ url: database.connectionString }),
-    checkpoints: new PostgresCheckpointStore({
-      url: database.connectionString,
-    }),
   };
   const workout = exercise('e1', 'Morning walk');
   // As live on 2026-10-15: an exercise an app wrote, to the nanosecond.
@@ -767,9 +740,6 @@ test('a stream whose read fails keeps the rows its last run loaded, while the ot
     ),
     history: new PostgresSyncHistory({ url: database.connectionString }),
     destination: new PostgresDestination({ url: database.connectionString }),
-    checkpoints: new PostgresCheckpointStore({
-      url: database.connectionString,
-    }),
   };
   const account: Account = {
     points: {
@@ -870,9 +840,6 @@ test("each exercise's TCX export loads beside it, and an exercise Google keeps n
     ),
     history: new PostgresSyncHistory({ url: database.connectionString }),
     destination: new PostgresDestination({ url: database.connectionString }),
-    checkpoints: new PostgresCheckpointStore({
-      url: database.connectionString,
-    }),
   };
   const tcx = '<?xml version="1.0"?><TrainingCenterDatabase/>';
   await using _google = google({
@@ -980,9 +947,6 @@ test(
           name: 'google-health',
           source,
           destination,
-          checkpoints: new PostgresCheckpointStore({
-            url: database.connectionString,
-          }),
           steps: streams.map(
             (stream) =>
               new Copy(stream, destination.table(stream.name), {
@@ -1033,9 +997,6 @@ test('a value Google could not compute, which it sends as the string NaN, loads 
     ),
     history: new PostgresSyncHistory({ url: database.connectionString }),
     destination: new PostgresDestination({ url: database.connectionString }),
-    checkpoints: new PostgresCheckpointStore({
-      url: database.connectionString,
-    }),
   };
   // As live on 2026-10-15: a night before the baseline exists.
   await using _google = google({
@@ -1082,9 +1043,6 @@ test('a read Google failed for one stream is asked for again by the next stream 
     ),
     history: new PostgresSyncHistory({ url: database.connectionString }),
     destination: new PostgresDestination({ url: database.connectionString }),
-    checkpoints: new PostgresCheckpointStore({
-      url: database.connectionString,
-    }),
   };
   // The first read of sleep, which sleep and its stages share, fails. So do
   // the first two reads of the profile: the profile stream's own, and the
@@ -1161,9 +1119,6 @@ test('a child list comes from the same read as its parent, though Google answers
     ),
     history: new PostgresSyncHistory({ url: database.connectionString }),
     destination: new PostgresDestination({ url: database.connectionString }),
-    checkpoints: new PostgresCheckpointStore({
-      url: database.connectionString,
-    }),
   };
   // Each read of sleep gets a different night: a child stream that read on
   // its own would describe another night than its parent's row.

@@ -1,11 +1,7 @@
 import { join } from 'node:path';
 
 import { Connection, Copy, Pipeline } from '@eltjs/elt';
-import {
-  SQLiteCheckpointStore,
-  SQLiteDestination,
-  SQLiteSyncHistory,
-} from '@eltjs/elt-sqlite';
+import { SQLiteDestination, SQLiteSyncHistory } from '@eltjs/elt-sqlite';
 import {
   ArchiveReader,
   LinkReader,
@@ -28,10 +24,6 @@ const destination = new SQLiteDestination({ path: articlesPath });
 // Passes run only inside the 'sync' flight, so no other process runs one: a
 // pass left running belongs to a server that stopped, and is recorded as failed.
 const history = new SQLiteSyncHistory({ soleWriter: true });
-const checkpoints = new SQLiteCheckpointStore({
-  path: join(directory, 'checkpoints.sqlite'),
-});
-
 // Built on each Sync or Clear from the settings as they are then, because a
 // WebStream takes its include patterns when it is made.
 export default async function pipeline() {
@@ -67,7 +59,6 @@ export default async function pipeline() {
         name: connector,
         source,
         destination,
-        checkpoints,
         // The articles stream and the routes, crawls and failures streams
         // that the source declares beside it, each into the reader view of
         // its name.

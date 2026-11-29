@@ -1,6 +1,6 @@
 import type {
   CopyConfiguration,
-  SavedEntries,
+  PartitionStates,
   SourceMessage,
   Stream,
 } from '@eltjs/elt';
@@ -21,7 +21,7 @@ type Reader = {
     state: unknown,
     scan: ActivityScan,
     signal: AbortSignal | undefined,
-    entries: SavedEntries,
+    states: PartitionStates,
   ): AsyncIterable<SourceMessage>;
 };
 

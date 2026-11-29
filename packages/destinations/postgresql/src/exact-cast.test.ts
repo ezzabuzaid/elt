@@ -17,11 +17,7 @@ import {
   Stream,
 } from '@eltjs/elt';
 
-import {
-  PostgresCheckpointStore,
-  PostgresDestination,
-  PostgresSyncHistory,
-} from './index.ts';
+import { PostgresDestination, PostgresSyncHistory } from './index.ts';
 
 const databases = new Postgres({ environment: process.env });
 
@@ -119,7 +115,6 @@ const run = (
         name: 'raw',
         source: new Measured(stream, records, number, states),
         destination,
-        checkpoints: new PostgresCheckpointStore({ url }),
         steps: [
           new Copy(stream, destination.table('measures'), {
             id: 'measures',

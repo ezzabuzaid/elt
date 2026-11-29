@@ -8,6 +8,7 @@ import { setTimeout } from 'node:timers/promises';
 import { pathToFileURL } from 'node:url';
 import { inspect } from 'node:util';
 
+import { CheckpointFencedError } from '@zukhruf/checkpoint';
 import { waitFor } from '@zukhruf/testing/async';
 import { SqlServer } from '@zukhruf/testing/sqlserver';
 
@@ -30,7 +31,6 @@ import {
 } from '@eltjs/sdk-microsoft-sql-server';
 
 import {
-  SqlServerCheckpointStore,
   SqlServerDestination,
   type SqlServerLogin,
   SqlServerSetupError,
@@ -152,7 +152,6 @@ const pipeline = (login: SqlServerLogin, source: Notes) => {
           name: 'notes',
           source,
           destination: warehouse,
-          checkpoints: new SqlServerCheckpointStore({ login }),
           steps: [
             new Copy(source.stream, warehouse.table('notes'), {
               id: 'notes:notes',
@@ -346,7 +345,6 @@ function notesConnection(
       name,
       source,
       destination,
-      checkpoints: new SqlServerCheckpointStore({ login }),
       steps: [
         new Copy(source.stream, destination.table(name), {
           id: `${name}:notes`,
@@ -794,62 +792,6 @@ test(
 );
 
 test(
-  'a load whose checkpoint store has a login that may not create the table of the checkpoints fails its copy with the failure type config',
-  { skip: emulation },
-  async () => {
-    await using database = await scratch();
-    const source = new Notes();
-    source.upstream = [{ n: 1, text: 'first' }];
-    // Logins belong to the whole server, which other tests share.
-    const name = `checkpoints_${randomUUID().replaceAll('-', '')}`;
-    const password = `${randomUUID()}A!`;
-    await database.admin.query(
-      `CREATE LOGIN [${name}] WITH PASSWORD = '${password}', CHECK_POLICY = OFF; CREATE USER [${name}] FOR LOGIN [${name}]`,
-    );
-    try {
-      const warehouse = new SqlServerDestination({ login: database.login });
-
-      const failure = await new Pipeline({
-        clock: globalThis,
-        history: new SqlServerSyncHistory({ login: database.login }),
-        connections: [
-          new Connection({
-            name: 'notes',
-            source,
-            destination: warehouse,
-            checkpoints: new SqlServerCheckpointStore({
-              login: { ...database.login, user: name, password },
-            }),
-            steps: [
-              new Copy(source.stream, warehouse.table('notes'), {
-                id: 'notes:notes',
-                syncMode: 'incremental',
-                destinationSyncMode: 'append',
-              }),
-            ],
-          }),
-        ],
-      })
-        .run()
-        .then(
-          () => assert.fail('the run succeeded'),
-          (error: unknown) => error,
-        );
-
-      assert.ok(failure instanceof PipelineError, String(failure));
-      assert.deepEqual(
-        failure.results.flatMap(({ failures }) =>
-          failures.map(({ failureType }) => failureType),
-        ),
-        ['config'],
-      );
-    } finally {
-      await database.admin.query(`DROP USER [${name}]; DROP LOGIN [${name}]`);
-    }
-  },
-);
-
-test(
   'a load whose login the server refuses, such as a wrong password, records the pass with the failure type config',
   { skip: emulation },
   async () => {
@@ -869,9 +811,6 @@ test(
             name: 'notes',
             source,
             destination: warehouse,
-            checkpoints: new SqlServerCheckpointStore({
-              login: database.login,
-            }),
             steps: [
               new Copy(source.stream, warehouse.table('notes'), {
                 id: 'notes:notes',
@@ -895,117 +834,94 @@ test(
 );
 
 test(
-  'a run of a copy that another run holds fails before it reads, and the copy runs again once the other run ends',
+  'a run of a copy that a newer run claimed commits nothing more: its commit is fenced, it ends cancelled with CheckpointFencedError, and the newer run keeps its rows and its checkpoint',
   { skip: emulation },
   async () => {
     await using database = await scratch();
-    const holding = new Notes();
-    holding.upstream = [{ n: 1, text: 'held' }];
+    const older = new Notes();
+    older.upstream = [{ n: 1, text: 'older' }];
     const reading = Promise.withResolvers<void>();
     const release = Promise.withResolvers<void>();
-    holding.waits = async () => {
+    older.waits = async () => {
       reading.resolve();
       await release.promise;
     };
-    const first = pipeline(database.login, holding).pipeline.run();
-    await reading.promise;
-    const refused = new Notes();
-
-    const failure = await pipeline(database.login, refused)
+    const first = pipeline(database.login, older)
       .pipeline.run()
       .then(
-        () => assert.fail('the second run read the copy'),
+        () => assert.fail('the older run committed'),
         (error: unknown) => error,
       );
+    await reading.promise;
+    const newer = new Notes();
+    newer.upstream = [{ n: 1, text: 'newer' }];
+    await pipeline(database.login, newer).pipeline.run();
     release.resolve();
-    await first;
+    const failure = await first;
     const after = new Notes();
-    after.upstream = [{ n: 2, text: 'after' }];
+    after.upstream = [
+      { n: 1, text: 'newer' },
+      { n: 2, text: 'after' },
+    ];
     await pipeline(database.login, after).pipeline.run();
 
-    assert.match(
-      inspect(failure),
-      /Checkpoint notes:notes is in use by another run/,
+    assert.ok(failure instanceof PipelineError, String(failure));
+    const [outcome] = failure.results;
+    assert.equal(outcome?.cancelled, true);
+    assert.ok(
+      outcome?.failures[0]?.error instanceof CheckpointFencedError,
+      inspect(outcome?.failures),
     );
-    assert.deepEqual(refused.states, []);
+    assert.deepEqual(
+      await database.admin.query('SELECT n, text FROM marts.notes ORDER BY n'),
+      [
+        { n: '1', text: 'newer' },
+        { n: '2', text: 'after' },
+      ],
+    );
     assert.deepEqual(after.states, [{ after: 1 }]);
   },
 );
 
-// datahub #5617: a holder that vanished tells the server nothing, and behind
-// the gateway of Azure SQL a dead session kept the lock of a copy for 51
-// minutes. The holder below is a process that the test stops with SIGSTOP
-// while it holds the copy: its connections stay open, so the server never
-// sees its session end, and only a lease that ends unless its holder renews
-// it frees the copy, 30 s after the last renewal. The test waits for that with
-// no upper bound on real time.
 test(
-  'a run of a copy whose holder stopped with its connections open, so the server never sees its session end, takes the copy once the lease of the holder ends',
+  'a stage merge that fails inside the commit leaves neither its rows nor its checkpoint, and the next run replays from the last checkpoint with no duplicate in an append target',
   { skip: emulation },
-  async (t) => {
+  async () => {
     await using database = await scratch();
-    const holding = `
-      import { SqlServerCheckpointStore } from ${JSON.stringify(pathToFileURL(join(import.meta.dirname, 'index.ts')).href)};
-      const login = JSON.parse(process.env.LOGIN);
-      await new SqlServerCheckpointStore({ login }).run(
-        new Map([['notes:notes', { copy: {}, shape: {} }]]),
-        async () => {
-          process.stdout.write('held\\n');
-          await new Promise(() => setInterval(() => {}, 1 << 30));
-        },
-      );
-    `;
-    const holder = spawn(
-      process.execPath,
-      ['--input-type=module', '-e', holding],
-      {
-        cwd: import.meta.dirname,
-        env: { ...process.env, LOGIN: JSON.stringify(database.login) },
-        stdio: ['ignore', 'pipe', 'inherit'],
-      },
+    const source = new Notes();
+    source.upstream = [{ n: 1, text: 'first' }];
+    const { pipeline: run } = pipeline(database.login, source);
+    await run.run();
+    // The target's own table refuses the merge's rows, as a constraint of
+    // the database would.
+    await database.admin.query(
+      `ALTER TABLE _warehouse.raw_notes ADD CONSTRAINT refuse CHECK ([text] <> N'refused')`,
     );
-    const exited = once(holder, 'exit');
-    try {
-      await Promise.race([
-        once(holder.stdout, 'data'),
-        exited.then(() =>
-          assert.fail('the holder ended before it held the copy'),
-        ),
-      ]);
-      holder.kill('SIGSTOP');
-      const refused = new Notes();
-      const taking = new Notes();
-      taking.upstream = [{ n: 1, text: 'taken' }];
+    source.upstream.push({ n: 2, text: 'refused' });
 
-      const failure = await pipeline(database.login, refused)
-        .pipeline.run()
-        .then(
-          () => assert.fail('a run took the copy of a holder that holds it'),
-          (error: unknown) => error,
-        );
-      await waitFor(() => pipeline(database.login, taking).pipeline.run(), {
-        signal: t.signal,
-        interval: 2_000,
-      });
+    const failure = await run.run().then(
+      () => assert.fail('the merge committed'),
+      (error: unknown) => error,
+    );
+    const refused = await database.admin.query(
+      'SELECT n, text FROM marts.notes ORDER BY n',
+    );
+    await database.admin.query(
+      'ALTER TABLE _warehouse.raw_notes DROP CONSTRAINT refuse',
+    );
+    await run.run();
 
-      assert.match(
-        inspect(failure),
-        /Checkpoint notes:notes is in use by another run/,
-      );
-      assert.deepEqual(
-        { exitCode: holder.exitCode, signalCode: holder.signalCode },
-        { exitCode: null, signalCode: null },
-        'The holder must still be there, stopped, when the copy is taken',
-      );
-      assert.deepEqual(taking.states, [null]);
-      assert.deepEqual(
-        await database.admin.query('SELECT n FROM marts.notes'),
-        [{ n: '1' }],
-      );
-    } finally {
-      holder.kill('SIGKILL');
-      await exited;
-    }
+    assert.ok(failure instanceof PipelineError, String(failure));
+    assert.match(String(failure.errors[0]), /refuse/);
+    assert.deepEqual(refused, [{ n: '1', text: 'first' }]);
+    assert.deepEqual(source.states, [null, { after: 1 }, { after: 1 }]);
+    assert.deepEqual(
+      await database.admin.query('SELECT n, text FROM marts.notes ORDER BY n'),
+      [
+        { n: '1', text: 'first' },
+        { n: '2', text: 'refused' },
+      ],
+    );
   },
 );
 
