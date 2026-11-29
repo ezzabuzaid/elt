@@ -209,19 +209,36 @@ async function queried(
   }
 }
 
-// The store sends text, numbers, bigints, booleans and null. The types of
-// postgres.js leave bigint out, so a bigint goes as a typed int8 (oid 20),
-// the type postgres.js gives one at run time.
+// The store sends text, numbers, bigints, booleans, null, bytes (the SHA-256
+// that keys each row, a bytea) and arrays of text, numbers or bytes, for its
+// ANY and unnest. The types of postgres.js leave bigint out, so a bigint goes
+// as a typed int8 (oid 20), the type postgres.js gives one at run time.
 function parameter(
   sql: postgres.Sql | postgres.TransactionSql,
   value: unknown,
 ): postgres.ParameterOrJSON<never> {
   if (typeof value === 'bigint') return sql.typed(value, 20);
+  if (Array.isArray(value)) {
+    const items: (string | number | Uint8Array)[] = [];
+    for (const item of value)
+      if (
+        typeof item === 'string' ||
+        typeof item === 'number' ||
+        item instanceof Uint8Array
+      )
+        items.push(item);
+      else
+        throw new TypeError(
+          `The checkpoint store sent an array of ${typeof item}`,
+        );
+    return sql.array(items);
+  }
   if (
     value === null ||
     typeof value === 'string' ||
     typeof value === 'number' ||
-    typeof value === 'boolean'
+    typeof value === 'boolean' ||
+    value instanceof Uint8Array
   )
     return value;
   throw new TypeError(`The checkpoint store sent a ${typeof value} parameter`);
