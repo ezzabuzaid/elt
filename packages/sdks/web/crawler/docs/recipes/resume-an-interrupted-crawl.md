@@ -162,4 +162,4 @@ The crawl counts the page that it handed out last as unfinished until you ask fo
 - **To start again from nothing, delete the memento and the records.** The next crawl then requests every page.
 - **The revisit policy keeps its history in the URL records.** If you delete them, each URL goes back to its first visit.
 - **The records of the origins are not in the memento.** `Origins.snapshot()` keeps the blocks, the slowdowns and the `robots.txt` rules of the origins. Give it to `new Origins(http, memento, globalThis)` of the next read so that a block outlives the process; here each process starts with no records, so it reads `robots.txt` again.
-- **`WebSource` of `@eltjs/source-web-pages` does these steps for you.** It keeps the memento in its state and the URL records in the `crawl` space of the checkpoint's keyed entries, in the checkpoint store of elt.
+- **`WebSource` of `@eltjs/source-web-pages` does these steps for you.** It keeps the memento in the position of its checkpoint and the URL records in the map state `crawl` of that checkpoint, which its destination keeps, and a STATE commits only the records that changed.
