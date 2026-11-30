@@ -126,7 +126,7 @@ _Avoid_: Snapshot (a reading has one, but a snapshot alone shows commits inside 
 
 **Application lock**:
 A lock of `sp_getapplock` on a name, owned by a session or by a transaction. Each lock of the destination is one.
-_Avoid_: Advisory lock (Postgres's word), mutex (`@zukhruf/mutex` is the package that holds some of them)
+_Avoid_: Advisory lock (Postgres's word), mutex (a lock of `@zukhruf/mutex`, which the destination does not use since elt 32d406bf)
 
 **Held session**:
 A session that a pass keeps from its start to its end: the session of the load, which also keeps the checkpoints, and of the history's attempt. Each one runs `SELECT 1` when it ran no statement for a minute, so a gateway that ends idle sessions keeps it (ADR 0016).
