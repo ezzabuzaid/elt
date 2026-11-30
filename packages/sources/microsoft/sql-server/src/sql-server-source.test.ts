@@ -1,10 +1,13 @@
 import assert from 'node:assert/strict';
 import { hash, randomUUID } from 'node:crypto';
-import { type Socket, connect, createServer } from 'node:net';
+import { EventEmitter, once } from 'node:events';
+import type { Socket, SocketAddress } from 'node:net';
 import type { TestContext } from 'node:test';
 import { setTimeout as sleep } from 'node:timers/promises';
 
 import { createClock } from '@sinonjs/fake-timers';
+import { Proxy, StallAfter, Vanish } from '@zukhruf/chaos';
+import { type Handler, Server, type Serving, TcpEndpoint } from '@zukhruf/net';
 import { test } from '@zukhruf/parameterized-test';
 import { waitFor } from '@zukhruf/testing/async';
 import { Postgres } from '@zukhruf/testing/postgres';
@@ -228,81 +231,27 @@ async function sessionsOf(admin: sql.ConnectionPool, login: string) {
   return recordset[0]?.sessions;
 }
 
-// A TCP hop to the server that can refuse every connection, as a server
-// that is down or fails over does, can accept a connection and never answer
-// its login, as a busy gateway does, and can stop forwarding what the server
-// sends while both sockets stay open, as a stalled server or network does. It
-// is a stand-in because the test cannot take the shared server down or make it
-// stall in the middle of a read.
-async function relay(database: Database) {
-  const sockets = new Set<Socket>();
-  // The bytes the server sent through the hop, and the connections it holds
-  // with no answer.
-  const hop = { reachable: true, answering: true, received: 0, held: 0 };
-  const links = new Map<Socket, Socket>();
-  let stalling: { left: number; reached: () => void } | undefined;
-  const server = createServer((client) => {
-    if (!hop.reachable) {
-      client.destroy();
-      return;
-    }
-    if (!hop.answering) {
-      sockets.add(client);
-      hop.held += 1;
-      client.on('error', () => client.destroy());
-      client.on('close', () => sockets.delete(client));
-      return;
-    }
-    const upstream = connect(database.port, database.host);
-    links.set(upstream, client);
-    upstream.on('close', () => links.delete(upstream));
-    upstream.on('data', (chunk) => {
-      hop.received += chunk.length;
-      if (stalling === undefined) return;
-      stalling.left -= chunk.length;
-      if (stalling.left > 0) return;
-      const { reached } = stalling;
-      stalling = undefined;
-      for (const [from, to] of links) {
-        from.unpipe(to);
-        from.pause();
-      }
-      reached();
-    });
-    for (const [socket, other] of [
-      [client, upstream],
-      [upstream, client],
-    ] as const) {
-      sockets.add(socket);
-      socket.pipe(other);
-      socket.on('error', () => other.destroy());
-      socket.on('close', () => {
-        sockets.delete(socket);
-        other.destroy();
-      });
-    }
-  });
-  await new Promise<void>((resolve) =>
-    server.listen(0, '127.0.0.1', () => resolve()),
-  );
-  const address = server.address();
-  assert.ok(address !== null && typeof address === 'object');
-  return Object.assign(hop, {
-    server: `127.0.0.1,${address.port}`,
-    // Settles once the server sent that many more bytes and the hop stopped
-    // forwarding them.
-    stallAfter: (bytes: number) =>
-      new Promise<void>((reached) => {
-        stalling = { left: bytes, reached };
-      }),
-    resume: () => {
-      for (const [from, to] of links) from.pipe(to);
-    },
-    [Symbol.asyncDispose]: async () => {
-      for (const socket of sockets) socket.destroy();
-      await new Promise((resolve) => server.close(resolve));
-    },
-  });
+// A test that needs a server that is down, that never answers a login, or
+// that stops sending in the middle of a read puts a TCP hop between the driver
+// and the server: a Server of @zukhruf/net whose connections a Proxy of
+// @zukhruf/chaos forwards through its toxics. It is a stand-in because the
+// test cannot take the shared server down or make it stall in the middle of a
+// read.
+
+// The sockets that a hop accepted, in order, each emitted at its accept and
+// handed on to the hop's proxy: what the client received through the hop is
+// the socket's bytesWritten. grpc-go's ListenerWrapper. A copy is in
+// @eltjs/sdk-microsoft-sql-server
+// (docs/copied-from-source-microsoft-sql-server.md).
+function recordAccepts(forward: Handler) {
+  const accepts = new EventEmitter<{ connection: [Socket] }>();
+  const accepted: Socket[] = [];
+  const handler: Handler = (socket) => {
+    accepted.push(socket);
+    accepts.emit('connection', socket);
+    forward(socket);
+  };
+  return { accepts, accepted, handler };
 }
 
 // A run expected to fail, with its outcome per copy.
@@ -1279,18 +1228,61 @@ test(
   },
 );
 
-// Where a stall stops discovery, in the bytes the server sends: right after
-// the two logins that opening the session makes (the pool tries one
-// connection, and the query takes another), as in backlog #4206; in the
-// tables; and in the last writes, which discovery reads last.
+// The requests that the clients sent through a hop, in the order they began
+// over every accepted socket: each request as its socket and the bytes that
+// the server had sent the client when the request began. TDS is half duplex,
+// so a request begins at a chunk of the client that comes after bytes of the
+// server; 'request' fires as it begins.
+class Requests extends EventEmitter<{ request: [socket: Socket] }> {
+  readonly #begun: { readonly socket: Socket; readonly start: number }[] = [];
+
+  // At the accept, before the proxy reads the socket. The socket is paused
+  // first: a 'data' listener on a socket that is not paused starts its flow,
+  // and the chunks that come before the proxy reads would not reach the
+  // server. Paused, the listener sees each chunk as the proxy reads it.
+  watch(socket: Socket): void {
+    let seen = -1;
+    socket.pause();
+    socket.on('data', () => {
+      if (socket.bytesWritten > seen) {
+        this.#begun.push({ socket, start: socket.bytesWritten });
+        this.emit('request', socket);
+      }
+      seen = socket.bytesWritten;
+    });
+  }
+
+  // The requests of these sockets, in the order they began.
+  of(...sockets: readonly Socket[]) {
+    return this.#begun.filter(({ socket }) => sockets.includes(socket));
+  }
+}
+
+// Where a stall stops discovery, in the bytes the server sends on each
+// connection that runs its queries: right after its login, at the first byte
+// of the answer to its first query, as in backlog #4206; in the tables; and
+// in the last writes, which discovery reads last, from the request of the
+// last writes on.
 void test.each(
   [
-    ['right after it logs in', ({ login }) => 2 * login],
-    ['while it reads the tables', ({ login }) => login + 20_000],
-    ['while it reads the last writes', ({ total }) => total - 100_000],
+    [
+      'right after it logs in',
+      ({ login }) => ({ from: 'the start', bytes: login + 1 }),
+    ],
+    ['while it reads the tables', () => ({ from: 'the start', bytes: 20_000 })],
+    [
+      'while it reads the last writes',
+      ({ lastWrites }) => ({
+        from: 'the last writes',
+        bytes: Math.floor(lastWrites / 2),
+      }),
+    ],
   ] as const satisfies readonly (readonly [
     string,
-    (bytes: { login: number; total: number }) => number,
+    (bytes: { login: number; lastWrites: number }) => {
+      readonly from: 'the start' | 'the last writes';
+      readonly bytes: number;
+    },
   ])[],
   ([when, stallAt]) =>
     test(
@@ -1304,8 +1296,8 @@ void test.each(
           (pool) => pool.close(),
         );
         await admin.connect();
-        // Names long enough that the tables and the last writes each take more
-        // bytes than the hop forwards in one chunk.
+        // Names long enough that the stall positions fall inside the read of
+        // the tables and inside the read of the last writes.
         await admin.request().batch(`
       DECLARE @table int = 0;
       WHILE @table < 800
@@ -1320,30 +1312,94 @@ void test.each(
           admin,
           "EXEC master.sys.sp_executesql N'GRANT VIEW SERVER STATE TO {user}';",
         );
-        await using hop = await relay(server);
+        await using proxy = new Proxy(
+          { host: server.host, port: server.port },
+          { clock: globalThis },
+        );
+        const { accepts, accepted, handler } = recordAccepts(proxy.forward);
+        const requests = new Requests();
+        accepts.on('connection', (socket) => requests.watch(socket));
+        await using hop = await new Server(handler, {
+          allowHalfOpen: true,
+        }).serve(new TcpEndpoint());
         const connectionString = reader.connectionString.replace(
           `Server=${server.host},${server.port}`,
-          `Server=${hop.server}`,
+          `Server=${hop.address.address},${hop.address.port}`,
         );
         const database = new SqlServerDatabase(connectionString);
         const probe = new sql.ConnectionPool(connectionString);
         await probe.connect();
-        const login = hop.received;
         await probe.close();
         await SqlServerSource.discover(database);
-        const total = hop.received - login;
-        const stalled = hop.stallAfter(stallAt({ login, total }));
-        const stop = new AbortController();
-        const discovery = SqlServerSource.discover(database, {
-          signal: stop.signal,
-        });
-        await stalled;
+        // The probe's login, then the connections of opening the session: the
+        // pool's try, which carries only its login, and three more, each with
+        // its login. The pool lends a connection five times, and checks it at
+        // each lend before its query: the version, the tables, the columns and
+        // the keys, which run at once, and the last writes. Which of the
+        // three carries which query varies by run, but the last writes are
+        // the last request of the discovery, since they wait for every
+        // answer before them, and the check of their connection comes right
+        // before them.
+        assert.equal(accepted.length, 5);
+        const [probeConnection, tryConnection, ...queryConnections] = accepted;
+        assert.ok(probeConnection && tryConnection);
+        const login = probeConnection.bytesWritten;
+        assert.equal(tryConnection.bytesWritten, login);
+        assert.ok(login < 20_000, `a login of ${login} bytes`);
+        const logins = requests.of(probeConnection).length;
+        assert.equal(requests.of(tryConnection).length, logins);
+        const discovered = requests.of(tryConnection, ...queryConnections);
+        assert.equal(discovered.length, 4 * logins + 5 * 2);
+        const [check, lastWritesRequest] = discovered.slice(-2);
+        assert.ok(check && lastWritesRequest);
+        assert.equal(check.socket, lastWritesRequest.socket);
+        const lastWrites =
+          lastWritesRequest.socket.bytesWritten - lastWritesRequest.start;
+        const { from, bytes } = stallAt({ login, lastWrites });
+        assert.ok(bytes < lastWrites, `${bytes} of ${lastWrites} bytes`);
+        const stall = new StallAfter({ stream: 'downstream', bytes });
+        // Each connection that sent the request of the last writes, with the
+        // bytes the server had sent it then.
+        const lastWritesSent: (readonly [Socket, number])[] = [];
+        {
+          using stalled = new DisposableStack();
+          if (from === 'the start') stalled.use(proxy.add(stall));
+          // The requests of this discovery, counted over its own sockets.
+          // The socket is paused, so a toxic added here is on before the
+          // proxy forwards the request. The toxic counts the bytes that reach
+          // it after its add, and the client sends the last writes only after
+          // it read every answer before them, so only the last writes count.
+          const ownFrom = accepted.length;
+          let begun = 0;
+          const onRequest = (socket: Socket) => {
+            if (accepted.indexOf(socket) < ownFrom) return;
+            begun += 1;
+            if (from === 'the last writes' && begun === discovered.length)
+              stalled.use(proxy.add(stall));
+            if (begun === discovered.length)
+              lastWritesSent.push([socket, socket.bytesWritten]);
+          };
+          requests.on('request', onRequest);
+          stalled.defer(() => requests.off('request', onRequest));
+          const stop = new AbortController();
+          const discovery = SqlServerSource.discover(database, {
+            signal: stop.signal,
+          });
+          await stall.reached;
 
-        const reason = new Error('The host stopped discovery');
-        stop.abort(reason);
+          const reason = new Error('The host stopped discovery');
+          stop.abort(reason);
 
-        await assert.rejects(discovery, (error) => error === reason);
-        hop.resume();
+          await assert.rejects(discovery, (error) => error === reason);
+          // A stall from the last writes on holds them on their one
+          // connection, after exactly its bytes.
+          assert.deepEqual(
+            lastWritesSent.map(
+              ([socket, before]) => socket.bytesWritten - before,
+            ),
+            from === 'the last writes' ? [bytes] : [],
+          );
+        }
         const source = await SqlServerSource.discover(database);
         assert.equal(source.streams.length, 800);
       },
@@ -1910,16 +1966,26 @@ test(
       admin,
       'GRANT VIEW CHANGE TRACKING ON dbo.tracked TO {user};',
     );
-    await using hop = await relay(server);
+    await using proxy = new Proxy(
+      { host: server.host, port: server.port },
+      { clock: globalThis },
+    );
+    const hop = new Server(proxy.forward, { allowHalfOpen: true });
+    // Both servings of the hop, so each outlives the watch.
+    await using servings = new AsyncDisposableStack();
+    const serving = servings.use(await hop.serve(new TcpEndpoint()));
+    const { port } = serving.address;
     const source = await SqlServerSource.discover(
       new SqlServerDatabase(
         reader.connectionString.replace(
           `Server=${server.host},${server.port}`,
-          `Server=${hop.server}`,
+          `Server=${serving.address.address},${port}`,
         ),
       ),
     );
-    hop.reachable = false;
+    // The server goes down: once the connections of the discovery end, the
+    // hop stops listening, so each connect is refused.
+    await serving.shutdown(t.signal);
     await using warehouse = await postgresServer.database();
     using signals = signalFailures(source);
     await using watch = watcher(t, source, warehouse.connectionString);
@@ -1938,7 +2004,7 @@ test(
         [true, 'system'],
       ],
     );
-    hop.reachable = true;
+    servings.use(await hop.serve(new TcpEndpoint({ port })));
     await watch.check();
     assert.deepEqual(loadedBy(await pass), ['dbo.plain', 'dbo.tracked']);
   },
@@ -1965,16 +2031,28 @@ test(
       admin,
       'GRANT VIEW CHANGE TRACKING ON dbo.tracked TO {user};',
     );
-    await using hop = await relay(server);
+    await using proxy = new Proxy(
+      { host: server.host, port: server.port },
+      { clock: globalThis },
+    );
+    const { accepts, accepted, handler } = recordAccepts(proxy.forward);
+    await using hop = await new Server(handler, {
+      allowHalfOpen: true,
+    }).serve(new TcpEndpoint());
     const source = await SqlServerSource.discover(
       new SqlServerDatabase(
         reader.connectionString.replace(
           `Server=${server.host},${server.port}`,
-          `Server=${hop.server}`,
+          `Server=${hop.address.address},${hop.address.port}`,
         ),
       ),
     );
-    hop.answering = false;
+    // The connections of the discovery end, so only the connections of the
+    // watch are accepted and never answered: no byte, end or error of the
+    // server reaches them.
+    for (const socket of accepted)
+      if (!socket.closed) await once(socket, 'close');
+    using _silent = proxy.add(new Vanish({ stream: 'downstream' }));
     await using warehouse = await postgresServer.database();
     const warehouseSql = clients.adopt(
       postgres(warehouse.connectionString, { max: 1, onnotice: () => {} }),
@@ -1982,8 +2060,9 @@ test(
     );
     using signals = signalFailures(source);
     await using watch = watcher(t, source, warehouse.connectionString);
+    const accepting = once(accepts, 'connection');
     void watch.next();
-    await waitFor(() => assert.ok(hop.held > 0), { signal: t.signal });
+    const [held] = await accepting;
 
     await watch.clock.tickAsync(10_000);
 
@@ -2007,6 +2086,8 @@ test(
         { stream: 'dbo.tracked', error: 'timed out in open after 10000 ms' },
       ],
     );
+    // No byte of the server reached the connection that the check opened.
+    assert.equal(held.bytesWritten, 0);
   },
 );
 
@@ -2129,12 +2210,18 @@ test(
         'CREATE TABLE dbo.plain (id int PRIMARY KEY); INSERT dbo.plain VALUES (1);',
       );
     await using reader = await readOnlyLogin(server, admin, '');
-    await using hop = await relay(server);
+    await using proxy = new Proxy(
+      { host: server.host, port: server.port },
+      { clock: globalThis },
+    );
+    await using hop = await new Server(proxy.forward, {
+      allowHalfOpen: true,
+    }).serve(new TcpEndpoint());
     const source = await SqlServerSource.discover(
       new SqlServerDatabase(
         reader.connectionString.replace(
           `Server=${server.host},${server.port}`,
-          `Server=${hop.server}`,
+          `Server=${hop.address.address},${hop.address.port}`,
         ),
       ),
     );
@@ -2147,10 +2234,11 @@ test(
     await using watch = watcher(t, source, warehouse.connectionString);
     assert.deepEqual(await watch.first(), ['dbo.plain']);
     // The session of the watch is open, so the check waits in its queries.
-    const stalled = hop.stallAfter(1);
+    const stall = new StallAfter({ stream: 'downstream', bytes: 1 });
+    const stalled = proxy.add(stall);
     void watch.next();
     await watch.check();
-    await stalled;
+    await stall.reached;
     try {
       await watch.clock.tickAsync(10_000);
 
@@ -2169,7 +2257,7 @@ test(
         ],
       );
     } finally {
-      hop.resume();
+      stalled[Symbol.dispose]();
     }
   },
 );
@@ -2223,7 +2311,7 @@ async function largeTableRead(
   server: Database,
   warehouse: Database,
   admin: sql.ConnectionPool,
-  hop: Awaited<ReturnType<typeof relay>>,
+  hop: Serving<SocketAddress>,
   reader: { connectionString: string },
   clock: PipelineClock,
 ) {
@@ -2236,7 +2324,7 @@ async function largeTableRead(
     new SqlServerDatabase(
       reader.connectionString.replace(
         `Server=${server.host},${server.port}`,
-        `Server=${hop.server}`,
+        `Server=${hop.address.address},${hop.address.port}`,
       ),
     ),
   );
@@ -2275,7 +2363,13 @@ test(
     );
     await admin.connect();
     await using reader = await readOnlyLogin(server, admin, '');
-    await using hop = await relay(server);
+    await using proxy = new Proxy(
+      { host: server.host, port: server.port },
+      { clock: globalThis },
+    );
+    await using hop = await new Server(proxy.forward, {
+      allowHalfOpen: true,
+    }).serve(new TcpEndpoint());
     const clock = createClock(Date.UTC(2026, 10, 9, 7, 12));
     const pipeline = await largeTableRead(
       server,
@@ -2286,12 +2380,13 @@ test(
       clock,
     );
 
-    const stalled = hop.stallAfter(1_000_000);
+    const stall = new StallAfter({ stream: 'downstream', bytes: 1_000_000 });
+    const stalled = proxy.add(stall);
     let settled = false;
     const run = failing(() => pipeline.run()).finally(() => {
       settled = true;
     });
-    await stalled;
+    await stall.reached;
     assert.equal(settled, false);
     // Checks on the clock, with real time between them for what the hop forwarded
     // before it stalled to drain, and for the driver to give up on its cancel.
@@ -2315,7 +2410,7 @@ test(
       ),
       [[true, 'system', 'Error: The server sent no row for over 3600000 ms']],
     );
-    hop.resume();
+    stalled[Symbol.dispose]();
     const loaded = await pipeline.run();
     assert.deepEqual(
       loaded.flatMap(({ count }) => count),
@@ -2337,7 +2432,13 @@ test(
     );
     await admin.connect();
     await using reader = await readOnlyLogin(server, admin, '');
-    await using hop = await relay(server);
+    await using proxy = new Proxy(
+      { host: server.host, port: server.port },
+      { clock: globalThis },
+    );
+    await using hop = await new Server(proxy.forward, {
+      allowHalfOpen: true,
+    }).serve(new TcpEndpoint());
     const pipeline = await largeTableRead(
       server,
       warehouse,
@@ -2350,9 +2451,10 @@ test(
 
     // A few rows only: they drain at once, so the read waits on a driver with no
     // row. A stop while rows still arrive ends at the next row, with no help.
-    const stalled = hop.stallAfter(64_000);
+    const stall = new StallAfter({ stream: 'downstream', bytes: 64_000 });
+    using _stalled = proxy.add(stall);
     const run = pipeline.run({ signal: controller.signal });
-    await stalled;
+    await stall.reached;
     await sleep(2000);
     const stop = new Error('stop');
     controller.abort(stop);
@@ -2378,7 +2480,13 @@ test(
     );
     await admin.connect();
     await using reader = await readOnlyLogin(server, admin, '');
-    await using hop = await relay(server);
+    await using proxy = new Proxy(
+      { host: server.host, port: server.port },
+      { clock: globalThis },
+    );
+    await using hop = await new Server(proxy.forward, {
+      allowHalfOpen: true,
+    }).serve(new TcpEndpoint());
     const clock = createClock(Date.UTC(2026, 10, 9, 7, 12));
     const pipeline = await largeTableRead(
       server,
@@ -2389,15 +2497,18 @@ test(
       clock,
     );
 
-    const stalled = hop.stallAfter(1_000_000);
+    const first = new StallAfter({ stream: 'downstream', bytes: 1_000_000 });
+    const firstStalled = proxy.add(first);
     const run = pipeline.run();
-    await stalled;
+    await first.reached;
     await clock.tickAsync(hourMs - 60_000);
-    const again = hop.stallAfter(1_000_000);
-    hop.resume();
-    await again;
+    // Added before the first goes, so it counts what the first held.
+    const again = new StallAfter({ stream: 'downstream', bytes: 1_000_000 });
+    const againStalled = proxy.add(again);
+    firstStalled[Symbol.dispose]();
+    await again.reached;
     await clock.tickAsync(hourMs - 60_000);
-    hop.resume();
+    againStalled[Symbol.dispose]();
     const loaded = await run;
 
     assert.deepEqual(
