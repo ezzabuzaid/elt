@@ -3,7 +3,8 @@ import { join } from 'node:path';
 import { test } from 'node:test';
 
 import { TemporaryFiles } from '@zukhruf/fs';
-import { HttpServer } from '@zukhruf/testing/http';
+import { TcpEndpoint } from '@zukhruf/net';
+import { HttpServer } from '@zukhruf/net/http';
 import { Sqlite } from '@zukhruf/testing/sqlite';
 
 import { Connection, Copy, Pipeline, PipelineError } from '@eltjs/elt';
@@ -19,7 +20,7 @@ const menu = `<div class="hidden" aria-hidden="true" id="megaMenuRaw"><a href="/
 
 async function homePage(body: string) {
   const requests: string[] = [];
-  const upstream = await new HttpServer().start((request, response) => {
+  const upstream = await new HttpServer((request, response) => {
     const url = new URL(request.url ?? '/', 'http://localhost');
     requests.push(url.pathname);
     response.setHeader('content-type', 'text/html; charset=utf-8');
@@ -29,7 +30,7 @@ async function homePage(body: string) {
       );
     else if (url.pathname === '/robots.txt') response.writeHead(404).end();
     else response.end('<html><body><p>A category.</p></body></html>');
-  });
+  }).serve(new TcpEndpoint());
   return Object.assign(upstream, { requests });
 }
 

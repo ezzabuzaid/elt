@@ -6,9 +6,10 @@ import { promisify } from 'node:util';
 import { gzipSync } from 'node:zlib';
 
 import { TemporaryFiles } from '@zukhruf/fs';
+import { TcpEndpoint } from '@zukhruf/net';
+import { HttpServer } from '@zukhruf/net/http';
 import { test } from '@zukhruf/parameterized-test';
 import { RollbackJournal, open } from '@zukhruf/sqlite-open';
-import { HttpServer } from '@zukhruf/testing/http';
 import { Sqlite } from '@zukhruf/testing/sqlite';
 
 // A new Node process for each scan proves the production cache survives restart.
@@ -41,11 +42,11 @@ process.stdout.write(JSON.stringify(result.map(row => row.count)));
 
 test('HTTP resource scope exit cancels a request that waits for its origin, without caller cancellation', async () => {
   const requests: string[] = [];
-  await using upstream = await new HttpServer().start((request, response) => {
+  await using upstream = await new HttpServer((request, response) => {
     assert.ok(request.url);
     requests.push(request.url);
     response.end('ready');
-  });
+  }).serve(new TcpEndpoint());
   await using directory = await new TemporaryFiles().directory('web-http-');
   await promisify(execFile)(
     process.execPath,
@@ -89,7 +90,7 @@ test('production cache survives process restarts, revalidates fresh responses an
     conditional: string | undefined;
     status: number;
   }[] = [];
-  await using upstream = await new HttpServer().start((request, response) => {
+  await using upstream = await new HttpServer((request, response) => {
     const path = request.url ?? '/';
     const modified = new Date(Date.UTC(2026, 9, revision)).toUTCString();
     const etag = `"${revision}"`;
@@ -134,7 +135,7 @@ test('production cache survives process restarts, revalidates fresh responses an
         .writeHead(200, { 'content-type': 'text/html' })
         .end(path === '/etag' ? gzipSync(body) : body);
     }
-  });
+  }).serve(new TcpEndpoint());
   await using database = await new Sqlite().database();
   await using directory = await new TemporaryFiles().directory('web-cache-');
   await using cwd = await new TemporaryFiles().directory('web-cwd-');
@@ -220,7 +221,7 @@ test('production cache survives process restarts, revalidates fresh responses an
 
 test('persistent HTTP cache respects negotiated Markdown and HTML metadata', async () => {
   let date = '2026-10-24';
-  await using upstream = await new HttpServer().start((request, response) => {
+  await using upstream = await new HttpServer((request, response) => {
     response.setHeader('cache-control', 'public, max-age=3600');
     if (request.url === '/feed.xml') {
       response
@@ -246,7 +247,7 @@ test('persistent HTTP cache respects negotiated Markdown and HTML metadata', asy
         .end(
           `<html><head><meta name="author" content="Lina"><meta property="article:published_time" content="${date}"></head><body><article><p>Publisher Markdown.</p></article></body></html>`,
         );
-  });
+  }).serve(new TcpEndpoint());
   await using database = await new Sqlite().database();
   await using directory = await new TemporaryFiles().directory('web-cache-');
   for (const expected of [1, 0, 1]) {
@@ -280,7 +281,7 @@ void test.each([false, true], (revalidate) =>
     let fail = !revalidate;
     await using database = await new Sqlite().database();
     await using directory = await new TemporaryFiles().directory('web-cache-');
-    await using upstream = await new HttpServer().start((request, response) => {
+    await using upstream = await new HttpServer((request, response) => {
       response.setHeader('cache-control', 'public, max-age=3600');
       if (request.url === '/feed.xml') {
         response
@@ -309,7 +310,7 @@ void test.each([false, true], (revalidate) =>
           .writeHead(200, { 'content-type': 'text/html' })
           .end('<article><p>The article itself is readable.</p></article>');
       }
-    });
+    }).serve(new TcpEndpoint());
     const run = () =>
       promisify(execFile)(
         process.execPath,

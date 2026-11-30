@@ -1,8 +1,10 @@
 import assert from 'node:assert/strict';
 import type { IncomingMessage, ServerResponse } from 'node:http';
+import type { SocketAddress } from 'node:net';
 import { test } from 'node:test';
 
-import { HttpServer } from '@zukhruf/testing/http';
+import { TcpEndpoint } from '@zukhruf/net';
+import { HttpServer, type HttpServing } from '@zukhruf/net/http';
 import got from 'got';
 
 import {
@@ -47,7 +49,7 @@ test('a page that is due every hour is requested again in the next run while the
   t.mock.timers.enable({ apis: ['Date'], now: Date.now() });
   const log: string[] = [];
   // A large site whose robots.txt names 40 child sitemaps.
-  await using microsoft = await new HttpServer().start(
+  await using microsoft = await new HttpServer(
     website(log, () => {
       const paths: Record<string, string | { type: string; body: string }> = {
         '/': '<p>A large company.</p>',
@@ -63,15 +65,15 @@ test('a page that is due every hour is requested again in the next run while the
         paths[`/sitemaps/${child}.xml`] = xml('<urlset></urlset>');
       return paths;
     }),
-  );
-  await using news = await new HttpServer().start(
+  ).serve(new TcpEndpoint());
+  await using news = await new HttpServer(
     website(log, () => ({ '/credits': '<p>Credits.</p>' })),
-  );
-  await using list = await new HttpServer().start(
+  ).serve(new TcpEndpoint());
+  await using list = await new HttpServer(
     website(log, () => ({
       '/programs': `<main><a href="${microsoft.origin}/">Microsoft</a><a href="${news.origin}/credits">Credits</a></main>`,
     })),
-  );
+  ).serve(new TcpEndpoint());
   const crawler = new Origins(noRetries, null, globalThis).crawler(
     noRetries,
     [
@@ -111,14 +113,16 @@ test('a page that is due every hour is requested again in the next run while the
 
 test('a new crawl does not request a starting URL that is not due', async (t) => {
   const log: string[] = [];
-  await using site = await new HttpServer().start(
+  // The handler reads this serving's origin, so TypeScript cannot infer the
+  // type of serve's generic call from its own initializer (TS7022).
+  await using site: HttpServing<SocketAddress> = await new HttpServer(
     website(log, () => ({
       '/sitemap.xml': xml(
         `<urlset><url><loc>${site.origin}/post</loc></url></urlset>`,
       ),
       '/post': '<p>A post.</p>',
     })),
-  );
+  ).serve(new TcpEndpoint());
   const crawler = new Origins(noRetries, null, globalThis).crawler(
     noRetries,
     [new ListingReader()],

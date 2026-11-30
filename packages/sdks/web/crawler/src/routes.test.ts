@@ -1,8 +1,10 @@
 import assert from 'node:assert/strict';
 import type { IncomingMessage, ServerResponse } from 'node:http';
+import type { SocketAddress } from 'node:net';
 import { test } from 'node:test';
 
-import { HttpServer } from '@zukhruf/testing/http';
+import { TcpEndpoint } from '@zukhruf/net';
+import { HttpServer, type HttpServing } from '@zukhruf/net/http';
 import got from 'got';
 
 import {
@@ -92,7 +94,9 @@ function listRoutes(list: string) {
 }
 
 test('the routes connect a list to the program page that the home page it links gives through its menu and its robots.txt sitemap, with the text of each link', async (t) => {
-  await using site = await new HttpServer().start(
+  // The handler reads this serving's origin, so TypeScript cannot infer the
+  // type of serve's generic call from its own initializer (TS7022).
+  await using site: HttpServing<SocketAddress> = await new HttpServer(
     website([], () => ({
       '/': '<nav><a href="/startups">Startups</a><a href="/pricing">Pricing</a></nav>',
       '/startups': '<p>Credits.</p>',
@@ -105,13 +109,13 @@ test('the routes connect a list to the program page that the home page it links 
         `<urlset><url><loc>${site.origin}/startups</loc></url><url><loc>${site.origin}/blog/launch</loc></url></urlset>`,
       ),
     })),
-  );
-  await using list = await new HttpServer().start(
+  ).serve(new TcpEndpoint());
+  await using list = await new HttpServer(
     website([], () => ({
       '/programs': `<main><a href="${site.origin}/"><img alt=""></a> <a href="${site.origin}/">Vercel  for
-        Startups</a> <a href="/LICENSE">License</a></main>`,
+      Startups</a> <a href="/LICENSE">License</a></main>`,
     })),
-  );
+  ).serve(new TcpEndpoint());
 
   const lines = await routes(
     programs(new AdaptiveRevisit()).crawl([`${list.origin}/programs`], null, {
@@ -137,17 +141,17 @@ test('the routes connect a list to the program page that the home page it links 
 });
 
 test('a list that links one page twice names it at each link, with the text of each, as a page does not keep its links unique', async (t) => {
-  await using site = await new HttpServer().start(
+  await using site = await new HttpServer(
     website([], () => ({
       '/startups': '<p>Credits.</p>',
       '/robots.txt': { type: 'text/plain', body: '' },
     })),
-  );
-  await using list = await new HttpServer().start(
+  ).serve(new TcpEndpoint());
+  await using list = await new HttpServer(
     website([], () => ({
       '/programs': `<main><a href="${site.origin}/startups">Vercel for Startups</a> <a href="${site.origin}/startups">Apply</a></main>`,
     })),
-  );
+  ).serve(new TcpEndpoint());
 
   const lines = await routes(
     programs(new AdaptiveRevisit()).crawl([`${list.origin}/programs`], null, {
@@ -169,7 +173,7 @@ test('a list that links one page twice names it at each link, with the text of e
 
 test('a program page that the list also links keeps the routes from the home page that name it, and is downloaded once', async (t) => {
   const requests: string[] = [];
-  await using site = await new HttpServer().start(
+  await using site: HttpServing<SocketAddress> = await new HttpServer(
     website(requests, () => ({
       '/': '<nav><a href="/startups">Startups</a></nav>',
       '/startups': '<p>Credits.</p>',
@@ -181,12 +185,12 @@ test('a program page that the list also links keeps the routes from the home pag
         `<urlset><url><loc>${site.origin}/startups</loc></url></urlset>`,
       ),
     })),
-  );
-  await using list = await new HttpServer().start(
+  ).serve(new TcpEndpoint());
+  await using list = await new HttpServer(
     website([], () => ({
       '/programs': `<main><a href="${site.origin}/">Vercel</a><a href="${site.origin}/startups">Vercel for Startups</a></main>`,
     })),
-  );
+  ).serve(new TcpEndpoint());
 
   const lines = await routes(
     programs(new AdaptiveRevisit()).crawl([`${list.origin}/programs`], null, {
@@ -215,16 +219,16 @@ test('a program page that the list also links keeps the routes from the home pag
 
 test('every page expanded on one origin has a route to its robots.txt, which the crawl reads once, and a sitemap on another host keeps its routes', async (t) => {
   const sister: string[] = [];
-  await using showcase = await new HttpServer().start(
+  await using showcase: HttpServing<SocketAddress> = await new HttpServer(
     website(sister, () => ({
       '/sitemap.xml': xml(
         `<urlset><url><loc>${showcase.origin}/startups</loc></url></urlset>`,
       ),
       '/startups': '<p>Credits.</p>',
     })),
-  );
+  ).serve(new TcpEndpoint());
   const requests: string[] = [];
-  await using site = await new HttpServer().start(
+  await using site = await new HttpServer(
     website(requests, () => ({
       '/': '<p>A company.</p>',
       '/about': '<p>About.</p>',
@@ -233,25 +237,25 @@ test('every page expanded on one origin has a route to its robots.txt, which the
         body: `Sitemap: ${showcase.origin}/sitemap.xml`,
       },
     })),
-  );
-  await using list = await new HttpServer().start(
+  ).serve(new TcpEndpoint());
+  await using list = await new HttpServer(
     website([], () => ({
       '/programs': `<main><a href="${site.origin}/">ElevenLabs</a><a href="${site.origin}/about">About</a></main>`,
     })),
-  );
+  ).serve(new TcpEndpoint());
   // The robots.txt of an origin that one page names is read as often.
   const once: string[] = [];
-  await using alone = await new HttpServer().start(
+  await using alone = await new HttpServer(
     website(once, () => ({
       '/': '<p>A company.</p>',
       '/robots.txt': { type: 'text/plain', body: '' },
     })),
-  );
-  await using single = await new HttpServer().start(
+  ).serve(new TcpEndpoint());
+  await using single = await new HttpServer(
     website([], () => ({
       '/programs': `<main><a href="${alone.origin}/">Alone</a></main>`,
     })),
-  );
+  ).serve(new TcpEndpoint());
   await routes(
     programs(new AdaptiveRevisit()).crawl([`${single.origin}/programs`], null, {
       signal: t.signal,
@@ -290,19 +294,19 @@ test('every page expanded on one origin has a route to its robots.txt, which the
 });
 
 test('a URL that a list names and that redirects names the URL it was redirected to, whose routes follow', async (t) => {
-  await using site = await new HttpServer().start(
+  await using site = await new HttpServer(
     website([], () => ({
       '/old': { redirect: '/home' },
       '/home': '<a href="/startups">Startups</a>',
       '/startups': '<p>Credits.</p>',
       '/robots.txt': { type: 'text/plain', body: '' },
     })),
-  );
-  await using list = await new HttpServer().start(
+  ).serve(new TcpEndpoint());
+  await using list = await new HttpServer(
     website([], () => ({
       '/programs': `<main><a href="${site.origin}/old">Company</a></main>`,
     })),
-  );
+  ).serve(new TcpEndpoint());
 
   const lines = await routes(
     programs(new AdaptiveRevisit()).crawl([`${list.origin}/programs`], null, {
@@ -326,7 +330,7 @@ test('a URL that a list names and that redirects names the URL it was redirected
 });
 
 test('a feed names each item with its title, and a sitemap names its pages and its child sitemaps without text', async (t) => {
-  await using site = await new HttpServer().start(
+  await using site: HttpServing<SocketAddress> = await new HttpServer(
     website([], () => ({
       '/feed.xml': xml(
         `<rss><channel><item><title>Startup credits open</title><link>${site.origin}/credits</link></item></channel></rss>`,
@@ -345,7 +349,7 @@ test('a feed names each item with its title, and a sitemap names its pages and i
       '/pricing': '<p>Prices.</p>',
       '/robots.txt': { type: 'text/plain', body: '' },
     })),
-  );
+  ).serve(new TcpEndpoint());
 
   const lines = await routes(
     new Origins(noRetries, null, globalThis)
@@ -374,17 +378,17 @@ test('a feed names each item with its title, and a sitemap names its pages and i
 
 test('a list read again in a later crawl names a page that is known and not due, and the crawl does not download that page again', async (t) => {
   const requests: string[] = [];
-  await using site = await new HttpServer().start(
+  await using site = await new HttpServer(
     website(requests, () => ({
       '/startups': '<p>Credits.</p>',
       '/robots.txt': { type: 'text/plain', body: '' },
     })),
-  );
-  await using list = await new HttpServer().start(
+  ).serve(new TcpEndpoint());
+  await using list = await new HttpServer(
     website([], () => ({
       '/programs': `<main><a href="${site.origin}/startups">Startups</a></main>`,
     })),
-  );
+  ).serve(new TcpEndpoint());
   // The list is due in every crawl; the page only the next day.
   const crawler = programs(
     new CompositeRevisit(
@@ -414,17 +418,17 @@ test('a list read again in a later crawl names a page that is known and not due,
 });
 
 test('a crawl that stops after it hands back the routes of a list gives them again when it resumes', async (t) => {
-  await using site = await new HttpServer().start(
+  await using site = await new HttpServer(
     website([], () => ({
       '/startups': '<p>Credits.</p>',
       '/robots.txt': { type: 'text/plain', body: '' },
     })),
-  );
-  await using list = await new HttpServer().start(
+  ).serve(new TcpEndpoint());
+  await using list = await new HttpServer(
     website([], () => ({
       '/programs': `<main><a href="${site.origin}/startups">Startups</a></main>`,
     })),
-  );
+  ).serve(new TcpEndpoint());
   const crawler = programs(new AdaptiveRevisit());
   const options = {
     signal: t.signal,
@@ -448,7 +452,7 @@ test('a crawl that stops after it hands back the routes of a list gives them aga
 });
 
 test('a failure says whether its URL is a page or a document, such as a broken sitemap', async (t) => {
-  await using site = await new HttpServer().start((request, response) => {
+  await using site = await new HttpServer((request, response) => {
     if (request.url === '/robots.txt')
       response
         .writeHead(200, { 'content-type': 'text/plain' })
@@ -458,12 +462,12 @@ test('a failure says whether its URL is a page or a document, such as a broken s
         .writeHead(200, { 'content-type': 'text/html' })
         .end('<p>Home.</p>');
     else response.writeHead(500).end();
-  });
-  await using list = await new HttpServer().start(
+  }).serve(new TcpEndpoint());
+  await using list = await new HttpServer(
     website([], () => ({
       '/programs': `<main><a href="${site.origin}/">Company</a><a href="${site.origin}/startups">Startups</a></main>`,
     })),
-  );
+  ).serve(new TcpEndpoint());
 
   const failures: [string, boolean][] = [];
   for await (const entry of programs(new AdaptiveRevisit()).crawl(
@@ -486,7 +490,7 @@ test('a failure says whether its URL is a page or a document, such as a broken s
 
 test('a page that LinkReader does not admit in a later crawl gives null for LinkReader, which says that the page names more than its routes', async (t) => {
   let pages = '<a href="/listed">Listed</a>';
-  await using site = await new HttpServer().start(
+  await using site = await new HttpServer(
     website([], () => ({
       '/': pages,
       '/first': '<p>First.</p>',
@@ -494,7 +498,7 @@ test('a page that LinkReader does not admit in a later crawl gives null for Link
       '/deep': '<p>Deep.</p>',
       '/robots.txt': { type: 'text/plain', body: '' },
     })),
-  );
+  ).serve(new TcpEndpoint());
   // One admitted page for each crawl; every page is handed back, so a page
   // that LinkReader does not admit is still downloaded and read.
   const crawler = new Origins(noRetries, null, globalThis).crawler(
@@ -528,14 +532,14 @@ test('a page that LinkReader does not admit in a later crawl gives null for Link
 });
 
 test('a page that the crawl downloaded keeps its routes after the budget of LinkReader is spent', async (t) => {
-  await using site = await new HttpServer().start(
+  await using site = await new HttpServer(
     website([], () => ({
       '/': '<a href="/a">A</a>',
       '/a': '<a href="/b">B</a>',
       '/b': '<a href="/a">Back to A</a>',
       '/robots.txt': { type: 'text/plain', body: '' },
     })),
-  );
+  ).serve(new TcpEndpoint());
 
   const lines = await routes(
     new Origins(noRetries, null, globalThis)

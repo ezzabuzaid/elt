@@ -8,9 +8,10 @@ import { setImmediate, setTimeout } from 'node:timers/promises';
 import { ClientRequestInterceptor } from '@mswjs/interceptors/ClientRequest';
 import { type TimerId, createClock } from '@sinonjs/fake-timers';
 import { TemporaryFiles } from '@zukhruf/fs';
+import { TcpEndpoint } from '@zukhruf/net';
+import { HttpServer } from '@zukhruf/net/http';
 import { test } from '@zukhruf/parameterized-test';
 import { waitFor } from '@zukhruf/testing/async';
-import { HttpServer } from '@zukhruf/testing/http';
 import { Sqlite } from '@zukhruf/testing/sqlite';
 import type { Response } from 'got';
 import { z } from 'zod';
@@ -59,7 +60,7 @@ test('native articles persist clean text and refresh independently changing HTML
   let date = '2026-10-24';
   const markdown =
     '# Field report\n\nRead the [findings](/findings).\n\nSubscribe for updates.';
-  await using upstream = await new HttpServer().start((request, response) => {
+  await using upstream = await new HttpServer((request, response) => {
     if (request.url === '/feed.xml') {
       response
         .writeHead(200, { 'content-type': 'application/rss+xml' })
@@ -75,7 +76,7 @@ test('native articles persist clean text and refresh independently changing HTML
           `<html><head><meta name="author" content="Lina"><meta property="article:published_time" content="${date}"></head><body><article><p>Read the <a href="/findings">findings</a>.</p></article><footer>Subscribe for updates.</footer></body></html>`,
         );
     }
-  });
+  }).serve(new TcpEndpoint());
   await using database = await new Sqlite().database();
   const ingestion = await pipeline(
     new WebSource({
@@ -113,7 +114,7 @@ test('native articles persist clean text and refresh independently changing HTML
 
 test('archive articles persist Markdown and an unchanged rerun writes no records', async () => {
   await using cache = await new TemporaryFiles().directory('web-cache-');
-  await using upstream = await new HttpServer().start((request, response) => {
+  await using upstream = await new HttpServer((request, response) => {
     response.setHeader('content-type', 'text/html');
     if (request.url === '/') response.end('<a href="/archive/">Archive</a>');
     else if (request.url === '/archive/')
@@ -123,7 +124,7 @@ test('archive articles persist Markdown and an unchanged rerun writes no records
         '<article><p>These observations confirm the <a href="/results">published results</a>.</p></article>',
       );
     else response.writeHead(404).end();
-  });
+  }).serve(new TcpEndpoint());
   await using database = await new Sqlite().database();
   const source = new WebSource({
     cachePath: join(cache.path, 'web-http.sqlite'),
@@ -142,7 +143,7 @@ test('archive articles persist Markdown and an unchanged rerun writes no records
 
 test('the pipeline prefers native Markdown, keeps HTML fallback and writes nothing on an unchanged rerun', async () => {
   await using cache = await new TemporaryFiles().directory('web-cache-');
-  await using upstream = await new HttpServer().start((request, response) => {
+  await using upstream = await new HttpServer((request, response) => {
     if (request.url === '/feed.xml') {
       assert(!request.headers.accept?.includes('text/markdown'));
       response
@@ -164,7 +165,7 @@ test('the pipeline prefers native Markdown, keeps HTML fallback and writes nothi
           '<html><head><title>HTML report</title></head><body><article><p>The HTML-only report remains available.</p></article></body></html>',
         );
     }
-  });
+  }).serve(new TcpEndpoint());
   await using database = await new Sqlite().database();
   const ingestion = await pipeline(
     new WebSource({
@@ -200,7 +201,7 @@ test('a page whose Markdown request a site redirects to an HTML app shell, sayin
   await using cache = await new TemporaryFiles().directory('web-cache-');
   // linear.app on 2026-10-30, trimmed: a Markdown request is sent to
   // /index.md, which answers every request with the app's loading shell.
-  await using upstream = await new HttpServer().start((request, response) => {
+  await using upstream = await new HttpServer((request, response) => {
     if (request.url === '/feed.xml')
       response
         .writeHead(200, { 'content-type': 'application/rss+xml' })
@@ -226,7 +227,7 @@ test('a page whose Markdown request a site redirects to an HTML app shell, sayin
           '<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Linear</title></head><body><div id="root"></div><div id="loading"><div id="loading-content">Loading…</div></div></body></html>',
         );
     else response.writeHead(404).end();
-  });
+  }).serve(new TcpEndpoint());
   await using database = await new Sqlite().database();
   const ingestion = await pipeline(
     new WebSource({
@@ -258,7 +259,7 @@ test('a page whose Markdown request a site redirects to an HTML app shell, sayin
 test('a page asked again as a browser after a failed Markdown redirect is extracted again when that page changes and its shell does not', async () => {
   await using cache = await new TemporaryFiles().directory('web-cache-');
   let tagline = 'Purpose-built for planning and building products.';
-  await using upstream = await new HttpServer().start((request, response) => {
+  await using upstream = await new HttpServer((request, response) => {
     if (request.url === '/feed.xml')
       response
         .writeHead(200, { 'content-type': 'application/rss+xml' })
@@ -281,7 +282,7 @@ test('a page asked again as a browser after a failed Markdown redirect is extrac
           '<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Linear</title></head><body><div id="root"></div><div id="loading"><div id="loading-content">Loading…</div></div></body></html>',
         );
     else response.writeHead(404).end();
-  });
+  }).serve(new TcpEndpoint());
   await using database = await new Sqlite().database();
   const ingestion = await pipeline(
     new WebSource({
@@ -312,7 +313,7 @@ test('an article that a feed and a sitemap list with and without a trailing slas
   await using cache = await new TemporaryFiles().directory('web-cache-');
   // Like ezz.sh live on 2026-10-26: rss.xml and sitemap-0.xml name the two forms, both answer 200 and declare one canonical URL.
   const requests: string[] = [];
-  await using upstream = await new HttpServer().start((request, response) => {
+  await using upstream = await new HttpServer((request, response) => {
     requests.push(request.url ?? '');
     if (request.url === '/robots.txt')
       response.end(`Sitemap: ${upstream.origin}/sitemap.xml`);
@@ -341,7 +342,7 @@ test('an article that a feed and a sitemap list with and without a trailing slas
           '<title>Ways of writing</title><link rel="canonical" href="/posts/ways-of-writing/"><article><h1>Ways of writing</h1><p>Writing every day keeps the ideas moving.</p></article>',
         );
     else response.writeHead(404).end();
-  });
+  }).serve(new TcpEndpoint());
   await using database = await new Sqlite().database();
   const ingestion = await pipeline(
     new WebSource({
@@ -467,7 +468,7 @@ test('temporary listing and article failures recover in the run after their Retr
   t.mock.timers.enable({ apis: ['Date'], now: Date.now() });
   await using cache = await new TemporaryFiles().directory('web-cache-');
   const requests: string[] = [];
-  await using upstream = await new HttpServer().start((request, response) => {
+  await using upstream = await new HttpServer((request, response) => {
     // The site has no robots.txt.
     if (request.url === '/robots.txt') {
       response.writeHead(404).end();
@@ -493,7 +494,7 @@ test('temporary listing and article failures recover in the run after their Retr
         '<article><p>The recovered article contains the complete published observations.</p></article>',
       );
     }
-  });
+  }).serve(new TcpEndpoint());
   await using database = await new Sqlite().database();
   const ingestion = await pipeline(
     new WebSource({
@@ -530,7 +531,7 @@ test('temporary listing and article failures recover in the run after their Retr
 
 test('a site that refuses the first connection, as during a short network drop, is stored within one run', async () => {
   await using cache = await new TemporaryFiles().directory('web-cache-');
-  await using upstream = await new HttpServer().start((request, response) => {
+  const site = new HttpServer((request, response) => {
     const url = new URL(request.url ?? '/', `http://${request.headers.host}`);
     if (url.pathname === '/feed.xml') {
       response.setHeader('content-type', 'application/rss+xml');
@@ -544,12 +545,19 @@ test('a site that refuses the first connection, as during a short network drop, 
       );
     } else response.writeHead(404).end();
   });
+  const dropped = await site.serve(new TcpEndpoint());
+  const { origin } = dropped;
+  const { port } = dropped.address;
   // The network drops: the site's port refuses connections, and it is back
   // after the first refusal, before Got's retry delay of at least a second.
-  upstream.server.close();
+  await dropped.close();
+  await using upstream = new AsyncDisposableStack();
   const reopen = () => {
     unsubscribe('http.client.request.error', reopen);
-    upstream.server.listen(Number(new URL(upstream.origin).port), '127.0.0.1');
+    const back = site.serve(new TcpEndpoint({ port }));
+    upstream.defer(async () => {
+      await (await back).close();
+    });
   };
   subscribe('http.client.request.error', reopen);
   try {
@@ -558,9 +566,7 @@ test('a site that refuses the first connection, as during a short network drop, 
       new WebSource({
         cachePath: join(cache.path, 'web-http.sqlite'),
         userAgent: 'elt-test/1.0',
-        streams: [
-          { stream: articles(), inputs: [`${upstream.origin}/feed.xml`] },
-        ],
+        streams: [{ stream: articles(), inputs: [`${origin}/feed.xml`] }],
       }),
       database.path,
     );
@@ -578,7 +584,7 @@ test('a site that refuses the first connection, as during a short network drop, 
 
 test('a page whose read fails with EADDRNOTAVAIL, as when the Mac sleeps, is tried again and stored within one run', async () => {
   await using cache = await new TemporaryFiles().directory('web-cache-');
-  await using upstream = await new HttpServer().start((request, response) => {
+  await using upstream = await new HttpServer((request, response) => {
     const url = new URL(request.url ?? '/', `http://${request.headers.host}`);
     if (url.pathname === '/feed.xml') {
       response.setHeader('content-type', 'application/rss+xml');
@@ -591,7 +597,7 @@ test('a page whose read fails with EADDRNOTAVAIL, as when the Mac sleeps, is tri
         '<article><p>The article read after the Mac woke up contains the complete published observations.</p></article>',
       );
     } else response.writeHead(404).end();
-  });
+  }).serve(new TcpEndpoint());
   // Only the kernel raises EADDRNOTAVAIL, when the Mac's address goes away
   // during sleep, so an interceptor at Node's HTTP transport raises it for the
   // first article request. Every other request reaches the site.
@@ -638,7 +644,7 @@ test('failed articles do not block later articles or later refreshes', async () 
   const requests: string[] = [];
   let failing = true;
   let added = false;
-  await using upstream = await new HttpServer().start((request, response) => {
+  await using upstream = await new HttpServer((request, response) => {
     // The site has no robots.txt.
     if (request.url === '/robots.txt') {
       response.writeHead(404).end();
@@ -660,7 +666,7 @@ test('failed articles do not block later articles or later refreshes', async () 
         `<article><p>Research article ${url.pathname} contains the complete published observations.</p></article>`,
       );
     }
-  });
+  }).serve(new TcpEndpoint());
   await using database = await new Sqlite().database();
   const options = {
     cachePath: join(cache.path, 'web-http.sqlite'),
@@ -719,7 +725,7 @@ test(
     await using cache = await new TemporaryFiles().directory('web-cache-');
     let phase = 0;
     const requests: string[] = [];
-    await using upstream = await new HttpServer().start((request, response) => {
+    await using upstream = await new HttpServer((request, response) => {
       // The site has no robots.txt.
       if (request.url === '/robots.txt') {
         response.writeHead(404).end();
@@ -757,7 +763,7 @@ test(
           `<article><p>Published research for ${url.pathname} survives failures elsewhere in the feed.</p></article>`,
         );
       }
-    });
+    }).serve(new TcpEndpoint());
     await using database = await new Sqlite().database();
     const options = {
       cachePath: join(cache.path, 'web-http.sqlite'),
@@ -851,7 +857,7 @@ test(
     const time = clock(0);
     await using cache = await new TemporaryFiles().directory('web-cache-');
     const requests: { path: string; at: number }[] = [];
-    await using upstream = await new HttpServer().start((request, response) => {
+    await using upstream = await new HttpServer((request, response) => {
       // The site has no robots.txt.
       if (request.url === '/robots.txt') {
         response.writeHead(404).end();
@@ -872,7 +878,7 @@ test(
           `<article><p>Published observations from ${url.pathname} remain complete after download.</p></article>`,
         );
       }
-    });
+    }).serve(new TcpEndpoint());
     await using database = await new Sqlite().database();
     const ingestion = await pipeline(
       new WebSource({
@@ -914,7 +920,7 @@ test(
     const streaming = Promise.withResolvers<void>();
     const closed = Promise.withResolvers<void>();
     const requests: string[] = [];
-    await using upstream = await new HttpServer().start((request, response) => {
+    await using upstream = await new HttpServer((request, response) => {
       // The site has no robots.txt.
       if (request.url === '/robots.txt') {
         response.writeHead(404).end();
@@ -935,7 +941,7 @@ test(
         response.write('<article><p>A download that has not finished');
         streaming.resolve();
       } else response.writeHead(500).end('This request should never start');
-    });
+    }).serve(new TcpEndpoint());
     await using database = await new Sqlite().database();
     const ingestion = await pipeline(
       new WebSource({
@@ -974,35 +980,30 @@ test(
     const release = Promise.withResolvers<void>();
     const entered = Promise.withResolvers<void>();
     const requests: string[] = [];
-    await using upstream = await new HttpServer().start(
-      async (request, response) => {
-        // The site has no robots.txt.
-        if (request.url === '/robots.txt') {
-          response.writeHead(404).end();
-          return;
-        }
-        const url = new URL(
-          request.url ?? '/',
-          `http://${request.headers.host}`,
+    await using upstream = await new HttpServer(async (request, response) => {
+      // The site has no robots.txt.
+      if (request.url === '/robots.txt') {
+        response.writeHead(404).end();
+        return;
+      }
+      const url = new URL(request.url ?? '/', `http://${request.headers.host}`);
+      if (url.pathname === '/feed.xml') {
+        response.setHeader('content-type', 'application/rss+xml');
+        response.end(
+          `<rss><channel>${['a', 'b', 'c', 'd', 'e', 'f'].map((name) => `<item><link>${url.origin}/${name}</link></item>`).join('')}</channel></rss>`,
         );
-        if (url.pathname === '/feed.xml') {
-          response.setHeader('content-type', 'application/rss+xml');
-          response.end(
-            `<rss><channel>${['a', 'b', 'c', 'd', 'e', 'f'].map((name) => `<item><link>${url.origin}/${name}</link></item>`).join('')}</channel></rss>`,
-          );
-        } else {
-          requests.push(url.pathname);
-          if (url.pathname === '/a') {
-            entered.resolve();
-            await release.promise;
-          }
-          response.setHeader('content-type', 'text/html');
-          response.end(
-            `<article><p>Published observations from ${url.pathname} are retained in their complete form.</p></article>`,
-          );
+      } else {
+        requests.push(url.pathname);
+        if (url.pathname === '/a') {
+          entered.resolve();
+          await release.promise;
         }
-      },
-    );
+        response.setHeader('content-type', 'text/html');
+        response.end(
+          `<article><p>Published observations from ${url.pathname} are retained in their complete form.</p></article>`,
+        );
+      }
+    }).serve(new TcpEndpoint());
     await using database = await new Sqlite().database();
     const ingestion = await pipeline(
       new WebSource({
@@ -1036,7 +1037,7 @@ test('a completed scan retains successful articles and retries failures on the n
   await using cache = await new TemporaryFiles().directory('web-cache-');
   let failing = true;
   const requests: string[] = [];
-  await using upstream = await new HttpServer().start((request, response) => {
+  await using upstream = await new HttpServer((request, response) => {
     const url = new URL(request.url ?? '/', `http://${request.headers.host}`);
     requests.push(url.pathname);
     if (url.pathname === '/feed.json') {
@@ -1059,7 +1060,7 @@ test('a completed scan retains successful articles and retries failures on the n
         `<title>Research ${url.pathname}</title><article><p>Independent research findings for ${url.pathname} remain available for readers.</p></article>`,
       );
     } else response.writeHead(404).end();
-  });
+  }).serve(new TcpEndpoint());
   await using database = await new Sqlite().database();
   const options = {
     cachePath: join(cache.path, 'web-http.sqlite'),
@@ -1109,7 +1110,7 @@ test(
     const closed = Promise.withResolvers<void>();
     let blocking = true;
     const requests: string[] = [];
-    await using upstream = await new HttpServer().start((request, response) => {
+    await using upstream = await new HttpServer((request, response) => {
       // The site has no robots.txt.
       if (request.url === '/robots.txt') {
         response.writeHead(404).end();
@@ -1133,7 +1134,7 @@ test(
           `<article><p>Completed research article ${url.pathname} with its original findings.</p></article>`,
         );
       } else response.writeHead(404).end();
-    });
+    }).serve(new TcpEndpoint());
     await using database = await new Sqlite().database();
     const options = {
       cachePath: join(cache.path, 'web-http.sqlite'),
@@ -1182,7 +1183,7 @@ test(
 test('chosen websites and feeds persist article metadata, make unchanged reruns empty, and replace changed articles', async () => {
   await using cache = await new TemporaryFiles().directory('web-cache-');
   let revised = false;
-  await using upstream = await new HttpServer().start((request, response) => {
+  await using upstream = await new HttpServer((request, response) => {
     const url = new URL(request.url ?? '/', `http://${request.headers.host}`);
     if (url.pathname === '/') {
       response.setHeader('content-type', 'text/html');
@@ -1200,7 +1201,7 @@ test('chosen websites and feeds persist article metadata, make unchanged reruns 
         `<html lang="en"><head><title>Field notes ${url.pathname}</title><meta name="author" content="Research Team"><meta property="article:published_time" content="2026-10-24T09:00:00Z"><link rel="canonical" href="/notes${url.pathname}"></head><body><article><p>${revised ? 'Revised' : 'Original'} research findings from ${url.pathname} with evidence and reproducible observations.</p></article></body></html>`,
       );
     } else response.writeHead(404).end();
-  });
+  }).serve(new TcpEndpoint());
   for (const input of ['/', '/feed.xml']) {
     revised = false;
     await using database = await new Sqlite().database();
@@ -1292,7 +1293,7 @@ test('feed rollover retains articles and independent inputs keep their own progr
   await using cache = await new TemporaryFiles().directory('web-cache-');
   let failing = true;
   let rolled = false;
-  await using upstream = await new HttpServer().start((request, response) => {
+  await using upstream = await new HttpServer((request, response) => {
     const url = new URL(request.url ?? '/', `http://${request.headers.host}`);
     if (url.pathname === '/two.json' && failing) response.writeHead(503).end();
     else if (url.pathname.endsWith('.json')) {
@@ -1319,7 +1320,7 @@ test('feed rollover retains articles and independent inputs keep their own progr
       response.setHeader('content-type', 'text/html');
       response.end('<nav><a href="/">Home</a></nav>');
     } else response.writeHead(404).end();
-  });
+  }).serve(new TcpEndpoint());
   await using database = await new Sqlite().database();
   const first = await pipeline(
     new WebSource({
@@ -1389,7 +1390,7 @@ test('a failed full refresh tries later articles and preserves the last complete
   let revised = false;
   let failing = false;
   const requests: string[] = [];
-  await using upstream = await new HttpServer().start((request, response) => {
+  await using upstream = await new HttpServer((request, response) => {
     const url = new URL(request.url ?? '/', `http://${request.headers.host}`);
     requests.push(url.pathname);
     if (url.pathname === '/sitemap.xml') {
@@ -1404,7 +1405,7 @@ test('a failed full refresh tries later articles and preserves the last complete
         `<article><p>${revised ? 'Updated' : 'Original'} complete article ${url.pathname} with the published research findings.</p></article>`,
       );
     } else response.writeHead(404).end();
-  });
+  }).serve(new TcpEndpoint());
   await using database = await new Sqlite().database();
   const source = new WebSource({
     cachePath: join(cache.path, 'web-http.sqlite'),
@@ -1477,7 +1478,7 @@ test(
   async () => {
     await using cache = await new TemporaryFiles().directory('web-cache-');
     const requests: string[] = [];
-    await using upstream = await new HttpServer().start((request, response) => {
+    await using upstream = await new HttpServer((request, response) => {
       // The site has no robots.txt.
       if (request.url === '/robots.txt') {
         response.writeHead(404).end();
@@ -1496,7 +1497,7 @@ test(
           '<article><p>An observation with enough readable content to keep the article.</p></article>',
         );
       }
-    });
+    }).serve(new TcpEndpoint());
     await using database = await new Sqlite().database();
     const ingestion = await pipeline(
       new WebSource({
@@ -1540,7 +1541,7 @@ test(
     await using cache = await new TemporaryFiles().directory('web-cache-');
     let body =
       'Original observation with enough readable content to keep the article.';
-    await using upstream = await new HttpServer().start((request, response) => {
+    await using upstream = await new HttpServer((request, response) => {
       const url = new URL(request.url ?? '/', `http://${request.headers.host}`);
       if (url.pathname === '/feed.xml') {
         response.setHeader('content-type', 'application/rss+xml');
@@ -1551,7 +1552,7 @@ test(
         response.setHeader('content-type', 'text/html');
         response.end(`<article><p>${body}</p></article>`);
       } else response.writeHead(404).end();
-    });
+    }).serve(new TcpEndpoint());
     await using database = await new Sqlite().database();
     const ingestion = await pipeline(
       new WebSource({
@@ -1636,32 +1637,27 @@ test(
     let visit = async (path: string) => {
       if (path === '/a/post') t.mock.timers.setTime(start + 2_000);
     };
-    await using upstream = await new HttpServer().start(
-      async (request, response) => {
-        // The site asks for 10 ms between requests, where the default is a
-        // second on the clock of the process.
-        if (request.url === '/robots.txt') {
-          response.end('User-agent: *\nCrawl-delay: 0.01\n');
-          return;
-        }
-        const url = new URL(
-          request.url ?? '/',
-          `http://${request.headers.host}`,
-        );
-        requests.push(url.pathname);
-        await visit(url.pathname);
-        if (url.pathname.endsWith('/feed.xml'))
-          response
-            .writeHead(200, { 'content-type': 'application/rss+xml' })
-            .end(
-              `<rss><channel><item><link>${url.href.replace('feed.xml', 'post')}</link></item></channel></rss>`,
-            );
-        else
-          response
-            .writeHead(200, { 'content-type': 'text/html' })
-            .end(`<article><p>${observation}</p></article>`);
-      },
-    );
+    await using upstream = await new HttpServer(async (request, response) => {
+      // The site asks for 10 ms between requests, where the default is a
+      // second on the clock of the process.
+      if (request.url === '/robots.txt') {
+        response.end('User-agent: *\nCrawl-delay: 0.01\n');
+        return;
+      }
+      const url = new URL(request.url ?? '/', `http://${request.headers.host}`);
+      requests.push(url.pathname);
+      await visit(url.pathname);
+      if (url.pathname.endsWith('/feed.xml'))
+        response
+          .writeHead(200, { 'content-type': 'application/rss+xml' })
+          .end(
+            `<rss><channel><item><link>${url.href.replace('feed.xml', 'post')}</link></item></channel></rss>`,
+          );
+      else
+        response
+          .writeHead(200, { 'content-type': 'text/html' })
+          .end(`<article><p>${observation}</p></article>`);
+    }).serve(new TcpEndpoint());
     await using database = await new Sqlite().database();
     const source = new WebSource({
       cachePath: join(cache.path, 'web-http.sqlite'),
@@ -1749,7 +1745,7 @@ test(
     const start = Date.now();
     await using cache = await new TemporaryFiles().directory('web-cache-');
     const requests: string[] = [];
-    await using upstream = await new HttpServer().start((request, response) => {
+    await using upstream = await new HttpServer((request, response) => {
       // The site has no robots.txt.
       if (request.url === '/robots.txt') {
         response.writeHead(404).end();
@@ -1767,7 +1763,7 @@ test(
         response
           .writeHead(200, { 'content-type': 'text/html' })
           .end(`<article><p>${observation}</p></article>`);
-    });
+    }).serve(new TcpEndpoint());
     await using database = await new Sqlite().database();
     const source = new WebSource({
       cachePath: join(cache.path, 'web-http.sqlite'),
@@ -1934,7 +1930,7 @@ test(
   async (t) => {
     await using cache = await new TemporaryFiles().directory('web-cache-');
     let body = 'broken';
-    await using upstream = await new HttpServer().start((request, response) => {
+    await using upstream = await new HttpServer((request, response) => {
       const url = new URL(request.url ?? '/', `http://${request.headers.host}`);
       if (url.pathname === '/feed.xml')
         response
@@ -1945,7 +1941,7 @@ test(
       else if (url.pathname === '/page')
         response.writeHead(200, { 'content-type': 'text/html' }).end(body);
       else response.writeHead(404).end();
-    });
+    }).serve(new TcpEndpoint());
     await using database = await new Sqlite().database();
     const clock = createClock(0);
     const ingestion = await pipeline(
@@ -2023,7 +2019,7 @@ test(
   async () => {
     await using cache = await new TemporaryFiles().directory('web-cache-');
     const requests: string[] = [];
-    await using upstream = await new HttpServer().start((request, response) => {
+    await using upstream = await new HttpServer((request, response) => {
       const url = new URL(request.url ?? '/', `http://${request.headers.host}`);
       requests.push(url.pathname);
       if (url.pathname === '/feed.xml')
@@ -2035,7 +2031,7 @@ test(
       else if (url.pathname === '/page')
         response.writeHead(200, { 'content-type': 'text/html' }).end('broken');
       else response.writeHead(404).end();
-    });
+    }).serve(new TcpEndpoint());
     await using database = await new Sqlite().database();
     const ingestion = await pipeline(
       new WebSource({
@@ -2100,7 +2096,7 @@ test(
     // The watch runs on a fake clock, so the due time is known.
     const clock = createClock(Date.now());
     await using cache = await new TemporaryFiles().directory('web-cache-');
-    await using upstream = await new HttpServer().start((request, response) => {
+    await using upstream = await new HttpServer((request, response) => {
       const url = new URL(request.url ?? '/', `http://${request.headers.host}`);
       if (url.pathname === '/feed.xml')
         response
@@ -2111,7 +2107,7 @@ test(
       else if (url.pathname === '/page')
         response.writeHead(200, { 'content-type': 'text/html' }).end('fixed');
       else response.writeHead(404).end();
-    });
+    }).serve(new TcpEndpoint());
     await using database = await new Sqlite().database();
     const ingestion = await pipeline(
       new WebSource({
@@ -2192,7 +2188,7 @@ test("an article's row keeps the language copies that the page declares, as loca
   await using cache = await new TemporaryFiles().directory('web-cache-');
   // The languages that the sitemap declares copies in.
   let languages = ['en', 'de'];
-  await using upstream = await new HttpServer().start((request, response) => {
+  await using upstream = await new HttpServer((request, response) => {
     const url = new URL(request.url ?? '/', `http://${request.headers.host}`);
     const path = (language: string) =>
       language === 'en' ? '/startups' : `/${language}/startups`;
@@ -2209,7 +2205,7 @@ test("an article's row keeps the language copies that the page declares, as loca
           `<html lang="de"><head><title>Startups</title><link rel="alternate" hreflang="en-us" href="/startups"><link rel="alternate" hreflang="de-de" href="/de/startups"></head><body><article><p>Gutschriften und Hilfe für Startups, die auf unserer Plattform bauen.</p></article></body></html>`,
         );
     else response.writeHead(404).end();
-  });
+  }).serve(new TcpEndpoint());
   await using database = await new Sqlite().database();
   const ingestion = await pipeline(
     new WebSource({
@@ -2253,7 +2249,7 @@ test('a page whose last visit failed is a row of the failures stream until a vis
   await using cache = await new TemporaryFiles().directory('web-cache-');
   let status = 403;
   let body = 'c';
-  await using upstream = await new HttpServer().start((request, response) => {
+  await using upstream = await new HttpServer((request, response) => {
     const url = new URL(request.url ?? '/', `http://${request.headers.host}`);
     const xml = { 'content-type': 'application/xml' };
     if (url.pathname === '/sitemap.xml')
@@ -2276,7 +2272,7 @@ test('a page whose last visit failed is a row of the failures stream until a vis
       response.writeHead(200, { 'content-type': 'text/html' }).end(body);
     else if (url.pathname === '/broken.xml') response.writeHead(403).end();
     else response.writeHead(404).end();
-  });
+  }).serve(new TcpEndpoint());
   await using database = await new Sqlite().database();
   const input = `${upstream.origin}/sitemap.xml`;
   const ingestion = await pipeline(
@@ -2335,7 +2331,7 @@ test('a page whose last visit failed is a row of the failures stream until a vis
 test('explicit URL patterns restrict article downloads and preserve matching query variants', async () => {
   await using cache = await new TemporaryFiles().directory('web-cache-');
   const requests: string[] = [];
-  await using upstream = await new HttpServer().start((request, response) => {
+  await using upstream = await new HttpServer((request, response) => {
     // The site has no robots.txt.
     if (request.url === '/robots.txt') {
       response.writeHead(404).end();
@@ -2362,7 +2358,7 @@ test('explicit URL patterns restrict article downloads and preserve matching que
         `<article><p>Report edition ${url.searchParams.get('edition')} contains independently published observations.</p></article>`,
       );
     } else response.writeHead(503).end('Out of scope');
-  });
+  }).serve(new TcpEndpoint());
   await using database = await new Sqlite().database();
   const options = {
     cachePath: join(cache.path, 'web-http.sqlite'),
@@ -2408,7 +2404,7 @@ test('explicit URL patterns restrict article downloads and preserve matching que
 test('a category page that matches the URL patterns is stored as a list, beside the articles it links', async () => {
   await using cache = await new TemporaryFiles().directory('web-cache-');
   // As anthropic.com/news: its category pages match the same pattern as its articles.
-  await using upstream = await new HttpServer().start((request, response) => {
+  await using upstream = await new HttpServer((request, response) => {
     response.setHeader('content-type', 'text/html');
     if (request.url === '/robots.txt') response.writeHead(404).end();
     else if (request.url === '/news')
@@ -2424,7 +2420,7 @@ test('a category page that matches the URL patterns is stored as a list, beside 
       response.end(
         `<html><head><title>${request.url}</title></head><body><article><h1>${request.url}</h1><p>A report on what changed and why it matters.</p></article></body></html>`,
       );
-  });
+  }).serve(new TcpEndpoint());
   await using database = await new Sqlite().database();
   const ingestion = await pipeline(
     new WebSource({
@@ -2459,7 +2455,7 @@ test("a web stream's expand patterns load the program page that the home page of
   await using cache = await new TemporaryFiles().directory('web-cache-');
   const article = (title: string) =>
     `<html><head><title>${title}</title></head><body><article><h1>${title}</h1><p>A report on what changed and why it matters.</p></article></body></html>`;
-  await using company = await new HttpServer().start((request, response) => {
+  await using company = await new HttpServer((request, response) => {
     response.setHeader('content-type', 'text/html');
     if (request.url === '/')
       response.end(
@@ -2468,13 +2464,13 @@ test("a web stream's expand patterns load the program page that the home page of
     else if (request.url === '/startups') response.end(article('Startups'));
     else if (request.url === '/pricing') response.end(article('Pricing'));
     else response.writeHead(404).end();
-  });
-  await using list = await new HttpServer().start((request, response) => {
+  }).serve(new TcpEndpoint());
+  await using list = await new HttpServer((request, response) => {
     response.setHeader('content-type', 'text/html');
     if (request.url === '/programs')
       response.end(`<main><a href="${company.origin}/">Company</a></main>`);
     else response.writeHead(404).end();
-  });
+  }).serve(new TcpEndpoint());
   await using database = await new Sqlite().database();
   const ingestion = await pipeline(
     new WebSource({
@@ -2515,7 +2511,7 @@ test("a web stream's expand patterns load the program page that the home page of
 
 test('a Latin-1 article page is stored with its text and leaves nothing to retry', async () => {
   await using cache = await new TemporaryFiles().directory('web-cache-');
-  await using upstream = await new HttpServer().start((request, response) => {
+  await using upstream = await new HttpServer((request, response) => {
     const url = new URL(request.url ?? '/', `http://${request.headers.host}`);
     if (url.pathname === '/feed.xml') {
       response.setHeader('content-type', 'application/rss+xml');
@@ -2531,7 +2527,7 @@ test('a Latin-1 article page is stored with its text and leaves nothing to retry
         ),
       );
     } else response.writeHead(404).end();
-  });
+  }).serve(new TcpEndpoint());
   await using database = await new Sqlite().database();
   const ingestion = await pipeline(
     new WebSource({
@@ -2618,16 +2614,14 @@ void test.each(
   ({ note, value, error }) =>
     test(`a reader's note that is ${note} fails the copy before its records commit, and a run whose note JSON holds loads the page`, async () => {
       await using cache = await new TemporaryFiles().directory('web-cache-');
-      await using upstream = await new HttpServer().start(
-        (request, response) => {
-          response.setHeader('content-type', 'text/html');
-          if (request.url === '/')
-            response.end(
-              '<html><head><title>Report</title></head><body><article><h1>Report</h1><p>A report on what changed and why it matters.</p></article></body></html>',
-            );
-          else response.writeHead(404).end();
-        },
-      );
+      await using upstream = await new HttpServer((request, response) => {
+        response.setHeader('content-type', 'text/html');
+        if (request.url === '/')
+          response.end(
+            '<html><head><title>Report</title></head><body><article><h1>Report</h1><p>A report on what changed and why it matters.</p></article></body></html>',
+          );
+        else response.writeHead(404).end();
+      }).serve(new TcpEndpoint());
       await using database = await new Sqlite().database();
       const source = (noted: unknown) =>
         new WebSource({
@@ -2683,7 +2677,7 @@ test('by default an incremental crawl requests a known page again only when it i
   const later = shiftedClock(t);
   const requests: string[] = [];
   let revision = 1;
-  await using upstream = await new HttpServer().start((request, response) => {
+  await using upstream = await new HttpServer((request, response) => {
     // The site has no robots.txt.
     if (request.url === '/robots.txt') {
       response.writeHead(404).end();
@@ -2702,7 +2696,7 @@ test('by default an incremental crawl requests a known page again only when it i
         `<article><p>Revision ${revision} of the research article holds the complete published observations.</p></article>`,
       );
     }
-  });
+  }).serve(new TcpEndpoint());
   await using database = await new Sqlite().database();
   const options = {
     cachePath: join(cache.path, 'web-http.sqlite'),
@@ -2752,7 +2746,7 @@ test('a page that was not due keeps its fingerprint, so once due and unchanged i
   await using cache = await new TemporaryFiles().directory('web-cache-');
   const later = shiftedClock(t);
   const requests: string[] = [];
-  await using upstream = await new HttpServer().start((request, response) => {
+  await using upstream = await new HttpServer((request, response) => {
     // The site has no robots.txt.
     if (request.url === '/robots.txt') {
       response.writeHead(404).end();
@@ -2771,7 +2765,7 @@ test('a page that was not due keeps its fingerprint, so once due and unchanged i
         '<article><p>The research article holds the complete published observations.</p></article>',
       );
     }
-  });
+  }).serve(new TcpEndpoint());
   await using database = await new Sqlite().database();
   const options = {
     cachePath: join(cache.path, 'web-http.sqlite'),
@@ -2810,7 +2804,7 @@ test('a host that answers 429 stops the crawl there, keeps the loaded rows, and 
   const later = shiftedClock(t);
   const requests: string[] = [];
   let blocking = true;
-  await using upstream = await new HttpServer().start((request, response) => {
+  await using upstream = await new HttpServer((request, response) => {
     // The site has no robots.txt.
     if (request.url === '/robots.txt') {
       response.writeHead(404).end();
@@ -2832,7 +2826,7 @@ test('a host that answers 429 stops the crawl there, keeps the loaded rows, and 
         `<article><p>Research article ${url.pathname} contains the complete published observations.</p></article>`,
       );
     }
-  });
+  }).serve(new TcpEndpoint());
   await using database = await new Sqlite().database();
   const options = {
     cachePath: join(cache.path, 'web-http.sqlite'),
@@ -2882,7 +2876,7 @@ test('a crawl that a block leaves unfinished does not end its scan: the pages it
   await using cache = await new TemporaryFiles().directory('web-cache-');
   const later = shiftedClock(t);
   let blocking = false;
-  await using upstream = await new HttpServer().start((request, response) => {
+  await using upstream = await new HttpServer((request, response) => {
     // The site has no robots.txt.
     if (request.url === '/robots.txt') {
       response.writeHead(404).end();
@@ -2902,7 +2896,7 @@ test('a crawl that a block leaves unfinished does not end its scan: the pages it
         `<article><p>Research article ${url.pathname} contains the complete published observations.</p></article>`,
       );
     }
-  });
+  }).serve(new TcpEndpoint());
   await using database = await new Sqlite().database();
   const options = {
     cachePath: join(cache.path, 'web-http.sqlite'),
@@ -2969,7 +2963,7 @@ function shiftedClock(t: TestContext) {
 // Two blogs on one server, /news and /blog, each with a feed of one post.
 // The site has no robots.txt, so requests holds the crawl's own downloads.
 function twoBlogs(requests: string[], post: () => string) {
-  return new HttpServer().start((request, response) => {
+  return new HttpServer((request, response) => {
     if (request.url === '/robots.txt') {
       response.writeHead(404).end();
       return;
@@ -2986,7 +2980,7 @@ function twoBlogs(requests: string[], post: () => string) {
       response.setHeader('content-type', 'text/html');
       response.end(`<article><p>${post()}</p></article>`);
     } else response.writeHead(404).end();
-  });
+  }).serve(new TcpEndpoint());
 }
 
 function feedStream(name: string, revisit?: FixedRevisit) {
@@ -3263,7 +3257,7 @@ test(
   async () => {
     await using cache = await new TemporaryFiles().directory('web-cache-');
     const requests: string[] = [];
-    await using upstream = await new HttpServer().start((request, response) => {
+    await using upstream = await new HttpServer((request, response) => {
       // The site has no robots.txt.
       if (request.url === '/robots.txt') {
         response.writeHead(404).end();
@@ -3280,7 +3274,7 @@ test(
         response.setHeader('content-type', 'text/html');
         response.end(`<article><p>${observation}</p></article>`);
       }
-    });
+    }).serve(new TcpEndpoint());
     await using database = await new Sqlite().database();
     // The host's own list, which it changes while the source watches.
     const inputs = new Set<WebInput>();
@@ -3323,7 +3317,7 @@ test("a host's client is shared: an article read through it and a crawl of its o
   await using cache = await new TemporaryFiles().directory('web-cache-');
   // The user agent of each robots.txt request.
   const robots: string[] = [];
-  await using upstream = await new HttpServer().start((request, response) => {
+  await using upstream = await new HttpServer((request, response) => {
     if (request.url === '/robots.txt') {
       robots.push(request.headers['user-agent'] ?? '');
       response
@@ -3336,7 +3330,7 @@ test("a host's client is shared: an article read through it and a crawl of its o
           '<title>Startup credits</title><article><h1>Startup credits</h1><p>Startups get up to $25,000 in credits for their first year.</p></article>',
         );
     else response.writeHead(404).end();
-  });
+  }).serve(new TcpEndpoint());
   await using database = await new Sqlite().database();
   await using client = await WebClient.open(
     join(cache.path, 'web-http.sqlite'),

@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
-import { HttpServer } from '@zukhruf/testing/http';
+import { TcpEndpoint } from '@zukhruf/net';
+import { HttpServer } from '@zukhruf/net/http';
 import { OAuth2Client } from 'google-auth-library';
 
 import { GaxiosError, isRateLimit } from './index.ts';
@@ -28,7 +29,7 @@ async function refusal(
   reason: string,
   where: 'errors' | 'details' = 'errors',
 ): Promise<unknown> {
-  await using google = await new HttpServer().start((_request, response) => {
+  await using google = await new HttpServer((_request, response) => {
     response.writeHead(status, { 'content-type': 'application/json' });
     response.end(
       JSON.stringify({
@@ -43,7 +44,7 @@ async function refusal(
         },
       }),
     );
-  });
+  }).serve(new TcpEndpoint());
   try {
     await signedIn().request({ url: `${google.origin}/sites` });
   } catch (error) {
@@ -63,10 +64,10 @@ test('a 403 that refuses access is not a rate limit', async () => {
 test('an error that carries no answer of Google is not a rate limit', async () => {
   // A real client's error for a server that closed: a GaxiosError with no
   // response.
-  const closed = await new HttpServer().start((_request, response) =>
+  const closed = await new HttpServer((_request, response) =>
     response.end(),
-  );
-  await closed.cleanup();
+  ).serve(new TcpEndpoint());
+  await closed.close();
   const unreachable = await signedIn()
     .request({ url: `${closed.origin}/sites` })
     .then(

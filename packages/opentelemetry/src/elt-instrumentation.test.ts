@@ -25,7 +25,8 @@ import {
   TracerProvider,
 } from '@opentelemetry/sdk-trace';
 import { TemporaryFiles } from '@zukhruf/fs';
-import { HttpServer } from '@zukhruf/testing/http';
+import { TcpEndpoint } from '@zukhruf/net';
+import { HttpServer } from '@zukhruf/net/http';
 import { Sqlite } from '@zukhruf/testing/sqlite';
 
 import { Connection, Copy, Pipeline } from '@eltjs/elt';
@@ -207,8 +208,12 @@ test("each crawl's span is a child of its own pass's span when two passes run at
     await both();
     response.writeHead(200, { 'content-type': 'text/html' }).end(article(path));
   };
-  await using north = await new HttpServer().start(site(['/report'], hold));
-  await using south = await new HttpServer().start(site(['/report'], hold));
+  await using north = await new HttpServer(site(['/report'], hold)).serve(
+    new TcpEndpoint(),
+  );
+  await using south = await new HttpServer(site(['/report'], hold)).serve(
+    new TcpEndpoint(),
+  );
   await using northData = await new Sqlite().database();
   await using southData = await new Sqlite().database();
   const source = (origin: string, file: string) =>
@@ -265,8 +270,12 @@ test("each request's and each extraction's span is a child of its own crawl's sp
     await both();
     response.writeHead(200, { 'content-type': 'text/html' }).end(article(path));
   };
-  await using north = await new HttpServer().start(site(['/report'], hold));
-  await using south = await new HttpServer().start(site(['/report'], hold));
+  await using north = await new HttpServer(site(['/report'], hold)).serve(
+    new TcpEndpoint(),
+  );
+  await using south = await new HttpServer(site(['/report'], hold)).serve(
+    new TcpEndpoint(),
+  );
   await using data = await new Sqlite().database();
   const source = new WebSource({
     cachePath: join(cache.path, 'web-http.sqlite'),
@@ -317,11 +326,11 @@ test('a request that gets no answer is an error span, a warning and a request co
   await using cache = await new TemporaryFiles().directory('web-cache-');
   // The site drops the connection of its article's request, each time Got
   // asks again.
-  await using upstream = await new HttpServer().start(
+  await using upstream = await new HttpServer(
     site(['/report'], (_path, response) => {
       response.socket?.destroy();
     }),
-  );
+  ).serve(new TcpEndpoint());
   await using data = await new Sqlite().database();
   const pipeline = new Pipeline({
     clock: globalThis,
@@ -391,11 +400,11 @@ test('a request that gets no answer is an error span, a warning and a request co
 test('an origin that answers 429 is a block counted for the origin and a warning that says until when', async () => {
   await using telemetry = install();
   await using cache = await new TemporaryFiles().directory('web-cache-');
-  await using upstream = await new HttpServer().start(
+  await using upstream = await new HttpServer(
     site(['/report'], (_path, response) => {
       response.writeHead(429, { 'retry-after': '3600' }).end();
     }),
-  );
+  ).serve(new TcpEndpoint());
   await using data = await new Sqlite().database();
   const pipeline = new Pipeline({
     clock: globalThis,
@@ -527,7 +536,9 @@ test('a connection that makes no pass is an error span of the pass and an error 
 test('disabling exports the spans of the pass and the crawl that are open, and a later run records nothing', async () => {
   await using telemetry = install();
   await using cache = await new TemporaryFiles().directory('web-cache-');
-  await using upstream = await new HttpServer().start(site(['/report']));
+  await using upstream = await new HttpServer(site(['/report'])).serve(
+    new TcpEndpoint(),
+  );
   await using data = await new Sqlite().database();
   const pipeline = new Pipeline({
     clock: globalThis,
@@ -579,13 +590,13 @@ test('a pass holds its crawl, which holds each request, timed by its HTTP exchan
   // ms later.
   let received = Number.NaN;
   const page = article('/report');
-  await using upstream = await new HttpServer().start(
+  await using upstream = await new HttpServer(
     site(['/report'], async (_path, response) => {
       received = Date.now();
       await new Promise((resolve) => setTimeout(resolve, 200));
       response.writeHead(200, { 'content-type': 'text/html' }).end(page);
     }),
-  );
+  ).serve(new TcpEndpoint());
   await using data = await new Sqlite().database();
   const pipeline = new Pipeline({
     clock: globalThis,
@@ -689,7 +700,7 @@ test('a pass holds its crawl, which holds each request, timed by its HTTP exchan
 test("requests are counted and timed in seconds by origin, lane and status, and each origin's wait is timed", async () => {
   await using telemetry = install();
   await using cache = await new TemporaryFiles().directory('web-cache-');
-  await using upstream = await new HttpServer().start(
+  await using upstream = await new HttpServer(
     site(['/report', '/missing'], async (path, response) => {
       await new Promise((resolve) => setTimeout(resolve, 100));
       if (path === '/missing') response.writeHead(404).end();
@@ -698,7 +709,7 @@ test("requests are counted and timed in seconds by origin, lane and status, and 
           .writeHead(200, { 'content-type': 'text/html' })
           .end(article(path));
     }),
-  );
+  ).serve(new TcpEndpoint());
   await using data = await new Sqlite().database();
   const pipeline = new Pipeline({
     clock: globalThis,
@@ -796,13 +807,13 @@ test("the consumer's time with each entry, each page's extraction and each copy'
   await using cache = await new TemporaryFiles().directory('web-cache-');
   // The article changes between the two runs, so each pass commits it.
   let edition = 1;
-  await using upstream = await new HttpServer().start(
+  await using upstream = await new HttpServer(
     site(['/report'], (path, response) => {
       response
         .writeHead(200, { 'content-type': 'text/html' })
         .end(article(`${path} edition ${edition}`));
     }),
-  );
+  ).serve(new TcpEndpoint());
   await using data = await new Sqlite().database();
   const source = new WebSource({
     cachePath: join(cache.path, 'web-http.sqlite'),
@@ -918,15 +929,15 @@ test("the frontier's waiting and held URLs are gauged while a crawl runs, and no
   // on another origin, which reads the gauges while it holds the third. The
   // origins take turns, and a request's message gives the frontier after it,
   // so /two's message is the first after the block, in either order.
-  await using remote = await new HttpServer().start(
+  await using remote = await new HttpServer(
     site([], async (path, response) => {
       if (path === '/three') during = await frontier();
       response
         .writeHead(200, { 'content-type': 'text/html' })
         .end(article(path));
     }),
-  );
-  await using upstream = await new HttpServer().start(
+  ).serve(new TcpEndpoint());
+  await using upstream = await new HttpServer(
     site(
       [
         '/blocked',
@@ -938,7 +949,7 @@ test("the frontier's waiting and held URLs are gauged while a crawl runs, and no
         response.writeHead(429, { 'retry-after': '3600' }).end();
       },
     ),
-  );
+  ).serve(new TcpEndpoint());
   await using data = await new Sqlite().database();
   const pipeline = new Pipeline({
     clock: globalThis,
@@ -981,7 +992,9 @@ test("the frontier's waiting and held URLs are gauged while a crawl runs, and no
 test("a pass's and its crawl's starts and ends are records in the trace of their spans", async () => {
   await using telemetry = install();
   await using cache = await new TemporaryFiles().directory('web-cache-');
-  await using upstream = await new HttpServer().start(site(['/report']));
+  await using upstream = await new HttpServer(site(['/report'])).serve(
+    new TcpEndpoint(),
+  );
   await using data = await new Sqlite().database();
   const pipeline = new Pipeline({
     clock: globalThis,
@@ -1052,13 +1065,13 @@ test("a request that the origin's record served is internal, waited for nothing,
   // A starting HTML page: the crawl reads its origin's robots.txt as a
   // document, the answer that the origin's record downloaded for its rules,
   // a 404, and asks for the sitemap that it guesses, a 404 too.
-  await using upstream = await new HttpServer().start((request, response) => {
+  await using upstream = await new HttpServer((request, response) => {
     if (request.url === '/')
       response
         .writeHead(200, { 'content-type': 'text/html' })
         .end(article('/'));
     else response.writeHead(404).end();
-  });
+  }).serve(new TcpEndpoint());
   await using data = await new Sqlite().database();
   const pipeline = new Pipeline({
     clock: globalThis,

@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
 
+import { TcpEndpoint } from '@zukhruf/net';
+import { HttpServer } from '@zukhruf/net/http';
 import { test } from '@zukhruf/parameterized-test';
-import { HttpServer } from '@zukhruf/testing/http';
 import got from 'got';
 
 import {
@@ -48,10 +49,10 @@ function location(entry: CrawledPage | CrawlFailure) {
   return { url, lastModified, listingUrl };
 }
 
-test('a failing page of the pagination is handed out as a failure, and the pages listed before it are kept', async (t) => {
-  // A declared next page that is gone is a failure too, unlike a listed page.
-  for (const status of [500, 404]) {
-    await using upstream = await new HttpServer().start((request, response) => {
+void test.each([500, 404], (status) =>
+  test(`a failing page of the pagination is handed out as a failure, and the pages listed before it are kept: ${status}`, async (t) => {
+    // A declared next page that is gone is a failure too, unlike a listed page.
+    await using upstream = await new HttpServer((request, response) => {
       response.setHeader('content-type', 'text/html');
       if (request.url === '/category')
         response.end(
@@ -60,7 +61,7 @@ test('a failing page of the pagination is handed out as a failure, and the pages
       else if (request.url === '/category?page=2')
         response.writeHead(status).end();
       else response.end('<p>An item.</p>');
-    });
+    }).serve(new TcpEndpoint());
 
     const entries = await crawl(
       pagination(),
@@ -85,11 +86,11 @@ test('a failing page of the pagination is handed out as a failure, and the pages
         },
       ],
     );
-  }
-});
+  }),
+);
 
 test('a declared next page of a JSON list that fails is handed out as a failure, and the pages handed back before it are kept', async (t) => {
-  await using upstream = await new HttpServer().start((request, response) => {
+  await using upstream = await new HttpServer((request, response) => {
     if (request.url === '/products?page=2') response.writeHead(500).end();
     else
       response
@@ -98,7 +99,7 @@ test('a declared next page of a JSON list that fails is handed out as a failure,
           link: `<http://${request.headers.host}/products?page=2>; rel="next"`,
         })
         .end('[{"id":1}]');
-  });
+  }).serve(new TcpEndpoint());
 
   const entries = await crawl(
     pagination(),
@@ -126,7 +127,7 @@ test('a declared next page of a JSON list that fails is handed out as a failure,
 });
 
 test('a JSON list is read to its end through the pages its Link header declares, and each of its pages is handed back once, the first included', async (t) => {
-  await using upstream = await new HttpServer().start((request, response) => {
+  await using upstream = await new HttpServer((request, response) => {
     const page = Number(
       new URL(request.url ?? '/', upstream.origin).searchParams.get('page'),
     );
@@ -148,7 +149,7 @@ test('a JSON list is read to its end through the pages its Link header declares,
         ...(links.length > 0 ? { link: links.join(', ') } : {}),
       })
       .end(JSON.stringify([{ id: page * 2 - 1 }, { id: page * 2 }]));
-  });
+  }).serve(new TcpEndpoint());
   const page = (n: number) =>
     `${upstream.origin}/wp-json/wc/store/v1/products?per_page=2&page=${n}`;
 
@@ -165,19 +166,19 @@ test('a JSON list is read to its end through the pages its Link header declares,
 });
 
 test('a JSON list follows no next page on another origin', async (t) => {
-  await using elsewhere = await new HttpServer().start((_request, response) => {
+  await using elsewhere = await new HttpServer((_request, response) => {
     response
       .writeHead(200, { 'content-type': 'application/json' })
       .end('[{"id":2}]');
-  });
-  await using upstream = await new HttpServer().start((_request, response) => {
+  }).serve(new TcpEndpoint());
+  await using upstream = await new HttpServer((_request, response) => {
     response
       .writeHead(200, {
         'content-type': 'application/json',
         link: `<${elsewhere.origin}/products?page=2>; rel="next"`,
       })
       .end('[{"id":1}]');
-  });
+  }).serve(new TcpEndpoint());
 
   const pages = await crawl(
     pagination(),
@@ -192,7 +193,7 @@ test('a JSON list follows no next page on another origin', async (t) => {
 });
 
 test('a JSON Feed served as application/json is a feed, not a JSON list, so the crawl hands back its items and not the feed', async (t) => {
-  await using upstream = await new HttpServer().start((request, response) => {
+  await using upstream = await new HttpServer((request, response) => {
     if (request.url === '/feed.json')
       response.writeHead(200, { 'content-type': 'application/json' }).end(
         JSON.stringify({
@@ -205,7 +206,7 @@ test('a JSON Feed served as application/json is a feed, not a JSON list, so the 
       response
         .writeHead(200, { 'content-type': 'text/html' })
         .end('<p>A post.</p>');
-  });
+  }).serve(new TcpEndpoint());
 
   const pages = await crawl(
     new Origins(noRetries, null, globalThis).crawler(
@@ -224,7 +225,7 @@ test('a JSON Feed served as application/json is a feed, not a JSON list, so the 
 });
 
 test("a list served as a JSON format of the +json suffix, such as JSON:API's, is a JSON list", async (t) => {
-  await using upstream = await new HttpServer().start((request, response) => {
+  await using upstream = await new HttpServer((request, response) => {
     response.writeHead(200, {
       'content-type': 'application/vnd.api+json',
       ...(request.url === '/articles?page=1'
@@ -232,7 +233,7 @@ test("a list served as a JSON format of the +json suffix, such as JSON:API's, is
         : {}),
     });
     response.end('{"data":[]}');
-  });
+  }).serve(new TcpEndpoint());
 
   const pages = await crawl(
     pagination(),
@@ -254,7 +255,7 @@ test("a list served as a JSON format of the +json suffix, such as JSON:API's, is
 
 test('a listed page that is gone is handed out as gone, not as a failure', async (t) => {
   const requests: string[] = [];
-  await using upstream = await new HttpServer().start((request, response) => {
+  await using upstream = await new HttpServer((request, response) => {
     requests.push(request.url ?? '');
     response.setHeader('content-type', 'text/html');
     if (request.url === '/category')
@@ -264,7 +265,7 @@ test('a listed page that is gone is handed out as gone, not as a failure', async
     else if (request.url === '/item/sold') response.writeHead(404).end();
     else if (request.url === '/item/removed') response.writeHead(410).end();
     else response.end('<p>An item.</p>');
-  });
+  }).serve(new TcpEndpoint());
 
   const crawl = pagination().crawl([`${upstream.origin}/category`], null, {
     signal: t.signal,
@@ -293,7 +294,7 @@ test('a listed page that is gone is handed out as gone, not as a failure', async
 
 test('a /sitemap.xml guess answered by a soft 404 page is not read as a list', async (t) => {
   const requests: string[] = [];
-  await using upstream = await new HttpServer().start((request, response) => {
+  await using upstream = await new HttpServer((request, response) => {
     requests.push(request.url ?? '');
     response.setHeader('content-type', 'text/html');
     if (request.url === '/')
@@ -305,7 +306,7 @@ test('a /sitemap.xml guess answered by a soft 404 page is not read as a list', a
         '<main><h1>Page not found</h1><a href="/offers">Offers</a></main>',
       );
     else response.end('<p>A page.</p>');
-  });
+  }).serve(new TcpEndpoint());
 
   const pages = await crawl(
     new Origins(noRetries, null, globalThis).crawler(
@@ -340,18 +341,16 @@ void test.each(
   ({ name, order }) =>
     test(`an archive that ArchiveReader finds and that fits on one page hands back the posts it lists, with ${name}`, async (t) => {
       const readers = order();
-      await using upstream = await new HttpServer().start(
-        (request, response) => {
-          response.setHeader('content-type', 'text/html');
-          if (request.url === '/') response.end('<a href="/2024/">2024</a>');
-          // A year archive without pagination.
-          else if (request.url === '/2024/')
-            response.end(
-              '<main><a href="/posts/a">A</a><a href="/posts/b">B</a></main>',
-            );
-          else response.end('<p>A post.</p>');
-        },
-      );
+      await using upstream = await new HttpServer((request, response) => {
+        response.setHeader('content-type', 'text/html');
+        if (request.url === '/') response.end('<a href="/2024/">2024</a>');
+        // A year archive without pagination.
+        else if (request.url === '/2024/')
+          response.end(
+            '<main><a href="/posts/a">A</a><a href="/posts/b">B</a></main>',
+          );
+        else response.end('<p>A post.</p>');
+      }).serve(new TcpEndpoint());
 
       const pages = await crawl(
         new Origins(noRetries, null, globalThis).crawler(
@@ -377,7 +376,7 @@ void test.each(
 );
 
 test('an archive that a later page of a list declares is no hop, so link limits count from the list', async (t) => {
-  await using upstream = await new HttpServer().start((request, response) => {
+  await using upstream = await new HttpServer((request, response) => {
     response.setHeader('content-type', 'text/html');
     if (request.url === '/category')
       response.end(
@@ -393,7 +392,7 @@ test('an archive that a later page of a list declares is no hop, so link limits 
         '<nav><a href="/about">About</a></nav><main><a href="/posts/a">A</a></main>',
       );
     else response.end('<p>A page.</p>');
-  });
+  }).serve(new TcpEndpoint());
 
   const pages = await crawl(
     new Origins(noRetries, null, globalThis).crawler(
@@ -422,7 +421,7 @@ test('an archive that a later page of a list declares is no hop, so link limits 
 
 test('pagination on a listed page is not followed, and neither are its other links', async (t) => {
   const requests: string[] = [];
-  await using upstream = await new HttpServer().start((request, response) => {
+  await using upstream = await new HttpServer((request, response) => {
     requests.push(request.url ?? '');
     response.setHeader('content-type', 'text/html');
     if (request.url === '/category')
@@ -438,7 +437,7 @@ test('pagination on a listed page is not followed, and neither are its other lin
     } else if (request.url === '/item/2') response.end('<p>An item.</p>');
     else if (request.url === '/robots.txt') response.writeHead(404).end();
     else response.end('<main><a href="/item/9">Another item</a></main>');
-  });
+  }).serve(new TcpEndpoint());
 
   const pages = await crawl(
     pagination(),
@@ -460,7 +459,7 @@ test('pagination on a listed page is not followed, and neither are its other lin
 
 test('a crawl stopped inside the pagination and resumed from its snapshot reads the rest of the chain', async (t) => {
   const requests: string[] = [];
-  await using upstream = await new HttpServer().start((request, response) => {
+  await using upstream = await new HttpServer((request, response) => {
     requests.push(request.url ?? '');
     response.setHeader('content-type', 'text/html');
     if (request.url === '/category')
@@ -474,7 +473,7 @@ test('a crawl stopped inside the pagination and resumed from its snapshot reads 
     else if (request.url === '/category?page=3')
       response.end('<main><a href="/item/3">Three</a></main>');
     else response.end('<p>An item.</p>');
-  });
+  }).serve(new TcpEndpoint());
   const crawler = pagination();
   const first = crawler.crawl([`${upstream.origin}/category`], null, {
     signal: t.signal,
@@ -503,7 +502,7 @@ test('a crawl stopped inside the pagination and resumed from its snapshot reads 
 });
 
 test('the pagination of a starting page is read to its end, both ways, from link elements, anchors and HTTP Link headers', async (t) => {
-  await using upstream = await new HttpServer().start((request, response) => {
+  await using upstream = await new HttpServer((request, response) => {
     response.setHeader('content-type', 'text/html');
     switch (request.url) {
       case '/category/2':
@@ -526,7 +525,7 @@ test('the pagination of a starting page is read to its end, both ways, from link
       default:
         response.end('<p>An item.</p>');
     }
-  });
+  }).serve(new TcpEndpoint());
 
   const pages = await crawl(
     pagination(),
@@ -567,35 +566,33 @@ void test.each(
   ],
   ({ name, at }) =>
     test(`undeclared pagination by page number in the form ${name} is read to its last page, and a linked page that is gone is no failure`, async (t) => {
-      await using upstream = await new HttpServer().start(
-        (request, response) => {
-          response.setHeader('content-type', 'text/html');
-          switch (request.url) {
-            // As on Fortune: numbered links in navigation, and a page 0 that answers 404.
-            case at(1):
-              response.end(
-                `<main><a href="/item/1">One</a></main><nav><a href="${at(0)}">0</a><a href="${at(2)}">2</a></nav>`,
-              );
-              break;
-            // As on Ars Technica: a "Load more" link in the content.
-            case at(2):
-              response.end(
-                `<main><a href="/item/2">Two</a><a href="${at(3)}">Load more</a></main>`,
-              );
-              break;
-            case at(3):
-              response.end(
-                `<main><a href="/item/3">Three</a><a href="${at(2)}">Previous</a></main>`,
-              );
-              break;
-            case at(0):
-              response.writeHead(404).end();
-              break;
-            default:
-              response.end('<p>An item.</p>');
-          }
-        },
-      );
+      await using upstream = await new HttpServer((request, response) => {
+        response.setHeader('content-type', 'text/html');
+        switch (request.url) {
+          // As on Fortune: numbered links in navigation, and a page 0 that answers 404.
+          case at(1):
+            response.end(
+              `<main><a href="/item/1">One</a></main><nav><a href="${at(0)}">0</a><a href="${at(2)}">2</a></nav>`,
+            );
+            break;
+          // As on Ars Technica: a "Load more" link in the content.
+          case at(2):
+            response.end(
+              `<main><a href="/item/2">Two</a><a href="${at(3)}">Load more</a></main>`,
+            );
+            break;
+          case at(3):
+            response.end(
+              `<main><a href="/item/3">Three</a><a href="${at(2)}">Previous</a></main>`,
+            );
+            break;
+          case at(0):
+            response.writeHead(404).end();
+            break;
+          default:
+            response.end('<p>An item.</p>');
+        }
+      }).serve(new TcpEndpoint());
 
       const pages = await crawl(
         pagination(),
@@ -617,7 +614,7 @@ void test.each(
 
 test('a year, a filter, the pages of another list and the list without its slash are pages, not pagination', async (t) => {
   const requests: string[] = [];
-  await using upstream = await new HttpServer().start((request, response) => {
+  await using upstream = await new HttpServer((request, response) => {
     requests.push(request.url ?? '');
     response.setHeader('content-type', 'text/html');
     if (request.url === '/tag/x/')
@@ -633,7 +630,7 @@ test('a year, a filter, the pages of another list and the list without its slash
     else if (request.url === '/tag/x')
       response.end('<main><a href="/item/from-self">Self</a></main>');
     else response.end('<p>An item.</p>');
-  });
+  }).serve(new TcpEndpoint());
 
   const pages = await crawl(
     pagination(),
@@ -666,7 +663,7 @@ test('a year, a filter, the pages of another list and the list without its slash
 
 test('a list that links itself and its first page is downloaded once when the URL patterns do not select it', async (t) => {
   const requests: string[] = [];
-  await using upstream = await new HttpServer().start((request, response) => {
+  await using upstream = await new HttpServer((request, response) => {
     requests.push(request.url ?? '');
     response.setHeader('content-type', 'text/html');
     // As on Fortune: each page links its own number outside navigation.
@@ -679,7 +676,7 @@ test('a list that links itself and its first page is downloaded once when the UR
         '<main><a href="/item/2">Two</a><a href="/tag/x/">1</a><a href="/tag/x/page/2/">2</a></main>',
       );
     else response.end('<p>An item.</p>');
-  });
+  }).serve(new TcpEndpoint());
 
   const pages = await crawl(
     pagination(),
@@ -700,7 +697,7 @@ test('a list that links itself and its first page is downloaded once when the UR
 
 test('a declared pagination form is followed in place of the page-number rule', async (t) => {
   const requests: string[] = [];
-  await using upstream = await new HttpServer().start((request, response) => {
+  await using upstream = await new HttpServer((request, response) => {
     requests.push(request.url ?? '');
     response.setHeader('content-type', 'text/html');
     // jekyll-paginate names its pages /page2/; a /page/N/ link is then no pagination.
@@ -713,7 +710,7 @@ test('a declared pagination form is followed in place of the page-number rule', 
     else if (request.url === '/tag/x/page/9/')
       response.end('<main><a href="/item/from-rule">Nine</a></main>');
     else response.end('<p>An item.</p>');
-  });
+  }).serve(new TcpEndpoint());
 
   const pages = await crawl(
     new Origins(noRetries, null, globalThis).crawler(
@@ -745,18 +742,18 @@ test('a declared pagination form is followed in place of the page-number rule', 
 
 test('a list hands back only the pages on its own origin by default, also when the URL patterns match another origin', async (t) => {
   const other: string[] = [];
-  await using elsewhere = await new HttpServer().start((request, response) => {
+  await using elsewhere = await new HttpServer((request, response) => {
     other.push(request.url ?? '');
     response.end();
-  });
-  await using upstream = await new HttpServer().start((request, response) => {
+  }).serve(new TcpEndpoint());
+  await using upstream = await new HttpServer((request, response) => {
     response.setHeader('content-type', 'text/html');
     if (request.url === '/blog/')
       response.end(
         `<main><a href="/blog/own">Own</a><a href="${elsewhere.origin}/post/1">Elsewhere</a></main>`,
       );
     else response.end('<p>A post.</p>');
-  });
+  }).serve(new TcpEndpoint());
 
   // As OpenSooq's pattern, which names a path on any host.
   const pages = await crawl(
@@ -777,23 +774,23 @@ test('a list with the strategy all hands back the pages on other origins that th
   const sister: string[] = [];
   const other: string[] = [];
   // As deepmind.google/blog, whose cards link posts on blog.google.
-  await using blog = await new HttpServer().start((request, response) => {
+  await using blog = await new HttpServer((request, response) => {
     sister.push(request.url ?? '');
     response.setHeader('content-type', 'text/html');
     response.end('<p>A post.</p>');
-  });
-  await using elsewhere = await new HttpServer().start((request, response) => {
+  }).serve(new TcpEndpoint());
+  await using elsewhere = await new HttpServer((request, response) => {
     other.push(request.url ?? '');
     response.end();
-  });
-  await using upstream = await new HttpServer().start((request, response) => {
+  }).serve(new TcpEndpoint());
+  await using upstream = await new HttpServer((request, response) => {
     response.setHeader('content-type', 'text/html');
     if (request.url === '/blog/')
       response.end(
         `<main><a href="/blog/own">Own</a><a href="${blog.origin}/post/1">Sister</a><a href="${elsewhere.origin}/post/2">Elsewhere</a></main>`,
       );
     else response.end('<p>A post.</p>');
-  });
+  }).serve(new TcpEndpoint());
 
   const pages = await crawl(
     new Origins(noRetries, null, globalThis).crawler(
@@ -841,15 +838,15 @@ test('a reader takes the strategy same-origin or all and no origins, and no list
 });
 
 test('a list with the strategy all follows no pagination to another origin', async (t) => {
-  await using elsewhere = await new HttpServer().start((request, response) => {
+  await using elsewhere = await new HttpServer((request, response) => {
     response.setHeader('content-type', 'text/html');
     if (request.url === '/tag/x/page/2/')
       response.end('<main><a href="/item/2">Two</a></main>');
     else if (request.url === '/tag/x/page/3/')
       response.end('<main><a href="/item/3">Three</a></main>');
     else response.end('<p>An item.</p>');
-  });
-  await using upstream = await new HttpServer().start((request, response) => {
+  }).serve(new TcpEndpoint());
+  await using upstream = await new HttpServer((request, response) => {
     response.setHeader('content-type', 'text/html');
     if (request.url === '/tag/x/') {
       response.setHeader(
@@ -860,7 +857,7 @@ test('a list with the strategy all follows no pagination to another origin', asy
         `<link rel="next" href="${elsewhere.origin}/tag/x/page/3/"><main><a href="/item/1">One</a></main>`,
       );
     } else response.end('<p>An item.</p>');
-  });
+  }).serve(new TcpEndpoint());
 
   const pages = await crawl(
     new Origins(noRetries, null, globalThis).crawler(
@@ -884,14 +881,14 @@ test('a list with the strategy all follows no pagination to another origin', asy
 
 test('a list whose stylesheet jsdom cannot parse writes nothing to the console', async (t) => {
   // A stray closing brace; jsdom reports it as "Could not parse CSS stylesheet".
-  await using upstream = await new HttpServer().start((request, response) => {
+  await using upstream = await new HttpServer((request, response) => {
     response.setHeader('content-type', 'text/html');
     if (request.url === '/category')
       response.end(
         '<html><head><style>.a{color:red}}</style></head><body><main><a href="/item/1">One</a></main></body></html>',
       );
     else response.end('<p>An item.</p>');
-  });
+  }).serve(new TcpEndpoint());
   const errors = t.mock.method(console, 'error', () => {});
 
   const pages = await crawl(
@@ -915,14 +912,14 @@ test('a list whose stylesheet jsdom cannot parse writes nothing to the console',
 });
 
 test('a starting page without pagination hands back the pages it lists outside navigation', async (t) => {
-  await using upstream = await new HttpServer().start((request, response) => {
+  await using upstream = await new HttpServer((request, response) => {
     response.setHeader('content-type', 'text/html');
     if (request.url === '/category')
       response.end(
         '<nav><a href="/about">About</a></nav><main><a href="/item/1">One</a><a href="/item/2">Two</a></main><footer><a href="/contact">Contact</a></footer>',
       );
     else response.end('<p>An item.</p>');
-  });
+  }).serve(new TcpEndpoint());
 
   const pages = await crawl(
     pagination(),

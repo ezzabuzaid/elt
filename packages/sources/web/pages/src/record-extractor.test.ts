@@ -2,8 +2,9 @@ import assert from 'node:assert/strict';
 import { join } from 'node:path';
 
 import { TemporaryFiles } from '@zukhruf/fs';
+import { TcpEndpoint } from '@zukhruf/net';
+import { HttpServer } from '@zukhruf/net/http';
 import { test } from '@zukhruf/parameterized-test';
-import { HttpServer } from '@zukhruf/testing/http';
 import { Sqlite } from '@zukhruf/testing/sqlite';
 import type { Response } from 'got';
 import { z } from 'zod';
@@ -93,7 +94,7 @@ async function pipeline(source: WebSource, path: string) {
 
 test('every record an extractor returns for a page is stored with the page provenance', async () => {
   await using cache = await new TemporaryFiles().directory('web-cache-');
-  await using upstream = await new HttpServer().start((request, response) => {
+  await using upstream = await new HttpServer((request, response) => {
     if (request.url === '/sitemap.xml')
       response
         .writeHead(200, { 'content-type': 'application/xml' })
@@ -101,7 +102,7 @@ test('every record an extractor returns for a page is stored with the page prove
           `<urlset><url><loc>http://${request.headers.host}/guide</loc><lastmod>2026-10-20</lastmod></url></urlset>`,
         );
     else response.writeHead(200, { 'content-type': 'text/plain' }).end('Guide');
-  });
+  }).serve(new TcpEndpoint());
   await using database = await new Sqlite().database();
   const input = `${upstream.origin}/sitemap.xml`;
   const ingestion = await pipeline(
@@ -176,7 +177,7 @@ void test.each(['application/vnd.sections+json', null], (accept) =>
   test(`an extractor's ${accept === null ? 'null Accept leaves the client default' : 'Accept reaches only the pages handed back'}`, async () => {
     await using cache = await new TemporaryFiles().directory('web-cache-');
     const accepts = new Map<string, string | undefined>();
-    await using upstream = await new HttpServer().start((request, response) => {
+    await using upstream = await new HttpServer((request, response) => {
       accepts.set(request.url ?? '/', request.headers.accept);
       if (request.url === '/sitemap.xml')
         response
@@ -186,7 +187,7 @@ void test.each(['application/vnd.sections+json', null], (accept) =>
           );
       else
         response.writeHead(200, { 'content-type': 'text/plain' }).end('Guide');
-    });
+    }).serve(new TcpEndpoint());
     await using database = await new Sqlite().database();
     const ingestion = await pipeline(
       new WebSource({
@@ -239,7 +240,7 @@ class ProductListExtractor extends RecordExtractor {
 
 test('a web stream over a JSON list stores the records of every page that its Link header declares', async () => {
   await using cache = await new TemporaryFiles().directory('web-cache-');
-  await using upstream = await new HttpServer().start((request, response) => {
+  await using upstream = await new HttpServer((request, response) => {
     const page = Number(
       new URL(request.url ?? '/', upstream.origin).searchParams.get('page'),
     );
@@ -260,7 +261,7 @@ test('a web stream over a JSON list stores the records of every page that its Li
         ...(links.length > 0 ? { link: links.join(', ') } : {}),
       })
       .end(JSON.stringify([{ id: page * 2 - 1 }, { id: page * 2 }]));
-  });
+  }).serve(new TcpEndpoint());
   await using database = await new Sqlite().database();
   const page = (n: number) =>
     `${upstream.origin}/wp-json/wc/store/v1/products?per_page=2&page=${n}`;

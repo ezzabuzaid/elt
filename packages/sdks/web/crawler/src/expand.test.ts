@@ -1,8 +1,10 @@
 import assert from 'node:assert/strict';
 import type { IncomingMessage, ServerResponse } from 'node:http';
+import type { SocketAddress } from 'node:net';
 
+import { TcpEndpoint } from '@zukhruf/net';
+import { HttpServer, type HttpServing } from '@zukhruf/net/http';
 import { test } from '@zukhruf/parameterized-test';
-import { HttpServer } from '@zukhruf/testing/http';
 import got from 'got';
 
 import {
@@ -69,25 +71,25 @@ const xml = (body: string) => ({ type: 'application/xml', body });
 
 test('the home page that a list links on another website gives its links on every origin that match the expand patterns, and not the others', async (t) => {
   const third: string[] = [];
-  await using elsewhere = await new HttpServer().start(
+  await using elsewhere = await new HttpServer(
     website(third, () => ({
       '/cloud/start-ups': '<p>Akamai for start-ups.</p>',
       '/cloud/pricing': '<p>Prices.</p>',
     })),
-  );
+  ).serve(new TcpEndpoint());
   const company: string[] = [];
-  await using site = await new HttpServer().start(
+  await using site = await new HttpServer(
     website(company, () => ({
       '/': `<nav><a href="/startups">Startups</a><a href="/pricing">Pricing</a></nav><a href="${elsewhere.origin}/cloud/start-ups">Start-ups</a><a href="${elsewhere.origin}/cloud/pricing">Cloud</a>`,
       '/startups': '<p>Credits.</p>',
       '/pricing': '<p>Prices.</p>',
     })),
-  );
-  await using list = await new HttpServer().start(
+  ).serve(new TcpEndpoint());
+  await using list = await new HttpServer(
     website([], () => ({
       '/programs': `<main><a href="${site.origin}/">Company</a></main>`,
     })),
-  );
+  ).serve(new TcpEndpoint());
 
   const pages = await handed(
     programs({ maxDepth: 0, maxPages: 0 }).crawl(
@@ -118,7 +120,9 @@ test('the home page that a list links on another website gives its links on ever
 
 test('the sitemaps that the robots.txt of a linked home page declares give only the pages that match the expand patterns', async (t) => {
   const company: string[] = [];
-  await using site = await new HttpServer().start(
+  // The handler reads this serving's origin, so TypeScript cannot infer the
+  // type of serve's generic call from its own initializer (TS7022).
+  await using site: HttpServing<SocketAddress> = await new HttpServer(
     website(company, () => ({
       '/': '<p>A company.</p>',
       '/robots.txt': {
@@ -134,12 +138,12 @@ test('the sitemaps that the robots.txt of a linked home page declares give only 
       '/startup-program/': '<p>Credits.</p>',
       '/blog/launch': '<p>A post.</p>',
     })),
-  );
-  await using list = await new HttpServer().start(
+  ).serve(new TcpEndpoint());
+  await using list = await new HttpServer(
     website([], () => ({
       '/programs': `<main><a href="${site.origin}/">Company</a></main>`,
     })),
-  );
+  ).serve(new TcpEndpoint());
 
   const pages = await handed(
     programs({ maxDepth: 0, maxPages: 0 }).crawl(
@@ -163,7 +167,7 @@ test('the sitemaps that the robots.txt of a linked home page declares give only 
 
 test('a page that an expansion finds is not expanded again: its links and the sitemaps of its own website are not read', async (t) => {
   const third: string[] = [];
-  await using elsewhere = await new HttpServer().start(
+  await using elsewhere: HttpServing<SocketAddress> = await new HttpServer(
     website(third, () => ({
       '/start-ups': `<a href="/start-ups/apply">Apply</a>`,
       '/start-ups/apply': '<p>Apply.</p>',
@@ -175,20 +179,20 @@ test('a page that an expansion finds is not expanded again: its links and the si
         `<urlset><url><loc>${elsewhere.origin}/startup-deep</loc></url></urlset>`,
       ),
     })),
-  );
+  ).serve(new TcpEndpoint());
   const company: string[] = [];
-  await using site = await new HttpServer().start(
+  await using site = await new HttpServer(
     website(company, () => ({
       '/': `<a href="/startups">Startups</a><a href="${elsewhere.origin}/start-ups">Start-ups</a>`,
       '/startups': '<a href="/startups/apply">Apply</a>',
       '/startups/apply': '<p>Apply.</p>',
     })),
-  );
-  await using list = await new HttpServer().start(
+  ).serve(new TcpEndpoint());
+  await using list = await new HttpServer(
     website([], () => ({
       '/programs': `<main><a href="${site.origin}/">Company</a></main>`,
     })),
-  );
+  ).serve(new TcpEndpoint());
 
   // LinkReader follows links three hops deep on the starting website, so a
   // website that the crawl expanded whole would give the apply pages.
@@ -222,25 +226,25 @@ test('a page that an expansion finds is not expanded again: its links and the si
 
 test('a list that an expansion finds hands back only the pages that match, and expands none of them', async (t) => {
   const fourth: string[] = [];
-  await using elsewhere = await new HttpServer().start(
+  await using elsewhere = await new HttpServer(
     website(fourth, () => ({
       '/startup-hub': `<a href="/startups-apply">Apply</a>`,
       '/startups-apply': '<p>Apply.</p>',
     })),
-  );
-  await using site = await new HttpServer().start(
+  ).serve(new TcpEndpoint());
+  await using site = await new HttpServer(
     website([], () => ({
       '/': '<a rel="archives" href="/startups/2024/">2024</a>',
       '/startups/2024/': `<main><a href="/startups/one">One</a><a href="/blog/launch">Launch</a><a href="${elsewhere.origin}/startup-hub">Hub</a></main>`,
       '/startups/one': '<p>One.</p>',
       '/blog/launch': '<p>A post.</p>',
     })),
-  );
-  await using list = await new HttpServer().start(
+  ).serve(new TcpEndpoint());
+  await using list = await new HttpServer(
     website([], () => ({
       '/programs': `<main><a href="${site.origin}/">Company</a></main>`,
     })),
-  );
+  ).serve(new TcpEndpoint());
 
   const pages = await handed(
     new Origins(noRetries, null, globalThis)
@@ -285,7 +289,7 @@ void test.each(
   ({ name, start }) =>
     test(`a page that ${name} lists on another website is not expanded`, async (t) => {
       const company: string[] = [];
-      await using site = await new HttpServer().start(
+      await using site: HttpServing<SocketAddress> = await new HttpServer(
         website(company, () => ({
           '/': '<a href="/startups">Startups</a>',
           '/startups': '<p>Credits.</p>',
@@ -298,8 +302,8 @@ void test.each(
           ),
           '/startup-program/': '<p>Credits.</p>',
         })),
-      );
-      await using listing = await new HttpServer().start(
+      ).serve(new TcpEndpoint());
+      await using listing = await new HttpServer(
         website([], () => ({
           '/sitemap.xml': xml(
             `<urlset><url><loc>${site.origin}/</loc></url></urlset>`,
@@ -309,7 +313,7 @@ void test.each(
             body: `<rss><channel><item><link>${site.origin}/</link></item></channel></rss>`,
           },
         })),
-      );
+      ).serve(new TcpEndpoint());
 
       const pages = await handed(
         programs({ maxDepth: 0, maxPages: 0 }).crawl(
@@ -340,13 +344,13 @@ void test.each(
   ] as const,
   ([later, firstPage]) =>
     test(`a page that a sitemap and a list both name is expanded when the ${later} of the list names it`, async (t) => {
-      await using site = await new HttpServer().start(
+      await using site = await new HttpServer(
         website([], () => ({
           '/': '<a href="/startups">Startups</a>',
           '/startups': '<p>Credits.</p>',
         })),
-      );
-      await using list = await new HttpServer().start(
+      ).serve(new TcpEndpoint());
+      await using list = await new HttpServer(
         website([], () => ({
           '/sitemap.xml': xml(
             `<urlset><url><loc>${site.origin}/</loc></url></urlset>`,
@@ -354,7 +358,7 @@ void test.each(
           '/programs': firstPage(site.origin),
           '/programs?page=2': `<main><a href="${site.origin}/">Company</a></main>`,
         })),
-      );
+      ).serve(new TcpEndpoint());
 
       const pages = await handed(
         programs({ maxDepth: 0, maxPages: 0 }).crawl(
@@ -378,7 +382,7 @@ void test.each(
 
 test('without expand patterns, the home page that a list links on another website is handed back and not expanded', async (t) => {
   const company: string[] = [];
-  await using site = await new HttpServer().start(
+  await using site: HttpServing<SocketAddress> = await new HttpServer(
     website(company, () => ({
       '/': '<a href="/startups">Startups</a>',
       '/startups': '<p>Credits.</p>',
@@ -390,12 +394,12 @@ test('without expand patterns, the home page that a list links on another websit
         `<urlset><url><loc>${site.origin}/startup-program/</loc></url></urlset>`,
       ),
     })),
-  );
-  await using list = await new HttpServer().start(
+  ).serve(new TcpEndpoint());
+  await using list = await new HttpServer(
     website([], () => ({
       '/programs': `<main><a href="${site.origin}/">Company</a></main>`,
     })),
-  );
+  ).serve(new TcpEndpoint());
 
   const pages = await handed(
     programs({ maxDepth: 3, maxPages: 100 }).crawl(
@@ -413,7 +417,7 @@ test('without expand patterns, the home page that a list links on another websit
 });
 
 test('a crawl stopped at any entry and resumed from its snapshot expands the same pages, and still not the pages of the starting website', async (t) => {
-  await using site = await new HttpServer().start(
+  await using site: HttpServing<SocketAddress> = await new HttpServer(
     website([], () => ({
       '/': '<a href="/startups">Startups</a>',
       '/startups': '<p>Credits.</p>',
@@ -431,17 +435,17 @@ test('a crawl stopped at any entry and resumed from its snapshot expands the sam
       '/startup-program/': '<p>Credits.</p>',
       '/blog/launch': '<p>A post.</p>',
     })),
-  );
+  ).serve(new TcpEndpoint());
   // The second page of the list links a page of the list's own website,
   // which a crawl that forgot its starting origins would expand: its link to
   // the company would then come back.
-  await using list = await new HttpServer().start(
+  await using list = await new HttpServer(
     website([], () => ({
       '/programs': `<link rel="next" href="/programs?page=2"><main><a href="${site.origin}/">Company</a></main>`,
       '/programs?page=2': '<main><a href="/own">Own</a></main>',
       '/own': `<a href="${site.origin}/startups-from-own">Startups</a>`,
     })),
-  );
+  ).serve(new TcpEndpoint());
   // Each crawl is a read of its own, with its own origins' records.
   const crawler = () => programs({ maxDepth: 0, maxPages: 0 });
   const options = {
@@ -498,8 +502,10 @@ test('a crawl stopped at any entry and resumed from its snapshot expands the sam
 test('a gone page that a list on another origin names after its download, which adds the step role, is downloaded again and handed out as gone once', async (t) => {
   const company: string[] = [];
   // The company's website answers every path with 404.
-  await using site = await new HttpServer().start(website(company, () => ({})));
-  await using list = await new HttpServer().start(
+  await using site = await new HttpServer(website(company, () => ({}))).serve(
+    new TcpEndpoint(),
+  );
+  await using list = await new HttpServer(
     website([], () => ({
       '/sitemap.xml': xml(
         `<urlset><url><loc>${site.origin}/</loc></url></urlset>`,
@@ -507,7 +513,7 @@ test('a gone page that a list on another origin names after its download, which 
       '/programs': '<link rel="next" href="/programs?page=2">',
       '/programs?page=2': `<main><a href="${site.origin}/">Company</a></main>`,
     })),
-  );
+  ).serve(new TcpEndpoint());
 
   const gone: string[] = [];
   for await (const entry of programs({ maxDepth: 0, maxPages: 0 }).crawl(

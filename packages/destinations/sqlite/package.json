@@ -47,6 +47,7 @@
     "@sinonjs/fake-timers": "15.4.0",
     "@zukhruf/async": "^0.8.228",
     "@zukhruf/fs": "^0.8.228",
+    "@zukhruf/net": "^0.8.228",
     "@zukhruf/parameterized-test": "^0.8.228",
     "@zukhruf/process": "^0.8.228",
     "@zukhruf/snapshot-differential": "^0.8.228",

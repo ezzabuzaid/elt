@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
 
+import { TcpEndpoint } from '@zukhruf/net';
+import { HttpServer } from '@zukhruf/net/http';
 import { test } from '@zukhruf/parameterized-test';
-import { HttpServer } from '@zukhruf/testing/http';
 import got, { HTTPError } from 'got';
 
 import {
@@ -14,7 +15,7 @@ import {
 
 test('reading a downloaded response reuses its original bytes and defers extraction', async (t) => {
   const requests: string[] = [];
-  await using upstream = await new HttpServer().start((request, response) => {
+  await using upstream = await new HttpServer((request, response) => {
     requests.push(request.url ?? '');
     if (request.url === '/start')
       response.writeHead(302, { location: '/report' }).end();
@@ -22,7 +23,7 @@ test('reading a downloaded response reuses its original bytes and defers extract
       response
         .writeHead(200, { 'content-type': 'text/html; charset=windows-1252' })
         .end(Buffer.from('<article><p>A café report.</p></article>', 'latin1'));
-  });
+  }).serve(new TcpEndpoint());
   const signal = t.signal;
   const response = await got(`${upstream.origin}/start`, { signal });
   const originalBody = response.body;
@@ -50,7 +51,7 @@ test('reading a downloaded response reuses its original bytes and defers extract
 test('a supplied Markdown response requests its HTML companion in read() and fingerprints its changes', async (t) => {
   const requests: string[] = [];
   let revision = 1;
-  await using upstream = await new HttpServer().start((request, response) => {
+  await using upstream = await new HttpServer((request, response) => {
     assert.equal(request.headers['x-client'], 'shared');
     if (request.headers.accept?.startsWith('text/markdown')) {
       requests.push('markdown');
@@ -65,7 +66,7 @@ test('a supplied Markdown response requests its HTML companion in read() and fin
           `<meta name="author" content="Lina"><article><p>Companion revision ${revision}.</p></article>`,
         );
     }
-  });
+  }).serve(new TcpEndpoint());
   const signal = t.signal;
   const http = got.extend({ headers: { 'x-client': 'shared' } });
   const response = await http(upstream.origin, {
@@ -94,10 +95,10 @@ test('a supplied Markdown response requests its HTML companion in read() and fin
   assert.deepEqual(requests, ['markdown', 'html', 'html']);
 });
 
-test('supplied HTML follows advertised Markdown and keeps the original HTML as its companion', async (t) => {
-  for (const declaration of ['header', 'markup']) {
+void test.each(['header', 'markup'], (declaration) =>
+  test(`supplied HTML follows advertised Markdown and keeps the original HTML as its companion: ${declaration}`, async (t) => {
     const requests: string[] = [];
-    await using upstream = await new HttpServer().start((request, response) => {
+    await using upstream = await new HttpServer((request, response) => {
       requests.push(request.url ?? '');
       if (request.url === '/native.md')
         response
@@ -115,7 +116,7 @@ test('supplied HTML follows advertised Markdown and keeps the original HTML as i
             `${declaration === 'markup' ? '<link rel="alternate" type="text/markdown" href="/native.md">' : ''}<article><p>Readable HTML report.</p></article>`,
           );
       }
-    });
+    }).serve(new TcpEndpoint());
     const signal = t.signal;
     const response = await got(upstream.origin, { signal });
     const download = await new WebArticle(
@@ -129,13 +130,13 @@ test('supplied HTML follows advertised Markdown and keeps the original HTML as i
     assert.equal(article?.markdown, '# Native report\n\nOriginal Markdown.');
     assert.equal(article?.textContent, 'Readable HTML report.');
     assert.deepEqual(requests, ['/', '/native.md']);
-  }
-});
+  }),
+);
 
 void test.each(['406', 'empty', 'malformed'], (mode) =>
   test(`supplied rejected and unreadable Markdown responses retain the HTML fallback: ${mode}`, async (t) => {
     const requests: string[] = [];
-    await using upstream = await new HttpServer().start((request, response) => {
+    await using upstream = await new HttpServer((request, response) => {
       if (request.headers.accept?.startsWith('text/markdown')) {
         requests.push('markdown');
         response
@@ -149,7 +150,7 @@ void test.each(['406', 'empty', 'malformed'], (mode) =>
           .writeHead(200, { 'content-type': 'text/html' })
           .end('<article><p>Readable fallback.</p></article>');
       }
-    });
+    }).serve(new TcpEndpoint());
     const signal = t.signal;
     const response = await got(upstream.origin, {
       signal,
@@ -167,13 +168,13 @@ void test.each(['406', 'empty', 'malformed'], (mode) =>
 
 void test.each([304, 404, 406, 500], (status) =>
   test(`supplied HTTP failures retain attribution: ${status}`, async (t) => {
-    await using upstream = await new HttpServer().start((request, response) => {
+    await using upstream = await new HttpServer((request, response) => {
       response
         .writeHead(Number(request.url?.slice(1)), {
           'content-type': 'text/html',
         })
         .end('<article><p>A complete report.</p></article>');
-    });
+    }).serve(new TcpEndpoint());
     const signal = t.signal;
     const reader = new WebArticle([new HTMLExtraction()], got);
     const response = await got(`${upstream.origin}/${status}`, {
@@ -192,11 +193,11 @@ void test.each([304, 404, 406, 500], (status) =>
 );
 
 test('cancellation of a supplied response preserves the exact reason', async (t) => {
-  await using upstream = await new HttpServer().start((request, response) => {
+  await using upstream = await new HttpServer((request, response) => {
     response
       .writeHead(Number(request.url?.slice(1)), { 'content-type': 'text/html' })
       .end('<article><p>A complete report.</p></article>');
-  });
+  }).serve(new TcpEndpoint());
   const signal = t.signal;
   const reader = new WebArticle([new HTMLExtraction()], got);
   const response = await got(`${upstream.origin}/200`, { signal });

@@ -6,8 +6,9 @@ import { pathToFileURL } from 'node:url';
 
 import { createClock } from '@sinonjs/fake-timers';
 import { TemporaryFiles } from '@zukhruf/fs';
+import { TcpEndpoint } from '@zukhruf/net';
+import { HttpServer } from '@zukhruf/net/http';
 import { Command } from '@zukhruf/process';
-import { HttpServer } from '@zukhruf/testing/http';
 
 import {
   Catalog,
@@ -426,8 +427,8 @@ test('each recorded failure keeps the causes its error chains, such as why a con
   await using scratch = await new TemporaryFiles().directory('elt-passes-');
   // A real fetch to a port nobody listens on: undici's "fetch failed",
   // whose cause says the connection was refused.
-  await using server = await new HttpServer().start(() => {});
-  await server.cleanup();
+  await using server = await new HttpServer(() => {}).serve(new TcpEndpoint());
+  await server.close();
   const refused = await fetch(`${server.origin}/`).then(
     () => assert.fail('a closed port answered'),
     (error: unknown) => error,

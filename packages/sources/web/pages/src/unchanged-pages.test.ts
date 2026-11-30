@@ -4,11 +4,12 @@ import { test } from 'node:test';
 
 import { ConsumerGroup, MemoryCheckpointStore } from '@zukhruf/checkpoint';
 import { TemporaryFiles } from '@zukhruf/fs';
+import { TcpEndpoint } from '@zukhruf/net';
+import { HttpServer } from '@zukhruf/net/http';
 import {
   type GroupedSnapshot,
   SnapshotDifferential,
 } from '@zukhruf/snapshot-differential';
-import { HttpServer } from '@zukhruf/testing/http';
 import { Sqlite } from '@zukhruf/testing/sqlite';
 import got, { type Got } from 'got';
 
@@ -52,7 +53,7 @@ test('committed groups skip extraction after 304 and identical 200, but fresh an
       return super.extract(page, signal);
     }
   }
-  await using upstream = await new HttpServer().start((request, response) => {
+  await using upstream = await new HttpServer((request, response) => {
     response.setHeader('etag', `"${revision}"`);
     response.setHeader('cache-control', 'no-cache');
     if (request.headers['if-none-match'] === `"${revision}"`) {
@@ -65,7 +66,7 @@ test('committed groups skip extraction after 304 and identical 200, but fresh an
           `<article><p>Published report revision ${revision}.</p></article>`,
         );
     }
-  });
+  }).serve(new TcpEndpoint());
   const source = new WebSource({
     cachePath: join(cache.path, 'web-http.sqlite'),
     userAgent: 'elt-test/1.0',
@@ -163,7 +164,7 @@ test('restarted source keeps unchanged rows and detects listing metadata and art
   await using cache = await new TemporaryFiles().directory('web-cache-');
   let lastModified = '2026-10-01';
   let revision = 1;
-  await using upstream = await new HttpServer().start((request, response) => {
+  await using upstream = await new HttpServer((request, response) => {
     if (request.url === '/sitemap.xml') {
       response
         .writeHead(200, { 'content-type': 'application/xml' })
@@ -177,7 +178,7 @@ test('restarted source keeps unchanged rows and detects listing metadata and art
           `<article><p>Published report revision ${revision}.</p></article>`,
         );
     }
-  });
+  }).serve(new TcpEndpoint());
   await using database = await new Sqlite().database();
   async function run() {
     const source = new WebSource({
@@ -253,7 +254,7 @@ test('an unchanged native-Markdown page requested again on a due visit loads not
       };
     }
   }
-  await using upstream = await new HttpServer().start((request, response) => {
+  await using upstream = await new HttpServer((request, response) => {
     if (request.url === '/robots.txt') response.writeHead(404).end();
     else if (request.url === '/sitemap.xml')
       response
@@ -274,7 +275,7 @@ test('an unchanged native-Markdown page requested again on a due visit loads not
           '<meta name="author" content="Lina"><article><p>Published observations.</p></article>',
         );
     }
-  });
+  }).serve(new TcpEndpoint());
   await using database = await new Sqlite().database();
   async function run() {
     const source = new WebSource({

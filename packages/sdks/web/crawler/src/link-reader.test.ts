@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
 
+import { TcpEndpoint } from '@zukhruf/net';
+import { HttpServer } from '@zukhruf/net/http';
 import { test } from '@zukhruf/parameterized-test';
-import { HttpServer } from '@zukhruf/testing/http';
 import { Msw } from '@zukhruf/testing/msw';
 import got from 'got';
 import { type HttpHandler, HttpResponse, http } from 'msw';
@@ -124,7 +125,7 @@ test('Markdown pages contribute their links on the starting origin', async (t) =
 
 test('feed-only starts do not turn their articles into new link roots', async (t) => {
   const requests: string[] = [];
-  await using upstream = await new HttpServer().start((request, response) => {
+  await using upstream = await new HttpServer((request, response) => {
     assert.ok(request.url);
     requests.push(request.url);
     if (request.url === '/robots.txt') response.writeHead(404).end();
@@ -138,7 +139,7 @@ test('feed-only starts do not turn their articles into new link roots', async (t
       response
         .writeHead(200, { 'content-type': 'text/html' })
         .end('<a href="/unrelated">More</a>');
-  });
+  }).serve(new TcpEndpoint());
   const pages = await results(
     new Origins(got, null, globalThis)
       .crawler(
@@ -160,7 +161,7 @@ test('feed-only starts do not turn their articles into new link roots', async (t
 });
 
 test('archive pages contribute their links, and declarations with non-HTTP URLs are ignored', async (t) => {
-  await using upstream = await new HttpServer().start((request, response) => {
+  await using upstream = await new HttpServer((request, response) => {
     if (request.url === '/')
       response
         .writeHead(200, { 'content-type': 'text/html' })
@@ -176,7 +177,7 @@ test('archive pages contribute their links, and declarations with non-HTTP URLs 
         .writeHead(200, { 'content-type': 'text/html' })
         .end('<p>An article.</p>');
     else response.writeHead(404).end();
-  });
+  }).serve(new TcpEndpoint());
   const pages = await results(
     new Origins(noRetries, null, globalThis)
       .crawler(

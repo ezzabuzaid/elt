@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
-import { test } from 'node:test';
 
-import { HttpServer } from '@zukhruf/testing/http';
+import { TcpEndpoint } from '@zukhruf/net';
+import { HttpServer } from '@zukhruf/net/http';
+import { test } from '@zukhruf/parameterized-test';
 import got from 'got';
 
 import { HTMLExtraction, WebArticle } from './index.ts';
@@ -9,7 +10,7 @@ import { HTMLExtraction, WebArticle } from './index.ts';
 test('editorial asides retain explanations and contributor lists inside an article', async (t) => {
   // Local markup reproduces the captured editorial sidebars without relying on a publisher.
 
-  await using upstream = await new HttpServer().start((_request, response) => {
+  await using upstream = await new HttpServer((_request, response) => {
     response.setHeader('content-type', 'text/html; charset=utf-8');
     response.end(`<html><head><title>Designing a field experiment</title></head><body>
       <main><article><h1>Designing a field experiment</h1>
@@ -28,7 +29,7 @@ test('editorial asides retain explanations and contributor lists inside an artic
       </article></main>
       <aside><p>Subscribe to our weekly garden newsletter for exclusive offers.</p></aside>
     </body></html>`);
-  });
+  }).serve(new TcpEndpoint());
 
   const article = await new WebArticle([new HTMLExtraction()], got).fetch(
     upstream.origin,
@@ -50,7 +51,7 @@ test('editorial asides retain explanations and contributor lists inside an artic
 });
 
 test('unmarked pages still exclude class-based navigation and advertising', async (t) => {
-  await using upstream = await new HttpServer().start((_request, response) => {
+  await using upstream = await new HttpServer((_request, response) => {
     response.setHeader('content-type', 'text/html; charset=utf-8');
     response.end(`<html><head><title>Checking the field readings</title></head><body><div id="Box">
       <div id="Banner"><a href="/">Garden Journal home page</a></div>
@@ -64,7 +65,7 @@ test('unmarked pages still exclude class-based navigation and advertising', asyn
       </div></div>
       <div id="Footer"><p>Copyright 2026 Garden Journal. All rights reserved.</p></div>
     </div></body></html>`);
-  });
+  }).serve(new TcpEndpoint());
 
   const article = await new WebArticle([new HTMLExtraction()], got).fetch(
     upstream.origin,
@@ -79,7 +80,7 @@ test('unmarked pages still exclude class-based navigation and advertising', asyn
 });
 
 test('footer cleanup preserves author metadata without emitting promotional footer prose', async (t) => {
-  await using upstream = await new HttpServer().start((_request, response) => {
+  await using upstream = await new HttpServer((_request, response) => {
     response.setHeader('content-type', 'text/html; charset=utf-8');
     response.end(`<html><head><title>Garden measurements</title></head><body><article>
       <h1>Garden measurements</h1>
@@ -87,7 +88,7 @@ test('footer cleanup preserves author metadata without emitting promotional foot
       <p>The repeated trials revealed a faulty connector. After its replacement, the readings matched throughout the remaining field study.</p>
       <footer><span rel="author">Lina Haddad</span><p>Subscribe for equipment offers.</p></footer>
     </article></body></html>`);
-  });
+  }).serve(new TcpEndpoint());
 
   const article = await new WebArticle([new HTMLExtraction()], got).fetch(
     upstream.origin,
@@ -99,83 +100,83 @@ test('footer cleanup preserves author metadata without emitting promotional foot
   assert.doesNotMatch(article.textContent, /Subscribe for equipment offers/);
 });
 
-test('an incidental entry widget does not replace semantic article content', async (t) => {
-  for (const container of [
-    'article',
-    'main',
-    'div role="article"',
-    'div role="main"',
-  ]) {
-    const tag = container.split(' ')[0];
+void test.each(
+  ['article', 'main', 'div role="article"', 'div role="main"'],
+  (container) =>
+    test(`an incidental entry widget does not replace semantic article content: ${container}`, async (t) => {
+      const tag = container.split(' ')[0];
 
-    await using upstream = await new HttpServer().start(
-      (_request, response) => {
+      await using upstream = await new HttpServer((_request, response) => {
         response.setHeader('content-type', 'text/html; charset=utf-8');
         response.end(`<html><head><title>Checking the garden measurements</title></head><body>
-        <div class="entry"><p>A promotional entry about unrelated equipment offers.</p></div>
-        <${container}><h1>Checking the garden measurements</h1>
-          <p>Our team compared the sensor readings with a reference instrument every morning. We recorded the weather and checked each cable before making changes to the equipment.</p>
-          <p>The repeated measurements revealed that one sensor needed calibration. After replacing its damaged connector, the readings matched the reference throughout the remaining field trial.</p>
-        </${tag}>
-      </body></html>`);
-      },
-    );
+      <div class="entry"><p>A promotional entry about unrelated equipment offers.</p></div>
+      <${container}><h1>Checking the garden measurements</h1>
+        <p>Our team compared the sensor readings with a reference instrument every morning. We recorded the weather and checked each cable before making changes to the equipment.</p>
+        <p>The repeated measurements revealed that one sensor needed calibration. After replacing its damaged connector, the readings matched the reference throughout the remaining field trial.</p>
+      </${tag}>
+    </body></html>`);
+      }).serve(new TcpEndpoint());
 
-    const article = await new WebArticle([new HTMLExtraction()], got).fetch(
-      upstream.origin,
-      t.signal,
-    );
-    assert.ok(article);
-    assert.match(article.textContent, /Our team compared the sensor readings/);
-    assert.match(article.textContent, /one sensor needed calibration/);
-    assert.doesNotMatch(article.textContent, /unrelated equipment offers/);
-  }
-});
+      const article = await new WebArticle([new HTMLExtraction()], got).fetch(
+        upstream.origin,
+        t.signal,
+      );
+      assert.ok(article);
+      assert.match(
+        article.textContent,
+        /Our team compared the sensor readings/,
+      );
+      assert.match(article.textContent, /one sensor needed calibration/);
+      assert.doesNotMatch(article.textContent, /unrelated equipment offers/);
+    }),
+);
 
-test('a short linked post retains the outbound resource in its title row', async (t) => {
-  // A classic WordPress theme puts the post's .entry inside its .post: still one post.
-  for (const { open, close } of [
+void test.each(
+  [
     { open: '<div class="entry">', close: '</div>' },
     { open: '<div class="post"><div class="entry">', close: '</div></div>' },
-  ]) {
-    await using upstream = await new HttpServer().start(
-      (_request, response) => {
+  ],
+  ({ open, close }) =>
+    test(`a short linked post retains the outbound resource in its title row: ${open}`, async (t) => {
+      // A classic WordPress theme puts the post's .entry inside its .post: still one post.
+      await using upstream = await new HttpServer((_request, response) => {
         response.setHeader('content-type', 'text/html; charset=utf-8');
         response.end(`<html><head><title>Tool: Soil Viewer</title></head><body>
-        ${open}<div>
-          <div><a href="/category/tools">Tool</a> <span><a href="https://tools.example.org/soil-viewer">Soil Viewer</a></span></div>
-          <div><p>I built this tool to compare readings from the garden sensors.</p>
-            <blockquote><p>Plot the measurements on a map and highlight sudden changes.</p></blockquote>
-            <p>The viewer makes it easier to find disconnected cables before the next field visit.</p>
-            <p>Each sensor appears beside its most recent reading. Select a point to see the measurements from the previous week, compare nearby sensors, and inspect the notes recorded during maintenance. The chart keeps missing observations visible instead of connecting them with a line, so a failed sensor cannot look like a successful measurement.</p>
-          </div>
-        </div>${close}
-      </body></html>`);
-      },
-    );
+      ${open}<div>
+        <div><a href="/category/tools">Tool</a> <span><a href="https://tools.example.org/soil-viewer">Soil Viewer</a></span></div>
+        <div><p>I built this tool to compare readings from the garden sensors.</p>
+          <blockquote><p>Plot the measurements on a map and highlight sudden changes.</p></blockquote>
+          <p>The viewer makes it easier to find disconnected cables before the next field visit.</p>
+          <p>Each sensor appears beside its most recent reading. Select a point to see the measurements from the previous week, compare nearby sensors, and inspect the notes recorded during maintenance. The chart keeps missing observations visible instead of connecting them with a line, so a failed sensor cannot look like a successful measurement.</p>
+        </div>
+      </div>${close}
+    </body></html>`);
+      }).serve(new TcpEndpoint());
 
-    const article = await new WebArticle([new HTMLExtraction()], got).fetch(
-      upstream.origin,
-      t.signal,
-    );
-    assert.ok(article, open);
-    assert.ok(
-      article.content.includes('href="https://tools.example.org/soil-viewer"'),
-      open,
-    );
-    assert.match(
-      article.textContent,
-      /Soil Viewer \[https:\/\/tools.example.org\/soil-viewer\]/,
-      open,
-    );
-    assert.match(article.textContent, /Plot the measurements on a map/, open);
-  }
-});
+      const article = await new WebArticle([new HTMLExtraction()], got).fetch(
+        upstream.origin,
+        t.signal,
+      );
+      assert.ok(article, open);
+      assert.ok(
+        article.content.includes(
+          'href="https://tools.example.org/soil-viewer"',
+        ),
+        open,
+      );
+      assert.match(
+        article.textContent,
+        /Soil Viewer \[https:\/\/tools.example.org\/soil-viewer\]/,
+        open,
+      );
+      assert.match(article.textContent, /Plot the measurements on a map/, open);
+    }),
+);
 
 test('a short link post keeps its prose when a hidden link card and a members-only notice hold more words', async (t) => {
   // kottke.org's markup, trimmed: one sentence of prose, a link card that is
   // hidden from assistive technology, and a modal for non-members.
-  await using upstream = await new HttpServer().start((_request, response) => {
+  await using upstream = await new HttpServer((_request, response) => {
     response.setHeader('content-type', 'text/html; charset=utf-8');
     response.end(`<html><head><title>Lego is considering making this fan-created Daft Punk set into an official set.</title></head><body>
       <div class="big-hug"><div class="grid-container">
@@ -193,7 +194,7 @@ test('a short link post keeps its prose when a hidden link card and a members-on
       <div class="modal"><div class="modal-content"><p>In order to comment or fave, you need to be a kottke.org member. <a href="/members">Check out your membership options</a>.</p>
         <p class="smaller">Note: If you are a member and tried to log in, it didn't work, and now you're stuck in a neverending login loop of death, try disabling any ad blockers or extensions. Or try logging out and then back in. If that doesn't work, email me and we'll sort it out together.</p></div></div>
     </body></html>`);
-  });
+  }).serve(new TcpEndpoint());
 
   const article = await new WebArticle([new HTMLExtraction()], got).fetch(
     upstream.origin,
@@ -209,13 +210,13 @@ test('a short link post keeps its prose when a hidden link card and a members-on
 });
 
 test('a page of several posts is not taken for its first post', async (t) => {
-  await using upstream = await new HttpServer().start((_request, response) => {
+  await using upstream = await new HttpServer((_request, response) => {
     response.setHeader('content-type', 'text/html; charset=utf-8');
     response.end(`<html><head><title>Field notes</title></head><body>
       <div class="h-entry"><h2><a href="/notes/first">First visit</a></h2><p>We measured the soil in every plot of the garden and found the moisture lower than in the spring.</p></div>
       <div class="h-entry"><h2><a href="/notes/second">Second visit</a></h2><p>The north beds dried faster than the south beds, so we moved the second probe to the shade.</p></div>
     </body></html>`);
-  });
+  }).serve(new TcpEndpoint());
 
   const article = await new WebArticle([new HTMLExtraction()], got).fetch(
     upstream.origin,
@@ -227,25 +228,23 @@ test('a page of several posts is not taken for its first post', async (t) => {
   assert.match(article.textContent, /moved the second probe to the shade/);
 });
 
-test('a short post excludes surrounding sponsorship, recommendations and site footer', async (t) => {
-  for (const postClass of ['entry', 'h-entry', 'hentry']) {
-    await using upstream = await new HttpServer().start(
-      (_request, response) => {
-        response.setHeader('content-type', 'text/html; charset=utf-8');
-        response.end(`<html><head><title>A useful field recording</title></head><body>
-        <div><strong>Supported by:</strong> Garden Instruments makes reliable sensors.
-          <a href="/offer" rel="sponsored noopener">Request a demonstration</a></div>
-        <div class="${postClass}"><p>This <a href="/recording">field recording</a> captures an unusual bird call. The original measurements are available in the linked research notebook.</p>
-          <footer><p>Subscribe to our weekly newsletter for exclusive equipment offers.</p></footer>
-        </div>
-        <div><h2>Recent articles</h2><ul>
-          <li><a href="/previous">Our previous report on growing vegetables</a> - October 20</li>
-          <li><a href="/older">An introduction to maintaining soil sensors</a> - October 12</li>
-        </ul></div>
+void test.each(['entry', 'h-entry', 'hentry'], (postClass) =>
+  test(`a short post excludes surrounding sponsorship, recommendations and site footer: ${postClass}`, async (t) => {
+    await using upstream = await new HttpServer((_request, response) => {
+      response.setHeader('content-type', 'text/html; charset=utf-8');
+      response.end(`<html><head><title>A useful field recording</title></head><body>
+      <div><strong>Supported by:</strong> Garden Instruments makes reliable sensors.
+        <a href="/offer" rel="sponsored noopener">Request a demonstration</a></div>
+      <div class="${postClass}"><p>This <a href="/recording">field recording</a> captures an unusual bird call. The original measurements are available in the linked research notebook.</p>
         <footer><p>Subscribe to our weekly newsletter for exclusive equipment offers.</p></footer>
-      </body></html>`);
-      },
-    );
+      </div>
+      <div><h2>Recent articles</h2><ul>
+        <li><a href="/previous">Our previous report on growing vegetables</a> - October 20</li>
+        <li><a href="/older">An introduction to maintaining soil sensors</a> - October 12</li>
+      </ul></div>
+      <footer><p>Subscribe to our weekly newsletter for exclusive equipment offers.</p></footer>
+    </body></html>`);
+    }).serve(new TcpEndpoint());
 
     const article = await new WebArticle([new HTMLExtraction()], got).fetch(
       upstream.origin,
@@ -258,5 +257,5 @@ test('a short post excludes surrounding sponsorship, recommendations and site fo
       article.textContent,
       /Supported by|Garden Instruments|Request a demonstration|Recent articles|previous report|maintaining soil|exclusive equipment offers/,
     );
-  }
-});
+  }),
+);

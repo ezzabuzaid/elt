@@ -5,7 +5,8 @@ import { setImmediate } from 'node:timers/promises';
 
 import { type TimerId, createClock } from '@sinonjs/fake-timers';
 import { TemporaryFiles } from '@zukhruf/fs';
-import { HttpServer } from '@zukhruf/testing/http';
+import { TcpEndpoint } from '@zukhruf/net';
+import { HttpServer } from '@zukhruf/net/http';
 import { Sqlite } from '@zukhruf/testing/sqlite';
 
 import {
@@ -34,7 +35,7 @@ test('ordinary links reach unlisted articles while feed pages and unchanged reru
   await using cache = await new TemporaryFiles().directory('web-cache-');
   const requests: string[] = [];
   let revalidated = 0;
-  await using upstream = await new HttpServer().start((request, response) => {
+  await using upstream = await new HttpServer((request, response) => {
     assert.ok(request.url);
     requests.push(request.url);
     if (request.url === '/')
@@ -68,7 +69,7 @@ test('ordinary links reach unlisted articles while feed pages and unchanged reru
             `<article><p>The published observations for ${request.url} explain the results in full.</p><a href="/articles/hidden">Related</a></article>`,
           );
     } else response.writeHead(404).end();
-  });
+  }).serve(new TcpEndpoint());
   await using database = await new Sqlite().database();
   const source = new WebSource({
     cachePath: join(cache.path, 'web-http.sqlite'),
@@ -128,7 +129,7 @@ test('ordinary links reach unlisted articles while feed pages and unchanged reru
 test('new URLs survive interruption, and only the page in flight and the due URLs download again', async () => {
   await using cache = await new TemporaryFiles().directory('web-cache-');
   const requests: string[] = [];
-  await using upstream = await new HttpServer().start((request, response) => {
+  await using upstream = await new HttpServer((request, response) => {
     assert.ok(request.url);
     requests.push(request.url);
     if (request.url === '/')
@@ -154,7 +155,7 @@ test('new URLs survive interruption, and only the page in flight and the due URL
           '<article><p>The newly discovered article contains independent published research observations.</p><a href="/articles/z">Parent</a></article>',
         );
     else response.writeHead(404).end();
-  });
+  }).serve(new TcpEndpoint());
   await using database = await new Sqlite().database();
   const source = new WebSource({
     cachePath: join(cache.path, 'web-http.sqlite'),
@@ -230,7 +231,7 @@ test("a read stopped after two pages resumes from the crawl's URL records in the
   const requests: string[] = [];
   const article = (name: string) =>
     `<article><p>The ${name} article contains its own complete published research observations.</p></article>`;
-  await using upstream = await new HttpServer().start((request, response) => {
+  await using upstream = await new HttpServer((request, response) => {
     assert.ok(request.url);
     requests.push(request.url);
     if (request.url === '/robots.txt')
@@ -248,7 +249,7 @@ test("a read stopped after two pages resumes from the crawl's URL records in the
         .writeHead(200, { 'content-type': 'text/html' })
         .end(article(request.url.slice('/articles/'.length)));
     else response.writeHead(404).end();
-  });
+  }).serve(new TcpEndpoint());
   await using database = await new Sqlite().database();
   const source = new WebSource({
     cachePath: join(cache.path, 'web-http.sqlite'),
@@ -343,7 +344,7 @@ test("a read stopped after two pages resumes from the crawl's URL records in the
 test('Markdown pages supply links, and feeds declared on crawled pages are read completely', async () => {
   await using cache = await new TemporaryFiles().directory('web-cache-');
   const requests: string[] = [];
-  await using upstream = await new HttpServer().start((request, response) => {
+  await using upstream = await new HttpServer((request, response) => {
     assert.ok(request.url);
     requests.push(request.url);
     const article = (text: string, head = '') =>
@@ -394,7 +395,7 @@ test('Markdown pages supply links, and feeds declared on crawled pages are read 
         `The secondary feed page ${request.url} supplies complete published research.`,
       );
     else response.writeHead(404).end();
-  });
+  }).serve(new TcpEndpoint());
   await using database = await new Sqlite().database();
   const source = new WebSource({
     cachePath: join(cache.path, 'web-http.sqlite'),
@@ -487,7 +488,7 @@ test('an interruption during a long stretch of archive pages keeps the progress 
   const stop = new AbortController(),
     reason = new Error('stop during the archive chain');
   let stoppedAt = 0;
-  await using upstream = await new HttpServer().start((request, response) => {
+  await using upstream = await new HttpServer((request, response) => {
     assert.ok(request.url);
     requests.push({ url: request.url, at: time.performance.now() });
     // The stop comes while the sixth archive page downloads.
@@ -520,7 +521,7 @@ test('an interruption during a long stretch of archive pages keeps the progress 
           '<article><p>The first article contains complete published research observations.</p></article>',
         );
     else response.writeHead(404).end();
-  });
+  }).serve(new TcpEndpoint());
   await using database = await new Sqlite().database();
   const source = new WebSource({
     cachePath: join(cache.path, 'web-http.sqlite'),

@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
-import { HttpServer } from '@zukhruf/testing/http';
+import { TcpEndpoint } from '@zukhruf/net';
+import { HttpServer } from '@zukhruf/net/http';
 import got from 'got';
 
 import { HTMLExtraction, WebArticle } from './index.ts';
@@ -10,7 +11,7 @@ test('short linked prose survives beside a longer subscription section', async (
   // Reproduces the nested prose, link density and competing sidebar observed
   // in a live short post. A local page keeps the public HTTP test deterministic.
 
-  await using upstream = await new HttpServer().start((_request, response) => {
+  await using upstream = await new HttpServer((_request, response) => {
     response.setHeader('content-type', 'text/html; charset=utf-8');
     response.end(`<html><head><title>A field recording</title></head><body>
       <div id="primary"><div class="entry">
@@ -36,7 +37,7 @@ test('short linked prose survives beside a longer subscription section', async (
         </section>
       </div></div>
     </body></html>`);
-  });
+  }).serve(new TcpEndpoint());
 
   const article = await new WebArticle([new HTMLExtraction()], got).fetch(
     upstream.origin,

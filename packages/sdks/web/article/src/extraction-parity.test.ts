@@ -2,7 +2,8 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { gzipSync } from 'node:zlib';
 
-import { HttpServer } from '@zukhruf/testing/http';
+import { TcpEndpoint } from '@zukhruf/net';
+import { HttpServer } from '@zukhruf/net/http';
 import got from 'got';
 import { JSDOM } from 'jsdom';
 
@@ -10,7 +11,7 @@ import { ArticleError, HTMLExtraction, WebArticle } from './index.ts';
 
 test('one reader isolates redirected encoded articles, empty pages and failed pages', async (t) => {
   const requests: string[] = [];
-  await using upstream = await new HttpServer().start((request, response) => {
+  await using upstream = await new HttpServer((request, response) => {
     requests.push(request.url ?? '/');
     if (request.url === '/redirect') {
       response.writeHead(302, { location: '/article' }).end();
@@ -41,7 +42,7 @@ test('one reader isolates redirected encoded articles, empty pages and failed pa
       response.setHeader('content-type', 'text/html');
       response.end('<nav><a href="/">Home</a></nav>');
     } else response.writeHead(404).end();
-  });
+  }).serve(new TcpEndpoint());
   const reader = new WebArticle([new HTMLExtraction()], got);
   const signal = t.signal;
   const [first, second, empty, failed] = await Promise.allSettled(

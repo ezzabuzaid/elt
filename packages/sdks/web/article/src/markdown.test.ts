@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
-import { test } from 'node:test';
 
-import { HttpServer } from '@zukhruf/testing/http';
+import { TcpEndpoint } from '@zukhruf/net';
+import { HttpServer } from '@zukhruf/net/http';
+import { test } from '@zukhruf/parameterized-test';
 import got from 'got';
 import { JSDOM } from 'jsdom';
 import { marked } from 'marked';
@@ -9,7 +10,7 @@ import { marked } from 'marked';
 import { HTMLExtraction, WebArticle } from './index.ts';
 
 test('Markdown preserves article structure and excludes the same unsafe content and footer as HTML', async (t) => {
-  await using upstream = await new HttpServer().start((_request, response) => {
+  await using upstream = await new HttpServer((_request, response) => {
     response.setHeader('content-type', 'text/html');
     response.end(`<html><head><title>Field observations</title></head><body><article>
       <h2>Measurements</h2><p>Our field observations compare <strong>three sensors</strong>. Read the <a href="/report">full report</a> for the calibration procedure.</p>
@@ -21,7 +22,7 @@ test('Markdown preserves article structure and excludes the same unsafe content 
       <footer><p>Subscribe for equipment offers.</p></footer>
       <script>globalThis.unwanted = true;</script>
     </article></body></html>`);
-  });
+  }).serve(new TcpEndpoint());
   const article = await new WebArticle([new HTMLExtraction()], got).fetch(
     upstream.origin,
     t.signal,
@@ -62,12 +63,12 @@ test('Markdown preserves article structure and excludes the same unsafe content 
 });
 
 test('Markdown keeps escaped HTML as literal prose and leaves code unchanged', async (t) => {
-  await using upstream = await new HttpServer().start((_request, response) => {
+  await using upstream = await new HttpServer((_request, response) => {
     response.setHeader('content-type', 'text/html');
     response.end(
       '<article><p>The literal example is &lt;img src=x onerror=alert(1)&gt; and the entity text is &amp;lt;tag&amp;gt;.</p><pre><code>if (x &lt; 2 &amp;&amp; y &gt; 1) {}</code></pre></article>',
     );
-  });
+  }).serve(new TcpEndpoint());
   const article = await new WebArticle([new HTMLExtraction()], got).fetch(
     upstream.origin,
     t.signal,
@@ -86,12 +87,12 @@ test('Markdown keeps escaped HTML as literal prose and leaves code unchanged', a
 });
 
 test('Markdown keeps a plain ampersand and a less-than sign as they read, and escapes only what would read as an entity or a tag', async (t) => {
-  await using upstream = await new HttpServer().start((_request, response) => {
+  await using upstream = await new HttpServer((_request, response) => {
     response.setHeader('content-type', 'text/html');
     response.end(
       '<article><h2>Need &amp; Want</h2><p><strong>Salt &amp; pepper</strong> when 2 &lt; 3, typed as &amp;amp; or &lt;b&gt;.</p></article>',
     );
-  });
+  }).serve(new TcpEndpoint());
   const article = await new WebArticle([new HTMLExtraction()], got).fetch(
     upstream.origin,
     t.signal,
@@ -108,38 +109,47 @@ test('Markdown keeps a plain ampersand and a less-than sign as they read, and es
   );
 });
 
-test('Markdown keeps short linked posts, headerless tables and literal code fences', async (t) => {
-  for (const body of [
-    '<p>Try this <a href="https://tools.example/viewer">small viewer</a>.</p>',
-    '<table><tr><td>North</td><td>7</td></tr><tr><td>South</td><td>9</td></tr></table>',
-    '<p>The example prints a Markdown code fence.</p><pre><code>```\n  sample();\n```</code></pre>',
-  ]) {
-    await using upstream = await new HttpServer().start(
-      (_request, response) => {
+void test.each(
+  [
+    {
+      name: 'a short linked post',
+      body: '<p>Try this <a href="https://tools.example/viewer">small viewer</a>.</p>',
+    },
+    {
+      name: 'a headerless table',
+      body: '<table><tr><td>North</td><td>7</td></tr><tr><td>South</td><td>9</td></tr></table>',
+    },
+    {
+      name: 'a literal code fence',
+      body: '<p>The example prints a Markdown code fence.</p><pre><code>```\n  sample();\n```</code></pre>',
+    },
+  ],
+  ({ name, body }) =>
+    test(`Markdown keeps short linked posts, headerless tables and literal code fences: ${name}`, async (t) => {
+      await using upstream = await new HttpServer((_request, response) => {
         response.setHeader('content-type', 'text/html');
         response.end(`<article>${body}</article>`);
-      },
-    );
-    const article = await new WebArticle([new HTMLExtraction()], got).fetch(
-      upstream.origin,
-      t.signal,
-    );
-    assert.ok(article);
-    if (body.startsWith('<table>')) {
-      assert.match(article.markdown, /\| North\s*\| 7\s*\|/);
-      assert.match(article.markdown, /\| South\s*\| 9\s*\|/);
-    } else if (body.includes('<pre>')) {
-      assert.match(article.markdown, / {4}```\n {6}sample\(\);\n {4}```/);
-      assert.equal(
-        JSDOM.fragment(await marked.parse(article.markdown)).querySelector(
-          'pre code',
-        )?.textContent,
-        '```\n  sample();\n```\n',
+      }).serve(new TcpEndpoint());
+      const article = await new WebArticle([new HTMLExtraction()], got).fetch(
+        upstream.origin,
+        t.signal,
       );
-    } else
-      assert.equal(
-        article.markdown,
-        'Try this [small viewer](https://tools.example/viewer).',
-      );
-  }
-});
+      assert.ok(article);
+      if (body.startsWith('<table>')) {
+        assert.match(article.markdown, /\| North\s*\| 7\s*\|/);
+        assert.match(article.markdown, /\| South\s*\| 9\s*\|/);
+      } else if (body.includes('<pre>')) {
+        assert.match(article.markdown, / {4}```\n {6}sample\(\);\n {4}```/);
+        assert.equal(
+          JSDOM.fragment(await marked.parse(article.markdown)).querySelector(
+            'pre code',
+          )?.textContent,
+          '```\n  sample();\n```\n',
+        );
+      } else
+        assert.equal(
+          article.markdown,
+          'Try this [small viewer](https://tools.example/viewer).',
+        );
+    }),
+);

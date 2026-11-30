@@ -6,10 +6,11 @@ import { join } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 
 import { TemporaryFiles } from '@zukhruf/fs';
+import { TcpEndpoint } from '@zukhruf/net';
+import { HttpServer } from '@zukhruf/net/http';
 import { test } from '@zukhruf/parameterized-test';
 import { ClosedWorld } from '@zukhruf/snapshot-differential';
 import { waitFor } from '@zukhruf/testing/async';
-import { HttpServer } from '@zukhruf/testing/http';
 import { Postgres } from '@zukhruf/testing/postgres';
 import postgres from 'postgres';
 
@@ -3496,8 +3497,10 @@ test('each recorded failure keeps the causes its error chains, such as why a con
   );
   // A real fetch to a port nobody listens on: undici's "fetch failed",
   // whose cause says the connection was refused.
-  await using listener = await new HttpServer().start(() => {});
-  await listener.cleanup();
+  await using listener = await new HttpServer(() => {}).serve(
+    new TcpEndpoint(),
+  );
+  await listener.close();
   const refused = await fetch(`${listener.origin}/`).then(
     () => assert.fail('a closed port answered'),
     (error: unknown) =>
@@ -3563,8 +3566,10 @@ test('a watch whose poll fails records the failure with the causes its error cha
   );
   // A real fetch to a port nobody listens on, as a source's poll fails when
   // its upstream refuses the connection.
-  await using listener = await new HttpServer().start(() => {});
-  await listener.cleanup();
+  await using listener = await new HttpServer(() => {}).serve(
+    new TcpEndpoint(),
+  );
+  await listener.close();
   const refused = await fetch(`${listener.origin}/`).then(
     () => assert.fail('a closed port answered'),
     (error: unknown) =>

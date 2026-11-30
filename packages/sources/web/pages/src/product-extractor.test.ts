@@ -3,7 +3,8 @@ import { join } from 'node:path';
 import { test } from 'node:test';
 
 import { TemporaryFiles } from '@zukhruf/fs';
-import { HttpServer } from '@zukhruf/testing/http';
+import { TcpEndpoint } from '@zukhruf/net';
+import { HttpServer } from '@zukhruf/net/http';
 import { Sqlite } from '@zukhruf/testing/sqlite';
 import { z } from 'zod';
 
@@ -42,7 +43,7 @@ test('a web stream with ProductExtractor stores one product per product page of 
   await using cache = await new TemporaryFiles().directory('web-cache-');
   let banner = 'Free delivery';
   let amount = '104.00';
-  await using upstream = await new HttpServer().start((request, response) => {
+  await using upstream = await new HttpServer((request, response) => {
     const { origin } = upstream;
     switch (request.url) {
       case '/sitemap.xml':
@@ -129,7 +130,7 @@ test('a web stream with ProductExtractor stores one product per product page of 
           .writeHead(200, { 'content-type': 'text/html' })
           .end('<h1>Tablets</h1><a href="/product/folg-10s/">Folg 10S</a>');
     }
-  });
+  }).serve(new TcpEndpoint());
   await using database = await new Sqlite().database();
   const input = `${upstream.origin}/sitemap.xml`;
   const ingestion = await pipeline(

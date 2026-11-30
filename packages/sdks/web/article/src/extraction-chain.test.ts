@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
-import { HttpServer } from '@zukhruf/testing/http';
+import { TcpEndpoint } from '@zukhruf/net';
+import { HttpServer } from '@zukhruf/net/http';
 import got from 'got';
 import type { JSDOM } from 'jsdom';
 
@@ -23,11 +24,11 @@ test('an article reader requires at least one extraction', () => {
 
 test('a non-HTML extraction receives response bytes and returns its article unchanged', async (t) => {
   let requests = 0;
-  await using upstream = await new HttpServer().start((_request, response) => {
+  await using upstream = await new HttpServer((_request, response) => {
     requests++;
     response.setHeader('content-type', 'text/markdown; charset=utf-8');
     response.end('# Café report\n\nA **short** post.');
-  });
+  }).serve(new TcpEndpoint());
   const article: Article = {
     url: `${upstream.origin}/`,
     canonicalUrl: null,
@@ -95,13 +96,13 @@ test('extractions run in order on fresh DOMs, download once and stop at the firs
       throw new Error('Extraction continued after an article was found');
     }
   }
-  await using upstream = await new HttpServer().start((_request, response) => {
+  await using upstream = await new HttpServer((_request, response) => {
     requests++;
     response.setHeader('content-type', 'text/html');
     response.end(
       '<html><head><title>Field report</title></head><body><article><p>The independent study confirms the observations.</p></article></body></html>',
     );
-  });
+  }).serve(new TcpEndpoint());
   const reader = new WebArticle(
     [
       new DecliningExtraction(),
@@ -123,11 +124,11 @@ test('extractions run in order on fresh DOMs, download once and stop at the firs
 
 test('exhausting the extraction array preserves an empty result without another download', async (t) => {
   let requests = 0;
-  await using upstream = await new HttpServer().start((_request, response) => {
+  await using upstream = await new HttpServer((_request, response) => {
     requests++;
     response.setHeader('content-type', 'text/html');
     response.end('<nav><a href="/">Home</a></nav>');
-  });
+  }).serve(new TcpEndpoint());
   const reader = new WebArticle(
     [new HTMLExtraction(), new HTMLExtraction()],
     got,
@@ -151,14 +152,12 @@ test('extraction failures and cancellation stop the chain and preserve their cau
         throw reason;
       }
     }
-    await using upstream = await new HttpServer().start(
-      (_request, response) => {
-        response.setHeader('content-type', 'text/html');
-        response.end(
-          '<article><p>The next extractor would accept this article.</p></article>',
-        );
-      },
-    );
+    await using upstream = await new HttpServer((_request, response) => {
+      response.setHeader('content-type', 'text/html');
+      response.end(
+        '<article><p>The next extractor would accept this article.</p></article>',
+      );
+    }).serve(new TcpEndpoint());
     const reader = new WebArticle(
       [new FailingExtraction(), new HTMLExtraction()],
       got,

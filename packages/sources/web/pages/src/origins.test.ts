@@ -5,7 +5,8 @@ import { setImmediate } from 'node:timers/promises';
 
 import { type TimerId, createClock } from '@sinonjs/fake-timers';
 import { TemporaryFiles } from '@zukhruf/fs';
-import { HttpServer } from '@zukhruf/testing/http';
+import { TcpEndpoint } from '@zukhruf/net';
+import { HttpServer } from '@zukhruf/net/http';
 import { Sqlite } from '@zukhruf/testing/sqlite';
 
 import { Connection, Copy, Pipeline, PipelineError } from '@eltjs/elt';
@@ -110,7 +111,7 @@ test('two inputs on one origin share its robots.txt and its delay', async () => 
   const time = clock(0);
   await using cache = await new TemporaryFiles().directory('web-cache-');
   const requests: { path: string; at: number }[] = [];
-  await using upstream = await new HttpServer().start((request, response) => {
+  await using upstream = await new HttpServer((request, response) => {
     const path = request.url ?? '/';
     requests.push({ path, at: time.performance.now() });
     if (path === '/robots.txt')
@@ -123,7 +124,7 @@ test('two inputs on one origin share its robots.txt and its delay', async () => 
       response
         .writeHead(200, { 'content-type': 'text/html' })
         .end(article(path));
-  });
+  }).serve(new TcpEndpoint());
   await using database = await new Sqlite().database();
   const ingestion = await pipeline(
     new WebSource({
@@ -155,7 +156,7 @@ test("a 429 to one input holds another input's requests to that origin", async (
   const time = clock(0);
   await using cache = await new TemporaryFiles().directory('web-cache-');
   const requests: string[] = [];
-  await using upstream = await new HttpServer().start((request, response) => {
+  await using upstream = await new HttpServer((request, response) => {
     const path = request.url ?? '/';
     requests.push(path);
     if (path === '/robots.txt') response.writeHead(404).end();
@@ -169,7 +170,7 @@ test("a 429 to one input holds another input's requests to that origin", async (
       response
         .writeHead(200, { 'content-type': 'text/html' })
         .end(article(path));
-  });
+  }).serve(new TcpEndpoint());
   await using database = await new Sqlite().database();
   const ingestion = await pipeline(
     new WebSource({
@@ -197,7 +198,7 @@ test('a block and a slowdown outlive the source that met them', async () => {
   const cachePath = join(cache.path, 'web-http.sqlite');
   const requests: { path: string; at: number }[] = [];
   let blocking = true;
-  await using upstream = await new HttpServer().start((request, response) => {
+  await using upstream = await new HttpServer((request, response) => {
     const path = request.url ?? '/';
     requests.push({ path, at: time.performance.now() });
     if (path === '/robots.txt') response.writeHead(404).end();
@@ -215,7 +216,7 @@ test('a block and a slowdown outlive the source that met them', async () => {
       response
         .writeHead(200, { 'content-type': 'text/html' })
         .end(article(path));
-  });
+  }).serve(new TcpEndpoint());
   await using database = await new Sqlite().database();
   // Each run is a new source, as a process that starts again makes one.
   const run = async (input: string) =>
@@ -260,7 +261,7 @@ test("an article's extra requests pass the robots.txt and the delay of their ori
   const time = clock(0);
   await using cache = await new TemporaryFiles().directory('web-cache-');
   const requests: { path: string; at: number }[] = [];
-  await using upstream = await new HttpServer().start((request, response) => {
+  await using upstream = await new HttpServer((request, response) => {
     const path = request.url ?? '/';
     requests.push({ path, at: time.performance.now() });
     if (path === '/robots.txt')
@@ -282,7 +283,7 @@ test("an article's extra requests pass the robots.txt and the delay of their ori
           link: `<${path}.md>; rel="alternate"; type="text/markdown"`,
         })
         .end(article(path));
-  });
+  }).serve(new TcpEndpoint());
   await using database = await new Sqlite().database();
   const ingestion = await pipeline(
     new WebSource({

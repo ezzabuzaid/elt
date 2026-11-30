@@ -3,7 +3,8 @@ import { join } from 'node:path';
 import { type TestContext, test } from 'node:test';
 
 import { TemporaryFiles } from '@zukhruf/fs';
-import { HttpServer } from '@zukhruf/testing/http';
+import { TcpEndpoint } from '@zukhruf/net';
+import { HttpServer } from '@zukhruf/net/http';
 import { Sqlite } from '@zukhruf/testing/sqlite';
 
 import { Connection, Copy, Pipeline, PipelineError } from '@eltjs/elt';
@@ -159,7 +160,7 @@ function listingPage(objects: object[], ad = 'Sponsored') {
 // A category with two listing pages: page 1 links two listings and rel="next" to page 2, which links one more.
 async function market(page: { ad: string; price: string }) {
   const requests: string[] = [];
-  const upstream = await new HttpServer().start((request, response) => {
+  const upstream = await new HttpServer((request, response) => {
     const url = new URL(request.url ?? '/', 'http://localhost');
     requests.push(url.pathname);
     const listing = /^\/en\/search\/(\d+)$/.exec(url.pathname);
@@ -183,7 +184,7 @@ async function market(page: { ad: string; price: string }) {
         listingPage([motorcycle(listing[1] ?? '', page.price)], page.ad),
       );
     else response.writeHead(404).end();
-  });
+  }).serve(new TcpEndpoint());
   return Object.assign(upstream, { requests });
 }
 
@@ -191,7 +192,7 @@ async function market(page: { ad: string; price: string }) {
 // Like a live category with few listings on 2026-10-26: no rel="next" or rel="prev", no ?page= links, and links to other categories.
 async function category(pages: Record<string, () => object[]>) {
   const requests: string[] = [];
-  const upstream = await new HttpServer().start((request, response) => {
+  const upstream = await new HttpServer((request, response) => {
     const url = new URL(request.url ?? '/', 'http://localhost');
     requests.push(url.pathname);
     const objects = pages[url.pathname.replace('/en/search/', '')];
@@ -204,7 +205,7 @@ async function category(pages: Record<string, () => object[]>) {
       );
     else if (objects) response.end(listingPage(objects()));
     else response.writeHead(404).end();
-  });
+  }).serve(new TcpEndpoint());
   return Object.assign(upstream, { requests });
 }
 
@@ -389,7 +390,7 @@ test('a category crawl reads only the category and its next pages, not the filte
   // The year filters and the city/brand/model/year filters are linked from the listing pages (listingPage).
   const twin = '/ar/دراجات-نارية/دراجات/2000';
   const requests: string[] = [];
-  await using upstream = await new HttpServer().start((request, response) => {
+  await using upstream = await new HttpServer((request, response) => {
     const url = new URL(request.url ?? '/', 'http://localhost');
     requests.push(`${url.pathname}${url.search}`);
     const listing = /^\/(?:en|ar)\/search\/(\d+)$/.exec(url.pathname);
@@ -412,7 +413,7 @@ test('a category crawl reads only the category and its next pages, not the filte
       response.end(
         '<html><body><main><a href="/en/search/289999001">Other</a><a href="/ar/search/289999002">Other</a></main></body></html>',
       );
-  });
+  }).serve(new TcpEndpoint());
   await using database = await new Sqlite().database();
   const ingestion = await pipeline(
     new WebSource({
@@ -811,7 +812,7 @@ function shiftedClock(t: TestContext) {
 
 test('a listing that a category links under /en/ and /ar/ is stored once for each page, as the crawl keeps one page per URL and not one per listing id', async () => {
   await using cache = await new TemporaryFiles().directory('web-cache-');
-  await using upstream = await new HttpServer().start((request, response) => {
+  await using upstream = await new HttpServer((request, response) => {
     const url = new URL(request.url ?? '/', 'http://localhost');
     const listing = /^\/(en|ar)\/search\/(\d+)$/.exec(url.pathname);
     response.setHeader('content-type', 'text/html; charset=utf-8');
@@ -830,7 +831,7 @@ test('a listing that a category links under /en/ and /ar/ is stored once for eac
         ]),
       );
     else response.writeHead(404).end();
-  });
+  }).serve(new TcpEndpoint());
   await using database = await new Sqlite().database();
   const ingestion = await pipeline(
     new WebSource({

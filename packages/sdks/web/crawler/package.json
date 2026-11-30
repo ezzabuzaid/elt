@@ -35,6 +35,7 @@
     "@types/html-encoding-sniffer": "3.0.2",
     "@types/http-cache-semantics": "4.2.0",
     "@types/jsdom": "28.0.3",
+    "@zukhruf/net": "^0.8.228",
     "@zukhruf/parameterized-test": "^0.8.228",
     "@zukhruf/testing": "^0.8.228",
     "msw": "^3.0.3"

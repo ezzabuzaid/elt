@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
-import { HttpServer } from '@zukhruf/testing/http';
+import { TcpEndpoint } from '@zukhruf/net';
+import { HttpServer } from '@zukhruf/net/http';
 import got from 'got';
 
 import {
@@ -17,13 +18,13 @@ import { HTMLExtraction, MarkdownExtraction, WebArticle } from './index.ts';
 test('a page whose stylesheet jsdom cannot parse writes nothing to the console', async (t) => {
   // A stray closing brace, as minified stylesheets on startup program pages
   // have; jsdom reports it as "Could not parse CSS stylesheet".
-  await using upstream = await new HttpServer().start((request, response) => {
+  await using upstream = await new HttpServer((request, response) => {
     response.setHeader('content-type', 'text/html; charset=utf-8');
     if (request.url !== '/startups') return response.writeHead(404).end();
     response.end(`<html><head><title>Startups</title><style>.a{color:red}}</style></head><body>
-<main><h1>Startups</h1><p>Get up to $100,000 in credits for your first year, with support from our team and partners.</p>
-<p>Apply with your company details, and we answer within two weeks with the credits and the next steps.</p></main></body></html>`);
-  });
+  <main><h1>Startups</h1><p>Get up to $100,000 in credits for your first year, with support from our team and partners.</p>
+  <p>Apply with your company details, and we answer within two weeks with the credits and the next steps.</p></main></body></html>`);
+  }).serve(new TcpEndpoint());
   const errors = t.mock.method(console, 'error', () => {});
 
   const article = await new WebArticle(
@@ -42,18 +43,18 @@ test('a page with an apostrophe inside a single-quoted attribute keeps its artic
   // Trimmed from circleci.com/startup-program/ on 2026-10-30: the FAQ's
   // analytics attribute is single-quoted and holds "What's", which ends the
   // attribute early. Browsers recover from such markup (HTML Standard §13.2).
-  await using upstream = await new HttpServer().start((request, response) => {
+  await using upstream = await new HttpServer((request, response) => {
     response.setHeader('content-type', 'text/html; charset=utf-8');
     if (request.url !== '/startup-program/')
       return response.writeHead(404).end();
     response.end(`<html><head><title>CircleCI for Startups - CircleCI</title></head><body>
-<main><h1>Up to $20,000 of free compute credits for eligible startups</h1>
-<p>With this offer, you receive significantly more compute credits than the standard Performance Plan and everything that it entails, free Starter Support (valued at $249 per month) at no cost during the program.</p>
-<p>If your usage exceeds the compute credit pool provided before the promotion period ends, we’ll work with you on a smooth transition to a paid plan. Our goal is zero pipeline disruption.</p>
-<details class="group"><summary data-analytics-action="click-outer-cta" data-analytics-properties='{ "section": ["faq"], "position": 5, "link_type": "details", "cta_text": "What's included in the onboarding support?" }'><div>What's included in the onboarding support?</div></summary>
-<div data-js-id="track-body-links"><p>Our team is available to help with brand new setup, pipeline architecture, configuration, and migration from any existing CI/CD tool (Jenkins, GitHub Actions, GitLab CI, Travis CI, etc.).</p></div></details>
-</main></body></html>`);
-  });
+  <main><h1>Up to $20,000 of free compute credits for eligible startups</h1>
+  <p>With this offer, you receive significantly more compute credits than the standard Performance Plan and everything that it entails, free Starter Support (valued at $249 per month) at no cost during the program.</p>
+  <p>If your usage exceeds the compute credit pool provided before the promotion period ends, we’ll work with you on a smooth transition to a paid plan. Our goal is zero pipeline disruption.</p>
+  <details class="group"><summary data-analytics-action="click-outer-cta" data-analytics-properties='{ "section": ["faq"], "position": 5, "link_type": "details", "cta_text": "What's included in the onboarding support?" }'><div>What's included in the onboarding support?</div></summary>
+  <div data-js-id="track-body-links"><p>Our team is available to help with brand new setup, pipeline architecture, configuration, and migration from any existing CI/CD tool (Jenkins, GitHub Actions, GitLab CI, Travis CI, etc.).</p></div></details>
+  </main></body></html>`);
+  }).serve(new TcpEndpoint());
 
   const article = await new WebArticle([new HTMLExtraction()], got).fetch(
     `${upstream.origin}/startup-program/`,
@@ -74,7 +75,7 @@ test('a discovered article retains its introductory summary before the main body
   // Mirrors the separate front matter and body in the captured Fowler articles.
   // Original fixture prose keeps this independent of the live publisher.
 
-  await using upstream = await new HttpServer().start((request, response) => {
+  await using upstream = await new HttpServer((request, response) => {
     response.setHeader('content-type', 'text/html; charset=utf-8');
     switch (request.url) {
       case '/':
@@ -113,7 +114,7 @@ test('a discovered article retains its introductory summary before the main body
       default:
         response.writeHead(404).end();
     }
-  });
+  }).serve(new TcpEndpoint());
 
   // Each origin answers one request a second, so a crawl takes seconds.
   const signal = t.signal;
@@ -155,7 +156,7 @@ test('a feed article retains a figure caption containing a descriptive link', as
   // Mirrors the linked figure caption in the captured slide-template article.
   // Trafilatura 2.3.1 retains this prose in the same synthetic document.
 
-  await using upstream = await new HttpServer().start((request, response) => {
+  await using upstream = await new HttpServer((request, response) => {
     response.setHeader('content-type', 'text/html; charset=utf-8');
     switch (request.url) {
       case '/feed.xml':
@@ -184,7 +185,7 @@ test('a feed article retains a figure caption containing a descriptive link', as
       default:
         response.writeHead(404).end();
     }
-  });
+  }).serve(new TcpEndpoint());
 
   // Each origin answers one request a second, so a crawl takes seconds.
   const signal = t.signal;
@@ -228,7 +229,7 @@ test('a feed article retains acknowledgments and an authorship disclosure after 
   // Mirrors the appendix outside the main body in the captured Fowler articles.
   // Trafilatura 2.3.1 preserves both paragraphs in this synthetic document.
 
-  await using upstream = await new HttpServer().start((request, response) => {
+  await using upstream = await new HttpServer((request, response) => {
     response.setHeader('content-type', 'text/html; charset=utf-8');
     switch (request.url) {
       case '/feed.xml':
@@ -268,7 +269,7 @@ test('a feed article retains acknowledgments and an authorship disclosure after 
       default:
         response.writeHead(404).end();
     }
-  });
+  }).serve(new TcpEndpoint());
 
   // Each origin answers one request a second, so a crawl takes seconds.
   const signal = t.signal;
