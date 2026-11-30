@@ -1,15 +1,12 @@
 import assert from 'node:assert/strict';
 import { once } from 'node:events';
-import { type Socket, connect, createServer } from 'node:net';
+import type { Socket } from 'node:net';
 import { test } from 'node:test';
 import { inspect } from 'node:util';
 
-import { waitFor } from '@zukhruf/testing/async';
-import {
-  type Database,
-  SQL_SERVER_FULL_IMAGE,
-  SqlServer,
-} from '@zukhruf/testing/sqlserver';
+import { Proxy, StallAfter } from '@zukhruf/chaos';
+import { Server, TcpEndpoint } from '@zukhruf/net';
+import { SQL_SERVER_FULL_IMAGE, SqlServer } from '@zukhruf/testing/sqlserver';
 import sql from 'mssql';
 
 import { SqlServerDatabase, SqlServerUnavailableError } from './index.ts';
@@ -24,81 +21,26 @@ const sqlServer = new SqlServer({
 // its default.
 const CANCEL_WAIT_MS = 5_000;
 
-// A TCP hop to the server that can stop forwarding what the server sends
-// while both sockets stay open, as a stalled server or network does. It is a
-// stand-in because the test cannot make the shared server leave a cancel
-// unacknowledged. After the login the stream is TLS, so the hop cannot see
-// the cancel itself (a TDS attention): it stops at a count of the server's
-// bytes. A copy of the hop of @eltjs/source-microsoft-sql-server
-// (docs/copied-from-source-microsoft-sql-server.md).
-async function relay(database: Database) {
-  const sockets = new Set<Socket>();
-  const links = new Map<Socket, Socket>();
-  // The bytes that the client sent through the hop.
-  const hop = { sent: 0 };
-  let stalling: { left: number; reached: (sent: number) => void } | undefined;
-  const server = createServer((client) => {
-    const upstream = connect(database.port, database.host);
-    links.set(upstream, client);
-    upstream.on('close', () => links.delete(upstream));
-    for (const [socket, other] of [
-      [client, upstream],
-      [upstream, client],
-    ] as const) {
-      sockets.add(socket);
-      socket.pipe(other);
-      socket.on('error', () => other.destroy());
-      socket.on('close', () => {
-        sockets.delete(socket);
-        other.destroy();
-      });
-    }
-    client.on('data', (chunk) => {
-      hop.sent += chunk.length;
-    });
-    // After the pipe, so the chunk that reaches the count still goes to the
-    // client, and only what the server sends after it is held.
-    upstream.on('data', (chunk) => {
-      if (stalling === undefined) return;
-      stalling.left -= chunk.length;
-      if (stalling.left > 0) return;
-      const { reached } = stalling;
-      stalling = undefined;
-      for (const [from, to] of links) {
-        from.unpipe(to);
-        from.pause();
-      }
-      reached(hop.sent);
-    });
-  });
-  await new Promise<void>((resolve) =>
-    server.listen(0, '127.0.0.1', () => resolve()),
-  );
-  const address = server.address();
-  assert.ok(address !== null && typeof address === 'object');
-  return Object.assign(hop, {
-    port: address.port,
-    // Settles, with the bytes that the client had sent by then, once the
-    // server sent that many more bytes, which the hop forwards; it holds all
-    // that the server sends on its open connections after them. A connection
-    // opened later is forwarded.
-    stallAfter: (bytes: number) =>
-      new Promise<number>((reached) => {
-        stalling = { left: bytes, reached };
-      }),
-    [Symbol.asyncDispose]: async () => {
-      for (const socket of sockets) socket.destroy();
-      await new Promise((resolve) => server.close(resolve));
-    },
-  });
-}
+// Each test puts a TCP hop between the driver and the server: a Server of
+// @zukhruf/net whose connections a Proxy of @zukhruf/chaos forwards, and a
+// StallAfter that stops forwarding what the server sends while both sockets
+// stay open, as a stalled server or network does. It is a stand-in because
+// the test cannot make the shared server leave a cancel unacknowledged. After
+// the login the stream is TLS, so the hop cannot see the cancel itself (a TDS
+// attention): it stops at a count of the server's bytes.
 
 test("a batch whose cancel SQL Server never acknowledges rejects with its signal's reason once the driver stops waiting, and the connection then tells its owner that its session ended", async () => {
   await using scratch = await sqlServer.database();
-  await using hop = await relay(scratch);
+  await using proxy = new Proxy(
+    { host: scratch.host, port: scratch.port },
+    { clock: globalThis },
+  );
+  await using hop = await new Server(proxy.forward, {
+    allowHalfOpen: true,
+  }).serve(new TcpEndpoint());
   const database = new SqlServerDatabase({
-    server: '127.0.0.1',
-    port: hop.port,
+    server: hop.address.address,
+    port: hop.address.port,
     database: scratch.database,
     user: scratch.user,
     password: scratch.password,
@@ -109,9 +51,10 @@ test("a batch whose cancel SQL Server never acknowledges rejects with its signal
   const stop = new AbortController();
   const reason = new Error('the model ran out of time');
   // The message is the first thing that the server sends for the batch, and
-  // it sends nothing more for a minute: the hop forwards the message and
-  // holds what follows, the acknowledgement of the cancel.
-  const held = hop.stallAfter(1);
+  // it sends nothing more for a minute: the hop forwards the first byte of the
+  // message and holds what follows, the acknowledgement of the cancel.
+  const stall = new StallAfter({ stream: 'downstream', bytes: 1 });
+  const stalled = proxy.add(stall);
   const batch = connection
     .query(
       "RAISERROR('started', 0, 1) WITH NOWAIT; WAITFOR DELAY '00:01:00'; SELECT 1 AS late",
@@ -123,12 +66,14 @@ test("a batch whose cancel SQL Server never acknowledges rejects with its signal
       (error: unknown) => error,
     );
 
-  await held;
+  await stall.reached;
   const aborted = performance.now();
   stop.abort(reason);
   const stopped = await batch;
   const waited = performance.now() - aborted;
   await ended;
+  // A connection that the driver opened again would now be forwarded.
+  stalled[Symbol.dispose]();
   const after = await connection.query('SELECT 1 AS one').then(
     () => assert.fail('the connection connected again'),
     (error: unknown) => error,
@@ -147,7 +92,7 @@ test("a batch whose cancel SQL Server never acknowledges rejects with its signal
   );
 });
 
-test("a gauge query of a session whose cancel SQL Server never acknowledges rejects with its signal's reason, and the session's next query answers", async (t) => {
+test("a gauge query of a session whose cancel SQL Server never acknowledges rejects with its signal's reason, and the session's next query answers", async () => {
   await using scratch = await sqlServer.database();
   await using clients = new AsyncDisposableStack();
   const admin = clients.adopt(
@@ -160,34 +105,76 @@ test("a gauge query of a session whose cancel SQL Server never acknowledges reje
     .batch(
       "CREATE TABLE dbo.notes (note nvarchar(max) NULL); INSERT INTO dbo.notes (note) VALUES (N'one'), (N'two')",
     );
-  await using hop = await relay(scratch);
+  await using proxy = new Proxy(
+    { host: scratch.host, port: scratch.port },
+    { clock: globalThis },
+  );
+  // Each socket that the hop accepted, in order. A copy of the one of
+  // @eltjs/source-microsoft-sql-server
+  // (docs/copied-from-source-microsoft-sql-server.md).
+  const accepted: Socket[] = [];
+  await using hop = await new Server(
+    (socket) => {
+      accepted.push(socket);
+      proxy.forward(socket);
+    },
+    { allowHalfOpen: true },
+  ).serve(new TcpEndpoint());
   const database = new SqlServerDatabase({
-    server: '127.0.0.1',
-    port: hop.port,
+    server: hop.address.address,
+    port: hop.address.port,
     database: scratch.database,
     user: scratch.user,
     password: scratch.password,
     trustServerCertificate: true,
   });
   await using session = await database.open();
+  // The pool tried one connection and closed it, and keeps the other. Before
+  // it lends that one, it checks it with a SELECT 1, so each gauge sends the
+  // check and the gauge, and receives the answer to the check and then the
+  // gauge's rows, the same bytes each time.
+  const [tried, pooled] = accepted;
+  assert.ok(tried && pooled);
+  if (!tried.closed) await once(tried, 'close');
+  const exchange = async () => {
+    const [sent, received] = [pooled.bytesRead, pooled.bytesWritten];
+    await session.rowCounts();
+    return {
+      sent: pooled.bytesRead - sent,
+      received: pooled.bytesWritten - received,
+    };
+  };
+  const bytes = await exchange();
+  assert.deepEqual(await exchange(), bytes);
+  assert.equal(accepted.length, 2);
+  assert.equal(hop.connections, 1);
   const stop = new AbortController();
   const reason = new Error('the check ran out of time');
-  // Before the pool lends its connection, it checks it with a SELECT 1. The
-  // hop forwards the answer to that check and holds what follows: the rows of
-  // the gauge and the acknowledgement of the cancel.
-  const held = hop.stallAfter(1);
+  // The hop forwards the answer to the check and all but the last byte of the
+  // gauge's rows, and holds what follows: that byte, without which the driver
+  // cannot read the rows' last TLS record, and the acknowledgement of the
+  // cancel. So the gauge reached the server when the stall is reached.
+  const stall = new StallAfter({
+    stream: 'downstream',
+    bytes: bytes.received - 1,
+  });
+  const stalled = proxy.add(stall);
+  const sent = pooled.bytesRead;
+  const ended = once(pooled, 'end');
   const gauge = session.rowCounts({ signal: stop.signal }).then(
     () => assert.fail('the gauge answered'),
     (error: unknown) => error,
   );
 
-  const sent = await held;
-  await waitFor(
-    () => assert.ok(hop.sent > sent, 'the gauge reached the server'),
-    { signal: t.signal },
-  );
+  await stall.reached;
+  // The check and the gauge reached the server.
+  assert.equal(pooled.bytesRead - sent, bytes.sent);
   stop.abort(reason);
   const stopped = await gauge;
+  // The driver ended the connection whose cancel it gave up on. The hop
+  // holds the end of the server's side, so the socket stays half open.
+  await ended;
+  stalled[Symbol.dispose]();
   const counts = await session.rowCounts();
 
   assert.equal(stopped, reason);
