@@ -297,15 +297,27 @@ export abstract class SqlServerWriter extends Writer {
       throw new TargetOwnedError(this.table.name, String(row.writer), writer);
   }
 
-  // Records the owner with the target's first commit; prepare refused any
-  // other.
+  // Records the owner with the target's first commit, in its transaction.
+  // Prepare refused an owner it found, but another writer that prepared at
+  // the same time can have committed since: its owner refuses this commit,
+  // which then leaves neither its rows nor its checkpoint. Under read
+  // committed snapshot a plain read of the owner does not wait for a commit
+  // that inserts it, so two commits at once would both insert and the second
+  // would fail on the primary key; UPDLOCK, HOLDLOCK makes the second wait for
+  // the first and then find its owner.
   async #own(connection: SqlServerConnection, writer: string): Promise<void> {
     await connection.query(
       `DELETE FROM ${writersTable} WHERE OBJECT_ID(QUOTENAME(@schema) + N'.' + QUOTENAME([target]), N'U') IS NULL;
-       IF NOT EXISTS (SELECT 1 FROM ${writersTable} WHERE [target] = @target)
+       IF NOT EXISTS (SELECT 1 FROM ${writersTable} WITH (UPDLOCK, HOLDLOCK) WHERE [target] = @target)
          INSERT INTO ${writersTable} ([target], [writer]) VALUES (@target, @writer);`,
       { target: this.table.raw, writer, schema: warehouse },
     );
+    const [row] = await connection.query(
+      `SELECT [writer] FROM ${writersTable} WHERE [target] = @target`,
+      { target: this.table.raw },
+    );
+    if (row?.writer !== writer)
+      throw new TargetOwnedError(this.table.name, String(row?.writer), writer);
   }
 
   // The target as its first commit makes it: its owner, the table, its

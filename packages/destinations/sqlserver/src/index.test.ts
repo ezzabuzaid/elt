@@ -24,6 +24,7 @@ import {
   Source,
   type SourceMessage,
   Stream,
+  TargetOwnedError,
 } from '@eltjs/elt';
 import {
   type SqlServerConnection,
@@ -880,6 +881,96 @@ test(
       ],
     );
     assert.deepEqual(after.states, [{ after: 1 }]);
+  },
+);
+
+test(
+  'two connections whose copies load one table at once both prepare it, and only the first to commit writes it: the other fails its copy with TargetOwnedError at its commit, leaves no row and no checkpoint, and reads from the start once the table is free',
+  { skip: emulation },
+  async () => {
+    await using database = await scratch();
+    const destination = new SqlServerDestination({ login: database.login });
+    const run = (id: string, source: Notes) =>
+      new Pipeline({
+        clock: globalThis,
+        history: new SqlServerSyncHistory({ login: database.login }),
+        connections: [
+          new Connection({
+            name: id,
+            source,
+            destination,
+            steps: [
+              new Copy(source.stream, destination.table('notes'), {
+                id,
+                syncMode: 'incremental',
+                destinationSyncMode: 'append',
+              }),
+            ],
+          }),
+        ],
+      });
+    const loaded = async () =>
+      (
+        await database.admin.query('SELECT text FROM marts.notes ORDER BY n')
+      ).map(({ text }) => String(text));
+    // A run of source waits before its first note, once its copy prepared
+    // the table and before it commits, until released.
+    const holding = (source: Notes) => {
+      const held = Promise.withResolvers<void>();
+      const release = Promise.withResolvers<void>();
+      source.waits = async () => {
+        held.resolve();
+        await release.promise;
+      };
+      return { held: held.promise, release: release.resolve };
+    };
+    const first = new Notes();
+    first.upstream = [{ n: 1, text: 'first' }];
+    const second = new Notes();
+    second.upstream = [{ n: 1, text: 'second' }];
+    const firstHeld = holding(first);
+    const secondHeld = holding(second);
+    const firstRun = run('first', first).run();
+    // What the second run ends with: its error, or that it committed.
+    const secondRun = run('second', second)
+      .run()
+      .then(
+        () => 'committed',
+        (error: unknown) => error,
+      );
+    await Promise.all([firstHeld.held, secondHeld.held]);
+    firstHeld.release();
+    await firstRun;
+    secondHeld.release();
+    const error = await secondRun;
+    const raced = await loaded();
+    await run('first', first).clear();
+    second.waits = async () => {};
+    await run('second', second).run();
+
+    assert.deepEqual(
+      {
+        refused:
+          error instanceof PipelineError &&
+          error.results.flatMap(({ failures }) =>
+            failures.map(({ error }) => error instanceof TargetOwnedError),
+          ),
+        raced,
+        resumed: second.states,
+        loaded: await loaded(),
+      },
+      {
+        refused: [true],
+        raced: ['first'],
+        resumed: [null, null],
+        loaded: ['second'],
+      },
+    );
+    assert.ok(error instanceof PipelineError, String(error));
+    assert.match(
+      String(error.errors[0]),
+      /Target notes is written by \{"copy":"first"\}; \{"copy":"second"\} cannot write it/,
+    );
   },
 );
 

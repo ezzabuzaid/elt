@@ -274,8 +274,10 @@ export abstract class SQLiteWriter extends Writer {
       throw new TargetOwnedError(this.table.name, String(owner), writer);
   }
 
-  // Records the owner with the target's first commit; prepare refused any
-  // other.
+  // Records the owner with the target's first commit, in its transaction.
+  // Prepare refused an owner it found, but another writer that prepared at
+  // the same time can have committed since: its owner refuses this commit,
+  // which then leaves neither its rows nor its checkpoint.
   private own(database: DatabaseSync, writer: string): void {
     this.writers(database);
     database.exec(
@@ -286,6 +288,11 @@ export abstract class SQLiteWriter extends Writer {
         'INSERT INTO "_elt_writers" ("target", "writer") VALUES (?, ?) ON CONFLICT ("target") DO NOTHING',
       )
       .run(this.table.location, writer);
+    const owner = database
+      .prepare('SELECT "writer" FROM "_elt_writers" WHERE "target" = ?')
+      .get(this.table.location)?.writer;
+    if (owner !== writer)
+      throw new TargetOwnedError(this.table.name, String(owner), writer);
   }
 
   private exists(database: DatabaseSync, location: string): boolean {
