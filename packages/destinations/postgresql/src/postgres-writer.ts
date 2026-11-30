@@ -248,8 +248,10 @@ export abstract class PostgresWriter extends Writer {
       throw new TargetOwnedError(this.table.name, String(row.writer), writer);
   }
 
-  // Records the owner with the target's first commit; prepare refused any
-  // other.
+  // Records the owner with the target's first commit, in its transaction.
+  // Prepare refused an owner it found, but another writer that prepared at
+  // the same time can have committed since: its owner refuses this commit,
+  // which then leaves neither its rows nor its checkpoint.
   async #own(sql: Transaction, writer: string): Promise<void> {
     await sql.unsafe(
       `DELETE FROM ${writersTable} WHERE to_regclass(format('%I.%I', $1::text, "target")) IS NULL`,
@@ -259,6 +261,12 @@ export abstract class PostgresWriter extends Writer {
       `INSERT INTO ${writersTable} ("target", "writer") VALUES ($1, $2) ON CONFLICT ("target") DO NOTHING`,
       [this.table.raw, writer],
     );
+    const [row] = await sql.unsafe(
+      `SELECT "writer" FROM ${writersTable} WHERE "target" = $1`,
+      [this.table.raw],
+    );
+    if (row?.writer !== writer)
+      throw new TargetOwnedError(this.table.name, String(row?.writer), writer);
   }
 
   // The target as its first commit, numbered committedIn, makes it: its

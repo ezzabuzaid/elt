@@ -23,6 +23,7 @@ import {
   Source,
   type SourceMessage,
   Stream,
+  TargetOwnedError,
   diffSnapshot,
 } from '@eltjs/elt';
 
@@ -205,6 +206,90 @@ test('a run that a newer run of its copy claimed commits nothing more: its next 
   // The older run's b never landed beside the newer run's.
   assert.deepEqual(loaded(), ['a', 'b', 'c']);
   assert.deepEqual(Reflect.get(Object(position()), 'state'), { read: 3 });
+});
+
+test('two connections whose copies load one table at once both prepare it, and only the first to commit writes it: the other fails its copy with TargetOwnedError at its commit, leaves no row and no checkpoint, and reads from the start once the table is free', async () => {
+  await using scratch = await new TemporaryFiles().directory('elt-owners-');
+  const destination = new SQLiteDestination({
+    path: join(scratch.path, 'data.sqlite'),
+  });
+  const pipeline = (id: string, source: Source) =>
+    new Pipeline({
+      clock: globalThis,
+      history: new SQLiteSyncHistory(),
+      connections: [
+        new Connection({
+          name: id,
+          source,
+          destination,
+          steps: [
+            new Copy(notes, destination.table('notes'), {
+              id,
+              syncMode: 'incremental',
+              destinationSyncMode: 'append',
+            }),
+          ],
+        }),
+      ],
+    });
+  const loaded = () =>
+    storedRows(destination.path, 'SELECT id FROM notes ORDER BY id').map(
+      ({ id }) => String(id),
+    );
+  // A run of source waits after its note at, once its copy prepared the
+  // table and before it commits, until released.
+  const holding = (source: Notes, at: string) => {
+    const held = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    source.hold = {
+      at,
+      wait: async () => {
+        held.resolve();
+        await release.promise;
+      },
+    };
+    return { held: held.promise, release: release.resolve };
+  };
+  const first = new Notes(notes, ['a']);
+  const second = new Notes(notes, ['b']);
+  const firstHeld = holding(first, 'a');
+  const secondHeld = holding(second, 'b');
+  const firstRun = pipeline('first', first).run();
+  // What the second run ends with: its error, or that it committed.
+  const secondRun = pipeline('second', second)
+    .run()
+    .then(
+      () => 'committed',
+      (error: unknown) => error,
+    );
+  await Promise.all([firstHeld.held, secondHeld.held]);
+  firstHeld.release();
+  await firstRun;
+  secondHeld.release();
+  const error = await secondRun;
+  const raced = loaded();
+  await pipeline('first', first).clear();
+  second.hold = undefined;
+  await pipeline('second', second).run();
+
+  assert.deepEqual(
+    {
+      refused:
+        error instanceof PipelineError &&
+        error.results.flatMap(({ failures }) =>
+          failures.map(({ error }) => error instanceof TargetOwnedError),
+        ),
+      raced,
+      resumed: second.resumed,
+      loaded: loaded(),
+    },
+    { refused: [true], raced: ['a'], resumed: [null, null], loaded: ['b'] },
+  );
+  assert.ok(error instanceof PipelineError, String(error));
+  assert.match(
+    String(error.errors[0]),
+    /Target notes is written by \{"copy":"first"\}; \{"copy":"second"\} cannot write it/,
+  );
 });
 
 test('a checkpoint commit that fails after the stage merged leaves neither its rows nor its checkpoint, and the next run replays from the last checkpoint with no duplicate in an append target', async () => {
