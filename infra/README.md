@@ -32,7 +32,7 @@ The Google app loads into the `warehouse` database. Its pipeline installs the sy
 
 ```text
 warehouse database
-├── _warehouse              raw tables, their histories, _elt_checkpoints, the numbering and the sync history, loaded by elt-postgresql; readers read only the numbering
+├── _warehouse              raw tables, their histories, the checkpoints (zukhruf_checkpoints, zukhruf_checkpoint_states), the numbering and the sync history, loaded by elt-postgresql; readers read only the numbering
 ├── marts                   documented reader views, one prefix per source
 └── public                  revoked from PUBLIC
 roles: warehouse (loads, owns the database) · agent_reader (reads marts only)
