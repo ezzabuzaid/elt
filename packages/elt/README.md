@@ -1897,10 +1897,6 @@ class Stream {
   get file(): FileReference;
 }
 type Partition = Readonly<Record<string, KeyValue>>;
-type PartitionState = {
-  readonly partition: Partition;
-  readonly state: unknown;
-};
 function readPartitions(stream: Stream, value: unknown): Partition[];
 
 // Schemas and records
