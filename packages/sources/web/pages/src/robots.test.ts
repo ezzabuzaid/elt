@@ -1,9 +1,11 @@
 import assert from 'node:assert/strict';
+import type { ServerResponse } from 'node:http';
 import { join } from 'node:path';
 import { test } from 'node:test';
 
 import { TemporaryFiles } from '@zukhruf/fs';
-import { HttpServer } from '@zukhruf/testing/http';
+import { TcpEndpoint } from '@zukhruf/net';
+import { HttpServer } from '@zukhruf/net/http';
 import { Sqlite } from '@zukhruf/testing/sqlite';
 
 import { Connection, Copy, Pipeline } from '@eltjs/elt';
@@ -20,11 +22,11 @@ const userAgent =
 test('every request carries the user agent that the host gives', async () => {
   await using cache = await new TemporaryFiles().directory('web-cache-');
   const agents = new Map<string, string | undefined>();
-  await using upstream = await new HttpServer().start((request, response) => {
+  await using upstream = await new HttpServer((request, response) => {
     assert.ok(request.url);
     agents.set(request.url, request.headers['user-agent']);
     site(request.url, response, 'User-agent: *\nAllow: /\n');
-  });
+  }).serve(new TcpEndpoint());
   await using database = await new Sqlite().database();
 
   const result = await crawl(
@@ -45,7 +47,7 @@ test('every request carries the user agent that the host gives', async () => {
 test('omitting the user agent sends no header and follows the default robots.txt group', async () => {
   await using cache = await new TemporaryFiles().directory('web-cache-');
   const agents = new Map<string, string | undefined>();
-  await using upstream = await new HttpServer().start((request, response) => {
+  await using upstream = await new HttpServer((request, response) => {
     assert.ok(request.url);
     agents.set(request.url, request.headers['user-agent']);
     site(
@@ -53,7 +55,7 @@ test('omitting the user agent sends no header and follows the default robots.txt
       response,
       'User-agent: WhatIsGoingOn\nAllow: /\n\nUser-agent: *\nDisallow: /report\n',
     );
-  });
+  }).serve(new TcpEndpoint());
   await using database = await new Sqlite().database();
 
   const result = await crawl(
@@ -73,7 +75,7 @@ test('omitting the user agent sends no header and follows the default robots.txt
 test('a robots.txt group for the product token disallows the crawl, although the * group allows it', async () => {
   await using cache = await new TemporaryFiles().directory('web-cache-');
   const requests: string[] = [];
-  await using upstream = await new HttpServer().start((request, response) => {
+  await using upstream = await new HttpServer((request, response) => {
     assert.ok(request.url);
     requests.push(request.url);
     site(
@@ -81,7 +83,7 @@ test('a robots.txt group for the product token disallows the crawl, although the
       response,
       'User-agent: WhatIsGoingOn\nDisallow: /\n\nUser-agent: *\nAllow: /\n',
     );
-  });
+  }).serve(new TcpEndpoint());
   await using database = await new Sqlite().database();
 
   const result = await crawl(
@@ -98,11 +100,11 @@ test('a robots.txt group for the product token disallows the crawl, although the
 test('a robots.txt group for another crawler only does not stop the crawl', async () => {
   await using cache = await new TemporaryFiles().directory('web-cache-');
   const requests: string[] = [];
-  await using upstream = await new HttpServer().start((request, response) => {
+  await using upstream = await new HttpServer((request, response) => {
     assert.ok(request.url);
     requests.push(request.url);
     site(request.url, response, 'User-agent: ClaudeBot\nDisallow: /\n');
-  });
+  }).serve(new TcpEndpoint());
   await using database = await new Sqlite().database();
 
   const result = await crawl(
@@ -119,7 +121,7 @@ test('a robots.txt group for another crawler only does not stop the crawl', asyn
 test('Content-Signal search=no in the * group leaves the whole origin out', async () => {
   await using cache = await new TemporaryFiles().directory('web-cache-');
   const requests: string[] = [];
-  await using upstream = await new HttpServer().start((request, response) => {
+  await using upstream = await new HttpServer((request, response) => {
     assert.ok(request.url);
     requests.push(request.url);
     site(
@@ -127,7 +129,7 @@ test('Content-Signal search=no in the * group leaves the whole origin out', asyn
       response,
       'User-agent: *\nContent-Signal: search=no\nAllow: /\n',
     );
-  });
+  }).serve(new TcpEndpoint());
   await using database = await new Sqlite().database();
 
   const result = await crawl(
@@ -144,7 +146,7 @@ test('Content-Signal search=no in the * group leaves the whole origin out', asyn
 test('Content-Signal that allows search and refuses AI training does not stop the crawl', async () => {
   await using cache = await new TemporaryFiles().directory('web-cache-');
   const requests: string[] = [];
-  await using upstream = await new HttpServer().start((request, response) => {
+  await using upstream = await new HttpServer((request, response) => {
     assert.ok(request.url);
     requests.push(request.url);
     site(
@@ -152,7 +154,7 @@ test('Content-Signal that allows search and refuses AI training does not stop th
       response,
       'User-agent: *\nContent-Signal: search=yes, ai-train=no\nAllow: /\n',
     );
-  });
+  }).serve(new TcpEndpoint());
   await using database = await new Sqlite().database();
 
   const result = await crawl(
@@ -167,11 +169,7 @@ test('Content-Signal that allows search and refuses AI training does not stop th
 });
 
 // A site whose feed lists one article, and whose robots.txt is the given text.
-function site(
-  url: string,
-  response: Parameters<Parameters<HttpServer['start']>[0]>[1],
-  robots: string,
-) {
+function site(url: string, response: ServerResponse, robots: string) {
   if (url === '/robots.txt')
     response.writeHead(200, { 'content-type': 'text/plain' }).end(robots);
   else if (url === '/feed.xml')

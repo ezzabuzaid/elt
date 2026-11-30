@@ -152,7 +152,7 @@ For native Markdown, `markdown` is the body of the publisher. It can hold naviga
 | Marked 18.1.1                    | Native Markdown parsing, including GFM tables and fenced code                      |
 | gray-matter 4.0.3, YAML 2.9.0    | Front-matter splitting and YAML 1.2 metadata without date coercion                 |
 | Feedscout 2.2.1                  | Advertised alternate representations in HTTP Link headers and HTML                 |
-| `@zukhruf/testing/http`          | Disposable real HTTP fixtures for public black-box tests                           |
+| `@zukhruf/net/http`              | Disposable real HTTP fixtures for public black-box tests                           |
 
 ## Documentation
 

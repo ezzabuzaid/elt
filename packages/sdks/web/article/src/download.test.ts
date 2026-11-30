@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
-import { HttpServer } from '@zukhruf/testing/http';
+import { TcpEndpoint } from '@zukhruf/net';
+import { HttpServer } from '@zukhruf/net/http';
 import got from 'got';
 
 import {
@@ -24,7 +25,7 @@ test('downloads defer real extraction and fingerprint revalidated bytes, redirec
       return super.extract(page, signal);
     }
   }
-  await using upstream = await new HttpServer().start((request, response) => {
+  await using upstream = await new HttpServer((request, response) => {
     if (request.url === '/') {
       response.writeHead(302, { location: target }).end();
       return;
@@ -41,7 +42,7 @@ test('downloads defer real extraction and fingerprint revalidated bytes, redirec
     response.end(
       `<article><p>Published report revision ${revision} contains the complete observations.</p></article>`,
     );
-  });
+  }).serve(new TcpEndpoint());
   const http = got.extend({
     cache: new Map(),
     headers: { 'cache-control': 'no-cache' },
@@ -94,7 +95,7 @@ test('native Markdown is fingerprinted with its HTML companion, which read() req
   let markdown = 1;
   let html = 1;
   let companion = true;
-  await using upstream = await new HttpServer().start((request, response) => {
+  await using upstream = await new HttpServer((request, response) => {
     if (request.headers.accept?.startsWith('text/markdown')) {
       requests.push('markdown');
       response
@@ -110,7 +111,7 @@ test('native Markdown is fingerprinted with its HTML companion, which read() req
           );
       else response.writeHead(404).end();
     }
-  });
+  }).serve(new TcpEndpoint());
   const reader = new WebArticle(
     [new MarkdownExtraction(), new HTMLExtraction()],
     got,
@@ -154,7 +155,7 @@ test('an HTML page is fingerprinted with its advertised Markdown alternate, whic
   let alternate: 'none' | 'available' | 'missing' = 'none';
   let markdown = 1;
   let html = 1;
-  await using upstream = await new HttpServer().start((request, response) => {
+  await using upstream = await new HttpServer((request, response) => {
     requests.push(request.url ?? '');
     if (request.url === '/article.md') {
       if (alternate === 'missing') response.writeHead(404).end();
@@ -172,7 +173,7 @@ test('an HTML page is fingerprinted with its advertised Markdown alternate, whic
         .writeHead(200, { 'content-type': 'text/html' })
         .end(`<article><p>HTML revision ${html}.</p></article>`);
     }
-  });
+  }).serve(new TcpEndpoint());
   const reader = new WebArticle(
     [new MarkdownExtraction(), new HTMLExtraction()],
     got,
@@ -219,11 +220,11 @@ test('deferred extraction retains attributed failures and cancellation', async (
       throw reason;
     }
   }
-  await using upstream = await new HttpServer().start((_request, response) => {
+  await using upstream = await new HttpServer((_request, response) => {
     response
       .writeHead(200, { 'content-type': 'text/html' })
       .end('<article><p>Readable report.</p></article>');
-  });
+  }).serve(new TcpEndpoint());
   const controller = new AbortController();
   const download = await new WebArticle([new FailingHTML()], got).download(
     upstream.origin,
@@ -241,7 +242,7 @@ test('deferred extraction retains attributed failures and cancellation', async (
 
 test('an unchanged rejected Markdown response cannot hide an edited HTML fallback', async (t) => {
   let revision = 1;
-  await using upstream = await new HttpServer().start((request, response) => {
+  await using upstream = await new HttpServer((request, response) => {
     if (request.headers.accept?.startsWith('text/markdown')) {
       response.writeHead(200, { 'content-type': 'text/markdown' }).end('');
     } else {
@@ -249,7 +250,7 @@ test('an unchanged rejected Markdown response cannot hide an edited HTML fallbac
         .writeHead(200, { 'content-type': 'text/html' })
         .end(`<article><p>Fallback report revision ${revision}.</p></article>`);
     }
-  });
+  }).serve(new TcpEndpoint());
   const reader = new WebArticle(
     [new MarkdownExtraction(), new HTMLExtraction()],
     got,

@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import type { IncomingMessage, ServerResponse } from 'node:http';
+import type { SocketAddress } from 'node:net';
 import { join } from 'node:path';
 import type { DatabaseSync } from 'node:sqlite';
 import { test } from 'node:test';
@@ -13,9 +14,10 @@ import {
   type PartitionContext,
 } from '@zukhruf/checkpoint';
 import { TemporaryFiles } from '@zukhruf/fs';
+import { TcpEndpoint } from '@zukhruf/net';
+import { HttpServer, type HttpServing } from '@zukhruf/net/http';
 import { open } from '@zukhruf/sqlite-open';
 import { waitFor } from '@zukhruf/testing/async';
-import { HttpServer } from '@zukhruf/testing/http';
 import { Sqlite } from '@zukhruf/testing/sqlite';
 import type { Response } from 'got';
 import { z } from 'zod';
@@ -209,7 +211,9 @@ async function pipeline(source: WebSource, path: string, routesFirst: boolean) {
 
 test('the routes stream stores each URL a listing named, so a walk from the home page that a list links reaches the program page that its menu and its robots.txt sitemap name', async () => {
   await using cache = await new TemporaryFiles().directory('web-cache-');
-  await using site = await new HttpServer().start(
+  // The handler reads this serving's origin, so TypeScript cannot infer the
+  // type of serve's generic call from its own initializer (TS7022).
+  await using site: HttpServing<SocketAddress> = await new HttpServer(
     website(() => ({
       '/': '<nav><a href="/startups">Startups</a><a href="/pricing">Pricing</a></nav>',
       '/startups': '<p>Credits.</p>',
@@ -222,12 +226,12 @@ test('the routes stream stores each URL a listing named, so a walk from the home
         body: `<urlset><url><loc>${site.origin}/startups</loc></url></urlset>`,
       },
     })),
-  );
-  await using list = await new HttpServer().start(
+  ).serve(new TcpEndpoint());
+  await using list = await new HttpServer(
     website(() => ({
       '/programs': `<main><a href="${site.origin}/">Vercel for Startups</a></main>`,
     })),
-  );
+  ).serve(new TcpEndpoint());
   await using database = await new Sqlite().database();
   const input = `${list.origin}/programs`;
   const ingestion = await pipeline(
@@ -268,7 +272,7 @@ test('the routes stream stores each URL a listing named, so a walk from the home
 test('while the crawl of an input goes on, the routes of each checkpoint reach their table and a view over the pages appears', async (t) => {
   await using cache = await new TemporaryFiles().directory('web-cache-');
   const rest = new Latch();
-  await using site = await new HttpServer().start(async (request, response) => {
+  await using site = await new HttpServer(async (request, response) => {
     // The program page answers only once the test saw what loaded before it.
     if (request.url === '/startups') await rest.wait();
     website(() => ({
@@ -276,12 +280,12 @@ test('while the crawl of an input goes on, the routes of each checkpoint reach t
       '/startups': '<p>Credits.</p>',
       '/robots.txt': { type: 'text/plain', body: '' },
     }))(request, response);
-  });
-  await using list = await new HttpServer().start(
+  }).serve(new TcpEndpoint());
+  await using list = await new HttpServer(
     website(() => ({
       '/programs': `<main><a href="${site.origin}/">Vercel</a></main>`,
     })),
-  );
+  ).serve(new TcpEndpoint());
   await using database = await new Sqlite().database();
   const input = `${list.origin}/programs`;
   const source = new WebSource({
@@ -363,7 +367,7 @@ test('an input whose crawl the expansion budget holds is reported incomplete, an
   // A home page that a list links, on a website whose robots.txt names more
   // sitemaps than one run reads of a site that the crawl expands one step.
   const children = 12;
-  await using site = await new HttpServer().start(
+  await using site: HttpServing<SocketAddress> = await new HttpServer(
     website(() => ({
       '/': '<p>A large company.</p>',
       '/robots.txt': {
@@ -384,12 +388,12 @@ test('an input whose crawl the expansion budget holds is reported incomplete, an
         ]),
       ),
     })),
-  );
-  await using list = await new HttpServer().start(
+  ).serve(new TcpEndpoint());
+  await using list = await new HttpServer(
     website(() => ({
       '/programs': `<main><a href="${site.origin}/">Company</a></main>`,
     })),
-  );
+  ).serve(new TcpEndpoint());
   await using database = await new Sqlite().database();
   const input = `${list.origin}/programs`;
   const ingestion = await pipeline(
@@ -433,18 +437,18 @@ test('an input whose crawl the expansion budget holds is reported incomplete, an
 
 test('a list that links the program page and the home page keeps both routes to the program page, in the same run when the routes copy comes first', async () => {
   await using cache = await new TemporaryFiles().directory('web-cache-');
-  await using site = await new HttpServer().start(
+  await using site = await new HttpServer(
     website(() => ({
       '/': '<nav><a href="/startups">Startups</a></nav>',
       '/startups': '<p>Credits.</p>',
       '/robots.txt': { type: 'text/plain', body: '' },
     })),
-  );
-  await using list = await new HttpServer().start(
+  ).serve(new TcpEndpoint());
+  await using list = await new HttpServer(
     website(() => ({
       '/programs': `<main><a href="${site.origin}/">Vercel</a><a href="${site.origin}/startups">Vercel for Startups</a></main>`,
     })),
-  );
+  ).serve(new TcpEndpoint());
   await using database = await new Sqlite().database();
   const input = `${list.origin}/programs`;
   const ingestion = await pipeline(
@@ -472,17 +476,17 @@ test('a list that links the program page and the home page keeps both routes to 
 
 test('a list that links one program page twice keeps a route for each link, with its own text, as a page does not keep its links unique', async () => {
   await using cache = await new TemporaryFiles().directory('web-cache-');
-  await using site = await new HttpServer().start(
+  await using site = await new HttpServer(
     website(() => ({
       '/startups': '<p>Credits.</p>',
       '/robots.txt': { type: 'text/plain', body: '' },
     })),
-  );
-  await using list = await new HttpServer().start(
+  ).serve(new TcpEndpoint());
+  await using list = await new HttpServer(
     website(() => ({
       '/programs': `<main><a href="${site.origin}/startups">Vercel for Startups</a><a href="${site.origin}/startups">Apply</a></main>`,
     })),
-  );
+  ).serve(new TcpEndpoint());
   await using database = await new Sqlite().database();
   const input = `${list.origin}/programs`;
   const ingestion = await pipeline(
@@ -511,19 +515,19 @@ test('a list that links one program page twice keeps a route for each link, with
 test('a list read again replaces its routes, and a listing that the run does not read keeps its rows', async () => {
   await using cache = await new TemporaryFiles().directory('web-cache-');
   let programPages = ['/startups', '/startup-credits'];
-  await using site = await new HttpServer().start(
+  await using site = await new HttpServer(
     website(() => ({
       '/': '<nav><a href="/startups">Startups</a></nav>',
       '/startups': '<p>Credits.</p>',
       '/startup-credits': '<p>More credits.</p>',
       '/robots.txt': { type: 'text/plain', body: '' },
     })),
-  );
-  await using list = await new HttpServer().start(
+  ).serve(new TcpEndpoint());
+  await using list = await new HttpServer(
     website(() => ({
       '/programs': `<main><a href="${site.origin}/">Vercel</a>${programPages.map((path) => `<a href="${site.origin}${path}">${path}</a>`).join('')}</main>`,
     })),
-  );
+  ).serve(new TcpEndpoint());
   await using database = await new Sqlite().database();
   const input = `${list.origin}/programs`;
   // The list is read in every crawl; the pages of the website are due again
@@ -609,18 +613,18 @@ async function read(
 
 test('a run that stops after the web stream commits its crawl and before the routes stream commits gives those routes in the next run', async () => {
   await using cache = await new TemporaryFiles().directory('web-cache-');
-  await using site = await new HttpServer().start(
+  await using site = await new HttpServer(
     website(() => ({
       '/': '<nav><a href="/startups">Startups</a></nav>',
       '/startups': '<p>Credits.</p>',
       '/robots.txt': { type: 'text/plain', body: '' },
     })),
-  );
-  await using list = await new HttpServer().start(
+  ).serve(new TcpEndpoint());
+  await using list = await new HttpServer(
     website(() => ({
       '/programs': `<main><a href="${site.origin}/">Vercel</a></main>`,
     })),
-  );
+  ).serve(new TcpEndpoint());
   // The home page is due again only the next day, so the next run reads
   // only the list, and the routes of the home page come from the state.
   const options = {
@@ -646,17 +650,17 @@ test('a run that stops after the web stream commits its crawl and before the rou
 
 test('the state of the web stream drops the routes that the routes stream committed, also when each run is a new process', async () => {
   await using cache = await new TemporaryFiles().directory('web-cache-');
-  await using site = await new HttpServer().start(
+  await using site = await new HttpServer(
     website(() => ({
       '/startups': '<p>Credits.</p>',
       '/robots.txt': { type: 'text/plain', body: '' },
     })),
-  );
-  await using list = await new HttpServer().start(
+  ).serve(new TcpEndpoint());
+  await using list = await new HttpServer(
     website(() => ({
       '/programs': `<main><a href="${site.origin}/startups">Startups</a></main>`,
     })),
-  );
+  ).serve(new TcpEndpoint());
   const options = {
     cachePath: join(cache.path, 'web-http.sqlite'),
     userAgent: 'elt-test/1.0',
@@ -691,7 +695,7 @@ test('the state of the web stream drops the routes that the routes stream commit
 
 test('a web stream whose state starts over numbers its routes after those the routes stream committed, so a run that stops before they are committed loses none', async () => {
   await using cache = await new TemporaryFiles().directory('web-cache-');
-  await using site = await new HttpServer().start(
+  await using site = await new HttpServer(
     website(() => ({
       '/': '<nav><a href="/startups">Startups</a></nav>',
       '/other': '<nav><a href="/startup-credits">Credits</a></nav>',
@@ -699,13 +703,13 @@ test('a web stream whose state starts over numbers its routes after those the ro
       '/startup-credits': '<p>More credits.</p>',
       '/robots.txt': { type: 'text/plain', body: '' },
     })),
-  );
+  ).serve(new TcpEndpoint());
   let home = '/';
-  await using list = await new HttpServer().start(
+  await using list = await new HttpServer(
     website(() => ({
       '/programs': `<main><a href="${site.origin}${home}">Company</a></main>`,
     })),
-  );
+  ).serve(new TcpEndpoint());
   const options = {
     cachePath: join(cache.path, 'web-http.sqlite'),
     userAgent: 'elt-test/1.0',
@@ -737,7 +741,7 @@ test('a web stream whose state starts over numbers its routes after those the ro
 test('a page that LinkReader does not admit in a later run keeps the routes of its earlier read', async () => {
   await using cache = await new TemporaryFiles().directory('web-cache-');
   let links = '<a href="/listed">Listed</a>';
-  await using site = await new HttpServer().start(
+  await using site = await new HttpServer(
     website(() => ({
       '/': links,
       '/first': '<p>First.</p>',
@@ -745,7 +749,7 @@ test('a page that LinkReader does not admit in a later run keeps the routes of i
       '/deep': '<p>Deep.</p>',
       '/robots.txt': { type: 'text/plain', body: '' },
     })),
-  );
+  ).serve(new TcpEndpoint());
   await using database = await new Sqlite().database();
   const input = `${site.origin}/`;
   // One admitted page for each crawl, and every page every crawl.
@@ -785,7 +789,7 @@ test('a page that LinkReader does not admit in a later run keeps the routes of i
 
 test('a failure that the source reports says whether it is a page, so a host can leave out a broken sitemap', async () => {
   await using cache = await new TemporaryFiles().directory('web-cache-');
-  await using site = await new HttpServer().start((request, response) => {
+  await using site = await new HttpServer((request, response) => {
     if (request.url === '/robots.txt')
       response
         .writeHead(200, { 'content-type': 'text/plain' })
@@ -795,12 +799,12 @@ test('a failure that the source reports says whether it is a page, so a host can
         .writeHead(200, { 'content-type': 'text/html' })
         .end('<p>Home.</p>');
     else response.writeHead(500).end();
-  });
-  await using list = await new HttpServer().start(
+  }).serve(new TcpEndpoint());
+  await using list = await new HttpServer(
     website(() => ({
       '/programs': `<main><a href="${site.origin}/">Company</a><a href="${site.origin}/startups">Startups</a></main>`,
     })),
-  );
+  ).serve(new TcpEndpoint());
   await using database = await new Sqlite().database();
   const ingestion = await pipeline(
     new WebSource({
@@ -862,18 +866,18 @@ function routes(connection: DatabaseSync) {
 
 test('an input whose crawl reaches its end with a page that failed is reported complete, as the failed page is due again later', async () => {
   await using cache = await new TemporaryFiles().directory('web-cache-');
-  await using site = await new HttpServer().start(
+  await using site = await new HttpServer(
     website(() => ({
       '/': '<p>A company.</p>',
       '/gone': { status: 500 },
     })),
-  );
+  ).serve(new TcpEndpoint());
   // The list also links a page that fails after Got's retries.
-  await using list = await new HttpServer().start(
+  await using list = await new HttpServer(
     website(() => ({
       '/programs': `<main><a href="${site.origin}/">Company</a><a href="${site.origin}/gone">Gone</a></main>`,
     })),
-  );
+  ).serve(new TcpEndpoint());
   await using database = await new Sqlite().database();
   const input = `${list.origin}/programs`;
   const ingestion = await pipeline(

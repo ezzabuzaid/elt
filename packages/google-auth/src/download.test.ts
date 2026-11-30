@@ -6,7 +6,8 @@ import { join } from 'node:path';
 import { test } from 'node:test';
 
 import { TemporaryFiles } from '@zukhruf/fs';
-import { type HttpHandler, HttpServer } from '@zukhruf/testing/http';
+import { TcpEndpoint } from '@zukhruf/net';
+import { type HttpHandler, HttpServer } from '@zukhruf/net/http';
 import { OAuth2Client } from 'google-auth-library';
 
 import { download, messageOf, reasonsOf, statusOf } from './index.ts';
@@ -55,7 +56,9 @@ function clients(): OAuth2Client[] {
 
 test('the file on disk holds the bytes that Google served', async () => {
   const bytes = randomBytes(3 * 2 ** 20);
-  await using google = await new HttpServer().start(serves(bytes));
+  await using google = await new HttpServer(serves(bytes)).serve(
+    new TcpEndpoint(),
+  );
   await using scratch = await new TemporaryFiles().directory('download-');
 
   const [requester] = clients();
@@ -69,10 +72,10 @@ test('the file on disk holds the bytes that Google served', async () => {
 
 test('the request carries the headers of the caller', async () => {
   const seen: (string | string[] | undefined)[] = [];
-  await using google = await new HttpServer().start((request, response) => {
+  await using google = await new HttpServer((request, response) => {
     seen.push(request.headers['x-goog-drive-resource-keys']);
     response.end('bytes');
-  });
+  }).serve(new TcpEndpoint());
   await using scratch = await new TemporaryFiles().directory('download-');
   const [requester] = clients();
   assert.ok(requester);
@@ -90,7 +93,7 @@ test('the request carries the headers of the caller', async () => {
 });
 
 test('a refusal rejects with the status, reasons and message of Google, and writes no file', async () => {
-  await using google = await new HttpServer().start(refuses);
+  await using google = await new HttpServer(refuses).serve(new TcpEndpoint());
   await using scratch = await new TemporaryFiles().directory('download-');
 
   for (const [index, requester] of clients().entries()) {
@@ -111,10 +114,10 @@ test('a refusal rejects with the status, reasons and message of Google, and writ
 });
 
 test('a refusal whose body is not the JSON of Google keeps its text as the message', async () => {
-  await using google = await new HttpServer().start((_request, response) => {
+  await using google = await new HttpServer((_request, response) => {
     response.writeHead(503, { 'content-type': 'text/plain' });
     response.end('upstream connect error');
-  });
+  }).serve(new TcpEndpoint());
   await using scratch = await new TemporaryFiles().directory('download-');
   const [requester] = clients();
   assert.ok(requester);
@@ -137,11 +140,11 @@ test('a refusal whose body is not the JSON of Google keeps its text as the messa
 test('an abort stops a download whose body has not ended', async () => {
   const controller = new AbortController();
   // The body never ends: only the caller stops it, from a later macrotask.
-  await using google = await new HttpServer().start((_request, response) => {
+  await using google = await new HttpServer((_request, response) => {
     response.writeHead(200, { 'content-type': 'application/octet-stream' });
     response.write(Buffer.alloc(65_536));
     setTimeout(() => controller.abort(), 50);
-  });
+  }).serve(new TcpEndpoint());
   await using scratch = await new TemporaryFiles().directory('download-');
   const [requester] = clients();
   assert.ok(requester);

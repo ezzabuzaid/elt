@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
-import { test } from 'node:test';
 
-import { HttpServer } from '@zukhruf/testing/http';
+import { TcpEndpoint } from '@zukhruf/net';
+import { HttpServer } from '@zukhruf/net/http';
+import { test } from '@zukhruf/parameterized-test';
 import got, { HTTPError } from 'got';
 import { JSDOM } from 'jsdom';
 
@@ -13,7 +14,7 @@ import {
 } from './index.ts';
 
 test('the configured extraction order requests native Markdown before HTML and keeps HTML-only readers working', async (t) => {
-  await using upstream = await new HttpServer().start((request, response) => {
+  await using upstream = await new HttpServer((request, response) => {
     if (request.headers.accept?.startsWith('text/markdown')) {
       response.setHeader('content-type', 'text/markdown; charset=utf-8');
       response.end('# Native version\n\nPublisher-provided content.');
@@ -23,7 +24,7 @@ test('the configured extraction order requests native Markdown before HTML and k
         '<html><head><title>HTML version</title></head><body><article><p>HTML fallback content.</p></article></body></html>',
       );
     }
-  });
+  }).serve(new TcpEndpoint());
   const native = await new WebArticle(
     [new MarkdownExtraction(), new HTMLExtraction()],
     got,
@@ -43,7 +44,7 @@ test('the configured extraction order requests native Markdown before HTML and k
 test('native Markdown with a stylesheet jsdom cannot parse writes nothing to the console', async (t) => {
   // Markdown may carry raw HTML; a stray closing brace in its style element
   // is "Could not parse CSS stylesheet" to jsdom.
-  await using upstream = await new HttpServer().start((request, response) => {
+  await using upstream = await new HttpServer((request, response) => {
     if (request.headers.accept?.startsWith('text/markdown')) {
       response.setHeader('content-type', 'text/markdown; charset=utf-8');
       response.end(
@@ -55,7 +56,7 @@ test('native Markdown with a stylesheet jsdom cannot parse writes nothing to the
         '<html><head><title>Startups</title></head><body><article><p>Get up to $100,000 in credits for your first year.</p></article></body></html>',
       );
     }
-  });
+  }).serve(new TcpEndpoint());
   const errors = t.mock.method(console, 'error', () => {});
 
   const article = await new WebArticle(
@@ -73,10 +74,10 @@ test('native Markdown with a stylesheet jsdom cannot parse writes nothing to the
 test('native Markdown retains its source, tables, linked prose and code while producing safe HTML', async (t) => {
   const markdown =
     '# Café report\n\nRead the [results](/results).\n\n| Item | Count |\n| --- | --- |\n| Tea | 2 |\n\n```js\n  a < b;\n```\n\n<script>alert(1)</script>\n';
-  await using upstream = await new HttpServer().start((_request, response) => {
+  await using upstream = await new HttpServer((_request, response) => {
     response.setHeader('content-type', 'text/markdown; charset=utf-8');
     response.end(markdown);
-  });
+  }).serve(new TcpEndpoint());
   const article = await new WebArticle(
     [new MarkdownExtraction(), new HTMLExtraction()],
     got,
@@ -103,7 +104,7 @@ test('native Markdown retains its source, tables, linked prose and code while pr
 });
 
 test('native front matter supplies metadata without becoming article prose or coercing publication dates', async (t) => {
-  await using upstream = await new HttpServer().start((_request, response) => {
+  await using upstream = await new HttpServer((_request, response) => {
     response.setHeader('content-type', 'text/markdown; charset=iso-8859-1');
     response.end(
       Buffer.from(
@@ -111,7 +112,7 @@ test('native front matter supplies metadata without becoming article prose or co
         'latin1',
       ),
     );
-  });
+  }).serve(new TcpEndpoint());
   const article = await new WebArticle(
     [new MarkdownExtraction(), new HTMLExtraction()],
     got,
@@ -128,34 +129,35 @@ test('native front matter supplies metadata without becoming article prose or co
   );
 });
 
-test('advertised Markdown alternatives outrank HTML through HTTP Link and HTML link declarations', async (t) => {
-  for (const viaHeader of [true, false]) {
-    for (const contentType of [
-      'text/markdown; charset=utf-8',
-      'text/plain; charset=utf-8',
-    ]) {
-      await using upstream = await new HttpServer().start(
-        (request, response) => {
-          if (request.url === '/start') {
-            response.writeHead(302, { location: '/posts/story' }).end();
-          } else if (request.url === '/posts/story') {
-            response.setHeader('content-type', 'text/html');
-            if (viaHeader)
-              response.setHeader(
-                'link',
-                '<../native/story.md>; rel="alternate"; type="text/markdown; charset=utf-8"',
-              );
-            response.end(
-              `<html><head><title>HTML fallback</title>${viaHeader ? '' : '<base href="/native/"><link rel="alternate" type="text/markdown" href="story.md">'}</head><body><article><p>The fallback article remains available.</p></article></body></html>`,
+void test.each(
+  [
+    { viaHeader: true, contentType: 'text/markdown; charset=utf-8' },
+    { viaHeader: true, contentType: 'text/plain; charset=utf-8' },
+    { viaHeader: false, contentType: 'text/markdown; charset=utf-8' },
+    { viaHeader: false, contentType: 'text/plain; charset=utf-8' },
+  ],
+  ({ viaHeader, contentType }) =>
+    test(`advertised Markdown alternatives outrank HTML through HTTP Link and HTML link declarations: ${viaHeader ? 'HTTP Link header' : 'HTML link'}, ${contentType}`, async (t) => {
+      await using upstream = await new HttpServer((request, response) => {
+        if (request.url === '/start') {
+          response.writeHead(302, { location: '/posts/story' }).end();
+        } else if (request.url === '/posts/story') {
+          response.setHeader('content-type', 'text/html');
+          if (viaHeader)
+            response.setHeader(
+              'link',
+              '<../native/story.md>; rel="alternate"; type="text/markdown; charset=utf-8"',
             );
-          } else if (request.url === '/native/story.md') {
-            response.setHeader('content-type', contentType);
-            response.end(
-              '# Native alternative\n\nThe publisher-selected representation.',
-            );
-          } else response.writeHead(404).end();
-        },
-      );
+          response.end(
+            `<html><head><title>HTML fallback</title>${viaHeader ? '' : '<base href="/native/"><link rel="alternate" type="text/markdown" href="story.md">'}</head><body><article><p>The fallback article remains available.</p></article></body></html>`,
+          );
+        } else if (request.url === '/native/story.md') {
+          response.setHeader('content-type', contentType);
+          response.end(
+            '# Native alternative\n\nThe publisher-selected representation.',
+          );
+        } else response.writeHead(404).end();
+      }).serve(new TcpEndpoint());
       const article = await new WebArticle(
         [new MarkdownExtraction(), new HTMLExtraction()],
         got,
@@ -166,13 +168,12 @@ test('advertised Markdown alternatives outrank HTML through HTTP Link and HTML l
         article?.markdown,
         '# Native alternative\n\nThe publisher-selected representation.',
       );
-    }
-  }
-});
+    }),
+);
 
-test('unavailable, malformed and misleading Markdown alternatives preserve the original HTML article', async (t) => {
-  for (const alternative of ['missing', 'empty', 'invalid', 'html']) {
-    await using upstream = await new HttpServer().start((request, response) => {
+void test.each(['missing', 'empty', 'invalid', 'html'], (alternative) =>
+  test(`unavailable, malformed and misleading Markdown alternatives preserve the original HTML article: ${alternative}`, async (t) => {
+    await using upstream = await new HttpServer((request, response) => {
       if (request.url === '/story') {
         response.setHeader('content-type', 'text/html');
         response.setHeader(
@@ -191,7 +192,7 @@ test('unavailable, malformed and misleading Markdown alternatives preserve the o
         response
           .writeHead(200, { 'content-type': 'text/markdown' })
           .end(alternative === 'empty' ? '' : '---\ntitle: [broken\n---\nBody');
-    });
+    }).serve(new TcpEndpoint());
     const article = await new WebArticle(
       [new MarkdownExtraction(), new HTMLExtraction()],
       got,
@@ -199,12 +200,12 @@ test('unavailable, malformed and misleading Markdown alternatives preserve the o
     assert.equal(article?.title, 'Original article');
     assert.equal(article?.url, `${upstream.origin}/story`);
     assert.match(article?.textContent ?? '', /complete fallback article/);
-  }
-});
+  }),
+);
 
-test('negotiated Markdown rejection or unreadable content retries the same page as HTML', async (t) => {
-  for (const mode of ['406', 'empty', 'invalid']) {
-    await using upstream = await new HttpServer().start((request, response) => {
+void test.each(['406', 'empty', 'invalid'], (mode) =>
+  test(`negotiated Markdown rejection or unreadable content retries the same page as HTML: ${mode}`, async (t) => {
+    await using upstream = await new HttpServer((request, response) => {
       if (request.headers.accept?.startsWith('text/markdown')) {
         if (mode === '406') response.writeHead(406).end();
         else
@@ -217,20 +218,20 @@ test('negotiated Markdown rejection or unreadable content retries the same page 
           .end(
             '<html><head><title>Readable fallback</title></head><body><article><p>The page remains readable as HTML.</p></article></body></html>',
           );
-    });
+    }).serve(new TcpEndpoint());
     const article = await new WebArticle(
       [new MarkdownExtraction(), new HTMLExtraction()],
       got,
     ).fetch(upstream.origin, t.signal);
     assert.equal(article?.title, 'Readable fallback');
     assert.match(article?.textContent ?? '', /remains readable as HTML/);
-  }
-});
+  }),
+);
 
 test('a Markdown request that a site redirects to an HTML app shell, saying Vary: Accept, gives the page a browser gets under its own URL', async (t) => {
   // linear.app on 2026-10-30, trimmed: a Markdown request is sent to
   // /index.md, which answers every request with the app's loading shell.
-  await using upstream = await new HttpServer().start((request, response) => {
+  await using upstream = await new HttpServer((request, response) => {
     if (
       request.url === '/' &&
       request.headers.accept?.startsWith('text/markdown')
@@ -252,7 +253,7 @@ test('a Markdown request that a site redirects to an HTML app shell, saying Vary
           '<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Linear</title></head><body><div id="root"></div><div id="loading"><div id="loading-content">Loading…</div></div></body></html>',
         );
     else response.writeHead(404).end();
-  });
+  }).serve(new TcpEndpoint());
 
   const article = await new WebArticle(
     [new MarkdownExtraction(), new HTMLExtraction()],
@@ -270,7 +271,7 @@ test('a Markdown request that a site redirects to an HTML app shell, saying Vary
 test('a Markdown request that a site redirects to an HTML app shell, saying Vary: *, gives the page a browser gets', async (t) => {
   // No redirect in the startup-credits crawl of 2026-10-30 sent Vary: *; it says that anything in the
   // request, the Accept header too, can have chosen the answer (RFC 9110, section 12.5.5).
-  await using upstream = await new HttpServer().start((request, response) => {
+  await using upstream = await new HttpServer((request, response) => {
     if (
       request.url === '/startups' &&
       request.headers.accept?.startsWith('text/markdown')
@@ -289,7 +290,7 @@ test('a Markdown request that a site redirects to an HTML app shell, saying Vary
           '<html><head><title>App</title></head><body><div id="loading">Loading…</div></body></html>',
         );
     else response.writeHead(404).end();
-  });
+  }).serve(new TcpEndpoint());
 
   const article = await new WebArticle(
     [new MarkdownExtraction(), new HTMLExtraction()],
@@ -303,7 +304,7 @@ test('a Markdown request that a site redirects to an HTML app shell, saying Vary
 test('a redirect that Vary says Accept chose but that sends a browser to the same page asks the page once more as a browser, and no more', async (t) => {
   // www.notion.so/startups on 2026-10-30: a move to another address that varies on Accept.
   const requests: string[] = [];
-  await using upstream = await new HttpServer().start((request, response) => {
+  await using upstream = await new HttpServer((request, response) => {
     requests.push(
       `${request.url} ${request.headers.accept?.startsWith('text/markdown') ? 'markdown' : 'html'}`,
     );
@@ -320,7 +321,7 @@ test('a redirect that Vary says Accept chose but that sends a browser to the sam
         .end(
           '<html><head><title>Notion for Startups</title></head><body><article><p>Startups get Notion with credits for their whole team.</p></article></body></html>',
         );
-  });
+  }).serve(new TcpEndpoint());
 
   const article = await new WebArticle(
     [new MarkdownExtraction(), new HTMLExtraction()],
@@ -340,7 +341,7 @@ test('a redirect that Vary says Accept chose but that sends a browser to the sam
 test('a page asked again as a browser after a failed Markdown redirect still prefers the Markdown it advertises', async (t) => {
   // No site seen on 2026-10-30 does both: this one stands for a site whose
   // Accept redirect fails while the Markdown that its page advertises works.
-  await using upstream = await new HttpServer().start((request, response) => {
+  await using upstream = await new HttpServer((request, response) => {
     if (
       request.url === '/guide' &&
       request.headers.accept?.startsWith('text/markdown')
@@ -366,7 +367,7 @@ test('a page asked again as a browser after a failed Markdown redirect still pre
         .writeHead(200, { 'content-type': 'text/markdown; charset=utf-8' })
         .end('# Native guide\n\nThe publisher-selected representation.');
     else response.writeHead(404).end();
-  });
+  }).serve(new TcpEndpoint());
 
   const article = await new WebArticle(
     [new MarkdownExtraction(), new HTMLExtraction()],
@@ -383,7 +384,7 @@ test('a page asked again as a browser after a failed Markdown redirect still pre
 test('a Markdown request that Accept redirects to Markdown is read as Markdown without asking the page as a browser', async (t) => {
   // linear.app/docs/mcp on 2026-10-30, trimmed.
   const requests: string[] = [];
-  await using upstream = await new HttpServer().start((request, response) => {
+  await using upstream = await new HttpServer((request, response) => {
     const markdown = request.headers.accept?.startsWith('text/markdown');
     requests.push(`${request.url} ${markdown ? 'markdown' : 'html'}`);
     if (request.url === '/docs/mcp' && markdown)
@@ -406,7 +407,7 @@ test('a Markdown request that Accept redirects to Markdown is read as Markdown w
           '# MCP server\n\nConnect to the Linear MCP server at https://mcp.linear.app/mcp to read and change issues, projects, and documents.',
         );
     else response.writeHead(404).end();
-  });
+  }).serve(new TcpEndpoint());
 
   const article = await new WebArticle(
     [new MarkdownExtraction(), new HTMLExtraction()],
@@ -424,7 +425,7 @@ test('a redirect whose Vary names only other headers is not asked again', async 
   // www.zendesk.com/startups/ and www.cloudflare.com/forstartups/ on 2026-10-30 vary on
   // accept-encoding; other sites vary on Accept-Language.
   const requests: string[] = [];
-  await using upstream = await new HttpServer().start((request, response) => {
+  await using upstream = await new HttpServer((request, response) => {
     requests.push(request.url ?? '');
     if (request.url === '/startups/')
       response
@@ -439,7 +440,7 @@ test('a redirect whose Vary names only other headers is not asked again', async 
         .end(
           '<html><head><title>Zendesk for Startups</title></head><body><article><p>Eligible startups get Zendesk free for six months.</p></article></body></html>',
         );
-  });
+  }).serve(new TcpEndpoint());
 
   const article = await new WebArticle(
     [new MarkdownExtraction(), new HTMLExtraction()],
@@ -451,7 +452,7 @@ test('a redirect whose Vary names only other headers is not asked again', async 
 });
 
 test('a page whose browser request fails after a failed Markdown redirect fails with its own URL instead of giving the shell', async (t) => {
-  await using upstream = await new HttpServer().start((request, response) => {
+  await using upstream = await new HttpServer((request, response) => {
     if (
       request.url === '/' &&
       request.headers.accept?.startsWith('text/markdown')
@@ -464,7 +465,7 @@ test('a page whose browser request fails after a failed Markdown redirect fails 
           '<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Linear</title></head><body><div id="root"></div><div id="loading"><div id="loading-content">Loading…</div></div></body></html>',
         );
     else response.writeHead(503).end();
-  });
+  }).serve(new TcpEndpoint());
 
   await assert.rejects(
     new WebArticle(
@@ -482,10 +483,10 @@ test('a page whose browser request fails after a failed Markdown redirect fails 
 });
 
 test('Markdown files served as plain text retain short linked posts', async (t) => {
-  await using upstream = await new HttpServer().start((_request, response) => {
+  await using upstream = await new HttpServer((_request, response) => {
     response.setHeader('content-type', 'text/plain; charset=utf-8');
     response.end('[A useful reference](/reference).');
-  });
+  }).serve(new TcpEndpoint());
   const article = await new WebArticle(
     [new MarkdownExtraction(), new HTMLExtraction()],
     got,
@@ -498,7 +499,7 @@ test('cancellation during an alternate download preserves the reason and does no
   const started = Promise.withResolvers<void>();
   const controller = new AbortController();
   const reason = new Error('Stop the alternate download');
-  await using upstream = await new HttpServer().start((request, response) => {
+  await using upstream = await new HttpServer((request, response) => {
     if (request.url === '/story') {
       response
         .writeHead(200, {
@@ -511,7 +512,7 @@ test('cancellation during an alternate download preserves the reason and does no
       response.write('# Incomplete response\n');
       started.resolve();
     }
-  });
+  }).serve(new TcpEndpoint());
   const fetching = new WebArticle(
     [new MarkdownExtraction(), new HTMLExtraction()],
     got,
@@ -525,16 +526,14 @@ test('cancellation during an alternate download preserves the reason and does no
   await rejected;
 });
 
-test('executable front matter is rejected instead of evaluated', async (t) => {
-  for (const language of ['js', 'javascript']) {
-    await using upstream = await new HttpServer().start(
-      (_request, response) => {
-        response.setHeader('content-type', 'text/markdown');
-        response.end(
-          `---${language}\n({ title: 'Executed' })\n---\n# Visible article\n\nReadable prose.`,
-        );
-      },
-    );
+void test.each(['js', 'javascript'], (language) =>
+  test(`executable front matter is rejected instead of evaluated: ${language}`, async (t) => {
+    await using upstream = await new HttpServer((_request, response) => {
+      response.setHeader('content-type', 'text/markdown');
+      response.end(
+        `---${language}\n({ title: 'Executed' })\n---\n# Visible article\n\nReadable prose.`,
+      );
+    }).serve(new TcpEndpoint());
     await assert.rejects(
       new WebArticle([new MarkdownExtraction()], got).fetch(
         upstream.origin,
@@ -547,5 +546,5 @@ test('executable front matter is rejected instead of evaluated', async (t) => {
         return true;
       },
     );
-  }
-});
+  }),
+);

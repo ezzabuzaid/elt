@@ -1,8 +1,9 @@
 import assert from 'node:assert/strict';
 import { gzipSync } from 'node:zlib';
 
+import { TcpEndpoint } from '@zukhruf/net';
+import { HttpServer } from '@zukhruf/net/http';
 import { test } from '@zukhruf/parameterized-test';
-import { HttpServer } from '@zukhruf/testing/http';
 import { Msw } from '@zukhruf/testing/msw';
 import got from 'got';
 import { type HttpHandler, HttpResponse, http } from 'msw';
@@ -81,7 +82,7 @@ function pathOf(url: string) {
 const article = '<html><body><p>An article.</p></body></html>';
 
 test('HTML sitemap declarations discover older pages when robots is absent', async (t) => {
-  await using upstream = await new HttpServer().start((request, response) => {
+  await using upstream = await new HttpServer((request, response) => {
     switch (request.url) {
       case '/':
         response.setHeader('content-type', 'text/html');
@@ -112,7 +113,7 @@ test('HTML sitemap declarations discover older pages when robots is absent', asy
       default:
         response.writeHead(404).end();
     }
-  });
+  }).serve(new TcpEndpoint());
   assert.deepEqual(
     (await crawl(listings(), upstream.origin, t.signal))
       .map(location)
@@ -134,7 +135,7 @@ test('HTML sitemap declarations discover older pages when robots is absent', asy
 
 test("a sitemap's xhtml:link language copies of a page are the page's localized versions, resolved, HTTP only and in lower case, and a feed's item has none", async (t) => {
   // A sitemap as Google's localized-versions guide shows one.
-  await using upstream = await new HttpServer().start((request, response) => {
+  await using upstream = await new HttpServer((request, response) => {
     switch (request.url) {
       case '/sitemap.xml':
         response.setHeader('content-type', 'application/xml');
@@ -145,13 +146,13 @@ test("a sitemap's xhtml:link language copies of a page are the page's localized 
       case '/pages.xml':
         response.setHeader('content-type', 'application/xml');
         response.end(`<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9" xmlns:xhtml="http://www.w3.org/1999/xhtml">
-<url><loc>/startups</loc>
-<xhtml:link rel="alternate" hreflang="en" href="/startups"/>
-<xhtml:link rel="alternate" hreflang="de-DE" href="/de/startups"/>
-<xhtml:link rel="alternate" hreflang="x-default" href="https://example.com/startups"/>
-<xhtml:link rel="alternate" hreflang="fr" href="mailto:startups@example.com"/>
-</url>
-</urlset>`);
+  <url><loc>/startups</loc>
+  <xhtml:link rel="alternate" hreflang="en" href="/startups"/>
+  <xhtml:link rel="alternate" hreflang="de-DE" href="/de/startups"/>
+  <xhtml:link rel="alternate" hreflang="x-default" href="https://example.com/startups"/>
+  <xhtml:link rel="alternate" hreflang="fr" href="mailto:startups@example.com"/>
+  </url>
+  </urlset>`);
         break;
       case '/feed.xml':
         response.setHeader('content-type', 'application/rss+xml');
@@ -167,7 +168,7 @@ test("a sitemap's xhtml:link language copies of a page are the page's localized 
       default:
         response.writeHead(404).end();
     }
-  });
+  }).serve(new TcpEndpoint());
 
   const pages = await crawl(
     listings(),
@@ -204,39 +205,37 @@ void test.each(
   ({ name, input }) =>
     test(`a JSON alternate under the WordPress REST API that ${name} declares is never fetched as a feed, as feedscout knows that path is none, while a JSON Feed declared the same way is read`, async (t) => {
       const requested: string[] = [];
-      await using upstream = await new HttpServer().start(
-        (request, response) => {
-          requested.push(request.url ?? '');
-          switch (request.url) {
-            case '/':
-              response.setHeader('content-type', 'text/html');
-              response.end(
-                '<html><head><link rel="alternate" type="application/json" href="/wp-json/wp/v2/posts/7"><link rel="alternate" type="application/json" href="/feed.json"></head></html>',
-              );
-              break;
-            case '/headers':
-              response.setHeader('content-type', 'text/html');
-              response.setHeader(
-                'link',
-                '</wp-json/wp/v2/posts/7>; rel="alternate"; type="application/json", </feed.json>; rel="alternate"; type="application/json"',
-              );
-              response.end('<html/>');
-              break;
-            case '/feed.json':
-              response.setHeader('content-type', 'application/json');
-              response.end(
-                '{"version":"https://jsonfeed.org/version/1.1","title":"Journal","items":[{"id":"1","url":"/json-story"}]}',
-              );
-              break;
-            case '/json-story':
-              response.setHeader('content-type', 'text/html');
-              response.end(article);
-              break;
-            default:
-              response.writeHead(404).end();
-          }
-        },
-      );
+      await using upstream = await new HttpServer((request, response) => {
+        requested.push(request.url ?? '');
+        switch (request.url) {
+          case '/':
+            response.setHeader('content-type', 'text/html');
+            response.end(
+              '<html><head><link rel="alternate" type="application/json" href="/wp-json/wp/v2/posts/7"><link rel="alternate" type="application/json" href="/feed.json"></head></html>',
+            );
+            break;
+          case '/headers':
+            response.setHeader('content-type', 'text/html');
+            response.setHeader(
+              'link',
+              '</wp-json/wp/v2/posts/7>; rel="alternate"; type="application/json", </feed.json>; rel="alternate"; type="application/json"',
+            );
+            response.end('<html/>');
+            break;
+          case '/feed.json':
+            response.setHeader('content-type', 'application/json');
+            response.end(
+              '{"version":"https://jsonfeed.org/version/1.1","title":"Journal","items":[{"id":"1","url":"/json-story"}]}',
+            );
+            break;
+          case '/json-story':
+            response.setHeader('content-type', 'text/html');
+            response.end(article);
+            break;
+          default:
+            response.writeHead(404).end();
+        }
+      }).serve(new TcpEndpoint());
 
       const found = (
         await crawl(listings(), `${upstream.origin}${input}`, t.signal)
@@ -265,7 +264,7 @@ void test.each(
 // A site that declares JSON alternates beside an RSS feed, in its HTML and in
 // a Link header, and an explicit JSON Feed declaration of a record that is none.
 function jsonAlternates() {
-  return new HttpServer().start((request, response) => {
+  return new HttpServer((request, response) => {
     switch (request.url) {
       case '/':
         response.setHeader('content-type', 'text/html');
@@ -312,7 +311,7 @@ function jsonAlternates() {
       default:
         response.writeHead(404).end();
     }
-  });
+  }).serve(new TcpEndpoint());
 }
 
 void test.each(
@@ -367,7 +366,7 @@ void test.each(
 );
 
 test('labeled feed anchors discover pages without accepting ordinary navigation', async (t) => {
-  await using upstream = await new HttpServer().start((request, response) => {
+  await using upstream = await new HttpServer((request, response) => {
     switch (request.url) {
       case '/':
         response.setHeader('content-type', 'text/html');
@@ -421,7 +420,7 @@ test('labeled feed anchors discover pages without accepting ordinary navigation'
       default:
         response.writeHead(404).end();
     }
-  });
+  }).serve(new TcpEndpoint());
   const fallback = {
     url: `${upstream.origin}/fallback-story`,
     lastModified: null,
@@ -903,9 +902,9 @@ test('traversal follows nested gzip maps, deduplicates candidates and terminates
   );
 });
 
-test('JSON Feed and Atom pagination, including Atom links in RSS, retain older entries and stop cycles', async (t) => {
-  for (const format of ['json', 'atom', 'rss']) {
-    await using upstream = await new HttpServer().start((request, response) => {
+void test.each(['json', 'atom', 'rss'], (format) =>
+  test(`JSON Feed and Atom pagination, including Atom links in RSS, retain older entries and stop cycles: ${format}`, async (t) => {
+    await using upstream = await new HttpServer((request, response) => {
       const first = request.url === '/first';
       const page = first ? '/recent' : '/older';
       const next = first ? '/second' : '/first';
@@ -930,7 +929,7 @@ test('JSON Feed and Atom pagination, including Atom links in RSS, retain older e
         response.end(
           `<rss xmlns:atom="http://www.w3.org/2005/Atom"><channel><atom:link rel="next" href="${next}"/><item><link>${page}</link></item></channel></rss>`,
         );
-    });
+    }).serve(new TcpEndpoint());
     assert.deepEqual(
       (await crawl(listings(), `${upstream.origin}/first`, t.signal)).map(
         location,
@@ -949,12 +948,12 @@ test('JSON Feed and Atom pagination, including Atom links in RSS, retain older e
       ],
       format,
     );
-  }
-});
+  }),
+);
 
 test('feeds declared on crawled pages are read completely, and each page is downloaded once', async (t) => {
   const requests: string[] = [];
-  await using upstream = await new HttpServer().start((request, response) => {
+  await using upstream = await new HttpServer((request, response) => {
     const path = request.url;
     assert.ok(path);
     requests.push(path);
@@ -1013,7 +1012,7 @@ test('feeds declared on crawled pages are read completely, and each page is down
     )
       response.writeHead(200, { 'content-type': 'text/html' }).end(article);
     else response.writeHead(404).end();
-  });
+  }).serve(new TcpEndpoint());
   const entries = await crawl(
     allReaders({ maxDepth: 3, maxPages: 100 }),
     upstream.origin,
@@ -1284,7 +1283,7 @@ test('declared remote feeds contribute pages without expanding the remote origin
 
 test('cross-origin feeds on crawled pages need a declaration or a feed-path hint', async (t) => {
   const remoteRequests: string[] = [];
-  await using remote = await new HttpServer().start((request, response) => {
+  await using remote = await new HttpServer((request, response) => {
     assert.ok(request.url);
     remoteRequests.push(request.url);
     if (request.url === '/feed' || request.url === '/rss/blog/123')
@@ -1299,8 +1298,8 @@ test('cross-origin feeds on crawled pages need a declaration or a feed-path hint
         .end('<a href="/unrelated">Unrelated</a>');
     else if (request.url === '/robots.txt') response.writeHead(404).end();
     else response.writeHead(503).end();
-  });
-  await using upstream = await new HttpServer().start((request, response) => {
+  }).serve(new TcpEndpoint());
+  await using upstream = await new HttpServer((request, response) => {
     if (request.url === '/')
       response
         .writeHead(200, { 'content-type': 'text/html' })
@@ -1312,7 +1311,7 @@ test('cross-origin feeds on crawled pages need a declaration or a feed-path hint
           `<a href="${remote.origin}/wiki/Atom_(standard)">Atom</a><link rel="alternate" type="application/rss+xml" href="${remote.origin}/feed"><a href="${remote.origin}/rss/blog/123">RSS</a>`,
         );
     else response.writeHead(404).end();
-  });
+  }).serve(new TcpEndpoint());
   const entries = await crawl(
     allReaders({ maxDepth: 3, maxPages: 1 }),
     upstream.origin,
@@ -1343,7 +1342,7 @@ test('cross-origin feeds on crawled pages need a declaration or a feed-path hint
 test('a feed on a crawled page keeps the caller reason on cancellation', async () => {
   const entered = Promise.withResolvers<void>();
   const closed = Promise.withResolvers<void>();
-  await using upstream = await new HttpServer().start((request, response) => {
+  await using upstream = await new HttpServer((request, response) => {
     if (request.url === '/')
       response
         .writeHead(200, { 'content-type': 'text/html' })
@@ -1358,7 +1357,7 @@ test('a feed on a crawled page keeps the caller reason on cancellation', async (
       entered.resolve();
       response.on('close', () => closed.resolve());
     } else response.writeHead(404).end();
-  });
+  }).serve(new TcpEndpoint());
   const stop = new AbortController(),
     reason = new Error('stop feed');
   const result = Array.fromAsync(

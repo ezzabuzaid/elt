@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
 
+import { TcpEndpoint } from '@zukhruf/net';
+import { HttpServer } from '@zukhruf/net/http';
 import { test } from '@zukhruf/parameterized-test';
-import { HttpServer } from '@zukhruf/testing/http';
 import got from 'got';
 
 import {
@@ -17,9 +18,9 @@ async function extract(
   body: string,
   signal: AbortSignal,
 ) {
-  await using upstream = await new HttpServer().start((_request, response) => {
+  await using upstream = await new HttpServer((_request, response) => {
     response.writeHead(200, { 'content-type': contentType }).end(body);
-  });
+  }).serve(new TcpEndpoint());
   return await new WebArticle([extraction], got).fetch(upstream.origin, signal);
 }
 

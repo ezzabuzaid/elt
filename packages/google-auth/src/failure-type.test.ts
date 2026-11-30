@@ -1,21 +1,22 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
-import { HttpServer } from '@zukhruf/testing/http';
+import { TcpEndpoint } from '@zukhruf/net';
+import { HttpServer } from '@zukhruf/net/http';
 import { OAuth2Client } from 'google-auth-library';
 
 import { GoogleGrantRevokedError, googleFailureType } from './index.ts';
 
 // The error of a real client for one answer of Google.
 async function refusal(status: number, reason: string): Promise<unknown> {
-  await using google = await new HttpServer().start((_request, response) => {
+  await using google = await new HttpServer((_request, response) => {
     response.writeHead(status, { 'content-type': 'application/json' });
     response.end(
       JSON.stringify({
         error: { code: status, errors: [{ reason }], message: reason },
       }),
     );
-  });
+  }).serve(new TcpEndpoint());
   const oauth = new OAuth2Client({
     clientId: 'client-id',
     clientSecret: 'client-secret',

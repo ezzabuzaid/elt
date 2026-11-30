@@ -1,8 +1,10 @@
 import assert from 'node:assert/strict';
 import type { IncomingMessage, ServerResponse } from 'node:http';
+import type { SocketAddress } from 'node:net';
 import { test } from 'node:test';
 
-import { HttpServer } from '@zukhruf/testing/http';
+import { TcpEndpoint } from '@zukhruf/net';
+import { HttpServer, type HttpServing } from '@zukhruf/net/http';
 import got from 'got';
 
 import {
@@ -111,17 +113,19 @@ async function run(crawl: Crawl, log: string[]) {
 
 test("a small site's program page comes back in the first run, before the large site's child sitemaps are all read", async (t) => {
   const log: string[] = [];
-  await using microsoft = await new HttpServer().start(
+  // The handler reads this serving's origin, so TypeScript cannot infer the
+  // type of serve's generic call from its own initializer (TS7022).
+  await using microsoft: HttpServing<SocketAddress> = await new HttpServer(
     website(log, () => large(() => microsoft.origin, 40)),
-  );
-  await using vercel = await new HttpServer().start(
+  ).serve(new TcpEndpoint());
+  await using vercel: HttpServing<SocketAddress> = await new HttpServer(
     website(log, () => small(() => vercel.origin)),
-  );
-  await using list = await new HttpServer().start(
+  ).serve(new TcpEndpoint());
+  await using list = await new HttpServer(
     website(log, () => ({
       '/programs': `<main><a href="${microsoft.origin}/">Microsoft</a><a href="${vercel.origin}/">Vercel</a></main>`,
     })),
-  );
+  ).serve(new TcpEndpoint());
 
   const pages = await run(
     programs(new Origins(noRetries, null, globalThis)).crawl(
@@ -146,14 +150,14 @@ test("a small site's program page comes back in the first run, before the large 
 
 test("the large site's other child sitemaps are read in later runs, each once, until its program page comes back, and their routes are recorded", async (t) => {
   const log: string[] = [];
-  await using microsoft = await new HttpServer().start(
+  await using microsoft: HttpServing<SocketAddress> = await new HttpServer(
     website(log, () => large(() => microsoft.origin, 40)),
-  );
-  await using list = await new HttpServer().start(
+  ).serve(new TcpEndpoint());
+  await using list = await new HttpServer(
     website(log, () => ({
       '/programs': `<main><a href="${microsoft.origin}/">Microsoft</a></main>`,
     })),
-  );
+  ).serve(new TcpEndpoint());
   const options = {
     signal: t.signal,
     include: [new URLPattern(`${microsoft.origin}/*`)] as const,
@@ -213,10 +217,10 @@ test("the large site's other child sitemaps are read in later runs, each once, u
 
 test("origins take turns: one starting site's many child sitemaps do not hold up another site's page", async (t) => {
   const log: string[] = [];
-  await using microsoft = await new HttpServer().start(
+  await using microsoft: HttpServing<SocketAddress> = await new HttpServer(
     website(log, () => large(() => microsoft.origin, 40)),
-  );
-  await using vercel = await new HttpServer().start(
+  ).serve(new TcpEndpoint());
+  await using vercel: HttpServing<SocketAddress> = await new HttpServer(
     website(log, () => ({
       '/sitemap-index.xml': xml(
         `<sitemapindex><sitemap><loc>${vercel.origin}/pages.xml</loc></sitemap></sitemapindex>`,
@@ -226,7 +230,7 @@ test("origins take turns: one starting site's many child sitemaps do not hold up
       ),
       '/startups': '<p>Credits.</p>',
     })),
-  );
+  ).serve(new TcpEndpoint());
 
   // Starting origins are not budgeted, so the large site's index is read
   // whole in this run.
@@ -256,10 +260,10 @@ test("origins take turns: one starting site's many child sitemaps do not hold up
 });
 
 test('a second expanded site whose robots.txt names no sitemap gets its /sitemap.xml guess, after another site read a sitemap', async (t) => {
-  await using vercel = await new HttpServer().start(
+  await using vercel: HttpServing<SocketAddress> = await new HttpServer(
     website([], () => small(() => vercel.origin)),
-  );
-  await using pinecone = await new HttpServer().start(
+  ).serve(new TcpEndpoint());
+  await using pinecone: HttpServing<SocketAddress> = await new HttpServer(
     website([], () => ({
       '/': '<p>Pinecone.</p>',
       '/robots.txt': { type: 'text/plain', body: 'User-agent: *\nAllow: /' },
@@ -268,12 +272,12 @@ test('a second expanded site whose robots.txt names no sitemap gets its /sitemap
       ),
       '/startup-program/': '<p>Credits.</p>',
     })),
-  );
-  await using list = await new HttpServer().start(
+  ).serve(new TcpEndpoint());
+  await using list = await new HttpServer(
     website([], () => ({
       '/programs': `<main><a href="${vercel.origin}/">Vercel</a><a href="${pinecone.origin}/">Pinecone</a></main>`,
     })),
-  );
+  ).serve(new TcpEndpoint());
 
   const pages = await run(
     programs(new Origins(noRetries, null, globalThis)).crawl(
@@ -300,16 +304,16 @@ test('a second expanded site whose robots.txt names no sitemap gets its /sitemap
 test('a run that continues a crawl held back by the budget reads its list again when the list is due, and the new row comes back before the held sitemaps are read', async (t) => {
   t.mock.timers.enable({ apis: ['Date'], now: Date.now() });
   const log: string[] = [];
-  await using microsoft = await new HttpServer().start(
+  await using microsoft: HttpServing<SocketAddress> = await new HttpServer(
     website(log, () => large(() => microsoft.origin, 40)),
-  );
-  await using vercel = await new HttpServer().start(
+  ).serve(new TcpEndpoint());
+  await using vercel: HttpServing<SocketAddress> = await new HttpServer(
     website(log, () => small(() => vercel.origin)),
-  );
+  ).serve(new TcpEndpoint());
   let rows = `<a href="${microsoft.origin}/">Microsoft</a>`;
-  await using list = await new HttpServer().start(
+  await using list = await new HttpServer(
     website(log, () => ({ '/programs': `<main>${rows}</main>` })),
-  );
+  ).serve(new TcpEndpoint());
   // The list is due every hour, as the startup-credits app reads its lists.
   const crawler = new Origins(noRetries, null, globalThis).crawler(
     noRetries,
@@ -359,14 +363,14 @@ test('a run that continues a crawl held back by the budget reads its list again 
 
 test('a run that continues a crawl at once does not read its list again before the list is due', async (t) => {
   const log: string[] = [];
-  await using microsoft = await new HttpServer().start(
+  await using microsoft: HttpServing<SocketAddress> = await new HttpServer(
     website(log, () => large(() => microsoft.origin, 40)),
-  );
-  await using list = await new HttpServer().start(
+  ).serve(new TcpEndpoint());
+  await using list = await new HttpServer(
     website(log, () => ({
       '/programs': `<main><a href="${microsoft.origin}/">Microsoft</a></main>`,
     })),
-  );
+  ).serve(new TcpEndpoint());
   const crawler = new Origins(noRetries, null, globalThis).crawler(
     noRetries,
     [

@@ -3,7 +3,8 @@ import { join } from 'node:path';
 import { test } from 'node:test';
 
 import { TemporaryFiles } from '@zukhruf/fs';
-import { HttpServer } from '@zukhruf/testing/http';
+import { TcpEndpoint } from '@zukhruf/net';
+import { HttpServer } from '@zukhruf/net/http';
 import { Sqlite } from '@zukhruf/testing/sqlite';
 import type { Response } from 'got';
 
@@ -50,7 +51,7 @@ class NamedRecords extends RecordExtractor {
 type Site = { listed: string[]; pages: Record<string, string | number> };
 
 function shop(site: Site) {
-  return new HttpServer().start((request, response) => {
+  return new HttpServer((request, response) => {
     const url = new URL(request.url ?? '/', `http://${request.headers.host}`);
     const page = site.pages[url.pathname];
     if (url.pathname === '/sitemap.xml') {
@@ -62,7 +63,7 @@ function shop(site: Site) {
       response.setHeader('content-type', 'text/plain');
       response.end(page);
     } else response.writeHead(page ?? 404).end();
-  });
+  }).serve(new TcpEndpoint());
 }
 
 // Each run reads the shop's sitemap with a new source, as a host that starts

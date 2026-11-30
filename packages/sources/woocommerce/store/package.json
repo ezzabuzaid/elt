@@ -27,6 +27,7 @@
     "@eltjs/elt-sqlite": "*",
     "@types/html-to-text": "9.0.4",
     "@zukhruf/fs": "^0.8.228",
+    "@zukhruf/net": "^0.8.228",
     "@zukhruf/testing": "^0.8.228"
   }
 }

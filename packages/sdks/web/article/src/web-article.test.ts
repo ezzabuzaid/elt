@@ -1,8 +1,9 @@
 import assert from 'node:assert/strict';
 import { brotliCompressSync, gzipSync } from 'node:zlib';
 
+import { TcpEndpoint } from '@zukhruf/net';
+import { HttpServer } from '@zukhruf/net/http';
 import { test } from '@zukhruf/parameterized-test';
-import { HttpServer } from '@zukhruf/testing/http';
 import got, { HTTPError, TimeoutError } from 'got';
 
 import {
@@ -25,7 +26,7 @@ const body = `<article><h1>Field observations</h1>${paragraphs.map((text) => `<p
 
 void test.each(['/', '/feed.xml'], (input) =>
   test(`chosen websites and feeds compose with extraction without merging URL variants or losing successful pages: ${input}`, async (t) => {
-    await using upstream = await new HttpServer().start((request, response) => {
+    await using upstream = await new HttpServer((request, response) => {
       response.setHeader('content-type', 'text/html; charset=utf-8');
       switch (request.url) {
         case '/':
@@ -61,7 +62,7 @@ void test.each(['/', '/feed.xml'], (input) =>
         default:
           response.writeHead(404).end();
       }
-    });
+    }).serve(new TcpEndpoint());
     const crawler = new Origins(got, null, globalThis).crawler(
       got,
       [new ListingReader(), new ArchiveReader(), new PaginationReader()],
@@ -120,7 +121,7 @@ void test.each(['/', '/feed.xml'], (input) =>
 );
 
 test('fetches an article with metadata and excludes surrounding navigation', async (t) => {
-  await using upstream = await new HttpServer().start((_request, response) => {
+  await using upstream = await new HttpServer((_request, response) => {
     response.setHeader('content-type', 'text/html; charset=utf-8');
     response.end(`<html lang="en"><head>
       <title>Field observations</title>
@@ -130,7 +131,7 @@ test('fetches an article with metadata and excludes surrounding navigation', asy
       <meta property="og:site_name" content="Garden Journal">
       </head><body><nav><a href="/subscribe">Subscribe to our newsletter</a></nav>
       ${body}<footer>Privacy policy</footer></body></html>`);
-  });
+  }).serve(new TcpEndpoint());
 
   const article = await new WebArticle([new HTMLExtraction()], got).fetch(
     `${upstream.origin}/story`,
@@ -154,7 +155,7 @@ test('fetches an article with metadata and excludes surrounding navigation', asy
 });
 
 test('redirects retain the fetched URL and resolve canonical and content links against the HTML base', async (t) => {
-  await using upstream = await new HttpServer().start((request, response) => {
+  await using upstream = await new HttpServer((request, response) => {
     if (request.url === '/old') {
       response.writeHead(302, { location: '/archive/story?edition=2' }).end();
       return;
@@ -163,7 +164,7 @@ test('redirects retain the fetched URL and resolve canonical and content links a
     response.end(`<html><head><title>Field observations</title>
       <base href="/journal/"><link rel="canonical" href="story?edition=2#intro">
       </head><body>${body.replace('</p>', ' Read the <a href="measurements">original measurements</a>.</p>')}</body></html>`);
-  });
+  }).serve(new TcpEndpoint());
 
   const article = await new WebArticle([new HTMLExtraction()], got).fetch(
     `${upstream.origin}/old`,
@@ -182,12 +183,12 @@ test('redirects retain the fetched URL and resolve canonical and content links a
 });
 
 test('plain text retains the article heading and paragraph boundaries in minified HTML', async (t) => {
-  await using upstream = await new HttpServer().start((_request, response) => {
+  await using upstream = await new HttpServer((_request, response) => {
     response.setHeader('content-type', 'text/html');
     response.end(
       `<html><head><title>Field observations</title></head><body>${body}</body></html>`,
     );
-  });
+  }).serve(new TcpEndpoint());
   const article = await new WebArticle([new HTMLExtraction()], got).fetch(
     upstream.origin,
     t.signal,
@@ -201,12 +202,12 @@ test('plain text retains the article heading and paragraph boundaries in minifie
 });
 
 test('extracted HTML removes executable markup without dropping article prose', async (t) => {
-  await using upstream = await new HttpServer().start((_request, response) => {
+  await using upstream = await new HttpServer((_request, response) => {
     response.setHeader('content-type', 'text/html');
     response.end(
       `<html><head><title>Field observations</title></head><body>${body.replace('<p>', '<p onclick="alert(1)">').replace('</p>', '<img src="/chart.png" onerror="alert(2)"><script>document.body.textContent = "Replaced by script"</script></p>')}</body></html>`,
     );
-  });
+  }).serve(new TcpEndpoint());
   const article = await new WebArticle([new HTMLExtraction()], got).fetch(
     upstream.origin,
     t.signal,
@@ -222,7 +223,7 @@ test('extracted HTML removes executable markup without dropping article prose', 
 
 test('reading an article never executes its scripts or fetches embedded resources', async (t) => {
   const resourceRequests: string[] = [];
-  await using upstream = await new HttpServer().start((request, response) => {
+  await using upstream = await new HttpServer((request, response) => {
     if (request.url !== '/story') {
       assert.ok(request.url);
       resourceRequests.push(request.url);
@@ -242,7 +243,7 @@ test('reading an article never executes its scripts or fetches embedded resource
         request.open('GET', '/beacon');
         request.send();
       </script></body></html>`);
-  });
+  }).serve(new TcpEndpoint());
   const article = await new WebArticle([new HTMLExtraction()], got).fetch(
     `${upstream.origin}/story`,
     t.signal,
@@ -259,12 +260,12 @@ test('reading an article never executes its scripts or fetches embedded resource
 test('injected request deadlines close an unfinished response and preserve the timeout cause', async (t) => {
   const closed = Promise.withResolvers<void>();
   let streaming = false;
-  await using upstream = await new HttpServer().start((_request, response) => {
+  await using upstream = await new HttpServer((_request, response) => {
     streaming = true;
     response.once('close', () => closed.resolve());
     response.writeHead(200, { 'content-type': 'text/html' });
     response.write('<article><p>An unfinished response');
-  });
+  }).serve(new TcpEndpoint());
   const reader = new WebArticle(
     [new HTMLExtraction()],
     got.extend({ timeout: { request: 250 }, retry: { limit: 0 } }),
@@ -280,12 +281,12 @@ test('injected request deadlines close an unfinished response and preserve the t
 
 test('permanent HTTP and extraction failures do not repeat their downloads', async (t) => {
   const requests: string[] = [];
-  await using upstream = await new HttpServer().start((request, response) => {
+  await using upstream = await new HttpServer((request, response) => {
     requests.push(request.url ?? '/');
     if (request.url === '/json')
       response.writeHead(200, { 'content-type': 'application/json' }).end('{}');
     else response.writeHead(request.url === '/missing' ? 404 : 304).end();
-  });
+  }).serve(new TcpEndpoint());
   for (const path of ['/missing', '/not-modified', '/json']) {
     await assert.rejects(
       new WebArticle([new HTMLExtraction()], got).fetch(
@@ -303,7 +304,7 @@ test('permanent HTTP and extraction failures do not repeat their downloads', asy
 });
 
 test('HTTP, transport and unsupported content failures identify the failed URL', async (t) => {
-  await using upstream = await new HttpServer().start((request, response) => {
+  await using upstream = await new HttpServer((request, response) => {
     if (request.url === '/redirect') {
       response.writeHead(302, { location: '/unavailable' }).end();
     } else if (request.url === '/disconnect') {
@@ -315,7 +316,7 @@ test('HTTP, transport and unsupported content failures identify the failed URL',
       });
       response.end(`<html><body>${body}</body></html>`);
     }
-  });
+  }).serve(new TcpEndpoint());
   for (const path of ['/redirect', '/json', '/disconnect']) {
     await assert.rejects(
       new WebArticle([new HTMLExtraction()], got).fetch(
@@ -336,7 +337,7 @@ test('HTTP, transport and unsupported content failures identify the failed URL',
 });
 
 test('truncated and corrupt response bodies fail instead of returning partial article text', async (t) => {
-  await using upstream = await new HttpServer().start((request, response) => {
+  await using upstream = await new HttpServer((request, response) => {
     const html = `<html><head><title>Field observations</title></head><body>${body}</body></html>`;
     response.setHeader('content-type', 'text/html; charset=utf-8');
     if (request.url === '/truncated') {
@@ -346,7 +347,7 @@ test('truncated and corrupt response bodies fail instead of returning partial ar
       response.setHeader('content-encoding', 'gzip');
     }
     response.end(html);
-  });
+  }).serve(new TcpEndpoint());
   for (const path of ['/truncated', '/corrupt-gzip']) {
     await assert.rejects(
       new WebArticle([new HTMLExtraction()], got).fetch(
@@ -363,19 +364,17 @@ test('truncated and corrupt response bodies fail instead of returning partial ar
   }
 });
 
-test('cancellation before and during a download preserves the caller reason', async (t) => {
-  for (const phase of ['before', 'headers', 'body']) {
+void test.each(['before', 'headers', 'body'], (phase) =>
+  test(`cancellation before and during a download preserves the caller reason: ${phase}`, async (t) => {
     const controller = new AbortController();
     const reason = new Error(`Stopped during ${phase}`);
-    await using upstream = await new HttpServer().start(
-      (_request, response) => {
-        if (phase === 'body') {
-          response.writeHead(200, { 'content-type': 'text/html' });
-          response.write('<html><body>');
-        }
-        controller.abort(reason);
-      },
-    );
+    await using upstream = await new HttpServer((_request, response) => {
+      if (phase === 'body') {
+        response.writeHead(200, { 'content-type': 'text/html' });
+        response.write('<html><body>');
+      }
+      controller.abort(reason);
+    }).serve(new TcpEndpoint());
     if (phase === 'before') controller.abort(reason);
     await assert.rejects(
       new WebArticle([new HTMLExtraction()], got).fetch(
@@ -384,14 +383,14 @@ test('cancellation before and during a download preserves the caller reason', as
       ),
       (error: unknown) => error === reason,
     );
-  }
-});
+  }),
+);
 
 test('cancelling a streaming page leaves concurrent and later calls usable on the same reader', async (t) => {
   const started = Promise.withResolvers<void>();
   const controller = new AbortController();
   const reason = new Error('Stop only the unfinished article');
-  await using upstream = await new HttpServer().start((request, response) => {
+  await using upstream = await new HttpServer((request, response) => {
     response.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
     if (request.url === '/streaming') {
       response.write(`<html><body>${body}`, () => started.resolve());
@@ -400,7 +399,7 @@ test('cancelling a streaming page leaves concurrent and later calls usable on th
         `<html><head><title>Field observations</title></head><body>${body}</body></html>`,
       );
     }
-  });
+  }).serve(new TcpEndpoint());
   const reader = new WebArticle([new HTMLExtraction()], got);
   const stopped = assert.rejects(
     reader.fetch(
@@ -428,51 +427,58 @@ test('cancelling a streaming page leaves concurrent and later calls usable on th
   assert.ok(subsequent?.textContent.includes(paragraphs[0]));
 });
 
-test('empty and navigation-only pages return no article', async (t) => {
-  for (const html of [
-    '',
-    '<html><body><nav><a href="/">Home</a><a href="/login">Log in</a></nav></body></html>',
-    '<html><body><div role="navigation"><a href="/">Home</a><a href="/login">Log in</a></div></body></html>',
-    '<html><body><nav><p>Browse the garden journal by season.</p><a href="/spring">Spring</a><a href="/autumn">Autumn</a></nav></body></html>',
-  ]) {
-    await using upstream = await new HttpServer().start(
-      (_request, response) => {
+void test.each(
+  [
+    { name: 'an empty page', html: '' },
+    {
+      name: 'links in a nav',
+      html: '<html><body><nav><a href="/">Home</a><a href="/login">Log in</a></nav></body></html>',
+    },
+    {
+      name: 'links in a role="navigation" div',
+      html: '<html><body><div role="navigation"><a href="/">Home</a><a href="/login">Log in</a></div></body></html>',
+    },
+    {
+      name: 'prose and links in a nav',
+      html: '<html><body><nav><p>Browse the garden journal by season.</p><a href="/spring">Spring</a><a href="/autumn">Autumn</a></nav></body></html>',
+    },
+  ],
+  ({ name, html }) =>
+    test(`empty and navigation-only pages return no article: ${name}`, async (t) => {
+      await using upstream = await new HttpServer((_request, response) => {
         response.setHeader('content-type', 'text/html');
         response.end(html);
-      },
-    );
-    assert.equal(
-      await new WebArticle([new HTMLExtraction()], got).fetch(
-        upstream.origin,
-        t.signal,
-      ),
-      null,
-    );
-  }
-});
+      }).serve(new TcpEndpoint());
+      assert.equal(
+        await new WebArticle([new HTMLExtraction()], got).fetch(
+          upstream.origin,
+          t.signal,
+        ),
+        null,
+      );
+    }),
+);
 
-test('standard structured metadata takes precedence and absent publication dates stay unknown', async (t) => {
-  for (const structured of [true, false]) {
-    await using upstream = await new HttpServer().start(
-      (_request, response) => {
-        response.setHeader('content-type', 'text/html');
-        response.end(`<html><head><title>Field observations</title>
-        <script type="application/ld+json">invalid JSON</script>
-        ${
-          structured
-            ? `<script type="application/ld+json">{
-          "@context":"https://schema.org", "@graph":[
-            {"@type":"WebSite", "name":"Journal"},
-            {"@type":"NewsArticle", "headline":"Garden results",
-             "author":[{"@type":"Person", "name":"Lina Haddad"},{"@type":"Person", "name":"Omar Ali"}],
-             "datePublished":"2026-10-20T09:30:00+03:00",
-             "description":"A two-season study", "publisher":{"name":"Garden Journal"}}
-          ]}</script>`
-            : ''
-        }
-        </head><body>${body.replace('began in spring', 'began on 1998-04-12')}</body></html>`);
-      },
-    );
+void test.each([true, false], (structured) =>
+  test(`standard structured metadata takes precedence and absent publication dates stay unknown: ${structured ? 'with structured metadata' : 'without structured metadata'}`, async (t) => {
+    await using upstream = await new HttpServer((_request, response) => {
+      response.setHeader('content-type', 'text/html');
+      response.end(`<html><head><title>Field observations</title>
+      <script type="application/ld+json">invalid JSON</script>
+      ${
+        structured
+          ? `<script type="application/ld+json">{
+        "@context":"https://schema.org", "@graph":[
+          {"@type":"WebSite", "name":"Journal"},
+          {"@type":"NewsArticle", "headline":"Garden results",
+           "author":[{"@type":"Person", "name":"Lina Haddad"},{"@type":"Person", "name":"Omar Ali"}],
+           "datePublished":"2026-10-20T09:30:00+03:00",
+           "description":"A two-season study", "publisher":{"name":"Garden Journal"}}
+        ]}</script>`
+          : ''
+      }
+      </head><body>${body.replace('began in spring', 'began on 1998-04-12')}</body></html>`);
+    }).serve(new TcpEndpoint());
     const article = await new WebArticle([new HTMLExtraction()], got).fetch(
       upstream.origin,
       t.signal,
@@ -488,28 +494,26 @@ test('standard structured metadata takes precedence and absent publication dates
       structured ? '2026-10-20T09:30:00+03:00' : null,
     );
     assert.equal(article.canonicalUrl, null);
-  }
-});
+  }),
+);
 
 void test.each(['http', 'html', 'utf8'], (declaration) =>
   test(`decodes HTTP and HTML charset declarations and preserves Unicode: ${declaration}`, async (t) => {
-    await using upstream = await new HttpServer().start(
-      (_request, response) => {
-        if (declaration !== 'html')
-          response.setHeader(
-            'content-type',
-            declaration === 'utf8'
-              ? 'text/html; charset=utf-8'
-              : 'text/html; charset=iso-8859-1',
-          );
-        response.end(
-          Buffer.from(
-            `<html><head><title>Café &amp; rivière</title>${declaration === 'html' ? '<meta charset="iso-8859-1">' : ''}</head><body>${body.replace('garden study', declaration === 'utf8' ? 'حديقة café study' : 'café study')}</body></html>`,
-            declaration === 'utf8' ? 'utf8' : 'latin1',
-          ),
+    await using upstream = await new HttpServer((_request, response) => {
+      if (declaration !== 'html')
+        response.setHeader(
+          'content-type',
+          declaration === 'utf8'
+            ? 'text/html; charset=utf-8'
+            : 'text/html; charset=iso-8859-1',
         );
-      },
-    );
+      response.end(
+        Buffer.from(
+          `<html><head><title>Café &amp; rivière</title>${declaration === 'html' ? '<meta charset="iso-8859-1">' : ''}</head><body>${body.replace('garden study', declaration === 'utf8' ? 'حديقة café study' : 'café study')}</body></html>`,
+          declaration === 'utf8' ? 'utf8' : 'latin1',
+        ),
+      );
+    }).serve(new TcpEndpoint());
     const article = await new WebArticle([new HTMLExtraction()], got).fetch(
       upstream.origin,
       t.signal,
@@ -525,36 +529,32 @@ void test.each(['http', 'html', 'utf8'], (declaration) =>
   }),
 );
 
-test('invalid and non-web canonical declarations cannot become article identities', async (t) => {
-  for (const href of [
-    'http://[invalid',
-    'javascript:alert(1)',
-    'mailto:author@example.org',
-  ]) {
-    await using upstream = await new HttpServer().start(
-      (_request, response) => {
+void test.each(
+  ['http://[invalid', 'javascript:alert(1)', 'mailto:author@example.org'],
+  (href) =>
+    test(`invalid and non-web canonical declarations cannot become article identities: ${href}`, async (t) => {
+      await using upstream = await new HttpServer((_request, response) => {
         response.setHeader('content-type', 'text/html');
         response.end(
           `<html><head><title>Field observations</title><link rel="canonical" href="${href}"></head><body>${body}</body></html>`,
         );
-      },
-    );
-    const article = await new WebArticle([new HTMLExtraction()], got).fetch(
-      upstream.origin,
-      t.signal,
-    );
-    assert.ok(article);
-    assert.equal(article.canonicalUrl, null);
-  }
-});
+      }).serve(new TcpEndpoint());
+      const article = await new WebArticle([new HTMLExtraction()], got).fetch(
+        upstream.origin,
+        t.signal,
+      );
+      assert.ok(article);
+      assert.equal(article.canonicalUrl, null);
+    }),
+);
 
 test('short posts retain their prose instead of being rejected by a length threshold', async (t) => {
-  await using upstream = await new HttpServer().start((_request, response) => {
+  await using upstream = await new HttpServer((_request, response) => {
     response.setHeader('content-type', 'text/html');
     response.end(
       '<html><head><title>A brief field note</title></head><body><nav><a href="/">Home</a></nav><article><p>The first seeds emerged today.</p><p>We will measure their growth tomorrow.</p></article></body></html>',
     );
-  });
+  }).serve(new TcpEndpoint());
   const article = await new WebArticle([new HTMLExtraction()], got).fetch(
     upstream.origin,
     t.signal,
@@ -567,12 +567,12 @@ test('short posts retain their prose instead of being rejected by a length thres
 });
 
 test('prose in plain div elements remains readable without an article or paragraph tag', async (t) => {
-  await using upstream = await new HttpServer().start((_request, response) => {
+  await using upstream = await new HttpServer((_request, response) => {
     response.setHeader('content-type', 'text/html; charset=utf-8');
     response.end(
       `<html><head><title>Field observations</title></head><body><main><div>${paragraphs[0]}</div><div>${paragraphs[1]}</div></main></body></html>`,
     );
-  });
+  }).serve(new TcpEndpoint());
   const article = await new WebArticle([new HTMLExtraction()], got).fetch(
     upstream.origin,
     t.signal,
@@ -583,12 +583,12 @@ test('prose in plain div elements remains readable without an article or paragra
 });
 
 test('a standalone data table remains readable without surrounding paragraph tags', async (t) => {
-  await using upstream = await new HttpServer().start((_request, response) => {
+  await using upstream = await new HttpServer((_request, response) => {
     response.setHeader('content-type', 'text/html; charset=utf-8');
     response.end(
       '<html><head><title>Rainfall observations</title></head><body><main><table><tr><th>Season</th><th>Rainfall</th></tr><tr><td>Spring</td><td>37 mm</td></tr><tr><td>Autumn</td><td>52 mm</td></tr></table></main></body></html>',
     );
-  });
+  }).serve(new TcpEndpoint());
   const article = await new WebArticle([new HTMLExtraction()], got).fetch(
     upstream.origin,
     t.signal,
@@ -599,7 +599,7 @@ test('a standalone data table remains readable without surrounding paragraph tag
 });
 
 test('compressed pages respect the HTTP charset over conflicting HTML metadata', async (t) => {
-  await using upstream = await new HttpServer().start((request, response) => {
+  await using upstream = await new HttpServer((request, response) => {
     const html = Buffer.from(
       `<html><head><meta charset="utf-8"><title>Café observations</title></head><body>${body.replace('garden study', 'café study')}</body></html>`,
       'latin1',
@@ -611,7 +611,7 @@ test('compressed pages respect the HTTP charset over conflicting HTML metadata',
     response.end(
       request.url === '/gzip' ? gzipSync(html) : brotliCompressSync(html),
     );
-  });
+  }).serve(new TcpEndpoint());
   for (const path of ['/gzip', '/brotli']) {
     const article = await new WebArticle([new HTMLExtraction()], got).fetch(
       `${upstream.origin}${path}`,
@@ -625,12 +625,12 @@ test('compressed pages respect the HTTP charset over conflicting HTML metadata',
 });
 
 test('plain text keeps data-table columns distinguishable', async (t) => {
-  await using upstream = await new HttpServer().start((_request, response) => {
+  await using upstream = await new HttpServer((_request, response) => {
     response.setHeader('content-type', 'text/html');
     response.end(
       `<html><head><title>Field observations</title></head><body>${body.replace('</article>', '<table><tr><th>Season</th><th>Rainfall</th></tr><tr><td>Spring</td><td>37 mm</td></tr><tr><td>Autumn</td><td>52 mm</td></tr></table></article>')}</body></html>`,
     );
-  });
+  }).serve(new TcpEndpoint());
   const article = await new WebArticle([new HTMLExtraction()], got).fetch(
     upstream.origin,
     t.signal,

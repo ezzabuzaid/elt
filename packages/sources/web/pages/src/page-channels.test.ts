@@ -3,7 +3,8 @@ import { join } from 'node:path';
 import { test } from 'node:test';
 
 import { TemporaryFiles } from '@zukhruf/fs';
-import { HttpServer } from '@zukhruf/testing/http';
+import { TcpEndpoint } from '@zukhruf/net';
+import { HttpServer } from '@zukhruf/net/http';
 import { Sqlite } from '@zukhruf/testing/sqlite';
 
 import { Connection, Copy, Pipeline } from '@eltjs/elt';
@@ -23,7 +24,7 @@ import { WebStream } from './web-stream.ts';
 test('each page publishes the records it gave once read, and a page whose fingerprint did not change publishes none extracted', async () => {
   await using cache = await new TemporaryFiles().directory('web-cache-');
   // A feed of one article, which a synthetic site serves offline.
-  await using upstream = await new HttpServer().start((request, response) => {
+  await using upstream = await new HttpServer((request, response) => {
     if (request.url === '/robots.txt') response.writeHead(404).end();
     else if (request.url === '/feed.xml')
       response
@@ -35,7 +36,7 @@ test('each page publishes the records it gave once read, and a page whose finger
         .end(
           '<html><body><article><h1>Field report</h1><p>Read the findings of the field.</p></article></body></html>',
         );
-  });
+  }).serve(new TcpEndpoint());
   await using database = await new Sqlite().database();
   const source = new WebSource({
     cachePath: join(cache.path, 'web-http.sqlite'),

@@ -3,7 +3,8 @@ import { join } from 'node:path';
 import { test } from 'node:test';
 
 import { TemporaryFiles } from '@zukhruf/fs';
-import { HttpServer } from '@zukhruf/testing/http';
+import { TcpEndpoint } from '@zukhruf/net';
+import { HttpServer } from '@zukhruf/net/http';
 import { Sqlite } from '@zukhruf/testing/sqlite';
 
 import { Connection, Copy, Pipeline } from '@eltjs/elt';
@@ -65,7 +66,7 @@ const laptop = {
 };
 
 function shop(pages: readonly (readonly object[] | object)[]) {
-  return new HttpServer().start((request, response) => {
+  return new HttpServer((request, response) => {
     const page = Number(
       new URL(request.url ?? '/', 'http://shop').searchParams.get('page') ?? 1,
     );
@@ -81,7 +82,7 @@ function shop(pages: readonly (readonly object[] | object)[]) {
       // A page past the last answers an empty list, as highhawks.jo's did on
       // 2026-11-25.
       .end(JSON.stringify(pages[page - 1] ?? []));
-  });
+  }).serve(new TcpEndpoint());
 }
 
 async function pipeline(source: WebSource, path: string) {

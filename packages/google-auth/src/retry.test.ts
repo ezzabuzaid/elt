@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
-import { type HttpHandler, HttpServer } from '@zukhruf/testing/http';
+import { TcpEndpoint } from '@zukhruf/net';
+import { type HttpHandler, HttpServer } from '@zukhruf/net/http';
 import { OAuth2Client } from 'google-auth-library';
 
 import { attemptsOf, googleRetry, reasonsOf, statusOf } from './index.ts';
@@ -69,9 +70,9 @@ function instantClock(waits: number[]) {
 test('a 429 on a POST is sent again once, after a wait on the clock of the caller', async () => {
   const requests: string[] = [];
   const waits: number[] = [];
-  await using google = await new HttpServer().start(
+  await using google = await new HttpServer(
     scripted(requests, [refusal(429, 'rateLimitExceeded'), OK]),
-  );
+  ).serve(new TcpEndpoint());
 
   const response = await client().request({
     data: { startDate: '2026-11-01' },
@@ -90,9 +91,9 @@ test('a 429 on a POST is sent again once, after a wait on the clock of the calle
 test('Retry-After in seconds is the wait', async () => {
   const requests: string[] = [];
   const waits: number[] = [];
-  await using google = await new HttpServer().start(
+  await using google = await new HttpServer(
     scripted(requests, [refusal(429, 'rateLimitExceeded', '7'), OK]),
-  );
+  ).serve(new TcpEndpoint());
 
   await client().request({
     url: `${google.origin}/sites`,
@@ -106,7 +107,7 @@ test('Retry-After in seconds is the wait', async () => {
 test('Retry-After as an HTTP date waits until that date on the clock of the caller', async () => {
   const requests: string[] = [];
   const waits: number[] = [];
-  await using google = await new HttpServer().start(
+  await using google = await new HttpServer(
     scripted(requests, [
       {
         headers: { 'retry-after': new Date(NOW + 9000).toUTCString() },
@@ -114,7 +115,7 @@ test('Retry-After as an HTTP date waits until that date on the clock of the call
       },
       OK,
     ]),
-  );
+  ).serve(new TcpEndpoint());
 
   await client().request({
     url: `${google.origin}/sites`,
@@ -127,9 +128,9 @@ test('Retry-After as an HTTP date waits until that date on the clock of the call
 test('a Retry-After longer than 60 s fails at once', async () => {
   const requests: string[] = [];
   const waits: number[] = [];
-  await using google = await new HttpServer().start(
+  await using google = await new HttpServer(
     scripted(requests, [refusal(429, 'rateLimitExceeded', '3600'), OK]),
-  );
+  ).serve(new TcpEndpoint());
 
   await assert.rejects(
     client().request({
@@ -150,9 +151,9 @@ test('a Retry-After longer than 60 s fails at once', async () => {
 test('a 403 that is not a rate limit is not sent again', async () => {
   const requests: string[] = [];
   const waits: number[] = [];
-  await using google = await new HttpServer().start(
+  await using google = await new HttpServer(
     scripted(requests, [refusal(403, 'cannotDownloadFile'), OK]),
-  );
+  ).serve(new TcpEndpoint());
 
   await assert.rejects(
     client().request({
@@ -171,7 +172,7 @@ test('a 403 that is not a rate limit is not sent again', async () => {
 test('a 403 rate limit and each transient status are sent again', async () => {
   const requests: string[] = [];
   const waits: number[] = [];
-  await using google = await new HttpServer().start(
+  await using google = await new HttpServer(
     scripted(requests, [
       refusal(403, 'userRateLimitExceeded'),
       { status: 408 },
@@ -179,7 +180,7 @@ test('a 403 rate limit and each transient status are sent again', async () => {
       { status: 504 },
       OK,
     ]),
-  );
+  ).serve(new TcpEndpoint());
 
   const response = await client().request({
     url: `${google.origin}/sites`,
@@ -193,12 +194,12 @@ test('a 403 rate limit and each transient status are sent again', async () => {
 test('the fifth refusal is the error, and it counts five attempts', async () => {
   const requests: string[] = [];
   const waits: number[] = [];
-  await using google = await new HttpServer().start(
+  await using google = await new HttpServer(
     scripted(
       requests,
       Array.from({ length: 6 }, () => refusal(429, 'rateLimitExceeded')),
     ),
-  );
+  ).serve(new TcpEndpoint());
 
   await assert.rejects(
     client().request({
@@ -223,9 +224,9 @@ test('an abort during a wait rejects with the reason of the signal', async () =>
   const requests: string[] = [];
   const stopped = new Error('the caller stopped');
   const controller = new AbortController();
-  await using google = await new HttpServer().start(
+  await using google = await new HttpServer(
     scripted(requests, [refusal(429, 'rateLimitExceeded'), OK]),
-  );
+  ).serve(new TcpEndpoint());
   // The wait never ends by itself: the caller stops from a later macrotask.
   const clock = {
     Date,
@@ -252,13 +253,13 @@ test('an abort during a wait rejects with the reason of the signal', async () =>
 test('the rate-limit reasons of the caller take the place of the usual two', async () => {
   const requests: string[] = [];
   const waits: number[] = [];
-  await using google = await new HttpServer().start(
+  await using google = await new HttpServer(
     scripted(requests, [
       refusal(403, 'RESOURCE_EXHAUSTED'),
       refusal(403, 'rateLimitExceeded'),
       OK,
     ]),
-  );
+  ).serve(new TcpEndpoint());
 
   await assert.rejects(
     client().request({
@@ -281,10 +282,10 @@ test('the rate-limit reasons of the caller take the place of the usual two', asy
 test('a request that got no response is not sent again', async () => {
   const requests: string[] = [];
   const waits: number[] = [];
-  await using google = await new HttpServer().start((request) => {
+  await using google = await new HttpServer((request) => {
     requests.push(`${request.method} ${request.url}`);
     request.socket.destroy();
-  });
+  }).serve(new TcpEndpoint());
 
   await assert.rejects(
     client().request({

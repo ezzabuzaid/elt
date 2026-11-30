@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
-import { test } from 'node:test';
 
-import { HttpServer } from '@zukhruf/testing/http';
+import { TcpEndpoint } from '@zukhruf/net';
+import { HttpServer } from '@zukhruf/net/http';
+import { test } from '@zukhruf/parameterized-test';
 import got from 'got';
 import { JSDOM } from 'jsdom';
 
@@ -10,7 +11,7 @@ import { HTMLExtraction, MarkdownExtraction, WebArticle } from './index.ts';
 test('native Markdown keeps its raw source while HTML supplies article boundaries and missing metadata', async (t) => {
   const markdown =
     '\n[Skip to content](#main)\n\n[Journal home](/)\n\nRead the [field results](/results).\n\n| Plot | Count |\n| --- | --- |\n| North | 7 |\n\n```js\n  sample();\n```\n\n[Privacy policy](/privacy)\n\n{"@type":"BlogPosting"}\n';
-  await using upstream = await new HttpServer().start((request, response) => {
+  await using upstream = await new HttpServer((request, response) => {
     if (request.headers.accept?.startsWith('text/markdown')) {
       response
         .writeHead(200, { 'content-type': 'text/markdown' })
@@ -32,7 +33,7 @@ test('native Markdown keeps its raw source while HTML supplies article boundarie
           <script type="application/ld+json">{"@type":"BlogPosting"}</script>
         </body></html>`);
     }
-  });
+  }).serve(new TcpEndpoint());
   const article = await new WebArticle(
     [new MarkdownExtraction(), new HTMLExtraction()],
     got,
@@ -65,9 +66,9 @@ test('native Markdown keeps its raw source while HTML supplies article boundarie
   );
 });
 
-test('unavailable or unreadable HTML companions preserve the complete native article', async (t) => {
-  for (const mode of ['unavailable', 'empty', 'markdown', 'invalid-xhtml']) {
-    await using upstream = await new HttpServer().start((request, response) => {
+void test.each(['unavailable', 'empty', 'markdown', 'invalid-xhtml'], (mode) =>
+  test(`unavailable or unreadable HTML companions preserve the complete native article: ${mode}`, async (t) => {
+    await using upstream = await new HttpServer((request, response) => {
       if (request.headers.accept?.startsWith('text/markdown')) {
         response
           .writeHead(200, { 'content-type': 'text/markdown' })
@@ -85,7 +86,7 @@ test('unavailable or unreadable HTML companions preserve the complete native art
         response
           .writeHead(200, { 'content-type': 'application/xhtml+xml' })
           .end('<html><unclosed>');
-    });
+    }).serve(new TcpEndpoint());
     const article = await new WebArticle(
       [new MarkdownExtraction(), new HTMLExtraction()],
       got,
@@ -97,14 +98,14 @@ test('unavailable or unreadable HTML companions preserve the complete native art
       '# Native report\n\nA [brief finding](/finding).',
     );
     assert.match(article.textContent, /A brief finding/);
-  }
-});
+  }),
+);
 
 test('cancellation during the HTML companion request preserves the original reason', async (t) => {
   const started = Promise.withResolvers<void>();
   const controller = new AbortController();
   const reason = new Error('Stop the companion download');
-  await using upstream = await new HttpServer().start((request, response) => {
+  await using upstream = await new HttpServer((request, response) => {
     if (request.headers.accept?.startsWith('text/markdown')) {
       response
         .writeHead(200, { 'content-type': 'text/markdown' })
@@ -114,7 +115,7 @@ test('cancellation during the HTML companion request preserves the original reas
       response.write('<html>');
       started.resolve();
     }
-  });
+  }).serve(new TcpEndpoint());
   const pending = new WebArticle(
     [new MarkdownExtraction(), new HTMLExtraction()],
     got,
@@ -125,10 +126,10 @@ test('cancellation during the HTML companion request preserves the original reas
   await rejected;
 });
 
-test('advertised Markdown reuses its HTML page for isolation without overwriting native metadata', async (t) => {
-  for (const viaHeader of [true, false]) {
+void test.each([true, false], (viaHeader) =>
+  test(`advertised Markdown reuses its HTML page for isolation without overwriting native metadata: ${viaHeader ? 'HTTP Link header' : 'HTML link'}`, async (t) => {
     let htmlRequests = 0;
-    await using upstream = await new HttpServer().start((request, response) => {
+    await using upstream = await new HttpServer((request, response) => {
       if (request.url === '/story.md') {
         response
           .writeHead(200, { 'content-type': 'text/plain' })
@@ -148,7 +149,7 @@ test('advertised Markdown reuses its HTML page for isolation without overwriting
           ${viaHeader ? '' : '<link rel="alternate" type="text/markdown" href="/story.md">'}
           </head><body><nav>Home</nav><article><p>A <a href="/reference">short linked post</a>.</p></article><footer>Subscribe for updates.</footer></body></html>`);
       } else response.writeHead(503).end();
-    });
+    }).serve(new TcpEndpoint());
     const article = await new WebArticle(
       [new MarkdownExtraction(), new HTMLExtraction()],
       got,
@@ -168,5 +169,5 @@ test('advertised Markdown reuses its HTML page for isolation without overwriting
       article.markdown,
       '[Home](/)\n\nA [short linked post](/reference).\n\nSubscribe for updates.',
     );
-  }
-});
+  }),
+);

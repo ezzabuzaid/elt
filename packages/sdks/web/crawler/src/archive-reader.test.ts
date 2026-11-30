@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
-import { test } from 'node:test';
 
-import { HttpServer } from '@zukhruf/testing/http';
+import { TcpEndpoint } from '@zukhruf/net';
+import { HttpServer } from '@zukhruf/net/http';
+import { test } from '@zukhruf/parameterized-test';
 import got from 'got';
 
 import {
@@ -44,7 +45,7 @@ function location(entry: CrawledPage | CrawlFailure) {
 
 test('website archives discover older posts beyond the feed, following pagination without following articles or off-site links', async (t) => {
   const requests: string[] = [];
-  await using upstream = await new HttpServer().start((request, response) => {
+  await using upstream = await new HttpServer((request, response) => {
     assert.ok(request.url);
     requests.push(request.url);
     response.setHeader('content-type', 'text/html');
@@ -82,7 +83,7 @@ test('website archives discover older posts beyond the feed, following paginatio
       default:
         response.writeHead(500).end('Unexpected download');
     }
-  });
+  }).serve(new TcpEndpoint());
   assert.deepEqual(
     (await crawl(listings(), upstream.origin, t.signal)).map(location),
     [
@@ -115,12 +116,12 @@ test('website archives discover older posts beyond the feed, following paginatio
   assert.ok(!requests.includes('/about'));
 });
 
-test('archive failures remain attributable, archives do not suppress the sitemap guess, and cancellation stops a paginated scan', async () => {
-  for (const cancel of [false, true]) {
+void test.each([false, true], (cancel) =>
+  test(`archive failures remain attributable, archives do not suppress the sitemap guess, and cancellation stops a paginated scan: ${cancel ? 'cancelled scan' : 'complete scan'}`, async () => {
     const controller = new AbortController();
     const reason = new Error('Stop the archive scan');
     const requests: unknown[] = [];
-    await using upstream = await new HttpServer().start((request, response) => {
+    await using upstream = await new HttpServer((request, response) => {
       requests.push(request.url);
       if (request.url === '/') {
         response.setHeader('content-type', 'text/html');
@@ -129,7 +130,7 @@ test('archive failures remain attributable, archives do not suppress the sitemap
         if (cancel) controller.abort(reason);
         response.writeHead(503).end('Archive unavailable');
       } else response.writeHead(404).end();
-    });
+    }).serve(new TcpEndpoint());
     const result = crawl(listings(), upstream.origin, controller.signal);
     if (cancel) await assert.rejects(result, (error) => error === reason);
     else {
@@ -142,11 +143,11 @@ test('archive failures remain attributable, archives do not suppress the sitemap
       // The guess happens despite the archive, and its 404 is an ordinary answer.
       assert.ok(requests.includes('/sitemap.xml'));
     }
-  }
-});
+  }),
+);
 
 test('dead discovered archive links do not discard history, while a dead starting URL still fails', async (t) => {
-  await using upstream = await new HttpServer().start((request, response) => {
+  await using upstream = await new HttpServer((request, response) => {
     response.setHeader('content-type', 'text/html');
     if (request.url === '/')
       response.end(
@@ -156,7 +157,7 @@ test('dead discovered archive links do not discard history, while a dead startin
       response.end('<main><a href="/old-story">An older story</a></main>');
     else if (request.url === '/old-story') response.end('<p>A story.</p>');
     else response.writeHead(request.url === '/archives/' ? 410 : 404).end();
-  });
+  }).serve(new TcpEndpoint());
   // A missing /sitemap.xml guess is an ordinary answer.
   assert.deepEqual(
     (await crawl(listings(), upstream.origin, t.signal)).map((entry) =>
@@ -185,7 +186,7 @@ test('dead discovered archive links do not discard history, while a dead startin
 });
 
 test('advertised content indexes work without archive-shaped URLs', async (t) => {
-  await using upstream = await new HttpServer().start((request, response) => {
+  await using upstream = await new HttpServer((request, response) => {
     response.setHeader('content-type', 'text/html');
     if (request.url === '/') response.end('<a href="/writing">All Content</a>');
     else if (request.url === '/writing')
@@ -194,7 +195,7 @@ test('advertised content indexes work without archive-shaped URLs', async (t) =>
       );
     else if (request.url === '/early-report') response.end('<p>A report.</p>');
     else response.writeHead(404).end();
-  });
+  }).serve(new TcpEndpoint());
   assert.deepEqual(
     (await crawl(listings(), upstream.origin, t.signal)).map((entry) =>
       'error' in entry ? entry.error.url : location(entry),
@@ -216,7 +217,7 @@ test('advertised content indexes work without archive-shaped URLs', async (t) =>
 });
 
 test('a starting HTML archive follows HTTP pagination links and resolves redirected listings', async (t) => {
-  await using upstream = await new HttpServer().start((request, response) => {
+  await using upstream = await new HttpServer((request, response) => {
     response.setHeader('content-type', 'text/html');
     switch (request.url) {
       case '/history':
@@ -237,7 +238,7 @@ test('a starting HTML archive follows HTTP pagination links and resolves redirec
       default:
         response.writeHead(404).end();
     }
-  });
+  }).serve(new TcpEndpoint());
   assert.deepEqual(
     (await crawl(listings(), `${upstream.origin}/history`, t.signal)).map(
       location,
@@ -259,7 +260,7 @@ test('a starting HTML archive follows HTTP pagination links and resolves redirec
 
 test('a self-linked archive and calendar indexes expose the full history', async (t) => {
   const requests: string[] = [];
-  await using upstream = await new HttpServer().start((request, response) => {
+  await using upstream = await new HttpServer((request, response) => {
     assert.ok(request.url);
     requests.push(request.url);
     response.setHeader('content-type', 'text/html');
@@ -303,7 +304,7 @@ test('a self-linked archive and calendar indexes expose the full history', async
       default:
         response.writeHead(404).end();
     }
-  });
+  }).serve(new TcpEndpoint());
   const pages = await crawl(listings(), upstream.origin, t.signal);
   assert.deepEqual(
     pages.map((page) => location(page).url).sort(),
@@ -326,9 +327,9 @@ test('a self-linked archive and calendar indexes expose the full history', async
   assert.ok(!requests.includes('/listed-by-essay'));
 });
 
-test('archives found on a crawled page are followed, and keep that page as provenance', async (t) => {
-  for (const historyStatus of [200, 503]) {
-    await using upstream = await new HttpServer().start((request, response) => {
+void test.each([200, 503], (historyStatus) =>
+  test(`archives found on a crawled page are followed, and keep that page as provenance: archive history ${historyStatus}`, async (t) => {
+    await using upstream = await new HttpServer((request, response) => {
       if (request.url === '/')
         response
           .writeHead(200, { 'content-type': 'text/html' })
@@ -351,7 +352,7 @@ test('archives found on a crawled page are followed, and keep that page as prove
           .writeHead(200, { 'content-type': 'text/html' })
           .end('<p>Listed.</p>');
       else response.writeHead(request.url === '/broken-feed' ? 503 : 404).end();
-    });
+    }).serve(new TcpEndpoint());
     const entries = await crawl(
       new Origins(noRetries, null, globalThis).crawler(
         noRetries,
@@ -393,12 +394,12 @@ test('archives found on a crawled page are followed, and keep that page as prove
           listingUrl: `${upstream.origin}/article`,
         },
       ]);
-  }
-});
+  }),
+);
 
 test('an archive that returns a feed is not read as a listing', async (t) => {
   const requests: string[] = [];
-  await using upstream = await new HttpServer().start((request, response) => {
+  await using upstream = await new HttpServer((request, response) => {
     assert.ok(request.url);
     requests.push(request.url);
     if (request.url === '/')
@@ -410,7 +411,7 @@ test('an archive that returns a feed is not read as a listing', async (t) => {
         .writeHead(200, { 'content-type': 'application/rss+xml' })
         .end('<rss><channel><item><link>/item</link></item></channel></rss>');
     else response.writeHead(404).end();
-  });
+  }).serve(new TcpEndpoint());
   const entries = await crawl(listings(), upstream.origin, t.signal);
   assert.ok(!requests.includes('/item'));
   assert.ok(entries.every((entry) => !entry.url.endsWith('/item')));
@@ -419,7 +420,7 @@ test('an archive that returns a feed is not read as a listing', async (t) => {
 // The shape of a classifieds category page: many links outside `include` before the listings.
 test('links nobody downloads do not use up turns, so listings are not starved behind them', async (t) => {
   const requests: string[] = [];
-  await using upstream = await new HttpServer().start((request, response) => {
+  await using upstream = await new HttpServer((request, response) => {
     assert.ok(request.url);
     requests.push(request.url);
     response.setHeader('content-type', 'text/html');
@@ -435,7 +436,7 @@ test('links nobody downloads do not use up turns, so listings are not starved be
           : '<p>Last page</p>',
       );
     else response.end('<p>A listing.</p>');
-  });
+  }).serve(new TcpEndpoint());
   for await (const entry of new Origins(got, null, globalThis)
     .crawler(
       got,
@@ -459,7 +460,7 @@ test('links nobody downloads do not use up turns, so listings are not starved be
 
 test('new feed pages are handed back before a long archive chain finishes, and the chain still completes', async (t) => {
   const requests: string[] = [];
-  await using upstream = await new HttpServer().start((request, response) => {
+  await using upstream = await new HttpServer((request, response) => {
     assert.ok(request.url);
     requests.push(request.url);
     response.setHeader('content-type', 'text/html');
@@ -483,7 +484,7 @@ test('new feed pages are handed back before a long archive chain finishes, and t
         `<main><a href="/old/${number}">An old article</a></main>${number < 20 ? `<a rel="next" href="/archive/${number + 1}">Next</a>` : ''}`,
       );
     } else response.writeHead(404).end();
-  });
+  }).serve(new TcpEndpoint());
   const handed: string[] = [];
   for await (const entry of listings().crawl([upstream.origin], null, {
     signal: t.signal,
@@ -515,7 +516,7 @@ test('new feed pages are handed back before a long archive chain finishes, and t
 
 test('archive backfill keeps progressing while many listed pages wait', async (t) => {
   const requests: string[] = [];
-  await using upstream = await new HttpServer().start((request, response) => {
+  await using upstream = await new HttpServer((request, response) => {
     assert.ok(request.url);
     requests.push(request.url);
     response.setHeader('content-type', 'text/html');
@@ -539,7 +540,7 @@ test('archive backfill keeps progressing while many listed pages wait', async (t
           : '<p>The first archive page.</p>',
       );
     } else response.writeHead(404).end();
-  });
+  }).serve(new TcpEndpoint());
   const handed: string[] = [];
   for await (const entry of listings().crawl([upstream.origin], null, {
     signal: t.signal,
@@ -564,7 +565,7 @@ test('archive backfill keeps progressing while many listed pages wait', async (t
 
 test('a URL found as an archive and then listed as a page downloads in the page lane', async (t) => {
   const requests: string[] = [];
-  await using upstream = await new HttpServer().start((request, response) => {
+  await using upstream = await new HttpServer((request, response) => {
     assert.ok(request.url);
     requests.push(request.url);
     response.setHeader('content-type', 'text/html');
@@ -580,7 +581,7 @@ test('a URL found as an archive and then listed as a page downloads in the page 
       );
     } else if (/^\/\d{4}\/$/.test(request.url)) response.end('<p>A year.</p>');
     else response.writeHead(404).end();
-  });
+  }).serve(new TcpEndpoint());
   const handed: string[] = [];
   for await (const entry of listings().crawl([upstream.origin], null, {
     signal: t.signal,
@@ -602,7 +603,7 @@ test('a URL found as an archive and then listed as a page downloads in the page 
 
 test('a calendar archive is a real year at the start of the path, so numeric ids and model-year filters are pages', async (t) => {
   const requests: string[] = [];
-  await using upstream = await new HttpServer().start((request, response) => {
+  await using upstream = await new HttpServer((request, response) => {
     assert.ok(request.url);
     requests.push(request.url);
     response.setHeader('content-type', 'text/html');
@@ -618,7 +619,7 @@ test('a calendar archive is a real year at the start of the path, so numeric ids
     if (list === undefined && request.url.endsWith('.xml'))
       response.writeHead(404).end();
     else response.end(list ?? '<main><p>A page</p></main>');
-  });
+  }).serve(new TcpEndpoint());
 
   const pages = (await crawl(listings(), `${upstream.origin}/`, t.signal)).map(
     (entry) => new URL(location(entry).url).pathname,
