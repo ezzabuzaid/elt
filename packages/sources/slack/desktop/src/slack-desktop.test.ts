@@ -21,6 +21,7 @@ import { Client, FullDiskAccess } from '@zukhruf/tcc';
 import { waitFor } from '@zukhruf/testing/async';
 
 import {
+  BlinkHostObject,
   type IndexedDBWrite,
   IndexedDBWriter,
 } from '@eltjs/codec-chromium-indexeddb/test';
@@ -108,6 +109,11 @@ class SlackStore {
     drops: readonly ClientRecord[] = [],
   ): Promise<void> {
     await this.#indexedDB.save([...clients.map(saved), ...drops.map(dropped)]);
+  }
+
+  // The app's web client having made these writes, all in its log.
+  async write(records: readonly IndexedDBWrite[]): Promise<void> {
+    await this.#indexedDB.save(records);
   }
 
   // The app having compacted these clients into a table, with the records
@@ -2145,6 +2151,68 @@ test('a second run over a store the app saved again unchanged, under a new blob,
   await store.save([januaryClient()]);
 
   assert.deepEqual(counts(await run.run()), unchanged);
+});
+
+test('a Blink object this reader does not read, in a database Slack does not import, takes no stream down', async () => {
+  const { dir, store, out } = await scratch();
+  await using _ = dir;
+  // An ImageData's own bytes stand after its tag; no read reaches them.
+  await store.write([
+    saved(januaryClient()),
+    {
+      database: 'localforage',
+      objectStore: 'keyvaluepairs',
+      key: 'thumbnail',
+      value: {
+        thumbnail: new BlinkHostObject('#', Buffer.of(0x00, 0x01, 0x01, 0x04)),
+      },
+    },
+  ]);
+  const run = await pipeline(
+    new SlackDesktopSource({ directory: store.directory }),
+    dir.path,
+    globalThis,
+  );
+
+  await run.run();
+
+  assert.deepEqual(rows(out, 'SELECT count(*) AS n FROM messages'), [{ n: 3 }]);
+});
+
+test('a Blink object this reader does not read, in the store Slack imports, fails every stream of the store as a shape it does not read', async () => {
+  const { dir, store } = await scratch();
+  await using _ = dir;
+  // An ImageData's own bytes stand after its tag; no read reaches them.
+  await store.write([
+    saved(januaryClient()),
+    {
+      database: 'reduxPersistence',
+      objectStore: 'reduxPersistenceStore',
+      key: 'persist:thumbnail',
+      value: {
+        thumbnail: new BlinkHostObject('#', Buffer.of(0x00, 0x01, 0x01, 0x04)),
+      },
+    },
+  ]);
+  const source = new SlackDesktopSource({ directory: store.directory });
+  const { streams } = await source.discover();
+  const run = await pipeline(source, dir.path, globalThis);
+
+  await assert.rejects(run.run(), (error) => {
+    assert.ok(error instanceof PipelineError);
+    // Downloads come from the app's own state, a file of their own.
+    assert.deepEqual(
+      error.results
+        .filter(({ failures }) => failures.length > 0)
+        .map(({ copy }) => copy.from.name),
+      streams.map(({ name }) => name).filter((name) => name !== 'downloads'),
+    );
+    for (const cause of error.errors) {
+      assert.ok(cause instanceof SlackDesktopFormatError);
+      assert.match(cause.message, /Blink host object tag '#'/);
+    }
+    return true;
+  });
 });
 
 test('a store compacted into a table reads as the app left it: later saves win and a dropped record does not come back', async () => {

@@ -6,8 +6,8 @@ import { FileStamps } from '@zukhruf/fs';
 import { MissingError, UnavailableError } from '@zukhruf/sqlite-data-version';
 
 import {
-  type IndexedDBDatabase,
   IndexedDBFormatError,
+  type IndexedDBRecord,
   readIndexedDB,
 } from '@eltjs/codec-chromium-indexeddb';
 import {
@@ -81,17 +81,11 @@ export class SlackDesktopStore {
   // when the app loses the network, and about once an hour while the window
   // stays visible.
   async clients(): Promise<SlackClient[]> {
-    const databases = await this.#read();
-    return databases
-      .filter(({ name }) => name === reduxDatabase)
-      .flatMap(({ objectStores }) => objectStores)
-      .filter(({ name }) => name === reduxStore)
-      .flatMap(({ records }) => records)
-      .flatMap(({ key, value }) =>
-        typeof key === 'string' && clientRecord.test(key)
-          ? [readSlackClient(value, key)]
-          : [],
-      );
+    return (await this.#clientRecords()).flatMap(({ key, value }) =>
+      typeof key === 'string' && clientRecord.test(key)
+        ? [readSlackClient(value, key)]
+        : [],
+    );
   }
 
   // The files the app downloaded, in every workspace: none until it has
@@ -168,10 +162,20 @@ export class SlackDesktopStore {
     }
   }
 
-  async #read(): Promise<IndexedDBDatabase[]> {
+  // The records of the store that keeps the clients' state. A store decodes
+  // as it is read, and opens its blob files then, so a file LevelDB or
+  // Chromium removes meanwhile is missing at either step.
+  async #clientRecords(): Promise<IndexedDBRecord[]> {
     for (let attempt = 1; ; attempt++) {
       try {
-        return await readIndexedDB(join(this.#directory, indexedDB));
+        const databases = await readIndexedDB(join(this.#directory, indexedDB));
+        const stores = databases
+          .filter(({ name }) => name === reduxDatabase)
+          .flatMap(({ objectStores }) => objectStores)
+          .filter(({ name }) => name === reduxStore);
+        return (
+          await Promise.all(stores.map((store) => store.records()))
+        ).flat();
       } catch (error) {
         if (error instanceof IndexedDBFormatError)
           throw new SlackDesktopFormatError('IndexedDB', error.message, error);

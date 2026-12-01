@@ -40,15 +40,17 @@ const feeds = new Set([
 
 // One account's databases, by the manager that owns each:
 // Teams:<manager>:react-web-client:<tenant>:<user>:<locale>.
-export function readTeamsClient(
+export async function readTeamsClient(
   account: TeamsAccount,
   databases: ReadonlyMap<string, IndexedDBDatabase>,
-): TeamsClient {
-  const records = (manager: string, store: string): Fields[] =>
+): Promise<TeamsClient> {
+  const records = (manager: string, store: string): Promise<Fields[]> =>
     stored(databases.get(manager), store);
-  const windows = new SyncWindows(records('syncstate-manager', 'syncstates'));
+  const windows = new SyncWindows(
+    await records('syncstate-manager', 'syncstates'),
+  );
   const read = new Map(
-    records('activity-manager', 'feed-items').map((item) => [
+    (await records('activity-manager', 'feed-items')).map((item) => [
       item.requiredString('messageId'),
       item.boolean('isRead'),
     ]),
@@ -58,11 +60,13 @@ export function readTeamsClient(
   const activities: TeamsActivity[] = [];
   const savedMessages: TeamsSavedMessage[] = [];
   const chains = [
-    ...replyChains(databases.get('replychain-manager')).map((chain) => ({
-      store: 'replychain-manager/replychains',
-      chain,
-    })),
-    ...records('streams-replychain-manager', 'saved').map((chain) => ({
+    ...(await replyChains(databases.get('replychain-manager'))).map(
+      (chain) => ({
+        store: 'replychain-manager/replychains',
+        chain,
+      }),
+    ),
+    ...(await records('streams-replychain-manager', 'saved')).map((chain) => ({
       store: 'streams-replychain-manager/saved',
       chain,
     })),
@@ -96,7 +100,7 @@ export function readTeamsClient(
   // is not a membership or topic change, whether or not their chains are
   // cached. A Viva Engage community keeps a placeholder there, with no type,
   // sender or content, for a post that Engage holds.
-  const conversations = records('conversation-manager', 'conversations');
+  const conversations = await records('conversation-manager', 'conversations');
   for (const conversation of conversations) {
     const conversationId = conversation.requiredString('id');
     if (feeds.has(conversationId)) continue;
@@ -122,14 +126,18 @@ export function readTeamsClient(
     ['chat-installed-apps-manager', 'app-entitlements', 'app-definitions'],
     ['team-installed-apps-manager', 'app-entitlements', 'app-definitions'],
   ] as const;
-  const entitlements = managers.flatMap(([manager, store]) =>
-    records(manager, store).flatMap((fields) => {
-      const scope = readAppScope(fields);
-      return scope === null
-        ? []
-        : [{ store: `${manager}/${store}`, fields, scope }];
-    }),
-  );
+  const entitlements = (
+    await Promise.all(
+      managers.map(async ([manager, store]) =>
+        (await records(manager, store)).flatMap((fields) => {
+          const scope = readAppScope(fields);
+          return scope === null
+            ? []
+            : [{ store: `${manager}/${store}`, fields, scope }];
+        }),
+      ),
+    )
+  ).flat();
   const appScopes = new Set(
     entitlements.map(
       ({ store, fields }) => `${store}\n${fields.requiredString('cacheKey')}`,
@@ -141,20 +149,26 @@ export function readTeamsClient(
     messages,
     callLogs,
     activities,
-    people: records('profiles', 'profiles').map(readPerson),
-    meetings: records('calendar', 'calendar').map(readMeeting),
-    folders: records('conversation-folder-manager', 'folders').map(readFolder),
+    people: (await records('profiles', 'profiles')).map(readPerson),
+    meetings: (await records('calendar', 'calendar')).map(readMeeting),
+    folders: (await records('conversation-folder-manager', 'folders')).map(
+      readFolder,
+    ),
     savedMessages,
     installedApps: entitlements.flatMap(({ store, fields, scope }) =>
       readInstalledApps(fields, store, scope),
     ),
-    appDefinitions: managers.flatMap(([manager, , store]) =>
-      records(manager, store).flatMap((fields) => {
-        const definition = readAppDefinition(fields, `${manager}/${store}`);
-        return definition === null ? [] : [definition];
-      }),
-    ),
-    searches: records('search-history-manager', 'searchhistory')
+    appDefinitions: (
+      await Promise.all(
+        managers.map(async ([manager, , store]) =>
+          (await records(manager, store)).flatMap((fields) => {
+            const definition = readAppDefinition(fields, `${manager}/${store}`);
+            return definition === null ? [] : [definition];
+          }),
+        ),
+      )
+    ).flat(),
+    searches: (await records('search-history-manager', 'searchhistory'))
       .filter((entry) => entry.string('entityType') === 'SEARCH')
       .flatMap((entry) => {
         const query = entry.object('autoSuggestEntity')?.string('searchQuery');
@@ -182,7 +196,9 @@ const replyChainStore = /^replychains(?:-(\d+))?$/;
 // moves each chain to the next generation and writes there from then on, and
 // it leaves in the old one what that held at the move, also messages that it
 // never sent.
-function replyChains(database: IndexedDBDatabase | undefined): Fields[] {
+async function replyChains(
+  database: IndexedDBDatabase | undefined,
+): Promise<Fields[]> {
   const [newest] = (database?.objectStores ?? [])
     .flatMap(({ name }) => {
       const generation = replyChainStore.exec(name);
@@ -194,12 +210,12 @@ function replyChains(database: IndexedDBDatabase | undefined): Fields[] {
   return newest === undefined ? [] : stored(database, newest.name);
 }
 
-function stored(
+async function stored(
   database: IndexedDBDatabase | undefined,
   name: string,
-): Fields[] {
+): Promise<Fields[]> {
   const store = database?.objectStores.find((store) => store.name === name);
-  return (store?.records ?? []).map(
+  return ((await store?.records()) ?? []).map(
     ({ key, value }: IndexedDBRecord) =>
       new Fields(value, `${database?.name}/${name}`, JSON.stringify(key)),
   );

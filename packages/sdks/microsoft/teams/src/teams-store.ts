@@ -49,12 +49,30 @@ export class TeamsStore {
     this.#directory = directory;
   }
 
-  // Every account signed in to the app, as its web client last saved it.
+  // Every account signed in to the app, as its web client last saved it. A
+  // store decodes as it is read, and opens its blob files then, so a file
+  // LevelDB or Chromium removes meanwhile is missing at either step.
   async clients(): Promise<TeamsClient[]> {
-    const databases = await this.#read();
-    return accounts(databases).map(({ account, managers }) =>
-      readTeamsClient(account, managers),
-    );
+    for (let attempt = 1; ; attempt++) {
+      try {
+        const databases = await readIndexedDB(join(this.#directory, indexedDB));
+        return await Promise.all(
+          (await accounts(databases)).map(({ account, managers }) =>
+            readTeamsClient(account, managers),
+          ),
+        );
+      } catch (error) {
+        if (error instanceof IndexedDBFormatError)
+          throw new TeamsFormatError('IndexedDB', error.message, error);
+        if (
+          errorCode(error) === 'ENOENT' &&
+          attempt < attempts &&
+          this.#exists()
+        )
+          continue;
+        throw this.#unavailable(error);
+      }
+    }
   }
 
   // The change signal: it changes whenever the web client writes its caches.
@@ -103,24 +121,6 @@ export class TeamsStore {
       .map((name) => join(directory, name));
   }
 
-  async #read(): Promise<IndexedDBDatabase[]> {
-    for (let attempt = 1; ; attempt++) {
-      try {
-        return await readIndexedDB(join(this.#directory, indexedDB));
-      } catch (error) {
-        if (error instanceof IndexedDBFormatError)
-          throw new TeamsFormatError('IndexedDB', error.message, error);
-        if (
-          errorCode(error) === 'ENOENT' &&
-          attempt < attempts &&
-          this.#exists()
-        )
-          continue;
-        throw this.#unavailable(error);
-      }
-    }
-  }
-
   #exists(): boolean {
     try {
       return statSync(join(this.#directory, indexedDB)).isDirectory();
@@ -138,7 +138,9 @@ type Account = {
 // When Teams' language changes, its web client starts a new set of databases
 // for each account and leaves the old set behind, so an account reads the set
 // it synced last.
-function accounts(databases: readonly IndexedDBDatabase[]): Account[] {
+async function accounts(
+  databases: readonly IndexedDBDatabase[],
+): Promise<Account[]> {
   const named = databases.flatMap((database) => {
     const parts = databaseName.exec(database.name);
     if (parts === null) return [];
@@ -172,7 +174,7 @@ function accounts(databases: readonly IndexedDBDatabase[]): Account[] {
     const other = live.get(`${tenantId}:${userId}`);
     if (
       other !== undefined &&
-      lastSynced(other.managers) >= lastSynced(managers)
+      (await lastSynced(other.managers)) >= (await lastSynced(managers))
     )
       continue;
     live.set(`${tenantId}:${userId}`, {
@@ -180,7 +182,7 @@ function accounts(databases: readonly IndexedDBDatabase[]): Account[] {
         userId,
         tenantId,
         mri: `8:orgid:${userId}`,
-        tenantDomains: tenantDomains(managers.get('tenant-manager')),
+        tenantDomains: await tenantDomains(managers.get('tenant-manager')),
       },
       managers,
     });
@@ -189,14 +191,16 @@ function accounts(databases: readonly IndexedDBDatabase[]): Account[] {
 }
 
 // When the client last synced any conversation of this set.
-function lastSynced(managers: ReadonlyMap<string, IndexedDBDatabase>): number {
+async function lastSynced(
+  managers: ReadonlyMap<string, IndexedDBDatabase>,
+): Promise<number> {
   const database = managers.get('syncstate-manager');
   const states = database?.objectStores.find(
     ({ name }) => name === 'syncstates',
   );
   return Math.max(
     Number.NEGATIVE_INFINITY,
-    ...(states?.records ?? []).map(
+    ...((await states?.records()) ?? []).map(
       ({ key, value }) =>
         new Fields(
           value,
@@ -207,10 +211,11 @@ function lastSynced(managers: ReadonlyMap<string, IndexedDBDatabase>): number {
   );
 }
 
-function tenantDomains(database: IndexedDBDatabase | undefined): string[] {
-  const record = database?.objectStores
-    .find(({ name }) => name === 'tenant')
-    ?.records.find(({ key }) => key === 'domains');
+async function tenantDomains(
+  database: IndexedDBDatabase | undefined,
+): Promise<string[]> {
+  const store = database?.objectStores.find(({ name }) => name === 'tenant');
+  const record = (await store?.records())?.find(({ key }) => key === 'domains');
   return record === undefined
     ? []
     : new Fields(record.value, `${database?.name}/tenant`, 'domains').strings(
