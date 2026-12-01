@@ -740,7 +740,7 @@ test('the vectorizer takes the LCID of a language as the language of the keyword
   assert.equal(declare(1031).name, 'docs');
 });
 
-test('the declaration of the vectors index takes only none, so no vector index of SQL Server can be declared yet (zukhruf #5475), and the language of the keyword index is an LCID', () => {
+test('the declaration of the vectors index takes only none, so no vector index of SQL Server can be declared yet (elt #6866), and the language of the keyword index is an LCID', () => {
   const destination = new SqlServerDestination({
     login: {
       server: 'localhost',

@@ -102,7 +102,8 @@ export class Vectorizer extends CompositeDataset<SqlServerTable> {
   // keywords: the LCID of the language of the full-text index, 1033
   // (English) when absent. indexing: the index of the vectors, which is none:
   // a search compares every vector with VECTOR_DISTANCE, as the DiskANN
-  // index of SQL Server 2025 does not serve the contract yet (zukhruf #5475).
+  // index waits for the passage-keyed base table of elt #6866, which
+  // ApproximateSearch of @zukhruf/retrieval reads (a DiskANN index of version 3).
   constructor(
     options: Origin & {
       readonly name: string;
@@ -259,7 +260,7 @@ export class Vectorizer extends CompositeDataset<SqlServerTable> {
       },
       sql: `SELECT [part_hash] AS [id], [text] FROM ${inMarts(`${names.chunks}_parts`)}`,
     });
-    // No vector index: indexing is { vectors: 'none' } only (zukhruf #5475).
+    // No vector index: indexing is { vectors: 'none' } only (elt #6866).
     const chunkVectors = new ComputedDataset({
       into,
       name: names.chunkVectors,
