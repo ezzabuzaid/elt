@@ -240,7 +240,7 @@ A vector column keeps the bytes of `toSql` of `@zukhruf/vectors/sqlite`: float32
 
 At each refresh, the computed dataset compares the inputs with the output rows. See [ADR 0002](./docs/adr/0002-a-computed-dataset-keeps-one-output-row-for-each-key.md):
 
-- It computes each key that is new, or whose input or rule identity changed. The refresh after the passes also computes each key whose status is `failed`, once for each pass ([ADR 0007](./docs/adr/0007-each-pass-tries-an-input-at-most-once.md)).
+- It computes each key that is new, or whose input or rule identity changed. A key that is due takes the stored `computed` or `empty` output of another key with the same input hash and rule identity, and the rule runs once for the keys that share them (elt [ADR 0039](../../elt/docs/adr/0039-a-stored-output-answers-every-key-of-its-input-hash-and-rule-identity.md)). The refresh after the passes also computes each key whose status is `failed`, once for each pass ([ADR 0007](./docs/adr/0007-each-pass-tries-an-input-at-most-once.md)).
 - It deletes each output row whose key no input has any more.
 - It keeps an output row when the rule stops handling its input.
 - Each call of the rule commits as it settles, so readers see the output rows as they land. See [ADR 0003](./docs/adr/0003-each-rule-call-commits-as-it-settles.md).
