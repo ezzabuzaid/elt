@@ -211,15 +211,16 @@ export class DriveItemsStream extends DeltaStream<DriveItem> {
   }
 
   // A site limited to folders loads the scope folders and each item under
-  // them (ADR 0003). The first read takes the delta link of each drive, then
-  // lists the folders, so a change during the listing comes again in the next
-  // read. It saves where the listing stands after each page of children, so
-  // a first read that fails lists on from there. Later reads apply the
-  // changes of the drive delta to the items under the folders: an item that
-  // leaves them is deleted with what it holds, and a folder that enters them
-  // is listed, since a delta gives no item again when its folder moves. Other
-  // scope folders than the state was read with start the site over with a
-  // RESET.
+  // them (ADR 0003). The first read takes the delta link of each drive,
+  // lists the folders, and then reads the delta from that link, so a change
+  // during the listing comes from the delta. Reads of the delta apply its
+  // changes to the items under the folders: an item that leaves them is
+  // deleted with what it holds, and a folder that enters them is listed,
+  // since a delta gives no item again when its folder moves. A listing saves
+  // where it stands after each page of children, beside the link of the
+  // drive, so a read that fails lists on from there and then reads the delta
+  // from that link. Other scope folders than the state was read with start
+  // the site over with a RESET.
   protected override async *scoped(
     configuration: CopyConfiguration,
     saved: DeltaState | null,
@@ -277,6 +278,25 @@ export class DriveItemsStream extends DeltaStream<DriveItem> {
         ),
         walks: Object.fromEntries(walks),
       });
+    // The messages of a drive, with a checkpoint after each page of children
+    // that a listing reads: the walk of the drive while the listing is open,
+    // beside the link of the drive.
+    async function* checkpointed(
+      driveId: string,
+      messages: AsyncIterable<SourceMessage | Listed>,
+    ): AsyncGenerator<SourceMessage> {
+      for await (const message of messages) {
+        if (!(message instanceof Listed)) {
+          yield message;
+          continue;
+        }
+        const [first, ...rest] = message.folders;
+        if (first === undefined) walks.delete(driveId);
+        else
+          walks.set(driveId, { folders: [first, ...rest], next: message.next });
+        yield state();
+      }
+    }
     for (const driveId of new Set(folders.map((it) => it.driveId))) {
       const roots = folders.filter((it) => it.driveId === driveId);
       const trees = new Subtrees(
@@ -284,70 +304,45 @@ export class DriveItemsStream extends DeltaStream<DriveItem> {
         items.get(driveId) ?? new Map(),
       );
       items.set(driveId, trees.items);
-      const link = links.get(driveId);
-      if (link === undefined) {
-        const open = walks.get(driveId);
-        const delta =
-          open?.delta ??
-          (await run.client.latestDriveDeltaLink(driveId, signal));
-        if (open === undefined)
-          for (const root of roots)
-            yield* this.messages(
-              configuration,
-              url,
-              driveId,
-              root.item,
-              run,
-              signal,
-            );
-        const listing = this.#list(
-          configuration,
-          url,
-          driveId,
-          open ?? {
-            folders: roots
-              .filter((it) => it.item.folder !== undefined)
-              .map((it) => it.item.id),
-            next: null,
-          },
-          trees,
-          run,
-          signal,
-        );
-        for await (const message of listing) {
-          if (!(message instanceof Listed)) {
-            yield message;
-            continue;
-          }
-          const [first, ...rest] = message.folders;
-          // The state of the drive's delta link follows the last page.
-          if (first === undefined) continue;
-          walks.set(driveId, {
-            delta,
-            folders: [first, ...rest],
-            next: message.next,
-          });
-          yield state();
-        }
-        walks.delete(driveId);
-        links.set(driveId, { delta });
-        yield state();
-        continue;
-      }
-      for await (const page of run.client.driveDelta(
-        driveId,
-        resumeLink(link),
-        signal,
-      )) {
-        for (const item of page.items)
-          yield* this.#change(
+      let open = walks.get(driveId);
+      if (!links.has(driveId)) {
+        links.set(driveId, {
+          delta: await run.client.latestDriveDeltaLink(driveId, signal),
+        });
+        for (const root of roots)
+          yield* this.messages(
             configuration,
             url,
             driveId,
-            item,
-            trees,
+            root.item,
             run,
             signal,
+          );
+        const [first, ...rest] = roots
+          .filter((it) => it.item.folder !== undefined)
+          .map((it) => it.item.id);
+        open =
+          first === undefined
+            ? undefined
+            : { folders: [first, ...rest], next: null };
+      }
+      if (open !== undefined)
+        yield* checkpointed(
+          driveId,
+          this.#list(configuration, url, driveId, open, trees, run, signal),
+        );
+      // A walk that a page of the delta opened ends before the delta goes on
+      // from the link of that page, so the page is read again: each item of
+      // a page is applied before the link after it is saved.
+      for await (const page of run.client.driveDelta(
+        driveId,
+        resumeLink(links.get(driveId)),
+        signal,
+      )) {
+        for (const item of page.items)
+          yield* checkpointed(
+            driveId,
+            this.#change(configuration, url, driveId, item, trees, run, signal),
           );
         links.set(
           driveId,
@@ -369,10 +364,10 @@ export class DriveItemsStream extends DeltaStream<DriveItem> {
     trees: Subtrees,
     run: SharePointRun,
     signal: AbortSignal,
-  ): AsyncGenerator<SourceMessage> {
+  ): AsyncGenerator<SourceMessage | Listed> {
     yield* this.messages(configuration, url, driveId, item, run, signal);
     if (item.folder === undefined) return;
-    for await (const message of this.#list(
+    yield* this.#list(
       configuration,
       url,
       driveId,
@@ -380,8 +375,7 @@ export class DriveItemsStream extends DeltaStream<DriveItem> {
       trees,
       run,
       signal,
-    ))
-      if (!(message instanceof Listed)) yield message;
+    );
   }
 
   // Lists folders and each folder under them, breadth first: the messages of
@@ -430,7 +424,7 @@ export class DriveItemsStream extends DeltaStream<DriveItem> {
     trees: Subtrees,
     run: SharePointRun,
     signal: AbortSignal,
-  ): AsyncGenerator<SourceMessage> {
+  ): AsyncGenerator<SourceMessage | Listed> {
     if (item.deleted !== undefined) {
       yield* this.#leave(configuration, url, driveId, item.id, trees);
       return;

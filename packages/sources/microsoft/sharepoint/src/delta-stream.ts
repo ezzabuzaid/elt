@@ -13,20 +13,23 @@ import { SharePointStream } from './sharepoint-stream.ts';
 // before it.
 export type Link = { readonly delta: string } | { readonly next: string };
 
-// Where the first read of the scope folders of a drive stands: the delta link
-// that the read took before it listed them, the folders it has still to list,
-// the first being the one it lists now, and the next link of the children of
-// that folder after the pages it read, or null to list it from the start.
+// Where a listing of folders of a drive stands: the folders it has still to
+// list, the first being the one it lists now, and the next link of the
+// children of that folder after the pages it read, or null to list it from
+// the start.
 export type Walk = {
-  readonly delta: string;
   readonly folders: readonly [string, ...string[]];
   readonly next: string | null;
 };
 
 // A site limited to folders: its scope folders, as driveId/itemId, each item
 // under them, by drive, with the folder that holds it, and the walk of each
-// drive whose first read has not ended. A drive has a walk or a link, never
-// both.
+// drive whose listing has not ended: the listing of the scope folders that a
+// first read makes, or of a folder that enters them through a page of the
+// delta. A drive with a walk has a link too, where the delta of the drive
+// goes on once the walk ends: the delta link that the first read took
+// before it listed, or the link of the page of the delta that gave the
+// folder.
 export type FolderState = {
   readonly folders: readonly string[];
   readonly items: Readonly<Record<string, Readonly<Record<string, string>>>>;
@@ -66,8 +69,6 @@ function walk(value: unknown): Walk | undefined {
   if (
     typeof value !== 'object' ||
     value === null ||
-    !('delta' in value) ||
-    typeof value.delta !== 'string' ||
     !('folders' in value) ||
     !texts(value.folders) ||
     !('next' in value) ||
@@ -76,7 +77,7 @@ function walk(value: unknown): Walk | undefined {
     return undefined;
   const [first, ...rest] = value.folders;
   if (first === undefined) return undefined;
-  return { delta: value.delta, folders: [first, ...rest], next: value.next };
+  return { folders: [first, ...rest], next: value.next };
 }
 
 function folderState(value: unknown): FolderState | undefined {

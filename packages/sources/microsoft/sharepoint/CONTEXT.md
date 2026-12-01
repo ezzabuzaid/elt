@@ -21,7 +21,7 @@ A stream that Graph lists in full on each read, which an incremental copy compar
 _Avoid_: Full stream, listing
 
 **Delta state**:
-The checkpoint of a delta stream for one site: the fields that its reads carried, the delta link or the next link of each collection, and for a scoped site its scope folders and the items under them.
+The checkpoint of a delta stream for one site: the fields that its reads carried, the delta link or the next link of each collection, and for a scoped site its scope folders, the items under them, and where each open listing of folders stands.
 _Avoid_: Cursor, token, watermark
 
 **Scope folder**:

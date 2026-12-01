@@ -24,6 +24,7 @@ import {
   Pipeline,
   type PipelineClock,
   PipelineError,
+  StoredFileMissingError,
   type Target,
 } from '@eltjs/elt';
 import {
@@ -2206,6 +2207,110 @@ test('a file added to a listed folder while a scoped first read is open loads th
     'file-brief',
     'file-late',
     'folder-2025',
+    'folder-proposals',
+  ]);
+});
+
+test('a folder that a later delta moves into a scope folder, whose listing fails partway, keeps the files it stored, so the next run lists it on and downloads only the files after them', async () => {
+  await using dir = await new TemporaryFiles().directory('sharepoint-');
+  const sales = proposalsSite();
+  const [documents] = sales.drives;
+  assert.ok(documents !== undefined);
+  const bios = ['file-b1', 'file-b2', 'file-b3', 'file-b4'];
+  for (const id of bios)
+    documents.feed.put(
+      driveFile('b!documents', id, `${id}.docx`, { parent: 'folder-bios' }),
+    );
+  for (const id of ['file-brief', 'file-bid', 'file-cv', 'file-late', ...bios])
+    sales.contents.set(id, await wordDocument(`# ${id}`));
+  // One child a page, so Team Bios lists CV.docx and each bio on a page of
+  // its own.
+  const world: World = { sites: [sales], pageSize: 1 };
+  await using graph = microsoft(world);
+  const saved: string[] = [];
+  const files = new (class extends LocalFiles {
+    override async save(scope: string, content: FileContent) {
+      const ref = await super.save(scope, content);
+      saved.push(ref);
+      return ref;
+    }
+  })({ directory: join(dir.path, 'files') });
+  const pipeline = await warehouse(
+    graph.source([{ url: SALES, folders: [PROPOSALS] }]),
+    dir.path,
+    { documents: true, files },
+  );
+  await pipeline.run();
+  // One page of the delta moves Team Bios into Proposals and then adds
+  // Late.docx to Proposals. The listing of Team Bios fails after CV.docx,
+  // b1 and b2.
+  documents.feed.put(
+    driveFolder('b!documents', 'folder-bios', 'Team Bios', {
+      parent: 'folder-proposals',
+    }),
+  );
+  documents.feed.put(
+    driveFile('b!documents', 'file-late', 'Late.docx', {
+      parent: 'folder-proposals',
+    }),
+  );
+  world.intercept = (url) =>
+    url.pathname.endsWith('/items/folder-bios/children') &&
+    url.searchParams.get('$skiptoken') === '3'
+      ? refusal(500, 'generalException')
+      : undefined;
+  const savedBefore = saved.length;
+  await failedRun(pipeline.run());
+  const storedByFailedRun = saved.slice(savedBefore);
+  const kept = await Promise.all(
+    storedByFailedRun.map((ref) =>
+      files.head(ref, 1).then(
+        () => true,
+        (error: unknown) => {
+          if (error instanceof StoredFileMissingError) return false;
+          throw error;
+        },
+      ),
+    ),
+  );
+  world.intercept = undefined;
+  const asked = graph.requests().length;
+  const savedBeforeRetry = saved.length;
+
+  await pipeline.run();
+
+  const retry = graph.requests().slice(asked);
+  assert.equal(storedByFailedRun.length, 3);
+  assert.deepEqual(kept, [true, true, true]);
+  assert.deepEqual(
+    retry
+      .filter((request) => request.includes('/children'))
+      .map((request) => request.replace(/\?\$select=.*$/, '')),
+    [
+      '/drives/b!documents/items/folder-bios/children?$skiptoken=3',
+      '/drives/b!documents/items/folder-bios/children?$skiptoken=4',
+    ],
+  );
+  assert.deepEqual(
+    retry.filter((request) => request.endsWith('/content')),
+    [
+      '/drives/b!documents/items/file-b3/content',
+      '/drives/b!documents/items/file-b4/content',
+      '/drives/b!documents/items/file-late/content',
+    ],
+  );
+  assert.equal(saved.length - savedBeforeRetry, 3);
+  assert.deepEqual(itemIds(dir.path), [
+    'file-b1',
+    'file-b2',
+    'file-b3',
+    'file-b4',
+    'file-bid',
+    'file-brief',
+    'file-cv',
+    'file-late',
+    'folder-2025',
+    'folder-bios',
     'folder-proposals',
   ]);
 });

@@ -1,5 +1,7 @@
 # A site limited to folders is named by folder URLs and tracked by item IDs
 
+Superseded in part on 2026-12-02 (#5297) for the checkpoint of a listing. Each listing, of the scope folders in the first read or of a folder that enters them through a page of the delta, saves its walk `{ folders, next }` after each page of children, beside the link of its library, and the delta goes on from that link once the walk ends ([ADR 0004](./0004-a-listing-saves-its-walk-beside-the-link-of-its-library-and-the-delta-goes-on-from-that-link.md)).
+
 On 2026-11-18, a host needed one folder of a site and nothing else: the proposals of a site whose other libraries and folders hold staff CVs, photos and videos. The source read each site whole. elt has no filter of rows, and a field of a copy accepts a file by its name, not by its folder. Thus only the source can keep the rest of the site out of the warehouse, before it downloads a file.
 
 Thus a site of the source is its URL, or `{ url, folders }`, where each folder is the full URL of a folder in a document library of the site.

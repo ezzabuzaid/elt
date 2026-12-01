@@ -139,9 +139,9 @@ Each folder is the full URL of a folder in a document library of the site, as th
 - `driveItems` loads the scope folders and each file and folder under them. Only those files are downloaded.
 - `drives` loads only the libraries that hold a scope folder. `sites` loads the site.
 - `lists`, `listColumns`, `listItems`, `accessRequests` and `pages` load nothing: no record of them shows which folder holds it. The source exports these names as `restrictedSharePointStreams`.
-- The first read of a scoped site takes the delta link of each library with a scope folder, then lists the scope folders and what they hold. A change during the listing comes again in the next read, from that delta link.
-- Each page of children that the first read lists ends in a checkpoint. A first read that fails lists on from the page after the last checkpoint, with the same delta link, and does not download the files of the pages before it again. A change in a folder that the failed read listed comes in the read after the listing ends.
-- Later reads read the changes of each library after its delta link, and keep only the items under the scope folders. An item that moves out of them, or is deleted, is deleted with each item under it. A folder that moves into them is listed with each item under it, because a delta does not give the items of a folder again when the folder moves.
+- The first read of a scoped site takes the delta link of each library with a scope folder, lists the scope folders and what they hold, and then reads the changes after that delta link. A change during the listing comes from that delta.
+- Reads of the delta keep only the items under the scope folders. An item that moves out of them, or is deleted, is deleted with each item under it. A folder that moves into them is listed with each item under it, because a delta does not give the items of a folder again when the folder moves.
+- Each page of children that a listing reads ends in a checkpoint, the listing of the scope folders and the listing of a folder that moves into them alike ([ADR 0004](./docs/adr/0004-a-listing-saves-its-walk-beside-the-link-of-its-library-and-the-delta-goes-on-from-that-link.md)). A read that fails during a listing lists on from the page after the last checkpoint, and does not download the files of the pages before it again. Then it reads the delta from the link that the library had before the failure: for a folder that moved in, the page of the delta that gave the folder, which it reads again in full.
 - The checkpoint keeps the scope folders and the items under them by ID, not by path. A rename inside a scope folder keeps its items. Other scope folders than the checkpoint holds, a site that was read in full and is now scoped, and the other way round, start the site over with a `RESET`. Thus narrowing a site removes every row outside its scope folders.
 
 ## Streams
@@ -179,7 +179,7 @@ Each folder is the full URL of a folder in a document library of the site, as th
 
 The checkpoint of a site is `{ fields, links }`: the fields that the reads carried, and for each collection ID `{ delta }`, its delta link, or `{ next }`, the next link of the page that a read got to.
 
-The checkpoint of a scoped site also has `scope`: `{ folders, items, walks }`. `folders` are the scope folders as `driveId/itemId`. `items` gives, for each library, each item under the scope folders with the folder that holds it. `walks` gives, for each library whose first read has not ended, `{ delta, folders, next }`: the delta link that the read took before it listed, the folders that it has still to list, the first being the one that it lists now, and the next link of the children of that folder, or `null`. A library has a walk until its first read ends, and then a link in `links`.
+The checkpoint of a scoped site also has `scope`: `{ folders, items, walks }`. `folders` are the scope folders as `driveId/itemId`. `items` gives, for each library, each item under the scope folders with the folder that holds it. `walks` gives, for each library whose listing has not ended, `{ folders, next }`: the folders that the listing has still to list, the first being the one that it lists now, and the next link of the children of that folder, or `null`. A library with a walk also has its link in `links`, where its delta goes on once the walk ends: the delta link that the first read took before it listed, or the link of the page of the delta that gave the folder that moved in. A walk of the older form `{ delta, folders, next }`, which has no link beside it, starts the first read of its library over.
 
 **Snapshot** streams list their records in full on each read. An incremental copy compares each read with the snapshot of the last read, writes only the records that changed, and deletes the keys that Graph no longer lists (`ClosedWorld`). A read keeps one record for each primary key. When the pages of a collection give one item two times, for example because it changed during the read, the last one is the record.
 
@@ -241,6 +241,7 @@ Not checked live:
 
 ## Decisions
 
-- [ADR 0003](./docs/adr/0003-a-site-limited-to-folders-is-named-by-folder-urls-and-tracked-by-item-ids.md): a site limited to folders is named by folder URLs and tracked by item IDs.
+- [ADR 0004](./docs/adr/0004-a-listing-saves-its-walk-beside-the-link-of-its-library-and-the-delta-goes-on-from-that-link.md): a listing saves its walk beside the link of its library, and the delta goes on from that link.
+- [ADR 0003](./docs/adr/0003-a-site-limited-to-folders-is-named-by-folder-urls-and-tracked-by-item-ids.md): a site limited to folders is named by folder URLs and tracked by item IDs (superseded in part by ADR 0004).
 - [ADR 0001](./docs/adr/0001-the-delta-queries-are-the-change-feed-of-drive-items-and-list-items.md): the delta queries are the change feed of drive items and list items.
 - [ADR 0002](./docs/adr/0002-a-list-whose-delta-graph-refuses-is-read-in-full.md): a list whose delta Graph refuses is read in full.
