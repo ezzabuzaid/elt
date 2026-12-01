@@ -27,6 +27,7 @@ import {
   Copy,
   CopyConfiguration,
   Pipeline,
+  type PipelineClock,
   PipelineError,
   type ReadMessage,
   type ResumedPartition,
@@ -46,6 +47,7 @@ import {
   type RevisitPolicy,
   day,
 } from '@eltjs/sdk-web-crawler';
+import { InstantClock } from '@eltjs/sdk-web-crawler/test';
 
 import { RecordExtractor } from './record-extractor.ts';
 import { WebSource } from './web-source.ts';
@@ -56,10 +58,14 @@ import { WebStream } from './web-stream.ts';
 // read, commits each STATE of a partition with its map states, and keeps the
 // state that each partition last committed, by stream.
 class Checkpoints {
-  readonly #group = new ConsumerGroup('test', new MemoryCheckpointStore());
+  readonly #group: ConsumerGroup<never>;
   readonly #claims = new Map<string, PartitionContext<Json, never>>();
   // By stream, then by partition.
   readonly committed = new Map<string, Map<string, Json>>();
+
+  constructor(store = new MemoryCheckpointStore()) {
+    this.#group = new ConsumerGroup('test', store);
+  }
 
   // What a read of catalog resumes, after it claims each partition.
   async resumed(
@@ -103,6 +109,22 @@ class Checkpoints {
     this.committed.set(stream, partitions);
   }
 
+  // The keys of the map state name of each partition of stream, as its last
+  // commit left them; a new claim reads them, as the next run does.
+  async keys(stream: string, name: string) {
+    const keys: string[] = [];
+    for await (const { partition } of this.#group.list({ stream })) {
+      const context = await this.#group.claim({ stream, partition }, position);
+      keys.push(
+        ...(await Array.fromAsync(
+          context.state(name, position).entries(),
+          ([key]) => key,
+        )),
+      );
+    }
+    return keys;
+  }
+
   // The checkpoint of each partition of stream is removed, with its map
   // states.
   async remove(stream: string) {
@@ -117,6 +139,33 @@ const position: Format<Json> = {
   encode: (value) => value,
   decode: (_version, json) => json,
 };
+
+// A memory store that keeps, for each commit of a stream, the bytes it
+// writes: the position's JSON and the JSON of each key that a map state sets
+// or deletes, as a store writes them.
+class CountingStore extends MemoryCheckpointStore {
+  readonly written = new Map<string, number[]>();
+
+  override async commit(
+    ...[key, epoch, checkpoint, changes, options]: Parameters<
+      MemoryCheckpointStore['commit']
+    >
+  ) {
+    const bytes = (value: unknown) =>
+      Buffer.byteLength(JSON.stringify(value) ?? '');
+    let size = bytes(checkpoint.json);
+    for (const values of changes.set.values())
+      for (const [entry, { json }] of values)
+        size += bytes(entry) + bytes(json);
+    for (const keys of changes.deleted.values())
+      for (const entry of keys) size += bytes(entry);
+    this.written.set(key.stream, [
+      ...(this.written.get(key.stream) ?? []),
+      size,
+    ]);
+    await super.commit(key, epoch, checkpoint, changes, options);
+  }
+}
 
 // One record for each page: its path.
 class PathExtractor extends RecordExtractor {
@@ -581,6 +630,7 @@ async function read(
   source: WebSource,
   checkpoints: Checkpoints,
   stop: boolean,
+  clock: PipelineClock = globalThis,
 ) {
   const catalog = (await source.discover()).streams.map(
     (stream) =>
@@ -593,7 +643,7 @@ async function read(
   for await (const message of source.read(
     catalog,
     await checkpoints.resumed(source, catalog),
-    { clock: globalThis },
+    { clock },
   )) {
     if (message instanceof StreamStatus) {
       assert.notEqual(message.status, 'FAILED', String(message.error));
@@ -676,19 +726,17 @@ test('the state of the web stream drops the routes that the routes stream commit
   };
   const checkpoints = new Checkpoints();
   // The numbers of the groups of routes that the web stream's state holds.
-  const held = () =>
-    [...(checkpoints.committed.get('programs')?.values() ?? [])].flatMap(
-      (state) => outbox.parse(state).outbox.map(({ seq }) => seq),
-    );
+  const held = async () =>
+    (await checkpoints.keys('programs', 'outbox')).map(Number);
   await read(new WebSource(options), checkpoints, false);
   await read(new WebSource(options), checkpoints, false);
-  const second = held();
+  const second = await held();
 
   await read(new WebSource(options), checkpoints, false);
 
   // Only the groups of the last run, which its routes stream committed but
   // which the next run leaves out.
-  const third = held();
+  const third = await held();
   assert.ok(second.length > 0 && third.length > 0);
   assert.ok(Math.min(...third) > Math.max(...second), JSON.stringify(third));
 });
@@ -735,6 +783,71 @@ test('a web stream whose state starts over numbers its routes after those the ro
       `${site.origin}/other link ${site.origin}/startup-credits`,
     ),
     records.join('\n'),
+  );
+});
+
+test('each checkpoint of a web stream whose routes stream reads beside it writes what its page changed, not every group of routes that the crawl found before it (#3518)', async () => {
+  await using cache = await new TemporaryFiles().directory('web-cache-');
+  // Paths of one length, so each page's records, URL record and routes are
+  // the same size.
+  const pages = Array.from(
+    { length: 120 },
+    (_, page) => `/pages/${String(page).padStart(3, '0')}`,
+  );
+  await using site: HttpServing<SocketAddress> = await new HttpServer(
+    website(() => ({
+      '/sitemap.xml': {
+        type: 'application/xml',
+        body: `<urlset>${pages.map((path) => `<url><loc>${site.origin}${path}</loc></url>`).join('')}</urlset>`,
+      },
+      ...Object.fromEntries(
+        pages.map((path) => [path, `<article><p>Page ${path}.</p></article>`]),
+      ),
+    })),
+  ).serve(new TcpEndpoint());
+  const store = new CountingStore();
+  const source = new WebSource({
+    cachePath: join(cache.path, 'web-http.sqlite'),
+    userAgent: 'elt-test/1.0',
+    streams: [
+      {
+        stream: new WebStream({
+          name: 'programs',
+          primaryKey: ['path'],
+          readers: [new ListingReader()],
+          revisit: new AlwaysRevisit(),
+          extractor: new PathExtractor(),
+        }),
+        inputs: [`${site.origin}/sitemap.xml`],
+      },
+    ],
+  });
+
+  // The delay of the origin between two requests takes no real time.
+  const records = await read(
+    source,
+    new Checkpoints(store),
+    false,
+    new InstantClock(Date),
+  );
+
+  assert.equal(
+    records.filter((record) => record.endsWith('/pages/119')).length,
+    1,
+  );
+  const written = store.written.get('programs') ?? [];
+  // The commit of the 10th page and that of the last page: a number that
+  // grows a digit adds a byte or two, while a group of routes of a page is
+  // larger than 64 bytes, so a commit that held each earlier group again
+  // writes more than 100 of them.
+  const early = written[10];
+  const late = written.at(-2);
+  assert.ok(
+    written.length > pages.length &&
+      early !== undefined &&
+      late !== undefined &&
+      late - early < 64,
+    `bytes of each commit: ${written.join(' ')}`,
   );
 });
 
@@ -843,11 +956,6 @@ const route = z.object({
   listingUrl: z.string(),
   how: z.string(),
   url: z.string(),
-});
-
-// The routes that the web stream's state holds, which only these tests read.
-const outbox = z.object({
-  outbox: z.array(z.object({ seq: z.number() })),
 });
 
 // The stored routes, one line each, "input | listing | how | url | text", in order.

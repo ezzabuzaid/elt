@@ -5,13 +5,13 @@ import { routeHows } from '@eltjs/sdk-web-crawler';
 
 /**
  * The groups of routes that the crawls of one input found and that its
- * routes stream has not committed, in the state of the web stream: a
- * transactional outbox. The web stream commits its crawl's progress with
- * them, and its routes stream reads beside it as the relay: it takes each
- * group once a checkpoint of the web stream committed it, so a run that
- * stops between the two commits gives them again. Each group has a number,
- * and the routes stream's state keeps the number of the first group it did
- * not commit.
+ * routes stream has not committed, each an entry of a map state of the web
+ * stream's checkpoint, keyed by its number: a transactional outbox. The web
+ * stream commits its crawl's progress with them, and its routes stream reads
+ * beside it as the relay: it takes each group once a checkpoint of the web
+ * stream committed it, so a run that stops between the two commits gives
+ * them again. The routes stream's state keeps the number of the first group
+ * it did not commit.
  */
 export const outbox = z.array(
   z.object({
