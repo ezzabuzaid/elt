@@ -1,5 +1,7 @@
 # A known page is requested again when its revisit policy says
 
+Status: amended by `@eltjs/sdk-web-crawler` [ADR 0012](../../../../sdks/web/crawler/docs/adr/0012-a-crawl-under-another-scope-makes-every-listing-due-at-once.md) (#3541). A change of the stream's `include` or `expand` makes every listing of the crawl due at once, whatever the policy says. What still holds: a page that no reader reads is requested again when its revisit policy says.
+
 Supersedes the `retry` part of [ADR 0003](./0003-the-state-has-diff-crawl-and-retry.md), and [ADR 0004](./0004-a-failed-page-is-tried-again-on-the-next-run.md).
 
 Each refresh started a new crawl, and the crawl requested every page that the listings named again. On simonwillison.net, more than 300 archive pages answered 304 on every crawl. A page that left every listing came back only when it had failed, through the `retry` part of the state.

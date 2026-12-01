@@ -2799,6 +2799,118 @@ test('a page that was not due keeps its fingerprint, so once due and unchanged i
   assert.equal(due, 0);
 });
 
+// A sitemap of two sections, /a and /b, of two articles each. The site has no
+// robots.txt, so requests holds the crawl's own downloads.
+function twoSections(requests: string[]) {
+  return new HttpServer((request, response) => {
+    if (request.url === '/robots.txt') {
+      response.writeHead(404).end();
+      return;
+    }
+    const url = new URL(request.url ?? '/', `http://${request.headers.host}`);
+    requests.push(url.pathname);
+    if (url.pathname === '/sitemap.xml') {
+      response.setHeader('content-type', 'application/xml');
+      response.end(
+        `<urlset>${['/a/0', '/a/1', '/b/0', '/b/1'].map((path) => `<url><loc>${url.origin}${path}</loc></url>`).join('')}</urlset>`,
+      );
+    } else if (/^\/[ab]\/\d$/.test(url.pathname)) {
+      response.setHeader('content-type', 'text/html');
+      response.end(
+        `<article><p>The research article ${url.pathname} holds the complete published observations.</p></article>`,
+      );
+    } else response.writeHead(404).end();
+  }).serve(new TcpEndpoint());
+}
+
+// A source of one stream of the default revisit policy, which reads the
+// sitemap of origin and keeps the articles that the patterns select.
+function sectionSource(
+  cachePath: string,
+  origin: string,
+  [first, ...rest]: readonly [string, ...string[]],
+) {
+  return new WebSource({
+    cachePath,
+    userAgent: 'elt-test/1.0',
+    streams: [
+      {
+        stream: new WebStream({
+          name: 'articles',
+          primaryKey: ['pageUrl'],
+          readers: [new ListingReader()],
+          include: [
+            new URLPattern(first, origin),
+            ...rest.map((pattern) => new URLPattern(pattern, origin)),
+          ],
+          extractor: new ArticleExtractor(),
+        }),
+        inputs: [`${origin}/sitemap.xml`],
+      },
+    ],
+  });
+}
+
+test('a resumed incremental crawl whose include grew reads its sitemap at once, so it stores the articles of the new pattern and requests no stored article again (#3541)', async (t) => {
+  await using cache = await new TemporaryFiles().directory('web-cache-');
+  const later = shiftedClock(t);
+  const requests: string[] = [];
+  await using upstream = await twoSections(requests);
+  await using database = await new Sqlite().database();
+  const cachePath = join(cache.path, 'web-http.sqlite');
+  const run = async (include: readonly [string, ...string[]]) =>
+    (
+      await (
+        await pipeline(
+          sectionSource(cachePath, upstream.origin, include),
+          database.path,
+        )
+      ).run()
+    )[0]?.count;
+  const stored = () =>
+    database.connection
+      .prepare('SELECT pageUrl FROM articles ORDER BY pageUrl')
+      .all()
+      .map((row) => new URL(String(row.pageUrl)).pathname);
+
+  assert.equal(await run(['/a/*']), 2);
+  later(hour);
+  requests.length = 0;
+  const widened = await run(['/a/*', '/b/*']);
+
+  // The sitemap is not due for a day, but the include it was read under is
+  // not the stream's include any more.
+  assert.deepEqual(requests, ['/sitemap.xml', '/b/0', '/b/1']);
+  assert.equal(widened, 2);
+  assert.deepEqual(stored(), ['/a/0', '/a/1', '/b/0', '/b/1']);
+});
+
+test('a resumed incremental crawl whose include names the same patterns in another order requests nothing before its sitemap is due (#3541)', async (t) => {
+  await using cache = await new TemporaryFiles().directory('web-cache-');
+  const later = shiftedClock(t);
+  const requests: string[] = [];
+  await using upstream = await twoSections(requests);
+  await using database = await new Sqlite().database();
+  const cachePath = join(cache.path, 'web-http.sqlite');
+  const run = async (include: readonly [string, ...string[]]) =>
+    (
+      await (
+        await pipeline(
+          sectionSource(cachePath, upstream.origin, include),
+          database.path,
+        )
+      ).run()
+    )[0]?.count;
+
+  assert.equal(await run(['/a/*', '/b/*']), 4);
+  later(hour);
+  requests.length = 0;
+  const resumed = await run(['/b/*', '/a/*']);
+
+  assert.deepEqual(requests, []);
+  assert.equal(resumed, 0);
+});
+
 test('a host that answers 429 stops the crawl there, keeps the loaded rows, and the run after the block loads the rest', async (t) => {
   await using cache = await new TemporaryFiles().directory('web-cache-');
   const later = shiftedClock(t);

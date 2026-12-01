@@ -89,7 +89,7 @@ The plain data of an unfinished crawl in its memento: the state of its readers a
 _Avoid_: Snapshot alone (elt uses snapshot for the records of a complete read)
 
 **Crawl memento**:
-The small part of what the crawler gives back as plain data: the crawl snapshot and the starting pages. The source keeps it in its state. The record of each URL that the crawl knows or must still download, with the digest of its last body and when it is due again, is an entry of the `crawl` space, and each save writes only the records that changed.
+The small part of what the crawler gives back as plain data: the crawl snapshot, the starting pages and the scope, the stream's include and expand patterns that the crawl read under. The source keeps it in its state. The record of each URL that the crawl knows or must still download, with the digest of its last body and when it is due again, is an entry of the `crawl` space, and each save writes only the records that changed.
 _Avoid_: Visited set, history alone (a revisit policy has its own history of each URL)
 
 **Revisit policy**:
