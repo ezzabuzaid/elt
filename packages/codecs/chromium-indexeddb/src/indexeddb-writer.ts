@@ -14,7 +14,9 @@ import { maskedCrc32c } from '@eltjs/codec-leveldb';
 // A record of an object store: its value, or null for a deletion. Blink keeps
 // a value in place (plain), Snappy-compressed (compressed), or compressed in
 // a blob file of its own (blob); version is the V8 format the browser's V8
-// writes, which Node's 15 differs from only in buffer sizes.
+// writes, which Node's 15 differs from only in buffer sizes. A Blob or File
+// in a plain or compressed value is written as Blink stores one: a file of
+// its own, listed in the record's blob entry, which the value refers to.
 export type IndexedDBWrite = {
   readonly database: string;
   readonly objectStore: string;
@@ -158,37 +160,37 @@ export class IndexedDBWriter {
     key: Buffer,
     { value, form = 'plain', version = 16 }: IndexedDBWrite,
   ): Promise<Write[]> {
-    const serialized = envelope(value, version);
+    const objects: Blob[] = [];
+    const serialized = envelope(referExternalObjects(value, objects), version);
     const recordKey = Buffer.concat([keyPrefix(database, store, 1), key]);
+    const blobEntryKey = Buffer.concat([keyPrefix(database, store, 3), key]);
+    const blobEntry: Write[] =
+      objects.length === 0
+        ? []
+        : [[blobEntryKey, await this.#blobEntry(database, objects)]];
     if (form === 'plain')
-      return [[recordKey, Buffer.concat([varint(1), serialized])]];
+      return [
+        ...blobEntry,
+        [recordKey, Buffer.concat([varint(1), serialized])],
+      ];
     const compressed = Buffer.concat([
       Buffer.of(0xff, 0x11, 0x02),
       Buffer.from(snappy.compress(serialized)),
     ]);
     if (form === 'compressed')
-      return [[recordKey, Buffer.concat([varint(1), compressed])]];
-    const number = this.#blob++;
-    const path = join(
-      this.#directory,
-      '..',
-      `${this.#origin}.indexeddb.blob`,
-      database.toString(16),
-      ((number & 0xff00) >> 8).toString(16).padStart(2, '0'),
-      number.toString(16),
-    );
-    await mkdir(join(path, '..'), { recursive: true });
-    await writeFile(path, compressed);
+      return [
+        ...blobEntry,
+        [recordKey, Buffer.concat([varint(1), compressed])],
+      ];
+    if (objects.length > 0)
+      throw new Error(
+        'The writer keeps a Blob or File only in a plain or compressed value',
+      );
+    const wrapper = new Blob([compressed], {
+      type: 'application/vnd.blink-idb-value-wrapper',
+    });
     return [
-      [
-        Buffer.concat([keyPrefix(database, store, 3), key]),
-        Buffer.concat([
-          Buffer.of(0),
-          varint(number),
-          withLength('application/vnd.blink-idb-value-wrapper'),
-          varint(compressed.length),
-        ]),
-      ],
+      [blobEntryKey, await this.#blobEntry(database, [wrapper])],
       [
         recordKey,
         Buffer.concat([
@@ -200,16 +202,62 @@ export class IndexedDBWriter {
       ],
     ];
   }
+
+  // Each object in a blob file of its own, and the blob entry that lists
+  // them in order: a Blob (0) by its number, MIME type and size; a File (1)
+  // also by its name and its last change in microseconds since 1601.
+  // https://chromium.googlesource.com/chromium/src/+/2c592105bbcd9490a9894df48d0fe59b2c512651/content/browser/indexed_db/instance/leveldb/backing_store.cc
+  async #blobEntry(
+    database: number,
+    objects: readonly Blob[],
+  ): Promise<Buffer> {
+    const entries: Buffer[] = [];
+    for (const object of objects) {
+      const bytes = await object.bytes();
+      const number = this.#blob++;
+      const path = join(
+        this.#directory,
+        '..',
+        `${this.#origin}.indexeddb.blob`,
+        database.toString(16),
+        ((number & 0xff00) >> 8).toString(16).padStart(2, '0'),
+        number.toString(16),
+      );
+      await mkdir(join(path, '..'), { recursive: true });
+      await writeFile(path, bytes);
+      const blob = [
+        varint(number),
+        withLength(object.type),
+        varint(bytes.length),
+      ];
+      entries.push(
+        object instanceof File
+          ? Buffer.concat([
+              Buffer.of(1),
+              ...blob,
+              withLength(object.name),
+              varint(
+                (BigInt(object.lastModified) + windowsEpochOffset) * 1000n,
+              ),
+            ])
+          : Buffer.concat([Buffer.of(0), ...blob]),
+      );
+    }
+    return Buffer.concat(entries);
+  }
 }
 
-function varint(value: number): Buffer {
+// Milliseconds from 1601-01-01, Windows' epoch and base::Time's, to 1970.
+const windowsEpochOffset = 11_644_473_600_000n;
+
+function varint(value: number | bigint): Buffer {
   const bytes: number[] = [];
-  let rest = value;
-  while (rest >= 0x80) {
-    bytes.push((rest % 0x80) | 0x80);
-    rest = Math.floor(rest / 0x80);
+  let rest = BigInt(value);
+  while (rest >= 0x80n) {
+    bytes.push(Number(rest & 0x7fn) | 0x80);
+    rest >>= 7n;
   }
-  bytes.push(rest);
+  bytes.push(Number(rest));
   return Buffer.from(bytes);
 }
 
@@ -376,9 +424,66 @@ const withLength = (text: string) =>
 const stringKey = (text: string) =>
   Buffer.concat([Buffer.of(1), withLength(text)]);
 
+// A Blink object in a value: V8 writes its host object tag, and Blink its own
+// tag and bytes. A Blob (i) or File (e) is written as its index in the
+// record's blob entry; one Node cannot make, such as an ImageData (#), as the
+// bytes Blink writes for it. Node's serializer hands its delegate only array
+// buffer views as host objects, so this is an empty one.
+// https://chromium.googlesource.com/chromium/src/+/2c592105bbcd9490a9894df48d0fe59b2c512651/third_party/blink/renderer/bindings/core/v8/serialization/serialization_tag.h
+export class BlinkHostObject extends Uint8Array {
+  readonly tag: string;
+  readonly payload: Uint8Array;
+
+  constructor(tag: string, payload: Uint8Array) {
+    super(0);
+    this.tag = tag;
+    this.payload = payload;
+  }
+}
+
+function referExternalObjects(value: unknown, objects: Blob[]): unknown {
+  if (value instanceof Blob) {
+    objects.push(value);
+    return new BlinkHostObject(
+      value instanceof File ? 'e' : 'i',
+      varint(objects.length - 1),
+    );
+  }
+  if (Array.isArray(value))
+    return value.map((item) => referExternalObjects(item, objects));
+  if (
+    typeof value === 'object' &&
+    value !== null &&
+    Object.getPrototypeOf(value) === Object.prototype
+  )
+    return Object.fromEntries(
+      Object.entries(value).map(([name, item]) => [
+        name,
+        referExternalObjects(item, objects),
+      ]),
+    );
+  return value;
+}
+
+class BlinkSerializer extends v8.Serializer {
+  constructor() {
+    super();
+    this._setTreatArrayBufferViewsAsHostObjects(true);
+  }
+
+  declare _setTreatArrayBufferViewsAsHostObjects: (flag: boolean) => void;
+
+  _writeHostObject(object: unknown): void {
+    if (!(object instanceof BlinkHostObject))
+      throw new Error('The writer writes no typed array in a value');
+    this.writeRawBytes(Buffer.from(object.tag, 'latin1'));
+    this.writeRawBytes(object.payload);
+  }
+}
+
 // Blink's envelope (version 21, no trailer) around V8's serialization.
 function envelope(value: unknown, version: number): Buffer {
-  const serializer = new v8.Serializer();
+  const serializer = new BlinkSerializer();
   serializer.writeHeader();
   serializer.writeValue(value);
   const bytes = serializer.releaseBuffer();

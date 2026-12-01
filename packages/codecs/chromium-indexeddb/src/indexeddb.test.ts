@@ -1,0 +1,102 @@
+import assert from 'node:assert/strict';
+import { join } from 'node:path';
+import { test } from 'node:test';
+
+import { TemporaryFiles } from '@zukhruf/fs';
+
+import { IndexedDBFormatError, readIndexedDB } from './index.ts';
+import { BlinkHostObject, IndexedDBWriter } from './indexeddb-writer.ts';
+
+test('a Blob in a record reads back with its bytes and type', async () => {
+  await using scratch = await new TemporaryFiles().directory('codec-idb-');
+  const directory = join(
+    scratch.path,
+    'https_teams.microsoft.com_0.indexeddb.leveldb',
+  );
+  await new IndexedDBWriter(directory).save([
+    {
+      database: 'app-definition-images',
+      objectStore: 'app-ams-images',
+      key: 'c9f315b9',
+      value: {
+        appId: 'c9f315b9',
+        icon: new Blob(['the small icon'], { type: 'image/png' }),
+        imageBlob: new Blob(['the full-size image'], { type: 'image/jpeg' }),
+      },
+    },
+  ]);
+
+  const [database] = await readIndexedDB(directory);
+  const [record] = database?.objectStores[0]?.records ?? [];
+  const value = new Map(Object.entries(Object(record?.value)));
+  const icon = value.get('icon');
+  const image = value.get('imageBlob');
+
+  assert.ok(icon instanceof Blob);
+  assert.equal(icon.type, 'image/png');
+  assert.equal(await icon.text(), 'the small icon');
+  assert.ok(image instanceof Blob);
+  assert.equal(image.type, 'image/jpeg');
+  assert.equal(await image.text(), 'the full-size image');
+});
+
+test('a File in a record reads back with its name, last change, bytes and type', async () => {
+  await using scratch = await new TemporaryFiles().directory('codec-idb-');
+  const directory = join(
+    scratch.path,
+    'https_teams.microsoft.com_0.indexeddb.leveldb',
+  );
+  const lastModified = Date.parse('2026-11-30T15:22:56.845Z');
+  await new IndexedDBWriter(directory).save([
+    {
+      database: 'drafts',
+      objectStore: 'attachments',
+      key: 'draft-1',
+      value: {
+        draft: 'draft-1',
+        attachment: new File(['the quarterly plan'], 'plan.txt', {
+          type: 'text/plain',
+          lastModified,
+        }),
+      },
+    },
+  ]);
+
+  const [database] = await readIndexedDB(directory);
+  const [record] = database?.objectStores[0]?.records ?? [];
+  const value = new Map(Object.entries(Object(record?.value)));
+  const attachment = value.get('attachment');
+
+  assert.ok(attachment instanceof File);
+  assert.equal(attachment.name, 'plan.txt');
+  assert.equal(attachment.lastModified, lastModified);
+  assert.equal(attachment.type, 'text/plain');
+  assert.equal(await attachment.text(), 'the quarterly plan');
+});
+
+test('a Blink object that is no Blob or File fails the read and names its tag', async () => {
+  await using scratch = await new TemporaryFiles().directory('codec-idb-');
+  const directory = join(
+    scratch.path,
+    'https_teams.microsoft.com_0.indexeddb.leveldb',
+  );
+  await new IndexedDBWriter(directory).save([
+    {
+      database: 'canvas',
+      objectStore: 'thumbnails',
+      key: 'thumbnail-1',
+      // An ImageData's own bytes stand after its tag; the read refuses the
+      // tag before it, so these stand in for any.
+      value: {
+        name: 'thumbnail-1',
+        pixels: new BlinkHostObject('#', Buffer.of(0x00, 0x01, 0x01, 0x04)),
+      },
+    },
+  ]);
+
+  await assert.rejects(readIndexedDB(directory), (error) => {
+    assert.ok(error instanceof IndexedDBFormatError);
+    assert.match(error.message, /Blink host object tag '#'/);
+    return true;
+  });
+});

@@ -1179,6 +1179,36 @@ function lastMessageAt(instant: string, messageId: string): Account {
   }));
 }
 
+test('an app image the Teams app keeps as a Blob takes no stream down', async () => {
+  const { dir, app, out } = await scratch();
+  await using _ = dir;
+  // The form this Mac's Teams app wrote for an app's icon: the image is a
+  // Blob, which Blink keeps in a blob file beside the store.
+  await app.write([
+    ...writes(account()),
+    {
+      database: databaseName('app-definition-images-manager', account()),
+      objectStore: 'app-ams-images',
+      key: 'c9f315b9-a77a-4ee1-9bb4-641d2c1302bf',
+      value: {
+        appId: 'c9f315b9-a77a-4ee1-9bb4-641d2c1302bf',
+        imageUrl:
+          'https://uk-prod.asyncgw.teams.microsoft.com/v1/objects/0-suk-d1-2d321021b66feb034b020238f031b13c/views/imgpsh_fullsize',
+        imageBlob: new Blob(['the icon'], { type: 'image/png' }),
+        updateTimestamp: 1796052181834,
+      },
+    },
+  ]);
+  const source = new TeamsSource({ directory: app.directory });
+  const run = await pipeline(source, dir.path, globalThis);
+
+  await run.run();
+
+  assert.deepEqual(rows(out, 'SELECT count(*) AS n FROM messages'), [
+    { n: 10 },
+  ]);
+});
+
 test('a message that Teams timed to 7 fraction digits, with only zeros past the third, loads at its instant and takes nothing else down', async () => {
   const { dir, app, out } = await scratch();
   await using _ = dir;

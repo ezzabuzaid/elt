@@ -54,6 +54,19 @@ export class ByteReader {
     return this.fail(`the varint at offset ${start} runs longer than 64 bits`);
   }
 
+  // An int64 varint whole, such as a base::Time in microseconds since 1601,
+  // which is past 2^53.
+  varint64(): bigint {
+    const start = this.offset;
+    let value = 0n;
+    for (let shift = 0n; shift < 64n; shift += 7n) {
+      const byte = this.byte();
+      value |= BigInt(byte & 0x7f) << shift;
+      if (byte < 0x80) return value;
+    }
+    return this.fail(`the varint at offset ${start} runs longer than 64 bits`);
+  }
+
   // A little-endian integer in as few bytes as it needs.
   int(length: number): number {
     let value = 0;
