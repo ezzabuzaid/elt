@@ -27,7 +27,7 @@ Why: Teams keeps one value in more than one form between its records.
 **`slack-desktop-store.ts` → `teams-store.ts`.**
 Only these parts are copied:
 
-- `#read`: three attempts, a retry on `ENOENT` while the directory exists, `IndexedDBFormatError` changed to the SDK's format error, and every other error given to `#unavailable`.
+- The read loop, `#clientRecords()` in Slack and `clients()` in Teams: three attempts around `readIndexedDB` and the `records()` of each object store the SDK reads (a store opens its blob files as it decodes), a retry on `ENOENT` while the directory exists, `IndexedDBFormatError` changed to the SDK's format error, and every other error given to `#unavailable`.
 - `#unavailable`: a `StoreUnavailableError` with the SDK's `Store` (`slackStore` and `teamsStore`, each in its SDK's `app-database.ts`) for each error that `UnavailableError.from` of `@zukhruf/sqlite-data-version` classifies, and any other error as it is.
 - `#exists` and `errorCode`.
 - `#files()`, without `storage/root-state.json`: Teams has no file of its own beside its IndexedDB.
