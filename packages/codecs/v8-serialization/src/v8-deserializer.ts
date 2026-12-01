@@ -48,20 +48,36 @@ const errorPrototypes = {
   U: URIError,
 } as const;
 
-export function deserializeV8(bytes: Uint8Array): unknown {
-  return new V8Reader(bytes).read();
+// What V8 lends its embedder to read a host object (\), whose bytes only the
+// embedder knows, by the names of node:v8's Deserializer.
+export type HostObjectReader = {
+  readonly readRawBytes: (length: number) => Uint8Array;
+  readonly readUint32: () => number;
+};
+
+export type V8Embedder = {
+  readonly readHostObject: (reader: HostObjectReader) => unknown;
+};
+
+export function deserializeV8(
+  bytes: Uint8Array,
+  embedder: V8Embedder,
+): unknown {
+  return new V8Reader(bytes, embedder).read();
 }
 
 class V8Reader {
   readonly #bytes: Uint8Array;
+  readonly #embedder: V8Embedder;
   #offset = 0;
   #version = 0;
   // Every object takes the next id as V8 reads it, so a later reference
   // (^ and an id) finds the same object.
   readonly #objects: unknown[] = [];
 
-  constructor(bytes: Uint8Array) {
+  constructor(bytes: Uint8Array, embedder: V8Embedder) {
     this.#bytes = bytes;
+    this.#embedder = embedder;
   }
 
   read(): unknown {
@@ -208,6 +224,16 @@ class V8Reader {
       }
       case 'r':
         return this.#error();
+      case '\\': {
+        const id = this.#objects.length;
+        this.#objects.push(undefined);
+        const object = this.#embedder.readHostObject({
+          readRawBytes: (length) => this.#take(length),
+          readUint32: () => this.#varint(),
+        });
+        this.#objects[id] = object;
+        return object;
+      }
       default:
         return this.#fail(
           `tag '${tag}' (0x${tag.charCodeAt(0).toString(16)}) is not a value a store holds`,
