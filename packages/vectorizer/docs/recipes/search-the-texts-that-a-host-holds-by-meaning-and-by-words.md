@@ -28,8 +28,10 @@ import type {
 import { TemporaryFiles } from '@zukhruf/fs';
 import { FusionRetriever } from '@zukhruf/retrieval';
 import {
+  AndMatch,
   SqliteBM25Retriever,
   SqliteEmbeddingRetriever,
+  SqliteKeywordIndex,
   SqlitePassageStore,
 } from '@zukhruf/retrieval/sqlite';
 import { open } from '@zukhruf/sqlite-open';
@@ -168,9 +170,9 @@ async function search(query: string) {
       },
       words: {
         retriever: new SqliteBM25Retriever({
-          store,
-          index: vectorizer.contract.index,
-          matching: { operator: 'AND' },
+          matching: new AndMatch(
+            new SqliteKeywordIndex({ store, table: vectorizer.contract.index }),
+          ),
         }),
       },
     },
@@ -250,7 +252,7 @@ second run, embedded [
 - **Without `deletions: 'closed-world'`, a row that the host stops giving stays loaded**, and a search still finds its passage. The sync modes of the copy and `deletions` are the cleanup ([elt README](../../../elt/README.md#load-rows-that-the-host-holds)).
 - **An incremental copy with `append_dedup` gives the same passages.** It keeps a snapshot of the rows in the map states of its checkpoint, which the destination keeps. `src/sqlite.test.ts` deletes the passages, keywords and vectors of a row that the host stops giving in both sync modes.
 - **`chunking: 'none'` gives one passage for each row**, with `seq` 0. For long texts, give the sizes of `@eltjs/chunking` in place of `'none'`, as [Search the rows of a table](../../README.md#search-the-rows-of-a-table) does.
-- **The keyword search finds only the passages that hold every word of the query**, because the program gives `matching: { operator: 'AND' }` to `SqliteBM25Retriever`. With no `matching`, it is `{ operator: 'OR', cutoffFrequency: 20_000 }`: the passages that hold any word, ranked by bm25 (`src/sqlite.test.ts`, "a keyword search finds the passages that hold every word, and with OR the passages that hold any word").
+- **The keyword search finds only the passages that hold every word of the query**, because the program gives `SqliteBM25Retriever` an `AndMatch`. An `OrMatch` finds the passages that hold any word, ranked by bm25 (`src/sqlite.test.ts`, "a keyword search finds the passages that hold every word, and with OR the passages that hold any word").
 - **A watch runs the pipeline when the host's rows change.** Call `source.changed(stream)` after the host changes its rows, and the next check starts a pass ([elt README](../../../elt/README.md#load-rows-that-the-host-holds)).
 - **A change of the model makes each vector again.** See [Embed the passages again with a new model](./embed-the-passages-again-with-a-new-model.md).
 - **The same declaration writes into Postgres and SQL Server**, through `@eltjs/vectorizer/postgresql` and `@eltjs/vectorizer/sqlserver` (#5401). See [Search in Postgres](../../README.md#search-in-postgres).

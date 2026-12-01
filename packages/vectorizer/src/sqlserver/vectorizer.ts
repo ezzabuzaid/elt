@@ -39,10 +39,12 @@ type Origin =
   | { readonly into: SqlServerDestination; readonly from: SqlServerTable }
   | { readonly from: View };
 
-// The relations of the contract, in the option shapes of the SQL Server store
-// and retrievers of @zukhruf/retrieval: SqlServerPassageStore({ session,
-// schema, passages }), SqlServerEmbeddingRetriever({ store, vectors, model })
-// and SqlServerKeywordRetriever({ store, index }).
+// The relations of the contract, in the option shapes of the SQL Server
+// store, vectors and keyword index of @zukhruf/retrieval:
+// SqlServerPassageStore({ session, schema, passages }),
+// SqlServerPassageVectors({ store, table: vectors }), which the search of
+// SqlServerEmbeddingRetriever reads, and SqlServerKeywordIndex({ store,
+// ...index }), which the matching of SqlServerKeywordRetriever is bound to.
 export type SqlServerContract = {
   readonly schema: string;
   readonly passages: string;

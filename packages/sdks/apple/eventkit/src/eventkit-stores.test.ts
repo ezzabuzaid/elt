@@ -11,7 +11,7 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 
-import { ChangeWatcher } from '@zukhruf/async';
+import { ChangeWatcher, Lock } from '@zukhruf/async';
 import { TemporaryFiles } from '@zukhruf/fs';
 import { test } from '@zukhruf/parameterized-test';
 import { UnchangedJournal, open } from '@zukhruf/sqlite-open';
@@ -55,12 +55,12 @@ const january = {
 class ScratchEventKit implements AsyncDisposable {
   readonly id: string;
   readonly #entity: 'events' | 'reminders';
-  readonly #lock: DatabaseSync;
+  readonly #lock: DisposableStack;
 
   private constructor(
     id: string,
     entity: 'events' | 'reminders',
-    lock: DatabaseSync,
+    lock: DisposableStack,
   ) {
     this.id = id;
     this.#entity = entity;
@@ -92,8 +92,11 @@ class ScratchEventKit implements AsyncDisposable {
     entity: 'events' | 'reminders',
     items: readonly object[],
   ): Promise<ScratchEventKit> {
-    const lock = ScratchEventKit.#hold();
+    const lock = new DisposableStack();
     try {
+      lock.use(await ScratchEventKit.#turn.acquire({ signal: undefined }));
+      const transaction = ScratchEventKit.#hold();
+      lock.defer(() => transaction.close());
       const scratch = new ScratchEventKit(
         await ScratchEventKit.#run('open', entity),
         entity,
@@ -103,10 +106,16 @@ class ScratchEventKit implements AsyncDisposable {
       await ScratchEventKit.#run(entity, { calendarId: scratch.id, items });
       return scratch;
     } catch (error) {
-      lock.close();
+      lock.dispose();
       throw error;
     }
   }
+
+  // The tests of this file run at the same time. A test that waits for the
+  // exclusive transaction blocks its whole process in SQLite, so the test that
+  // holds the calendars could never finish: the tests of one process take
+  // turns here first, and only the turn's holder waits for other processes.
+  static readonly #turn = new Lock();
 
   // One test at a time uses the shared calendars and list, in any process: a
   // test holds this exclusive transaction until it is done, and a process
@@ -154,7 +163,7 @@ class ScratchEventKit implements AsyncDisposable {
     try {
       await this.#empty();
     } finally {
-      this.#lock.close();
+      this.#lock.dispose();
     }
   }
 

@@ -14,8 +14,10 @@ import {
   type Retriever,
 } from '@zukhruf/retrieval';
 import {
+  AllWords,
   PgvectorEmbeddingRetriever,
   PgvectorKeywordRetriever,
+  PostgresKeywordIndex,
   PostgresPassageStore,
   type PostgresSession,
 } from '@zukhruf/retrieval/postgres';
@@ -243,15 +245,16 @@ function retrieval(
       } = {},
     ) =>
       new PgvectorKeywordRetriever({
-        store,
-        index: {
-          ...contract.index,
-          ...(options.configuration === undefined
-            ? {}
-            : { configuration: options.configuration }),
-        },
         // The passages that hold every word of the query.
-        matching: { strategy: 'all' },
+        matching: new AllWords(
+          new PostgresKeywordIndex({
+            store,
+            ...contract.index,
+            ...(options.configuration === undefined
+              ? {}
+              : { configuration: options.configuration }),
+          }),
+        ),
       }),
     [Symbol.asyncDispose]: () => sql.end(),
   };
@@ -338,7 +341,7 @@ test('a vector search through the contract gives the passage with its id, source
   );
 });
 
-test('a keyword search finds the passages that hold every word, and refuses an OR of the words', async () => {
+test('a keyword search finds the passages that hold every word', async () => {
   await using database = await databases.database();
   const url = database.connectionString;
   const model = new LetterModel();
@@ -358,24 +361,6 @@ test('a keyword search finds the passages that hold every word, and refuses an O
   assert.deepEqual(ids(await search.keywords().retrieve('git history')), [
     'b:0',
   ]);
-  // Postgres has no OR, the operator of SQLite and SQL Server: ts_rank has
-  // no IDF and ranks every row that an OR matches (ADR 0018 of
-  // @zukhruf/retrieval). The type refuses it, and the constructor refuses
-  // it from a caller that has no types.
-  assert.throws(
-    () =>
-      new PgvectorKeywordRetriever({
-        store: search.store,
-        index: tasks.vectorizer.contract.index,
-        // @ts-expect-error PostgresMatching has a strategy, 'all' or 'frequency', and no operator.
-        matching: { operator: 'OR' },
-      }),
-    {
-      name: 'RangeError',
-      message:
-        "The strategy of matching is 'all' or 'frequency', not undefined",
-    },
-  );
   assert.deepEqual(
     (
       await rowsOf(

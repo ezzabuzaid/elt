@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { execFile as execFileCallback, spawnSync } from 'node:child_process';
 import { hash, randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync } from 'node:fs';
-import { readFile, writeFile } from 'node:fs/promises';
+import { readFile, symlink, writeFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { basename, dirname, join } from 'node:path';
 import type { DatabaseSync } from 'node:sqlite';
@@ -11,6 +11,7 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { promisify } from 'node:util';
 
+import { Lock } from '@zukhruf/async';
 import {
   ConsumerGroup,
   type Format,
@@ -411,21 +412,30 @@ type ScratchEvent = {
 class ScratchCalendar implements AsyncDisposable {
   readonly id: string;
   readonly title: string;
-  readonly #lock: DatabaseSync;
+  readonly #lock: DisposableStack;
 
   private constructor(
     { id, title }: { id: string; title: string },
-    lock: DatabaseSync,
+    lock: DisposableStack,
   ) {
     this.id = id;
     this.title = title;
     this.#lock = lock;
   }
 
+  // The tests of this file run at the same time. A test that waits for the
+  // exclusive transaction blocks its whole process in SQLite, so the test that
+  // holds the calendar could never finish: the tests of one process take turns
+  // here first, and only the turn's holder waits for other processes.
+  static readonly #turn = new Lock();
+
   // Null when no account on this Mac accepts a new calendar.
   static async create(): Promise<ScratchCalendar | null> {
-    const lock = ScratchCalendar.#hold();
+    const lock = new DisposableStack();
     try {
+      lock.use(await ScratchCalendar.#turn.acquire({ signal: undefined }));
+      const transaction = ScratchCalendar.#hold();
+      lock.defer(() => transaction.close());
       const calendar = new ScratchCalendar(
         JSON.parse(await ScratchCalendar.#run('open', {})),
         lock,
@@ -433,7 +443,7 @@ class ScratchCalendar implements AsyncDisposable {
       await calendar.#empty();
       return calendar;
     } catch (error) {
-      lock.close();
+      lock.dispose();
       if (
         String(Reflect.get(Object(error), 'stderr')).includes(
           ScratchCalendar.#noAccount,
@@ -524,7 +534,7 @@ class ScratchCalendar implements AsyncDisposable {
     try {
       await this.#empty();
     } finally {
-      this.#lock.close();
+      this.#lock.dispose();
     }
   }
 
@@ -1010,121 +1020,112 @@ test('a Calendar run that reads events with its listings still needs one event r
   assert.equal(stub.reads(events), 5);
 });
 
-test(
-  'Calendar validates its request range and preflights without the EventKit helper',
-  {
-    concurrency: false,
-  },
-  async () => {
-    // No helper exists here: starting one would fail, so each rejection below
-    // must come from validation before the helper is reached.
-    await using missing = await new TemporaryFiles().directory('no-helper-');
-    const store = new CalendarStore(join(missing.path, 'eventkit-helper'), {
-      env: process.env,
-    });
-    assert.throws(
-      () =>
-        new AppleCalendarSource({
-          store,
-          startAt: '2025-01-02T03:04:05.006Z',
-          endAt: '2025-01-02T03:04:05.006Z',
-        }),
-      /startAt < endAt/,
-    );
-    assert.throws(
-      () =>
-        new AppleCalendarSource({
-          store,
-          startAt: '2025-01-01',
-          endAt: '2025-01-02T03:04:05.006Z',
-        }),
-      /canonical UTC/,
-    );
-
-    const source = new AppleCalendarSource({
-      store,
-      ...january,
-    });
-    // A rolling window keeps one checkpoint; incremental copies delete what left it.
-    assert.equal(source.identity, 'apple-calendar:eventkit');
-    assert.equal(
+test('Calendar validates its request range and preflights without the EventKit helper', async () => {
+  // No helper exists here: starting one would fail, so each rejection below
+  // must come from validation before the helper is reached.
+  await using missing = await new TemporaryFiles().directory('no-helper-');
+  const store = new CalendarStore(join(missing.path, 'eventkit-helper'), {
+    env: process.env,
+  });
+  assert.throws(
+    () =>
       new AppleCalendarSource({
         store,
-        ...january,
-        endAt: '2025-03-01T00:00:00.000Z',
-      }).identity,
-      source.identity,
-    );
-    await using scratch = await new TemporaryFiles().directory('elt-calendar-');
-    const sqlite = new SQLiteDestination({
-      path: join(scratch.path, 'calendar.sqlite'),
-    });
-    const snapshotCopy = {
-      syncMode: 'incremental',
-      destinationSyncMode: 'append_dedup',
-      id: 'events',
-    } as const;
-    for (const [options, message] of [
-      [
-        { destinationSyncMode: 'overwrite_dedup' },
-        /cannot use overwrite loading/,
-      ],
-      [{ destinationSyncMode: 'append' }, /require append_dedup/],
-      [
-        { cursorField: 'modifiedAt' },
-        /defines its own cursor; omit cursorField/,
-      ],
-      [{ dedupPolicy: 'cursor_newer' }, /no cursor field to compare/],
-      [
-        { primaryKey: ['eventId'] },
-        /defines its own primary key; omit primaryKey/,
-      ],
-    ] as const) {
-      const modes: ConstructorParameters<typeof Copy>[2] = {
-        ...snapshotCopy,
-        ...options,
-      };
-      await assert.rejects(
-        async () =>
-          new Pipeline({
-            clock: globalThis,
-            history: new SQLiteSyncHistory(),
-            connections: [
-              new Connection({
-                name: 'test',
-                source,
-                destination: sqlite,
-                steps: [new Copy(source.events, sqlite.table('events'), modes)],
-              }),
-            ],
-          }).run(),
-        message,
-      );
-    }
-    const forged = new Stream({
-      name: 'events',
-      jsonSchema: source.events.jsonSchema,
-      primaryKey: ['id'],
-      supportedSyncModes: ['full_refresh'],
-    });
+        startAt: '2025-01-02T03:04:05.006Z',
+        endAt: '2025-01-02T03:04:05.006Z',
+      }),
+    /startAt < endAt/,
+  );
+  assert.throws(
+    () =>
+      new AppleCalendarSource({
+        store,
+        startAt: '2025-01-01',
+        endAt: '2025-01-02T03:04:05.006Z',
+      }),
+    /canonical UTC/,
+  );
+
+  const source = new AppleCalendarSource({
+    store,
+    ...january,
+  });
+  // A rolling window keeps one checkpoint; incremental copies delete what left it.
+  assert.equal(source.identity, 'apple-calendar:eventkit');
+  assert.equal(
+    new AppleCalendarSource({
+      store,
+      ...january,
+      endAt: '2025-03-01T00:00:00.000Z',
+    }).identity,
+    source.identity,
+  );
+  await using scratch = await new TemporaryFiles().directory('elt-calendar-');
+  const sqlite = new SQLiteDestination({
+    path: join(scratch.path, 'calendar.sqlite'),
+  });
+  const snapshotCopy = {
+    syncMode: 'incremental',
+    destinationSyncMode: 'append_dedup',
+    id: 'events',
+  } as const;
+  for (const [options, message] of [
+    [
+      { destinationSyncMode: 'overwrite_dedup' },
+      /cannot use overwrite loading/,
+    ],
+    [{ destinationSyncMode: 'append' }, /require append_dedup/],
+    [{ cursorField: 'modifiedAt' }, /defines its own cursor; omit cursorField/],
+    [{ dedupPolicy: 'cursor_newer' }, /no cursor field to compare/],
+    [
+      { primaryKey: ['eventId'] },
+      /defines its own primary key; omit primaryKey/,
+    ],
+  ] as const) {
+    const modes: ConstructorParameters<typeof Copy>[2] = {
+      ...snapshotCopy,
+      ...options,
+    };
     await assert.rejects(
-      new Pipeline({
-        clock: globalThis,
-        history: new SQLiteSyncHistory(),
-        connections: [
-          new Connection({
-            name: 'test',
-            source,
-            destination: sqlite,
-            steps: [new Copy(forged, sqlite.table('forged-events'))],
-          }),
-        ],
-      }).run(),
-      /discovered catalog/,
+      async () =>
+        new Pipeline({
+          clock: globalThis,
+          history: new SQLiteSyncHistory(),
+          connections: [
+            new Connection({
+              name: 'test',
+              source,
+              destination: sqlite,
+              steps: [new Copy(source.events, sqlite.table('events'), modes)],
+            }),
+          ],
+        }).run(),
+      message,
     );
-    assert.throws(() => source.events.file, /does not support file extraction/);
-  },
-);
+  }
+  const forged = new Stream({
+    name: 'events',
+    jsonSchema: source.events.jsonSchema,
+    primaryKey: ['id'],
+    supportedSyncModes: ['full_refresh'],
+  });
+  await assert.rejects(
+    new Pipeline({
+      clock: globalThis,
+      history: new SQLiteSyncHistory(),
+      connections: [
+        new Connection({
+          name: 'test',
+          source,
+          destination: sqlite,
+          steps: [new Copy(forged, sqlite.table('forged-events'))],
+        }),
+      ],
+    }).run(),
+    /discovered catalog/,
+  );
+  assert.throws(() => source.events.file, /does not support file extraction/);
+});
 
 test('Calendar rejects malformed records and preserves prior rows on native failures', async () => {
   await using stub = await StubEventKitHelper.create();
@@ -1723,185 +1724,173 @@ test('Calendar loads both copies of an all-day occurrence that EventKit expands 
     );
 });
 
-test(
-  'iCalendar parsing unfolds lines, keeps parameters and vendor properties, and nests components',
-  {
-    concurrency: false,
-  },
-  async () => {
-    await using stub = await StubEventKitHelper.create();
-    const bytes = (...parts: (string | number[])[]) =>
-      Buffer.concat(
-        parts.map((part) =>
-          typeof part === 'string' ? Buffer.from(part) : Buffer.from(part),
-        ),
-      );
-    const ics = bytes(
-      'BEGIN:VCALENDAR\r\nVERSION:2.0\r\n',
-      'BEGIN:VTIMEZONE\r\nTZID:Asia/Amman\r\n',
-      'BEGIN:STANDARD\r\nTZOFFSETTO:+0300\r\nEND:STANDARD\r\n',
-      'BEGIN:DAYLIGHT\r\nTZOFFSETTO:+0300\r\nEND:DAYLIGHT\r\nEND:VTIMEZONE\r\n',
-      'BEGIN:VEVENT\r\nUID:event-1\r\n',
-      // A fold inside "é" (0xC3 0xA9) and a tab fold.
-      'SUMMARY:Caf',
-      [0xc3],
-      '\r\n ',
-      [0xa9],
-      ' plan\r\n\tning\r\n',
-      'ATTACH;FMTTYPE=application/pdf;FILENAME="a;b:c,d.pdf":https://example.com/a\r\n',
-      'ATTENDEE;MEMBER="mailto:a@example.com","mailto:b@example.com";CN=Caret^^ ^\'Q^\' ^nline:mailto:c@example.com\r\n',
-      'X-GOOGLE-CONFERENCE;X-PARAM=1:https://meet.google.com/abc\r\n',
-      'DESCRIPTION:Raw\\, value\\nkept\r\n',
-      'BEGIN:VALARM\r\nACTION:DISPLAY\r\nEND:VALARM\r\n',
-      'END:VEVENT\r\nEND:VCALENDAR\r\n',
+test('iCalendar parsing unfolds lines, keeps parameters and vendor properties, and nests components', async () => {
+  await using stub = await StubEventKitHelper.create();
+  const bytes = (...parts: (string | number[])[]) =>
+    Buffer.concat(
+      parts.map((part) =>
+        typeof part === 'string' ? Buffer.from(part) : Buffer.from(part),
+      ),
     );
+  const ics = bytes(
+    'BEGIN:VCALENDAR\r\nVERSION:2.0\r\n',
+    'BEGIN:VTIMEZONE\r\nTZID:Asia/Amman\r\n',
+    'BEGIN:STANDARD\r\nTZOFFSETTO:+0300\r\nEND:STANDARD\r\n',
+    'BEGIN:DAYLIGHT\r\nTZOFFSETTO:+0300\r\nEND:DAYLIGHT\r\nEND:VTIMEZONE\r\n',
+    'BEGIN:VEVENT\r\nUID:event-1\r\n',
+    // A fold inside "é" (0xC3 0xA9) and a tab fold.
+    'SUMMARY:Caf',
+    [0xc3],
+    '\r\n ',
+    [0xa9],
+    ' plan\r\n\tning\r\n',
+    'ATTACH;FMTTYPE=application/pdf;FILENAME="a;b:c,d.pdf":https://example.com/a\r\n',
+    'ATTENDEE;MEMBER="mailto:a@example.com","mailto:b@example.com";CN=Caret^^ ^\'Q^\' ^nline:mailto:c@example.com\r\n',
+    'X-GOOGLE-CONFERENCE;X-PARAM=1:https://meet.google.com/abc\r\n',
+    'DESCRIPTION:Raw\\, value\\nkept\r\n',
+    'BEGIN:VALARM\r\nACTION:DISPLAY\r\nEND:VALARM\r\n',
+    'END:VEVENT\r\nEND:VCALENDAR\r\n',
+  );
 
-    const source = new AppleCalendarSource({
-      store: new CalendarStore(stub.path, { env: process.env }),
-      ...january,
-    });
-    // The same export twice: once with CRLF line endings, once with bare LF.
+  const source = new AppleCalendarSource({
+    store: new CalendarStore(stub.path, { env: process.env }),
+    ...january,
+  });
+  // The same export twice: once with CRLF line endings, once with bare LF.
+  stub.answer(eventsRead(january, true), {
+    documents: [
+      { ...icsItem('windows', ''), ics: ics.toString('base64') },
+      {
+        ...icsItem('unix', ''),
+        ics: Buffer.from(
+          ics.toString('latin1').replaceAll('\r\n', '\n'),
+          'latin1',
+        ).toString('base64'),
+      },
+    ],
+  });
+
+  const rows = await readRows(source, [
+    source.icsComponents,
+    source.icsProperties,
+    source.icsParameters,
+  ]);
+
+  const of = (stream: Stream, item: string) =>
+    rows(stream).filter(({ calendarItemId }) => calendarItemId === item);
+  const components = of(source.icsComponents, 'windows');
+  const named = new Map(components.map(({ id, name }) => [id, name]));
+  assert.deepEqual(
+    components
+      .map(({ parentId, name }) => `${named.get(parentId) ?? '-'} > ${name}`)
+      .sort(),
+    [
+      '- > VCALENDAR',
+      'VCALENDAR > VEVENT',
+      'VCALENDAR > VTIMEZONE',
+      'VEVENT > VALARM',
+      'VTIMEZONE > DAYLIGHT',
+      'VTIMEZONE > STANDARD',
+    ],
+  );
+  const properties = of(source.icsProperties, 'windows');
+  const property = (name: string) => {
+    const found = properties.find((candidate) => candidate.name === name);
+    assert.ok(found, name);
+    return {
+      value: found.value,
+      parameters: rows(source.icsParameters)
+        .filter(({ propertyId }) => propertyId === found.id)
+        .map(({ position, valuePosition, name, value }) => ({
+          at: `${position}.${valuePosition}`,
+          name,
+          value,
+        })),
+    };
+  };
+  assert.equal(property('SUMMARY').value, 'Café planning');
+  assert.deepEqual(property('ATTACH'), {
+    value: 'https://example.com/a',
+    parameters: [
+      { at: '0.0', name: 'FMTTYPE', value: 'application/pdf' },
+      { at: '1.0', name: 'FILENAME', value: 'a;b:c,d.pdf' },
+    ],
+  });
+  assert.deepEqual(property('ATTENDEE').parameters, [
+    { at: '0.0', name: 'MEMBER', value: 'mailto:a@example.com' },
+    { at: '0.1', name: 'MEMBER', value: 'mailto:b@example.com' },
+    { at: '1.0', name: 'CN', value: 'Caret^ "Q" \nline' },
+  ]);
+  assert.deepEqual(property('X-GOOGLE-CONFERENCE'), {
+    value: 'https://meet.google.com/abc',
+    parameters: [{ at: '0.0', name: 'X-PARAM', value: '1' }],
+  });
+  assert.equal(property('DESCRIPTION').value, 'Raw\\, value\\nkept');
+  // Bare LF line endings load the same rows.
+  for (const stream of [
+    source.icsComponents,
+    source.icsProperties,
+    source.icsParameters,
+  ])
+    assert.equal(
+      JSON.stringify(of(stream, 'unix')).replaceAll('unix', 'item'),
+      JSON.stringify(of(stream, 'windows')).replaceAll('windows', 'item'),
+      stream.name,
+    );
+});
+
+test('iCalendar parsing rejects malformed content instead of skipping it', async () => {
+  await using stub = await StubEventKitHelper.create();
+  const source = new AppleCalendarSource({
+    store: new CalendarStore(stub.path, { env: process.env }),
+    ...january,
+  });
+  // Injects malformed exports on purpose.
+  const parse = (content: string | Buffer) => {
     stub.answer(eventsRead(january, true), {
       documents: [
-        { ...icsItem('windows', ''), ics: ics.toString('base64') },
         {
-          ...icsItem('unix', ''),
-          ics: Buffer.from(
-            ics.toString('latin1').replaceAll('\r\n', '\n'),
-            'latin1',
-          ).toString('base64'),
+          ...icsItem('malformed', ''),
+          ics: Buffer.from(content).toString('base64'),
         },
       ],
     });
-
-    const rows = await readRows(source, [
-      source.icsComponents,
-      source.icsProperties,
-      source.icsParameters,
-    ]);
-
-    const of = (stream: Stream, item: string) =>
-      rows(stream).filter(({ calendarItemId }) => calendarItemId === item);
-    const components = of(source.icsComponents, 'windows');
-    const named = new Map(components.map(({ id, name }) => [id, name]));
-    assert.deepEqual(
-      components
-        .map(({ parentId, name }) => `${named.get(parentId) ?? '-'} > ${name}`)
-        .sort(),
-      [
-        '- > VCALENDAR',
-        'VCALENDAR > VEVENT',
-        'VCALENDAR > VTIMEZONE',
-        'VEVENT > VALARM',
-        'VTIMEZONE > DAYLIGHT',
-        'VTIMEZONE > STANDARD',
-      ],
-    );
-    const properties = of(source.icsProperties, 'windows');
-    const property = (name: string) => {
-      const found = properties.find((candidate) => candidate.name === name);
-      assert.ok(found, name);
-      return {
-        value: found.value,
-        parameters: rows(source.icsParameters)
-          .filter(({ propertyId }) => propertyId === found.id)
-          .map(({ position, valuePosition, name, value }) => ({
-            at: `${position}.${valuePosition}`,
-            name,
-            value,
-          })),
-      };
-    };
-    assert.equal(property('SUMMARY').value, 'Café planning');
-    assert.deepEqual(property('ATTACH'), {
-      value: 'https://example.com/a',
-      parameters: [
-        { at: '0.0', name: 'FMTTYPE', value: 'application/pdf' },
-        { at: '1.0', name: 'FILENAME', value: 'a;b:c,d.pdf' },
-      ],
-    });
-    assert.deepEqual(property('ATTENDEE').parameters, [
-      { at: '0.0', name: 'MEMBER', value: 'mailto:a@example.com' },
-      { at: '0.1', name: 'MEMBER', value: 'mailto:b@example.com' },
-      { at: '1.0', name: 'CN', value: 'Caret^ "Q" \nline' },
-    ]);
-    assert.deepEqual(property('X-GOOGLE-CONFERENCE'), {
-      value: 'https://meet.google.com/abc',
-      parameters: [{ at: '0.0', name: 'X-PARAM', value: '1' }],
-    });
-    assert.equal(property('DESCRIPTION').value, 'Raw\\, value\\nkept');
-    // Bare LF line endings load the same rows.
-    for (const stream of [
-      source.icsComponents,
-      source.icsProperties,
-      source.icsParameters,
-    ])
-      assert.equal(
-        JSON.stringify(of(stream, 'unix')).replaceAll('unix', 'item'),
-        JSON.stringify(of(stream, 'windows')).replaceAll('windows', 'item'),
-        stream.name,
-      );
-  },
-);
-
-test(
-  'iCalendar parsing rejects malformed content instead of skipping it',
-  {
-    concurrency: false,
-  },
-  async () => {
-    await using stub = await StubEventKitHelper.create();
-    const source = new AppleCalendarSource({
-      store: new CalendarStore(stub.path, { env: process.env }),
-      ...january,
-    });
-    // Injects malformed exports on purpose.
-    const parse = (content: string | Buffer) => {
-      stub.answer(eventsRead(january, true), {
-        documents: [
-          {
-            ...icsItem('malformed', ''),
-            ics: Buffer.from(content).toString('base64'),
-          },
-        ],
-      });
-      return readRows(source, [source.icsComponents]);
-    };
-    for (const [text, message] of [
-      ['', /no VCALENDAR/],
-      ['VERSION:2.0\r\n', /property outside a component/],
-      ['BEGIN:VEVENT\r\nEND:VEVENT\r\n', /must start with BEGIN:VCALENDAR/],
-      ['BEGIN:VCALENDAR\r\nVERSION 2.0\r\nEND:VCALENDAR\r\n', /missing colon/],
-      ['BEGIN:VCALENDAR\r\n:2.0\r\nEND:VCALENDAR\r\n', /missing property name/],
-      ['BEGIN:VCALENDAR\r\nX;=1:v\r\nEND:VCALENDAR\r\n', /invalid parameter/],
-      [
-        'BEGIN:VCALENDAR\r\nX;P="open:v\r\nEND:VCALENDAR\r\n',
-        /unterminated quoted/,
-      ],
-      ['BEGIN:VCALENDAR\r\nX;P=a"b:v\r\nEND:VCALENDAR\r\n', /misplaced quote/],
-      [
-        'BEGIN:VCALENDAR\r\nBEGIN:VEVENT\r\nEND:VTODO\r\n',
-        /END:VTODO does not close VEVENT/,
-      ],
-      ['BEGIN:VCALENDAR\r\nBEGIN:VEVENT\r\n', /VEVENT is not closed/],
-      [
-        'BEGIN:VCALENDAR\r\nEND:VCALENDAR\r\nBEGIN:VCALENDAR\r\n',
-        /content after the calendar ended/,
-      ],
-    ] as const)
-      await assert.rejects(parse(text), message);
-    await assert.rejects(
-      parse(
-        Buffer.concat([
-          Buffer.from('BEGIN:VCALENDAR\r\nX:'),
-          Buffer.from([0xff]),
-          Buffer.from('\r\nEND:VCALENDAR\r\n'),
-        ]),
-      ),
-      /not valid UTF-8/,
-    );
-  },
-);
+    return readRows(source, [source.icsComponents]);
+  };
+  for (const [text, message] of [
+    ['', /no VCALENDAR/],
+    ['VERSION:2.0\r\n', /property outside a component/],
+    ['BEGIN:VEVENT\r\nEND:VEVENT\r\n', /must start with BEGIN:VCALENDAR/],
+    ['BEGIN:VCALENDAR\r\nVERSION 2.0\r\nEND:VCALENDAR\r\n', /missing colon/],
+    ['BEGIN:VCALENDAR\r\n:2.0\r\nEND:VCALENDAR\r\n', /missing property name/],
+    ['BEGIN:VCALENDAR\r\nX;=1:v\r\nEND:VCALENDAR\r\n', /invalid parameter/],
+    [
+      'BEGIN:VCALENDAR\r\nX;P="open:v\r\nEND:VCALENDAR\r\n',
+      /unterminated quoted/,
+    ],
+    ['BEGIN:VCALENDAR\r\nX;P=a"b:v\r\nEND:VCALENDAR\r\n', /misplaced quote/],
+    [
+      'BEGIN:VCALENDAR\r\nBEGIN:VEVENT\r\nEND:VTODO\r\n',
+      /END:VTODO does not close VEVENT/,
+    ],
+    ['BEGIN:VCALENDAR\r\nBEGIN:VEVENT\r\n', /VEVENT is not closed/],
+    [
+      'BEGIN:VCALENDAR\r\nEND:VCALENDAR\r\nBEGIN:VCALENDAR\r\n',
+      /content after the calendar ended/,
+    ],
+  ] as const)
+    await assert.rejects(parse(text), message);
+  await assert.rejects(
+    parse(
+      Buffer.concat([
+        Buffer.from('BEGIN:VCALENDAR\r\nX:'),
+        Buffer.from([0xff]),
+        Buffer.from('\r\nEND:VCALENDAR\r\n'),
+      ]),
+    ),
+    /not valid UTF-8/,
+  );
+});
 
 const meetingICS = [
   'BEGIN:VCALENDAR',
@@ -1918,95 +1907,89 @@ const meetingICS = [
   '',
 ].join('\r\n');
 
-test(
-  'an unchanged Calendar item writes nothing when the export lists its exceptions and alarms in another order',
-  {
-    concurrency: false,
-  },
-  async () => {
-    await using stub = await StubEventKitHelper.create();
-    const source = new AppleCalendarSource({
-      store: new CalendarStore(stub.path, { env: process.env }),
-      ...january,
-    });
-    const exception = (day: string, alarms: readonly string[]) => [
-      'BEGIN:VEVENT',
-      'UID:series@example.com',
-      `RECURRENCE-ID;TZID=Asia/Amman:202501${day}T090000`,
-      'ATTENDEE;PARTSTAT=ACCEPTED:mailto:a@example.com',
-      ...alarms.flatMap((alarm) => [
-        'BEGIN:VALARM',
-        `X-WR-ALARMUID:${alarm}`,
-        'END:VALARM',
-      ]),
-      'END:VEVENT',
-    ];
-    // EventKit returns the same item with its siblings in a per-process order.
-    const exported = (reversed: boolean) => {
-      const order = <T>(values: T[]) => (reversed ? values.reverse() : values);
-      return [
-        'BEGIN:VCALENDAR',
-        ...order([
-          exception('08', order(['first-1', 'first-2'])),
-          exception('15', order(['second-1', 'second-2'])),
-        ]).flat(),
-        'END:VCALENDAR',
-        '',
-      ].join('\r\n');
-    };
-    stub.answer(
-      eventsRead(january, true),
-      { documents: [icsItem('series', exported(false), true)] },
-      { documents: [icsItem('series', exported(true), true)] },
-    );
-    await using scratch = await new TemporaryFiles().directory('elt-ics-');
-    const sqlite = new SQLiteDestination({
-      path: join(scratch.path, 'ics.sqlite'),
-    });
-    const streams = [
-      source.icsComponents,
-      source.icsProperties,
-      source.icsParameters,
-    ];
-    const history = new SQLiteSyncHistory();
-    const run = () =>
-      new Pipeline({
-        clock: globalThis,
-        history,
-        connections: [
-          new Connection({
-            name: 'test',
-            source,
-            destination: sqlite,
-            steps: streams.map(
-              (stream) =>
-                new Copy(stream, sqlite.table(stream.name), {
-                  id: stream.name,
-                  syncMode: 'incremental',
-                  destinationSyncMode: 'append_dedup',
-                }),
-            ),
-          }),
-        ],
-      }).run();
-
-    const first = await run();
-    const second = await run();
-
-    assert.deepEqual(
-      first.map(({ count }) => count),
-      [7, 10, 4],
-    );
-    assert.deepEqual(
-      second.map(({ count, deleted }) => [count, deleted]),
-      [
-        [0, 0],
-        [0, 0],
-        [0, 0],
+test('an unchanged Calendar item writes nothing when the export lists its exceptions and alarms in another order', async () => {
+  await using stub = await StubEventKitHelper.create();
+  const source = new AppleCalendarSource({
+    store: new CalendarStore(stub.path, { env: process.env }),
+    ...january,
+  });
+  const exception = (day: string, alarms: readonly string[]) => [
+    'BEGIN:VEVENT',
+    'UID:series@example.com',
+    `RECURRENCE-ID;TZID=Asia/Amman:202501${day}T090000`,
+    'ATTENDEE;PARTSTAT=ACCEPTED:mailto:a@example.com',
+    ...alarms.flatMap((alarm) => [
+      'BEGIN:VALARM',
+      `X-WR-ALARMUID:${alarm}`,
+      'END:VALARM',
+    ]),
+    'END:VEVENT',
+  ];
+  // EventKit returns the same item with its siblings in a per-process order.
+  const exported = (reversed: boolean) => {
+    const order = <T>(values: T[]) => (reversed ? values.reverse() : values);
+    return [
+      'BEGIN:VCALENDAR',
+      ...order([
+        exception('08', order(['first-1', 'first-2'])),
+        exception('15', order(['second-1', 'second-2'])),
+      ]).flat(),
+      'END:VCALENDAR',
+      '',
+    ].join('\r\n');
+  };
+  stub.answer(
+    eventsRead(january, true),
+    { documents: [icsItem('series', exported(false), true)] },
+    { documents: [icsItem('series', exported(true), true)] },
+  );
+  await using scratch = await new TemporaryFiles().directory('elt-ics-');
+  const sqlite = new SQLiteDestination({
+    path: join(scratch.path, 'ics.sqlite'),
+  });
+  const streams = [
+    source.icsComponents,
+    source.icsProperties,
+    source.icsParameters,
+  ];
+  const history = new SQLiteSyncHistory();
+  const run = () =>
+    new Pipeline({
+      clock: globalThis,
+      history,
+      connections: [
+        new Connection({
+          name: 'test',
+          source,
+          destination: sqlite,
+          steps: streams.map(
+            (stream) =>
+              new Copy(stream, sqlite.table(stream.name), {
+                id: stream.name,
+                syncMode: 'incremental',
+                destinationSyncMode: 'append_dedup',
+              }),
+          ),
+        }),
       ],
-    );
-  },
-);
+    }).run();
+
+  const first = await run();
+  const second = await run();
+
+  assert.deepEqual(
+    first.map(({ count }) => count),
+    [7, 10, 4],
+  );
+  assert.deepEqual(
+    second.map(({ count, deleted }) => [count, deleted]),
+    [
+      [0, 0],
+      [0, 0],
+      [0, 0],
+    ],
+  );
+});
 
 test(
   'Calendar ICS streams load a series with a moved and a deleted occurrence, and link a single event, from a calendar on this Mac',
@@ -2276,113 +2259,97 @@ test('a Calendar pass over a large ICS export holds one record of a stream at a 
   );
 });
 
-test(
-  'Calendar ICS rejects exports without events and reports a missing private export',
-  {
-    concurrency: false,
-  },
-  async () => {
-    await using stub = await StubEventKitHelper.create();
-    const source = new AppleCalendarSource({
-      store: new CalendarStore(stub.path, { env: process.env }),
-      ...january,
+test('Calendar ICS rejects exports without events and reports a missing private export', async () => {
+  await using stub = await StubEventKitHelper.create();
+  const source = new AppleCalendarSource({
+    store: new CalendarStore(stub.path, { env: process.env }),
+    ...january,
+  });
+  // Injects an export without events on purpose.
+  // Only a read with the private ICS export is answered.
+  stub.answer(eventsRead(january, true), {
+    documents: [icsItem('empty', 'BEGIN:VCALENDAR\r\nEND:VCALENDAR\r\n')],
+  });
+  await assert.rejects(
+    readRows(source, [source.icsComponents]),
+    /returned no VEVENT for saved item empty/,
+  );
+  // The helper's missing-export failure.
+  const stderr =
+    'CALENDAR_ICS_UNAVAILABLE: EKEventStore has no ICS export on this macOS version\n';
+  stub.answer(eventsRead(january, true), { stderr });
+  // Every ICS stream must reach the export, alone or not.
+  for (const stream of [
+    source.icsComponents,
+    source.icsProperties,
+    source.icsParameters,
+    source.icsAttachments,
+  ])
+    await assert.rejects(readRows(source, [stream]), (error) => {
+      assert.ok(error instanceof CalendarIcsUnavailableError);
+      assert.ok(error.cause instanceof IcsExportUnavailableError);
+      assert.equal(Reflect.get(Object(error.cause.cause), 'stderr'), stderr);
+      return true;
     });
-    // Injects an export without events on purpose.
-    // Only a read with the private ICS export is answered.
-    stub.answer(eventsRead(january, true), {
-      documents: [icsItem('empty', 'BEGIN:VCALENDAR\r\nEND:VCALENDAR\r\n')],
-    });
-    await assert.rejects(
-      readRows(source, [source.icsComponents]),
-      /returned no VEVENT for saved item empty/,
-    );
-    // The helper's missing-export failure.
-    const stderr =
-      'CALENDAR_ICS_UNAVAILABLE: EKEventStore has no ICS export on this macOS version\n';
-    stub.answer(eventsRead(january, true), { stderr });
-    // Every ICS stream must reach the export, alone or not.
-    for (const stream of [
-      source.icsComponents,
-      source.icsProperties,
-      source.icsParameters,
-      source.icsAttachments,
-    ])
-      await assert.rejects(readRows(source, [stream]), (error) => {
-        assert.ok(error instanceof CalendarIcsUnavailableError);
-        assert.ok(error.cause instanceof IcsExportUnavailableError);
-        assert.equal(Reflect.get(Object(error.cause.cause), 'stderr'), stderr);
-        return true;
-      });
-  },
-);
+});
 
-test(
-  'Calendar ICS snapshots delete a removed property with its parameters',
-  {
-    concurrency: false,
-  },
-  async () => {
-    await using stub = await StubEventKitHelper.create();
-    const source = new AppleCalendarSource({
-      store: new CalendarStore(stub.path, { env: process.env }),
-      ...january,
-    });
-    stub.answer(eventsRead(january, true), {
-      documents: [icsItem('meeting', meetingICS)],
-    });
-    await using scratch = await new TemporaryFiles().directory('elt-ics-');
-    const sqlite = new SQLiteDestination({
-      path: join(scratch.path, 'ics.sqlite'),
-    });
-    const pipeline = new Pipeline({
-      clock: globalThis,
-      history: new SQLiteSyncHistory(),
-      connections: [
-        new Connection({
-          name: 'test',
-          source,
-          destination: sqlite,
-          steps: [source.icsProperties, source.icsParameters].map(
-            (stream) =>
-              new Copy(stream, sqlite.table(stream.name), {
-                id: stream.name,
-                syncMode: 'incremental',
-                destinationSyncMode: 'append_dedup',
-              }),
-          ),
-        }),
-      ],
-    });
+test('Calendar ICS snapshots delete a removed property with its parameters', async () => {
+  await using stub = await StubEventKitHelper.create();
+  const source = new AppleCalendarSource({
+    store: new CalendarStore(stub.path, { env: process.env }),
+    ...january,
+  });
+  stub.answer(eventsRead(january, true), {
+    documents: [icsItem('meeting', meetingICS)],
+  });
+  await using scratch = await new TemporaryFiles().directory('elt-ics-');
+  const sqlite = new SQLiteDestination({
+    path: join(scratch.path, 'ics.sqlite'),
+  });
+  const pipeline = new Pipeline({
+    clock: globalThis,
+    history: new SQLiteSyncHistory(),
+    connections: [
+      new Connection({
+        name: 'test',
+        source,
+        destination: sqlite,
+        steps: [source.icsProperties, source.icsParameters].map(
+          (stream) =>
+            new Copy(stream, sqlite.table(stream.name), {
+              id: stream.name,
+              syncMode: 'incremental',
+              destinationSyncMode: 'append_dedup',
+            }),
+        ),
+      }),
+    ],
+  });
 
-    await pipeline.run();
-    // The attachment is gone: everything after it shifts one position.
-    stub.answer(eventsRead(january, true), {
-      documents: [
-        icsItem('meeting', meetingICS.replace(/ATTACH[^\r]*\r\n/, '')),
-      ],
-    });
-    assert.deepEqual(
-      (await pipeline.run()).map(({ count, deleted }) => ({ count, deleted })),
-      [
-        { count: 2, deleted: 1 },
-        { count: 0, deleted: 2 },
-      ],
-    );
-    using database = open(sqlite.path, { readOnly: true });
-    assert.equal(
-      database
-        .prepare(
-          "SELECT count(*) AS n FROM icsProperties WHERE name = 'ATTACH'",
-        )
-        .get()?.n,
-      0,
-    );
-    assert.equal(
-      database.prepare('SELECT count(*) AS n FROM icsParameters').get()?.n,
-      0,
-    );
-  },
-);
+  await pipeline.run();
+  // The attachment is gone: everything after it shifts one position.
+  stub.answer(eventsRead(january, true), {
+    documents: [icsItem('meeting', meetingICS.replace(/ATTACH[^\r]*\r\n/, ''))],
+  });
+  assert.deepEqual(
+    (await pipeline.run()).map(({ count, deleted }) => ({ count, deleted })),
+    [
+      { count: 2, deleted: 1 },
+      { count: 0, deleted: 2 },
+    ],
+  );
+  using database = open(sqlite.path, { readOnly: true });
+  assert.equal(
+    database
+      .prepare("SELECT count(*) AS n FROM icsProperties WHERE name = 'ATTACH'")
+      .get()?.n,
+    0,
+  );
+  assert.equal(
+    database.prepare('SELECT count(*) AS n FROM icsParameters').get()?.n,
+    0,
+  );
+});
 
 const attachmentsICS = [
   'BEGIN:VCALENDAR',
@@ -2396,266 +2363,39 @@ const attachmentsICS = [
   '',
 ].join('\r\n');
 
-test(
-  'Calendar attachment files come from the fetcher, inline data, or stay null when unreachable',
-  {
-    concurrency: false,
-  },
-  async () => {
-    await using stub = await StubEventKitHelper.create();
-    const fetched: string[] = [];
-    const source = new AppleCalendarSource({
-      store: new CalendarStore(stub.path, { env: process.env }),
-      ...january,
-      attachments: async ({ uri, filename, formatType }, path) => {
-        fetched.push(`${filename}:${formatType}`);
-        if (uri.includes('denied')) return false;
-        await writeFile(path, `bytes of ${filename}`);
-        return true;
-      },
-    });
-    stub.answer(eventsRead(january, true), {
-      documents: [icsItem('files', attachmentsICS)],
-    });
-    await using scratch = await new TemporaryFiles().directory('elt-att-');
-    const sqlite = new SQLiteDestination({
-      path: join(scratch.path, 'a.sqlite'),
-    });
-    const files = new LocalFiles({ directory: join(scratch.path, 'files') });
-    const copy = new Copy(
-      source.icsAttachments,
-      sqlite.table('attachments', (c) => [
-        c.text('filename'),
-        c.text('formatType'),
-        c.boolean('inline'),
-        c.text('ref').from(source.icsAttachments.file.store(files)),
-      ]),
-    );
+test('Calendar attachment files come from the fetcher, inline data, or stay null when unreachable', async () => {
+  await using stub = await StubEventKitHelper.create();
+  const fetched: string[] = [];
+  const source = new AppleCalendarSource({
+    store: new CalendarStore(stub.path, { env: process.env }),
+    ...january,
+    attachments: async ({ uri, filename, formatType }, path) => {
+      fetched.push(`${filename}:${formatType}`);
+      if (uri.includes('denied')) return false;
+      await writeFile(path, `bytes of ${filename}`);
+      return true;
+    },
+  });
+  stub.answer(eventsRead(january, true), {
+    documents: [icsItem('files', attachmentsICS)],
+  });
+  await using scratch = await new TemporaryFiles().directory('elt-att-');
+  const sqlite = new SQLiteDestination({
+    path: join(scratch.path, 'a.sqlite'),
+  });
+  const files = new LocalFiles({ directory: join(scratch.path, 'files') });
+  const copy = new Copy(
+    source.icsAttachments,
+    sqlite.table('attachments', (c) => [
+      c.text('filename'),
+      c.text('formatType'),
+      c.boolean('inline'),
+      c.text('ref').from(source.icsAttachments.file.store(files)),
+    ]),
+  );
 
-    assert.deepEqual(
-      await new Pipeline({
-        clock: globalThis,
-        history: new SQLiteSyncHistory(),
-        connections: [
-          new Connection({
-            name: 'test',
-            source,
-            destination: sqlite,
-            steps: [copy],
-          }),
-        ],
-      }).run(),
-      [{ copy, count: 3, deleted: 0 }],
-    );
-    // Inline content never reaches the fetcher.
-    assert.deepEqual(fetched, ['diagram.png:image/png', 'private.pdf:null']);
-    using database = open(sqlite.path, { readOnly: true });
-    assert.deepEqual(
-      database
-        .prepare(
-          'SELECT filename, formatType, inline, ref FROM raw_attachments ORDER BY rowid',
-        )
-        .all()
-        .map(({ ref, ...row }) => ({
-          ...row,
-          bytes:
-            ref === null
-              ? null
-              : readFileSync(join(files.directory, String(ref)), 'utf8'),
-        })),
-      [
-        {
-          filename: 'diagram.png',
-          formatType: 'image/png',
-          inline: 0,
-          bytes: 'bytes of diagram.png',
-        },
-        { filename: 'private.pdf', formatType: null, inline: 0, bytes: null },
-        {
-          filename: null,
-          formatType: 'text/plain',
-          inline: 1,
-          bytes: 'inline bytes',
-        },
-      ],
-    );
-  },
-);
-
-test(
-  'A Calendar attachment whose extension alone passes the 255-byte file name limit is stored under its hash alone, and a short extension is kept',
-  {
-    concurrency: false,
-  },
-  async () => {
-    await using stub = await StubEventKitHelper.create();
-    const source = new AppleCalendarSource({
-      store: new CalendarStore(stub.path, { env: process.env }),
-      ...january,
-    });
-    const long = `notes.${'x'.repeat(255)}`;
-    const body = Buffer.from('inline bytes');
-    const pdf = Buffer.from('%PDF-agenda');
-    stub.answer(eventsRead(january, true), {
-      documents: [
-        icsItem(
-          'files',
-          [
-            'BEGIN:VCALENDAR',
-            'BEGIN:VEVENT',
-            'UID:files@example.com',
-            `ATTACH;ENCODING=BASE64;VALUE=BINARY;FILENAME=${long}:${body.toString('base64')}`,
-            `ATTACH;ENCODING=BASE64;VALUE=BINARY;FILENAME=agenda.pdf:${pdf.toString('base64')}`,
-            'END:VEVENT',
-            'END:VCALENDAR',
-            '',
-          ].join('\r\n'),
-        ),
-      ],
-    });
-    await using scratch = await new TemporaryFiles().directory('elt-att-');
-    const sqlite = new SQLiteDestination({
-      path: join(scratch.path, 'a.sqlite'),
-    });
-    const files = new LocalFiles({ directory: join(scratch.path, 'files') });
-
+  assert.deepEqual(
     await new Pipeline({
-      clock: globalThis,
-      history: new SQLiteSyncHistory(),
-      connections: [
-        new Connection({
-          name: 'test',
-          source,
-          destination: sqlite,
-          steps: [
-            new Copy(
-              source.icsAttachments,
-              sqlite.table('attachments', (c) => [
-                c.text('filename'),
-                c
-                  .text('attachmentRef')
-                  .from(source.icsAttachments.file.store(files)),
-              ]),
-            ),
-          ],
-        }),
-      ],
-    }).run();
-
-    using database = open(sqlite.path, { readOnly: true });
-    const stored = database
-      .prepare(
-        'SELECT filename, attachmentRef FROM raw_attachments ORDER BY rowid',
-      )
-      .all();
-    const sha = (bytes: Buffer) => hash('sha256', bytes);
-    assert.deepEqual(
-      await Promise.all(
-        stored.map(async ({ filename, attachmentRef }) => ({
-          filename,
-          name: basename(String(attachmentRef)),
-          body: await readFile(join(files.directory, String(attachmentRef))),
-        })),
-      ),
-      [
-        { filename: long, name: sha(body), body },
-        { filename: 'agenda.pdf', name: `${sha(pdf)}.pdf`, body: pdf },
-      ],
-    );
-  },
-);
-
-test(
-  'Calendar attachment files need a fetcher, but attachment metadata does not',
-  {
-    concurrency: false,
-  },
-  async () => {
-    await using stub = await StubEventKitHelper.create();
-    const source = new AppleCalendarSource({
-      store: new CalendarStore(stub.path, { env: process.env }),
-      ...january,
-    });
-    stub.answer(eventsRead(january, true), {
-      documents: [icsItem('files', attachmentsICS)],
-    });
-    await using scratch = await new TemporaryFiles().directory('elt-att-');
-    const sqlite = new SQLiteDestination({
-      path: join(scratch.path, 'a.sqlite'),
-    });
-    const history = new SQLiteSyncHistory();
-    const run = (copy: Copy<SQLiteTable>) =>
-      new Pipeline({
-        clock: globalThis,
-        history,
-        connections: [
-          new Connection({
-            name: 'test',
-            source,
-            destination: sqlite,
-            steps: [copy],
-          }),
-        ],
-      }).run();
-
-    const files = new LocalFiles({ directory: join(scratch.path, 'files') });
-    const metadata = new Copy(source.icsAttachments, sqlite.table('metadata'));
-    assert.deepEqual(await run(metadata), [
-      { copy: metadata, count: 3, deleted: 0 },
-    ]);
-    await assert.rejects(
-      run(
-        new Copy(
-          source.icsAttachments,
-          sqlite.table('files', (c) => [
-            c.text('uri'),
-            c.text('ref').from(source.icsAttachments.file.store(files)),
-          ]),
-        ),
-      ),
-      /requires an attachments fetcher/,
-    );
-  },
-);
-
-test(
-  'Calendar incremental attachment copies fetch only new attachments and delete removed ones',
-  {
-    concurrency: false,
-  },
-  async () => {
-    await using stub = await StubEventKitHelper.create();
-    let fetches = 0;
-    const source = new AppleCalendarSource({
-      store: new CalendarStore(stub.path, { env: process.env }),
-      ...january,
-      attachments: async (_attachment, path) => {
-        fetches++;
-        await writeFile(path, 'bytes');
-        return true;
-      },
-    });
-    stub.answer(eventsRead(january, true), {
-      documents: [icsItem('files', attachmentsICS)],
-    });
-    await using scratch = await new TemporaryFiles().directory('elt-att-');
-    const sqlite = new SQLiteDestination({
-      path: join(scratch.path, 'a.sqlite'),
-    });
-    const files = new LocalFiles({ directory: join(scratch.path, 'files') });
-    const copy = new Copy(
-      source.icsAttachments,
-      sqlite.table('attachments', (c) => [
-        c.text('id').notNull(),
-        c.text('ref').from(source.icsAttachments.file.store(files)),
-      ]),
-      {
-        id: 'attachments',
-        syncMode: 'incremental',
-        destinationSyncMode: 'append_dedup',
-      },
-    );
-    const pipeline = new Pipeline({
       clock: globalThis,
       history: new SQLiteSyncHistory(),
       connections: [
@@ -2666,25 +2406,228 @@ test(
           steps: [copy],
         }),
       ],
-    });
+    }).run(),
+    [{ copy, count: 3, deleted: 0 }],
+  );
+  // Inline content never reaches the fetcher.
+  assert.deepEqual(fetched, ['diagram.png:image/png', 'private.pdf:null']);
+  using database = open(sqlite.path, { readOnly: true });
+  assert.deepEqual(
+    database
+      .prepare(
+        'SELECT filename, formatType, inline, ref FROM raw_attachments ORDER BY rowid',
+      )
+      .all()
+      .map(({ ref, ...row }) => ({
+        ...row,
+        bytes:
+          ref === null
+            ? null
+            : readFileSync(join(files.directory, String(ref)), 'utf8'),
+      })),
+    [
+      {
+        filename: 'diagram.png',
+        formatType: 'image/png',
+        inline: 0,
+        bytes: 'bytes of diagram.png',
+      },
+      { filename: 'private.pdf', formatType: null, inline: 0, bytes: null },
+      {
+        filename: null,
+        formatType: 'text/plain',
+        inline: 1,
+        bytes: 'inline bytes',
+      },
+    ],
+  );
+});
 
-    assert.deepEqual(await pipeline.run(), [{ copy, count: 3, deleted: 0 }]);
-    assert.equal(fetches, 2);
-    assert.deepEqual(await pipeline.run(), [{ copy, count: 0, deleted: 0 }]);
-    assert.equal(fetches, 2);
-    // The inline attachment is removed; the remote ones keep their positions.
-    stub.answer(eventsRead(january, true), {
-      documents: [
-        icsItem(
-          'files',
-          attachmentsICS.replace(/ATTACH;FMTTYPE=text\/plain[^\r]*\r\n/, ''),
-        ),
+test('A Calendar attachment whose extension alone passes the 255-byte file name limit is stored under its hash alone, and a short extension is kept', async () => {
+  await using stub = await StubEventKitHelper.create();
+  const source = new AppleCalendarSource({
+    store: new CalendarStore(stub.path, { env: process.env }),
+    ...january,
+  });
+  const long = `notes.${'x'.repeat(255)}`;
+  const body = Buffer.from('inline bytes');
+  const pdf = Buffer.from('%PDF-agenda');
+  stub.answer(eventsRead(january, true), {
+    documents: [
+      icsItem(
+        'files',
+        [
+          'BEGIN:VCALENDAR',
+          'BEGIN:VEVENT',
+          'UID:files@example.com',
+          `ATTACH;ENCODING=BASE64;VALUE=BINARY;FILENAME=${long}:${body.toString('base64')}`,
+          `ATTACH;ENCODING=BASE64;VALUE=BINARY;FILENAME=agenda.pdf:${pdf.toString('base64')}`,
+          'END:VEVENT',
+          'END:VCALENDAR',
+          '',
+        ].join('\r\n'),
+      ),
+    ],
+  });
+  await using scratch = await new TemporaryFiles().directory('elt-att-');
+  const sqlite = new SQLiteDestination({
+    path: join(scratch.path, 'a.sqlite'),
+  });
+  const files = new LocalFiles({ directory: join(scratch.path, 'files') });
+
+  await new Pipeline({
+    clock: globalThis,
+    history: new SQLiteSyncHistory(),
+    connections: [
+      new Connection({
+        name: 'test',
+        source,
+        destination: sqlite,
+        steps: [
+          new Copy(
+            source.icsAttachments,
+            sqlite.table('attachments', (c) => [
+              c.text('filename'),
+              c
+                .text('attachmentRef')
+                .from(source.icsAttachments.file.store(files)),
+            ]),
+          ),
+        ],
+      }),
+    ],
+  }).run();
+
+  using database = open(sqlite.path, { readOnly: true });
+  const stored = database
+    .prepare(
+      'SELECT filename, attachmentRef FROM raw_attachments ORDER BY rowid',
+    )
+    .all();
+  const sha = (bytes: Buffer) => hash('sha256', bytes);
+  assert.deepEqual(
+    await Promise.all(
+      stored.map(async ({ filename, attachmentRef }) => ({
+        filename,
+        name: basename(String(attachmentRef)),
+        body: await readFile(join(files.directory, String(attachmentRef))),
+      })),
+    ),
+    [
+      { filename: long, name: sha(body), body },
+      { filename: 'agenda.pdf', name: `${sha(pdf)}.pdf`, body: pdf },
+    ],
+  );
+});
+
+test('Calendar attachment files need a fetcher, but attachment metadata does not', async () => {
+  await using stub = await StubEventKitHelper.create();
+  const source = new AppleCalendarSource({
+    store: new CalendarStore(stub.path, { env: process.env }),
+    ...january,
+  });
+  stub.answer(eventsRead(january, true), {
+    documents: [icsItem('files', attachmentsICS)],
+  });
+  await using scratch = await new TemporaryFiles().directory('elt-att-');
+  const sqlite = new SQLiteDestination({
+    path: join(scratch.path, 'a.sqlite'),
+  });
+  const history = new SQLiteSyncHistory();
+  const run = (copy: Copy<SQLiteTable>) =>
+    new Pipeline({
+      clock: globalThis,
+      history,
+      connections: [
+        new Connection({
+          name: 'test',
+          source,
+          destination: sqlite,
+          steps: [copy],
+        }),
       ],
-    });
-    assert.deepEqual(await pipeline.run(), [{ copy, count: 0, deleted: 1 }]);
-    assert.equal(fetches, 2);
-  },
-);
+    }).run();
+
+  const files = new LocalFiles({ directory: join(scratch.path, 'files') });
+  const metadata = new Copy(source.icsAttachments, sqlite.table('metadata'));
+  assert.deepEqual(await run(metadata), [
+    { copy: metadata, count: 3, deleted: 0 },
+  ]);
+  await assert.rejects(
+    run(
+      new Copy(
+        source.icsAttachments,
+        sqlite.table('files', (c) => [
+          c.text('uri'),
+          c.text('ref').from(source.icsAttachments.file.store(files)),
+        ]),
+      ),
+    ),
+    /requires an attachments fetcher/,
+  );
+});
+
+test('Calendar incremental attachment copies fetch only new attachments and delete removed ones', async () => {
+  await using stub = await StubEventKitHelper.create();
+  let fetches = 0;
+  const source = new AppleCalendarSource({
+    store: new CalendarStore(stub.path, { env: process.env }),
+    ...january,
+    attachments: async (_attachment, path) => {
+      fetches++;
+      await writeFile(path, 'bytes');
+      return true;
+    },
+  });
+  stub.answer(eventsRead(january, true), {
+    documents: [icsItem('files', attachmentsICS)],
+  });
+  await using scratch = await new TemporaryFiles().directory('elt-att-');
+  const sqlite = new SQLiteDestination({
+    path: join(scratch.path, 'a.sqlite'),
+  });
+  const files = new LocalFiles({ directory: join(scratch.path, 'files') });
+  const copy = new Copy(
+    source.icsAttachments,
+    sqlite.table('attachments', (c) => [
+      c.text('id').notNull(),
+      c.text('ref').from(source.icsAttachments.file.store(files)),
+    ]),
+    {
+      id: 'attachments',
+      syncMode: 'incremental',
+      destinationSyncMode: 'append_dedup',
+    },
+  );
+  const pipeline = new Pipeline({
+    clock: globalThis,
+    history: new SQLiteSyncHistory(),
+    connections: [
+      new Connection({
+        name: 'test',
+        source,
+        destination: sqlite,
+        steps: [copy],
+      }),
+    ],
+  });
+
+  assert.deepEqual(await pipeline.run(), [{ copy, count: 3, deleted: 0 }]);
+  assert.equal(fetches, 2);
+  assert.deepEqual(await pipeline.run(), [{ copy, count: 0, deleted: 0 }]);
+  assert.equal(fetches, 2);
+  // The inline attachment is removed; the remote ones keep their positions.
+  stub.answer(eventsRead(january, true), {
+    documents: [
+      icsItem(
+        'files',
+        attachmentsICS.replace(/ATTACH;FMTTYPE=text\/plain[^\r]*\r\n/, ''),
+      ),
+    ],
+  });
+  assert.deepEqual(await pipeline.run(), [{ copy, count: 0, deleted: 1 }]);
+  assert.equal(fetches, 2);
+});
 
 type GoogleCall = { url: string; headers?: Readonly<Record<string, string>> };
 
@@ -2813,296 +2756,261 @@ async function googleAttachmentFiles(
   return saved;
 }
 
-test(
-  'Calendar attachments download Drive files and Gmail parts, and report unreachable ones',
-  {
-    concurrency: false,
-  },
-  async () => {
-    await using stub = await StubEventKitHelper.create();
-    const png = new Uint8Array([0x89, 0x50, 0x4e, 0x47]).buffer;
-    const pdf = new TextEncoder().encode('%PDF-1.7').buffer;
-    const { requester } = googleRecorder(({ url }) => {
-      if (url.includes('/files/image?fields')) return { mimeType: 'image/png' };
-      if (url.includes('/files/image?alt=media')) return png;
-      if (url.includes('/files/doc?fields'))
-        return { mimeType: 'application/vnd.google-apps.document' };
-      if (url.includes('/files/doc/export?mimeType=application%2Fpdf'))
-        return pdf;
-      if (url.includes('/files/private'))
-        throw googleError(403, {
-          error: { errors: [{ reason: 'forbidden' }] },
-        });
-      if (url.includes('/files/gone')) throw googleError(404);
-      if (url.includes('/messages/m1?format=full'))
-        return {
-          id: 'm1',
-          payload: {
-            partId: '',
-            parts: [
-              { partId: '0', body: { size: 3 } },
-              {
-                partId: '1',
-                filename: 'a.pdf',
-                body: { attachmentId: 'att-1' },
-              },
-            ],
-          },
-        };
-      if (url.includes('/messages/m1/attachments/att-1'))
-        return { data: Buffer.from('mail bytes').toString('base64url') };
-      if (url.includes('/messages/t1?format=full')) throw googleError(404);
-      if (url.includes('/threads/t1?format=full'))
-        return {
-          messages: [
+test('Calendar attachments download Drive files and Gmail parts, and report unreachable ones', async () => {
+  await using stub = await StubEventKitHelper.create();
+  const png = new Uint8Array([0x89, 0x50, 0x4e, 0x47]).buffer;
+  const pdf = new TextEncoder().encode('%PDF-1.7').buffer;
+  const { requester } = googleRecorder(({ url }) => {
+    if (url.includes('/files/image?fields')) return { mimeType: 'image/png' };
+    if (url.includes('/files/image?alt=media')) return png;
+    if (url.includes('/files/doc?fields'))
+      return { mimeType: 'application/vnd.google-apps.document' };
+    if (url.includes('/files/doc/export?mimeType=application%2Fpdf'))
+      return pdf;
+    if (url.includes('/files/private'))
+      throw googleError(403, {
+        error: { errors: [{ reason: 'forbidden' }] },
+      });
+    if (url.includes('/files/gone')) throw googleError(404);
+    if (url.includes('/messages/m1?format=full'))
+      return {
+        id: 'm1',
+        payload: {
+          partId: '',
+          parts: [
+            { partId: '0', body: { size: 3 } },
             {
-              id: 'm2',
-              payload: {
-                parts: [
-                  {
-                    partId: '2',
-                    body: { data: Buffer.from('inline').toString('base64url') },
-                  },
-                ],
-              },
+              partId: '1',
+              filename: 'a.pdf',
+              body: { attachmentId: 'att-1' },
             },
           ],
-        };
-      throw new Error(`unexpected ${url}`);
-    });
-    const expected = {
-      'https://drive.google.com/file/d/image/view?usp=drive_web':
-        new Uint8Array(png),
-      'https://drive.google.com/open?id=doc&authuser=0': new Uint8Array(pdf),
-      '?view=att&th=m1&attid=0.1&disp=safe&zw': new Uint8Array(
-        Buffer.from('mail bytes'),
-      ),
-      '?view=att&th=t1&attid=0.2&disp=safe&zw': new Uint8Array(
-        Buffer.from('inline'),
-      ),
-      'https://drive.google.com/file/d/private/view': null,
-      'https://drive.google.com/file/d/gone/view': null,
-      'https://example.com/file.pdf': null,
-      '?view=att&th=m1&attid=0.9': null,
-    };
-    stub.answer(eventsRead(january, true), {
-      documents: [
-        icsItem('google', googleAttachmentsICS(Object.keys(expected))),
-      ],
-    });
-    await using scratch = await new TemporaryFiles().directory('gcal-att-');
-
-    const saved = await googleAttachmentFiles(
-      new CalendarStore(stub.path, { env: process.env }),
-      requester,
-      scratch.path,
-    );
-
-    assert.deepEqual(saved, expected);
-  },
-);
-
-test(
-  'Calendar attachment downloads fail on a disabled API, a missing scope or a server error, and the failure names the attachment and the reason Google gave',
-  {
-    concurrency: false,
-  },
-  async () => {
-    await using stub = await StubEventKitHelper.create();
-    stub.answer(eventsRead(january, true), {
-      documents: [
-        icsItem(
-          'google',
-          googleAttachmentsICS(['https://drive.google.com/file/d/abc/view']),
-        ),
-      ],
-    });
-    await using scratch = await new TemporaryFiles().directory('gcal-err-');
-    for (const [index, [error, message, failureType]] of (
-      [
-        [
-          googleError(403, {
-            error: { errors: [{ reason: 'accessNotConfigured' }] },
-          }),
-          /403 \(accessNotConfigured\).*drive\.google\.com\/file\/d\/abc\/view/,
-          'config',
-        ],
-        [
-          googleError(403, {
-            error: {
-              status: 'PERMISSION_DENIED',
-              message: 'Request had insufficient authentication scopes.',
-              details: [{ reason: 'ACCESS_TOKEN_SCOPE_INSUFFICIENT' }],
+        },
+      };
+    if (url.includes('/messages/m1/attachments/att-1'))
+      return { data: Buffer.from('mail bytes').toString('base64url') };
+    if (url.includes('/messages/t1?format=full')) throw googleError(404);
+    if (url.includes('/threads/t1?format=full'))
+      return {
+        messages: [
+          {
+            id: 'm2',
+            payload: {
+              parts: [
+                {
+                  partId: '2',
+                  body: { data: Buffer.from('inline').toString('base64url') },
+                },
+              ],
             },
-          }),
-          /403 \(ACCESS_TOKEN_SCOPE_INSUFFICIENT\).*drive\.google\.com\/file\/d\/abc\/view: Request had insufficient authentication scopes\./,
-          'config',
-        ],
-        [
-          googleError(500),
-          /500.*drive\.google\.com\/file\/d\/abc\/view/,
-          'system',
-        ],
-        // A request that Google did not answer keeps its own error.
-        [new Error('socket hang up'), /^socket hang up$/, 'system'],
-      ] as const
-    ).entries()) {
-      const { requester } = googleRecorder(() => {
-        throw error;
-      });
-      await assert.rejects(
-        googleAttachmentFiles(
-          new CalendarStore(stub.path, { env: process.env }),
-          requester,
-          join(scratch.path, String(index)),
-        ),
-        (failure: unknown) =>
-          failure instanceof PipelineError &&
-          Error.isError(failure.cause) &&
-          message.test(failure.cause.message) &&
-          failureTypes(failure).join() === failureType,
-      );
-    }
-  },
-);
-
-test(
-  'a rate-limited Drive download rejects instead of loading no file',
-  {
-    concurrency: false,
-  },
-  async () => {
-    await using stub = await StubEventKitHelper.create();
-    stub.answer(eventsRead(january, true), {
-      documents: [
-        icsItem(
-          'google',
-          googleAttachmentsICS(['https://drive.google.com/file/d/abc/view']),
-        ),
-      ],
-    });
-    await using scratch = await new TemporaryFiles().directory('gcal-rate-');
-    for (const reason of ['userRateLimitExceeded', 'rateLimitExceeded']) {
-      const { requester } = googleRecorder(() => {
-        throw googleError(403, { error: { errors: [{ reason }] } });
-      });
-      await assert.rejects(
-        googleAttachmentFiles(
-          new CalendarStore(stub.path, { env: process.env }),
-          requester,
-          join(scratch.path, reason),
-        ),
-        (failure: unknown) =>
-          failure instanceof PipelineError &&
-          Error.isError(failure.cause) &&
-          /403/.test(failure.cause.message) &&
-          failureTypes(failure).join() === 'system',
-      );
-    }
-  },
-);
-
-test(
-  'a Drive file whose owner turned off downloads loads with no file, and the attachment after it downloads',
-  {
-    concurrency: false,
-  },
-  async () => {
-    await using stub = await StubEventKitHelper.create();
-    const png = new Uint8Array([0x89, 0x50, 0x4e, 0x47]).buffer;
-    const { requester } = googleRecorder(({ url }) => {
-      // What Drive answered on 2026-11-13 for a meeting recording that its
-      // owner shares with downloads off: the metadata reads, and the download
-      // is refused.
-      if (url.includes('/files/recording?fields'))
-        return { mimeType: 'video/mp4' };
-      if (url.includes('/files/recording?alt=media'))
-        throw googleError(403, {
-          error: {
-            errors: [
-              {
-                domain: 'global',
-                reason: 'cannotDownloadFile',
-                message: 'This file cannot be downloaded by the user.',
-              },
-            ],
-            code: 403,
-            message: 'This file cannot be downloaded by the user.',
           },
-        });
-      if (url.includes('/files/image?fields')) return { mimeType: 'image/png' };
-      if (url.includes('/files/image?alt=media')) return png;
-      throw new Error(`unexpected ${url}`);
-    });
-    const expected = {
-      'https://drive.google.com/file/d/recording/view': null,
-      'https://drive.google.com/file/d/image/view': new Uint8Array(png),
-    };
-    stub.answer(eventsRead(january, true), {
-      documents: [
-        icsItem('google', googleAttachmentsICS(Object.keys(expected))),
+        ],
+      };
+    throw new Error(`unexpected ${url}`);
+  });
+  const expected = {
+    'https://drive.google.com/file/d/image/view?usp=drive_web': new Uint8Array(
+      png,
+    ),
+    'https://drive.google.com/open?id=doc&authuser=0': new Uint8Array(pdf),
+    '?view=att&th=m1&attid=0.1&disp=safe&zw': new Uint8Array(
+      Buffer.from('mail bytes'),
+    ),
+    '?view=att&th=t1&attid=0.2&disp=safe&zw': new Uint8Array(
+      Buffer.from('inline'),
+    ),
+    'https://drive.google.com/file/d/private/view': null,
+    'https://drive.google.com/file/d/gone/view': null,
+    'https://example.com/file.pdf': null,
+    '?view=att&th=m1&attid=0.9': null,
+  };
+  stub.answer(eventsRead(january, true), {
+    documents: [icsItem('google', googleAttachmentsICS(Object.keys(expected)))],
+  });
+  await using scratch = await new TemporaryFiles().directory('gcal-att-');
+
+  const saved = await googleAttachmentFiles(
+    new CalendarStore(stub.path, { env: process.env }),
+    requester,
+    scratch.path,
+  );
+
+  assert.deepEqual(saved, expected);
+});
+
+test('Calendar attachment downloads fail on a disabled API, a missing scope or a server error, and the failure names the attachment and the reason Google gave', async () => {
+  await using stub = await StubEventKitHelper.create();
+  stub.answer(eventsRead(january, true), {
+    documents: [
+      icsItem(
+        'google',
+        googleAttachmentsICS(['https://drive.google.com/file/d/abc/view']),
+      ),
+    ],
+  });
+  await using scratch = await new TemporaryFiles().directory('gcal-err-');
+  for (const [index, [error, message, failureType]] of (
+    [
+      [
+        googleError(403, {
+          error: { errors: [{ reason: 'accessNotConfigured' }] },
+        }),
+        /403 \(accessNotConfigured\).*drive\.google\.com\/file\/d\/abc\/view/,
+        'config',
       ],
+      [
+        googleError(403, {
+          error: {
+            status: 'PERMISSION_DENIED',
+            message: 'Request had insufficient authentication scopes.',
+            details: [{ reason: 'ACCESS_TOKEN_SCOPE_INSUFFICIENT' }],
+          },
+        }),
+        /403 \(ACCESS_TOKEN_SCOPE_INSUFFICIENT\).*drive\.google\.com\/file\/d\/abc\/view: Request had insufficient authentication scopes\./,
+        'config',
+      ],
+      [
+        googleError(500),
+        /500.*drive\.google\.com\/file\/d\/abc\/view/,
+        'system',
+      ],
+      // A request that Google did not answer keeps its own error.
+      [new Error('socket hang up'), /^socket hang up$/, 'system'],
+    ] as const
+  ).entries()) {
+    const { requester } = googleRecorder(() => {
+      throw error;
     });
-    await using scratch = await new TemporaryFiles().directory('gcal-off-');
-
-    const saved = await googleAttachmentFiles(
-      new CalendarStore(stub.path, { env: process.env }),
-      requester,
-      scratch.path,
+    await assert.rejects(
+      googleAttachmentFiles(
+        new CalendarStore(stub.path, { env: process.env }),
+        requester,
+        join(scratch.path, String(index)),
+      ),
+      (failure: unknown) =>
+        failure instanceof PipelineError &&
+        Error.isError(failure.cause) &&
+        message.test(failure.cause.message) &&
+        failureTypes(failure).join() === failureType,
     );
+  }
+});
 
-    assert.deepEqual(saved, expected);
-  },
-);
-
-test(
-  'a Drive shortcut downloads its target, and a link-shared file sends its resource key',
-  {
-    concurrency: false,
-  },
-  async () => {
-    await using stub = await StubEventKitHelper.create();
-    const bytes = new TextEncoder().encode('target bytes').buffer;
-    const { calls, requester } = googleRecorder(({ url }) => {
-      if (url.includes('/files/shortcut?fields'))
-        return {
-          mimeType: 'application/vnd.google-apps.shortcut',
-          shortcutDetails: { targetId: 'target', targetResourceKey: 'key-2' },
-        };
-      if (url.includes('/files/target?fields'))
-        return { mimeType: 'image/png' };
-      if (url.includes('/files/target?alt=media')) return bytes;
-      if (url.includes('/files/shared?fields'))
-        return { mimeType: 'image/png' };
-      if (url.includes('/files/shared?alt=media')) return bytes;
-      throw new Error(`unexpected ${url}`);
+test('a rate-limited Drive download rejects instead of loading no file', async () => {
+  await using stub = await StubEventKitHelper.create();
+  stub.answer(eventsRead(january, true), {
+    documents: [
+      icsItem(
+        'google',
+        googleAttachmentsICS(['https://drive.google.com/file/d/abc/view']),
+      ),
+    ],
+  });
+  await using scratch = await new TemporaryFiles().directory('gcal-rate-');
+  for (const reason of ['userRateLimitExceeded', 'rateLimitExceeded']) {
+    const { requester } = googleRecorder(() => {
+      throw googleError(403, { error: { errors: [{ reason }] } });
     });
-    const shortcut = 'https://drive.google.com/file/d/shortcut/view';
-    const shared =
-      'https://drive.google.com/file/d/shared/view?resourcekey=key-1';
-    stub.answer(eventsRead(january, true), {
-      documents: [icsItem('google', googleAttachmentsICS([shortcut, shared]))],
-    });
-    await using scratch = await new TemporaryFiles().directory('gcal-sc-');
-
-    const saved = await googleAttachmentFiles(
-      new CalendarStore(stub.path, { env: process.env }),
-      requester,
-      scratch.path,
+    await assert.rejects(
+      googleAttachmentFiles(
+        new CalendarStore(stub.path, { env: process.env }),
+        requester,
+        join(scratch.path, reason),
+      ),
+      (failure: unknown) =>
+        failure instanceof PipelineError &&
+        Error.isError(failure.cause) &&
+        /403/.test(failure.cause.message) &&
+        failureTypes(failure).join() === 'system',
     );
+  }
+});
 
-    assert.deepEqual(saved, {
-      [shortcut]: new Uint8Array(bytes),
-      [shared]: new Uint8Array(bytes),
-    });
-    assert.deepEqual(
-      calls
-        .filter(({ url }) => !url.includes('/files/shortcut'))
-        .map(({ headers }) => headers?.['X-Goog-Drive-Resource-Keys']),
-      ['target/key-2', 'target/key-2', 'shared/key-1', 'shared/key-1'],
-    );
-  },
-);
+test('a Drive file whose owner turned off downloads loads with no file, and the attachment after it downloads', async () => {
+  await using stub = await StubEventKitHelper.create();
+  const png = new Uint8Array([0x89, 0x50, 0x4e, 0x47]).buffer;
+  const { requester } = googleRecorder(({ url }) => {
+    // What Drive answered on 2026-11-13 for a meeting recording that its
+    // owner shares with downloads off: the metadata reads, and the download
+    // is refused.
+    if (url.includes('/files/recording?fields'))
+      return { mimeType: 'video/mp4' };
+    if (url.includes('/files/recording?alt=media'))
+      throw googleError(403, {
+        error: {
+          errors: [
+            {
+              domain: 'global',
+              reason: 'cannotDownloadFile',
+              message: 'This file cannot be downloaded by the user.',
+            },
+          ],
+          code: 403,
+          message: 'This file cannot be downloaded by the user.',
+        },
+      });
+    if (url.includes('/files/image?fields')) return { mimeType: 'image/png' };
+    if (url.includes('/files/image?alt=media')) return png;
+    throw new Error(`unexpected ${url}`);
+  });
+  const expected = {
+    'https://drive.google.com/file/d/recording/view': null,
+    'https://drive.google.com/file/d/image/view': new Uint8Array(png),
+  };
+  stub.answer(eventsRead(january, true), {
+    documents: [icsItem('google', googleAttachmentsICS(Object.keys(expected)))],
+  });
+  await using scratch = await new TemporaryFiles().directory('gcal-off-');
+
+  const saved = await googleAttachmentFiles(
+    new CalendarStore(stub.path, { env: process.env }),
+    requester,
+    scratch.path,
+  );
+
+  assert.deepEqual(saved, expected);
+});
+
+test('a Drive shortcut downloads its target, and a link-shared file sends its resource key', async () => {
+  await using stub = await StubEventKitHelper.create();
+  const bytes = new TextEncoder().encode('target bytes').buffer;
+  const { calls, requester } = googleRecorder(({ url }) => {
+    if (url.includes('/files/shortcut?fields'))
+      return {
+        mimeType: 'application/vnd.google-apps.shortcut',
+        shortcutDetails: { targetId: 'target', targetResourceKey: 'key-2' },
+      };
+    if (url.includes('/files/target?fields')) return { mimeType: 'image/png' };
+    if (url.includes('/files/target?alt=media')) return bytes;
+    if (url.includes('/files/shared?fields')) return { mimeType: 'image/png' };
+    if (url.includes('/files/shared?alt=media')) return bytes;
+    throw new Error(`unexpected ${url}`);
+  });
+  const shortcut = 'https://drive.google.com/file/d/shortcut/view';
+  const shared =
+    'https://drive.google.com/file/d/shared/view?resourcekey=key-1';
+  stub.answer(eventsRead(january, true), {
+    documents: [icsItem('google', googleAttachmentsICS([shortcut, shared]))],
+  });
+  await using scratch = await new TemporaryFiles().directory('gcal-sc-');
+
+  const saved = await googleAttachmentFiles(
+    new CalendarStore(stub.path, { env: process.env }),
+    requester,
+    scratch.path,
+  );
+
+  assert.deepEqual(saved, {
+    [shortcut]: new Uint8Array(bytes),
+    [shared]: new Uint8Array(bytes),
+  });
+  assert.deepEqual(
+    calls
+      .filter(({ url }) => !url.includes('/files/shortcut'))
+      .map(({ headers }) => headers?.['X-Goog-Drive-Resource-Keys']),
+    ['target/key-2', 'target/key-2', 'shared/key-1', 'shared/key-1'],
+  );
+});
 
 test(
   'Calendar reads as documented views where occurrences keep their own identity and series rows do not multiply them',
@@ -3266,9 +3174,16 @@ test(
     // Asked before the watch: without access the watch only records its
     // failed change signal in the sync history, so it has no failure to show.
     if (!(await readable('events'))) return t.skip('no Calendar access');
-    const store = new CalendarStore(helper, { env: process.env });
-    const source = new AppleCalendarSource({ store, ...january });
+    // The watch reads every calendar, so no other test may write the shared
+    // one meanwhile. Null leaves nothing to hold: no test can write then.
+    await using _calendar = await ScratchCalendar.create();
     await using dir = await new TemporaryFiles().directory('calendar-watch-');
+    // The helper under a path of this test's own, so pgrep finds this
+    // watch's helper and not one that another test of this process runs.
+    const own = join(dir.path, 'eventkit-helper');
+    await symlink(helper, own);
+    const store = new CalendarStore(own, { env: process.env });
+    const source = new AppleCalendarSource({ store, ...january });
     const destination = new SQLiteDestination({
       path: join(dir.path, 'out.sqlite'),
     });
@@ -3291,7 +3206,7 @@ test(
         '-P',
         String(process.pid),
         '-f',
-        `${helper} watch events`,
+        `${own} watch events`,
       ]);
     const controller = new AbortController();
     const watching = watch(controller.signal);
@@ -3396,6 +3311,10 @@ test(
   async (t) => {
     if (process.platform !== 'darwin') return t.skip('EventKit requires macOS');
     if (!(await readable('events'))) return t.skip('no Calendar access');
+    // The read must see an event store that holds still, so no other test may
+    // write the shared calendar meanwhile. Null leaves nothing to hold: no
+    // test can write then.
+    await using _calendar = await ScratchCalendar.create();
     await using scratch = await new TemporaryFiles().directory(
       'elt-eventkit-live-',
     );

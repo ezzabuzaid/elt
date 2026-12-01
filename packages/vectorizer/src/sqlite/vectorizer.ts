@@ -33,10 +33,11 @@ type Origin =
   | { readonly into: SQLiteDestination; readonly from: SQLiteTable }
   | { readonly from: View };
 
-// The relations of the contract, in the option shapes of the SQLite store and
-// retrievers of @zukhruf/retrieval: SqlitePassageStore({ database, passages }),
-// SqliteEmbeddingRetriever({ store, vectors, model }) and
-// SqliteBM25Retriever({ store, index }).
+// The relations of the contract, in the option shapes of the SQLite store,
+// retriever and keyword index of @zukhruf/retrieval: SqlitePassageStore({
+// database, passages }), SqliteEmbeddingRetriever({ store, vectors, model })
+// and SqliteKeywordIndex({ store, table: index }), which the matching of
+// SqliteBM25Retriever is bound to.
 export type SqliteContract = {
   readonly passages: string;
   readonly vectors: string;

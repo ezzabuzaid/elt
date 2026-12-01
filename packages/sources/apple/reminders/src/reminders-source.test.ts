@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { execFile as execFileCallback } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync } from 'node:fs';
-import { writeFile } from 'node:fs/promises';
+import { symlink, writeFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
 import type { DatabaseSync } from 'node:sqlite';
@@ -10,6 +10,7 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 
+import { Lock } from '@zukhruf/async';
 import {
   ConsumerGroup,
   type Format,
@@ -375,22 +376,31 @@ type ScratchReminder = {
 // reminders and leaves none, whatever a killed run left.
 class ScratchList implements AsyncDisposable {
   readonly id: string;
-  readonly #lock: DatabaseSync;
+  readonly #lock: DisposableStack;
 
-  private constructor(id: string, lock: DatabaseSync) {
+  private constructor(id: string, lock: DisposableStack) {
     this.id = id;
     this.#lock = lock;
   }
 
+  // The tests of this file run at the same time. A test that waits for the
+  // exclusive transaction blocks its whole process in SQLite, so the test that
+  // holds the list could never finish: the tests of one process take turns
+  // here first, and only the turn's holder waits for other processes.
+  static readonly #turn = new Lock();
+
   // Null when no account on this Mac accepts a new reminders list.
   static async create(): Promise<ScratchList | null> {
-    const lock = ScratchList.#hold();
+    const lock = new DisposableStack();
     try {
+      lock.use(await ScratchList.#turn.acquire({ signal: undefined }));
+      const transaction = ScratchList.#hold();
+      lock.defer(() => transaction.close());
       const list = new ScratchList(await ScratchList.#run('open', {}), lock);
       await list.#empty();
       return list;
     } catch (error) {
-      lock.close();
+      lock.dispose();
       if (
         String(Reflect.get(Object(error), 'stderr')).includes(
           ScratchList.#noAccount,
@@ -446,7 +456,7 @@ class ScratchList implements AsyncDisposable {
     try {
       await this.#empty();
     } finally {
-      this.#lock.close();
+      this.#lock.dispose();
     }
   }
 
@@ -1422,9 +1432,16 @@ test(
     // Asked before the watch: without access the watch only records its
     // failed change signal in the sync history, so it has no failure to show.
     if (!(await readable('reminders'))) return t.skip('no Reminders access');
-    const store = new RemindersStore(helper, { env: process.env });
-    const source = new AppleRemindersSource({ store });
+    // The watch reads every list, so no other test may write the shared one
+    // meanwhile. Null leaves nothing to hold: no test can write then.
+    await using _list = await ScratchList.create();
     await using dir = await new TemporaryFiles().directory('reminders-watch-');
+    // The helper under a path of this test's own, so pgrep finds this
+    // watch's helper and not one that another test of this process runs.
+    const own = join(dir.path, 'eventkit-helper');
+    await symlink(helper, own);
+    const store = new RemindersStore(own, { env: process.env });
+    const source = new AppleRemindersSource({ store });
     const destination = new SQLiteDestination({
       path: join(dir.path, 'out.sqlite'),
     });
@@ -1447,7 +1464,7 @@ test(
         '-P',
         String(process.pid),
         '-f',
-        `${helper} watch reminders`,
+        `${own} watch reminders`,
       ]);
     const controller = new AbortController();
     const watching = watch(controller.signal);
@@ -1551,6 +1568,10 @@ test(
   async (t) => {
     if (process.platform !== 'darwin') return t.skip('EventKit requires macOS');
     if (!(await readable('reminders'))) return t.skip('no Reminders access');
+    // The read must see a reminders store that holds still, so no other test
+    // may write the shared list meanwhile. Null leaves nothing to hold: no
+    // test can write then.
+    await using _list = await ScratchList.create();
     await using scratch = await new TemporaryFiles().directory(
       'elt-eventkit-live-',
     );

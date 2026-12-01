@@ -158,3 +158,21 @@ A source's extract reads the keys of the snapshot that it resumes from in the ma
 | `packages/destinations/postgresql` | `relocated-warehouse.test.ts`                                                | the count of keys           |
 
 elt-sqlite has two places: its third moves to `src/testing/`. Until then, mirror every fix in both and name both files in the commit.
+
+## EventKit scratch-store lock
+
+The live tests on this Mac share one event calendar and one reminders list. A test holds them alone, in every process, through an exclusive transaction (`BEGIN EXCLUSIVE`) on `~/Library/Caches/elt/eventkit-tests.sqlite`. A process that dies releases the transaction. The tests of one file run at the same time, and the wait of `node:sqlite` for the transaction is synchronous: a second test of the same process would block the event loop while the first test holds the transaction, so the first test could never finish. So the tests of one process first take turns on a static `Lock` of `@zukhruf/async`, and only the holder of the turn opens the transaction. One `DisposableStack` holds the turn and the transaction, and releases both when the test disposes the scratch object or when the open fails.
+
+### Copied, three places in three packages
+
+| Package                            | Class and file                                     | What differs                                                                                                                                            |
+| ---------------------------------- | -------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `packages/sources/apple/calendar`  | `ScratchCalendar` in `src/calendar-source.test.ts` | Holds the event calendar and gives its id and title. Gives null when no account accepts a new calendar                                                  |
+| `packages/sdks/apple/eventkit`     | `ScratchEventKit` in `src/eventkit-stores.test.ts` | Holds the calendar or the list that the test names (`events()` or `reminders()`) and writes the test's items into it. Has no case for a missing account |
+| `packages/sources/apple/reminders` | `ScratchList` in `src/reminders-source.test.ts`    | Holds the reminders list and gives its id. Gives null when no account accepts a new list                                                                |
+
+The three use the same transaction file, so a test of one package also waits for the tests of the other two.
+
+A test that reads every calendar or every list, and not only the scratch one, also holds the scratch object for the read, so that no other test writes meanwhile. A test that finds its own helper with `pgrep` runs the helper through a symlink in its own temporary folder, so that it does not find the helper of another test of the same process.
+
+A package exports no test support, so the three copies stay. Mirror every fix in each copy and name each file in the commit.
