@@ -88,7 +88,6 @@ const saved = z.object({
   // record of each URL it knows, failed pages too, or that waits in its
   // frontier, is an entry of the crawl space.
   crawl: z.unknown(),
-  outbox,
 });
 
 // The map state of the checkpoint that keeps the crawl's URL records, one
@@ -137,6 +136,24 @@ function writtenUrls(
   }
   for (const url of changes.remove) state.delete(url);
 }
+
+// The map state of the checkpoint that keeps the outbox of the input's
+// partition: each group of routes that the routes stream did not commit, by
+// its number. A commit writes the groups found since the last one, and a read
+// that opens deletes those the routes stream committed, so the bytes of a
+// commit do not grow with the groups before it (#3518).
+const outboxState = 'outbox';
+
+// The JSON of a group of routes; checked as it is read back.
+const outboxGroup: Format<Outbox[number]> = {
+  version: 1,
+  encode: (group) => group,
+  decode: (version, json) => {
+    if (version !== 1)
+      throw new TypeError(`A group of routes of version ${version} is unknown`);
+    return outbox.element.parse(json);
+  },
+};
 
 // A page that the stream's extractor could not read: recorded and failed back to the crawler, while the other pages continue.
 class PageFailure extends Error {
@@ -515,12 +532,11 @@ export class WebSource extends Source<WebRead> {
     let ended: CrawlEnd | null = null;
     // A full refresh that failed reads no later input.
     let stopping = false;
-    // The groups that the routes stream was given so far.
-    let given = 0;
-    let routes: Outbox = [];
+    // The groups of the outbox that the routes stream was not given yet.
+    let ungiven: Outbox = [];
     const give = () => {
-      scan.give(stream.name, inputUrl, routes.slice(given));
-      given = routes.length;
+      scan.give(stream.name, inputUrl, ungiven);
+      ungiven = [];
     };
     // After each commit: the routes stream gets what the commit holds, and
     // the origins' records are saved, so a block or a slowdown outlives a
@@ -534,19 +550,22 @@ export class WebSource extends Source<WebRead> {
       // The snapshot of the pages the scan diffed, as the last STATE left it.
       let diff = await resumeGroupedSnapshot(configuration, states);
       // A read without the routes stream keeps the outbox as it is, and adds
-      // nothing. A read with it leaves out the groups that the routes stream
+      // nothing. A read with it deletes the groups that the routes stream
       // committed, and numbers new groups after every group it knows, so a
       // web stream that starts over never reuses a committed number.
       const routed = scan.routed(stream.name);
       const undelivered = scan.undelivered(stream.name, inputUrl);
-      const outboxed = previous?.outbox ?? [];
-      routes = routed
-        ? outboxed.filter(({ seq }) => seq >= undelivered)
-        : outboxed;
-      let next = routes.reduce(
-        (after, { seq }) => Math.max(after, seq + 1),
-        undelivered,
+      const routes = states.state(outboxState, outboxGroup);
+      let next = undelivered;
+      const outboxed = await Array.fromAsync(
+        routes.entries(),
+        ([, group]) => group,
       );
+      for (const group of outboxed.toSorted((a, b) => a.seq - b.seq)) {
+        next = Math.max(next, group.seq + 1);
+        if (routed && group.seq < undelivered) routes.delete(String(group.seq));
+        else ungiven.push(group);
+      }
       // Each group the web stream committed goes to the routes stream once
       // the commit ended, when its checkpoint's yield returns.
       give();
@@ -588,7 +607,7 @@ export class WebSource extends Source<WebRead> {
         savedAt = clock.performance.now();
         const { memento, urls } = crawl.snapshot();
         writtenUrls(states, urls);
-        return { state: { crawl: memento, outbox: routes } };
+        return { state: { crawl: memento } };
       };
       const policy = new ListedPages();
       // The diff of groups of the scan, as one part of it or as its last
@@ -623,8 +642,11 @@ export class WebSource extends Source<WebRead> {
             continue;
           }
           if ('routes' in entry && routed)
-            for (const group of entry.routes)
-              routes.push({ seq: next++, ...group });
+            for (const found of entry.routes) {
+              const group = { seq: next++, ...found };
+              routes.set(String(group.seq), group);
+              ungiven.push(group);
+            }
           if ('progress' in entry) {
             // Listings and archives hand out no pages, so their progress is saved on an interval.
             if (clock.performance.now() - savedAt >= 1_000) {
