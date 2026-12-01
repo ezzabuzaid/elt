@@ -42,7 +42,7 @@ The app runs its web client in Edge WebView2. Work and school accounts share the
 
 Most names put the tenant first. But the folder manager writes the user as `8:orgid:<user>`, and the search history writes the user first. Thus the SDK finds an account by the database of its conversation manager. Then it gives the account every database that names the same two IDs.
 
-The same codecs as the [Slack desktop source](../../slack/desktop/README.md) read the bytes. `sdk-microsoft-teams` knows where the store is, which managers and object stores hold what, and what their records mean.
+The same codecs as the [Slack desktop source](../../slack/desktop/README.md) read the bytes. `sdk-microsoft-teams` knows where the store is, which managers and object stores hold what, and what their records mean. It decodes only the object stores it reads, so a record that the codecs cannot read, in a store this source does not import (such as the app icons in `app-ams-images`), fails no stream; one in a store it imports fails every stream.
 
 | Manager and object store                             | Streams                                                                                                                                                                                 |
 | ---------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |

@@ -11,6 +11,7 @@ import { Client, FullDiskAccess } from '@zukhruf/tcc';
 import { waitFor } from '@zukhruf/testing/async';
 
 import {
+  BlinkHostObject,
   type IndexedDBWrite,
   IndexedDBWriter,
 } from '@eltjs/codec-chromium-indexeddb/test';
@@ -1207,6 +1208,63 @@ test('an app image the Teams app keeps as a Blob takes no stream down', async ()
   assert.deepEqual(rows(out, 'SELECT count(*) AS n FROM messages'), [
     { n: 10 },
   ]);
+});
+
+test('a Blink object this reader does not read, in a store Teams does not import, takes no stream down', async () => {
+  const { dir, app, out } = await scratch();
+  await using _ = dir;
+  // An ImageData's own bytes stand after its tag; no read reaches them.
+  await app.write([
+    ...writes(account()),
+    {
+      database: databaseName('app-definition-images-manager', account()),
+      objectStore: 'app-ams-images',
+      key: 'c9f315b9-a77a-4ee1-9bb4-641d2c1302bf',
+      value: {
+        appId: 'c9f315b9-a77a-4ee1-9bb4-641d2c1302bf',
+        thumbnail: new BlinkHostObject('#', Buffer.of(0x00, 0x01, 0x01, 0x04)),
+      },
+    },
+  ]);
+  const source = new TeamsSource({ directory: app.directory });
+  const run = await pipeline(source, dir.path, globalThis);
+
+  await run.run();
+
+  assert.deepEqual(rows(out, 'SELECT count(*) AS n FROM messages'), [
+    { n: 10 },
+  ]);
+});
+
+test('a Blink object this reader does not read, in a store Teams imports, fails every stream as a shape it does not read', async () => {
+  const { dir, app } = await scratch();
+  await using _ = dir;
+  // An ImageData's own bytes stand after its tag; no read reaches them.
+  await app.write([
+    ...writes(account()),
+    {
+      database: databaseName('conversation-manager', account()),
+      objectStore: 'conversations',
+      key: '19:thumbnail@thread.v2',
+      value: {
+        id: '19:thumbnail@thread.v2',
+        thumbnail: new BlinkHostObject('#', Buffer.of(0x00, 0x01, 0x01, 0x04)),
+      },
+    },
+  ]);
+  const source = new TeamsSource({ directory: app.directory });
+  const { streams } = await source.discover();
+  const run = await pipeline(source, dir.path, globalThis);
+
+  await assert.rejects(run.run(), (error) => {
+    assert.ok(error instanceof PipelineError);
+    assert.equal(error.errors.length, streams.length);
+    for (const cause of error.errors) {
+      assert.ok(cause instanceof TeamsFormatError);
+      assert.match(cause.message, /Blink host object tag '#'/);
+    }
+    return true;
+  });
 });
 
 test('a message that Teams timed to 7 fraction digits, with only zeros past the third, loads at its instant and takes nothing else down', async () => {
