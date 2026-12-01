@@ -1784,3 +1784,182 @@ test('the value of each rule column has the type of its kind, so a rule cannot g
 
   assert.equal(values.length, 3);
 });
+
+// A stand-in for a model that a host pays for each text, keyed by the id of
+// each row, whose text is its ref, so rows with one text share an output: it
+// records the texts of each call, fails each text of failing on its own, as
+// a model that refuses one input does, and finds nothing in each text of
+// blank. model is its identity.
+class Texts extends Rule<string, typeof answered> {
+  override readonly key = { name: 'id', description: 'The row.' };
+  override readonly output = answered;
+  override readonly batch = 8;
+  override readonly concurrency = 1;
+  readonly calls: string[][] = [];
+  readonly failing = new Set<string>();
+  // The texts in which the model finds nothing to keep.
+  readonly blank = new Set<string>();
+  model = 'model-1';
+
+  override read(row: LoadedRow) {
+    return typeof row.id === 'string' && typeof row.ref === 'string'
+      ? { key: row.id, input: row.ref }
+      : null;
+  }
+
+  override async identity() {
+    return this.model;
+  }
+
+  override async compute(
+    texts: readonly string[],
+  ): Promise<readonly RuleResult<RuleValues<typeof answered>>[]> {
+    this.calls.push([...texts]);
+    return texts.map((text) => {
+      if (this.failing.has(text)) return { error: `the model refused ${text}` };
+      if (this.blank.has(text)) return { empty: true };
+      return { value: { answer: text.toUpperCase() } };
+    });
+  }
+}
+
+const answersById = 'SELECT id, status, answer FROM answers ORDER BY id';
+
+test('a text that two keys share is one input of the rule, and each key gets its output', async (t) => {
+  await using scratch = await new TemporaryFiles().directory('elt-computed-');
+  const model = new Texts();
+  const answers = modelImport(scratch.path, model);
+  answers.host.rows = [
+    { id: '1', ref: 'x' },
+    { id: '2', ref: 'x' },
+    { id: '3', ref: 'y' },
+  ];
+
+  await answers.pipeline.run();
+
+  assert.deepEqual(
+    { calls: model.calls, rows: await answers.read(answersById, t.signal) },
+    {
+      calls: [['x', 'y']],
+      rows: [
+        { id: '1', status: 'computed', answer: 'X' },
+        { id: '2', status: 'computed', answer: 'X' },
+        { id: '3', status: 'computed', answer: 'Y' },
+      ],
+    },
+  );
+});
+
+test('a text that moves from a key that is gone to a new key, and a text that moves to a key whose own text changes, call no rule: each key takes the stored output, which reads computed in the dataset and in derived_status', async (t) => {
+  await using scratch = await new TemporaryFiles().directory('elt-computed-');
+  const model = new Texts();
+  const answers = modelImport(scratch.path, model);
+  answers.host.rows = [
+    { id: '1', ref: 'x' },
+    { id: '2', ref: 'y' },
+  ];
+  await answers.pipeline.run();
+  // Key 1 is gone and its x moves to 2, whose own y moves to the new key 3,
+  // as a passage added before them shifts the seq of each.
+  answers.host.rows = [
+    { id: '2', ref: 'x' },
+    { id: '3', ref: 'y' },
+  ];
+
+  await answers.pipeline.run();
+
+  assert.deepEqual(
+    {
+      calls: model.calls,
+      rows: await answers.read(answersById, t.signal),
+      status: await answers.read(
+        `SELECT state, inputs, computed, failed, pending FROM derived_status WHERE dataset = 'answers'`,
+        t.signal,
+      ),
+    },
+    {
+      calls: [['x', 'y']],
+      rows: [
+        { id: '2', status: 'computed', answer: 'X' },
+        { id: '3', status: 'computed', answer: 'Y' },
+      ],
+      status: [
+        { state: 'current', inputs: 2, computed: 2, failed: 0, pending: 0 },
+      ],
+    },
+  );
+});
+
+test('a failed output is not reused: a text that failed under a key that is gone is given to the rule again for its new key', async (t) => {
+  await using scratch = await new TemporaryFiles().directory('elt-computed-');
+  const model = new Texts();
+  const answers = modelImport(scratch.path, model);
+  answers.host.rows = [{ id: '1', ref: 'x' }];
+  model.failing.add('x');
+  await answers.pipeline.run();
+  const failed = await answers.read(answersById, t.signal);
+  const before = model.calls.length;
+  model.failing.clear();
+  answers.host.rows = [{ id: '2', ref: 'x' }];
+
+  await answers.pipeline.run();
+
+  assert.deepEqual(
+    {
+      failed,
+      calls: model.calls.slice(before),
+      rows: await answers.read(answersById, t.signal),
+    },
+    {
+      failed: [{ id: '1', status: 'failed', answer: null }],
+      calls: [['x']],
+      rows: [{ id: '2', status: 'computed', answer: 'X' }],
+    },
+  );
+});
+
+test('an empty output is reused: a text that the rule found nothing in, under a key that is gone, calls no rule for its new key, which reads empty', async (t) => {
+  await using scratch = await new TemporaryFiles().directory('elt-computed-');
+  const model = new Texts();
+  const answers = modelImport(scratch.path, model);
+  model.blank.add('x');
+  answers.host.rows = [{ id: '1', ref: 'x' }];
+  await answers.pipeline.run();
+  answers.host.rows = [{ id: '2', ref: 'x' }];
+
+  await answers.pipeline.run();
+
+  assert.deepEqual(
+    { calls: model.calls, rows: await answers.read(answersById, t.signal) },
+    {
+      calls: [['x']],
+      rows: [{ id: '2', status: 'empty', answer: null }],
+    },
+  );
+});
+
+test('an output of another rule identity is not reused: a text that moves to a new key after the model changes is given to the rule again', async (t) => {
+  await using scratch = await new TemporaryFiles().directory('elt-computed-');
+  const model = new Texts();
+  const answers = modelImport(scratch.path, model);
+  answers.host.rows = [{ id: '1', ref: 'x' }];
+  await answers.pipeline.run();
+  model.model = 'model-2';
+  answers.host.rows = [{ id: '2', ref: 'x' }];
+
+  await answers.pipeline.run();
+
+  assert.deepEqual(
+    {
+      calls: model.calls,
+      rows: await answers.read(
+        'SELECT id, rule, status, answer FROM answers ORDER BY id',
+        t.signal,
+      ),
+    },
+    {
+      calls: [['x'], ['x']],
+      rows: [{ id: '2', rule: 'model-2', status: 'computed', answer: 'X' }],
+    },
+  );
+});

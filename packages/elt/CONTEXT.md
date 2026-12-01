@@ -280,6 +280,10 @@ _Avoid_: Result, row (the dataset keeps the output in a row)
 What made an output, for example the parser of a format or the model. The dataset makes an output again when its rule identity changes.
 _Avoid_: Version
 
+**Output address**:
+The input hash and the rule identity of an output. An output is a function of its address, so a stored computed or empty output answers every key whose input has that address; a failed one answers none.
+_Avoid_: Cache key, fingerprint
+
 **Rule failure**:
 A rule that failed on one input. The output records why, and the load continues.
 _Avoid_: Dataset failure, dead letter, error row

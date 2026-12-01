@@ -1221,3 +1221,103 @@ void test.each(
       );
     }),
 );
+
+// Records whose titles the test sets, by id.
+class TitledRecords extends Records {
+  titles: ReadonlyMap<string, string>;
+
+  constructor(titles: ReadonlyMap<string, string>) {
+    super([...titles.keys()]);
+    this.titles = titles;
+  }
+
+  protected override async *extract(configuration: CopyConfiguration) {
+    for (const [id, title] of this.titles)
+      yield { stream: configuration.stream.name, data: { id, title } };
+  }
+}
+
+// Measure whose input is the title of each record, so records with one title
+// share its size, label and vector; it records the titles of each call.
+class MeasureByTitle extends Measure {
+  readonly calls: string[][] = [];
+
+  override read(row: LoadedRow) {
+    return typeof row.id === 'string' && typeof row.title === 'string'
+      ? { key: row.id, input: row.title }
+      : null;
+  }
+
+  override async compute(titles: readonly string[]) {
+    this.calls.push([...titles]);
+    return super.compute(titles);
+  }
+}
+
+test(
+  'a title that two records share is measured once, and a title that moves to a new id or to an id whose own title changes is not measured again: each id takes the stored size, label and vector, each value exact, as computed',
+  { skip: emulation },
+  async () => {
+    await using database = await scratch();
+    const measure = new MeasureByTitle();
+    measure.answers.set('a', {
+      size: Number.MAX_SAFE_INTEGER,
+      label: 'größe 🌍',
+      vector: Vector.from([1 / 3, -1, 2]),
+    });
+    measure.answers.set('b', { size: 7, vector: Vector.from([0.1, 0.2, 0.3]) });
+    const records = new TitledRecords(
+      new Map([
+        ['r1', 'a'],
+        ['r2', 'a'],
+        ['r3', 'b'],
+      ]),
+    );
+    const { pipeline } = measuresPipeline(database.login, records, measure);
+    await pipeline.run();
+    // r1 and r2 are gone and their title moves to r3, whose own title moves
+    // to the new id r4.
+    records.titles = new Map([
+      ['r3', 'a'],
+      ['r4', 'b'],
+    ]);
+
+    await pipeline.run();
+
+    assert.deepEqual(
+      {
+        calls: measure.calls,
+        rows: plain(await database.admin.query(measures)).map(
+          ({ vector, ...row }) => ({
+            ...row,
+            vector:
+              typeof vector === 'string'
+                ? [...fromSql(Vector, vector).values]
+                : vector,
+          }),
+        ),
+      },
+      {
+        calls: [['a', 'b']],
+        rows: [
+          {
+            id: 'r3',
+            status: 'computed',
+            size: String(Number.MAX_SAFE_INTEGER),
+            label: 'größe 🌍',
+            vector: [Math.fround(1 / 3), -1, 2],
+            error: null,
+          },
+          {
+            id: 'r4',
+            status: 'computed',
+            size: '7',
+            label: null,
+            vector: [0.1, 0.2, 0.3].map(Math.fround),
+            error: null,
+          },
+        ],
+      },
+    );
+  },
+);

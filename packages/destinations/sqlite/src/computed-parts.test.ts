@@ -671,3 +671,67 @@ test('a table rule gives one part or more for an input: a list of no parts does 
 
   assert.equal(results.length, 3);
 });
+
+// Pieces whose input is the text of a note alone, so notes with one text
+// share their parts, and which records the texts of each call.
+class TextPieces extends Pieces {
+  readonly calls: string[][] = [];
+
+  override read(row: LoadedRow) {
+    return {
+      key: String(row.id),
+      input: { id: 'note', text: String(row.text) },
+    };
+  }
+
+  override async compute(notes: readonly Note[]) {
+    this.calls.push(notes.map(({ text }) => text));
+    return super.compute(notes);
+  }
+}
+
+test('a text that moves to a new key keeps its parts, each with its part hash, content and place, and the rule is not called for it', async () => {
+  await using scratch = await new TemporaryFiles().directory('elt-parts-');
+  const rule = new TextPieces();
+  const { host, destination, pipeline } = pieces(scratch.path, rule);
+  const stored = (id: string) =>
+    rows(
+      destination.path,
+      `SELECT seq, part_hash, text, tokens, start, "end" FROM pieces_parts WHERE id = '${id}' ORDER BY seq`,
+    );
+  host.rows = [{ id: 'a', text: 'one|two' }];
+  await pipeline.run();
+  host.rows = [{ id: 'b', text: 'one|two' }];
+
+  await pipeline.run();
+
+  assert.deepEqual(
+    {
+      calls: rule.calls,
+      outputs: rows(destination.path, 'SELECT id, status FROM pieces'),
+      parts: stored('b'),
+    },
+    {
+      calls: [['one|two']],
+      outputs: [{ id: 'b', status: 'computed' }],
+      parts: [
+        {
+          seq: 0,
+          part_hash: partHash('one', 3),
+          text: 'one',
+          tokens: 3,
+          start: 0,
+          end: 3,
+        },
+        {
+          seq: 1,
+          part_hash: partHash('two', 3),
+          text: 'two',
+          tokens: 3,
+          start: 4,
+          end: 7,
+        },
+      ],
+    },
+  );
+});

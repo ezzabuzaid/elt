@@ -18,6 +18,7 @@ import {
   refreshComputed,
   refuseTakenColumns,
   reservedColumns,
+  reusedRow,
 } from '@eltjs/elt';
 import type { SqlServerConnection } from '@eltjs/sdk-microsoft-sql-server';
 
@@ -44,7 +45,9 @@ import {
   keyHash,
   ruleBatchType,
   ruleColumnType,
+  ruleSelected,
   ruleStored,
+  storedRuleValues,
   storedValue,
 } from './sql-server-rule-columns.ts';
 import {
@@ -67,6 +70,14 @@ type DeclaredTable = Pick<
   SqlServerPartsTable,
   'table' | 'declared' | 'statement' | 'history' | 'view' | 'indexes'
 >;
+
+// Reads the rows that a refresh reuses of the stored rows of keys, in the
+// transaction that prepares the outputs.
+type Reused<Row> = (
+  connection: SqlServerConnection,
+  stored: ReadonlyMap<string, StoredOutput>,
+  keys: readonly string[],
+) => Promise<ReadonlyMap<string, Row>>;
 
 // Data computed on write from what the pipeline's copies load into one SQL
 // Server database, as in elt-postgresql: a rule makes one output row for each
@@ -271,29 +282,60 @@ export class ComputedDataset<Input> extends DerivedDataset<SqlServerTable> {
     );
     const refresh = {
       inputs: () => this.#inputs(load.connection),
-      prepare: (keys: ReadonlySet<string>) =>
-        this.#prepare(load, status, keys, signal),
       status,
       trigger,
       signal,
     };
-    const { rule } = this.#compute;
-    await (rule instanceof TableRule
-      ? refreshComputed({ ...refresh, rule })
-      : refreshComputed({ ...refresh, rule }));
+    // The kind of the rule gives the rows that a refresh reuses: the values
+    // of a Rule's row, or the parts of a TableRule's.
+    const compute = this.#compute;
+    if ('parts' in compute) {
+      const { rule, parts } = compute;
+      await refreshComputed({
+        ...refresh,
+        rule,
+        prepare: (keys, reuse) =>
+          this.#prepare(
+            load,
+            status,
+            keys,
+            reuse,
+            signal,
+            (connection, stored, ids) =>
+              reusedParts(parts, connection, stored, ids),
+          ),
+      });
+    } else
+      await refreshComputed({
+        ...refresh,
+        rule: compute.rule,
+        prepare: (keys, reuse) =>
+          this.#prepare(
+            load,
+            status,
+            keys,
+            reuse,
+            signal,
+            (connection, stored, ids) =>
+              this.#reusedValues(connection, stored, ids),
+          ),
+      });
   }
 
-  // Makes marts, brings the tables to their declaration, removes the rows
-  // whose key has no input, with their parts, and gives the output table to
-  // write. Each transaction takes the number of its commit at its first
+  // Makes marts, brings the tables to their declaration, reads the rows of
+  // the keys that reuse gives, then removes the rows whose key has no input,
+  // with their parts, and gives the output table to write. Each transaction takes the number of its commit at its first
   // change, so one that changes no row takes none. The load has one session,
-  // so the transactions of the calls take turns.
-  async #prepare(
+  // so the transactions of the calls take turns. reused reads the rows that a
+  // refresh reuses of the stored rows of some keys.
+  async #prepare<Row extends OutputRow | TableOutputRow>(
     load: SqlServerLoad,
     status: SqlServerDerivedStatus,
     keys: ReadonlySet<string>,
+    reuse: (stored: ReadonlyMap<string, StoredOutput>) => ReadonlySet<string>,
     signal: AbortSignal | undefined,
-  ): Promise<PreparedOutputs<OutputRow | TableOutputRow>> {
+    reused: Reused<Row>,
+  ): Promise<PreparedOutputs<Row>> {
     const { connection } = load;
     const { table, history } = this.#output;
     const parts = 'parts' in this.#compute ? this.#compute.parts : undefined;
@@ -302,23 +344,22 @@ export class ComputedDataset<Input> extends DerivedDataset<SqlServerTable> {
       return () => (number ??= load.number());
     };
     await makeSchema(connection, marts);
-    const stored = await load.transaction(async () => {
+    const kept = await load.transaction(async () => {
       const commit = commits();
       await this.#declare(connection, commit);
       const rows = new Map<string, StoredOutput>();
-      const gone: string[] = [];
       for (const row of await connection.query(
         `SELECT ${quote(this.#compute.rule.key.name)} AS [key], [input_hash], [rule], [status] FROM ${table}`,
-      )) {
-        const key = String(row.key);
-        if (keys.has(key))
-          rows.set(key, {
-            inputHash: String(row.input_hash),
-            rule: String(row.rule),
-            status: String(row.status),
-          });
-        else gone.push(keyHash(key));
-      }
+      ))
+        rows.set(String(row.key), {
+          inputHash: String(row.input_hash),
+          rule: String(row.rule),
+          status: String(row.status),
+        });
+      const taken = await reused(connection, rows, [...reuse(rows)]);
+      const gone = [...rows.keys()]
+        .filter((key) => !keys.has(key))
+        .map(keyHash);
       if (gone.length > 0) {
         await history.remove(
           connection,
@@ -331,14 +372,14 @@ export class ComputedDataset<Input> extends DerivedDataset<SqlServerTable> {
       }
       for (const declared of this.#tables)
         await declared.history.expire(connection);
-      return rows;
+      return taken;
     });
     for (const { indexes } of this.#tables) await indexes.reconcile(connection);
     const session = new Lock();
     const settle = (work: (commit: () => Promise<number>) => Promise<void>) =>
       session.run(() => load.transaction(() => work(commits())), { signal });
     return {
-      stored,
+      reused: kept,
       store: (output) =>
         settle((commit) => this.#write(connection, commit, [output])),
       settle: (outputs, settled) =>
@@ -355,6 +396,40 @@ export class ComputedDataset<Input> extends DerivedDataset<SqlServerTable> {
           ).map(({ status, n }) => [String(status), Number(n)]),
         ),
     };
+  }
+
+  // The stored row of each of keys of a Rule, with its values, as a refresh
+  // reuses it.
+  async #reusedValues(
+    connection: SqlServerConnection,
+    stored: ReadonlyMap<string, StoredOutput>,
+    keys: readonly string[],
+  ): Promise<ReadonlyMap<string, OutputRow>> {
+    const reused = new Map<string, OutputRow>();
+    if (keys.length === 0) return reused;
+    const name = this.#compute.rule.key.name;
+    for (const values of await connection.query(
+      `SELECT ${[
+        quote(name),
+        ...Object.entries(this.#ruleColumns).map(([column, declared]) =>
+          ruleSelected(column, declared),
+        ),
+      ].join(', ')} FROM ${this.#output.table}
+       WHERE [_elt_key_hash] IN (SELECT CONVERT(binary(32), [value], 2) FROM OPENJSON(@keys))`,
+      { keys: JSON.stringify(keys.map(keyHash)) },
+    )) {
+      const key = String(values[name]);
+      const before = stored.get(key);
+      const taken =
+        before === undefined
+          ? null
+          : reusedRow(
+              { key, ...before },
+              { values: storedRuleValues(this.#ruleColumns, values) },
+            );
+      if (taken !== null) reused.set(key, taken);
+    }
+    return reused;
   }
 
   // Writes each output row whose values differ from its stored row in the
@@ -580,3 +655,25 @@ export class ComputedDataset<Input> extends DerivedDataset<SqlServerTable> {
 
 const shape = ({ name, type, required }: Declared) =>
   `${name} ${type} ${required}`;
+
+// The stored row of each of keys of a TableRule, with its parts, as a
+// refresh reuses it.
+async function reusedParts(
+  parts: SqlServerPartsTable,
+  connection: SqlServerConnection,
+  stored: ReadonlyMap<string, StoredOutput>,
+  keys: readonly string[],
+): Promise<ReadonlyMap<string, TableOutputRow>> {
+  const reused = new Map<string, TableOutputRow>();
+  if (keys.length === 0) return reused;
+  const read = await parts.read(connection, keys);
+  for (const key of keys) {
+    const before = stored.get(key);
+    const taken =
+      before === undefined
+        ? null
+        : reusedRow({ key, ...before }, { parts: read.get(key) ?? [] });
+    if (taken !== null) reused.set(key, taken);
+  }
+  return reused;
+}

@@ -169,12 +169,43 @@ export type TableOutputRow =
     })
   | UnmadeRow;
 
+// The row that a destination reads back of a stored output for a refresh to
+// reuse: an empty row, or a computed row with the values that a Rule made or
+// the parts that a TableRule made. Any other row, such as a failed one, or a
+// computed row of a table rule with no parts, is null: the refresh makes it.
+export function reusedRow(
+  stored: StoredOutput & { readonly key: string },
+  made: { readonly values: RuleValues<RuleColumns> },
+): OutputRow | null;
+export function reusedRow(
+  stored: StoredOutput & { readonly key: string },
+  made: { readonly parts: readonly PartRow[] },
+): TableOutputRow | null;
+export function reusedRow(
+  { key, inputHash, rule, status }: StoredOutput & { readonly key: string },
+  made:
+    | { readonly values: RuleValues<RuleColumns> }
+    | { readonly parts: readonly PartRow[] },
+): OutputRow | TableOutputRow | null {
+  const head = { key, inputHash, rule };
+  if (status === 'empty') return { ...head, status, error: null };
+  if (status !== 'computed') return null;
+  if ('values' in made)
+    return { ...head, status, error: null, values: made.values };
+  const [first, ...rest] = made.parts;
+  return first === undefined
+    ? null
+    : { ...head, status, error: null, parts: [first, ...rest] };
+}
+
 // The output table of a computed dataset once its refresh prepared it, as its
 // destination keeps it. Each write is one commit, and a row with the values
 // that the stored row has keeps its commit.
 export type PreparedOutputs<Row> = {
-  // Each stored row whose key has an input.
-  readonly stored: ReadonlyMap<string, StoredOutput>;
+  // The stored row of each key that reuse gave prepare, with its values or
+  // its parts, read before prepare removed a row and before the refresh wrote
+  // one.
+  readonly reused: ReadonlyMap<string, Row>;
   // Writes the row of an input that the rule does not handle.
   store(row: UnmadeRow): Promise<void>;
   // Writes the rows of one call, and takes settled inputs off the pending
@@ -184,12 +215,19 @@ export type PreparedOutputs<Row> = {
   counts(): Promise<ReadonlyMap<string, number>>;
 };
 
+// Brings the output table to its declaration, reads the stored rows that the
+// refresh reuses and removes each row whose key is not in keys. reuse gets
+// each stored row, also of a key with no input, before prepare removes any,
+// and gives the keys of the rows to read, computed or empty.
+type PrepareOutputs<Row> = (
+  keys: ReadonlySet<string>,
+  reuse: (stored: ReadonlyMap<string, StoredOutput>) => ReadonlySet<string>,
+) => Promise<PreparedOutputs<Row>>;
+
 type Refresh<Input, Compute, Row> = {
   readonly rule: Compute;
   readonly inputs: () => Promise<ReadonlyMap<string, Input> | null>;
-  readonly prepare: (
-    keys: ReadonlySet<string>,
-  ) => Promise<PreparedOutputs<Row>>;
+  readonly prepare: PrepareOutputs<Row>;
   readonly status: DerivedStatus;
   readonly trigger: RefreshTrigger;
   readonly signal: AbortSignal | undefined;
@@ -216,6 +254,11 @@ type TableRuleRefresh<Input> = Refresh<
 // value that does not fit its column, such as a vector of other dimensions,
 // fails its row. The kind of the rule sets what a computed row holds: the
 // values of a Rule, or the parts of a TableRule, each with its part hash.
+// An output is a function of its input hash and its rule identity, so a key
+// whose input a stored computed or empty row of another key already holds
+// takes that row, also when that key's input is gone or changes in the same
+// refresh, and the rule makes each other input once for all its keys (ADR
+// 0039).
 export async function refreshComputed<Input>(
   refresh: RuleRefresh<Input>,
 ): Promise<void>;
@@ -275,7 +318,17 @@ type Computes<Input, Result> = {
   ): Promise<readonly (Result | { readonly gone: true })[]>;
 };
 
-async function update<Input, Result, Row>(
+// The address of an output: the hash of its input and the rule identity that
+// made it. An output is a function of its address (ADR 0005), so a stored
+// output answers every input of its address, under any key (ADR 0039).
+function address(inputHash: string, rule: string): string {
+  return `${inputHash}\0${rule}`;
+}
+
+// An input that the rule makes again: its key, and the head of its row.
+type Due<Input> = OutputHead & { readonly input: Input };
+
+async function update<Input, Result, Row extends OutputHead>(
   {
     rule,
     prepare,
@@ -284,9 +337,7 @@ async function update<Input, Result, Row>(
     signal,
   }: {
     readonly rule: Computes<Input, Result>;
-    readonly prepare: (
-      keys: ReadonlySet<string>,
-    ) => Promise<PreparedOutputs<Row>>;
+    readonly prepare: PrepareOutputs<Row>;
     readonly status: DerivedStatus;
     readonly trigger: RefreshTrigger;
     readonly signal: AbortSignal | undefined;
@@ -294,51 +345,101 @@ async function update<Input, Result, Row>(
   inputs: ReadonlyMap<string, Input>,
   made: (head: OutputHead, result: Result) => Row,
 ): Promise<void> {
-  const outputs = await prepare(new Set(inputs.keys()));
-  const due: {
+  const addressed: {
     readonly key: string;
     readonly input: Input;
     readonly inputHash: string;
-    readonly rule: string;
+    readonly identity: string | null;
   }[] = [];
   for (const [key, input] of inputs) {
     if (signal?.aborted) return;
     const inputHash = hash('sha256', JSON.stringify(input));
     const identity = await rule.identity(input);
-    const before = outputs.stored.get(key);
-    // A rule that does not handle the input keeps what it made before.
-    if (identity === null) {
-      if (before?.status === 'computed') continue;
-      if (before?.rule === 'unsupported' && before.inputHash === inputHash)
+    addressed.push({ key, input, inputHash, identity });
+  }
+  const unsupported: UnmadeRow[] = [];
+  const due: Due<Input>[] = [];
+  // The key of a stored row that holds each address, computed or empty. A
+  // failed row says nothing of what the rule makes, and a row of an input
+  // that the rule does not handle was made by no rule.
+  const holders = new Map<string, string>();
+  const outputs = await prepare(new Set(inputs.keys()), (stored) => {
+    for (const [key, row] of stored)
+      if (
+        (row.status === 'computed' || row.status === 'empty') &&
+        row.rule !== 'unsupported'
+      )
+        holders.set(address(row.inputHash, row.rule), key);
+    for (const { key, input, inputHash, identity } of addressed) {
+      const before = stored.get(key);
+      // A rule that does not handle the input keeps what it made before.
+      if (identity === null) {
+        if (before?.status === 'computed') continue;
+        if (before?.rule === 'unsupported' && before.inputHash === inputHash)
+          continue;
+        unsupported.push({
+          key,
+          inputHash,
+          rule: 'unsupported',
+          status: 'empty',
+          error: null,
+        });
         continue;
-      await outputs.store({
-        key,
-        inputHash,
-        rule: 'unsupported',
-        status: 'empty',
-        error: null,
-      });
-      continue;
+      }
+      if (
+        before !== undefined &&
+        before.inputHash === inputHash &&
+        before.rule === identity
+      ) {
+        // A failed input waits for the refresh after the passes.
+        if (before.status !== 'failed' || trigger.kind === 'commit') continue;
+      }
+      // The passes try each input, as it is now, at most once: the refresh
+      // after them leaves what a commit refresh of the same passes tried.
+      const attempt = `${key}\0${inputHash}\0${identity}`;
+      if (trigger.tried.has(attempt)) continue;
+      if (trigger.kind === 'commit') trigger.tried.add(attempt);
+      due.push({ key, input, inputHash, rule: identity });
     }
-    if (
-      before !== undefined &&
-      before.inputHash === inputHash &&
-      before.rule === identity
-    ) {
-      // A failed input waits for the refresh after the passes.
-      if (before.status !== 'failed' || trigger.kind === 'commit') continue;
-    }
-    // The passes try each input, as it is now, at most once: the refresh
-    // after them leaves what a commit refresh of the same passes tried.
-    const attempt = `${key}\0${inputHash}\0${identity}`;
-    if (trigger.tried.has(attempt)) continue;
-    if (trigger.kind === 'commit') trigger.tried.add(attempt);
-    due.push({ key, input, inputHash, rule: identity });
+    return new Set(
+      due.flatMap(({ inputHash, rule: identity }) => {
+        const holder = holders.get(address(inputHash, identity));
+        return holder === undefined ? [] : [holder];
+      }),
+    );
+  });
+  for (const row of unsupported) {
+    if (signal?.aborted) return;
+    await outputs.store(row);
   }
   await status.refreshing({
     ...counts(await outputs.counts(), inputs),
     pending: due.length,
   });
+  // An input whose address a stored row holds takes that row under its own
+  // key, as a content-addressed cache answers; the others group by address,
+  // so the rule makes each address once and its result settles every key of
+  // the group.
+  const reused: Row[] = [];
+  // A group holds every due key of one address, so it has at least one.
+  const groups = new Map<string, [Due<Input>, ...Due<Input>[]]>();
+  for (const entry of due) {
+    const at = address(entry.inputHash, entry.rule);
+    const holder = holders.get(at);
+    const row = holder === undefined ? undefined : outputs.reused.get(holder);
+    if (row !== undefined) reused.push({ ...row, key: entry.key });
+    else {
+      const group = groups.get(at);
+      if (group === undefined) groups.set(at, [entry]);
+      else group.push(entry);
+    }
+  }
+  for (let next = 0; next < reused.length; next += rule.batch) {
+    if (signal?.aborted) return;
+    const rows = reused.slice(next, next + rule.batch);
+    await outputs.settle(rows, rows.length);
+  }
+  const work = [...groups.values()];
   // A pool of calls, each taking the next batch once its own committed, so
   // a slow call holds only its place, as a worker pool keeps its other
   // workers busy. A call that fails stops the pool taking more. An escalated
@@ -349,13 +450,13 @@ async function update<Input, Result, Row>(
   await Promise.all(
     Array.from({ length: rule.concurrency }, async () => {
       while (failures.length === 0 && signal?.aborted !== true) {
-        const batch = due.slice(next, next + rule.batch);
+        const batch = work.slice(next, next + rule.batch);
         next += rule.batch;
         if (batch.length === 0) return;
         let results;
         try {
           results = await rule.compute(
-            batch.map(({ input }) => input),
+            batch.map(([{ input }]) => input),
             signal,
           );
         } catch (error) {
@@ -364,12 +465,14 @@ async function update<Input, Result, Row>(
         }
         // Each call commits on its own, so readers see rows as they land.
         await outputs.settle(
-          batch.flatMap(({ key, inputHash, rule: identity }, index) => {
+          batch.flatMap((group, index) => {
             const result = results[index];
             if (result === undefined || isGone(result)) return [];
-            return [made({ key, inputHash, rule: identity }, result)];
+            return group.map(({ key, inputHash, rule: identity }) =>
+              made({ key, inputHash, rule: identity }, result),
+            );
           }),
-          batch.length,
+          batch.reduce((settled, group) => settled + group.length, 0),
         );
       }
     }),

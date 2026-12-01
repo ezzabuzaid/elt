@@ -1237,3 +1237,90 @@ test('a rule output column that differs from the column of the history only in c
       }),
   );
 });
+
+// Measure keyed by the id of each row, whose input is the ref, so rows that
+// name one file share its size and vector; it records the refs of each call.
+class MeasureById extends Measure {
+  override readonly key = { name: 'id', description: 'The row.' };
+  readonly calls: string[][] = [];
+
+  override read(row: LoadedRow) {
+    return typeof row.id === 'string' && typeof row.ref === 'string'
+      ? { key: row.id, input: row.ref }
+      : null;
+  }
+
+  override async compute(refs: readonly string[]) {
+    this.calls.push([...refs]);
+    return super.compute(refs);
+  }
+}
+
+test('a file that two rows name is measured once, and a file whose row moves to a new id or to an id whose own file changes is not measured again: each id takes the stored size and vector, each value exact, as computed', async () => {
+  await using database = await vectorDatabases.database();
+  await using clients = new AsyncDisposableStack();
+  const url = database.connectionString;
+  const sql = client(url, clients);
+  const host = new FilesHost();
+  const measure = new MeasureById(3);
+  measure.answers.set('a.txt', {
+    size: Number.MAX_SAFE_INTEGER,
+    vector: Vector.from([1 / 3, -1, 2]),
+  });
+  measure.answers.set('b.txt', {
+    size: 7,
+    vector: Vector.from([0.1, 0.2, 0.3]),
+  });
+  const pipeline = measuresPipeline(
+    new PostgresDestination({ url }),
+    url,
+    host,
+    measure,
+  );
+  host.rows = [
+    { id: '1', ref: 'a.txt' },
+    { id: '2', ref: 'a.txt' },
+    { id: '3', ref: 'b.txt' },
+  ];
+  await pipeline.run();
+  // Ids 1 and 2 are gone and their a.txt moves to 3, whose own b.txt moves
+  // to the new id 4.
+  host.rows = [
+    { id: '3', ref: 'a.txt' },
+    { id: '4', ref: 'b.txt' },
+  ];
+
+  await pipeline.run();
+
+  assert.deepEqual(
+    {
+      calls: measure.calls,
+      rows: (
+        await sql<
+          { id: string; status: string; size: string; vector: string }[]
+        >`SELECT id, status, size, vector::text AS vector FROM marts.measures ORDER BY id`
+      ).map(({ vector, ...row }) => {
+        const values = fromSql(vector);
+        assert.ok(Array.isArray(values), vector);
+        return { ...row, vector: [...Vector.from(values).values] };
+      }),
+    },
+    {
+      calls: [['a.txt', 'b.txt']],
+      rows: [
+        {
+          id: '3',
+          status: 'computed',
+          size: String(Number.MAX_SAFE_INTEGER),
+          vector: [Math.fround(1 / 3), -1, 2],
+        },
+        {
+          id: '4',
+          status: 'computed',
+          size: '7',
+          vector: [0.1, 0.2, 0.3].map(Math.fround),
+        },
+      ],
+    },
+  );
+});

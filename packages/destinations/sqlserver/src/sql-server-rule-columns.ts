@@ -1,9 +1,11 @@
 import { hash } from 'node:crypto';
 
 import { Vector } from '@zukhruf/vectors';
-import { sqlType, toSql } from '@zukhruf/vectors/sqlserver';
+import { fromSql, sqlType, toSql } from '@zukhruf/vectors/sqlserver';
 
 import type { RuleColumn, RuleColumns, RuleValues } from '@eltjs/elt';
+
+import { quote } from './sql-server-identifiers.ts';
 
 // The most dimensions of a float32 VECTOR that SQL Server holds (ADR 0007).
 const mostDimensions = 1998;
@@ -92,4 +94,45 @@ export type Declared = {
 // staged row (ADR 0004).
 export function keyHash(key: string): string {
   return hash('sha256', JSON.stringify([key]));
+}
+
+// The select item that reads a rule column back: a vector as its JSON text,
+// which fromSql of @zukhruf/vectors/sqlserver reads.
+export function ruleSelected(name: string, column: RuleColumn): string {
+  return column.type === 'vector'
+    ? `CAST(${quote(name)} AS nvarchar(max)) AS ${quote(name)}`
+    : quote(name);
+}
+
+// The value of a rule column as ruleSelected reads it back: a bigint, which
+// the driver reads as text, as a number, since a rule gives only safe
+// integers, and NULL as no value.
+export function storedRuleValue(
+  column: RuleColumn,
+  value: unknown,
+): RuleValues<RuleColumns>[string] {
+  if (value === null || value === undefined) return undefined;
+  switch (column.type) {
+    case 'vector':
+      return fromSql(Vector, String(value));
+    case 'integer':
+      return Number(value);
+    case 'blob':
+      return value instanceof Uint8Array ? value : undefined;
+    case 'text':
+      return String(value);
+  }
+}
+
+// The values of the rule columns of a stored row, read back.
+export function storedRuleValues(
+  columns: RuleColumns,
+  row: Readonly<Record<string, unknown>>,
+): RuleValues<RuleColumns> {
+  return Object.fromEntries(
+    Object.entries(columns).flatMap(([name, column]) => {
+      const value = storedRuleValue(column, row[name]);
+      return value === undefined ? [] : [[name, value]];
+    }),
+  );
 }

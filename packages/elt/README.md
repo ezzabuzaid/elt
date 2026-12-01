@@ -1448,7 +1448,7 @@ A computed dataset gives each input to its rule. A rule is a class that extends 
 | `identity(input)`         | the rule identity of the input, or `null` when the rule does not handle it                           |
 | `compute(inputs, signal)` | one output for each input, in order: `{ value }`, `{ empty: true }`, `{ error }` or `{ gone: true }` |
 
-The dataset makes an output again when its input or its rule identity changes. See [ADR 0005](./docs/adr/0005-an-output-is-made-again-when-its-rule-identity-changes.md). The recipe [Write a rule and a table rule, and compute a dataset with them](./docs/recipes/write-a-rule-for-a-computed-dataset.md) gives a full program.
+The dataset makes an output again when its input or its rule identity changes. See [ADR 0005](./docs/adr/0005-an-output-is-made-again-when-its-rule-identity-changes.md). An output is a function of its input hash and its rule identity, so a key whose input and rule identity a stored `computed` or `empty` row of another key already has takes that row, and the rule makes each input once for all the keys that share it; a `failed` row is never reused. See [ADR 0039](./docs/adr/0039-a-stored-output-answers-every-key-of-its-input-hash-and-rule-identity.md). The recipe [Write a rule and a table rule, and compute a dataset with them](./docs/recipes/write-a-rule-for-a-computed-dataset.md) gives a full program.
 
 Each rule column has a kind. The kind sets the type of the value that `compute` gives for the column, so a rule that gives a string to a vector column does not compile:
 
@@ -1599,7 +1599,7 @@ A destination that numbers its commits gives positions, so a reader can read it 
 
 Each destination keeps its own `View` and `ComputedDataset`, and drives three rules of `@eltjs/elt` with its own storage:
 
-- `refreshComputed({ rule, inputs, prepare, status, trigger, signal })` brings the outputs of a computed dataset in step with its inputs. The destination gives `inputs`, or `null` while a relation that the dataset reads is gone, and `prepare(keys)`, which makes the table match its declaration, removes each row whose key has no input, and gives the stored rows with `store`, `settle` and `counts`. Each write is one commit. The rule decides what is due: an input whose hash or rule identity changed, or a failed row on the refresh after the passes, each input at most once for each pass. It runs `rule.concurrency` calls of `rule.batch` inputs, and each call commits on its own. It fails each output whose value does not fit its rule column, so a destination gets only values that fit: it keeps each kind in its own form. The kind of the rule sets the rows that `prepare` takes: an `OutputRow` with the values of a `Rule`, or a `TableOutputRow` of a `TableRule`, whose computed row has its parts, each a `PartRow` with its part hash. An empty or failed row has no values and no parts. The destination writes the output row and its parts in one commit.
+- `refreshComputed({ rule, inputs, prepare, status, trigger, signal })` brings the outputs of a computed dataset in step with its inputs. The destination gives `inputs`, or `null` while a relation that the dataset reads is gone, and `prepare(keys, reuse)`, which makes the table match its declaration, gives `reuse` every stored row, reads the rows of the keys that `reuse` gives with their values or parts, then removes each row whose key has no input, and gives those rows as `reused` with `store`, `settle` and `counts`; `reusedRow` builds each of them from what the destination read. Each write is one commit. The rule decides what is due: an input whose hash or rule identity changed, or a failed row on the refresh after the passes, each input at most once for each pass. A due input whose input hash and rule identity a stored computed or empty row holds takes that row; the rule gets each other input hash and rule identity once. It runs `rule.concurrency` calls of `rule.batch` inputs, and each call commits on its own. It fails each output whose value does not fit its rule column, so a destination gets only values that fit: it keeps each kind in its own form. The kind of the rule sets the rows that `prepare` takes: an `OutputRow` with the values of a `Rule`, or a `TableOutputRow` of a `TableRule`, whose computed row has its parts, each a `PartRow` with its part hash. An empty or failed row has no values and no parts. The destination writes the output row and its parts in one commit.
 - `refreshView({ publish, missing, awaited, withdraw, status })` publishes a view, or lets it wait while the relation that the store's error names is one that a copy or an earlier derived dataset makes. While it waits, `withdraw` removes the view of its name that an earlier declaration made, as dbt drops a model's relation, so a view after it that reads it waits too. Any other error is the view's own failure.
 - `DerivedStatus` gives the states of a row of `derived_status`: `waiting`, `refreshing` with counts, `current` with `as_of`, and `failed`. A destination writes the values in its `write`, and takes settled inputs off `pending` inside its own commit.
 - `computedColumns` names the columns that each output row keeps beside the rule's own, with their descriptions.
@@ -1646,21 +1646,22 @@ The `readPassStatus` of a destination reads its sync history and gives a `PassSt
 
 ## The same concepts in other systems
 
-| Here                       | Elsewhere                                                                                          |
-| -------------------------- | -------------------------------------------------------------------------------------------------- |
-| Connection                 | A connection of Airbyte                                                                            |
-| Checkpoint                 | A state message of Airbyte, which is a commit point                                                |
-| Reset that keeps the rows  | A refresh of Airbyte that keeps records                                                            |
-| Clear                      | The Clear of Airbyte                                                                               |
-| Failure type               | The `failure_type` of Airbyte                                                                      |
-| Current as of              | A Debezium heartbeat, or a Beam watermark                                                          |
-| Derived dataset            | Derived data (Kleppmann); a derivation (Estuary Flow); an asset (Dagster)                          |
-| View and computed dataset  | A dbt model that is materialized as a view, or as a table                                          |
-| Computed dataset with rule | A pgai vectorizer, which keeps an embedding of each row in step with the row                       |
-| Rule identity              | The model of a pgai vectorizer: when it changes, pgai embeds the rows again                        |
-| Rule failure               | A row of `ai.vectorizer_errors` in pgai                                                            |
-| Escalated failure          | The `Escalate` directive of Akka; an `UnexpectedError` of a Temporal worker, which ends the worker |
-| One refresh in the queue   | A build watcher, which keeps one rebuild in its queue while a rebuild runs                         |
+| Here                       | Elsewhere                                                                                                |
+| -------------------------- | -------------------------------------------------------------------------------------------------------- |
+| Connection                 | A connection of Airbyte                                                                                  |
+| Checkpoint                 | A state message of Airbyte, which is a commit point                                                      |
+| Reset that keeps the rows  | A refresh of Airbyte that keeps records                                                                  |
+| Clear                      | The Clear of Airbyte                                                                                     |
+| Failure type               | The `failure_type` of Airbyte                                                                            |
+| Current as of              | A Debezium heartbeat, or a Beam watermark                                                                |
+| Derived dataset            | Derived data (Kleppmann); a derivation (Estuary Flow); an asset (Dagster)                                |
+| View and computed dataset  | A dbt model that is materialized as a view, or as a table                                                |
+| Computed dataset with rule | A pgai vectorizer, which keeps an embedding of each row in step with the row                             |
+| Rule identity              | The model of a pgai vectorizer: when it changes, pgai embeds the rows again                              |
+| Output address             | The key of LlamaIndex's `IngestionCache`: the hash of a transformation's input and of the transformation |
+| Rule failure               | A row of `ai.vectorizer_errors` in pgai                                                                  |
+| Escalated failure          | The `Escalate` directive of Akka; an `UnexpectedError` of a Temporal worker, which ends the worker       |
+| One refresh in the queue   | A build watcher, which keeps one rebuild in its queue while a rebuild runs                               |
 
 Airbyte has no step after a load. elt has one, because its hosts have no orchestrator.
 
@@ -2311,8 +2312,9 @@ type Position = { readonly epoch: string; readonly number: number };
 type NumberedStore = { readonly engine: string; readonly noun: string };
 // Numbering: epoch, minValid, expiredBy, settled and ends.
 // numbering, parsePosition, positionsAfter, readingExpiry, readingNumber and staleness.
-// refreshComputed, refreshView, computedColumns, partsView, reservedColumns and
-//   refuseTakenColumns, with OutputRow, TableOutputRow, PartRow, PreparedOutputs and StoredOutput.
+// refreshComputed, refreshView, computedColumns, partsView, reservedColumns,
+//   refuseTakenColumns and reusedRow, with OutputRow, TableOutputRow, PartRow,
+//   PreparedOutputs and StoredOutput.
 abstract class DerivedStatus {
   constructor(clock: PipelineClock);
   waiting(): Promise<void>;
@@ -2426,6 +2428,7 @@ One use case each, with a full program that you can run:
 - [ADR 0036](./docs/adr/0036-a-grouped-snapshot-is-kept-in-three-spaces-of-keyed-entries.md): a grouped snapshot is kept in three spaces of keyed entries (superseded by ADR 0038).
 - [ADR 0037](./docs/adr/0037-an-escalated-failure-passes-every-bulkhead-and-the-run-or-the-watch-rejects-with-it.md): an escalated failure passes every bulkhead, and the run or the watch rejects with it.
 - [ADR 0038](./docs/adr/0038-a-copys-checkpoint-is-a-partition-of-a-consumer-group-kept-by-the-destination-and-a-commit-writes-the-stage-in-its-transaction.md): a copy's checkpoint is a partition of a consumer group, kept by the destination, and a commit writes the stage in its transaction.
+- [ADR 0039](./docs/adr/0039-a-stored-output-answers-every-key-of-its-input-hash-and-rule-identity.md): a stored output answers every key of its input hash and rule identity.
 
 ## Development
 

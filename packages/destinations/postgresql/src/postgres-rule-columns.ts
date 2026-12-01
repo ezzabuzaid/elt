@@ -1,5 +1,5 @@
 import { Vector } from '@zukhruf/vectors';
-import { toSql } from 'pgvector';
+import { fromSql, toSql } from 'pgvector';
 
 import type { RuleColumn, RuleColumns, RuleValues } from '@eltjs/elt';
 
@@ -28,4 +28,39 @@ export function ruleValue(
   if (value instanceof Vector) return toSql(Array.from(value.values));
   if (value instanceof Uint8Array) return Buffer.from(value);
   return value ?? null;
+}
+
+// The value of a rule column as the driver reads it back: a vector from the
+// text of pgvector, a bigint, which postgres.js reads as text, as a number,
+// since a rule gives only safe integers, and NULL as no value.
+export function storedRuleValue(
+  column: RuleColumn,
+  value: unknown,
+): RuleValues<RuleColumns>[string] {
+  if (value === null || value === undefined) return undefined;
+  switch (column.type) {
+    case 'vector': {
+      const values = fromSql(String(value));
+      return Array.isArray(values) ? Vector.from(values) : undefined;
+    }
+    case 'integer':
+      return Number(value);
+    case 'blob':
+      return value instanceof Uint8Array ? value : undefined;
+    case 'text':
+      return String(value);
+  }
+}
+
+// The values of the rule columns of a stored row, read back.
+export function storedRuleValues(
+  columns: RuleColumns,
+  row: Readonly<Record<string, unknown>>,
+): RuleValues<RuleColumns> {
+  return Object.fromEntries(
+    Object.entries(columns).flatMap(([name, column]) => {
+      const value = storedRuleValue(column, row[name]);
+      return value === undefined ? [] : [[name, value]];
+    }),
+  );
 }
