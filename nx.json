@@ -92,5 +92,6 @@
   },
   "affected": {
     "legacy": true
-  }
+  },
+  "maxCacheSize": "1GB"
 }

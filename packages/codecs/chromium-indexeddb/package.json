@@ -15,7 +15,7 @@
   },
   "devDependencies": {
     "@types/snappyjs": "0.7.1",
-    "@zukhruf/fs": "^0.8.228"
+    "@zukhruf/fs": "^0.8.272"
   },
   "dependencies": {
     "@eltjs/codec-leveldb": "0.0.1",

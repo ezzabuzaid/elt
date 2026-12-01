@@ -27,6 +27,7 @@ export default defineConfig(
       'zukhruf/base',
       'zukhruf/tests',
       'zukhruf/diagnostics',
+      'zukhruf/hono',
       'island/recommended',
       'manifest/recommended',
     ],
