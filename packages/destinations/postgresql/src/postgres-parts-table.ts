@@ -14,7 +14,11 @@ import { rawTable } from './postgres-identifiers.ts';
 import { TableIndexes } from './postgres-indexes.ts';
 import type { Transaction } from './postgres-load.ts';
 import { TargetReaderView } from './postgres-reader-view.ts';
-import { ruleColumnType, ruleValue } from './postgres-rule-columns.ts';
+import {
+  ruleColumnType,
+  ruleValue,
+  storedRuleValues,
+} from './postgres-rule-columns.ts';
 import { inWarehouse, marts, warehouse } from './postgres-schemas.ts';
 
 // The parts of a computed dataset whose rule is a table rule, in the table
@@ -43,8 +47,12 @@ export class PostgresPartsTable {
   // The relations that a copy of the pipeline must not make, qualified.
   readonly names: readonly string[];
   readonly #key: string;
+  // The name of the key column, as a row of the driver names it.
+  readonly #name: string;
   // Every column of a part that readers see, in table order.
   readonly #columns: readonly string[];
+  // The content columns and the place columns of a part.
+  readonly #ruleColumns: RuleColumns;
 
   constructor({
     dataset,
@@ -64,7 +72,9 @@ export class PostgresPartsTable {
     this.names = Object.freeze([`${marts}.${view}`, `${warehouse}.${name}`]);
     this.table = inWarehouse(name);
     this.#key = quote(rule.key.name);
+    this.#name = rule.key.name;
     const ruleColumns = { ...rule.output, ...rule.place };
+    this.#ruleColumns = ruleColumns;
     this.declared = Object.freeze([
       { name: rule.key.name, type: 'text', constraint: ' NOT NULL' },
       { name: 'seq', type: 'integer', constraint: ' NOT NULL' },
@@ -106,6 +116,28 @@ export class PostgresPartsTable {
       ),
     );
     Object.freeze(this);
+  }
+
+  // The stored parts of each of keys, in order.
+  async read(
+    sql: Transaction,
+    keys: readonly string[],
+  ): Promise<ReadonlyMap<string, readonly PartRow[]>> {
+    const parts = new Map<string, PartRow[]>();
+    for (const row of await sql.unsafe<Record<string, unknown>[]>(
+      `SELECT * FROM ${this.table} WHERE ${this.#key} IN (SELECT jsonb_array_elements_text($1::text::jsonb)) ORDER BY ${this.#key}, "seq"`,
+      [JSON.stringify(keys)],
+    )) {
+      const key = String(row[this.#name]);
+      parts.set(key, [
+        ...(parts.get(key) ?? []),
+        {
+          partHash: String(row.part_hash),
+          values: storedRuleValues(this.#ruleColumns, row),
+        },
+      ]);
+    }
+    return parts;
   }
 
   // Writes the parts of key in place of its stored parts, by seq: a part

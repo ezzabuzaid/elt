@@ -20,6 +20,7 @@ import {
   refreshComputed,
   refuseTakenColumns,
   reservedColumns,
+  reusedRow,
 } from '@eltjs/elt';
 
 import { busyTimeout } from './open-destination.ts';
@@ -29,7 +30,11 @@ import { SQLiteHistory, rowHash } from './sqlite-history.ts';
 import { identifiers, quote, rawTable } from './sqlite-identifiers.ts';
 import { SQLiteLoad } from './sqlite-loads.ts';
 import { SQLitePartsTable } from './sqlite-parts-table.ts';
-import { ruleColumnTypes, ruleValue } from './sqlite-rule-columns.ts';
+import {
+  ruleColumnTypes,
+  ruleValue,
+  storedRuleValues,
+} from './sqlite-rule-columns.ts';
 import type { SQLiteTable } from './sqlite-table.ts';
 import { publishSQLiteViews } from './sqlite-views.ts';
 import { View } from './view.ts';
@@ -195,28 +200,53 @@ export class ComputedDataset<Input> extends DerivedDataset<SQLiteTable> {
     );
     const refresh = {
       inputs: async () => this.#inputs(connections),
-      prepare: async (keys: ReadonlySet<string>) =>
-        this.#prepare(load, status, keys),
       status,
       trigger,
       signal,
     };
-    const { rule } = this.#compute;
-    await (rule instanceof TableRule
-      ? refreshComputed({ ...refresh, rule })
-      : refreshComputed({ ...refresh, rule }));
+    // The kind of the rule gives the rows that a refresh reuses: the values
+    // of a Rule's row, or the parts of a TableRule's.
+    const compute = this.#compute;
+    if ('parts' in compute) {
+      const { rule, parts } = compute;
+      await refreshComputed({
+        ...refresh,
+        rule,
+        prepare: async (keys, reuse) =>
+          this.#prepare(load, status, keys, reuse, (stored) =>
+            reusedRow(stored, { parts: parts.read(load.database, stored.key) }),
+          ),
+      });
+    } else
+      await refreshComputed({
+        ...refresh,
+        rule: compute.rule,
+        prepare: async (keys, reuse) =>
+          this.#prepare(load, status, keys, reuse, (stored, row) =>
+            reusedRow(stored, {
+              values: storedRuleValues(this.#ruleColumns, row),
+            }),
+          ),
+      });
   }
 
   // Brings the table to its declaration, in the commit that keeps each row a
-  // new declaration drops in the history, removes the rows whose key has no
-  // input, and gives the output table to write. Each transaction takes the
+  // new declaration drops in the history, reads the rows of the keys that
+  // reuse gives, then removes the rows whose key has no input, and gives the
+  // output table to write. Each transaction takes the
   // number of its commit at its first change, so one that changes no row
-  // takes none.
-  #prepare(
+  // takes none. reused gives the row that a refresh reuses of a stored row,
+  // from the stored output and its row in the table.
+  #prepare<Row extends OutputRow | TableOutputRow>(
     load: SQLiteLoad,
     status: SQLiteDerivedStatus,
     keys: ReadonlySet<string>,
-  ): PreparedOutputs<OutputRow | TableOutputRow> {
+    reuse: (stored: ReadonlyMap<string, StoredOutput>) => ReadonlySet<string>,
+    reused: (
+      stored: StoredOutput & { readonly key: string },
+      row: Record<string, SQLOutputValue>,
+    ) => Row | null,
+  ): PreparedOutputs<Row> {
     const { database } = load;
     const { rule } = this.#compute;
     const key = rule.key.name;
@@ -230,7 +260,7 @@ export class ComputedDataset<Input> extends DerivedDataset<SQLiteTable> {
     const written = [...this.#columns, 'committed_in', '_elt_row_hash'].map(
       quote,
     );
-    const stored = transaction(
+    const kept = transaction(
       database,
       () => {
         const commit = commits();
@@ -273,27 +303,35 @@ export class ComputedDataset<Input> extends DerivedDataset<SQLiteTable> {
           ],
         });
         const rows = new Map<string, StoredOutput>();
-        const remove = database.prepare(
-          `DELETE FROM ${table} WHERE ${quote(key)} = ?`,
-        );
         for (const row of database
           .prepare(
             `SELECT ${quote(key)} AS "key", "input_hash", "rule", "status" FROM ${table}`,
           )
-          .all()) {
-          const id = String(row.key);
+          .all())
+          rows.set(String(row.key), {
+            inputHash: String(row.input_hash),
+            rule: String(row.rule),
+            status: String(row.status),
+          });
+        const read = database.prepare(`SELECT * ${byKey}`);
+        const taken = new Map<string, Row>();
+        for (const id of reuse(rows)) {
+          const row = read.get(id);
+          const before = rows.get(id);
+          if (row === undefined || before === undefined) continue;
+          const output = reused({ key: id, ...before }, row);
+          if (output !== null) taken.set(id, output);
+        }
+        const remove = database.prepare(
+          `DELETE FROM ${table} WHERE ${quote(key)} = ?`,
+        );
+        for (const id of rows.keys())
           if (!keys.has(id)) {
             this.#history.keep(database, commit(), byKey, [id]);
             remove.run(id);
             parts?.write(database, commit, id, []);
-          } else
-            rows.set(id, {
-              inputHash: String(row.input_hash),
-              rule: String(row.rule),
-              status: String(row.status),
-            });
-        }
-        return rows;
+          }
+        return taken;
       },
       { mode: 'immediate' },
     );
@@ -340,7 +378,7 @@ export class ComputedDataset<Input> extends DerivedDataset<SQLiteTable> {
       );
     };
     return {
-      stored,
+      reused: kept,
       store: async (output) => {
         transaction(database, () => store(commits(), output), {
           mode: 'immediate',

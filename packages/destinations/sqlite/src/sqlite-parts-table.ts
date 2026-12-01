@@ -9,7 +9,11 @@ import {
 
 import { SQLiteHistory, rowHash } from './sqlite-history.ts';
 import { identifiers, quote, rawTable } from './sqlite-identifiers.ts';
-import { ruleColumnTypes, ruleValue } from './sqlite-rule-columns.ts';
+import {
+  ruleColumnTypes,
+  ruleValue,
+  storedRuleValues,
+} from './sqlite-rule-columns.ts';
 import type { SQLiteView } from './sqlite-views.ts';
 
 // The parts of a computed dataset whose rule is a table rule, in the table
@@ -25,6 +29,8 @@ export class SQLitePartsTable {
   readonly #history: SQLiteHistory;
   // Every column of a part that readers see, in table order.
   readonly #columns: readonly string[];
+  // The content columns and the place columns of a part.
+  readonly #ruleColumns: RuleColumns;
   readonly statement: string;
 
   constructor({
@@ -47,6 +53,7 @@ export class SQLitePartsTable {
       location: identifiers.key(this.#name),
     });
     const ruleColumns = { ...rule.output, ...rule.place };
+    this.#ruleColumns = ruleColumns;
     this.#columns = Object.freeze(this.#view.columns.map(({ name }) => name));
     this.statement = `CREATE TABLE ${quote(this.#name)} (${[
       `${quote(rule.key.name)} TEXT NOT NULL`,
@@ -96,6 +103,19 @@ export class SQLitePartsTable {
       commit(),
       `FROM ${quote(this.#name)} AS "_elt_old"`,
     );
+  }
+
+  // The stored parts of key, in order.
+  read(database: DatabaseSync, key: string): PartRow[] {
+    return database
+      .prepare(
+        `SELECT * FROM ${quote(this.#name)} WHERE ${quote(this.#key)} = ? ORDER BY "seq"`,
+      )
+      .all(key)
+      .map((row) => ({
+        partHash: String(row.part_hash),
+        values: storedRuleValues(this.#ruleColumns, row),
+      }));
   }
 
   // Writes the parts of key in place of its stored parts, by seq: a part

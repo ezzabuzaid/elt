@@ -19,6 +19,7 @@ import {
   refreshComputed,
   refuseTakenColumns,
   reservedColumns,
+  reusedRow,
 } from '@eltjs/elt';
 
 import { identifier, quote } from './identifier.ts';
@@ -33,7 +34,11 @@ import { type PostgresIndex, TableIndexes } from './postgres-indexes.ts';
 import { PostgresLoad, type Transaction } from './postgres-load.ts';
 import { PostgresPartsTable } from './postgres-parts-table.ts';
 import { TargetReaderView } from './postgres-reader-view.ts';
-import { ruleColumnType, ruleValue } from './postgres-rule-columns.ts';
+import {
+  ruleColumnType,
+  ruleValue,
+  storedRuleValues,
+} from './postgres-rule-columns.ts';
 import { inMarts, inWarehouse, marts, warehouse } from './postgres-schemas.ts';
 import { makeSchema } from './postgres-session.ts';
 import { PostgresSetupError } from './postgres-setup-error.ts';
@@ -42,6 +47,14 @@ import { View, made } from './view.ts';
 
 // A table of the dataset as its declaration makes it, with its history and
 // the view readers query.
+// Reads the rows that a refresh reuses of the stored rows of keys, in the
+// transaction that prepares the outputs.
+type Reused<Row> = (
+  sql: Transaction,
+  stored: ReadonlyMap<string, StoredOutput>,
+  keys: readonly string[],
+) => Promise<ReadonlyMap<string, Row>>;
+
 type DeclaredTable = Pick<
   PostgresPartsTable,
   'table' | 'declared' | 'statement' | 'history' | 'view'
@@ -267,29 +280,49 @@ export class ComputedDataset<Input> extends DerivedDataset<PostgresTable> {
     );
     const refresh = {
       inputs: () => this.#inputs(load.sql, connections),
-      prepare: (keys: ReadonlySet<string>) =>
-        this.#prepare(load, status, keys, signal),
       status,
       trigger,
       signal,
     };
-    const { rule } = this.#compute;
-    await (rule instanceof TableRule
-      ? refreshComputed({ ...refresh, rule })
-      : refreshComputed({ ...refresh, rule }));
+    // The kind of the rule gives the rows that a refresh reuses: the values
+    // of a Rule's row, or the parts of a TableRule's.
+    const compute = this.#compute;
+    if ('parts' in compute) {
+      const { rule, parts } = compute;
+      await refreshComputed({
+        ...refresh,
+        rule,
+        prepare: (keys, reuse) =>
+          this.#prepare(load, status, keys, reuse, signal, (sql, stored, ids) =>
+            reusedParts(parts, sql, stored, ids),
+          ),
+      });
+    } else
+      await refreshComputed({
+        ...refresh,
+        rule: compute.rule,
+        prepare: (keys, reuse) =>
+          this.#prepare(load, status, keys, reuse, signal, (sql, stored, ids) =>
+            this.#reusedValues(sql, stored, ids),
+          ),
+      });
   }
 
-  // Makes marts, brings the tables to their declaration, removes the
-  // rows whose key has no input, and gives the output table to write. Each
+  // Makes marts, brings the tables to their declaration, reads the rows of
+  // the keys that reuse gives, then removes the rows whose key has no input,
+  // and gives the output table to write. Each
   // transaction takes the number of its commit at its first change, so one
   // that changes no row takes none. The load has one session, so the commits
-  // of the calls take turns.
-  async #prepare(
+  // of the calls take turns. reused reads the rows that a refresh reuses of
+  // the stored rows of some keys.
+  async #prepare<Row extends OutputRow | TableOutputRow>(
     load: PostgresLoad,
     status: PostgresDerivedStatus,
     keys: ReadonlySet<string>,
+    reuse: (stored: ReadonlyMap<string, StoredOutput>) => ReadonlySet<string>,
     signal: AbortSignal | undefined,
-  ): Promise<PreparedOutputs<OutputRow | TableOutputRow>> {
+    reused: Reused<Row>,
+  ): Promise<PreparedOutputs<Row>> {
     const key = quote(this.#compute.rule.key.name);
     const parts = 'parts' in this.#compute ? this.#compute.parts : undefined;
     const { table, history } = this.#output;
@@ -298,23 +331,22 @@ export class ComputedDataset<Input> extends DerivedDataset<PostgresTable> {
       return () => (number ??= load.number(sql));
     };
     await makeSchema(load.sql, marts);
-    const stored = await load.transaction(async (sql) => {
+    const kept = await load.transaction(async (sql) => {
       const commit = commits(sql);
       await this.#declare(sql, commit);
       await this.#indexes.reconcile(sql);
       await parts?.indexes.reconcile(sql);
       const rows = new Map<string, StoredOutput>();
-      const gone: string[] = [];
       for (const row of await sql.unsafe<
         { key: string; input_hash: string; rule: string; status: string }[]
       >(`SELECT ${key} AS "key", "input_hash", "rule", "status" FROM ${table}`))
-        if (keys.has(row.key))
-          rows.set(row.key, {
-            inputHash: row.input_hash,
-            rule: row.rule,
-            status: row.status,
-          });
-        else gone.push(row.key);
+        rows.set(row.key, {
+          inputHash: row.input_hash,
+          rule: row.rule,
+          status: row.status,
+        });
+      const taken = await reused(sql, rows, [...reuse(rows)]);
+      const gone = [...rows.keys()].filter((id) => !keys.has(id));
       if (gone.length > 0) {
         await history.remove(
           sql,
@@ -326,7 +358,7 @@ export class ComputedDataset<Input> extends DerivedDataset<PostgresTable> {
         await parts?.remove(sql, await commit(), gone);
       }
       for (const declared of this.#tables) await declared.history.expire(sql);
-      return rows;
+      return taken;
     });
     const written = this.#output.declared.map(({ name }) => quote(name));
     const hashed = this.#columns.map((name) => ({ name }));
@@ -382,7 +414,7 @@ export class ComputedDataset<Input> extends DerivedDataset<PostgresTable> {
     const settle = (work: (sql: Transaction) => Promise<void>) =>
       session.run(() => load.transaction(work), { signal });
     return {
-      stored,
+      reused: kept,
       store: (output) => settle((sql) => store(sql, commits(sql), output)),
       settle: (outputs, settled) =>
         settle(async (sql) => {
@@ -399,6 +431,34 @@ export class ComputedDataset<Input> extends DerivedDataset<PostgresTable> {
           ).map(({ status, n }) => [status, n]),
         ),
     };
+  }
+
+  // The stored row of each of keys of a Rule, with its values, as a refresh
+  // reuses it.
+  async #reusedValues(
+    sql: Transaction,
+    stored: ReadonlyMap<string, StoredOutput>,
+    keys: readonly string[],
+  ): Promise<ReadonlyMap<string, OutputRow>> {
+    const reused = new Map<string, OutputRow>();
+    if (keys.length === 0) return reused;
+    const name = this.#compute.rule.key.name;
+    for (const values of await sql.unsafe<Record<string, unknown>[]>(
+      `SELECT * FROM ${this.#output.table} WHERE ${quote(name)} IN (SELECT jsonb_array_elements_text($1::text::jsonb))`,
+      [JSON.stringify(keys)],
+    )) {
+      const id = String(values[name]);
+      const before = stored.get(id);
+      const taken =
+        before === undefined
+          ? null
+          : reusedRow(
+              { key: id, ...before },
+              { values: storedRuleValues(this.#ruleColumns, values) },
+            );
+      if (taken !== null) reused.set(id, taken);
+    }
+    return reused;
   }
 
   // Makes the tables, their histories and their views, or makes every table
@@ -564,4 +624,26 @@ export class ComputedDataset<Input> extends DerivedDataset<PostgresTable> {
       ? connection.destination
       : undefined;
   }
+}
+
+// The stored row of each of keys of a TableRule, with its parts, as a
+// refresh reuses it.
+async function reusedParts(
+  parts: PostgresPartsTable,
+  sql: Transaction,
+  stored: ReadonlyMap<string, StoredOutput>,
+  keys: readonly string[],
+): Promise<ReadonlyMap<string, TableOutputRow>> {
+  const reused = new Map<string, TableOutputRow>();
+  if (keys.length === 0) return reused;
+  const read = await parts.read(sql, keys);
+  for (const id of keys) {
+    const before = stored.get(id);
+    const taken =
+      before === undefined
+        ? null
+        : reusedRow({ key: id, ...before }, { parts: read.get(id) ?? [] });
+    if (taken !== null) reused.set(id, taken);
+  }
+  return reused;
 }

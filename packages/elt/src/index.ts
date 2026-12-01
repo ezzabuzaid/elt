@@ -13,6 +13,7 @@ export {
   refreshComputed,
   refuseTakenColumns,
   reservedColumns,
+  reusedRow,
 } from './core/computed-refresh.ts';
 export {
   CopyConfiguration,

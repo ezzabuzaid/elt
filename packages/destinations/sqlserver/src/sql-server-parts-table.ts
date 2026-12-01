@@ -2,6 +2,7 @@ import { hash } from 'node:crypto';
 
 import {
   type OutputRow,
+  type PartRow,
   type RuleColumns,
   type TableOutputRow,
   type TableRule,
@@ -20,7 +21,9 @@ import {
   keyHash,
   ruleBatchType,
   ruleColumnType,
+  ruleSelected,
   ruleStored,
+  storedRuleValues,
   storedValue,
 } from './sql-server-rule-columns.ts';
 import { inWarehouse, marts, warehouse } from './sql-server-schemas.ts';
@@ -121,6 +124,37 @@ export class SqlServerPartsTable {
       ),
     );
     Object.freeze(this);
+  }
+
+  // The stored parts of each of keys, in order.
+  async read(
+    connection: SqlServerConnection,
+    keys: readonly string[],
+  ): Promise<ReadonlyMap<string, readonly PartRow[]>> {
+    const columns = { ...this.#rule.output, ...this.#rule.place };
+    const parts = new Map<string, PartRow[]>();
+    for (const row of await connection.query(
+      `SELECT ${[
+        quote(this.#key),
+        '[part_hash]',
+        ...Object.entries(columns).map(([name, column]) =>
+          ruleSelected(name, column),
+        ),
+      ].join(', ')} FROM ${this.table}
+       WHERE [_elt_key_hash] IN (SELECT CONVERT(binary(32), [value], 2) FROM OPENJSON(@keys))
+       ORDER BY [_elt_key_hash], [seq]`,
+      { keys: JSON.stringify(keys.map(keyHash)) },
+    )) {
+      const key = String(row[this.#key]);
+      parts.set(key, [
+        ...(parts.get(key) ?? []),
+        {
+          partHash: String(row.part_hash),
+          values: storedRuleValues(columns, row),
+        },
+      ]);
+    }
+    return parts;
   }
 
   // Writes the parts of each output row in place of its stored parts, by

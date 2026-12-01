@@ -779,3 +779,71 @@ test('a computed dataset with a table rule refuses a pipeline whose copy makes p
     [{ dataset: null, copied: null }],
   );
 });
+
+// Pieces whose input is the text of a note alone, so notes with one text
+// share their parts, and which records the texts of each call.
+class TextPieces extends Pieces {
+  readonly calls: string[][] = [];
+
+  override read(row: LoadedRow) {
+    return {
+      key: String(row.id),
+      input: { id: 'note', text: String(row.text) },
+    };
+  }
+
+  override async compute(notes: readonly Note[]) {
+    this.calls.push(notes.map(({ text }) => text));
+    return super.compute(notes);
+  }
+}
+
+test('a text that moves to a new key keeps its parts, each with its part hash, content and place, and the rule is not called for it', async () => {
+  await using database = await databases.database();
+  await using clients = new AsyncDisposableStack();
+  const rule = new TextPieces();
+  const { host, pipeline, rows } = pieces(
+    database.connectionString,
+    clients,
+    rule,
+  );
+  host.rows = [{ id: 'a', text: 'one|two' }];
+  await pipeline.run();
+  host.rows = [{ id: 'b', text: 'one|two' }];
+
+  await pipeline.run();
+
+  assert.deepEqual(
+    {
+      calls: rule.calls,
+      outputs: await rows('SELECT id, status FROM marts.pieces'),
+      parts: await rows(
+        `SELECT id, seq, part_hash, text, tokens::int AS tokens, start::int AS start, "end"::int AS "end" FROM marts.pieces_parts ORDER BY id, seq`,
+      ),
+    },
+    {
+      calls: [['one|two']],
+      outputs: [{ id: 'b', status: 'computed' }],
+      parts: [
+        {
+          id: 'b',
+          seq: 0,
+          part_hash: partHash('one', 3),
+          text: 'one',
+          tokens: 3,
+          start: 0,
+          end: 3,
+        },
+        {
+          id: 'b',
+          seq: 1,
+          part_hash: partHash('two', 3),
+          text: 'two',
+          tokens: 3,
+          start: 4,
+          end: 7,
+        },
+      ],
+    },
+  );
+});
