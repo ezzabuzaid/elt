@@ -145,3 +145,36 @@ test('a value in a V8 format newer than this reader reads fails the read of its 
     },
   );
 });
+
+test('a Blob in a value that Blink moved to a blob file of its own reads back with its bytes and type', async () => {
+  await using scratch = await new TemporaryFiles().directory('codec-idb-');
+  const directory = join(
+    scratch.path,
+    'https_app.slack.com_0.indexeddb.leveldb',
+  );
+  await new IndexedDBWriter(directory).save([
+    {
+      database: 'reduxPersistence',
+      objectStore: 'reduxPersistenceStore',
+      key: 'persist:slack-client-T1-U1',
+      form: 'blob',
+      value: {
+        avatar: new Blob(['the avatar'], { type: 'image/png' }),
+        draft: new Blob(['the draft'], { type: 'text/plain' }),
+      },
+    },
+  ]);
+
+  const [database] = await readIndexedDB(directory);
+  const [record] = (await database?.objectStores[0]?.records()) ?? [];
+  const value = new Map(Object.entries(Object(record?.value)));
+  const avatar = value.get('avatar');
+  const draft = value.get('draft');
+
+  assert.ok(avatar instanceof Blob);
+  assert.equal(avatar.type, 'image/png');
+  assert.equal(await avatar.text(), 'the avatar');
+  assert.ok(draft instanceof Blob);
+  assert.equal(draft.type, 'text/plain');
+  assert.equal(await draft.text(), 'the draft');
+});
