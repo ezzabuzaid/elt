@@ -15,8 +15,9 @@ import { maskedCrc32c } from '@eltjs/codec-leveldb';
 // a value in place (plain), Snappy-compressed (compressed), or compressed in
 // a blob file of its own (blob); version is the V8 format the browser's V8
 // writes, which Node's 15 differs from only in buffer sizes. A Blob or File
-// in a plain or compressed value is written as Blink stores one: a file of
-// its own, listed in the record's blob entry, which the value refers to.
+// in a value is written as Blink stores one: a file of its own, listed in the
+// record's blob entry, which the value refers to; a value in a blob file of
+// its own comes last in that list, after the objects it refers to.
 export type IndexedDBWrite = {
   readonly database: string;
   readonly objectStore: string;
@@ -164,13 +165,13 @@ export class IndexedDBWriter {
     const serialized = envelope(referExternalObjects(value, objects), version);
     const recordKey = Buffer.concat([keyPrefix(database, store, 1), key]);
     const blobEntryKey = Buffer.concat([keyPrefix(database, store, 3), key]);
-    const blobEntry: Write[] =
-      objects.length === 0
+    const blobEntry = async (listed: readonly Blob[]): Promise<Write[]> =>
+      listed.length === 0
         ? []
-        : [[blobEntryKey, await this.#blobEntry(database, objects)]];
+        : [[blobEntryKey, await this.#blobEntry(database, listed)]];
     if (form === 'plain')
       return [
-        ...blobEntry,
+        ...(await blobEntry(objects)),
         [recordKey, Buffer.concat([varint(1), serialized])],
       ];
     const compressed = Buffer.concat([
@@ -179,25 +180,24 @@ export class IndexedDBWriter {
     ]);
     if (form === 'compressed')
       return [
-        ...blobEntry,
+        ...(await blobEntry(objects)),
         [recordKey, Buffer.concat([varint(1), compressed])],
       ];
-    if (objects.length > 0)
-      throw new Error(
-        'The writer keeps a Blob or File only in a plain or compressed value',
-      );
+    // Blink appends the value's own blob after the objects the value refers
+    // to, and names it by its place there.
+    // https://chromium.googlesource.com/chromium/src/+/2c592105bbcd9490a9894df48d0fe59b2c512651/third_party/blink/renderer/modules/indexeddb/idb_value_wrapping.cc
     const wrapper = new Blob([compressed], {
       type: 'application/vnd.blink-idb-value-wrapper',
     });
     return [
-      [blobEntryKey, await this.#blobEntry(database, [wrapper])],
+      ...(await blobEntry([...objects, wrapper])),
       [
         recordKey,
         Buffer.concat([
           varint(1),
           Buffer.of(0xff, 0x11, 0x01),
           varint(compressed.length),
-          varint(0),
+          varint(objects.length),
         ]),
       ],
     ];

@@ -69,7 +69,15 @@ export async function unwrapValue(
       return reader.fail(
         `blob ${object.blobNumber} holds ${blob.length} bytes, not ${size}`,
       );
-    return unwrapValue(blob, [], blobDirectory, database, path);
+    // Blink lists the value's own blob last, after the objects the value
+    // refers to, and takes it off before it reads the value (TakeLastBlob).
+    return unwrapValue(
+      blob,
+      externalObjects.slice(0, -1),
+      blobDirectory,
+      database,
+      path,
+    );
   }
   const embedder = blinkEmbedder(
     await openBlobs(externalObjects, blobDirectory, database),
