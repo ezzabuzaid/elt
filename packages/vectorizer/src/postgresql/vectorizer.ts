@@ -40,10 +40,11 @@ type Origin =
   | { readonly into: PostgresDestination; readonly from: PostgresTable }
   | { readonly from: View };
 
-// The relations of the contract, in the option shapes of the Postgres store
-// and retrievers of @zukhruf/retrieval: PostgresPassageStore({ session,
-// schema, passages }), PgvectorEmbeddingRetriever({ store, vectors, model })
-// and PgvectorKeywordRetriever({ store, index }).
+// The relations of the contract, in the option shapes of the Postgres store,
+// retriever and keyword index of @zukhruf/retrieval: PostgresPassageStore({
+// session, schema, passages }), PgvectorEmbeddingRetriever({ store, vectors,
+// model }) and PostgresKeywordIndex({ store, ...index }), which the matching
+// of PgvectorKeywordRetriever is bound to.
 export type PostgresContract = {
   readonly schema: string;
   readonly passages: string;
@@ -93,7 +94,7 @@ export class Vectorizer extends CompositeDataset<PostgresTable> {
   // passages cut. metadata: the columns of the source row that each passage
   // gives beside its text; none when absent (Airbyte metadata_fields).
   // keywords: the text search configuration of the keyword index, 'english'
-  // when absent, as PgvectorKeywordRetriever reads it. indexing: the index of
+  // when absent, as PostgresKeywordIndex reads it. indexing: the index of
   // the vectors, an HNSW index with pgvector's own build when absent (pgai
   // ai.indexing_hnsw), or none, so a search compares every vector (pgai
   // ai.indexing_none).

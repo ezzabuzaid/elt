@@ -5,12 +5,17 @@ import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 
 import { test } from '@zukhruf/parameterized-test';
-import { FusionRetriever } from '@zukhruf/retrieval';
+import { FusionRetriever, type Metadata } from '@zukhruf/retrieval';
 import {
+  ContainsAll,
+  ContainsAny,
+  ExactSearch,
   SqlServerEmbeddingRetriever,
+  SqlServerKeywordIndex,
   SqlServerKeywordRetriever,
-  type SqlServerMatching,
+  type SqlServerMatch,
   SqlServerPassageStore,
+  SqlServerPassageVectors,
   type SqlServerSession,
 } from '@zukhruf/retrieval/sqlserver';
 import { SqlServer } from '@zukhruf/testing/sqlserver';
@@ -216,17 +221,23 @@ function retrieval(
   return {
     store,
     meaning: new SqlServerEmbeddingRetriever({
-      store,
-      vectors: vectorizer.contract.vectors,
       model,
+      search: new ExactSearch(
+        new SqlServerPassageVectors({
+          store,
+          table: vectorizer.contract.vectors,
+        }),
+      ),
     }),
     words: (
-      matching: SqlServerMatching = { predicate: 'CONTAINS', operator: 'AND' },
+      Match: new (
+        index: SqlServerKeywordIndex,
+      ) => SqlServerMatch<Metadata> = ContainsAll,
     ) =>
       new SqlServerKeywordRetriever({
-        store,
-        index: vectorizer.contract.index,
-        matching,
+        matching: new Match(
+          new SqlServerKeywordIndex({ store, ...vectorizer.contract.index }),
+        ),
       }),
   };
 }
@@ -285,9 +296,7 @@ test(
         best: best?.passage,
         all: ids(await words().retrieve('git')).toSorted(),
         any: ids(
-          await words({ predicate: 'CONTAINS', operator: 'OR' }).retrieve(
-            'broken release',
-          ),
+          await words(ContainsAny).retrieve('broken release'),
         ).toSorted(),
         first: ids(fused)[0],
         fused: ids(fused).toSorted(),
@@ -466,11 +475,7 @@ test(
     await pipeline.run();
     const first = {
       state: await state(),
-      found: ids(
-        await words({ predicate: 'CONTAINS', operator: 'OR' }).retrieve(
-          'alpha bravo',
-        ),
-      ).toSorted(),
+      found: ids(await words(ContainsAny).retrieve('alpha bravo')).toSorted(),
     };
     rows = [task('a', 'alpha first'), task('b', 'zebra second')];
     await pipeline.run();

@@ -10,7 +10,7 @@
 2. Declare a `Vectorizer` with `into: destination` and `from` the table of a copy.
 3. Run the pipeline with the loading role's URL.
 4. Write a `PostgresSession` over a driver that connects with the reader's URL.
-5. Give `vectorizer.contract` to `PostgresPassageStore`, `PgvectorEmbeddingRetriever` and `PgvectorKeywordRetriever`, and search.
+5. Give `vectorizer.contract` to `PostgresPassageStore`, `PgvectorEmbeddingRetriever` and `PostgresKeywordIndex`, and search.
 
 ## The program
 
@@ -35,8 +35,10 @@ import type {
 } from '@ai-sdk/provider';
 import { FusionRetriever } from '@zukhruf/retrieval';
 import {
+  AllWords,
   PgvectorEmbeddingRetriever,
   PgvectorKeywordRetriever,
+  PostgresKeywordIndex,
   PostgresPassageStore,
   type PostgresSession,
 } from '@zukhruf/retrieval/postgres';
@@ -219,9 +221,12 @@ const search = new FusionRetriever({
     },
     words: {
       retriever: new PgvectorKeywordRetriever({
-        store,
-        index: first.vectorizer.contract.index,
-        matching: { strategy: 'all' },
+        matching: new AllWords(
+          new PostgresKeywordIndex({
+            store,
+            ...first.vectorizer.contract.index,
+          }),
+        ),
       }),
     },
   },
@@ -319,7 +324,7 @@ hnsw.iterative_scan = off: 2 passages
 ## Things to know
 
 - **Who may read `marts` stays a grant of the database.** Give it with default privileges before the first run, as step 1 does. Then the views that a refresh makes again keep the grant. The recipe [Read the warehouse as of a position as a reader role](../../../destinations/postgresql/docs/recipes/read-the-warehouse-as-of-a-position-as-a-reader-role.md) of elt-postgresql gives the same grants, and the grants of a reading as of a position.
-- **The keyword search finds only the passages that hold every word**, because the program gives `matching: { strategy: 'all' }` to `PgvectorKeywordRetriever`. With no `matching`, it is `{ strategy: 'frequency', dropTokensThreshold: 10 }`, which drops the most frequent word while fewer than 10 passages match. Postgres has no OR (README, "Search in Postgres").
+- **The keyword search finds only the passages that hold every word**, because the program gives `PgvectorKeywordRetriever` an `AllWords`. A `DropMostFrequent` drops the most frequent word while fewer than `dropTokensThreshold` passages match, 10 when absent. Postgres has no OR (README, "Search in Postgres").
 - **The retrievers send their SQL through the host's driver.** `PostgresSession` has one method, `query(text, parameters)`. This program writes it over postgres.js. The run-time parameters of the session, such as `enable_seqscan`, are the host's choice.
 - **The program forbids the full read and the sort only to show the index.** On 1000 rows the planner reads the 64 vectors of the new model in full and sorts them, with no index. On a table whose statistics say that the model passes most rows, the planner uses HNSW.
 - **`indexing: { vectors }` declares the index of the vectors.** When it is absent, the index is HNSW with `vector_cosine_ops`. `'none'` compares every vector. See [Search in Postgres](../../README.md#search-in-postgres).

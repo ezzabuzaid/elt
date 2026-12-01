@@ -11,12 +11,16 @@ import { test } from '@zukhruf/parameterized-test';
 import {
   ContextWindow,
   FusionRetriever,
+  type Metadata,
   type Retriever,
 } from '@zukhruf/retrieval';
 import {
+  AndMatch,
+  OrMatch,
   SqliteBM25Retriever,
   SqliteEmbeddingRetriever,
-  type SqliteMatching,
+  SqliteKeywordIndex,
+  type SqliteMatch,
   SqlitePassageStore,
 } from '@zukhruf/retrieval/sqlite';
 import { open } from '@zukhruf/sqlite-open';
@@ -184,11 +188,15 @@ function retrieval(path: string, vectorizer: Vectorizer, model: LetterModel) {
       vectors: vectorizer.contract.vectors,
       model,
     }),
-    keywords: (matching: SqliteMatching = { operator: 'AND' }) =>
+    keywords: (
+      Match: new (
+        index: SqliteKeywordIndex,
+      ) => SqliteMatch<Metadata> = AndMatch,
+    ) =>
       new SqliteBM25Retriever({
-        store,
-        index: vectorizer.contract.index,
-        matching,
+        matching: new Match(
+          new SqliteKeywordIndex({ store, table: vectorizer.contract.index }),
+        ),
       }),
     [Symbol.dispose]: () => database.close(),
   };
@@ -434,9 +442,7 @@ test('a keyword search finds the passages that hold every word, and with OR the 
     ['b:0'],
   );
   assert.deepEqual(
-    (
-      await search.keywords({ operator: 'OR' }).retrieve('history fence')
-    ).passages
+    (await search.keywords(OrMatch).retrieve('history fence')).passages
       .map(({ passage }) => passage.id)
       .toSorted(),
     ['b:0', 'c:0'],

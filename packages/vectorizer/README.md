@@ -29,8 +29,10 @@ import type {
 import { TemporaryFiles } from '@zukhruf/fs';
 import { ContextWindow, FusionRetriever } from '@zukhruf/retrieval';
 import {
+  AndMatch,
   SqliteBM25Retriever,
   SqliteEmbeddingRetriever,
+  SqliteKeywordIndex,
   SqlitePassageStore,
 } from '@zukhruf/retrieval/sqlite';
 import { open } from '@zukhruf/sqlite-open';
@@ -164,9 +166,9 @@ const meaning = new SqliteEmbeddingRetriever({
   model,
 });
 const words = new SqliteBM25Retriever({
-  store,
-  index: vectorizer.contract.index,
-  matching: { operator: 'AND' },
+  matching: new AndMatch(
+    new SqliteKeywordIndex({ store, table: vectorizer.contract.index }),
+  ),
 });
 const search = new FusionRetriever({
   retrievers: { meaning: { retriever: meaning }, words: { retriever: words } },
@@ -210,9 +212,9 @@ fix-git:2 software-engineering 0.0159
 - `chunking` gives the sizes of [`@eltjs/chunking`](../chunking/README.md): the tokenizer of the embedding model, `maxTokens` and `overlapTokens`.
 - `embedding` gives the options of [`@eltjs/embedding`](../embedding/README.md) without `key` and `fields`: the AI SDK embedding model, its `dimensions` and the `clock` of its calls.
 - `metadata` lists the columns of the source row that each passage gives beside its text. With no `metadata`, a passage has none.
-- `vectorizer.contract` gives the names that the store and the retrievers take: `{ passages, vectors, index }`.
+- `vectorizer.contract` gives the names that the store, the embedding retriever and the keyword index take: `{ passages, vectors, index }`.
 - The store's `metadata` reads the metadata of each passage from the other columns of its row. `(columns) => columns` keeps each metadata column, untyped; a zod schema's `parse` types them ([`@zukhruf/retrieval`](https://github.com/JanuaryLabs/zukhruf/tree/main/packages/retrieval#use-it)).
-- `matching: { operator: 'AND' }` finds only the passages that hold every word of the query. With no `matching`, it is `{ operator: 'OR', cutoffFrequency: 20_000 }`: the passages that hold any word, ranked by bm25 (zukhruf retrieval ADR 0018).
+- `AndMatch` finds only the passages that hold every word of the query. `OrMatch` finds the passages that hold any word, and `new CommonTermsMatch(index, { cutoffFrequency: 20_000 })` finds them while it leaves out the words that more than 20,000 passages hold; each ranks by bm25 (zukhruf retrieval ADRs 0018 and 0027).
 
 ## Search the text of stored files
 
@@ -229,7 +231,9 @@ import type {
 } from '@ai-sdk/provider';
 import { TemporaryFiles } from '@zukhruf/fs';
 import {
+  AndMatch,
   SqliteBM25Retriever,
+  SqliteKeywordIndex,
   SqlitePassageStore,
 } from '@zukhruf/retrieval/sqlite';
 import { open } from '@zukhruf/sqlite-open';
@@ -391,9 +395,9 @@ const store = new SqlitePassageStore({
   metadata: (columns) => columns,
 });
 const words = new SqliteBM25Retriever({
-  store,
-  index: vectorizer.contract.index,
-  matching: { operator: 'AND' },
+  matching: new AndMatch(
+    new SqliteKeywordIndex({ store, table: vectorizer.contract.index }),
+  ),
 });
 const { passages } = await words.retrieve('cold store');
 for (const { passage } of passages)
@@ -429,8 +433,10 @@ import type {
 } from '@ai-sdk/provider';
 import { ContextWindow, FusionRetriever } from '@zukhruf/retrieval';
 import {
+  AllWords,
   PgvectorEmbeddingRetriever,
   PgvectorKeywordRetriever,
+  PostgresKeywordIndex,
   PostgresPassageStore,
   type PostgresSession,
 } from '@zukhruf/retrieval/postgres';
@@ -579,9 +585,9 @@ try {
     model,
   });
   const words = new PgvectorKeywordRetriever({
-    store,
-    index: vectorizer.contract.index,
-    matching: { strategy: 'all' },
+    matching: new AllWords(
+      new PostgresKeywordIndex({ store, ...vectorizer.contract.index }),
+    ),
   });
   const search = new FusionRetriever({
     retrievers: {
@@ -627,8 +633,8 @@ fix-git:2 software-engineering 0.0159
 }
 ```
 
-- `vectorizer.contract` is `{ schema: 'marts', passages, vectors, index: { column, configuration } }`, the options of `PostgresPassageStore`, `PgvectorEmbeddingRetriever` and `PgvectorKeywordRetriever`. The retrievers send their SQL through a `PostgresSession`, which the host writes over its own driver.
-- `matching: { strategy: 'all' }` finds only the passages that hold every word of the query, ranked by `ts_rank_cd`. With no `matching`, it is `{ strategy: 'frequency', dropTokensThreshold: 10 }`: while fewer than 10 passages hold every word, the search drops the most frequent word and tries again. Postgres has no OR (zukhruf retrieval ADR 0018).
+- `vectorizer.contract` is `{ schema: 'marts', passages, vectors, index: { column, configuration } }`, the options of `PostgresPassageStore`, `PgvectorEmbeddingRetriever` and `PostgresKeywordIndex`. The retrievers send their SQL through a `PostgresSession`, which the host writes over its own driver.
+- `AllWords` finds only the passages that hold every word of the query, ranked by `ts_rank_cd`. `DropMostFrequent`, with `dropTokensThreshold` 10 when absent, drops the most frequent word and tries again while fewer than 10 passages hold every word. Postgres has no OR (zukhruf retrieval ADRs 0018 and 0027).
 - Every relation of the contract is a view in `marts`, so a reader with `SELECT` on the views of `marts` searches. The views read the raw tables in `_warehouse` with the rights of their owner, and the reader may not read `_warehouse` itself.
 - The keyword index is the table `_warehouse.raw_docs_keywords`: `id text COLLATE "C"` (its primary key), `source`, `seq`, `text`, and `keywords`, a `tsvector` that Postgres generates from the text with the text search configuration `keywords.configuration`, `'english'` when absent. A GIN index indexes `keywords`. The passages view gives `keywords`, and the retrievers leave it out of the metadata. A change of the configuration makes the table again at the next refresh. See [ADR 0002](./docs/adr/0002-the-keyword-index-is-a-member-that-keeps-a-keywords-table-and-its-full-text-index-in-step.md).
 - `indexing: { vectors }` declares the index of the vectors: `hnsw({ m?, efConstruction? })` of elt-postgresql, an HNSW index with `vector_cosine_ops`, when absent, or `'none'`, which compares every vector.
@@ -649,9 +655,13 @@ The program below does not define `LetterModel` and `tasks`, so it does not run 
 ```ts
 import { FusionRetriever } from '@zukhruf/retrieval';
 import {
+  ContainsAll,
+  ExactSearch,
   SqlServerEmbeddingRetriever,
+  SqlServerKeywordIndex,
   SqlServerKeywordRetriever,
   SqlServerPassageStore,
+  SqlServerPassageVectors,
 } from '@zukhruf/retrieval/sqlserver';
 import { countTokens } from 'gpt-tokenizer/encoding/cl100k_base';
 import mssql from 'mssql';
@@ -756,16 +766,20 @@ const search = new FusionRetriever({
   retrievers: {
     meaning: {
       retriever: new SqlServerEmbeddingRetriever({
-        store,
-        vectors: vectorizer.contract.vectors,
         model,
+        search: new ExactSearch(
+          new SqlServerPassageVectors({
+            store,
+            table: vectorizer.contract.vectors,
+          }),
+        ),
       }),
     },
     words: {
       retriever: new SqlServerKeywordRetriever({
-        store,
-        index: vectorizer.contract.index,
-        matching: { predicate: 'CONTAINS', operator: 'AND' },
+        matching: new ContainsAll(
+          new SqlServerKeywordIndex({ store, ...vectorizer.contract.index }),
+        ),
       }),
     },
   },
@@ -778,13 +792,13 @@ await pool.close();
 
 The full program of the recipe ran on SQL Server 2025 (RTM-CU11, Express Edition) in Docker on an amd64 engine, and the recipe gives its output. SQL Server 2025 runs only where Docker runs amd64 natively, and on the Mac of the build Docker emulates amd64, which Microsoft does not support (the tests skip there, #5469). `src/sqlserver.test.ts` makes the same calls with SQL Server 2025 and Full-Text Search, and CI runs it on amd64. This follows elt-sqlserver, whose recipe of a vector index ran on Azure SQL Database because the container could not run it.
 
-- `vectorizer.contract` is `{ schema: 'marts', passages, vectors, index: { table } }`, the options of `SqlServerPassageStore`, `SqlServerEmbeddingRetriever` and `SqlServerKeywordRetriever`.
-- `matching: { predicate: 'CONTAINS', operator: 'AND' }` finds only the passages that hold every word of the query, through `CONTAINSTABLE`. With no `matching`, it is `{ predicate: 'FREETEXT' }`: `FREETEXTTABLE` takes the text whole, adds the inflections of its words and ranks with BM25 (zukhruf retrieval ADR 0018).
+- `vectorizer.contract` is `{ schema: 'marts', passages, vectors, index: { table } }`, the options of `SqlServerPassageStore`, `SqlServerPassageVectors` (`table: vectors`) and `SqlServerKeywordIndex`.
+- `ContainsAll` finds only the passages that hold every word of the query, through `CONTAINSTABLE`, and `ContainsAny` the passages that hold any word. `FreeText` gives `FREETEXTTABLE`, which takes the text whole, adds the inflections of its words and ranks with BM25 (zukhruf retrieval ADRs 0018 and 0027).
 - Every relation of the contract is in `marts`, so a reader with `GRANT SELECT ON SCHEMA::marts` searches. The views read the raw tables in `_warehouse` through the ownership chain, and the reader may not read `_warehouse` itself.
 - The keyword index is the base table `marts.docs_keywords`: `id NVARCHAR(450) COLLATE Latin1_General_100_BIN2` (its primary key, the full-text key), `source`, `seq` and `text NVARCHAR(MAX)`. A full-text index on `text` has `STOPLIST = OFF`, `CHANGE_TRACKING AUTO` and the language of `keywords.language`, an LCID: 1033 (English) when absent. `CONTAINSTABLE` reads this table, not a view. See [ADR 0002](./docs/adr/0002-the-keyword-index-is-a-member-that-keeps-a-keywords-table-and-its-full-text-index-in-step.md).
 - A run ends only when the full-text index holds its passages: the keyword index is `current` only when SQL Server shows no population that runs and no change that waits. So a search after `run()` finds each passage.
 - Ids and sources compare in binary, so the sources `a` and `A` are two source rows and give the passages `a:0` and `A:0`, also in a database whose collation ignores case.
-- `indexing: { vectors: 'none' }` is the only declaration of the vectors index. A search compares every vector with `VECTOR_DISTANCE`. The DiskANN index of SQL Server 2025 waits for zukhruf #5475.
+- `indexing: { vectors: 'none' }` is the only declaration of the vectors index. `ExactSearch` compares every vector with `VECTOR_DISTANCE`. The DiskANN index of SQL Server 2025 waits for zukhruf #5475.
 - A server with no Full-Text Search makes the full-text catalog, which is only metadata, and refuses the full-text index with error 7609. The keyword index then drops the table that it made and fails with a `SqlServerSetupError`, of failure type `config`, so the run leaves no keywords table (`src/sqlserver.test.ts`, commit 0b726dd4, #5401). On Linux, install the package `mssql-server-fts`. Azure SQL Database has Full-Text Search.
 - A passage id has at most 450 characters, the most that a full-text key of SQL Server holds. A source row whose passage ids would be longer is a rule failure of its own: its row of `docs_chunks` is `failed`, with an error that names the length and the limit, and `derived_status` counts it in `failed`, as `failed_sources` of `docs_status` does. The other rows go on. Give the vectorizer a shorter source key.
 
