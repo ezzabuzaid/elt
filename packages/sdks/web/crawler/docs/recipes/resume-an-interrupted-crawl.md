@@ -148,7 +148,7 @@ second crawl {
 
 ## Why it works
 
-The memento and the URL records are plain data. The memento is small: the reader states and the starting origins of an unfinished crawl, and the starting pages. Each URL record holds what the last visit of the URL got, its place in the frontier, or both, as Nutch keeps a `CrawlDatum` for each URL ([ADR 0011](../adr/0011-a-snapshot-gives-the-url-records-that-changed.md)). A new `crawler.crawl(...)` with the memento and the records continues the same crawl. The second crawl does not hand back post 1 again.
+The memento and the URL records are plain data. The memento is small: the reader states and the starting origins of an unfinished crawl, the starting pages, and the scope, a SHA-256 of the include and expand patterns, so a crawl resumed under other patterns makes its listings due at once ([ADR 0012](../adr/0012-a-crawl-under-another-scope-makes-every-listing-due-at-once.md)). Each URL record holds what the last visit of the URL got, its place in the frontier, or both, as Nutch keeps a `CrawlDatum` for each URL ([ADR 0011](../adr/0011-a-snapshot-gives-the-url-records-that-changed.md)). A new `crawler.crawl(...)` with the memento and the records continues the same crawl. The second crawl does not hand back post 1 again.
 
 `written` counts the records of each save. The first save writes the feed and the five posts that it names, which wait in the frontier. Each later save writes one record: the page handed out before, now visited. The first save of the second crawl writes nothing, since nothing changed yet. A save does not write the records that it wrote before, so a save of a large website costs what changed, not the size of the website.
 
