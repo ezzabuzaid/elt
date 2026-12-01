@@ -33,7 +33,7 @@ One pass of the crawler from its starting URLs. A crawl that stops continues fro
 _Avoid_: Run, scan, job
 
 **Memento**:
-The small part of a crawl that a snapshot gives whole: the reader states and the starting origins of an unfinished crawl, and the starting pages that answered with a page.
+The small part of a crawl that a snapshot gives whole: the reader states and the starting origins of an unfinished crawl, the starting pages that answered with a page, and the scope that its URL records were read under.
 _Avoid_: State, checkpoint (the host's words)
 
 **URL record**:
@@ -115,6 +115,10 @@ _Avoid_: Scope, follow, crawl (a crawl is one pass)
 **One-step page**:
 A page that a list hands back on an origin that no starting URL names, when the host gives `expand` URL patterns. Readers find its links on every origin and the sitemaps of its origin. The crawler keeps only the pages and lists that match `expand`, and it expands none of them. A sitemap entry or a feed item is not a one-step page.
 _Avoid_: Seed, promoted URL, second start
+
+**Scope**:
+The include and expand patterns of a crawl together: which URLs that a listing names the crawl keeps, as Heritrix's crawl scope. A crawl under another scope than its memento records makes every listing due at once ([ADR 0012](./docs/adr/0012-a-crawl-under-another-scope-makes-every-listing-due-at-once.md)).
+_Avoid_: Include or expand alone, filter, definition
 
 **Expand patterns**:
 The URL patterns that select what a one-step page gives: its pages and lists, and the pages and lists of the sitemaps that it gives. `include` still selects the pages that the crawl hands back.

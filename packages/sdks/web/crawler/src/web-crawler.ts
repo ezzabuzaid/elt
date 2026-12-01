@@ -238,8 +238,37 @@ const mementoSchema = z.object({
   // crawls, with the origin that answered: LinkReader follows links there
   // also in a crawl that does not read the starting page.
   pages: z.record(z.string(), z.string()),
+  // The scope that the URL records were read under: a SHA-256 of the include
+  // and expand patterns. A memento written before the crawl kept its scope has
+  // none, and its scope counts as another (#3541).
+  scope: z.string().optional(),
 });
 export type CrawlMemento = z.infer<typeof mementoSchema>;
+
+// The scope of a crawl as one value: a URL that a listing names is kept or
+// dropped by the include and expand patterns, each pattern by its parts, in
+// any order.
+function scopeOf({ include, expand }: CrawlOptions): string {
+  const patterns = (list: readonly URLPattern[] | undefined) =>
+    list
+      ?.map((pattern) =>
+        JSON.stringify([
+          pattern.protocol,
+          pattern.username,
+          pattern.password,
+          pattern.hostname,
+          pattern.port,
+          pattern.pathname,
+          pattern.search,
+          pattern.hash,
+        ]),
+      )
+      .toSorted() ?? null;
+  return hash(
+    'sha256',
+    JSON.stringify({ include: patterns(include), expand: patterns(expand) }),
+  );
+}
 
 /**
  * What changed since the last snapshot: the memento, which is small, and the
@@ -363,10 +392,17 @@ export class WebCrawler {
     saved: SavedCrawl | null,
     options: CrawlOptions,
   ): Crawl {
-    const { crawl, pages } =
+    const memento =
       saved === null
-        ? { crawl: null, pages: {} }
+        ? { crawl: null, pages: {}, scope: undefined }
         : mementoSchema.parse(saved.memento);
+    const { crawl, pages } = memento;
+    const scope = scopeOf(options);
+    // The saved crawl read its URLs under another scope, such as an include
+    // that selects fewer pages: its listings dropped the URLs that this scope
+    // keeps, so every listing is due at once, as a stream whose definition
+    // changed is read again (#3541).
+    const rescoped = saved !== null && memento.scope !== scope;
     const records = [...(saved?.urls ?? [])].map(
       ([url, record]) => [url, crawlUrlSchema.parse(record)] as const,
     );
@@ -418,6 +454,8 @@ export class WebCrawler {
           starting,
           starts: startUrls.map(start),
           resumed: crawl !== null,
+          scope,
+          rescoped,
           known,
           // Only the current starting URLs' pages count.
           pages: new Map(
@@ -465,6 +503,7 @@ export class WebCrawler {
     const due = startUrls.flatMap((url) => {
       const visit = known.get(url);
       return visit === undefined ||
+        rescoped ||
         this.#revisit.due(
           { ...start(url), start: true, startingOrigin: true },
           { ...visit, lastModified: visit.entry.lastModified },
@@ -551,6 +590,8 @@ class CrawlRun implements Crawl {
   readonly #starts: readonly Entry[];
   // The crawl continues an unfinished crawl of a memento.
   readonly #resumed: boolean;
+  // The scope of this crawl, which its snapshots record.
+  readonly #scope: string;
   // Pending entries of a blocked origin, or of an origin that spent its
   // expansion budget, out of the lanes until a later crawl resumes them.
   readonly #held = new Map<string, Entry>();
@@ -582,6 +623,8 @@ class CrawlRun implements Crawl {
       starting,
       starts,
       resumed,
+      scope,
+      rescoped,
       known,
       pages,
       revisits,
@@ -593,6 +636,8 @@ class CrawlRun implements Crawl {
       readonly starting: readonly string[];
       readonly starts: readonly Entry[];
       readonly resumed: boolean;
+      readonly scope: string;
+      readonly rescoped: boolean;
       readonly known: Map<string, KnownUrl>;
       readonly pages: Map<string, string>;
       readonly revisits: Entry[];
@@ -611,7 +656,17 @@ class CrawlRun implements Crawl {
     this.#starting = starting;
     this.#starts = starts;
     this.#resumed = resumed;
+    this.#scope = scope;
     this.#pages = pages;
+    // Under another scope, every listing is due at once: its record says so,
+    // so a run that stops before it reads them all leaves the rest due. The
+    // URLs stay known, and the pages keep their own due times.
+    if (rescoped)
+      for (const [url, record] of known)
+        if (this.#listing(record.entry)) {
+          known.set(url, { ...record, due: at });
+          this.#dirty.add(url);
+        }
     // Pending entries were admitted when found, in this run or the last, and
     // keep their places; the counter goes on after the last.
     this.#order = pending.reduce(
@@ -651,6 +706,7 @@ class CrawlRun implements Crawl {
           ? null
           : { states: this.#states, origins: [...this.#starting] },
         pages: Object.fromEntries(this.#pages),
+        scope: this.#scope,
       }),
       urls: { put, remove },
     };
@@ -1379,6 +1435,19 @@ class CrawlRun implements Crawl {
     if (entry.redirect !== null) return entry.redirect.wanted.includes(true);
     return this.#readers.some((reader, index) =>
       reader.wants(this.#request(entry), structuredClone(this.#states[index])),
+    );
+  }
+
+  // A URL that readers read for the URLs it names: a document, such as a
+  // sitemap or a starting URL, a list, a page that a one-step expansion reads,
+  // or a page that a reader admits, such as LinkReader's pages of a starting
+  // origin.
+  #listing(entry: Entry) {
+    return (
+      entry.document ||
+      entry.list ||
+      entry.expand !== null ||
+      this.#wouldAdmit(entry)
     );
   }
 

@@ -20,6 +20,7 @@ import {
   OnceRevisit,
   Origins,
   type Outcome,
+  PaginationReader,
   type RevisitPolicy,
   type SavedCrawl,
   applySnapshot,
@@ -858,5 +859,258 @@ test('OnceRevisit never makes a page that loaded due again, and asks a failed or
       Date.parse('2026-11-01T00:00:00Z'),
     ),
     true,
+  );
+});
+
+test('under an include that selects more pages, a known page that LinkReader read for its links is requested at once and handed back, not deferred (#3541)', async (t) => {
+  t.mock.timers.enable({ apis: ['Date'], now: 0 });
+  const requests: string[] = [];
+  await using server = mockWeb(
+    http.get('https://site.test/*', ({ request }) => {
+      requests.push(pathOf(request.url));
+      return pathOf(request.url) === '/'
+        ? HttpResponse.html('<a href="/a/1">A</a><a href="/b/1">B</a>')
+        : HttpResponse.html('<p>Page</p>');
+    }),
+  );
+  const crawler = new Origins(got, null, new InstantClock(Date)).crawler(
+    got,
+    [new LinkReader({ maxDepth: 1, maxPages: 100 })],
+    new AdaptiveRevisit(),
+  );
+  const a = new URLPattern('https://site.test/a/*');
+
+  const first = await crawled(
+    crawler.crawl(['https://site.test/'], null, {
+      signal: t.signal,
+      include: [a],
+    }),
+  );
+  t.mock.timers.setTime(hour);
+  requests.length = 0;
+  const widened = await crawled(
+    crawler.crawl(['https://site.test/'], first.kept, {
+      signal: t.signal,
+      include: [a, new URLPattern('https://site.test/b/*')],
+    }),
+    first.kept,
+  );
+
+  assert.deepEqual(first.pages, [{ path: '/a/1', change: 'unknown' }]);
+  // LinkReader reads every page of the site for its links, so each one is a
+  // listing, which the new include makes due.
+  assert.deepEqual(requests.toSorted(), ['/', '/a/1', '/b/1']);
+  assert.deepEqual(widened.pages.map(({ path }) => path).toSorted(), [
+    '/a/1',
+    '/b/1',
+  ]);
+  assert.deepEqual(widened.deferred, []);
+});
+
+test('under expand patterns that keep more, the page on another website that a list hands back is read again at once, and the page it links that the new pattern keeps is handed back (#3541)', async (t) => {
+  t.mock.timers.enable({ apis: ['Date'], now: 0 });
+  await using server = mockWeb(
+    http.get('https://list.test/programs', () =>
+      HttpResponse.html(
+        '<main><a href="https://company.test/">Company</a></main>',
+      ),
+    ),
+    http.get('https://company.test/', () =>
+      HttpResponse.html(
+        '<nav><a href="/startups">Startups</a><a href="/credits">Credits</a></nav>',
+      ),
+    ),
+    http.get('https://company.test/*', () => HttpResponse.html('<p>Page</p>')),
+  );
+  const crawler = new Origins(got, null, new InstantClock(Date)).crawler(
+    got,
+    [
+      new PaginationReader({ strategy: 'all' }),
+      new ListingReader(),
+      new LinkReader({ maxDepth: 0, maxPages: 0 }),
+    ],
+    new AdaptiveRevisit(),
+  );
+  const startups = new URLPattern({ pathname: '*start*' });
+
+  const first = await crawled(
+    crawler.crawl(['https://list.test/programs'], null, {
+      signal: t.signal,
+      expand: [startups],
+    }),
+  );
+  t.mock.timers.setTime(hour);
+  const widened = await crawled(
+    crawler.crawl(['https://list.test/programs'], first.kept, {
+      signal: t.signal,
+      expand: [startups, new URLPattern({ pathname: '*credit*' })],
+    }),
+    first.kept,
+  );
+
+  assert.deepEqual(first.pages.map(({ path }) => path).toSorted(), [
+    '/',
+    '/startups',
+  ]);
+  assert.deepEqual(
+    widened.pages.map(({ path }) => path),
+    ['/', '/credits'],
+  );
+  assert.deepEqual(widened.deferred, ['/startups']);
+});
+
+test('a saved crawl whose memento records no scope, as one saved before the crawl kept its scope, reads its listings once, then as its revisit policy says (#3541)', async (t) => {
+  t.mock.timers.enable({ apis: ['Date'], now: 0 });
+  const requests: string[] = [];
+  await using server = mockWeb(
+    http.get('https://site.test/*', ({ request }) => {
+      requests.push(pathOf(request.url));
+      return pathOf(request.url) === '/sitemap.xml'
+        ? HttpResponse.xml(
+            '<urlset><url><loc>https://site.test/a</loc></url></urlset>',
+          )
+        : HttpResponse.html('<p>A</p>');
+    }),
+  );
+  const crawler = new Origins(got, null, new InstantClock(Date)).crawler(
+    got,
+    [new ListingReader()],
+    new AdaptiveRevisit(),
+  );
+  const options = { signal: t.signal };
+  const first = await crawled(
+    crawler.crawl(['https://site.test/sitemap.xml'], null, options),
+  );
+  // The memento as the crawler saved it before #3541: no scope.
+  const { crawl, pages } = first.kept.memento;
+  const saved = { memento: { crawl, pages }, urls: first.kept.urls };
+  t.mock.timers.setTime(hour);
+  requests.length = 0;
+  const unscoped = await crawled(
+    crawler.crawl(['https://site.test/sitemap.xml'], saved, options),
+    saved,
+  );
+  const unscopedRequests = requests.splice(0);
+  t.mock.timers.setTime(2 * hour);
+  const resumed = await crawled(
+    crawler.crawl(['https://site.test/sitemap.xml'], unscoped.kept, options),
+    unscoped.kept,
+  );
+
+  assert.deepEqual(unscopedRequests, ['/sitemap.xml']);
+  assert.deepEqual(unscoped.deferred, ['/a']);
+  assert.deepEqual(requests, []);
+  assert.deepEqual(resumed.deferred, ['/a']);
+});
+
+test('a run under a new include that stops early leaves the listings it did not read due, so the next run reads them, also one that no listing names any more (#3541)', async (t) => {
+  t.mock.timers.enable({ apis: ['Date'], now: 0 });
+  let sitemaps = ['/s1.xml', '/s2.xml'];
+  await using server = mockWeb(
+    http.get('https://site.test/*', ({ request }) => {
+      const path = pathOf(request.url);
+      if (path === '/sitemap.xml')
+        return HttpResponse.xml(
+          `<sitemapindex>${sitemaps.map((sitemap) => `<sitemap><loc>https://site.test${sitemap}</loc></sitemap>`).join('')}</sitemapindex>`,
+        );
+      if (path === '/s1.xml' || path === '/s2.xml')
+        return HttpResponse.xml(
+          `<urlset><url><loc>https://site.test/${path === '/s1.xml' ? 'a' : 'b'}/1</loc></url></urlset>`,
+        );
+      return HttpResponse.html('<p>Page</p>');
+    }),
+  );
+  const crawler = new Origins(got, null, new InstantClock(Date)).crawler(
+    got,
+    [new ListingReader()],
+    new AdaptiveRevisit(),
+  );
+  const a = new URLPattern('https://site.test/a/*');
+  const both = [a, new URLPattern('https://site.test/b/*')] as const;
+  const first = await crawled(
+    crawler.crawl(['https://site.test/sitemap.xml'], null, {
+      signal: t.signal,
+      include: [a],
+    }),
+  );
+  // The index names /s2.xml no more: only the crawl's record of it is left.
+  sitemaps = ['/s1.xml'];
+  t.mock.timers.setTime(hour);
+  const stopped = crawler.crawl(['https://site.test/sitemap.xml'], first.kept, {
+    signal: t.signal,
+    include: both,
+  });
+  // The host stops after the first entry, the index's progress.
+  for await (const entry of stopped) {
+    assert.ok('progress' in entry);
+    break;
+  }
+  const kept = applySnapshot(first.kept, stopped.snapshot());
+  t.mock.timers.setTime(2 * hour);
+
+  const next = await crawled(
+    crawler.crawl(['https://site.test/sitemap.xml'], kept, {
+      signal: t.signal,
+      include: both,
+    }),
+    kept,
+  );
+
+  assert.deepEqual(first.pages, [{ path: '/a/1', change: 'unknown' }]);
+  assert.deepEqual(next.pages, [{ path: '/b/1', change: 'unknown' }]);
+});
+
+test('under an include that selects more pages, a page of a JSON list that the crawl handed back is read again at once, and the next page that the new include selects is handed back (#3541)', async (t) => {
+  t.mock.timers.enable({ apis: ['Date'], now: 0 });
+  // Each page of the Store API holds its records and declares the next page.
+  const page = (next: number) =>
+    HttpResponse.json([], {
+      headers: {
+        link: `<https://shop.test/products?page=${next}>; rel="next"`,
+      },
+    });
+  const requests: string[] = [];
+  await using server = mockWeb(
+    http.get(
+      'https://shop.test/products',
+      ({ request }) => (
+        requests.push(new URL(request.url).search),
+        page(Number(new URL(request.url).searchParams.get('page') ?? 1) + 1)
+      ),
+    ),
+  );
+  const crawler = new Origins(got, null, new InstantClock(Date)).crawler(
+    got,
+    [new PaginationReader()],
+    new AdaptiveRevisit(),
+  );
+  const second = new URLPattern({ pathname: '/products', search: 'page=2' });
+  const first = await crawled(
+    crawler.crawl(['https://shop.test/products'], null, {
+      signal: t.signal,
+      include: [second],
+    }),
+  );
+  t.mock.timers.setTime(hour);
+  requests.length = 0;
+
+  const widened = await crawled(
+    crawler.crawl(['https://shop.test/products'], first.kept, {
+      signal: t.signal,
+      include: [
+        second,
+        new URLPattern({ pathname: '/products', search: 'page=3' }),
+      ],
+    }),
+    first.kept,
+  );
+
+  assert.equal(first.pages.length, 1);
+  // Page 2 is a list: under the new include it is read again, and the page
+  // 3 that it declares is handed back.
+  assert.deepEqual(requests, ['', '?page=2', '?page=3']);
+  assert.deepEqual(
+    widened.pages.map(({ change }) => change),
+    ['unmodified', 'unknown'],
   );
 });
