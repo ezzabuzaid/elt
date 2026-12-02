@@ -30,10 +30,12 @@ import {
   Pipeline,
 } from '@eltjs/elt';
 import {
+  type DiskAnn,
   SqlServerDestination,
   type SqlServerLogin,
   SqlServerSetupError,
   SqlServerSyncHistory,
+  diskAnn,
 } from '@eltjs/elt-sqlserver';
 
 import { type ChunkingOptions, Vectorizer } from './sqlserver.ts';
@@ -153,11 +155,13 @@ function tasksPipeline({
   rows,
   model = new LetterModel(),
   language,
+  vectors = 'none',
 }: {
   readonly login: SqlServerLogin;
   readonly rows: () => readonly Task[];
   readonly model?: LetterModel;
   readonly language?: number;
+  readonly vectors?: DiskAnn | 'none';
 }) {
   const source = new IterableSource({
     identity: 'tasks',
@@ -183,7 +187,7 @@ function tasksPipeline({
     embedding: { model, dimensions: 26, clock: globalThis },
     metadata: ['category'],
     ...(language === undefined ? {} : { keywords: { language } }),
-    indexing: { vectors: 'none' },
+    indexing: { vectors },
   });
   const pipeline = new Pipeline({
     clock: globalThis,
@@ -521,13 +525,13 @@ test(
       {
         found: ids(await words().retrieve('key')),
         keywords: await database.rows(
-          'SELECT [id] FROM marts.docs_keywords ORDER BY [id]',
+          'SELECT [id] FROM marts.docs_passages ORDER BY [id]',
         ),
         chunks: await database.rows(
           "SELECT CAST([failed] AS int) AS [failed] FROM marts.derived_status WHERE [dataset] = N'marts.docs_chunks'",
         ),
-        keywordIndex: await database.rows(
-          "SELECT [state] FROM marts.derived_status WHERE [dataset] = N'marts.docs_keywords'",
+        passagesState: await database.rows(
+          "SELECT [state] FROM marts.derived_status WHERE [dataset] = N'marts.docs_passages'",
         ),
         status: await database.rows(
           'SELECT [state], CAST([failed_sources] AS int) AS [failed_sources], CAST([failed_vectors] AS int) AS [failed_vectors], CAST([pending_files] AS int) AS [pending_files], CAST([failed_files] AS int) AS [failed_files] FROM marts.docs_status',
@@ -537,7 +541,7 @@ test(
         found: ['b:0'],
         keywords: [{ id: 'b:0' }],
         chunks: [{ failed: 1 }],
-        keywordIndex: [{ state: 'current' }],
+        passagesState: [{ state: 'current' }],
         status: [
           {
             state: 'current',
@@ -573,7 +577,7 @@ test(
     assert.deepEqual(
       {
         language: await database.rows(
-          "SELECT c.[language_id] AS [language] FROM sys.fulltext_index_columns AS c WHERE c.[object_id] = OBJECT_ID(N'marts.docs_keywords')",
+          "SELECT c.[language_id] AS [language] FROM sys.fulltext_index_columns AS c WHERE c.[object_id] = OBJECT_ID(N'marts.docs_passages')",
         ),
         found: ids(await words().retrieve('git')).toSorted(),
       },
@@ -583,7 +587,7 @@ test(
 );
 
 test(
-  'a server with no Full-Text Search fails the keyword index with a SqlServerSetupError of failure type config, and makes no keywords table',
+  'a server with no Full-Text Search fails the passages with a SqlServerSetupError of failure type config, and makes no passages table',
   { skip: emulation },
   async () => {
     await using database = await scratch(
@@ -603,17 +607,268 @@ test(
     assert.ok(error instanceof DerivedDatasetError, String(error));
     assert.equal(error.dataset, 'docs');
     assert.ok(error.cause instanceof DerivedDatasetError);
-    assert.equal(error.cause.dataset, 'docs_keywords');
+    assert.equal(error.cause.dataset, 'docs_passages');
     const cause = error.cause.cause;
     assert.ok(cause instanceof SqlServerSetupError, String(cause));
     assert.deepEqual(
       {
         failureType: destination.failureType(cause),
         table: await database.rows(
-          "SELECT OBJECT_ID(N'marts.docs_keywords') AS [table]",
+          "SELECT OBJECT_ID(N'marts.docs_passages') AS [table]",
         ),
       },
       { failureType: 'config', table: [{ table: null }] },
+    );
+  },
+);
+
+test(
+  'passages that share a text each have a vector under their own id in docs_passage_vectors, and the model embeds the text once',
+  { skip: emulation },
+  async () => {
+    await using database = await scratch(fullText);
+    const model = new LetterModel();
+    const { pipeline, vectorizer } = tasksPipeline({
+      login: database.login,
+      rows: () => [
+        task('a', 'same text'),
+        task('b', 'same text'),
+        task('c', 'other text'),
+      ],
+      model,
+    });
+
+    await pipeline.run();
+
+    const { meaning } = retrieval(database.pool, vectorizer, model);
+    assert.deepEqual(
+      {
+        embedded: model.embedded.toSorted(),
+        same: ids(await meaning.retrieve('same text', { topK: 3 })).toSorted(),
+        other: ids(await meaning.retrieve('other text', { topK: 1 })),
+        vectors: await database.rows(
+          'SELECT [id], [model] FROM marts.docs_passage_vectors ORDER BY [id]',
+        ),
+      },
+      {
+        embedded: ['other text', 'same text'],
+        same: ['a:0', 'b:0', 'c:0'],
+        other: ['c:0'],
+        vectors: ['a:0', 'b:0', 'c:0'].map((id) => ({
+          id,
+          model: 'test/letters (26 dimensions)',
+        })),
+      },
+    );
+  },
+);
+
+test(
+  'a row that the host stops giving leaves the passages, the keyword search, the embeddings and the passage vectors, and the vector of a row that shared its text stays',
+  { skip: emulation },
+  async () => {
+    await using database = await scratch(fullText);
+    const model = new LetterModel();
+    let rows = [task('a', 'same text'), task('b', 'same text')];
+    const { pipeline, vectorizer } = tasksPipeline({
+      login: database.login,
+      rows: () => rows,
+      model,
+    });
+    await pipeline.run();
+    rows = [task('b', 'same text')];
+
+    await pipeline.run();
+
+    const { meaning, words } = retrieval(database.pool, vectorizer, model);
+    const idsOf = async (relation: string) =>
+      (
+        await database.rows(`SELECT [id] FROM marts.${relation} ORDER BY [id]`)
+      ).map(({ id }) => id);
+    assert.deepEqual(
+      {
+        passages: await idsOf('docs_passages'),
+        embeddings: await idsOf('docs_embeddings'),
+        vectors: await idsOf('docs_passage_vectors'),
+        words: ids(await words().retrieve('same')),
+        meaning: ids(await meaning.retrieve('same text', { topK: 2 })),
+      },
+      {
+        passages: ['b:0'],
+        embeddings: ['b:0'],
+        vectors: ['b:0'],
+        words: ['b:0'],
+        meaning: ['b:0'],
+      },
+    );
+  },
+);
+
+test(
+  'a metadata value that the source changes, only in its case, reaches the passages while their text stays, under the case-insensitive collation of the database',
+  { skip: emulation },
+  async () => {
+    await using database = await scratch(fullText);
+    const model = new LetterModel();
+    let rows = [task('a', 'alpha words', '', 'ops')];
+    const { pipeline, vectorizer } = tasksPipeline({
+      login: database.login,
+      rows: () => rows,
+      model,
+    });
+    await pipeline.run();
+    rows = [task('a', 'alpha words', '', 'OPS')];
+
+    await pipeline.run();
+
+    const { store, words } = retrieval(database.pool, vectorizer, model);
+    assert.deepEqual(
+      {
+        stored: [...(await store.get(['a:0'])).values()].map(
+          ({ text, start, end, metadata }) => [
+            text,
+            start,
+            end,
+            metadata['category'],
+          ],
+        ),
+        found: (await words().retrieve('alpha')).passages.map(
+          ({ passage }) => passage.metadata['category'],
+        ),
+        embedded: model.embedded,
+      },
+      {
+        stored: [['alpha words', 0, 11, 'OPS']],
+        found: ['OPS'],
+        embedded: ['alpha words'],
+      },
+    );
+  },
+);
+
+test(
+  'another model embeds each passage again, and docs_passage_vectors gives each passage the vector and the identity of the new model',
+  { skip: emulation },
+  async () => {
+    await using database = await scratch(fullText);
+    const rows = () => [deploy, build, notes];
+    const before = new LetterModel();
+    await tasksPipeline({
+      login: database.login,
+      rows,
+      model: before,
+    }).pipeline.run();
+    const after = new LetterModel('letters-2');
+    // The new model gives a vector of its own to one text, so the search
+    // tells the vectors of the two models apart.
+    after.answers.set('Fix a broken build\nA package is missing', [
+      1,
+      ...Array.from({ length: 25 }, () => 0),
+    ]);
+    const next = tasksPipeline({ login: database.login, rows, model: after });
+
+    await next.pipeline.run();
+
+    const { meaning } = retrieval(database.pool, next.vectorizer, after);
+    const a = JSON.stringify([1, ...Array.from({ length: 25 }, () => 0)]);
+    assert.deepEqual(
+      {
+        models: await database.rows(
+          'SELECT [model], COUNT(*) AS [n] FROM marts.docs_passage_vectors GROUP BY [model]',
+        ),
+        // The stored vector of b:0 is the answer of the new model.
+        distance: await database.rows(
+          `SELECT CAST(VECTOR_DISTANCE('cosine', [vector], CAST(N'${a}' AS VECTOR(26))) AS DECIMAL(9, 6)) AS [d] FROM marts.docs_passage_vectors WHERE [id] = N'b:0'`,
+        ),
+        nearest: ids(await meaning.retrieve('a', { topK: 1 })),
+      },
+      {
+        models: [{ model: 'test/letters-2 (26 dimensions)', n: 3 }],
+        distance: [{ d: 0 }],
+        nearest: ['b:0'],
+      },
+    );
+  },
+);
+
+test(
+  'a passage whose text a later run changes gets the vector of its new text in docs_passage_vectors, under the same model',
+  { skip: emulation },
+  async () => {
+    await using database = await scratch(fullText);
+    const model = new LetterModel();
+    let rows = [task('a', 'alpha'), task('b', 'bravo')];
+    const { pipeline, vectorizer } = tasksPipeline({
+      login: database.login,
+      rows: () => rows,
+      model,
+    });
+    await pipeline.run();
+    rows = [task('a', 'zulu'), task('b', 'bravo')];
+
+    await pipeline.run();
+
+    const { meaning } = retrieval(database.pool, vectorizer, model);
+    assert.deepEqual(
+      {
+        zulu: (await meaning.retrieve('zulu', { topK: 1 })).passages.map(
+          ({ passage, score }) => [passage.id, score.toFixed(4)],
+        ),
+        vectors: await database.rows(
+          'SELECT [id], [model] FROM marts.docs_passage_vectors ORDER BY [id]',
+        ),
+      },
+      {
+        zulu: [['a:0', '1.0000']],
+        vectors: ['a:0', 'b:0'].map((id) => ({
+          id,
+          model: 'test/letters (26 dimensions)',
+        })),
+      },
+    );
+  },
+);
+
+test(
+  'a DiskANN index of the vectors fails the passage vectors on SQL Server 2025 with a SqlServerSetupError of failure type config that names indexing none, and the passages and the keyword search stay',
+  { skip: emulation },
+  async () => {
+    await using database = await scratch(fullText);
+    const model = new LetterModel();
+    const { pipeline, vectorizer, destination } = tasksPipeline({
+      login: database.login,
+      rows: () => [deploy, build, notes],
+      model,
+      vectors: diskAnn(),
+    });
+
+    const error = await pipeline.run().then(
+      () => assert.fail('SQL Server 2025 should refuse the DiskANN index'),
+      (failure: unknown) => failure,
+    );
+
+    assert.ok(error instanceof DerivedDatasetError, String(error));
+    assert.ok(error.cause instanceof DerivedDatasetError, String(error.cause));
+    const cause = error.cause.cause;
+    assert.ok(cause instanceof SqlServerSetupError, String(cause));
+    const { words } = retrieval(database.pool, vectorizer, model);
+    assert.deepEqual(
+      {
+        dataset: error.cause.dataset,
+        failureType: destination.failureType(cause),
+        message: /indexing \{ vectors: 'none' \}/.test(cause.message),
+        state: await database.rows(
+          "SELECT [state] FROM marts.derived_status WHERE [dataset] = N'marts.docs_passage_vectors'",
+        ),
+        words: ids(await words().retrieve('git')).toSorted(),
+      },
+      {
+        dataset: 'docs_passage_vectors',
+        failureType: 'config',
+        message: true,
+        state: [{ state: 'failed' }],
+        words: ['a:0', 'c:0'],
+      },
     );
   },
 );
@@ -740,7 +995,7 @@ test('the vectorizer takes the LCID of a language as the language of the keyword
   assert.equal(declare(1031).name, 'docs');
 });
 
-test('the declaration of the vectors index takes only none, so no vector index of SQL Server can be declared yet (elt #6866), and the language of the keyword index is an LCID', () => {
+test('the declaration of the vectors index takes a DiskANN index of elt-sqlserver or none, and the language of the keyword index is an LCID', () => {
   const destination = new SqlServerDestination({
     login: {
       server: 'localhost',
@@ -759,12 +1014,15 @@ test('the declaration of the vectors index takes only none, so no vector index o
     chunking: 'none',
     embedding: { model: new LetterModel(), dimensions: 26, clock: globalThis },
   } as const;
-  assert.equal(
-    new Vectorizer({ ...options, indexing: { vectors: 'none' } }).name,
-    'docs',
+  assert.deepEqual(
+    [
+      new Vectorizer({ ...options, indexing: { vectors: 'none' } }).name,
+      new Vectorizer({ ...options, indexing: { vectors: diskAnn() } }).name,
+    ],
+    ['docs', 'docs'],
   );
   type Options = ConstructorParameters<typeof Vectorizer>[0];
-  // @ts-expect-error a DiskANN index is not a value of the declaration.
+  // @ts-expect-error a DiskANN index is the build that diskAnn() gives.
   const diskann: Options['indexing'] = { vectors: 'diskann' };
   // @ts-expect-error the language is an LCID, not its name.
   const named: Options['keywords'] = { language: 'English' };

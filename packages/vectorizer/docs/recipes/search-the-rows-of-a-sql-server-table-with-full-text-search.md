@@ -241,7 +241,7 @@ try {
 }
 ```
 
-Output, from a run on SQL Server 2025 (RTM-CU11, Express Edition) in Docker on an amd64 engine, with `@zukhruf/retrieval` 0.8.228:
+Output, from a run on SQL Server 2025 (RTM-CU11, Express Edition) in Docker on an amd64 engine, with `@zukhruf/retrieval` 0.8.280:
 
 ```
 git-multibranch:0 system-administration 0.0328
@@ -250,7 +250,7 @@ fix-git:2 software-engineering 0.0159
 "Deploy two git branches\nSet up a git server where a push to main or dev deploys that branch to its own web folder."
 {
   state: 'current',
-  as_of: 2026-11-29T19:07:18.232Z,
+  as_of: 2026-12-02T02:02:06.253Z,
   pending_sources: '0',
   pending_vectors: '0',
   failed_sources: '0',
@@ -264,14 +264,14 @@ fix-git:2 software-engineering 0.0159
 
 - **The calls are those of SQLite and Postgres.** The SQLite and Postgres programs of the [README](../../README.md) search the same tasks with the same retrievers. One `Vectorizer` declaration writes one passage contract on each engine ([ADR 0001](../adr/0001-the-vectorizer-writes-the-passage-contract-of-zukhruf-retrieval-one-subpath-per-engine.md)).
 - **The keyword search finds only the passages that hold every word**, because the program gives `SqlServerKeywordRetriever` a `ContainsAll`. A `FreeText` gives `FREETEXTTABLE`, which takes the text whole, adds the inflections of its words and ranks with BM25 (README, "Search in SQL Server").
-- **The keyword search finds each passage right after `run()`.** A run ends only when the full-text index holds its passages: the keyword index is `current` only when SQL Server shows no population that runs and no change that waits (`TableFulltextPopulateStatus` and `TableFulltextPendingChanges` in `src/sqlserver/keyword-index.ts`).
+- **The keyword search finds each passage right after `run()`.** A run ends only when the full-text index holds its passages: the passages are `current` only when SQL Server shows no population that runs and no change that waits (`TableFulltextPopulateStatus` and `TableFulltextPendingChanges` in `src/sqlserver/passages.ts`).
 - **`ContextWindow` gives the whole text of the source row.** The passages of a source row tile its text, so the two passages of `git-multibranch` merge with no gap.
 - **The counts of `docs_status` are text.** mssql reads a `bigint` as a string, as postgres.js does.
 
 ## Things to know
 
 - **`vectorizer.contract` is `{ schema: 'marts', passages, vectors, index: { table } }`.** These are the options of `SqlServerPassageStore`, `SqlServerPassageVectors` (`table: vectors`) and `SqlServerKeywordIndex` (README, "Search in SQL Server").
-- **The keyword index is a base table in `marts`.** `marts.docs_keywords` has a full-text index on `text` with `STOPLIST = OFF`, `CHANGE_TRACKING AUTO` and the language of `keywords.language`, an LCID: 1033 (English) when absent. `CONTAINSTABLE` reads this table, not a view ([ADR 0002](../adr/0002-the-keyword-index-is-a-member-that-keeps-a-keywords-table-and-its-full-text-index-in-step.md)).
+- **The passages are a base table in `marts`.** `marts.docs_passages` has the id, source, seq, offsets and text of each passage and the metadata columns, and a full-text index on `text` with `STOPLIST = OFF`, `CHANGE_TRACKING AUTO` and the language of `keywords.language`, an LCID: 1033 (English) when absent. So `contract.index.table` is `contract.passages`, and `CONTAINSTABLE` reads this table, not a view ([ADR 0002](../adr/0002-the-keyword-index-is-a-member-that-keeps-a-keywords-table-and-its-full-text-index-in-step.md), [ADR 0003](../adr/0003-the-vectors-are-keyed-by-passage-id-and-the-embedding-reuses-a-stored-vector-of-the-same-text.md)).
 - **A reader needs only `SELECT` on `marts`.** With `GRANT SELECT ON SCHEMA::marts`, a reader searches by keywords and by vectors, and may not read the tables of `_warehouse` (`src/sqlserver.test.ts`).
-- **A search compares every vector.** `indexing: { vectors: 'none' }` is the only declaration of the vectors index, and `ExactSearch` uses `VECTOR_DISTANCE`. A DiskANN index waits for elt #6866: `ApproximateSearch` of @zukhruf/retrieval reads a DiskANN index of version 3 (Azure SQL Database, SQL database in Fabric, Azure SQL Managed Instance on the Always-up-to-date policy) on a base table keyed by passage id, and SQL Server 2025 refuses that index.
+- **A search compares every vector unless `indexing` declares `diskAnn()`.** `indexing: { vectors }` is `'none'` when absent, and `ExactSearch` uses `VECTOR_DISTANCE`. `indexing: { vectors: diskAnn() }`, with `diskAnn()` of elt-sqlserver, puts a DiskANN index with the cosine metric on the base table `marts.docs_passage_vectors`, which `ApproximateSearch` of `@zukhruf/retrieval` reads. Only Azure SQL Database, SQL database in Fabric and Azure SQL Managed Instance on the Always-up-to-date policy have that index. SQL Server 2025, the server of this recipe, refuses it (error 343, or 42217 with `PREVIEW_FEATURES` on), and the refresh of `docs_passage_vectors` fails with a `SqlServerSetupError` of failure type `config` (README, "Search in SQL Server").
 - **A passage id has at most 450 characters**, the most that a full-text key of SQL Server holds. A source row whose passage ids are longer is a rule failure of its own, and the other rows go on (README, "Search in SQL Server").

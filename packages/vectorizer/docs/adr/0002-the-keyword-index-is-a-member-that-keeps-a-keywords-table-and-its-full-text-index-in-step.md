@@ -1,5 +1,7 @@
 # The keyword index is a member that keeps a keywords table and its full-text index in step
 
+Amended on 2026-12-02 (#6866) for SQL Server: the keyword index is the passages table `marts.docs_passages`, which also has `start`, `end` and the metadata columns. The `MERGE` compares the JSON of each row in binary, and a metadata type of the source is part of the declaration ([ADR 0003](./0003-the-vectors-are-keyed-by-passage-id-and-the-embedding-reuses-a-stored-vector-of-the-same-text.md)).
+
 A keyword search of `@zukhruf/retrieval` reads a full-text index of the passages ([its ADR 0004](https://github.com/JanuaryLabs/zukhruf/blob/main/packages/retrieval/docs/adr/0004-a-keyword-retriever-queries-the-keyword-index-that-elt-writes.md)). On SQLite it joins the passages to an FTS5 table by `rowid`, and ranks with `bm25()`. No kind of derived dataset of elt makes a full-text index, so the vectorizer has a kind of its own, the keyword index.
 
 ## Decision
