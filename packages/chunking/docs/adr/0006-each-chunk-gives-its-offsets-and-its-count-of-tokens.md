@@ -2,6 +2,8 @@
 
 Status: accepted by Ezz (2026-11-19). This decision changes `@eltjs/elt` and each destination too.
 
+Superseded in part on 2026-12-02 (#6866) for `part_hash`. A chunk has no part hash since elt 90ea20af. The offsets stay place columns, and `tokens` stays a content column. A chunk that only moved keeps its text, so the embedding reuses the stored vector of that text by its input hash and rule identity ([ADR 0039 of elt](../../../elt/docs/adr/0039-a-stored-output-answers-every-key-of-its-input-hash-and-rule-identity.md)), not by a part hash.
+
 A reader that cites a chunk, or highlights it in its document, must know where the chunk is in the text. A host that checks its sizes must know how many tokens each chunk counts. `RuleColumn` of elt has two types, `text` and `blob` (`packages/elt/src/core/rule.ts`), so a rule cannot give a number.
 
 The leaders give the offsets of each chunk:

@@ -2,6 +2,8 @@
 
 Status: accepted by Ezz (2026-11-19). Design on paper for `@eltjs/chunking` (backlog #4737).
 
+Superseded in part on 2026-12-02 (#6866) for `part_hash`. A parts table has no part hash since elt 90ea20af. A view over `<name>_parts` gives each part its own id, such as `ref || ':' || seq`, and an embedding of a text that several parts share is reused by its input hash and rule identity ([ADR 0039](./0039-a-stored-output-answers-every-key-of-its-input-hash-and-rule-identity.md)). The rule of this ADR, that a dataset reads the parts of a computed dataset through a `View`, stays.
+
 The `from` of a computed dataset names the targets of copies and the `View`s before it in `derived`, never another computed dataset (`from: readonly (SQLiteTable | View)[]` in elt-sqlite, and `(PostgresTable | View)[]` in elt-postgresql). A view can read the view of a computed dataset that comes before it. The chunks of a text are the parts of a computed dataset (ADR 0026), and the `Embedding` rule must read them.
 
 Two forms can feed a computed dataset from another:

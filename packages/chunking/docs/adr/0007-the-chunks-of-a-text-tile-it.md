@@ -2,6 +2,8 @@
 
 Status: accepted by Ezz (2026-11-24, #5399): "Go with all four (Recommended)". This answer approved item 1 of four: "the passage contract requires that the passages of one source tile it: white space kept, overlap allowed, no gap (Haystack's splitter keeps white space for this reason)". The scope, one behaviour for each host and no option, is the decision of the main session of S9 (#5401), not his words. It comes from his rules (no flags) and from the leaders below.
 
+Amended on 2026-12-02 (#6866) for `part_hash`: a chunk has no part hash since elt 90ea20af. A chunk text that changed is embedded again one time, and a text that did not change keeps its vector by its input hash and rule identity ([ADR 0039 of elt](../../../elt/docs/adr/0039-a-stored-output-answers-every-key-of-its-input-hash-and-rule-identity.md)).
+
 The passage contract of `@zukhruf/retrieval` requires that the passages of a source tile it (ADR 0001 of retrieval, the amendment of 2026-11-24). `ContextWindow` merges the passages of a window by their offsets, in code points. When a passage starts after the end of the passages before it, the merge fails with `PassageGapError` (ADR 0008 of retrieval). The Vectorizer of elt (#5401) writes the chunks of `Chunking` as passages. Until this decision, a chunk had no white space at its start or its end ([ADR 0003](./0003-a-chunk-ends-at-the-largest-boundary-that-fits.md)), so the white space between two chunks was in no chunk. Each such place is a gap.
 
 The leaders do not agree (read on 2026-11-24):
