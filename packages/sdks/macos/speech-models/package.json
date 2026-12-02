@@ -15,8 +15,8 @@
     "@huggingface/gguf": "0.4.6"
   },
   "devDependencies": {
-    "@zukhruf/fs": "^0.8.302",
-    "@zukhruf/pool": "^0.8.302",
-    "@zukhruf/testing": "^0.8.302"
+    "@zukhruf/fs": "^0.8.313",
+    "@zukhruf/pool": "^0.8.313",
+    "@zukhruf/testing": "^0.8.313"
   }
 }
