@@ -18,6 +18,7 @@ import {
 } from '@eltjs/elt';
 
 import { PostgresDestination, PostgresSyncHistory } from './index.ts';
+import { warehouseDatabases } from './testing/warehouse-databases.ts';
 
 // The upstream of a test source, which the test fills before it reads: a
 // watch finds it changed at its first check and unchanged after.
@@ -27,9 +28,11 @@ class Filled extends Gauge<number> {
   }
 }
 
-const databases = new Postgres({
-  environment: process.env,
-});
+const databases = warehouseDatabases(
+  new Postgres({
+    environment: process.env,
+  }),
+);
 
 // An app's store whose every scan lists all its notes, as Apple's stores do.
 class Notes extends Source {

@@ -40,6 +40,7 @@ import {
   PostgresDestination,
   PostgresSyncHistory,
 } from './index.ts';
+import { warehouseDatabases } from './testing/warehouse-databases.ts';
 
 // The upstream of a test source, which the test fills before a watch and
 // writes again at each of the next checks, as many times as writes says: a
@@ -75,9 +76,11 @@ abstract class LiveSource<
   }
 }
 
-const databases = new Postgres({
-  environment: process.env,
-});
+const databases = warehouseDatabases(
+  new Postgres({
+    environment: process.env,
+  }),
+);
 
 // Emits whatever the test sets on `messages`, then an empty checkpoint.
 class Messages extends LiveSource {
@@ -1449,7 +1452,6 @@ test('a stored column that is NOT NULL where the stream allows null is relaxed i
   });
   // A table typed by hand, which no operation makes, stands in for one an
   // earlier stream shape left, when note could not be null.
-  await sql`CREATE SCHEMA _warehouse`;
   await sql`CREATE TABLE _warehouse.raw_items (id text, note text NOT NULL, loaded_at timestamptz NOT NULL, committed_in integer NOT NULL, _elt_row_hash text)`;
   await sql`INSERT INTO _warehouse.raw_items (id, note, loaded_at, committed_in) VALUES ('a', 'kept', now(), 0)`;
   const oid = async () =>
@@ -4390,7 +4392,6 @@ test('a reader view needs every column described and refuses a view it did not c
     postgres(database.connectionString, { max: 2, onnotice: () => {} }),
     (sql) => sql.end(),
   );
-  await sql`CREATE SCHEMA marts`;
 
   await using scratch = await new TemporaryFiles().directory('elt-reader-pg-');
 

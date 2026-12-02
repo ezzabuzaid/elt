@@ -33,6 +33,8 @@ import {
   SQLiteColumns,
   SQLiteDestination,
   SQLiteSyncHistory,
+  checkpointTables,
+  openDestination,
 } from '@eltjs/elt-sqlite';
 import { OfficeDocumentParser } from '@eltjs/parser-office/office-document-parser';
 import {
@@ -49,6 +51,16 @@ import {
   SharePointSource,
   restrictedSharePointStreams,
 } from './sharepoint-source.ts';
+
+// The destination, with the checkpoint tables in its file, as a host applies
+// them before the first load.
+function withCheckpointTables(
+  destination: SQLiteDestination,
+): SQLiteDestination {
+  using database = openDestination(destination.path);
+  checkpointTables.apply(database, { rows: 'keep' });
+  return destination;
+}
 
 // --- Graph: the sites of one tenant, stubbed below fetch with msw ----------
 
@@ -617,9 +629,11 @@ async function warehouse(
     files?: LocalFiles;
   } = {},
 ) {
-  const destination = new SQLiteDestination({
-    path: join(directory, 'warehouse.sqlite'),
-  });
+  const destination = withCheckpointTables(
+    new SQLiteDestination({
+      path: join(directory, 'warehouse.sqlite'),
+    }),
+  );
   const parser = new OfficeDocumentParser();
   const { streams } = await source.discover();
   const targets = new Map(
@@ -1610,7 +1624,7 @@ test('a pass over a large library holds one drive item at a time, so it loads in
   // dependencies resolve.
   const pass = `
     const { Connection, Copy, Pipeline } = await import('@eltjs/elt');
-    const { SQLiteDestination, SQLiteSyncHistory } = await import('@eltjs/elt-sqlite');
+    const { SQLiteDestination, SQLiteSyncHistory, checkpointTables, openDestination } = await import('@eltjs/elt-sqlite');
     const { SharePointClient } = await import('@eltjs/sdk-microsoft-sharepoint');
     const { Msw } = await import('@zukhruf/testing/msw');
     const { http } = await import('msw');
@@ -1638,6 +1652,7 @@ test('a pass over a large library holds one drive item at a time, so it loads in
     const client = new SharePointClient({ tenantId: tenant, clientId: 'client-id', clientSecret: 'client-secret', clock: globalThis });
     const source = new SharePointSource({ client, sites: ['${SALES}'] });
     const destination = new SQLiteDestination({ path: process.env.OUT + '/warehouse.sqlite' });
+    { using database = openDestination(destination.path); checkpointTables.apply(database, { rows: 'keep' }); }
     const { streams } = await source.discover();
     await new Pipeline({ clock: globalThis,
       history: new SQLiteSyncHistory(),

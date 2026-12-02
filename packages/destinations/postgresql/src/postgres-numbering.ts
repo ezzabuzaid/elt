@@ -1,10 +1,10 @@
+import type { PostgresSession } from '@zukhruf/schema-drift/postgres';
 import type postgres from 'postgres';
 
 import { type NumberedStore, type Numbering, numbering } from '@eltjs/elt';
 
-import { quote } from './identifier.ts';
+import { identifier, quote } from './identifier.ts';
 import { warehouse } from './postgres-schemas.ts';
-import { lockSchema } from './postgres-session.ts';
 
 // A session, or a transaction of one.
 type Queries = postgres.Sql | postgres.TransactionSql;
@@ -16,22 +16,21 @@ const loads = `${warehouse}."_elt_loads"`;
 const commits = `${warehouse}."_elt_commits"`;
 const numbers = `${warehouse}."_elt_commit_numbers"`;
 
-// How the database numbers its commits. The epoch names the numbering: it is
-// made with the tables, so a database made again starts a numbering of its
-// own. min_valid is the oldest commit that a reading can read as of: a
-// change of the type of a column that is not a widening expires each
-// position before its commit. A number is an integer, so the sequence fails
-// at its end rather than wrap to a number that names another commit.
-const tables = [
-  `CREATE SCHEMA IF NOT EXISTS ${warehouse}`,
-  `CREATE TABLE IF NOT EXISTS ${epochs} ("id" integer PRIMARY KEY CHECK ("id" = 1), "epoch" text NOT NULL, "min_valid" integer NOT NULL DEFAULT 0, "expired_by" text CHECK ("expired_by" IN ('retention', 'type', 'clear')))`,
-  `CREATE TABLE IF NOT EXISTS ${loads} ("id" bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY, "connector" text, "dataset" text, "opened_at" timestamptz NOT NULL, "closed_at" timestamptz, CHECK (("connector" IS NULL) <> ("dataset" IS NULL)))`,
-  `CREATE INDEX IF NOT EXISTS "_elt_loads_open" ON ${loads} ("connector", "dataset") WHERE "closed_at" IS NULL`,
-  `CREATE SEQUENCE IF NOT EXISTS ${numbers} AS integer`,
-  `CREATE TABLE IF NOT EXISTS ${commits} ("number" integer PRIMARY KEY, "load" bigint NOT NULL REFERENCES ${loads} ("id"), "committed_at" timestamptz NOT NULL)`,
-  `CREATE INDEX IF NOT EXISTS "_elt_commits_load" ON ${commits} ("load", "number")`,
-  `INSERT INTO ${epochs} ("id", "epoch") VALUES (1, gen_random_uuid()::text) ON CONFLICT DO NOTHING`,
-];
+// How the database numbers its commits, as statements of the warehouse
+// declaration. The epoch names the numbering: the first load of a database
+// writes its row, so a database made again starts a numbering of its own.
+// min_valid is the oldest commit that a reading can read as of: a change of
+// the type of a column that is not a widening expires each position before
+// its commit. A number is an integer, so the sequence fails at its end rather
+// than wrap to a number that names another commit.
+export const numberingStatements = [
+  `CREATE TABLE ${epochs} ("id" integer PRIMARY KEY CHECK ("id" = 1), "epoch" text NOT NULL, "min_valid" integer NOT NULL DEFAULT 0, "expired_by" text CHECK ("expired_by" IN ('retention', 'type', 'clear')))`,
+  `CREATE TABLE ${loads} ("id" bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY, "connector" text, "dataset" text, "opened_at" timestamptz NOT NULL, "closed_at" timestamptz, CHECK (("connector" IS NULL) <> ("dataset" IS NULL)))`,
+  `CREATE INDEX "_elt_loads_open" ON ${loads} ("connector", "dataset") WHERE "closed_at" IS NULL`,
+  `CREATE SEQUENCE ${numbers} AS integer`,
+  `CREATE TABLE ${commits} ("number" integer PRIMARY KEY, "load" bigint NOT NULL REFERENCES ${loads} ("id"), "committed_at" timestamptz NOT NULL)`,
+  `CREATE INDEX "_elt_commits_load" ON ${commits} ("load", "number")`,
+] as const;
 
 // A commit holds a transaction lock on its number from when it takes it
 // until it ends, in a key space of its own. Postgres releases the locks of a
@@ -47,21 +46,15 @@ const numberLock = `hashtext('elt:commit')`;
 // two steps, so no commit waits for another.
 const gate = `hashtextextended('elt:commit-gate', 0)`;
 
-// Makes the numbering if the database has none, under the lock of
-// _warehouse: Postgres refuses to make one schema in two sessions at once (ADR
-// 0003). One transaction makes all of it, so its epoch tells that it is
-// there, and the DDL runs only while it is not: CREATE INDEX IF NOT EXISTS
-// takes a share lock on its table even when the index exists, which would
-// wait for every commit in flight. A session that waited for the lock finds
-// the objects another one made, which IF NOT EXISTS skips.
-export async function installNumbering(sql: postgres.Sql): Promise<void> {
-  const [numbering] =
-    await sql`SELECT to_regclass(${epochs}) IS NOT NULL AS "made"`;
-  if (numbering?.made === true) return;
-  await sql.begin(async (transaction) => {
-    await lockSchema(transaction, warehouse);
-    for (const statement of tables) await transaction.unsafe(statement);
-  });
+// Gives the database its epoch, unless it has one: a declaration holds no
+// rows, so the first load writes it, as Delta Lake writes the id of a table
+// in the metaData of its first commit. Before it, the database has no
+// numbering, as readNumbering tells. Two first loads at once both try; the
+// key keeps one row.
+async function giveEpoch(sql: Queries): Promise<void> {
+  await sql`
+    INSERT INTO ${sql.unsafe(epochs)} ("id", "epoch")
+    VALUES (1, gen_random_uuid()::text) ON CONFLICT ("id") DO NOTHING`;
 }
 
 // How a Postgres database names itself in the reasons of its positions.
@@ -84,11 +77,24 @@ function owned(owner: LoadOwner): readonly ['connector' | 'dataset', string] {
 
 // Lets role read the positions and the readings of the database with its own
 // session, as a reader that did not load does: the numbering, and nothing
-// else of _warehouse. Its object names stay this module's own.
-export async function grantReading(sql: Queries, role: string): Promise<void> {
-  await sql.unsafe(`GRANT USAGE ON SCHEMA ${warehouse} TO ${quote(role)}`);
-  await sql.unsafe(
-    `GRANT SELECT ON ${epochs}, ${commits}, ${loads}, ${numbers} TO ${quote(role)}`,
+// else of _warehouse. Its object names stay this module's own. The roles are
+// the host's, so the host grants each one after it applies the warehouse
+// declaration, as it grants anything else of its own roles.
+export async function grantReading(
+  session: PostgresSession,
+  role: string,
+  options: { readonly signal?: AbortSignal } = {},
+): Promise<void> {
+  const grantee = quote(identifier(role, 'reader role'));
+  await session.query(
+    `GRANT USAGE ON SCHEMA ${warehouse} TO ${grantee}`,
+    [],
+    options,
+  );
+  await session.query(
+    `GRANT SELECT ON ${epochs}, ${commits}, ${loads}, ${numbers} TO ${grantee}`,
+    [],
+    options,
   );
 }
 
@@ -103,6 +109,7 @@ export async function openLoad(
 ): Promise<string> {
   const [column, name] = owned(owner);
   return sql.begin(async (transaction) => {
+    await giveEpoch(transaction);
     const [load] = await transaction<{ id: string }[]>`
       INSERT INTO ${transaction.unsafe(loads)} (${transaction(column)}, "opened_at")
       VALUES (${name}, ${openedAt}) RETURNING "id"`;
@@ -226,6 +233,7 @@ export async function commitOnce(
   at: Date,
   retention: Temporal.Duration,
 ): Promise<number> {
+  await giveEpoch(sql);
   const [load] = await sql<{ id: string }[]>`
     INSERT INTO ${sql.unsafe(loads)} ("connector", "opened_at")
     VALUES (${connector}, ${at}) RETURNING "id"`;

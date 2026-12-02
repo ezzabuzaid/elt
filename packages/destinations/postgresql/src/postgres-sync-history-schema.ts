@@ -1,4 +1,4 @@
-import { syncHistoryRelations } from '@eltjs/elt';
+import { readerCatalog, syncHistoryRelations } from '@eltjs/elt';
 
 import { derivedStatusTable } from './postgres-derived-status.ts';
 import { marts, warehouse } from './postgres-schemas.ts';
@@ -78,9 +78,28 @@ export const syncHistoryViews: readonly PostgresView[] = Object.values(
   query: `SELECT * FROM (${queries[relation.name]}) AS "history" WHERE (SELECT ${unversioned}())`,
 }));
 
-export const syncHistoryTables = [
-  `CREATE SCHEMA IF NOT EXISTS ${warehouse}`,
-  `CREATE TABLE IF NOT EXISTS ${attempts} (
+// Lists what readers of marts query, its views, from the comments every load
+// and publication writes there. A table that a person makes in marts is not
+// for readers, as in the catalog of elt-sqlite.
+export const catalog: PostgresView = {
+  ...readerCatalog,
+  query: `SELECT 'view' AS kind, c.relname::text AS name, NULL::text AS data_type,
+      obj_description(c.oid, 'pg_class') AS description
+    FROM pg_class c
+    WHERE c.relnamespace = '${marts}'::regnamespace AND c.relkind = 'v'
+    UNION ALL
+    SELECT 'column', c.relname || '.' || a.attname,
+      format_type(a.atttypid, a.atttypmod), col_description(c.oid, a.attnum)
+    FROM pg_class c
+    JOIN pg_attribute a ON a.attrelid = c.oid AND a.attnum > 0 AND NOT a.attisdropped
+    WHERE c.relnamespace = '${marts}'::regnamespace AND c.relkind = 'v'
+    ORDER BY 2`,
+};
+
+// The tables and the function of the history in _warehouse, as statements of
+// the warehouse declaration.
+export const syncHistoryStatements = [
+  `CREATE TABLE ${attempts} (
     id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
     connector text NOT NULL CHECK (btrim(connector) <> ''), source text NOT NULL,
     started_at timestamptz NOT NULL,
@@ -91,15 +110,15 @@ export const syncHistoryTables = [
     CHECK ((status = 'running') = (completed_at IS NULL)),
     CHECK ((status IN ('partial', 'failed')) = (failure_type IS NOT NULL))
   )`,
-  `CREATE OR REPLACE FUNCTION ${unversioned}() RETURNS boolean LANGUAGE plpgsql STABLE AS $$
+  `CREATE FUNCTION ${unversioned}() RETURNS boolean LANGUAGE plpgsql STABLE AS $$
   BEGIN
     IF coalesce(current_setting('elt.position', true), '') <> '' THEN
       RAISE EXCEPTION 'The sync history cannot be read as of a position: it keeps no row versions';
     END IF;
     RETURN true;
   END $$`,
-  `CREATE INDEX IF NOT EXISTS sync_attempts_connector ON ${attempts} (connector, id DESC)`,
-  `CREATE TABLE IF NOT EXISTS ${coverage} (
+  `CREATE INDEX sync_attempts_connector ON ${attempts} (connector, id DESC)`,
+  `CREATE TABLE ${coverage} (
     attempt_id bigint NOT NULL REFERENCES ${attempts}(id),
     stream text NOT NULL, target_table text NOT NULL,
     sync_mode text NOT NULL, destination_sync_mode text NOT NULL,
@@ -110,7 +129,7 @@ export const syncHistoryTables = [
     PRIMARY KEY (attempt_id, stream)
   )`,
   // Each stream's latest check by a watch that found it unchanged.
-  `CREATE TABLE IF NOT EXISTS ${checks} (
+  `CREATE TABLE ${checks} (
     connector text NOT NULL, stream text NOT NULL, checked_at timestamptz NOT NULL,
     PRIMARY KEY (connector, stream)
   )`,

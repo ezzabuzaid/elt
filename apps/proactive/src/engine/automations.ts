@@ -9,12 +9,13 @@ import {
 } from '@zukhruf/checkpoint';
 import {
   PostgresCheckpointStore,
-  type PostgresSession,
   type PostgresWrite,
 } from '@zukhruf/checkpoint/postgres';
+import { PostgresDeclaration } from '@zukhruf/schema-drift/postgres';
 import type postgres from 'postgres';
 
 import { Eca, type Rule, type Warehouse } from '@eltjs/eca';
+import { postgresSession } from '@eltjs/elt-postgresql';
 
 import type { Automation } from './automation.ts';
 
@@ -39,6 +40,16 @@ const cursorFormat: Format<string> = {
   },
 };
 
+// The schema proactive with the checkpoint tables of the cursors. The host
+// applies it before a run, with rows: 'keep', since a cursor is progress.
+export const cursors = new PostgresDeclaration(
+  [
+    'CREATE SCHEMA proactive',
+    ...PostgresCheckpointStore.declaration('proactive').statements,
+  ],
+  { ledgerSchema: 'proactive' },
+);
+
 // Runs the automations over one warehouse. Each automation is an eca
 // condition, and its rule gives each match with the automation's act bound
 // to it, so a match is a command the loop runs, and eca stays unaware of
@@ -57,7 +68,8 @@ export class Automations {
     osascript = '/usr/bin/osascript',
   }: {
     warehouse: Warehouse<postgres.Sql>;
-    // A session that may create the schema proactive and write in it.
+    // A session that may write in the schema proactive, where the host
+    // applied cursors.
     cursors: postgres.Sql;
     osascript?: string;
   }) {
@@ -91,11 +103,10 @@ export class Automations {
   // automation from this one; this run then stops at its next commit.
   // Resolves to the number of failures.
   async run(signal: AbortSignal): Promise<number> {
-    await this.#cursors`CREATE SCHEMA IF NOT EXISTS proactive`;
     const group = new ConsumerGroup(
       'proactive',
       await PostgresCheckpointStore.open({
-        session: sessionOf(this.#cursors),
+        session: postgresSession(this.#cursors),
         schema: 'proactive',
         signal,
       }),
@@ -170,76 +181,4 @@ async function committed(
     if (error instanceof CheckpointFencedError) return false;
     throw error;
   }
-}
-
-// The session of the checkpoint store over postgres.js.
-function sessionOf(sql: postgres.Sql): PostgresSession {
-  return {
-    query: (text, parameters, options) =>
-      queried(sql, text, parameters, options?.signal),
-    transaction: async (work) => {
-      await sql.begin(async (transaction) => {
-        const inner: PostgresSession = {
-          query: (text, parameters, options) =>
-            queried(transaction, text, parameters, options?.signal),
-          transaction: (nested) => nested(inner),
-        };
-        await work(inner);
-      });
-    },
-  };
-}
-
-async function queried(
-  sql: postgres.Sql | postgres.TransactionSql,
-  text: string,
-  parameters: readonly unknown[],
-  signal: AbortSignal | undefined,
-): Promise<readonly Record<string, unknown>[]> {
-  const pending = sql.unsafe(
-    text,
-    parameters.map((value) => parameter(sql, value)),
-  );
-  const cancel = () => pending.cancel();
-  signal?.addEventListener('abort', cancel, { once: true });
-  try {
-    return await pending;
-  } finally {
-    signal?.removeEventListener('abort', cancel);
-  }
-}
-
-// The store sends text, numbers, bigints, booleans, null, bytes (the SHA-256
-// that keys each row, a bytea) and arrays of text, numbers or bytes, for its
-// ANY and unnest. The types of postgres.js leave bigint out, so a bigint goes
-// as a typed int8 (oid 20), the type postgres.js gives one at run time.
-function parameter(
-  sql: postgres.Sql | postgres.TransactionSql,
-  value: unknown,
-): postgres.ParameterOrJSON<never> {
-  if (typeof value === 'bigint') return sql.typed(value, 20);
-  if (Array.isArray(value)) {
-    const items: (string | number | Uint8Array)[] = [];
-    for (const item of value)
-      if (
-        typeof item === 'string' ||
-        typeof item === 'number' ||
-        item instanceof Uint8Array
-      )
-        items.push(item);
-      else
-        throw new TypeError(
-          `The checkpoint store sent an array of ${typeof item}`,
-        );
-    return sql.array(items);
-  }
-  if (
-    value === null ||
-    typeof value === 'string' ||
-    typeof value === 'number' ||
-    typeof value === 'boolean' ||
-    value instanceof Uint8Array
-  )
-    return value;
-  throw new TypeError(`The checkpoint store sent a ${typeof value} parameter`);
 }

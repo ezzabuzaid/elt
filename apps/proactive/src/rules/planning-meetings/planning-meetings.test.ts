@@ -28,10 +28,13 @@ import {
 
 import type { Automation } from '../../engine/automation.ts';
 import { CodexStandIn } from '../../testing/codex-stand-in.ts';
+import { warehouseDatabases } from '../../testing/warehouse-databases.ts';
 import { MeetingBriefWriter } from './meeting-brief-writer.ts';
 import { type MeetingBrief, PlanningMeetings } from './planning-meetings.ts';
 
-const postgresql = new Postgres({ environment: process.env });
+const server = new Postgres({ environment: process.env });
+// Databases where the warehouse is applied, for the tests that load.
+const postgresql = warehouseDatabases(server);
 
 const key: FieldSchema = { type: 'string' };
 const text: FieldSchema = { type: ['string', 'null'] };
@@ -628,7 +631,8 @@ test('brief generation replaces one file atomically and preserves it on failure'
 });
 
 test('a new planning match writes its brief, with how fresh each source is now, and tells the user where it is', async () => {
-  await using database = await postgresql.database();
+  // No load: the test stands marts.sync_status in by hand.
+  await using database = await server.database();
   await using clients = new AsyncDisposableStack();
   const sql = clients.adopt(
     postgres(database.connectionString, { max: 1, onnotice: () => {} }),

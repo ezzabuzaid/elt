@@ -23,6 +23,7 @@ import {
   SQLiteSyncHistory,
   type SQLiteTable,
 } from './index.ts';
+import { withCheckpointTables } from './testing/checkpoint-tables.ts';
 import { storedRows } from './testing/stored-rows.ts';
 
 // The upstream of a test source, which the test fills before it reads.
@@ -113,9 +114,11 @@ const incremental = (destination: SQLiteDestination) =>
 // A file, which keeps the checkpoints, and a pass of one copy that reads the messages
 // a test scripts for it.
 function notesFile(directory: string) {
-  const destination = new SQLiteDestination({
-    path: join(directory, 'data.sqlite'),
-  });
+  const destination = withCheckpointTables(
+    new SQLiteDestination({
+      path: join(directory, 'data.sqlite'),
+    }),
+  );
   const pipelineOf = (
     messages: readonly SourceMessage[],
     copy: Copy<SQLiteTable> = incremental(destination),

@@ -16,8 +16,11 @@ import {
 } from '@eltjs/elt';
 
 import { PostgresDestination, PostgresSyncHistory } from './index.ts';
+import { warehouseDatabases } from './testing/warehouse-databases.ts';
 
-const databases = new Postgres({ environment: process.env });
+const databases = warehouseDatabases(
+  new Postgres({ environment: process.env }),
+);
 
 // Lets every source of a test go on only once all of them are extracting, so
 // their streams end, and their first commits start, together.
@@ -84,7 +87,7 @@ class Rows extends Source {
   }
 }
 
-test('connections whose first loads make the shared _warehouse and marts at the same moment all commit', async () => {
+test('connections whose first loads into the shared _warehouse and marts run at the same moment all commit', async () => {
   await using database = await databases.database();
   await using clients = new AsyncDisposableStack();
   const sql = clients.adopt(

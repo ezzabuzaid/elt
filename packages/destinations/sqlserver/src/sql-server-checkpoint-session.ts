@@ -5,6 +5,8 @@ import type {
   SqlServerConnection,
 } from '@eltjs/sdk-microsoft-sql-server';
 
+import { transaction } from './sql-server-connection.ts';
+
 // The session of the checkpoint store of @zukhruf/checkpoint on one
 // connection of the destination. transaction runs the store's transaction on
 // that connection, as a load commits, so the work inside it, a stage's merge
@@ -24,7 +26,17 @@ export function checkpointSession(
   };
 }
 
-// The store sends text, numbers, bytes and null.
+// The session of @zukhruf/checkpoint and @zukhruf/schema-drift (one shape) on
+// a connection that the host holds, each transaction its own on that
+// connection, such as a host's session to apply checkpointTables, or the
+// checkpoint store of checkpoints().
+export function sqlServerSession(
+  connection: SqlServerConnection,
+): SqlServerSession {
+  return checkpointSession(connection, (work) => transaction(connection, work));
+}
+
+// The store and the declaration send text, numbers, bytes and null.
 function queryParameters(
   parameters: Readonly<Record<string, unknown>>,
 ): Record<string, QueryParameter> {
@@ -37,9 +49,7 @@ function queryParameters(
         Buffer.isBuffer(value)
       )
         return [name, value];
-      throw new TypeError(
-        `The checkpoint store sent a ${typeof value} parameter`,
-      );
+      throw new TypeError(`The session was sent a ${typeof value} parameter`);
     }),
   );
 }

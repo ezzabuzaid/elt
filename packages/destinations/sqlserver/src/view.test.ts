@@ -26,6 +26,8 @@ import {
   SqlServerSyncHistory,
   type SqlServerTable,
   View,
+  checkpointTables,
+  sqlServerSession,
 } from './index.ts';
 
 const sqlServer = new SqlServer({
@@ -50,6 +52,11 @@ async function scratch() {
   await admin.query(
     `ALTER DATABASE [${database.database}] SET ALLOW_SNAPSHOT_ISOLATION ON; ALTER DATABASE [${database.database}] SET READ_COMMITTED_SNAPSHOT ON WITH ROLLBACK IMMEDIATE`,
   );
+  // The checkpoint tables, which a host applies before the first load.
+  {
+    await using host = await new SqlServerDatabase(login).connect(globalThis);
+    await checkpointTables.apply(sqlServerSession(host), { rows: 'keep' });
+  }
   return {
     login,
     admin,

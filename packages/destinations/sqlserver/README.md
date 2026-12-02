@@ -27,7 +27,7 @@ The words in these documents have one meaning each. See the glossary in [CONTEXT
 - `reading(position?)`: a session of its own that reads the database as of a position (see "Commit numbers and positions" below), and `readPassStatus(login)`.
 - `View`, and its rows of `derived_status` (see "Declare a view" and "Derived status" below).
 - `ComputedDataset` of a `Rule` or a `TableRule`, with `text`, `blob`, `integer` and `vector(n)` rule columns, the parts table of a `TableRule`, declared indexes, and its rows of `derived_status` (see "Declare a computed dataset" below).
-- A failure of the setup of the database is a `SqlServerSetupError`. Its [failure type](../../elt/README.md#failure-types) is `config`. A login without a permission that a statement of the destination or of its checkpoints needs is also `config`: a `SqlServerPermissionError` of sdk-microsoft-sql-server, and the SQL Server errors 229 and 230 (a permission on an object or a column) and 262 (a permission in the database, such as `CREATE TABLE`). A login that the server refuses (`SqlServerLoginError`: wrong credentials, a disabled login, a database that it may not open) is `config` too, as a wrong password is in elt-postgresql. Each other error, for example a server that cannot be reached, is `system`.
+- A failure of the setup of the database is a `SqlServerSetupError`. Its [failure type](../../elt/README.md#failure-types) is `config`. A login without a permission that a statement of the destination or of its checkpoints needs is also `config`: a `SqlServerPermissionError` of sdk-microsoft-sql-server, and the SQL Server errors 229 and 230 (a permission on an object or a column) and 262 (a permission in the database, such as `CREATE TABLE`). A login that the server refuses (`SqlServerLoginError`: wrong credentials, a disabled login, a database that it may not open) is `config` too, as a wrong password is in elt-postgresql, and so is a `SchemaDriftError` of checkpoint tables that the host did not apply (see [Checkpoints](#checkpoints)). Each other error, for example a server that cannot be reached, is `system`.
 
 ## Load a stream into SQL Server
 
@@ -383,6 +383,19 @@ The destination keeps the [checkpoints](../../elt/README.md#checkpoints) of its 
 - No lease keeps a copy. A second run of a copy claims its checkpoint, and the older run's next commit throws `CheckpointFencedError` and writes nothing.
 - `pipeline.reset` and `pipeline.clear` open the store on a connection of their own.
 - `_warehouse._elt_checkpoints`, `_warehouse._elt_checkpoint_entries` and the lease rows of an earlier version are not read.
+- The host applies the two tables before the first load. `checkpointTables` is their declaration of `@zukhruf/schema-drift/sqlserver`, with the schema `_warehouse` and the ledger in it. A load and `checkpoints()` only check the tables, and throw `SchemaDriftError` when one is missing or stale:
+
+```ts
+import { checkpointTables, sqlServerSession } from '@eltjs/elt-sqlserver';
+import { SqlServerDatabase } from '@eltjs/sdk-microsoft-sql-server';
+
+{
+  await using connection = await new SqlServerDatabase(login).connect(
+    globalThis,
+  );
+  await checkpointTables.apply(sqlServerSession(connection), { rows: 'keep' });
+}
+```
 
 ## Reader views
 
@@ -460,6 +473,7 @@ As in [elt-postgresql](../postgresql/README.md#derived-status), from elt ADR 002
 | `SqlServerSetupError`, with the failure type `config`                             | No row versioning for readers, an engine older than SQL Server 2025                                                                                         | Run the `ALTER DATABASE` of the message, or use SQL Server 2025 |
 | `SqlServerLoginError` of sdk-microsoft-sql-server, with the failure type `config` | A login that the server refuses: wrong credentials, a disabled login, a database that it may not open                                                       | Fix the login                                                   |
 | An error 229, 230 or 262 of SQL Server, with the failure type `config`            | A login that may not do what a statement needs, such as `CREATE TABLE` for the checkpoints                                                                  | Grant the login the permission that the message names           |
+| `SchemaDriftError` of `@zukhruf/schema-drift`, with the failure type `config`     | The host did not apply `checkpointTables`, or applied the declaration of an older version: its `objects` name each missing or stale table                   | Apply `checkpointTables` (see [Checkpoints](#checkpoints))      |
 
 ## The same concepts in other systems
 
@@ -552,5 +566,5 @@ Each decision above that depends on the behavior of the server has a probe, whos
 - [ADR 0015](./docs/adr/0015-the-file-storage-compares-the-names-of-its-files-by-their-bytes.md): the file storage compares the names of its files by their bytes.
 - [ADR 0016](./docs/adr/0016-a-session-that-runs-nothing-for-a-minute-runs-select-1.md): a session that runs nothing for a minute runs `SELECT 1`.
 - [ADR 0017](./docs/adr/0017-a-start-writes-no-description-that-sql-server-already-holds.md): a start writes no description that SQL Server already holds.
-- [ADR 0018](./docs/adr/0018-the-checkpoints-are-kept-on-the-connection-of-the-load.md): the checkpoints are kept on the connection of the load.
+- [ADR 0018](./docs/adr/0018-the-checkpoints-are-kept-on-the-connection-of-the-load.md): the checkpoints are kept on the connection of the load (superseded in part: the host applies `checkpointTables`, #2625).
 - [ADR 0019](./docs/adr/0019-a-vector-index-is-kept-on-a-base-table-in-marts-by-its-owner.md): a vector index is kept on a base table in `marts` by its owner.

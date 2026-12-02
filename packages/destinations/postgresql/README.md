@@ -17,13 +17,21 @@ npm install @eltjs/elt @eltjs/elt-postgresql
 The smallest program loads the rows that the host holds into a Postgres database, through an `IterableSource` of elt:
 
 ```ts
+import postgres from 'postgres';
+
 import { Connection, Copy, IterableSource, Pipeline } from '@eltjs/elt';
 import {
   PostgresDestination,
   PostgresSyncHistory,
+  postgresSession,
+  warehouse,
 } from '@eltjs/elt-postgresql';
 
 const url = 'postgres://warehouse:warehouse@127.0.0.1:55432/warehouse';
+// The host applies the warehouse declaration before the first pass.
+const sql = postgres(url, { max: 1 });
+await warehouse.apply(postgresSession(sql), { rows: 'keep' });
+await sql.end();
 const source = new IterableSource({
   identity: 'tasks',
   streams: {
@@ -101,7 +109,7 @@ await new Pipeline({
 }).run();
 ```
 
-- `PostgresDestination({ url })` loads into the database of the URL. Each relation that readers query is a view in `marts`, and each table of elt is in `_warehouse`. The first load makes the two schemas. See [ADR 0010](./docs/adr/0010-readers-look-in-marts-and-elt-keeps-its-tables-in-warehouse.md).
+- `PostgresDestination({ url })` loads into the database of the URL. Each relation that readers query is a view in `marts`, and each table of elt is in `_warehouse`. See [Apply the warehouse](#apply-the-warehouse) for the objects that the host makes before the first load, and [ADR 0010](./docs/adr/0010-readers-look-in-marts-and-elt-keeps-its-tables-in-warehouse.md).
 - `warehouse.table('notes')` names the [reader view](#reader-views) `marts.notes`, the reader name. The destination keeps the rows of the target in the raw table `_warehouse.raw_notes`. The reader name and the raw table name follow the [naming rule](../../elt/README.md#names). See [ADR 0028 of elt](../../elt/docs/adr/0028-a-host-names-each-relation-that-readers-query-once.md).
 - `warehouse.table(name)` refuses a reader name that the sync history publishes in `marts`: `catalog`, `sync_attempts`, `extraction_coverage`, `sync_status`, `stream_status` and `derived_status`.
 - The URL holds credentials, so `location()`, which checkpoints keep, names only the raw table. `destination.url` gives the URL to the views and computed datasets of the destination; it is a getter, so JSON and `util.inspect` do not show it.
@@ -158,7 +166,7 @@ Postgres takes the same `text().from(file).parse(parser)` and `text().from(file.
 
 `destination.files()` gives a [database file storage](../../elt/README.md#files-in-the-database): a copy gives it to `.store()`, and a `DocumentText` reads each file from it, `new DocumentText({ parser, files: destination.files(), column })`.
 
-- The table is `_warehouse._elt_files`, which readers of `marts` do not see ([ADR 0010](./docs/adr/0010-readers-look-in-marts-and-elt-keeps-its-tables-in-warehouse.md)): `"scope" TEXT`, the SHA-256 of the scope; `"name" TEXT`, the SHA-256 of the bytes and the short source extension; `"n" BIGINT`, the place of the chunk from 0; and `"bytes" BYTEA`, at most 4 MiB. The key is `("scope", "name", "n")`. The first call of the storage makes the schema and the table, under the lock of `_warehouse`.
+- The table is `_warehouse._elt_files`, which readers of `marts` do not see ([ADR 0010](./docs/adr/0010-readers-look-in-marts-and-elt-keeps-its-tables-in-warehouse.md)): `"scope" TEXT`, the SHA-256 of the scope; `"name" TEXT`, the SHA-256 of the bytes and the short source extension; `"n" BIGINT`, the place of the chunk from 0; and `"bytes" BYTEA`, at most 4 MiB. The key is `("scope", "name", "n")`. The table is in the [warehouse declaration](#apply-the-warehouse); the storage checks it on its first call.
 - The ref is `<scope hash>/<name>`. The comment of the ref column begins with the `reference` of the storage: "Name of a copy of the source file bytes in table _warehouse._elt_files of this database: the SHA-256 of its scope, a slash, and the SHA-256 of the bytes with a short source extension. Kept only while a row references it. Not the source file name, a URL or extracted text."
 - Each call opens a session of its own (`application_name` `elt-files`). A save commits each chunk on its own, before the rows that name the file commit. The reconcile keeps each file that a row of the target, of its history or of the hidden target of a reload names.
 - A ref that the table does not hold fails the row of a `DocumentText` with `Table _warehouse._elt_files has no stored file <ref>. Reload the copy that stored it to store the file again.` A role without a privilege (`42501`) is a `config` failure, as for the destination.
@@ -258,6 +266,15 @@ A reading as of a position:
 - A position of a different epoch, past the newest settled commit, or before `min_valid`, gives `{ expired }`. A number that is not a position, such as a commit inside a pass, and a string that is not a position, throw a `TypeError`.
 - The [sync history](#sync-history) keeps no row versions. A reading below the newest commit fails each of its views in `marts`, with the message that it cannot be read as of a position. The tables in `_warehouse` read as they are now.
 - A raw table in `_warehouse` reads as it is now. Read through the reader view.
+
+## Apply the warehouse
+
+`warehouse` is the declaration of `@zukhruf/schema-drift/postgres` of each object whose shape no stream decides: the schemas `_warehouse` and `marts`, the tables of the sync history and of the numbering, `_warehouse.derived_status`, the tables of the writers, of the reloads and of the files, the two tables of the [checkpoints](#checkpoints), and the `marts` views of the sync history and the catalog with their descriptions. Its ledger is in `_warehouse`.
+
+- The host applies it before the first pass, and again after each upgrade of elt-postgresql: `warehouse.apply(postgresSession(sql), { rows })`. `rows: 'keep'` keeps the rows of a stale table; `rows: 'replace'` makes it again, empty.
+- A load, `install()`, a clear, the file storage and a view's refresh only check it, and throw `SchemaDriftError` that names each missing or stale object. They run no DDL on these objects.
+- The tables, reader views and indexes of each stream are the destination's own output: a load makes them.
+- The first load writes the epoch of the numbering, so a warehouse made again by `rows: 'replace'` starts a new epoch, and the positions of the old one expire.
 
 ## Checkpoints
 
@@ -428,13 +445,12 @@ A package can declare its own kind of derived dataset for a Postgres database, f
 
 - It records only connections with a Postgres destination. It refuses other connections when the pipeline validates.
 - It records into `_warehouse.sync_attempts`, `_warehouse.extraction_coverage` and `_warehouse.stream_checks`. The last one holds the latest check of each stream by a watch that found it unchanged.
-- `install()` makes those tables and `_warehouse.derived_status`, and publishes the `marts` views `sync_attempts`, `extraction_coverage`, `sync_status`, `stream_status`, `derived_status` and `catalog`, in one transaction. The pipeline calls it before each run and watch, and it is safe to repeat. See [ADR 0005](./docs/adr/0005-the-history-install-publishes-the-catalog.md).
-- `new PostgresSyncHistory({ url, readers: ['agent_reader'] })` names the roles that read the database as of a position with their own session: `new PostgresDestination({ url: readerUrl })`, then `positions()` and `reading()`. Each install grants each reader what a reading needs, which is the numbering in `_warehouse` and nothing else of it, as dbt applies the grants that a model declares after each build. Thus no host names the objects of the numbering, and a reader keeps its grants when the numbering is made again. The install grants nothing else: who may read `marts` is a grant of the database, such as its default privileges. A role that does not exist fails the install.
+- Those tables, `_warehouse.derived_status` and the `marts` views `sync_attempts`, `extraction_coverage`, `sync_status`, `stream_status`, `derived_status` and `catalog`, with their descriptions, are in the [warehouse declaration](#apply-the-warehouse). `install()` only checks it and throws `SchemaDriftError` when an object is missing or stale. The pipeline calls it before each run and watch.
+- A role that reads the database as of a position with its own session (`new PostgresDestination({ url: readerUrl })`, then `positions()` and `reading()`) needs the numbering in `_warehouse` and nothing else of it. The host grants it with `grantReading(postgresSession(sql), 'agent_reader')` after each apply, so no host names the objects of the numbering. It grants nothing else: who may read `marts` is a grant of the database, such as its default privileges. A role that does not exist fails the grant.
 - Before a pass reads, the history inserts one `sync_attempts` row, with the connection name as `connector` and the source identity as `source`. It inserts one `extraction_coverage` row for each selected stream, with the declared `coverage(stream)` of the source and the reader name as `target_table`. The outcomes close them.
 - A run declares each stream that a connection selected. A watch pass reads only the streams whose change signals changed, so an attempt vouches only for its own `extraction_coverage` rows.
 - A connection that is not valid or that stopped, a failed change signal and a failed upkeep each record a failed attempt with no outcomes.
 - Each attempt has a session of its own until its pass ends, and that session holds a lock on the attempt. A pass whose process stopped, for example a container restart, stays `running` until the next attempt of its connection begins. That attempt records it as `failed`, because no session holds its lock. The pipeline records a failed change signal while a pass of the same connection runs, and the running pass stays `running`. No host option is necessary, because Postgres knows which sessions are alive. See [ADR 0009](./docs/adr/0009-a-running-attempt-holds-a-lock-of-its-session.md).
-- `_warehouse` tables are made only when they are missing.
 - `readPassStatus(url)` gives the latest pass of the database and the latest outcome of each stream, as `readPassStatus(path)` of elt-sqlite gives them for a file. The latest passes of the connections show as one pass. It is `running` when one connection runs. Else it is `cancelled` when one pass stopped, `succeeded` when all passes succeeded, `failed` when all passes failed, and `partial` in all other cases. It starts with the first pass and completes with the last. Its error has the error of each pass that did not succeed, one on each line. Its failure type is `config` when one pass has a `config` failure. Its last success and its `current_as_of` are the earliest of the passes, or null when one pass has no value. Each stream has the error of its latest attempt when its copy failed or was partial in that attempt: the error of each failure, one on each line. Times are ISO text. A database with no sync history gives no pass and no streams. It reads `marts`, so a reader role that may read `marts` can call it with its own URL.
 
 The relations in `marts`:
@@ -481,6 +497,7 @@ Each error class that a caller handles differently:
 | `TypeError`                                                   | A string that is not a position, or a commit inside a pass, goes to `positions(after)` or `reading(position)`. See [commit numbers and positions](#commit-numbers-and-positions).                                                                                                                |
 | `RangeError`                                                  | `new PostgresDestination({ url, retention })` gets a negative retention (`src/postgres-destination.ts`). A record that is too large to stage fails its stream with a `RangeError` too (`src/postgres-writer.ts`).                                                                                |
 | `PostgresSetupError`                                          | A computed dataset has a vector column, and the database has no type `vector` while `createExtension` is `false`, or the server has no pgvector installed. Its failure type is `config` (`src/computed-dataset.test.ts`). See [Store vectors](#store-vectors).                                   |
+| `SchemaDriftError` of `@zukhruf/schema-drift`                 | An object of the [warehouse declaration](#apply-the-warehouse) is missing or stale: the host did not apply `warehouse`, or applied the declaration of an older version. Its `objects` name each one. Its failure type is `config` (`src/warehouse.test.ts`, `src/pass-status.test.ts`).          |
 | `DerivedDatasetError`, `DerivedDatasetsError` of `@eltjs/elt` | A run in which one dataset, or more than one, failed.                                                                                                                                                                                                                                            |
 
 How each failure acts:
@@ -489,7 +506,7 @@ How each failure acts:
 - **A dataset failure**, for example a query that Postgres refuses, fails only its dataset: its row of `marts.derived_status` has the state `failed` and the error, the other datasets still refresh, and the refresh after the next pass tries it again. A watch yields it as a `DatasetFailure`, and a run rejects with the `DerivedDatasetError` of the failed dataset, or a `DerivedDatasetsError` when more than one failed. See [elt ADR 0031](../../elt/docs/adr/0031-a-dataset-failure-fails-only-its-dataset-and-a-watch-gives-it-beside-its-passes.md).
 - **A table that is gone**, for example one that a person dropped by hand, is no failure. A computed dataset that reads it waits and keeps its output rows. When the copy loads the table again, the dataset asks the rule only for inputs that changed.
 - **A copy that failed** keeps its last committed rows. The derived datasets read those rows.
-- **The [failure type](../../elt/README.md#failure-types)** of an error of the destination or of its checkpoints is `config` when Postgres refuses the setup with one of these SQLSTATE codes: `42501` (the role does not have a privilege that a statement needs, for example to make the schemas `_warehouse` and `marts`, or the table `_warehouse.zukhruf_checkpoints`), `28P01` (a wrong password), `28000` (a role that cannot log in) and `3D000` (a database that is not there). A `PostgresSetupError`, such as a database with no type `vector` while the destination may not create the extension, or a server with no pgvector installed, is `config` too. Each other error, for example a server that the load cannot reach, is `system`.
+- **The [failure type](../../elt/README.md#failure-types)** of an error of the destination or of its checkpoints is `config` when Postgres refuses the setup with one of these SQLSTATE codes: `42501` (the role does not have a privilege that a statement needs, for example to make the raw table of a stream in `_warehouse`, or to write `_warehouse.zukhruf_checkpoints`), `28P01` (a wrong password), `28000` (a role that cannot log in) and `3D000` (a database that is not there). A `PostgresSetupError`, such as a database with no type `vector` while the destination may not create the extension, or a server with no pgvector installed, is `config` too, and so is a `SchemaDriftError`, an object of the [warehouse declaration](#apply-the-warehouse) that the host did not apply. Each other error, for example a server that the load cannot reach, is `system`.
 
 ## Who uses it
 
@@ -587,8 +604,17 @@ type Hnsw = {
 function hnsw(options?: { m?: number; efConstruction?: number }): Hnsw;
 
 class PostgresSyncHistory extends SyncHistory<PostgresTable> {
-  constructor(options: { url: string; readers?: readonly string[] });
+  constructor(options: { url: string });
 }
+
+// The objects that the host applies before the first pass (Apply the warehouse).
+const warehouse: PostgresDeclaration; // of @zukhruf/schema-drift/postgres, ledger in _warehouse
+function postgresSession(sql: postgres.Sql): PostgresSession; // of @zukhruf/schema-drift and @zukhruf/checkpoint
+function grantReading(
+  session: PostgresSession,
+  role: string, // a reader role: the numbering in _warehouse, and nothing else of it
+  options?: { signal?: AbortSignal },
+): Promise<void>;
 
 type PostgresReading = {
   readonly sql: postgres.Sql; // of postgres.js: its own session, in a REPEATABLE READ READ ONLY transaction
@@ -617,7 +643,7 @@ class PostgresDerivedStatus extends DerivedStatus {
 function rawTable(name: string): string; // raw_<name>, under the naming rule
 function quote(name: string): string; // "name", each " doubled
 const marts = 'marts';
-const warehouse = '_warehouse';
+const warehouseSchema = '_warehouse';
 function inMarts(name: string): string; // "marts"."<name>"
 function inWarehouse(name: string): string; // "_warehouse"."<name>"
 ```
@@ -635,15 +661,16 @@ function inWarehouse(name: string): string; // "_warehouse"."<name>"
 - [ADR 0002](./docs/adr/0002-no-transaction-stays-open-between-commits.md): no transaction stays open between commits.
 - [ADR 0003](./docs/adr/0003-a-load-takes-no-schema-lock.md): a load takes no schema lock.
 - [ADR 0004](./docs/adr/0004-an-overwrite-deletes-rows-and-does-not-truncate.md): an overwrite deletes rows and does not truncate.
-- [ADR 0005](./docs/adr/0005-the-history-install-publishes-the-catalog.md): the history install publishes the catalog.
+- [ADR 0005](./docs/adr/0005-the-history-install-publishes-the-catalog.md): the history install publishes the catalog (superseded by ADR 0014).
 - [ADR 0006](./docs/adr/0006-a-change-of-a-table-makes-the-views-over-it-again.md): a change of a table makes the views over it again.
-- [ADR 0007](./docs/adr/0007-readers-are-named-on-the-sync-history.md): readers are named on the sync history.
+- [ADR 0007](./docs/adr/0007-readers-are-named-on-the-sync-history.md): readers are named on the sync history (superseded by ADR 0014).
 - [ADR 0008](./docs/adr/0008-derived-datasets-follow-elt-sqlite.md): derived datasets follow elt-sqlite.
 - [ADR 0009](./docs/adr/0009-a-running-attempt-holds-a-lock-of-its-session.md): a running attempt holds a lock of its session.
 - [ADR 0010](./docs/adr/0010-readers-look-in-marts-and-elt-keeps-its-tables-in-warehouse.md): readers look in `marts`, and elt keeps its tables in `_warehouse`.
 - [ADR 0011](./docs/adr/0011-a-vector-column-is-a-pgvector-vector-with-declared-indexes.md): a vector column is a `vector(n)` of pgvector, with declared indexes (its amendment of 2026-11-25 superseded by the removal of `part_hash`, #6866).
 - [ADR 0012](./docs/adr/0012-elt-postgresql-drops-in-where-elt-sqlite-was.md): elt-postgresql drops in where elt-sqlite was.
 - [ADR 0013](./docs/adr/0013-the-checkpoints-are-kept-on-the-connection-of-the-load.md): the checkpoints are kept on the connection of the load.
+- [ADR 0014](./docs/adr/0014-the-host-applies-the-warehouse-declaration-that-the-destination-exports.md): the host applies the warehouse declaration that the destination exports.
 
 **Copied code**
 

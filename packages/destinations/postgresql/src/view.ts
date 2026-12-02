@@ -7,6 +7,7 @@ import {
   refreshView,
 } from '@eltjs/elt';
 
+import { postgresSession } from './postgres-checkpoint-session.ts';
 import { PostgresDerivedStatus } from './postgres-derived-status.ts';
 import { PostgresDestination } from './postgres-destination.ts';
 import { marts, warehouse } from './postgres-schemas.ts';
@@ -18,6 +19,7 @@ import {
   publishPostgresViews,
   withdrawPostgresView,
 } from './postgres-views.ts';
+import { warehouse as declaration } from './postgres-warehouse.ts';
 
 // A view over what the pipeline loads into one Postgres database: derived
 // data that Postgres computes on each read, as a dbt model materialized as a
@@ -73,6 +75,9 @@ export class View extends DerivedDataset<PostgresTable> {
     readonly clock: PipelineClock;
   }): Promise<void> {
     await using session = new PostgresSession(this.into.url, 'elt-derived');
+    // marts and derived_status are the warehouse declaration's, which the
+    // host applied.
+    await declaration.check(postgresSession(session.sql));
     await refreshView({
       publish: async () => {
         await session.sql.begin((transaction) =>

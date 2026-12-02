@@ -4,6 +4,7 @@ import {
   SqliteCheckpointStore,
   type SqliteWrite,
 } from '@zukhruf/checkpoint/sqlite';
+import type { SqliteDeclaration } from '@zukhruf/schema-drift/sqlite';
 import { transaction } from '@zukhruf/sqlite-transaction';
 
 import type {
@@ -27,6 +28,16 @@ import { SQLiteLoad, readNumbering, sqliteFile } from './sqlite-loads.ts';
 import { SQLiteOverwriteWriter } from './sqlite-overwrite-writer.ts';
 import { SQLiteTable } from './sqlite-table.ts';
 import type { SQLiteWriter } from './sqlite-writer.ts';
+
+/**
+ * The checkpoint tables that a destination opens in its file: the declaration
+ * of the SQLite checkpoint store of @zukhruf/checkpoint. The host applies it
+ * to the file before the first load, with rows: 'keep', since a checkpoint is
+ * progress; a load and checkpoints() only check it, and throw
+ * SchemaDriftError when a table is missing or stale.
+ */
+export const checkpointTables: SqliteDeclaration =
+  SqliteCheckpointStore.declaration;
 
 // The copies' checkpoints live in the destination file, beside the rows, so a
 // stage commits its rows in the write of the checkpoint commit (ADR 0038).
@@ -71,13 +82,20 @@ export class SQLiteDestination extends Destination<SQLiteTable, SqliteWrite> {
     clock: PipelineClock;
     connection: string;
   }): Promise<Load<SQLiteTable, SqliteWrite>> {
-    const load = SQLiteLoad.open(
-      this.path,
-      { connector: connection },
-      { clock, retention: this.retention },
+    using opened = new DisposableStack();
+    const load = opened.use(
+      SQLiteLoad.open(
+        this.path,
+        { connector: connection },
+        { clock, retention: this.retention },
+      ),
     );
+    // The store checks the checkpoint tables, which the host applied, and
+    // throws SchemaDriftError, which closes the load.
+    const checkpoints = new SqliteCheckpointStore({ database: load.database });
+    opened.move();
     return {
-      checkpoints: new SqliteCheckpointStore({ database: load.database }),
+      checkpoints,
       prepare: async (configuration, target, binding) =>
         this.createWriter(configuration, target).prepare(load, binding),
       [Symbol.asyncDispose]: async () => load[Symbol.dispose](),

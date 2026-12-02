@@ -23,6 +23,7 @@ import {
 } from '@eltjs/elt';
 
 import { SQLiteDestination, SQLiteSyncHistory } from './index.ts';
+import { withCheckpointTables } from './testing/checkpoint-tables.ts';
 import { storedRows } from './testing/stored-rows.ts';
 
 // Pages by URL, read incrementally; with body, a later shape of the same
@@ -178,9 +179,11 @@ async function valuesOf(
 // A file, and a run of an incremental copy of each stream of source, whose
 // id is the stream's name; the file keeps the copies' checkpoints.
 function pagesFile(directory: string) {
-  const destination = new SQLiteDestination({
-    path: join(directory, 'data.sqlite'),
-  });
+  const destination = withCheckpointTables(
+    new SQLiteDestination({
+      path: join(directory, 'data.sqlite'),
+    }),
+  );
   const pipeline = (source: Keyed) => {
     const steps = source.streams.map(
       (stream) =>

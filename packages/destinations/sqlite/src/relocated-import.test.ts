@@ -22,6 +22,7 @@ import {
 } from '@eltjs/elt';
 
 import { SQLiteDestination, SQLiteSyncHistory } from './index.ts';
+import { withCheckpointTables } from './testing/checkpoint-tables.ts';
 
 // The upstream of a test source, which the test fills before it reads: a
 // watch finds it changed at its first check and unchanged after.
@@ -115,9 +116,11 @@ class Notes extends Source {
 // files it stores in one folder, which the user may move or copy to another
 // disk or home.
 async function importIn(folder: string, source: Notes, storesFiles: boolean) {
-  const destination = new SQLiteDestination({
-    path: join(folder, 'data.sqlite'),
-  });
+  const destination = withCheckpointTables(
+    new SQLiteDestination({
+      path: join(folder, 'data.sqlite'),
+    }),
+  );
   const files = new LocalFiles({ directory: join(folder, 'files') });
   const target = storesFiles
     ? destination.table('notes', (c) => [

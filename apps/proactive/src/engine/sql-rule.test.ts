@@ -13,10 +13,13 @@ import {
 } from '@eltjs/elt-postgresql';
 
 import { CodexStandIn } from '../testing/codex-stand-in.ts';
+import { warehouseDatabases } from '../testing/warehouse-databases.ts';
 import type { Automation } from './automation.ts';
 import { SqlAgentRule, SqlNotifyRule } from './sql-rule.ts';
 
-const postgresql = new Postgres({ environment: process.env });
+const postgresql = warehouseDatabases(
+  new Postgres({ environment: process.env }),
+);
 
 type Text = { guid: string; handle: string; text: string };
 

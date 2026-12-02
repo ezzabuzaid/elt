@@ -42,6 +42,8 @@ import {
   SQLiteColumns,
   SQLiteDestination,
   SQLiteSyncHistory,
+  checkpointTables,
+  openDestination,
 } from '@eltjs/elt-sqlite';
 import {
   StoreUnavailableError,
@@ -50,6 +52,16 @@ import {
 import type { ImportScope } from '@eltjs/source-apple-macos/import-scope';
 
 import { WhatsAppDesktopSource } from './whatsapp-desktop-source.ts';
+
+// The destination, with the checkpoint tables in its file, as a host applies
+// them before the first load.
+function withCheckpointTables(
+  destination: SQLiteDestination,
+): SQLiteDestination {
+  using database = openDestination(destination.path);
+  checkpointTables.apply(database, { rows: 'keep' });
+  return destination;
+}
 
 // Reads catalog from no checkpoint: each extract of each stream starts from
 // no state, with the map states of a claim that no run commits.
@@ -1090,9 +1102,11 @@ async function pipeline(
     destinationSyncMode: 'append_dedup',
   },
 ) {
-  const destination = new SQLiteDestination({
-    path: join(directory, 'out.sqlite'),
-  });
+  const destination = withCheckpointTables(
+    new SQLiteDestination({
+      path: join(directory, 'out.sqlite'),
+    }),
+  );
   const files = new LocalFiles({ directory: join(directory, 'files') });
   const { streams } = await source.discover();
   const history = new SQLiteSyncHistory();
@@ -3736,10 +3750,11 @@ test('large WhatsApp passes stream payloads and reuse compact metadata within a 
   // Load the built source where its workspace dependencies resolve.
   const pass = `
     const { Connection, Copy, Pipeline } = await import('@eltjs/elt');
-    const { SQLiteDestination, SQLiteSyncHistory } = await import('@eltjs/elt-sqlite');
+    const { SQLiteDestination, SQLiteSyncHistory, checkpointTables, openDestination } = await import('@eltjs/elt-sqlite');
     const { WhatsAppDesktopSource } = await import(process.env.SOURCE);
     const source = new WhatsAppDesktopSource({ container: process.env.CONTAINER });
     const destination = new SQLiteDestination({ path: process.env.OUT + '/data.sqlite' });
+    { using database = openDestination(destination.path); checkpointTables.apply(database, { rows: 'keep' }); }
     const { streams } = await source.discover();
     const history = new SQLiteSyncHistory();
     const pipeline = new Pipeline({ clock: globalThis,

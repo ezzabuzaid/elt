@@ -30,7 +30,12 @@ import { HttpServer } from '@zukhruf/net/http';
 import { Sqlite } from '@zukhruf/testing/sqlite';
 
 import { Connection, Copy, Pipeline } from '@eltjs/elt';
-import { SQLiteDestination, SQLiteSyncHistory } from '@eltjs/elt-sqlite';
+import {
+  SQLiteDestination,
+  SQLiteSyncHistory,
+  checkpointTables,
+  openDestination,
+} from '@eltjs/elt-sqlite';
 import {
   AlwaysRevisit,
   CrawlHandedOff,
@@ -46,6 +51,16 @@ import { WebSource } from '@eltjs/source-web-pages/web-source';
 import { WebStream } from '@eltjs/source-web-pages/web-stream';
 
 import { EltInstrumentation } from './elt-instrumentation.ts';
+
+// The destination, with the checkpoint tables in its file, as a host applies
+// them before the first load.
+function withCheckpointTables(
+  destination: SQLiteDestination,
+): SQLiteDestination {
+  using database = openDestination(destination.path);
+  checkpointTables.apply(database, { rows: 'keep' });
+  return destination;
+}
 
 // The SDK that a host installs, with in-memory exporters in place of OTLP,
 // as OpenTelemetry's own tests read what an instrumentation made.
@@ -143,7 +158,9 @@ async function connection(
   streams: readonly string[],
   database: string,
 ) {
-  const destination = new SQLiteDestination({ path: database });
+  const destination = withCheckpointTables(
+    new SQLiteDestination({ path: database }),
+  );
   const catalog = await source.discover();
   return new Connection({
     name,
@@ -464,7 +481,9 @@ test('a connection that makes no pass is an error span of the pass and an error 
     cachePath: join(cache.path, 'web-http.sqlite'),
     streams: [{ stream: articles(), inputs: ['https://example.com/feed.xml'] }],
   });
-  const destination = new SQLiteDestination({ path: data.path });
+  const destination = withCheckpointTables(
+    new SQLiteDestination({ path: data.path }),
+  );
   // A wiring mistake: an incremental copy with no id, so the connection
   // never reads.
   const pipeline = new Pipeline({

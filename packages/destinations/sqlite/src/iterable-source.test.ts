@@ -18,6 +18,7 @@ import {
 } from '@eltjs/elt';
 
 import { SQLiteDestination, SQLiteSyncHistory } from './index.ts';
+import { withCheckpointTables } from './testing/checkpoint-tables.ts';
 
 type Task = { name: string; text: string };
 
@@ -64,9 +65,11 @@ void test.each(modes, (mode) =>
       },
     });
     await using scratch = await new TemporaryFiles().directory('elt-iterable-');
-    const destination = new SQLiteDestination({
-      path: join(scratch.path, 'd.sqlite'),
-    });
+    const destination = withCheckpointTables(
+      new SQLiteDestination({
+        path: join(scratch.path, 'd.sqlite'),
+      }),
+    );
     const pipeline = new Pipeline({
       clock: globalThis,
       history: new SQLiteSyncHistory(),
@@ -138,9 +141,11 @@ void test.each(modes, (mode) =>
       },
     });
     await using scratch = await new TemporaryFiles().directory('elt-iterable-');
-    const destination = new SQLiteDestination({
-      path: join(scratch.path, 'd.sqlite'),
-    });
+    const destination = withCheckpointTables(
+      new SQLiteDestination({
+        path: join(scratch.path, 'd.sqlite'),
+      }),
+    );
     const pipeline = new Pipeline({
       clock: globalThis,
       history: new SQLiteSyncHistory(),
@@ -214,9 +219,11 @@ void test.each(modes, (mode) =>
       await using scratch = await new TemporaryFiles().directory(
         'elt-iterable-',
       );
-      const destination = new SQLiteDestination({
-        path: join(scratch.path, 'd.sqlite'),
-      });
+      const destination = withCheckpointTables(
+        new SQLiteDestination({
+          path: join(scratch.path, 'd.sqlite'),
+        }),
+      );
       const pipeline = new Pipeline({
         clock: globalThis,
         history: new SQLiteSyncHistory(),
@@ -286,9 +293,11 @@ void test.each(modes, (mode) =>
       },
     });
     await using scratch = await new TemporaryFiles().directory('elt-iterable-');
-    const destination = new SQLiteDestination({
-      path: join(scratch.path, 'd.sqlite'),
-    });
+    const destination = withCheckpointTables(
+      new SQLiteDestination({
+        path: join(scratch.path, 'd.sqlite'),
+      }),
+    );
     const pipeline = new Pipeline({
       clock: globalThis,
       history: new SQLiteSyncHistory(),
@@ -346,9 +355,11 @@ void test.each(modes, (mode) =>
       },
     });
     await using scratch = await new TemporaryFiles().directory('elt-iterable-');
-    const destination = new SQLiteDestination({
-      path: join(scratch.path, 'd.sqlite'),
-    });
+    const destination = withCheckpointTables(
+      new SQLiteDestination({
+        path: join(scratch.path, 'd.sqlite'),
+      }),
+    );
     const pipeline = new Pipeline({
       clock: globalThis,
       history: new SQLiteSyncHistory(),
@@ -395,9 +406,11 @@ void test.each(modes, (mode) =>
       },
     });
     await using scratch = await new TemporaryFiles().directory('elt-iterable-');
-    const destination = new SQLiteDestination({
-      path: join(scratch.path, 'd.sqlite'),
-    });
+    const destination = withCheckpointTables(
+      new SQLiteDestination({
+        path: join(scratch.path, 'd.sqlite'),
+      }),
+    );
     const pipeline = new Pipeline({
       clock: globalThis,
       history: new SQLiteSyncHistory(),
@@ -441,9 +454,11 @@ test('an incremental copy of a stream that declares no deletions keeps the row t
     },
   });
   await using scratch = await new TemporaryFiles().directory('elt-iterable-');
-  const destination = new SQLiteDestination({
-    path: join(scratch.path, 'd.sqlite'),
-  });
+  const destination = withCheckpointTables(
+    new SQLiteDestination({
+      path: join(scratch.path, 'd.sqlite'),
+    }),
+  );
   const pipeline = new Pipeline({
     clock: globalThis,
     history: new SQLiteSyncHistory(),
@@ -504,9 +519,11 @@ test('an incremental copy compares the rowVersion in place of the content: a row
     },
   });
   await using scratch = await new TemporaryFiles().directory('elt-iterable-');
-  const destination = new SQLiteDestination({
-    path: join(scratch.path, 'd.sqlite'),
-  });
+  const destination = withCheckpointTables(
+    new SQLiteDestination({
+      path: join(scratch.path, 'd.sqlite'),
+    }),
+  );
   const pipeline = new Pipeline({
     clock: globalThis,
     history: new SQLiteSyncHistory(),
@@ -558,9 +575,11 @@ test(
       },
     });
     await using scratch = await new TemporaryFiles().directory('elt-iterable-');
-    const destination = new SQLiteDestination({
-      path: join(scratch.path, 'd.sqlite'),
-    });
+    const destination = withCheckpointTables(
+      new SQLiteDestination({
+        path: join(scratch.path, 'd.sqlite'),
+      }),
+    );
     const pipeline = new Pipeline({
       clock: globalThis,
       history: new SQLiteSyncHistory(),
@@ -638,9 +657,11 @@ test(
       },
     });
     await using scratch = await new TemporaryFiles().directory('elt-iterable-');
-    const destination = new SQLiteDestination({
-      path: join(scratch.path, 'd.sqlite'),
-    });
+    const destination = withCheckpointTables(
+      new SQLiteDestination({
+        path: join(scratch.path, 'd.sqlite'),
+      }),
+    );
     const pipeline = new Pipeline({
       clock: globalThis,
       history: new SQLiteSyncHistory(),
@@ -702,9 +723,11 @@ test('each pass records the description of the stream as its coverage', async ()
     },
   });
   await using scratch = await new TemporaryFiles().directory('elt-iterable-');
-  const destination = new SQLiteDestination({
-    path: join(scratch.path, 'd.sqlite'),
-  });
+  const destination = withCheckpointTables(
+    new SQLiteDestination({
+      path: join(scratch.path, 'd.sqlite'),
+    }),
+  );
   const pipeline = new Pipeline({
     clock: globalThis,
     history: new SQLiteSyncHistory(),
@@ -763,9 +786,11 @@ test('a stream whose host cannot tell how current its rows are is not read, and 
     },
   });
   await using scratch = await new TemporaryFiles().directory('elt-iterable-');
-  const destination = new SQLiteDestination({
-    path: join(scratch.path, 'd.sqlite'),
-  });
+  const destination = withCheckpointTables(
+    new SQLiteDestination({
+      path: join(scratch.path, 'd.sqlite'),
+    }),
+  );
   const pipeline = new Pipeline({
     clock: globalThis,
     history: new SQLiteSyncHistory(),
@@ -807,9 +832,11 @@ test('an error of a class in configErrors fails the copy as config, and another 
     },
   });
   await using scratch = await new TemporaryFiles().directory('elt-iterable-');
-  const destination = new SQLiteDestination({
-    path: join(scratch.path, 'd.sqlite'),
-  });
+  const destination = withCheckpointTables(
+    new SQLiteDestination({
+      path: join(scratch.path, 'd.sqlite'),
+    }),
+  );
   const pipeline = new Pipeline({
     clock: globalThis,
     history: new SQLiteSyncHistory(),
@@ -928,9 +955,11 @@ test('a key of two fields keeps one row for each pair, and a full refresh fails 
     },
   });
   await using scratch = await new TemporaryFiles().directory('elt-iterable-');
-  const destination = new SQLiteDestination({
-    path: join(scratch.path, 'd.sqlite'),
-  });
+  const destination = withCheckpointTables(
+    new SQLiteDestination({
+      path: join(scratch.path, 'd.sqlite'),
+    }),
+  );
   const pipeline = new Pipeline({
     clock: globalThis,
     history: new SQLiteSyncHistory(),
@@ -1095,9 +1124,11 @@ test('a changes pass whose checkpoint commit fails lands none of its rows and is
     },
   });
   await using scratch = await new TemporaryFiles().directory('elt-iterable-');
-  const destination = new SQLiteDestination({
-    path: join(scratch.path, 'd.sqlite'),
-  });
+  const destination = withCheckpointTables(
+    new SQLiteDestination({
+      path: join(scratch.path, 'd.sqlite'),
+    }),
+  );
   const pipeline = new Pipeline({
     clock: globalThis,
     history: new SQLiteSyncHistory(),
@@ -1181,9 +1212,11 @@ test('a row may leave out a property that the schema does not require, and the p
     },
   });
   await using scratch = await new TemporaryFiles().directory('elt-iterable-');
-  const destination = new SQLiteDestination({
-    path: join(scratch.path, 'd.sqlite'),
-  });
+  const destination = withCheckpointTables(
+    new SQLiteDestination({
+      path: join(scratch.path, 'd.sqlite'),
+    }),
+  );
   const pipeline = new Pipeline({
     clock: globalThis,
     history: new SQLiteSyncHistory(),
@@ -1229,9 +1262,11 @@ test('a tombstone older than the stored row deletes nothing, and a newer tombsto
     },
   });
   await using scratch = await new TemporaryFiles().directory('elt-iterable-');
-  const destination = new SQLiteDestination({
-    path: join(scratch.path, 'd.sqlite'),
-  });
+  const destination = withCheckpointTables(
+    new SQLiteDestination({
+      path: join(scratch.path, 'd.sqlite'),
+    }),
+  );
   const pipeline = new Pipeline({
     clock: globalThis,
     history: new SQLiteSyncHistory(),
@@ -1282,9 +1317,11 @@ test('a row given again at an older version than the stored row changes nothing'
     },
   });
   await using scratch = await new TemporaryFiles().directory('elt-iterable-');
-  const destination = new SQLiteDestination({
-    path: join(scratch.path, 'd.sqlite'),
-  });
+  const destination = withCheckpointTables(
+    new SQLiteDestination({
+      path: join(scratch.path, 'd.sqlite'),
+    }),
+  );
   const pipeline = new Pipeline({
     clock: globalThis,
     history: new SQLiteSyncHistory(),
@@ -1341,9 +1378,11 @@ test('an ordered stream that gives a version below the one before fails, naming 
     },
   });
   await using scratch = await new TemporaryFiles().directory('elt-iterable-');
-  const destination = new SQLiteDestination({
-    path: join(scratch.path, 'd.sqlite'),
-  });
+  const destination = withCheckpointTables(
+    new SQLiteDestination({
+      path: join(scratch.path, 'd.sqlite'),
+    }),
+  );
   const pipeline = new Pipeline({
     clock: globalThis,
     history: new SQLiteSyncHistory(),
@@ -1401,9 +1440,11 @@ test('an ordered stream that gives a tombstone below the version before fails, n
     },
   });
   await using scratch = await new TemporaryFiles().directory('elt-iterable-');
-  const destination = new SQLiteDestination({
-    path: join(scratch.path, 'd.sqlite'),
-  });
+  const destination = withCheckpointTables(
+    new SQLiteDestination({
+      path: join(scratch.path, 'd.sqlite'),
+    }),
+  );
   const pipeline = new Pipeline({
     clock: globalThis,
     history: new SQLiteSyncHistory(),
@@ -1460,9 +1501,11 @@ test('an ordered stream saves the rows that share a version together, so a pass 
     },
   });
   await using scratch = await new TemporaryFiles().directory('elt-iterable-');
-  const destination = new SQLiteDestination({
-    path: join(scratch.path, 'd.sqlite'),
-  });
+  const destination = withCheckpointTables(
+    new SQLiteDestination({
+      path: join(scratch.path, 'd.sqlite'),
+    }),
+  );
   const pipeline = new Pipeline({
     clock: globalThis,
     history: new SQLiteSyncHistory(),
@@ -1524,9 +1567,11 @@ void test.each(
       await using scratch = await new TemporaryFiles().directory(
         'elt-iterable-',
       );
-      const destination = new SQLiteDestination({
-        path: join(scratch.path, 'd.sqlite'),
-      });
+      const destination = withCheckpointTables(
+        new SQLiteDestination({
+          path: join(scratch.path, 'd.sqlite'),
+        }),
+      );
       const pipeline = new Pipeline({
         clock: globalThis,
         history: new SQLiteSyncHistory(),
@@ -1584,9 +1629,11 @@ void test.each(
       await using scratch = await new TemporaryFiles().directory(
         'elt-iterable-',
       );
-      const destination = new SQLiteDestination({
-        path: join(scratch.path, 'd.sqlite'),
-      });
+      const destination = withCheckpointTables(
+        new SQLiteDestination({
+          path: join(scratch.path, 'd.sqlite'),
+        }),
+      );
       const pipeline = new Pipeline({
         clock: globalThis,
         history: new SQLiteSyncHistory(),

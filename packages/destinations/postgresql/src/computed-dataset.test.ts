@@ -37,9 +37,14 @@ import {
   PostgresSyncHistory,
   View,
   hnsw,
+  postgresSession,
+  warehouse,
 } from './index.ts';
+import { warehouseDatabases } from './testing/warehouse-databases.ts';
 
-const databases = new Postgres({ environment: process.env });
+const databases = warehouseDatabases(
+  new Postgres({ environment: process.env }),
+);
 
 // Rows that name stored files by ref, loaded into _warehouse.raw_files and read
 // through marts.files; rows can change between runs. Its notes fail every
@@ -700,10 +705,11 @@ class Measure extends Rule<string, Measured> {
 
 // The servers of the vector tests: the default image has no pgvector, and
 // each database of this one starts with no extension vector.
-const vectorDatabases = new Postgres({
+const vectorServer = new Postgres({
   environment: process.env,
   image: 'pgvector/pgvector:pg18',
 });
+const vectorDatabases = warehouseDatabases(vectorServer);
 
 // A pipeline that copies the rows of host into _warehouse.raw_files and
 // measures each file into marts.measures.
@@ -1093,7 +1099,7 @@ test('a server with no pgvector installed fails a dataset with a vector column w
 });
 
 test('a role that may not create the extension vector fails a dataset with a vector column with the SQLSTATE 42501 of Postgres, of failure type config', async () => {
-  await using database = await vectorDatabases.database();
+  await using database = await vectorServer.database();
   await using clients = new AsyncDisposableStack();
   const url = database.connectionString;
   const sql = client(url, clients);
@@ -1113,6 +1119,10 @@ test('a role that may not create the extension vector fails a dataset with a vec
   const owner = new URL(url);
   owner.username = role;
   owner.password = password;
+  // The host applies the warehouse with the role that owns the database.
+  await warehouse.apply(postgresSession(client(owner.href, clients)), {
+    rows: 'replace',
+  });
   const destination = new PostgresDestination({ url: owner.href });
   const host = new FilesHost();
   host.rows = [{ id: '1', ref: 'a.txt' }];

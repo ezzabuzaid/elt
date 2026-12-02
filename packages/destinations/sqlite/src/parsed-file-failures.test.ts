@@ -22,6 +22,7 @@ import {
 } from '@eltjs/elt';
 
 import { SQLiteDestination, SQLiteSyncHistory } from './index.ts';
+import { withCheckpointTables } from './testing/checkpoint-tables.ts';
 
 // The upstream of the test source, which never changes: a watch reads it
 // once, at its start.
@@ -104,9 +105,11 @@ async function parsedImport(
   const files = names.map((name) => join(directory, name));
   for (const file of files) await writeFile(file, `text of ${file}`);
   const source = new Documents(files);
-  const destination = new SQLiteDestination({
-    path: join(directory, 'data.sqlite'),
-  });
+  const destination = withCheckpointTables(
+    new SQLiteDestination({
+      path: join(directory, 'data.sqlite'),
+    }),
+  );
   return {
     files,
     pipeline: new Pipeline({

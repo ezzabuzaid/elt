@@ -13,11 +13,12 @@ import { SQLiteDestination, SQLiteSyncHistory } from '@eltjs/elt-sqlite';
 import { AlwaysRevisit, ListingReader } from '@eltjs/sdk-web-crawler';
 
 import { ProductExtractor } from './product-extractor.ts';
+import { withCheckpointTables } from './testing/checkpoint-tables.ts';
 import { WebSource } from './web-source.ts';
 import { WebStream } from './web-stream.ts';
 
 async function pipeline(source: WebSource, path: string) {
-  const destination = new SQLiteDestination({ path });
+  const destination = withCheckpointTables(new SQLiteDestination({ path }));
   return new Pipeline({
     clock: globalThis,
     history: new SQLiteSyncHistory(),

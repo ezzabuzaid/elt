@@ -1,10 +1,9 @@
 import { DatabaseFiles, type FailureType } from '@eltjs/elt';
 
+import { postgresSession } from './postgres-checkpoint-session.ts';
 import { failureType } from './postgres-failure-type.ts';
-import { inWarehouse, warehouse } from './postgres-schemas.ts';
-import { PostgresSession, lockSchema, makeSchema } from './postgres-session.ts';
-
-const table = inWarehouse('_elt_files');
+import { PostgresSession } from './postgres-session.ts';
+import { filesTable as table, warehouse } from './postgres-warehouse.ts';
 
 // The files of a copy in the database of its destination, in
 // _warehouse._elt_files, which readers of marts do not see (ADR 0010).
@@ -18,25 +17,13 @@ export class PostgresFiles extends DatabaseFiles<PostgresSession> {
     Object.freeze(this);
   }
 
-  // Two sessions make the table at once, and Postgres refuses the second
-  // CREATE with a duplicate key; the lock of _warehouse makes them take turns.
+  // The table is the warehouse declaration's, which the host applied: the
+  // session checks it, and throws SchemaDriftError when it is missing or
+  // stale.
   protected override async connect(): Promise<PostgresSession> {
     const session = new PostgresSession(this.#url, 'elt-files');
     try {
-      const { sql } = session;
-      const [found] = await sql.unsafe(
-        'SELECT to_regclass($1) IS NOT NULL AS "exists"',
-        [table],
-      );
-      if (found?.exists !== true) {
-        await makeSchema(sql, warehouse);
-        await sql.begin(async (transaction) => {
-          await lockSchema(transaction, warehouse);
-          await transaction.unsafe(
-            `CREATE TABLE IF NOT EXISTS ${table} ("scope" TEXT NOT NULL, "name" TEXT NOT NULL, "n" BIGINT NOT NULL, "bytes" BYTEA NOT NULL, PRIMARY KEY ("scope", "name", "n"))`,
-          );
-        });
-      }
+      await warehouse.check(postgresSession(session.sql));
       return session;
     } catch (error) {
       await session[Symbol.asyncDispose]();

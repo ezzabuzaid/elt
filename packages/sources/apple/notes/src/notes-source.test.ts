@@ -38,10 +38,22 @@ import {
   SQLiteColumns,
   SQLiteDestination,
   SQLiteSyncHistory,
+  checkpointTables,
+  openDestination,
 } from '@eltjs/elt-sqlite';
 import { launchNotesHidden, notesRunning } from '@eltjs/sdk-apple-notes';
 
 import { AppleNotesSource } from './apple-notes-source.ts';
+
+// The destination, with the checkpoint tables in its file, as a host applies
+// them before the first load.
+function withCheckpointTables(
+  destination: SQLiteDestination,
+): SQLiteDestination {
+  using database = openDestination(destination.path);
+  checkpointTables.apply(database, { rows: 'keep' });
+  return destination;
+}
 
 // Reads catalog from no checkpoint: each extract of each stream starts from
 // no state, with the map states of a claim that no run commits.
@@ -359,9 +371,11 @@ const noteRows = (path: string, sql: string) => {
 };
 
 const notesPipeline = async (source: AppleNotesSource, directory: string) => {
-  const destination = new SQLiteDestination({
-    path: join(directory, 'notes.sqlite'),
-  });
+  const destination = withCheckpointTables(
+    new SQLiteDestination({
+      path: join(directory, 'notes.sqlite'),
+    }),
+  );
   const files = new LocalFiles({ directory: join(directory, 'notes-files') });
   const history = new SQLiteSyncHistory();
   return {
@@ -912,7 +926,9 @@ test(
     const path = await noteStoreFixture(scratch.path);
     const source = new AppleNotesSource({ path });
     const data = join(scratch.path, 'out.sqlite');
-    const destination = new SQLiteDestination({ path: data });
+    const destination = withCheckpointTables(
+      new SQLiteDestination({ path: data }),
+    );
     const pipeline = new Pipeline({
       clock,
       history: new SQLiteSyncHistory(),
@@ -1040,9 +1056,11 @@ test(
     await using scratch = await new TemporaryFiles().directory('elt-notes-');
     const path = await noteStoreFixture(scratch.path);
     const source = new AppleNotesSource({ path });
-    const destination = new SQLiteDestination({
-      path: join(scratch.path, 'out.sqlite'),
-    });
+    const destination = withCheckpointTables(
+      new SQLiteDestination({
+        path: join(scratch.path, 'out.sqlite'),
+      }),
+    );
     const controller = new AbortController();
     // The clock never moves, so only the upkeep's run at the start can launch
     // Notes, well within its 30-second interval.
@@ -1123,7 +1141,9 @@ test('a Notes watch keeps every stream current while Notes runs and the note sto
   const store = await noteStoreFixture(dir.path);
   const source = new AppleNotesSource({ path: store });
   const data = join(dir.path, 'out.sqlite');
-  const destination = new SQLiteDestination({ path: data });
+  const destination = withCheckpointTables(
+    new SQLiteDestination({ path: data }),
+  );
   const history = new SQLiteSyncHistory();
   const { streams } = await source.discover();
   const clock = createClock();
@@ -1223,10 +1243,11 @@ test('a Notes pass over a large store holds one note at a time, so it loads in a
   // built source from this package's folder, where its dependencies resolve.
   const pass = `
     const { Connection, Copy, Pipeline } = await import('@eltjs/elt');
-    const { SQLiteDestination, SQLiteSyncHistory } = await import('@eltjs/elt-sqlite');
+    const { SQLiteDestination, SQLiteSyncHistory, checkpointTables, openDestination } = await import('@eltjs/elt-sqlite');
     const { AppleNotesSource } = await import(process.env.SOURCE);
     const source = new AppleNotesSource({ path: process.env.STORE });
     const destination = new SQLiteDestination({ path: process.env.OUT + '/data.sqlite' });
+    { using database = openDestination(destination.path); checkpointTables.apply(database, { rows: 'keep' }); }
     const { streams } = await source.discover();
     const history = new SQLiteSyncHistory();
     await new Pipeline({ clock: globalThis,

@@ -28,6 +28,7 @@ import {
 } from '@eltjs/sdk-web-crawler';
 
 import { ArticleExtractor } from './article-extractor.ts';
+import { withCheckpointTables } from './testing/checkpoint-tables.ts';
 import { WebSource } from './web-source.ts';
 import { WebStream } from './web-stream.ts';
 
@@ -81,7 +82,9 @@ test('ordinary links reach unlisted articles while feed pages and unchanged reru
       },
     ],
   });
-  const destination = new SQLiteDestination({ path: database.path });
+  const destination = withCheckpointTables(
+    new SQLiteDestination({ path: database.path }),
+  );
   const history = new SQLiteSyncHistory();
   const ingestion = new Pipeline({
     clock: globalThis,
@@ -167,7 +170,9 @@ test('new URLs survive interruption, and only the page in flight and the due URL
       },
     ],
   });
-  const destination = new SQLiteDestination({ path: database.path }),
+  const destination = withCheckpointTables(
+      new SQLiteDestination({ path: database.path }),
+    ),
     history = new SQLiteSyncHistory();
   const connection = new Connection({
     name: 'web',
@@ -270,7 +275,9 @@ test("a read stopped after two pages resumes from the crawl's URL records in the
       },
     ],
   });
-  const destination = new SQLiteDestination({ path: database.path }),
+  const destination = withCheckpointTables(
+      new SQLiteDestination({ path: database.path }),
+    ),
     history = new SQLiteSyncHistory();
   const connection = new Connection({
     name: 'web',
@@ -407,7 +414,9 @@ test('Markdown pages supply links, and feeds declared on crawled pages are read 
       },
     ],
   });
-  const destination = new SQLiteDestination({ path: database.path }),
+  const destination = withCheckpointTables(
+      new SQLiteDestination({ path: database.path }),
+    ),
     history = new SQLiteSyncHistory();
   const ingestion = new Pipeline({
     clock: globalThis,
@@ -551,7 +560,9 @@ test('an interruption during a long stretch of archive pages keeps the progress 
       },
     ],
   });
-  const destination = new SQLiteDestination({ path: database.path }),
+  const destination = withCheckpointTables(
+      new SQLiteDestination({ path: database.path }),
+    ),
     history = new SQLiteSyncHistory();
   const connection = new Connection({
     name: 'web',

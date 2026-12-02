@@ -13,66 +13,31 @@ import {
   passError,
   passFailureType,
   passStatus,
-  readerCatalog,
   recordedFailure,
 } from '@eltjs/elt';
 
-import { identifier } from './identifier.ts';
+import { postgresSession } from './postgres-checkpoint-session.ts';
 import { PostgresDestination } from './postgres-destination.ts';
-import { grantReading, installNumbering } from './postgres-numbering.ts';
-import { marts, warehouse } from './postgres-schemas.ts';
-import { PostgresSession, lockSchema } from './postgres-session.ts';
+import { PostgresSession } from './postgres-session.ts';
 import {
   attempts,
   checks,
   coverage as coverageTable,
-  syncHistoryTables,
-  syncHistoryViews,
 } from './postgres-sync-history-schema.ts';
 import type { PostgresTable } from './postgres-table.ts';
-import { type PostgresView, publishPostgresViews } from './postgres-views.ts';
-
-// Lists what readers of marts query, its views, from the comments every load
-// and publication writes there. A table that a person makes in marts is not
-// for readers, as in the catalog of elt-sqlite.
-const catalog: PostgresView = {
-  ...readerCatalog,
-  query: `SELECT 'view' AS kind, c.relname::text AS name, NULL::text AS data_type,
-      obj_description(c.oid, 'pg_class') AS description
-    FROM pg_class c
-    WHERE c.relnamespace = '${marts}'::regnamespace AND c.relkind = 'v'
-    UNION ALL
-    SELECT 'column', c.relname || '.' || a.attname,
-      format_type(a.atttypid, a.atttypmod), col_description(c.oid, a.attnum)
-    FROM pg_class c
-    JOIN pg_attribute a ON a.attrelid = c.oid AND a.attnum > 0 AND NOT a.attisdropped
-    WHERE c.relnamespace = '${marts}'::regnamespace AND c.relkind = 'v'
-    ORDER BY 2`,
-};
+import { warehouse } from './postgres-warehouse.ts';
 
 // Records every pass in the _warehouse schema, and shows readers that history
-// and the catalog through views in marts. Who may read marts is the
-// database's own grant. readers are the roles that read the database as of
-// a position with their own session, such as an agent's read-only role:
-// each install grants them what a reading needs, as dbt applies the grants
-// a model declares after each build, so no host names the objects of the
-// numbering.
+// and the catalog through views in marts. Its tables and views are the
+// warehouse declaration's, which the host applies. Who may read marts is the
+// database's own grant, and who may read the database as of a position, the
+// host's grantReading.
 export class PostgresSyncHistory extends SyncHistory<PostgresTable> {
   readonly #url: string;
-  readonly #readers: readonly string[];
 
-  constructor({
-    url,
-    readers = [],
-  }: {
-    url: string;
-    readers?: readonly string[];
-  }) {
+  constructor({ url }: { url: string }) {
     super();
     this.#url = url;
-    this.#readers = Object.freeze(
-      readers.map((role) => identifier(role, 'reader role')),
-    );
     Object.freeze(this);
   }
 
@@ -152,21 +117,12 @@ export class PostgresSyncHistory extends SyncHistory<PostgresTable> {
     }
   }
 
-  // Creates the history's tables, publishes its views and the catalog, and
-  // grants each reader the numbering; safe to repeat.
+  // Checks the warehouse declaration, which the host applied, with the views
+  // of the history and the catalog and their descriptions, and throws
+  // SchemaDriftError when an object of it is missing or stale. It runs no
+  // DDL.
   override async install(): Promise<void> {
-    await this.#connect(async (sql) => {
-      if (this.#readers.length > 0) await installNumbering(sql);
-      await sql.begin(async (transaction) => {
-        // The numbering of the destinations makes _warehouse too, under the
-        // same lock.
-        await lockSchema(transaction, warehouse);
-        for (const statement of syncHistoryTables)
-          await transaction.unsafe(statement);
-        await publishPostgresViews(transaction, [...syncHistoryViews, catalog]);
-        for (const role of this.#readers) await grantReading(transaction, role);
-      });
-    });
+    await this.#connect((sql) => warehouse.check(postgresSession(sql)));
   }
 
   #write<T>(work: (transaction: postgres.TransactionSql) => Promise<T>) {

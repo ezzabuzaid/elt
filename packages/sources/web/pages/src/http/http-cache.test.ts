@@ -19,7 +19,7 @@ import { WebSource } from ${JSON.stringify(import.meta.resolve('@eltjs/source-we
 import { WebStream } from ${JSON.stringify(import.meta.resolve('@eltjs/source-web-pages/web-stream'))};
 import { AlwaysRevisit, ArchiveReader, LinkReader, ListingReader, PaginationReader } from ${JSON.stringify(import.meta.resolve('@eltjs/sdk-web-crawler'))};
 import { Connection, Copy, Pipeline } from ${JSON.stringify(import.meta.resolve('@eltjs/elt'))};
-import { SQLiteDestination, SQLiteSyncHistory } from ${JSON.stringify(import.meta.resolve('@eltjs/elt-sqlite'))};
+import { SQLiteDestination, SQLiteSyncHistory, checkpointTables, openDestination } from ${JSON.stringify(import.meta.resolve('@eltjs/elt-sqlite'))};
 const [input, path, id, syncMode, cachePath] = process.argv.slice(1);
 const stream = new WebStream({
   name: 'articles',
@@ -30,6 +30,7 @@ const stream = new WebStream({
 });
 const source = new WebSource({ streams: [{ stream, inputs: [input] }], cachePath, userAgent: 'elt-test/1.0' });
 const destination = new SQLiteDestination({ path });
+{ using database = openDestination(destination.path); checkpointTables.apply(database, { rows: 'keep' }); }
 const history = new SQLiteSyncHistory();
 const result = await new Pipeline({ clock: globalThis, history, connections: [new Connection({
   name: 'web', source, destination,

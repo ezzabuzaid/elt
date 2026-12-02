@@ -7,11 +7,19 @@ import postgres from 'postgres';
 
 import { Connection, Copy, IterableSource, Pipeline } from '@eltjs/elt';
 
-import { PostgresDestination, PostgresSyncHistory } from './index.ts';
+import {
+  PostgresDestination,
+  PostgresSyncHistory,
+  grantReading,
+  postgresSession,
+} from './index.ts';
+import { warehouseDatabases } from './testing/warehouse-databases.ts';
 
-const databases = new Postgres({ environment: process.env });
+const databases = warehouseDatabases(
+  new Postgres({ environment: process.env }),
+);
 
-test('a role that a sync history names as a reader reads the positions of the database, and the database as of one, with its own session', async () => {
+test('a role that the host grants reading reads the positions of the database, and the database as of one, with its own session', async () => {
   await using database = await databases.database();
   await using clients = new AsyncDisposableStack();
   const url = database.connectionString;
@@ -24,7 +32,6 @@ test('a role that a sync history names as a reader reads the positions of the da
   const password = randomUUID();
   await sql.unsafe(`
     CREATE ROLE ${role} LOGIN PASSWORD '${password}';
-    CREATE SCHEMA marts;
     GRANT USAGE ON SCHEMA marts TO ${role};
     ALTER DEFAULT PRIVILEGES IN SCHEMA marts GRANT SELECT ON TABLES TO ${role};
   `);
@@ -52,26 +59,26 @@ test('a role that a sync history names as a reader reads the positions of the da
     },
   });
   const destination = new PostgresDestination({ url });
-  const pipeline = (readers: readonly string[]) =>
-    new Pipeline({
-      clock: globalThis,
-      history: new PostgresSyncHistory({ url, readers }),
-      connections: [
-        new Connection({
-          name: 'notes',
-          source,
-          destination,
-          steps: [new Copy(source.streams.notes, destination.table('notes'))],
-        }),
-      ],
-    });
-  await pipeline([]).run();
+  const pipeline = new Pipeline({
+    clock: globalThis,
+    history: new PostgresSyncHistory({ url }),
+    connections: [
+      new Connection({
+        name: 'notes',
+        source,
+        destination,
+        steps: [new Copy(source.streams.notes, destination.table('notes'))],
+      }),
+    ],
+  });
+  await pipeline.run();
   const refused = await readings.positions().then(
     () => 'read',
     (error: unknown) => (Error.isError(error) ? error.message : String(error)),
   );
 
-  await pipeline([role]).run();
+  await grantReading(postgresSession(sql), role);
+  await pipeline.run();
   const positions = await readings.positions();
   const reading = await readings.reading();
   if ('expired' in reading) assert.fail(reading.expired);

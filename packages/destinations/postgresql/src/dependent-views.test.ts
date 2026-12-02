@@ -15,8 +15,11 @@ import {
 } from '@eltjs/elt';
 
 import { PostgresDestination, PostgresSyncHistory } from './index.ts';
+import { warehouseDatabases } from './testing/warehouse-databases.ts';
 
-const databases = new Postgres({ environment: process.env });
+const databases = warehouseDatabases(
+  new Postgres({ environment: process.env }),
+);
 
 // Notes of this schema and these rows, copied in full each pass. A test that
 // reshapes the notes makes a new source with the same identity.

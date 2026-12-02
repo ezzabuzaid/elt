@@ -41,6 +41,8 @@ import {
   SQLiteColumns,
   SQLiteDestination,
   SQLiteSyncHistory,
+  checkpointTables,
+  openDestination,
 } from '@eltjs/elt-sqlite';
 import {
   type AccountDocument,
@@ -58,6 +60,16 @@ import {
 } from '@eltjs/sdk-apple-eventkit/test';
 
 import { AppleRemindersSource } from './apple-reminders-source.ts';
+
+// The destination, with the checkpoint tables in its file, as a host applies
+// them before the first load.
+function withCheckpointTables(
+  destination: SQLiteDestination,
+): SQLiteDestination {
+  using database = openDestination(destination.path);
+  checkpointTables.apply(database, { rows: 'keep' });
+  return destination;
+}
 
 // Reads catalog from no checkpoint: each extract of each stream starts from
 // no state, with the map states of a claim that no run commits.
@@ -135,7 +147,7 @@ const snake = (name: string) =>
 async function appleImport(source: Source, directory: string) {
   mkdirSync(directory, { recursive: true });
   const path = join(directory, 'data.sqlite');
-  const destination = new SQLiteDestination({ path });
+  const destination = withCheckpointTables(new SQLiteDestination({ path }));
   const files = new LocalFiles({ directory: join(directory, 'files') });
   const { streams } = await source.discover();
   const connection = new Connection({
@@ -803,9 +815,11 @@ test(
     await using scratch = await new TemporaryFiles().directory(
       'elt-reminders-',
     );
-    const sqlite = new SQLiteDestination({
-      path: join(scratch.path, 'reminders.sqlite'),
-    });
+    const sqlite = withCheckpointTables(
+      new SQLiteDestination({
+        path: join(scratch.path, 'reminders.sqlite'),
+      }),
+    );
     await new Pipeline({
       clock: globalThis,
       history: new SQLiteSyncHistory(),
@@ -1204,9 +1218,11 @@ test('Reminders rejects malformed records and preserves its target on access or 
   await using scratch = await new TemporaryFiles().directory(
     'elt-reminders-errors-',
   );
-  const destination = new SQLiteDestination({
-    path: join(scratch.path, 'reminders.sqlite'),
-  });
+  const destination = withCheckpointTables(
+    new SQLiteDestination({
+      path: join(scratch.path, 'reminders.sqlite'),
+    }),
+  );
   const history = new SQLiteSyncHistory();
   const run = () =>
     new Pipeline({
@@ -1299,9 +1315,11 @@ test(
     assert.ok(milk && ann);
     const source = liveSource(list);
     await using scratch = await new TemporaryFiles().directory('elt-rem-');
-    const sqlite = new SQLiteDestination({
-      path: join(scratch.path, 'r.sqlite'),
-    });
+    const sqlite = withCheckpointTables(
+      new SQLiteDestination({
+        path: join(scratch.path, 'r.sqlite'),
+      }),
+    );
     const copy = new Copy(source.reminders, sqlite.table('reminders'), {
       id: 'reminders',
       syncMode: 'incremental',
@@ -1442,9 +1460,11 @@ test(
     await symlink(helper, own);
     const store = new RemindersStore(own, { env: process.env });
     const source = new AppleRemindersSource({ store });
-    const destination = new SQLiteDestination({
-      path: join(dir.path, 'out.sqlite'),
-    });
+    const destination = withCheckpointTables(
+      new SQLiteDestination({
+        path: join(dir.path, 'out.sqlite'),
+      }),
+    );
     const copy = new Copy(source.reminders, destination.table('reminders'));
     const watch = (signal: AbortSignal) =>
       new Pipeline({
@@ -1532,7 +1552,9 @@ test(
       store: new RemindersStore(slow, { env: process.env }),
     });
     const data = join(dir.path, 'out.sqlite');
-    const destination = new SQLiteDestination({ path: data });
+    const destination = withCheckpointTables(
+      new SQLiteDestination({ path: data }),
+    );
     const watching = new Pipeline({
       clock: globalThis,
       history: new SQLiteSyncHistory(),
@@ -1578,9 +1600,11 @@ test(
     const source = new AppleRemindersSource({
       store: new RemindersStore(helper, { env: process.env }),
     });
-    const sqlite = new SQLiteDestination({
-      path: join(scratch.path, 'reminders.sqlite'),
-    });
+    const sqlite = withCheckpointTables(
+      new SQLiteDestination({
+        path: join(scratch.path, 'reminders.sqlite'),
+      }),
+    );
     const streams = (await source.discover()).streams;
 
     const outcomes = await new Pipeline({
@@ -1623,7 +1647,9 @@ test(
     );
     const source = liveSource(list);
     const data = join(dir.path, 'out.sqlite');
-    const destination = new SQLiteDestination({ path: data });
+    const destination = withCheckpointTables(
+      new SQLiteDestination({ path: data }),
+    );
     const history = new SQLiteSyncHistory();
     const { streams } = await source.discover();
     const watching = new Pipeline({

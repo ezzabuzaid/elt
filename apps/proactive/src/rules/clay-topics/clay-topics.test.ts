@@ -10,10 +10,13 @@ import {
 } from '@eltjs/elt-postgresql';
 
 import type { Automation } from '../../engine/automation.ts';
+import { warehouseDatabases } from '../../testing/warehouse-databases.ts';
 import { ClayBdAgentMessages } from './clay-bd-agent-messages.ts';
 import { ClayDataHubMcpMessages } from './clay-data-hub-mcp-messages.ts';
 
-const postgresql = new Postgres({ environment: process.env });
+const postgresql = warehouseDatabases(
+  new Postgres({ environment: process.env }),
+);
 
 type SlackMessage = {
   workspaceId: string;

@@ -50,6 +50,7 @@ import {
 import { InstantClock } from '@eltjs/sdk-web-crawler/test';
 
 import { RecordExtractor } from './record-extractor.ts';
+import { withCheckpointTables } from './testing/checkpoint-tables.ts';
 import { WebSource } from './web-source.ts';
 import { WebStream } from './web-stream.ts';
 
@@ -235,7 +236,7 @@ function website(
 
 // The host may list the routes stream's copy before its web stream's.
 async function pipeline(source: WebSource, path: string, routesFirst: boolean) {
-  const destination = new SQLiteDestination({ path });
+  const destination = withCheckpointTables(new SQLiteDestination({ path }));
   const { streams } = await source.discover();
   return new Pipeline({
     clock: globalThis,
@@ -342,7 +343,9 @@ test('while the crawl of an input goes on, the routes of each checkpoint reach t
     userAgent: 'elt-test/1.0',
     streams: [{ stream: programs(site.origin), inputs: [input] }],
   });
-  const destination = new SQLiteDestination({ path: database.path });
+  const destination = withCheckpointTables(
+    new SQLiteDestination({ path: database.path }),
+  );
   const ingestion = new Pipeline({
     clock: globalThis,
     history: new SQLiteSyncHistory(),

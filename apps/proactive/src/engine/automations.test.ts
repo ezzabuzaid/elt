@@ -17,12 +17,15 @@ import {
 } from '@eltjs/elt-postgresql';
 
 import { CodexStandIn } from '../testing/codex-stand-in.ts';
+import { warehouseDatabases } from '../testing/warehouse-databases.ts';
 import { AgentAutomation } from './agent-automation.ts';
 import { Automation } from './automation.ts';
 import { Automations } from './automations.ts';
 import { NotifyAutomation } from './notify-automation.ts';
 
-const postgresql = new Postgres({ environment: process.env });
+const postgresql = warehouseDatabases(
+  new Postgres({ environment: process.env }),
+);
 
 type Thing = { key: string; kind: string; text?: string };
 

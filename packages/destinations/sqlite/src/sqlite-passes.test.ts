@@ -34,6 +34,7 @@ import {
   type SQLiteTable,
   readPassStatus,
 } from './index.ts';
+import { withCheckpointTables } from './testing/checkpoint-tables.ts';
 import { storedRows } from './testing/stored-rows.ts';
 
 // The upstream of a test source, which the test fills before it reads: a
@@ -114,9 +115,11 @@ test('a pass and each of its streams read running while it runs and cancelled on
     }
   }
   const source = new Waiting();
-  const destination = new SQLiteDestination({
-    path: join(scratch.path, 'data.sqlite'),
-  });
+  const destination = withCheckpointTables(
+    new SQLiteDestination({
+      path: join(scratch.path, 'data.sqlite'),
+    }),
+  );
   const history = new SQLiteSyncHistory();
   const connection = new Connection({
     name: 'waiting',
@@ -181,9 +184,11 @@ test('a pass killed in the middle of a commit leaves a file that the sqlite3 she
     }
   }
   const source = new Notes();
-  const destination = new SQLiteDestination({
-    path: join(scratch.path, 'data.sqlite'),
-  });
+  const destination = withCheckpointTables(
+    new SQLiteDestination({
+      path: join(scratch.path, 'data.sqlite'),
+    }),
+  );
   await new Pipeline({
     clock: globalThis,
     connections: [
@@ -274,9 +279,11 @@ test("a pass that did not load says whether its failures are the user's to fix, 
     }
   }
   const source = new Guarded();
-  const destination = new SQLiteDestination({
-    path: join(scratch.path, 'data.sqlite'),
-  });
+  const destination = withCheckpointTables(
+    new SQLiteDestination({
+      path: join(scratch.path, 'data.sqlite'),
+    }),
+  );
   const history = new SQLiteSyncHistory();
   const pipeline = new Pipeline({
     clock: globalThis,
@@ -381,9 +388,11 @@ test('each stream reads with the error of its latest attempt, which a later atte
     }
   }
   const source = new Failing();
-  const destination = new SQLiteDestination({
-    path: join(scratch.path, 'data.sqlite'),
-  });
+  const destination = withCheckpointTables(
+    new SQLiteDestination({
+      path: join(scratch.path, 'data.sqlite'),
+    }),
+  );
   const pipeline = new Pipeline({
     clock: globalThis,
     connections: [
@@ -460,9 +469,11 @@ test('each recorded failure keeps the causes its error chains, such as why a con
     }
   }
   const source = new Fetching();
-  const destination = new SQLiteDestination({
-    path: join(scratch.path, 'data.sqlite'),
-  });
+  const destination = withCheckpointTables(
+    new SQLiteDestination({
+      path: join(scratch.path, 'data.sqlite'),
+    }),
+  );
   const history = new SQLiteSyncHistory();
   const pipeline = new Pipeline({
     clock: globalThis,
@@ -524,7 +535,7 @@ test('a pass a killed process left running stays running, until a history that i
   // A process that begins a pass of notes, then is killed while it reads.
   const pass = `
     import { Catalog, Connection, Copy, Gauge, Pipeline, Source, Stream } from '@eltjs/elt';
-    import { SQLiteDestination, SQLiteSyncHistory } from ${JSON.stringify(pathToFileURL(join(import.meta.dirname, 'index.ts')).href)};
+    import { SQLiteDestination, SQLiteSyncHistory, checkpointTables, openDestination } from ${JSON.stringify(pathToFileURL(join(import.meta.dirname, 'index.ts')).href)};
     class Hanging extends Source {
       identity = 'hanging';
       notes = new Stream({
@@ -545,6 +556,7 @@ test('a pass a killed process left running stays running, until a history that i
     }
     const source = new Hanging();
     const destination = new SQLiteDestination({ path: process.env.DATABASE });
+    { using database = openDestination(destination.path); checkpointTables.apply(database, { rows: 'keep' }); }
     await new Pipeline({ clock: globalThis,
       connections: [new Connection({ name: 'notes', source, destination, steps: [new Copy(source.notes, destination.table('notes'))] })],
       history: new SQLiteSyncHistory(),
@@ -562,7 +574,7 @@ test('a pass a killed process left running stays running, until a history that i
   killed.signal('SIGKILL');
   await killed.ended;
   const source = new Finishing();
-  const destination = new SQLiteDestination({ path });
+  const destination = withCheckpointTables(new SQLiteDestination({ path }));
   const connection = new Connection({
     name: 'notes',
     source,
@@ -646,9 +658,11 @@ test('a sync history dates each pass on the clock of its pipeline, not on the cl
     }
   }
   const source = new Slow();
-  const destination = new SQLiteDestination({
-    path: join(scratch.path, 'data.sqlite'),
-  });
+  const destination = withCheckpointTables(
+    new SQLiteDestination({
+      path: join(scratch.path, 'data.sqlite'),
+    }),
+  );
   const connection = new Connection({
     name: 'notes',
     source,
@@ -788,9 +802,11 @@ test('a file that several connections load reads as one pass, which is only as g
   // Named so that the sync_status row of notes comes first.
   const notes = new Told('notes');
   const tasks = new Told('tasks');
-  const destination = new SQLiteDestination({
-    path: join(scratch.path, 'data.sqlite'),
-  });
+  const destination = withCheckpointTables(
+    new SQLiteDestination({
+      path: join(scratch.path, 'data.sqlite'),
+    }),
+  );
   const pipeline = new Pipeline({
     clock: globalThis,
     connections: [notes, tasks].map(
@@ -959,9 +975,11 @@ test('a connection that copies one stream twice is recorded as a failed pass and
     }
   }
   const source = new Notes();
-  const destination = new SQLiteDestination({
-    path: join(scratch.path, 'data.sqlite'),
-  });
+  const destination = withCheckpointTables(
+    new SQLiteDestination({
+      path: join(scratch.path, 'data.sqlite'),
+    }),
+  );
   // A wiring mistake: one stream copied into two tables, which one read
   // cannot do, so the connection never reads.
   const pipeline = new Pipeline({
@@ -1051,6 +1069,7 @@ class Recording extends LiveSource {
 // open or write is one that the history cannot record in either.
 async function loadFailures(path: string) {
   const source = new Recording('records');
+  // No host can apply the checkpoint tables to such a file either.
   const destination = new SQLiteDestination({ path });
   const failure = await new Pipeline({
     clock: globalThis,
@@ -1119,9 +1138,11 @@ test(
 
 test('a load that a SQLite file refuses for another reason, such as a table that another source writes, has the failure type system in the sync history of the file', async (t) => {
   await using scratch = await new TemporaryFiles().directory('elt-passes-');
-  const destination = new SQLiteDestination({
-    path: join(scratch.path, 'data.sqlite'),
-  });
+  const destination = withCheckpointTables(
+    new SQLiteDestination({
+      path: join(scratch.path, 'data.sqlite'),
+    }),
+  );
   const run = (source: Recording) =>
     new Pipeline({
       clock: globalThis,

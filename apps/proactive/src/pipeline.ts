@@ -10,10 +10,6 @@ import { warehouseUrl } from './warehouse.ts';
 
 export default new Pipeline({
   clock: globalThis,
-  // agent_reader reads the warehouse as of a position with its own session.
-  history: new PostgresSyncHistory({
-    url: warehouseUrl,
-    readers: ['agent_reader'],
-  }),
+  history: new PostgresSyncHistory({ url: warehouseUrl }),
   connections: [appleMessages, slack, whatsapp, appleCalendar, appleMail],
 });

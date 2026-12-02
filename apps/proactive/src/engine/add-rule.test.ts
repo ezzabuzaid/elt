@@ -12,10 +12,13 @@ import {
   PostgresSyncHistory,
 } from '@eltjs/elt-postgresql';
 
+import { warehouseDatabases } from '../testing/warehouse-databases.ts';
 import { addRule } from './add-rule.ts';
 import { RuleStore } from './rule-store.ts';
 
-const postgresql = new Postgres({ environment: process.env });
+const postgresql = warehouseDatabases(
+  new Postgres({ environment: process.env }),
+);
 
 type Text = { guid: string; handle: string; text: string };
 

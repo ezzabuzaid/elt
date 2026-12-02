@@ -8,6 +8,10 @@ A host wants the data that elt copies in a Postgres database, with typed columns
 One of the two Postgres schemas of a database, which the destination fixes. `marts` holds each relation that readers query, and each one is a view. `_warehouse` holds each table of elt: the raw tables, their histories, the writers, the checkpoints, the numbering and the sync history. A host names no schema.
 _Avoid_: Database (a database holds the two schemas), namespace
 
+**Warehouse declaration**:
+The declaration `warehouse` of `@zukhruf/schema-drift/postgres` of each object whose shape no stream decides: the two schemas, the sync history, the numbering, the writers, the files, the checkpoints and the views of `marts` that every warehouse has, with their comments. The host applies it before the first pass; the destination only checks it. See [ADR 0014](./docs/adr/0014-the-host-applies-the-warehouse-declaration-that-the-destination-exports.md).
+_Avoid_: Migration (the declaration has no steps), schema (a schema is one of the two Postgres schemas)
+
 **Reader name**:
 The name that a host gives to `table`, for example `search_console_sitemaps`. It names the reader view in `marts`, and the destination derives the name of the raw table from it. It follows the naming rule of elt.
 _Avoid_: Target name, table name
@@ -57,7 +61,7 @@ The commit numbers of a database, in `_warehouse`: one sequence, `_elt_commits`,
 _Avoid_: Version (a version is a row of a table or of its history), log
 
 **Epoch**:
-The id that names the numbering of a database. A new database, or one whose `_warehouse` was dropped, has a new epoch, and its numbers start again.
+The id that names the numbering of a database. The first load of a database writes it. A new database, or one whose `_warehouse` was dropped or made again, has a new epoch, and its numbers start again.
 _Avoid_: Generation, version
 
 **Load**:
@@ -97,5 +101,5 @@ A read-only transaction, of its own session, that sees the database as of one po
 _Avoid_: Snapshot (a reading has one, but a snapshot alone shows commits inside a pass), time travel
 
 **Reader role**:
-A Postgres role that a host names in `readers` of `PostgresSyncHistory`, for example `agent_reader`. It calls `positions()` and `reading()` with its own session. Each install grants it `USAGE` on `_warehouse` and `SELECT` on the numbering, and nothing else; who may read `marts` is a grant of the database. See [ADR 0007](./docs/adr/0007-readers-are-named-on-the-sync-history.md).
+A Postgres role of the host, for example `agent_reader`, that calls `positions()` and `reading()` with its own session. After each apply of the warehouse declaration, the host grants it `USAGE` on `_warehouse` and `SELECT` on the numbering, and nothing else, with `grantReading`; who may read `marts` is a grant of the database. See [ADR 0014](./docs/adr/0014-the-host-applies-the-warehouse-declaration-that-the-destination-exports.md).
 _Avoid_: Reader user, grantee, reader (any session that queries `marts` is a reader)

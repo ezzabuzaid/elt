@@ -28,6 +28,7 @@ import {
 } from '@eltjs/elt';
 
 import { SQLiteDestination, SQLiteSyncHistory } from './index.ts';
+import { withCheckpointTables } from './testing/checkpoint-tables.ts';
 
 // The upstream of a test source, which the test fills before it reads: a
 // watch finds it changed at its first check and unchanged after.
@@ -83,9 +84,11 @@ test('stored file scopes flush when empty and remain usable across empty, null a
   await assert.rejects(files.flush('unused'), { code: 'ENOTDIR' });
   await rm(files.directory);
 
-  const destination = new SQLiteDestination({
-    path: join(scratch.path, 'out.sqlite'),
-  });
+  const destination = withCheckpointTables(
+    new SQLiteDestination({
+      path: join(scratch.path, 'out.sqlite'),
+    }),
+  );
   const history = new SQLiteSyncHistory();
   const pipeline = new Pipeline({
     clock: globalThis,
@@ -192,9 +195,11 @@ class OneFile extends Source {
 
 // A pipeline that stores the file of source in files.
 function storing(folder: string, source: OneFile, files: LocalFiles) {
-  const destination = new SQLiteDestination({
-    path: join(folder, 'out.sqlite'),
-  });
+  const destination = withCheckpointTables(
+    new SQLiteDestination({
+      path: join(folder, 'out.sqlite'),
+    }),
+  );
   return new Pipeline({
     clock: globalThis,
     history: new SQLiteSyncHistory(),

@@ -8,6 +8,7 @@ import {
 } from '@zukhruf/checkpoint';
 import { TemporaryFiles } from '@zukhruf/fs';
 import { test } from '@zukhruf/parameterized-test';
+import { SchemaDriftError } from '@zukhruf/schema-drift';
 import { ClosedWorld } from '@zukhruf/snapshot-differential';
 import { open } from '@zukhruf/sqlite-open';
 
@@ -28,6 +29,7 @@ import {
 } from '@eltjs/elt';
 
 import { SQLiteDestination, SQLiteSyncHistory } from './index.ts';
+import { withCheckpointTables } from './testing/checkpoint-tables.ts';
 import { storedRows } from './testing/stored-rows.ts';
 
 // Notes keyed by id, read incrementally; with emitsDeletes, deletable, so
@@ -126,9 +128,11 @@ function notesFile(
   stream: Stream,
   destinationSyncMode: DestinationSyncMode,
 ) {
-  const destination = new SQLiteDestination({
-    path: join(directory, 'data.sqlite'),
-  });
+  const destination = withCheckpointTables(
+    new SQLiteDestination({
+      path: join(directory, 'data.sqlite'),
+    }),
+  );
   const pipeline = (source: Source) =>
     new Pipeline({
       clock: globalThis,
@@ -210,9 +214,11 @@ test('a run that a newer run of its copy claimed commits nothing more: its next 
 
 test('two connections whose copies load one table at once both prepare it, and only the first to commit writes it: the other fails its copy with TargetOwnedError at its commit, leaves no row and no checkpoint, and reads from the start once the table is free', async () => {
   await using scratch = await new TemporaryFiles().directory('elt-owners-');
-  const destination = new SQLiteDestination({
-    path: join(scratch.path, 'data.sqlite'),
-  });
+  const destination = withCheckpointTables(
+    new SQLiteDestination({
+      path: join(scratch.path, 'data.sqlite'),
+    }),
+  );
   const pipeline = (id: string, source: Source) =>
     new Pipeline({
       clock: globalThis,
@@ -393,9 +399,11 @@ void test.each(
       await using scratch = await new TemporaryFiles().directory(
         'elt-binding-',
       );
-      const destination = new SQLiteDestination({
-        path: join(scratch.path, 'data.sqlite'),
-      });
+      const destination = withCheckpointTables(
+        new SQLiteDestination({
+          path: join(scratch.path, 'data.sqlite'),
+        }),
+      );
       const run = (
         source: Source,
         to: string,
@@ -759,3 +767,55 @@ void test.each(
       },
     ),
 );
+
+test('a pass into a file where the host applied no checkpoint tables fails with SchemaDriftError naming them, of the failure type config, and passes once the host applies them', async () => {
+  await using scratch = await new TemporaryFiles().directory('elt-unapplied-');
+  const destination = new SQLiteDestination({
+    path: join(scratch.path, 'data.sqlite'),
+  });
+  const pipeline = () => {
+    const source = new Notes(notes, ['a']);
+    return new Pipeline({
+      clock: globalThis,
+      history: new SQLiteSyncHistory(),
+      connections: [
+        new Connection({
+          name: 'notes',
+          source,
+          destination,
+          steps: [
+            new Copy(notes, destination.table('notes'), {
+              id: 'notes',
+              syncMode: 'incremental',
+              destinationSyncMode: 'append_dedup',
+            }),
+          ],
+        }),
+      ],
+    });
+  };
+
+  const refused = await pipeline()
+    .run()
+    .then(
+      () => assert.fail('the run succeeded'),
+      (error: unknown) => error,
+    );
+  withCheckpointTables(destination);
+  await pipeline().run();
+
+  assert.ok(refused instanceof PipelineError, String(refused));
+  const failures = refused.results.flatMap(({ failures }) => failures);
+  assert.ok(failures.length > 0);
+  for (const { error, failureType } of failures) {
+    assert.ok(error instanceof SchemaDriftError, String(error));
+    assert.equal(failureType, 'config');
+    assert.deepEqual(error.objects, [
+      { name: 'zukhruf_checkpoints', kind: 'table', drift: 'missing' },
+      { name: 'zukhruf_checkpoint_states', kind: 'table', drift: 'missing' },
+    ]);
+  }
+  assert.deepEqual(storedRows(destination.path, 'SELECT id FROM notes'), [
+    { id: 'a' },
+  ]);
+});

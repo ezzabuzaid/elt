@@ -34,8 +34,11 @@ import {
   PostgresDestination,
   PostgresSyncHistory,
 } from './index.ts';
+import { warehouseDatabases } from './testing/warehouse-databases.ts';
 
-const databases = new Postgres({ environment: process.env });
+const databases = warehouseDatabases(
+  new Postgres({ environment: process.env }),
+);
 
 // More than two chunks of 4 MiB, so a file spans three chunks.
 const large = 9 * 1024 * 1024 + 5;

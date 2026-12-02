@@ -25,6 +25,7 @@ import {
   asOfFunctions,
   asOfSelect,
 } from './index.ts';
+import { withCheckpointTables } from './testing/checkpoint-tables.ts';
 
 type Note = { readonly id: string; readonly body: string };
 
@@ -81,9 +82,11 @@ function notesImport(directory: string) {
       },
     },
   });
-  const destination = new SQLiteDestination({
-    path: join(directory, 'notes.sqlite'),
-  });
+  const destination = withCheckpointTables(
+    new SQLiteDestination({
+      path: join(directory, 'notes.sqlite'),
+    }),
+  );
   const target = destination.table('notes');
   const pipeline = new Pipeline({
     clock: globalThis,

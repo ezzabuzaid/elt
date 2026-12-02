@@ -2,15 +2,16 @@ import type postgres from 'postgres';
 
 import type { PipelineClock } from '@eltjs/elt';
 
+import { postgresSession } from './postgres-checkpoint-session.ts';
 import {
   type LoadOwner,
   closeLoad,
   commitNumber,
-  installNumbering,
   openLoad,
   releaseGate,
 } from './postgres-numbering.ts';
 import { PostgresSession } from './postgres-session.ts';
+import { warehouse } from './postgres-warehouse.ts';
 
 // The load's one connection, inside one commit's transaction or on its own.
 export type Transaction = postgres.Sql;
@@ -57,7 +58,8 @@ export class PostgresLoad implements AsyncDisposable {
     const connection = new PostgresSession(url, 'elt');
     try {
       const loadedAt = new Date(retaining.clock.Date.now());
-      await installNumbering(connection.sql);
+      // The host applied the warehouse declaration; a load only checks it.
+      await warehouse.check(postgresSession(connection.sql));
       const id = await openLoad(connection.sql, owner, loadedAt);
       return new PostgresLoad(connection, owner, retaining, id, loadedAt);
     } catch (error) {

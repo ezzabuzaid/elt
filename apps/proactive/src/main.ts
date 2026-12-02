@@ -5,9 +5,14 @@ import { Shutdown } from '@zukhruf/shutdown';
 import postgres from 'postgres';
 
 import type { Warehouse } from '@eltjs/eca';
-import { PostgresDestination } from '@eltjs/elt-postgresql';
+import {
+  PostgresDestination,
+  warehouse as declaration,
+  grantReading,
+  postgresSession,
+} from '@eltjs/elt-postgresql';
 
-import { Automations } from './engine/automations.ts';
+import { Automations, cursors } from './engine/automations.ts';
 import { RuleStore } from './engine/rule-store.ts';
 import { SqlAgentRule, SqlNotifyRule } from './engine/sql-rule.ts';
 import pipeline from './pipeline.ts';
@@ -30,6 +35,13 @@ const writer = stack.adopt(
   postgres(warehouseUrl, { max: 1, onnotice: () => {} }),
   (client) => client.end(),
 );
+// The app owns its warehouse, and its rows can be loaded again: a stale
+// table of elt is made again, empty. agent_reader reads the warehouse as of
+// a position with its own session. A cursor is progress, so its tables keep
+// their rows.
+await declaration.apply(postgresSession(writer), { rows: 'replace' });
+await grantReading(postgresSession(writer), 'agent_reader');
+await cursors.apply(postgresSession(writer), { rows: 'keep' });
 
 await pipeline.run({ signal: shutdown.signal });
 

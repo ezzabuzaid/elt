@@ -11,13 +11,27 @@ import { Connection, Copy, Pipeline, PipelineError } from '@eltjs/elt';
 import {
   PostgresDestination,
   PostgresSyncHistory,
+  warehouse as declaration,
+  postgresSession,
 } from '@eltjs/elt-postgresql';
 import { GoogleGrant, GoogleOAuthApp } from '@eltjs/google-auth';
 
 import { GoogleHealthSource } from './google-health-source.ts';
 
+// Each database is a clone of a template where the warehouse declaration of
+// elt-postgresql is applied, as a host applies it before a pass.
 const databases = new Postgres({
   environment: process.env,
+}).template({
+  key: declaration.statements.join(';\n'),
+  build: async ({ connectionString }) => {
+    const sql = postgres(connectionString, { max: 1, onnotice: () => {} });
+    try {
+      await declaration.apply(postgresSession(sql), { rows: 'replace' });
+    } finally {
+      await sql.end();
+    }
+  },
 });
 
 // Readers find each stream by its name in marts.

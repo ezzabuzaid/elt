@@ -38,7 +38,10 @@ import {
   SqlServerSetupError,
   SqlServerSyncHistory,
   View,
+  checkpointTables,
+  connectDestination,
   diskAnn,
+  sqlServerSession,
 } from '@eltjs/elt-sqlserver';
 
 import { type ChunkingOptions, Vectorizer } from './sqlserver.ts';
@@ -92,6 +95,14 @@ async function scratch(server: SqlServer) {
       );
   } finally {
     await admin.close();
+  }
+  // The checkpoint tables, which a host applies before the first load.
+  {
+    await using host = await connectDestination(
+      new SqlServerDestination({ login }),
+      globalThis,
+    );
+    await checkpointTables.apply(sqlServerSession(host), { rows: 'keep' });
   }
   const pool = await database.pool();
   return {

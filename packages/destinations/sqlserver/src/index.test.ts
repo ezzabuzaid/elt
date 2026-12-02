@@ -9,6 +9,7 @@ import { pathToFileURL } from 'node:url';
 import { inspect } from 'node:util';
 
 import { CheckpointFencedError } from '@zukhruf/checkpoint';
+import { SchemaDriftError } from '@zukhruf/schema-drift';
 import { waitFor } from '@zukhruf/testing/async';
 import { SqlServer } from '@zukhruf/testing/sqlserver';
 
@@ -36,6 +37,8 @@ import {
   type SqlServerLogin,
   SqlServerSetupError,
   SqlServerSyncHistory,
+  checkpointTables,
+  sqlServerSession,
 } from './index.ts';
 
 // SQL Server 2025, the oldest engine that the destination loads.
@@ -46,9 +49,13 @@ const sqlServer = new SqlServer({
 
 const emulation = await SqlServer.emulation({ environment: process.env });
 
-// A database of its own for one test, which keeps row versions for readers,
-// as the destination needs, unless the test says it does not.
-async function scratch({ rowVersions = true } = {}) {
+// A database of its own for one test, which keeps row versions for readers
+// and has the checkpoint tables, as a host sets it up for the destination,
+// unless the test says it does not.
+async function scratch({
+  rowVersions = true,
+  checkpoints = rowVersions,
+}: { rowVersions?: boolean; checkpoints?: boolean } = {}) {
   const database = await sqlServer.database();
   const login: SqlServerLogin = {
     server: database.host,
@@ -63,6 +70,8 @@ async function scratch({ rowVersions = true } = {}) {
     await admin.query(
       `ALTER DATABASE [${database.database}] SET ALLOW_SNAPSHOT_ISOLATION ON; ALTER DATABASE [${database.database}] SET READ_COMMITTED_SNAPSHOT ON WITH ROLLBACK IMMEDIATE`,
     );
+  // The checkpoint tables, which a host applies before the first load.
+  if (checkpoints) await applyCheckpointTables(login);
   return {
     login,
     // The same login as an ADO.NET connection string.
@@ -74,6 +83,13 @@ async function scratch({ rowVersions = true } = {}) {
       await database[Symbol.asyncDispose]();
     },
   };
+}
+
+// What a host runs before the first load: it applies the checkpoint tables of
+// the destination on a session of its own.
+async function applyCheckpointTables(login: SqlServerLogin): Promise<void> {
+  await using host = await new SqlServerDatabase(login).connect(globalThis);
+  await checkpointTables.apply(sqlServerSession(host), { rows: 'keep' });
 }
 
 // The upstream of a test source, which the test fills before it reads.
@@ -1431,3 +1447,45 @@ async function positionsOf(warehouse: SqlServerDestination) {
   assert.ok(Array.isArray(positions), 'the database has positions');
   return positions;
 }
+
+test(
+  'a pass into a database where the host applied no checkpoint tables fails with SchemaDriftError naming them, of the failure type config, and passes once the host applies them',
+  { skip: emulation },
+  async () => {
+    await using database = await scratch({ checkpoints: false });
+    const source = new Notes();
+    source.upstream = [{ n: 1, text: 'first' }];
+    const { pipeline: run } = pipeline(database.login, source);
+
+    const refused = await run.run().then(
+      () => assert.fail('the run succeeded'),
+      (error: unknown) => error,
+    );
+    await applyCheckpointTables(database.login);
+    await run.run();
+
+    assert.ok(refused instanceof PipelineError, String(refused));
+    const failures = refused.results.flatMap(({ failures }) => failures);
+    assert.ok(failures.length > 0);
+    for (const { error, failureType } of failures) {
+      assert.ok(error instanceof SchemaDriftError, String(error));
+      assert.equal(failureType, 'config');
+      assert.deepEqual(error.objects, [
+        {
+          name: '_warehouse.zukhruf_checkpoints',
+          kind: 'table',
+          drift: 'missing',
+        },
+        {
+          name: '_warehouse.zukhruf_checkpoint_states',
+          kind: 'table',
+          drift: 'missing',
+        },
+      ]);
+    }
+    assert.deepEqual(
+      await database.admin.query('SELECT n, text FROM marts.notes'),
+      [{ n: '1', text: 'first' }],
+    );
+  },
+);
