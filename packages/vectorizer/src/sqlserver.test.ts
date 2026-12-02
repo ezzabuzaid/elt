@@ -22,6 +22,7 @@ import { SqlServer } from '@zukhruf/testing/sqlserver';
 import { countTokens } from 'gpt-tokenizer/encoding/cl100k_base';
 import mssql from 'mssql';
 
+import { Chunking } from '@eltjs/chunking';
 import {
   Connection,
   Copy,
@@ -30,11 +31,13 @@ import {
   Pipeline,
 } from '@eltjs/elt';
 import {
+  ComputedDataset,
   type DiskAnn,
   SqlServerDestination,
   type SqlServerLogin,
   SqlServerSetupError,
   SqlServerSyncHistory,
+  View,
   diskAnn,
 } from '@eltjs/elt-sqlserver';
 
@@ -931,6 +934,118 @@ void test.each(['docs_passages', 'docs_passage_vectors'], (name) =>
       );
     },
   ),
+);
+
+test(
+  'a host that moves from its own chunks and a View of passages over their parts to the vectorizer of the same name runs green: the view gives way before the chunks remake their parts, and a search reads the base table',
+  { skip: emulation },
+  async () => {
+    await using database = await scratch(fullText);
+    // The host's earlier pipeline: chunks keyed by name, so their parts have
+    // a name column, which the parts of the vectorizer do not have, and a
+    // View of passages that reads it.
+    const source = new IterableSource({
+      identity: 'tasks',
+      streams: {
+        tasks: {
+          description: 'The tasks that the test gives.',
+          jsonSchema: tasksSchema,
+          primaryKey: ['name'],
+          snapshot: () => [deploy, build, notes],
+        },
+      },
+    });
+    const destination = new SqlServerDestination({ login: database.login });
+    const target = destination.table('tasks');
+    await new Pipeline({
+      clock: globalThis,
+      history: new SqlServerSyncHistory({ login: database.login }),
+      connections: [
+        new Connection({
+          name: 'tasks',
+          source,
+          destination,
+          steps: [
+            new Copy(source.streams.tasks, target, {
+              syncMode: 'full_refresh',
+              destinationSyncMode: 'overwrite_dedup',
+            }),
+          ],
+        }),
+      ],
+      derived: [
+        new ComputedDataset({
+          into: destination,
+          name: 'docs_chunks',
+          description: 'The chunks of the tasks.',
+          from: [target],
+          compute: new Chunking({
+            tokenizer: { name: 'cl100k_base', count: countTokens },
+            maxTokens: 200,
+            overlapTokens: 0,
+            key: 'name',
+            fields: ['title', 'body'],
+          }),
+        }),
+        new View({
+          into: destination,
+          name: 'docs_passages',
+          description: 'The passages of the tasks.',
+          columns: {
+            name: 'The name of the task.',
+            text: 'The text of the passage.',
+          },
+          sql: 'SELECT p.[name], p.[text] FROM marts.docs_chunks_parts AS p',
+        }),
+      ],
+    }).run();
+    assert.deepEqual(
+      await database.rows(
+        "SELECT RTRIM([type]) AS [type], (SELECT COUNT(*) FROM sys.columns WHERE [object_id] = OBJECT_ID(N'_warehouse.raw_docs_chunks_parts') AND [name] = N'name') AS [keyed] FROM sys.objects WHERE [object_id] = OBJECT_ID(N'marts.docs_passages')",
+      ),
+      [{ type: 'V', keyed: 1 }],
+    );
+    const model = new LetterModel();
+    const { pipeline, vectorizer } = tasksPipeline({
+      login: database.login,
+      rows: () => [deploy, build, notes],
+      model,
+    });
+
+    await pipeline.run();
+
+    const { meaning, words } = retrieval(database.pool, vectorizer, model);
+    assert.deepEqual(
+      {
+        objects: await database.rows(
+          "SELECT [name], RTRIM([type]) AS [type] FROM sys.objects WHERE SCHEMA_NAME([schema_id]) = N'marts' AND [name] IN (N'docs_passages', N'docs_passage_vectors') ORDER BY [name]",
+        ),
+        passages: await database.rows(
+          'SELECT [id], [source] FROM marts.docs_passages ORDER BY [id]',
+        ),
+        words: ids(await words().retrieve('git')).toSorted(),
+        nearest: ids(
+          await meaning.retrieve(
+            'Write the release notes\nNotes for the git tag',
+            { topK: 1 },
+          ),
+        ),
+      },
+      {
+        objects: [
+          { name: 'docs_passage_vectors', type: 'U' },
+          { name: 'docs_passages', type: 'U' },
+        ],
+        passages: [
+          { id: 'a:0', source: 'a' },
+          { id: 'b:0', source: 'b' },
+          { id: 'c:0', source: 'c' },
+        ],
+        words: ['a:0', 'c:0'],
+        nearest: ['c:0'],
+      },
+    );
+  },
 );
 
 void test.each(['ID', 'Source', 'seq', 'start', 'END', 'text'], (named) =>
