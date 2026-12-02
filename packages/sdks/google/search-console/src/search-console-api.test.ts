@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { randomUUID } from 'node:crypto';
 
 import { createClock } from '@sinonjs/fake-timers';
 import { test } from '@zukhruf/parameterized-test';
@@ -11,14 +12,14 @@ import { SearchConsoleApi, SearchConsoleQuotaError } from './index.ts';
 
 // A real OAuth client over a stored grant: its first call mints an access
 // token at the token endpoint the test's server answers.
-function signedIn() {
+function signedIn(clientId: string) {
   return new GoogleOAuthApp({
-    clientId: 'client-id',
+    clientId,
     clientSecret: 'client-secret',
   }).client(
     new GoogleGrant({
       kind: 'GOOGLE_BIGQUERY_OAUTH',
-      clientId: 'client-id',
+      clientId,
       refreshToken: 'refresh-token',
       scope: 'https://www.googleapis.com/auth/webmasters.readonly',
     }),
@@ -30,14 +31,30 @@ function signedIn() {
  * Google's side of the wire for one test, stubbed below fetch with msw. Each
  * Search Console call is answered with what `reply` returns, a JSON body or a
  * whole Response. Any other request fails the test.
+ *
+ * The tests of a file run at the same time (the @zukhruf/nx test runner,
+ * zukhruf ADR 0026), and every Msw interception of the process sees each
+ * request, the newest first. So each world is an OAuth client of its own,
+ * whose token only this world mints and whose Search Console answers only
+ * that token: a request of another client passes on to its own world.
  */
 function google({ reply }: { reply: () => unknown }) {
+  const clientId = randomUUID();
+  const authorization = `Bearer access-token-${clientId}`;
   const calls: string[] = [];
   const server = new Msw().intercept(
-    http.post('https://oauth2.googleapis.com/token', () =>
-      Response.json({ access_token: 'access-token', expires_in: 3600 }),
-    ),
+    http.post('https://oauth2.googleapis.com/token', async ({ request }) => {
+      const form = new URLSearchParams(await request.clone().text());
+      if (form.get('client_id') !== clientId) return undefined;
+      return Response.json({
+        access_token: `access-token-${clientId}`,
+        expires_in: 3600,
+      });
+    }),
     http.all('https://searchconsole.googleapis.com/*', ({ request }) => {
+      if (request.headers.get('authorization') !== authorization) {
+        return undefined;
+      }
       calls.push(new URL(request.url).pathname);
       const answer = reply();
       return answer instanceof Response ? answer : Response.json(answer);
@@ -45,7 +62,7 @@ function google({ reply }: { reply: () => unknown }) {
   );
   return {
     calls,
-    requester: signedIn(),
+    requester: signedIn(clientId),
     [Symbol.asyncDispose]: () => server.cleanup(),
   };
 }

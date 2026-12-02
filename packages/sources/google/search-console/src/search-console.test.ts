@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { randomUUID } from 'node:crypto';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { gzipSync } from 'node:zlib';
 
@@ -8,7 +9,13 @@ import { Postgres } from '@zukhruf/testing/postgres';
 import { type PathParams, http } from 'msw';
 import postgres from 'postgres';
 
-import { Connection, Copy, Pipeline, PipelineError } from '@eltjs/elt';
+import {
+  Connection,
+  Copy,
+  Pipeline,
+  type PipelineClock,
+  PipelineError,
+} from '@eltjs/elt';
 import {
   PostgresDestination,
   PostgresSyncHistory,
@@ -33,14 +40,14 @@ type Warehouse = {
 
 // A real OAuth client over a stored grant: its first call mints an access
 // token at the token endpoint the test's server answers.
-function signedIn() {
+function signedIn(clientId: string) {
   return new GoogleOAuthApp({
-    clientId: 'client-id',
+    clientId,
     clientSecret: 'client-secret',
   }).client(
     new GoogleGrant({
       kind: 'GOOGLE_BIGQUERY_OAUTH',
-      clientId: 'client-id',
+      clientId,
       refreshToken: 'refresh-token',
       scope: 'https://www.googleapis.com/auth/webmasters.readonly',
     }),
@@ -61,6 +68,13 @@ type Call = {
  * Search Console call is answered with what `reply` returns for it, a JSON
  * body or a whole Response, and each URL in `files` with its content, or
  * with the status a number names. Any other request fails the test.
+ *
+ * The tests of a file run at the same time (the @zukhruf/nx test runner,
+ * zukhruf ADR 0026), and every Msw interception of the process sees each
+ * request, the newest first. So each world is an OAuth client of its own,
+ * whose token only this world mints and whose Search Console answers only
+ * that token: a request of another client passes on to its own world. A
+ * sitemap download carries no token, so each test names its own sitemap URLs.
  */
 function google({
   reply,
@@ -70,6 +84,8 @@ function google({
   reply: (call: Call, signal: AbortSignal) => unknown;
   files?: Readonly<Record<string, string | Uint8Array<ArrayBuffer> | number>>;
 }) {
+  const clientId = randomUUID();
+  const authorization = `Bearer access-token-${clientId}`;
   const calls: Call[] = [];
   const fetched: string[] = [];
   const waiting = new Set<{
@@ -77,12 +93,20 @@ function google({
     resolve: () => void;
   }>();
   const server = new Msw().intercept(
-    http.post('https://oauth2.googleapis.com/token', () =>
-      Response.json({ access_token: 'access-token', expires_in: 3600 }),
-    ),
+    http.post('https://oauth2.googleapis.com/token', async ({ request }) => {
+      const form = new URLSearchParams(await request.clone().text());
+      if (form.get('client_id') !== clientId) return undefined;
+      return Response.json({
+        access_token: `access-token-${clientId}`,
+        expires_in: 3600,
+      });
+    }),
     http.all<PathParams, Record<string, unknown>>(
       'https://searchconsole.googleapis.com/*',
       async ({ request }) => {
+        if (request.headers.get('authorization') !== authorization) {
+          return undefined;
+        }
         const path = new URL(request.url).pathname;
         const body = request.method === 'POST' ? await request.json() : {};
         // /webmasters/v3/sites/<property>/... names it in the path.
@@ -117,7 +141,8 @@ function google({
   return {
     calls,
     fetched,
-    requester: signedIn(),
+    clientId,
+    requester: signedIn(clientId),
     // Resolves once the calls received so far satisfy done.
     until(done: (calls: readonly Call[]) => boolean): Promise<void> {
       if (done(calls)) return Promise.resolve();
@@ -281,9 +306,10 @@ async function inspectionRun(
   source: SearchConsoleSource,
   { history, destination }: Pick<Warehouse, 'history' | 'destination'>,
   streams: readonly (typeof ALL_INSPECTIONS)[number][] = ['urlInspection'],
+  clock: PipelineClock = globalThis,
 ) {
   return new Pipeline({
-    clock: globalThis,
+    clock,
     history,
     connections: [
       new Connection({
@@ -301,6 +327,29 @@ async function inspectionRun(
       }),
     ],
   }).run();
+}
+
+// The time limit of a test that would otherwise sit out a Retry-After of 45 s,
+// a poll of 60 s or more, or a wait that never ends. The tests of a file run
+// at the same time (zukhruf ADR 0026), so the limit also counts the time a
+// test waits for its siblings: on 2026-12-02 each test of this file took
+// about 10 s through the runner on a 14-core Mac, the whole file's time.
+const WAITS_BOUNDED = { timeout: 30_000 };
+
+// A clock whose wall time stands still until its test moves it, over the
+// timers of the process. The tests of a file run at the same time, so a test
+// moves its own clock and never the process's Date, which the pipelines of
+// every other test read.
+function standingClock(now: number) {
+  return {
+    Date: { now: () => now },
+    performance,
+    setTimeout: globalThis.setTimeout,
+    clearTimeout: globalThis.clearTimeout,
+    tick(ms: number) {
+      now += ms;
+    },
+  };
 }
 
 async function inspectionRows({ sql }: Warehouse, table = 'urlInspection') {
@@ -885,7 +934,7 @@ test('sitemaps convert int64 text and second-precision times', async () => {
     reply: () => ({
       sitemap: [
         {
-          ...sitemapEntry('https://example.com/sitemap.xml'),
+          ...sitemapEntry('https://int64.example.com/sitemap.xml'),
           contents: [{ submitted: '512', type: 'web' }],
           errors: '2',
           lastDownloaded: '2026-09-20T10:30:00Z',
@@ -894,7 +943,7 @@ test('sitemaps convert int64 text and second-precision times', async () => {
       ],
     }),
     files: {
-      'https://example.com/sitemap.xml':
+      'https://int64.example.com/sitemap.xml':
         'https://example.com/a\nhttps://example.com/b\n',
     },
   });
@@ -944,7 +993,7 @@ test('sitemaps convert int64 text and second-precision times', async () => {
       isSitemapsIndex: false,
       lastDownloaded: new Date('2026-09-20T10:30:00.000Z'),
       lastSubmitted: new Date('2026-09-19T08:00:00.250Z'),
-      path: 'https://example.com/sitemap.xml',
+      path: 'https://int64.example.com/sitemap.xml',
       readError: null,
       urlsRead: 2,
       warnings: 0,
@@ -956,7 +1005,7 @@ test('sitemaps convert int64 text and second-precision times', async () => {
     { ...content },
     {
       indexed: null,
-      sitemapPath: 'https://example.com/sitemap.xml',
+      sitemapPath: 'https://int64.example.com/sitemap.xml',
       submitted: 512,
       type: 'web',
     },
@@ -969,7 +1018,7 @@ test('a sitemap that reports one content type twice loads both entries, keyed by
     reply: () => ({
       sitemap: [
         {
-          ...sitemapEntry('https://example.com/sitemap.xml'),
+          ...sitemapEntry('https://twice.example.com/sitemap.xml'),
           contents: [
             { type: 'web', submitted: '3', indexed: '0' },
             { type: 'web', submitted: '5', indexed: '0' },
@@ -1022,13 +1071,13 @@ test('a sitemap that reports one content type twice loads both entries, keyed by
     [
       {
         position: 0,
-        sitemapPath: 'https://example.com/sitemap.xml',
+        sitemapPath: 'https://twice.example.com/sitemap.xml',
         submitted: 3,
         type: 'web',
       },
       {
         position: 1,
-        sitemapPath: 'https://example.com/sitemap.xml',
+        sitemapPath: 'https://twice.example.com/sitemap.xml',
         submitted: 5,
         type: 'web',
       },
@@ -1045,9 +1094,13 @@ test('a sitemaps list Google failed for one stream is asked for again by the nex
         failures -= 1;
         return serverError();
       }
-      return { sitemap: [sitemapEntry('https://example.com/sitemap.xml')] };
+      return {
+        sitemap: [sitemapEntry('https://retried.example.com/sitemap.xml')],
+      };
     },
-    files: { 'https://example.com/sitemap.xml': 'https://example.com/a\n' },
+    files: {
+      'https://retried.example.com/sitemap.xml': 'https://example.com/a\n',
+    },
   });
   await using database = await databases.database();
   await using clients = new AsyncDisposableStack();
@@ -1106,7 +1159,7 @@ test('a sitemaps list Google failed for one stream is asked for again by the nex
     (await sql`SELECT "sitemapPath", type FROM contents`).map((row) => ({
       ...row,
     })),
-    [{ sitemapPath: 'https://example.com/sitemap.xml', type: 'web' }],
+    [{ sitemapPath: 'https://retried.example.com/sitemap.xml', type: 'web' }],
   );
   assert.equal(
     searchConsole.calls.filter(({ path }) => path.endsWith('/sitemaps')).length,
@@ -1118,7 +1171,9 @@ test('inspection covers every sitemap and search URL once, shared by all three s
   await using searchConsole = google({
     reply: ({ path }) => {
       if (path.endsWith('/sitemaps'))
-        return { sitemap: [sitemapEntry('https://example.com/sitemap.xml')] };
+        return {
+          sitemap: [sitemapEntry('https://covers.example.com/sitemap.xml')],
+        };
       if (path.endsWith('/searchAnalytics/query'))
         return {
           rows: [
@@ -1154,14 +1209,14 @@ test('inspection covers every sitemap and search URL once, shared by all three s
             coverageState: 'Submitted and indexed',
             lastCrawlTime: '2026-09-18T04:05:06Z',
             referringUrls: ['https://example.com/hub'],
-            sitemap: ['https://example.com/sitemap.xml'],
+            sitemap: ['https://covers.example.com/sitemap.xml'],
             verdict: 'PASS',
           },
         },
       };
     },
     files: {
-      'https://example.com/sitemap.xml':
+      'https://covers.example.com/sitemap.xml':
         '<?xml version="1.0"?><urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9"><url><loc>https://example.com/a</loc></url><url><loc>https://example.com/c?x=1&amp;y=2</loc></url></urlset>',
     },
   });
@@ -1195,7 +1250,9 @@ test('inspection covers every sitemap and search URL once, shared by all three s
     'https://example.com/b',
     'https://example.com/c?x=1&y=2',
   ]);
-  assert.deepEqual(searchConsole.fetched, ['https://example.com/sitemap.xml']);
+  assert.deepEqual(searchConsole.fetched, [
+    'https://covers.example.com/sitemap.xml',
+  ]);
   // The same day, every URL is fresh: no inspection call at all.
   await inspectionRun(source, warehouse, ALL_INSPECTIONS);
   assert.equal(inspected(searchConsole).length, 3);
@@ -1230,7 +1287,7 @@ test('inspection covers every sitemap and search URL once, shared by all three s
 
 test(
   'watching reloads the property only when it changed',
-  { timeout: 10_000 },
+  WAITS_BOUNDED,
   async () => {
     let clicks = 12;
     await using searchConsole = google({
@@ -1463,7 +1520,7 @@ test('the country breakdown is a trailing snapshot, diffed rather than resumed b
 
 test('every stream but sites carries its property and keys by it first', async () => {
   const source = new SearchConsoleSource({
-    requester: signedIn(),
+    requester: signedIn('client-id'),
     siteUrls: [SITE],
   });
 
@@ -1482,7 +1539,7 @@ test('every stream but sites carries its property and keys by it first', async (
 
 test('the country breakdown declares web search over its trailing window as its coverage, whatever report types the source reads', () => {
   const source = new SearchConsoleSource({
-    requester: signedIn(),
+    requester: signedIn('client-id'),
     searchTypes: ['WEB', 'DISCOVER'],
     siteUrls: [SITE],
   });
@@ -1655,7 +1712,7 @@ test('an unverified property is not offered as a readable site', async () => {
 
 test(
   'aborting a watcher stops a rate-limit wait instead of sitting it out',
-  { timeout: 5000 },
+  WAITS_BOUNDED,
   async () => {
     let loaded = false;
     await using searchConsole = google({
@@ -1731,7 +1788,7 @@ test(
 
 test(
   'a probe waits for the Retry-After of Google on the clock of the pipeline',
-  { timeout: 10_000 },
+  WAITS_BOUNDED,
   async () => {
     let clicks = 1;
     let probes = 0;
@@ -1837,7 +1894,7 @@ test(
 
 test(
   'aborting a watcher cancels its in-flight probe',
-  { timeout: 5000 },
+  WAITS_BOUNDED,
   async () => {
     let probes = 0;
     const hung: AbortSignal[] = [];
@@ -1909,7 +1966,7 @@ test(
 
 test(
   'aborting a watch while it waits for its next poll ends it at once',
-  { timeout: 5000 },
+  WAITS_BOUNDED,
   async () => {
     await using searchConsole = google({ reply: () => ({ rows: [] }) });
     await using database = await databases.database();
@@ -2307,8 +2364,14 @@ test('a property Google refuses to the user is a config failure, and a quota ref
 test('a grant Google no longer refreshes is a config failure, asked once', async () => {
   let refreshes = 0;
   const calls: string[] = [];
+  // Its own client, as google() gives each world: the tests of the file run
+  // at the same time, and a token request or a call of another client passes
+  // on to its own world.
+  const clientId = randomUUID();
   const server = new Msw().intercept(
-    http.post('https://oauth2.googleapis.com/token', () => {
+    http.post('https://oauth2.googleapis.com/token', async ({ request }) => {
+      const form = new URLSearchParams(await request.clone().text());
+      if (form.get('client_id') !== clientId) return undefined;
       refreshes += 1;
       return Response.json(
         {
@@ -2319,6 +2382,10 @@ test('a grant Google no longer refreshes is a config failure, asked once', async
       );
     }),
     http.all('https://searchconsole.googleapis.com/*', ({ request }) => {
+      // Every other world's call carries the token its world minted.
+      if (request.headers.get('authorization')?.startsWith('Bearer ')) {
+        return undefined;
+      }
       calls.push(request.url);
       return Response.json({});
     }),
@@ -2332,7 +2399,7 @@ test('a grant Google no longer refreshes is a config failure, asked once', async
     const { destination } = warehouse;
     const source = new SearchConsoleSource({
       // The first call mints an access token, and Google refuses.
-      requester: signedIn(),
+      requester: signedIn(clientId),
       searchTypes: ['WEB'],
       siteUrls: [SITE],
     });
@@ -2376,7 +2443,7 @@ test('a grant Google no longer refreshes is a config failure, asked once', async
 
 test(
   'watching reloads the properties when only one of them changed',
-  { timeout: 10_000 },
+  WAITS_BOUNDED,
   async () => {
     const A = 'sc-domain:a.example';
     const B = 'sc-domain:b.example';
@@ -2473,7 +2540,7 @@ test(
 
 test(
   'a property without permission is reported in each batch while watching goes on for the others',
-  { timeout: 10_000 },
+  WAITS_BOUNDED,
   async () => {
     const A = 'sc-domain:a.example';
     const B = 'sc-domain:b.example';
@@ -2603,19 +2670,19 @@ test(
 
 test('sitemaps in every format feed the inspection universe', async () => {
   await using searchConsole = google({
-    reply: property({ sitemaps: ['https://example.com/index.xml'] }),
+    reply: property({ sitemaps: ['https://formats.example.com/index.xml'] }),
     files: {
-      'https://example.com/index.xml':
-        '<?xml version="1.0"?><sitemapindex xmlns="http://www.sitemaps.org/schemas/sitemap/0.9"><sitemap><loc>https://example.com/pages.xml.gz</loc></sitemap><sitemap><loc>https://example.com/list.txt</loc></sitemap><sitemap><loc>https://example.com/feed.rss</loc></sitemap><sitemap><loc>https://example.com/atom.xml</loc></sitemap></sitemapindex>',
-      'https://example.com/pages.xml.gz': gzipSync(
+      'https://formats.example.com/index.xml':
+        '<?xml version="1.0"?><sitemapindex xmlns="http://www.sitemaps.org/schemas/sitemap/0.9"><sitemap><loc>https://formats.example.com/pages.xml.gz</loc></sitemap><sitemap><loc>https://formats.example.com/list.txt</loc></sitemap><sitemap><loc>https://formats.example.com/feed.rss</loc></sitemap><sitemap><loc>https://formats.example.com/atom.xml</loc></sitemap></sitemapindex>',
+      'https://formats.example.com/pages.xml.gz': gzipSync(
         '<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9"><url><loc>https://example.com/q?x=1&amp;y=2</loc></url><url><loc>https://example.com/q?x=1&#38;y=2</loc></url><url><loc>https://example.com/q?x=1&#x26;y=2#top</loc></url><url><loc><![CDATA[https://example.com/c?a=1&b=2]]></loc></url></urlset>',
       ),
-      'https://example.com/list.txt':
+      'https://formats.example.com/list.txt':
         'https://example.com/t\nhttps://blog.example.com/t\nhttps://elsewhere.org/t\n',
-      'https://example.com/feed.rss':
+      'https://formats.example.com/feed.rss':
         '<rss version="2.0"><channel><item><link>https://example.com/r</link></item></channel></rss>',
-      'https://example.com/atom.xml':
-        '<feed xmlns="http://www.w3.org/2005/Atom"><link rel="self" href="https://example.com/atom.xml"/><entry><link href="https://example.com/a"/></entry></feed>',
+      'https://formats.example.com/atom.xml':
+        '<feed xmlns="http://www.w3.org/2005/Atom"><link rel="self" href="https://formats.example.com/atom.xml"/><entry><link href="https://example.com/a"/></entry></feed>',
     },
   });
   await using database = await databases.database();
@@ -2645,62 +2712,68 @@ test('sitemaps in every format feed the inspection universe', async () => {
 });
 
 // s.xml indexes i1.xml, which indexes i2.xml, and so on.
-const nested = (depth: number): Record<string, string> =>
+const nested = (origin: string, depth: number): Record<string, string> =>
   Object.fromEntries(
     Array.from({ length: depth }, (_, level) => [
-      level === 0
-        ? 'https://example.com/s.xml'
-        : `https://example.com/i${level}.xml`,
-      `<sitemapindex><sitemap><loc>https://example.com/i${level + 1}.xml</loc></sitemap></sitemapindex>`,
+      level === 0 ? `${origin}/s.xml` : `${origin}/i${level}.xml`,
+      `<sitemapindex><sitemap><loc>${origin}/i${level + 1}.xml</loc></sitemap></sitemapindex>`,
     ]),
   );
+// Each case's sitemaps live at its own origin, since the cases run at the
+// same time and a sitemap download carries nothing that names its world.
 const unreadableSitemaps: [
   string,
-  Record<string, string | Uint8Array<ArrayBuffer> | number>,
+  (origin: string) => Record<string, string | Uint8Array<ArrayBuffer> | number>,
   RegExp,
 ][] = [
-  ['missing', { 'https://example.com/s.xml': 404 }, /HTTP 404/],
+  ['missing', (origin) => ({ [`${origin}/s.xml`]: 404 }), /HTTP 404/],
   [
     'malformed',
-    { 'https://example.com/s.xml': '<urlset><url><loc>x</url></urlset>' },
+    (origin) => ({
+      [`${origin}/s.xml`]: '<urlset><url><loc>x</url></urlset>',
+    }),
     /Expected closing tag/,
   ],
   [
     'an HTML page',
-    { 'https://example.com/s.xml': '<!doctype html><p>Not found</p>' },
+    (origin) => ({ [`${origin}/s.xml`]: '<!doctype html><p>Not found</p>' }),
     /could not be read/,
   ],
   [
     'corrupt gzip',
-    { 'https://example.com/s.xml': Uint8Array.of(0x1f, 0x8b, 1, 2, 3) },
+    (origin) => ({ [`${origin}/s.xml`]: Uint8Array.of(0x1f, 0x8b, 1, 2, 3) }),
     /could not be read/,
   ],
-  ['nested too deep', nested(5), /nest deeper than 3 levels/],
+  [
+    'nested too deep',
+    (origin) => nested(origin, 5),
+    /nest deeper than 3 levels/,
+  ],
   [
     'a url without a loc',
-    { 'https://example.com/s.xml': '<urlset><url></url></urlset>' },
+    (origin) => ({ [`${origin}/s.xml`]: '<urlset><url></url></urlset>' }),
     /<urlset> url\.0:/,
   ],
   [
     'a sitemap entry with two locs',
-    {
-      'https://example.com/s.xml':
-        '<sitemapindex><sitemap><loc>https://example.com/a.xml</loc><loc>https://example.com/b.xml</loc></sitemap></sitemapindex>',
-    },
+    (origin) => ({
+      [`${origin}/s.xml`]: `<sitemapindex><sitemap><loc>${origin}/a.xml</loc><loc>${origin}/b.xml</loc></sitemap></sitemapindex>`,
+    }),
     /<sitemapindex> sitemap\.0\.loc:/,
   ],
 ];
 
 void test.each(unreadableSitemaps, ([label, broken, reason]) =>
   test(`an unreadable sitemap (${label}) is recorded as data and inspection covers everything else`, async () => {
+    const origin = `https://${label.toLowerCase().replaceAll(' ', '-')}.example.com`;
     await using searchConsole = google({
       reply: property({
         pages: ['https://example.com/p'],
-        sitemaps: ['https://example.com/s.xml', 'https://example.com/good.xml'],
+        sitemaps: [`${origin}/s.xml`, `${origin}/good.xml`],
       }),
       files: {
-        ...broken,
-        'https://example.com/good.xml': 'https://example.com/g\n',
+        ...broken(origin),
+        [`${origin}/good.xml`]: 'https://example.com/g\n',
       },
     });
     await using database = await databases.database();
@@ -2747,19 +2820,17 @@ void test.each(unreadableSitemaps, ([label, broken, reason]) =>
     const rows = (
       await sql`SELECT path, "urlsRead"::int, "readError" FROM sitemaps ORDER BY path`
     ).map((row) => ({ ...row }));
-    const good = rows.find(
-      (row) => row.path === 'https://example.com/good.xml',
-    );
-    const bad = rows.find((row) => row.path !== 'https://example.com/good.xml');
+    const good = rows.find((row) => row.path === `${origin}/good.xml`);
+    const bad = rows.find((row) => row.path !== `${origin}/good.xml`);
     assert.deepEqual(
       good,
-      { path: 'https://example.com/good.xml', urlsRead: 1, readError: null },
+      { path: `${origin}/good.xml`, urlsRead: 1, readError: null },
       label,
     );
     assert.equal(bad?.urlsRead, null, label);
     assert.match(
       String(bad?.readError),
-      /^Sitemap https:\/\/example\.com\/\S+ could not be read/,
+      new RegExp(`^Sitemap ${RegExp.escape(origin)}/\\S+ could not be read`),
       label,
     );
     assert.match(String(bad?.readError), reason, label);
@@ -2768,7 +2839,7 @@ void test.each(unreadableSitemaps, ([label, broken, reason]) =>
 
 test(
   'watching with a poll longer than a Node timer can hold sleeps without overflowing it',
-  { timeout: 10_000 },
+  WAITS_BOUNDED,
   async () => {
     await using searchConsole = google({
       reply: () => ({
@@ -2822,9 +2893,9 @@ test(
 
 test('an RSS item without a link lists no page', async () => {
   await using searchConsole = google({
-    reply: property({ sitemaps: ['https://example.com/feed.rss'] }),
+    reply: property({ sitemaps: ['https://rss.example.com/feed.rss'] }),
     files: {
-      'https://example.com/feed.rss':
+      'https://rss.example.com/feed.rss':
         '<rss version="2.0"><channel><item></item><item><title>No link</title></item><item><link>https://example.com/r</link></item></channel></rss>',
     },
   });
@@ -2871,7 +2942,7 @@ test('an RSS item without a link lists no page', async () => {
 });
 
 test('a pass that cannot read a sitemap deletes no URL it may list, and the next complete pass deletes the ones gone', async () => {
-  const SITEMAP = 'https://example.com/sitemap.xml';
+  const SITEMAP = 'https://pass.example.com/sitemap.xml';
   await using database = await databases.database();
   await using clients = new AsyncDisposableStack();
   const warehouse = {
@@ -2927,7 +2998,7 @@ test('a pass that cannot read a sitemap deletes no URL it may list, and the next
   });
 });
 
-test('rolling refresh inspects new URLs first, then the stalest, and skips fresh ones', async (t) => {
+test('rolling refresh inspects new URLs first, then the stalest, and skips fresh ones', async () => {
   const pages = ['https://example.com/a', 'https://example.com/b'];
   await using searchConsole = google({ reply: property({ pages }) });
   await using database = await databases.database();
@@ -2936,6 +3007,9 @@ test('rolling refresh inspects new URLs first, then the stalest, and skips fresh
     destination: new PostgresDestination({ url: database.connectionString }),
   };
   const refreshMs = 2000;
+  // The clock moves only when the test moves it, so a slow run does not
+  // make a URL due early.
+  const clock = standingClock(Date.now());
   // The host builds a source for every run.
   const run = async () => {
     const before = inspected(searchConsole).length;
@@ -2948,29 +3022,24 @@ test('rolling refresh inspects new URLs first, then the stalest, and skips fresh
         siteUrls: [SITE],
       }),
       warehouse,
+      ['urlInspection'],
+      clock,
     );
     return inspected(searchConsole).slice(before);
   };
 
-  // The clock moves only when the test moves it, so a slow run does not
-  // make a URL due early.
-  t.mock.timers.enable({ apis: ['Date'], now: Date.now() });
-  try {
-    assert.deepEqual(await run(), pages);
-    t.mock.timers.tick(refreshMs / 2);
-    pages.push('https://example.com/c');
-    assert.deepEqual(await run(), ['https://example.com/c']);
-    t.mock.timers.tick(refreshMs / 2);
-    pages.push('https://example.com/d');
-    // a and b are due again, c is still fresh: the new d goes first, c waits.
-    assert.deepEqual(await run(), [
-      'https://example.com/d',
-      'https://example.com/a',
-      'https://example.com/b',
-    ]);
-  } finally {
-    t.mock.timers.reset();
-  }
+  assert.deepEqual(await run(), pages);
+  clock.tick(refreshMs / 2);
+  pages.push('https://example.com/c');
+  assert.deepEqual(await run(), ['https://example.com/c']);
+  clock.tick(refreshMs / 2);
+  pages.push('https://example.com/d');
+  // a and b are due again, c is still fresh: the new d goes first, c waits.
+  assert.deepEqual(await run(), [
+    'https://example.com/d',
+    'https://example.com/a',
+    'https://example.com/b',
+  ]);
 });
 
 test('the daily quota stops inspection cleanly, and no inspection stream makes a call before the quota resets', async () => {
@@ -3018,7 +3087,7 @@ test('the daily quota stops inspection cleanly, and no inspection stream makes a
   assert.equal(inspected(searchConsole).length, 7, 'no call before the reset');
 });
 
-test('with inspections in flight the daily quota keeps what loaded, and a source built for the next run makes no inspection call before the quota resets', async (t) => {
+test('with inspections in flight the daily quota keeps what loaded, and a source built for the next run makes no inspection call before the quota resets', async () => {
   const pages = ['a', 'b', 'c', 'd', 'e', 'f'].map(
     (page) => `https://example.com/${page}`,
   );
@@ -3043,17 +3112,20 @@ test('with inspections in flight the daily quota keeps what loaded, and a source
     history: new PostgresSyncHistory({ url: database.connectionString }),
     destination: new PostgresDestination({ url: database.connectionString }),
   };
+  const clock = standingClock(Date.now());
   // The host builds a client and a source for every run.
   const run = async () => {
     const before = inspected(searchConsole).length;
     await inspectionRun(
       new SearchConsoleSource({
-        requester: signedIn(),
+        requester: signedIn(searchConsole.clientId),
         inspectionConcurrency: 3,
         searchTypes: ['WEB'],
         siteUrls: [SITE],
       }),
       warehouse,
+      ['urlInspection'],
+      clock,
     );
     return inspected(searchConsole).slice(before);
   };
@@ -3075,23 +3147,19 @@ test('with inspections in flight the daily quota keeps what loaded, and a source
 
   allowed = Number.POSITIVE_INFINITY;
   // Pacific midnight cannot come during a test, so the clock moves to it.
-  t.mock.timers.enable({
-    apis: ['Date'],
-    now: Temporal.Now.plainDateISO('America/Los_Angeles')
+  clock.tick(
+    Temporal.Now.plainDateISO('America/Los_Angeles')
       .add({ days: 1 })
-      .toZonedDateTime('America/Los_Angeles').epochMilliseconds,
-  });
-  try {
-    assert.deepEqual((await run()).toSorted(), rest);
-    assert.deepEqual(await loaded(), pages);
-  } finally {
-    t.mock.timers.reset();
-  }
+      .toZonedDateTime('America/Los_Angeles').epochMilliseconds -
+      clock.Date.now(),
+  );
+  assert.deepEqual((await run()).toSorted(), rest);
+  assert.deepEqual(await loaded(), pages);
 });
 
 test(
   'one inspection serves all three streams, and a URL that leaves is deleted from each',
-  { timeout: 10_000 },
+  WAITS_BOUNDED,
   async () => {
     const pages = ['https://example.com/a', 'https://example.com/b'];
     let referrers = 2;
@@ -3109,6 +3177,9 @@ test(
       }),
     });
     const refreshMs = 2000;
+    // The clock moves only when the test moves it, so a slow run does not
+    // make a URL due early.
+    const clock = standingClock(Date.now());
     const source = new SearchConsoleSource({
       requester: searchConsole.requester,
       inspectionRefreshHours: refreshMs / 3_600_000,
@@ -3130,17 +3201,16 @@ test(
       destination: new PostgresDestination({ url: database.connectionString }),
     };
 
-    await inspectionRun(source, warehouse, ['urlInspection']);
+    await inspectionRun(source, warehouse, ['urlInspection'], clock);
     // The other two streams load in a later read: they share one new
     // inspection per URL, since a read reuses only the inspections it made.
-    await inspectionRun(source, warehouse, ALL_INSPECTIONS);
-    const lastInspected = Date.now();
+    await inspectionRun(source, warehouse, ALL_INSPECTIONS, clock);
     assert.equal(inspected(searchConsole).length, 4);
 
     pages.pop();
     referrers = 1;
-    await sleep(lastInspected + refreshMs - Date.now());
-    await inspectionRun(source, warehouse, ALL_INSPECTIONS);
+    clock.tick(refreshMs);
+    await inspectionRun(source, warehouse, ALL_INSPECTIONS, clock);
 
     assert.equal(inspected(searchConsole).length, 5);
     for (const table of ALL_INSPECTIONS)
@@ -3328,7 +3398,7 @@ test('a server error during inspection fails the run and keeps none of its inspe
 
 void test.each([0, -1, Number.NaN], (inspectionRefreshHours) =>
   test(`inspectionRefreshHours ${inspectionRefreshHours} is rejected`, () => {
-    const base = { requester: signedIn(), siteUrls: [SITE] };
+    const base = { requester: signedIn('client-id'), siteUrls: [SITE] };
     assert.throws(
       () => new SearchConsoleSource({ ...base, inspectionRefreshHours }),
       /inspectionRefreshHours must be a positive number of hours/,
@@ -3338,7 +3408,7 @@ void test.each([0, -1, Number.NaN], (inspectionRefreshHours) =>
 
 void test.each([0, 1.5], (inspectionConcurrency) =>
   test(`inspectionConcurrency ${inspectionConcurrency} is rejected`, () => {
-    const base = { requester: signedIn(), siteUrls: [SITE] };
+    const base = { requester: signedIn('client-id'), siteUrls: [SITE] };
     assert.throws(
       () => new SearchConsoleSource({ ...base, inspectionConcurrency }),
       /inspectionConcurrency must be a whole number of at least one/,
@@ -3348,7 +3418,7 @@ void test.each([0, 1.5], (inspectionConcurrency) =>
 
 void test.each([0, 1.5], (streamConcurrency) =>
   test(`streamConcurrency ${streamConcurrency} is rejected`, () => {
-    const base = { requester: signedIn(), siteUrls: [SITE] };
+    const base = { requester: signedIn('client-id'), siteUrls: [SITE] };
     assert.throws(
       () => new SearchConsoleSource({ ...base, streamConcurrency }),
       /streamConcurrency must be a whole number of at least one/,
@@ -3358,7 +3428,7 @@ void test.each([0, 1.5], (streamConcurrency) =>
 
 test(
   'watching wakes inspection streams when URLs fall due, not when traffic changes',
-  { timeout: 10_000 },
+  WAITS_BOUNDED,
   async () => {
     let clicks = 1;
     const answer = property({ pages: ['https://example.com/a'] });
@@ -3385,6 +3455,9 @@ test(
     };
     const { destination } = warehouse;
     const refreshMs = 2000;
+    // The clock moves only when the test moves it, so a slow run does not
+    // make the URL due before the test says.
+    const clock = standingClock(Date.now());
     const source = new SearchConsoleSource({
       inspectionRefreshHours: refreshMs / 3_600_000,
       pollIntervalMs: 5,
@@ -3399,7 +3472,7 @@ test(
         destinationSyncMode: 'append_dedup',
       });
     const pipeline = new Pipeline({
-      clock: globalThis,
+      clock,
       history: warehouse.history,
       connections: [
         new Connection({
@@ -3449,6 +3522,7 @@ test(
       });
       // With traffic unchanged since, only the URL falling due wakes the
       // pipeline, and inspects it again.
+      clock.tick(refreshMs);
       assert.deepEqual(await pass(), {
         streams: ['urlInspection'],
         reads: ['inspect https://example.com/a', ...discovery].toSorted(),
@@ -3462,9 +3536,9 @@ test(
 
 test(
   'watching rereads the analytics alone when the totals change, and the listings alone when a sitemap is submitted',
-  { timeout: 10_000 },
+  WAITS_BOUNDED,
   async () => {
-    const listed = ['https://example.com/a.xml'];
+    const listed = ['https://watch.example.com/a.xml'];
     let clicks = 1;
     await using searchConsole = google({
       reply: ({ path }) => {
@@ -3481,8 +3555,8 @@ test(
         };
       },
       files: {
-        'https://example.com/a.xml': 'https://example.com/a\n',
-        'https://example.com/b.xml': 'https://example.com/b\n',
+        'https://watch.example.com/a.xml': 'https://example.com/a\n',
+        'https://watch.example.com/b.xml': 'https://example.com/b\n',
       },
     });
     await using database = await databases.database();
@@ -3546,7 +3620,7 @@ test(
           'searchAnalyticsDaily',
         ],
         queried: [history],
-        fetched: ['https://example.com/a.xml'],
+        fetched: ['https://watch.example.com/a.xml'],
       });
       clicks = 9;
       assert.deepEqual(await pass(), {
@@ -3554,11 +3628,14 @@ test(
         queried: [history],
         fetched: [],
       });
-      listed.push('https://example.com/b.xml');
+      listed.push('https://watch.example.com/b.xml');
       assert.deepEqual(await pass(), {
         streams: ['sites', 'sitemaps', 'sitemapContents'],
         queried: [],
-        fetched: ['https://example.com/a.xml', 'https://example.com/b.xml'],
+        fetched: [
+          'https://watch.example.com/a.xml',
+          'https://watch.example.com/b.xml',
+        ],
       });
     } finally {
       controller.abort();
@@ -3569,7 +3646,7 @@ test(
 
 test(
   'under a watch, an inspection stream whose pass failed, the first one or one when its URL fell due, is inspected again at the next poll though no due time moved',
-  { timeout: 15_000 },
+  WAITS_BOUNDED,
   async () => {
     let denied = true;
     const answer = property({ pages: ['https://example.com/a'] });
@@ -3649,7 +3726,7 @@ test(
 
 test(
   'under a watch, an inspection that falls due sooner than the next poll is made when it falls due',
-  { timeout: 15_000 },
+  WAITS_BOUNDED,
   async () => {
     await using searchConsole = google({
       reply: property({ pages: ['https://example.com/a'] }),
