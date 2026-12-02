@@ -27,4 +27,5 @@ export {
 export { SqlServerSetupError } from './sql-server-setup-error.ts';
 export { SqlServerSyncHistory } from './sql-server-sync-history.ts';
 export { SqlServerTable } from './sql-server-table.ts';
+export { withdrawView } from './sql-server-views.ts';
 export { View } from './view.ts';

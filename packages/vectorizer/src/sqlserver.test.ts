@@ -873,6 +873,66 @@ test(
   },
 );
 
+void test.each(['docs_passages', 'docs_passage_vectors'], (name) =>
+  test(
+    `a view that the host published in marts as ${name} before the vectorizer gives way, with the view over it, to the base table of the vectorizer, which a search reads`,
+    { skip: emulation },
+    async () => {
+      await using database = await scratch(fullText);
+      // A host's earlier pipeline left the view and a view over it in marts;
+      // SQL makes the same objects without the cost of a second pipeline.
+      await database.rows('CREATE SCHEMA marts');
+      await database.rows(
+        `CREATE VIEW marts.${name} AS SELECT CAST(N'a' AS nvarchar(450)) AS [id], N'Deploy' AS [text]`,
+      );
+      await database.rows(
+        `CREATE VIEW marts.docs_titles AS SELECT [text] FROM marts.${name}`,
+      );
+      assert.deepEqual(
+        await database.rows(
+          `SELECT [name], RTRIM([type]) AS [type] FROM sys.objects WHERE SCHEMA_NAME([schema_id]) = N'marts' AND [name] IN (N'${name}', N'docs_titles') ORDER BY [name]`,
+        ),
+        [
+          { name, type: 'V' },
+          { name: 'docs_titles', type: 'V' },
+        ],
+      );
+      const model = new LetterModel();
+      const { pipeline, vectorizer } = tasksPipeline({
+        login: database.login,
+        rows: () => [deploy, build, notes],
+        model,
+      });
+
+      await pipeline.run();
+
+      const { meaning, words } = retrieval(database.pool, vectorizer, model);
+      assert.deepEqual(
+        {
+          objects: await database.rows(
+            "SELECT [name], RTRIM([type]) AS [type] FROM sys.objects WHERE SCHEMA_NAME([schema_id]) = N'marts' AND [name] IN (N'docs_passages', N'docs_passage_vectors', N'docs_titles') ORDER BY [name]",
+          ),
+          words: ids(await words().retrieve('git')).toSorted(),
+          nearest: ids(
+            await meaning.retrieve(
+              'Write the release notes\nNotes for the git tag',
+              { topK: 1 },
+            ),
+          ),
+        },
+        {
+          objects: [
+            { name: 'docs_passage_vectors', type: 'U' },
+            { name: 'docs_passages', type: 'U' },
+          ],
+          words: ['a:0', 'c:0'],
+          nearest: ['c:0'],
+        },
+      );
+    },
+  ),
+);
+
 void test.each(['ID', 'Source', 'seq', 'start', 'END', 'text'], (named) =>
   test(`the vectorizer refuses a metadata column that has the name of a passage column of SQL Server, in any case: ${named}`, () => {
     const destination = new SqlServerDestination({
