@@ -1,4 +1,4 @@
-import { delay } from '@zukhruf/async';
+import { ErrGroup, delay } from '@zukhruf/async';
 
 import { messageOf, statusOf } from '@eltjs/google-auth';
 
@@ -24,7 +24,7 @@ const REJECTED_URL_STATUSES = new Set([400, 404]);
 
 /**
  * Inspects URLs concurrently, in the given order. Each call waits seconds on
- * Google, so the pool keeps `concurrency` in flight while pacing starts under
+ * Google, so the group keeps `concurrency` in flight while pacing starts under
  * the per-minute ceiling; a quota refusal can then only mean the daily quota.
  * On that refusal no new call starts, the ones in flight finish, and the
  * inspections that succeeded are returned with `exhausted` set. An abort of
@@ -46,18 +46,10 @@ export async function inspectUrls(
   },
 ): Promise<{ inspections: UrlInspection[]; exhausted: boolean }> {
   const results: (UrlInspection | undefined)[] = [];
-  // A call that fails for every URL stops the others.
-  const controller = new AbortController();
-  const stop = AbortSignal.any([
-    controller.signal,
-    ...(signal === undefined ? [] : [signal]),
-  ]);
   const starts: number[] = [];
-  let next = 0;
   let exhausted = false;
-  let failure: { error: unknown } | undefined;
 
-  const pace = async () => {
+  const pace = async (signal: AbortSignal) => {
     for (;;) {
       const now = clock.Date.now();
       while (starts.length > 0 && now - (starts[0] ?? 0) >= 60_000)
@@ -74,45 +66,42 @@ export async function inspectUrls(
     }
   };
 
-  const worker = async () => {
-    while (!exhausted && failure === undefined && next < urls.length) {
-      const index = next++;
-      const inspectionUrl = urls[index] ?? '';
-      await pace();
-      if (exhausted || failure !== undefined) return;
-      try {
-        const { inspectionResult } = await api.inspect(siteUrl, inspectionUrl, {
-          signal: stop,
-          clock,
-        });
-        results[index] = {
-          inspectionUrl,
-          inspectedAt: new Date(clock.Date.now()).toISOString(),
-          result: inspectionResult ?? {},
-          error: null,
-        };
-      } catch (error) {
-        const status = statusOf(error);
-        if (error instanceof SearchConsoleQuotaError) exhausted = true;
-        else if (status !== undefined && REJECTED_URL_STATUSES.has(status))
+  // A call that fails for every URL fails the group, which aborts the calls
+  // in flight. A quota refusal only ends the loop: the calls in flight finish.
+  await ErrGroup.run({ limit: concurrency, signal }, async (group) => {
+    for (const [index, inspectionUrl] of urls.entries()) {
+      if (exhausted) return;
+      await group.go(async (signal) => {
+        if (exhausted) return;
+        await pace(signal);
+        if (exhausted) return;
+        try {
+          const { inspectionResult } = await api.inspect(
+            siteUrl,
+            inspectionUrl,
+            { signal, clock },
+          );
           results[index] = {
             inspectionUrl,
             inspectedAt: new Date(clock.Date.now()).toISOString(),
-            result: null,
-            error: { status, message: messageOf(error) },
+            result: inspectionResult ?? {},
+            error: null,
           };
-        else if (failure === undefined) {
-          failure = { error };
-          controller.abort();
+        } catch (error) {
+          const status = statusOf(error);
+          if (error instanceof SearchConsoleQuotaError) exhausted = true;
+          else if (status !== undefined && REJECTED_URL_STATUSES.has(status))
+            results[index] = {
+              inspectionUrl,
+              inspectedAt: new Date(clock.Date.now()).toISOString(),
+              result: null,
+              error: { status, message: messageOf(error) },
+            };
+          else throw error;
         }
-      }
+      });
     }
-  };
-
-  await Promise.all(
-    Array.from({ length: Math.min(concurrency, urls.length) }, worker),
-  );
-  if (failure !== undefined) throw failure.error;
+  });
   return {
     inspections: results.filter(
       (inspection): inspection is UrlInspection => inspection !== undefined,
