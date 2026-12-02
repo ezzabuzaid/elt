@@ -26,7 +26,12 @@ import { join } from 'node:path';
 import { TemporaryFiles } from '@zukhruf/fs';
 
 import { Connection, Copy, Pipeline } from '@eltjs/elt';
-import { SQLiteDestination, SQLiteSyncHistory } from '@eltjs/elt-sqlite';
+import {
+  SQLiteDestination,
+  SQLiteSyncHistory,
+  checkpointTables,
+  openDestination,
+} from '@eltjs/elt-sqlite';
 import { FixedRevisit, ListingReader } from '@eltjs/sdk-web-crawler';
 import { ArticleExtractor } from '@eltjs/source-web-pages/article-extractor';
 import { WebSource } from '@eltjs/source-web-pages/web-source';
@@ -65,6 +70,11 @@ await using folder = await new TemporaryFiles().directory('web-');
 const destination = new SQLiteDestination({
   path: join(folder.path, 'articles.sqlite'),
 });
+// The host applies the checkpoint tables before the first pass.
+{
+  using database = openDestination(destination.path);
+  checkpointTables.apply(database, { rows: 'keep' });
+}
 const source = new WebSource({
   streams: [
     {
@@ -143,6 +153,7 @@ The first watch pass started at once, just after the pass of the Sync button. No
 
 ## Things to know
 
+- **The host applies the checkpoint tables before the first pass.** `checkpointTables.apply(database, { rows: 'keep' })` of elt-sqlite makes them in the file. A load only checks them, and throws `SchemaDriftError` when one is missing or stale ([elt-sqlite](../../../../../destinations/sqlite/README.md#checkpoints)).
 - **Every pass requests only the URLs that are due.** With the default `AdaptiveRevisit`, a watch does not crawl again soon after a crawl. Its first wait is one day.
 - **A watch does not wake for `AlwaysRevisit`.** Its URLs are due in every crawl, but they have no due time of their own. Only a failed or gone URL wakes the watch. Use `FixedRevisit` for a page that a watch must read on an interval.
 - **A watch also waits out a block.** After a 429, `crawl.nextDue()` gives the end of the block. See [Crawl a website that rate-limits you](../../../../../sdks/web/crawler/docs/recipes/crawl-a-website-that-rate-limits-you.md).

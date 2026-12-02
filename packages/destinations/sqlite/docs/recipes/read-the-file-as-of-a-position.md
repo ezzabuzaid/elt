@@ -35,6 +35,8 @@ import {
   SQLiteDestination,
   SQLiteSyncHistory,
   asOfSelect,
+  checkpointTables,
+  openDestination,
 } from '@eltjs/elt-sqlite';
 
 const prices = new Stream({
@@ -91,6 +93,11 @@ const destination = new SQLiteDestination({
   path: join(folder.path, 'shop.sqlite'),
   retention: Temporal.Duration.from({ seconds: 1 }),
 });
+// The host applies the checkpoint tables before the first pass.
+{
+  using database = openDestination(destination.path);
+  checkpointTables.apply(database, { rows: 'keep' });
+}
 const pass = (rows: readonly SourceMessage[]) =>
   new Pipeline({
     clock: globalThis,
@@ -173,11 +180,11 @@ node read-as-of-a-position.ts
 The output (the epoch is a new UUID in each run):
 
 ```
-as of 790258c1-8bd8-4886-875e-d9021f6cf73b:1 [
+as of 627025b7-33f1-4460-8fbb-78c72451857e:1 [
   [Object: null prototype] { sku: 'milk', price: 120 },
   [Object: null prototype] { sku: 'tea', price: 300 }
 ]
-now 790258c1-8bd8-4886-875e-d9021f6cf73b:2 [
+now 627025b7-33f1-4460-8fbb-78c72451857e:2 [
   [Object: null prototype] { sku: 'milk', price: 120 },
   [Object: null prototype] { sku: 'tea', price: 350 }
 ]
@@ -186,11 +193,11 @@ copied [
   [Object: null prototype] { sku: 'tea', price: 300 }
 ]
 positions [
-  '790258c1-8bd8-4886-875e-d9021f6cf73b:2',
-  '790258c1-8bd8-4886-875e-d9021f6cf73b:3'
+  '627025b7-33f1-4460-8fbb-78c72451857e:2',
+  '627025b7-33f1-4460-8fbb-78c72451857e:3'
 ]
 {
-  expired: 'Position 790258c1-8bd8-4886-875e-d9021f6cf73b:1 is older than the retention of this file: its history keeps no row that only a reading before commit 2 reads'
+  expired: 'Position 627025b7-33f1-4460-8fbb-78c72451857e:1 is older than the retention of this file: its history keeps no row that only a reading before commit 2 reads'
 }
 ```
 
@@ -202,6 +209,7 @@ The third pass commits after the retention. Its commit finds position 2, the new
 
 ## Things to know
 
+- **The host applies the checkpoint tables before the first pass.** `checkpointTables.apply(database, { rows: 'keep' })` of elt-sqlite makes them in the file. A load only checks them, and throws `SchemaDriftError` when one is missing or stale ([elt-sqlite](../../README.md#checkpoints)).
 - **Min valid never passes the newest position.** A pass that stays open longer than the retention does not expire the position before it.
 - **Check the position in the read transaction of the copy.** `asOfSelect` checks the position when you call it. A commit after the transaction can expire the position.
 - **A position of a file that was made again is expired, too.** The new file has a new epoch.

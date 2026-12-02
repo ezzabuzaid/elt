@@ -36,6 +36,9 @@ import { Connection, Copy, Pipeline } from '@eltjs/elt';
 import {
   SqlServerDestination,
   SqlServerSyncHistory,
+  checkpointTables,
+  connectDestination,
+  sqlServerSession,
 } from '@eltjs/elt-sqlserver';
 
 const login = {
@@ -45,8 +48,14 @@ const login = {
   password: '…',
 };
 const warehouse = new SqlServerDestination({ login });
+// The host applies the checkpoint tables before the first pass.
+{
+  await using connection = await connectDestination(warehouse, globalThis);
+  await checkpointTables.apply(sqlServerSession(connection), { rows: 'keep' });
+}
 
 await new Pipeline({
+  clock: globalThis,
   history: new SqlServerSyncHistory({ login }),
   connections: [
     new Connection({

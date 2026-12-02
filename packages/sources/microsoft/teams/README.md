@@ -8,15 +8,26 @@ The words in this README have one meaning each. See the glossary in [CONTEXT.md]
 import { homedir } from 'node:os';
 
 import { Connection, Copy, Pipeline } from '@eltjs/elt';
-import { SQLiteDestination, SQLiteSyncHistory } from '@eltjs/elt-sqlite';
+import {
+  SQLiteDestination,
+  SQLiteSyncHistory,
+  checkpointTables,
+  openDestination,
+} from '@eltjs/elt-sqlite';
 import { teamsDirectory } from '@eltjs/sdk-microsoft-teams';
 import { TeamsSource } from '@eltjs/source-microsoft-teams/teams-source';
 
 // ~/Library/Containers/com.microsoft.teams2/…/EBWebView/WV2Profile_tfw
 const source = new TeamsSource({ directory: teamsDirectory(homedir()) });
 const destination = new SQLiteDestination({ path: './teams.sqlite' });
+// The host applies the checkpoint tables before the first pass.
+{
+  using database = openDestination(destination.path);
+  checkpointTables.apply(database, { rows: 'keep' });
+}
 
 await new Pipeline({
+  clock: globalThis,
   history: new SQLiteSyncHistory(),
   connections: [
     new Connection({

@@ -8,15 +8,26 @@ The words in this README have one meaning each. See the glossary in [CONTEXT.md]
 import { homedir } from 'node:os';
 
 import { Connection, Copy, Pipeline } from '@eltjs/elt';
-import { SQLiteDestination, SQLiteSyncHistory } from '@eltjs/elt-sqlite';
+import {
+  SQLiteDestination,
+  SQLiteSyncHistory,
+  checkpointTables,
+  openDestination,
+} from '@eltjs/elt-sqlite';
 import { dia } from '@eltjs/sdk-chromium-browser';
 import { ChromiumSource } from '@eltjs/source-chromium-browser/chromium-source';
 
 const source = new ChromiumSource({ browser: dia, home: homedir() });
 const destination = new SQLiteDestination({ path: './dia.sqlite' });
+// The host applies the checkpoint tables before the first pass.
+{
+  using database = openDestination(destination.path);
+  checkpointTables.apply(database, { rows: 'keep' });
+}
 const { streams } = await source.discover();
 
 await new Pipeline({
+  clock: globalThis,
   history: new SQLiteSyncHistory(),
   connections: [
     new Connection({

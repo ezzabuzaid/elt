@@ -18,7 +18,12 @@ A pipeline needs a destination package: `@eltjs/elt-sqlite`, `@eltjs/elt-postgre
 import { DatabaseSync } from 'node:sqlite';
 
 import { Connection, Copy, IterableSource, Pipeline } from '@eltjs/elt';
-import { SQLiteDestination, SQLiteSyncHistory } from '@eltjs/elt-sqlite';
+import {
+  SQLiteDestination,
+  SQLiteSyncHistory,
+  checkpointTables,
+  openDestination,
+} from '@eltjs/elt-sqlite';
 
 const source = new IterableSource({
   identity: 'tasks',
@@ -40,6 +45,11 @@ const source = new IterableSource({
   },
 });
 const sqlite = new SQLiteDestination({ path: './tasks.sqlite' });
+// The host applies the checkpoint tables before the first pass.
+{
+  using database = openDestination(sqlite.path);
+  checkpointTables.apply(database, { rows: 'keep' });
+}
 const pipeline = new Pipeline({
   history: new SQLiteSyncHistory(),
   clock: globalThis,
@@ -90,12 +100,22 @@ This example copies two streams of Apple Notes into one SQLite file. The pipelin
 import { homedir } from 'node:os';
 
 import { Connection, Copy, Pipeline } from '@eltjs/elt';
-import { SQLiteDestination, SQLiteSyncHistory } from '@eltjs/elt-sqlite';
+import {
+  SQLiteDestination,
+  SQLiteSyncHistory,
+  checkpointTables,
+  openDestination,
+} from '@eltjs/elt-sqlite';
 import { noteStorePath } from '@eltjs/sdk-apple-notes';
 import { AppleNotesSource } from '@eltjs/source-apple-notes/apple-notes-source';
 
 const notes = new AppleNotesSource({ path: noteStorePath(homedir()) });
 const sqlite = new SQLiteDestination({ path: './notes.sqlite' });
+// The host applies the checkpoint tables before the first pass.
+{
+  using database = openDestination(sqlite.path);
+  checkpointTables.apply(database, { rows: 'keep' });
+}
 const history = new SQLiteSyncHistory();
 
 const connection = new Connection({
@@ -129,6 +149,7 @@ const results = await pipeline.run(); // [{ copy, count, deleted }, ...] in decl
 - A `Connection` is the connection of Airbyte: the copies of one source into one destination. Readers of the sync history see its `name`, and it is the consumer group of its copies' checkpoints.
 - A `Pipeline` is the orchestrator of one or more connections. See [Run and failures](#run-and-failures).
 - The pipeline waits and reads the time on its `clock`. A host gives `globalThis`. See [Run a pipeline on a clock](#run-a-pipeline-on-a-clock).
+- The host applies `checkpointTables` of elt-sqlite to the file before the first pass. A load only checks the checkpoint tables, and throws `SchemaDriftError` when one is missing or stale. See [Checkpoints of elt-sqlite](../destinations/sqlite/README.md#checkpoints).
 - The copy of `accounts` declares its columns. The copy of `notes` infers its columns from the stream, and it deduplicates on the `id` key of the stream.
 - Apple Notes gives its streams as properties: `accounts`, `folders`, `notes`, `inlineAttachments` and `attachments`. `discover()` gives the same frozen streams to code that lists streams.
 - A declaration does not read Notes, and `discover()` does not read Notes. Neither opens a store.
@@ -592,7 +613,12 @@ This example loads the tasks that a host holds into one SQLite file. It runs thr
 import { DatabaseSync } from 'node:sqlite';
 
 import { Connection, Copy, IterableSource, Pipeline } from '@eltjs/elt';
-import { SQLiteDestination, SQLiteSyncHistory } from '@eltjs/elt-sqlite';
+import {
+  SQLiteDestination,
+  SQLiteSyncHistory,
+  checkpointTables,
+  openDestination,
+} from '@eltjs/elt-sqlite';
 
 // The rows that the host holds. A real host reads them from its own store.
 let tasks = [
@@ -630,6 +656,11 @@ const source = new IterableSource({
   },
 });
 const sqlite = new SQLiteDestination({ path: './tasks.sqlite' });
+// The host applies the checkpoint tables before the first pass.
+{
+  using database = openDestination(sqlite.path);
+  checkpointTables.apply(database, { rows: 'keep' });
+}
 const pipeline = new Pipeline({
   history: new SQLiteSyncHistory(),
   clock: globalThis,
@@ -702,7 +733,12 @@ This example runs two passes over the change log of a host. The second pass give
 import { DatabaseSync } from 'node:sqlite';
 
 import { Connection, Copy, IterableSource, Pipeline } from '@eltjs/elt';
-import { SQLiteDestination, SQLiteSyncHistory } from '@eltjs/elt-sqlite';
+import {
+  SQLiteDestination,
+  SQLiteSyncHistory,
+  checkpointTables,
+  openDestination,
+} from '@eltjs/elt-sqlite';
 
 // The change log of the host: each change has the version that the host gave
 // it. A real host reads it from its own store.
@@ -740,6 +776,11 @@ const source = new IterableSource({
   },
 });
 const sqlite = new SQLiteDestination({ path: './tasks.sqlite' });
+// The host applies the checkpoint tables before the first pass.
+{
+  using database = openDestination(sqlite.path);
+  checkpointTables.apply(database, { rows: 'keep' });
+}
 const pipeline = new Pipeline({
   history: new SQLiteSyncHistory(),
   clock: globalThis,
@@ -1227,7 +1268,7 @@ As the platform of Airbyte keeps the jobs and attempts of each connection apart 
 The contract:
 
 - `validate(connection)` refuses, with no I/O, a connection that the history cannot record. The pipeline calls it when it validates.
-- `install(connections, at)` brings the storage of the history to its declaration. The pipeline calls it when it validates, after `validate` and before a read, on each run and watch. Thus no host calls it, and it is safe to repeat. See [ADR 0013](./docs/adr/0013-the-pipeline-installs-its-sync-history-before-each-run-and-watch.md).
+- `install(connections, at)` brings the storage of the history to its declaration. The pipeline calls it when it validates, after `validate` and before a read, on each run and watch. Thus no host calls it, and it is safe to repeat. See [ADR 0013](./docs/adr/0013-the-pipeline-installs-its-sync-history-before-each-run-and-watch.md). The Postgres history makes nothing: its tables and views are in the warehouse declaration that the host applies, and its `install` only checks them ([elt-postgresql ADR 0014](../destinations/postgresql/docs/adr/0014-the-host-applies-the-warehouse-declaration-that-the-destination-exports.md)).
 - `begin(connection, copies, at)` gets each selected copy with its `coverage`. It is durable when it resolves, before the read starts. Thus a pass that never ends stays visible as unfinished, not missing.
 - `begin` returns a `RecordedPass`. `finish(outcomes, upstream, at)` closes it with what each copy loaded and, for each stream, when its source told that its upstream was last current. `fail(error, failureType, at)` closes a pass that gave no outcomes, such as a connection that is not valid or a failed change signal.
 - A `RecordedPass` is `AsyncDisposable`. The pipeline disposes it when the pass ends, with an outcome or not. Thus a history can hold what shows that a pass still runs. For example, the Postgres history holds a session with a lock on the attempt ([elt-postgresql ADR 0009](../destinations/postgresql/docs/adr/0009-a-running-attempt-holds-a-lock-of-its-session.md)). The SQLite history holds nothing and disposes nothing.
@@ -1238,13 +1279,22 @@ The contract:
 - The helpers `copyStatus`, `passStatus`, `passError` and `passFailureType` get from the outcomes the status (`SyncStatus`), the error text and the failure type of a copy or a pass. `recordedFailure` makes the failure entry that the two histories store. `errorMessage` gives the message of a thrown value: the message of an `Error`, or the value as a string. `DeclaredCopy` and `RecordedPass` type the contract.
 
 ```ts
+import postgres from 'postgres';
+
 import {
   PostgresDestination,
   PostgresSyncHistory,
+  postgresSession,
+  warehouse,
 } from '@eltjs/elt-postgresql';
 
 const url = 'postgres://warehouse:warehouse@127.0.0.1:55432/warehouse';
-const warehouse = new PostgresDestination({ url });
+// The host applies the warehouse declaration, with the tables and views of
+// the history, before the first pass.
+const sql = postgres(url, { max: 1 });
+await warehouse.apply(postgresSession(sql), { rows: 'keep' });
+await sql.end();
+const destination = new PostgresDestination({ url });
 
 const history = new PostgresSyncHistory({ url });
 
@@ -1255,9 +1305,9 @@ const recorded = new Pipeline({
     new Connection({
       name: 'apple-notes',
       source: notes,
-      destination: warehouse,
+      destination,
       steps: [
-        new Copy(notes.notes, warehouse.table('notes'), {
+        new Copy(notes.notes, destination.table('notes'), {
           id: 'apple-notes:notes',
           syncMode: 'incremental',
           destinationSyncMode: 'append_dedup',

@@ -5,16 +5,24 @@ An ELT source for one SQL Server database. Each user table that the login can re
 The words in this README have one meaning each. See the glossary in [CONTEXT.md](./CONTEXT.md).
 
 ```ts
+import postgres from 'postgres';
+
 import { Connection, Pipeline } from '@eltjs/elt';
 import {
   PostgresDestination,
   PostgresSyncHistory,
+  postgresSession,
+  warehouse,
 } from '@eltjs/elt-postgresql';
 import { SqlServerDatabase } from '@eltjs/sdk-microsoft-sql-server';
 import { sqlServerCopies } from '@eltjs/source-microsoft-sql-server/sql-server-copies';
 import { SqlServerSource } from '@eltjs/source-microsoft-sql-server/sql-server-source';
 
 const url = 'postgres://warehouse:warehouse@127.0.0.1:55432/warehouse';
+// The host applies the warehouse declaration before the first pass.
+const sql = postgres(url, { max: 1 });
+await warehouse.apply(postgresSession(sql), { rows: 'keep' });
+await sql.end();
 
 const database = new SqlServerDatabase(
   'Server=sql.example.com,1433;Database=shop;User Id=reader;Password=...;Encrypt=true',
@@ -23,6 +31,7 @@ const source = await SqlServerSource.discover(database, { schemas: ['dbo'] });
 const destination = new PostgresDestination({ url });
 
 await new Pipeline({
+  clock: globalThis,
   history: new PostgresSyncHistory({ url }),
   connections: [
     new Connection({

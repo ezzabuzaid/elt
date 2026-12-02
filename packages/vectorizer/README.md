@@ -40,7 +40,12 @@ import { install } from '@zukhruf/vectors/sqlite';
 import { countTokens } from 'gpt-tokenizer/encoding/cl100k_base';
 
 import { Connection, Copy, IterableSource, Pipeline } from '@eltjs/elt';
-import { SQLiteDestination, SQLiteSyncHistory } from '@eltjs/elt-sqlite';
+import {
+  SQLiteDestination,
+  SQLiteSyncHistory,
+  checkpointTables,
+  openDestination,
+} from '@eltjs/elt-sqlite';
 import { Vectorizer } from '@eltjs/vectorizer/sqlite';
 
 // A local embedding model with no network: the vector of a text counts each
@@ -117,6 +122,11 @@ const source = new IterableSource({
 const destination = new SQLiteDestination({
   path: join(directory.path, 'tasks.sqlite'),
 });
+// The host applies the checkpoint tables before the first pass.
+{
+  using database = openDestination(destination.path);
+  checkpointTables.apply(database, { rows: 'keep' });
+}
 const table = destination.table('tasks');
 const vectorizer = new Vectorizer({
   into: destination,
@@ -196,7 +206,7 @@ fix-git:2 software-engineering 0.0159
 "Deploy two git branches\nSet up a git server where a push to main or dev deploys that branch to its own web folder."
 {
   state: 'current',
-  as_of: '2026-11-26T09:00:10.970Z',
+  as_of: '2026-12-02T13:15:46.005Z',
   pending_sources: 0,
   pending_vectors: 0,
   failed_sources: 0,
@@ -250,7 +260,12 @@ import {
   Source,
   Stream,
 } from '@eltjs/elt';
-import { SQLiteDestination, SQLiteSyncHistory } from '@eltjs/elt-sqlite';
+import {
+  SQLiteDestination,
+  SQLiteSyncHistory,
+  checkpointTables,
+  openDestination,
+} from '@eltjs/elt-sqlite';
 import { Vectorizer } from '@eltjs/vectorizer/sqlite';
 
 // A local embedding model with no network, as in the first example.
@@ -359,6 +374,11 @@ const files = new LocalFiles({ directory: join(directory.path, 'files') });
 const destination = new SQLiteDestination({
   path: join(directory.path, 'notes.sqlite'),
 });
+// The host applies the checkpoint tables before the first pass.
+{
+  using database = openDestination(destination.path);
+  checkpointTables.apply(database, { rows: 'keep' });
+}
 const notes = destination.table('notes', (c) => [
   c.text('name').primaryKey(),
   c.text('noteRef').from(source.notes.file.store(files)),
@@ -423,7 +443,7 @@ monday.txt:0 "Call the cooperative about the cold store." 0 42
 npm install @eltjs/vectorizer @eltjs/elt @eltjs/elt-postgresql @zukhruf/retrieval postgres
 ```
 
-The program loads the tasks of "Search the rows of a table" into Postgres, and searches them as that program does. `DATABASE_URL` names the database. It gives the passages and scores of the SQLite program. postgres.js reads a `bigint` as text, so the counts of `docs_status` are text.
+The program applies the [warehouse declaration](../destinations/postgresql/README.md#apply-the-warehouse), as each host does before the first pass, loads the tasks of "Search the rows of a table" into Postgres, and searches them as that program does. `DATABASE_URL` names the database. It gives the passages and scores of the SQLite program. postgres.js reads a `bigint` as text, so the counts of `docs_status` are text.
 
 ```ts
 import type {
@@ -434,10 +454,12 @@ import type {
 import { ContextWindow, FusionRetriever } from '@zukhruf/retrieval';
 import {
   AllWords,
+  HnswSearch,
   PgvectorEmbeddingRetriever,
   PgvectorKeywordRetriever,
   PostgresKeywordIndex,
   PostgresPassageStore,
+  PostgresPassageVectors,
   type PostgresSession,
 } from '@zukhruf/retrieval/postgres';
 import { countTokens } from 'gpt-tokenizer/encoding/cl100k_base';
@@ -447,6 +469,8 @@ import { Connection, Copy, IterableSource, Pipeline } from '@eltjs/elt';
 import {
   PostgresDestination,
   PostgresSyncHistory,
+  postgresSession,
+  warehouse,
 } from '@eltjs/elt-postgresql';
 import { Vectorizer } from '@eltjs/vectorizer/postgresql';
 
@@ -500,6 +524,12 @@ const tasks = [
 // A database whose server has pgvector, such as the image
 // pgvector/pgvector:pg18.
 const url = process.env['DATABASE_URL'] ?? 'postgres://localhost/tasks';
+// The host applies the warehouse declaration before the first pass.
+{
+  const sql = postgres(url, { max: 1, onnotice: () => {} });
+  await warehouse.apply(postgresSession(sql), { rows: 'keep' });
+  await sql.end();
+}
 const model = new LetterModel();
 const source = new IterableSource({
   identity: 'terminal-bench',
@@ -580,8 +610,9 @@ try {
     metadata: (columns) => columns,
   });
   const meaning = new PgvectorEmbeddingRetriever({
-    store,
-    vectors: vectorizer.contract.vectors,
+    search: new HnswSearch(
+      new PostgresPassageVectors({ store, table: vectorizer.contract.vectors }),
+    ),
     model,
   });
   const words = new PgvectorKeywordRetriever({
@@ -623,7 +654,7 @@ fix-git:2 software-engineering 0.0159
 "Deploy two git branches\nSet up a git server where a push to main or dev deploys that branch to its own web folder."
 {
   state: 'current',
-  as_of: 2026-11-26T09:00:40.093Z,
+  as_of: 2026-12-02T13:13:53.379Z,
   pending_sources: '0',
   pending_vectors: '0',
   failed_sources: '0',
@@ -633,7 +664,7 @@ fix-git:2 software-engineering 0.0159
 }
 ```
 
-- `vectorizer.contract` is `{ schema: 'marts', passages, vectors, index: { column, configuration } }`, the options of `PostgresPassageStore`, `PgvectorEmbeddingRetriever` and `PostgresKeywordIndex`. The retrievers send their SQL through a `PostgresSession`, which the host writes over its own driver.
+- `vectorizer.contract` is `{ schema: 'marts', passages, vectors, index: { column, configuration } }`, the options of `PostgresPassageStore`, `PostgresPassageVectors` (the vectors that `HnswSearch` of `PgvectorEmbeddingRetriever` searches) and `PostgresKeywordIndex`. The retrievers send their SQL through a `PostgresSession`, which the host writes over its own driver.
 - `AllWords` finds only the passages that hold every word of the query, ranked by `ts_rank_cd`. `DropMostFrequent`, with `dropTokensThreshold` 10 when absent, drops the most frequent word and tries again while fewer than 10 passages hold every word. Postgres has no OR (zukhruf retrieval ADRs 0018 and 0027).
 - Every relation of the contract is a view in `marts`, so a reader with `SELECT` on the views of `marts` searches. The views read the raw tables in `_warehouse` with the rights of their owner, and the reader may not read `_warehouse` itself.
 - The keyword index is the table `_warehouse.raw_docs_keywords`: `id text COLLATE "C"` (its primary key), `source`, `seq`, `text`, and `keywords`, a `tsvector` that Postgres generates from the text with the text search configuration `keywords.configuration`, `'english'` when absent. A GIN index indexes `keywords`. The passages view gives `keywords`, and the retrievers leave it out of the metadata. A change of the configuration makes the table again at the next refresh. See [ADR 0002](./docs/adr/0002-the-keyword-index-is-a-member-that-keeps-a-keywords-table-and-its-full-text-index-in-step.md).
@@ -670,6 +701,9 @@ import { Connection, Copy, IterableSource, Pipeline } from '@eltjs/elt';
 import {
   SqlServerDestination,
   SqlServerSyncHistory,
+  checkpointTables,
+  connectDestination,
+  sqlServerSession,
 } from '@eltjs/elt-sqlserver';
 import { Vectorizer } from '@eltjs/vectorizer/sqlserver';
 
@@ -705,6 +739,11 @@ const source = new IterableSource({
   },
 });
 const destination = new SqlServerDestination({ login });
+// The host applies the checkpoint tables before the first pass.
+{
+  await using connection = await connectDestination(destination, globalThis);
+  await checkpointTables.apply(sqlServerSession(connection), { rows: 'keep' });
+}
 const table = destination.table('tasks');
 const vectorizer = new Vectorizer({
   into: destination,

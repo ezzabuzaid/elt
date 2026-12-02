@@ -8,15 +8,23 @@ The words in these documents have one meaning each. See the glossary in [CONTEXT
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 
+import postgres from 'postgres';
+
 import { Connection, Copy, Pipeline } from '@eltjs/elt';
 import {
   PostgresDestination,
   PostgresSyncHistory,
+  postgresSession,
+  warehouse,
 } from '@eltjs/elt-postgresql';
 import { GOOGLE_SEARCH_CONSOLE_SCOPE, googleSession } from '@eltjs/google-auth';
 import { SearchConsoleSource } from '@eltjs/source-google-search-console/search-console-source';
 
 const url = 'postgres://warehouse:warehouse@127.0.0.1:55432/warehouse';
+// The host applies the warehouse declaration before the first pass.
+const sql = postgres(url, { max: 1 });
+await warehouse.apply(postgresSession(sql), { rows: 'keep' });
+await sql.end();
 
 const source = new SearchConsoleSource({
   requester: await googleSession({
@@ -35,6 +43,7 @@ const destination = new PostgresDestination({ url });
 const { streams } = await source.discover();
 
 await new Pipeline({
+  clock: globalThis,
   history: new PostgresSyncHistory({ url }),
   connections: [
     new Connection({

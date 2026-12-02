@@ -12,7 +12,7 @@
 
 ## The program
 
-The program reads the ADO.NET connection string from `SQLSERVER_LOGIN`. It ran on SQL Server 2025 (RTM-CU11) in Docker, in an empty database with row versioning on. Run from `packages/destinations/sqlserver` after `nx run elt-sqlserver:build`, with `SQLSERVER_LOGIN='Server=…;Database=…;User Id=…;Password=…' node load-a-stream-and-read-it-as-of-a-position.ts`.
+The program reads the ADO.NET connection string from `SQLSERVER_LOGIN`. It ran on SQL Server 2025 (RTM-CU11, Developer Edition) in Docker, in an empty database with row versioning on. Run from `packages/destinations/sqlserver` after `nx run elt-sqlserver:build`, with `SQLSERVER_LOGIN='Server=…;Database=…;User Id=…;Password=…' node load-a-stream-and-read-it-as-of-a-position.ts`.
 
 ```ts title="load-a-stream-and-read-it-as-of-a-position.ts"
 import {
@@ -27,6 +27,9 @@ import {
 import {
   SqlServerDestination,
   SqlServerSyncHistory,
+  checkpointTables,
+  connectDestination,
+  sqlServerSession,
 } from '@eltjs/elt-sqlserver';
 
 // The tasks of a to-do app, as its API gives them on each read.
@@ -81,6 +84,11 @@ class TodoApp extends Source {
 const login = process.env.SQLSERVER_LOGIN!;
 const app = new TodoApp();
 const warehouse = new SqlServerDestination({ login });
+// The host applies the checkpoint tables before the first pass.
+{
+  await using connection = await connectDestination(warehouse, globalThis);
+  await checkpointTables.apply(sqlServerSession(connection), { rows: 'keep' });
+}
 const pipeline = new Pipeline({
   clock: globalThis,
   history: new SqlServerSyncHistory({ login }),
@@ -132,18 +140,18 @@ Output:
 ```
 {
   positions: [
-    '74ABD25B-72F8-4CB7-9C4D-1DC59AF0BF4E:10001',
-    '74ABD25B-72F8-4CB7-9C4D-1DC59AF0BF4E:18001'
+    '9905B7EE-AA36-43B8-AFFB-626495B34C44:2004',
+    '9905B7EE-AA36-43B8-AFFB-626495B34C44:2005'
   ]
 }
-marts.tasks as of 74ABD25B-72F8-4CB7-9C4D-1DC59AF0BF4E:10001:
+marts.tasks as of 9905B7EE-AA36-43B8-AFFB-626495B34C44:2004:
 ┌─────────┬──────┬────────────────────┬───────┐
 │ (index) │ id   │ title              │ done  │
 ├─────────┼──────┼────────────────────┼───────┤
 │ 0       │ 't1' │ 'Order the panels' │ false │
 │ 1       │ 't2' │ 'Book the crane'   │ false │
 └─────────┴──────┴────────────────────┴───────┘
-marts.tasks as of 74ABD25B-72F8-4CB7-9C4D-1DC59AF0BF4E:18001:
+marts.tasks as of 9905B7EE-AA36-43B8-AFFB-626495B34C44:2005:
 ┌─────────┬──────┬──────────────────┬───────┐
 │ (index) │ id   │ title            │ done  │
 ├─────────┼──────┼──────────────────┼───────┤
@@ -154,12 +162,13 @@ marts.tasks as of 74ABD25B-72F8-4CB7-9C4D-1DC59AF0BF4E:18001:
 
 ## Why it works
 
-Each pass is one commit, whose number is the `rowversion` of its row in `_warehouse._elt_commits` ([ADR 0002](../adr/0002-a-commit-number-is-the-rowversion-of-its-commit-row.md)). A position is `<epoch>:<number>`. The second pass is an `overwrite`: it deletes `t1` and the old `t2` by difference, and the same statement keeps them in the history of the table with `replaced_in` 18001. The numbers are not consecutive: a new database of SQL Server Express has `AUTO_CLOSE` on, so SQL Server closes it when no session of the program is open, between the passes, and takes a new block of row versions when it opens it again.
+Each pass is one commit, whose number is the `rowversion` of its row in `_warehouse._elt_commits` ([ADR 0002](../adr/0002-a-commit-number-is-the-rowversion-of-its-commit-row.md)). A position is `<epoch>:<number>`. The second pass is an `overwrite`: it deletes `t1` and the old `t2` by difference, and the same statement keeps them in the history of the table with `replaced_in` 2005. This run was on the Developer edition, where a new database has `AUTO_CLOSE` off, so the numbers are consecutive. On SQL Server Express a new database has `AUTO_CLOSE` on: SQL Server closes it when no session of the program is open, between the passes, and takes a new block of row versions when it opens it again, so the numbers are not consecutive.
 
 `reading(position)` opens a session of its own in a `SNAPSHOT` transaction and sets `elt.position` in its session context as a read-only key. The reader view `marts.tasks` reads the rows of the raw table with `committed_in <= 10001` and the rows of the history with `committed_in <= 10001 < replaced_in` ([ADR 0010](../adr/0010-a-reading-sets-its-position-in-the-session-context-and-reads-row-versions.md)). `reading()` with no position reads the newest position.
 
 ## Things to know
 
+- **The host applies the checkpoint tables before the first pass.** `checkpointTables.apply(sqlServerSession(connection), { rows: 'keep' })` of elt-sqlserver makes them in `_warehouse`. A load only checks them, and throws `SchemaDriftError` when one is missing or stale ([elt-sqlserver](../../README.md#checkpoints)).
 - **Dispose each reading.** `await using` ends its session. A reading holds one connection until then.
 - **A position can expire.** After the retention (30 days unless set), a commit deletes the history that only older positions read, and `reading(position)` gives `{ expired }` with the reason.
 - **The numbers are not dense.** Another `rowversion` of the database takes numbers too, so two positions can differ by more than 1.

@@ -6,7 +6,12 @@ An ELT source for the Contacts app. It reads the Core Data stores of Contacts in
 import { homedir } from 'node:os';
 
 import { Connection, Copy, Pipeline } from '@eltjs/elt';
-import { SQLiteDestination, SQLiteSyncHistory } from '@eltjs/elt-sqlite';
+import {
+  SQLiteDestination,
+  SQLiteSyncHistory,
+  checkpointTables,
+  openDestination,
+} from '@eltjs/elt-sqlite';
 import {
   addressBookDirectory,
   globalPreferences,
@@ -19,8 +24,14 @@ const source = new AppleContactsSource({
   preferences: globalPreferences(home),
 });
 const destination = new SQLiteDestination({ path: './contacts.sqlite' });
+// The host applies the checkpoint tables before the first pass.
+{
+  using database = openDestination(destination.path);
+  checkpointTables.apply(database, { rows: 'keep' });
+}
 
 await new Pipeline({
+  clock: globalThis,
   history: new SQLiteSyncHistory(),
   connections: [
     new Connection({

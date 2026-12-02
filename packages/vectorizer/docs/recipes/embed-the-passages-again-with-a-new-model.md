@@ -34,7 +34,12 @@ import { open } from '@zukhruf/sqlite-open';
 import { install } from '@zukhruf/vectors/sqlite';
 
 import { Connection, Copy, IterableSource, Pipeline } from '@eltjs/elt';
-import { SQLiteDestination, SQLiteSyncHistory } from '@eltjs/elt-sqlite';
+import {
+  SQLiteDestination,
+  SQLiteSyncHistory,
+  checkpointTables,
+  openDestination,
+} from '@eltjs/elt-sqlite';
 import { Vectorizer } from '@eltjs/vectorizer/sqlite';
 
 // A local embedding model with no network: the vector of a text counts each
@@ -104,6 +109,11 @@ function pipelineWith(model: LetterModel) {
     },
   });
   const destination = new SQLiteDestination({ path });
+  // The host applies the checkpoint tables before the first pass.
+  {
+    using database = openDestination(destination.path);
+    checkpointTables.apply(database, { rows: 'keep' });
+  }
   const table = destination.table('tasks');
   const vectorizer = new Vectorizer({
     into: destination,
@@ -215,6 +225,7 @@ The test `another model embeds the passages again in place` in `src/sqlite.test.
 
 ## Things to know
 
+- **The host applies the checkpoint tables before the first pass.** `checkpointTables.apply(database, { rows: 'keep' })` of elt-sqlite makes them in the file. A load only checks them, and throws `SchemaDriftError` when one is missing or stale ([elt-sqlite](../../../destinations/sqlite/README.md#checkpoints)).
 - **A change of `dimensions` is a new model too.** The model identity names the dimensions, so the next refresh makes each vector again. See [the identity of a row of Embedding](../../../embedding/README.md).
 - **Give a wrapped model its own model id.** A model with the same provider, model id and dimensions has the same model identity, so the refresh does not embed again. A new prompt through `wrapEmbeddingModel` needs a new `modelId` ([Embedding](../../../embedding/README.md)).
 - **A keyword search does not use the model.** `SqliteBM25Retriever` reads the keyword index, so it finds each passage during the refresh.

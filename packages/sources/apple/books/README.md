@@ -12,6 +12,8 @@ import {
   SQLiteColumns,
   SQLiteDestination,
   SQLiteSyncHistory,
+  checkpointTables,
+  openDestination,
 } from '@eltjs/elt-sqlite';
 import { booksLocation } from '@eltjs/sdk-apple-books';
 import { AppleBooksSource } from '@eltjs/source-apple-books/apple-books-source';
@@ -19,9 +21,15 @@ import { AppleBooksSource } from '@eltjs/source-apple-books/apple-books-source';
 // Books' container and its group container in this user's home folder.
 const source = new AppleBooksSource(booksLocation(homedir()));
 const destination = new SQLiteDestination({ path: './outputs/books.sqlite' });
+// The host applies the checkpoint tables before the first pass.
+{
+  using database = openDestination(destination.path);
+  checkpointTables.apply(database, { rows: 'keep' });
+}
 const files = new LocalFiles({ directory: './outputs/books-files' });
 
 await new Pipeline({
+  clock: globalThis,
   history: new SQLiteSyncHistory(),
   connections: [
     new Connection({

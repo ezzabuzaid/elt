@@ -6,7 +6,12 @@ The words in these documents have one meaning each. See the glossary in [CONTEXT
 
 ```ts
 import { Connection, Copy, Pipeline } from '@eltjs/elt';
-import { SQLiteDestination, SQLiteSyncHistory } from '@eltjs/elt-sqlite';
+import {
+  SQLiteDestination,
+  SQLiteSyncHistory,
+  checkpointTables,
+  openDestination,
+} from '@eltjs/elt-sqlite';
 import {
   ArchiveReader,
   LinkReader,
@@ -39,9 +44,15 @@ const source = new WebSource({
   userAgent: 'ExampleReader/1.0 (+https://example.com/contact)',
 });
 const destination = new SQLiteDestination({ path: './articles.sqlite' });
+// The host applies the checkpoint tables before the first pass.
+{
+  using database = openDestination(destination.path);
+  checkpointTables.apply(database, { rows: 'keep' });
+}
 const history = new SQLiteSyncHistory();
 
 const pipeline = new Pipeline({
+  clock: globalThis,
   history,
   connections: [
     new Connection({

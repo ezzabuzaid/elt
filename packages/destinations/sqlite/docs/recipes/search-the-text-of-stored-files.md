@@ -38,6 +38,8 @@ import {
   ComputedDataset,
   SQLiteDestination,
   SQLiteSyncHistory,
+  checkpointTables,
+  openDestination,
 } from '@eltjs/elt-sqlite';
 import { MacOSDocumentParser } from '@eltjs/source-apple-macos/macos-document-parser';
 
@@ -116,6 +118,11 @@ const files = new LocalFiles({ directory: join(directory.path, 'files') });
 const sqlite = new SQLiteDestination({
   path: join(directory.path, 'documents.sqlite'),
 });
+// The host applies the checkpoint tables before the first pass.
+{
+  using database = openDestination(sqlite.path);
+  checkpointTables.apply(database, { rows: 'keep' });
+}
 const documents = sqlite.table('documents', (c) => [
   c.text('name').primaryKey(),
   c.text('documentRef').from(source.documents.file.store(files)),
@@ -208,6 +215,7 @@ The parser cannot read `scan.pdf`. That is a rule failure: its output row has th
 
 ## Things to know
 
+- **The host applies the checkpoint tables before the first pass.** `checkpointTables.apply(database, { rows: 'keep' })` of elt-sqlite makes them in the file. A load only checks them, and throws `SchemaDriftError` when one is missing or stale ([elt-sqlite](../../README.md#checkpoints)).
 - **A second run reads no file again** when the files and the parser did not change. It tries `scan.pdf` again, because its status is `failed`.
 - **The same file in two rows is read one time.** Two rows that hold the same bytes have one ref, so they share one output row.
 - **Under a watch, the text comes after the rows.** The watch refreshes in the background, so a reader can see a new row before its text. See [ADR 0003 of elt](../../../../elt/docs/adr/0003-a-watch-refreshes-in-the-background-one-refresh-at-a-time.md).

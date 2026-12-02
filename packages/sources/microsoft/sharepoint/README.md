@@ -19,6 +19,8 @@ import {
   SQLiteColumns,
   SQLiteDestination,
   SQLiteSyncHistory,
+  checkpointTables,
+  openDestination,
 } from '@eltjs/elt-sqlite';
 import { OfficeDocumentParser } from '@eltjs/parser-office/office-document-parser';
 import { SharePointClient } from '@eltjs/sdk-microsoft-sharepoint';
@@ -38,6 +40,11 @@ const warehouse = './outputs/warehouse';
 const destination = new SQLiteDestination({
   path: join(warehouse, 'warehouse.sqlite'),
 });
+// The host applies the checkpoint tables before the first pass.
+{
+  using database = openDestination(destination.path);
+  checkpointTables.apply(database, { rows: 'keep' });
+}
 const files = new LocalFiles({
   directory: join(warehouse, 'sharepoint-files'),
 });

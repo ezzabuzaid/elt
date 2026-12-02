@@ -17,6 +17,8 @@ import {
   SQLiteColumns,
   SQLiteDestination,
   SQLiteSyncHistory,
+  checkpointTables,
+  openDestination,
 } from '@eltjs/elt-sqlite';
 import { chatDatabasePath } from '@eltjs/sdk-apple-messages';
 import { MacOSDocumentParser } from '@eltjs/source-apple-macos/macos-document-parser';
@@ -30,6 +32,11 @@ const source = new AppleMessagesSource({
 const destination = new SQLiteDestination({
   path: './outputs/messages.sqlite',
 });
+// The host applies the checkpoint tables before the first pass.
+{
+  using database = openDestination(destination.path);
+  checkpointTables.apply(database, { rows: 'keep' });
+}
 const files = new LocalFiles({ directory: './outputs/files' });
 const parser = new MacOSDocumentParser();
 const attachments = destination.table('attachments', (columns) => [
@@ -42,6 +49,7 @@ const options = {
 } as const;
 
 await new Pipeline({
+  clock: globalThis,
   history: new SQLiteSyncHistory(),
   connections: [
     new Connection({

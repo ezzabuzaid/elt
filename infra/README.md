@@ -28,7 +28,7 @@ Microsoft publishes the SQL Server image only for amd64, so on Apple silicon it 
 
 ## The warehouse
 
-The Google app loads into the `warehouse` database. Its pipeline installs the sync history views and `catalog` in `marts`. Each copy names its reader view in `marts` after the source and the stream; elt-postgresql keeps the raw table of the view in `_warehouse`.
+The Google app loads into the `warehouse` database. At start it applies `warehouse`, the declaration of elt-postgresql, which holds the sync history views and `catalog` in `marts`; its pipeline only checks them. Each copy names its reader view in `marts` after the source and the stream; elt-postgresql keeps the raw table of the view in `_warehouse`.
 
 ```text
 warehouse database
@@ -43,7 +43,7 @@ roles: warehouse (loads, owns the database) · agent_reader (reads marts only)
 The privileges are the barrier.
 
 - `warehouse` logs in, owns the `warehouse` database, keeps elt's tables in `_warehouse` and publishes its views in `marts`.
-- `agent_reader` has `CONNECT` on the database, `USAGE` on `marts` and `SELECT` on its relations, and, once a pipeline names it as a reader, `SELECT` on the commit numbering in `_warehouse`. It has nothing else. It has no `TEMP`, no `CREATE`, and no access to the other tables of `_warehouse`. Views run with the rights of their owner.
+- `agent_reader` has `CONNECT` on the database, `USAGE` on `marts` and `SELECT` on its relations, and, once a host calls `grantReading` for it, `SELECT` on the commit numbering in `_warehouse`. It has nothing else. It has no `TEMP`, no `CREATE`, and no access to the other tables of `_warehouse`. Views run with the rights of their owner.
 - `agent_reader` is `NOINHERIT`, with a limit of 5 connections.
 - The settings of `agent_reader` are only defaults, because a session can change them: `default_transaction_read_only = on`, `statement_timeout = 30s`, `idle_in_transaction_session_timeout = 60s` and `search_path = marts`.
 
@@ -53,9 +53,9 @@ The Postgres image runs the scripts in `infra/init` one time, when it makes the 
 
 - `01-roles.sh` makes the roles `warehouse` and `agent_reader` and the database `warehouse`, in the `postgres` database. It reads the passwords from `WAREHOUSE_PASSWORD` and `AGENT_PASSWORD`.
 - `02-marts.sh` runs `infra/init/marts/contract.sql` in the `warehouse` database. The contract revokes `PUBLIC` access to the database and to `public`, gives `agent_reader` `CONNECT`, makes `marts` owned by `warehouse`, gives `agent_reader` `USAGE` on `marts`, and sets default privileges so that each table and view that the `warehouse` role makes in `marts` is readable by `agent_reader`.
-- No application code grants access to `marts`. A pipeline whose readings run as `agent_reader` names it in `PostgresSyncHistory({ readers })`, which grants it the commit numbering in `_warehouse` and nothing else of it.
+- No application code grants access to `marts`. A host whose readings run as `agent_reader` calls `grantReading(postgresSession(sql), 'agent_reader')` of elt-postgresql after it applies the warehouse declaration, which grants it the commit numbering in `_warehouse` and nothing else of it (`apps/proactive/src/main.ts`).
 - To apply a changed contract, make the volume again with `npx nx run infra:reset`.
-- `PostgresSyncHistory` publishes `catalog` when the pipeline installs it. elt-postgresql makes each reader view with its table, at the first commit of the stream. A later commit does not replace it.
+- The host makes `catalog` and the other views of the sync history when it applies the warehouse declaration of elt-postgresql. elt-postgresql makes each reader view with its table, at the first commit of the stream. A later commit does not replace it.
 
 ### Read the warehouse
 

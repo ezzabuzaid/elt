@@ -10,7 +10,12 @@ import { TemporaryFiles } from '@zukhruf/fs';
 import { open } from '@zukhruf/sqlite-open';
 
 import { Connection, Copy, Pipeline } from '@eltjs/elt';
-import { SQLiteDestination, SQLiteSyncHistory } from '@eltjs/elt-sqlite';
+import {
+  SQLiteDestination,
+  SQLiteSyncHistory,
+  checkpointTables,
+  openDestination,
+} from '@eltjs/elt-sqlite';
 import { ArcDesktopSource } from '@eltjs/source-arc-desktop/arc-desktop-source';
 
 await using folder = await new TemporaryFiles().directory('arc-');
@@ -18,6 +23,11 @@ const source = new ArcDesktopSource({ home: homedir() });
 const destination = new SQLiteDestination({
   path: join(folder.path, 'arc.sqlite'),
 });
+// The host applies the checkpoint tables before the first pass.
+{
+  using database = openDestination(destination.path);
+  checkpointTables.apply(database, { rows: 'keep' });
+}
 const pipeline = new Pipeline({
   history: new SQLiteSyncHistory(),
   connections: [
@@ -79,3 +89,4 @@ second sidebarItems { count: 0, deleted: 0 }
 - `Profile 2` has favorites and no space. Its favorites have `spaceId` null.
 - The second pass writes nothing, because the sidebar file did not change.
 - The program deletes the temporary folder, and the copy of the sidebar in it, when it ends.
+- **The host applies the checkpoint tables before the first pass.** `checkpointTables.apply(database, { rows: 'keep' })` of elt-sqlite makes them in the file. A load only checks them, and throws `SchemaDriftError` when one is missing or stale ([elt-sqlite](../../../../../destinations/sqlite/README.md#checkpoints)).
