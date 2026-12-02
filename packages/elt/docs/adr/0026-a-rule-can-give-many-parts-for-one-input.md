@@ -1,5 +1,7 @@
 # A rule can give many parts for one input
 
+Superseded in part on 2026-12-02 (#6866) for `part_hash`. A parts table keeps the key, `seq`, the content columns and the place columns, and no part hash: an output is reused across keys by its input hash and rule identity ([ADR 0039](./0039-a-stored-output-answers-every-key-of-its-input-hash-and-rule-identity.md)), and no dataset reads the parts by content any more.
+
 Status: accepted by Ezz (2026-11-19). This decision changes elt-sqlite, elt-postgresql and elt-sqlserver (#4736) too. Design on paper for `@eltjs/chunking` (backlog #4737).
 
 A computed dataset keeps one output row for each key (ADR 0002 of elt-sqlite), and a rule gives one result for each input (`packages/elt/src/core/rule.ts`: `read()` gives one key and one input, and `compute` gives one `RuleResult` for each input). A long document needs many outputs: one chunk of its text for each part that an embedding model can take. Today a SharePoint proposal over 8,191 tokens is one row of `failed`, which each pass tries again (ADR 0007 of elt-sqlite). The same need comes for other inputs that hold many items, such as the pages of a PDF.

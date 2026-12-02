@@ -335,7 +335,6 @@ export class ComputedDataset<Input> extends DerivedDataset<PostgresTable> {
       const commit = commits(sql);
       await this.#declare(sql, commit);
       await this.#indexes.reconcile(sql);
-      await parts?.indexes.reconcile(sql);
       const rows = new Map<string, StoredOutput>();
       for (const row of await sql.unsafe<
         { key: string; input_hash: string; rule: string; status: string }[]

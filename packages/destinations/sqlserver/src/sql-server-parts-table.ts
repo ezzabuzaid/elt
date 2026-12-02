@@ -2,8 +2,8 @@ import { hash } from 'node:crypto';
 
 import {
   type OutputRow,
-  type PartRow,
   type RuleColumns,
+  type RuleValues,
   type TableOutputRow,
   type TableRule,
   partsView,
@@ -82,7 +82,6 @@ export class SqlServerPartsTable {
       { name: '_elt_row', type: 'bigint', required: true },
       { name: rule.key.name, type: 'nvarchar(max)', required: true },
       { name: 'seq', type: 'int', required: true },
-      { name: 'part_hash', type: 'nvarchar(max)', required: true },
       ...Object.entries({ ...rule.output, ...rule.place }).map(
         ([column, ruleColumn]) => ({
           name: column,
@@ -128,13 +127,12 @@ export class SqlServerPartsTable {
   async read(
     connection: SqlServerConnection,
     keys: readonly string[],
-  ): Promise<ReadonlyMap<string, readonly PartRow[]>> {
+  ): Promise<ReadonlyMap<string, readonly RuleValues<RuleColumns>[]>> {
     const columns = { ...this.#rule.output, ...this.#rule.place };
-    const parts = new Map<string, PartRow[]>();
+    const parts = new Map<string, RuleValues<RuleColumns>[]>();
     for (const row of await connection.query(
       `SELECT ${[
         quote(this.#key),
-        '[part_hash]',
         ...Object.entries(columns).map(([name, column]) =>
           ruleSelected(name, column),
         ),
@@ -146,10 +144,7 @@ export class SqlServerPartsTable {
       const key = String(row[this.#key]);
       parts.set(key, [
         ...(parts.get(key) ?? []),
-        {
-          partHash: String(row.part_hash),
-          values: storedRuleValues(columns, row),
-        },
+        storedRuleValues(columns, row),
       ]);
     }
     return parts;
@@ -181,8 +176,7 @@ export class SqlServerPartsTable {
           const values = [
             output.key,
             seq,
-            part.partHash,
-            ...ruleColumns.map(([column]) => storedValue(part.values[column])),
+            ...ruleColumns.map(([column]) => storedValue(part[column])),
           ];
           return { key, seq, version: rowHash(hashed, values), values };
         }),
@@ -256,7 +250,6 @@ export class SqlServerPartsTable {
     const fields = [
       { name: this.#key, type: 'nvarchar(max)', stored: same },
       { name: 'seq', type: 'int', stored: same },
-      { name: 'part_hash', type: 'nvarchar(max)', stored: same },
       ...Object.entries({ ...this.#rule.output, ...this.#rule.place }).map(
         ([name, column]) => ({
           name,

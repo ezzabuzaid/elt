@@ -4,7 +4,6 @@ export { Connection } from './core/connection.ts';
 export { Copy, type CopyOutcome, type CopyResult } from './core/copy.ts';
 export {
   type OutputRow,
-  type PartRow,
   type PreparedOutputs,
   type StoredOutput,
   type TableOutputRow,

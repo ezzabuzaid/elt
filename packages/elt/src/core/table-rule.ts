@@ -25,10 +25,9 @@ export abstract class TableRule<
     readonly name: string;
     readonly description: string;
   };
-  // The content columns of each part, which its part hash covers.
+  // The content columns of each part: what the part is.
   abstract readonly output: Columns;
-  // The place columns of each part, which its part hash does not cover, so a
-  // part that only moved keeps its part hash.
+  // The place columns of each part: where the part is in its input.
   abstract readonly place: Place;
   // As for a Rule: the inputs of one compute call, and the calls at once.
   abstract readonly batch: number;

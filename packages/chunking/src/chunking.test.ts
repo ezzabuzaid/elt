@@ -636,7 +636,7 @@ test('a tokenizer that throws stores each document of the call failed with its m
   );
 });
 
-test('an edit near the start of a long document gives the first chunk a new part hash, and the later chunks keep their text and part hash while their offsets move', async () => {
+test('an edit near the start of a long document gives the first chunk a new text, and the later chunks keep their text while their offsets move', async () => {
   await using scratch = await new TemporaryFiles().directory('chunking-');
   const { host, run, rows } = documentChunks(
     scratch.path,
@@ -652,8 +652,7 @@ test('an edit near the start of a long document gives the first chunk a new part
   // One token each, so the edit moves no cut.
   assert.deepEqual([countTokens('Report'), countTokens('Summary')], [1, 1]);
   const moved = 'Summary'.length - 'Report'.length;
-  const parts =
-    'SELECT seq, part_hash, text, start, "end" FROM chunks_parts ORDER BY seq';
+  const parts = 'SELECT seq, text, start, "end" FROM chunks_parts ORDER BY seq';
   host.rows = [{ id: 'doc', title: 'Report', body: longText }];
   await run();
   const before = rows(parts);
@@ -664,7 +663,7 @@ test('an edit near the start of a long document gives the first chunk a new part
 
   assert.ok(before.length > 10, `${before.length} chunks`);
   assert.equal(after.length, before.length);
-  assert.notEqual(after[0]?.part_hash, before[0]?.part_hash);
+  assert.notEqual(after[0]?.text, before[0]?.text);
   assert.deepEqual(
     after.slice(1),
     before.slice(1).map(({ start, end, ...part }) => ({

@@ -1,8 +1,8 @@
 import { hash } from 'node:crypto';
 
 import {
-  type PartRow,
   type RuleColumns,
+  type RuleValues,
   type TableRule,
   partsView,
 } from '@eltjs/elt';
@@ -11,7 +11,6 @@ import { identifier, quote } from './identifier.ts';
 import { TargetComments } from './postgres-comments.ts';
 import { TargetHistory, rowHash } from './postgres-history.ts';
 import { rawTable } from './postgres-identifiers.ts';
-import { TableIndexes } from './postgres-indexes.ts';
 import type { Transaction } from './postgres-load.ts';
 import { TargetReaderView } from './postgres-reader-view.ts';
 import {
@@ -27,10 +26,6 @@ import { inWarehouse, marts, warehouse } from './postgres-schemas.ts';
 // place columns of the rule. Readers query the view <name>_parts of marts.
 // Each row names the commit that last wrote it, and the history
 // keeps each row a commit replaced or removed, as for the output rows.
-// An index on part_hash finds the parts of a part hash, as a computed
-// dataset keyed by part hash reads them, such as the vectors of the parts'
-// texts that Embedding makes: each refresh brings it in place, also on a
-// parts table made before the index was declared.
 export class PostgresPartsTable {
   readonly table: string;
   readonly history: TargetHistory;
@@ -42,8 +37,6 @@ export class PostgresPartsTable {
     constraint: string;
   }[];
   readonly statement: string;
-  // The managed indexes of the table: the one on part_hash.
-  readonly indexes: TableIndexes;
   // The relations that a copy of the pipeline must not make, qualified.
   readonly names: readonly string[];
   readonly #key: string;
@@ -78,7 +71,6 @@ export class PostgresPartsTable {
     this.declared = Object.freeze([
       { name: rule.key.name, type: 'text', constraint: ' NOT NULL' },
       { name: 'seq', type: 'integer', constraint: ' NOT NULL' },
-      { name: 'part_hash', type: 'text', constraint: ' NOT NULL' },
       ...Object.entries(ruleColumns).map(([column, declared]) => ({
         name: column,
         type: ruleColumnType(declared),
@@ -96,12 +88,6 @@ export class PostgresPartsTable {
       ),
       `PRIMARY KEY (${this.#key}, "seq")`,
     ].join(', ')})`;
-    this.indexes = new TableIndexes({
-      dataset,
-      table: this.table,
-      columns: this.declared,
-      indexes: [{ type: 'btree', columns: ['part_hash'] }],
-    });
     this.history = new TargetHistory(hash('sha256', this.table).slice(0, 40));
     this.view = new TargetReaderView(
       view,
@@ -122,8 +108,8 @@ export class PostgresPartsTable {
   async read(
     sql: Transaction,
     keys: readonly string[],
-  ): Promise<ReadonlyMap<string, readonly PartRow[]>> {
-    const parts = new Map<string, PartRow[]>();
+  ): Promise<ReadonlyMap<string, readonly RuleValues<RuleColumns>[]>> {
+    const parts = new Map<string, RuleValues<RuleColumns>[]>();
     for (const row of await sql.unsafe<Record<string, unknown>[]>(
       `SELECT * FROM ${this.table} WHERE ${this.#key} IN (SELECT jsonb_array_elements_text($1::text::jsonb)) ORDER BY ${this.#key}, "seq"`,
       [JSON.stringify(keys)],
@@ -131,10 +117,7 @@ export class PostgresPartsTable {
       const key = String(row[this.#name]);
       parts.set(key, [
         ...(parts.get(key) ?? []),
-        {
-          partHash: String(row.part_hash),
-          values: storedRuleValues(this.#ruleColumns, row),
-        },
+        storedRuleValues(this.#ruleColumns, row),
       ]);
     }
     return parts;
@@ -149,7 +132,7 @@ export class PostgresPartsTable {
     sql: Transaction,
     commit: () => Promise<number>,
     key: string,
-    parts: readonly PartRow[],
+    parts: readonly RuleValues<RuleColumns>[],
   ): Promise<void> {
     const stored = new Map(
       (
@@ -160,14 +143,13 @@ export class PostgresPartsTable {
       ).map(({ seq, hash }) => [seq, hash]),
     );
     const written = this.declared.map(({ name }) => quote(name));
-    const ruleColumns = this.#columns.slice(3);
+    const ruleColumns = this.#columns.slice(2);
     const hashed = this.#columns.map((name) => ({ name }));
     for (const [seq, part] of parts.entries()) {
       const row = [
         key,
         seq,
-        part.partHash,
-        ...ruleColumns.map((column) => ruleValue(part.values[column])),
+        ...ruleColumns.map((column) => ruleValue(part[column])),
       ];
       const version = rowHash(hashed, row);
       const before = stored.get(seq);

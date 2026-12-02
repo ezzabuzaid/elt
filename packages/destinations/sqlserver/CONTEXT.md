@@ -141,5 +141,5 @@ An index that the destination keeps on one table, named `ix_elt_<hash>` from its
 _Avoid_: Hook, `afterCreate` (removed), post-hook (dbt's word), physical property (SQLMesh's word for more than indexes), search function (`marts.<name>_nearest`, removed by ADR 0019)
 
 **Parts table**:
-The table `_warehouse.raw_<name>_parts` that a computed dataset of a table rule keeps beside its raw table, with one row for each part, for example `_warehouse.raw_document_chunks_parts`. Readers query the view `marts.<name>_parts`. It has a row number, the key, `seq`, `part_hash`, the content and place columns of the rule, and the key hash, and it is unique on the key hash and `seq`.
+The table `_warehouse.raw_<name>_parts` that a computed dataset of a table rule keeps beside its raw table, with one row for each part, for example `_warehouse.raw_document_chunks_parts`. Readers query the view `marts.<name>_parts`. It has a row number, the key, `seq`, the content and place columns of the rule, and the key hash, and it is unique on the key hash and `seq`.
 _Avoid_: Chunk table (a part is not always a chunk), child table

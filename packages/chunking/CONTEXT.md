@@ -1,6 +1,6 @@
 # Chunking
 
-An embedding model has a limit of tokens for each text, and one vector of a long text loses the meaning of its parts. A host wants each long text that a pipeline loads cut into chunks that the model takes, so that a search finds the part of a document that matches. `Chunking` is the rule of a computed dataset that cuts each text. The words that all of elt uses, for example rule, key, input, output, table rule, part, part hash and place column, are in the glossary of [elt](../elt/CONTEXT.md).
+An embedding model has a limit of tokens for each text, and one vector of a long text loses the meaning of its parts. A host wants each long text that a pipeline loads cut into chunks that the model takes, so that a search finds the part of a document that matches. `Chunking` is the rule of a computed dataset that cuts each text. The words that all of elt uses, for example rule, key, input, output, table rule, part, content column and place column, are in the glossary of [elt](../elt/CONTEXT.md).
 
 ## Language
 

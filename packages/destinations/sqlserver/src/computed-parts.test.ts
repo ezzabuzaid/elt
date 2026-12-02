@@ -1,5 +1,4 @@
 import assert from 'node:assert/strict';
-import { createHash } from 'node:crypto';
 
 import { test } from '@zukhruf/parameterized-test';
 import { SqlServer } from '@zukhruf/testing/sqlserver';
@@ -210,30 +209,14 @@ async function asOf(
   return (await reading.sql.query(query)).map((row) => ({ ...row }));
 }
 
-// The part hash as elt documents it, over the content columns text and
-// tokens, in the order of their names.
-function partHash(text: string, tokens: number): string {
-  const digest = createHash('sha256');
-  for (const [tag, value] of [
-    ['c', 'text'],
-    ['t', text],
-    ['c', 'tokens'],
-    ['n', String(tokens)],
-  ] as const) {
-    digest.update(`${tag}${Buffer.byteLength(value)}:`);
-    digest.update(value);
-  }
-  return digest.digest('hex');
-}
-
 const parts =
   'SELECT [id], [seq], [text], [start], [end] FROM marts.pieces_parts ORDER BY [id], [seq]';
 
 const committed =
-  'SELECT [seq], [part_hash], [start], [end], [committed_in] FROM _warehouse.raw_pieces_parts ORDER BY [seq]';
+  'SELECT [seq], [text], [start], [end], [committed_in] FROM _warehouse.raw_pieces_parts ORDER BY [seq]';
 
 test(
-  'a table rule keeps one output row for each key in marts.<name>, and each part in marts.<name>_parts with its seq from 0, its part hash, its content and its place, unique on the key hash and seq, and derived_status counts the output rows',
+  'a table rule keeps one output row for each key in marts.<name>, and each part in marts.<name>_parts with its seq from 0, its content and its place, unique on the key hash and seq, and derived_status counts the output rows',
   { skip: emulation },
   async () => {
     await using database = await scratch();
@@ -257,7 +240,7 @@ test(
         ),
         columns: (await declared('marts.pieces')).map(({ name }) => name),
         parts: await database.rows(
-          'SELECT [id], [seq], [part_hash], [text], [tokens], [start], [end] FROM marts.pieces_parts ORDER BY [id], [seq]',
+          'SELECT [id], [seq], [text], [tokens], [start], [end] FROM marts.pieces_parts ORDER BY [id], [seq]',
         ),
         view: (await declared('marts.pieces_parts')).map(({ name }) => name),
         table: await declared('_warehouse.raw_pieces_parts'),
@@ -279,7 +262,6 @@ test(
           {
             id: 'a',
             seq: 0,
-            part_hash: partHash('one', 3),
             text: 'one',
             tokens: '3',
             start: '0',
@@ -288,7 +270,6 @@ test(
           {
             id: 'a',
             seq: 1,
-            part_hash: partHash('two', 3),
             text: 'two',
             tokens: '3',
             start: '4',
@@ -297,7 +278,6 @@ test(
           {
             id: 'a',
             seq: 2,
-            part_hash: partHash('one', 3),
             text: 'one',
             tokens: '3',
             start: '8',
@@ -306,19 +286,17 @@ test(
           {
             id: 'b',
             seq: 0,
-            part_hash: partHash('three', 5),
             text: 'three',
             tokens: '5',
             start: '0',
             end: '5',
           },
         ],
-        view: ['id', 'seq', 'part_hash', 'text', 'tokens', 'start', 'end'],
+        view: ['id', 'seq', 'text', 'tokens', 'start', 'end'],
         table: [
           { name: '_elt_row', type: 'bigint', length: 8, nullable: false },
           { name: 'id', type: 'nvarchar', length: -1, nullable: false },
           { name: 'seq', type: 'int', length: 4, nullable: false },
-          { name: 'part_hash', type: 'nvarchar', length: -1, nullable: false },
           { name: 'text', type: 'nvarchar', length: -1, nullable: true },
           { name: 'tokens', type: 'bigint', length: 8, nullable: true },
           { name: 'start', type: 'bigint', length: 8, nullable: true },
@@ -394,7 +372,7 @@ test(
 );
 
 test(
-  'a part that only moved keeps its part hash and is written with its new place',
+  'a part that only moved keeps its content and is written with its new place',
   { skip: emulation },
   async () => {
     await using database = await scratch();
@@ -409,11 +387,11 @@ test(
     const [, after] = await database.rows(committed);
     assert.deepEqual(
       {
-        hash: after?.part_hash,
+        text: after?.text,
         place: [after?.start, after?.end],
         written: Number(after?.committed_in) > Number(before?.committed_in),
       },
-      { hash: before?.part_hash, place: ['2', '5'], written: true },
+      { text: 'one', place: ['2', '5'], written: true },
     );
   },
 );
@@ -686,7 +664,6 @@ test(
 void test.each(
   [
     [['text'], ['SEQ'], 'SEQ', 'seq'],
-    [['text'], ['part_hash'], 'part_hash', 'part_hash'],
     [['text'], ['_elt_row'], '_elt_row', '_elt_row'],
     [['_ELT_KEY_HASH'], ['start'], '_ELT_KEY_HASH', '_elt_key_hash'],
     [['text'], ['Text'], 'Text', 'text'],
@@ -738,7 +715,7 @@ class TextPieces extends Pieces {
 }
 
 test(
-  'a text that moves to a new key keeps its parts, each with its part hash, content and place, and the rule is not called for it',
+  'a text that moves to a new key keeps its parts, each with its content and place, and the rule is not called for it',
   { skip: emulation },
   async () => {
     await using database = await scratch();
@@ -755,7 +732,7 @@ test(
         calls: rule.calls,
         outputs: await database.rows('SELECT [id], [status] FROM marts.pieces'),
         parts: await database.rows(
-          'SELECT [id], [seq], [part_hash], [text], CAST([tokens] AS int) AS [tokens], CAST([start] AS int) AS [start], CAST([end] AS int) AS [end] FROM marts.pieces_parts ORDER BY [id], [seq]',
+          'SELECT [id], [seq], [text], CAST([tokens] AS int) AS [tokens], CAST([start] AS int) AS [start], CAST([end] AS int) AS [end] FROM marts.pieces_parts ORDER BY [id], [seq]',
         ),
       },
       {
@@ -765,7 +742,6 @@ test(
           {
             id: 'b',
             seq: 0,
-            part_hash: partHash('one', 3),
             text: 'one',
             tokens: 3,
             start: 0,
@@ -774,7 +750,6 @@ test(
           {
             id: 'b',
             seq: 1,
-            part_hash: partHash('two', 3),
             text: 'two',
             tokens: 3,
             start: 4,

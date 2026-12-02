@@ -262,17 +262,16 @@ A computed dataset whose rule is a `TableRule` keeps two tables. `raw_<name>` ha
 | ------------------------ | ----------------------------------------------------------------------- |
 | the key                  | the key of the input, with the name that the rule gives                 |
 | `seq`                    | the order of the part in its input, from 0, as an `INTEGER`             |
-| `part_hash`              | the SHA-256 of the content columns of the part, which elt computes      |
 | content columns          | the columns of the rule's `output`, each of the SQLite type of its kind |
 | place columns            | the columns of the rule's `place`, each of the SQLite type of its kind  |
 
-- The transaction that writes an output row writes its parts, in the same commit. It compares the new parts with the stored parts of the key by `seq`. A part with the same `_elt_row_hash` keeps its commit. A changed part is written; the row hash covers the place columns, so a part that only moved is written with its new place and keeps its part hash. A stored part with a `seq` past the new parts is deleted.
+- The transaction that writes an output row writes its parts, in the same commit. It compares the new parts with the stored parts of the key by `seq`. A part with the same `_elt_row_hash` keeps its commit. A changed part is written; the row hash covers the place columns, so a part that only moved is written with its new place. A stored part with a `seq` past the new parts is deleted.
 - An output row that is `empty` or `failed` has no parts. The deletion of an output row deletes its parts.
 - The history keeps each part that a commit changes or deletes, as it keeps each output row. Thus a reading as of a position shows each output row with its own parts.
 - The two tables are one declaration. When either table differs from its declaration, the refresh makes both again, and the history keeps the rows of both.
 - `derived_status` counts the output rows, one for each key. `pending` counts the inputs, not the parts.
-- `raw_<name>_parts` has the columns `committed_in` and `_elt_row_hash` after the place columns. Its external schema is the key, `seq`, `part_hash`, the content columns and the place columns.
-- A column of the rule, in `output` or in `place`, cannot have the name of the key, `seq`, `part_hash`, an engine column, `committed_in`, `_elt_row_hash` or `replaced_in`, and a name cannot be in both `output` and `place`, in any ASCII case. The constructor of `ComputedDataset` refuses such a rule with a `TypeError` that names the column and the dataset. A pipeline whose copy makes `<name>_parts` or `raw_<name>_parts` in the same file is refused before it reads.
+- `raw_<name>_parts` has the columns `committed_in` and `_elt_row_hash` after the place columns. Its external schema is the key, `seq`, the content columns and the place columns.
+- A column of the rule, in `output` or in `place`, cannot have the name of the key, `seq`, an engine column, `committed_in`, `_elt_row_hash` or `replaced_in`, and a name cannot be in both `output` and `place`, in any ASCII case. The constructor of `ComputedDataset` refuses such a rule with a `TypeError` that names the column and the dataset. A pipeline whose copy makes `<name>_parts` or `raw_<name>_parts` in the same file is refused before it reads.
 
 ## Write a kind of derived dataset in another package
 
