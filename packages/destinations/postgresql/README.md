@@ -362,18 +362,16 @@ A computed dataset whose rule is a `TableRule` keeps two tables in `_warehouse`.
 | ------------------------ | ------------------------------------------------------------------------------- |
 | the key                  | the key of the input, with the name that the rule gives, as `TEXT`              |
 | `seq`                    | the order of the part in its input, from 0, as an `INTEGER`                     |
-| `part_hash`              | the SHA-256 of the content columns of the part, which elt computes, as `TEXT`   |
 | content columns          | the columns of the rule's `output`, each of the type of its kind, as for a rule |
 | place columns            | the columns of the rule's `place`, each of the type of its kind, as for a rule  |
 
-- The transaction that writes an output row writes its parts, in the same commit. It compares the new parts with the stored parts of the key by `seq`. A part with the same `_elt_row_hash` keeps its commit. A changed part is written; the row hash covers the place columns, so a part that only moved is written with its new place and keeps its part hash. A stored part with a `seq` past the new parts is deleted.
+- The transaction that writes an output row writes its parts, in the same commit. It compares the new parts with the stored parts of the key by `seq`. A part with the same `_elt_row_hash` keeps its commit. A changed part is written; the row hash covers the place columns, so a part that only moved is written with its new place. A stored part with a `seq` past the new parts is deleted.
 - An output row that is `empty` or `failed` has no parts. The deletion of an output row deletes its parts.
 - The history of `raw_<name>_parts` keeps each part that a commit changes or deletes, and the view `<name>_parts` reads as of the position of its reading. Thus a reading shows each output row with its own parts.
 - The two tables are one declaration. When the stored columns of either table differ from its declaration, the refresh makes both again: the history of each keeps the rows of its old table, and the views over `<name>` and `<name>_parts` read the new tables.
 - `derived_status` counts the output rows, one for each key. `pending` counts the inputs, not the parts.
-- `raw_<name>_parts` has an index on `part_hash`, a managed `ix_elt_` index, so a dataset keyed by part hash finds the parts of each of its rows by an index: for example the vectors of the part texts that `Embedding` makes, and the search of `@eltjs/vectorizer`. Each refresh brings it in place, also on a parts table made before it.
-- `raw_<name>_parts` has `committed_in` and `_elt_row_hash` after the place columns. The view `<name>_parts` shows the key, `seq`, `part_hash`, the content columns and the place columns.
-- A column of the rule, in `output` or in `place`, cannot have the name of the key, `seq`, `part_hash`, an engine column, `committed_in`, `_elt_row_hash` or `replaced_in`, and a name cannot be in both `output` and `place`. Postgres keeps the case of a quoted name, so these names are compared as they are written. The constructor of `ComputedDataset` refuses such a rule with a `TypeError` that names the column and the dataset. A pipeline whose copy makes `marts.<name>_parts` or `_warehouse.raw_<name>_parts` is refused before it reads.
+- `raw_<name>_parts` has `committed_in` and `_elt_row_hash` after the place columns. The view `<name>_parts` shows the key, `seq`, the content columns and the place columns.
+- A column of the rule, in `output` or in `place`, cannot have the name of the key, `seq`, an engine column, `committed_in`, `_elt_row_hash` or `replaced_in`, and a name cannot be in both `output` and `place`. Postgres keeps the case of a quoted name, so these names are compared as they are written. The constructor of `ComputedDataset` refuses such a rule with a `TypeError` that names the column and the dataset. A pipeline whose copy makes `marts.<name>_parts` or `_warehouse.raw_<name>_parts` is refused before it reads.
 
 ### Store vectors
 
@@ -643,7 +641,7 @@ function inWarehouse(name: string): string; // "_warehouse"."<name>"
 - [ADR 0008](./docs/adr/0008-derived-datasets-follow-elt-sqlite.md): derived datasets follow elt-sqlite.
 - [ADR 0009](./docs/adr/0009-a-running-attempt-holds-a-lock-of-its-session.md): a running attempt holds a lock of its session.
 - [ADR 0010](./docs/adr/0010-readers-look-in-marts-and-elt-keeps-its-tables-in-warehouse.md): readers look in `marts`, and elt keeps its tables in `_warehouse`.
-- [ADR 0011](./docs/adr/0011-a-vector-column-is-a-pgvector-vector-with-declared-indexes.md): a vector column is a `vector(n)` of pgvector, with declared indexes.
+- [ADR 0011](./docs/adr/0011-a-vector-column-is-a-pgvector-vector-with-declared-indexes.md): a vector column is a `vector(n)` of pgvector, with declared indexes (its amendment of 2026-11-25 superseded by the removal of `part_hash`, #6866).
 - [ADR 0012](./docs/adr/0012-elt-postgresql-drops-in-where-elt-sqlite-was.md): elt-postgresql drops in where elt-sqlite was.
 - [ADR 0013](./docs/adr/0013-the-checkpoints-are-kept-on-the-connection-of-the-load.md): the checkpoints are kept on the connection of the load.
 

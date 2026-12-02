@@ -1,5 +1,4 @@
 import assert from 'node:assert/strict';
-import { createHash } from 'node:crypto';
 
 import { test } from '@zukhruf/parameterized-test';
 import { Postgres } from '@zukhruf/testing/postgres';
@@ -183,26 +182,10 @@ async function asOf(
   return [...(await reading.sql.unsafe(query))];
 }
 
-// The part hash as elt documents it, over the content columns text and
-// tokens, in the order of their names.
-function partHash(text: string, tokens: number): string {
-  const digest = createHash('sha256');
-  for (const [tag, value] of [
-    ['c', 'text'],
-    ['t', text],
-    ['c', 'tokens'],
-    ['n', String(tokens)],
-  ] as const) {
-    digest.update(`${tag}${Buffer.byteLength(value)}:`);
-    digest.update(value);
-  }
-  return digest.digest('hex');
-}
-
 const parts =
   'SELECT id, seq, text, start, "end" FROM marts.pieces_parts ORDER BY id, seq';
 
-test('a table rule keeps one output row for each key in the view of the dataset, and each part in <name>_parts with its seq from 0, its part hash, its content and its place, in columns of the Postgres type of each kind', async () => {
+test('a table rule keeps one output row for each key in the view of the dataset, and each part in <name>_parts with its seq from 0, its content and its place, in columns of the Postgres type of each kind', async () => {
   await using database = await databases.database();
   await using clients = new AsyncDisposableStack();
   const { host, pipeline, rows } = pieces(database.connectionString, clients);
@@ -224,12 +207,15 @@ test('a table rule keeps one output row for each key in the view of the dataset,
       ),
       columns: (await declared('marts.pieces')).map(({ name }) => name),
       parts: await rows(
-        'SELECT id, seq, part_hash, text, tokens, start, "end" FROM marts.pieces_parts ORDER BY id, seq',
+        'SELECT id, seq, text, tokens, start, "end" FROM marts.pieces_parts ORDER BY id, seq',
       ),
       view: (await declared('marts.pieces_parts')).map(({ name }) => name),
       table: await declared('_warehouse.raw_pieces_parts'),
       primaryKey: await rows(
         "SELECT a.attname AS name FROM pg_index i JOIN pg_attribute a ON a.attrelid = i.indrelid AND a.attnum = ANY (i.indkey) WHERE i.indrelid = '_warehouse.raw_pieces_parts'::regclass AND i.indisprimary ORDER BY array_position(i.indkey, a.attnum)",
+      ),
+      indexes: await rows(
+        "SELECT pg_get_indexdef(indexrelid) AS definition FROM pg_index WHERE indrelid = '_warehouse.raw_pieces_parts'::regclass AND NOT indisprimary",
       ),
     },
     {
@@ -242,7 +228,6 @@ test('a table rule keeps one output row for each key in the view of the dataset,
         {
           id: 'a',
           seq: 0,
-          part_hash: partHash('one', 3),
           text: 'one',
           tokens: '3',
           start: '0',
@@ -251,7 +236,6 @@ test('a table rule keeps one output row for each key in the view of the dataset,
         {
           id: 'a',
           seq: 1,
-          part_hash: partHash('two', 3),
           text: 'two',
           tokens: '3',
           start: '4',
@@ -260,7 +244,6 @@ test('a table rule keeps one output row for each key in the view of the dataset,
         {
           id: 'a',
           seq: 2,
-          part_hash: partHash('one', 3),
           text: 'one',
           tokens: '3',
           start: '8',
@@ -269,18 +252,16 @@ test('a table rule keeps one output row for each key in the view of the dataset,
         {
           id: 'b',
           seq: 0,
-          part_hash: partHash('three', 5),
           text: 'three',
           tokens: '5',
           start: '0',
           end: '5',
         },
       ],
-      view: ['id', 'seq', 'part_hash', 'text', 'tokens', 'start', 'end'],
+      view: ['id', 'seq', 'text', 'tokens', 'start', 'end'],
       table: [
         { name: 'id', type: 'text' },
         { name: 'seq', type: 'integer' },
-        { name: 'part_hash', type: 'text' },
         { name: 'text', type: 'text' },
         { name: 'tokens', type: 'bigint' },
         { name: 'start', type: 'bigint' },
@@ -289,6 +270,7 @@ test('a table rule keeps one output row for each key in the view of the dataset,
         { name: '_elt_row_hash', type: 'text' },
       ],
       primaryKey: [{ name: 'id' }, { name: 'seq' }],
+      indexes: [],
     },
   );
 });
@@ -341,14 +323,14 @@ test('an input that changes at its end keeps the commit of each part that did no
   );
 });
 
-test('a part that only moved keeps its part hash and is written with its new place', async () => {
+test('a part that only moved keeps its content and is written with its new place', async () => {
   await using database = await databases.database();
   await using clients = new AsyncDisposableStack();
   const { host, pipeline, rows } = pieces(database.connectionString, clients);
   host.rows = [{ id: 'a', text: 'xx|one' }];
   await pipeline.run();
   const moved =
-    'SELECT seq, part_hash, start, "end", committed_in FROM _warehouse.raw_pieces_parts WHERE seq = 1';
+    'SELECT seq, text, start, "end", committed_in FROM _warehouse.raw_pieces_parts WHERE seq = 1';
   const [before] = await rows(moved);
   host.rows = [{ id: 'a', text: 'x|one' }];
 
@@ -357,11 +339,11 @@ test('a part that only moved keeps its part hash and is written with its new pla
   const [after] = await rows(moved);
   assert.deepEqual(
     {
-      hash: after?.part_hash,
+      text: after?.text,
       place: [after?.start, after?.end],
       written: Number(after?.committed_in) > Number(before?.committed_in),
     },
-    { hash: before?.part_hash, place: ['2', '5'], written: true },
+    { text: 'one', place: ['2', '5'], written: true },
   );
 });
 
@@ -558,42 +540,6 @@ test('derived_status counts the inputs and the output rows of a table rule, one 
   );
 });
 
-test('the parts table of a table rule has an index on part_hash after a refresh, and a refresh adds it to a parts table that has none', async () => {
-  await using database = await databases.database();
-  await using clients = new AsyncDisposableStack();
-  const { host, pipeline, rows } = pieces(database.connectionString, clients);
-  host.rows = [{ id: 'a', text: 'one|two' }];
-  const indexes = async () =>
-    (
-      await rows(
-        `SELECT c.relname AS "name", pg_get_indexdef(i.indexrelid) AS "definition" FROM pg_index i JOIN pg_class c ON c.oid = i.indexrelid WHERE i.indrelid = '_warehouse.raw_pieces_parts'::regclass AND NOT i.indisprimary`,
-      )
-    ).map(({ name, definition }) => ({
-      name: String(name),
-      definition: String(definition).replace(
-        /ix_elt_[0-9a-f]{16}/,
-        'ix_elt_<hash>',
-      ),
-    }));
-  await pipeline.run();
-  const made = await indexes();
-  // A parts table that a version before the index made: no operation of
-  // the destination drops a managed index, so the test drops it by hand.
-  for (const { name } of made) await rows(`DROP INDEX _warehouse."${name}"`);
-
-  await pipeline.run();
-
-  const definition =
-    'CREATE INDEX ix_elt_<hash> ON _warehouse.raw_pieces_parts USING btree (part_hash)';
-  assert.deepEqual(
-    {
-      made: made.map((index) => index.definition),
-      added: (await indexes()).map((index) => index.definition),
-    },
-    { made: [definition], added: [definition] },
-  );
-});
-
 test('a changed declaration of the parts makes both tables again, a view over <name>_parts reads the new table, and a reading before shows the parts of the old declaration', async () => {
   await using database = await databases.database();
   await using clients = new AsyncDisposableStack();
@@ -646,16 +592,7 @@ test('a changed declaration of the parts makes both tables again, a view over <n
       ),
     },
     {
-      columns: [
-        'id',
-        'seq',
-        'part_hash',
-        'text',
-        'tokens',
-        'start',
-        'end',
-        'line',
-      ],
+      columns: ['id', 'seq', 'text', 'tokens', 'start', 'end', 'line'],
       parts: [
         { seq: 0, text: 'one', line: null },
         { seq: 1, text: 'two', line: null },
@@ -676,7 +613,6 @@ test('a changed declaration of the parts makes both tables again, a view over <n
 void test.each(
   [
     [['text', 'seq'], ['start'], 'seq'],
-    [['text'], ['part_hash'], 'part_hash'],
     [['text'], ['id'], 'id'],
     [['status'], ['start'], 'status'],
     [['text'], ['input_hash'], 'input_hash'],
@@ -726,7 +662,7 @@ test('a table rule column that differs from a column of the dataset only in case
         description: 'The pieces of each note.',
         from: [],
         compute: new Pieces({
-          output: { Part_Hash: { type: 'text', description: 'Part_Hash' } },
+          output: { Input_Hash: { type: 'text', description: 'Input_Hash' } },
           place: { SEQ: { type: 'integer', description: 'SEQ' } },
         }),
       }),
@@ -798,7 +734,7 @@ class TextPieces extends Pieces {
   }
 }
 
-test('a text that moves to a new key keeps its parts, each with its part hash, content and place, and the rule is not called for it', async () => {
+test('a text that moves to a new key keeps its parts, each with its content and place, and the rule is not called for it', async () => {
   await using database = await databases.database();
   await using clients = new AsyncDisposableStack();
   const rule = new TextPieces();
@@ -818,7 +754,7 @@ test('a text that moves to a new key keeps its parts, each with its part hash, c
       calls: rule.calls,
       outputs: await rows('SELECT id, status FROM marts.pieces'),
       parts: await rows(
-        `SELECT id, seq, part_hash, text, tokens::int AS tokens, start::int AS start, "end"::int AS "end" FROM marts.pieces_parts ORDER BY id, seq`,
+        `SELECT id, seq, text, tokens::int AS tokens, start::int AS start, "end"::int AS "end" FROM marts.pieces_parts ORDER BY id, seq`,
       ),
     },
     {
@@ -828,7 +764,6 @@ test('a text that moves to a new key keeps its parts, each with its part hash, c
         {
           id: 'b',
           seq: 0,
-          part_hash: partHash('one', 3),
           text: 'one',
           tokens: 3,
           start: 0,
@@ -837,7 +772,6 @@ test('a text that moves to a new key keeps its parts, each with its part hash, c
         {
           id: 'b',
           seq: 1,
-          part_hash: partHash('two', 3),
           text: 'two',
           tokens: 3,
           start: 4,

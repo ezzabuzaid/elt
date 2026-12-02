@@ -1,8 +1,8 @@
 import type { DatabaseSync } from 'node:sqlite';
 
 import {
-  type PartRow,
   type RuleColumns,
+  type RuleValues,
   type TableRule,
   partsView,
 } from '@eltjs/elt';
@@ -58,7 +58,6 @@ export class SQLitePartsTable {
     this.statement = `CREATE TABLE ${quote(this.#name)} (${[
       `${quote(rule.key.name)} TEXT NOT NULL`,
       '"seq" INTEGER NOT NULL',
-      '"part_hash" TEXT NOT NULL',
       ...Object.entries(ruleColumns).map(
         ([column, { type }]) => `${quote(column)} ${ruleColumnTypes[type]}`,
       ),
@@ -106,16 +105,13 @@ export class SQLitePartsTable {
   }
 
   // The stored parts of key, in order.
-  read(database: DatabaseSync, key: string): PartRow[] {
+  read(database: DatabaseSync, key: string): RuleValues<RuleColumns>[] {
     return database
       .prepare(
         `SELECT * FROM ${quote(this.#name)} WHERE ${quote(this.#key)} = ? ORDER BY "seq"`,
       )
       .all(key)
-      .map((row) => ({
-        partHash: String(row.part_hash),
-        values: storedRuleValues(this.#ruleColumns, row),
-      }));
+      .map((row) => storedRuleValues(this.#ruleColumns, row));
   }
 
   // Writes the parts of key in place of its stored parts, by seq: a part
@@ -127,7 +123,7 @@ export class SQLitePartsTable {
     database: DatabaseSync,
     commit: () => number,
     key: string,
-    parts: readonly PartRow[],
+    parts: readonly RuleValues<RuleColumns>[],
   ): void {
     const table = quote(this.#name);
     const keyColumn = quote(this.#key);
@@ -146,14 +142,13 @@ export class SQLitePartsTable {
         .map((column) => `${column} = excluded.${column}`)
         .join(', ')}`,
     );
-    const ruleColumns = this.#columns.slice(3);
+    const ruleColumns = this.#columns.slice(2);
     const hashed = this.#columns.map((name) => ({ name }));
     for (const [seq, part] of parts.entries()) {
       const row = [
         key,
         seq,
-        part.partHash,
-        ...ruleColumns.map((column) => ruleValue(part.values[column])),
+        ...ruleColumns.map((column) => ruleValue(part[column])),
       ];
       const hash = rowHash(hashed, row);
       const before = stored.get(seq);

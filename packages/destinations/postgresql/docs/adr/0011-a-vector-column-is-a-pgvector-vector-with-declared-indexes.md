@@ -1,5 +1,7 @@
 # A vector column is a pgvector vector with declared indexes
 
+Superseded in part on 2026-12-02 (#6866) for the amendment of 2026-11-25. The parts table has no `part_hash` and no index on it: no dataset joins the parts by part hash, since the vectorizer keys each passage by its id and reads the parts by key and `seq` ([ADR 0026 of elt](../../../../elt/docs/adr/0026-a-rule-can-give-many-parts-for-one-input.md)).
+
 Status: proposed on 2026-11-24 by step E6 of the S9 plan, which Ezz approved ("Approve, start (Recommended)"). Item 6 of the main session's decisions sets the default for the extension. Backlog #5403.
 
 Before this decision, a `vector` column of a rule was `BYTEA`: the bytes of `toSql` of `@zukhruf/vectors/sqlite`, as in elt-sqlite. Postgres could not search such a column, and it could not index it. SQL Server keeps a vector as `VECTOR(n)` with a DiskANN index and a search function (elt-sqlserver ADR 0007, 0013 and 0014). `PgvectorEmbeddingRetriever` of `@zukhruf/retrieval` (zukhruf #5399) searches a `vector(n)` column with `<=>`.

@@ -1,7 +1,6 @@
-import { createHash, hash } from 'node:crypto';
+import { hash } from 'node:crypto';
 
 import { Vector } from '@zukhruf/vectors';
-import { toSql } from '@zukhruf/vectors/sqlite';
 
 import { errorMessage } from '../state/sync-history.ts';
 import type { RefreshTrigger } from './derived-dataset.ts';
@@ -25,8 +24,6 @@ export const computedColumns = {
 // readers read of each.
 export const partColumns = {
   seq: 'The order of the part in its input, from 0.',
-  part_hash:
-    'SHA-256 of the content columns of the part, not of its place columns: a part that only moved keeps its part hash.',
 };
 
 // The view that readers query the parts of a computed dataset through,
@@ -152,20 +149,18 @@ export type OutputRow =
     })
   | UnmadeRow;
 
-// One part of a computed row of a TableRule: its part hash, and the values of
-// its content and place columns. Its index in the parts of its row is its seq.
-export type PartRow = {
-  readonly partHash: string;
-  readonly values: RuleValues<RuleColumns>;
-};
-
 // One output row of a TableRule that a refresh writes: only a computed row
-// has parts, one or more. The destination keeps no other part of its key.
+// has parts, one or more, each the values of its content and place columns.
+// The index of a part in the parts of its row is its seq. The destination
+// keeps no other part of its key.
 export type TableOutputRow =
   | (OutputHead & {
       readonly status: 'computed';
       readonly error: null;
-      readonly parts: readonly [PartRow, ...PartRow[]];
+      readonly parts: readonly [
+        RuleValues<RuleColumns>,
+        ...RuleValues<RuleColumns>[],
+      ];
     })
   | UnmadeRow;
 
@@ -179,13 +174,13 @@ export function reusedRow(
 ): OutputRow | null;
 export function reusedRow(
   stored: StoredOutput & { readonly key: string },
-  made: { readonly parts: readonly PartRow[] },
+  made: { readonly parts: readonly RuleValues<RuleColumns>[] },
 ): TableOutputRow | null;
 export function reusedRow(
   { key, inputHash, rule, status }: StoredOutput & { readonly key: string },
   made:
     | { readonly values: RuleValues<RuleColumns> }
-    | { readonly parts: readonly PartRow[] },
+    | { readonly parts: readonly RuleValues<RuleColumns>[] },
 ): OutputRow | TableOutputRow | null {
   const head = { key, inputHash, rule };
   if (status === 'empty') return { ...head, status, error: null };
@@ -253,7 +248,7 @@ type TableRuleRefresh<Input> = Refresh<
 // also one of inputs, is the dataset's own, which its status records. A
 // value that does not fit its column, such as a vector of other dimensions,
 // fails its row. The kind of the rule sets what a computed row holds: the
-// values of a Rule, or the parts of a TableRule, each with its part hash.
+// values of a Rule, or the parts of a TableRule.
 // An output is a function of its input hash and its rule identity, so a key
 // whose input a stored computed or empty row of another key already holds
 // takes that row, also when that key's input is gone or changes in the same
@@ -518,8 +513,8 @@ function valuesRow(
     : { ...head, status: 'failed', error: misfit };
 }
 
-// The row of a TableRule's parts, each with its part hash, or the failure
-// of the input when a value of a part does not fit its column.
+// The row of a TableRule's parts, or the failure of the input when a value of
+// a part does not fit its column.
 function partsRow(
   rule: Pick<TableRule<unknown, RuleColumns, RuleColumns>, 'output' | 'place'>,
   head: OutputHead,
@@ -530,49 +525,7 @@ function partsRow(
     if (misfit !== undefined)
       return { ...head, status: 'failed', error: `Part ${seq}: ${misfit}` };
   }
-  const [first, ...rest] = parts;
-  const part = (values: RuleValues<RuleColumns>): PartRow => ({
-    partHash: partHash(rule.output, values),
-    values,
-  });
-  return {
-    ...head,
-    status: 'computed',
-    error: null,
-    parts: [part(first), ...rest.map(part)],
-  };
-}
-
-// The part hash: the SHA-256, in lowercase hex, of the content columns of a
-// part, never of its seq or its place columns. Each content column that has a
-// value counts, in the order of the names (JavaScript's sort, by UTF-16 code
-// unit), as `c<n>:<name>` and then its value as `<tag><n>:<bytes>`, where
-// <n> is the count of bytes in decimal: `t` and the UTF-8 of a text, `n` and
-// the decimal digits of an integer, `b` and the bytes of a blob, `v` and the
-// float32 values of a vector, little-endian (toSql of
-// @zukhruf/vectors/sqlite). A column with no value does not
-// count, so a content column that a rule adds keeps the part hash of each
-// part that has no value for it, as the row hash of a copy does.
-function partHash(
-  columns: RuleColumns,
-  values: RuleValues<RuleColumns>,
-): string {
-  const digest = createHash('sha256');
-  const add = (tag: string, bytes: Uint8Array) => {
-    digest.update(`${tag}${bytes.byteLength}:`);
-    digest.update(bytes);
-  };
-  const utf8 = new TextEncoder();
-  for (const name of Object.keys(columns).toSorted()) {
-    const value = values[name];
-    if (value === undefined) continue;
-    add('c', utf8.encode(name));
-    if (typeof value === 'string') add('t', utf8.encode(value));
-    else if (typeof value === 'number') add('n', utf8.encode(String(value)));
-    else if (value instanceof Vector) add('v', toSql(value));
-    else add('b', value);
-  }
-  return digest.digest('hex');
+  return { ...head, status: 'computed', error: null, parts };
 }
 
 // Why a value does not fit its column, for the first value that does not:

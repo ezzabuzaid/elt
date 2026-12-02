@@ -2,16 +2,16 @@
 
 **Use case.** A user keeps proposals in a folder. A search must find the part of a proposal that matches, not only the proposal. Some proposals count more tokens than the embedding model takes. Each document must be cut into chunks that the model takes, and each chunk must get its own vector. When a document changes, only the chunk texts that changed may go to the model again.
 
-**What you need.** The chain of the [README](../../README.md) example on SQLite: a source whose stream gives files, a `LocalFiles` and a `DocumentParser` for `DocumentText`, a `View` of the text that the parser read, `Chunking`, a `View` of the chunk texts by part hash, and `Embedding`.
+**What you need.** The chain of the [README](../../README.md) example on SQLite: a source whose stream gives files, a `LocalFiles` and a `DocumentParser` for `DocumentText`, a `View` of the text that the parser read, `Chunking`, a `View` of the chunk texts by chunk id, and `Embedding`.
 
 ## The steps
 
 1. Declare the computed dataset `document_text` with `DocumentText`, as the [recipe of elt-sqlite](../../../destinations/sqlite/docs/recipes/search-the-text-of-stored-files.md) does.
 2. Declare the view `document_text_readable` with the text that the parser read. A computed dataset reads a table or a view, never another computed dataset ([ADR 0027 of elt](../../../elt/docs/adr/0027-a-dataset-reads-the-parts-of-a-computed-dataset-through-a-view.md)).
 3. Declare the computed dataset `document_chunks` with `Chunking`. Give it the tokenizer of the embedding model, `maxTokens` and `overlapTokens`.
-4. Declare the view `document_chunk_texts`, which gives the part hash of each chunk as its `id`.
+4. Declare the view `document_chunk_texts`, which gives each chunk the id `<ref>:<seq>`, the ref of its document and its order.
 5. Declare the computed dataset `document_chunk_vectors` with `Embedding`, keyed by `id`.
-6. Run the pipeline. Join `document_chunks_parts` to `document_chunk_vectors` on `part_hash = id`.
+6. Run the pipeline. Join `document_chunks_parts` to `document_chunk_vectors` on `id = ref || ':' || seq`.
 
 ## The program
 
@@ -208,12 +208,12 @@ const chunks = new ComputedDataset({
 const chunkTexts = new View({
   into: destination,
   name: 'document_chunk_texts',
-  description: 'The text of each chunk, by its part hash.',
+  description: 'The text of each chunk, by its id.',
   columns: {
-    id: 'The part hash of the chunk.',
+    id: 'The id of the chunk: the ref of its document and its seq, as <ref>:<seq>.',
     text: 'The text of the chunk.',
   },
-  sql: 'SELECT part_hash AS id, text FROM document_chunks_parts',
+  sql: "SELECT ref || ':' || seq AS id, text FROM document_chunks_parts",
 });
 const vectors = new ComputedDataset({
   into: destination,
@@ -248,11 +248,11 @@ const show = () => {
   console.table(
     database
       .prepare(
-        `SELECT d.name, p.seq, substr(p.part_hash, 1, 8) AS part_hash,
-                p.tokens, p.start, p."end", v.status AS vector, p.text
+        `SELECT d.name, p.seq, p.tokens, p.start, p."end",
+                v.status AS vector, p.text
          FROM documents d
          JOIN document_chunks_parts p ON p.ref = d.documentRef
-         LEFT JOIN document_chunk_vectors v ON v.id = p.part_hash
+         LEFT JOIN document_chunk_vectors v ON v.id = p.ref || ':' || p.seq
          ORDER BY d.name, p.seq`,
       )
       .all(),
@@ -277,30 +277,30 @@ console.log({ embedded: model.embedded });
 Output:
 
 ```
-┌─────────┬────────────────┬─────┬────────────┬────────┬───────┬─────┬────────────┬─────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┐
-│ (index) │ name           │ seq │ part_hash  │ tokens │ start │ end │ vector     │ text                                                                                                                                                        │
-├─────────┼────────────────┼─────┼────────────┼────────┼───────┼─────┼────────────┼─────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┤
-│ 0       │ 'note.txt'     │ 0   │ '5498f288' │ 6      │ 0     │ 31  │ 'computed' │ 'Call the cooperative on Monday.'                                                                                                                           │
-│ 1       │ 'proposal.txt' │ 0   │ '99e9df0a' │ 29     │ 0     │ 122 │ 'computed' │ 'Proposal: a cold store for the north farm\n\nThe farm loses a fifth of its fruit each summer, because the barn is too warm. '                              │
-│ 2       │ 'proposal.txt' │ 1   │ '61fc9236' │ 33     │ 43    │ 190 │ 'computed' │ 'The farm loses a fifth of its fruit each summer, because the barn is too warm. A cold store keeps the fruit at four degrees until the trucks come. '       │
-│ 3       │ 'proposal.txt' │ 2   │ '65aa9bc3' │ 25     │ 122   │ 241 │ 'computed' │ 'A cold store keeps the fruit at four degrees until the trucks come. Each truck takes the fruit to the market in town.\n\n'                                 │
-│ 4       │ 'proposal.txt' │ 3   │ 'c2a7823b' │ 32     │ 240   │ 390 │ 'computed' │ '\nThe store needs a slab of concrete, insulated panels and one compressor. The compressor runs on the solar roof in the day and on the grid at night.\n\n' │
-│ 5       │ 'proposal.txt' │ 4   │ '2ae261ce' │ 25     │ 390   │ 508 │ 'computed' │ 'The work takes six weeks. The farm pays half, and the cooperative pays the other half from its fund for new buildings.'                                    │
-└─────────┴────────────────┴─────┴────────────┴────────┴───────┴─────┴────────────┴─────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘
+┌─────────┬────────────────┬─────┬────────┬───────┬─────┬────────────┬─────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┐
+│ (index) │ name           │ seq │ tokens │ start │ end │ vector     │ text                                                                                                                                                        │
+├─────────┼────────────────┼─────┼────────┼───────┼─────┼────────────┼─────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┤
+│ 0       │ 'note.txt'     │ 0   │ 6      │ 0     │ 31  │ 'computed' │ 'Call the cooperative on Monday.'                                                                                                                           │
+│ 1       │ 'proposal.txt' │ 0   │ 29     │ 0     │ 122 │ 'computed' │ 'Proposal: a cold store for the north farm\n\nThe farm loses a fifth of its fruit each summer, because the barn is too warm. '                              │
+│ 2       │ 'proposal.txt' │ 1   │ 33     │ 43    │ 190 │ 'computed' │ 'The farm loses a fifth of its fruit each summer, because the barn is too warm. A cold store keeps the fruit at four degrees until the trucks come. '       │
+│ 3       │ 'proposal.txt' │ 2   │ 25     │ 122   │ 241 │ 'computed' │ 'A cold store keeps the fruit at four degrees until the trucks come. Each truck takes the fruit to the market in town.\n\n'                                 │
+│ 4       │ 'proposal.txt' │ 3   │ 32     │ 240   │ 390 │ 'computed' │ '\nThe store needs a slab of concrete, insulated panels and one compressor. The compressor runs on the solar roof in the day and on the grid at night.\n\n' │
+│ 5       │ 'proposal.txt' │ 4   │ 25     │ 390   │ 508 │ 'computed' │ 'The work takes six weeks. The farm pays half, and the cooperative pays the other half from its fund for new buildings.'                                    │
+└─────────┴────────────────┴─────┴────────┴───────┴─────┴────────────┴─────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘
 [Object: null prototype] {
   rule: '@eltjs/chunking@0.12.0 cl100k_base 40/20'
 }
 { embedded: 6 }
-┌─────────┬────────────────┬─────┬────────────┬────────┬───────┬─────┬────────────┬─────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┐
-│ (index) │ name           │ seq │ part_hash  │ tokens │ start │ end │ vector     │ text                                                                                                                                                        │
-├─────────┼────────────────┼─────┼────────────┼────────┼───────┼─────┼────────────┼─────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┤
-│ 0       │ 'note.txt'     │ 0   │ '5498f288' │ 6      │ 0     │ 31  │ 'computed' │ 'Call the cooperative on Monday.'                                                                                                                           │
-│ 1       │ 'proposal.txt' │ 0   │ 'bbf0f61c' │ 29     │ 0     │ 119 │ 'computed' │ 'Offer: a cold store for the north farm\n\nThe farm loses a fifth of its fruit each summer, because the barn is too warm. '                                 │
-│ 2       │ 'proposal.txt' │ 1   │ '61fc9236' │ 33     │ 40    │ 187 │ 'computed' │ 'The farm loses a fifth of its fruit each summer, because the barn is too warm. A cold store keeps the fruit at four degrees until the trucks come. '       │
-│ 3       │ 'proposal.txt' │ 2   │ '65aa9bc3' │ 25     │ 119   │ 238 │ 'computed' │ 'A cold store keeps the fruit at four degrees until the trucks come. Each truck takes the fruit to the market in town.\n\n'                                 │
-│ 4       │ 'proposal.txt' │ 3   │ 'c2a7823b' │ 32     │ 237   │ 387 │ 'computed' │ '\nThe store needs a slab of concrete, insulated panels and one compressor. The compressor runs on the solar roof in the day and on the grid at night.\n\n' │
-│ 5       │ 'proposal.txt' │ 4   │ '2ae261ce' │ 25     │ 387   │ 505 │ 'computed' │ 'The work takes six weeks. The farm pays half, and the cooperative pays the other half from its fund for new buildings.'                                    │
-└─────────┴────────────────┴─────┴────────────┴────────┴───────┴─────┴────────────┴─────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘
+┌─────────┬────────────────┬─────┬────────┬───────┬─────┬────────────┬─────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┐
+│ (index) │ name           │ seq │ tokens │ start │ end │ vector     │ text                                                                                                                                                        │
+├─────────┼────────────────┼─────┼────────┼───────┼─────┼────────────┼─────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┤
+│ 0       │ 'note.txt'     │ 0   │ 6      │ 0     │ 31  │ 'computed' │ 'Call the cooperative on Monday.'                                                                                                                           │
+│ 1       │ 'proposal.txt' │ 0   │ 29     │ 0     │ 119 │ 'computed' │ 'Offer: a cold store for the north farm\n\nThe farm loses a fifth of its fruit each summer, because the barn is too warm. '                                 │
+│ 2       │ 'proposal.txt' │ 1   │ 33     │ 40    │ 187 │ 'computed' │ 'The farm loses a fifth of its fruit each summer, because the barn is too warm. A cold store keeps the fruit at four degrees until the trucks come. '       │
+│ 3       │ 'proposal.txt' │ 2   │ 25     │ 119   │ 238 │ 'computed' │ 'A cold store keeps the fruit at four degrees until the trucks come. Each truck takes the fruit to the market in town.\n\n'                                 │
+│ 4       │ 'proposal.txt' │ 3   │ 32     │ 237   │ 387 │ 'computed' │ '\nThe store needs a slab of concrete, insulated panels and one compressor. The compressor runs on the solar roof in the day and on the grid at night.\n\n' │
+│ 5       │ 'proposal.txt' │ 4   │ 25     │ 387   │ 505 │ 'computed' │ 'The work takes six weeks. The farm pays half, and the cooperative pays the other half from its fund for new buildings.'                                    │
+└─────────┴────────────────┴─────┴────────┴───────┴─────┴────────────┴─────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘
 [Object: null prototype] {
   rule: '@eltjs/chunking@0.12.0 cl100k_base 40/20'
 }
@@ -319,9 +319,9 @@ Output:
 
 The proposal counts more than 40 tokens. Its title and its first sentence fit in one chunk. The second paragraph counts more than 40 tokens, so the rule cuts it at its sentences, and the chunk with seq 1 starts with the last sentence of the chunk before it, which counts at most 20 tokens. The third and fourth paragraphs fit, so each is one chunk; the chunk with seq 3 starts with the last line break of the chunk before it, as its overlap. Each chunk keeps its white space, so the chunks tile the proposal: the chunk with seq 0 starts at 0, each chunk starts at or before the end of the chunk before it, and the chunk with seq 4 ends at the end of the proposal ([ADR 0007](../adr/0007-the-chunks-of-a-text-tile-it.md)). No chunk counts more than 40 tokens of `cl100k_base`, white space included. The note fits, so it is one chunk.
 
-The view `document_chunk_texts` gives each chunk with its part hash as `id`, so `Embedding` keys each vector by the text of its chunk ([ADR 0027 of elt](../../../elt/docs/adr/0027-a-dataset-reads-the-parts-of-a-computed-dataset-through-a-view.md)). After the edit of the title, only the first chunk has a new text and a new part hash. The other chunks of the proposal keep their part hash and their vector, and only their `start` and `end` move by 3, the difference between `Proposal` and `Offer`. The model gets one text in the second run.
+The view `document_chunk_texts` gives each chunk the id `<ref>:<seq>`, so `Embedding` keeps one vector for each chunk, as the passage ids of [`@eltjs/vectorizer`](../../../vectorizer/README.md) do ([ADR 0027 of elt](../../../elt/docs/adr/0027-a-dataset-reads-the-parts-of-a-computed-dataset-through-a-view.md)). The input of each vector is the text of its chunk, and a stored vector answers every id whose text and model it has ([ADR 0039 of elt](../../../elt/docs/adr/0039-a-stored-output-answers-every-key-of-its-input-hash-and-rule-identity.md)). After the edit of the title, only the first chunk has a new text. The other chunks of the proposal keep their text and their vector, and only their `start` and `end` move by 3, the difference between `Proposal` and `Offer`. The model gets one text in the second run. An edit that adds or removes a chunk gives each later chunk a new seq, and so a new id; its text is the same, so it takes the stored vector of that text, and the model gets no text for it.
 
 ## Things to know
 
 - **`start` and `end` count code points** of the text that `read()` gives. `substr(content, start + 1, end - start)` of SQLite gives the text of a chunk ([ADR 0006](../adr/0006-each-chunk-gives-its-offsets-and-its-count-of-tokens.md)).
-- **A release of `@eltjs/chunking` or a change of a size cuts each text again.** The rule identity is `@eltjs/chunking@<version> <tokenizer> <maxTokens>/<overlapTokens>` ([ADR 0005](../adr/0005-the-rule-identity-of-a-chunk-is-the-package-version-the-tokenizer-and-the-two-sizes.md)). A chunk text that did not change keeps its part hash, so it keeps its vector.
+- **A release of `@eltjs/chunking` or a change of a size cuts each text again.** The rule identity is `@eltjs/chunking@<version> <tokenizer> <maxTokens>/<overlapTokens>` ([ADR 0005](../adr/0005-the-rule-identity-of-a-chunk-is-the-package-version-the-tokenizer-and-the-two-sizes.md)). A chunk text that did not change takes the stored vector of that text, since the rule identity of `Embedding` is its model, not the chunking ([ADR 0039 of elt](../../../elt/docs/adr/0039-a-stored-output-answers-every-key-of-its-input-hash-and-rule-identity.md)).

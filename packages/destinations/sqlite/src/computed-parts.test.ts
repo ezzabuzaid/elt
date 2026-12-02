@@ -1,5 +1,4 @@
 import assert from 'node:assert/strict';
-import { createHash } from 'node:crypto';
 import { join } from 'node:path';
 
 import { TemporaryFiles } from '@zukhruf/fs';
@@ -179,26 +178,10 @@ function asOf(destination: SQLiteDestination, position: string, sql: string) {
     .map((row) => ({ ...row }));
 }
 
-// The part hash as elt documents it, over the content columns text and
-// tokens, in the order of their names.
-function partHash(text: string, tokens: number): string {
-  const digest = createHash('sha256');
-  for (const [tag, value] of [
-    ['c', 'text'],
-    ['t', text],
-    ['c', 'tokens'],
-    ['n', String(tokens)],
-  ] as const) {
-    digest.update(`${tag}${Buffer.byteLength(value)}:`);
-    digest.update(value);
-  }
-  return digest.digest('hex');
-}
-
 const parts =
   'SELECT id, seq, text, start, "end" FROM pieces_parts ORDER BY id, seq';
 
-test('a table rule keeps one output row for each key in the view of the dataset, and each part in <name>_parts with its seq from 0, its part hash, its content and its place', async () => {
+test('a table rule keeps one output row for each key in the view of the dataset, and each part in <name>_parts with its seq from 0, its content and its place', async () => {
   await using scratch = await new TemporaryFiles().directory('elt-parts-');
   const { host, destination, pipeline } = pieces(scratch.path);
   host.rows = [
@@ -220,7 +203,7 @@ test('a table rule keeps one output row for each key in the view of the dataset,
       ).map(({ name }) => name),
       parts: rows(
         destination.path,
-        'SELECT id, seq, part_hash, text, tokens, start, "end" FROM pieces_parts ORDER BY id, seq',
+        'SELECT id, seq, text, tokens, start, "end" FROM pieces_parts ORDER BY id, seq',
       ),
     },
     {
@@ -233,7 +216,6 @@ test('a table rule keeps one output row for each key in the view of the dataset,
         {
           id: 'a',
           seq: 0,
-          part_hash: partHash('one', 3),
           text: 'one',
           tokens: 3,
           start: 0,
@@ -242,7 +224,6 @@ test('a table rule keeps one output row for each key in the view of the dataset,
         {
           id: 'a',
           seq: 1,
-          part_hash: partHash('two', 3),
           text: 'two',
           tokens: 3,
           start: 4,
@@ -251,7 +232,6 @@ test('a table rule keeps one output row for each key in the view of the dataset,
         {
           id: 'a',
           seq: 2,
-          part_hash: partHash('one', 3),
           text: 'one',
           tokens: 3,
           start: 8,
@@ -260,7 +240,6 @@ test('a table rule keeps one output row for each key in the view of the dataset,
         {
           id: 'b',
           seq: 0,
-          part_hash: partHash('three', 5),
           text: 'three',
           tokens: 5,
           start: 0,
@@ -316,13 +295,13 @@ test('an input that changes at its end keeps the commit of each part that did no
   );
 });
 
-test('a part that only moved keeps its part hash and is written with its new place', async () => {
+test('a part that only moved keeps its content and is written with its new place', async () => {
   await using scratch = await new TemporaryFiles().directory('elt-parts-');
   const { host, destination, pipeline } = pieces(scratch.path);
   host.rows = [{ id: 'a', text: 'xx|one' }];
   await pipeline.run();
   const moved =
-    'SELECT seq, part_hash, start, "end", committed_in FROM raw_pieces_parts WHERE seq = 1';
+    'SELECT seq, text, start, "end", committed_in FROM raw_pieces_parts WHERE seq = 1';
   const [before] = rows(destination.path, moved);
   host.rows = [{ id: 'a', text: 'x|one' }];
 
@@ -331,11 +310,11 @@ test('a part that only moved keeps its part hash and is written with its new pla
   const [after] = rows(destination.path, moved);
   assert.deepEqual(
     {
-      hash: after?.part_hash,
+      text: after?.text,
       place: [after?.start, after?.end],
       written: Number(after?.committed_in) > Number(before?.committed_in),
     },
-    { hash: before?.part_hash, place: [2, 5], written: true },
+    { text: 'one', place: [2, 5], written: true },
   );
 });
 
@@ -563,16 +542,7 @@ test('a changed declaration of the parts makes both tables again, and a reading 
       ),
     },
     {
-      columns: [
-        'id',
-        'seq',
-        'part_hash',
-        'text',
-        'tokens',
-        'start',
-        'end',
-        'line',
-      ],
+      columns: ['id', 'seq', 'text', 'tokens', 'start', 'end', 'line'],
       parts: [
         { seq: 0, text: 'one', line: null },
         { seq: 1, text: 'two', line: null },
@@ -589,7 +559,6 @@ test('a changed declaration of the parts makes both tables again, and a reading 
 void test.each(
   [
     [['text', 'seq'], ['start'], 'seq', 'seq'],
-    [['text'], ['Part_Hash'], 'Part_Hash', 'part_hash'],
     [['text'], ['ID'], 'ID', 'id'],
     [['status'], ['start'], 'status', 'status'],
     [['text'], ['Committed_In'], 'Committed_In', 'committed_in'],
@@ -690,14 +659,14 @@ class TextPieces extends Pieces {
   }
 }
 
-test('a text that moves to a new key keeps its parts, each with its part hash, content and place, and the rule is not called for it', async () => {
+test('a text that moves to a new key keeps its parts, each with its content and place, and the rule is not called for it', async () => {
   await using scratch = await new TemporaryFiles().directory('elt-parts-');
   const rule = new TextPieces();
   const { host, destination, pipeline } = pieces(scratch.path, rule);
   const stored = (id: string) =>
     rows(
       destination.path,
-      `SELECT seq, part_hash, text, tokens, start, "end" FROM pieces_parts WHERE id = '${id}' ORDER BY seq`,
+      `SELECT seq, text, tokens, start, "end" FROM pieces_parts WHERE id = '${id}' ORDER BY seq`,
     );
   host.rows = [{ id: 'a', text: 'one|two' }];
   await pipeline.run();
@@ -717,7 +686,6 @@ test('a text that moves to a new key keeps its parts, each with its part hash, c
       parts: [
         {
           seq: 0,
-          part_hash: partHash('one', 3),
           text: 'one',
           tokens: 3,
           start: 0,
@@ -725,7 +693,6 @@ test('a text that moves to a new key keeps its parts, each with its part hash, c
         },
         {
           seq: 1,
-          part_hash: partHash('two', 3),
           text: 'two',
           tokens: 3,
           start: 4,

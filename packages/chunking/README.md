@@ -60,16 +60,16 @@ const chunks = new ComputedDataset({
   }),
 });
 
-// 4. A view gives each chunk with its part hash as its key.
+// 4. A view gives each chunk its id: the ref of its document and its seq.
 const chunkTexts = new View({
   into: destination,
   name: 'document_chunk_texts',
-  description: 'The text of each chunk, by its part hash.',
+  description: 'The text of each chunk, by its id.',
   columns: {
-    id: 'The part hash of the chunk.',
+    id: 'The id of the chunk: the ref of its document and its seq, as <ref>:<seq>.',
     text: 'The text of the chunk.',
   },
-  sql: 'SELECT part_hash AS id, text FROM document_chunks_parts',
+  sql: "SELECT ref || ':' || seq AS id, text FROM document_chunks_parts",
 });
 
 // 5. One vector for each chunk text.
@@ -97,7 +97,7 @@ new Pipeline({
 - `tokenizer` is the tokenizer of the embedding model. `text-embedding-3-small` uses `cl100k_base`. The package does not choose a tokenizer, because each model has its own ([ADR 0002](./docs/adr/0002-the-host-s-tokenizer-measures-each-chunk-and-no-chunk-passes-the-limit.md)).
 - `maxTokens` and `overlapTokens` have no default. The example uses the defaults of OpenAI's own file search, 800 and 400 ([ADR 0004](./docs/adr/0004-the-host-gives-the-two-sizes-in-tokens-and-the-overlap-is-at-most-half-a-chunk.md)). Datahub takes its sizes from an eval on its own proposals.
 - `key` and `fields` are as in `Embedding`: the column that identifies a row, and the columns whose text the rule cuts, joined with line breaks. A row with no text in these columns has no chunks.
-- A search joins `document_chunk_vectors` to `document_chunks_parts` on `id = part_hash`, and gets the ref, the order, the text and the offsets of each chunk that matched.
+- A search joins `document_chunk_vectors` to `document_chunks_parts` on `id = ref || ':' || seq`, and gets the ref, the order, the text and the offsets of each chunk that matched.
 - The sentence and word boundaries come from `Intl.Segmenter` with the root locale, `und`. Node resolves `und` to the default locale of the process, but V8 gave the same sentences for `und`, `en`, `de` and `ja` (probe, Node 26.13.0).
 
 ## The signatures
@@ -112,8 +112,8 @@ export type TableRuleResult<Part> =
 
 export abstract class TableRule<
   Input,
-  Columns extends RuleColumns, // the content columns of each part, in its part hash
-  Place extends RuleColumns, // the place columns of each part, not in its part hash
+  Columns extends RuleColumns, // the content columns of each part: what it is
+  Place extends RuleColumns, // the place columns of each part: where it is
 > {
   abstract readonly key: {
     readonly name: string;
@@ -176,23 +176,22 @@ export class Chunking extends TableRule<string, typeof content, typeof place> {
 | `compute(texts)`, a longer text            | Cuts at the largest boundary that fits: paragraph, line, sentence, word, grapheme ([ADR 0003](./docs/adr/0003-a-chunk-ends-at-the-largest-boundary-that-fits.md)). Each chunk keeps its white space, and the chunks tile the text: the first starts at 0, the last ends at the length of the text, and there is no gap. A run of white space that does not fit beside the text around it is a chunk of its own ([ADR 0007](./docs/adr/0007-the-chunks-of-a-text-tile-it.md)). Counts the text of each chunk, white space included, with `tokenizer.count` |
 | `compute(texts)`, overlap                  | Each chunk after the first starts with the last whole pieces of the chunk before it, up to `overlapTokens` tokens. Each chunk starts after the start of the chunk before it                                                                                                                                                                                                                                                                                                                                                                               |
 | a refresh writes an output                 | Writes the output row and its parts in one transaction. A part with the same values keeps its commit. A part beyond the new count goes into the history ([ADR 0026 of elt](../elt/docs/adr/0026-a-rule-can-give-many-parts-for-one-input.md))                                                                                                                                                                                                                                                                                                             |
-| the text of a document changes             | Its input hash changes, so the refresh cuts it again. The chunks before the change have the same text, the same part hash, and keep their vectors. The chunks after it only move: their offsets change, and their part hashes do not. Only new chunk texts go to the model                                                                                                                                                                                                                                                                                |
-| the package is released, or a size changes | The rule identity changes, so the next refresh cuts each text again. Each chunk text that did not change keeps its part hash and its vector                                                                                                                                                                                                                                                                                                                                                                                                               |
-| the document is removed                    | The refresh deletes its output row and its parts. The vector of a part hash that no chunk has any more is deleted by the refresh of the vectors                                                                                                                                                                                                                                                                                                                                                                                                           |
+| the text of a document changes             | Its input hash changes, so the refresh cuts it again. The chunks before the change have the same text and keep their vectors. The chunks after it only move: their offsets change, and their texts do not. A chunk whose seq changes gets a new id and takes the stored vector of its text (ADR 0039 of elt). Only new chunk texts go to the model                                                                                                                                                                                                        |
+| the package is released, or a size changes | The rule identity changes, so the next refresh cuts each text again. Each chunk text that did not change takes the stored vector of that text                                                                                                                                                                                                                                                                                                                                                                                                             |
+| the document is removed                    | The refresh deletes its output row and its parts. The vector of each id that no chunk has any more is deleted by the refresh of the vectors                                                                                                                                                                                                                                                                                                                                                                                                               |
 
 ## The columns
 
 The computed dataset `document_chunks` has two reader views. `document_chunks` has one row for each key, with the columns of each computed dataset: the key, `input_hash`, `rule`, `status` and `error`. `document_chunks_parts` has one row for each chunk:
 
-| Column      | Holds                                                                                                                      |
-| ----------- | -------------------------------------------------------------------------------------------------------------------------- |
-| the key     | the key of the input, with the name that the rule gives, for example `ref`                                                 |
-| `seq`       | the order of the chunk in its text, from 0                                                                                 |
-| `part_hash` | the SHA-256 of the content columns of the part, `text` and `tokens`. Two chunks with the same text have the same part hash |
-| `text`      | the text of the chunk: the slice of the input from `start` to `end`, with its white space                                  |
-| `tokens`    | the count of tokens of `text`, as `tokenizer.count` gives it                                                               |
-| `start`     | the offset of the first code point of the chunk in the input, from 0                                                       |
-| `end`       | the offset after the last code point of the chunk, so the chunk is the slice from `start` to `end`                         |
+| Column   | Holds                                                                                              |
+| -------- | -------------------------------------------------------------------------------------------------- |
+| the key  | the key of the input, with the name that the rule gives, for example `ref`                         |
+| `seq`    | the order of the chunk in its text, from 0                                                         |
+| `text`   | the text of the chunk: the slice of the input from `start` to `end`, with its white space          |
+| `tokens` | the count of tokens of `text`, as `tokenizer.count` gives it                                       |
+| `start`  | the offset of the first code point of the chunk in the input, from 0                               |
+| `end`    | the offset after the last code point of the chunk, so the chunk is the slice from `start` to `end` |
 
 A key whose status is `failed` or `empty` has no parts.
 
@@ -207,14 +206,14 @@ A key whose status is `failed` or `empty` has no parts.
 
 ## The map
 
-| Now                                                                                                            | Later                                                                                                                                                  | Never                                                                                                    |
-| -------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------ | -------------------------------------------------------------------------------------------------------- |
-| `TableRule` and parts in `@eltjs/elt`, and a parts table in each destination (ADR 0026 of elt)                 | Boundaries from the structure of a document, such as headings and tables, when a `DocumentParser` gives structure (Unstructured's `chunk_by_title`)    | A chunk size in characters for a model whose limit is in tokens (Ezz, 2026-11-19)                        |
-| `part_hash`, so that a dataset that reads the parts keys them by content                                       | `from` names a computed dataset, with no view between them, when a third host writes the same view (ADR 0027 of elt)                                   | A chunker inside `Embedding`, as pgai's vectorizer has its `chunking` inside it (ADR 0001)               |
-| `Chunking`: boundaries of Unicode text segmentation, a fit that the host's tokenizer checks, overlap in tokens | Semantic breakpoints from the vectors of sentences (LlamaIndex `SemanticSplitterNodeParser`, .NET `SemanticSimilarityChunker`). This needs model calls | A random id for each chunk (LlamaIndex `uuid4`, .NET `Guid.NewGuid()`): a refresh compares states by key |
-| Integer rule columns, and the `tokens`, `start` and `end` of each chunk (ADR 0006)                             |                                                                                                                                                        | A default chunk size                                                                                     |
-|                                                                                                                | A ready `Tokenizer` for OpenAI's vocabularies, when a third host writes the same two lines over `gpt-tokenizer`                                        | A vocabulary that loads from the network at run time (LangChain's `tiktoken.pages.dev`)                  |
-|                                                                                                                | A `locale` for sentence boundaries                                                                                                                     | A cut inside a character (LangChain's `TokenTextSplitter`)                                               |
+| Now                                                                                                                   | Later                                                                                                                                                  | Never                                                                                                    |
+| --------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------ | -------------------------------------------------------------------------------------------------------- |
+| `TableRule` and parts in `@eltjs/elt`, and a parts table in each destination (ADR 0026 of elt)                        | Boundaries from the structure of a document, such as headings and tables, when a `DocumentParser` gives structure (Unstructured's `chunk_by_title`)    | A chunk size in characters for a model whose limit is in tokens (Ezz, 2026-11-19)                        |
+| The id `<ref>:<seq>` of each chunk, and an embedding that reuses the stored vector of the same text (ADR 0039 of elt) | `from` names a computed dataset, with no view between them, when a third host writes the same view (ADR 0027 of elt)                                   | A chunker inside `Embedding`, as pgai's vectorizer has its `chunking` inside it (ADR 0001)               |
+| `Chunking`: boundaries of Unicode text segmentation, a fit that the host's tokenizer checks, overlap in tokens        | Semantic breakpoints from the vectors of sentences (LlamaIndex `SemanticSplitterNodeParser`, .NET `SemanticSimilarityChunker`). This needs model calls | A random id for each chunk (LlamaIndex `uuid4`, .NET `Guid.NewGuid()`): a refresh compares states by key |
+| Integer rule columns, and the `tokens`, `start` and `end` of each chunk (ADR 0006)                                    |                                                                                                                                                        | A default chunk size                                                                                     |
+|                                                                                                                       | A ready `Tokenizer` for OpenAI's vocabularies, when a third host writes the same two lines over `gpt-tokenizer`                                        | A vocabulary that loads from the network at run time (LangChain's `tiktoken.pages.dev`)                  |
+|                                                                                                                       | A `locale` for sentence boundaries                                                                                                                     | A cut inside a character (LangChain's `TokenTextSplitter`)                                               |
 
 ## The same concepts in other systems
 
@@ -289,9 +288,9 @@ Rulings 1 to 6 are of 2026-11-19.
 
 1. **The name of the engine kind** is `TableRule`, with "part" for each row it gives ([ADR 0026 of elt](../elt/docs/adr/0026-a-rule-can-give-many-parts-for-one-input.md)).
 2. **The order with #4649.** The parts are written one time, in the refresh that moves into elt before the SQL Server destination ([ADR 0012 of elt-sqlserver](../destinations/sqlserver/docs/adr/0012-the-rules-that-the-destinations-share-move-into-elt-before-the-third-destination.md)).
-3. **The key of a chunk for the model** is its part hash, so a chunk whose text did not change keeps its vector.
+3. **The key of a chunk for the model** is its part hash, so a chunk whose text did not change keeps its vector. Superseded on 2026-12-02 (#6866): the part hash is gone; a chunk is keyed by its id `<ref>:<seq>`, and a chunk whose text did not change takes the stored vector of that text ([ADR 0039 of elt](../elt/docs/adr/0039-a-stored-output-answers-every-key-of-its-input-hash-and-rule-identity.md)).
 4. **The sizes for SharePoint proposals** come from an eval on datahub's own proposals, as for staff search (#3350).
-5. **Offsets and counts of each chunk** come now: `tokens` as a content column, `start` and `end` as place columns, out of the part hash ([ADR 0006](./docs/adr/0006-each-chunk-gives-its-offsets-and-its-count-of-tokens.md)).
+5. **Offsets and counts of each chunk** come now: `tokens` as a content column, `start` and `end` as place columns, out of the part hash ([ADR 0006](./docs/adr/0006-each-chunk-gives-its-offsets-and-its-count-of-tokens.md)). The part hash is gone since 2026-12-02 (#6866).
 6. **The limit of the overlap** is half of a chunk ([ADR 0004](./docs/adr/0004-the-host-gives-the-two-sizes-in-tokens-and-the-overlap-is-at-most-half-a-chunk.md)).
 7. **White space** (2026-11-24, #5399): "Go with all four (Recommended)". This answer approved item 1 of four: "the passage contract requires that the passages of one source tile it: white space kept, overlap allowed, no gap (Haystack's splitter keeps white space for this reason)". The scope, one behaviour for each host with no option, is the decision of the main session of S9 (#5401), from his rules and the leaders, not his words. The release that has it cuts each text again one time ([ADR 0007](./docs/adr/0007-the-chunks-of-a-text-tile-it.md)).
 
