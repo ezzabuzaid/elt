@@ -255,6 +255,66 @@ test(
 );
 
 test(
+  'the catalog lists a base table that its owner keeps in marts, with its columns and descriptions, beside the views, and no table of _warehouse',
+  { skip: emulation },
+  async () => {
+    await using database = await scratch();
+    const { pipeline } = recordsPipeline(
+      database.login,
+      new Records(['r1']),
+      (marts) => [count(marts, 'SELECT count(*) AS n FROM records')],
+    );
+    await pipeline.run();
+    // A member of a vectorizer keeps such a table; elt-sqlserver has no
+    // operation that makes one, so the test makes it as its owner does.
+    await database.admin.query(
+      `CREATE TABLE marts.passages ([id] nvarchar(100) NOT NULL PRIMARY KEY, [text] nvarchar(max) NOT NULL);
+       EXEC sp_addextendedproperty N'MS_Description', N'One row per passage.', 'SCHEMA', N'marts', 'TABLE', N'passages';
+       EXEC sp_addextendedproperty N'MS_Description', N'Text of the passage.', 'SCHEMA', N'marts', 'TABLE', N'passages', 'COLUMN', N'text';`,
+    );
+
+    const catalog = plain(
+      await database.admin.query(
+        "SELECT [kind], [name], [data_type], [description] FROM marts.catalog WHERE [name] LIKE N'passages%' OR [name] LIKE N'record[_]count%' OR [name] LIKE N'raw[_]records%' ORDER BY [name]",
+      ),
+    );
+
+    assert.deepEqual(catalog, [
+      {
+        kind: 'table',
+        name: 'passages',
+        data_type: null,
+        description: 'One row per passage.',
+      },
+      {
+        kind: 'column',
+        name: 'passages.id',
+        data_type: 'nvarchar(100)',
+        description: null,
+      },
+      {
+        kind: 'column',
+        name: 'passages.text',
+        data_type: 'nvarchar(max)',
+        description: 'Text of the passage.',
+      },
+      {
+        kind: 'view',
+        name: 'record_count',
+        data_type: null,
+        description: 'How many records loaded.',
+      },
+      {
+        kind: 'column',
+        name: 'record_count.n',
+        data_type: 'int',
+        description: 'Number of records.',
+      },
+    ]);
+  },
+);
+
+test(
   'a view that reads a table no copy of the pipeline makes fails the run with the error of SQL Server, after the copies loaded',
   { skip: emulation },
   async () => {

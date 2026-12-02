@@ -5,7 +5,7 @@ A host wants the data that elt copies in a SQL Server or Azure SQL database, wit
 ## Language
 
 **Schema**:
-One of the two SQL Server schemas of a database, which the destination fixes, as in elt-postgresql. `marts` holds each relation that readers query, and each one is a view. `_warehouse` holds each table of elt: the raw tables, their histories and file chunks, the writers, the checkpoints, the numbering and the sync history. A host names no schema.
+One of the two SQL Server schemas of a database, which the destination fixes, as in elt-postgresql. `marts` holds each relation that readers query: the views, and the base tables that members keep there, such as the passages and passage vectors of a vectorizer (ADR 0019). `marts.catalog` lists them all. `_warehouse` holds each table of elt: the raw tables, their histories and file chunks, the writers, the checkpoints, the numbering and the sync history. A host names no schema.
 _Avoid_: Database (a database holds the two schemas), owner
 
 **Login**:

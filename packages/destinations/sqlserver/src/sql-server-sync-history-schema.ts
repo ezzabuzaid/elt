@@ -121,18 +121,21 @@ export const syncHistoryViews: readonly SqlServerView[] = Object.values(
   query: `SELECT * FROM (${queries[relation.name]}) AS [history] WHERE 1 = IIF(${position} = ${now}, 1, CAST(N'The sync history cannot be read as of a position: it keeps no row versions' AS int))`,
 }));
 
-// Lists what readers of marts query, its views, from the descriptions every
-// load and publication writes there.
+// Lists what readers of marts query, from the descriptions every load and
+// publication writes there: its views, and its base tables, such as the
+// passages and passage vectors that a member of a vectorizer keeps there for
+// readers (ADR 0019). elt keeps each table of its own in _warehouse, so every
+// base table of marts is one that readers may read.
 export const catalog: SqlServerView = {
   ...readerCatalog,
-  query: `SELECT N'view' AS [kind], v.[name] AS [name], CAST(NULL AS nvarchar(max)) AS [data_type], CAST(ep.[value] AS nvarchar(max)) AS [description]
-    FROM sys.views AS v
-    LEFT JOIN sys.extended_properties AS ep ON ep.[class] = 1 AND ep.[major_id] = v.[object_id] AND ep.[minor_id] = 0 AND ep.[name] = N'MS_Description'
-    WHERE v.[schema_id] = SCHEMA_ID(N'${marts}')
+  query: `SELECT IIF(o.[type] = 'V', N'view', N'table') AS [kind], o.[name] AS [name], CAST(NULL AS nvarchar(max)) AS [data_type], CAST(ep.[value] AS nvarchar(max)) AS [description]
+    FROM sys.objects AS o
+    LEFT JOIN sys.extended_properties AS ep ON ep.[class] = 1 AND ep.[major_id] = o.[object_id] AND ep.[minor_id] = 0 AND ep.[name] = N'MS_Description'
+    WHERE o.[schema_id] = SCHEMA_ID(N'${marts}') AND o.[type] IN ('V', 'U')
     UNION ALL
-    SELECT N'column', v.[name] + N'.' + c.[name], ${columnType}, CAST(ep.[value] AS nvarchar(max))
-    FROM sys.views AS v
-    JOIN sys.columns AS c ON c.[object_id] = v.[object_id]
-    LEFT JOIN sys.extended_properties AS ep ON ep.[class] = 1 AND ep.[major_id] = v.[object_id] AND ep.[minor_id] = c.[column_id] AND ep.[name] = N'MS_Description'
-    WHERE v.[schema_id] = SCHEMA_ID(N'${marts}')`,
+    SELECT N'column', o.[name] + N'.' + c.[name], ${columnType}, CAST(ep.[value] AS nvarchar(max))
+    FROM sys.objects AS o
+    JOIN sys.columns AS c ON c.[object_id] = o.[object_id]
+    LEFT JOIN sys.extended_properties AS ep ON ep.[class] = 1 AND ep.[major_id] = o.[object_id] AND ep.[minor_id] = c.[column_id] AND ep.[name] = N'MS_Description'
+    WHERE o.[schema_id] = SCHEMA_ID(N'${marts}') AND o.[type] IN ('V', 'U')`,
 };
