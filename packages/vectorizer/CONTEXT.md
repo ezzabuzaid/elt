@@ -32,6 +32,10 @@ _Avoid_: Attributes, extra fields
 The text `<provider>/<model id> (<n> dimensions)`, for example `openai/text-embedding-3-small (1536 dimensions)`, that each passage vector carries in its column `model`. It is the rule identity (elt) of `Embedding`, so a change of model embeds the vectors again in place. A vector search reads only the vectors of its own model identity (`src/sqlite.test.ts`).
 _Avoid_: Model name (the model identity also has the provider and the dimensions), model version
 
+**Embeddings**:
+The computed dataset `<name>_embeddings` of `Embedding`, keyed by passage id: the vector, the status and the model identity of each passage. On SQLite the vectors view `<name>_passage_vectors` gives its computed rows. A text that many passages share is embedded once, because a refresh takes the stored vector of the same text and model identity for another passage (elt ADR 0039, vectorizer ADR 0003).
+_Avoid_: Chunk vectors (vectors keyed by part hash, which SQLite no longer has), vector cache
+
 **Keyword index**:
 The member that keeps a table of the id, source, seq and text of each passage, and a full-text index over the text, which a keyword search reads. On SQLite it is an FTS5 table whose content is that table. On SQL Server it is a full-text index on that table, which is a base table in `marts`. On Postgres it is a `tsvector` column of that table, which Postgres generates from the text, with a GIN index.
 _Avoid_: Search index, BM25 index (BM25 is how a search ranks), inverted index

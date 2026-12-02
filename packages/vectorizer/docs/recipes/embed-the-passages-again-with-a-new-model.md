@@ -207,7 +207,7 @@ After the second run: { state: 'current', pending_vectors: 0 } [ { model: 'recip
 ## What the output shows
 
 - **After the first run, each of the 70 vectors has the model identity of `letters-1`.** The model identity is the provider, the model id and the dimensions, as the `model` column of `docs_passage_vectors` holds it.
-- **While the new model embeds, the status view has the state `refreshing`.** The first call of `letters-2` wrote 64 vectors in place of the old ones. `pending_vectors` counts the 6 texts that wait for the second call.
+- **While the new model embeds, the status view has the state `refreshing`.** The first call of `letters-2` wrote 64 vectors in place of the old ones. `pending_vectors` counts the 6 passages that wait for the second call.
 - **Each model finds only its own vectors.** The retriever of `letters-2` finds the 64 passages that `letters-2` embedded. The retriever of `letters-1` finds the 6 passages that still have an old vector. No search compares the vectors of two models.
 - **When the refresh ends, each vector has the new model.** The state is `current` again, `pending_vectors` is 0, and the retriever of `letters-2` finds all 70 passages.
 

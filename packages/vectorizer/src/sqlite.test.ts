@@ -408,10 +408,10 @@ test('a vector search through the contract gives the passage with its id, source
       `SELECT "dataset", "kind", "state" FROM "derived_status" WHERE "dataset" LIKE 'docs%' ORDER BY "dataset"`,
     ).map((row) => ({ ...row })),
     [
-      { dataset: 'docs_chunk_texts', kind: 'view', state: 'current' },
-      { dataset: 'docs_chunk_vectors', kind: 'computed', state: 'current' },
       { dataset: 'docs_chunks', kind: 'computed', state: 'current' },
+      { dataset: 'docs_embeddings', kind: 'computed', state: 'current' },
       { dataset: 'docs_keywords', kind: 'computed', state: 'current' },
+      { dataset: 'docs_passage_texts', kind: 'view', state: 'current' },
       { dataset: 'docs_passage_vectors', kind: 'view', state: 'current' },
       { dataset: 'docs_passages', kind: 'view', state: 'current' },
       { dataset: 'docs_status', kind: 'view', state: 'current' },
@@ -516,9 +516,13 @@ test('a passage whose vector the model failed never reaches a vector search, and
   );
 });
 
-test('the status view counts the passage texts whose vectors the model refused, and the next refresh with a model that answers counts none', async () => {
+test('the status view counts the passages whose vectors the model refused, each passage of a shared text too, and the next refresh with a model that answers counts none', async () => {
   await using scratch = await new TemporaryFiles().directory('vectorizer-');
-  const rows = () => [task('a', 'red fox'), task('b', 'brown dog')];
+  const rows = () => [
+    task('a', 'red fox'),
+    task('b', 'brown dog'),
+    task('c', 'brown dog'),
+  ];
   const refusing = new (class extends LetterModel {
     override async doEmbed(): Promise<never> {
       throw new Error('the model is down');
@@ -542,7 +546,7 @@ test('the status view counts the passage texts whose vectors the model refused, 
       pending_sources: 0,
       pending_vectors: 0,
       failed_sources: 0,
-      failed_vectors: 2,
+      failed_vectors: 3,
     },
   ]);
 
@@ -806,7 +810,7 @@ test('a key of one integer column gives its plain value as the source, and joins
 });
 
 void test.each([false, true], (incremental) =>
-  test(`a row that the host stops giving leaves the passages, the keywords and the vectors, and a vector that another row shares stays (${incremental ? 'incremental with append_dedup' : 'full refresh with overwrite_dedup'})`, async () => {
+  test(`a row that the host stops giving leaves the passages, the keywords, the vectors and the embeddings, and the vector of a row that shared its text stays (${incremental ? 'incremental with append_dedup' : 'full refresh with overwrite_dedup'})`, async () => {
     await using scratch = await new TemporaryFiles().directory('vectorizer-');
     let rows = [
       task('a', 'same text'),
@@ -838,6 +842,7 @@ void test.each([false, true], (incremental) =>
       'docs_passages',
       'docs_keywords',
       'docs_passage_vectors',
+      'docs_embeddings',
     ];
     assert.deepEqual(
       Object.fromEntries(
@@ -850,13 +855,73 @@ void test.each([false, true], (incremental) =>
       ),
       Object.fromEntries(relations.map((relation) => [relation, ['b:0']])),
     );
-    assert.equal(
-      rowsOf(tasks.path, 'SELECT count(*) AS "n" FROM "docs_chunk_vectors"')[0]
-        ?.n,
-      1,
-    );
   }),
 );
+
+test('passages that share a text each have a vector under their own id, and the model embeds the text once', async () => {
+  await using scratch = await new TemporaryFiles().directory('vectorizer-');
+  const model = new LetterModel();
+  const tasks = tasksPipeline({
+    directory: scratch.path,
+    rows: () => [
+      task('a', 'same text'),
+      task('b', 'same text'),
+      task('c', 'other text'),
+    ],
+    model,
+  });
+
+  await tasks.pipeline.run();
+
+  assert.deepEqual(model.embedded.toSorted(), ['other text', 'same text']);
+  using search = retrieval(tasks.path, tasks.vectorizer, model);
+  assert.deepEqual(
+    (await search.embedding.retrieve('same text', { topK: 3 })).passages
+      .map(({ passage }) => passage.id)
+      .toSorted(),
+    ['a:0', 'b:0', 'c:0'],
+  );
+  assert.deepEqual(
+    (await search.embedding.retrieve('other text', { topK: 1 })).passages.map(
+      ({ passage }) => passage.id,
+    ),
+    ['c:0'],
+  );
+  assert.deepEqual(
+    rowsOf(
+      tasks.path,
+      'SELECT "id", "model" FROM "docs_passage_vectors" ORDER BY "id"',
+    ).map((row) => ({ ...row })),
+    ['a:0', 'b:0', 'c:0'].map((id) => ({
+      id,
+      model: 'test/letters (26 dimensions)',
+    })),
+  );
+});
+
+test('a row that a later run adds with a text the vectorizer embedded before gets its vector with no call of the model', async () => {
+  await using scratch = await new TemporaryFiles().directory('vectorizer-');
+  const model = new LetterModel();
+  let rows = [task('a', 'same text')];
+  const tasks = tasksPipeline({
+    directory: scratch.path,
+    rows: () => rows,
+    model,
+  });
+  await tasks.pipeline.run();
+  rows = [task('a', 'same text'), task('b', 'same text')];
+
+  await tasks.pipeline.run();
+
+  assert.deepEqual(model.embedded, ['same text']);
+  using search = retrieval(tasks.path, tasks.vectorizer, model);
+  assert.deepEqual(
+    (await search.embedding.retrieve('same text', { topK: 2 })).passages
+      .map(({ passage }) => passage.id)
+      .toSorted(),
+    ['a:0', 'b:0'],
+  );
+});
 
 test('after a remake of the keyword index its FTS5 index checks and a keyword search finds the passages', async () => {
   await using scratch = await new TemporaryFiles().directory('vectorizer-');
