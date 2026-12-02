@@ -31,6 +31,7 @@ import {
   refuseColumns,
 } from '../options.ts';
 import { passageRule } from '../passage-rules.ts';
+import { FormerViews } from './former-views.ts';
 import { PassageVectors } from './passage-vectors.ts';
 import { Passages, mostIdCharacters } from './passages.ts';
 
@@ -87,7 +88,9 @@ const english = 1033;
 // id, which their members keep in step with the raw tables in _warehouse:
 // the full-text index and a DiskANN index live only on a base table, and a
 // search joins its matches to the passages by a seek. A reader with SELECT on
-// marts reads them. Every relation's name starts with name.
+// marts reads them. A member before the others keeps no relation: it
+// withdraws a view that stands at the name of either base table. Every
+// relation's name starts with name.
 export class Vectorizer extends CompositeDataset<SqlServerTable> {
   readonly name: string;
   readonly members: readonly [
@@ -163,6 +166,7 @@ export class Vectorizer extends CompositeDataset<SqlServerTable> {
       embeddings: `${name}_embeddings`,
       passageVectors: `${name}_passage_vectors`,
       status: `${name}_status`,
+      formerViews: `${name}_former_views`,
     };
     const rawParts = rawTable(`${names.chunks}_parts`);
     const parts = inWarehouse(rawParts);
@@ -297,7 +301,14 @@ export class Vectorizer extends CompositeDataset<SqlServerTable> {
           ', ',
         )}) AS v ([dataset])), [rows] AS (SELECT m.[dataset], COALESCE(d.[state], N'waiting') AS [state], d.[as_of], COALESCE(d.[pending], 0) AS [pending], COALESCE(d.[failed], 0) AS [failed] FROM [members] AS m LEFT JOIN ${inWarehouse('derived_status')} AS d ON d.[dataset] = m.[dataset]) SELECT CASE MAX(CASE [state] WHEN N'failed' THEN 3 WHEN N'waiting' THEN 2 WHEN N'refreshing' THEN 1 ELSE 0 END) WHEN 3 THEN N'failed' WHEN 2 THEN N'waiting' WHEN 1 THEN N'refreshing' ELSE N'current' END AS [state], CASE WHEN COUNT([as_of]) = COUNT(*) THEN MIN([as_of]) END AS [as_of], (SELECT [pending] FROM [rows] WHERE [dataset] = ${literal(chunks.qualifiedName)}) AS [pending_sources], (SELECT [pending] FROM [rows] WHERE [dataset] = ${literal(embeddings.qualifiedName)}) AS [pending_vectors], (SELECT [failed] FROM [rows] WHERE [dataset] = ${literal(chunks.qualifiedName)}) AS [failed_sources], (SELECT [failed] FROM [rows] WHERE [dataset] = ${literal(embeddings.qualifiedName)}) AS [failed_vectors], COALESCE((SELECT [pending] FROM [rows] WHERE [dataset] = ${fileText}), 0) AS [pending_files], COALESCE((SELECT [failed] FROM [rows] WHERE [dataset] = ${fileText}), 0) AS [failed_files] FROM [rows]`,
     });
-    this.members = Object.freeze([...leaves, status]);
+    // First, so no member meets a view of the host at the name of a base
+    // table, nor a view over the relations of the chunks that it remakes.
+    const formerViews = new FormerViews({
+      into,
+      name: names.formerViews,
+      tables: [names.passages, names.passageVectors],
+    });
+    this.members = Object.freeze([formerViews, ...leaves, status]);
     this.contract = Object.freeze({
       schema: marts,
       passages: names.passages,
