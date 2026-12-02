@@ -8,10 +8,25 @@ import { HttpServer } from '@zukhruf/net/http';
 import { Sqlite } from '@zukhruf/testing/sqlite';
 
 import { Connection, Copy, Pipeline, PipelineError } from '@eltjs/elt';
-import { SQLiteDestination, SQLiteSyncHistory } from '@eltjs/elt-sqlite';
+import {
+  SQLiteDestination,
+  SQLiteSyncHistory,
+  checkpointTables,
+  openDestination,
+} from '@eltjs/elt-sqlite';
 import { WebSource } from '@eltjs/source-web-pages/web-source';
 
 import { categories } from './categories.ts';
+
+// The destination, with the checkpoint tables in its file, as a host applies
+// them before the first load.
+function withCheckpointTables(
+  destination: SQLiteDestination,
+): SQLiteDestination {
+  using database = openDestination(destination.path);
+  checkpointTables.apply(database, { rows: 'keep' });
+  return destination;
+}
 
 // A trimmed copy of the Jordan home page on 2026-10-30: a visible menu that
 // links the top-level categories, and the hidden megaMenuRaw list that links
@@ -35,7 +50,7 @@ async function homePage(body: string) {
 }
 
 async function pipeline(source: WebSource, path: string) {
-  const destination = new SQLiteDestination({ path });
+  const destination = withCheckpointTables(new SQLiteDestination({ path }));
   return new Pipeline({
     clock: globalThis,
     history: new SQLiteSyncHistory(),

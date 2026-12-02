@@ -24,6 +24,7 @@ import {
 } from '@eltjs/elt';
 
 import { SQLiteDestination, SQLiteSyncHistory } from './index.ts';
+import { withCheckpointTables } from './testing/checkpoint-tables.ts';
 
 // The upstream of a test source, which the test fills before it reads: a
 // watch finds it changed at its first check and unchanged after.
@@ -126,9 +127,11 @@ test('a full refresh checks a snapshot stream’s declaration as an incremental 
   await using scratch = await new TemporaryFiles().directory(
     'elt-full-refresh-declaration-',
   );
-  const destination = new SQLiteDestination({
-    path: join(scratch.path, 'd.sqlite'),
-  });
+  const destination = withCheckpointTables(
+    new SQLiteDestination({
+      path: join(scratch.path, 'd.sqlite'),
+    }),
+  );
   const pipeline = new Pipeline({
     clock: globalThis,
     history: new SQLiteSyncHistory(),
@@ -235,9 +238,11 @@ test('a full refresh of a snapshot stream loads every record of each scan as sca
   await using scratch = await new TemporaryFiles().directory(
     'elt-full-refresh-snapshot-',
   );
-  const destination = new SQLiteDestination({
-    path: join(scratch.path, 'd.sqlite'),
-  });
+  const destination = withCheckpointTables(
+    new SQLiteDestination({
+      path: join(scratch.path, 'd.sqlite'),
+    }),
+  );
   const copy = new Copy(items, destination.table('items'));
   const pipeline = new Pipeline({
     clock: globalThis,
@@ -332,9 +337,11 @@ test('a full refresh of a grouped snapshot stream reads every group, also one wh
   await using scratch = await new TemporaryFiles().directory(
     'elt-full-refresh-grouped-',
   );
-  const destination = new SQLiteDestination({
-    path: join(scratch.path, 'd.sqlite'),
-  });
+  const destination = withCheckpointTables(
+    new SQLiteDestination({
+      path: join(scratch.path, 'd.sqlite'),
+    }),
+  );
   const copy = new Copy(items, destination.table('items'));
   const pipeline = new Pipeline({
     clock: globalThis,

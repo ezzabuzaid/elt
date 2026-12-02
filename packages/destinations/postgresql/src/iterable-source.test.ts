@@ -7,8 +7,11 @@ import postgres from 'postgres';
 import { Connection, Copy, IterableSource, Pipeline } from '@eltjs/elt';
 
 import { PostgresDestination, PostgresSyncHistory } from './index.ts';
+import { warehouseDatabases } from './testing/warehouse-databases.ts';
 
-const databases = new Postgres({ environment: process.env });
+const databases = warehouseDatabases(
+  new Postgres({ environment: process.env }),
+);
 
 test('a full refresh of host rows that did not change writes no row', async () => {
   await using database = await databases.database();

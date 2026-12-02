@@ -65,7 +65,7 @@ The table `_elt_next_<hash>` that a reload commits into. When the stream ends wi
 _Avoid_: Shadow table, temp table
 
 **Checkpoint tables**:
-The tables `zukhruf_checkpoints` and `zukhruf_checkpoint_states` that keep the checkpoints of the copies in the destination's file.
+The tables `zukhruf_checkpoints` and `zukhruf_checkpoint_states` that keep the checkpoints of the copies in the destination's file. The host applies their declaration, `checkpointTables`, before the first load; the destination only checks them.
 _Avoid_: Checkpoint file, state database
 
 **Sole writer**:

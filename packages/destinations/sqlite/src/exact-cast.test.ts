@@ -19,6 +19,7 @@ import {
 } from '@eltjs/elt';
 
 import { SQLiteDestination, SQLiteSyncHistory } from './index.ts';
+import { withCheckpointTables } from './testing/checkpoint-tables.ts';
 
 // The upstream of a test source, which the test fills before it reads.
 class Filled extends Gauge<number> {
@@ -105,9 +106,11 @@ const run = (
   states: unknown[],
 ) => {
   const stream = measures(amount);
-  const destination = new SQLiteDestination({
-    path: join(directory, 'data.sqlite'),
-  });
+  const destination = withCheckpointTables(
+    new SQLiteDestination({
+      path: join(directory, 'data.sqlite'),
+    }),
+  );
   return new Pipeline({
     clock: globalThis,
     history: new SQLiteSyncHistory(),

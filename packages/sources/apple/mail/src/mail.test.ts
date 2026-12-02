@@ -56,6 +56,8 @@ import {
   SQLiteColumns,
   SQLiteDestination,
   SQLiteSyncHistory,
+  checkpointTables,
+  openDestination,
 } from '@eltjs/elt-sqlite';
 import { AccountsStore, accountsStorePath } from '@eltjs/sdk-apple-accounts';
 import {
@@ -69,6 +71,16 @@ import { VisionWorker } from '@eltjs/source-apple-macos/vision';
 import { visionKind } from '@eltjs/source-apple-macos/vision-kind';
 
 import { AppleMailSource } from './apple-mail-source.ts';
+
+// The destination, with the checkpoint tables in its file, as a host applies
+// them before the first load.
+function withCheckpointTables(
+  destination: SQLiteDestination,
+): SQLiteDestination {
+  using database = openDestination(destination.path);
+  checkpointTables.apply(database, { rows: 'keep' });
+  return destination;
+}
 
 // Reads catalog from no checkpoint: each extract of each stream starts from
 // no state, with the map states of a claim that no run commits.
@@ -118,7 +130,7 @@ const snake = (name: string) =>
 async function appleImport(source: Source, directory: string) {
   mkdirSync(directory, { recursive: true });
   const path = join(directory, 'data.sqlite');
-  const destination = new SQLiteDestination({ path });
+  const destination = withCheckpointTables(new SQLiteDestination({ path }));
   const files = new LocalFiles({ directory: join(directory, 'files') });
   const { streams } = await source.discover();
   const connection = new Connection({
@@ -763,9 +775,11 @@ function bytes(path: string, ref: unknown) {
   return readFileSync(join(dirname(path), 'files', String(ref)));
 }
 async function pipeline(source: AppleMailSource, directory: string) {
-  const destination = new SQLiteDestination({
-    path: join(directory, 'out.sqlite'),
-  });
+  const destination = withCheckpointTables(
+    new SQLiteDestination({
+      path: join(directory, 'out.sqlite'),
+    }),
+  );
   const files = new LocalFiles({ directory: join(directory, 'files') });
   const { streams } = await source.discover();
   return new Pipeline({
@@ -2470,9 +2484,11 @@ function watchMail(
   signal: AbortSignal,
 ) {
   mkdirSync(directory, { recursive: true });
-  const destination = new SQLiteDestination({
-    path: join(directory, 'data.sqlite'),
-  });
+  const destination = withCheckpointTables(
+    new SQLiteDestination({
+      path: join(directory, 'data.sqlite'),
+    }),
+  );
   return new Pipeline({
     clock: globalThis,
     history: new SQLiteSyncHistory(),
@@ -2814,9 +2830,11 @@ test(
       path: store.root,
       accounts: store.accounts,
     });
-    const destination = new SQLiteDestination({
-      path: join(dir.path, 'images.sqlite'),
-    });
+    const destination = withCheckpointTables(
+      new SQLiteDestination({
+        path: join(dir.path, 'images.sqlite'),
+      }),
+    );
     const files = new LocalFiles({ directory: join(dir.path, 'files') });
     await new Pipeline({
       clock: globalThis,
@@ -2890,9 +2908,11 @@ test('A MIME attachment whose extension alone passes the 255-byte file name limi
     path: store.root,
     accounts: store.accounts,
   });
-  const destination = new SQLiteDestination({
-    path: join(dir.path, 'out.sqlite'),
-  });
+  const destination = withCheckpointTables(
+    new SQLiteDestination({
+      path: join(dir.path, 'out.sqlite'),
+    }),
+  );
   const files = new LocalFiles({ directory: join(dir.path, 'files') });
 
   await new Pipeline({
@@ -2958,9 +2978,11 @@ test('An attachment Mail indexed before its message arrived, kept on disk under 
     path: store.root,
     accounts: store.accounts,
   });
-  const destination = new SQLiteDestination({
-    path: join(dir.path, 'out.sqlite'),
-  });
+  const destination = withCheckpointTables(
+    new SQLiteDestination({
+      path: join(dir.path, 'out.sqlite'),
+    }),
+  );
   const files = new LocalFiles({ directory: join(dir.path, 'files') });
 
   await new Pipeline({
@@ -3136,9 +3158,11 @@ test('this Mac’s Mail accounts and SMTP servers read from the Accounts store w
     path: mailDirectory(homedir()),
     accounts: new AccountsStore(accountsStorePath(homedir())),
   });
-  const destination = new SQLiteDestination({
-    path: join(dir.path, 'out.sqlite'),
-  });
+  const destination = withCheckpointTables(
+    new SQLiteDestination({
+      path: join(dir.path, 'out.sqlite'),
+    }),
+  );
 
   try {
     await new Pipeline({
@@ -3251,7 +3275,9 @@ test('a Mail watch makes no pass while Mail and the Accounts store hold still, a
     accounts: scratchAccounts(join(dir.path, 'Accounts4.sqlite')),
   });
   const data = join(dir.path, 'out.sqlite');
-  const destination = new SQLiteDestination({ path: data });
+  const destination = withCheckpointTables(
+    new SQLiteDestination({ path: data }),
+  );
   const history = new SQLiteSyncHistory();
   const { streams } = await source.discover();
   // The pipeline's clock reads after Mail's last write.

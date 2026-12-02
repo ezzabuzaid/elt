@@ -36,10 +36,22 @@ import {
   SQLiteColumns,
   SQLiteDestination,
   SQLiteSyncHistory,
+  checkpointTables,
+  openDestination,
 } from '@eltjs/elt-sqlite';
 import type { ImportScope } from '@eltjs/source-apple-macos/import-scope';
 
 import { AppleContactsSource } from './apple-contacts-source.ts';
+
+// The destination, with the checkpoint tables in its file, as a host applies
+// them before the first load.
+function withCheckpointTables(
+  destination: SQLiteDestination,
+): SQLiteDestination {
+  using database = openDestination(destination.path);
+  checkpointTables.apply(database, { rows: 'keep' });
+  return destination;
+}
 
 // The remedy that the denied Contacts store gives, from @zukhruf/tcc, for the
 // client that macOS charges this test process to.
@@ -93,7 +105,7 @@ const snake = (name: string) =>
 async function appleImport(source: Source, directory: string) {
   mkdirSync(directory, { recursive: true });
   const path = join(directory, 'data.sqlite');
-  const destination = new SQLiteDestination({ path });
+  const destination = withCheckpointTables(new SQLiteDestination({ path }));
   const files = new LocalFiles({ directory: join(directory, 'files') });
   const { streams } = await source.discover();
   const connection = new Connection({
@@ -640,9 +652,11 @@ test('Contacts scope keeps only one container and its related records and images
     preferences: preferencesFixture(scratch.path),
     scope: { collectionIds: ['LOCAL:ABContainer'] },
   });
-  const destination = new SQLiteDestination({
-    path: join(scratch.path, 'out.sqlite'),
-  });
+  const destination = withCheckpointTables(
+    new SQLiteDestination({
+      path: join(scratch.path, 'out.sqlite'),
+    }),
+  );
   await new Pipeline({
     clock: globalThis,
     history: new SQLiteSyncHistory(),
@@ -694,9 +708,11 @@ test('a Contacts container scope keeps every stream to what belongs to that cont
     preferences: preferencesFixture(scratch.path),
     scope: { collectionIds: ['A:ABContainer'] },
   });
-  const destination = new SQLiteDestination({
-    path: join(scratch.path, 'out.sqlite'),
-  });
+  const destination = withCheckpointTables(
+    new SQLiteDestination({
+      path: join(scratch.path, 'out.sqlite'),
+    }),
+  );
 
   const results = await new Pipeline({
     clock: globalThis,
@@ -797,9 +813,11 @@ test('Contacts reads subscribed records, every custom value type, archived vCard
       preferences: preferencesFixture(scratch.path),
       scope,
     });
-    const destination = new SQLiteDestination({
-      path: join(scratch.path, `${name}.sqlite`),
-    });
+    const destination = withCheckpointTables(
+      new SQLiteDestination({
+        path: join(scratch.path, `${name}.sqlite`),
+      }),
+    );
     await new Pipeline({
       clock: globalThis,
       history: new SQLiteSyncHistory(),
@@ -906,9 +924,11 @@ test('Contacts loads each unknown vCard line row, two equal lines on one record 
     directory,
     preferences: preferencesFixture(scratch.path),
   });
-  const destination = new SQLiteDestination({
-    path: join(scratch.path, 'out.sqlite'),
-  });
+  const destination = withCheckpointTables(
+    new SQLiteDestination({
+      path: join(scratch.path, 'out.sqlite'),
+    }),
+  );
   const pipeline = new Pipeline({
     clock: globalThis,
     history: new SQLiteSyncHistory(),
@@ -967,9 +987,11 @@ test('Contacts loads each distribution-list choice row, two for one group, membe
     directory,
     preferences: preferencesFixture(scratch.path),
   });
-  const destination = new SQLiteDestination({
-    path: join(scratch.path, 'out.sqlite'),
-  });
+  const destination = withCheckpointTables(
+    new SQLiteDestination({
+      path: join(scratch.path, 'out.sqlite'),
+    }),
+  );
   const pipeline = new Pipeline({
     clock: globalThis,
     history: new SQLiteSyncHistory(),
@@ -1045,9 +1067,11 @@ test('Contacts loads each record row, two with one uniqueId in a store and the s
     directory,
     preferences: preferencesFixture(scratch.path),
   });
-  const destination = new SQLiteDestination({
-    path: join(scratch.path, 'out.sqlite'),
-  });
+  const destination = withCheckpointTables(
+    new SQLiteDestination({
+      path: join(scratch.path, 'out.sqlite'),
+    }),
+  );
   const pipeline = new Pipeline({
     clock: globalThis,
     history: new SQLiteSyncHistory(),
@@ -1129,9 +1153,11 @@ test('Contacts exports every stream of every account store by identifier', async
     directory,
     preferences: preferencesFixture(scratch.path),
   });
-  const destination = new SQLiteDestination({
-    path: join(scratch.path, 'out.sqlite'),
-  });
+  const destination = withCheckpointTables(
+    new SQLiteDestination({
+      path: join(scratch.path, 'out.sqlite'),
+    }),
+  );
 
   const results = await new Pipeline({
     clock: globalThis,
@@ -1551,9 +1577,11 @@ test('Contacts loads edits incrementally, deletes removed rows and writes nothin
     directory,
     preferences: preferencesFixture(scratch.path),
   });
-  const destination = new SQLiteDestination({
-    path: join(scratch.path, 'out.sqlite'),
-  });
+  const destination = withCheckpointTables(
+    new SQLiteDestination({
+      path: join(scratch.path, 'out.sqlite'),
+    }),
+  );
   const all = await copies(source, destination);
   const pipeline = new Pipeline({
     clock: globalThis,
@@ -1646,9 +1674,11 @@ test(
       directory,
       preferences: preferencesFixture(scratch.path),
     });
-    const destination = new SQLiteDestination({
-      path: join(scratch.path, 'out.sqlite'),
-    });
+    const destination = withCheckpointTables(
+      new SQLiteDestination({
+        path: join(scratch.path, 'out.sqlite'),
+      }),
+    );
     const pipeline = new Pipeline({
       clock: globalThis,
       history: new SQLiteSyncHistory(),
@@ -1804,9 +1834,11 @@ test('Contacts rejects image data in an encoding it does not know', async () => 
     directory,
     preferences: preferencesFixture(scratch.path),
   });
-  const destination = new SQLiteDestination({
-    path: join(scratch.path, 'out.sqlite'),
-  });
+  const destination = withCheckpointTables(
+    new SQLiteDestination({
+      path: join(scratch.path, 'out.sqlite'),
+    }),
+  );
   const pipeline = new Pipeline({
     clock: globalThis,
     history: new SQLiteSyncHistory(),
@@ -1846,9 +1878,11 @@ test(
       directory,
       preferences: preferencesFixture(scratch.path),
     });
-    const destination = new SQLiteDestination({
-      path: join(scratch.path, 'out.sqlite'),
-    });
+    const destination = withCheckpointTables(
+      new SQLiteDestination({
+        path: join(scratch.path, 'out.sqlite'),
+      }),
+    );
     const pipeline = new Pipeline({
       clock,
       history: new SQLiteSyncHistory(),
@@ -2041,7 +2075,9 @@ test('a Contacts watch keeps every stream current while contactsd changes nothin
     preferences: preferencesFixture(dir.path),
   });
   const data = join(dir.path, 'out.sqlite');
-  const destination = new SQLiteDestination({ path: data });
+  const destination = withCheckpointTables(
+    new SQLiteDestination({ path: data }),
+  );
   const history = new SQLiteSyncHistory();
   const { streams } = await source.discover();
   const clock = createClock();
@@ -2226,10 +2262,11 @@ test('a Contacts pass over a large store holds one contact at a time, so it load
   // where its dependencies resolve.
   const pass = `
     const { Connection, Copy, Pipeline } = await import('@eltjs/elt');
-    const { SQLiteDestination, SQLiteSyncHistory } = await import('@eltjs/elt-sqlite');
+    const { SQLiteDestination, SQLiteSyncHistory, checkpointTables, openDestination } = await import('@eltjs/elt-sqlite');
     const { AppleContactsSource } = await import(process.env.SOURCE);
     const source = new AppleContactsSource({ directory: process.env.STORE, preferences: process.env.PREFERENCES });
     const destination = new SQLiteDestination({ path: process.env.OUT + '/data.sqlite' });
+    { using database = openDestination(destination.path); checkpointTables.apply(database, { rows: 'keep' }); }
     const { streams } = await source.discover();
     const history = new SQLiteSyncHistory();
     let arrayBuffers = 0;

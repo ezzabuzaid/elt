@@ -14,13 +14,28 @@ import { RollbackJournal, open } from '@zukhruf/sqlite-open';
 import { waitFor } from '@zukhruf/testing/async';
 
 import { Connection, Copy, Pipeline, PipelineError } from '@eltjs/elt';
-import { SQLiteDestination, SQLiteSyncHistory } from '@eltjs/elt-sqlite';
+import {
+  SQLiteDestination,
+  SQLiteSyncHistory,
+  checkpointTables,
+  openDestination,
+} from '@eltjs/elt-sqlite';
 import {
   StoreUnavailableError,
   accountsStorePath,
 } from '@eltjs/sdk-apple-accounts';
 
 import { AppleAccountsSource } from './apple-accounts-source.ts';
+
+// The destination, with the checkpoint tables in its file, as a host applies
+// them before the first load.
+function withCheckpointTables(
+  destination: SQLiteDestination,
+): SQLiteDestination {
+  using database = openDestination(destination.path);
+  checkpointTables.apply(database, { rows: 'keep' });
+  return destination;
+}
 
 type Archivable =
   | string
@@ -370,9 +385,11 @@ function rows(path: string, sql: string) {
 }
 
 async function pipeline(source: AppleAccountsSource, directory: string) {
-  const destination = new SQLiteDestination({
-    path: join(directory, 'out.sqlite'),
-  });
+  const destination = withCheckpointTables(
+    new SQLiteDestination({
+      path: join(directory, 'out.sqlite'),
+    }),
+  );
   const { streams } = await source.discover();
   const history = new SQLiteSyncHistory();
   return new Pipeline({
@@ -873,9 +890,11 @@ test('watching the Accounts store reports each commit to it', async (t) => {
   const path = join(dir.path, 'Accounts4.sqlite');
   accountsFixture(path);
   const source = new AppleAccountsSource({ path });
-  const destination = new SQLiteDestination({
-    path: join(dir.path, 'out.sqlite'),
-  });
+  const destination = withCheckpointTables(
+    new SQLiteDestination({
+      path: join(dir.path, 'out.sqlite'),
+    }),
+  );
   const abort = new AbortController();
   const watch = new Pipeline({
     clock: globalThis,
@@ -991,7 +1010,9 @@ test('an Accounts watch keeps every stream current while the Accounts store hold
   accountsFixture(store);
   const source = new AppleAccountsSource({ path: store });
   const data = join(dir.path, 'out.sqlite');
-  const destination = new SQLiteDestination({ path: data });
+  const destination = withCheckpointTables(
+    new SQLiteDestination({ path: data }),
+  );
   const history = new SQLiteSyncHistory();
   const { streams } = await source.discover();
   const clock = createClock();
@@ -1090,10 +1111,11 @@ test('an Accounts pass over a large store holds one authorization at a time, so 
   // source from this package's folder, where its dependencies resolve.
   const pass = `
     const { Connection, Copy, Pipeline } = await import('@eltjs/elt');
-    const { SQLiteDestination, SQLiteSyncHistory } = await import('@eltjs/elt-sqlite');
+    const { SQLiteDestination, SQLiteSyncHistory, checkpointTables, openDestination } = await import('@eltjs/elt-sqlite');
     const { AppleAccountsSource } = await import(process.env.SOURCE);
     const source = new AppleAccountsSource({ path: process.env.STORE });
     const destination = new SQLiteDestination({ path: process.env.OUT + '/out.sqlite' });
+    { using database = openDestination(destination.path); checkpointTables.apply(database, { rows: 'keep' }); }
     const { streams } = await source.discover();
     const history = new SQLiteSyncHistory();
     await new Pipeline({ clock: globalThis,

@@ -1,10 +1,14 @@
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 
+import postgres from 'postgres';
+
 import { Connection, Copy, Pipeline } from '@eltjs/elt';
 import {
   PostgresDestination,
   PostgresSyncHistory,
+  postgresSession,
+  warehouse,
 } from '@eltjs/elt-postgresql';
 import {
   GOOGLE_HEALTH_SCOPES,
@@ -22,6 +26,19 @@ if (!clientId || !clientSecret)
   );
 
 const warehouseUrl = 'postgres://warehouse:warehouse@127.0.0.1:55432/warehouse';
+
+// The app owns its warehouse, and its rows can be loaded again: it applies
+// the declaration of elt-postgresql at start, and a stale table is made
+// again, empty.
+{
+  // postgres.js has no Symbol.asyncDispose, so the stack ends the client.
+  await using stack = new AsyncDisposableStack();
+  const sql = stack.adopt(
+    postgres(warehouseUrl, { max: 1, onnotice: () => {} }),
+    (client) => client.end(),
+  );
+  await warehouse.apply(postgresSession(sql), { rows: 'replace' });
+}
 const directory = join(
   process.env.XDG_CONFIG_HOME ?? join(homedir(), '.config'),
   'elt',

@@ -32,6 +32,8 @@ import {
   PostgresDestination,
   PostgresSyncHistory,
   type PostgresTable,
+  warehouse as declaration,
+  postgresSession,
 } from '@eltjs/elt-postgresql';
 import {
   SqlServerDatabase,
@@ -47,7 +49,19 @@ const sqlServer = new SqlServer({
   environment: process.env,
   image: SQL_SERVER_FULL_IMAGE,
 });
-const postgresServer = new Postgres({ environment: process.env });
+// Each database is a clone of a template where the warehouse declaration of
+// elt-postgresql is applied, as a host applies it before a pass.
+const postgresServer = new Postgres({ environment: process.env }).template({
+  key: declaration.statements.join(';\n'),
+  build: async ({ connectionString }) => {
+    const sql = postgres(connectionString, { max: 1, onnotice: () => {} });
+    try {
+      await declaration.apply(postgresSession(sql), { rows: 'replace' });
+    } finally {
+      await sql.end();
+    }
+  },
+});
 
 // A real db_datareader identity, with the additional grants this test needs.
 // The database belongs to Zukhruf; this scope owns only the server login.

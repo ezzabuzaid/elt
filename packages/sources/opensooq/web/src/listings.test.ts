@@ -8,11 +8,26 @@ import { HttpServer } from '@zukhruf/net/http';
 import { Sqlite } from '@zukhruf/testing/sqlite';
 
 import { Connection, Copy, Pipeline, PipelineError } from '@eltjs/elt';
-import { SQLiteDestination, SQLiteSyncHistory } from '@eltjs/elt-sqlite';
+import {
+  SQLiteDestination,
+  SQLiteSyncHistory,
+  checkpointTables,
+  openDestination,
+} from '@eltjs/elt-sqlite';
 import { day, hour } from '@eltjs/sdk-web-crawler';
 import { WebSource } from '@eltjs/source-web-pages/web-source';
 
 import { listings } from './listings.ts';
+
+// The destination, with the checkpoint tables in its file, as a host applies
+// them before the first load.
+function withCheckpointTables(
+  destination: SQLiteDestination,
+): SQLiteDestination {
+  using database = openDestination(destination.path);
+  checkpointTables.apply(database, { rows: 'keep' });
+  return destination;
+}
 
 // Trimmed copies of the listing objects live listing pages embedded on 2026-10-26, one per schema.org shape OpenSooq uses.
 function offer(price: string) {
@@ -210,7 +225,7 @@ async function category(pages: Record<string, () => object[]>) {
 }
 
 async function pipeline(source: WebSource, path: string) {
-  const destination = new SQLiteDestination({ path });
+  const destination = withCheckpointTables(new SQLiteDestination({ path }));
   const history = new SQLiteSyncHistory();
   return new Pipeline({
     clock: globalThis,

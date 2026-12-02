@@ -26,7 +26,12 @@ import {
   PipelineError,
   type Target,
 } from '@eltjs/elt';
-import { SQLiteDestination, SQLiteSyncHistory } from '@eltjs/elt-sqlite';
+import {
+  SQLiteDestination,
+  SQLiteSyncHistory,
+  checkpointTables,
+  openDestination,
+} from '@eltjs/elt-sqlite';
 import {
   DiaArchiveFormatError,
   StoreUnavailableError,
@@ -35,6 +40,16 @@ import {
 import type { ImportScope } from '@eltjs/source-apple-macos/import-scope';
 
 import { DiaDesktopSource } from './dia-desktop-source.ts';
+
+// The destination, with the checkpoint tables in its file, as a host applies
+// them before the first load.
+function withCheckpointTables(
+  destination: SQLiteDestination,
+): SQLiteDestination {
+  using database = openDestination(destination.path);
+  checkpointTables.apply(database, { rows: 'keep' });
+  return destination;
+}
 
 // Seconds since 2001-01-01 UTC, as Dia writes archiveDate.
 const october1 = 812_538_000.123456; // 2026-10-01T09:00:00.123456Z
@@ -109,9 +124,11 @@ async function pipeline(
   directory: string,
   clock: PipelineClock,
 ) {
-  const destination = new SQLiteDestination({
-    path: join(directory, 'out.sqlite'),
-  });
+  const destination = withCheckpointTables(
+    new SQLiteDestination({
+      path: join(directory, 'out.sqlite'),
+    }),
+  );
   const { streams } = await source.discover();
   return new Pipeline({
     clock,

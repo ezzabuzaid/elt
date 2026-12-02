@@ -15,10 +15,12 @@ import {
 } from '@zukhruf/retrieval';
 import {
   AllWords,
+  HnswSearch,
   PgvectorEmbeddingRetriever,
   PgvectorKeywordRetriever,
   PostgresKeywordIndex,
   PostgresPassageStore,
+  PostgresPassageVectors,
   type PostgresSession,
 } from '@zukhruf/retrieval/postgres';
 import { waitFor } from '@zukhruf/testing/async';
@@ -45,15 +47,29 @@ import {
   type Hnsw,
   PostgresDestination,
   PostgresSyncHistory,
+  warehouse as declaration,
+  postgresSession,
 } from '@eltjs/elt-postgresql';
 
 import { type ChunkingOptions, Vectorizer } from './postgresql.ts';
 import { LetterModel } from './testing/letter-model.ts';
 
 // The server of every test: the default image of the fixture has no pgvector.
+// Each database is a clone of a template where the warehouse declaration of
+// elt-postgresql is applied, as a host applies it before a pass.
 const databases = new Postgres({
   environment: process.env,
   image: 'pgvector/pgvector:pg18',
+}).template({
+  key: declaration.statements.join(';\n'),
+  build: async ({ connectionString }) => {
+    const sql = postgres(connectionString, { max: 1, onnotice: () => {} });
+    try {
+      await declaration.apply(postgresSession(sql), { rows: 'replace' });
+    } finally {
+      await sql.end();
+    }
+  },
 });
 
 type Task = {
@@ -234,9 +250,12 @@ function retrieval(
         await sql.unsafe(`EXPLAIN (COSTS OFF) ${last.text}`, last.parameters)
       ).map((row) => String(row['QUERY PLAN']));
     },
+    // The search that the HNSW index of the vectors serves, as the tests
+    // read the order of the index and its iterative scan.
     embedding: new PgvectorEmbeddingRetriever({
-      store,
-      vectors: contract.vectors,
+      search: new HnswSearch(
+        new PostgresPassageVectors({ store, table: contract.vectors }),
+      ),
       model,
     }),
     keywords: (

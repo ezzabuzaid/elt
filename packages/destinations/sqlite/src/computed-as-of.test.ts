@@ -24,6 +24,7 @@ import {
   SQLiteDestination,
   SQLiteSyncHistory,
 } from './index.ts';
+import { withCheckpointTables } from './testing/checkpoint-tables.ts';
 import { storedRows } from './testing/stored-rows.ts';
 
 type Note = { readonly id: string; readonly text: string };
@@ -118,9 +119,11 @@ function shouted(
       },
     },
   });
-  const destination = new SQLiteDestination({
-    path: join(directory, 'data.sqlite'),
-  });
+  const destination = withCheckpointTables(
+    new SQLiteDestination({
+      path: join(directory, 'data.sqlite'),
+    }),
+  );
   const target = destination.table('notes');
   const pipeline = new Pipeline({
     clock,
@@ -338,7 +341,7 @@ test('a refresh that a killed process left open hides every later position, unti
   // the second, after the first one's commit.
   const killedRun = `
     import { Connection, Copy, IterableSource, Pipeline, Rule } from '@eltjs/elt';
-    import { ComputedDataset, SQLiteDestination, SQLiteSyncHistory } from ${JSON.stringify(pathToFileURL(join(import.meta.dirname, 'index.ts')).href)};
+    import { ComputedDataset, SQLiteDestination, SQLiteSyncHistory, checkpointTables, openDestination } from ${JSON.stringify(pathToFileURL(join(import.meta.dirname, 'index.ts')).href)};
     class Shout extends Rule {
       key = { name: 'id', description: 'Note id.' };
       output = { loud: { description: 'The text in capitals.', type: 'text' } };
@@ -353,6 +356,7 @@ test('a refresh that a killed process left open hides every later position, unti
     }
     const source = new IterableSource({ identity: 'notes', streams: { notes: { description: 'Two notes.', jsonSchema: { type: 'object', description: 'A note.', properties: { id: { type: 'string', description: 'Note id.' }, text: { type: 'string', description: 'Note text.' } }, required: ['id', 'text'] }, primaryKey: ['id'], snapshot: () => [{ id: 'a', text: 'one' }, { id: 'b', text: 'two' }] } } });
     const destination = new SQLiteDestination({ path: process.env.DATABASE });
+    { using database = openDestination(destination.path); checkpointTables.apply(database, { rows: 'keep' }); }
     const target = destination.table('notes');
     await new Pipeline({ clock: globalThis, history: new SQLiteSyncHistory(),
       connections: [new Connection({ name: 'notes', source, destination, steps: [new Copy(source.streams.notes, target)] })],

@@ -47,6 +47,7 @@ import {
   SQLiteSyncHistory,
   View,
 } from './index.ts';
+import { withCheckpointTables } from './testing/checkpoint-tables.ts';
 
 // The version of an upstream, which the test moves to make a change.
 class Version extends Gauge<number> {
@@ -157,9 +158,11 @@ async function filesImport(directory: string) {
   const { mkdir } = await import('node:fs/promises');
   await mkdir(store);
   const host = new FilesHost();
-  const destination = new SQLiteDestination({
-    path: join(directory, 'data.sqlite'),
-  });
+  const destination = withCheckpointTables(
+    new SQLiteDestination({
+      path: join(directory, 'data.sqlite'),
+    }),
+  );
   const target = destination.table('files');
   let parser = new TextParser('text-v1');
   const pipeline = new Pipeline({
@@ -268,9 +271,11 @@ test('a computed dataset reads a view declared before it: the text of each file 
   await writeFile(join(store, 'b.txt'), 'receipt');
   await writeFile(join(store, 'scan.pdf'), 'not text');
   const host = new FilesHost();
-  const destination = new SQLiteDestination({
-    path: join(scratch.path, 'data.sqlite'),
-  });
+  const destination = withCheckpointTables(
+    new SQLiteDestination({
+      path: join(scratch.path, 'data.sqlite'),
+    }),
+  );
   const target = destination.table('files');
   const named = new View({
     into: destination,
@@ -863,9 +868,11 @@ async function copyingImport(directory: string, parser: TextParser) {
   await mkdir(copies);
   const storage = new CopyingFiles(held, copies);
   const host = new FilesHost();
-  const destination = new SQLiteDestination({
-    path: join(directory, 'data.sqlite'),
-  });
+  const destination = withCheckpointTables(
+    new SQLiteDestination({
+      path: join(directory, 'data.sqlite'),
+    }),
+  );
   const target = destination.table('files');
   const pipeline = new Pipeline({
     clock: globalThis,
@@ -1329,9 +1336,11 @@ class Model extends Rule<string, typeof answered> {
 // computed dataset answers, which model makes from each file a row names.
 function modelImport(directory: string, model: Rule<string, RuleColumns>) {
   const host = new FilesHost();
-  const destination = new SQLiteDestination({
-    path: join(directory, 'data.sqlite'),
-  });
+  const destination = withCheckpointTables(
+    new SQLiteDestination({
+      path: join(directory, 'data.sqlite'),
+    }),
+  );
   const target = destination.table('files');
   const pipeline = new Pipeline({
     clock: globalThis,

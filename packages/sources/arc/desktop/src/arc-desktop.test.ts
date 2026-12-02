@@ -23,11 +23,26 @@ import {
   type PipelineClock,
   PipelineError,
 } from '@eltjs/elt';
-import { SQLiteDestination, SQLiteSyncHistory } from '@eltjs/elt-sqlite';
+import {
+  SQLiteDestination,
+  SQLiteSyncHistory,
+  checkpointTables,
+  openDestination,
+} from '@eltjs/elt-sqlite';
 import { ArcSidebar, StoreUnavailableError } from '@eltjs/sdk-arc-desktop';
 import type { ImportScope } from '@eltjs/source-apple-macos/import-scope';
 
 import { ArcDesktopSource } from './arc-desktop-source.ts';
+
+// The destination, with the checkpoint tables in its file, as a host applies
+// them before the first load.
+function withCheckpointTables(
+  destination: SQLiteDestination,
+): SQLiteDestination {
+  using database = openDestination(destination.path);
+  checkpointTables.apply(database, { rows: 'keep' });
+  return destination;
+}
 
 type Item = {
   id: string;
@@ -272,7 +287,9 @@ async function arcImport(
 ) {
   const source = new ArcDesktopSource({ home, scope });
   const out = join(directory, 'out.sqlite');
-  const destination = new SQLiteDestination({ path: out });
+  const destination = withCheckpointTables(
+    new SQLiteDestination({ path: out }),
+  );
   const { streams } = await source.discover();
   const pipeline = new Pipeline({
     clock,

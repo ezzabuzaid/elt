@@ -43,6 +43,8 @@ import {
   SQLiteDestination,
   SQLiteSyncHistory,
   type SQLiteTable,
+  checkpointTables,
+  openDestination,
 } from '@eltjs/elt-sqlite';
 import { GaxiosError, type GoogleRequester } from '@eltjs/google-auth';
 import {
@@ -69,6 +71,16 @@ import {
 } from './apple-calendar-source.ts';
 import { googleCalendarAttachments } from './google-calendar-attachments.ts';
 import { storedRows } from './testing/stored-rows.ts';
+
+// The destination, with the checkpoint tables in its file, as a host applies
+// them before the first load.
+function withCheckpointTables(
+  destination: SQLiteDestination,
+): SQLiteDestination {
+  using database = openDestination(destination.path);
+  checkpointTables.apply(database, { rows: 'keep' });
+  return destination;
+}
 
 // Reads catalog from no checkpoint: each extract of each stream starts from
 // no state, with the map states of a claim that no run commits.
@@ -146,7 +158,7 @@ const snake = (name: string) =>
 async function appleImport(source: Source, directory: string) {
   mkdirSync(directory, { recursive: true });
   const path = join(directory, 'data.sqlite');
-  const destination = new SQLiteDestination({ path });
+  const destination = withCheckpointTables(new SQLiteDestination({ path }));
   const files = new LocalFiles({ directory: join(directory, 'files') });
   const { streams } = await source.discover();
   const connection = new Connection({
@@ -715,9 +727,11 @@ test(
     assert.ok(itemId);
     const source = liveSource(calendar);
     await using scratch = await new TemporaryFiles().directory('elt-calendar-');
-    const sqlite = new SQLiteDestination({
-      path: join(scratch.path, 'calendar.sqlite'),
-    });
+    const sqlite = withCheckpointTables(
+      new SQLiteDestination({
+        path: join(scratch.path, 'calendar.sqlite'),
+      }),
+    );
     const streams = [
       source.accounts,
       source.calendars,
@@ -1061,9 +1075,11 @@ test('Calendar validates its request range and preflights without the EventKit h
     source.identity,
   );
   await using scratch = await new TemporaryFiles().directory('elt-calendar-');
-  const sqlite = new SQLiteDestination({
-    path: join(scratch.path, 'calendar.sqlite'),
-  });
+  const sqlite = withCheckpointTables(
+    new SQLiteDestination({
+      path: join(scratch.path, 'calendar.sqlite'),
+    }),
+  );
   const snapshotCopy = {
     syncMode: 'incremental',
     destinationSyncMode: 'append_dedup',
@@ -1136,9 +1152,11 @@ test('Calendar rejects malformed records and preserves prior rows on native fail
   const answer = (read: HelperRead) => stub.answer(eventsRead(january), read);
   answer({ documents: [occurrence()] });
   await using scratch = await new TemporaryFiles().directory('elt-calendar-');
-  const sqlite = new SQLiteDestination({
-    path: join(scratch.path, 'calendar.sqlite'),
-  });
+  const sqlite = withCheckpointTables(
+    new SQLiteDestination({
+      path: join(scratch.path, 'calendar.sqlite'),
+    }),
+  );
   const history = new SQLiteSyncHistory();
   const run = () =>
     new Pipeline({
@@ -1240,9 +1258,11 @@ test(
     assert.ok(standup && review);
     const source = liveSource(calendar);
     await using scratch = await new TemporaryFiles().directory('elt-cal-');
-    const sqlite = new SQLiteDestination({
-      path: join(scratch.path, 'calendar.sqlite'),
-    });
+    const sqlite = withCheckpointTables(
+      new SQLiteDestination({
+        path: join(scratch.path, 'calendar.sqlite'),
+      }),
+    );
     const pipeline = new Pipeline({
       clock: globalThis,
       history: new SQLiteSyncHistory(),
@@ -1309,9 +1329,11 @@ test('Calendar snapshot incremental reconciles attendees who join and leave, whi
     documents: [event('e1', 'Standup', ['Ann', 'Bo']), event('e2', 'Review')],
   });
   await using scratch = await new TemporaryFiles().directory('elt-cal-');
-  const sqlite = new SQLiteDestination({
-    path: join(scratch.path, 'calendar.sqlite'),
-  });
+  const sqlite = withCheckpointTables(
+    new SQLiteDestination({
+      path: join(scratch.path, 'calendar.sqlite'),
+    }),
+  );
   const pipeline = new Pipeline({
     clock: globalThis,
     history: new SQLiteSyncHistory(),
@@ -1382,9 +1404,11 @@ test(
     assert.ok(spanning && late);
     const source = liveSource(calendar, window);
     await using scratch = await new TemporaryFiles().directory('elt-cal-');
-    const sqlite = new SQLiteDestination({
-      path: join(scratch.path, 'calendar.sqlite'),
-    });
+    const sqlite = withCheckpointTables(
+      new SQLiteDestination({
+        path: join(scratch.path, 'calendar.sqlite'),
+      }),
+    );
     const copy = new Copy(source.events, sqlite.table('events'), {
       id: 'events',
       syncMode: 'incremental',
@@ -1557,9 +1581,11 @@ test(
     assert.ok(weekly);
     const source = liveSource(calendar);
     await using scratch = await new TemporaryFiles().directory('elt-cal-');
-    const sqlite = new SQLiteDestination({
-      path: join(scratch.path, 'calendar.sqlite'),
-    });
+    const sqlite = withCheckpointTables(
+      new SQLiteDestination({
+        path: join(scratch.path, 'calendar.sqlite'),
+      }),
+    );
     const copy = new Copy(source.events, sqlite.table('events'), {
       id: 'events',
       syncMode: 'incremental',
@@ -1944,9 +1970,11 @@ test('an unchanged Calendar item writes nothing when the export lists its except
     { documents: [icsItem('series', exported(true), true)] },
   );
   await using scratch = await new TemporaryFiles().directory('elt-ics-');
-  const sqlite = new SQLiteDestination({
-    path: join(scratch.path, 'ics.sqlite'),
-  });
+  const sqlite = withCheckpointTables(
+    new SQLiteDestination({
+      path: join(scratch.path, 'ics.sqlite'),
+    }),
+  );
   const streams = [
     source.icsComponents,
     source.icsProperties,
@@ -2024,9 +2052,11 @@ test(
     await calendar.skip(series, '2025-01-15T06:00:00.000Z');
     const source = liveSource(calendar);
     await using scratch = await new TemporaryFiles().directory('elt-ics-');
-    const sqlite = new SQLiteDestination({
-      path: join(scratch.path, 'ics.sqlite'),
-    });
+    const sqlite = withCheckpointTables(
+      new SQLiteDestination({
+        path: join(scratch.path, 'ics.sqlite'),
+      }),
+    );
     const streams = [
       source.icsComponents,
       source.icsProperties,
@@ -2096,9 +2126,11 @@ test('Calendar ICS streams keep attachments and vendor properties, which a test 
     documents: [icsItem('meeting', meetingICS)],
   });
   await using scratch = await new TemporaryFiles().directory('elt-ics-');
-  const sqlite = new SQLiteDestination({
-    path: join(scratch.path, 'ics.sqlite'),
-  });
+  const sqlite = withCheckpointTables(
+    new SQLiteDestination({
+      path: join(scratch.path, 'ics.sqlite'),
+    }),
+  );
   const streams = [
     source.icsComponents,
     source.icsProperties,
@@ -2201,7 +2233,7 @@ test('a Calendar pass over a large ICS export holds one record of a stream at a 
   // folder, where its dependencies resolve.
   const pass = `
     const { Connection, Copy, Pipeline } = await import('@eltjs/elt');
-    const { SQLiteDestination, SQLiteSyncHistory } = await import('@eltjs/elt-sqlite');
+    const { SQLiteDestination, SQLiteSyncHistory, checkpointTables, openDestination } = await import('@eltjs/elt-sqlite');
     const { CalendarStore } = await import('@eltjs/sdk-apple-eventkit');
     const { AppleCalendarSource } = await import(process.env.SOURCE);
     const source = new AppleCalendarSource({
@@ -2212,6 +2244,7 @@ test('a Calendar pass over a large ICS export holds one record of a stream at a 
       endAt: '2025-02-01T00:00:00.000Z',
     });
     const destination = new SQLiteDestination({ path: process.env.OUT + '/data.sqlite' });
+    { using database = openDestination(destination.path); checkpointTables.apply(database, { rows: 'keep' }); }
     const history = new SQLiteSyncHistory();
     await new Pipeline({ clock: globalThis,
       history,
@@ -2303,9 +2336,11 @@ test('Calendar ICS snapshots delete a removed property with its parameters', asy
     documents: [icsItem('meeting', meetingICS)],
   });
   await using scratch = await new TemporaryFiles().directory('elt-ics-');
-  const sqlite = new SQLiteDestination({
-    path: join(scratch.path, 'ics.sqlite'),
-  });
+  const sqlite = withCheckpointTables(
+    new SQLiteDestination({
+      path: join(scratch.path, 'ics.sqlite'),
+    }),
+  );
   const pipeline = new Pipeline({
     clock: globalThis,
     history: new SQLiteSyncHistory(),
@@ -2380,9 +2415,11 @@ test('Calendar attachment files come from the fetcher, inline data, or stay null
     documents: [icsItem('files', attachmentsICS)],
   });
   await using scratch = await new TemporaryFiles().directory('elt-att-');
-  const sqlite = new SQLiteDestination({
-    path: join(scratch.path, 'a.sqlite'),
-  });
+  const sqlite = withCheckpointTables(
+    new SQLiteDestination({
+      path: join(scratch.path, 'a.sqlite'),
+    }),
+  );
   const files = new LocalFiles({ directory: join(scratch.path, 'files') });
   const copy = new Copy(
     source.icsAttachments,
@@ -2470,9 +2507,11 @@ test('A Calendar attachment whose extension alone passes the 255-byte file name 
     ],
   });
   await using scratch = await new TemporaryFiles().directory('elt-att-');
-  const sqlite = new SQLiteDestination({
-    path: join(scratch.path, 'a.sqlite'),
-  });
+  const sqlite = withCheckpointTables(
+    new SQLiteDestination({
+      path: join(scratch.path, 'a.sqlite'),
+    }),
+  );
   const files = new LocalFiles({ directory: join(scratch.path, 'files') });
 
   await new Pipeline({
@@ -2530,9 +2569,11 @@ test('Calendar attachment files need a fetcher, but attachment metadata does not
     documents: [icsItem('files', attachmentsICS)],
   });
   await using scratch = await new TemporaryFiles().directory('elt-att-');
-  const sqlite = new SQLiteDestination({
-    path: join(scratch.path, 'a.sqlite'),
-  });
+  const sqlite = withCheckpointTables(
+    new SQLiteDestination({
+      path: join(scratch.path, 'a.sqlite'),
+    }),
+  );
   const history = new SQLiteSyncHistory();
   const run = (copy: Copy<SQLiteTable>) =>
     new Pipeline({
@@ -2583,9 +2624,11 @@ test('Calendar incremental attachment copies fetch only new attachments and dele
     documents: [icsItem('files', attachmentsICS)],
   });
   await using scratch = await new TemporaryFiles().directory('elt-att-');
-  const sqlite = new SQLiteDestination({
-    path: join(scratch.path, 'a.sqlite'),
-  });
+  const sqlite = withCheckpointTables(
+    new SQLiteDestination({
+      path: join(scratch.path, 'a.sqlite'),
+    }),
+  );
   const files = new LocalFiles({ directory: join(scratch.path, 'files') });
   const copy = new Copy(
     source.icsAttachments,
@@ -2716,9 +2759,11 @@ async function googleAttachmentFiles(
     ...january,
     attachments: googleCalendarAttachments(requester),
   });
-  const destination = new SQLiteDestination({
-    path: join(directory, 'calendar.sqlite'),
-  });
+  const destination = withCheckpointTables(
+    new SQLiteDestination({
+      path: join(directory, 'calendar.sqlite'),
+    }),
+  );
   const files = new LocalFiles({ directory: join(directory, 'files') });
   await new Pipeline({
     clock: globalThis,
@@ -3184,9 +3229,11 @@ test(
     await symlink(helper, own);
     const store = new CalendarStore(own, { env: process.env });
     const source = new AppleCalendarSource({ store, ...january });
-    const destination = new SQLiteDestination({
-      path: join(dir.path, 'out.sqlite'),
-    });
+    const destination = withCheckpointTables(
+      new SQLiteDestination({
+        path: join(dir.path, 'out.sqlite'),
+      }),
+    );
     const copy = new Copy(source.events, destination.table('events'));
     const watch = (signal: AbortSignal) =>
       new Pipeline({
@@ -3275,7 +3322,9 @@ test(
       ...january,
     });
     const data = join(dir.path, 'out.sqlite');
-    const destination = new SQLiteDestination({ path: data });
+    const destination = withCheckpointTables(
+      new SQLiteDestination({ path: data }),
+    );
     const watching = new Pipeline({
       clock: globalThis,
       history: new SQLiteSyncHistory(),
@@ -3325,9 +3374,11 @@ test(
       startAt: new Date(now - 7 * day).toISOString(),
       endAt: new Date(now + 7 * day).toISOString(),
     });
-    const sqlite = new SQLiteDestination({
-      path: join(scratch.path, 'calendar.sqlite'),
-    });
+    const sqlite = withCheckpointTables(
+      new SQLiteDestination({
+        path: join(scratch.path, 'calendar.sqlite'),
+      }),
+    );
     const streams = (await source.discover()).streams;
 
     const outcomes = await new Pipeline({
@@ -3430,7 +3481,9 @@ test(
     await using dir = await new TemporaryFiles().directory('calendar-current-');
     const source = liveSource(calendar);
     const data = join(dir.path, 'out.sqlite');
-    const destination = new SQLiteDestination({ path: data });
+    const destination = withCheckpointTables(
+      new SQLiteDestination({ path: data }),
+    );
     const history = new SQLiteSyncHistory();
     const { streams } = await source.discover();
     const watching = new Pipeline({

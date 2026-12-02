@@ -19,7 +19,12 @@ import {
   type SourceMessage,
   Stream,
 } from '@eltjs/elt';
-import { SQLiteDestination, SQLiteSyncHistory } from '@eltjs/elt-sqlite';
+import {
+  SQLiteDestination,
+  SQLiteSyncHistory,
+  checkpointTables,
+  openDestination,
+} from '@eltjs/elt-sqlite';
 
 import {
   type Condition,
@@ -28,6 +33,16 @@ import {
   type Rule,
   type Warehouse,
 } from './index.ts';
+
+// The destination, with the checkpoint tables in its file, as a host applies
+// them before the first load.
+function withCheckpointTables(
+  destination: SQLiteDestination,
+): SQLiteDestination {
+  using database = openDestination(destination.path);
+  checkpointTables.apply(database, { rows: 'keep' });
+  return destination;
+}
 
 // The upstream of a test source, which the test fills before it reads.
 class Filled extends Gauge<number> {
@@ -115,10 +130,12 @@ const checkpoint = (read: number) => ({
 // A SQLite file of tasks, a pass that loads the steps a test scripts into it,
 // and an eca over it, as a host wires them.
 function warehouse(directory: string, retention?: Temporal.Duration) {
-  const destination = new SQLiteDestination({
-    path: join(directory, 'data.sqlite'),
-    ...(retention === undefined ? {} : { retention }),
-  });
+  const destination = withCheckpointTables(
+    new SQLiteDestination({
+      path: join(directory, 'data.sqlite'),
+      ...(retention === undefined ? {} : { retention }),
+    }),
+  );
   const copy = new Copy(tasks, destination.table('tasks'), {
     id: 'tasks',
     syncMode: 'incremental',

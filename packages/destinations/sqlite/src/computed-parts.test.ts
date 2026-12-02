@@ -22,6 +22,7 @@ import {
   SQLiteDestination,
   SQLiteSyncHistory,
 } from './index.ts';
+import { withCheckpointTables } from './testing/checkpoint-tables.ts';
 
 type Note = { readonly id: string; readonly text: string };
 
@@ -123,9 +124,11 @@ class Pieces extends TableRule<Note, RuleColumns, RuleColumns> {
 
 function pieces(directory: string, rule = new Pieces()) {
   const { host, source } = notesSource();
-  const destination = new SQLiteDestination({
-    path: join(directory, 'data.sqlite'),
-  });
+  const destination = withCheckpointTables(
+    new SQLiteDestination({
+      path: join(directory, 'data.sqlite'),
+    }),
+  );
   const target = destination.table('notes');
   const pipeline = new Pipeline({
     clock: globalThis,
@@ -595,9 +598,11 @@ void test.each(['pieces_parts', 'RAW_PIECES_PARTS'], (name) =>
   test(`a computed dataset with a table rule refuses a pipeline whose copy makes ${name}`, async () => {
     await using scratch = await new TemporaryFiles().directory('elt-parts-');
     const { source } = notesSource();
-    const destination = new SQLiteDestination({
-      path: join(scratch.path, 'data.sqlite'),
-    });
+    const destination = withCheckpointTables(
+      new SQLiteDestination({
+        path: join(scratch.path, 'data.sqlite'),
+      }),
+    );
     const target = destination.table(name);
     const pipeline = new Pipeline({
       clock: globalThis,

@@ -23,10 +23,17 @@ import {
   PostgresDestination,
   PostgresSyncHistory,
   type PostgresTable,
+  postgresSession,
   readPassStatus,
+  warehouse,
 } from './index.ts';
+import { warehouseDatabases } from './testing/warehouse-databases.ts';
 
-const databases = new Postgres({ environment: process.env });
+// The test server: databases of it where the host applied the warehouse
+// declaration, and empty ones of it for a test whose host applies none or
+// applies with a role of its own.
+const server = new Postgres({ environment: process.env });
+const databases = warehouseDatabases(server);
 
 class Filled extends Gauge<number> {
   protected async read(): Promise<number> {
@@ -356,7 +363,7 @@ test('a load whose role may not make the schemas of the destination records the 
 });
 
 test('a load whose role may not use the tables of its checkpoints, as after another role took them over, fails its copy with the failure type config', async () => {
-  await using database = await databases.database();
+  await using database = await server.database();
   await using clients = new AsyncDisposableStack();
   const url = database.connectionString;
   const sql = client(url, clients);
@@ -387,7 +394,7 @@ test('a load whose role may not use the tables of its checkpoints, as after anot
   const pipeline = () =>
     new Pipeline({
       clock: globalThis,
-      // The role makes the history too, so it owns every table it loads.
+      // The role applied the warehouse, so it owns every table it loads.
       history: new PostgresSyncHistory({ url: loader.href }),
       connections: [
         new Connection({
@@ -404,7 +411,11 @@ test('a load whose role may not use the tables of its checkpoints, as after anot
         }),
       ],
     });
-  // The role's first load makes the destination and its checkpoints.
+  // The host applies the warehouse with the role, which then owns the
+  // checkpoints, and the role's first load succeeds.
+  await warehouse.apply(postgresSession(client(loader.href, clients)), {
+    rows: 'replace',
+  });
   await pipeline().run();
   await sql.unsafe(
     'ALTER TABLE _warehouse.zukhruf_checkpoints OWNER TO CURRENT_USER',
@@ -453,6 +464,16 @@ test('a load that the server refuses for its login, a wrong password, a role tha
       await failureTypeOf(url, missingDatabase.href),
     ],
     ['config', 'config', 'config'],
+  );
+});
+
+test('a load into a database where the host applied no warehouse declaration records the pass with the failure type config, since only a person can apply it', async () => {
+  await using database = await databases.database();
+  await using unapplied = await server.database();
+
+  assert.equal(
+    await failureTypeOf(database.connectionString, unapplied.connectionString),
+    'config',
   );
 });
 

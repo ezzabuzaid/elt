@@ -65,6 +65,7 @@ import {
   type SQLiteTable,
   isReserved,
 } from './index.ts';
+import { withCheckpointTables } from './testing/checkpoint-tables.ts';
 import { storedRows } from './testing/stored-rows.ts';
 
 // The position of a claim that no run commits.
@@ -181,9 +182,11 @@ test('the public ELT API copies source records into SQLite', async () => {
 
   await using scratch = await new TemporaryFiles().directory('elt-test-');
   const source = new TestSource();
-  const destination = new SQLiteDestination({
-    path: join(scratch.path, 'records.sqlite'),
-  });
+  const destination = withCheckpointTables(
+    new SQLiteDestination({
+      path: join(scratch.path, 'records.sqlite'),
+    }),
+  );
   const copy = new Copy(source.records, destination.table('records'));
   const results = await new Pipeline({
     clock: globalThis,
@@ -242,9 +245,11 @@ test('the macOS sqlite3 shell reads the catalog of a loaded file: every describe
 
   await using scratch = await new TemporaryFiles().directory('elt-test-');
   const source = new DescribedSource();
-  const destination = new SQLiteDestination({
-    path: join(scratch.path, 'records.sqlite'),
-  });
+  const destination = withCheckpointTables(
+    new SQLiteDestination({
+      path: join(scratch.path, 'records.sqlite'),
+    }),
+  );
   const history = new SQLiteSyncHistory();
   await new Pipeline({
     clock: globalThis,
@@ -349,9 +354,11 @@ test('every name is sanitized as Airbyte does, around the names SQLite takes as 
       supportedSyncModes: ['full_refresh'],
     });
   await using scratch = await new TemporaryFiles().directory('elt-names-');
-  const destination = new SQLiteDestination({
-    path: join(scratch.path, 'out.sqlite'),
-  });
+  const destination = withCheckpointTables(
+    new SQLiteDestination({
+      path: join(scratch.path, 'out.sqlite'),
+    }),
+  );
   const history = new SQLiteSyncHistory();
   const spaced = pair('spaced');
   const underscored = pair('underscored');
@@ -538,9 +545,11 @@ test('array fields load as JSON arrays that SQLite checks and reads element by e
 
   await using scratch = await new TemporaryFiles().directory('elt-lists-');
   const source = new ListSource();
-  const destination = new SQLiteDestination({
-    path: join(scratch.path, 'lists.sqlite'),
-  });
+  const destination = withCheckpointTables(
+    new SQLiteDestination({
+      path: join(scratch.path, 'lists.sqlite'),
+    }),
+  );
   const copy = new Copy(source.lists, destination.table('lists'));
 
   const results = await new Pipeline({
@@ -653,9 +662,11 @@ test('an array element of the wrong type fails its copy for each item type a str
 
   await using scratch = await new TemporaryFiles().directory('elt-lists-');
   const source = new ListSource();
-  const destination = new SQLiteDestination({
-    path: join(scratch.path, 'lists.sqlite'),
-  });
+  const destination = withCheckpointTables(
+    new SQLiteDestination({
+      path: join(scratch.path, 'lists.sqlite'),
+    }),
+  );
 
   for (const stream of streams)
     await assert.rejects(
@@ -740,9 +751,11 @@ test('an array of objects loads as a JSON array of objects, which SQLite reads f
 
   await using scratch = await new TemporaryFiles().directory('elt-pages-');
   const source = new PageSource();
-  const destination = new SQLiteDestination({
-    path: join(scratch.path, 'pages.sqlite'),
-  });
+  const destination = withCheckpointTables(
+    new SQLiteDestination({
+      path: join(scratch.path, 'pages.sqlite'),
+    }),
+  );
   const copy = new Copy(source.pages, destination.table('pages'));
 
   const results = await new Pipeline({
@@ -835,9 +848,11 @@ test('an array item whose field is not a scalar fails its copy', async () => {
 
   await using scratch = await new TemporaryFiles().directory('elt-pages-');
   const source = new PageSource();
-  const destination = new SQLiteDestination({
-    path: join(scratch.path, 'pages.sqlite'),
-  });
+  const destination = withCheckpointTables(
+    new SQLiteDestination({
+      path: join(scratch.path, 'pages.sqlite'),
+    }),
+  );
 
   await assert.rejects(
     new Pipeline({
@@ -996,9 +1011,11 @@ test('watch loads and checkpoints before yielding, coalesces edits during a load
 
   await using scratch = await new TemporaryFiles().directory('elt-watch-');
   const source = new WatchingSource();
-  const destination = new SQLiteDestination({
-    path: join(scratch.path, 'data.sqlite'),
-  });
+  const destination = withCheckpointTables(
+    new SQLiteDestination({
+      path: join(scratch.path, 'data.sqlite'),
+    }),
+  );
   const copy = new Copy(source.records, destination.table('records'), {
     id: 'records',
     syncMode: 'incremental',
@@ -1232,9 +1249,11 @@ test('a cursor inside the primary key is rejected unless the policy replaces', a
 
   await using scratch = await new TemporaryFiles().directory('elt-policy-');
   const source = new MetricsSource();
-  const destination = new SQLiteDestination({
-    path: join(scratch.path, 'data.sqlite'),
-  });
+  const destination = withCheckpointTables(
+    new SQLiteDestination({
+      path: join(scratch.path, 'data.sqlite'),
+    }),
+  );
   const guarded = {
     id: 'metrics',
     syncMode: 'incremental',
@@ -1348,9 +1367,11 @@ test('replace loads a restated fact that cursor_newer discards', async () => {
 
   await using scratch = await new TemporaryFiles().directory('elt-restate-');
   const source = new RestatingSource();
-  const destination = new SQLiteDestination({
-    path: join(scratch.path, 'data.sqlite'),
-  });
+  const destination = withCheckpointTables(
+    new SQLiteDestination({
+      path: join(scratch.path, 'data.sqlite'),
+    }),
+  );
   const replacing = new Copy(source.metrics, destination.table('replacing'), {
     id: 'replacing',
     syncMode: 'incremental',
@@ -1461,9 +1482,11 @@ test('deletions remove keyed rows from a deduplicating SQLite table', async () =
 
   await using scratch = await new TemporaryFiles().directory('elt-delete-');
   const source = new DeletingSource();
-  const sqlite = new SQLiteDestination({
-    path: join(scratch.path, 'd.sqlite'),
-  });
+  const sqlite = withCheckpointTables(
+    new SQLiteDestination({
+      path: join(scratch.path, 'd.sqlite'),
+    }),
+  );
   const pipeline = new Pipeline({
     clock: globalThis,
     history: new SQLiteSyncHistory(),
@@ -1549,9 +1572,11 @@ test('deletion streams require keyed deduplicating copies and well-formed keys',
   }
   await using scratch = await new TemporaryFiles().directory('elt-delete-');
   const source = new DeletingSource();
-  const sqlite = new SQLiteDestination({
-    path: join(scratch.path, 'd.sqlite'),
-  });
+  const sqlite = withCheckpointTables(
+    new SQLiteDestination({
+      path: join(scratch.path, 'd.sqlite'),
+    }),
+  );
   const rejects = (
     options: Partial<ConstructorParameters<typeof Copy>[2]>,
     message: RegExp,
@@ -1692,9 +1717,11 @@ test('snapshot diffs load only changes, delete vanished keys and survive replay'
 
   await using scratch = await new TemporaryFiles().directory('elt-snap-');
   const source = new SnapshotSource();
-  const destination = new SQLiteDestination({
-    path: join(scratch.path, 'd.sqlite'),
-  });
+  const destination = withCheckpointTables(
+    new SQLiteDestination({
+      path: join(scratch.path, 'd.sqlite'),
+    }),
+  );
   const statePath = join(scratch.path, 'd.sqlite');
   const copy = new Copy(items, destination.table('items'), {
     id: 'items',
@@ -1847,9 +1874,11 @@ test('a snapshot stream that emits no deletions keeps the rows of keys its upstr
   }
 
   await using scratch = await new TemporaryFiles().directory('elt-forget-');
-  const destination = new SQLiteDestination({
-    path: join(scratch.path, 'd.sqlite'),
-  });
+  const destination = withCheckpointTables(
+    new SQLiteDestination({
+      path: join(scratch.path, 'd.sqlite'),
+    }),
+  );
   const copy = new Copy(items, destination.table('items'), {
     id: 'items',
     syncMode: 'incremental',
@@ -1955,9 +1984,11 @@ test('a grouped snapshot stream that emits no deletions keeps the rows of a grou
   }
 
   await using scratch = await new TemporaryFiles().directory('elt-forget-');
-  const destination = new SQLiteDestination({
-    path: join(scratch.path, 'd.sqlite'),
-  });
+  const destination = withCheckpointTables(
+    new SQLiteDestination({
+      path: join(scratch.path, 'd.sqlite'),
+    }),
+  );
   const copy = new Copy(items, destination.table('items'), {
     id: 'items',
     syncMode: 'incremental',
@@ -2064,9 +2095,11 @@ test('grouped snapshot diffs keep unchanged groups without reading them, and sti
 
   await using scratch = await new TemporaryFiles().directory('elt-group-');
   const source = new GroupedSource();
-  const destination = new SQLiteDestination({
-    path: join(scratch.path, 'd.sqlite'),
-  });
+  const destination = withCheckpointTables(
+    new SQLiteDestination({
+      path: join(scratch.path, 'd.sqlite'),
+    }),
+  );
   const copy = new Copy(items, destination.table('items'), {
     id: 'items',
     syncMode: 'incremental',
@@ -2258,9 +2291,11 @@ test('a snapshot pass over an unchanged scan that the host stops partway ends lo
 
   await using scratch = await new TemporaryFiles().directory('elt-stop-');
   const source = new ScanningSource();
-  const destination = new SQLiteDestination({
-    path: join(scratch.path, 'd.sqlite'),
-  });
+  const destination = withCheckpointTables(
+    new SQLiteDestination({
+      path: join(scratch.path, 'd.sqlite'),
+    }),
+  );
   const copy = new Copy(items, destination.table('items'), {
     id: 'items',
     syncMode: 'incremental',
@@ -2375,9 +2410,11 @@ test('a grouped pass whose groups are all unchanged, stopped by the host partway
 
   await using scratch = await new TemporaryFiles().directory('elt-stop-');
   const source = new FilesSource();
-  const destination = new SQLiteDestination({
-    path: join(scratch.path, 'd.sqlite'),
-  });
+  const destination = withCheckpointTables(
+    new SQLiteDestination({
+      path: join(scratch.path, 'd.sqlite'),
+    }),
+  );
   const copy = new Copy(items, destination.table('items'), {
     id: 'items',
     syncMode: 'incremental',
@@ -2494,9 +2531,11 @@ test('an expiring stream keeps the rows its upstream expired and deletes only wh
   }
 
   await using scratch = await new TemporaryFiles().directory('elt-expire-');
-  const destination = new SQLiteDestination({
-    path: join(scratch.path, 'd.sqlite'),
-  });
+  const destination = withCheckpointTables(
+    new SQLiteDestination({
+      path: join(scratch.path, 'd.sqlite'),
+    }),
+  );
   const statePath = join(scratch.path, 'd.sqlite');
   const copies = [events, grouped].map(
     (stream) =>
@@ -2739,9 +2778,11 @@ test('a read that covers part of a stream deletes the vanished rows it covers, k
   }
 
   await using scratch = await new TemporaryFiles().directory('elt-covers-');
-  const destination = new SQLiteDestination({
-    path: join(scratch.path, 'd.sqlite'),
-  });
+  const destination = withCheckpointTables(
+    new SQLiteDestination({
+      path: join(scratch.path, 'd.sqlite'),
+    }),
+  );
   const pipeline = new Pipeline({
     clock: globalThis,
     history: new SQLiteSyncHistory(),
@@ -2890,9 +2931,11 @@ test('a diff whose next read repeats only a lookback window deletes none of the 
   }
 
   await using scratch = await new TemporaryFiles().directory('elt-keeps-');
-  const destination = new SQLiteDestination({
-    path: join(scratch.path, 'd.sqlite'),
-  });
+  const destination = withCheckpointTables(
+    new SQLiteDestination({
+      path: join(scratch.path, 'd.sqlite'),
+    }),
+  );
   const pipeline = new Pipeline({
     clock: globalThis,
     history: new SQLiteSyncHistory(),
@@ -3045,9 +3088,11 @@ test('a target has one writer, even when another loads only its own partitions',
 
   {
     await using scratch = await new TemporaryFiles().directory('elt-own-');
-    const destination = new SQLiteDestination({
-      path: join(scratch.path, 'out.sqlite'),
-    });
+    const destination = withCheckpointTables(
+      new SQLiteDestination({
+        path: join(scratch.path, 'out.sqlite'),
+      }),
+    );
     await scenario(
       destination,
       new SQLiteSyncHistory(),
@@ -3101,9 +3146,11 @@ test('a writer may change its own mode, and dropping a target releases it', asyn
     }
   }
   await using scratch = await new TemporaryFiles().directory('elt-own-');
-  const destination = new SQLiteDestination({
-    path: join(scratch.path, 'out.sqlite'),
-  });
+  const destination = withCheckpointTables(
+    new SQLiteDestination({
+      path: join(scratch.path, 'out.sqlite'),
+    }),
+  );
   const first = new Records('first');
   const second = new Records('second');
   const history = new SQLiteSyncHistory();
@@ -3180,9 +3227,11 @@ test('an explicit column naming a field the stream does not declare fails before
     primaryKey: ['id'],
     supportedSyncModes: ['full_refresh'],
   });
-  const destination = new SQLiteDestination({
-    path: join(scratch.path, 'out.sqlite'),
-  });
+  const destination = withCheckpointTables(
+    new SQLiteDestination({
+      path: join(scratch.path, 'out.sqlite'),
+    }),
+  );
 
   await assert.rejects(
     new Pipeline({
@@ -3239,9 +3288,11 @@ test('explicit int64 and local timestamp columns keep what the stream spells, wi
     },
     supportedSyncModes: ['full_refresh'],
   });
-  const destination = new SQLiteDestination({
-    path: join(scratch.path, 'out.sqlite'),
-  });
+  const destination = withCheckpointTables(
+    new SQLiteDestination({
+      path: join(scratch.path, 'out.sqlite'),
+    }),
+  );
 
   await new Pipeline({
     clock: globalThis,
@@ -3413,9 +3464,11 @@ test('a partitioned stream resumes each partition from its own state', async () 
     b: [page('b', '/1')],
     c: [page('c', '/1')],
   });
-  const destination = new SQLiteDestination({
-    path: join(scratch.path, 'out.sqlite'),
-  });
+  const destination = withCheckpointTables(
+    new SQLiteDestination({
+      path: join(scratch.path, 'out.sqlite'),
+    }),
+  );
   const copy = new Copy(source.pages, destination.table('pages'), {
     id: 'pages',
     syncMode: 'incremental',
@@ -3487,9 +3540,11 @@ test('a failing partition loads nothing and keeps its checkpoint, while the othe
     b: [page('b', '/1'), page('b', '/2')],
     c: [page('c', '/1')],
   });
-  const destination = new SQLiteDestination({
-    path: join(scratch.path, 'out.sqlite'),
-  });
+  const destination = withCheckpointTables(
+    new SQLiteDestination({
+      path: join(scratch.path, 'out.sqlite'),
+    }),
+  );
   const copy = new Copy(source.pages, destination.table('pages'), {
     id: 'pages',
     syncMode: 'incremental',
@@ -3578,9 +3633,11 @@ test('a failing partition loads nothing and keeps its checkpoint, while the othe
 test('clear drops a target with its checkpoint, and a target dropped by hand reloads from no checkpoint', async () => {
   await using scratch = await new TemporaryFiles().directory('elt-part-');
   const source = new Sites(['a'], { a: [{ site: 'a', path: '/', views: 1 }] });
-  const destination = new SQLiteDestination({
-    path: join(scratch.path, 'out.sqlite'),
-  });
+  const destination = withCheckpointTables(
+    new SQLiteDestination({
+      path: join(scratch.path, 'out.sqlite'),
+    }),
+  );
   const copy = (id: string) =>
     new Copy(source.pages, destination.table('pages'), {
       id,
@@ -3648,9 +3705,11 @@ test('a full refresh whose partition fails keeps the previous table', async () =
     a: [{ site: 'a', path: '/', views: 1 }],
     b: [{ site: 'b', path: '/', views: 1 }],
   });
-  const destination = new SQLiteDestination({
-    path: join(scratch.path, 'out.sqlite'),
-  });
+  const destination = withCheckpointTables(
+    new SQLiteDestination({
+      path: join(scratch.path, 'out.sqlite'),
+    }),
+  );
   const pipeline = new Pipeline({
     clock: globalThis,
     history: new SQLiteSyncHistory(),
@@ -3761,9 +3820,11 @@ test('every table of a loaded file that no copy names is reserved: the sync hist
   const source = new ScriptedSource([files], {
     files: [record('files', 'one', 1), checkpoint('files', {})],
   });
-  const destination = new SQLiteDestination({
-    path: join(scratch.path, 'out.sqlite'),
-  });
+  const destination = withCheckpointTables(
+    new SQLiteDestination({
+      path: join(scratch.path, 'out.sqlite'),
+    }),
+  );
   const pipeline = new Pipeline({
     clock: globalThis,
     history: new SQLiteSyncHistory(),
@@ -3877,9 +3938,11 @@ test('two loads into one SQLite file commit side by side across their commits, a
   await using scratch = await new TemporaryFiles().directory(
     'elt-side-by-side-',
   );
-  const destination = new SQLiteDestination({
-    path: join(scratch.path, 'out.sqlite'),
-  });
+  const destination = withCheckpointTables(
+    new SQLiteDestination({
+      path: join(scratch.path, 'out.sqlite'),
+    }),
+  );
   const docs = new Copy(scripted('docs'), destination.table('docs'));
   const notes = new Copy(scripted('notes'), destination.table('notes'));
   // A second load on the same file stands in for another replication's run.
@@ -3937,9 +4000,11 @@ test('a commit waits for a reader in another process instead of failing', async 
   await using scratch = await new TemporaryFiles().directory(
     'elt-busy-reader-',
   );
-  const destination = new SQLiteDestination({
-    path: join(scratch.path, 'out.sqlite'),
-  });
+  const destination = withCheckpointTables(
+    new SQLiteDestination({
+      path: join(scratch.path, 'out.sqlite'),
+    }),
+  );
   const copy = new Copy(scripted('docs'), destination.table('docs'));
   await using load = await destination.load({
     clock: globalThis,
@@ -3964,9 +4029,11 @@ test('a clear waits for a reader in another process instead of failing', async (
   await using scratch = await new TemporaryFiles().directory(
     'elt-busy-reader-',
   );
-  const destination = new SQLiteDestination({
-    path: join(scratch.path, 'out.sqlite'),
-  });
+  const destination = withCheckpointTables(
+    new SQLiteDestination({
+      path: join(scratch.path, 'out.sqlite'),
+    }),
+  );
   const copy = new Copy(scripted('docs'), destination.table('docs'));
   {
     await using load = await destination.load({
@@ -4002,9 +4069,11 @@ test('file flush failure or cancellation leaves SQLite rows and checkpoints at t
     supportsFileTransfer: true,
   });
   const source = new ScriptedSource([stream], {});
-  const destination = new SQLiteDestination({
-    path: join(scratch.path, 'out.sqlite'),
-  });
+  const destination = withCheckpointTables(
+    new SQLiteDestination({
+      path: join(scratch.path, 'out.sqlite'),
+    }),
+  );
   const history = new SQLiteSyncHistory();
   const pipeline = (storage: LocalFiles) =>
     new Pipeline({
@@ -4148,9 +4217,11 @@ test('stored file references follow committed SQLite rows and the rows of their 
     supportsFileTransfer: true,
   });
   const source = new ScriptedSource([stream], {});
-  const destination = new SQLiteDestination({
-    path: join(scratch.path, 'out.sqlite'),
-  });
+  const destination = withCheckpointTables(
+    new SQLiteDestination({
+      path: join(scratch.path, 'out.sqlite'),
+    }),
+  );
   const statePath = join(scratch.path, 'out.sqlite');
   assert.throws(
     () =>
@@ -4276,9 +4347,11 @@ test('a file whose own name ends in an extension too long to keep is stored unde
   const source = new ScriptedSource([stream], {
     docs: [{ ...record('docs', 'a', 1), file: path }],
   });
-  const destination = new SQLiteDestination({
-    path: join(scratch.path, 'out.sqlite'),
-  });
+  const destination = withCheckpointTables(
+    new SQLiteDestination({
+      path: join(scratch.path, 'out.sqlite'),
+    }),
+  );
 
   await new Pipeline({
     clock: globalThis,
@@ -4336,9 +4409,11 @@ test('a stored file field that accepts only what a parser accepts stores no othe
       { ...record('docs', 'photo', 1), file: photo },
     ],
   });
-  const destination = new SQLiteDestination({
-    path: join(scratch.path, 'out.sqlite'),
-  });
+  const destination = withCheckpointTables(
+    new SQLiteDestination({
+      path: join(scratch.path, 'out.sqlite'),
+    }),
+  );
 
   await new Pipeline({
     clock: globalThis,
@@ -4415,9 +4490,11 @@ test('stored files recover cleanup failures at the next run and isolate copies s
     supportsFileTransfer: true,
   });
   const source = new ScriptedSource([stream], {});
-  const destination = new SQLiteDestination({
-    path: join(scratch.path, 'out.sqlite'),
-  });
+  const destination = withCheckpointTables(
+    new SQLiteDestination({
+      path: join(scratch.path, 'out.sqlite'),
+    }),
+  );
   const statePath = join(scratch.path, 'out.sqlite');
   const target = (name: string) =>
     destination.table(name, (c) => [
@@ -4534,9 +4611,11 @@ test('stored files recover cleanup failures at the next run and isolate copies s
 
 test('a stream that fails publishes none of its staged rows while its sibling commits, and a failing overwrite keeps the old table', async () => {
   await using scratch = await new TemporaryFiles().directory('elt-stage-');
-  const destination = new SQLiteDestination({
-    path: join(scratch.path, 'out.sqlite'),
-  });
+  const destination = withCheckpointTables(
+    new SQLiteDestination({
+      path: join(scratch.path, 'out.sqlite'),
+    }),
+  );
   const statePath = join(scratch.path, 'out.sqlite');
   const broken = scripted('broken');
   const good = scripted('good');
@@ -4619,9 +4698,11 @@ test('a stream that fails publishes none of its staged rows while its sibling co
 
 test('a staged unit merges like its operations applied one at a time, under replace and cursor_newer', async () => {
   await using scratch = await new TemporaryFiles().directory('elt-merge-');
-  const destination = new SQLiteDestination({
-    path: join(scratch.path, 'out.sqlite'),
-  });
+  const destination = withCheckpointTables(
+    new SQLiteDestination({
+      path: join(scratch.path, 'out.sqlite'),
+    }),
+  );
   const script = (stream: string, versioned: boolean) => [
     record(stream, 'a', 1),
     removal(stream, 'a', versioned ? 1 : undefined),
@@ -4685,9 +4766,11 @@ test('a staged unit merges like its operations applied one at a time, under repl
 
 test('a key named last merges like its operations applied one at a time', async () => {
   await using scratch = await new TemporaryFiles().directory('elt-last-');
-  const destination = new SQLiteDestination({
-    path: join(scratch.path, 'out.sqlite'),
-  });
+  const destination = withCheckpointTables(
+    new SQLiteDestination({
+      path: join(scratch.path, 'out.sqlite'),
+    }),
+  );
   const keyed = (name: string, snapshot: boolean) =>
     new Stream({
       name,
@@ -4776,9 +4859,11 @@ test('a key and cursor that sanitizing renames merge under their renamed columns
   await using scratch = await new TemporaryFiles().directory(
     'elt-renamed-key-',
   );
-  const destination = new SQLiteDestination({
-    path: join(scratch.path, 'out.sqlite'),
-  });
+  const destination = withCheckpointTables(
+    new SQLiteDestination({
+      path: join(scratch.path, 'out.sqlite'),
+    }),
+  );
   const keyed = (name: string, snapshot: boolean) =>
     new Stream({
       name,
@@ -4909,9 +4994,11 @@ test('a renamed stored-file column keeps its stored files through later commits,
       yield checkpoint('docs', {});
     }
   }
-  const destination = new SQLiteDestination({
-    path: join(scratch.path, 'out.sqlite'),
-  });
+  const destination = withCheckpointTables(
+    new SQLiteDestination({
+      path: join(scratch.path, 'out.sqlite'),
+    }),
+  );
   const history = new SQLiteSyncHistory();
   const pipeline = new Pipeline({
     clock: globalThis,
@@ -4960,9 +5047,11 @@ test('a renamed stored-file column keeps its stored files through later commits,
 
 test('a load holds no write transaction while the source reads, and a stream that fails before its first commit leaves nothing while its sibling commits', async () => {
   await using scratch = await new TemporaryFiles().directory('elt-short-');
-  const destination = new SQLiteDestination({
-    path: join(scratch.path, 'out.sqlite'),
-  });
+  const destination = withCheckpointTables(
+    new SQLiteDestination({
+      path: join(scratch.path, 'out.sqlite'),
+    }),
+  );
   const kept = scripted('kept');
   const failing = scripted('failing');
   // Another writer, between this load's commits, as a second connection.
@@ -5050,9 +5139,11 @@ test('a load holds no write transaction while the source reads, and a stream tha
 
 test('deduplicating a table whose history repeats a key is refused before the source is read', async () => {
   await using scratch = await new TemporaryFiles().directory('elt-repeats-');
-  const destination = new SQLiteDestination({
-    path: join(scratch.path, 'out.sqlite'),
-  });
+  const destination = withCheckpointTables(
+    new SQLiteDestination({
+      path: join(scratch.path, 'out.sqlite'),
+    }),
+  );
   const items = new Stream({
     name: 'items',
     jsonSchema: {
@@ -5161,9 +5252,11 @@ test('a reset of a partition named by a renamed field replaces only that partiti
     stream: 'items',
     data: { 'Account Id': account, id },
   });
-  const destination = new SQLiteDestination({
-    path: join(scratch.path, 'out.sqlite'),
-  });
+  const destination = withCheckpointTables(
+    new SQLiteDestination({
+      path: join(scratch.path, 'out.sqlite'),
+    }),
+  );
   const pipeline = new Pipeline({
     clock: globalThis,
     history: new SQLiteSyncHistory(),
@@ -5210,9 +5303,11 @@ test('a reset of a partition named by a renamed field replaces only that partiti
 
 test('a native transaction rollback retains the original merge error and committed rows', async () => {
   await using scratch = await new TemporaryFiles().directory('elt-rollback-');
-  const destination = new SQLiteDestination({
-    path: join(scratch.path, 'out.sqlite'),
-  });
+  const destination = withCheckpointTables(
+    new SQLiteDestination({
+      path: join(scratch.path, 'out.sqlite'),
+    }),
+  );
   const stream = scripted('items', { snapshot: false });
   const source = new ScriptedSource([stream], {
     items: [record('items', 'old', 1)],
@@ -5252,9 +5347,11 @@ test('a native transaction rollback retains the original merge error and committ
 
 test('an overwrite_dedup whose key narrows builds its index after the old rows are gone', async () => {
   await using scratch = await new TemporaryFiles().directory('elt-rekey-');
-  const destination = new SQLiteDestination({
-    path: join(scratch.path, 'out.sqlite'),
-  });
+  const destination = withCheckpointTables(
+    new SQLiteDestination({
+      path: join(scratch.path, 'out.sqlite'),
+    }),
+  );
   // A keyless stream, so each run's copy selects the key it deduplicates by.
   const stream = new Stream({
     name: 'items',
@@ -5373,9 +5470,11 @@ test('interleaved streams commit on their own: a checkpoint of one never publish
     }
   }
   const source = new Interleaved();
-  const destination = new SQLiteDestination({
-    path: join(scratch.path, 'out.sqlite'),
-  });
+  const destination = withCheckpointTables(
+    new SQLiteDestination({
+      path: join(scratch.path, 'out.sqlite'),
+    }),
+  );
   const statePath = join(scratch.path, 'out.sqlite');
   const pipeline = new Pipeline({
     clock: globalThis,
@@ -5466,9 +5565,11 @@ test('interleaved streams commit on their own: a checkpoint of one never publish
 
 test('text with a lone surrogate fails its stream instead of loading as a replacement character, while the sibling loads', async () => {
   await using scratch = await new TemporaryFiles().directory('elt-text-');
-  const destination = new SQLiteDestination({
-    path: join(scratch.path, 'out.sqlite'),
-  });
+  const destination = withCheckpointTables(
+    new SQLiteDestination({
+      path: join(scratch.path, 'out.sqlite'),
+    }),
+  );
   const notes = new Stream({
     ...scripted('notes'),
     jsonSchema: {
@@ -5618,9 +5719,11 @@ function ledgerImport(directory: string) {
     },
   });
 
-  const destination = new SQLiteDestination({
-    path: join(directory, 'ledger.sqlite'),
-  });
+  const destination = withCheckpointTables(
+    new SQLiteDestination({
+      path: join(directory, 'ledger.sqlite'),
+    }),
+  );
   const pipeline = new Pipeline({
     clock: globalThis,
     history: new SQLiteSyncHistory(),
@@ -5800,9 +5903,11 @@ test('a reset replaces only its partition at the next commit, and one a failure 
   const reset = { type: 'RESET' as const, stream: 'items' };
   const state = { type: 'STATE' as const, stream: 'items', state: {} };
   await using scratch = await new TemporaryFiles().directory('elt-reset-');
-  const destination = new SQLiteDestination({
-    path: join(scratch.path, 'items.sqlite'),
-  });
+  const destination = withCheckpointTables(
+    new SQLiteDestination({
+      path: join(scratch.path, 'items.sqlite'),
+    }),
+  );
   const into = destination.table('items');
   const loaded = () => {
     using database = open(destination.path, { readOnly: true });
@@ -5906,9 +6011,11 @@ test('a reset of a partition reloads it into a hidden target: readers keep its o
   const reset = { type: 'RESET' as const, stream: 'items' };
   const state = { type: 'STATE' as const, stream: 'items', state: {} };
   await using scratch = await new TemporaryFiles().directory('elt-reset-');
-  const destination = new SQLiteDestination({
-    path: join(scratch.path, 'items.sqlite'),
-  });
+  const destination = withCheckpointTables(
+    new SQLiteDestination({
+      path: join(scratch.path, 'items.sqlite'),
+    }),
+  );
   const loaded = () => {
     using database = open(destination.path, { readOnly: true });
     return database
@@ -6012,9 +6119,11 @@ test('a reset of a partition that a failure discards before a commit opens no re
   const reset = { type: 'RESET' as const, stream: 'items' };
   const state = { type: 'STATE' as const, stream: 'items', state: {} };
   await using scratch = await new TemporaryFiles().directory('elt-reset-');
-  const destination = new SQLiteDestination({
-    path: join(scratch.path, 'items.sqlite'),
-  });
+  const destination = withCheckpointTables(
+    new SQLiteDestination({
+      path: join(scratch.path, 'items.sqlite'),
+    }),
+  );
   const loaded = () => {
     using database = open(destination.path, { readOnly: true });
     return database
@@ -6090,9 +6199,11 @@ test('a full refresh ignores resets, so an appending copy keeps its history', as
     }
   }
   await using scratch = await new TemporaryFiles().directory('elt-reset-');
-  const destination = new SQLiteDestination({
-    path: join(scratch.path, 'items.sqlite'),
-  });
+  const destination = withCheckpointTables(
+    new SQLiteDestination({
+      path: join(scratch.path, 'items.sqlite'),
+    }),
+  );
   const pipeline = new Pipeline({
     clock: globalThis,
     history: new SQLiteSyncHistory(),
@@ -6140,9 +6251,11 @@ async function shapeChanges(
     >
   >,
 ) {
-  const destination = new SQLiteDestination({
-    path: join(directory, 'items.sqlite'),
-  });
+  const destination = withCheckpointTables(
+    new SQLiteDestination({
+      path: join(directory, 'items.sqlite'),
+    }),
+  );
   const history = new SQLiteSyncHistory();
   const received: unknown[] = [];
   const pipeline = (
@@ -6582,9 +6695,11 @@ test('rows that repeat a new primary key fail its reset loudly, and a clear relo
 
 test('an overwrite whose stored table no longer fits reloads it rather than evolving it, so a stored value the new shape refuses is replaced', async () => {
   await using scratch = await new TemporaryFiles().directory('elt-evolve-');
-  const destination = new SQLiteDestination({
-    path: join(scratch.path, 'items.sqlite'),
-  });
+  const destination = withCheckpointTables(
+    new SQLiteDestination({
+      path: join(scratch.path, 'items.sqlite'),
+    }),
+  );
   // Each run discovers its stream anew and replaces every row.
   const history = new SQLiteSyncHistory();
   const run = (properties: Properties, rows: readonly object[]) => {
@@ -6712,9 +6827,11 @@ test('a reset reloads into a hidden table: readers keep the old rows until the s
     stream: 'items',
     state: { at },
   });
-  const destination = new SQLiteDestination({
-    path: join(scratch.path, 'items.sqlite'),
-  });
+  const destination = withCheckpointTables(
+    new SQLiteDestination({
+      path: join(scratch.path, 'items.sqlite'),
+    }),
+  );
   const pipeline = new Pipeline({
     clock: globalThis,
     history: new SQLiteSyncHistory(),
@@ -6780,9 +6897,11 @@ test('a reset reloads into a hidden table: readers keep the old rows until the s
 test('a copy that declares its columns from the stream and stores its files keeps its rows, checkpoint and files when a field is added and then removed', async () => {
   await using scratch = await new TemporaryFiles().directory('elt-evolve-');
   const files = new LocalFiles({ directory: join(scratch.path, 'files') });
-  const destination = new SQLiteDestination({
-    path: join(scratch.path, 'docs.sqlite'),
-  });
+  const destination = withCheckpointTables(
+    new SQLiteDestination({
+      path: join(scratch.path, 'docs.sqlite'),
+    }),
+  );
   const received: unknown[] = [];
   // As an Apple connector that keeps attachments declares its import: a
   // column for each field of the stream, then the stored file's reference.
@@ -7035,7 +7154,7 @@ async function checkedPipeline(
 ) {
   const source = new CheckedSource();
   const path = join(directory, 'data.sqlite');
-  const destination = new SQLiteDestination({ path });
+  const destination = withCheckpointTables(new SQLiteDestination({ path }));
   const history = new SQLiteSyncHistory();
   const pipeline = new Pipeline({
     clock,
@@ -7132,7 +7251,7 @@ test('under a watch, a stream whose change signal times out at one check and rea
     }
   }
   const source = new Slept();
-  const destination = new SQLiteDestination({ path });
+  const destination = withCheckpointTables(new SQLiteDestination({ path }));
   const pipeline = new Pipeline({
     clock,
     history: new SQLiteSyncHistory(),
@@ -7390,7 +7509,7 @@ test('a watch asks the source how current each stream is only for a check it rec
 test('one sync history records each connection’s first unchanged check at once, even right after another connection’s, and no second check within a minute', async (t) => {
   await using scratch = await new TemporaryFiles().directory('elt-checks-');
   const path = join(scratch.path, 'data.sqlite');
-  const destination = new SQLiteDestination({ path });
+  const destination = withCheckpointTables(new SQLiteDestination({ path }));
   const history = new SQLiteSyncHistory();
   const first = new CheckedSource();
   const second = new CheckedSource();
@@ -7521,7 +7640,7 @@ test('a failed change signal that the sync history cannot record rejects with a 
 test('a watch whose sync history cannot record a pass rejects with the history’s own error at once, though another connection waits for its next change', async () => {
   await using scratch = await new TemporaryFiles().directory('elt-stops-');
   const path = join(scratch.path, 'data.sqlite');
-  const destination = new SQLiteDestination({ path });
+  const destination = withCheckpointTables(new SQLiteDestination({ path }));
   const history = new SQLiteSyncHistory();
   const busy = new CheckedSource();
   const idle = new CheckedSource();

@@ -29,11 +29,7 @@ import { PostgresLoad } from './postgres-load.ts';
 import { postgresDatabase, readNumbering } from './postgres-numbering.ts';
 import { PostgresOverwriteWriter } from './postgres-overwrite-writer.ts';
 import { warehouse } from './postgres-schemas.ts';
-import {
-  PostgresSession,
-  connectionUrl,
-  makeSchema,
-} from './postgres-session.ts';
+import { PostgresSession, connectionUrl } from './postgres-session.ts';
 import { PostgresTable } from './postgres-table.ts';
 import type { PostgresWriter } from './postgres-writer.ts';
 
@@ -42,7 +38,8 @@ import type { PostgresWriter } from './postgres-writer.ts';
 // private and out of location(), which is persisted with checkpoints.
 // The copies' checkpoints live in _warehouse, on the load's one connection,
 // so a stage commits its rows in the write of the checkpoint commit (ADR
-// 0038).
+// 0038). The host applies the warehouse declaration before the first pass;
+// a load only checks it.
 export class PostgresDestination extends Destination<
   PostgresTable,
   PostgresWrite
@@ -105,7 +102,6 @@ export class PostgresDestination extends Destination<
     );
     let checkpoints: PostgresCheckpointStore;
     try {
-      await makeSchema(load.sql, warehouse);
       checkpoints = await PostgresCheckpointStore.open({
         session: checkpointSession(load.sql, (work) => load.transaction(work)),
         schema: warehouse,
@@ -127,7 +123,6 @@ export class PostgresDestination extends Destination<
   > {
     const session = new PostgresSession(this.#url, 'elt-checkpoints');
     try {
-      await makeSchema(session.sql, warehouse);
       const store = await PostgresCheckpointStore.open({
         session: checkpointSession(session.sql, (work) =>
           inTransaction(session.sql, work),

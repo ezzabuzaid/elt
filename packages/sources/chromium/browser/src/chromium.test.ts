@@ -20,7 +20,12 @@ import {
   PipelineError,
   type Source,
 } from '@eltjs/elt';
-import { SQLiteDestination, SQLiteSyncHistory } from '@eltjs/elt-sqlite';
+import {
+  SQLiteDestination,
+  SQLiteSyncHistory,
+  checkpointTables,
+  openDestination,
+} from '@eltjs/elt-sqlite';
 import {
   type ChromiumBrowser,
   chrome,
@@ -31,6 +36,16 @@ import type { ImportScope } from '@eltjs/source-apple-macos/import-scope';
 
 import { ChromiumSource } from './chromium-source.ts';
 
+// The destination, with the checkpoint tables in its file, as a host applies
+// them before the first load.
+function withCheckpointTables(
+  destination: SQLiteDestination,
+): SQLiteDestination {
+  using database = openDestination(destination.path);
+  checkpointTables.apply(database, { rows: 'keep' });
+  return destination;
+}
+
 const snake = (name: string) =>
   name.replaceAll(/[A-Z]/g, (letter) => `_${letter.toLowerCase()}`);
 
@@ -39,7 +54,7 @@ const snake = (name: string) =>
 async function chromiumImport(source: Source, directory: string) {
   mkdirSync(directory, { recursive: true });
   const path = join(directory, 'data.sqlite');
-  const destination = new SQLiteDestination({ path });
+  const destination = withCheckpointTables(new SQLiteDestination({ path }));
   const { streams } = await source.discover();
   const connection = new Connection({
     name: 'chromium',
@@ -1307,11 +1322,12 @@ test('a Chromium pass over a large History holds one visit at a time, so it load
   // resolve.
   const pass = `
     const { Connection, Copy, Pipeline } = await import('@eltjs/elt');
-    const { SQLiteDestination, SQLiteSyncHistory } = await import('@eltjs/elt-sqlite');
+    const { SQLiteDestination, SQLiteSyncHistory, checkpointTables, openDestination } = await import('@eltjs/elt-sqlite');
     const { dia } = await import('@eltjs/sdk-chromium-browser');
     const { ChromiumSource } = await import(process.env.SOURCE);
     const source = new ChromiumSource({ browser: dia, home: process.env.HOME_FOLDER });
     const destination = new SQLiteDestination({ path: process.env.OUT + '/data.sqlite' });
+    { using database = openDestination(destination.path); checkpointTables.apply(database, { rows: 'keep' }); }
     await new Pipeline({ clock: globalThis,
       history: new SQLiteSyncHistory(),
       connections: [

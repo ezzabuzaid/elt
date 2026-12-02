@@ -27,7 +27,12 @@ import {
   PipelineError,
   type Stream,
 } from '@eltjs/elt';
-import { SQLiteDestination, SQLiteSyncHistory } from '@eltjs/elt-sqlite';
+import {
+  SQLiteDestination,
+  SQLiteSyncHistory,
+  checkpointTables,
+  openDestination,
+} from '@eltjs/elt-sqlite';
 import {
   type ClockLocation,
   StoreUnavailableError,
@@ -35,6 +40,16 @@ import {
 } from '@eltjs/sdk-apple-clock/clock-store';
 
 import { AppleClockSource } from './apple-clock-source.ts';
+
+// The destination, with the checkpoint tables in its file, as a host applies
+// them before the first load.
+function withCheckpointTables(
+  destination: SQLiteDestination,
+): SQLiteDestination {
+  using database = openDestination(destination.path);
+  checkpointTables.apply(database, { rows: 'keep' });
+  return destination;
+}
 
 function binary(value: unknown): Buffer {
   return execFileSync(
@@ -106,9 +121,11 @@ async function pipeline(
   selected?: readonly Stream[],
   syncMode: 'incremental' | 'full_refresh' = 'incremental',
 ) {
-  const destination = new SQLiteDestination({
-    path: join(directory, 'out.sqlite'),
-  });
+  const destination = withCheckpointTables(
+    new SQLiteDestination({
+      path: join(directory, 'out.sqlite'),
+    }),
+  );
   const streams = selected ?? (await source.discover()).streams;
   const history = new SQLiteSyncHistory();
   return new Pipeline({
@@ -839,7 +856,9 @@ test('a Clock watch keeps every stream current while its stores hold still', asy
   const location = await fixture(dir.path);
   const source = new AppleClockSource(location);
   const data = join(dir.path, 'out.sqlite');
-  const destination = new SQLiteDestination({ path: data });
+  const destination = withCheckpointTables(
+    new SQLiteDestination({ path: data }),
+  );
   const history = new SQLiteSyncHistory();
   const { streams } = await source.discover();
   const clock = createClock();

@@ -1,5 +1,7 @@
 # The checkpoints are kept on the connection of the load
 
+Superseded in part on 2026-12-02 (#2625) for who makes the checkpoint tables. The host applies them before the first load: `checkpointTables`, which the destination exports, is a declaration of `@zukhruf/schema-drift/sqlserver` of the schema `_warehouse` and the statements of `SqlServerCheckpointStore.declaration('_warehouse')`, with its ledger in `_warehouse`, and the host applies it through `sqlServerSession(connection)`. A load and `checkpoints()` only check the tables, and throw `SchemaDriftError`, of the failure type `config`, when one is missing or stale ([checkpoint ADR 0014](https://github.com/JanuaryLabs/zukhruf/blob/main/packages/checkpoint/docs/adr/0014-a-store-checks-its-tables-when-it-opens-and-the-host-applies-the-declaration-that-the-store-exports.md); [elt-postgresql ADR 0014](../../../postgresql/docs/adr/0014-the-host-applies-the-warehouse-declaration-that-the-destination-exports.md)).
+
 Status: Accepted 2026-11-28 (backlog #6281).
 
 Decision-makers: the zukhruf session mutex-8c, from the evidence of [elt ADR 0038](../../../elt/docs/adr/0038-a-copys-checkpoint-is-a-partition-of-a-consumer-group-kept-by-the-destination-and-a-commit-writes-the-stage-in-its-transaction.md).

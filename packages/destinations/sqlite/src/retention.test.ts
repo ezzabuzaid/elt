@@ -27,6 +27,7 @@ import {
   type SQLiteTable,
   asOfSelect,
 } from './index.ts';
+import { withCheckpointTables } from './testing/checkpoint-tables.ts';
 import { storedRows } from './testing/stored-rows.ts';
 
 // A step of a test source's read: a message, or a wait the test ends.
@@ -125,10 +126,12 @@ function file(
   table: (destination: SQLiteDestination) => SQLiteTable,
   retention?: Temporal.Duration,
 ) {
-  const destination = new SQLiteDestination({
-    path: join(directory, 'data.sqlite'),
-    ...(retention === undefined ? {} : { retention }),
-  });
+  const destination = withCheckpointTables(
+    new SQLiteDestination({
+      path: join(directory, 'data.sqlite'),
+      ...(retention === undefined ? {} : { retention }),
+    }),
+  );
   const copy = new Copy(stream, table(destination), {
     id: stream.name,
     syncMode: 'incremental',

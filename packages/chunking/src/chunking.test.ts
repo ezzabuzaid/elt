@@ -11,10 +11,22 @@ import {
   ComputedDataset,
   SQLiteDestination,
   SQLiteSyncHistory,
+  checkpointTables,
+  openDestination,
 } from '@eltjs/elt-sqlite';
 
 import manifest from '../package.json' with { type: 'json' };
 import { Chunking, type Tokenizer } from './chunking.ts';
+
+// The destination, with the checkpoint tables in its file, as a host applies
+// them before the first load.
+function withCheckpointTables(
+  destination: SQLiteDestination,
+): SQLiteDestination {
+  using database = openDestination(destination.path);
+  checkpointTables.apply(database, { rows: 'keep' });
+  return destination;
+}
 
 // The vocabulary of OpenAI's text-embedding-3-small.
 const cl100k: Tokenizer = { name: 'cl100k_base', count: countTokens };
@@ -53,7 +65,7 @@ function documentChunks(directory: string, chunking: () => Chunking) {
     },
   });
   const path = join(directory, 'data.sqlite');
-  const destination = new SQLiteDestination({ path });
+  const destination = withCheckpointTables(new SQLiteDestination({ path }));
   const target = destination.table('documents');
   const run = () =>
     new Pipeline({

@@ -49,6 +49,8 @@ import {
   SQLiteColumns,
   SQLiteDestination,
   SQLiteSyncHistory,
+  checkpointTables,
+  openDestination,
 } from '@eltjs/elt-sqlite';
 import {
   StoreUnavailableError,
@@ -58,6 +60,16 @@ import {
 import type { ImportScope } from '@eltjs/source-apple-macos/import-scope';
 
 import { AppleSafariSource } from './apple-safari-source.ts';
+
+// The destination, with the checkpoint tables in its file, as a host applies
+// them before the first load.
+function withCheckpointTables(
+  destination: SQLiteDestination,
+): SQLiteDestination {
+  using database = openDestination(destination.path);
+  checkpointTables.apply(database, { rows: 'keep' });
+  return destination;
+}
 
 // The remedy that a denied store gives: the Full Disk Access sentence of
 // @zukhruf/tcc for the client that macOS charges this test process to.
@@ -113,7 +125,7 @@ const snake = (name: string) =>
 async function appleImport(source: Source, directory: string) {
   mkdirSync(directory, { recursive: true });
   const path = join(directory, 'data.sqlite');
-  const destination = new SQLiteDestination({ path });
+  const destination = withCheckpointTables(new SQLiteDestination({ path }));
   const files = new LocalFiles({ directory: join(directory, 'files') });
   const { streams } = await source.discover();
   const connection = new Connection({
@@ -2333,9 +2345,11 @@ function watchSafari(
   signal: AbortSignal,
 ) {
   mkdirSync(directory, { recursive: true });
-  const destination = new SQLiteDestination({
-    path: join(directory, 'data.sqlite'),
-  });
+  const destination = withCheckpointTables(
+    new SQLiteDestination({
+      path: join(directory, 'data.sqlite'),
+    }),
+  );
   return new Pipeline({
     clock: globalThis,
     history: new SQLiteSyncHistory(),
@@ -3205,9 +3219,11 @@ test('Safari reads this Mac’s stores into SQLite', async (t) => {
     directory: safariDirectory(home),
     container: safariContainer(home),
   });
-  const destination = new SQLiteDestination({
-    path: join(scratch.path, 'safari.sqlite'),
-  });
+  const destination = withCheckpointTables(
+    new SQLiteDestination({
+      path: join(scratch.path, 'safari.sqlite'),
+    }),
+  );
   const { streams } = await source.discover();
   const syncHistory = new SQLiteSyncHistory();
   const pipeline = new Pipeline({
@@ -3277,7 +3293,9 @@ test('while Safari is closed, a Safari watch makes no pass while its stores hold
     await leftBySafari(path, written);
   const source = new AppleSafariSource(location);
   const data = join(dir.path, 'out.sqlite');
-  const destination = new SQLiteDestination({ path: data });
+  const destination = withCheckpointTables(
+    new SQLiteDestination({ path: data }),
+  );
   const history = new SQLiteSyncHistory();
   const { streams } = await source.discover();
   // The pipeline's clock reads after Safari's last write.
@@ -3379,10 +3397,11 @@ test('a Safari pass over a large History.db holds one visit at a time, so it loa
   // dependencies resolve.
   const pass = `
     const { Connection, Copy, Pipeline } = await import('@eltjs/elt');
-    const { SQLiteDestination, SQLiteSyncHistory } = await import('@eltjs/elt-sqlite');
+    const { SQLiteDestination, SQLiteSyncHistory, checkpointTables, openDestination } = await import('@eltjs/elt-sqlite');
     const { AppleSafariSource } = await import(process.env.SOURCE);
     const source = new AppleSafariSource({ directory: process.env.DIRECTORY, container: process.env.CONTAINER });
     const destination = new SQLiteDestination({ path: process.env.OUT + '/data.sqlite' });
+    { using database = openDestination(destination.path); checkpointTables.apply(database, { rows: 'keep' }); }
     const { streams } = await source.discover();
     const history = new SQLiteSyncHistory();
     await new Pipeline({ clock: globalThis,

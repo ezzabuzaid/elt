@@ -51,6 +51,8 @@ import {
   SQLiteDestination,
   SQLiteSyncHistory,
   type SQLiteTable,
+  checkpointTables,
+  openDestination,
 } from '@eltjs/elt-sqlite';
 import {
   BooksSchemaError,
@@ -59,6 +61,16 @@ import {
 } from '@eltjs/sdk-apple-books';
 
 import { AppleBooksSource } from './apple-books-source.ts';
+
+// The destination, with the checkpoint tables in its file, as a host applies
+// them before the first load.
+function withCheckpointTables(
+  destination: SQLiteDestination,
+): SQLiteDestination {
+  using database = openDestination(destination.path);
+  checkpointTables.apply(database, { rows: 'keep' });
+  return destination;
+}
 
 // The remedy that a denied store gives: the Full Disk Access sentence of
 // @zukhruf/tcc for the client that macOS charges this test process to.
@@ -114,7 +126,7 @@ const snake = (name: string) =>
 async function appleImport(source: Source, directory: string) {
   mkdirSync(directory, { recursive: true });
   const path = join(directory, 'data.sqlite');
-  const destination = new SQLiteDestination({ path });
+  const destination = withCheckpointTables(new SQLiteDestination({ path }));
   const files = new LocalFiles({ directory: join(directory, 'files') });
   const { streams } = await source.discover();
   const connection = new Connection({
@@ -1475,9 +1487,11 @@ function watchBooks(
   signal: AbortSignal,
 ) {
   mkdirSync(directory, { recursive: true });
-  const destination = new SQLiteDestination({
-    path: join(directory, 'data.sqlite'),
-  });
+  const destination = withCheckpointTables(
+    new SQLiteDestination({
+      path: join(directory, 'data.sqlite'),
+    }),
+  );
   return new Pipeline({
     clock: globalThis,
     history: new SQLiteSyncHistory(),
@@ -2983,9 +2997,11 @@ test('Books reads this Mac’s stores into SQLite without opening iCloud placeho
   await using scratch = await new TemporaryFiles().directory('books-live-');
   const location = booksLocation(homedir());
   const source = new AppleBooksSource(location);
-  const destination = new SQLiteDestination({
-    path: join(scratch.path, 'books.sqlite'),
-  });
+  const destination = withCheckpointTables(
+    new SQLiteDestination({
+      path: join(scratch.path, 'books.sqlite'),
+    }),
+  );
   const files = new LocalFiles({ directory: join(scratch.path, 'files') });
   const { streams } = await source.discover();
   const history = new SQLiteSyncHistory();
@@ -3058,7 +3074,9 @@ test('a Books watch keeps every stream current while its stores hold still', asy
   const location = await booksFixture(dir.path);
   const source = new AppleBooksSource(location);
   const data = join(dir.path, 'out.sqlite');
-  const destination = new SQLiteDestination({ path: data });
+  const destination = withCheckpointTables(
+    new SQLiteDestination({ path: data }),
+  );
   const history = new SQLiteSyncHistory();
   const { streams } = await source.discover();
   const clock = createClock();
@@ -3152,10 +3170,11 @@ test('a Books pass over a large annotation store holds one annotation at a time,
   // folder, where its dependencies resolve.
   const pass = `
     const { Connection, Copy, Pipeline } = await import('@eltjs/elt');
-    const { SQLiteDestination, SQLiteSyncHistory } = await import('@eltjs/elt-sqlite');
+    const { SQLiteDestination, SQLiteSyncHistory, checkpointTables, openDestination } = await import('@eltjs/elt-sqlite');
     const { AppleBooksSource } = await import(process.env.SOURCE);
     const source = new AppleBooksSource({ container: process.env.CONTAINER, groupContainer: process.env.GROUP_CONTAINER });
     const destination = new SQLiteDestination({ path: process.env.OUT + '/data.sqlite' });
+    { using database = openDestination(destination.path); checkpointTables.apply(database, { rows: 'keep' }); }
     const { streams } = await source.discover();
     const history = new SQLiteSyncHistory();
     await new Pipeline({ clock: globalThis,

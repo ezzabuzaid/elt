@@ -22,6 +22,7 @@ import {
   SQLiteSyncHistory,
   readPassStatus,
 } from './index.ts';
+import { withCheckpointTables } from './testing/checkpoint-tables.ts';
 
 // The upstream of a test source, which the test fills before it reads: a
 // watch finds it changed at its first check and unchanged after.
@@ -89,9 +90,11 @@ class Counting extends LiveSource {
 // and its checkpoints.
 function importIn(directory: string) {
   const source = new Counting();
-  const destination = new SQLiteDestination({
-    path: join(directory, 'data.sqlite'),
-  });
+  const destination = withCheckpointTables(
+    new SQLiteDestination({
+      path: join(directory, 'data.sqlite'),
+    }),
+  );
   const history = new SQLiteSyncHistory();
   const pipeline = new Pipeline({
     clock: globalThis,

@@ -8,11 +8,26 @@ import { HttpServer } from '@zukhruf/net/http';
 import { Sqlite } from '@zukhruf/testing/sqlite';
 
 import { Connection, Copy, Pipeline } from '@eltjs/elt';
-import { SQLiteDestination, SQLiteSyncHistory } from '@eltjs/elt-sqlite';
+import {
+  SQLiteDestination,
+  SQLiteSyncHistory,
+  checkpointTables,
+  openDestination,
+} from '@eltjs/elt-sqlite';
 import { day } from '@eltjs/sdk-web-crawler';
 import { WebSource } from '@eltjs/source-web-pages/web-source';
 
 import { products } from './products.ts';
+
+// The destination, with the checkpoint tables in its file, as a host applies
+// them before the first load.
+function withCheckpointTables(
+  destination: SQLiteDestination,
+): SQLiteDestination {
+  using database = openDestination(destination.path);
+  checkpointTables.apply(database, { rows: 'keep' });
+  return destination;
+}
 
 // The first product of highhawks.jo's Store API as it answered on
 // 2026-11-24, with its descriptions shortened.
@@ -86,7 +101,7 @@ function shop(pages: readonly (readonly object[] | object)[]) {
 }
 
 async function pipeline(source: WebSource, path: string) {
-  const destination = new SQLiteDestination({ path });
+  const destination = withCheckpointTables(new SQLiteDestination({ path }));
   return new Pipeline({
     clock: globalThis,
     history: new SQLiteSyncHistory(),

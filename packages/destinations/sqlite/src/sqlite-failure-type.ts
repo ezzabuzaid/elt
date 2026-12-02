@@ -1,3 +1,4 @@
+import { SchemaDriftError } from '@zukhruf/schema-drift';
 import { UnavailableError } from '@zukhruf/sqlite-open';
 
 import type { FailureType } from '@eltjs/elt';
@@ -15,9 +16,11 @@ const fileSystemCodes = new Set(['EACCES', 'EPERM', 'EROFS']);
 // What kind of failure an error of a SQLite file that the destination or the
 // checkpoint store writes is: config for a file that cannot be opened, which
 // @zukhruf/sqlite-open gives as an UnavailableError, and for an error with
-// one of sqliteCodes or fileSystemCodes; system for every other error.
+// one of sqliteCodes or fileSystemCodes, and for a store whose tables the host
+// has not applied (SchemaDriftError); system for every other error.
 export function failureType(error: unknown): FailureType {
   return error instanceof UnavailableError ||
+    error instanceof SchemaDriftError ||
     (Error.isError(error) &&
       (('errcode' in error &&
         typeof error.errcode === 'number' &&

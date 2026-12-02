@@ -23,11 +23,26 @@ import {
   PipelineError,
   type Source,
 } from '@eltjs/elt';
-import { SQLiteDestination, SQLiteSyncHistory } from '@eltjs/elt-sqlite';
+import {
+  SQLiteDestination,
+  SQLiteSyncHistory,
+  checkpointTables,
+  openDestination,
+} from '@eltjs/elt-sqlite';
 import { AppInFocus, BiomeStore, biomeDirectory } from '@eltjs/sdk-apple-biome';
 import { knowledgeStorePath } from '@eltjs/sdk-apple-knowledge';
 
 import { AppleActivitySource } from './apple-activity-source.ts';
+
+// The destination, with the checkpoint tables in its file, as a host applies
+// them before the first load.
+function withCheckpointTables(
+  destination: SQLiteDestination,
+): SQLiteDestination {
+  using database = openDestination(destination.path);
+  checkpointTables.apply(database, { rows: 'keep' });
+  return destination;
+}
 
 // The remedy that a denied store gives: the Full Disk Access sentence of
 // @zukhruf/tcc for the client that macOS charges this test process to.
@@ -43,7 +58,7 @@ const snake = (name: string) =>
 async function appleImport(source: Source, directory: string) {
   await mkdir(directory, { recursive: true });
   const path = join(directory, 'data.sqlite');
-  const destination = new SQLiteDestination({ path });
+  const destination = withCheckpointTables(new SQLiteDestination({ path }));
   const { streams } = await source.discover();
   const history = new SQLiteSyncHistory();
   const pipeline = new Pipeline({
@@ -1438,9 +1453,11 @@ test('an Activity watch wakes only the streams whose segments or database change
   const controller = new AbortController();
   const woken: string[][] = [];
 
-  const destination = new SQLiteDestination({
-    path: join(scratch.path, 'out.sqlite'),
-  });
+  const destination = withCheckpointTables(
+    new SQLiteDestination({
+      path: join(scratch.path, 'out.sqlite'),
+    }),
+  );
   const watch = new Pipeline({
     clock: globalThis,
     history: new SQLiteSyncHistory(),
@@ -1582,7 +1599,9 @@ test('an Activity watch keeps every stream current while its stores hold still',
   const location = await activityFixture(dir.path);
   const source = new AppleActivitySource({ ...location, pollIntervalMs: 50 });
   const data = join(dir.path, 'out.sqlite');
-  const destination = new SQLiteDestination({ path: data });
+  const destination = withCheckpointTables(
+    new SQLiteDestination({ path: data }),
+  );
   const history = new SQLiteSyncHistory();
   const { streams } = await source.discover();
   const clock = createClock();
@@ -1682,10 +1701,11 @@ test('an Activity pass over a large knowledgeC holds one event at a time, so it 
   // from this package's folder, where its dependencies resolve.
   const pass = `
     const { Connection, Copy, Pipeline } = await import('@eltjs/elt');
-    const { SQLiteDestination, SQLiteSyncHistory } = await import('@eltjs/elt-sqlite');
+    const { SQLiteDestination, SQLiteSyncHistory, checkpointTables, openDestination } = await import('@eltjs/elt-sqlite');
     const { AppleActivitySource } = await import(process.env.SOURCE);
     const source = new AppleActivitySource({ biome: process.env.BIOME, knowledge: process.env.KNOWLEDGE });
     const destination = new SQLiteDestination({ path: process.env.OUT + '/data.sqlite' });
+    { using database = openDestination(destination.path); checkpointTables.apply(database, { rows: 'keep' }); }
     const { streams } = await source.discover();
     const history = new SQLiteSyncHistory();
     await new Pipeline({ clock: globalThis,

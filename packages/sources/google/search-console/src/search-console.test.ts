@@ -19,13 +19,27 @@ import {
 import {
   PostgresDestination,
   PostgresSyncHistory,
+  warehouse as declaration,
+  postgresSession,
 } from '@eltjs/elt-postgresql';
 import { GoogleGrant, GoogleOAuthApp } from '@eltjs/google-auth';
 
 import { SearchConsoleSource } from './search-console-source.ts';
 
+// Each database is a clone of a template where the warehouse declaration of
+// elt-postgresql is applied, as a host applies it before a pass.
 const databases = new Postgres({
   environment: process.env,
+}).template({
+  key: declaration.statements.join(';\n'),
+  build: async ({ connectionString }) => {
+    const sql = postgres(connectionString, { max: 1, onnotice: () => {} });
+    try {
+      await declaration.apply(postgresSession(sql), { rows: 'replace' });
+    } finally {
+      await sql.end();
+    }
+  },
 });
 
 const SITE = 'sc-domain:example.com';

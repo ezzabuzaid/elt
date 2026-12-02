@@ -21,9 +21,14 @@ import {
   PostgresDestination,
   PostgresSyncHistory,
   type PostgresTable,
+  warehouse as declaration,
+  postgresSession,
 } from './index.ts';
+import { warehouseDatabases } from './testing/warehouse-databases.ts';
 
-const databases = new Postgres({ environment: process.env });
+const databases = warehouseDatabases(
+  new Postgres({ environment: process.env }),
+);
 
 // The upstream of a test source, which the test fills before it reads.
 class Filled extends Gauge<number> {
@@ -380,6 +385,9 @@ test('a text cursor of a tombstone compares by bytes, not by the collation of th
     await server.unsafe(`DROP DATABASE "${name}" WITH (FORCE)`);
   });
   const sql = client(url.href, clients);
+  // The new database is no clone of the template, so the host applies the
+  // warehouse declaration to it before the first pass.
+  await declaration.apply(postgresSession(sql), { rows: 'replace' });
   const [collated] = await sql`SELECT 'a' < 'B' AS before`;
   assert.equal(collated?.before, true);
   const { pass } = warehouse(url.href, notes('string'));

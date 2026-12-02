@@ -146,6 +146,16 @@ The destination keeps the [checkpoints](../../elt/README.md#checkpoints) of its 
 - No lock keeps a copy. A second run of a copy claims its checkpoint, and the older run's next commit throws `CheckpointFencedError` and writes nothing.
 - `isReserved` names the two tables, so a reader that follows the data of a file skips them, as it skips the tables of `_elt_`.
 - A checkpoint file of an earlier version, and its `.locks` folder, are not read.
+- The host applies the two tables to the file before the first load. `checkpointTables` is their declaration of `@zukhruf/schema-drift/sqlite`. A load and `checkpoints()` only check it, and throw `SchemaDriftError` when a table is missing or stale:
+
+```ts
+import { checkpointTables, openDestination } from '@eltjs/elt-sqlite';
+
+{
+  using database = openDestination(path);
+  checkpointTables.apply(database, { rows: 'keep' });
+}
+```
 
 ## Sync history
 
@@ -288,7 +298,7 @@ A package can declare its own kind of derived dataset for a SQLite file, for exa
 - **A dataset failure**, for example a query that SQLite refuses, fails only its dataset: its row of `derived_status` has the state `failed` and the error, the other datasets still refresh, and the refresh after the next pass tries it again. A watch yields it as a `DatasetFailure`, and a run rejects with the `DerivedDatasetError` of the failed dataset, or a `DerivedDatasetsError` when more than one failed. See [elt ADR 0031](../../elt/docs/adr/0031-a-dataset-failure-fails-only-its-dataset-and-a-watch-gives-it-beside-its-passes.md).
 - **A table that is gone**, for example one that a person dropped by hand, is no failure. A computed dataset that reads it waits and keeps its output rows. When the copy loads the table again, the dataset asks the rule only for inputs that changed.
 - **A copy that failed** keeps its last committed rows. The derived datasets read those rows.
-- **The [failure type](../../elt/README.md#failure-types)** of an error of the destination or of its checkpoints is `config` when the file must change: a file that cannot be opened, which `@zukhruf/sqlite-open` gives as an `UnavailableError` (a folder on the path is not there, or the system denies access), a file that the process cannot write (SQLite `READONLY`, 8), a file that is not a database (SQLite `NOTADB`, 26), and a folder that the process cannot write (`EACCES`, `EPERM`, `EROFS`). Each other error, for example a table that a different copy writes or a commit that a newer run of the copy fenced, is `system`. The sync history is in the same file, so it records a failure only when the file opens and takes writes.
+- **The [failure type](../../elt/README.md#failure-types)** of an error of the destination or of its checkpoints is `config` when the file must change: a file that cannot be opened, which `@zukhruf/sqlite-open` gives as an `UnavailableError` (a folder on the path is not there, or the system denies access), a file that the process cannot write (SQLite `READONLY`, 8), a file that is not a database (SQLite `NOTADB`, 26), a folder that the process cannot write (`EACCES`, `EPERM`, `EROFS`), and a `SchemaDriftError` of checkpoint tables that the host did not apply (see [Checkpoints](#checkpoints)). Each other error, for example a table that a different copy writes or a commit that a newer run of the copy fenced, is `system`. The sync history is in the same file, so it records a failure only when the file opens and takes writes.
 
 ## Recipes
 
@@ -309,7 +319,7 @@ One use case each, with a full program that you can run:
 - [ADR 0008](./docs/adr/0008-a-file-that-several-connections-load-shows-one-pass.md): a file that several connections load shows one pass.
 - [ADR 0009](./docs/adr/0009-the-sqlite-file-numbers-its-commits-and-keeps-a-history-of-each-row.md): the SQLite file numbers its commits and keeps a history of each row.
 - [ADR 0010](./docs/adr/0010-the-raw-table-shares-the-file-with-its-reader-view.md): the raw table shares the file with its reader view.
-- [ADR 0011](./docs/adr/0011-the-checkpoints-are-kept-in-the-file-of-the-destination-on-the-connection-of-the-load.md): the checkpoints are kept in the file of the destination, on the connection of the load.
+- [ADR 0011](./docs/adr/0011-the-checkpoints-are-kept-in-the-file-of-the-destination-on-the-connection-of-the-load.md): the checkpoints are kept in the file of the destination, on the connection of the load (superseded in part: the host applies `checkpointTables`, #2625).
 
 ## Development
 

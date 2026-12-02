@@ -31,9 +31,14 @@ import {
   PostgresSyncHistory,
   type PostgresTable,
   View,
+  grantReading,
+  postgresSession,
 } from './index.ts';
+import { warehouseDatabases } from './testing/warehouse-databases.ts';
 
-const databases = new Postgres({ environment: process.env });
+const databases = warehouseDatabases(
+  new Postgres({ environment: process.env }),
+);
 
 // Notes with ids and titles, described as the stream says; each run yields
 // the messages that the test gives it.
@@ -178,7 +183,6 @@ async function martsReader(sql: postgres.Sql, url: string) {
   const password = randomUUID();
   await sql.unsafe(`
     CREATE ROLE ${role} LOGIN PASSWORD '${password}';
-    CREATE SCHEMA marts;
     GRANT USAGE ON SCHEMA marts TO ${role};
     ALTER DEFAULT PRIVILEGES IN SCHEMA marts GRANT SELECT ON TABLES TO ${role};
   `);
@@ -263,11 +267,12 @@ test('a role that may use marts only reads a reader view now and as of an earlie
     (client) => client.end(),
   );
   await using reader = await martsReader(sql, url);
+  await grantReading(postgresSession(sql), reader.role);
   const source = new Notes(described);
   const destination = new PostgresDestination({ url });
   const pipeline = new Pipeline({
     clock: globalThis,
-    history: new PostgresSyncHistory({ url, readers: [reader.role] }),
+    history: new PostgresSyncHistory({ url }),
     connections: [
       new Connection({
         name: 'notes',

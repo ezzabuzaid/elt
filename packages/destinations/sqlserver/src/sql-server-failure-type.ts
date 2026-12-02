@@ -1,3 +1,5 @@
+import { SchemaDriftError } from '@zukhruf/schema-drift';
+
 import type { FailureType } from '@eltjs/elt';
 import {
   SqlServerLoginError,
@@ -17,10 +19,12 @@ const permissionNumbers = new Set([229, 230, 262]);
 // refuses (SqlServerLoginError: wrong credentials, a disabled login, a
 // database it may not open) and for a login without a permission
 // (SqlServerPermissionError, or an error with one of permissionNumbers), as
-// elt-postgresql calls a wrong password config; system for every other error,
+// elt-postgresql calls a wrong password config, and for tables the host has not
+// applied (SchemaDriftError); system for every other error,
 // such as a server that cannot be reached.
 export function failureType(error: unknown): FailureType {
   return error instanceof SqlServerSetupError ||
+    error instanceof SchemaDriftError ||
     error instanceof SqlServerLoginError ||
     error instanceof SqlServerPermissionError ||
     (Error.isError(error) &&

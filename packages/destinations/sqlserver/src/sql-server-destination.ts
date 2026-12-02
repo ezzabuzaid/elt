@@ -2,6 +2,7 @@ import {
   SqlServerCheckpointStore,
   type SqlServerWrite,
 } from '@zukhruf/checkpoint/sqlserver';
+import { SqlServerDeclaration } from '@zukhruf/schema-drift/sqlserver';
 
 import {
   type CopyConfiguration,
@@ -20,19 +21,21 @@ import {
 
 import { SqlServerAppendWriter } from './sql-server-append-writer.ts';
 import { type SqlServerReading, readAsOf } from './sql-server-as-of.ts';
-import { checkpointSession } from './sql-server-checkpoint-session.ts';
+import {
+  checkpointSession,
+  sqlServerSession,
+} from './sql-server-checkpoint-session.ts';
 import type { SqlServerColumn } from './sql-server-column.ts';
 import { SqlServerColumns } from './sql-server-columns.ts';
 import {
   type SqlServerLogin,
   connect,
   makeSchema,
-  transaction,
 } from './sql-server-connection.ts';
 import { SqlServerDeduplicatingWriter } from './sql-server-deduplicating-writer.ts';
 import { failureType } from './sql-server-failure-type.ts';
 import { SqlServerFiles } from './sql-server-files.ts';
-import { identifiers } from './sql-server-identifiers.ts';
+import { identifiers, quote } from './sql-server-identifiers.ts';
 import { SqlServerLoad } from './sql-server-load.ts';
 import { readNumbering, sqlServerDatabase } from './sql-server-numbering.ts';
 import { SqlServerOverwriteDeduplicatingWriter } from './sql-server-overwrite-deduplicating-writer.ts';
@@ -45,6 +48,23 @@ import type { SqlServerWriter } from './sql-server-writer.ts';
 // of this package, which live in it. The index does not export it, so only
 // this package connects through a destination.
 export const database = Symbol('database');
+
+/**
+ * The checkpoint tables that a destination opens in _warehouse: the schema and
+ * the declaration of the SQL Server checkpoint store of @zukhruf/checkpoint
+ * in it, with the ledger of @zukhruf/schema-drift there too. The host applies
+ * it to the database before the first load, on sqlServerSession of its own
+ * connection, with rows: 'keep', since a checkpoint is progress; a load and
+ * checkpoints() only check it, and throw SchemaDriftError when a table is
+ * missing or stale.
+ */
+export const checkpointTables = new SqlServerDeclaration(
+  [
+    `CREATE SCHEMA ${quote(warehouse)}`,
+    ...SqlServerCheckpointStore.declaration(warehouse).statements,
+  ],
+  { ledgerSchema: warehouse },
+);
 
 // Loads into the database of a login: each target is a reader view in marts
 // over a raw table in _warehouse, as in elt-postgresql (ADR 0001). The login
@@ -131,9 +151,7 @@ export class SqlServerDestination extends Destination<
     try {
       await makeSchema(connection, warehouse);
       const store = await SqlServerCheckpointStore.open({
-        session: checkpointSession(connection, (work) =>
-          transaction(connection, work),
-        ),
+        session: sqlServerSession(connection),
         schema: warehouse,
       });
       return {

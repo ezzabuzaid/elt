@@ -2,7 +2,6 @@
 // through the store and the retrievers of @zukhruf/retrieval, as a host reads
 // it. The embedding model is the one stand-in (LetterModel).
 import assert from 'node:assert/strict';
-import { existsSync } from 'node:fs';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 
@@ -50,10 +49,22 @@ import {
   SQLiteSyncHistory,
   type SQLiteTable,
   View,
+  checkpointTables,
+  openDestination,
 } from '@eltjs/elt-sqlite';
 
 import { type ChunkingOptions, Vectorizer } from './sqlite.ts';
 import { LetterModel } from './testing/letter-model.ts';
+
+// The destination, with the checkpoint tables in its file, as a host applies
+// them before the first load.
+function withCheckpointTables(
+  destination: SQLiteDestination,
+): SQLiteDestination {
+  using database = openDestination(destination.path);
+  checkpointTables.apply(database, { rows: 'keep' });
+  return destination;
+}
 
 // The vocabulary of OpenAI's text-embedding-3-small.
 const cl100k: Tokenizer = { name: 'cl100k_base', count: countTokens };
@@ -126,7 +137,7 @@ function tasksPipeline({
       },
     },
   });
-  const destination = new SQLiteDestination({ path });
+  const destination = withCheckpointTables(new SQLiteDestination({ path }));
   const target = destination.table('tasks');
   const vectorizer = new Vectorizer({
     into: destination,
@@ -341,7 +352,14 @@ void test.each(['docs', 'docs_passages'], (name) =>
       name: 'TypeError',
       message: 'Pipeline derived dataset names must be distinct',
     });
-    assert.equal(existsSync(tasks.path), false);
+    // The file holds only the checkpoint tables that the host applied.
+    assert.deepEqual(
+      rowsOf(
+        tasks.path,
+        "SELECT name FROM sqlite_schema WHERE type = 'table' ORDER BY name",
+      ).map(({ name }) => name),
+      ['zukhruf_checkpoint_states', 'zukhruf_checkpoints'],
+    );
   }),
 );
 
@@ -690,7 +708,7 @@ test('a key of two columns gives the JSON array of their values as the source, a
       },
     },
   });
-  const destination = new SQLiteDestination({ path });
+  const destination = withCheckpointTables(new SQLiteDestination({ path }));
   const target = destination.table('pages');
   const vectorizer = new Vectorizer({
     into: destination,
@@ -760,7 +778,7 @@ test('a key of one integer column gives its plain value as the source, and joins
       },
     },
   });
-  const destination = new SQLiteDestination({ path });
+  const destination = withCheckpointTables(new SQLiteDestination({ path }));
   const target = destination.table('pages');
   await new Pipeline({
     clock: globalThis,
@@ -1245,9 +1263,11 @@ test('two rows that share one stored file give two sources with the text of the 
     { name: 'second', file },
   ];
   const files = new LocalFiles({ directory: join(scratch.path, 'files') });
-  const destination = new SQLiteDestination({
-    path: join(scratch.path, 'notes.sqlite'),
-  });
+  const destination = withCheckpointTables(
+    new SQLiteDestination({
+      path: join(scratch.path, 'notes.sqlite'),
+    }),
+  );
   const notes: SQLiteTable = destination.table('notes', (c) => [
     c.text('name').primaryKey(),
     c.text('noteRef').from(source.notes.file.store(files)),
@@ -1308,9 +1328,11 @@ function notesPipeline({
   const source = new Notes();
   source.rows = rows;
   const files = new LocalFiles({ directory: join(directory, 'files') });
-  const destination = new SQLiteDestination({
-    path: join(directory, 'notes.sqlite'),
-  });
+  const destination = withCheckpointTables(
+    new SQLiteDestination({
+      path: join(directory, 'notes.sqlite'),
+    }),
+  );
   const notes: SQLiteTable = destination.table('notes', (c) => [
     c.text('name').primaryKey(),
     c.text('noteRef').from(source.notes.file.store(files)),

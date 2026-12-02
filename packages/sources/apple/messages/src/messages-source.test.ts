@@ -44,6 +44,8 @@ import {
   SQLiteColumns,
   SQLiteDestination,
   SQLiteSyncHistory,
+  checkpointTables,
+  openDestination,
 } from '@eltjs/elt-sqlite';
 import { ImageFormat } from '@eltjs/source-apple-macos/image-format';
 import { MacOSDocumentParser } from '@eltjs/source-apple-macos/macos-document-parser';
@@ -51,6 +53,16 @@ import { VisionWorker } from '@eltjs/source-apple-macos/vision';
 import { visionKind } from '@eltjs/source-apple-macos/vision-kind';
 
 import { AppleMessagesSource } from './apple-messages-source.ts';
+
+// The destination, with the checkpoint tables in its file, as a host applies
+// them before the first load.
+function withCheckpointTables(
+  destination: SQLiteDestination,
+): SQLiteDestination {
+  using database = openDestination(destination.path);
+  checkpointTables.apply(database, { rows: 'keep' });
+  return destination;
+}
 
 // Reads catalog from no checkpoint: each extract of each stream starts from
 // no state, with the map states of a claim that no run commits.
@@ -102,7 +114,7 @@ const snake = (name: string) =>
 async function appleImport(source: Source, directory: string) {
   mkdirSync(directory, { recursive: true });
   const path = join(directory, 'data.sqlite');
-  const destination = new SQLiteDestination({ path });
+  const destination = withCheckpointTables(new SQLiteDestination({ path }));
   const files = new LocalFiles({ directory: join(directory, 'files') });
   const { streams } = await source.discover();
   const connection = new Connection({
@@ -557,9 +569,11 @@ test(
     ] as const)
       attach(guid, filename);
     const source = new AppleMessagesSource({ path, home: scratch.path });
-    const destination = new SQLiteDestination({
-      path: join(scratch.path, 'out.sqlite'),
-    });
+    const destination = withCheckpointTables(
+      new SQLiteDestination({
+        path: join(scratch.path, 'out.sqlite'),
+      }),
+    );
     const pipeline = new Pipeline({
       clock: globalThis,
       history: new SQLiteSyncHistory(),
@@ -657,9 +671,11 @@ test('Messages scope filters chat and native dates before decoding attachments a
       endAt: '2025-01-02T03:04:05.007Z',
     },
   });
-  const destination = new SQLiteDestination({
-    path: join(scratch.path, 'out.sqlite'),
-  });
+  const destination = withCheckpointTables(
+    new SQLiteDestination({
+      path: join(scratch.path, 'out.sqlite'),
+    }),
+  );
   await new Pipeline({
     clock: globalThis,
     history: new SQLiteSyncHistory(),
@@ -730,9 +746,11 @@ test('Messages exports every stream by guid, decodes archived text and streams l
     path: await chatFixture(scratch.path),
     home: scratch.path,
   });
-  const destination = new SQLiteDestination({
-    path: join(scratch.path, 'out.sqlite'),
-  });
+  const destination = withCheckpointTables(
+    new SQLiteDestination({
+      path: join(scratch.path, 'out.sqlite'),
+    }),
+  );
   const files = new LocalFiles({ directory: join(scratch.path, 'files') });
   const plain = (await source.discover()).streams
     .filter((stream) => stream !== source.attachments)
@@ -958,9 +976,11 @@ test('Messages loads edits and unsends incrementally and deletes removed message
   await using scratch = await new TemporaryFiles().directory('elt-messages-');
   const path = await chatFixture(scratch.path);
   const source = new AppleMessagesSource({ path, home: scratch.path });
-  const destination = new SQLiteDestination({
-    path: join(scratch.path, 'out.sqlite'),
-  });
+  const destination = withCheckpointTables(
+    new SQLiteDestination({
+      path: join(scratch.path, 'out.sqlite'),
+    }),
+  );
   const copy = new Copy(source.messages, destination.table('messages'), {
     id: 'messages',
     syncMode: 'incremental',
@@ -1213,9 +1233,11 @@ test(
     await using scratch = await new TemporaryFiles().directory('elt-messages-');
     const path = await chatFixture(scratch.path);
     const source = new AppleMessagesSource({ path, home: scratch.path });
-    const destination = new SQLiteDestination({
-      path: join(scratch.path, 'out.sqlite'),
-    });
+    const destination = withCheckpointTables(
+      new SQLiteDestination({
+        path: join(scratch.path, 'out.sqlite'),
+      }),
+    );
     const pipeline = new Pipeline({
       clock,
       history: new SQLiteSyncHistory(),
@@ -1419,10 +1441,11 @@ test('a Messages pass over a large chat.db holds one message at a time, so it lo
   // themselves; the pass itself needs about 20 MB.
   const pass = `
     const { Connection, Copy, Pipeline } = await import('@eltjs/elt');
-    const { SQLiteDestination, SQLiteSyncHistory } = await import('@eltjs/elt-sqlite');
+    const { SQLiteDestination, SQLiteSyncHistory, checkpointTables, openDestination } = await import('@eltjs/elt-sqlite');
     const { AppleMessagesSource } = await import(process.env.SOURCE);
     const source = new AppleMessagesSource({ path: process.env.CHAT, home: process.env.OUT, scope: { startAt: process.env.SINCE } });
     const destination = new SQLiteDestination({ path: process.env.OUT + '/data.sqlite' });
+    { using database = openDestination(destination.path); checkpointTables.apply(database, { rows: 'keep' }); }
     const { streams } = await source.discover();
     const history = new SQLiteSyncHistory();
     await new Pipeline({ clock: globalThis,
@@ -1487,7 +1510,9 @@ test('a Messages watch keeps every stream current while chat.db holds still', as
   const chat = await chatFixture(dir.path);
   const source = new AppleMessagesSource({ path: chat, home: dir.path });
   const data = join(dir.path, 'out.sqlite');
-  const destination = new SQLiteDestination({ path: data });
+  const destination = withCheckpointTables(
+    new SQLiteDestination({ path: data }),
+  );
   const history = new SQLiteSyncHistory();
   const { streams } = await source.discover();
   const clock = createClock();

@@ -1,5 +1,7 @@
 # A load takes no schema lock
 
+Superseded in part on 2026-12-02 (#2625) for the DDL locks of the fixed objects. The checkpoint store and `install()` make no tables, so they take no lock of the schema; the host's `warehouse.apply` takes a lock that its transaction owns (schema-drift ADR 0014). `publishPostgresViews` keeps the lock of `marts` ([ADR 0014](./0014-the-host-applies-the-warehouse-declaration-that-the-destination-exports.md)).
+
 Superseded in part on 2026-11-20 (#4886) by [ADR 0010](./0010-readers-look-in-marts-and-elt-keeps-its-tables-in-warehouse.md): the tables of the writers are made in a transaction of their own, under the lock of `_warehouse`, before the commits of a load, so the first commit of a table takes no schema lock.
 
 Superseded in part on 2026-11-22 (#5170): `blob().from(file)` and its staged file chunks are gone. A file storage in the database, the next step of #5170, keeps the bytes of files in Postgres.

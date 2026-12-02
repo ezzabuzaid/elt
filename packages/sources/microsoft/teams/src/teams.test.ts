@@ -25,7 +25,12 @@ import {
   type Stream,
   type Target,
 } from '@eltjs/elt';
-import { SQLiteDestination, SQLiteSyncHistory } from '@eltjs/elt-sqlite';
+import {
+  SQLiteDestination,
+  SQLiteSyncHistory,
+  checkpointTables,
+  openDestination,
+} from '@eltjs/elt-sqlite';
 import {
   StoreUnavailableError,
   TeamsFormatError,
@@ -34,6 +39,16 @@ import {
 } from '@eltjs/sdk-microsoft-teams';
 
 import { TeamsSource } from './teams-source.ts';
+
+// The destination, with the checkpoint tables in its file, as a host applies
+// them before the first load.
+function withCheckpointTables(
+  destination: SQLiteDestination,
+): SQLiteDestination {
+  using database = openDestination(destination.path);
+  checkpointTables.apply(database, { rows: 'keep' });
+  return destination;
+}
 
 // The remedy that a denied store gives: the Full Disk Access sentence of
 // @zukhruf/tcc for the client that macOS charges this test process to.
@@ -1032,9 +1047,11 @@ async function pipeline(
   directory: string,
   clock: PipelineClock,
 ) {
-  const destination = new SQLiteDestination({
-    path: join(directory, 'out.sqlite'),
-  });
+  const destination = withCheckpointTables(
+    new SQLiteDestination({
+      path: join(directory, 'out.sqlite'),
+    }),
+  );
   const { streams } = await source.discover();
   const history = new SQLiteSyncHistory();
   return new Pipeline({

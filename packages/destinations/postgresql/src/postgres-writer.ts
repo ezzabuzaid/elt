@@ -23,26 +23,23 @@ import {
 } from '@eltjs/elt';
 
 import { quote } from './identifier.ts';
+import { postgresSession } from './postgres-checkpoint-session.ts';
 import type { EncodedValue, PostgresColumn } from './postgres-column.ts';
 import { TargetComments } from './postgres-comments.ts';
 import { rebindDependents } from './postgres-dependents.ts';
 import { storedColumns, storedFit } from './postgres-fit.ts';
 import { TargetHistory, rowHash, version } from './postgres-history.ts';
 import type { PostgresLoad, Transaction } from './postgres-load.ts';
-import {
-  commitOnce,
-  expireBefore,
-  installNumbering,
-} from './postgres-numbering.ts';
+import { commitOnce, expireBefore } from './postgres-numbering.ts';
 import { TargetReaderView } from './postgres-reader-view.ts';
 import { inWarehouse, marts, warehouse } from './postgres-schemas.ts';
-import {
-  PostgresSession,
-  type Queries,
-  lockSchema,
-  makeSchema,
-} from './postgres-session.ts';
+import { PostgresSession, type Queries } from './postgres-session.ts';
 import type { PostgresTable } from './postgres-table.ts';
+import {
+  warehouse as declaration,
+  reloadsTable,
+  writersTable,
+} from './postgres-warehouse.ts';
 
 const batchSize = 1000;
 // A batch also flushes once its JSON reaches this size, so rows of large text
@@ -329,8 +326,8 @@ export abstract class PostgresWriter extends Writer {
     committed?: (values: FieldValues) => Promise<void>,
   ): Promise<void> {
     await using connection = new PostgresSession(this.url, 'elt');
-    await installNumbering(connection.sql);
-    await makeWriterTables(connection.sql);
+    // The host applied the warehouse declaration; a clear only checks it.
+    await declaration.check(postgresSession(connection.sql));
     await connection.sql.begin(async (transaction) => {
       const [row] = await transaction.unsafe(
         `SELECT "writer" FROM ${writersTable} WHERE "target" = $1`,
@@ -755,7 +752,6 @@ export abstract class PostgresWriter extends Writer {
     // What an open reload reloads; the whole stream until a RESET of a
     // partition opens one.
     let reloads: Reloads = wholeStream;
-    await makeWriterTables(sql);
     let mode: ReloadMode = await load.transaction(async (sql) => {
       await this.#refuse(sql, writer);
       await sql.unsafe(`DROP TABLE IF EXISTS pg_temp.${stage}`);
@@ -822,15 +818,11 @@ export abstract class PostgresWriter extends Writer {
       await sql.unsafe(`TRUNCATE ${stage}`);
     };
     // The first commit claims the target: it owns the hidden target of a
-    // reload, or creates or adopts the table, and before its transaction it
-    // makes marts for the reader view of a new target; the load made
-    // _warehouse with its numbering. Later commits find it claimed. claim
-    // gives whether the commit replaces the rows of the target with the
-    // stage's.
+    // reload, or creates or adopts the table; the load checked the warehouse
+    // declaration, with _warehouse, marts and the numbering. Later commits
+    // find it claimed. claim gives whether the commit replaces the rows of
+    // the target with the stage's.
     const unclaimed: Claim = {
-      before: async () => {
-        if (mode === 'create') await makeSchema(load.sql, marts);
-      },
       claim: async (sql, committedIn) => {
         if (open()) {
           await this.#own(sql, writer);
@@ -841,7 +833,6 @@ export abstract class PostgresWriter extends Writer {
       },
     };
     const claimed: Claim = {
-      before: async () => {},
       claim: async () => false,
     };
     let claiming = unclaimed;
@@ -901,7 +892,6 @@ export abstract class PostgresWriter extends Writer {
       // with it, on the load's one connection.
       commit: async (checkpoint) => {
         await flush();
-        await claiming.before();
         const merge = async (sql: Transaction, committedIn: number) => {
           if (mode === 'reload') {
             await sql.unsafe(`DROP TABLE IF EXISTS ${this.#hidden}`);
@@ -1012,39 +1002,11 @@ export abstract class PostgresWriter extends Writer {
   }
 }
 
-// The tables in _warehouse where each writer keeps the owner of its target
-// and the partitions of its open reload.
-const writersTable = inWarehouse('_elt_writers');
-const reloadsTable = inWarehouse('_elt_reloads');
-
-// Makes the tables of the writers in a transaction of their own, before the
-// commits of a load: Postgres refuses a second session's CREATE TABLE of one
-// name with 23505, so the lock of _warehouse makes two sessions take turns,
-// and no commit holds that lock while it waits for its own target. sql is a
-// session outside any transaction.
-async function makeWriterTables(sql: Transaction): Promise<void> {
-  const [made] = await sql.unsafe(
-    'SELECT to_regclass($1) IS NOT NULL AND to_regclass($2) IS NOT NULL AS "made"',
-    [writersTable, reloadsTable],
-  );
-  if (made?.made === true) return;
-  await sql.begin(async (transaction) => {
-    await lockSchema(transaction, warehouse);
-    await transaction.unsafe(
-      `CREATE TABLE IF NOT EXISTS ${writersTable} ("target" TEXT PRIMARY KEY, "writer" TEXT NOT NULL)`,
-    );
-    await transaction.unsafe(
-      `CREATE TABLE IF NOT EXISTS ${reloadsTable} ("target" TEXT PRIMARY KEY, "partitions" TEXT NOT NULL)`,
-    );
-  });
-}
-
 // Whether a stage's commit claims its target: the first does, the later ones
 // find it claimed.
 type Claim = {
-  // Runs before the commit's transaction.
-  readonly before: () => Promise<void>;
-  // Runs in it, and gives whether the commit replaces the target's rows.
+  // Runs in the commit's transaction, and gives whether the commit replaces
+  // the target's rows.
   readonly claim: (sql: Transaction, committedIn: number) => Promise<boolean>;
 };
 

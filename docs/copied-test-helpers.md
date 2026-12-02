@@ -189,3 +189,33 @@ The three use the same transaction file, so a test of one package also waits for
 A test that reads every calendar or every list, and not only the scratch one, also holds the scratch object for the read, so that no other test writes meanwhile. A test that finds its own helper with `pgrep` runs the helper through a symlink in its own temporary folder, so that it does not find the helper of another test of the same process.
 
 A package exports no test support, so the three copies stay. Mirror every fix in each copy and name each file in the commit.
+
+## Postgres databases with the warehouse applied
+
+Each test database is a clone of a `@zukhruf/testing` template where the warehouse declaration of `@eltjs/elt-postgresql` is applied, as a host applies it before a pass. The template's key is the declaration's statements.
+
+| Package                                                                                                                                    | Place                                                                      | What changed                                |
+| ------------------------------------------------------------------------------------------------------------------------------------------ | -------------------------------------------------------------------------- | ------------------------------------------- |
+| `packages/destinations/postgresql`                                                                                                         | `src/testing/warehouse-databases.ts` (`warehouseDatabases`), 19 test files | The source.                                 |
+| `apps/proactive`                                                                                                                           | `src/testing/warehouse-databases.ts` (`warehouseDatabases`), 5 test files  | Applies the cursors of the automations too. |
+| `packages/sources/google/health`, `packages/sources/google/search-console`, `packages/sources/microsoft/sql-server`, `packages/vectorizer` | the `Postgres` template in the one test file                               | Inline: one place in the package.           |
+
+## Checkpoint tables that the host applies
+
+A SQLite or SQL Server destination only checks the checkpoint tables of `@zukhruf/checkpoint` when it loads, and throws `SchemaDriftError` when they are missing or stale. So each test that loads applies `checkpointTables` of the destination first, with `rows: 'keep'`, as a host does before the first load.
+
+### SQLite: `withCheckpointTables(destination)`
+
+It opens the file of the destination with `openDestination`, applies `checkpointTables` and gives the destination back. A test that deletes the file and loads again calls it again, as a host applies to a new file.
+
+| Package                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  | Place                                                |
+| ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------- |
+| `packages/destinations/sqlite`, `packages/sources/web/pages`                                                                                                                                                                                                                                                                                                                                                                                                                                                                             | `src/testing/checkpoint-tables.ts`, the same in both |
+| `packages/sources/apple/notes`, `packages/sources/microsoft/sharepoint`, `packages/sources/opensooq/web`                                                                                                                                                                                                                                                                                                                                                                                                                                 | copied in each of the two test files (strike 2)      |
+| `packages/chunking`, `packages/eca`, `packages/embedding`, `packages/opentelemetry`, `packages/vectorizer`, `packages/sources/apple/accounts`, `apple/activity`, `apple/books`, `apple/calendar`, `apple/call-history`, `apple/clock`, `apple/contacts`, `apple/mail`, `apple/messages`, `apple/notification-center`, `apple/reminders`, `apple/safari`, `apple/wallet`, `packages/sources/arc/desktop`, `chromium/browser`, `dia/desktop`, `instagram/web`, `microsoft/teams`, `slack/desktop`, `whatsapp/desktop`, `woocommerce/store` | the one test file that loads                         |
+
+A test that loads in a child process applies in the child's own code, after it makes the destination (19 places: the import-as-a-host tests of the Apple, Chromium, SharePoint and WhatsApp sources, and the child processes of `packages/destinations/sqlite` and `web/pages`).
+
+### SQL Server: the database of a test
+
+Each test file of `packages/destinations/sqlserver`, and `packages/vectorizer/src/sqlserver.test.ts`, applies `checkpointTables` on `sqlServerSession` of a connection of its own, in the function that makes the test's database, after it turns on row versions. `index.test.ts` names it `applyCheckpointTables(login)`, because one test applies only after a pass that the missing tables refused. A database that keeps no row versions gets no checkpoint tables either: its tests show that the first load refuses it before it makes anything.

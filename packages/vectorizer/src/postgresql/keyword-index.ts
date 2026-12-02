@@ -13,9 +13,11 @@ import {
   PostgresDestination,
   type PostgresTable,
   inWarehouse,
+  postgresSession,
   quote,
   rawTable,
   warehouse,
+  warehouseSchema,
 } from '@eltjs/elt-postgresql';
 
 import { copiesInto } from '../copies.ts';
@@ -64,9 +66,9 @@ export class KeywordIndex extends DerivedDataset<PostgresTable> {
     this.#into = into;
     const raw = rawTable(name);
     this.#table = raw;
-    this.qualifiedName = `${warehouse}.${raw}`;
+    this.qualifiedName = `${warehouseSchema}.${raw}`;
     this.#parts = inWarehouse(parts);
-    this.#partsTable = `${warehouse}.${parts}`;
+    this.#partsTable = `${warehouseSchema}.${parts}`;
     const table = inWarehouse(raw);
     this.#declaration = Object.freeze([
       `CREATE TABLE ${table} ("id" text COLLATE "C" PRIMARY KEY, "source" text NOT NULL, "seq" integer NOT NULL, "text" text NOT NULL, "keywords" tsvector GENERATED ALWAYS AS (to_tsvector('${configuration.replaceAll("'", "''")}'::regconfig, "text")) STORED, UNIQUE ("source", "seq"))`,
@@ -103,6 +105,8 @@ export class KeywordIndex extends DerivedDataset<PostgresTable> {
       connection: { application_name: 'elt-derived' },
     });
     stack.defer(() => sql.end({ timeout: 5 }));
+    // derived_status is the warehouse declaration's, which the host applied.
+    await warehouse.check(postgresSession(sql), { signal });
     const status = new PostgresDerivedStatus(
       sql,
       this.qualifiedName,

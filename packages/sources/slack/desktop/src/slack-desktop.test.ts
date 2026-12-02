@@ -40,6 +40,8 @@ import {
   SQLiteColumns,
   SQLiteDestination,
   SQLiteSyncHistory,
+  checkpointTables,
+  openDestination,
 } from '@eltjs/elt-sqlite';
 import {
   SlackDesktopFormatError,
@@ -49,6 +51,16 @@ import {
 } from '@eltjs/sdk-slack-desktop';
 
 import { SlackDesktopSource } from './slack-desktop-source.ts';
+
+// The destination, with the checkpoint tables in its file, as a host applies
+// them before the first load.
+function withCheckpointTables(
+  destination: SQLiteDestination,
+): SQLiteDestination {
+  using database = openDestination(destination.path);
+  checkpointTables.apply(database, { rows: 'keep' });
+  return destination;
+}
 
 // The remedy that a denied store gives: the Full Disk Access sentence of
 // @zukhruf/tcc for the client that macOS charges this test process to.
@@ -707,9 +719,11 @@ async function pipeline(
   directory: string,
   clock: PipelineClock,
 ) {
-  const destination = new SQLiteDestination({
-    path: join(directory, 'out.sqlite'),
-  });
+  const destination = withCheckpointTables(
+    new SQLiteDestination({
+      path: join(directory, 'out.sqlite'),
+    }),
+  );
   const { streams } = await source.discover();
   return new Pipeline({
     clock,
@@ -1800,7 +1814,9 @@ test('downloads stay after Slack clears its list, with the file’s bytes while 
     ],
   });
   const source = new SlackDesktopSource({ directory: store.directory });
-  const destination = new SQLiteDestination({ path: out });
+  const destination = withCheckpointTables(
+    new SQLiteDestination({ path: out }),
+  );
   const files = new LocalFiles({ directory: join(dir.path, 'files') });
   const run = new Pipeline({
     clock: globalThis,

@@ -23,7 +23,9 @@ import {
   type SqlServerLogin,
   SqlServerSyncHistory,
   type SqlServerTable,
+  checkpointTables,
   readPassStatus,
+  sqlServerSession,
 } from './index.ts';
 
 const sqlServer = new SqlServer({
@@ -34,7 +36,8 @@ const sqlServer = new SqlServer({
 const emulation = await SqlServer.emulation({ environment: process.env });
 
 // A database of its own for one test, which keeps row versions for readers
-// unless the test says otherwise.
+// and has the checkpoint tables, as a host sets it up, unless the test says
+// otherwise.
 async function scratch({ rowVersions = true } = {}) {
   const database = await sqlServer.database();
   const login: SqlServerLogin = {
@@ -46,10 +49,16 @@ async function scratch({ rowVersions = true } = {}) {
     trustServerCertificate: true,
   };
   const admin = await new SqlServerDatabase(login).connect(globalThis);
-  if (rowVersions)
+  if (rowVersions) {
     await admin.query(
       `ALTER DATABASE [${database.database}] SET ALLOW_SNAPSHOT_ISOLATION ON; ALTER DATABASE [${database.database}] SET READ_COMMITTED_SNAPSHOT ON WITH ROLLBACK IMMEDIATE`,
     );
+    // The checkpoint tables, which a host applies before the first load.
+    {
+      await using host = await new SqlServerDatabase(login).connect(globalThis);
+      await checkpointTables.apply(sqlServerSession(host), { rows: 'keep' });
+    }
+  }
   return {
     login,
     admin,
