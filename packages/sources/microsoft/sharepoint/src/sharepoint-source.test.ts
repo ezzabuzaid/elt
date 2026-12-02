@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
 import { join } from 'node:path';
 import type { TestContext } from 'node:test';
 import { setImmediate } from 'node:timers/promises';
@@ -534,11 +535,19 @@ function route(world: World, url: URL): Response {
 }
 
 // Microsoft's side of the wire: the token endpoint of Entra ID and Graph.
-// Any other request fails the test.
+// Any other request fails the test. The tests of a file run at the same time
+// (the @zukhruf/nx test runner, zukhruf ADR 0026), and every Msw interception
+// of the process sees each request, the newest first. So each world is a
+// tenant of its own, whose app token Graph answers with this world alone: a
+// request with another token passes on to the world of the test that made it.
 function microsoft(world: World) {
+  const tenant = randomUUID();
+  const authorization = `Bearer app-token-${tenant}`;
+  const ours = (request: Request) =>
+    request.headers.get('authorization') === authorization;
   const server = new Msw().intercept(
     http.post(
-      `https://login.microsoftonline.com/${TENANT}/oauth2/v2.0/token`,
+      `https://login.microsoftonline.com/${tenant}/oauth2/v2.0/token`,
       () =>
         world.refusesSecret === true
           ? Response.json(
@@ -552,20 +561,22 @@ function microsoft(world: World) {
             )
           : Response.json({
               token_type: 'Bearer',
-              access_token: 'app-token',
+              access_token: `app-token-${tenant}`,
               expires_in: 3599,
               ext_expires_in: 3599,
             }),
     ),
     http.get('https://graph.microsoft.com/*', ({ request }) => {
+      if (!ours(request)) return undefined;
       const url = new URL(request.url);
       return world.intercept?.(url) ?? route(world, url);
     }),
   );
   return {
-    // Each Graph request so far, as its decoded path and query.
+    // Each Graph request of this world so far, as its decoded path and query.
     requests: () =>
       server.requests
+        .filter(ours)
         .map(({ url }) => new URL(url))
         .filter(({ host }) => host === 'graph.microsoft.com')
         .map(({ pathname, search }) =>
@@ -574,7 +585,7 @@ function microsoft(world: World) {
     source: (sites: readonly SharePointSite[] = [SALES]) =>
       new SharePointSource({
         client: new SharePointClient({
-          tenantId: TENANT,
+          tenantId: tenant,
           clientId: 'client-id',
           clientSecret: 'client-secret',
           clock: globalThis,
