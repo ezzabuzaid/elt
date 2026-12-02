@@ -1282,10 +1282,9 @@ test('derived_status gives as_of as the time the last refresh began to read, whi
 });
 
 // A stand-in for a model behind the Rule port, which a host calls for each
-// file: each call answers after 50 ms, so a call that fails at once ends
-// before the calls beside it; a call that names a ref in refused fails, and
-// one that names a ref in holding waits until its refresh stops, then
-// rejects with the stop, as an AI SDK call that honors its AbortSignal does.
+// file: each call answers after 50 ms, and a call that names a ref in
+// holding waits until its refresh stops, then rejects with the stop, as an AI
+// SDK call that honors its AbortSignal does.
 // A real model needs the network and a key, and its answers vary, so a test
 // cannot hold its calls or know what they return.
 const answered = {
@@ -1299,7 +1298,6 @@ class Model extends Rule<string, typeof answered> {
   override readonly concurrency: number;
   // The inputs of each call, in the order the calls began.
   readonly calls: string[][] = [];
-  readonly refused = new Set<string>();
   readonly holding = new Set<string>();
 
   constructor(concurrency: number) {
@@ -1319,8 +1317,6 @@ class Model extends Rule<string, typeof answered> {
 
   override async compute(inputs: readonly string[], signal?: AbortSignal) {
     this.calls.push([...inputs]);
-    if (inputs.some((ref) => this.refused.has(ref)))
-      throw new Error(`the model refused ${inputs.join(', ')}`);
     if (inputs.some((ref) => this.holding.has(ref)))
       await new Promise<never>((_, reject) =>
         signal?.addEventListener('abort', () => reject(signal.reason), {
@@ -1374,12 +1370,27 @@ function modelImport(directory: string, model: Rule<string, RuleColumns>) {
 
 test('a rule call that fails stops the calls after it in its refresh: the call beside it lands its row, the refresh after the pass tries the failed file again beside the next one, the last file never reaches the model, and the run rejects with the failure', async (t) => {
   await using scratch = await new TemporaryFiles().directory('elt-computed-');
-  const model = new Model(2);
+  // The call of a.txt fails once the call beside it started, and the call
+  // beside it answers after 50 ms unless its signal stops it first.
+  class Refusing extends Model {
+    #beside = new Latch();
+    override async compute(inputs: readonly string[], signal?: AbortSignal) {
+      this.calls.push([...inputs]);
+      if (inputs.includes('a.txt')) {
+        this.#beside = new Latch();
+        await untilAborted(this.#beside.wait(), t.signal);
+        throw new Error(`the model refused ${inputs.join(', ')}`);
+      }
+      this.#beside.open();
+      await sleep(50, undefined, { signal });
+      return inputs.map((ref) => ({ value: { answer: ref.toUpperCase() } }));
+    }
+  }
+  const model = new Refusing(2);
   const answers = modelImport(scratch.path, model);
   answers.host.rows = ['a.txt', 'b.txt', 'c.txt', 'd.txt'].map(
     (ref, index) => ({ id: String(index), ref }),
   );
-  model.refused.add('a.txt');
 
   const error = await answers.pipeline.run().then(
     () => assert.fail('the run reported no failure'),
