@@ -89,8 +89,7 @@ export class View extends DerivedDataset<SqlServerTable> {
         ...made(connections, this.into),
         ...earlier.flatMap((dataset) => derivedRelation(dataset) ?? []),
       ]),
-      withdraw: () =>
-        transaction(connection, () => withdrawView(connection, this.name)),
+      withdraw: () => withdrawView(connection, this.name),
       status: new SqlServerDerivedStatus(
         connection,
         this.qualifiedName,

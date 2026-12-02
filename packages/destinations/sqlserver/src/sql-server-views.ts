@@ -1,7 +1,7 @@
 import type { ReaderRelation } from '@eltjs/elt';
 import type { SqlServerConnection } from '@eltjs/sdk-microsoft-sql-server';
 
-import { takeLock } from './sql-server-connection.ts';
+import { takeLock, transaction } from './sql-server-connection.ts';
 import { refreshDependents } from './sql-server-dependents.ts';
 import { TargetDescriptions } from './sql-server-descriptions.ts';
 import { quote } from './sql-server-identifiers.ts';
@@ -88,31 +88,38 @@ async function stored(
   );
 }
 
-// Removes a view and each view over it, deepest first, inside the caller's
-// transaction under the lock of marts, as elt-postgresql drops a view with
-// CASCADE and dbt drops a model's relation: a view of the pipeline over it
-// waits or is made again by its own refresh, and a view that someone made
-// over it is gone. SQL Server keeps the dependency of a view by name, so a
-// view over a dropped view would stay, and fail each read with error 4413.
+// Removes the view marts.<name> and each view over it, deepest first, in a
+// transaction of its own under the lock of marts, as elt-postgresql drops a
+// view with CASCADE and dbt drops a model's relation: a view of the pipeline
+// over it waits or is made again by its own refresh, and a view that someone
+// made over it is gone. SQL Server keeps the dependency of a view by name, so
+// a view over a dropped view would stay, and fail each read with error 4413.
+// A View calls it when its inputs are gone. A member that keeps a base table
+// in marts calls it when a view stands at the name of its table, such as the
+// View that the host declared before the member, as dbt drops the relation of
+// a model whose materialization changed. connection is outside any
+// transaction.
 export async function withdrawView(
   connection: SqlServerConnection,
   name: string,
 ): Promise<void> {
-  await takeLock(connection, marts);
-  const readers = await connection.query(
-    `WITH [readers] AS (
-       SELECT d.[referencing_id] AS [id], 1 AS [depth] FROM sys.sql_expression_dependencies AS d
-       WHERE d.[referenced_id] = OBJECT_ID(@view, N'V')
-       UNION ALL
-       SELECT d.[referencing_id], r.[depth] + 1 FROM [readers] AS r
-       JOIN sys.sql_expression_dependencies AS d ON d.[referenced_id] = r.[id]
-     )
-     SELECT QUOTENAME(OBJECT_SCHEMA_NAME([id])) + N'.' + QUOTENAME(OBJECT_NAME([id])) AS [view]
-     FROM [readers] WHERE OBJECTPROPERTY([id], 'IsView') = 1
-     GROUP BY [id] ORDER BY MAX([depth]) DESC`,
-    { view: inMarts(name) },
-  );
-  for (const { view } of readers)
-    await connection.query(`DROP VIEW ${String(view)}`);
-  await connection.query(`DROP VIEW IF EXISTS ${inMarts(name)}`);
+  await transaction(connection, async () => {
+    await takeLock(connection, marts);
+    const readers = await connection.query(
+      `WITH [readers] AS (
+         SELECT d.[referencing_id] AS [id], 1 AS [depth] FROM sys.sql_expression_dependencies AS d
+         WHERE d.[referenced_id] = OBJECT_ID(@view, N'V')
+         UNION ALL
+         SELECT d.[referencing_id], r.[depth] + 1 FROM [readers] AS r
+         JOIN sys.sql_expression_dependencies AS d ON d.[referenced_id] = r.[id]
+       )
+       SELECT QUOTENAME(OBJECT_SCHEMA_NAME([id])) + N'.' + QUOTENAME(OBJECT_NAME([id])) AS [view]
+       FROM [readers] WHERE OBJECTPROPERTY([id], 'IsView') = 1
+       GROUP BY [id] ORDER BY MAX([depth]) DESC`,
+      { view: inMarts(name) },
+    );
+    for (const { view } of readers)
+      await connection.query(`DROP VIEW ${String(view)}`);
+    await connection.query(`DROP VIEW IF EXISTS ${inMarts(name)}`);
+  });
 }

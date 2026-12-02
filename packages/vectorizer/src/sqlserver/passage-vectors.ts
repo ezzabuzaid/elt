@@ -20,10 +20,11 @@ import {
   quote,
   sameDatabase,
   warehouse,
+  withdrawView,
 } from '@eltjs/elt-sqlserver';
 
 import { copiesInto } from '../copies.ts';
-import { binary, mostIdCharacters, numberOf } from './passages.ts';
+import { anotherKind, binary, mostIdCharacters, numberOf } from './passages.ts';
 
 type Session = Awaited<ReturnType<typeof connectDestination>>;
 
@@ -182,7 +183,16 @@ export class PassageVectors extends DerivedDataset<SqlServerTable> {
       { table: this.#table },
     );
     if (stored?.declared === this.#declared) return;
-    await session.query(`DROP TABLE IF EXISTS ${this.#table}`);
+    // A view at the name of the table, such as the reader view of a computed
+    // dataset that the host declared before the vectorizer, goes with the
+    // views over it, as dbt drops the relation of a model whose
+    // materialization changed.
+    try {
+      await session.query(`DROP TABLE IF EXISTS ${this.#table}`);
+    } catch (error) {
+      if (numberOf(error) !== anotherKind) throw error;
+      await withdrawView(session, this.name);
+    }
     await session.query(this.#declaration);
     // Last, so a make that stopped half way is made again by the next
     // refresh. The connection sends each parameter as nvarchar(max), which

@@ -21,6 +21,7 @@ import {
   quote,
   sameDatabase,
   warehouse,
+  withdrawView,
 } from '@eltjs/elt-sqlserver';
 
 import { copiesInto } from '../copies.ts';
@@ -45,6 +46,11 @@ const noFullTextSearch = 7609;
 
 // The error of a relation that no schema has.
 const invalidObject = 208;
+
+// The error of DROP TABLE on an object of another kind, such as a view
+// ("Cannot use DROP TABLE with 'marts.x' because 'marts.x' is a view. Use
+// DROP VIEW.").
+export const anotherKind = 3705;
 
 // How long the member waits between two reads of the state of the full-text
 // index.
@@ -243,7 +249,15 @@ export class Passages extends DerivedDataset<SqlServerTable> {
     await session.query(
       `IF EXISTS (SELECT 1 FROM sys.fulltext_indexes WHERE [object_id] = OBJECT_ID(${literal(this.#table)})) DROP FULLTEXT INDEX ON ${this.#table}`,
     );
-    await session.query(`DROP TABLE IF EXISTS ${this.#table}`);
+    // A view at the name of the table, such as the View that the host
+    // declared before the vectorizer, goes with the views over it, as dbt
+    // drops the relation of a model whose materialization changed.
+    try {
+      await session.query(`DROP TABLE IF EXISTS ${this.#table}`);
+    } catch (error) {
+      if (numberOf(error) !== anotherKind) throw error;
+      await withdrawView(session, this.name);
+    }
     try {
       for (const statement of declaration) await session.query(statement);
     } catch (error) {
