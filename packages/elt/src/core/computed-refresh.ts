@@ -1,5 +1,6 @@
 import { hash } from 'node:crypto';
 
+import { ErrGroup } from '@zukhruf/async';
 import { Vector } from '@zukhruf/vectors';
 
 import { errorMessage } from '../state/sync-history.ts';
@@ -435,42 +436,51 @@ async function update<Input, Result, Row extends OutputHead>(
     await outputs.settle(rows, rows.length);
   }
   const work = [...groups.values()];
-  // A pool of calls, each taking the next batch once its own committed, so
-  // a slow call holds only its place, as a worker pool keeps its other
-  // workers busy. A call that fails stops the pool taking more. An escalated
-  // failure of any call is the refresh's, so a failure of another call
-  // beside it does not hide it (ADR 0037).
+  // A group of calls, each taking the next batch once a place frees, so a
+  // slow call holds only its place. A call that fails stops the group taking
+  // more, and the calls beside it finish. An escalated failure of any call is
+  // the refresh's, so a failure of another call beside it does not hide it
+  // (ADR 0037).
+  // The group does not take the caller's signal, as its stop is no failure:
+  // the refresh reads the signal after the group.
   const failures: unknown[] = [];
-  let next = 0;
-  await Promise.all(
-    Array.from({ length: rule.concurrency }, async () => {
-      while (failures.length === 0 && signal?.aborted !== true) {
+  await ErrGroup.run(
+    { limit: rule.concurrency, signal: undefined },
+    async (calls) => {
+      for (
+        let next = 0;
+        next < work.length && signal?.aborted !== true;
+        next += rule.batch
+      ) {
         const batch = work.slice(next, next + rule.batch);
-        next += rule.batch;
-        if (batch.length === 0) return;
-        let results;
-        try {
-          results = await rule.compute(
-            batch.map(([{ input }]) => input),
-            signal,
-          );
-        } catch (error) {
-          failures.push(error);
-          return;
-        }
-        // Each call commits on its own, so readers see rows as they land.
-        await outputs.settle(
-          batch.flatMap((group, index) => {
-            const result = results[index];
-            if (result === undefined || isGone(result)) return [];
-            return group.map(({ key, inputHash, rule: identity }) =>
-              made({ key, inputHash, rule: identity }, result),
+        await calls.go(async () => {
+          // The caller's stop can come while the call waits for a place.
+          if (signal?.aborted === true) return;
+          let results;
+          try {
+            results = await rule.compute(
+              batch.map(([{ input }]) => input),
+              signal,
             );
-          }),
-          batch.reduce((settled, group) => settled + group.length, 0),
-        );
+          } catch (error) {
+            failures.push(error);
+            calls.stop();
+            return;
+          }
+          // Each call commits on its own, so readers see rows as they land.
+          await outputs.settle(
+            batch.flatMap((group, index) => {
+              const result = results[index];
+              if (result === undefined || isGone(result)) return [];
+              return group.map(({ key, inputHash, rule: identity }) =>
+                made({ key, inputHash, rule: identity }, result),
+              );
+            }),
+            batch.reduce((settled, group) => settled + group.length, 0),
+          );
+        });
       }
-    }),
+    },
   );
   if (failures.length > 0)
     throw (
