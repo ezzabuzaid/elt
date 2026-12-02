@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict';
 import { subscribe, unsubscribe } from 'node:diagnostics_channel';
+import { ClientRequest } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import type { TestContext } from 'node:test';
 import { setImmediate, setTimeout } from 'node:timers/promises';
 
 import { ClientRequestInterceptor } from '@mswjs/interceptors/ClientRequest';
@@ -463,9 +463,9 @@ async function pipeline(
   });
 }
 
-test('temporary listing and article failures recover in the run after their Retry-After', async (t) => {
-  // A block ends by the clock; the test moves Date past each Retry-After.
-  t.mock.timers.enable({ apis: ['Date'], now: Date.now() });
+test('temporary listing and article failures recover in the run after their Retry-After', async () => {
+  // A block ends by the clock; the test moves its clock past each Retry-After.
+  const time = shiftedClock();
   await using cache = await new TemporaryFiles().directory('web-cache-');
   const requests: string[] = [];
   await using upstream = await new HttpServer((request, response) => {
@@ -505,14 +505,15 @@ test('temporary listing and article failures recover in the run after their Retr
       ],
     }),
     database.path,
+    time,
   );
 
   // Got retries no refusal: each one holds the origin until its Retry-After,
   // and the next run after it asks again.
   await assert.rejects(ingestion.run(), PipelineError);
-  t.mock.timers.setTime(Date.now() + 2000);
+  time.later(2000);
   await assert.rejects(ingestion.run(), PipelineError);
-  t.mock.timers.setTime(Date.now() + 2000);
+  time.later(2000);
   assert.equal((await ingestion.run())[0]?.count, 1);
   assert.equal(
     database.connection.prepare('SELECT textContent FROM articles').get()
@@ -552,7 +553,16 @@ test('a site that refuses the first connection, as during a short network drop, 
   // after the first refusal, before Got's retry delay of at least a second.
   await dropped.close();
   await using upstream = new AsyncDisposableStack();
-  const reopen = () => {
+  // Every request of the process publishes its failure here, also those of
+  // the tests beside this one, so only a request to the site reopens it.
+  const reopen = (message: unknown) => {
+    if (!(
+      message instanceof Object &&
+      'request' in message &&
+      message.request instanceof ClientRequest &&
+      message.request.getHeader('host') === new URL(origin).host
+    ))
+      return;
     unsubscribe('http.client.request.error', reopen);
     const back = site.serve(new TcpEndpoint({ port }));
     upstream.defer(async () => {
@@ -600,11 +610,12 @@ test('a page whose read fails with EADDRNOTAVAIL, as when the Mac sleeps, is tri
   }).serve(new TcpEndpoint());
   // Only the kernel raises EADDRNOTAVAIL, when the Mac's address goes away
   // during sleep, so an interceptor at Node's HTTP transport raises it for the
-  // first article request. Every other request reaches the site.
+  // first article request. Every other request reaches the site; the
+  // interceptor sees the requests of the tests beside this one too.
   const interceptor = new ClientRequestInterceptor();
   let dropped = false;
   interceptor.on('request', ({ request, controller }) => {
-    if (dropped || new URL(request.url).pathname !== '/article') return;
+    if (dropped || request.url !== `${upstream.origin}/article`) return;
     dropped = true;
     controller.errorWith(
       Object.assign(new Error('read EADDRNOTAVAIL'), {
@@ -1603,15 +1614,14 @@ test(
 test(
   'a watched web stream with two inputs gets one pass for each due time, also when a check falls between the ends of its two crawls',
   { timeout: 10_000 },
-  async (t) => {
-    // The test sets the time of each visit, so the due times are known.
-    t.mock.timers.enable({ apis: ['Date'], now: Date.now() });
-    const start = Date.now();
+  async () => {
+    // The test moves the time at each visit, so the due times are known.
+    const time = shiftedClock();
     // A clock on which each wait takes a thousandth of its time, so a check
     // comes about each millisecond, also while a pass runs.
     const timers = new Map<object, NodeJS.Timeout>();
     const fast = {
-      Date: globalThis.Date,
+      Date: time.Date,
       performance: globalThis.performance,
       setTimeout: (callback: () => void, ms: number) => {
         const timer = {};
@@ -1635,7 +1645,7 @@ test(
     // The first crawl of b starts 2 s after the crawl of a, so b is due 2 s
     // later.
     let visit = async (path: string) => {
-      if (path === '/a/post') t.mock.timers.setTime(start + 2_000);
+      if (path === '/a/post') time.later(2_000);
     };
     await using upstream = await new HttpServer(async (request, response) => {
       // The site asks for 10 ms between requests, where the default is a
@@ -1696,7 +1706,7 @@ test(
     try {
       assert.equal((await watch.next()).done, false);
       // a is due at 10 s and b at 12 s; a check at 13 s finds both due.
-      t.mock.timers.setTime(start + 13_000);
+      time.later(11_000);
       // The feed of b answers 100 ms later, so many checks come after the
       // crawl of a ended and before the crawl of b ends.
       visit = async (path) => {
@@ -1719,7 +1729,7 @@ test(
         next.then(() => 'a pass'),
         setTimeout(300, 'no pass'),
       ]);
-      t.mock.timers.setTime(start + 24_000);
+      time.later(11_000);
       await next;
 
       assert.equal(early, 'no pass');
@@ -1739,10 +1749,9 @@ test(
 test(
   "a watched full refresh crawls again when its stream's revisit policy makes it due, not at each check",
   { timeout: 20_000 },
-  async (t) => {
-    // The test sets the time, so the due time is known.
-    t.mock.timers.enable({ apis: ['Date'], now: Date.now() });
-    const start = Date.now();
+  async () => {
+    // The test moves the time, so the due time is known.
+    const time = shiftedClock();
     await using cache = await new TemporaryFiles().directory('web-cache-');
     const requests: string[] = [];
     await using upstream = await new HttpServer((request, response) => {
@@ -1788,7 +1797,7 @@ test(
     const destination = new SQLiteDestination({ path: database.path });
     const controller = new AbortController();
     const watch = new Pipeline({
-      clock: globalThis,
+      clock: time,
       history: new SQLiteSyncHistory(),
       connections: [
         new Connection({
@@ -1816,7 +1825,7 @@ test(
         next.then(() => 'a pass'),
         setTimeout(2_500, 'no pass'),
       ]);
-      t.mock.timers.setTime(start + 11_000);
+      time.later(11_000);
       await next;
 
       assert.equal(early, 'no pass');
@@ -2672,9 +2681,9 @@ void test.each(
     }),
 );
 
-test('by default an incremental crawl requests a known page again only when it is due, and the page keeps its row meanwhile', async (t) => {
+test('by default an incremental crawl requests a known page again only when it is due, and the page keeps its row meanwhile', async () => {
   await using cache = await new TemporaryFiles().directory('web-cache-');
-  const later = shiftedClock(t);
+  const time = shiftedClock();
   const requests: string[] = [];
   let revision = 1;
   await using upstream = await new HttpServer((request, response) => {
@@ -2714,8 +2723,9 @@ test('by default an incremental crawl requests a known page again only when it i
     ],
   };
   const run = async () =>
-    (await (await pipeline(new WebSource(options), database.path)).run())[0]
-      ?.count;
+    (
+      await (await pipeline(new WebSource(options), database.path, time)).run()
+    )[0]?.count;
   const text = () =>
     database.connection
       .prepare('SELECT textContent FROM articles')
@@ -2724,12 +2734,12 @@ test('by default an incremental crawl requests a known page again only when it i
 
   assert.equal(await run(), 1);
   revision = 2;
-  later(hour);
+  time.later(hour);
   requests.length = 0;
   const early = await run();
   const earlyRequests = requests.splice(0);
   const earlyText = text();
-  later(day - hour);
+  time.later(day - hour);
   const due = await run();
 
   assert.equal(early, 0);
@@ -2742,9 +2752,9 @@ test('by default an incremental crawl requests a known page again only when it i
   assert.match(text().join(), /Revision 2/);
 });
 
-test('a page that was not due keeps its fingerprint, so once due and unchanged it is not loaded again', async (t) => {
+test('a page that was not due keeps its fingerprint, so once due and unchanged it is not loaded again', async () => {
   await using cache = await new TemporaryFiles().directory('web-cache-');
-  const later = shiftedClock(t);
+  const time = shiftedClock();
   const requests: string[] = [];
   await using upstream = await new HttpServer((request, response) => {
     // The site has no robots.txt.
@@ -2783,13 +2793,14 @@ test('a page that was not due keeps its fingerprint, so once due and unchanged i
     ],
   };
   const run = async () =>
-    (await (await pipeline(new WebSource(options), database.path)).run())[0]
-      ?.count;
+    (
+      await (await pipeline(new WebSource(options), database.path, time)).run()
+    )[0]?.count;
 
   const first = await run();
-  later(hour);
+  time.later(hour);
   const deferred = await run();
-  later(day - hour);
+  time.later(day - hour);
   requests.length = 0;
   const due = await run();
 
@@ -2851,9 +2862,9 @@ function sectionSource(
   });
 }
 
-test('a resumed incremental crawl whose include grew reads its sitemap at once, so it stores the articles of the new pattern and requests no stored article again (#3541)', async (t) => {
+test('a resumed incremental crawl whose include grew reads its sitemap at once, so it stores the articles of the new pattern and requests no stored article again (#3541)', async () => {
   await using cache = await new TemporaryFiles().directory('web-cache-');
-  const later = shiftedClock(t);
+  const time = shiftedClock();
   const requests: string[] = [];
   await using upstream = await twoSections(requests);
   await using database = await new Sqlite().database();
@@ -2864,6 +2875,7 @@ test('a resumed incremental crawl whose include grew reads its sitemap at once, 
         await pipeline(
           sectionSource(cachePath, upstream.origin, include),
           database.path,
+          time,
         )
       ).run()
     )[0]?.count;
@@ -2874,7 +2886,7 @@ test('a resumed incremental crawl whose include grew reads its sitemap at once, 
       .map((row) => new URL(String(row.pageUrl)).pathname);
 
   assert.equal(await run(['/a/*']), 2);
-  later(hour);
+  time.later(hour);
   requests.length = 0;
   const widened = await run(['/a/*', '/b/*']);
 
@@ -2885,9 +2897,9 @@ test('a resumed incremental crawl whose include grew reads its sitemap at once, 
   assert.deepEqual(stored(), ['/a/0', '/a/1', '/b/0', '/b/1']);
 });
 
-test('a resumed incremental crawl whose include names the same patterns in another order requests nothing before its sitemap is due (#3541)', async (t) => {
+test('a resumed incremental crawl whose include names the same patterns in another order requests nothing before its sitemap is due (#3541)', async () => {
   await using cache = await new TemporaryFiles().directory('web-cache-');
-  const later = shiftedClock(t);
+  const time = shiftedClock();
   const requests: string[] = [];
   await using upstream = await twoSections(requests);
   await using database = await new Sqlite().database();
@@ -2898,12 +2910,13 @@ test('a resumed incremental crawl whose include names the same patterns in anoth
         await pipeline(
           sectionSource(cachePath, upstream.origin, include),
           database.path,
+          time,
         )
       ).run()
     )[0]?.count;
 
   assert.equal(await run(['/a/*', '/b/*']), 4);
-  later(hour);
+  time.later(hour);
   requests.length = 0;
   const resumed = await run(['/b/*', '/a/*']);
 
@@ -2911,9 +2924,9 @@ test('a resumed incremental crawl whose include names the same patterns in anoth
   assert.equal(resumed, 0);
 });
 
-test('a host that answers 429 stops the crawl there, keeps the loaded rows, and the run after the block loads the rest', async (t) => {
+test('a host that answers 429 stops the crawl there, keeps the loaded rows, and the run after the block loads the rest', async () => {
   await using cache = await new TemporaryFiles().directory('web-cache-');
-  const later = shiftedClock(t);
+  const time = shiftedClock();
   const requests: string[] = [];
   let blocking = true;
   await using upstream = await new HttpServer((request, response) => {
@@ -2951,7 +2964,7 @@ test('a host that answers 429 stops the crawl there, keeps the loaded rows, and 
       .all()
       .map((row) => String(row.pageUrl).slice(upstream.origin.length));
 
-  const blocked = await pipeline(new WebSource(options), database.path)
+  const blocked = await pipeline(new WebSource(options), database.path, time)
     .then((ingestion) => ingestion.run())
     .then(
       () => assert.fail('the blocked run must not succeed'),
@@ -2959,15 +2972,15 @@ test('a host that answers 429 stops the crawl there, keeps the loaded rows, and 
     );
   const blockedRequests = requests.splice(0);
   const blockedRows = rows();
-  later(120_000);
+  time.later(120_000);
   blocking = false;
   const resumed = await (
-    await pipeline(new WebSource(options), database.path)
+    await pipeline(new WebSource(options), database.path, time)
   ).run();
   const resumedRequests = requests.splice(0);
   // The scan that the block interrupted kept /a and /b, so the next crawl finds them unchanged.
   const refresh = await (
-    await pipeline(new WebSource(options), database.path)
+    await pipeline(new WebSource(options), database.path, time)
   ).run();
 
   assert(blocked instanceof PipelineError);
@@ -2984,9 +2997,9 @@ test('a host that answers 429 stops the crawl there, keeps the loaded rows, and 
   assert.deepEqual(rows(), ['/a', '/b', '/c', '/d']);
 });
 
-test('a crawl that a block leaves unfinished does not end its scan: the pages it did not reach keep their records and their place in the snapshot, so the run after the block finds them unchanged, and its crawls row says it is not complete', async (t) => {
+test('a crawl that a block leaves unfinished does not end its scan: the pages it did not reach keep their records and their place in the snapshot, so the run after the block finds them unchanged, and its crawls row says it is not complete', async () => {
   await using cache = await new TemporaryFiles().directory('web-cache-');
-  const later = shiftedClock(t);
+  const time = shiftedClock();
   let blocking = false;
   await using upstream = await new HttpServer((request, response) => {
     // The site has no robots.txt.
@@ -3016,21 +3029,21 @@ test('a crawl that a block leaves unfinished does not end its scan: the pages it
     streams: [{ stream: articles(), inputs: [`${upstream.origin}/feed.xml`] }],
   };
   const run = async () =>
-    (await pipeline(new WebSource(options), database.path)).run();
+    (await pipeline(new WebSource(options), database.path, time)).run();
   const complete = () =>
     database.connection
       .prepare('SELECT complete FROM articles_crawls')
       .all()
       .map((row) => row.complete);
   const first = await run();
-  later(60_000);
+  time.later(60_000);
   blocking = true;
   const blocked = await run().then(
     () => assert.fail('the blocked run must not succeed'),
     (error: unknown) => error,
   );
   const blockedComplete = complete();
-  later(120_000);
+  time.later(120_000);
   blocking = false;
 
   const after = await run();
@@ -3062,13 +3075,21 @@ function articles(include?: string) {
   });
 }
 
-// Revisits wait hours or days, so a test moves Date.now forward; it keeps ticking, as the HTTP rate limit needs.
-function shiftedClock(t: TestContext) {
-  const now = Date.now.bind(Date);
+// The clock of one test's pipelines: the timers of the process, and a wall
+// clock that ticks with the process's and that later(ms) moves ahead, as
+// revisits wait hours or days. The tests of a file run at the same time, so a
+// test moves its own clock and never the process's Date, which the pipelines
+// of every other test read.
+function shiftedClock() {
   let shift = 0;
-  t.mock.method(Date, 'now', () => now() + shift);
-  return (ms: number) => {
-    shift += ms;
+  return {
+    Date: { now: () => Date.now() + shift },
+    performance,
+    setTimeout: globalThis.setTimeout,
+    clearTimeout: globalThis.clearTimeout,
+    later(ms: number) {
+      shift += ms;
+    },
   };
 }
 

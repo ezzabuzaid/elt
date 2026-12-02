@@ -8,7 +8,13 @@ import { HttpServer } from '@zukhruf/net/http';
 import { Sqlite } from '@zukhruf/testing/sqlite';
 import type { Response } from 'got';
 
-import { Connection, Copy, Pipeline, PipelineError } from '@eltjs/elt';
+import {
+  Connection,
+  Copy,
+  Pipeline,
+  type PipelineClock,
+  PipelineError,
+} from '@eltjs/elt';
 import { SQLiteDestination, SQLiteSyncHistory } from '@eltjs/elt-sqlite';
 import {
   AlwaysRevisit,
@@ -66,8 +72,27 @@ function shop(site: Site) {
   }).serve(new TcpEndpoint());
 }
 
+// The clock of one test's pipelines: the timers of the process, and a wall
+// clock that ticks with the process's and that later(ms) moves ahead, as
+// revisits wait hours. The tests of a file run at the same time, so a test
+// moves its own clock and never the process's Date, which the pipelines of
+// every other test read. A copy of shiftedClock in web-source.test.ts
+// (docs/copied-test-helpers.md).
+function shiftedClock() {
+  let shift = 0;
+  return {
+    Date: { now: () => Date.now() + shift },
+    performance,
+    setTimeout: globalThis.setTimeout,
+    clearTimeout: globalThis.clearTimeout,
+    later(ms: number) {
+      shift += ms;
+    },
+  };
+}
+
 // Each run reads the shop's sitemap with a new source, as a host that starts
-// again does, into one destination with incremental copies.
+// again does, into one destination with incremental copies, on clock.
 // The stream's revisit policy and include patterns are read at each run, so a
 // test can change what the host selects between runs.
 async function runs(
@@ -76,6 +101,7 @@ async function runs(
     readonly revisit?: RevisitPolicy<unknown>;
     include?: readonly [URLPattern, ...URLPattern[]];
   } = {},
+  clock: PipelineClock = globalThis,
 ) {
   const resources = new AsyncDisposableStack();
   const cache = resources.use(
@@ -108,7 +134,7 @@ async function runs(
       const web = source();
       const destination = new SQLiteDestination({ path: database.path });
       const pipeline = new Pipeline({
-        clock: globalThis,
+        clock,
         history: new SQLiteSyncHistory(),
         connections: [
           new Connection({
@@ -266,27 +292,29 @@ test('a page whose visits fail three times in a row keeps its rows through the f
   ]);
 });
 
-test('a failed page that a run does not request, because its retry is not due, keeps its rows, and a later visit that finds it gone deletes them', async (t) => {
-  t.mock.timers.enable({ apis: ['Date'], now: Date.now() });
+test('a failed page that a run does not request, because its retry is not due, keeps its rows, and a later visit that finds it gone deletes them', async () => {
+  const time = shiftedClock();
   const site: Site = {
     listed: ['/p/1', '/p/2'],
     pages: { '/p/1': 'a', '/p/2': 'b' },
   };
   await using upstream = await shop(site);
   // Pages that answered are due at once; a failed one waits two hours.
-  await using web = await runs(upstream.origin, {
-    revisit: new FixedRevisit({ every: 0 }),
-  });
+  await using web = await runs(
+    upstream.origin,
+    { revisit: new FixedRevisit({ every: 0 }) },
+    time,
+  );
   await web.run();
   site.pages['/p/1'] = 503;
   await assert.rejects(web.run(), PipelineError);
   const rows = [];
 
-  t.mock.timers.setTime(Date.now() + hour);
+  time.later(hour);
   await web.run();
   rows.push(web.rows());
   site.pages['/p/1'] = 404;
-  t.mock.timers.setTime(Date.now() + 2 * hour);
+  time.later(2 * hour);
   await web.run();
   rows.push(web.rows());
 
