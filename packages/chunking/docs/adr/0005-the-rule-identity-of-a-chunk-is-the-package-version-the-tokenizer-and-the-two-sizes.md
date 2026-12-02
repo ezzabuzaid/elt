@@ -2,6 +2,8 @@
 
 Status: accepted by Ezz (2026-11-19).
 
+Superseded in part on 2026-12-02 (#6866) for `part_hash`. A chunk has no part hash since elt 90ea20af: a host keys each chunk by its key and `seq`, and the embedding of a chunk text that did not change is reused by its input hash and rule identity ([ADR 0039 of elt](../../../elt/docs/adr/0039-a-stored-output-answers-every-key-of-its-input-hash-and-rule-identity.md)). So a new release of the package still pays the model only for the chunk texts that changed.
+
 A computed dataset makes an output again when its rule identity changes ([ADR 0005 of elt](../../../elt/docs/adr/0005-an-output-is-made-again-when-its-rule-identity-changes.md)). The chunks of a text change when the vocabulary changes, when a size changes, or when the code that cuts changes. ADR 0005 of elt rejects a version number that a person increases, because a person forgets it.
 
 Thus the rule identity is `@eltjs/chunking@<version> <tokenizer.name> <maxTokens>/<overlapTokens>`, for example `@eltjs/chunking@0.5.0 cl100k_base 800/400`. The version comes from the `package.json` of the package, which the release sets. It is the same for each input.

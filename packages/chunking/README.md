@@ -300,7 +300,7 @@ Rulings 1 to 6 are of 2026-11-19.
 - [ADR 0002](./docs/adr/0002-the-host-s-tokenizer-measures-each-chunk-and-no-chunk-passes-the-limit.md): the host's tokenizer measures each chunk, and no chunk passes the limit.
 - [ADR 0003](./docs/adr/0003-a-chunk-ends-at-the-largest-boundary-that-fits.md): a chunk ends at the largest boundary that fits.
 - [ADR 0004](./docs/adr/0004-the-host-gives-the-two-sizes-in-tokens-and-the-overlap-is-at-most-half-a-chunk.md): the host gives the two sizes in tokens, and the overlap is at most half a chunk.
-- [ADR 0005](./docs/adr/0005-the-rule-identity-of-a-chunk-is-the-package-version-the-tokenizer-and-the-two-sizes.md): the rule identity of a chunk is the package version, the tokenizer and the two sizes.
-- [ADR 0006](./docs/adr/0006-each-chunk-gives-its-offsets-and-its-count-of-tokens.md): each chunk gives its offsets and its count of tokens.
-- [ADR 0007](./docs/adr/0007-the-chunks-of-a-text-tile-it.md): the chunks of a text tile it.
+- [ADR 0005](./docs/adr/0005-the-rule-identity-of-a-chunk-is-the-package-version-the-tokenizer-and-the-two-sizes.md): the rule identity of a chunk is the package version, the tokenizer and the two sizes (superseded in part for `part_hash`, #6866).
+- [ADR 0006](./docs/adr/0006-each-chunk-gives-its-offsets-and-its-count-of-tokens.md): each chunk gives its offsets and its count of tokens (superseded in part for `part_hash`, #6866).
+- [ADR 0007](./docs/adr/0007-the-chunks-of-a-text-tile-it.md): the chunks of a text tile it (amended for `part_hash`, #6866).
 - In elt: [ADR 0026](../elt/docs/adr/0026-a-rule-can-give-many-parts-for-one-input.md), a rule can give many parts for one input, and [ADR 0027](../elt/docs/adr/0027-a-dataset-reads-the-parts-of-a-computed-dataset-through-a-view.md), a dataset reads the parts of a computed dataset through a view.
