@@ -318,13 +318,13 @@ test('a vector search through the contract gives the passage with its id, source
         kind: 'computed',
         state: 'current',
       },
-      { dataset: 'marts.docs_chunk_texts', kind: 'view', state: 'current' },
+      { dataset: 'marts.docs_chunks', kind: 'computed', state: 'current' },
       {
-        dataset: 'marts.docs_chunk_vectors',
+        dataset: 'marts.docs_embeddings',
         kind: 'computed',
         state: 'current',
       },
-      { dataset: 'marts.docs_chunks', kind: 'computed', state: 'current' },
+      { dataset: 'marts.docs_passage_texts', kind: 'view', state: 'current' },
       { dataset: 'marts.docs_passage_vectors', kind: 'view', state: 'current' },
       { dataset: 'marts.docs_passages', kind: 'view', state: 'current' },
       { dataset: 'marts.docs_status', kind: 'view', state: 'current' },
@@ -497,7 +497,7 @@ test('while another model embeds the passages again, a search with the model of 
       {
         found: found.passages.length,
         hnsw: (await search.plan()).some((line) =>
-          /Index Scan using ix_elt_[0-9a-f]{16} on raw_docs_chunk_vectors/.test(
+          /Index Scan using ix_elt_[0-9a-f]{16} on raw_docs_embeddings/.test(
             line,
           ),
         ),
@@ -508,6 +508,51 @@ test('while another model embeds the passages again, a search with the model of 
     controller.abort();
     await running.catch(() => {});
   }
+});
+
+test('a vector search through the vectors view reads the computed embeddings in the order of their HNSW index', async () => {
+  await using database = await databases.database();
+  const url = database.connectionString;
+  const model = new LetterModel();
+  const tasks = tasksPipeline({
+    url,
+    rows: () => [
+      task('a', 'red fox'),
+      task('b', 'brown dog'),
+      task('c', 'broken text'),
+    ],
+    model,
+  });
+  model.answers.set(
+    'broken text',
+    Array.from({ length: 26 }, () => 0),
+  );
+  await tasks.pipeline.run();
+  // On three rows the planner reads every vector and sorts them. The reader
+  // session forbids the full read and the sort, as on a table of many rows,
+  // so the plan shows whether the view lets the search use the index.
+  await using search = retrieval(url, tasks.vectorizer, model, {
+    enable_seqscan: 'off',
+    enable_sort: 'off',
+  });
+
+  const found = await search.embedding.retrieve('red fox', { topK: 3 });
+
+  const plan = await search.plan();
+  assert.deepEqual(
+    {
+      ids: ids(found),
+      hnsw: plan.some((line) =>
+        /Index Scan using ix_elt_[0-9a-f]{16} on raw_docs_embeddings/.test(
+          line,
+        ),
+      ),
+      status: plan.some((line) =>
+        /Filter: .*status = 'computed'::text/.test(line),
+      ),
+    },
+    { ids: ['a:0', 'b:0'], hnsw: true, status: true },
+  );
 });
 
 test('the vectors have an HNSW index with vector_cosine_ops when the vectorizer declares no indexing', async () => {
@@ -521,13 +566,13 @@ test('the vectors have an HNSW index with vector_cosine_ops when the vectorizer 
     (
       await rowsOf(
         url,
-        `SELECT pg_get_indexdef(i.indexrelid) AS "definition" FROM pg_index i WHERE i.indrelid = '_warehouse.raw_docs_chunk_vectors'::regclass AND NOT i.indisprimary`,
+        `SELECT pg_get_indexdef(i.indexrelid) AS "definition" FROM pg_index i WHERE i.indrelid = '_warehouse.raw_docs_embeddings'::regclass AND NOT i.indisprimary`,
       )
     ).map(({ definition }) =>
       String(definition).replace(/ix_elt_[0-9a-f]{16}/, 'ix_elt_<hash>'),
     ),
     [
-      'CREATE INDEX ix_elt_<hash> ON _warehouse.raw_docs_chunk_vectors USING hnsw (vector vector_cosine_ops)',
+      'CREATE INDEX ix_elt_<hash> ON _warehouse.raw_docs_embeddings USING hnsw (vector vector_cosine_ops)',
     ],
   );
 });
@@ -546,14 +591,14 @@ test('with indexing none the vectors have no vector index', async () => {
   assert.deepEqual(
     await rowsOf(
       url,
-      `SELECT 1 FROM pg_index i WHERE i.indrelid = '_warehouse.raw_docs_chunk_vectors'::regclass AND NOT i.indisprimary`,
+      `SELECT 1 FROM pg_index i WHERE i.indrelid = '_warehouse.raw_docs_embeddings'::regclass AND NOT i.indisprimary`,
     ),
     [],
   );
 });
 
 void test.each([false, true], (incremental) =>
-  test(`a row that the host stops giving leaves the passages, the keywords and the vectors, and a vector that another row shares stays (${incremental ? 'incremental with append_dedup' : 'full refresh with overwrite_dedup'})`, async () => {
+  test(`a row that the host stops giving leaves the passages, the keywords, the vectors and the embeddings, and the vector of a row that shared its text stays (${incremental ? 'incremental with append_dedup' : 'full refresh with overwrite_dedup'})`, async () => {
     await using database = await databases.database();
     const url = database.connectionString;
     let rows = [
@@ -583,6 +628,7 @@ void test.each([false, true], (incremental) =>
       'marts.docs_passages',
       '_warehouse.raw_docs_keywords',
       'marts.docs_passage_vectors',
+      'marts.docs_embeddings',
     ];
     assert.deepEqual(
       Object.fromEntries(
@@ -595,12 +641,67 @@ void test.each([false, true], (incremental) =>
       ),
       Object.fromEntries(relations.map((relation) => [relation, ['b:0']])),
     );
-    assert.deepEqual(
-      await column('SELECT count(*)::int FROM marts.docs_chunk_vectors'),
-      [1],
-    );
   }),
 );
+
+test('passages that share a text each have a vector under their own id, and the model embeds the text once', async () => {
+  await using database = await databases.database();
+  const url = database.connectionString;
+  const model = new LetterModel();
+  const tasks = tasksPipeline({
+    url,
+    rows: () => [
+      task('a', 'same text'),
+      task('b', 'same text'),
+      task('c', 'other text'),
+    ],
+    model,
+  });
+
+  await tasks.pipeline.run();
+
+  assert.deepEqual(model.embedded.toSorted(), ['other text', 'same text']);
+  await using search = retrieval(url, tasks.vectorizer, model);
+  assert.deepEqual(
+    ids(await search.embedding.retrieve('same text', { topK: 3 })).toSorted(),
+    ['a:0', 'b:0', 'c:0'],
+  );
+  assert.deepEqual(
+    ids(await search.embedding.retrieve('other text', { topK: 1 })),
+    ['c:0'],
+  );
+  assert.deepEqual(
+    (
+      await rowsOf(
+        url,
+        'SELECT "id", "model" FROM marts.docs_passage_vectors ORDER BY "id"',
+      )
+    ).map((row) => ({ ...row })),
+    ['a:0', 'b:0', 'c:0'].map((id) => ({
+      id,
+      model: 'test/letters (26 dimensions)',
+    })),
+  );
+});
+
+test('a row that a later run adds with a text the vectorizer embedded before gets its vector with no call of the model', async () => {
+  await using database = await databases.database();
+  const url = database.connectionString;
+  const model = new LetterModel();
+  let rows = [task('a', 'same text')];
+  const tasks = tasksPipeline({ url, rows: () => rows, model });
+  await tasks.pipeline.run();
+  rows = [task('a', 'same text'), task('b', 'same text')];
+
+  await tasks.pipeline.run();
+
+  assert.deepEqual(model.embedded, ['same text']);
+  await using search = retrieval(url, tasks.vectorizer, model);
+  assert.deepEqual(
+    ids(await search.embedding.retrieve('same text', { topK: 2 })).toSorted(),
+    ['a:0', 'b:0'],
+  );
+});
 
 test('a key of one integer column gives its plain value as the source, and joins the row it comes from', async () => {
   await using database = await databases.database();
@@ -750,10 +851,14 @@ test('a passage whose vector the model failed never reaches a vector search, and
   assert.deepEqual(ids(await search.keywords().retrieve('broken')), ['a:0']);
 });
 
-test('the status view counts the passage texts whose vectors the model refused, and the next refresh with a model that answers counts none', async () => {
+test('the status view counts the passages whose vectors the model refused, each passage of a shared text too, and the next refresh with a model that answers counts none', async () => {
   await using database = await databases.database();
   const url = database.connectionString;
-  const rows = () => [task('a', 'red fox'), task('b', 'brown dog')];
+  const rows = () => [
+    task('a', 'red fox'),
+    task('b', 'brown dog'),
+    task('c', 'brown dog'),
+  ];
   const refusing = new (class extends LetterModel {
     override async doEmbed(): Promise<never> {
       throw new Error('the model is down');
@@ -772,7 +877,7 @@ test('the status view counts the passage texts whose vectors the model refused, 
       state: 'current',
       pending_vectors: 0,
       failed_sources: 0,
-      failed_vectors: 2,
+      failed_vectors: 3,
     },
   ]);
 

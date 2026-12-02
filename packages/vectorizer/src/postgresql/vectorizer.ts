@@ -146,14 +146,14 @@ export class Vectorizer extends CompositeDataset<PostgresTable> {
       chunks: `${name}_chunks`,
       keywords: `${name}_keywords`,
       passages: `${name}_passages`,
-      chunkTexts: `${name}_chunk_texts`,
-      chunkVectors: `${name}_chunk_vectors`,
+      passageTexts: `${name}_passage_texts`,
+      embeddings: `${name}_embeddings`,
       passageVectors: `${name}_passage_vectors`,
       status: `${name}_status`,
     };
     const rawParts = rawTable(`${names.chunks}_parts`);
     const parts = inWarehouse(rawParts);
-    const vectors = inWarehouse(rawTable(names.chunkVectors));
+    const embeddingsTable = inWarehouse(rawTable(names.embeddings));
 
     // The text of a stored file is the input of the chunks through a view
     // keyed by the source key, since rows can share a file (elt ADR 0027).
@@ -241,35 +241,38 @@ export class Vectorizer extends CompositeDataset<PostgresTable> {
           '',
         )} FROM ${inWarehouse(rawTable(names.keywords))} AS k JOIN ${parts} AS p ON p."source" = k."source" AND p."seq" = k."seq" JOIN ${source} AS s ON ${join}`,
     });
-    // The text of each part by its part hash. Parts with one text share a
-    // part hash, and a computed dataset keeps the first input of a key, so a
-    // text is embedded once with no DISTINCT.
-    const chunkTexts = new View({
+    // The text of each passage by its id, the id of the keyword index. The
+    // embeddings are keyed by passage id, and a refresh takes the stored
+    // vector of an identical text and rule for another passage (elt ADR
+    // 0039), so a text that passages share is embedded once.
+    const passageTexts = new View({
       into,
-      name: names.chunkTexts,
-      description: `The text of each passage of the vectorizer ${name}, by its part hash. ${description}`,
+      name: names.passageTexts,
+      description: `The text of each passage of the vectorizer ${name}, by its id. ${description}`,
       columns: {
-        id: 'The part hash of the passage.',
+        id: 'The id of the passage: its source, a colon and its seq.',
         text: 'The text of the passage.',
       },
-      sql: `SELECT "part_hash" AS "id", "text" FROM ${parts}`,
+      sql: `SELECT ("source" || ':' || "seq") COLLATE "C" AS "id", "text" FROM ${parts}`,
     });
     const indexes: readonly PostgresIndex[] =
       build === 'none'
         ? []
         : [{ type: 'vector', column: 'vector', metric: 'cosine', build }];
-    const chunkVectors = new ComputedDataset({
+    const embeddings = new ComputedDataset({
       into,
-      name: names.chunkVectors,
-      description: `The vector of each passage text of the vectorizer ${name}. ${description}`,
-      from: [chunkTexts],
+      name: names.embeddings,
+      description: `The vector of each passage of the vectorizer ${name}. ${description}`,
+      from: [passageTexts],
       compute: new Embedding({ ...embedding, key: 'id', fields: ['text'] }),
       indexes,
     });
     // A vector whose model failed is no answer to a search, so only computed
     // ones show. The rule names the model as the retriever reads it. The id
     // compares in byte order, as the primary key of the keyword index does,
-    // so the retriever's join to the passages looks each one up by it.
+    // so the retriever's join to the passages looks each one up by it. The
+    // view reads one table with no join, so Postgres inlines it into a search
+    // and orders the rows by the HNSW index of the embeddings.
     const passageVectors = new View({
       into,
       name: names.passageVectors,
@@ -280,15 +283,15 @@ export class Vectorizer extends CompositeDataset<PostgresTable> {
         model:
           'The model that made the vector: <provider>/<model id> (<n> dimensions).',
       },
-      sql: `SELECT (p."source" || ':' || p."seq") COLLATE "C" AS "id", v."vector", v."rule" AS "model" FROM ${parts} AS p JOIN ${vectors} AS v ON v."id" = p."part_hash" WHERE v."status" = 'computed'`,
+      sql: `SELECT "id" COLLATE "C" AS "id", "vector", "rule" AS "model" FROM ${embeddingsTable} WHERE "status" = 'computed'`,
     });
     const leaves = [
       ...files,
       chunks,
       keywords,
       passages,
-      chunkTexts,
-      chunkVectors,
+      passageTexts,
+      embeddings,
       passageVectors,
     ] as const;
     // With no files, the text member is no member: the counts read 0.
@@ -304,11 +307,11 @@ export class Vectorizer extends CompositeDataset<PostgresTable> {
         as_of:
           'The earliest as_of of the relations: the data that every relation holds. NULL until each holds some.',
         pending_sources: 'The source rows that wait for their passages.',
-        pending_vectors: 'The passage texts that wait for their vectors.',
+        pending_vectors: 'The passages that wait for their vectors.',
         failed_sources:
           'The source rows whose passages failed: a search finds none of their passages until a refresh cuts them.',
         failed_vectors:
-          'The passage texts whose vectors failed: a search by meaning misses their passages until a refresh embeds them.',
+          'The passages whose vectors failed: a search by meaning misses them until a refresh embeds them.',
         pending_files:
           'The stored files that wait for their text. 0 when the vectorizer loads columns.',
         failed_files:
@@ -318,7 +321,7 @@ export class Vectorizer extends CompositeDataset<PostgresTable> {
         .map((member) => `(${literal(member.qualifiedName)})`)
         .join(
           ', ',
-        )}), "rows" AS (SELECT m."dataset", coalesce(d."state", 'waiting') AS "state", d."as_of", coalesce(d."pending", 0) AS "pending", coalesce(d."failed", 0) AS "failed" FROM "members" AS m LEFT JOIN ${inWarehouse('derived_status')} AS d ON d."dataset" = m."dataset") SELECT CASE max(CASE "state" WHEN 'failed' THEN 3 WHEN 'waiting' THEN 2 WHEN 'refreshing' THEN 1 ELSE 0 END) WHEN 3 THEN 'failed' WHEN 2 THEN 'waiting' WHEN 1 THEN 'refreshing' ELSE 'current' END AS "state", CASE WHEN count("as_of") = count(*) THEN min("as_of") END AS "as_of", (SELECT "pending" FROM "rows" WHERE "dataset" = ${literal(chunks.qualifiedName)}) AS "pending_sources", (SELECT "pending" FROM "rows" WHERE "dataset" = ${literal(chunkVectors.qualifiedName)}) AS "pending_vectors", (SELECT "failed" FROM "rows" WHERE "dataset" = ${literal(chunks.qualifiedName)}) AS "failed_sources", (SELECT "failed" FROM "rows" WHERE "dataset" = ${literal(chunkVectors.qualifiedName)}) AS "failed_vectors", coalesce((SELECT "pending" FROM "rows" WHERE "dataset" = ${fileText}), 0) AS "pending_files", coalesce((SELECT "failed" FROM "rows" WHERE "dataset" = ${fileText}), 0) AS "failed_files" FROM "rows"`,
+        )}), "rows" AS (SELECT m."dataset", coalesce(d."state", 'waiting') AS "state", d."as_of", coalesce(d."pending", 0) AS "pending", coalesce(d."failed", 0) AS "failed" FROM "members" AS m LEFT JOIN ${inWarehouse('derived_status')} AS d ON d."dataset" = m."dataset") SELECT CASE max(CASE "state" WHEN 'failed' THEN 3 WHEN 'waiting' THEN 2 WHEN 'refreshing' THEN 1 ELSE 0 END) WHEN 3 THEN 'failed' WHEN 2 THEN 'waiting' WHEN 1 THEN 'refreshing' ELSE 'current' END AS "state", CASE WHEN count("as_of") = count(*) THEN min("as_of") END AS "as_of", (SELECT "pending" FROM "rows" WHERE "dataset" = ${literal(chunks.qualifiedName)}) AS "pending_sources", (SELECT "pending" FROM "rows" WHERE "dataset" = ${literal(embeddings.qualifiedName)}) AS "pending_vectors", (SELECT "failed" FROM "rows" WHERE "dataset" = ${literal(chunks.qualifiedName)}) AS "failed_sources", (SELECT "failed" FROM "rows" WHERE "dataset" = ${literal(embeddings.qualifiedName)}) AS "failed_vectors", coalesce((SELECT "pending" FROM "rows" WHERE "dataset" = ${fileText}), 0) AS "pending_files", coalesce((SELECT "failed" FROM "rows" WHERE "dataset" = ${fileText}), 0) AS "failed_files" FROM "rows"`,
     });
     this.members = Object.freeze([...leaves, status]);
     this.contract = Object.freeze({
