@@ -1,5 +1,7 @@
 # Each vector index has a search function in marts
 
+Superseded on 2026-12-02 (#6866) by [ADR 0019](./0019-a-vector-index-is-kept-on-a-base-table-in-marts-by-its-owner.md): the destination makes no search function; the retriever of `@zukhruf/retrieval` searches, and a vector index is kept on a base table in `marts` by its owner.
+
 Status: accepted by Ezz (2026-11-21), backlog #5125.
 
 `VECTOR_SEARCH` uses a DiskANN index only when its `TABLE` is a base table: Microsoft's reference says that the table "must be a base table. Views, temporary tables, both local and global, aren't supported", and that `VECTOR_SEARCH` "can't be used in the body of a view" ([VECTOR_SEARCH](https://learn.microsoft.com/en-us/sql/t-sql/functions/vector-search-transact-sql), updated 2026-10-19). Through the reader view `marts.<name>`, a `UNION ALL` of the raw table and its history, the search is an exact scan ([ADR 0013, Azure probe](./0013-a-computed-dataset-declares-its-indexes-and-the-destination-reconciles-them.md#probe-2026-11-21-vector-indexes-on-azure-sql-database)). Readers read only `marts` ([elt-postgresql ADR 0010](../../../postgresql/docs/adr/0010-readers-look-in-marts-and-elt-keeps-its-tables-in-warehouse.md)). Thus a fast search needed `SELECT` on `_warehouse.raw_<name>`, which gives a reader every internal column of elt.

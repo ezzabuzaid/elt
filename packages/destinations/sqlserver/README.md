@@ -8,13 +8,13 @@ The words in these documents have one meaning each. See the glossary in [CONTEXT
 
 ## The map
 
-| Now (first release)                                                                                                                                                                                                                                                              | Later                                                                                                                               | Never                                                                                                                                                |
-| -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `SqlServerDestination`: the four destination sync modes, evolve, reload, reader views, extended properties                                                                                                                                                                       | Native `VECTOR` over TDS, when tedious has it ([tedious #1841](https://github.com/tediousjs/tedious/pull/1841))                     | A search API beyond the `_nearest` function of a vector index: any other search is the host's SQL (`@zukhruf/vectors/sqlserver`)                     |
-| Numbered commits, positions, history, readings, retention, a clear that forgets                                                                                                                                                                                                  | `float16` vector columns (`HalfVector`), for a model of more than 1,998 dimensions, such as `text-embedding-3-large` (3,072)        | System-versioned temporal tables as the history ([ADR 0001](./docs/adr/0001-the-sql-server-destination-takes-the-declarations-of-elt-postgresql.md)) |
-| `View` and `ComputedDataset`, with `vector(n)` rule columns as `VECTOR(n)` and declared indexes: nonclustered, and DiskANN with its search `marts.<name>_nearest`                                                                                                                | A bulk load through Azure Blob Storage and `BULK INSERT`, as the bulk mode of Airbyte, when a load is too slow through JSON batches | An ORM, or a query builder over the reader's SQL                                                                                                     |
-| The checkpoints of the copies, `SqlServerSyncHistory` (with `derived_status`, `catalog` and named readers), `readPassStatus`                                                                                                                                                     | Microsoft Entra ID logins (managed identity), which `mssql` supports through `authentication`                                       | An `mssql://` URL                                                                                                                                    |
-| The prerequisites in other packages: the `vector` rule column of elt, `dimensions` on `Embedding`, and the extraction of the rules that the destinations share ([ADR 0012](./docs/adr/0012-the-rules-that-the-destinations-share-move-into-elt-before-the-third-destination.md)) | SQL Server 2022 and older, which have no `VECTOR` and no `JSON` type                                                                | A migration of stored data between versions (elt AGENTS.md: stored data is disposable)                                                               |
+| Now (first release)                                                                                                                                                                                                                                                              | Later                                                                                                                               | Never                                                                                                                                                                  |
+| -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `SqlServerDestination`: the four destination sync modes, evolve, reload, reader views, extended properties                                                                                                                                                                       | Native `VECTOR` over TDS, when tedious has it ([tedious #1841](https://github.com/tediousjs/tedious/pull/1841))                     | A search API: the retriever of `@zukhruf/retrieval` searches the vectors ([ADR 0019](./docs/adr/0019-a-vector-index-is-kept-on-a-base-table-in-marts-by-its-owner.md)) |
+| Numbered commits, positions, history, readings, retention, a clear that forgets                                                                                                                                                                                                  | `float16` vector columns (`HalfVector`), for a model of more than 1,998 dimensions, such as `text-embedding-3-large` (3,072)        | System-versioned temporal tables as the history ([ADR 0001](./docs/adr/0001-the-sql-server-destination-takes-the-declarations-of-elt-postgresql.md))                   |
+| `View` and `ComputedDataset`, with `vector(n)` rule columns as `VECTOR(n)` and declared nonclustered indexes; `TableIndexes` with `diskAnn()` for the DiskANN index of a base table in `marts`                                                                                   | A bulk load through Azure Blob Storage and `BULK INSERT`, as the bulk mode of Airbyte, when a load is too slow through JSON batches | An ORM, or a query builder over the reader's SQL                                                                                                                       |
+| The checkpoints of the copies, `SqlServerSyncHistory` (with `derived_status`, `catalog` and named readers), `readPassStatus`                                                                                                                                                     | Microsoft Entra ID logins (managed identity), which `mssql` supports through `authentication`                                       | An `mssql://` URL                                                                                                                                                      |
+| The prerequisites in other packages: the `vector` rule column of elt, `dimensions` on `Embedding`, and the extraction of the rules that the destinations share ([ADR 0012](./docs/adr/0012-the-rules-that-the-destinations-share-move-into-elt-before-the-third-destination.md)) | SQL Server 2022 and older, which have no `VECTOR` and no `JSON` type                                                                | A migration of stored data between versions (elt AGENTS.md: stored data is disposable)                                                                                 |
 
 ### What the first release does
 
@@ -138,9 +138,25 @@ class ComputedDataset<Input> {
 }
 
 // DatasetIndex and VectorMetric ('cosine' | 'euclidean' | 'dot') are of @eltjs/elt.
-type SqlServerIndex = DatasetIndex<'nonclustered', Record<never, never>>;
+type SqlServerTableIndex = DatasetIndex<'nonclustered', { build: DiskAnn }>;
 // = { type: 'nonclustered'; columns: readonly [string, ...string[]] }
-//   | { type: 'vector'; column: string; metric: VectorMetric }  // DiskANN
+//   | { type: 'vector'; column: string; metric: VectorMetric; build: DiskAnn }
+// The indexes of a computed dataset: the nonclustered ones only.
+type SqlServerIndex = Exclude<SqlServerTableIndex, { type: 'vector' }>;
+
+type DiskAnn = { method: 'diskann' };
+function diskAnn(): DiskAnn; // SQL Server has no options for the build
+
+// The declared indexes of one table, which reconcile makes or drops in place.
+class TableIndexes {
+  constructor(options: {
+    owner: string; // who declares them, as each refusal names it
+    table: string; // schema-qualified
+    columns: readonly { name: string; type: string }[]; // the SQL Server types
+    indexes: readonly SqlServerTableIndex[];
+  });
+  reconcile(connection: SqlServerConnection): Promise<void>;
+}
 
 class SqlServerSyncHistory {
   constructor(options: { login: SqlServerLogin; readers?: readonly string[] });
@@ -225,30 +241,39 @@ new ComputedDataset({
     key: 'id',
     fields: ['text'],
   }),
-  indexes: [{ type: 'vector', column: 'vector', metric: 'cosine' }],
 });
 ```
 
 - The raw table `_warehouse.raw_staff_passage_vectors` has the column `vector VECTOR(1536)`. A value is the JSON text of `toSql` of `@zukhruf/vectors/sqlserver`, with 9 significant digits, which keeps each float32 value; the commit casts it with `CAST(… AS VECTOR(1536))`.
 - A rule column of more than 1,998 dimensions fails the constructor of `ComputedDataset` with a `TypeError` that names the column and the limit of a float32 `VECTOR`.
-- The vector index is `CREATE VECTOR INDEX … ON [_warehouse].[raw_staff_passage_vectors] ([vector]) WITH (METRIC = 'cosine', TYPE = 'DiskANN')`, which each refresh makes when the table does not have it, also after a changed declaration makes the table again (see "Declare a computed dataset" below). An index made on an empty table starts as an exact index, and Azure SQL builds its graph after the rows come (`@zukhruf/vectors`, "SQL Server: what the probes found").
-- SQL Server 2025 in Docker makes a vector index only with `PREVIEW_FEATURES` on and only on an `int` clustered key, so it refuses the index of a computed dataset (error 42217); the tests check the statement there and nothing more ([ADR 0013, probe](./docs/adr/0013-a-computed-dataset-declares-its-indexes-and-the-destination-reconciles-them.md#probe-2026-11-21-vector-indexes-in-sql-server-2025-in-docker)).
-- Azure SQL Database makes the index with no preview feature, on the `bigint` `_elt_row` of the raw table, and the `MERGE` of each commit works on the indexed table ([ADR 0013, Azure probe](./docs/adr/0013-a-computed-dataset-declares-its-indexes-and-the-destination-reconciles-them.md#probe-2026-11-21-vector-indexes-on-azure-sql-database)).
-- Each table with a vector index has its search in `marts`, an inline table-valued function named after the reader view of the table with `_nearest`: `marts.staff_passage_vectors_nearest(@query VECTOR(1536), @k INT)`. It gives the `k` nearest rows of the raw table, each with its key and its `distance`, and, for the parts table of a `TableRule`, `marts.<name>_parts_nearest` gives the key, `seq` and `distance` of each part. Its body is `SELECT TOP (@k) WITH APPROXIMATE … FROM VECTOR_SEARCH(TABLE = [_warehouse].[raw_<name>] …) ORDER BY distance` with the metric of the index, because `VECTOR_SEARCH` uses the index only on a base table, and readers read only `marts` ([ADR 0014](./docs/adr/0014-each-vector-index-has-a-search-function-in-marts.md)). A row with no vector, such as a failed one, is not in the result. Each refresh writes the `MS_Description` of the function and of its columns from the declaration: the dataset, the metric, the vector column and its type. `marts.catalog` lists the function, each parameter with its type (`@query` with `vector(n)`, `@k` with `int`) and each column that it gives. The join to other rows of `marts` can be in the same query, and the plan keeps the index:
+- A computed dataset declares no vector index. Its tables are in `_warehouse`, which readers do not read, and `VECTOR_SEARCH` uses a vector index only when its `TABLE` is a base table, not the reader view ([ADR 0019](./docs/adr/0019-a-vector-index-is-kept-on-a-base-table-in-marts-by-its-owner.md)). The type of `indexes` refuses one.
+- The retriever of `@zukhruf/retrieval` searches the vectors, with the filter and the model of the search.
 
-```sql
-SELECT p.id, p.text, n.distance
-FROM marts.staff_passage_vectors_nearest(CAST(@q AS VECTOR(1536)), 10) AS n
-JOIN marts.staff_passages AS p ON p.id = n.id
-ORDER BY n.distance;
+### Keep a vector index on a table of marts
+
+A vector index belongs to a base table in `marts` that its owner keeps, such as the passage vectors that a member of a vectorizer writes. The owner declares the index with `TableIndexes` and `diskAnn()`, and calls `reconcile` when it has made the table:
+
+```ts
+import { TableIndexes, diskAnn } from '@eltjs/elt-sqlserver';
+
+const indexes = new TableIndexes({
+  owner: 'Vectorizer docs',
+  table: 'marts.docs_passage_vectors',
+  columns: [
+    { name: 'id', type: 'nvarchar(450)' },
+    { name: 'vector', type: 'vector(1536)' },
+  ],
+  indexes: [
+    { type: 'vector', column: 'vector', metric: 'cosine', build: diskAnn() },
+  ],
+});
+await indexes.reconcile(connection);
 ```
 
-- Each refresh, after the indexes, makes the function, makes it again with `CREATE OR ALTER` when its stored definition differs, such as after a change of the metric or of the dimensions, and drops it when the table has no vector index. A table has at most one vector index, and its key cannot be named `distance`; the constructor refuses both with a `TypeError`. A copy whose reader name is the name of the function fails the pipeline before anything is made.
-- The function and the raw table have one owner, so a reader that may read the function reads it with no permission on `_warehouse`: `GRANT SELECT ON SCHEMA::marts` covers each function of `marts`. The `readers` of `SqlServerSyncHistory` get `SELECT` on the numbering of `_warehouse` only.
-- The function searches the rows of now: the raw table, also inside a reading as of an older position. A search as of a position reads the reader view `marts.staff_passage_vectors` in a reading, with `VECTOR_DISTANCE`, which is exact and uses no index. `VECTOR_SEARCH` through the reader view, a `UNION ALL` of the raw table and its history, also runs as an exact scan.
-- The optimizer of Azure SQL chooses between the index and an exact scan by cost: a small table, or an index whose graph is not built yet, is searched exactly.
-- SQL Server 2025 in Docker parses no `TOP … WITH APPROXIMATE` (error 102), and refuses the vector index before the function, so the function exists only on Azure SQL; the tests check its refusals and its drop there.
-- See the recipe [Chunk documents, embed each chunk and search them with a vector index](./docs/recipes/search-chunks-with-a-vector-index.md).
+- The statement is `CREATE VECTOR INDEX [ix_elt_<hash>] ON marts.docs_passage_vectors ([vector]) WITH (METRIC = 'cosine', TYPE = 'DiskANN')`. `reconcile` drops each `ix_elt_` index that is no longer declared and makes each declared one that is missing, one statement at a time and outside a transaction, since SQL Server makes a vector index only there (error 574). An index of another name stays.
+- The constructor refuses, with a `TypeError` that starts with `owner`, a column that `columns` does not have, a vector index on a column that is not a vector, and an index key of a `(max)` type or a vector (errors 1919 and 1978).
+- Azure SQL Database makes the index with no preview feature. SQL Server 2025 in Docker makes it only with `PREVIEW_FEATURES` on, on a table whose clustered key is one `int` column (error 42217), and over at least 100 vectors (error 42266); a table with the index then refuses each write (error 42231) ([ADR 0013, probe](./docs/adr/0013-a-computed-dataset-declares-its-indexes-and-the-destination-reconciles-them.md#probe-2026-11-21-vector-indexes-in-sql-server-2025-in-docker)).
+- An index made on an empty table starts as an exact index, and Azure SQL builds its graph after the rows come ([ADR 0013, Azure probe](./docs/adr/0013-a-computed-dataset-declares-its-indexes-and-the-destination-reconciles-them.md#probe-2026-11-21-vector-indexes-on-azure-sql-database)).
 
 ## Files
 
@@ -373,7 +398,7 @@ As in [elt-postgresql](../postgresql/README.md#declare-a-computed-dataset). A co
 - When the stored columns of the raw table differ from its declaration, for example a vector of other dimensions, the refresh makes the table again in one commit: the history keeps each old row and takes the new shape, `CREATE OR ALTER VIEW` keeps the reader view, and `sp_refreshview` refreshes each view over it ([ADR 0006](./docs/adr/0006-a-change-of-a-table-refreshes-the-views-over-it.md)). A column whose type the history cannot widen, such as `VECTOR(3)` to `VECTOR(4)`, expires each position before that commit, as a reload of a stream does.
 - The dataset reads each relation of `from` through its reader view in one statement. A table of `from` must be loaded by a copy into the same database.
 - `qualifiedName` is `marts.<name>`. A `View` declared after the dataset that reads it waits while the dataset waits.
-- `indexes` declares the indexes of the raw table: `{ type: 'nonclustered', columns }` or `{ type: 'vector', column, metric }` (see "Store vectors" above). The constructor refuses, with a `TypeError`, a column that the table does not have, a vector index on a column that is not a vector, and an index key that SQL Server refuses: `NVARCHAR(MAX)`, `VARBINARY(MAX)` or `VECTOR` (errors 1919 and 1978). Thus of the engine columns only `committed_in` can be a key.
+- `indexes` declares the nonclustered indexes of the raw table: `{ type: 'nonclustered', columns }` (see "Store vectors" above for a vector index). The constructor refuses, with a `TypeError`, a column that the table does not have, and an index key that SQL Server refuses: `NVARCHAR(MAX)`, `VARBINARY(MAX)` or `VECTOR` (errors 1919 and 1978). Thus of the engine columns only `committed_in` can be a key.
 - The destination names each index `ix_elt_` and the first 16 hex digits of the SHA-256 of its declaration. Each refresh, before it writes a row, reads the indexes of the table with that start from `sys.indexes`, drops each one that is no longer declared and makes each declared one that is missing, one statement at a time and outside a transaction, since SQL Server makes a vector index only there. No row is written or computed again, and an index of another name, such as a person's own, stays ([ADR 0013](./docs/adr/0013-a-computed-dataset-declares-its-indexes-and-the-destination-reconciles-them.md)). A person's index is gone after a changed declaration makes the table again; a declared one is made again.
 
 A `TableRule` gives many parts for one input, as in [elt-postgresql](../postgresql/README.md) and [elt ADR 0026](../../elt/docs/adr/0026-a-rule-can-give-many-parts-for-one-input.md). The raw table then keeps one output row for each key, with no rule column, and the parts table `_warehouse.raw_<name>_parts` keeps one row for each part. Readers query the view `marts.<name>_parts`: the key, `seq` (`INT`, from 0), `part_hash` (`NVARCHAR(MAX)`), the content columns and the place columns.
@@ -422,7 +447,7 @@ As in [elt-postgresql](../postgresql/README.md#derived-status), from elt ADR 002
 | `TypeError`                                                                       | A declaration that the destination cannot hold, such as a reader name of a relation that the sync history publishes, or a `vector(n)` column with n > 1,998 | Change the declaration                                          |
 | `RangeError`                                                                      | A negative retention                                                                                                                                        | Give a retention of zero or more                                |
 | `TargetOwnedError` of elt                                                         | A second writer of a table                                                                                                                                  | Clear the target with the copy that owns it                     |
-| `DerivedDatasetError` of elt, or `DerivedDatasetsError` for more than one         | A dataset failure, such as SQL or a vector index that SQL Server refuses. A watch yields it as a `DatasetFailure` and goes on                               | Fix the SQL of the view or the declared index                   |
+| `DerivedDatasetError` of elt, or `DerivedDatasetsError` for more than one         | A dataset failure, such as SQL or an index that SQL Server refuses. A watch yields it as a `DatasetFailure` and goes on                                     | Fix the SQL of the view or the declared index                   |
 | `SqlServerSetupError`, with the failure type `config`                             | No row versioning for readers, an engine older than SQL Server 2025                                                                                         | Run the `ALTER DATABASE` of the message, or use SQL Server 2025 |
 | `SqlServerLoginError` of sdk-microsoft-sql-server, with the failure type `config` | A login that the server refuses: wrong credentials, a disabled login, a database that it may not open                                                       | Fix the login                                                   |
 | An error 229, 230 or 262 of SQL Server, with the failure type `config`            | A login that may not do what a statement needs, such as `CREATE TABLE` for the checkpoints                                                                  | Grant the login the permission that the message names           |
@@ -463,7 +488,7 @@ Checked on 2026-11-19 (Node.js 26.13.0; npm search for `sql server destination`,
 | `@eltjs/elt`                       | gives the `Destination` port, `Rule` with the `vector` column ([ADR 0007](./docs/adr/0007-a-rule-column-can-be-a-vector-with-a-fixed-number-of-dimensions.md)), and the rules that three destinations share ([ADR 0012](./docs/adr/0012-the-rules-that-the-destinations-share-move-into-elt-before-the-third-destination.md)) |
 | `@eltjs/embedding`                 | gives `Vector` values of its `dimensions`                                                                                                                                                                                                                                                                                     |
 | `@zukhruf/vectors`                 | `toSql` and the `VECTOR(n)` type of a column                                                                                                                                                                                                                                                                                  |
-| `@zukhruf/testing`                 | `SqlServer`, the database of the tests (SQL Server 2025 in Docker; its DiskANN index is a preview that needs an `int` clustered key, so the tests run the exact search only)                                                                                                                                                  |
+| `@zukhruf/testing`                 | `SqlServer`, the database of the tests (SQL Server 2025 in Docker; its DiskANN index is a preview that needs an `int` clustered key, so the tests make it on a table with one)                                                                                                                                                |
 
 ## Ezz's rulings
 
@@ -476,6 +501,7 @@ Of 2026-11-19, except where a ruling gives another date.
 5. **Indexes.** A computed dataset declares its indexes, and the destination reconciles them with `sys.indexes` at each refresh; `afterCreate` is removed (2026-11-21, [ADR 0013](./docs/adr/0013-a-computed-dataset-declares-its-indexes-and-the-destination-reconciles-them.md), which supersedes [ADR 0008](./docs/adr/0008-a-computed-dataset-runs-the-sql-of-the-host-each-time-it-makes-its-raw-table.md)).
 6. **Keys.** A unique index on `_elt_key_hash` ([ADR 0004](./docs/adr/0004-a-key-is-indexed-by-its-hash.md)).
 7. **The release.** The package is public after its tests pass, so the next green push of `main` publishes it, and datahub installs it from npm.
+8. **One search API.** The retriever of `@zukhruf/retrieval` is the one search API, and the search function `marts.<name>_nearest` is removed (2026-12-01, [ADR 0019](./docs/adr/0019-a-vector-index-is-kept-on-a-base-table-in-marts-by-its-owner.md), which supersedes [ADR 0014](./docs/adr/0014-each-vector-index-has-a-search-function-in-marts.md)).
 
 ## Probes
 
@@ -490,12 +516,12 @@ Each decision above that depends on the behavior of the server has a probe, whos
 - Done: Whether a point-in-time restore of Azure SQL changes `recovery_fork_guid` in `sys.database_recovery_status`, so a restored database can start a new epoch. First in Docker (Ezz, 2026-11-19): on SQL Server 2025 each restore changes it and the numbers repeat after the restore point; Azure SQL Database has no `sys.database_recovery_status` ([ADR 0002, probe](./docs/adr/0002-a-commit-number-is-the-rowversion-of-its-commit-row.md#probe-2026-11-20-recovery_fork_guid-after-a-restore)). A point-in-time restore on Azure SQL Database (a scratch server in Ezz's own subscription, Ezz, 2026-11-20) changes `database_id`, `create_date` and `physical_database_name` of `sys.databases`, which a plain database user can read, and the numbers repeat; the rename to the original name keeps `database_id` and `physical_database_name`, and a change of service objective also changes `physical_database_name`. On Azure SQL Database the epoch keeps all three and starts a new epoch when any one changes, because a missed restore gives wrong rows and a needless new epoch only a full read ([ADR 0002, probe](./docs/adr/0002-a-commit-number-is-the-rowversion-of-its-commit-row.md#probe-2026-11-20-an-azure-sql-database-point-in-time-restore)).
 - Done: A vector index of a computed dataset on Azure SQL Database (a scratch server in Ezz's own subscription, 2026-11-21), through a real pipeline: the DiskANN index on the `bigint` `_elt_row`, the `MERGE` and its `OUTPUT deleted.*` on the indexed table, the names in `sys.indexes`, a change of the metric on a filled table with no recompute, and a reading as of a position. Each holds. `VECTOR_SEARCH` through `marts.<name>` runs with no index, so the search reads the raw table ([ADR 0013, Azure probe](./docs/adr/0013-a-computed-dataset-declares-its-indexes-and-the-destination-reconciles-them.md#probe-2026-11-21-vector-indexes-on-azure-sql-database)).
 - Done: The search function of a vector index on Azure SQL Database (a scratch server in Ezz's own subscription, 2026-11-21): an inline table-valued function with `SELECT TOP (@k) WITH APPROXIMATE` over `VECTOR_SEARCH` on the raw table keeps the `Vector Index Seek`, also when the caller joins a reader view, and a user with `SELECT` on `marts` only calls it and may not read `_warehouse`. A real pipeline then made the function with its index, made it again for a new metric, and dropped it with the index ([ADR 0014, Azure probe](./docs/adr/0014-each-vector-index-has-a-search-function-in-marts.md#probe-2026-11-21-a-search-function-on-azure-sql-database)).
+- Done: A DiskANN index on a base table of `marts` keyed by `NVARCHAR(450)` with a binary collation, on Azure SQL Database (2026-12-01, #6866, probes P-A and P-D): the index is made on 19,900 rows, a `MERGE` that updates, inserts and deletes works after it, and a user with `SELECT` on `marts` only runs `VECTOR_SEARCH` on the table ([ADR 0019](./docs/adr/0019-a-vector-index-is-kept-on-a-base-table-in-marts-by-its-owner.md)).
 - Done: Which changes of another session fail a `SNAPSHOT` reading with error 3961, on SQL Server 2025 in Docker (2026-11-24): `sp_updateextendedproperty` with the same value, `CREATE OR ALTER VIEW` with the same definition and `CREATE INDEX` do; a `GRANT`, a `CREATE TABLE` of another table and a `#temp` table do not ([ADR 0017, probe](./docs/adr/0017-a-start-writes-no-description-that-sql-server-already-holds.md#probe-2026-11-24-what-makes-a-snapshot-reading-fail)).
 
 ## Recipes
 
 - [Load a stream into SQL Server and read it as of a position](./docs/recipes/load-a-stream-and-read-it-as-of-a-position.md)
-- [Chunk documents, embed each chunk and search them with a vector index](./docs/recipes/search-chunks-with-a-vector-index.md)
 - [Store files in the database and read their text](./docs/recipes/store-files-in-the-database-and-read-their-text.md)
 
 ## Decisions
@@ -512,9 +538,10 @@ Each decision above that depends on the behavior of the server has a probe, whos
 - [ADR 0010](./docs/adr/0010-a-reading-sets-its-position-in-the-session-context-and-reads-row-versions.md): a reading sets its position in the session context and reads row versions.
 - [ADR 0011](./docs/adr/0011-a-batch-travels-as-one-json-parameter-that-openjson-reads.md): a batch travels as one JSON parameter that `OPENJSON` reads.
 - [ADR 0012](./docs/adr/0012-the-rules-that-the-destinations-share-move-into-elt-before-the-third-destination.md): the rules that the destinations share move into elt before the third destination.
-- [ADR 0013](./docs/adr/0013-a-computed-dataset-declares-its-indexes-and-the-destination-reconciles-them.md): a computed dataset declares its indexes and the destination reconciles them.
-- [ADR 0014](./docs/adr/0014-each-vector-index-has-a-search-function-in-marts.md): each vector index has a search function in `marts`.
+- [ADR 0013](./docs/adr/0013-a-computed-dataset-declares-its-indexes-and-the-destination-reconciles-them.md): a computed dataset declares its indexes and the destination reconciles them (superseded in part by ADR 0019).
+- [ADR 0014](./docs/adr/0014-each-vector-index-has-a-search-function-in-marts.md): each vector index has a search function in `marts` (superseded by ADR 0019).
 - [ADR 0015](./docs/adr/0015-the-file-storage-compares-the-names-of-its-files-by-their-bytes.md): the file storage compares the names of its files by their bytes.
 - [ADR 0016](./docs/adr/0016-a-session-that-runs-nothing-for-a-minute-runs-select-1.md): a session that runs nothing for a minute runs `SELECT 1`.
 - [ADR 0017](./docs/adr/0017-a-start-writes-no-description-that-sql-server-already-holds.md): a start writes no description that SQL Server already holds.
 - [ADR 0018](./docs/adr/0018-the-checkpoints-are-kept-on-the-connection-of-the-load.md): the checkpoints are kept on the connection of the load.
+- [ADR 0019](./docs/adr/0019-a-vector-index-is-kept-on-a-base-table-in-marts-by-its-owner.md): a vector index is kept on a base table in `marts` by its owner.
