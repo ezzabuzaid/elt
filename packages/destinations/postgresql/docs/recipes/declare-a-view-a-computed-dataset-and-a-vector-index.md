@@ -6,15 +6,16 @@
 
 ## The steps
 
-1. Declare the copy: `destination.table('messages')` gives the reader view `marts.messages` of the raw table `_warehouse.raw_messages`.
-2. Declare a `View` with its `name`, `description`, a description of each of its `columns`, and its `sql`. The bare names of the SQL, such as `messages`, are found in `marts`, so the SQL reads the reader views.
-3. Declare a `ComputedDataset` with the rule in `compute`, the copy target in `from`, and the declared indexes of its raw table in `indexes`: `{ type: 'vector', column, metric, build: hnsw() }` for the vector column, and `{ type: 'btree', columns }` for key columns.
-4. Give both to the pipeline in `derived`, and run it. After the passes, the pipeline refreshes the view and the computed dataset.
-5. Query `marts.unread_count`, and search `marts.message_vectors` with the operator of the metric: `<=>` for `cosine`.
+1. Apply the warehouse declaration before the first pass: `warehouse.apply(postgresSession(sql), { rows: 'keep' })`. It makes `_warehouse`, `marts`, `_warehouse.derived_status` and the other fixed objects that a load and a refresh check.
+2. Declare the copy: `destination.table('messages')` gives the reader view `marts.messages` of the raw table `_warehouse.raw_messages`.
+3. Declare a `View` with its `name`, `description`, a description of each of its `columns`, and its `sql`. The bare names of the SQL, such as `messages`, are found in `marts`, so the SQL reads the reader views.
+4. Declare a `ComputedDataset` with the rule in `compute`, the copy target in `from`, and the declared indexes of its raw table in `indexes`: `{ type: 'vector', column, metric, build: hnsw() }` for the vector column, and `{ type: 'btree', columns }` for key columns.
+5. Give both to the pipeline in `derived`, and run it. After the passes, the pipeline refreshes the view and the computed dataset.
+6. Query `marts.unread_count`, and search `marts.message_vectors` with the operator of the metric: `<=>` for `cosine`.
 
 ## The program
 
-The program loads four messages, then reads the view, the output rows, the declared indexes, the two messages nearest to the text "invoice", and the plan of the search. The embedding model is a local stand-in with no network: the vector of a text counts each letter a to z, in 26 dimensions. Build the packages with `npx nx run-many -t build -p elt elt-postgresql embedding`, then run the program from `packages/destinations/postgresql` as `DATABASE_URL=<url> node declare-derived-datasets.ts`.
+The program applies the warehouse declaration, loads four messages, then reads the view, the output rows, the declared indexes, the two messages nearest to the text "invoice", and the plan of the search. The embedding model is a local stand-in with no network: the vector of a text counts each letter a to z, in 26 dimensions. Build the packages with `npx nx run-many -t build -p elt elt-postgresql embedding`, then run the program from `packages/destinations/postgresql` as `DATABASE_URL=<url> node declare-derived-datasets.ts`.
 
 Start a Postgres server with pgvector first:
 
@@ -39,11 +40,20 @@ import {
   PostgresSyncHistory,
   View,
   hnsw,
+  postgresSession,
+  warehouse,
 } from '@eltjs/elt-postgresql';
 import { Embedding } from '@eltjs/embedding';
 
 const url = process.env['DATABASE_URL'];
 if (url === undefined) throw new Error('Set DATABASE_URL');
+
+// The host applies the warehouse declaration before the first pass.
+{
+  const sql = postgres(url, { max: 1, onnotice: () => {} });
+  await warehouse.apply(postgresSession(sql), { rows: 'keep' });
+  await sql.end();
+}
 
 // A local embedding model with no network: the vector of a text counts each
 // letter a to z.

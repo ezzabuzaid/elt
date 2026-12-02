@@ -68,6 +68,9 @@ import { Connection, Copy, IterableSource, Pipeline } from '@eltjs/elt';
 import {
   SqlServerDestination,
   SqlServerSyncHistory,
+  checkpointTables,
+  connectDestination,
+  sqlServerSession,
 } from '@eltjs/elt-sqlserver';
 import { Vectorizer } from '@eltjs/vectorizer/sqlserver';
 
@@ -145,6 +148,11 @@ const source = new IterableSource({
   },
 });
 const destination = new SqlServerDestination({ login });
+// The host applies the checkpoint tables before the first pass.
+{
+  await using connection = await connectDestination(destination, globalThis);
+  await checkpointTables.apply(sqlServerSession(connection), { rows: 'keep' });
+}
 const table = destination.table('tasks');
 const vectorizer = new Vectorizer({
   into: destination,
@@ -270,6 +278,7 @@ fix-git:2 software-engineering 0.0159
 
 ## Things to know
 
+- **The host applies the checkpoint tables before the first pass.** `checkpointTables.apply(sqlServerSession(connection), { rows: 'keep' })` of elt-sqlserver makes them in `_warehouse`. A load only checks them, and throws `SchemaDriftError` when one is missing or stale ([elt-sqlserver](../../../destinations/sqlserver/README.md#checkpoints)).
 - **`vectorizer.contract` is `{ schema: 'marts', passages, vectors, index: { table } }`.** These are the options of `SqlServerPassageStore`, `SqlServerPassageVectors` (`table: vectors`) and `SqlServerKeywordIndex` (README, "Search in SQL Server").
 - **The passages are a base table in `marts`.** `marts.docs_passages` has the id, source, seq, offsets and text of each passage and the metadata columns, and a full-text index on `text` with `STOPLIST = OFF`, `CHANGE_TRACKING AUTO` and the language of `keywords.language`, an LCID: 1033 (English) when absent. So `contract.index.table` is `contract.passages`, and `CONTAINSTABLE` reads this table, not a view ([ADR 0002](../adr/0002-the-keyword-index-is-a-member-that-keeps-a-keywords-table-and-its-full-text-index-in-step.md), [ADR 0003](../adr/0003-the-vectors-are-keyed-by-passage-id-and-the-embedding-reuses-a-stored-vector-of-the-same-text.md)).
 - **A reader needs only `SELECT` on `marts`.** With `GRANT SELECT ON SCHEMA::marts`, a reader searches by keywords and by vectors, and may not read the tables of `_warehouse` (`src/sqlserver.test.ts`).

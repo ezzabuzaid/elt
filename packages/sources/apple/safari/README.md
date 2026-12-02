@@ -6,7 +6,12 @@ An ELT source for Safari. It reads the local stores of Safari in `~/Library/Safa
 import { homedir } from 'node:os';
 
 import { Connection, Copy, Pipeline } from '@eltjs/elt';
-import { SQLiteDestination, SQLiteSyncHistory } from '@eltjs/elt-sqlite';
+import {
+  SQLiteDestination,
+  SQLiteSyncHistory,
+  checkpointTables,
+  openDestination,
+} from '@eltjs/elt-sqlite';
 import { safariContainer, safariDirectory } from '@eltjs/sdk-apple-safari';
 import { AppleSafariSource } from '@eltjs/source-apple-safari/apple-safari-source';
 
@@ -16,8 +21,14 @@ const source = new AppleSafariSource({
   container: safariContainer(home),
 });
 const destination = new SQLiteDestination({ path: './outputs/safari.sqlite' });
+// The host applies the checkpoint tables before the first pass.
+{
+  using database = openDestination(destination.path);
+  checkpointTables.apply(database, { rows: 'keep' });
+}
 
 await new Pipeline({
+  clock: globalThis,
   history: new SQLiteSyncHistory(),
   connections: [
     new Connection({

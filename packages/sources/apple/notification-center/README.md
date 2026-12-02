@@ -8,7 +8,12 @@ The words in these documents have one meaning each. See the glossary in [CONTEXT
 import { homedir } from 'node:os';
 
 import { Connection, Copy, Pipeline } from '@eltjs/elt';
-import { SQLiteDestination, SQLiteSyncHistory } from '@eltjs/elt-sqlite';
+import {
+  SQLiteDestination,
+  SQLiteSyncHistory,
+  checkpointTables,
+  openDestination,
+} from '@eltjs/elt-sqlite';
 import { notificationCenterStorePath } from '@eltjs/sdk-apple-notification-center';
 import { AppleNotificationCenterSource } from '@eltjs/source-apple-notification-center/apple-notification-center-source';
 
@@ -18,7 +23,13 @@ const source = new AppleNotificationCenterSource({
 const destination = new SQLiteDestination({
   path: './outputs/notifications.sqlite',
 });
+// The host applies the checkpoint tables before the first pass.
+{
+  using database = openDestination(destination.path);
+  checkpointTables.apply(database, { rows: 'keep' });
+}
 const pipeline = new Pipeline({
+  clock: globalThis,
   history: new SQLiteSyncHistory(),
   connections: [
     new Connection({

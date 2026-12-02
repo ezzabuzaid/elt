@@ -41,6 +41,8 @@ import {
   SQLiteSyncHistory,
   type SQLiteTable,
   View,
+  checkpointTables,
+  openDestination,
 } from '@eltjs/elt-sqlite';
 
 // The orders that the host holds.
@@ -151,6 +153,11 @@ class OrderReport extends CompositeDataset<SQLiteTable> {
 await using folder = await new TemporaryFiles().directory('elt-composite-');
 const path = join(folder.path, 'shop.sqlite');
 const sqlite = new SQLiteDestination({ path });
+// The host applies the checkpoint tables before the first pass.
+{
+  using database = openDestination(sqlite.path);
+  checkpointTables.apply(database, { rows: 'keep' });
+}
 
 // total is the column that customer_totals adds up.
 const pipeline = (total: string) =>
@@ -298,6 +305,7 @@ top [ { customer: 'omar' } ]
 
 ## Things to know
 
+- **The host applies the checkpoint tables before the first pass.** `checkpointTables.apply(database, { rows: 'keep' })` of elt-sqlite makes them in the file. A load only checks them, and throws `SchemaDriftError` when one is missing or stale ([elt-sqlite](../../../destinations/sqlite/README.md#checkpoints)).
 - **A name must be distinct.** The name of the composite and the name of each member must be distinct from all other names of `derived`. Else the run or the watch rejects with a `TypeError` before it reads. See [Declare a composite dataset](../../README.md#declare-a-composite-dataset).
 - **The pipeline validates the composite, and then each member,** before any connection reads.
 - **A member cannot be a composite.** The type of `members` holds derived datasets only, and the list cannot be empty.

@@ -7,14 +7,15 @@
 ## The steps
 
 1. Give the reader role its grants on `marts`, as a grant of the database: `USAGE` on `marts`, and `SELECT` on its relations through default privileges. The pipeline does not give them.
-2. Declare a `Vectorizer` with `into: destination` and `from` the table of a copy.
-3. Run the pipeline with the loading role's URL.
-4. Write a `PostgresSession` over a driver that connects with the reader's URL.
-5. Give `vectorizer.contract` to `PostgresPassageStore`, `PgvectorEmbeddingRetriever` and `PostgresKeywordIndex`, and search.
+2. Apply the [warehouse declaration](../../../destinations/postgresql/README.md#apply-the-warehouse) with the loading role: `warehouse.apply(postgresSession(sql), { rows: 'keep' })`.
+3. Declare a `Vectorizer` with `into: destination` and `from` the table of a copy.
+4. Run the pipeline with the loading role's URL.
+5. Write a `PostgresSession` over a driver that connects with the reader's URL.
+6. Give `vectorizer.contract` to `PostgresPassageStore`, `PostgresPassageVectors` and `PostgresKeywordIndex`, give the vectors to `PgvectorEmbeddingRetriever` through `HnswSearch`, and search.
 
 ## The program
 
-The program makes the reader role `search_reader`, loads 1000 tasks, and searches them as `search_reader`. Then it embeds the tasks again with a new model, and stops that run after the first 64 vectors. While the vectors of both models are in the table, it searches with the new model, with and without the iterative scan of HNSW.
+The program makes the reader role `search_reader`, applies the warehouse declaration, loads 1000 tasks, and searches them as `search_reader`. Then it embeds the tasks again with a new model, and stops that run after the first 64 vectors. While the vectors of both models are in the table, it searches with the new model, with and without the iterative scan of HNSW.
 
 Start a Postgres server with pgvector, the image that the tests of the package use:
 
@@ -36,10 +37,12 @@ import type {
 import { FusionRetriever } from '@zukhruf/retrieval';
 import {
   AllWords,
+  HnswSearch,
   PgvectorEmbeddingRetriever,
   PgvectorKeywordRetriever,
   PostgresKeywordIndex,
   PostgresPassageStore,
+  PostgresPassageVectors,
   type PostgresSession,
 } from '@zukhruf/retrieval/postgres';
 import postgres from 'postgres';
@@ -48,6 +51,8 @@ import { Connection, Copy, IterableSource, Pipeline } from '@eltjs/elt';
 import {
   PostgresDestination,
   PostgresSyncHistory,
+  postgresSession,
+  warehouse,
 } from '@eltjs/elt-postgresql';
 import { Vectorizer } from '@eltjs/vectorizer/postgresql';
 
@@ -108,6 +113,8 @@ await owner.unsafe(`
   GRANT USAGE ON SCHEMA marts TO search_reader;
   ALTER DEFAULT PRIVILEGES IN SCHEMA marts GRANT SELECT ON TABLES TO search_reader;
 `);
+// The host applies the warehouse declaration before the first pass.
+await warehouse.apply(postgresSession(owner), { rows: 'keep' });
 await owner.end();
 const readerUrl = new URL(url);
 readerUrl.username = 'search_reader';
@@ -214,8 +221,12 @@ const search = new FusionRetriever({
   retrievers: {
     meaning: {
       retriever: new PgvectorEmbeddingRetriever({
-        store,
-        vectors: first.vectorizer.contract.vectors,
+        search: new HnswSearch(
+          new PostgresPassageVectors({
+            store,
+            table: first.vectorizer.contract.vectors,
+          }),
+        ),
         model: new HashModel('hash-1'),
       }),
     },
@@ -270,13 +281,17 @@ console.log({ ...(await status()) });
 const planned = readerSession({ enable_seqscan: 'off', enable_sort: 'off' });
 clients.defer(() => planned.sql.end());
 const meaning = new PgvectorEmbeddingRetriever({
-  store: new PostgresPassageStore({
-    session: planned.session,
-    schema: second.vectorizer.contract.schema,
-    passages: second.vectorizer.contract.passages,
-    metadata: (columns) => columns,
-  }),
-  vectors: second.vectorizer.contract.vectors,
+  search: new HnswSearch(
+    new PostgresPassageVectors({
+      store: new PostgresPassageStore({
+        session: planned.session,
+        schema: second.vectorizer.contract.schema,
+        passages: second.vectorizer.contract.passages,
+        metadata: (columns) => columns,
+      }),
+      table: second.vectorizer.contract.vectors,
+    }),
+  ),
   model: new HashModel('hash-2'),
 });
 const found = await meaning.retrieve('a new query', { topK: 10 });
@@ -319,7 +334,7 @@ hnsw.iterative_scan = off: 2 passages
 - **The reader searches by meaning and by words.** `search_reader` has only `USAGE` on `marts` and `SELECT` on its relations. The fusion of the embedding retriever and the keyword retriever gives `t0007:0` first, because both retrievers rank it first. The test `a reader that may only read marts searches the passages by meaning and by words` of `src/postgresql.test.ts` proves the same.
 - **The reader reads nothing of `_warehouse`.** Every relation of the contract is a view in `marts`. The views read the raw tables in `_warehouse` with the rights of their owner, so `search_reader` gets `permission denied` for `_warehouse` itself. See [Search in Postgres](../../README.md#search-in-postgres) and [ADR 0001](../adr/0001-the-vectorizer-writes-the-passage-contract-of-zukhruf-retrieval-one-subpath-per-engine.md).
 - **A new model makes the vectors again in place.** In the middle of the second run, `docs_status` has the state `refreshing`, 64 vectors have the model `recipe/hash-2 (26 dimensions)`, and 936 passages wait in `pending_vectors`. See [A new model](../../README.md#a-new-model).
-- **The iterative scan gives the `topK` of the new model.** An HNSW index gives its nearest vectors before the filter on the model runs. Without the iterative scan, HNSW gives its 40 nearest vectors (`hnsw.ef_search`), and the filter drops each one of `hash-1`, so the search gives fewer than 10. `PgvectorEmbeddingRetriever` sets `hnsw.iterative_scan` to `strict_order` for each statement, so the scan goes on until 10 vectors of `hash-2` pass ([pgvector-embedding-retriever.ts](https://github.com/JanuaryLabs/zukhruf/blob/main/packages/retrieval/src/postgres/pgvector-embedding-retriever.ts), zukhruf retrieval ADR 0003). The test `while another model embeds the passages again, a search with the model of the few vectors made again gives its topK through the HNSW index of the vectors` of `src/postgresql.test.ts` shows in the plan that the search goes through the HNSW index.
+- **The iterative scan gives the `topK` of the new model.** An HNSW index gives its nearest vectors before the filter on the model runs. Without the iterative scan, HNSW gives its 40 nearest vectors (`hnsw.ef_search`), and the filter drops each one of `hash-1`, so the search gives fewer than 10. `HnswSearch` sets `hnsw.iterative_scan` to `strict_order` for each statement, so the scan goes on until 10 vectors of `hash-2` pass ([hnsw-search.ts](https://github.com/JanuaryLabs/zukhruf/blob/main/packages/retrieval/src/postgres/hnsw-search.ts), zukhruf retrieval ADRs 0003 and 0028). The test `while another model embeds the passages again, a search with the model of the few vectors made again gives its topK through the HNSW index of the vectors` of `src/postgresql.test.ts` shows in the plan that the search goes through the HNSW index.
 
 ## Things to know
 

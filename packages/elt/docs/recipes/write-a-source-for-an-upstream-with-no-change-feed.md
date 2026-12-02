@@ -40,7 +40,12 @@ import {
   Stream,
   diffSnapshot,
 } from '@eltjs/elt';
-import { SQLiteDestination, SQLiteSyncHistory } from '@eltjs/elt-sqlite';
+import {
+  SQLiteDestination,
+  SQLiteSyncHistory,
+  checkpointTables,
+  openDestination,
+} from '@eltjs/elt-sqlite';
 
 type Book = { id: string; title: string; status: string };
 
@@ -148,6 +153,11 @@ const source = new ReadingListSource(path);
 const sqlite = new SQLiteDestination({
   path: join(directory.path, 'books.sqlite'),
 });
+// The host applies the checkpoint tables before the first pass.
+{
+  using database = openDestination(sqlite.path);
+  checkpointTables.apply(database, { rows: 'keep' });
+}
 const pipeline = new Pipeline({
   history: new SQLiteSyncHistory(),
   connections: [
@@ -252,6 +262,7 @@ The test `snapshot diffs load only changes, delete vanished keys and survive rep
 
 ## Things to know
 
+- **The host applies the checkpoint tables before the first pass.** `checkpointTables.apply(database, { rows: 'keep' })` of elt-sqlite makes them in the file. A load only checks them, and throws `SchemaDriftError` when one is missing or stale ([elt-sqlite](../../../destinations/sqlite/README.md#checkpoints)).
 - **The scan must be complete.** An empty scan deletes all rows. Thus a source throws on a failed read, and never yields an empty list in place of the read ([Snapshot streams](../../README.md#snapshot-streams)).
 - **The source still reads each record on each run.** Only the writes of the destination become fewer. The map state `snapshot` of the checkpoint holds one key and a fingerprint for each row, so it grows with the stream, and a run writes only the keys that changed.
 - **A stream with `sourceDefinedCursor` deduplicates with `replace`** when its copy gives no `dedupPolicy`, so the newest scan wins ([Dedup policy](../../README.md#dedup-policy)).

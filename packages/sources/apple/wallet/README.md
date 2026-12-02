@@ -8,14 +8,25 @@ The words in these documents have one meaning each. See the glossary in [CONTEXT
 import { homedir } from 'node:os';
 
 import { Connection, Copy, Pipeline } from '@eltjs/elt';
-import { SQLiteDestination, SQLiteSyncHistory } from '@eltjs/elt-sqlite';
+import {
+  SQLiteDestination,
+  SQLiteSyncHistory,
+  checkpointTables,
+  openDestination,
+} from '@eltjs/elt-sqlite';
 import { walletStorePath } from '@eltjs/sdk-apple-wallet';
 import { AppleWalletSource } from '@eltjs/source-apple-wallet/apple-wallet-source';
 
 const source = new AppleWalletSource({ directory: walletStorePath(homedir()) });
 const destination = new SQLiteDestination({ path: './wallet.sqlite' });
+// The host applies the checkpoint tables before the first pass.
+{
+  using database = openDestination(destination.path);
+  checkpointTables.apply(database, { rows: 'keep' });
+}
 
 await new Pipeline({
+  clock: globalThis,
   history: new SQLiteSyncHistory(),
   connections: [
     new Connection({

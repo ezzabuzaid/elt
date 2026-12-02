@@ -67,7 +67,12 @@ import { mkdir } from 'node:fs/promises';
 import { homedir } from 'node:os';
 
 import { Connection, Copy, Pipeline } from '@eltjs/elt';
-import { SQLiteDestination, SQLiteSyncHistory } from '@eltjs/elt-sqlite';
+import {
+  SQLiteDestination,
+  SQLiteSyncHistory,
+  checkpointTables,
+  openDestination,
+} from '@eltjs/elt-sqlite';
 import { noteStorePath } from '@eltjs/sdk-apple-notes';
 import { AppleNotesSource } from '@eltjs/source-apple-notes/apple-notes-source';
 
@@ -77,9 +82,15 @@ const source = new AppleNotesSource({ path: noteStorePath(homedir()) });
 const destination = new SQLiteDestination({
   path: './outputs/notes.sqlite',
 });
+// The host applies the checkpoint tables before the first pass.
+{
+  using database = openDestination(destination.path);
+  checkpointTables.apply(database, { rows: 'keep' });
+}
 const history = new SQLiteSyncHistory();
 
 const pipeline = new Pipeline({
+  clock: globalThis,
   history,
   connections: [
     new Connection({
@@ -117,7 +128,12 @@ import { mkdir } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 
 import { Connection, Copy, Pipeline } from '@eltjs/elt';
-import { SQLiteDestination, SQLiteSyncHistory } from '@eltjs/elt-sqlite';
+import {
+  SQLiteDestination,
+  SQLiteSyncHistory,
+  checkpointTables,
+  openDestination,
+} from '@eltjs/elt-sqlite';
 import { RemindersStore } from '@eltjs/sdk-apple-eventkit';
 import { AppleRemindersSource } from '@eltjs/source-apple-reminders/apple-reminders-source';
 
@@ -134,9 +150,15 @@ const source = new AppleRemindersSource({
 const destination = new SQLiteDestination({
   path: './outputs/reminders.sqlite',
 });
+// The host applies the checkpoint tables before the first pass.
+{
+  using database = openDestination(destination.path);
+  checkpointTables.apply(database, { rows: 'keep' });
+}
 const history = new SQLiteSyncHistory();
 
 await new Pipeline({
+  clock: globalThis,
   history,
   connections: [
     new Connection({

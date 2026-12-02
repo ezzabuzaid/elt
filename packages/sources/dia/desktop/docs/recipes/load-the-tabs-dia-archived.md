@@ -6,9 +6,10 @@
 
 ## What the program does
 
-1. **The first pass loads each archived tab.** It writes one row for each tab of each profile.
-2. **The second pass writes nothing.** The archive did not change, so the snapshot diff finds no new or changed tab.
-3. **The program counts the tabs.** It shows the count of each profile and variant, and the oldest archive date. It does not show titles or URLs.
+1. **The host applies the checkpoint tables.** `checkpointTables.apply(database, { rows: 'keep' })` of elt-sqlite makes them in the new file. A load only checks them, and throws `SchemaDriftError` when one is missing or stale ([elt-sqlite](../../../../../destinations/sqlite/README.md#checkpoints)).
+2. **The first pass loads each archived tab.** It writes one row for each tab of each profile.
+3. **The second pass writes nothing.** The archive did not change, so the snapshot diff finds no new or changed tab.
+4. **The program counts the tabs.** It shows the count of each profile and variant, and the oldest archive date. It does not show titles or URLs.
 
 ## The program
 
@@ -20,13 +21,23 @@ import { TemporaryFiles } from '@zukhruf/fs';
 import { open } from '@zukhruf/sqlite-open';
 
 import { Connection, Copy, Pipeline } from '@eltjs/elt';
-import { SQLiteDestination, SQLiteSyncHistory } from '@eltjs/elt-sqlite';
+import {
+  SQLiteDestination,
+  SQLiteSyncHistory,
+  checkpointTables,
+  openDestination,
+} from '@eltjs/elt-sqlite';
 import { DiaDesktopSource } from '@eltjs/source-dia-desktop/dia-desktop-source';
 
 await using folder = await new TemporaryFiles().directory('dia-');
 const path = join(folder.path, 'dia.sqlite');
 const source = new DiaDesktopSource({ home: homedir() });
 const destination = new SQLiteDestination({ path });
+// The host applies the checkpoint tables before the first pass.
+{
+  using database = openDestination(destination.path);
+  checkpointTables.apply(database, { rows: 'keep' });
+}
 const pipeline = new Pipeline({
   history: new SQLiteSyncHistory(),
   connections: [
@@ -66,21 +77,21 @@ database.close();
 
 ## The output
 
-Run it with `node load-the-tabs-dia-archived.ts`. On 2026-11-29, with Dia 1.58.2, the output was:
+Run it with `node load-the-tabs-dia-archived.ts`. On 2026-12-02, with Dia 1.59.0, the output was:
 
 ```text
-first pass: 2444 written, 0 deleted
+first pass: 2481 written, 0 deleted
 second pass: 0 written, 0 deleted
 ┌─────────┬─────────────┬──────────────┬──────┬───────────────────────────────┐
 │ (index) │ profileId   │ kind         │ tabs │ oldest                        │
 ├─────────┼─────────────┼──────────────┼──────┼───────────────────────────────┤
-│ 0       │ 'Default'   │ 'supertab'   │ 5    │ '2026-09-30T11:18:35.654789Z' │
-│ 1       │ 'Default'   │ 'webContent' │ 2221 │ '2026-09-30T08:21:02.958091Z' │
-│ 2       │ 'Profile 1' │ 'webContent' │ 55   │ '2026-10-05T13:13:58.950682Z' │
-│ 3       │ 'Profile 4' │ 'webContent' │ 13   │ '2026-10-05T13:13:58.809614Z' │
+│ 0       │ 'Default'   │ 'supertab'   │ 5    │ '2026-10-03T11:09:39.630019Z' │
+│ 1       │ 'Default'   │ 'webContent' │ 2244 │ '2026-10-03T12:47:15.105546Z' │
+│ 2       │ 'Profile 1' │ 'webContent' │ 59   │ '2026-10-05T13:13:58.950682Z' │
+│ 3       │ 'Profile 4' │ 'webContent' │ 14   │ '2026-10-05T13:13:58.809614Z' │
 │ 4       │ 'Profile 5' │ 'supertab'   │ 1    │ '2026-10-28T19:26:16.598681Z' │
-│ 5       │ 'Profile 5' │ 'webContent' │ 85   │ '2026-10-05T13:13:59.131460Z' │
-│ 6       │ 'Profile 6' │ 'webContent' │ 64   │ '2026-10-05T13:13:59.269999Z' │
+│ 5       │ 'Profile 5' │ 'webContent' │ 86   │ '2026-10-05T13:13:59.131460Z' │
+│ 6       │ 'Profile 6' │ 'webContent' │ 72   │ '2026-10-05T13:13:59.269999Z' │
 └─────────┴─────────────┴──────────────┴──────┴───────────────────────────────┘
 ```
 

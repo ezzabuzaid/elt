@@ -20,13 +20,23 @@ import { TemporaryFiles } from '@zukhruf/fs';
 import { open } from '@zukhruf/sqlite-open';
 
 import { Connection, Copy, Pipeline } from '@eltjs/elt';
-import { SQLiteDestination, SQLiteSyncHistory } from '@eltjs/elt-sqlite';
+import {
+  SQLiteDestination,
+  SQLiteSyncHistory,
+  checkpointTables,
+  openDestination,
+} from '@eltjs/elt-sqlite';
 import { chrome, dia } from '@eltjs/sdk-chromium-browser';
 import { ChromiumSource } from '@eltjs/source-chromium-browser/chromium-source';
 
 await using folder = await new TemporaryFiles().directory('chromium-');
 const path = join(folder.path, 'browsers.sqlite');
 const destination = new SQLiteDestination({ path });
+// The host applies the checkpoint tables before the first pass.
+{
+  using database = openDestination(destination.path);
+  checkpointTables.apply(database, { rows: 'keep' });
+}
 const connections = [dia, chrome].map((browser) => {
   const source = new ChromiumSource({ browser, home: homedir() });
   return new Connection({
@@ -75,13 +85,13 @@ database.close();
 
 ## The output
 
-Run it with `node load-the-history-of-two-browsers.ts` from a folder where the `@eltjs` packages resolve. On 2026-11-29, on macOS 27.2, with Dia and Chrome running, the output was:
+Run it with `node load-the-history-of-two-browsers.ts` from a folder where the `@eltjs` packages resolve. On 2026-12-02, on macOS 27.2.1, with Dia running and Chrome closed, the output was:
 
 ```text
 first pass:
-  dia:historyVisits: 89388 written, 0 deleted
+  dia:historyVisits: 90731 written, 0 deleted
   dia:bookmarks: 955 written, 0 deleted
-  chrome:historyVisits: 324 written, 0 deleted
+  chrome:historyVisits: 325 written, 0 deleted
   chrome:bookmarks: 574 written, 0 deleted
 second pass:
   dia:historyVisits: 0 written, 0 deleted
@@ -91,13 +101,14 @@ second pass:
 ┌─────────┬──────────┬────────┬─────────────────┐
 │ (index) │ browser  │ visits │ olderThan90Days │
 ├─────────┼──────────┼────────┼─────────────────┤
-│ 0       │ 'dia'    │ 89388  │ 80933           │
-│ 1       │ 'chrome' │ 324    │ 0               │
+│ 0       │ 'dia'    │ 90731  │ 80969           │
+│ 1       │ 'chrome' │ 325    │ 0               │
 └─────────┴──────────┴────────┴─────────────────┘
 ```
 
 ## What to know
 
+- **The host applies the checkpoint tables before the first pass.** `checkpointTables.apply(database, { rows: 'keep' })` of elt-sqlite makes them in the file. A load only checks them, and throws `SchemaDriftError` when one is missing or stale ([elt-sqlite](../../../../../destinations/sqlite/README.md#checkpoints)).
 - Dia held its History in exclusive locking mode while the program ran. The source read a checked copy of it.
 - Chrome removes old history, so its `historyVisits` has `expiresAt`. A visit that Chrome removes after 90 days stays in the table. Dia's `historyVisits` has no `expiresAt`, and a visit that the user removes is deleted.
 - Each browser has its own checkpoints, because each source has its own identity (`chromium:dia`, `chromium:chrome`).

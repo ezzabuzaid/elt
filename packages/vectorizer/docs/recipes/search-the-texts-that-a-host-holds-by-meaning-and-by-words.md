@@ -38,7 +38,12 @@ import { open } from '@zukhruf/sqlite-open';
 import { install } from '@zukhruf/vectors/sqlite';
 
 import { Connection, Copy, IterableSource, Pipeline } from '@eltjs/elt';
-import { SQLiteDestination, SQLiteSyncHistory } from '@eltjs/elt-sqlite';
+import {
+  SQLiteDestination,
+  SQLiteSyncHistory,
+  checkpointTables,
+  openDestination,
+} from '@eltjs/elt-sqlite';
 import { Vectorizer } from '@eltjs/vectorizer/sqlite';
 
 // A local embedding model with no network: the vector of a text counts each
@@ -119,6 +124,11 @@ const source = new IterableSource({
 const destination = new SQLiteDestination({
   path: join(directory.path, 'backlog.sqlite'),
 });
+// The host applies the checkpoint tables before the first pass.
+{
+  using database = openDestination(destination.path);
+  checkpointTables.apply(database, { rows: 'keep' });
+}
 const table = destination.table('items');
 const vectorizer = new Vectorizer({
   into: destination,
@@ -227,7 +237,7 @@ second run, embedded [
    item-2:0 open 0.0161
 {
   state: 'current',
-  as_of: '2026-11-26T09:00:11.542Z',
+  as_of: '2026-12-02T13:18:02.204Z',
   pending_sources: 0,
   pending_vectors: 0,
   failed_sources: 0,
@@ -248,6 +258,7 @@ second run, embedded [
 
 ## Things to know
 
+- **The host applies the checkpoint tables before the first pass.** `checkpointTables.apply(database, { rows: 'keep' })` of elt-sqlite makes them in the file. A load only checks them, and throws `SchemaDriftError` when one is missing or stale ([elt-sqlite](../../../destinations/sqlite/README.md#checkpoints)).
 - **The host writes no `Source` subclass.** An `IterableSource` takes a schema, a key and the rows of each stream. See [Load rows that the host holds](../../../elt/README.md#load-rows-that-the-host-holds) and [elt ADR 0033](../../../elt/docs/adr/0033-a-host-loads-the-rows-it-holds-through-an-iterable-source.md).
 - **Without `deletions: 'closed-world'`, a row that the host stops giving stays loaded**, and a search still finds its passage. The sync modes of the copy and `deletions` are the cleanup ([elt README](../../../elt/README.md#load-rows-that-the-host-holds)).
 - **An incremental copy with `append_dedup` gives the same passages.** It keeps a snapshot of the rows in the map states of its checkpoint, which the destination keeps. `src/sqlite.test.ts` deletes the passages, keywords and vectors of a row that the host stops giving in both sync modes.

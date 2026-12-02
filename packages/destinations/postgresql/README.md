@@ -81,24 +81,33 @@ The run loads the two rows into the raw table `_warehouse.raw_tasks`, and reader
 ## Load a stream into Postgres
 
 ```ts
+import postgres from 'postgres';
+
 import { Connection, Copy, Pipeline } from '@eltjs/elt';
 import {
   PostgresDestination,
   PostgresSyncHistory,
+  postgresSession,
+  warehouse,
 } from '@eltjs/elt-postgresql';
 
 const url = 'postgres://warehouse:warehouse@127.0.0.1:55432/warehouse';
-const warehouse = new PostgresDestination({ url });
+// The host applies the warehouse declaration before the first pass.
+const sql = postgres(url, { max: 1 });
+await warehouse.apply(postgresSession(sql), { rows: 'keep' });
+await sql.end();
+const destination = new PostgresDestination({ url });
 
 await new Pipeline({
+  clock: globalThis,
   history: new PostgresSyncHistory({ url }),
   connections: [
     new Connection({
       name: 'apple-notes',
       source: notes,
-      destination: warehouse,
+      destination,
       steps: [
-        new Copy(notes.notes, warehouse.table('notes'), {
+        new Copy(notes.notes, destination.table('notes'), {
           id: 'apple-notes:notes',
           syncMode: 'incremental',
           destinationSyncMode: 'append_dedup',
@@ -110,8 +119,8 @@ await new Pipeline({
 ```
 
 - `PostgresDestination({ url })` loads into the database of the URL. Each relation that readers query is a view in `marts`, and each table of elt is in `_warehouse`. See [Apply the warehouse](#apply-the-warehouse) for the objects that the host makes before the first load, and [ADR 0010](./docs/adr/0010-readers-look-in-marts-and-elt-keeps-its-tables-in-warehouse.md).
-- `warehouse.table('notes')` names the [reader view](#reader-views) `marts.notes`, the reader name. The destination keeps the rows of the target in the raw table `_warehouse.raw_notes`. The reader name and the raw table name follow the [naming rule](../../elt/README.md#names). See [ADR 0028 of elt](../../elt/docs/adr/0028-a-host-names-each-relation-that-readers-query-once.md).
-- `warehouse.table(name)` refuses a reader name that the sync history publishes in `marts`: `catalog`, `sync_attempts`, `extraction_coverage`, `sync_status`, `stream_status` and `derived_status`.
+- `destination.table('notes')` names the [reader view](#reader-views) `marts.notes`, the reader name. The destination keeps the rows of the target in the raw table `_warehouse.raw_notes`. The reader name and the raw table name follow the [naming rule](../../elt/README.md#names). See [ADR 0028 of elt](../../elt/docs/adr/0028-a-host-names-each-relation-that-readers-query-once.md).
+- `destination.table(name)` refuses a reader name that the sync history publishes in `marts`: `catalog`, `sync_attempts`, `extraction_coverage`, `sync_status`, `stream_status` and `derived_status`.
 - The URL holds credentials, so `location()`, which checkpoints keep, names only the raw table. `destination.url` gives the URL to the views and computed datasets of the destination; it is a getter, so JSON and `util.inspect` do not show it.
 - The destination checks the declarations without a connection to the database.
 
@@ -190,10 +199,8 @@ Sources describe their data with the `description` of JSON Schema: at the root f
 
 A run holds one connection to the database and takes no lock. Loads into one database run side by side, and the [checkpoints](#checkpoints) fence the older of two runs of one copy. See [ADR 0003](./docs/adr/0003-a-load-takes-no-schema-lock.md).
 
-- Postgres refuses two sessions that make one schema or one table of one name at the same moment, with `23505`. Thus DDL that many targets share takes the advisory lock of its schema:
-  - Before the commits of a load, the writer takes the lock of `_warehouse` in a transaction of its own to make `_warehouse._elt_writers` and `_warehouse._elt_reloads`, when they are not there. No commit holds the lock, so a commit that waits for its own target does not stop the loads of other connections.
-  - The publication and the withdrawal of a [view](#declare-a-view) take the lock of `marts`.
-- A schema is made in a transaction of its own, which begins only when the lock of the schema is held, because a transaction that waits for an advisory lock does not see the catalog changes that it waited for. The first commit of a target makes `marts` in this way. Connections that load into one database can start together.
+- The host makes `_warehouse`, `marts` and the tables that all loads share, such as `_warehouse._elt_writers` and `_warehouse._elt_reloads`, when it applies the [warehouse declaration](#apply-the-warehouse). A load only checks them, so it makes no shared schema or table, and connections that load into one database can start together.
+- Postgres refuses two sessions that make one object of one name at the same moment, with `23505`. Thus the publication and the withdrawal of a [view](#declare-a-view) take the advisory lock of `marts`.
 - As in the Postgres destination of Airbyte, no transaction stays open between commits. Thus the read of the source holds no locks on the targets and keeps nothing from vacuum, however many tables a run loads. See [ADR 0002](./docs/adr/0002-no-transaction-stays-open-between-commits.md).
 - The prepare of a stream only checks the stored table and makes its stage. Thus a run that fails before the first commit of a stream leaves nothing of that stream.
 - Each stream stages its operations in a `TEMP` table that only its session sees, and commits them at its own checkpoints. Each commit is one short transaction.
@@ -225,7 +232,7 @@ Shape changes:
 
 Each commit has a number. One numbering orders the commits of the whole database, so a reader such as eca reads the whole warehouse at one position, as a Kafka consumer reads up to the last stable offset.
 
-- The numbering is in the schema `_warehouse`, beside the [sync history](#sync-history). The first load or clear in the database makes it. It takes the lock of `_warehouse`, as the sync history does, because Postgres refuses two sessions that make one schema at the same moment. Thus first loads of many connections can start together.
+- The numbering is in the schema `_warehouse`, beside the [sync history](#sync-history). The host makes its tables when it applies the [warehouse declaration](#apply-the-warehouse), and a load or a clear only checks them. The first load writes the row of `_warehouse._elt_epoch`.
 - `_warehouse._elt_commits` has one row for each commit: its `number`, its `load` and its `committed_at`. The sequence `_warehouse._elt_commit_numbers` gives the numbers. A commit takes its number at its start, so two commits that run at the same time can end in a different order than their numbers.
 - `_warehouse._elt_loads` has one row for each load: its `connector` (the name of the connection) or its `dataset` (the name of a computed dataset), its `opened_at`, and its `closed_at`, which is null while the load is open. A load of a connection opens when a pass starts to load, and closes when the pass ends; a load of a dataset is one refresh. When a load opens, it closes each load of the same connector or dataset that is still open: the process of that pass or refresh ended first, for example because it was killed. A closed load cannot commit: a commit locks the row of its load (`FOR SHARE`), so a close at the same time waits for the commit, or makes it fail.
 - A clear that empties a table is a load of one commit, in the same transaction. It does not close the open loads of its connector.
@@ -294,7 +301,7 @@ Each target has one reader view. `destination.table(name)` gives its name, the r
 
 - The load makes the view in the same commit as its table, so the view exists when the table exists. It follows inserts, updates and deletes, and it is not made again for them.
 - The stream needs a JSON Schema `description`, and each column needs one too. File columns and `loaded_at` bring their own, and so does `committed_in` of the raw table. A missing description fails the declaration of the copy before a connection reads.
-- The first commit of a target makes `marts` when it is missing. In the [warehouse](../../../infra/README.md), `marts` is part of the contract of the reader, and default privileges make the view readable.
+- `marts` is part of the [warehouse declaration](#apply-the-warehouse), which the host applies, and a load that does not find it throws `SchemaDriftError`. In the [warehouse](../../../infra/README.md), `marts` is part of the contract of the reader, and default privileges make the view readable.
 - A load never replaces a view that exists, because a replace of a view that readers can see would lock them out. It only writes the comments again, which does not block readers.
 - A relation with the name of the view that is not a view of the table, or that has different columns, is refused before the load reads. The error names it.
 - A table that evolves or reloads gets its view again, as [above](#locks-and-commits).
