@@ -19,7 +19,7 @@ Without the function, a vector index on a table of `_warehouse` has no reader: r
 - `ComputedDataset` declares only nonclustered indexes, on its raw table (`indexes`) and on its parts table (`partIndexes`). `SqlServerIndex` is now the nonclustered variant of `DatasetIndex` only, so a vector index there does not compile.
 - The package exports `TableIndexes`, `SqlServerTableIndex` and `diskAnn()`. The owner of a base table of its own, such as a member of a vectorizer that keeps the passage vectors in `marts`, declares its indexes there and calls `reconcile` with its connection. A vector index is `{ type: 'vector', column, metric, build: diskAnn() }`, as elt-postgresql declares `build: hnsw()`. `diskAnn()` takes no options, because SQL Server has no options for the build of a DiskANN index.
 - `TableIndexes` takes `owner`, the name that each refusal gives, such as `Computed dataset docs`.
-- `marts.catalog` lists views and their columns again, as before #5146. No function of the destination is left for it to list.
+- `marts.catalog` lists no function: none is left. It lists the views of `marts`, and, since 2026-12-02 (#6866), the base tables that owners keep there, such as the passages and passage vectors of a vectorizer, each with its columns; `kind` is `view`, `table` or `column`.
 - A second vector index on one table, and a key named `distance`, are no longer refused: both rules served only the function.
 
 ## Considered Options
