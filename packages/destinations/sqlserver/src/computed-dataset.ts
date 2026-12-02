@@ -94,8 +94,10 @@ type Reused<Row> = (
 // raw_<name>_parts, which readers query through marts.<name>_parts. The
 // commit that writes an output row writes its parts, and the two tables are
 // one declaration, so a change to either makes both again.
-// Each table has the indexes that its declaration names: indexes for the raw
-// table, and partIndexes for the parts table of a table rule. Each refresh
+// Each table has the nonclustered indexes that its declaration names:
+// indexes for the raw table, and partIndexes for the parts table of a table
+// rule. A vector index has no reader on a table of _warehouse (ADR 0014), so
+// neither list takes one. Each refresh
 // makes or drops the difference in place, before it writes a row (ADR 0013).
 export class ComputedDataset<Input> extends DerivedDataset<SqlServerTable> {
   readonly name: string;
@@ -189,10 +191,8 @@ export class ComputedDataset<Input> extends DerivedDataset<SqlServerTable> {
       CREATE UNIQUE INDEX [key_hash] ON ${table} ([_elt_key_hash]);`,
       history,
       indexes: new TableIndexes({
-        dataset: name,
+        owner: `Computed dataset ${name}`,
         table,
-        reader: name,
-        keys: [compute.key.name],
         columns: declared,
         indexes,
       }),
@@ -248,7 +248,6 @@ export class ComputedDataset<Input> extends DerivedDataset<SqlServerTable> {
       this.qualifiedName,
       `${warehouse}.${rawTable(this.name)}`,
       ...('parts' in this.#compute ? this.#compute.parts.names : []),
-      ...this.#tables.flatMap(({ indexes }) => indexes.names),
     ])
       if (relations.has(identifiers.key(relation)))
         throw new TypeError(

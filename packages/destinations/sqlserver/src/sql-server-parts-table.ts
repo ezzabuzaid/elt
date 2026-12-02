@@ -103,10 +103,8 @@ export class SqlServerPartsTable {
     this.statement = `CREATE TABLE ${this.table} ([_elt_row] bigint IDENTITY(1, 1) NOT NULL PRIMARY KEY CLUSTERED, ${columns.join(', ')});
       CREATE UNIQUE INDEX [key_hash_seq] ON ${this.table} ([_elt_key_hash], [seq]);`;
     this.indexes = new TableIndexes({
-      dataset,
+      owner: `Computed dataset ${dataset}`,
       table: this.table,
-      reader: view.name,
-      keys: [rule.key.name, 'seq'],
       columns: this.declared,
       indexes,
     });

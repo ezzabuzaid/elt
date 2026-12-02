@@ -1,5 +1,7 @@
 # A computed dataset declares its indexes and the destination reconciles them
 
+Superseded in part on 2026-12-02 (#6866) for the vector index of a computed dataset. A computed dataset declares only nonclustered indexes, and the owner of a base table in `marts` declares a DiskANN index there through `TableIndexes` with `diskAnn()` ([ADR 0019](./0019-a-vector-index-is-kept-on-a-base-table-in-marts-by-its-owner.md)).
+
 Status: accepted by Ezz (2026-11-21). Supersedes [ADR 0008](./0008-a-computed-dataset-runs-the-sql-of-the-host-each-time-it-makes-its-raw-table.md).
 
 An approximate search of Azure SQL needs a vector index on the column: `CREATE VECTOR INDEX … WITH (METRIC = 'cosine', TYPE = 'DiskANN')`. Other reads need ordinary indexes, such as one on `committed_in`. The destination owns the physical tables of a computed dataset: it makes them again when the declaration changes (ADR 0006). Thus an index that a person makes by hand is gone after the next make. An indexed view over the reader view needs `SCHEMABINDING`, and a schema-bound view stops the make (ADR 0006).

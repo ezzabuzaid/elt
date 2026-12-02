@@ -1,7 +1,6 @@
 import assert from 'node:assert/strict';
 
 import { test } from '@zukhruf/parameterized-test';
-import { waitFor } from '@zukhruf/testing/async';
 import { SqlServer } from '@zukhruf/testing/sqlserver';
 import { Vector } from '@zukhruf/vectors';
 import { fromSql } from '@zukhruf/vectors/sqlserver';
@@ -12,8 +11,6 @@ import {
   Connection,
   Copy,
   type CopyConfiguration,
-  DerivedDatasetError,
-  Gauge,
   type LoadedRow,
   Pipeline,
   PipelineError,
@@ -35,7 +32,10 @@ import {
   type SqlServerIndex,
   type SqlServerLogin,
   SqlServerSyncHistory,
+  type SqlServerTableIndex,
+  TableIndexes,
   View,
+  diskAnn,
 } from './index.ts';
 
 const sqlServer = new SqlServer({
@@ -105,7 +105,7 @@ class Records extends Source {
     return null;
   }
 
-  // Only WatchedRecords is watched: each other test runs the pipeline itself.
+  // No test watches: each runs the pipeline itself.
   override changeSignals(_streams: readonly Stream[]): ChangeSignal[] {
     return [];
   }
@@ -631,235 +631,115 @@ test(
   },
 );
 
+// The passage vectors that a member of a vectorizer keeps in a base table of
+// marts of its own, with the indexes that it declares through TableIndexes.
 // SQL Server 2025 in Docker makes a DiskANN index only with PREVIEW_FEATURES
-// on, and only on a table whose clustered key is a single int: it refuses the
-// bigint _elt_row with error 42217, which Azure SQL's index accepts
-// (@zukhruf/vectors README). The error comes after SQL Server parsed the
-// statement and checked that the column is a vector, so the refusal shows that
-// the statement the destination sends is valid T-SQL.
-test(
-  'a declared vector index reaches SQL Server as CREATE VECTOR INDEX with its metric, and an index that SQL Server refuses fails the dataset with its error',
-  { skip: emulation },
-  async () => {
-    await using database = await scratch();
-    await database.admin.query(
-      'ALTER DATABASE SCOPED CONFIGURATION SET PREVIEW_FEATURES = ON',
-    );
-    const { pipeline } = measuresPipeline(
-      database.login,
-      new Records(['r1']),
-      new Measure(),
-      () => [],
-      [{ type: 'vector', column: 'vector', metric: 'cosine' }],
-    );
-
-    const failed = await rejection(pipeline.run());
-
-    assert.ok(failed instanceof DerivedDatasetError, String(failed));
-    assert.deepEqual(
-      {
-        error: failed.message,
-        status: plain(
-          await database.admin.query(
-            "SELECT [state] FROM marts.derived_status WHERE [dataset] = N'marts.measures'",
-          ),
-        ),
-      },
-      {
-        error:
-          "Derived dataset measures failed: Table '_warehouse.raw_measures' must have a clustered primary key on a single 4 byte INT column to create a vector index.",
-        status: [{ state: 'failed' }],
-      },
-    );
-  },
-);
-
-// A gauge that a test turns, as a store whose version changed.
-class Dial extends Gauge<number> {
-  turns = 0;
-  protected async read(): Promise<number> {
-    return this.turns;
-  }
-}
-
-// Records that a watch reads again each time the test turns the dial.
-class WatchedRecords extends Records {
-  readonly dial = new Dial();
-  override changeSignals(streams: readonly Stream[]): ChangeSignal[] {
-    return [{ gauge: this.dial, streams, interval: 100, timeout: 5000 }];
-  }
-}
-
-// marts.measures with a vector index between two views over the records, as
-// datahub declares its vector datasets among its other datasets. SQL Server
-// 2025 in Docker has PREVIEW_FEATURES off, so it refuses the index with error
-// 343, as datahub's local warehouse does (#5453).
-function vectorsPipeline(login: SqlServerLogin, source: Records) {
-  const destination = new SqlServerDestination({ login });
-  const target = destination.table('records');
-  const count = (name: string) =>
-    new View({
-      into: destination,
-      name,
-      description: `The view ${name}.`,
-      columns: { n: 'A number.' },
-      sql: 'SELECT count(*) AS n FROM _warehouse.raw_records',
+// on, only on a table whose clustered key is a single int (error 42217), and
+// only over at least 100 vectors (error 42266); Azure SQL takes the nvarchar
+// key that a member has.
+async function passageVectors(admin: SqlServerConnection) {
+  await admin.query(
+    'ALTER DATABASE SCOPED CONFIGURATION SET PREVIEW_FEATURES = ON',
+  );
+  await admin.query('CREATE SCHEMA marts');
+  await admin.query(
+    `CREATE TABLE marts.passage_vectors ([id] int NOT NULL PRIMARY KEY CLUSTERED, [model] nvarchar(400) NOT NULL, [vector] vector(3) NOT NULL);
+     INSERT INTO marts.passage_vectors ([id], [model], [vector])
+       SELECT [value], N'model', CAST(JSON_ARRAY([value], 1, -1) AS vector(3)) FROM GENERATE_SERIES(1, 100);`,
+  );
+  return (indexes: readonly SqlServerTableIndex[]) =>
+    new TableIndexes({
+      owner: 'Vectorizer docs',
+      table: 'marts.passage_vectors',
+      columns: [
+        { name: 'id', type: 'int' },
+        { name: 'model', type: 'nvarchar(400)' },
+        { name: 'vector', type: 'vector(3)' },
+      ],
+      indexes,
     });
-  return new Pipeline({
-    clock: globalThis,
-    history: new SqlServerSyncHistory({ login }),
-    connections: [
-      new Connection({
-        name: 'records',
-        source,
-        destination,
-        steps: [new Copy(source.records, target)],
-      }),
-    ],
-    derived: [
-      count('before_count'),
-      new ComputedDataset({
-        into: destination,
-        name: 'measures',
-        description: 'The size, label and vector of each record.',
-        from: [target],
-        compute: new Measure(),
-        indexes: [{ type: 'vector', column: 'vector', metric: 'cosine' }],
-      }),
-      count('after_count'),
-    ],
-  });
 }
 
-const statuses = async (admin: SqlServerConnection) =>
-  plain(
-    await admin.query(
-      'SELECT [dataset], [state], [error] FROM marts.derived_status ORDER BY [dataset]',
-    ),
-  );
-
-const counts = async (admin: SqlServerConnection) =>
-  plain(
-    await admin.query(
-      'SELECT (SELECT n FROM marts.before_count) AS [before], (SELECT n FROM marts.after_count) AS [after]',
-    ),
-  );
-
-// The number of an error of SQL Server.
-const errorNumber = (error: unknown) =>
-  Error.isError(error) && 'number' in error ? error.number : null;
-
 test(
-  'under a watch, a vector index that SQL Server refuses is yielded once and fails only its dataset: the views before and after it refresh and the passes go on',
-  { skip: emulation, timeout: 120_000 },
-  async (t) => {
-    await using database = await scratch();
-    const source = new WatchedRecords(['r1']);
-    const pipeline = vectorsPipeline(database.login, source);
-    const controller = new AbortController();
-    const events: unknown[] = [];
-    const watching = (async () => {
-      for await (const event of pipeline.watch({ signal: controller.signal }))
-        events.push(
-          event.kind === 'pass'
-            ? 'pass'
-            : { dataset: event.dataset, number: errorNumber(event.error) },
-        );
-    })();
-    const passes = () => events.filter((event) => event === 'pass').length;
-    try {
-      const failed = await waitFor(
-        async () => {
-          const status = await statuses(database.admin);
-          assert.deepEqual(
-            status.map(({ dataset, state }) => [dataset, state]),
-            [
-              ['marts.after_count', 'current'],
-              ['marts.before_count', 'current'],
-              ['marts.measures', 'failed'],
-            ],
-          );
-          assert.equal(passes(), 1);
-          assert.equal(events.length, 2);
-          return status;
-        },
-        { signal: t.signal, interval: 50 },
-      );
-      // Two more passes, each with a refresh that tries the index again.
-      for (const ids of [
-        ['r1', 'r2'],
-        ['r1', 'r2', 'r3'],
-      ]) {
-        const before = passes();
-        source.ids = ids;
-        source.dial.turns += 1;
-        await waitFor(
-          async () => {
-            assert.equal(passes(), before + 1);
-            assert.deepEqual(await counts(database.admin), [
-              { before: ids.length, after: ids.length },
-            ]);
-          },
-          { signal: t.signal, interval: 50 },
-        );
-      }
-
-      assert.deepEqual(
-        failed.find(({ dataset }) => dataset === 'marts.measures')?.error,
-        "Unknown object type 'VECTOR' used in a CREATE, DROP, or ALTER statement.",
-      );
-      assert.deepEqual(
-        events.filter((event) => event !== 'pass'),
-        [{ dataset: 'measures', number: 343 }],
-      );
-    } finally {
-      controller.abort();
-      await watching;
-    }
-  },
-);
-
-test(
-  'a run refreshes the views before and after a vector index that SQL Server refuses, and then rejects with that dataset failure',
+  'TableIndexes makes a declared DiskANN index with its metric on the table of its owner, makes another one for a changed metric, and drops it when a later declaration no longer has it, while the index a person made stays',
   { skip: emulation },
   async () => {
     await using database = await scratch();
-    const pipeline = vectorsPipeline(database.login, new Records(['r1', 'r2']));
+    const declared = await passageVectors(database.admin);
+    await database.admin.query(
+      'CREATE INDEX [by_hand] ON marts.passage_vectors ([model])',
+    );
+    const vectorIndexes = async () =>
+      plain(
+        await database.admin.query(
+          "SELECT i.[name], v.[vector_index_type] AS [type], v.[distance_metric] AS [metric] FROM sys.vector_indexes AS v JOIN sys.indexes AS i ON i.[object_id] = v.[object_id] AND i.[index_id] = v.[index_id] WHERE v.[object_id] = OBJECT_ID(N'marts.passage_vectors')",
+        ),
+      );
+    const vector = (metric: 'cosine' | 'euclidean'): SqlServerTableIndex => ({
+      type: 'vector',
+      column: 'vector',
+      metric,
+      build: diskAnn(),
+    });
 
-    const failed = await rejection(pipeline.run());
+    await declared([vector('cosine')]).reconcile(database.admin);
+    const cosine = await vectorIndexes();
+    await declared([vector('euclidean')]).reconcile(database.admin);
+    const euclidean = await vectorIndexes();
+    await declared([]).reconcile(database.admin);
 
-    assert.ok(failed instanceof DerivedDatasetError, String(failed));
+    const [first] = cosine;
+    const [second] = euclidean;
+    assert.match(String(first?.name), managedName);
+    assert.match(String(second?.name), managedName);
+    assert.notEqual(first?.name, second?.name);
     assert.deepEqual(
       {
-        failed: { dataset: failed.dataset, number: errorNumber(failed.cause) },
-        status: (await statuses(database.admin)).map(({ dataset, state }) => [
-          dataset,
-          state,
-        ]),
-        counts: await counts(database.admin),
+        cosine,
+        euclidean,
+        dropped: await indexesOf(database.admin, 'marts.passage_vectors'),
       },
       {
-        failed: { dataset: 'measures', number: 343 },
-        status: [
-          ['marts.after_count', 'current'],
-          ['marts.before_count', 'current'],
-          ['marts.measures', 'failed'],
+        cosine: [{ name: first?.name, type: 'DiskANN', metric: 'COSINE' }],
+        euclidean: [
+          { name: second?.name, type: 'DiskANN', metric: 'EUCLIDEAN' },
         ],
-        counts: [{ before: 2, after: 2 }],
+        dropped: [{ name: 'by_hand', type: 'NONCLUSTERED', columns: 'model' }],
       },
     );
   },
 );
+
+test('TableIndexes refuses a vector index on a column that is not a vector, naming its owner, before anything is made', () => {
+  assert.throws(
+    () =>
+      new TableIndexes({
+        owner: 'Vectorizer docs',
+        table: 'marts.passage_vectors',
+        columns: [
+          { name: 'id', type: 'int' },
+          { name: 'model', type: 'nvarchar(400)' },
+        ],
+        indexes: [
+          {
+            type: 'vector',
+            column: 'model',
+            metric: 'cosine',
+            build: diskAnn(),
+          },
+        ],
+      }),
+    new TypeError(
+      'Vectorizer docs declares a vector index on model, which is nvarchar(400), not a vector',
+    ),
+  );
+});
 
 void test.each(
   [
     [
       { type: 'nonclustered', columns: ['size', 'missing'] },
       'Computed dataset measures declares an index on missing, which [_warehouse].[raw_measures] does not have',
-    ],
-    [
-      { type: 'vector', column: 'label', metric: 'cosine' },
-      'Computed dataset measures declares a vector index on label, which is nvarchar(max), not a vector',
     ],
     [
       { type: 'nonclustered', columns: ['label'] },
@@ -889,188 +769,27 @@ void test.each(
     }),
 );
 
-// A rule whose key is named distance, as the column of the distance that the
-// search of a vector index gives.
-class DistanceMeasure extends Measure {
-  override readonly key = { name: 'distance', description: 'The record.' };
-}
-
-void test.each(
-  [
-    [
-      new Measure(),
-      [
-        { type: 'vector', column: 'vector', metric: 'cosine' },
-        { type: 'vector', column: 'vector', metric: 'euclidean' },
+// A claim of the type checker: the function is never called.
+test('a computed dataset declares no vector index on its tables, whose readers in marts could not search it', () => {
+  const vector: SqlServerTableIndex = {
+    type: 'vector',
+    column: 'vector',
+    metric: 'cosine',
+    build: diskAnn(),
+  };
+  void (() =>
+    new ComputedDataset({
+      into: new SqlServerDestination({ login: 'Server=none;Database=none' }),
+      name: 'measures',
+      description: 'The measures of each record.',
+      from: [],
+      compute: new Measure(),
+      indexes: [
+        // @ts-expect-error: a computed dataset declares nonclustered indexes only.
+        vector,
       ],
-      'Computed dataset measures declares 2 vector indexes on [_warehouse].[raw_measures], and [marts].[measures_nearest] searches one',
-    ],
-    [
-      new DistanceMeasure(),
-      [{ type: 'vector', column: 'vector', metric: 'cosine' }],
-      'Computed dataset measures cannot search [_warehouse].[raw_measures] through [marts].[measures_nearest]: its column distance has the name of the distance that the search gives',
-    ],
-  ] as const,
-  ([compute, indexes, error]) =>
-    test(`a search function whose name or columns clash is refused when the dataset is constructed: ${error}`, () => {
-      assert.throws(
-        () =>
-          new ComputedDataset({
-            into: new SqlServerDestination({
-              login: 'Server=none;Database=none',
-            }),
-            name: 'measures',
-            description: 'The measures of each record.',
-            from: [],
-            compute,
-            indexes,
-          }),
-        new TypeError(error),
-      );
-    }),
-);
-
-test(
-  'a computed dataset with a vector index refuses a pipeline whose copy makes Measures_Nearest, in another case, before anything is made',
-  { skip: emulation },
-  async () => {
-    await using database = await scratch();
-    const source = new Records(['r1']);
-    const destination = new SqlServerDestination({ login: database.login });
-    const target = destination.table('Measures_Nearest');
-    const pipeline = new Pipeline({
-      clock: globalThis,
-      history: new SqlServerSyncHistory({ login: database.login }),
-      connections: [
-        new Connection({
-          name: 'records',
-          source,
-          destination,
-          steps: [new Copy(source.records, target)],
-        }),
-      ],
-      derived: [
-        new ComputedDataset({
-          into: destination,
-          name: 'measures',
-          description: 'The measures of each record.',
-          from: [target],
-          compute: new Measure(),
-          indexes: [{ type: 'vector', column: 'vector', metric: 'cosine' }],
-        }),
-      ],
-    });
-
-    await assert.rejects(
-      pipeline.run(),
-      new TypeError(
-        'Computed dataset measures needs marts.measures_nearest, which a copy of the pipeline makes',
-      ),
-    );
-    assert.deepEqual(
-      plain(
-        await database.admin.query(
-          "SELECT OBJECT_ID(N'_warehouse.raw_measures') AS [dataset], OBJECT_ID(N'marts.Measures_Nearest') AS [copied]",
-        ),
-      ),
-      [{ dataset: null, copied: null }],
-    );
-  },
-);
-
-// The container cannot make the search function of a vector index: it
-// parses no SELECT TOP (@k) WITH APPROXIMATE (error 102), and it refuses the
-// index on the bigint _elt_row (error 42217), which Azure SQL makes (ADR
-// 0014). Thus the test makes marts.measures_nearest in place of the one that
-// a refresh on Azure SQL made, with a body that the container runs.
-test(
-  'a refresh whose declaration names no vector index drops marts.measures_nearest, the search that an earlier vector index had, and a function of another name in marts stays',
-  { skip: emulation },
-  async () => {
-    await using database = await scratch();
-    const source = new Records(['r1']);
-    const measure = new Measure();
-    await measuresPipeline(database.login, source, measure).pipeline.run();
-    for (const name of ['measures_nearest', 'measures_by_hand'])
-      await database.admin.query(
-        `CREATE FUNCTION marts.${name}(@query vector(3), @k int) RETURNS TABLE AS RETURN SELECT TOP (@k) [id], VECTOR_DISTANCE('cosine', [vector], @query) AS [distance] FROM _warehouse.raw_measures ORDER BY [distance]`,
-      );
-
-    await measuresPipeline(database.login, source, measure).pipeline.run();
-
-    assert.deepEqual(
-      plain(
-        await database.admin.query(
-          "SELECT [name] FROM sys.objects WHERE [schema_id] = SCHEMA_ID(N'marts') AND [type] = N'IF' ORDER BY [name]",
-        ),
-      ),
-      [{ name: 'measures_by_hand' }],
-    );
-  },
-);
-
-// The container cannot make the search function (see above), so the test
-// makes marts.measures_nearest and its descriptions in place of the ones that
-// a refresh on Azure SQL makes, and reads the catalog that the run publishes.
-test(
-  'marts.catalog lists a search function of marts with its description, each parameter with its type, and each column that it gives',
-  { skip: emulation },
-  async () => {
-    await using database = await scratch();
-    await measuresPipeline(
-      database.login,
-      new Records(['r1']),
-      new Measure(),
-    ).pipeline.run();
-    await database.admin.query(
-      `CREATE FUNCTION marts.measures_nearest(@query vector(3), @k int) RETURNS TABLE AS RETURN SELECT TOP (@k) [id], VECTOR_DISTANCE('cosine', [vector], @query) AS [distance] FROM _warehouse.raw_measures ORDER BY [distance]`,
-    );
-    await database.admin.query(
-      `EXEC sp_addextendedproperty N'MS_Description', N'The nearest measures.', 'SCHEMA', 'marts', 'FUNCTION', 'measures_nearest';
-     EXEC sp_addextendedproperty N'MS_Description', N'How near.', 'SCHEMA', 'marts', 'FUNCTION', 'measures_nearest', 'COLUMN', 'distance';`,
-    );
-
-    assert.deepEqual(
-      plain(
-        await database.admin.query(
-          "SELECT [kind], [name], [data_type], [description] FROM marts.catalog WHERE [name] LIKE N'measures[_]nearest%' ORDER BY [kind], [name]",
-        ),
-      ),
-      [
-        {
-          kind: 'column',
-          name: 'measures_nearest.distance',
-          data_type: 'float',
-          description: 'How near.',
-        },
-        {
-          kind: 'column',
-          name: 'measures_nearest.id',
-          data_type: 'nvarchar(max)',
-          description: null,
-        },
-        {
-          kind: 'function',
-          name: 'measures_nearest',
-          data_type: null,
-          description: 'The nearest measures.',
-        },
-        {
-          kind: 'parameter',
-          name: 'measures_nearest.@k',
-          data_type: 'int',
-          description: null,
-        },
-        {
-          kind: 'parameter',
-          name: 'measures_nearest.@query',
-          data_type: 'vector(3)',
-          description: null,
-        },
-      ],
-    );
-  },
-);
+    }));
+});
 
 // A claim of the type checker: the function is never called.
 test('a computed dataset of a rule takes no indexes of a parts table, which only a table rule has', () => {
