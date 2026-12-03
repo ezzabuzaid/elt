@@ -14,6 +14,7 @@ import {
   PaginationReader,
   applySnapshot,
 } from './index.ts';
+import { InstantClock } from './instant-clock.ts';
 
 // The real timers and a wall time of the test's own, which the test moves.
 // The tests of one file run at the same time, so none mocks the global Date.
@@ -438,13 +439,17 @@ test('a robots.txt that answers 429 holds its origin as a 5xx does, not allowing
 });
 
 test('Crawl-delay spaces the requests to its origin', async (t) => {
-  const started: number[] = [];
+  // The crawler's own clock, whose time moves only by the crawler's waits, so
+  // each request is seen at the moment the crawler started it. A Crawl-delay
+  // of 3 seconds differs from the one second an origin without one gets.
+  const clock = new InstantClock(Date);
+  const started: Record<string, number> = {};
   await using server = new Msw().intercept(
     http.get('https://site.test/*', ({ request }) => {
       const { pathname } = new URL(request.url);
+      started[pathname] = clock.performance.now();
       if (pathname === '/robots.txt')
-        return HttpResponse.text('User-agent: *\nCrawl-delay: 1\n');
-      started.push(performance.now());
+        return HttpResponse.text('User-agent: *\nCrawl-delay: 3\n');
       if (pathname === '/sitemap.xml')
         return HttpResponse.xml(
           '<?xml version="1.0" encoding="UTF-8"?><urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9"><url><loc>https://site.test/a</loc></url></urlset>',
@@ -454,15 +459,13 @@ test('Crawl-delay spaces the requests to its origin', async (t) => {
   );
 
   const result = await crawled(
-    crawler(globalThis).crawl(starts, null, { signal: t.signal }),
+    crawler(clock).crawl(starts, null, { signal: t.signal }),
   );
 
   assert.deepEqual(result.pages, ['/a']);
-  const [sitemap = 0, page = 0] = started;
-  assert.equal(started.length, 2);
-  // The crawler spaces its request starts; their arrival at the server jitters by a few milliseconds.
-  assert.ok(
-    page - sitemap >= 990,
-    `requests started ${page - sitemap} ms apart`,
-  );
+  assert.deepEqual(started, {
+    '/robots.txt': 0,
+    '/sitemap.xml': 3000,
+    '/a': 6000,
+  });
 });
