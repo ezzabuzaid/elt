@@ -8,6 +8,7 @@ import { chmod, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
+import { setImmediate } from 'node:timers/promises';
 import { pathToFileURL } from 'node:url';
 import { promisify } from 'node:util';
 import { gzipSync } from 'node:zlib';
@@ -1213,6 +1214,9 @@ test('a Notes pass over a large store holds one note at a time, so it loads in a
     );
     database.exec('BEGIN');
     for (let n = 1; n <= 60_000; n++) {
+      // The file's tests run at once in this process: yielding every 100
+      // notes keeps the others' event loop turning while the store builds.
+      if (n % 100 === 0) await setImmediate();
       note.run(100 + n, `LARGE-${n}`, `Note ${n}`, 100 + n);
       data.run(
         100 + n,
