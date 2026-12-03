@@ -1,5 +1,7 @@
 # The host applies the warehouse declaration that the destination exports
 
+Superseded in part on 2026-12-03 (#7070) for how `postgresSession` runs a transaction. It runs the work in `sql.begin`: since `@zukhruf/schema-drift` 0.8.324 (zukhruf 02ebef68, #7010), `apply` asks the catalog whether its ledger exists (`to_regclass`) instead of reading the ledger in a savepoint, and the session contract says a work never goes on after a failed query, so the error that `sql.begin` rethrows at its end is the work's own. On it, `src/warehouse.test.ts` applies to a database with no ledger and passes (elt-postgresql 245 of 246; the red one is #7064). The bullet on `postgresSession` under Consequences and the line on `sql.begin` under Confirmation describe the version before.
+
 Status: Accepted 2026-12-02 (backlog #2625).
 
 Decision-makers: Ezz, on who applies the tables (2026-12-01, "Package declares, host applies", over "the package declares and applies" and "the host declares"); the zukhruf session ab798a6e, from the evidence, on the rest.

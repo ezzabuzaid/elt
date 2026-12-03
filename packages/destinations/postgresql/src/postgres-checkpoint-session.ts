@@ -4,30 +4,27 @@ import type postgres from 'postgres';
 // The session port of @zukhruf/schema-drift and @zukhruf/checkpoint, which
 // have one shape, over postgres.js, for a host: it applies the warehouse
 // declaration with it, grants its readers, and opens a checkpoint store of
-// its own. A query runs on sql, and a transaction runs the work with BEGIN
-// and COMMIT on a connection that it reserves of sql, with a session of that
-// connection. Not sql.begin: postgres.js rethrows at its end the error of
-// each query of its transaction, a caught one too (uncaughtError of
-// postgres/src/index.js 3.4.9), so a work that catches a failed query and
-// rolls back to a savepoint, as apply of schema-drift does when no ledger
-// is there, would fail. It moved here at the third place, from apps/proactive
-// (#6429, docs/copied-checkpoint-adapters.md).
+// its own. A query runs on sql, and a transaction runs the work in
+// sql.begin, with a session of its connection. postgres.js rethrows at the
+// end of sql.begin the error of each query of the transaction, a caught one
+// too (uncaughtError of postgres/src/index.js 3.4.9), which the session
+// contract allows: a work never goes on after a failed query, and apply asks
+// the catalog whether its ledger exists (@zukhruf/schema-drift 0.8.324,
+// #7010). It moved here at the third place, from apps/proactive (#6429,
+// docs/copied-checkpoint-adapters.md).
 export function postgresSession(sql: postgres.Sql): PostgresSession {
   return {
     query: (text, parameters, options) =>
       queried(sql, text, parameters, options?.signal),
     transaction: async (work) => {
-      const reserved = await sql.reserve();
-      try {
+      await sql.begin(async (transaction) => {
         const inner: PostgresSession = {
           query: (text, parameters, options) =>
-            queried(reserved, text, parameters, options?.signal),
+            queried(transaction, text, parameters, options?.signal),
           transaction: (nested) => nested(inner),
         };
-        await inTransaction(reserved, () => work(inner));
-      } finally {
-        reserved.release();
-      }
+        await work(inner);
+      });
     },
   };
 }

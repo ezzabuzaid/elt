@@ -43,6 +43,12 @@ export default defineConfig(
     },
   },
   {
+    // A test folder is not shipped, and makes the tables it reads as a host
+    // does (@zukhruf/eslint ADR 0016).
+    files: ['**/test/**'],
+    rules: { 'island/no-runtime-ddl': 'off' },
+  },
+  {
     // Code that runs in a browser stays out: MDN marks Error.isError "Limited
     // availability", so a fix there can throw. The frontend also imports
     // contract.ts at run time, so Vite bundles that file too.

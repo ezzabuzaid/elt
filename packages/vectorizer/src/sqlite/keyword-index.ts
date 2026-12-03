@@ -103,6 +103,7 @@ export class KeywordIndex extends DerivedDataset<SQLiteTable> {
       counts = transaction(
         database,
         () => {
+          // eslint-disable-next-line island/no-runtime-ddl -- a keyword index is named by the host's data, so it is the output of its refresh (vectorizer ADR 0002, elt-postgresql ADR 0014)
           this.#declaration.apply(database, { rows: 'replace' });
           // SQLite parses the ON CONFLICT of an INSERT of a SELECT only after
           // a WHERE.
