@@ -4,14 +4,13 @@ import type { SqlServerConnection } from '@eltjs/sdk-microsoft-sql-server';
 import { takeLock, transaction } from './sql-server-connection.ts';
 import { refreshDependents } from './sql-server-dependents.ts';
 import { TargetDescriptions } from './sql-server-descriptions.ts';
-import { quote } from './sql-server-identifiers.ts';
 import { inMarts, marts } from './sql-server-schemas.ts';
 
 export type SqlServerView = ReaderRelation & { readonly query: string };
 
 // Publishes views and their descriptions in marts, inside the caller's
-// transaction, under the lock of marts, which it makes when the database has
-// none. A view whose stored definition is the text its query makes stays as
+// transaction, under the lock of marts, which the host's warehouse declares.
+// A view whose stored definition is the text its query makes stays as
 // it is; the others are made again in place, so each keeps its object and
 // its grants, and the views over each one that are not in views read its
 // new columns (ADR 0006). A view made again must have exactly the columns
@@ -24,9 +23,6 @@ export async function publishViews(
   views: readonly SqlServerView[],
 ): Promise<void> {
   await takeLock(connection, marts);
-  await connection.query(
-    `IF SCHEMA_ID(N'${marts}') IS NULL EXEC (N'CREATE SCHEMA ${quote(marts)}')`,
-  );
   for (const view of views) {
     const relation = inMarts(view.name);
     const changed = !(await stored(connection, relation, view.query));

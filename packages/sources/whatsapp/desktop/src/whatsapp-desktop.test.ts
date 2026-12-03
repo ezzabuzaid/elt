@@ -42,8 +42,8 @@ import {
   SQLiteColumns,
   SQLiteDestination,
   SQLiteSyncHistory,
-  checkpointTables,
   openDestination,
+  warehouse,
 } from '@eltjs/elt-sqlite';
 import {
   StoreUnavailableError,
@@ -53,13 +53,11 @@ import type { ImportScope } from '@eltjs/source-apple-macos/import-scope';
 
 import { WhatsAppDesktopSource } from './whatsapp-desktop-source.ts';
 
-// The destination, with the checkpoint tables in its file, as a host applies
-// them before the first load.
-function withCheckpointTables(
-  destination: SQLiteDestination,
-): SQLiteDestination {
+// The destination, with the warehouse declaration applied to its file, as a
+// host applies it before the first load.
+function withWarehouse(destination: SQLiteDestination): SQLiteDestination {
   using database = openDestination(destination.path);
-  checkpointTables.apply(database, { rows: 'keep' });
+  warehouse.apply(database, { rows: 'keep' });
   return destination;
 }
 
@@ -1102,7 +1100,7 @@ async function pipeline(
     destinationSyncMode: 'append_dedup',
   },
 ) {
-  const destination = withCheckpointTables(
+  const destination = withWarehouse(
     new SQLiteDestination({
       path: join(directory, 'out.sqlite'),
     }),
@@ -3750,11 +3748,11 @@ test('large WhatsApp passes stream payloads and reuse compact metadata within a 
   // Load the built source where its workspace dependencies resolve.
   const pass = `
     const { Connection, Copy, Pipeline } = await import('@eltjs/elt');
-    const { SQLiteDestination, SQLiteSyncHistory, checkpointTables, openDestination } = await import('@eltjs/elt-sqlite');
+    const { SQLiteDestination, SQLiteSyncHistory, warehouse, openDestination } = await import('@eltjs/elt-sqlite');
     const { WhatsAppDesktopSource } = await import(process.env.SOURCE);
     const source = new WhatsAppDesktopSource({ container: process.env.CONTAINER });
     const destination = new SQLiteDestination({ path: process.env.OUT + '/data.sqlite' });
-    { using database = openDestination(destination.path); checkpointTables.apply(database, { rows: 'keep' }); }
+    { using database = openDestination(destination.path); warehouse.apply(database, { rows: 'keep' }); }
     const { streams } = await source.discover();
     const history = new SQLiteSyncHistory();
     const pipeline = new Pipeline({ clock: globalThis,

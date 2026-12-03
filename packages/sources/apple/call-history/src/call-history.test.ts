@@ -25,8 +25,8 @@ import {
 import {
   SQLiteDestination,
   SQLiteSyncHistory,
-  checkpointTables,
   openDestination,
+  warehouse,
 } from '@eltjs/elt-sqlite';
 import {
   CallHistorySchemaError,
@@ -37,13 +37,11 @@ import type { ImportScope } from '@eltjs/source-apple-macos/import-scope';
 
 import { AppleCallHistorySource } from './apple-call-history-source.ts';
 
-// The destination, with the checkpoint tables in its file, as a host applies
-// them before the first load.
-function withCheckpointTables(
-  destination: SQLiteDestination,
-): SQLiteDestination {
+// The destination, with the warehouse declaration applied to its file, as a
+// host applies it before the first load.
+function withWarehouse(destination: SQLiteDestination): SQLiteDestination {
   using database = openDestination(destination.path);
-  checkpointTables.apply(database, { rows: 'keep' });
+  warehouse.apply(database, { rows: 'keep' });
   return destination;
 }
 
@@ -280,7 +278,7 @@ async function pipeline(
   directory: string,
   clock: PipelineClock,
 ) {
-  const destination = withCheckpointTables(
+  const destination = withWarehouse(
     new SQLiteDestination({
       path: join(directory, 'out.sqlite'),
     }),
@@ -1032,9 +1030,7 @@ test('a Call History watch keeps every stream current while callhistoryd changes
   callHistoryFixture(store);
   const source = new AppleCallHistorySource({ path: store });
   const data = join(dir.path, 'out.sqlite');
-  const destination = withCheckpointTables(
-    new SQLiteDestination({ path: data }),
-  );
+  const destination = withWarehouse(new SQLiteDestination({ path: data }));
   const history = new SQLiteSyncHistory();
   const { streams } = await source.discover();
   const clock = createClock();
@@ -1136,11 +1132,11 @@ test('a Call History pass over a large store holds one call at a time, so it loa
   // package's folder, where its dependencies resolve.
   const pass = `
     const { Connection, Copy, Pipeline } = await import('@eltjs/elt');
-    const { SQLiteDestination, SQLiteSyncHistory, checkpointTables, openDestination } = await import('@eltjs/elt-sqlite');
+    const { SQLiteDestination, SQLiteSyncHistory, warehouse, openDestination } = await import('@eltjs/elt-sqlite');
     const { AppleCallHistorySource } = await import(process.env.SOURCE);
     const source = new AppleCallHistorySource({ path: process.env.STORE });
     const destination = new SQLiteDestination({ path: process.env.OUT + '/data.sqlite' });
-    { using database = openDestination(destination.path); checkpointTables.apply(database, { rows: 'keep' }); }
+    { using database = openDestination(destination.path); warehouse.apply(database, { rows: 'keep' }); }
     const { streams } = await source.discover();
     const history = new SQLiteSyncHistory();
     await new Pipeline({ clock: globalThis,

@@ -49,8 +49,8 @@ import {
   SQLiteDestination,
   SQLiteSyncHistory,
   View,
-  checkpointTables,
   openDestination,
+  warehouse,
 } from '@eltjs/elt-sqlite';
 import { Embedding } from '@eltjs/embedding';
 
@@ -170,10 +170,10 @@ const files = new LocalFiles({ directory: join(directory.path, 'files') });
 const destination = new SQLiteDestination({
   path: join(directory.path, 'documents.sqlite'),
 });
-// The host applies the checkpoint tables before the first pass.
+// The host applies the warehouse declaration before the first pass.
 {
   using database = openDestination(destination.path);
-  checkpointTables.apply(database, { rows: 'keep' });
+  warehouse.apply(database, { rows: 'keep' });
 }
 const documents = destination.table('documents', (c) => [
   c.text('name').primaryKey(),
@@ -330,6 +330,6 @@ The view `document_chunk_texts` gives each chunk the id `<ref>:<seq>`, so `Embed
 
 ## Things to know
 
-- **The host applies the checkpoint tables before the first pass.** `checkpointTables.apply(database, { rows: 'keep' })` of elt-sqlite makes them in the file. A load only checks them, and throws `SchemaDriftError` when one is missing or stale ([elt-sqlite](../../../destinations/sqlite/README.md#checkpoints)).
+- **The host applies the warehouse declaration before the first pass.** `warehouse.apply(database, { rows: 'keep' })` of elt-sqlite makes the fixed tables and views of the file: the commit numbering, the sync history, the catalog and the checkpoint tables. A load, the sync history and the refresh of a view or computed dataset only check them, and throw `SchemaDriftError` when one is missing or stale ([elt-sqlite](../../../destinations/sqlite/README.md#checkpoints)).
 - **`start` and `end` count code points** of the text that `read()` gives. `substr(content, start + 1, end - start)` of SQLite gives the text of a chunk ([ADR 0006](../adr/0006-each-chunk-gives-its-offsets-and-its-count-of-tokens.md)).
 - **A release of `@eltjs/chunking` or a change of a size cuts each text again.** The rule identity is `@eltjs/chunking@<version> <tokenizer> <maxTokens>/<overlapTokens>` ([ADR 0005](../adr/0005-the-rule-identity-of-a-chunk-is-the-package-version-the-tokenizer-and-the-two-sizes.md)). A chunk text that did not change takes the stored vector of that text, since the rule identity of `Embedding` is its model, not the chunking ([ADR 0039 of elt](../../../elt/docs/adr/0039-a-stored-output-answers-every-key-of-its-input-hash-and-rule-identity.md)).

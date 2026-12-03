@@ -54,7 +54,7 @@
     "@eltjs/elt": "^0.12.0",
     "@eltjs/embedding": "^0.12.0",
     "@zukhruf/async": "^0.8.313",
-    "@zukhruf/sqlite-drift": "^0.8.280",
+    "@zukhruf/schema-drift": "^0.8.313",
     "@zukhruf/sqlite-transaction": "^0.8.313",
     "ai": "^7.0.165"
   },

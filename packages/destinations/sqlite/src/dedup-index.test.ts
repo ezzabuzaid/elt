@@ -18,7 +18,7 @@ import {
 } from '@eltjs/elt';
 
 import { SQLiteDestination, SQLiteSyncHistory } from './index.ts';
-import { withCheckpointTables } from './testing/checkpoint-tables.ts';
+import { withWarehouse } from './testing/warehouse.ts';
 
 // The upstream of a test source, which the test fills before it reads: a
 // watch finds it changed at its first check and unchanged after.
@@ -81,7 +81,7 @@ class Checkpointing extends LiveSource {
 test('a deduplicating load that finds nothing new leaves the database schema as it was', async () => {
   await using scratch = await new TemporaryFiles().directory('dedup-index-');
   const source = new Checkpointing();
-  const destination = withCheckpointTables(
+  const destination = withWarehouse(
     new SQLiteDestination({
       path: join(scratch.path, 'data.sqlite'),
     }),
@@ -134,7 +134,7 @@ test('an overwrite_dedup stage that commits again after the commit that replaced
     primaryKey: ['id'],
     supportedSyncModes: ['full_refresh'],
   });
-  const destination = withCheckpointTables(
+  const destination = withWarehouse(
     new SQLiteDestination({
       path: join(scratch.path, 'data.sqlite'),
     }),

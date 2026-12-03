@@ -39,9 +39,9 @@ import {
   SQLiteDestination,
   SQLiteSyncHistory,
   type SQLiteTable,
-  checkpointTables,
   openDestination,
   quote,
+  warehouse,
 } from '@eltjs/elt-sqlite';
 
 // One row for each word of the notes, with the number of notes that have it.
@@ -178,10 +178,10 @@ try {
   const sqlite = new SQLiteDestination({
     path: join(directory, 'notes.sqlite'),
   });
-  // The host applies the checkpoint tables before the first pass.
+  // The host applies the warehouse declaration before the first pass.
   {
     using database = openDestination(sqlite.path);
-    checkpointTables.apply(database, { rows: 'keep' });
+    warehouse.apply(database, { rows: 'keep' });
   }
   const table = sqlite.table('notes');
   const connection = new Connection({
@@ -283,7 +283,7 @@ refused TypeError: Word counts notes has the name of a table that a copy makes
 
 ## Things to know
 
-- **The host applies the checkpoint tables before the first pass.** `checkpointTables.apply(database, { rows: 'keep' })` of elt-sqlite makes them in the file. A load only checks them, and throws `SchemaDriftError` when one is missing or stale ([elt-sqlite](../../../destinations/sqlite/README.md#checkpoints)).
+- **The host applies the warehouse declaration before the first pass.** `warehouse.apply(database, { rows: 'keep' })` of elt-sqlite makes the fixed tables and views of the file: the commit numbering, the sync history, the catalog and the checkpoint tables. A load, the sync history and the refresh of a view or computed dataset only check them, and throw `SchemaDriftError` when one is missing or stale ([elt-sqlite](../../../destinations/sqlite/README.md#checkpoints)).
 - **A table that is not there yet is no failure.** The copy makes its table in its first commit. Until then, the read fails with `no such table`, and the dataset writes `waiting()`. The keyword index waits for its parts table in the same way.
 - **Any other error is a dataset failure.** Write `failed(errorMessage(error))`, then throw the error. The pipeline gives it as a `DerivedDatasetError`, and the refresh after the next pass tries the dataset again. Do not write `failed` when `signal` aborted, because a stop is not a failure of the dataset. See [ADR 0031](../adr/0031-a-dataset-failure-fails-only-its-dataset-and-a-watch-gives-it-beside-its-passes.md).
 - **`refresh` also gets `connections`, `earlier` and `trigger`.** Read the tables of the copies from `connections` when the dataset does not take them in its constructor, as `Reports` of what-is-going-on, a host in context-compiler, does (`apps/what-is-going-on/src/reports.ts`). `earlier` holds the derived datasets that this refresh follows, so a dataset that reads one of them can wait while it waits, as `View` of elt-sqlite does. `trigger` says whether a commit or the end of the passes asks for the refresh. `ComputedDataset` uses it to try a failed input at most once for each pass.

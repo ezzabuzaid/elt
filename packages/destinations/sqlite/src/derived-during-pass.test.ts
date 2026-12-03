@@ -28,7 +28,7 @@ import {
   SQLiteSyncHistory,
   View,
 } from './index.ts';
-import { withCheckpointTables } from './testing/checkpoint-tables.ts';
+import { withWarehouse } from './testing/warehouse.ts';
 
 // The upstream of a test source, which the test fills before it reads: a
 // watch finds it changed at its first check and unchanged after.
@@ -127,7 +127,7 @@ class Shout extends Rule<string, typeof loud> {
 function notesPipeline(directory: string) {
   const source = new Notes();
   const shout = new Shout();
-  const destination = withCheckpointTables(
+  const destination = withWarehouse(
     new SQLiteDestination({
       path: join(directory, 'data.sqlite'),
     }),
@@ -443,7 +443,7 @@ class Rows extends Source {
 test('a target dropped by hand does not stop a watch: its dataset waits with its rows, and once the copy loads the target again it asks the rule for nothing', async (t) => {
   await using scratch = await new TemporaryFiles().directory('elt-derived-');
   const path = join(scratch.path, 'data.sqlite');
-  const destination = withCheckpointTables(new SQLiteDestination({ path }));
+  const destination = withWarehouse(new SQLiteDestination({ path }));
   const dropped = new Rows('dropped', ['a1']);
   const other = new Rows('other', ['b1']);
   const shout = new Shout();
@@ -565,7 +565,7 @@ test(
   async (t) => {
     await using scratch = await new TemporaryFiles().directory('elt-derived-');
     const path = join(scratch.path, 'data.sqlite');
-    const destination = withCheckpointTables(new SQLiteDestination({ path }));
+    const destination = withWarehouse(new SQLiteDestination({ path }));
     const records = new Rows('records', ['r1']);
     const view = (name: string, sql: string) =>
       new View({
@@ -707,7 +707,7 @@ test(
 // a process proves what its unfinished writes leave behind.
 const loadingProcess = `
   const { Catalog, Connection, Copy, Pipeline, Source, Stream } = await import('@eltjs/elt');
-  const { SQLiteDestination, SQLiteSyncHistory, checkpointTables, openDestination } = await import(process.env.ELT_SQLITE);
+  const { SQLiteDestination, SQLiteSyncHistory, warehouse, openDestination } = await import(process.env.ELT_SQLITE);
   const { LOAD, DIE, DATA } = process.env;
   class Bookings extends Source {
     identity = 'bookings';
@@ -741,7 +741,7 @@ const loadingProcess = `
   }
   const source = new Bookings();
   const destination = new SQLiteDestination({ path: DATA });
-  { using database = openDestination(destination.path); checkpointTables.apply(database, { rows: 'keep' }); }
+  { using database = openDestination(destination.path); warehouse.apply(database, { rows: 'keep' }); }
   await new Pipeline({
     clock: globalThis,
     history: new SQLiteSyncHistory({ soleWriter: true }),

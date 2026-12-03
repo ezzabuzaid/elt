@@ -3,6 +3,7 @@ import { join } from 'node:path';
 import { test } from 'node:test';
 
 import { TemporaryFiles } from '@zukhruf/fs';
+import { SchemaDriftError } from '@zukhruf/schema-drift';
 import { open } from '@zukhruf/sqlite-open';
 
 import {
@@ -20,9 +21,11 @@ import {
 import {
   SQLiteDestination,
   SQLiteSyncHistory,
+  openDestination,
   readPassStatus,
+  warehouse,
 } from './index.ts';
-import { withCheckpointTables } from './testing/checkpoint-tables.ts';
+import { withWarehouse } from './testing/warehouse.ts';
 
 // The upstream of a test source, which the test fills before it reads: a
 // watch finds it changed at its first check and unchanged after.
@@ -90,7 +93,7 @@ class Counting extends LiveSource {
 // and its checkpoints.
 function importIn(directory: string) {
   const source = new Counting();
-  const destination = withCheckpointTables(
+  const destination = withWarehouse(
     new SQLiteDestination({
       path: join(directory, 'data.sqlite'),
     }),
@@ -124,12 +127,25 @@ function importIn(directory: string) {
   };
 }
 
+// The host's apply after an upgrade: the history is progress, so its rows
+// stay.
+function applyWarehouse(path: string): void {
+  using database = openDestination(path);
+  warehouse.apply(database, { rows: 'keep' });
+}
+
+// How many passes the history of the file at path recorded.
+function attempts(path: string): unknown {
+  using data = open(path, { readOnly: true });
+  return data.prepare('SELECT count(*) AS n FROM _elt_sync_attempts').get()?.n;
+}
+
 function edit(path: string, sql: string): void {
   using database = open(path);
   database.exec(sql);
 }
 
-test('a sync history view another version installed reads as no status, and the next pass installs it again with the history kept', async () => {
+test('a sync history view another version made reads as no status, the next pass refuses the file with SchemaDriftError naming the view stale, and after the host applies the warehouse a pass succeeds with the history kept', async () => {
   await using scratch = await new TemporaryFiles().directory('drift-');
   const imported = importIn(scratch.path);
   await imported.pass();
@@ -141,19 +157,26 @@ test('a sync history view another version installed reads as no status, and the 
   );
 
   const older = readPassStatus(imported.path);
+  const refused = await imported.pass().then(
+    () => assert.fail('the pass succeeded'),
+    (error: unknown) => error,
+  );
+  const attemptsAfterRefusal = attempts(imported.path);
+  applyWarehouse(imported.path);
   await imported.pass();
   const current = readPassStatus(imported.path);
 
   assert.deepEqual(older, { pass: null, streams: [] });
+  assert.ok(refused instanceof SchemaDriftError, String(refused));
+  assert.deepEqual(refused.objects, [
+    { name: 'sync_status', kind: 'view', drift: 'stale' },
+  ]);
+  assert.equal(attemptsAfterRefusal, 1);
   assert.equal(current.pass?.state, 'succeeded');
-  using data = open(imported.path, { readOnly: true });
-  assert.equal(
-    data.prepare('SELECT count(*) AS n FROM sync_attempts').get()?.n,
-    2,
-  );
+  assert.equal(attempts(imported.path), 2);
 });
 
-test('a sync history table another version declared otherwise is replaced with its history when the next pass installs it', async () => {
+test('a sync history table of an older shape makes the next pass refuse the file with SchemaDriftError naming it stale, and the host apply with rows keep rebuilds it and keeps the history', async () => {
   await using scratch = await new TemporaryFiles().directory('drift-');
   const imported = importIn(scratch.path);
   await imported.pass();
@@ -164,12 +187,21 @@ test('a sync history table another version declared otherwise is replaced with i
     CREATE TABLE "_elt_stream_checks" ("connector" TEXT NOT NULL, "stream" TEXT NOT NULL, PRIMARY KEY ("connector", "stream")) STRICT`,
   );
 
+  const refused = await imported.pass().then(
+    () => assert.fail('the pass succeeded'),
+    (error: unknown) => error,
+  );
+  applyWarehouse(imported.path);
   await imported.pass();
 
+  assert.ok(refused instanceof SchemaDriftError, String(refused));
+  assert.deepEqual(refused.objects, [
+    { name: '_elt_stream_checks', kind: 'table', drift: 'stale' },
+  ]);
   assert.equal(readPassStatus(imported.path).pass?.state, 'succeeded');
   using data = open(imported.path, { readOnly: true });
   assert.equal(
     data.prepare('SELECT count(*) AS n FROM sync_attempts').get()?.n,
-    1,
+    2,
   );
 });

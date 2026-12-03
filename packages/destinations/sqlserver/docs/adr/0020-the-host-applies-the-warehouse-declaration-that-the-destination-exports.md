@@ -1,0 +1,42 @@
+# The host applies the warehouse declaration that the destination exports
+
+Status: Accepted 2026-12-02 (backlog #6877).
+
+Decision-makers: Ezz, on who applies the fixed objects (2026-12-01, "Package declares, host applies", the ruling of elt-postgresql ADR 0014), and on 2026-12-02 on the one export `warehouse` with the schema name `warehouseSchema`, on the grant as a call of the host, and on accepting the new numbers of `_elt_commits` at the first apply; the SQL Server session of #6877, from the evidence, on the rest.
+
+Before this decision, the destination made its fixed objects at run time behind `IF OBJECT_ID(…) IS NULL` and `IF SCHEMA_ID(…) IS NULL`: the numbering at the first load (`installNumbering`), `_elt_writers` and `_elt_reloads` before each commit and clear (`makeWriterTables`), `_elt_files` at the first call of the file storage, the tables of the sync history and `derived_status` in `SqlServerSyncHistory.install()` and at each write of a derived status, and the schemas `_warehouse` and `marts` wherever one was needed (`makeSchema`). A guard skips a table of an old shape, so after a change of elt that adds or changes a column, a pass into a database that an older version made fails, as #2625 reproduced on Postgres. Since bb846066 only the checkpoint tables were declared, as `checkpointTables` (ADR 0018).
+
+## Decision
+
+elt-sqlserver declares each object of a warehouse whose shape no stream decides, and exports the declaration as `warehouse`, a `SqlServerDeclaration` of `@zukhruf/schema-drift/sqlserver` with its ledger in `_warehouse`, the same name and role as `warehouse` of elt-postgresql. `checkpointTables` is gone, and the name of the schema is exported as `warehouseSchema`, as on Postgres. The host applies the declaration before the first pass and after each upgrade: `warehouse.apply(sqlServerSession(connection), { rows: 'keep' })`. The destination runs no DDL on these objects. A load, a clear, `install()`, the file storage, the refresh of a view and of a computed dataset, and `checkpoints()` only call `warehouse.check(sqlServerSession(connection))`, which throws `SchemaDriftError` that names each missing or stale object. Its failure type is `config` (`sql-server-failure-type.ts`).
+
+- **The objects, in the order of their dependencies:** the schema `_warehouse`; the numbering (`_elt_epoch`, `_elt_loads`, `_elt_commits` and its index `_elt_commits_load`); `_elt_writers` and `_elt_reloads`; `_elt_files`; the tables of the sync history (`sync_attempts`, `extraction_coverage`, `stream_checks`) and `derived_status`; the schema `marts`; and `SqlServerCheckpointStore.declaration('_warehouse').statements` of `@zukhruf/checkpoint/sqlserver`.
+- **One file holds the statements and builds the declaration** (#6876): `src/sql-server-warehouse.ts`, with the names of the tables that the other modules read and write. It imports only leaf modules (`sql-server-schemas.ts`, `sql-server-identifiers.ts` and the checkpoint store), so no module that imports it is imported back.
+- **The first load writes the seed row.** A declaration holds no rows. `giveEpoch` (`sql-server-numbering.ts`) inserts the row of `_elt_epoch` `WHERE NOT EXISTS`, with an update lock that it holds, at the open of each load and at each clear, and starts a new epoch when the mark of the copy of the database changed, as `installNumbering` did. Thus a warehouse that `rows: 'replace'` makes again starts a new epoch, as on Postgres.
+- **The objects of each stream stay the output of a load.** The raw tables, their histories, the stage and hidden tables, the reader views, the parts tables, the computed datasets and their indexes, and the passages of a vectorizer depend on the streams, which a declaration of the package cannot know.
+- **The views of marts stay with `install()`.** The views of the sync history and the catalog carry `MS_Description` extended properties, and a SQL Server declaration cannot describe its objects yet (zukhruf #6949). `install()` checks the warehouse, then publishes the views with their descriptions under the lock of `marts`. On Postgres the declaration holds them with their comments.
+- **A grant is a call of the host.** The database users and roles that read are the host's, as on Postgres. After each apply, the host calls `grantReading(sqlServerSession(connection), role)`, which grants the user or role `SELECT` on `_elt_epoch`, `_elt_loads` and `_elt_commits`, and nothing else of `_warehouse`. An apply that makes a table again drops its grants, so the host grants after each apply. The `readers` option of `SqlServerSyncHistory` is removed, and `install()` grants nothing.
+
+## Considered Options
+
+- **The destination makes its objects at run time behind `IF OBJECT_ID`.** This was the old design. The guard skips a stale table, so a pass fails after an upgrade (#2625). `SqlServerDeclaration` refuses a statement that starts with `IF` for this reason.
+- **`install()` grants the readers that the `readers` option names.** This was the old design. The users are the host's, `install()` would need the right to grant, and an apply that makes a table again between two installs would leave the readers without the grant until the next install.
+- **Two exports, `checkpointTables` and a declaration of the other tables.** Two applies and one ledger for one database; elt-postgresql exports one, and the host applies one.
+- **The destination applies its declaration at the first load.** Ezz chose against it on 2026-12-01: the database, its users, the deploy step and the migration tool are the host's, and a login that only loads would need the right to change the fixed objects.
+- **The declaration writes the seed row.** A declaration of schema-drift holds DDL only.
+
+## Consequences
+
+- Each host applies `warehouse` before its first pass: the tests of this package, `packages/vectorizer/src/sqlserver.test.ts`, the recipes of this package and of the vectorizer. No SQL Server template database exists in `@zukhruf/testing`, so each test database applies the declaration on its own.
+- A warehouse that an older version made has no ledger rows, so each declared table it holds is stale and each other object is missing. `apply` with `rows: 'keep'` makes each one again and keeps its rows (schema-drift ADRs 0009 and 0012). It copies no `rowversion` column, so the rows of `_elt_commits` take new numbers, higher than every old one: the positions that readers held before the upgrade name no commit after it. Ezz accepted this on 2026-12-02: the saved positions reset once, at the first apply on each existing warehouse.
+- A login that only loads needs no right to make `_warehouse`, `marts` or their fixed objects. It needs the right to make the tables of its streams in `_warehouse` and their views in `marts`.
+- `makeSchema`, `makeWriterTables`, the DDL of `installNumbering`, `syncHistoryTables` and `derivedStatusTable` are removed. The write of a derived status takes the lock of its table, in place of the lock of `_warehouse`, for the update or insert of its row.
+- This decision supersedes ADR 0018 in part, for who makes the checkpoint tables, and ADR 0009 in part, for the lock of the DDL of a schema.
+
+## Confirmation
+
+- `src/index.test.ts`, "a pass into a database where the host applied no warehouse fails with SchemaDriftError naming the missing tables, makes neither _warehouse nor marts, and passes once the host applies it".
+- `src/index.test.ts`, "a warehouse that an older elt made at run time is stale …": `_elt_files` as the old `IF OBJECT_ID` made it, with a chunk in it, makes the open of a load throw `SchemaDriftError` that names `_warehouse._elt_files` stale; the apply with `rows: 'keep'` keeps the chunk, and the next pass loads.
+- `src/reading.test.ts`, "a user that the host grants reading reads the numbering of the database, and no other table of _warehouse, and a user without the grant reads none of it".
+- `src/pass-status.test.ts`, "a load into a database where the host applied no warehouse records the pass with the failure type config …": the history in an applied database records `config`, and the database of the load has neither `_warehouse` nor `marts`.
+- The leaders split the work in the same way: Spring Batch (`spring.batch.jdbc.initialize-schema=never` in production), Django (`migrate` is a step of the deploy), and Temporal (the server checks the schema version at start, and `temporal-sql-tool` applies it), as elt-postgresql ADR 0014 records.

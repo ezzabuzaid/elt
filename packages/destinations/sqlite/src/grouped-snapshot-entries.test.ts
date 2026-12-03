@@ -23,8 +23,8 @@ import {
 } from '@eltjs/elt';
 
 import { SQLiteDestination, SQLiteSyncHistory } from './index.ts';
-import { withCheckpointTables } from './testing/checkpoint-tables.ts';
 import { storedRows } from './testing/stored-rows.ts';
+import { withWarehouse } from './testing/warehouse.ts';
 
 // The items of a site's pages, by site and id. With partitioned, each site
 // is a partition.
@@ -155,7 +155,7 @@ class Site extends Source {
 // A destination, which keeps the copies' checkpoints, and a run of an
 // incremental copy of each stream of source, whose id is the stream's name.
 function siteFile(directory: string) {
-  const destination = withCheckpointTables(
+  const destination = withWarehouse(
     new SQLiteDestination({
       path: join(directory, 'data.sqlite'),
     }),

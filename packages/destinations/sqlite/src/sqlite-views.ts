@@ -1,19 +1,16 @@
 import type { DatabaseSync } from 'node:sqlite';
 
-import { Declaration } from '@zukhruf/sqlite-drift';
+import { SqliteDeclaration } from '@zukhruf/schema-drift/sqlite';
 import { transaction } from '@zukhruf/sqlite-transaction';
 
 import type { ReaderRelation } from '@eltjs/elt';
 
 import { isReserved } from './reserved.ts';
-import { describe } from './sqlite-descriptions.ts';
+import { describeViews } from './sqlite-descriptions.ts';
 import { quote } from './sqlite-identifiers.ts';
+import { viewDefinition } from './sqlite-warehouse.ts';
 
 export type SQLiteView = ReaderRelation & { readonly query: string };
-
-export function viewDefinition(view: SQLiteView): string {
-  return `CREATE VIEW ${quote(view.name)} AS ${view.query}`;
-}
 
 function text(value: string, what: string): void {
   if (
@@ -61,9 +58,9 @@ export function publishSQLiteViews(
     () => {
       // A declaration refuses an element of more than one statement, so a
       // query cannot append DDL.
-      new Declaration(views.map(viewDefinition), { rows: 'replace' }).apply(
-        database,
-      );
+      new SqliteDeclaration(views.map(viewDefinition)).apply(database, {
+        rows: 'replace',
+      });
       for (const view of views) {
         const columns = database
           .prepare('SELECT "name" FROM pragma_table_info(?)')
@@ -76,18 +73,8 @@ export function publishSQLiteViews(
           throw new TypeError(
             `View ${quote(view.name)} must describe exactly its output columns: ${columns.join(', ')}`,
           );
-        describe(
-          database,
-          view.name,
-          view.description,
-          Object.fromEntries(
-            Object.entries(view.columns).map(([column, description]) => [
-              column,
-              { description },
-            ]),
-          ),
-        );
       }
+      describeViews(database, views);
     },
     { mode: 'deferred' },
   );

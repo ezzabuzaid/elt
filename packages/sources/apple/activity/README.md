@@ -5,18 +5,21 @@ An ELT source for the activity that macOS records about the user: app focus, Scr
 The words in these documents have one meaning each. See the glossary in [CONTEXT.md](./CONTEXT.md), and the glossary of [elt](../../../elt/CONTEXT.md) for the words of all of elt.
 
 ```ts
+import { mkdir } from 'node:fs/promises';
 import { homedir } from 'node:os';
 
 import { Connection, Copy, Pipeline } from '@eltjs/elt';
 import {
   SQLiteDestination,
   SQLiteSyncHistory,
-  checkpointTables,
   openDestination,
+  warehouse,
 } from '@eltjs/elt-sqlite';
 import { biomeDirectory } from '@eltjs/sdk-apple-biome';
 import { knowledgeStorePath } from '@eltjs/sdk-apple-knowledge';
 import { AppleActivitySource } from '@eltjs/source-apple-activity/apple-activity-source';
+
+await mkdir('./outputs', { recursive: true });
 
 const source = new AppleActivitySource({
   biome: biomeDirectory(homedir()),
@@ -25,10 +28,10 @@ const source = new AppleActivitySource({
 const destination = new SQLiteDestination({
   path: './outputs/activity.sqlite',
 });
-// The host applies the checkpoint tables before the first pass.
+// The host applies the warehouse declaration before the first pass.
 {
   using database = openDestination(destination.path);
-  checkpointTables.apply(database, { rows: 'keep' });
+  warehouse.apply(database, { rows: 'keep' });
 }
 
 await new Pipeline({

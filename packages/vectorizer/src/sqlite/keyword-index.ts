@@ -1,4 +1,4 @@
-import { Declaration } from '@zukhruf/sqlite-drift';
+import { SqliteDeclaration } from '@zukhruf/schema-drift/sqlite';
 import { transaction } from '@zukhruf/sqlite-transaction';
 
 import {
@@ -32,7 +32,7 @@ export class KeywordIndex extends DerivedDataset<SQLiteTable> {
   readonly index: string;
   readonly #into: SQLiteDestination;
   readonly #parts: string;
-  readonly #declaration: Declaration;
+  readonly #declaration: SqliteDeclaration;
 
   // name: the table of the passages' keywords. index: its FTS5 table. parts:
   // the raw parts table of the chunks, which keeps source, seq and text.
@@ -56,16 +56,13 @@ export class KeywordIndex extends DerivedDataset<SQLiteTable> {
     const fts = quote(index);
     const removal = `INSERT INTO ${fts} (${fts}, "rowid", "text") VALUES ('delete', old."rowid", old."text");`;
     const addition = `INSERT INTO ${fts} ("rowid", "text") VALUES (new."rowid", new."text");`;
-    this.#declaration = new Declaration(
-      [
-        `CREATE TABLE ${table} ("rowid" INTEGER PRIMARY KEY, "id" TEXT NOT NULL UNIQUE, "source" TEXT NOT NULL, "seq" INTEGER NOT NULL, "text" TEXT NOT NULL, UNIQUE ("source", "seq")) STRICT`,
-        `CREATE VIRTUAL TABLE ${fts} USING fts5("text", content = '${name.replaceAll("'", "''")}')`,
-        `CREATE TRIGGER ${quote(`${name}_ai`)} AFTER INSERT ON ${table} BEGIN ${addition} END`,
-        `CREATE TRIGGER ${quote(`${name}_ad`)} AFTER DELETE ON ${table} BEGIN ${removal} END`,
-        `CREATE TRIGGER ${quote(`${name}_au`)} AFTER UPDATE ON ${table} BEGIN ${removal} ${addition} END`,
-      ],
-      { rows: 'replace' },
-    );
+    this.#declaration = new SqliteDeclaration([
+      `CREATE TABLE ${table} ("rowid" INTEGER PRIMARY KEY, "id" TEXT NOT NULL UNIQUE, "source" TEXT NOT NULL, "seq" INTEGER NOT NULL, "text" TEXT NOT NULL, UNIQUE ("source", "seq")) STRICT`,
+      `CREATE VIRTUAL TABLE ${fts} USING fts5("text", content = '${name.replaceAll("'", "''")}')`,
+      `CREATE TRIGGER ${quote(`${name}_ai`)} AFTER INSERT ON ${table} BEGIN ${addition} END`,
+      `CREATE TRIGGER ${quote(`${name}_ad`)} AFTER DELETE ON ${table} BEGIN ${removal} END`,
+      `CREATE TRIGGER ${quote(`${name}_au`)} AFTER UPDATE ON ${table} BEGIN ${removal} ${addition} END`,
+    ]);
     Object.freeze(this);
   }
 
@@ -106,7 +103,7 @@ export class KeywordIndex extends DerivedDataset<SQLiteTable> {
       counts = transaction(
         database,
         () => {
-          this.#declaration.apply(database);
+          this.#declaration.apply(database, { rows: 'replace' });
           // SQLite parses the ON CONFLICT of an INSERT of a SELECT only after
           // a WHERE.
           database

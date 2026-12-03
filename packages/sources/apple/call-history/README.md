@@ -5,17 +5,20 @@ An ELT source for the call history of Phone and FaceTime. It reads `~/Library/Ap
 The words in these documents have one meaning each. See the glossary in [CONTEXT.md](./CONTEXT.md), and the glossary of [elt](../../../elt/CONTEXT.md) for the words of all of elt.
 
 ```ts
+import { mkdir } from 'node:fs/promises';
 import { homedir } from 'node:os';
 
 import { Connection, Copy, Pipeline } from '@eltjs/elt';
 import {
   SQLiteDestination,
   SQLiteSyncHistory,
-  checkpointTables,
   openDestination,
+  warehouse,
 } from '@eltjs/elt-sqlite';
 import { callHistoryStorePath } from '@eltjs/sdk-apple-call-history';
 import { AppleCallHistorySource } from '@eltjs/source-apple-call-history/apple-call-history-source';
+
+await mkdir('./outputs', { recursive: true });
 
 // The calls that started on 2026-01-01 or later.
 const source = new AppleCallHistorySource({
@@ -25,10 +28,10 @@ const source = new AppleCallHistorySource({
 const destination = new SQLiteDestination({
   path: './outputs/calls.sqlite',
 });
-// The host applies the checkpoint tables before the first pass.
+// The host applies the warehouse declaration before the first pass.
 {
   using database = openDestination(destination.path);
-  checkpointTables.apply(database, { rows: 'keep' });
+  warehouse.apply(database, { rows: 'keep' });
 }
 
 await new Pipeline({

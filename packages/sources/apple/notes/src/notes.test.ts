@@ -22,19 +22,17 @@ import {
   SQLiteColumns,
   SQLiteDestination,
   SQLiteSyncHistory,
-  checkpointTables,
   openDestination,
+  warehouse,
 } from '@eltjs/elt-sqlite';
 
 import { AppleNotesSource } from './apple-notes-source.ts';
 
-// The destination, with the checkpoint tables in its file, as a host applies
-// them before the first load.
-function withCheckpointTables(
-  destination: SQLiteDestination,
-): SQLiteDestination {
+// The destination, with the warehouse declaration applied to its file, as a
+// host applies it before the first load.
+function withWarehouse(destination: SQLiteDestination): SQLiteDestination {
   using database = openDestination(destination.path);
-  checkpointTables.apply(database, { rows: 'keep' });
+  warehouse.apply(database, { rows: 'keep' });
   return destination;
 }
 
@@ -47,7 +45,7 @@ const snake = (name: string) =>
 async function appleImport(source: Source, directory: string) {
   mkdirSync(directory, { recursive: true });
   const path = join(directory, 'data.sqlite');
-  const destination = withCheckpointTables(new SQLiteDestination({ path }));
+  const destination = withWarehouse(new SQLiteDestination({ path }));
   const files = new LocalFiles({ directory: join(directory, 'files') });
   const { streams } = await source.discover();
   const connection = new Connection({

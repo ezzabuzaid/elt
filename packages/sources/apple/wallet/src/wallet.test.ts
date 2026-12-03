@@ -26,8 +26,8 @@ import {
   SQLiteColumns,
   SQLiteDestination,
   SQLiteSyncHistory,
-  checkpointTables,
   openDestination,
+  warehouse,
 } from '@eltjs/elt-sqlite';
 import {
   PassBundleError,
@@ -37,13 +37,11 @@ import {
 
 import { AppleWalletSource } from './apple-wallet-source.ts';
 
-// The destination, with the checkpoint tables in its file, as a host applies
-// them before the first load.
-function withCheckpointTables(
-  destination: SQLiteDestination,
-): SQLiteDestination {
+// The destination, with the warehouse declaration applied to its file, as a
+// host applies it before the first load.
+function withWarehouse(destination: SQLiteDestination): SQLiteDestination {
   using database = openDestination(destination.path);
-  checkpointTables.apply(database, { rows: 'keep' });
+  warehouse.apply(database, { rows: 'keep' });
   return destination;
 }
 
@@ -395,7 +393,7 @@ async function pipeline(
   clock: ConstructorParameters<typeof Pipeline>[0]['clock'] = globalThis,
 ) {
   await mkdir(directory, { recursive: true });
-  const destination = withCheckpointTables(
+  const destination = withWarehouse(
     new SQLiteDestination({
       path: join(directory, 'out.sqlite'),
     }),
@@ -1721,9 +1719,7 @@ test('a Wallet watch keeps every stream current while passd changes nothing', as
   }
   const source = new AppleWalletSource({ directory: dir.path });
   const data = join(dir.path, 'out.sqlite');
-  const destination = withCheckpointTables(
-    new SQLiteDestination({ path: data }),
-  );
+  const destination = withWarehouse(new SQLiteDestination({ path: data }));
   const history = new SQLiteSyncHistory();
   const { streams } = await source.discover();
   const clock = createClock();

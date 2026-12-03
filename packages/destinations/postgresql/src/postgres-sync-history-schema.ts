@@ -1,6 +1,5 @@
 import { readerCatalog, syncHistoryRelations } from '@eltjs/elt';
 
-import { derivedStatusTable } from './postgres-derived-status.ts';
 import { marts, warehouse } from './postgres-schemas.ts';
 import type { PostgresView } from './postgres-views.ts';
 
@@ -8,7 +7,7 @@ import type { PostgresView } from './postgres-views.ts';
 export const attempts = `${warehouse}.sync_attempts`;
 export const coverage = `${warehouse}.extraction_coverage`;
 export const checks = `${warehouse}.stream_checks`;
-const unversioned = `${warehouse}._elt_unversioned`;
+export const unversioned = `${warehouse}._elt_unversioned`;
 
 // When connector's stream last matched its upstream: the start of its last
 // successful pass, or a later check that found it unchanged, each no later
@@ -95,43 +94,3 @@ export const catalog: PostgresView = {
     WHERE c.relnamespace = '${marts}'::regnamespace AND c.relkind = 'v'
     ORDER BY 2`,
 };
-
-// The tables and the function of the history in _warehouse, as statements of
-// the warehouse declaration.
-export const syncHistoryStatements = [
-  `CREATE TABLE ${attempts} (
-    id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
-    connector text NOT NULL CHECK (btrim(connector) <> ''), source text NOT NULL,
-    started_at timestamptz NOT NULL,
-    completed_at timestamptz,
-    status text NOT NULL DEFAULT 'running' CHECK (status IN ('running', 'succeeded', 'partial', 'failed', 'cancelled')),
-    error text,
-    failure_type text CHECK (failure_type IN ('config', 'system')),
-    CHECK ((status = 'running') = (completed_at IS NULL)),
-    CHECK ((status IN ('partial', 'failed')) = (failure_type IS NOT NULL))
-  )`,
-  `CREATE FUNCTION ${unversioned}() RETURNS boolean LANGUAGE plpgsql STABLE AS $$
-  BEGIN
-    IF coalesce(current_setting('elt.position', true), '') <> '' THEN
-      RAISE EXCEPTION 'The sync history cannot be read as of a position: it keeps no row versions';
-    END IF;
-    RETURN true;
-  END $$`,
-  `CREATE INDEX sync_attempts_connector ON ${attempts} (connector, id DESC)`,
-  `CREATE TABLE ${coverage} (
-    attempt_id bigint NOT NULL REFERENCES ${attempts}(id),
-    stream text NOT NULL, target_table text NOT NULL,
-    sync_mode text NOT NULL, destination_sync_mode text NOT NULL,
-    description text NOT NULL CHECK (btrim(description) <> ''), selection jsonb NOT NULL,
-    status text NOT NULL DEFAULT 'running' CHECK (status IN ('running', 'succeeded', 'partial', 'failed', 'cancelled')),
-    written_count bigint CHECK (written_count >= 0), deleted_count bigint CHECK (deleted_count >= 0),
-    failures jsonb NOT NULL DEFAULT '[]', upstream_current_as_of timestamptz,
-    PRIMARY KEY (attempt_id, stream)
-  )`,
-  // Each stream's latest check by a watch that found it unchanged.
-  `CREATE TABLE ${checks} (
-    connector text NOT NULL, stream text NOT NULL, checked_at timestamptz NOT NULL,
-    PRIMARY KEY (connector, stream)
-  )`,
-  derivedStatusTable,
-] as const;

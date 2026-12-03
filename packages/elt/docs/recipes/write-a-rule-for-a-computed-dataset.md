@@ -38,8 +38,8 @@ import {
   ComputedDataset,
   SQLiteDestination,
   SQLiteSyncHistory,
-  checkpointTables,
   openDestination,
+  warehouse,
 } from '@eltjs/elt-sqlite';
 
 // The input of both rules: the text of one loaded row.
@@ -173,10 +173,10 @@ await using directory = await new TemporaryFiles().directory('bank-texts-');
 const sqlite = new SQLiteDestination({
   path: join(directory.path, 'bank.sqlite'),
 });
-// The host applies the checkpoint tables before the first pass.
+// The host applies the warehouse declaration before the first pass.
 {
   using database = openDestination(sqlite.path);
-  checkpointTables.apply(database, { rows: 'keep' });
+  warehouse.apply(database, { rows: 'keep' });
 }
 const table = sqlite.table('texts');
 const pipeline = new Pipeline({
@@ -353,7 +353,7 @@ Charges: 1 input(s)
 
 ## Things to know
 
-- **The host applies the checkpoint tables before the first pass.** `checkpointTables.apply(database, { rows: 'keep' })` of elt-sqlite makes them in the file. A load only checks them, and throws `SchemaDriftError` when one is missing or stale ([elt-sqlite](../../../destinations/sqlite/README.md#checkpoints)).
+- **The host applies the warehouse declaration before the first pass.** `warehouse.apply(database, { rows: 'keep' })` of elt-sqlite makes the fixed tables and views of the file: the commit numbering, the sync history, the catalog and the checkpoint tables. A load, the sync history and the refresh of a view or computed dataset only check them, and throw `SchemaDriftError` when one is missing or stale ([elt-sqlite](../../../destinations/sqlite/README.md#checkpoints)).
 - **`read(row)` gives the key and the input of one loaded row, or `null`.** A row with no input, such as an attachment row with no stored file, has no output row. `key` names the key column of the output and describes it. The key is the input's own key, such as the `guid` of a bank text in the rule `BankCharges` of ipay, a host in context-compiler (`apps/ipay/src/rules/bank-charges.ts`).
 - **`identity(input)` names what makes the output.** When it changes, the dataset makes the output again ([ADR 0005](../adr/0005-an-output-is-made-again-when-its-rule-identity-changes.md)). The dataset also gives a stored output to every other key whose input and identity are the same, without a call, so the identity must name everything but the input that changes the output ([ADR 0039](../adr/0039-a-stored-output-answers-every-key-of-its-input-hash-and-rule-identity.md)). Name each thing that makes the output: `Chunking` names its package version, its tokenizer and its sizes (`packages/chunking/src/chunking.ts`). A rule that calls a model names the model, its instructions, the schema and the settings, as `InvoicePayments` of ipay does (`apps/ipay/src/rules/invoice-payments.ts`). `null` means that the rule does not handle the input: an output made before stays, and a missing one is stored `empty` with the rule identity `unsupported`.
 - **`batch` and `concurrency` follow the cost of one input.** A rule whose work is synchronous takes many inputs in one call, with `concurrency` 1: `BankCharges` takes 500 and `Chunking` 32. A rule that makes one model call for each input takes `batch` 1 and runs calls side by side: `InvoicePayments`, `Evaluation` of websets and `ProgramOffers` of startup-credits take `concurrency` 4. Each call commits as it settles, so a slow call holds only its own place ([elt-sqlite ADR 0003](../../../destinations/sqlite/docs/adr/0003-each-rule-call-commits-as-it-settles.md)).

@@ -38,10 +38,10 @@ import {
   SqlServerSetupError,
   SqlServerSyncHistory,
   View,
-  checkpointTables,
   connectDestination,
   diskAnn,
   sqlServerSession,
+  warehouse,
 } from '@eltjs/elt-sqlserver';
 
 import { type ChunkingOptions, Vectorizer } from './sqlserver.ts';
@@ -96,13 +96,13 @@ async function scratch(server: SqlServer) {
   } finally {
     await admin.close();
   }
-  // The checkpoint tables, which a host applies before the first load.
+  // The warehouse, which a host applies before the first load.
   {
     await using host = await connectDestination(
       new SqlServerDestination({ login }),
       globalThis,
     );
-    await checkpointTables.apply(sqlServerSession(host), { rows: 'keep' });
+    await warehouse.apply(sqlServerSession(host), { rows: 'keep' });
   }
   const pool = await database.pool();
   return {
@@ -895,7 +895,6 @@ void test.each(['docs_passages', 'docs_passage_vectors'], (name) =>
       await using database = await scratch(fullText);
       // A host's earlier pipeline left the view and a view over it in marts;
       // SQL makes the same objects without the cost of a second pipeline.
-      await database.rows('CREATE SCHEMA marts');
       await database.rows(
         `CREATE VIEW marts.${name} AS SELECT CAST(N'a' AS nvarchar(450)) AS [id], N'Deploy' AS [text]`,
       );

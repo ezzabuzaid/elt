@@ -6,7 +6,7 @@
 
 ## What the program does
 
-1. **The host applies the checkpoint tables.** `checkpointTables.apply(database, { rows: 'keep' })` of elt-sqlite makes them in the new file. A load only checks them, and throws `SchemaDriftError` when one is missing or stale ([elt-sqlite](../../../../../destinations/sqlite/README.md#checkpoints)).
+1. **The host applies the warehouse declaration.** `warehouse.apply(database, { rows: 'keep' })` of elt-sqlite makes the fixed tables and views of the new file: the commit numbering, the sync history, the catalog and the checkpoint tables. A load, the sync history and the refresh of a view or computed dataset only check them, and throw `SchemaDriftError` when one is missing or stale ([elt-sqlite](../../../../../destinations/sqlite/README.md#checkpoints)).
 2. **The first pass loads each archived tab.** It writes one row for each tab of each profile.
 3. **The second pass writes nothing.** The archive did not change, so the snapshot diff finds no new or changed tab.
 4. **The program counts the tabs.** It shows the count of each profile and variant, and the oldest archive date. It does not show titles or URLs.
@@ -24,8 +24,8 @@ import { Connection, Copy, Pipeline } from '@eltjs/elt';
 import {
   SQLiteDestination,
   SQLiteSyncHistory,
-  checkpointTables,
   openDestination,
+  warehouse,
 } from '@eltjs/elt-sqlite';
 import { DiaDesktopSource } from '@eltjs/source-dia-desktop/dia-desktop-source';
 
@@ -33,10 +33,10 @@ await using folder = await new TemporaryFiles().directory('dia-');
 const path = join(folder.path, 'dia.sqlite');
 const source = new DiaDesktopSource({ home: homedir() });
 const destination = new SQLiteDestination({ path });
-// The host applies the checkpoint tables before the first pass.
+// The host applies the warehouse declaration before the first pass.
 {
   using database = openDestination(destination.path);
-  checkpointTables.apply(database, { rows: 'keep' });
+  warehouse.apply(database, { rows: 'keep' });
 }
 const pipeline = new Pipeline({
   history: new SQLiteSyncHistory(),

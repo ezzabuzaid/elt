@@ -19,7 +19,7 @@ import {
   marts,
   quote,
   sameDatabase,
-  warehouse,
+  warehouseSchema,
 } from '@eltjs/elt-sqlserver';
 
 import { copiesInto } from '../copies.ts';
@@ -93,7 +93,7 @@ export class PassageVectors extends DerivedDataset<SqlServerTable> {
     this.#into = into;
     this.#table = inMarts(name);
     this.#embeddings = inWarehouse(embeddings);
-    this.#embeddingsName = `${warehouse}.${embeddings}`;
+    this.#embeddingsName = `${warehouseSchema}.${embeddings}`;
     this.#build = build;
     const key = quote(
       `pk_elt_${hash('sha256', this.qualifiedName).slice(0, 16)}`,

@@ -39,7 +39,6 @@
     "@eltjs/elt": "^0.12.0",
     "@zukhruf/checkpoint": "^0.8.313",
     "@zukhruf/schema-drift": "^0.8.313",
-    "@zukhruf/sqlite-drift": "^0.8.280",
     "@zukhruf/sqlite-open": "^0.8.313",
     "@zukhruf/sqlite-transaction": "^0.8.313",
     "@zukhruf/vectors": "^0.8.313"

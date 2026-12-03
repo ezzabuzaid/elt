@@ -1,0 +1,327 @@
+import assert from 'node:assert/strict';
+import { writeFile } from 'node:fs/promises';
+import { join } from 'node:path';
+
+import { TemporaryFiles } from '@zukhruf/fs';
+import { test } from '@zukhruf/parameterized-test';
+import { SchemaDriftError } from '@zukhruf/schema-drift';
+import { open } from '@zukhruf/sqlite-open';
+
+import {
+  Catalog,
+  Connection,
+  Copy,
+  FileContent,
+  Pipeline,
+  Source,
+  type SourceMessage,
+  Stream,
+} from '@eltjs/elt';
+
+import {
+  SQLiteDerivedStatus,
+  SQLiteDestination,
+  SQLiteSyncHistory,
+  catalog,
+  installSQLiteCatalog,
+  openDestination,
+  publishSQLiteViews,
+  warehouse,
+} from './index.ts';
+import { storedRows } from './testing/stored-rows.ts';
+
+const notes = new Stream({
+  name: 'notes',
+  jsonSchema: {
+    type: 'object',
+    description: 'A note.',
+    properties: { id: { type: 'string', description: 'Note id.' } },
+    required: ['id'],
+  },
+  primaryKey: ['id'],
+  supportedSyncModes: ['incremental'],
+  sourceDefinedCursor: true,
+});
+
+// Reads its ids in order, each note followed by a STATE.
+class Notes extends Source {
+  readonly identity = 'notes';
+  protected readonly catalog = new Catalog([notes]);
+  readonly #ids: readonly string[];
+
+  constructor(ids: readonly string[]) {
+    super();
+    this.#ids = ids;
+  }
+
+  override coverage() {
+    return { description: 'test', selection: {} };
+  }
+
+  override async currentAsOf() {
+    return null;
+  }
+
+  override changeSignals() {
+    return [];
+  }
+
+  protected override async open() {
+    return new AsyncDisposableStack();
+  }
+
+  protected override async *extract(): AsyncGenerator<SourceMessage> {
+    for (const [index, id] of this.#ids.entries()) {
+      yield { stream: 'notes', data: { id } };
+      yield { type: 'STATE', stream: 'notes', state: { read: index + 1 } };
+    }
+  }
+}
+
+// A pipeline of one incremental copy of ids into the destination's file,
+// which keeps its sync history.
+function notesPipeline(destination: SQLiteDestination, ids: readonly string[]) {
+  return new Pipeline({
+    clock: globalThis,
+    history: new SQLiteSyncHistory(),
+    connections: [
+      new Connection({
+        name: 'notes',
+        source: new Notes(ids),
+        destination,
+        steps: [
+          new Copy(notes, destination.table('notes'), {
+            id: 'notes',
+            syncMode: 'incremental',
+            destinationSyncMode: 'append_dedup',
+          }),
+        ],
+      }),
+    ],
+  });
+}
+
+const objects = (path: string) =>
+  storedRows(path, 'SELECT name FROM sqlite_schema ORDER BY name');
+
+const refusal = (work: Promise<unknown>) =>
+  work.then(
+    () => assert.fail('the call succeeded'),
+    (error: unknown) => error,
+  );
+
+test('a pass into a file where the host applied nothing fails with SchemaDriftError of the failure type config, which names each object of the warehouse as missing, makes no object in the file, and loads once the host applies the warehouse', async () => {
+  await using scratch = await new TemporaryFiles().directory('elt-warehouse-');
+  const destination = new SQLiteDestination({
+    path: join(scratch.path, 'data.sqlite'),
+  });
+
+  const refused = await refusal(notesPipeline(destination, ['a']).run());
+  const made = objects(destination.path);
+  {
+    using database = openDestination(destination.path);
+    warehouse.apply(database, { rows: 'keep' });
+  }
+  await notesPipeline(destination, ['a']).run();
+
+  assert.ok(refused instanceof SchemaDriftError, String(refused));
+  assert.equal(destination.failureType(refused), 'config');
+  assert.deepEqual(refused.objects, [
+    { name: '_elt_epoch', kind: 'table', drift: 'missing' },
+    { name: '_elt_loads', kind: 'table', drift: 'missing' },
+    { name: '_elt_commits', kind: 'table', drift: 'missing' },
+    { name: '_elt_commits_load', kind: 'index', drift: 'missing' },
+    { name: '_elt_writers', kind: 'table', drift: 'missing' },
+    { name: '_elt_reloads', kind: 'table', drift: 'missing' },
+    { name: '_elt_files', kind: 'table', drift: 'missing' },
+    { name: '_elt_histories', kind: 'table', drift: 'missing' },
+    { name: '_elt_descriptions', kind: 'table', drift: 'missing' },
+    { name: 'catalog', kind: 'view', drift: 'missing' },
+    { name: '_elt_sync_attempts', kind: 'table', drift: 'missing' },
+    { name: '_elt_sync_attempts_connector', kind: 'index', drift: 'missing' },
+    { name: '_elt_extraction_coverage', kind: 'table', drift: 'missing' },
+    { name: '_elt_stream_checks', kind: 'table', drift: 'missing' },
+    { name: '_elt_derived_status', kind: 'table', drift: 'missing' },
+    { name: 'sync_attempts', kind: 'view', drift: 'missing' },
+    { name: 'extraction_coverage', kind: 'view', drift: 'missing' },
+    { name: 'sync_status', kind: 'view', drift: 'missing' },
+    { name: 'stream_status', kind: 'view', drift: 'missing' },
+    { name: 'derived_status', kind: 'view', drift: 'missing' },
+    { name: 'zukhruf_checkpoints', kind: 'table', drift: 'missing' },
+    { name: 'zukhruf_checkpoint_states', kind: 'table', drift: 'missing' },
+  ]);
+  assert.deepEqual(made, []);
+  assert.deepEqual(storedRows(destination.path, 'SELECT id FROM notes'), [
+    { id: 'a' },
+  ]);
+});
+
+// Each way into the file that only checks the warehouse, and how it is
+// called on the destination; directory is a folder of the test.
+const entries = [
+  {
+    entry: 'a load',
+    call: (destination: SQLiteDestination) =>
+      destination.load({ clock: globalThis, connection: 'notes' }),
+  },
+  {
+    entry: 'the file storage',
+    call: async (destination: SQLiteDestination, directory: string) => {
+      const file = join(directory, 'note.txt');
+      await writeFile(file, 'a note');
+      return destination.files().save('notes', new FileContent(file));
+    },
+  },
+  {
+    entry: 'the install of the catalog',
+    call: async (destination: SQLiteDestination) =>
+      installSQLiteCatalog({ path: destination.path }),
+  },
+  {
+    entry: 'the derived status of a dataset',
+    call: async (destination: SQLiteDestination) => {
+      using database = openDestination(destination.path);
+      return new SQLiteDerivedStatus(database, 'lengths', 'view', globalThis);
+    },
+  },
+] as const;
+
+void test.each(entries, ({ entry, call }) =>
+  test(`${entry} refuses a file where the host applied nothing with SchemaDriftError, and makes no object in it`, async () => {
+    await using scratch = await new TemporaryFiles().directory(
+      'elt-warehouse-',
+    );
+    const destination = new SQLiteDestination({
+      path: join(scratch.path, 'data.sqlite'),
+    });
+
+    const refused = await refusal(call(destination, scratch.path));
+
+    assert.ok(refused instanceof SchemaDriftError, String(refused));
+    assert.deepEqual(objects(destination.path), []);
+  }),
+);
+
+void test.each(
+  [
+    { entry: entries[0], dropped: { name: '_elt_writers', kind: 'table' } },
+    { entry: entries[1], dropped: { name: '_elt_files', kind: 'table' } },
+    { entry: entries[2], dropped: { name: 'catalog', kind: 'view' } },
+    {
+      entry: entries[3],
+      dropped: { name: '_elt_derived_status', kind: 'table' },
+    },
+  ],
+  ({ entry: { entry, call }, dropped }) =>
+    test(`${entry} refuses a file whose ${dropped.kind} ${dropped.name} is missing with SchemaDriftError naming it, and does not make it`, async () => {
+      await using scratch = await new TemporaryFiles().directory(
+        'elt-warehouse-',
+      );
+      const destination = new SQLiteDestination({
+        path: join(scratch.path, 'data.sqlite'),
+      });
+      {
+        using database = openDestination(destination.path);
+        warehouse.apply(database, { rows: 'keep' });
+        // An object that a person dropped by hand after the apply.
+        database.exec(`DROP ${dropped.kind.toUpperCase()} "${dropped.name}"`);
+      }
+
+      const refused = await refusal(call(destination, scratch.path));
+
+      assert.ok(refused instanceof SchemaDriftError, String(refused));
+      assert.deepEqual(refused.objects, [{ ...dropped, drift: 'missing' }]);
+      assert.deepEqual(
+        storedRows(
+          destination.path,
+          `SELECT name FROM sqlite_schema WHERE name = '${dropped.name}'`,
+        ),
+        [],
+      );
+    }),
+);
+
+test('a file whose _elt_epoch an older version made without expired_by makes a pass fail with SchemaDriftError naming it stale, and the host apply with rows keep rebuilds it, keeps its epoch, and a pass then loads', async () => {
+  await using scratch = await new TemporaryFiles().directory('elt-warehouse-');
+  const destination = new SQLiteDestination({
+    path: join(scratch.path, 'data.sqlite'),
+  });
+  {
+    using database = openDestination(destination.path);
+    warehouse.apply(database, { rows: 'keep' });
+  }
+  await notesPipeline(destination, ['a']).run();
+  const [epoch] = storedRows(destination.path, 'SELECT epoch FROM _elt_epoch');
+  {
+    // The table as an older version made it, with its row.
+    using database = open(destination.path);
+    database.exec(`ALTER TABLE "_elt_epoch" RENAME TO "_elt_epoch_new";
+      CREATE TABLE "_elt_epoch" ("id" INTEGER PRIMARY KEY CHECK ("id" = 1), "epoch" TEXT NOT NULL, "min_valid" INTEGER NOT NULL DEFAULT 0) STRICT;
+      INSERT INTO "_elt_epoch" ("id", "epoch", "min_valid") SELECT "id", "epoch", "min_valid" FROM "_elt_epoch_new";
+      DROP TABLE "_elt_epoch_new";`);
+  }
+
+  const refused = await refusal(notesPipeline(destination, ['a', 'b']).run());
+  const refusedLoad = await refusal(
+    destination.load({ clock: globalThis, connection: 'notes' }),
+  );
+  {
+    using database = openDestination(destination.path);
+    warehouse.apply(database, { rows: 'keep' });
+  }
+  await notesPipeline(destination, ['a', 'b']).run();
+
+  assert.ok(refused instanceof SchemaDriftError, String(refused));
+  assert.equal(destination.failureType(refused), 'config');
+  assert.deepEqual(refused.objects, [
+    { name: '_elt_epoch', kind: 'table', drift: 'stale' },
+  ]);
+  assert.ok(refusedLoad instanceof SchemaDriftError, String(refusedLoad));
+  assert.deepEqual(refusedLoad.objects, refused.objects);
+  assert.deepEqual(
+    storedRows(destination.path, 'SELECT epoch, expired_by FROM _elt_epoch'),
+    [{ ...epoch, expired_by: null }],
+  );
+  assert.deepEqual(
+    storedRows(destination.path, 'SELECT id FROM notes ORDER BY id'),
+    [{ id: 'a' }, { id: 'b' }],
+  );
+});
+
+test('a file where the host applied only the catalog takes a published view, lists it with its column in the catalog, and holds no object of the rest of the warehouse', async () => {
+  await using scratch = await new TemporaryFiles().directory('elt-warehouse-');
+  const path = join(scratch.path, 'settings.sqlite');
+  {
+    using database = openDestination(path);
+    catalog.apply(database, { rows: 'keep' });
+    publishSQLiteViews(database, {
+      views: [
+        {
+          name: 'answers',
+          description: 'The answer.',
+          columns: { answer: 'The number.' },
+          query: 'SELECT 42 AS answer',
+        },
+      ],
+    });
+  }
+
+  installSQLiteCatalog({ path });
+
+  assert.deepEqual(
+    storedRows(
+      path,
+      `SELECT kind, name, description FROM catalog WHERE name IN ('answers', 'answers.answer')`,
+    ),
+    [
+      { kind: 'view', name: 'answers', description: 'The answer.' },
+      { kind: 'column', name: 'answers.answer', description: 'The number.' },
+    ],
+  );
+  assert.deepEqual(objects(path), [
+    { name: '_elt_descriptions' },
+    { name: 'answers' },
+    { name: 'catalog' },
+    { name: 'sqlite_autoindex__elt_descriptions_1' },
+  ]);
+});

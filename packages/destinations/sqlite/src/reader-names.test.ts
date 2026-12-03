@@ -27,7 +27,7 @@ import {
   type SQLiteTable,
   View,
 } from './index.ts';
-import { withCheckpointTables } from './testing/checkpoint-tables.ts';
+import { withWarehouse } from './testing/warehouse.ts';
 
 class Unread extends Gauge<number> {
   protected async read(): Promise<number> {
@@ -115,7 +115,7 @@ class TitleLength extends Rule<string, typeof length> {
 test('a table named notes makes the reader view notes over the raw table raw_notes, and the catalog lists notes', async () => {
   await using scratch = await new TemporaryFiles().directory('elt-names-');
   const source = new Notes({ type: 'string', description: 'Note title.' });
-  const destination = withCheckpointTables(
+  const destination = withWarehouse(
     new SQLiteDestination({
       path: join(scratch.path, 'notes.sqlite'),
     }),
@@ -173,7 +173,7 @@ test('a table named notes makes the reader view notes over the raw table raw_not
 test('stream_status and extraction_coverage name the reader view of each copy, tell that it exists, and have no target_schema', async () => {
   await using scratch = await new TemporaryFiles().directory('elt-names-');
   const source = new Notes({ type: 'string', description: 'Note title.' });
-  const destination = withCheckpointTables(
+  const destination = withWarehouse(
     new SQLiteDestination({
       path: join(scratch.path, 'notes.sqlite'),
     }),
@@ -227,7 +227,7 @@ function namedRelations(path: string) {
 test('a copy whose stream leaves a field undescribed fails at declaration, naming the field and the stream, and loads nothing', async () => {
   await using scratch = await new TemporaryFiles().directory('elt-names-');
   const source = new Notes({ type: 'string' });
-  const destination = withCheckpointTables(
+  const destination = withWarehouse(
     new SQLiteDestination({
       path: join(scratch.path, 'notes.sqlite'),
     }),
@@ -289,7 +289,7 @@ test('a reader name that the destination does not make is accepted', () => {
 test('a view or computed dataset whose relations take the name of a reader view or raw table of a copy in the same file is refused before the pipeline reads', async () => {
   await using scratch = await new TemporaryFiles().directory('elt-names-');
   const source = new Notes({ type: 'string', description: 'Note title.' });
-  const destination = withCheckpointTables(
+  const destination = withWarehouse(
     new SQLiteDestination({
       path: join(scratch.path, 'notes.sqlite'),
     }),

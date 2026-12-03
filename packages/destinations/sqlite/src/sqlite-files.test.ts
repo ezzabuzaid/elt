@@ -33,7 +33,7 @@ import {
   SQLiteDestination,
   SQLiteSyncHistory,
 } from './index.ts';
-import { withCheckpointTables } from './testing/checkpoint-tables.ts';
+import { withWarehouse } from './testing/warehouse.ts';
 
 // More than two chunks of 4 MiB, so a file spans three chunks.
 const large = 9 * 1024 * 1024 + 5;
@@ -131,7 +131,7 @@ function documentsImport(
     now?: () => number;
   } = {},
 ) {
-  const destination = withCheckpointTables(
+  const destination = withWarehouse(
     new SQLiteDestination({
       path,
       ...(options.retention === undefined

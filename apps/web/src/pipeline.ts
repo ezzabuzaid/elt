@@ -4,8 +4,8 @@ import { Connection, Copy, Pipeline } from '@eltjs/elt';
 import {
   SQLiteDestination,
   SQLiteSyncHistory,
-  checkpointTables,
   openDestination,
+  warehouse,
 } from '@eltjs/elt-sqlite';
 import {
   ArchiveReader,
@@ -26,11 +26,12 @@ export const connector = 'web';
 // Every site is one partition of a single WebSource, so one connection is the
 // articles table's only writer.
 const destination = new SQLiteDestination({ path: articlesPath });
-// The checkpoint tables of the destination, which the app applies to the file
-// at start, before the first load; a checkpoint is progress, so its rows stay.
+// The warehouse declaration of the destination, which the app applies to the
+// file at start, before the first load; the history and the checkpoints are
+// progress, so their rows stay.
 {
   using database = openDestination(articlesPath);
-  checkpointTables.apply(database, { rows: 'keep' });
+  warehouse.apply(database, { rows: 'keep' });
 }
 // Passes run only inside the 'sync' flight, so no other process runs one: a
 // pass left running belongs to a server that stopped, and is recorded as failed.

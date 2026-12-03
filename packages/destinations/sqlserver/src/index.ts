@@ -7,7 +7,6 @@ export { SqlServerDerivedStatus } from './sql-server-derived-status.ts';
 export { sqlServerSession } from './sql-server-checkpoint-session.ts';
 export {
   SqlServerDestination,
-  checkpointTables,
   connectDestination,
   sameDatabase,
 } from './sql-server-destination.ts';
@@ -19,15 +18,17 @@ export {
   TableIndexes,
   diskAnn,
 } from './sql-server-indexes.ts';
+export { grantReading } from './sql-server-numbering.ts';
 export { readPassStatus } from './sql-server-passes.ts';
 export {
   inMarts,
   inWarehouse,
   marts,
-  warehouse,
+  warehouse as warehouseSchema,
 } from './sql-server-schemas.ts';
 export { SqlServerSetupError } from './sql-server-setup-error.ts';
 export { SqlServerSyncHistory } from './sql-server-sync-history.ts';
 export { SqlServerTable } from './sql-server-table.ts';
 export { withdrawView } from './sql-server-views.ts';
+export { warehouse } from './sql-server-warehouse.ts';
 export { View } from './view.ts';

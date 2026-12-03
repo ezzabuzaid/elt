@@ -19,17 +19,17 @@ import {
 } from '@eltjs/elt';
 
 import { openDestination } from './open-destination.ts';
-import { installSQLiteCatalog } from './sqlite-catalog.ts';
+import { describeViews } from './sqlite-descriptions.ts';
 import { SQLiteDestination } from './sqlite-destination.ts';
+import type { SQLiteTable } from './sqlite-table.ts';
 import {
   attempts,
+  catalogView,
   checks,
   coverage,
-  syncHistoryTables,
   syncHistoryViews,
-} from './sqlite-sync-history-schema.ts';
-import type { SQLiteTable } from './sqlite-table.ts';
-import { publishSQLiteViews } from './sqlite-views.ts';
+  warehouse,
+} from './sqlite-warehouse.ts';
 
 // Records every pass in the file its connection loads, beside the data, and
 // shows readers that history, and the catalog, through views there.
@@ -106,10 +106,11 @@ export class SQLiteSyncHistory extends SyncHistory<SQLiteTable> {
     };
   }
 
-  // Brings the history's tables to their declaration and publishes its views
-  // and the catalog in each connection's file. Tables another version
-  // declared otherwise are replaced, and their history with them. A sole
-  // writer then records every pass of its connections that began and never
+  // Checks the warehouse declaration in each connection's file, which the
+  // host applied with the history's tables and views and the catalog, and
+  // throws SchemaDriftError when an object is missing or stale; then
+  // describes the views of the history and the catalog there. A sole writer
+  // then records every pass of its connections that began and never
   // ended as failed: the process running it ended first, so no outcome will
   // come, as Airbyte fails a connection's unfinished jobs before it starts the
   // next. Any other caller leaves them running, since another process may
@@ -120,10 +121,9 @@ export class SQLiteSyncHistory extends SyncHistory<SQLiteTable> {
   ): Promise<void> {
     for (const path of new Set(connections.map((each) => this.#path(each)))) {
       write(path, (database) => {
-        syncHistoryTables.apply(database);
-        publishSQLiteViews(database, { views: syncHistoryViews });
+        warehouse.check(database);
+        describeViews(database, [...syncHistoryViews, catalogView]);
       });
-      installSQLiteCatalog({ path });
     }
     if (this.#soleWriter)
       for (const connection of connections)

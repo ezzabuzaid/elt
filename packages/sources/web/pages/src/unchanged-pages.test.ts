@@ -39,7 +39,7 @@ import {
 import { ArticleExtractor } from './article-extractor.ts';
 import { ListedPages } from './listed-pages.ts';
 import { type ExtractorRun } from './record-extractor.ts';
-import { withCheckpointTables } from './testing/checkpoint-tables.ts';
+import { withWarehouse } from './testing/warehouse.ts';
 import { WebSource } from './web-source.ts';
 import { WebStream } from './web-stream.ts';
 
@@ -189,7 +189,7 @@ test('restarted source keeps unchanged rows and detects listing metadata and art
         { stream: articles(), inputs: [`${upstream.origin}/sitemap.xml`] },
       ],
     });
-    const destination = withCheckpointTables(
+    const destination = withWarehouse(
       new SQLiteDestination({ path: database.path }),
     );
     const history = new SQLiteSyncHistory();
@@ -291,7 +291,7 @@ test('an unchanged native-Markdown page requested again on a due visit loads not
         },
       ],
     });
-    const destination = withCheckpointTables(
+    const destination = withWarehouse(
       new SQLiteDestination({ path: database.path }),
     );
     const history = new SQLiteSyncHistory();

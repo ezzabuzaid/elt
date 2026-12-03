@@ -11,18 +11,18 @@ import { Connection, Copy, Pipeline } from '@eltjs/elt';
 import {
   SQLiteDestination,
   SQLiteSyncHistory,
-  checkpointTables,
   openDestination,
+  warehouse,
 } from '@eltjs/elt-sqlite';
 import { walletStorePath } from '@eltjs/sdk-apple-wallet';
 import { AppleWalletSource } from '@eltjs/source-apple-wallet/apple-wallet-source';
 
 const source = new AppleWalletSource({ directory: walletStorePath(homedir()) });
 const destination = new SQLiteDestination({ path: './wallet.sqlite' });
-// The host applies the checkpoint tables before the first pass.
+// The host applies the warehouse declaration before the first pass.
 {
   using database = openDestination(destination.path);
-  checkpointTables.apply(database, { rows: 'keep' });
+  warehouse.apply(database, { rows: 'keep' });
 }
 
 await new Pipeline({

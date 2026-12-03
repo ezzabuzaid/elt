@@ -25,7 +25,7 @@ import {
 } from '@eltjs/sdk-web-crawler';
 
 import { RecordExtractor } from './record-extractor.ts';
-import { withCheckpointTables } from './testing/checkpoint-tables.ts';
+import { withWarehouse } from './testing/warehouse.ts';
 import { WebSource } from './web-source.ts';
 import { WebStream } from './web-stream.ts';
 
@@ -133,7 +133,7 @@ async function runs(
   return {
     async run() {
       const web = source();
-      const destination = withCheckpointTables(
+      const destination = withWarehouse(
         new SQLiteDestination({ path: database.path }),
       );
       const pipeline = new Pipeline({

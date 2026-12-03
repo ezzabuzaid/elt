@@ -3,6 +3,7 @@
 An ELT source for Apple Messages. It reads the database of Messages, `~/Library/Messages/chat.db`, in read-only mode through `@eltjs/sdk-apple-messages`. It does not use the network, and Messages does not have to be open.
 
 ```ts
+import { mkdir } from 'node:fs/promises';
 import { homedir } from 'node:os';
 
 import {
@@ -17,12 +18,14 @@ import {
   SQLiteColumns,
   SQLiteDestination,
   SQLiteSyncHistory,
-  checkpointTables,
   openDestination,
+  warehouse,
 } from '@eltjs/elt-sqlite';
 import { chatDatabasePath } from '@eltjs/sdk-apple-messages';
 import { MacOSDocumentParser } from '@eltjs/source-apple-macos/macos-document-parser';
 import { AppleMessagesSource } from '@eltjs/source-apple-messages/apple-messages-source';
+
+await mkdir('./outputs', { recursive: true });
 
 const home = homedir();
 const source = new AppleMessagesSource({
@@ -32,10 +35,10 @@ const source = new AppleMessagesSource({
 const destination = new SQLiteDestination({
   path: './outputs/messages.sqlite',
 });
-// The host applies the checkpoint tables before the first pass.
+// The host applies the warehouse declaration before the first pass.
 {
   using database = openDestination(destination.path);
-  checkpointTables.apply(database, { rows: 'keep' });
+  warehouse.apply(database, { rows: 'keep' });
 }
 const files = new LocalFiles({ directory: './outputs/files' });
 const parser = new MacOSDocumentParser();

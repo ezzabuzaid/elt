@@ -41,8 +41,8 @@ import { Connection, Copy, IterableSource, Pipeline } from '@eltjs/elt';
 import {
   SQLiteDestination,
   SQLiteSyncHistory,
-  checkpointTables,
   openDestination,
+  warehouse,
 } from '@eltjs/elt-sqlite';
 import { Vectorizer } from '@eltjs/vectorizer/sqlite';
 
@@ -124,10 +124,10 @@ const source = new IterableSource({
 const destination = new SQLiteDestination({
   path: join(directory.path, 'backlog.sqlite'),
 });
-// The host applies the checkpoint tables before the first pass.
+// The host applies the warehouse declaration before the first pass.
 {
   using database = openDestination(destination.path);
-  checkpointTables.apply(database, { rows: 'keep' });
+  warehouse.apply(database, { rows: 'keep' });
 }
 const table = destination.table('items');
 const vectorizer = new Vectorizer({
@@ -237,7 +237,7 @@ second run, embedded [
    item-2:0 open 0.0161
 {
   state: 'current',
-  as_of: '2026-12-02T13:18:02.204Z',
+  as_of: '2026-12-02T14:11:56.823Z',
   pending_sources: 0,
   pending_vectors: 0,
   failed_sources: 0,
@@ -258,7 +258,7 @@ second run, embedded [
 
 ## Things to know
 
-- **The host applies the checkpoint tables before the first pass.** `checkpointTables.apply(database, { rows: 'keep' })` of elt-sqlite makes them in the file. A load only checks them, and throws `SchemaDriftError` when one is missing or stale ([elt-sqlite](../../../destinations/sqlite/README.md#checkpoints)).
+- **The host applies the warehouse declaration before the first pass.** `warehouse.apply(database, { rows: 'keep' })` of elt-sqlite makes the fixed tables and views of the file: the commit numbering, the sync history, the catalog and the checkpoint tables. A load, the sync history and the refresh of a view or computed dataset only check them, and throw `SchemaDriftError` when one is missing or stale ([elt-sqlite](../../../destinations/sqlite/README.md#checkpoints)).
 - **The host writes no `Source` subclass.** An `IterableSource` takes a schema, a key and the rows of each stream. See [Load rows that the host holds](../../../elt/README.md#load-rows-that-the-host-holds) and [elt ADR 0033](../../../elt/docs/adr/0033-a-host-loads-the-rows-it-holds-through-an-iterable-source.md).
 - **Without `deletions: 'closed-world'`, a row that the host stops giving stays loaded**, and a search still finds its passage. The sync modes of the copy and `deletions` are the cleanup ([elt README](../../../elt/README.md#load-rows-that-the-host-holds)).
 - **An incremental copy with `append_dedup` gives the same passages.** It keeps a snapshot of the rows in the map states of its checkpoint, which the destination keeps. `src/sqlite.test.ts` deletes the passages, keywords and vectors of a row that the host stops giving in both sync modes.

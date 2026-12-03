@@ -49,20 +49,18 @@ import {
   SQLiteSyncHistory,
   type SQLiteTable,
   View,
-  checkpointTables,
   openDestination,
+  warehouse,
 } from '@eltjs/elt-sqlite';
 
 import { type ChunkingOptions, Vectorizer } from './sqlite.ts';
 import { LetterModel } from './testing/letter-model.ts';
 
-// The destination, with the checkpoint tables in its file, as a host applies
-// them before the first load.
-function withCheckpointTables(
-  destination: SQLiteDestination,
-): SQLiteDestination {
+// The destination, with the warehouse declaration applied to its file, as a
+// host applies it before the first load.
+function withWarehouse(destination: SQLiteDestination): SQLiteDestination {
   using database = openDestination(destination.path);
-  checkpointTables.apply(database, { rows: 'keep' });
+  warehouse.apply(database, { rows: 'keep' });
   return destination;
 }
 
@@ -137,7 +135,7 @@ function tasksPipeline({
       },
     },
   });
-  const destination = withCheckpointTables(new SQLiteDestination({ path }));
+  const destination = withWarehouse(new SQLiteDestination({ path }));
   const target = destination.table('tasks');
   const vectorizer = new Vectorizer({
     into: destination,
@@ -352,14 +350,13 @@ void test.each(['docs', 'docs_passages'], (name) =>
       name: 'TypeError',
       message: 'Pipeline derived dataset names must be distinct',
     });
-    // The file holds only the checkpoint tables that the host applied.
-    assert.deepEqual(
-      rowsOf(
-        tasks.path,
-        "SELECT name FROM sqlite_schema WHERE type = 'table' ORDER BY name",
-      ).map(({ name }) => name),
-      ['zukhruf_checkpoint_states', 'zukhruf_checkpoints'],
+    // The file holds only the tables of the warehouse that the host applied.
+    const applied = withWarehouse(
+      new SQLiteDestination({ path: join(scratch.path, 'applied.sqlite') }),
     );
+    const tables =
+      "SELECT name FROM sqlite_schema WHERE type = 'table' ORDER BY name";
+    assert.deepEqual(rowsOf(tasks.path, tables), rowsOf(applied.path, tables));
   }),
 );
 
@@ -708,7 +705,7 @@ test('a key of two columns gives the JSON array of their values as the source, a
       },
     },
   });
-  const destination = withCheckpointTables(new SQLiteDestination({ path }));
+  const destination = withWarehouse(new SQLiteDestination({ path }));
   const target = destination.table('pages');
   const vectorizer = new Vectorizer({
     into: destination,
@@ -778,7 +775,7 @@ test('a key of one integer column gives its plain value as the source, and joins
       },
     },
   });
-  const destination = withCheckpointTables(new SQLiteDestination({ path }));
+  const destination = withWarehouse(new SQLiteDestination({ path }));
   const target = destination.table('pages');
   await new Pipeline({
     clock: globalThis,
@@ -1263,7 +1260,7 @@ test('two rows that share one stored file give two sources with the text of the 
     { name: 'second', file },
   ];
   const files = new LocalFiles({ directory: join(scratch.path, 'files') });
-  const destination = withCheckpointTables(
+  const destination = withWarehouse(
     new SQLiteDestination({
       path: join(scratch.path, 'notes.sqlite'),
     }),
@@ -1328,7 +1325,7 @@ function notesPipeline({
   const source = new Notes();
   source.rows = rows;
   const files = new LocalFiles({ directory: join(directory, 'files') });
-  const destination = withCheckpointTables(
+  const destination = withWarehouse(
     new SQLiteDestination({
       path: join(directory, 'notes.sqlite'),
     }),

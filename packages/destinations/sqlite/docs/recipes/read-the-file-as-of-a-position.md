@@ -35,8 +35,8 @@ import {
   SQLiteDestination,
   SQLiteSyncHistory,
   asOfSelect,
-  checkpointTables,
   openDestination,
+  warehouse,
 } from '@eltjs/elt-sqlite';
 
 const prices = new Stream({
@@ -93,10 +93,10 @@ const destination = new SQLiteDestination({
   path: join(folder.path, 'shop.sqlite'),
   retention: Temporal.Duration.from({ seconds: 1 }),
 });
-// The host applies the checkpoint tables before the first pass.
+// The host applies the warehouse declaration before the first pass.
 {
   using database = openDestination(destination.path);
-  checkpointTables.apply(database, { rows: 'keep' });
+  warehouse.apply(database, { rows: 'keep' });
 }
 const pass = (rows: readonly SourceMessage[]) =>
   new Pipeline({
@@ -209,7 +209,7 @@ The third pass commits after the retention. Its commit finds position 2, the new
 
 ## Things to know
 
-- **The host applies the checkpoint tables before the first pass.** `checkpointTables.apply(database, { rows: 'keep' })` of elt-sqlite makes them in the file. A load only checks them, and throws `SchemaDriftError` when one is missing or stale ([elt-sqlite](../../README.md#checkpoints)).
+- **The host applies the warehouse declaration before the first pass.** `warehouse.apply(database, { rows: 'keep' })` of elt-sqlite makes the fixed objects of the file: the numbering, the sync history, the file storage, the catalog and the checkpoint tables. A load only checks them, and throws `SchemaDriftError` when one is missing or stale ([elt-sqlite](../../README.md#the-warehouse)).
 - **Min valid never passes the newest position.** A pass that stays open longer than the retention does not expire the position before it.
 - **Check the position in the read transaction of the copy.** `asOfSelect` checks the position when you call it. A commit after the transaction can expire the position.
 - **A position of a file that was made again is expired, too.** The new file has a new epoch.

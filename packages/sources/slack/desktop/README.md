@@ -11,8 +11,8 @@ import { Connection, Copy, Pipeline } from '@eltjs/elt';
 import {
   SQLiteDestination,
   SQLiteSyncHistory,
-  checkpointTables,
   openDestination,
+  warehouse,
 } from '@eltjs/elt-sqlite';
 import { slackDesktopDirectory } from '@eltjs/sdk-slack-desktop';
 import { SlackDesktopSource } from '@eltjs/source-slack-desktop/slack-desktop-source';
@@ -22,10 +22,10 @@ const source = new SlackDesktopSource({
   directory: slackDesktopDirectory(homedir()),
 });
 const destination = new SQLiteDestination({ path: './slack.sqlite' });
-// The host applies the checkpoint tables before the first pass.
+// The host applies the warehouse declaration before the first pass.
 {
   using database = openDestination(destination.path);
-  checkpointTables.apply(database, { rows: 'keep' });
+  warehouse.apply(database, { rows: 'keep' });
 }
 
 await new Pipeline({

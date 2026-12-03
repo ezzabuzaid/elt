@@ -27,7 +27,7 @@ import {
   asOfFunctions,
   installSQLiteCatalog,
 } from './index.ts';
-import { withCheckpointTables } from './testing/checkpoint-tables.ts';
+import { withWarehouse } from './testing/warehouse.ts';
 
 // Reads the messages a test scripts for each stream, keyed by its name.
 class Scripted extends Source {
@@ -111,7 +111,7 @@ const checkpoint = (read: number) => ({
 // An import as a host makes it: raw_notes with its reader view notes, a View
 // over the reader view and a View over that View.
 function notesImport(directory: string, retention?: Temporal.Duration) {
-  const destination = withCheckpointTables(
+  const destination = withWarehouse(
     new SQLiteDestination({
       path: join(directory, 'notes.sqlite'),
       ...(retention === undefined ? {} : { retention }),
@@ -259,8 +259,8 @@ test('the views of a position fail through their guard when the file is made aga
   database.exec('DETACH "hidden"');
   for (const file of await readdir(scratch.path))
     await rm(join(scratch.path, file), { recursive: true });
-  // The host applies the checkpoint tables to the new file.
-  withCheckpointTables(destination);
+  // The host applies the warehouse declaration to the new file.
+  withWarehouse(destination);
   await pass([]);
   database.prepare(`ATTACH ? AS "hidden"`).run(destination.path);
 

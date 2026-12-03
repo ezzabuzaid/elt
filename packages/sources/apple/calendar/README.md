@@ -9,8 +9,8 @@ import { Connection, Copy, Pipeline } from '@eltjs/elt';
 import {
   SQLiteDestination,
   SQLiteSyncHistory,
-  checkpointTables,
   openDestination,
+  warehouse,
 } from '@eltjs/elt-sqlite';
 import { CalendarStore } from '@eltjs/sdk-apple-eventkit';
 import { AppleCalendarSource } from '@eltjs/source-apple-calendar/apple-calendar-source';
@@ -26,10 +26,10 @@ const source = new AppleCalendarSource({
   endAt: '2026-10-01T00:00:00.000Z',
 });
 const destination = new SQLiteDestination({ path: './calendar.sqlite' });
-// The host applies the checkpoint tables before the first pass.
+// The host applies the warehouse declaration before the first pass.
 {
   using database = openDestination(destination.path);
-  checkpointTables.apply(database, { rows: 'keep' });
+  warehouse.apply(database, { rows: 'keep' });
 }
 
 await new Pipeline({

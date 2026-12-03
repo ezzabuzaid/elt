@@ -5,6 +5,7 @@ import {
   refreshView,
 } from '@eltjs/elt';
 
+import { sqlServerSession } from './sql-server-checkpoint-session.ts';
 import { connect, transaction } from './sql-server-connection.ts';
 import { numberOf } from './sql-server-dependents.ts';
 import { SqlServerDerivedStatus } from './sql-server-derived-status.ts';
@@ -21,6 +22,7 @@ import {
   publishViews,
   withdrawView,
 } from './sql-server-views.ts';
+import { warehouse as declaration } from './sql-server-warehouse.ts';
 
 // The error of a relation that no schema has: CREATE VIEW over it fails with
 // it. A relation that goes away after the view was made fails each read of
@@ -81,6 +83,7 @@ export class View extends DerivedDataset<SqlServerTable> {
     readonly clock: PipelineClock;
   }): Promise<void> {
     await using connection = await connect(this.into[database], clock);
+    await declaration.check(sqlServerSession(connection));
     await refreshView({
       publish: () =>
         transaction(connection, () => publishViews(connection, [this.#view])),

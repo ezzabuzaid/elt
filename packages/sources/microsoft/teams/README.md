@@ -11,8 +11,8 @@ import { Connection, Copy, Pipeline } from '@eltjs/elt';
 import {
   SQLiteDestination,
   SQLiteSyncHistory,
-  checkpointTables,
   openDestination,
+  warehouse,
 } from '@eltjs/elt-sqlite';
 import { teamsDirectory } from '@eltjs/sdk-microsoft-teams';
 import { TeamsSource } from '@eltjs/source-microsoft-teams/teams-source';
@@ -20,10 +20,10 @@ import { TeamsSource } from '@eltjs/source-microsoft-teams/teams-source';
 // ~/Library/Containers/com.microsoft.teams2/…/EBWebView/WV2Profile_tfw
 const source = new TeamsSource({ directory: teamsDirectory(homedir()) });
 const destination = new SQLiteDestination({ path: './teams.sqlite' });
-// The host applies the checkpoint tables before the first pass.
+// The host applies the warehouse declaration before the first pass.
 {
   using database = openDestination(destination.path);
-  checkpointTables.apply(database, { rows: 'keep' });
+  warehouse.apply(database, { rows: 'keep' });
 }
 
 await new Pipeline({

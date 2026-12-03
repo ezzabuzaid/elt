@@ -28,7 +28,7 @@ import {
 } from '@eltjs/sdk-web-crawler';
 
 import { ArticleExtractor } from './article-extractor.ts';
-import { withCheckpointTables } from './testing/checkpoint-tables.ts';
+import { withWarehouse } from './testing/warehouse.ts';
 import { WebSource } from './web-source.ts';
 import { WebStream } from './web-stream.ts';
 
@@ -82,7 +82,7 @@ test('ordinary links reach unlisted articles while feed pages and unchanged reru
       },
     ],
   });
-  const destination = withCheckpointTables(
+  const destination = withWarehouse(
     new SQLiteDestination({ path: database.path }),
   );
   const history = new SQLiteSyncHistory();
@@ -170,7 +170,7 @@ test('new URLs survive interruption, and only the page in flight and the due URL
       },
     ],
   });
-  const destination = withCheckpointTables(
+  const destination = withWarehouse(
       new SQLiteDestination({ path: database.path }),
     ),
     history = new SQLiteSyncHistory();
@@ -275,7 +275,7 @@ test("a read stopped after two pages resumes from the crawl's URL records in the
       },
     ],
   });
-  const destination = withCheckpointTables(
+  const destination = withWarehouse(
       new SQLiteDestination({ path: database.path }),
     ),
     history = new SQLiteSyncHistory();
@@ -414,7 +414,7 @@ test('Markdown pages supply links, and feeds declared on crawled pages are read 
       },
     ],
   });
-  const destination = withCheckpointTables(
+  const destination = withWarehouse(
       new SQLiteDestination({ path: database.path }),
     ),
     history = new SQLiteSyncHistory();
@@ -560,7 +560,7 @@ test('an interruption during a long stretch of archive pages keeps the progress 
       },
     ],
   });
-  const destination = withCheckpointTables(
+  const destination = withWarehouse(
       new SQLiteDestination({ path: database.path }),
     ),
     history = new SQLiteSyncHistory();

@@ -47,29 +47,3 @@ export async function lockSchema(
 ): Promise<void> {
   await sql`SELECT pg_advisory_xact_lock(hashtextextended(${schemaKey(schema)}, 0))`;
 }
-
-// Makes the schema in a transaction of its own, which begins only once the
-// schema's lock is held. A session refreshes its catalog cache when a
-// transaction begins and when it locks a relation, not when it takes an
-// advisory lock, so a transaction that waited for the lock could still miss
-// the schema that the holder made, and its CREATE SCHEMA IF NOT EXISTS would
-// fail with 23505. A schema that this session already sees needs no lock; one
-// that it misses, also by a stale cache, is made under the lock. sql is a
-// session outside any transaction.
-export async function makeSchema(
-  sql: postgres.Sql,
-  schema: string,
-): Promise<void> {
-  const [made] =
-    await sql`SELECT to_regnamespace(${quote(schema)}) IS NOT NULL AS "exists"`;
-  if (made?.exists === true) return;
-  const key = schemaKey(schema);
-  await sql`SELECT pg_advisory_lock(hashtextextended(${key}, 0))`;
-  try {
-    await sql.begin((transaction) =>
-      transaction.unsafe(`CREATE SCHEMA IF NOT EXISTS ${quote(schema)}`),
-    );
-  } finally {
-    await sql`SELECT pg_advisory_unlock(hashtextextended(${key}, 0))`;
-  }
-}

@@ -2,7 +2,7 @@
 
 The raw table of a computed dataset can change its shape. For example, a rule adds a column, or the columns of the engine change. A refresh can make each output row again from the inputs. Thus that data needs no migration.
 
-The raw table is a `Declaration` of `@zukhruf/sqlite-drift`, with `rows: 'replace'`. A refresh compares the stored table with its declaration. When they are different, it makes the table again, and it computes each output row again. The writer of the SQLite destination also compares the stored shape of a stream table with its declared shape.
+The raw table is a `SqliteDeclaration` of `@zukhruf/schema-drift/sqlite` (`@zukhruf/sqlite-drift` until #6877), applied with `rows: 'replace'`. It is the output of the refresh, not one of the fixed objects that the host applies ([ADR 0012](./0012-the-host-applies-the-warehouse-declaration-that-the-destination-exports.md)). A refresh compares the stored table with its declaration. When they are different, it makes the table again, and it computes each output row again. The writer of the SQLite destination also compares the stored shape of a stream table with its declared shape.
 
 ## Considered Options
 

@@ -16,7 +16,7 @@ import { storedRows } from './testing/stored-rows.ts';
 // the snapshot the first saved.
 const passes = `
   const { Catalog, Connection, Copy, Gauge, Pipeline, Source, Stream, diffGroupedSnapshot, diffSnapshot, resumeGroupedSnapshot } = await import('@eltjs/elt');
-  const { SQLiteDestination, SQLiteSyncHistory, checkpointTables, openDestination } = await import(process.env.DESTINATION);
+  const { SQLiteDestination, SQLiteSyncHistory, warehouse, openDestination } = await import(process.env.DESTINATION);
   const { ClosedWorld } = await import('@zukhruf/snapshot-differential');
   const keys = Number(process.env.KEYS);
   const fullRefresh = process.env.SYNC_MODE === 'full_refresh';
@@ -63,7 +63,7 @@ const passes = `
   }
   const source = new Parameters();
   const destination = new SQLiteDestination({ path: process.env.OUT + '/data.sqlite' });
-  { using database = openDestination(destination.path); checkpointTables.apply(database, { rows: 'keep' }); }
+  { using database = openDestination(destination.path); warehouse.apply(database, { rows: 'keep' }); }
   const history = new SQLiteSyncHistory();
   const pipeline = new Pipeline({ clock: globalThis,
     history,

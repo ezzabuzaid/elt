@@ -22,7 +22,6 @@ import {
 } from '@eltjs/elt';
 import type { SqlServerConnection } from '@eltjs/sdk-microsoft-sql-server';
 
-import { makeSchema } from './sql-server-connection.ts';
 import { refreshDependents } from './sql-server-dependents.ts';
 import { SqlServerDerivedStatus } from './sql-server-derived-status.ts';
 import { TargetDescriptions } from './sql-server-descriptions.ts';
@@ -321,12 +320,13 @@ export class ComputedDataset<Input> extends DerivedDataset<SqlServerTable> {
       });
   }
 
-  // Makes marts, brings the tables to their declaration, reads the rows of
-  // the keys that reuse gives, then removes the rows whose key has no input,
-  // with their parts, and gives the output table to write. Each transaction takes the number of its commit at its first
-  // change, so one that changes no row takes none. The load has one session,
-  // so the transactions of the calls take turns. reused reads the rows that a
-  // refresh reuses of the stored rows of some keys.
+  // Brings the tables to their declaration, reads the rows of the keys that
+  // reuse gives, then removes the rows whose key has no input, with their
+  // parts, and gives the output table to write. Each transaction takes the
+  // number of its commit at its first change, so one that changes no row
+  // takes none. The load has one session, so the transactions of the calls
+  // take turns. reused reads the rows that a refresh reuses of the stored
+  // rows of some keys.
   async #prepare<Row extends OutputRow | TableOutputRow>(
     load: SqlServerLoad,
     status: SqlServerDerivedStatus,
@@ -342,7 +342,6 @@ export class ComputedDataset<Input> extends DerivedDataset<SqlServerTable> {
       let number: Promise<number> | undefined;
       return () => (number ??= load.number());
     };
-    await makeSchema(connection, marts);
     const kept = await load.transaction(async () => {
       const commit = commits();
       await this.#declare(connection, commit);

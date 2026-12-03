@@ -4,15 +4,17 @@ import type {
   SqlServerDatabase,
 } from '@eltjs/sdk-microsoft-sql-server';
 
+import { sqlServerSession } from './sql-server-checkpoint-session.ts';
 import { connect, transaction } from './sql-server-connection.ts';
 import {
   type LoadOwner,
   closeLoad,
   commitNumber,
   databaseCopy,
-  installNumbering,
+  giveEpoch,
   openLoad,
 } from './sql-server-numbering.ts';
+import { warehouse } from './sql-server-warehouse.ts';
 
 // A run's one connection to the database, and its record in the numbering of
 // the database: open from the start of the load until it is disposed, with a
@@ -43,7 +45,8 @@ export class SqlServerLoad implements AsyncDisposable {
   }
 
   // Checks the engine and the row versioning of the database first, so a
-  // database that the destination cannot load fails before a row is read.
+  // database that the destination cannot load fails before a row is read,
+  // then the warehouse that the host applied: a load makes none of it.
   static async open(
     database: SqlServerDatabase,
     owner: LoadOwner,
@@ -52,7 +55,9 @@ export class SqlServerLoad implements AsyncDisposable {
     const connection = await connect(database, retaining.clock);
     try {
       const loadedAt = new Date(retaining.clock.Date.now());
-      await installNumbering(connection, await databaseCopy(connection));
+      const mark = await databaseCopy(connection);
+      await warehouse.check(sqlServerSession(connection));
+      await giveEpoch(connection, mark);
       const id = await openLoad(connection, owner, loadedAt);
       return new SqlServerLoad(connection, owner, retaining, id, loadedAt);
     } catch (error) {

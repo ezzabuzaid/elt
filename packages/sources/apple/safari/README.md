@@ -3,17 +3,20 @@
 An ELT source for Safari. It reads the local stores of Safari in `~/Library/Safari` and in the Safari container (history, tabs, iCloud Tabs, bookmarks, the Reading List, recently closed tabs and downloads) in read-only mode through `@eltjs/sdk-apple-safari`. It does not use the network, and Safari does not have to be open.
 
 ```ts
+import { mkdir } from 'node:fs/promises';
 import { homedir } from 'node:os';
 
 import { Connection, Copy, Pipeline } from '@eltjs/elt';
 import {
   SQLiteDestination,
   SQLiteSyncHistory,
-  checkpointTables,
   openDestination,
+  warehouse,
 } from '@eltjs/elt-sqlite';
 import { safariContainer, safariDirectory } from '@eltjs/sdk-apple-safari';
 import { AppleSafariSource } from '@eltjs/source-apple-safari/apple-safari-source';
+
+await mkdir('./outputs', { recursive: true });
 
 const home = homedir();
 const source = new AppleSafariSource({
@@ -21,10 +24,10 @@ const source = new AppleSafariSource({
   container: safariContainer(home),
 });
 const destination = new SQLiteDestination({ path: './outputs/safari.sqlite' });
-// The host applies the checkpoint tables before the first pass.
+// The host applies the warehouse declaration before the first pass.
 {
   using database = openDestination(destination.path);
-  checkpointTables.apply(database, { rows: 'keep' });
+  warehouse.apply(database, { rows: 'keep' });
 }
 
 await new Pipeline({

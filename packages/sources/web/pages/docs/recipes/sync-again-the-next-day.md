@@ -28,8 +28,8 @@ import { Connection, Copy, Pipeline } from '@eltjs/elt';
 import {
   SQLiteDestination,
   SQLiteSyncHistory,
-  checkpointTables,
   openDestination,
+  warehouse,
 } from '@eltjs/elt-sqlite';
 import { ListingReader } from '@eltjs/sdk-web-crawler';
 import { ArticleExtractor } from '@eltjs/source-web-pages/article-extractor';
@@ -73,10 +73,10 @@ const origin = `http://127.0.0.1:${address.port}`;
 await using folder = await new TemporaryFiles().directory('web-');
 const articles = join(folder.path, 'articles.sqlite');
 const destination = new SQLiteDestination({ path: articles });
-// The host applies the checkpoint tables before the first pass.
+// The host applies the warehouse declaration before the first pass.
 {
   using database = openDestination(destination.path);
-  checkpointTables.apply(database, { rows: 'keep' });
+  warehouse.apply(database, { rows: 'keep' });
 }
 const source = new WebSource({
   streams: [
@@ -176,7 +176,7 @@ On day 2, the crawl knew both posts from their URL records in the checkpoint. On
 
 ## Things to know
 
-- **The host applies the checkpoint tables before the first pass.** `checkpointTables.apply(database, { rows: 'keep' })` of elt-sqlite makes them in the file. A load only checks them, and throws `SchemaDriftError` when one is missing or stale ([elt-sqlite](../../../../../destinations/sqlite/README.md#checkpoints)).
+- **The host applies the warehouse declaration before the first pass.** `warehouse.apply(database, { rows: 'keep' })` of elt-sqlite makes the fixed tables and views of the file: the commit numbering, the sync history, the catalog and the checkpoint tables. A load, the sync history and the refresh of a view or computed dataset only check them, and throw `SchemaDriftError` when one is missing or stale ([elt-sqlite](../../../../../destinations/sqlite/README.md#checkpoints)).
 - **A page that is gone, or read again, replaces its rows.** A page that answers 404 or 410 has its rows deleted, and a page that is read again loses the rows of the records it no longer gives. See [ADR 0019](../adr/0019-a-page-is-a-partition-whose-records-a-read-replaces.md).
 - **A page that a listing no longer names keeps its rows.** It can still exist, so the crawl still requests it when it is due, and it loses its rows only once it is gone. See [ADR 0005](../adr/0005-an-absent-page-is-not-a-deletion.md). Each row has `loaded_at`, the time when elt last wrote it. A page that did not change is not written again, so `loaded_at` does not show when a crawl last saw the page.
 - **An interrupted pipeline run continues.** The checkpoint keeps the crawl memento and the URL records of the frontier. The next pipeline run continues the same crawl, and it hands back the page that was in progress again. See [Resume an interrupted crawl](../../../../../sdks/web/crawler/docs/recipes/resume-an-interrupted-crawl.md).

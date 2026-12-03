@@ -1,7 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
 
-import { Declaration } from '@zukhruf/sqlite-drift';
 import { transaction } from '@zukhruf/sqlite-transaction';
 
 import {
@@ -14,26 +13,13 @@ import {
 import { openDestination } from './open-destination.ts';
 import { expireHistory } from './sqlite-history.ts';
 import { quote } from './sqlite-identifiers.ts';
-
-const epochs = '"_elt_epoch"';
-const loads = '"_elt_loads"';
-const commits = '"_elt_commits"';
-
-// How the file numbers its commits. The epoch names the numbering: it is
-// made with the tables, so a file made again, or tables another version
-// declared otherwise, start a numbering of their own. min_valid is the oldest
-// position that the history still reads, as SQL Server's MIN_VALID_VERSION,
-// and expired_by says what set it last: the retention, or a clear that forgot
-// the rows of its table.
-const tables = new Declaration(
-  [
-    `CREATE TABLE ${epochs} ("id" INTEGER PRIMARY KEY CHECK ("id" = 1), "epoch" TEXT NOT NULL, "min_valid" INTEGER NOT NULL DEFAULT 0, "expired_by" TEXT CHECK ("expired_by" IN ('retention', 'clear'))) STRICT`,
-    `CREATE TABLE ${loads} ("id" INTEGER PRIMARY KEY AUTOINCREMENT, "connector" TEXT, "dataset" TEXT, "opened_at" TEXT NOT NULL, "closed_at" TEXT, CHECK (("connector" IS NULL) <> ("dataset" IS NULL))) STRICT`,
-    `CREATE TABLE ${commits} ("number" INTEGER PRIMARY KEY AUTOINCREMENT, "load" INTEGER NOT NULL REFERENCES ${loads} ("id"), "committed_at" TEXT NOT NULL) STRICT`,
-    `CREATE INDEX "_elt_commits_load" ON ${commits} ("load", "number")`,
-  ],
-  { rows: 'replace' },
-);
+import {
+  commits,
+  epochs,
+  loads,
+  numberingTables,
+  warehouse,
+} from './sqlite-warehouse.ts';
 
 // What writes a load: a connection's pass, or a refresh of a derived dataset.
 // Each runs one at a time, and a name of one never names the other.
@@ -76,6 +62,8 @@ export class SQLiteLoad implements Disposable {
     const database = openDestination(path);
     const loadedAt = now(retaining.clock);
     try {
+      // The host applied the warehouse declaration; a load only checks it.
+      warehouse.check(database);
       const id = transaction(
         database,
         () => {
@@ -225,15 +213,14 @@ export function expire(
     .run();
 }
 
-// Records a load of owner that opens at openedAt, with the numbering and
-// its epoch if the file has none yet, and gives its id.
+// Records a load of owner that opens at openedAt, with the epoch of the
+// numbering if the file has none yet, and gives its id.
 function begin(
   database: DatabaseSync,
   owner: LoadOwner,
   openedAt: string,
 ): number {
   const [column, name] = owned(owner);
-  tables.apply(database);
   database
     .prepare(
       `INSERT INTO ${epochs} ("id", "epoch") VALUES (1, ?) ON CONFLICT DO NOTHING`,
@@ -260,15 +247,16 @@ export const sqliteFile: NumberedStore = { engine: 'SQLite', noun: 'file' };
 
 // The numbering of the file, as the snapshot of the open read transaction
 // reads it, or null when the file has none. schema names the file where
-// database attached it. sqlite-drift compares the tables of main only, so the
-// numbering of an attached file is read as it is, and tables it lacks give
-// null. SQLite writes one transaction at a time, so each commit that the
+// database attached it. A declaration compares the tables of main only, so
+// the numbering of an attached file is read as it is, and tables it lacks
+// give null. SQLite writes one transaction at a time, so each commit that the
 // snapshot sees is settled.
 export function readNumbering(
   database: DatabaseSync,
   schema = 'main',
 ): Numbering | null {
-  if (schema === 'main' && tables.drift(database) !== 'fits') return null;
+  if (schema === 'main' && numberingTables.drift(database).drift !== 'fits')
+    return null;
   const file = quote(schema);
   let row;
   try {

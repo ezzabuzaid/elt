@@ -27,8 +27,8 @@ import {
   type SQLiteTable,
   asOfSelect,
 } from './index.ts';
-import { withCheckpointTables } from './testing/checkpoint-tables.ts';
 import { storedRows } from './testing/stored-rows.ts';
+import { withWarehouse } from './testing/warehouse.ts';
 
 // A step of a test source's read: a message, or a wait the test ends.
 type Step = SourceMessage | (() => Promise<void>);
@@ -126,7 +126,7 @@ function file(
   table: (destination: SQLiteDestination) => SQLiteTable,
   retention?: Temporal.Duration,
 ) {
-  const destination = withCheckpointTables(
+  const destination = withWarehouse(
     new SQLiteDestination({
       path: join(directory, 'data.sqlite'),
       ...(retention === undefined ? {} : { retention }),
