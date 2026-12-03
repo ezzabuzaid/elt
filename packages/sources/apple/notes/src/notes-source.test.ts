@@ -1016,22 +1016,25 @@ const notesInFront = async () => {
   return (await appInfo(front.trim())).includes('com.apple.Notes');
 };
 
-// The command lines of the child processes that work starts. The
-// child_process channel tells of every process that this one starts, those of
-// the tests that run beside this one too; the async context of each start
-// says whether work made it.
-const processesStartedBy = async (work: () => Promise<unknown>) => {
+// The command lines of the child processes that this process starts while
+// work runs, each marked with whether work started it. The child_process
+// channel tells of every process that this one starts, those of the tests that
+// run beside this one too; the async context of each start says whether work
+// made it.
+const processesStartedDuring = async (work: () => Promise<unknown>) => {
   const owner = new AsyncLocalStorage<true>();
-  const started: ChildProcess[] = [];
+  const started: { process: ChildProcess; ours: boolean }[] = [];
   const onStart = (message: unknown) => {
     if (
-      owner.getStore() &&
       typeof message === 'object' &&
       message !== null &&
       'process' in message &&
       message.process instanceof ChildProcess
     )
-      started.push(message.process);
+      started.push({
+        process: message.process,
+        ours: owner.getStore() === true,
+      });
   };
   subscribe('child_process', onStart);
   try {
@@ -1039,66 +1042,11 @@ const processesStartedBy = async (work: () => Promise<unknown>) => {
   } finally {
     unsubscribe('child_process', onStart);
   }
-  return started.map((child) => child.spawnargs);
+  return started.map(({ process, ours }) => ({
+    args: process.spawnargs,
+    ours,
+  }));
 };
-
-test(
-  'a Notes watch launches a closed Notes, hidden and behind the app in front, when it starts',
-  { timeout: 30_000 },
-  async (t) => {
-    if (process.platform !== 'darwin') {
-      t.skip('Notes runs only on macOS');
-      return;
-    }
-    // Notes is one app for the whole Mac. A Notes that runs belongs to the
-    // user, to another watch or to another test of this file, so the test
-    // never quits it.
-    if (await notesRunning()) {
-      t.skip('Notes runs, and a watch leaves a running Notes as it is');
-      return;
-    }
-    await using scratch = await new TemporaryFiles().directory('elt-notes-');
-    const path = await noteStoreFixture(scratch.path);
-    const source = new AppleNotesSource({ path });
-    const destination = withWarehouse(
-      new SQLiteDestination({
-        path: join(scratch.path, 'out.sqlite'),
-      }),
-    );
-    const controller = new AbortController();
-    // The clock never moves, so only the upkeep's run at the start can launch
-    // Notes, well within its 30-second interval.
-    const watching = new Pipeline({
-      clock: createClock(),
-      history: new SQLiteSyncHistory(),
-      connections: [
-        new Connection({
-          name: 'test',
-          source,
-          destination,
-          steps: [new Copy(source.notes, destination.table('notes'))],
-        }),
-      ],
-    }).watch({ signal: controller.signal });
-    try {
-      const passing = watching.next();
-
-      await waitFor(
-        async () =>
-          assert.match(await appInfo('com.apple.Notes'), /\(hidden\)/),
-        { signal: t.signal, interval: 100 },
-      );
-
-      assert.equal(await notesInFront(), false);
-      controller.abort();
-      await passing;
-    } finally {
-      // Notes stays running, hidden, as a watch leaves it.
-      controller.abort();
-      await watching.return(undefined);
-    }
-  },
-);
 
 test('a Notes upkeep run whose watch stopped launches no Notes', async () => {
   const source = new AppleNotesSource({
@@ -1107,11 +1055,14 @@ test('a Notes upkeep run whose watch stopped launches no Notes', async () => {
   const [upkeep] = source.upkeep();
   assert.ok(upkeep);
 
-  const started = await processesStartedBy(() =>
+  const started = await processesStartedDuring(() =>
     assert.rejects(upkeep.run(AbortSignal.abort()), { name: 'AbortError' }),
   );
 
-  assert.deepEqual(started, []);
+  assert.deepEqual(
+    started.filter(({ ours }) => ours),
+    [],
+  );
 });
 
 test('Notes declares the local Apple store as the coverage of every stream', async () => {
@@ -1129,9 +1080,14 @@ test('Notes declares the local Apple store as the coverage of every stream', asy
     );
 });
 
-test('a Notes watch keeps every stream current while Notes runs and the note store holds still', async (t) => {
-  // The watch launches Notes hidden, and a running Notes keeps its store
-  // live, so the source says nothing earlier than each check.
+// The one test of this file that checks a watch's launch of Notes: the Mac
+// has one Notes, and the tests of a file run at the same time (@zukhruf/nx
+// ADR 0026), so two tests cannot each own whether it runs. A Notes that runs
+// belongs to the user or to another watch, so the test never quits it.
+test('a Notes watch launches a closed Notes hidden and behind the app in front, leaves a running Notes as it is, and keeps every stream current while the note store holds still', async (t) => {
+  // A running Notes keeps its store live, so the source says nothing earlier
+  // than each check.
+  const running = await notesRunning();
   await using dir = await new TemporaryFiles().directory('elt-notes-current-');
   const store = await noteStoreFixture(dir.path);
   const source = new AppleNotesSource({ path: store });
@@ -1158,47 +1114,74 @@ test('a Notes watch keeps every stream current while Notes runs and the note sto
     // A check that never comes ends the watch, so the assertion fails.
     signal: AbortSignal.any([controller.signal, t.signal]),
   });
-  try {
-    await watching.next();
-    using out = open(data, { readOnly: true });
-    const status = out.prepare(
-      'SELECT stream, status, last_successful_sync_at, current_as_of FROM stream_status',
-    );
-    const [pass] = out
-      .prepare('SELECT started_at, completed_at FROM sync_attempts')
-      .all();
-    // A pass that a check starts would come here.
-    const after = watching.next();
-    // Nothing changes, so only the watch's next check can move current_as_of.
-    await waitFor(
-      async () => {
-        await clock.tickAsync(1000);
-        const rows = status.all();
-        assert.ok(
-          !rows.some(
-            ({ current_as_of }) =>
-              String(current_as_of) <= String(pass?.started_at),
-          ),
-          `not current: ${JSON.stringify(rows)}`,
-        );
-      },
-      { signal: t.signal, interval: 10 },
-    );
+  const started = await processesStartedDuring(async () => {
+    try {
+      await watching.next();
+      using out = open(data, { readOnly: true });
+      const status = out.prepare(
+        'SELECT stream, status, last_successful_sync_at, current_as_of FROM stream_status',
+      );
+      const [pass] = out
+        .prepare('SELECT started_at, completed_at FROM sync_attempts')
+        .all();
+      // A pass that a check starts would come here.
+      const after = watching.next();
+      // Nothing changes, so only the watch's next check can move current_as_of.
+      await waitFor(
+        async () => {
+          await clock.tickAsync(1000);
+          const rows = status.all();
+          assert.ok(
+            !rows.some(
+              ({ current_as_of }) =>
+                String(current_as_of) <= String(pass?.started_at),
+            ),
+            `not current: ${JSON.stringify(rows)}`,
+          );
+        },
+        { signal: t.signal, interval: 10 },
+      );
 
-    assert.equal(
-      out.prepare('SELECT count(*) AS n FROM sync_attempts').get()?.n,
-      1,
-    );
-    for (const row of status.all()) {
-      assert.equal(row.status, 'succeeded', String(row.stream));
-      assert.equal(row.last_successful_sync_at, pass?.completed_at);
+      assert.equal(
+        out.prepare('SELECT count(*) AS n FROM sync_attempts').get()?.n,
+        1,
+      );
+      for (const row of status.all()) {
+        assert.equal(row.status, 'succeeded', String(row.stream));
+        assert.equal(row.last_successful_sync_at, pass?.completed_at);
+      }
+      if (!running) {
+        await waitFor(
+          async () =>
+            assert.match(await appInfo('com.apple.Notes'), /\(hidden\)/),
+          { signal: t.signal, interval: 100 },
+        );
+        assert.equal(await notesInFront(), false);
+      }
+      controller.abort();
+      assert.deepEqual(await after, { done: true, value: undefined });
+    } finally {
+      controller.abort();
+      await watching.return(undefined);
     }
-    controller.abort();
-    assert.deepEqual(await after, { done: true, value: undefined });
-  } finally {
-    controller.abort();
-    await watching.return(undefined);
-  }
+  });
+
+  const opens = started.filter(
+    ({ args: [command] }) => command === '/usr/bin/open',
+  );
+  for (const { args } of opens)
+    assert.deepEqual(args, [
+      '/usr/bin/open',
+      '-g',
+      '-j',
+      '-b',
+      'com.apple.Notes',
+    ]);
+  const ours = opens.filter(({ ours }) => ours);
+  if (running) assert.deepEqual(ours, []);
+  // Another watch of this file can launch Notes first; this watch then finds
+  // Notes running and leaves it.
+  else assert.ok(opens.length > 0 && ours.length <= 1, JSON.stringify(opens));
 });
 
 test('a Notes pass over a large store holds one note at a time, so it loads in a small heap', async () => {
