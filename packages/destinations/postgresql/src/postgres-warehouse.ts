@@ -122,5 +122,5 @@ export const warehouse = new PostgresDeclaration(
     `CREATE SCHEMA ${marts}`,
     ...warehouseViews,
   ],
-  { ledgerSchema: schema },
+  { name: '@eltjs/elt-postgresql/warehouse', ledgerSchema: schema },
 );

@@ -108,5 +108,5 @@ export const warehouse = new SqlServerDeclaration(
     `CREATE SCHEMA ${quote(marts)}`,
     ...SqlServerCheckpointStore.declaration(schema).statements,
   ],
-  { ledgerSchema: schema },
+  { name: '@eltjs/elt-sqlserver/warehouse', ledgerSchema: schema },
 );
