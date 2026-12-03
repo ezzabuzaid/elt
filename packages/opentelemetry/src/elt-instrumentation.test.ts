@@ -46,6 +46,7 @@ import {
   ListingReader,
   crawlChannels,
 } from '@eltjs/sdk-web-crawler';
+import { InstantClock } from '@eltjs/sdk-web-crawler/test';
 import { ArticleExtractor } from '@eltjs/source-web-pages/article-extractor';
 import {
   PageExtracted,
@@ -670,7 +671,10 @@ test('a pass holds its crawl, which holds each request, timed by its HTTP exchan
   ).serve(new TcpEndpoint());
   await using data = await new Sqlite().database();
   const pipeline = new Pipeline({
-    clock: globalThis,
+    // The origin's delay passes in the clock's time, which a loaded machine
+    // cannot stretch: a stalled event loop fires a real timer late, and the
+    // crawl measures that lateness as part of the wait.
+    clock: new InstantClock(Date),
     history: new SQLiteSyncHistory(),
     connections: [
       await connection(
@@ -742,8 +746,7 @@ test('a pass holds its crawl, which holds each request, timed by its HTTP exchan
   );
   // The origin's delay between the feed and the article, the crawler's
   // default of a second, in seconds.
-  const waited = Number(report.attributes['elt.crawl.waited']);
-  assert.ok(waited > 0.5 && waited < 1.5, `waited ${waited} s`);
+  assert.equal(report.attributes['elt.crawl.waited'], 1);
   // The span is the exchange: it began before the site got the request, and
   // lasted at least the site's 200 ms.
   const milliseconds = ([seconds, nanos]: readonly [number, number]) =>
