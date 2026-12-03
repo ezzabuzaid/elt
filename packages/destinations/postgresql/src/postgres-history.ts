@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 
 import { quote } from './identifier.ts';
 import type { EncodedValue } from './postgres-column.ts';
-import { storedColumns } from './postgres-fit.ts';
+import { type StoredColumn, storedColumns } from './postgres-fit.ts';
 import { expireBefore, minValid } from './postgres-numbering.ts';
 import { inWarehouse } from './postgres-schemas.ts';
 import { type Queries, fixedText } from './postgres-session.ts';
@@ -28,36 +28,43 @@ export class TargetHistory {
   // Made with the target, with the target's columns, none NOT NULL: a
   // column that the target drops is NULL in each row kept after. A history
   // that exists follows the target; change gives the number of the commit
-  // that changes the target's shape.
+  // that changes the target's shape. Gives the history as it then follows
+  // the target.
   async create(
     sql: Queries,
     target: string,
     change: () => Promise<number>,
-  ): Promise<void> {
+  ): Promise<FollowedHistory> {
     const columns = await storedColumns(sql, target);
     await sql.unsafe(
       `CREATE TABLE IF NOT EXISTS ${this.qualifiedName} (${[...columns.map(({ name, type }) => `${quote(name)} ${type}`), '"replaced_in" INTEGER NOT NULL'].join(', ')}); CREATE INDEX IF NOT EXISTS ${quote(`${this.name}_replaced`)} ON ${this.qualifiedName} ("replaced_in")`,
     );
-    await this.#follow(sql, target, change);
+    await this.#follow(
+      sql,
+      columns,
+      await storedColumns(sql, this.qualifiedName),
+      change,
+    );
+    // The history now has each of the target's columns with its type, so a
+    // follow in the same transaction would change nothing and expire
+    // nothing: a keep after it copies.
+    return new FollowedHistory(this.qualifiedName, target, columns, false);
   }
 
-  // Takes each column of the target that it does not have, and the type of
-  // each target column whose type it does not have. A widening casts the
-  // kept values, so each position still reads. Any other change of type
-  // acts as a rewrite in the commit of the change: each position before it
-  // expires, and the rows that only those positions read go before the cast,
-  // so no kept value blocks it. Only a change takes a lock, so a commit that
-  // changes no shape waits for no reader. Gives the target's columns, and
-  // whether the change expired the positions before it.
+  // Takes each of the target's columns that the history does not have, and
+  // the type of each target column whose type it does not have. A widening
+  // casts the kept values, so each position still reads. Any other change of
+  // type acts as a rewrite in the commit of the change: each position before
+  // it expires, and the rows that only those positions read go before the
+  // cast, so no kept value blocks it. Only a change takes a lock, so a commit
+  // that changes no shape waits for no reader. Gives whether the change
+  // expired the positions before it.
   async #follow(
     sql: Queries,
-    target: string,
+    columns: readonly StoredColumn[],
+    history: readonly StoredColumn[],
     change: () => Promise<number>,
-  ): Promise<{ columns: string[]; rewritten: boolean }> {
-    const [columns, history] = await Promise.all([
-      storedColumns(sql, target),
-      storedColumns(sql, this.qualifiedName),
-    ]);
+  ): Promise<boolean> {
     const kept = new Map(history.map(({ name, type }) => [name, type]));
     const rewritten = columns.some(({ name, type }) => {
       const had = kept.get(name);
@@ -83,7 +90,26 @@ export class TargetHistory {
           `ALTER TABLE ${this.qualifiedName} ALTER COLUMN ${column} TYPE ${type} USING ${column}::${type}`,
         );
     }
-    return { columns: columns.map(({ name }) => name), rewritten };
+    return rewritten;
+  }
+
+  // The history after it follows the target's shape, in commit replacedIn.
+  async #following(
+    sql: Queries,
+    replacedIn: number,
+    target: string,
+  ): Promise<FollowedHistory> {
+    const [columns, history] = await Promise.all([
+      storedColumns(sql, target),
+      storedColumns(sql, this.qualifiedName),
+    ]);
+    const rewritten = await this.#follow(
+      sql,
+      columns,
+      history,
+      async () => replacedIn,
+    );
+    return new FollowedHistory(this.qualifiedName, target, columns, rewritten);
   }
 
   // Deletes the rows that only a reading before min_valid reads, which the
@@ -101,9 +127,9 @@ export class TargetHistory {
   }
 
   // Copies the rows of the target that rows selects into the history, as
-  // replaced in commit replacedIn. rows is the FROM clause of a SELECT in
-  // which "_elt_old" names the target. A commit that expired the positions
-  // before it keeps no row, as only those positions would read it.
+  // replaced in commit replacedIn, once the history follows the target's
+  // shape. rows is the FROM clause of a SELECT in which "_elt_old" names the
+  // target.
   async keep(
     sql: Queries,
     replacedIn: number,
@@ -111,15 +137,59 @@ export class TargetHistory {
     rows: string,
     params: readonly string[] = [],
   ): Promise<void> {
-    const { columns, rewritten } = await this.#follow(
-      sql,
-      target,
-      async () => replacedIn,
-    );
-    if (rewritten) return;
-    const quoted = columns.map(quote);
+    const followed = await this.#following(sql, replacedIn, target);
+    await followed.keep(sql, replacedIn, rows, params);
+  }
+
+  // Deletes the rows of the target that where selects, in commit replacedIn,
+  // and keeps them first, once the history follows the target's shape.
+  async remove(
+    sql: Queries,
+    replacedIn: number,
+    target: string,
+    where: string,
+    params: readonly string[] = [],
+  ): Promise<void> {
+    const followed = await this.#following(sql, replacedIn, target);
+    await followed.remove(sql, replacedIn, where, params);
+  }
+}
+
+// A history in a transaction in which it follows its target: it has each
+// column of the target, with the target's type, until the target's shape
+// changes, so it keeps rows of the target with no read of either.
+export class FollowedHistory {
+  readonly #history: string;
+  readonly #target: string;
+  readonly #columns: readonly string[];
+  // The commit that it followed in expired each position before it, so it
+  // keeps no row, as only those positions would read it.
+  readonly #rewritten: boolean;
+
+  constructor(
+    history: string,
+    target: string,
+    columns: readonly StoredColumn[],
+    rewritten: boolean,
+  ) {
+    this.#history = history;
+    this.#target = target;
+    this.#columns = columns.map(({ name }) => quote(name));
+    this.#rewritten = rewritten;
+  }
+
+  // Copies the rows of the target that rows selects, as replaced in commit
+  // replacedIn. rows is the FROM clause of a SELECT in which "_elt_old"
+  // names the target.
+  async keep(
+    sql: Queries,
+    replacedIn: number,
+    rows: string,
+    params: readonly string[] = [],
+  ): Promise<void> {
+    if (this.#rewritten) return;
     await sql.unsafe(
-      `INSERT INTO ${this.qualifiedName} (${quoted.join(', ')}, "replaced_in") SELECT ${quoted.map((column) => `"_elt_old".${column}`).join(', ')}, ${Math.trunc(replacedIn)} ${rows}`,
+      `INSERT INTO ${this.#history} (${this.#columns.join(', ')}, "replaced_in") SELECT ${this.#columns.map((column) => `"_elt_old".${column}`).join(', ')}, ${Math.trunc(replacedIn)} ${rows}`,
       [...params],
     );
   }
@@ -130,18 +200,16 @@ export class TargetHistory {
   async remove(
     sql: Queries,
     replacedIn: number,
-    target: string,
     where: string,
     params: readonly string[] = [],
   ): Promise<void> {
     await this.keep(
       sql,
       replacedIn,
-      target,
-      `FROM ${target} AS "_elt_old"${where}`,
+      `FROM ${this.#target} AS "_elt_old"${where}`,
       params,
     );
-    await sql.unsafe(`DELETE FROM ${target} AS "_elt_old"${where}`, [
+    await sql.unsafe(`DELETE FROM ${this.#target} AS "_elt_old"${where}`, [
       ...params,
     ]);
   }

@@ -127,26 +127,42 @@ export async function commitNumber(
   committedAt: Date,
   retention: Temporal.Duration,
 ): Promise<number> {
-  await sql`SELECT pg_advisory_lock_shared(${sql.unsafe(gate)})`;
-  const [taken] = await sql<{ number: number }[]>`
-    SELECT "number", pg_advisory_xact_lock(${sql.unsafe(numberLock)}, "number")
-    FROM (SELECT nextval(${numbers})::integer AS "number") AS "next"`;
-  await sql`SELECT pg_advisory_unlock_shared(${sql.unsafe(gate)})`;
+  // The four statements go out together and run in order in the commit's
+  // transaction, which fails with the first of them that fails.
+  const [, [taken], , [open]] = await Promise.all([
+    sql`SELECT pg_advisory_lock_shared(${sql.unsafe(gate)})`,
+    sql<{ number: number }[]>`
+      SELECT "number", pg_advisory_xact_lock(${sql.unsafe(numberLock)}, "number")
+      FROM (SELECT nextval(${numbers})::integer AS "number") AS "next"`,
+    sql`SELECT pg_advisory_unlock_shared(${sql.unsafe(gate)})`,
+    sql`
+      SELECT 1 FROM ${sql.unsafe(loads)}
+      WHERE "id" = ${load} AND "closed_at" IS NULL FOR SHARE`,
+  ]);
   if (taken === undefined) throw new Error('No commit number was taken');
-  const [open] = await sql`
-    SELECT 1 FROM ${sql.unsafe(loads)}
-    WHERE "id" = ${load} AND "closed_at" IS NULL FOR SHARE`;
   if (open === undefined)
     throw new Error(
       'connector' in owner
         ? `A later load of connection ${owner.connector} closed this load, so it cannot commit; a connection runs one pass at a time`
         : `A later refresh of dataset ${owner.dataset} closed this one, so it cannot commit; a dataset refreshes one at a time`,
     );
-  await sql`
-    INSERT INTO ${sql.unsafe(commits)} ("number", "load", "committed_at")
-    VALUES (${taken.number}, ${load}, ${committedAt})`;
-  await retain(sql, committedAt, retention);
+  const [, [epoch]] = await Promise.all([
+    sql`
+      INSERT INTO ${sql.unsafe(commits)} ("number", "load", "committed_at")
+      VALUES (${taken.number}, ${load}, ${committedAt})`,
+    retained(sql, committedAt, retention),
+  ]);
+  await retain(sql, epoch);
   return taken.number;
+}
+
+// The newest commit older than the retention window at at, and min_valid,
+// which retain decides from.
+function retained(sql: Queries, at: Date, retention: Temporal.Duration) {
+  const cutoff = new Date(at.getTime() - retention.total('milliseconds'));
+  return sql<{ older: number; min_valid: number }[]>`
+    SELECT (SELECT coalesce(max("number"), 0) FROM ${sql.unsafe(commits)} WHERE "committed_at" < ${cutoff}) AS "older", "min_valid"
+    FROM ${sql.unsafe(epochs)}`;
 }
 
 // Applies the retention inside a commit's transaction, as Delta Lake expires
@@ -168,13 +184,8 @@ export async function commitNumber(
 // that read an older min_valid before that finds it moved and deletes nothing.
 async function retain(
   sql: Queries,
-  at: Date,
-  retention: Temporal.Duration,
+  row: { older: number; min_valid: number } | undefined,
 ): Promise<void> {
-  const cutoff = new Date(at.getTime() - retention.total('milliseconds'));
-  const [row] = await sql<{ older: number; min_valid: number }[]>`
-    SELECT (SELECT coalesce(max("number"), 0) FROM ${sql.unsafe(commits)} WHERE "committed_at" < ${cutoff}) AS "older", "min_valid"
-    FROM ${sql.unsafe(epochs)}`;
   if (row === undefined || row.older <= row.min_valid) return;
   const numbered = await numberingIn(sql, row.older);
   const expired = numbered?.ends.at(-1);

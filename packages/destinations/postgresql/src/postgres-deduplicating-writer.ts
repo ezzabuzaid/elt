@@ -61,10 +61,14 @@ export class PostgresDeduplicatingWriter extends PostgresWriter {
     replacing: boolean,
   ): Promise<void> {
     await transaction.unsafe(this.createTableSQL);
+    await this.dropOtherIndexes(transaction);
     // A replacing load keeps only the rows its records match: its index is
     // built once the rows that leave are gone, since they may repeat a key.
-    if (replacing) await this.dropOtherIndexes(transaction);
-    else await this.index(transaction);
+    if (!replacing) await this.index(transaction);
+  }
+
+  protected override async replaced(transaction: Transaction): Promise<void> {
+    await this.index(transaction);
   }
 
   protected override async inspect(sql: Transaction): Promise<void> {
@@ -86,7 +90,6 @@ export class PostgresDeduplicatingWriter extends PostgresWriter {
   }
 
   private async index(transaction: Transaction): Promise<void> {
-    await this.dropOtherIndexes(transaction);
     await transaction.unsafe(
       `CREATE UNIQUE INDEX IF NOT EXISTS ${quote(this.dedupIndex)} ON ${this.qualifiedName} (${this.keys.map((column) => column.quotedName).join(', ')})`,
     );

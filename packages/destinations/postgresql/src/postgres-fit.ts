@@ -4,13 +4,19 @@ import type { Transaction } from './postgres-load.ts';
 import { fixedText } from './postgres-session.ts';
 import type { PostgresTable } from './postgres-table.ts';
 
-// The columns a relation stores, with each one's type as Postgres spells it
-// and whether it is NOT NULL.
+// A column a relation stores, with its type as Postgres spells it and
+// whether it is NOT NULL.
+export type StoredColumn = {
+  readonly name: string;
+  readonly type: string;
+  readonly required: boolean;
+};
+
 export function storedColumns(
   sql: Pick<Transaction, 'unsafe'>,
   relation: string,
 ) {
-  return sql.unsafe<{ name: string; type: string; required: boolean }[]>(
+  return sql.unsafe<StoredColumn[]>(
     'SELECT attname AS name, format_type(atttypid, atttypmod) AS type, attnotnull AS required FROM pg_attribute WHERE attrelid = to_regclass($1) AND attnum > 0 AND NOT attisdropped',
     [relation],
     fixedText,

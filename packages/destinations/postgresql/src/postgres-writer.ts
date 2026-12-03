@@ -28,7 +28,12 @@ import type { EncodedValue, PostgresColumn } from './postgres-column.ts';
 import { TargetComments } from './postgres-comments.ts';
 import { rebindDependents } from './postgres-dependents.ts';
 import { storedColumns, storedFit } from './postgres-fit.ts';
-import { TargetHistory, rowHash, version } from './postgres-history.ts';
+import {
+  type FollowedHistory,
+  TargetHistory,
+  rowHash,
+  version,
+} from './postgres-history.ts';
 import type { PostgresLoad, Transaction } from './postgres-load.ts';
 import { commitOnce, expireBefore } from './postgres-numbering.ts';
 import { TargetReaderView } from './postgres-reader-view.ts';
@@ -139,6 +144,10 @@ export abstract class PostgresWriter extends Writer {
   protected async build(_sql: Transaction, _into: string): Promise<void> {}
   protected async adopt(_sql: Transaction): Promise<void> {}
 
+  // What the target needs once a commit that replaces it removed the rows
+  // that leave, before the records that enter: initialize made the rest.
+  protected async replaced(_sql: Transaction): Promise<void> {}
+
   // What a commit writes into each row: its values, when its load began,
   // its number, and the hash of its values.
   protected get written(): string[] {
@@ -208,21 +217,22 @@ export abstract class PostgresWriter extends Writer {
   // matches, and the row goes; a row with a match stays as it is, with its
   // commit and its loaded_at; and each record that no row matches enters
   // with this commit. What stays matches records, so it fits the index of
-  // the mode, which the records that enter then fit too.
+  // the mode, which the records that enter then fit too. history is the
+  // target's, as the commit's claim made it follow the target.
   async #replace(
     sql: Transaction,
     stage: string,
     written: Written,
+    history: FollowedHistory,
   ): Promise<void> {
     const target = { table: this.qualifiedName, id: 'ctid' };
     const staged = { table: stage, id: seq, rows: this.kept(stage) };
-    await this.#history.remove(
+    await history.remove(
       sql,
       written.committedIn,
-      this.qualifiedName,
       ` WHERE "_elt_old".ctid IN (${this.#unmatched(target, staged)})`,
     );
-    await this.initialize(sql, false);
+    await this.replaced(sql);
     await sql.unsafe(
       `INSERT INTO ${this.qualifiedName} (${this.written.join(', ')}) SELECT ${this.staged} FROM ${stage} WHERE ${seq} IN (${this.#unmatched(staged, target)}) ORDER BY ${seq}`,
       [written.loadedAt, written.committedIn],
@@ -281,27 +291,30 @@ export abstract class PostgresWriter extends Writer {
 
   // The target as its first commit, numbered committedIn, makes it: its
   // owner, the table, its history and its comments, and the reader view.
+  // Gives the history as it then follows the target.
   async #create(
     sql: Transaction,
     writer: string,
     replacing: boolean,
     committedIn: number,
-  ): Promise<void> {
+  ): Promise<FollowedHistory> {
     await this.#own(sql, writer);
     await this.initialize(sql, replacing);
-    await this.#describe(sql, async () => committedIn);
+    return this.#describe(sql, async () => committedIn);
   }
 
   // The history in the target's shape, the comments of the table, and its
   // reader view, which reads each column of the target from its history too.
   // change gives the number of the commit that changes the target's shape.
+  // Gives the history as it then follows the target.
   async #describe(
     sql: Transaction,
     change: () => Promise<number>,
-  ): Promise<void> {
-    await this.#history.create(sql, this.qualifiedName, change);
+  ): Promise<FollowedHistory> {
+    const history = await this.#history.create(sql, this.qualifiedName, change);
     await this.#comments.write(sql, 'TABLE', warehouse, this.table.raw);
     await this.#view.describe(sql);
+    return history;
   }
 
   // The field's values in each of the tables and in the history: while a
@@ -774,13 +787,10 @@ export abstract class PostgresWriter extends Writer {
       await sql.unsafe(
         `DROP TABLE IF EXISTS pg_temp.${stage}; ${staging(stage)}; DROP TABLE IF EXISTS pg_temp.${reloadStage}; ${staging(reloadStage)}`,
       );
-      const target = await storedFit(
-        sql,
-        this.table,
-        this.qualifiedName,
-        stage,
-      );
-      const hidden = await storedFit(sql, this.table, this.#hidden, stage);
+      const [target, hidden] = await Promise.all([
+        storedFit(sql, this.table, this.qualifiedName, stage),
+        storedFit(sql, this.table, this.#hidden, stage),
+      ]);
       let decided = reloadMode({
         reloading,
         destinationSyncMode: this.configuration.destinationSyncMode,
@@ -837,20 +847,24 @@ export abstract class PostgresWriter extends Writer {
     // The first commit claims the target: it owns the hidden target of a
     // reload, or creates or adopts the table; the load checked the warehouse
     // declaration, with _warehouse, marts and the numbering. Later commits
-    // find it claimed. claim gives whether the commit replaces the rows of
-    // the target with the stage's.
+    // find it claimed.
     const unclaimed: Claim = {
       claim: async (sql, committedIn) => {
         if (open()) {
           await this.#own(sql, writer);
-          return false;
+          return null;
         }
-        await this.#create(sql, writer, this.replaces, committedIn);
-        return this.replaces;
+        const history = await this.#create(
+          sql,
+          writer,
+          this.replaces,
+          committedIn,
+        );
+        return this.replaces ? history : null;
       },
     };
     const claimed: Claim = {
-      claim: async () => false,
+      claim: async () => null,
     };
     let claiming = unclaimed;
     return {
@@ -916,7 +930,7 @@ export abstract class PostgresWriter extends Writer {
             await this.build(sql, this.#hidden);
           }
           if (open()) await this.#reload(sql, reloads);
-          const replacing = await claiming.claim(sql, committedIn);
+          const replaced = await claiming.claim(sql, committedIn);
           // The rows of a hidden target were never shown, so only the target
           // keeps the rows a commit replaces.
           const history = open() ? null : this.#history;
@@ -927,7 +941,8 @@ export abstract class PostgresWriter extends Writer {
             else await history.remove(sql, committedIn, into(), rows, values);
           }
           const written = { loadedAt: load.loadedAt, committedIn };
-          if (replacing) await this.#replace(sql, stage, written);
+          if (replaced !== null)
+            await this.#replace(sql, stage, written, replaced);
           else if (open() && reloads instanceof SomePartitions) {
             // The rows of the reloaded partitions go to the hidden target,
             // the others to the target. A DELETE whose key does not name
@@ -1023,9 +1038,13 @@ export abstract class PostgresWriter extends Writer {
 // Whether a stage's commit claims its target: the first does, the later ones
 // find it claimed.
 type Claim = {
-  // Runs in the commit's transaction, and gives whether the commit replaces
-  // the target's rows.
-  readonly claim: (sql: Transaction, committedIn: number) => Promise<boolean>;
+  // Runs in the commit's transaction. When the commit replaces the target's
+  // rows with the stage's, it gives the target's history as the claim made
+  // it follow the target; null when the commit does not replace them.
+  readonly claim: (
+    sql: Transaction,
+    committedIn: number,
+  ) => Promise<FollowedHistory | null>;
 };
 
 // What each row a commit writes keeps: when its load began, and the number of
