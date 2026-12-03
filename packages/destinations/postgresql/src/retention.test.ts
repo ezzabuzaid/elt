@@ -31,21 +31,6 @@ const databases = warehouseDatabases(
   new Postgres({ environment: process.env }),
 );
 
-// The wall time of every pass, which the tests move, as elt's own tests do
-// (ADR 0019). The timers run for real, so a pass runs as it does, but the
-// time of each commit, which the retention compares with its window, is the
-// test's own: a slow machine cannot make a commit older than the test says.
-let now = Date.now();
-const clock = {
-  Date: { now: () => now },
-  performance,
-  setTimeout,
-  clearTimeout,
-};
-const elapse = (duration: Temporal.DurationLike) => {
-  now += Temporal.Duration.from(duration).total('milliseconds');
-};
-
 // The upstream of a test source, which the test fills before it reads.
 class Filled extends Gauge<number> {
   protected async read(): Promise<number> {
@@ -122,14 +107,29 @@ const checkpoint = (stream: string, read: number) => ({
   state: { read },
 });
 
-// A destination of the database, with the retention a test sets, and a pass
-// of one copy that keeps the newest version of each note, or of the copy a
-// test gives.
+// A destination of the database, with the retention a test sets, a pass of
+// one copy that keeps the newest version of each note, or of the copy a test
+// gives, and the wall time of every pass, which the test moves, as elt's own
+// tests do (ADR 0019). The timers run for real, so a pass runs as it does, but
+// the time of each commit, which the retention compares with its window, is
+// the test's own: a slow machine cannot make a commit older than the test
+// says. Each test owns its wall time, because the tests of a file run at the
+// same time: one test's 29 days would otherwise age every other test's commits.
 function warehouse(
   url: string,
   retention?: Temporal.Duration,
   stream: Stream = notes(),
 ) {
+  let now = Date.now();
+  const clock = {
+    Date: { now: () => now },
+    performance,
+    setTimeout,
+    clearTimeout,
+  };
+  const elapse = (duration: Temporal.DurationLike) => {
+    now += Temporal.Duration.from(duration).total('milliseconds');
+  };
   const destination = new PostgresDestination({
     url,
     ...(retention === undefined ? {} : { retention }),
@@ -159,7 +159,7 @@ function warehouse(
         }),
       ],
     });
-  return { destination, pass };
+  return { destination, pass, clock, elapse };
 }
 
 // A client of the test's own, ended with the test.
@@ -226,7 +226,7 @@ test('a commit after the window deletes the history that only positions older th
   await using database = await databases.database();
   await using clients = new AsyncDisposableStack();
   const sql = client(database.connectionString, clients);
-  const { destination, pass } = warehouse(
+  const { destination, pass, elapse } = warehouse(
     database.connectionString,
     Temporal.Duration.from({ seconds: 1 }),
   );
@@ -251,7 +251,7 @@ test('the retention deletes the commits before the oldest position it keeps and 
   await using database = await databases.database();
   await using clients = new AsyncDisposableStack();
   const sql = client(database.connectionString, clients);
-  const { destination, pass } = warehouse(
+  const { destination, pass, elapse } = warehouse(
     database.connectionString,
     Temporal.Duration.from({ seconds: 1 }),
   );
@@ -286,7 +286,7 @@ test('the retention keeps an open load that has no commit yet, and that load com
   await using clients = new AsyncDisposableStack();
   const sql = client(database.connectionString, clients);
   const url = database.connectionString;
-  const { destination, pass } = warehouse(
+  const { destination, pass, clock, elapse } = warehouse(
     url,
     Temporal.Duration.from({ seconds: 1 }),
   );
@@ -352,7 +352,7 @@ test('the retention keeps an open load that has no commit yet, and that load com
 
 test('a reading of a position older than the window, and the positions after it, are expired with a reason that names the retention', async () => {
   await using database = await databases.database();
-  const { destination, pass } = warehouse(
+  const { destination, pass, elapse } = warehouse(
     database.connectionString,
     Temporal.Duration.from({ seconds: 1 }),
   );
@@ -373,7 +373,7 @@ test('a reading of a position older than the window, and the positions after it,
 
 test('the commit that first outwaits the window keeps readable each position inside it, and the newest position older than it', async () => {
   await using database = await databases.database();
-  const { destination, pass } = warehouse(
+  const { destination, pass, elapse } = warehouse(
     database.connectionString,
     Temporal.Duration.from({ seconds: 4 }),
   );
@@ -404,7 +404,7 @@ test('the commit that first outwaits the window keeps readable each position ins
 
 test('with no window set, the window is 30 days: a position stays readable for 30 days and is expired after', async () => {
   await using database = await databases.database();
-  const { destination, pass } = warehouse(database.connectionString);
+  const { destination, pass, elapse } = warehouse(database.connectionString);
   await pass({ notes: [note('n1', 1, 'first'), checkpoint('notes', 1)] }).run();
   const first = await newest(destination);
   await pass({
@@ -426,7 +426,7 @@ test('with no window set, the window is 30 days: a position stays readable for 3
 
 test('a pass that stays open longer than the window leaves the position before it readable exactly', async () => {
   await using database = await databases.database();
-  const { destination, pass } = warehouse(
+  const { destination, pass, elapse } = warehouse(
     database.connectionString,
     Temporal.Duration.from({ seconds: 1 }),
   );
