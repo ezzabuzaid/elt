@@ -5,7 +5,6 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { setImmediate, setTimeout } from 'node:timers/promises';
 
-import { ClientRequestInterceptor } from '@mswjs/interceptors/ClientRequest';
 import { type TimerId, createClock } from '@sinonjs/fake-timers';
 import { TemporaryFiles } from '@zukhruf/fs';
 import { TcpEndpoint } from '@zukhruf/net';
@@ -610,22 +609,29 @@ test('a page whose read fails with EADDRNOTAVAIL, as when the Mac sleeps, is tri
     } else response.writeHead(404).end();
   }).serve(new TcpEndpoint());
   // Only the kernel raises EADDRNOTAVAIL, when the Mac's address goes away
-  // during sleep, so an interceptor at Node's HTTP transport raises it for the
-  // first article request. Every other request reaches the site; the
-  // interceptor sees the requests of the tests beside this one too.
-  const interceptor = new ClientRequestInterceptor();
+  // during sleep, so the first article request fails with it as Node starts
+  // it. Every request of the process is published here, also those of the
+  // tests beside this one, so only the request for this site's article fails.
   let dropped = false;
-  interceptor.on('request', ({ request, controller }) => {
-    if (dropped || request.url !== `${upstream.origin}/article`) return;
+  const drop = (message: unknown) => {
+    if (!(
+      message instanceof Object &&
+      'request' in message &&
+      message.request instanceof ClientRequest &&
+      message.request.getHeader('host') === new URL(upstream.origin).host &&
+      message.request.path === '/article'
+    ))
+      return;
+    unsubscribe('http.client.request.start', drop);
     dropped = true;
-    controller.errorWith(
+    message.request.destroy(
       Object.assign(new Error('read EADDRNOTAVAIL'), {
         code: 'EADDRNOTAVAIL',
         syscall: 'read',
       }),
     );
-  });
-  interceptor.apply();
+  };
+  subscribe('http.client.request.start', drop);
   try {
     await using database = await new Sqlite().database();
     const ingestion = await pipeline(
@@ -647,7 +653,7 @@ test('a page whose read fails with EADDRNOTAVAIL, as when the Mac sleeps, is tri
     );
     assert(dropped);
   } finally {
-    interceptor.dispose();
+    unsubscribe('http.client.request.start', drop);
   }
 });
 

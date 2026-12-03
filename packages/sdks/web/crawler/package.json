@@ -30,7 +30,6 @@
     "zod": "4.6.5"
   },
   "devDependencies": {
-    "@mswjs/interceptors": "^0.45.9",
     "@sinonjs/fake-timers": "15.4.0",
     "@types/html-encoding-sniffer": "3.0.2",
     "@types/http-cache-semantics": "4.2.0",
