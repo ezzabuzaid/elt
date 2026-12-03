@@ -53,7 +53,7 @@
     "@types/mssql": "^12.3.0",
     "@zukhruf/chaos": "^0.8.335",
     "@zukhruf/net": "^0.8.335",
-    "@zukhruf/parameterized-test": "^0.8.335",
+    "@zukhruf/parameterized-test": "^0.8.336",
     "@zukhruf/testing": "^0.8.335",
     "mssql": "^12.7.4",
     "postgres": "^3.4.9"

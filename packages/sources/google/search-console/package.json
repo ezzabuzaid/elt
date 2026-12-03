@@ -20,7 +20,7 @@
   },
   "devDependencies": {
     "@eltjs/elt-postgresql": "*",
-    "@zukhruf/parameterized-test": "^0.8.335",
+    "@zukhruf/parameterized-test": "^0.8.336",
     "@zukhruf/testing": "^0.8.335",
     "msw": "^3.0.3",
     "postgres": "^3.4.9"
