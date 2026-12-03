@@ -254,11 +254,15 @@ test('a member that the store refuses fails only the vectorizer: the run rejects
   await tasks.pipeline.run();
   {
     // The store refuses to remove the keywords of c, after the refresh
-    // already wrote the new text of a.
+    // already wrote the new text of a: a table that the vectorizer does not
+    // declare refers to them. A trigger on docs_keywords would not refuse,
+    // since the refresh's apply drops each trigger on its table that the
+    // declaration does not name (@zukhruf/schema-drift ADR 0002).
     using database = open(tasks.path);
     database.exec(
-      `CREATE TRIGGER "boom" BEFORE DELETE ON "docs_keywords" WHEN old."text" LIKE '%boom%' BEGIN SELECT RAISE(ABORT, 'the store refuses to remove boom'); END`,
+      `CREATE TABLE "pins" ("keyword" TEXT NOT NULL REFERENCES "docs_keywords" ("id")) STRICT`,
     );
+    database.exec(`INSERT INTO "pins" ("keyword") VALUES ('c:0')`);
   }
   const refreshedAt = () =>
     rowsOf(
@@ -313,7 +317,7 @@ test('a member that the store refuses fails only the vectorizer: the run rejects
 
   {
     using database = open(tasks.path);
-    database.exec('DROP TRIGGER "boom"');
+    database.exec('DROP TABLE "pins"');
   }
   await tasks.pipeline.run();
   using search = retrieval(tasks.path, tasks.vectorizer, model);
