@@ -29,6 +29,19 @@ import {
 } from './index.ts';
 import { InstantClock } from './instant-clock.ts';
 
+// The real timers and a wall time of the test's own, which the test moves.
+// The tests of one file run at the same time, so none mocks the global Date.
+function wallClock(time = 0) {
+  const clock = {
+    time,
+    Date: { now: () => clock.time },
+    performance,
+    setTimeout,
+    clearTimeout,
+  };
+  return clock;
+}
+
 // Synthetic upstream sites make page bodies and failures reproducible offline.
 // They have no robots.txt, so the requests they record are the crawl's pages.
 function mockWeb(...handlers: HttpHandler[]) {
@@ -72,8 +85,11 @@ function everyCrawl(start: string, revisit: RevisitPolicy<unknown>) {
   );
 }
 
-function siteCrawler(revisit: RevisitPolicy<unknown>) {
-  return new Origins(got, null, globalThis).crawler(
+function siteCrawler(
+  clock: ConstructorParameters<typeof Origins>[2],
+  revisit: RevisitPolicy<unknown>,
+) {
+  return new Origins(got, null, clock).crawler(
     got,
     [new LinkReader({ maxDepth: 1, maxPages: 100 })],
     everyCrawl('https://site.test/', revisit),
@@ -95,7 +111,7 @@ const request: CrawlRequest = {
 };
 
 test('a page that is not due is not requested and comes out as deferred after the pages, and it is requested again once due', async (t) => {
-  t.mock.timers.enable({ apis: ['Date'], now: 0 });
+  const clock = wallClock();
   const requests: string[] = [];
   await using server = mockWeb(
     http.get('https://site.test/*', ({ request }) => {
@@ -105,18 +121,18 @@ test('a page that is not due is not requested and comes out as deferred after th
         : HttpResponse.html('<p>A</p>');
     }),
   );
-  const crawler = siteCrawler(new AdaptiveRevisit());
+  const crawler = siteCrawler(clock, new AdaptiveRevisit());
 
   const first = await crawled(
     crawler.crawl(['https://site.test/'], null, { signal: t.signal }),
   );
-  t.mock.timers.setTime(hour);
+  clock.time = hour;
   requests.length = 0;
   const early = await crawled(
     crawler.crawl(['https://site.test/'], first.kept, { signal: t.signal }),
     first.kept,
   );
-  t.mock.timers.setTime(day);
+  clock.time = day;
   requests.length = 0;
   const due = await crawled(
     crawler.crawl(['https://site.test/'], early.kept, { signal: t.signal }),
@@ -140,7 +156,7 @@ test('a caller that keeps no memento gets every page on every crawl', async (t) 
       return HttpResponse.html('<a href="/a">A</a>');
     }),
   );
-  const crawler = siteCrawler(new AdaptiveRevisit());
+  const crawler = siteCrawler(globalThis, new AdaptiveRevisit());
 
   await crawled(
     crawler.crawl(['https://site.test/'], null, { signal: t.signal }),
@@ -154,7 +170,7 @@ test('a caller that keeps no memento gets every page on every crawl', async (t) 
 });
 
 test('a page whose body changed is handed back as modified', async (t) => {
-  t.mock.timers.enable({ apis: ['Date'], now: 0 });
+  const clock = wallClock();
   let body = '<p>First</p>';
   await using server = mockWeb(
     http.get('https://site.test/*', ({ request }) =>
@@ -163,13 +179,13 @@ test('a page whose body changed is handed back as modified', async (t) => {
         : HttpResponse.html(body),
     ),
   );
-  const crawler = siteCrawler(new FixedRevisit({ every: hour }));
+  const crawler = siteCrawler(clock, new FixedRevisit({ every: hour }));
 
   const first = await crawled(
     crawler.crawl(['https://site.test/'], null, { signal: t.signal }),
   );
   body = '<p>Second</p>';
-  t.mock.timers.setTime(hour);
+  clock.time = hour;
   const changed = await crawled(
     crawler.crawl(['https://site.test/'], first.kept, { signal: t.signal }),
     first.kept,
@@ -179,22 +195,22 @@ test('a page whose body changed is handed back as modified', async (t) => {
 });
 
 test('a visit is timed at the start of its crawl, so a page due one interval later is due in the crawl that starts then', async (t) => {
-  t.mock.timers.enable({ apis: ['Date'], now: 0 });
+  const clock = wallClock();
   await using server = mockWeb(
     http.get('https://site.test/*', ({ request }) => {
       if (pathOf(request.url) === '/')
         return HttpResponse.html('<a href="/a">A</a>');
       // The download of /a ends a minute after its crawl started.
-      t.mock.timers.setTime(Date.now() + 60_000);
+      clock.time += 60_000;
       return HttpResponse.html('<p>A</p>');
     }),
   );
-  const crawler = siteCrawler(new FixedRevisit({ every: hour }));
+  const crawler = siteCrawler(clock, new FixedRevisit({ every: hour }));
 
   const first = await crawled(
     crawler.crawl(['https://site.test/'], null, { signal: t.signal }),
   );
-  t.mock.timers.setTime(hour);
+  clock.time = hour;
   const next = await crawled(
     crawler.crawl(['https://site.test/'], first.kept, { signal: t.signal }),
     first.kept,
@@ -204,7 +220,7 @@ test('a visit is timed at the start of its crawl, so a page due one interval lat
 });
 
 test('a failed page is due again two hours later even when nothing lists it, and is not deferred before then', async (t) => {
-  t.mock.timers.enable({ apis: ['Date'], now: 0 });
+  const clock = wallClock();
   let listed = true;
   let broken = true;
   const requests: string[] = [];
@@ -218,19 +234,19 @@ test('a failed page is due again two hours later even when nothing lists it, and
         : HttpResponse.html('<p>A</p>');
     }),
   );
-  const crawler = siteCrawler(new AdaptiveRevisit());
+  const crawler = siteCrawler(clock, new AdaptiveRevisit());
 
   const first = await crawled(
     crawler.crawl(['https://site.test/'], null, { signal: t.signal }),
   );
-  t.mock.timers.setTime(hour);
+  clock.time = hour;
   const waiting = await crawled(
     crawler.crawl(['https://site.test/'], first.kept, { signal: t.signal }),
     first.kept,
   );
   listed = false;
   broken = false;
-  t.mock.timers.setTime(2 * hour);
+  clock.time = 2 * hour;
   requests.length = 0;
   const retried = await crawled(
     crawler.crawl(['https://site.test/'], waiting.kept, {
@@ -247,7 +263,7 @@ test('a failed page is due again two hours later even when nothing lists it, and
 });
 
 test('a gone page waits a day, is not deferred meanwhile, and is handed back once it returns', async (t) => {
-  t.mock.timers.enable({ apis: ['Date'], now: 0 });
+  const clock = wallClock();
   let gone = true;
   const requests: string[] = [];
   await using server = mockWeb(
@@ -260,12 +276,12 @@ test('a gone page waits a day, is not deferred meanwhile, and is handed back onc
         : HttpResponse.html('<p>A</p>');
     }),
   );
-  const crawler = siteCrawler(new AdaptiveRevisit());
+  const crawler = siteCrawler(clock, new AdaptiveRevisit());
 
   const first = await crawled(
     crawler.crawl(['https://site.test/'], null, { signal: t.signal }),
   );
-  t.mock.timers.setTime(hour);
+  clock.time = hour;
   requests.length = 0;
   const waiting = await crawled(
     crawler.crawl(['https://site.test/'], first.kept, { signal: t.signal }),
@@ -273,7 +289,7 @@ test('a gone page waits a day, is not deferred meanwhile, and is handed back onc
   );
   const waitingRequests = requests.splice(0);
   gone = false;
-  t.mock.timers.setTime(day);
+  clock.time = day;
   const back = await crawled(
     crawler.crawl(['https://site.test/'], waiting.kept, {
       signal: t.signal,
@@ -287,7 +303,7 @@ test('a gone page waits a day, is not deferred meanwhile, and is handed back onc
 });
 
 test('a page that fails three visits in a row is gone: it waits a day, then half again as long at each gone visit, and a visit that succeeds starts the count again', async (t) => {
-  t.mock.timers.enable({ apis: ['Date'], now: 0 });
+  const clock = wallClock();
   let broken = true;
   await using server = mockWeb(
     http.get('https://site.test/*', ({ request }) => {
@@ -298,7 +314,7 @@ test('a page that fails three visits in a row is gone: it waits a day, then half
         : HttpResponse.html('<p>A</p>');
     }),
   );
-  const crawler = new Origins(got, null, new InstantClock(Date)).crawler(
+  const crawler = new Origins(got, null, new InstantClock(clock.Date)).crawler(
     got,
     [new LinkReader({ maxDepth: 1, maxPages: 100 })],
     everyCrawl('https://site.test/', new FixedRevisit({ every: 30 * day })),
@@ -306,7 +322,7 @@ test('a page that fails three visits in a row is gone: it waits a day, then half
   let kept: SavedCrawl | null = null;
   const waits: number[] = [];
   const visit = async () => {
-    const at = Date.now();
+    const at = clock.time;
     const crawl = crawler.crawl(['https://site.test/'], kept, {
       signal: t.signal,
     });
@@ -314,7 +330,7 @@ test('a page that fails three visits in a row is gone: it waits a day, then half
     const next = crawl.nextDue();
     assert.ok(next !== null);
     waits.push((next - at) / hour);
-    t.mock.timers.setTime(Math.ceil(next));
+    clock.time = Math.ceil(next);
   };
 
   for (let failure = 0; failure < 4; failure++) await visit();
@@ -327,7 +343,7 @@ test('a page that fails three visits in a row is gone: it waits a day, then half
 });
 
 test('a gone page waits half again as long at each gone visit, up to ninety days', async (t) => {
-  t.mock.timers.enable({ apis: ['Date'], now: 0 });
+  const clock = wallClock();
   await using server = mockWeb(
     http.get('https://site.test/*', ({ request }) =>
       pathOf(request.url) === '/'
@@ -335,7 +351,7 @@ test('a gone page waits half again as long at each gone visit, up to ninety days
         : new HttpResponse(null, { status: 410 }),
     ),
   );
-  const crawler = new Origins(got, null, new InstantClock(Date)).crawler(
+  const crawler = new Origins(got, null, new InstantClock(clock.Date)).crawler(
     got,
     [new LinkReader({ maxDepth: 1, maxPages: 100 })],
     everyCrawl('https://site.test/', new FixedRevisit({ every: day })),
@@ -344,7 +360,7 @@ test('a gone page waits half again as long at each gone visit, up to ninety days
   const waits: number[] = [];
 
   for (let visit = 0; visit < 14; visit++) {
-    const at = Date.now();
+    const at = clock.time;
     const crawl = crawler.crawl(['https://site.test/'], kept, {
       signal: t.signal,
     });
@@ -352,7 +368,7 @@ test('a gone page waits half again as long at each gone visit, up to ninety days
     const next = crawl.nextDue();
     assert.ok(next !== null);
     waits.push((next - at) / day);
-    t.mock.timers.setTime(Math.ceil(next));
+    clock.time = Math.ceil(next);
   }
 
   assert.deepEqual(
@@ -365,7 +381,7 @@ test('a gone page waits half again as long at each gone visit, up to ninety days
 });
 
 test('a page that failed keeps the body digest of its last download, so the download after the failure compares with it', async (t) => {
-  t.mock.timers.enable({ apis: ['Date'], now: 0 });
+  const clock = wallClock();
   let broken = false;
   await using server = mockWeb(
     http.get('https://site.test/*', ({ request }) => {
@@ -376,19 +392,19 @@ test('a page that failed keeps the body digest of its last download, so the down
         : HttpResponse.html('<p>A</p>');
     }),
   );
-  const crawler = siteCrawler(new FixedRevisit({ every: hour }));
+  const crawler = siteCrawler(clock, new FixedRevisit({ every: hour }));
 
   const first = await crawled(
     crawler.crawl(['https://site.test/'], null, { signal: t.signal }),
   );
   broken = true;
-  t.mock.timers.setTime(hour);
+  clock.time = hour;
   const failed = await crawled(
     crawler.crawl(['https://site.test/'], first.kept, { signal: t.signal }),
     first.kept,
   );
   broken = false;
-  t.mock.timers.setTime(3 * hour);
+  clock.time = 3 * hour;
   const back = await crawled(
     crawler.crawl(['https://site.test/'], failed.kept, { signal: t.signal }),
     failed.kept,
@@ -399,7 +415,7 @@ test('a page that failed keeps the body digest of its last download, so the down
 });
 
 test('a page that answers 304 is unmodified: no failure, it is deferred, it is due by its policy, and its next download compares with the body before', async (t) => {
-  t.mock.timers.enable({ apis: ['Date'], now: 0 });
+  const clock = wallClock();
   let status = 200;
   await using server = mockWeb(
     http.get('https://site.test/*', ({ request }) => {
@@ -410,20 +426,20 @@ test('a page that answers 304 is unmodified: no failure, it is deferred, it is d
         : HttpResponse.html('<p>A</p>');
     }),
   );
-  const crawler = siteCrawler(new FixedRevisit({ every: hour }));
+  const crawler = siteCrawler(clock, new FixedRevisit({ every: hour }));
 
   const first = await crawled(
     crawler.crawl(['https://site.test/'], null, { signal: t.signal }),
   );
   status = 304;
-  t.mock.timers.setTime(hour);
+  clock.time = hour;
   const crawl = crawler.crawl(['https://site.test/'], first.kept, {
     signal: t.signal,
   });
   const unmodified = await crawled(crawl, first.kept);
   const due = crawl.nextDue();
   status = 200;
-  t.mock.timers.setTime(2 * hour);
+  clock.time = 2 * hour;
   const next = await crawled(
     crawler.crawl(['https://site.test/'], unmodified.kept, {
       signal: t.signal,
@@ -441,7 +457,7 @@ test('a page that answers 304 is unmodified: no failure, it is deferred, it is d
 
 test('a listing that gives a page another lastModified makes it due at once, and the page carries the new hint', async (t) => {
   const now = Date.parse('2026-11-01T00:00:00Z');
-  t.mock.timers.enable({ apis: ['Date'], now });
+  const clock = wallClock(now);
   let lastModified = '2026-10-01';
   await using server = mockWeb(
     http.get('https://site.test/*', ({ request }) =>
@@ -452,7 +468,7 @@ test('a listing that gives a page another lastModified makes it due at once, and
         : HttpResponse.html('<p>A</p>'),
     ),
   );
-  const crawler = new Origins(got, null, globalThis).crawler(
+  const crawler = new Origins(got, null, clock).crawler(
     got,
     [new ListingReader()],
     everyCrawl('https://site.test/sitemap.xml', new AdaptiveRevisit()),
@@ -468,7 +484,7 @@ test('a listing that gives a page another lastModified makes it due at once, and
   };
 
   const first = await hinted(null);
-  t.mock.timers.setTime(now + hour);
+  clock.time = now + hour;
   const same = await hinted(first.kept);
   lastModified = '2026-10-02';
   const changed = await hinted(same.kept);
@@ -479,7 +495,7 @@ test('a listing that gives a page another lastModified makes it due at once, and
 });
 
 test('a known page that is due and that no listing names goes after the pages this crawl lists', async (t) => {
-  t.mock.timers.enable({ apis: ['Date'], now: 0 });
+  const clock = wallClock();
   let items = ['/a'];
   const requests: string[] = [];
   await using server = mockWeb(
@@ -497,7 +513,7 @@ test('a known page that is due and that no listing names goes after the pages th
         : HttpResponse.html('<p>Page</p>');
     }),
   );
-  const crawler = new Origins(got, null, globalThis).crawler(
+  const crawler = new Origins(got, null, clock).crawler(
     got,
     [new ListingReader()],
     new AlwaysRevisit(),
@@ -507,7 +523,7 @@ test('a known page that is due and that no listing names goes after the pages th
     crawler.crawl(['https://site.test/feed.json'], null, { signal: t.signal }),
   );
   items = ['/b'];
-  t.mock.timers.setTime(1);
+  clock.time = 1;
   requests.length = 0;
   await crawled(
     crawler.crawl(['https://site.test/feed.json'], first.kept, {
@@ -520,7 +536,7 @@ test('a known page that is due and that no listing names goes after the pages th
 });
 
 test('fail makes a handed-back page due as a failed one: it is not deferred, and its next download has no body to compare', async (t) => {
-  t.mock.timers.enable({ apis: ['Date'], now: 0 });
+  const clock = wallClock();
   await using server = mockWeb(
     http.get('https://site.test/*', ({ request }) =>
       pathOf(request.url) === '/'
@@ -528,7 +544,7 @@ test('fail makes a handed-back page due as a failed one: it is not deferred, and
         : HttpResponse.html('<p>A</p>'),
     ),
   );
-  const crawler = siteCrawler(new AdaptiveRevisit());
+  const crawler = siteCrawler(clock, new AdaptiveRevisit());
   const crawl = crawler.crawl(['https://site.test/'], null, {
     signal: t.signal,
   });
@@ -536,12 +552,12 @@ test('fail makes a handed-back page due as a failed one: it is not deferred, and
     if ('response' in entry) crawl.fail(entry.url);
   const kept = applySnapshot(null, crawl.snapshot());
 
-  t.mock.timers.setTime(hour);
+  clock.time = hour;
   const waiting = await crawled(
     crawler.crawl(['https://site.test/'], kept, { signal: t.signal }),
     kept,
   );
-  t.mock.timers.setTime(2 * hour);
+  clock.time = 2 * hour;
   const retried = await crawled(
     crawler.crawl(['https://site.test/'], waiting.kept, {
       signal: t.signal,
@@ -559,7 +575,7 @@ test('fail makes a handed-back page due as a failed one: it is not deferred, and
 });
 
 test('a linked page that is not due spends no LinkReader budget, so the budget reaches a page the last crawl could not', async (t) => {
-  t.mock.timers.enable({ apis: ['Date'], now: 0 });
+  const clock = wallClock();
   const requests: string[] = [];
   await using server = mockWeb(
     http.get('https://site.test/*', ({ request }) => {
@@ -569,7 +585,7 @@ test('a linked page that is not due spends no LinkReader budget, so the budget r
         : HttpResponse.html('<p>Page</p>');
     }),
   );
-  const crawler = new Origins(got, null, globalThis).crawler(
+  const crawler = new Origins(got, null, clock).crawler(
     got,
     [new LinkReader({ maxDepth: 1, maxPages: 1 })],
     everyCrawl('https://site.test/', new AdaptiveRevisit()),
@@ -584,7 +600,7 @@ test('a linked page that is not due spends no LinkReader budget, so the budget r
     crawler.crawl(['https://site.test/'], null, linksOnly()),
   );
   const firstRequests = requests.splice(0);
-  t.mock.timers.setTime(hour);
+  clock.time = hour;
   await crawled(
     crawler.crawl(['https://site.test/'], first.kept, linksOnly()),
     first.kept,
@@ -595,7 +611,7 @@ test('a linked page that is not due spends no LinkReader budget, so the budget r
 });
 
 test('AlwaysRevisit makes every visited URL due in the next crawl, failed and gone ones too', async (t) => {
-  t.mock.timers.enable({ apis: ['Date'], now: 0 });
+  const clock = wallClock();
   const requests: string[] = [];
   await using server = mockWeb(
     http.get('https://site.test/*', ({ request }) => {
@@ -610,12 +626,12 @@ test('AlwaysRevisit makes every visited URL due in the next crawl, failed and go
       return HttpResponse.html('<p>A</p>');
     }),
   );
-  const crawler = siteCrawler(new AlwaysRevisit());
+  const crawler = siteCrawler(clock, new AlwaysRevisit());
 
   const first = await crawled(
     crawler.crawl(['https://site.test/'], null, { signal: t.signal }),
   );
-  t.mock.timers.setTime(1);
+  clock.time = 1;
   requests.length = 0;
   await crawled(
     crawler.crawl(['https://site.test/'], first.kept, { signal: t.signal }),
@@ -739,7 +755,7 @@ test('CompositeRevisit routes a URL to the first matching policy or the fallback
 });
 
 test('nextDue gives when the next crawl has a known URL due, starting URLs included, and null before any visit', async (t) => {
-  t.mock.timers.enable({ apis: ['Date'], now: 0 });
+  const clock = wallClock();
   await using server = mockWeb(
     http.get('https://site.test/*', ({ request }) =>
       pathOf(request.url) === '/'
@@ -747,7 +763,7 @@ test('nextDue gives when the next crawl has a known URL due, starting URLs inclu
         : new HttpResponse(null, { status: 400 }),
     ),
   );
-  const crawl = new Origins(got, null, globalThis)
+  const crawl = new Origins(got, null, clock)
     .crawler(
       got,
       [new LinkReader({ maxDepth: 1, maxPages: 100 })],
@@ -764,7 +780,7 @@ test('nextDue gives when the next crawl has a known URL due, starting URLs inclu
 });
 
 test('a feed is due again within half the time its items cover, whatever the policy, so it rolls no item off unseen', async (t) => {
-  t.mock.timers.enable({ apis: ['Date'], now: 0 });
+  const clock = wallClock();
   let dated = true;
   await using server = mockWeb(
     http.get('https://site.test/*', ({ request }) =>
@@ -780,7 +796,7 @@ test('a feed is due again within half the time its items cover, whatever the pol
         : HttpResponse.html('<p>Page</p>'),
     ),
   );
-  const crawler = new Origins(got, null, globalThis).crawler(
+  const crawler = new Origins(got, null, clock).crawler(
     got,
     [new ListingReader()],
     new AdaptiveRevisit(),
@@ -863,7 +879,7 @@ test('OnceRevisit never makes a page that loaded due again, and asks a failed or
 });
 
 test('under an include that selects more pages, a known page that LinkReader read for its links is requested at once and handed back, not deferred (#3541)', async (t) => {
-  t.mock.timers.enable({ apis: ['Date'], now: 0 });
+  const clock = wallClock();
   const requests: string[] = [];
   await using server = mockWeb(
     http.get('https://site.test/*', ({ request }) => {
@@ -873,7 +889,7 @@ test('under an include that selects more pages, a known page that LinkReader rea
         : HttpResponse.html('<p>Page</p>');
     }),
   );
-  const crawler = new Origins(got, null, new InstantClock(Date)).crawler(
+  const crawler = new Origins(got, null, new InstantClock(clock.Date)).crawler(
     got,
     [new LinkReader({ maxDepth: 1, maxPages: 100 })],
     new AdaptiveRevisit(),
@@ -886,7 +902,7 @@ test('under an include that selects more pages, a known page that LinkReader rea
       include: [a],
     }),
   );
-  t.mock.timers.setTime(hour);
+  clock.time = hour;
   requests.length = 0;
   const widened = await crawled(
     crawler.crawl(['https://site.test/'], first.kept, {
@@ -908,7 +924,7 @@ test('under an include that selects more pages, a known page that LinkReader rea
 });
 
 test('under expand patterns that keep more, the page on another website that a list hands back is read again at once, and the page it links that the new pattern keeps is handed back (#3541)', async (t) => {
-  t.mock.timers.enable({ apis: ['Date'], now: 0 });
+  const clock = wallClock();
   await using server = mockWeb(
     http.get('https://list.test/programs', () =>
       HttpResponse.html(
@@ -922,7 +938,7 @@ test('under expand patterns that keep more, the page on another website that a l
     ),
     http.get('https://company.test/*', () => HttpResponse.html('<p>Page</p>')),
   );
-  const crawler = new Origins(got, null, new InstantClock(Date)).crawler(
+  const crawler = new Origins(got, null, new InstantClock(clock.Date)).crawler(
     got,
     [
       new PaginationReader({ strategy: 'all' }),
@@ -939,7 +955,7 @@ test('under expand patterns that keep more, the page on another website that a l
       expand: [startups],
     }),
   );
-  t.mock.timers.setTime(hour);
+  clock.time = hour;
   const widened = await crawled(
     crawler.crawl(['https://list.test/programs'], first.kept, {
       signal: t.signal,
@@ -960,7 +976,7 @@ test('under expand patterns that keep more, the page on another website that a l
 });
 
 test('a saved crawl whose memento records no scope, as one saved before the crawl kept its scope, reads its listings once, then as its revisit policy says (#3541)', async (t) => {
-  t.mock.timers.enable({ apis: ['Date'], now: 0 });
+  const clock = wallClock();
   const requests: string[] = [];
   await using server = mockWeb(
     http.get('https://site.test/*', ({ request }) => {
@@ -972,7 +988,7 @@ test('a saved crawl whose memento records no scope, as one saved before the craw
         : HttpResponse.html('<p>A</p>');
     }),
   );
-  const crawler = new Origins(got, null, new InstantClock(Date)).crawler(
+  const crawler = new Origins(got, null, new InstantClock(clock.Date)).crawler(
     got,
     [new ListingReader()],
     new AdaptiveRevisit(),
@@ -984,14 +1000,14 @@ test('a saved crawl whose memento records no scope, as one saved before the craw
   // The memento as the crawler saved it before #3541: no scope.
   const { crawl, pages } = first.kept.memento;
   const saved = { memento: { crawl, pages }, urls: first.kept.urls };
-  t.mock.timers.setTime(hour);
+  clock.time = hour;
   requests.length = 0;
   const unscoped = await crawled(
     crawler.crawl(['https://site.test/sitemap.xml'], saved, options),
     saved,
   );
   const unscopedRequests = requests.splice(0);
-  t.mock.timers.setTime(2 * hour);
+  clock.time = 2 * hour;
   const resumed = await crawled(
     crawler.crawl(['https://site.test/sitemap.xml'], unscoped.kept, options),
     unscoped.kept,
@@ -1004,7 +1020,7 @@ test('a saved crawl whose memento records no scope, as one saved before the craw
 });
 
 test('a run under a new include that stops early leaves the listings it did not read due, so the next run reads them, also one that no listing names any more (#3541)', async (t) => {
-  t.mock.timers.enable({ apis: ['Date'], now: 0 });
+  const clock = wallClock();
   let sitemaps = ['/s1.xml', '/s2.xml'];
   await using server = mockWeb(
     http.get('https://site.test/*', ({ request }) => {
@@ -1020,7 +1036,7 @@ test('a run under a new include that stops early leaves the listings it did not 
       return HttpResponse.html('<p>Page</p>');
     }),
   );
-  const crawler = new Origins(got, null, new InstantClock(Date)).crawler(
+  const crawler = new Origins(got, null, new InstantClock(clock.Date)).crawler(
     got,
     [new ListingReader()],
     new AdaptiveRevisit(),
@@ -1035,7 +1051,7 @@ test('a run under a new include that stops early leaves the listings it did not 
   );
   // The index names /s2.xml no more: only the crawl's record of it is left.
   sitemaps = ['/s1.xml'];
-  t.mock.timers.setTime(hour);
+  clock.time = hour;
   const stopped = crawler.crawl(['https://site.test/sitemap.xml'], first.kept, {
     signal: t.signal,
     include: both,
@@ -1046,7 +1062,7 @@ test('a run under a new include that stops early leaves the listings it did not 
     break;
   }
   const kept = applySnapshot(first.kept, stopped.snapshot());
-  t.mock.timers.setTime(2 * hour);
+  clock.time = 2 * hour;
 
   const next = await crawled(
     crawler.crawl(['https://site.test/sitemap.xml'], kept, {
@@ -1061,7 +1077,7 @@ test('a run under a new include that stops early leaves the listings it did not 
 });
 
 test('under an include that selects more pages, a page of a JSON list that the crawl handed back is read again at once, and the next page that the new include selects is handed back (#3541)', async (t) => {
-  t.mock.timers.enable({ apis: ['Date'], now: 0 });
+  const clock = wallClock();
   // Each page of the Store API holds its records and declares the next page.
   const page = (next: number) =>
     HttpResponse.json([], {
@@ -1079,7 +1095,7 @@ test('under an include that selects more pages, a page of a JSON list that the c
       ),
     ),
   );
-  const crawler = new Origins(got, null, new InstantClock(Date)).crawler(
+  const crawler = new Origins(got, null, new InstantClock(clock.Date)).crawler(
     got,
     [new PaginationReader()],
     new AdaptiveRevisit(),
@@ -1091,7 +1107,7 @@ test('under an include that selects more pages, a page of a JSON list that the c
       include: [second],
     }),
   );
-  t.mock.timers.setTime(hour);
+  clock.time = hour;
   requests.length = 0;
 
   const widened = await crawled(

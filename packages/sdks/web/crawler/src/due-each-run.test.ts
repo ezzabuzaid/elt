@@ -19,6 +19,19 @@ import {
   hour,
 } from './index.ts';
 
+// The real timers and a wall time of the test's own, which the test moves.
+// The tests of one file run at the same time, so none mocks the global Date.
+function wallClock(time = 0) {
+  const clock = {
+    time,
+    Date: { now: () => clock.time },
+    performance,
+    setTimeout,
+    clearTimeout,
+  };
+  return clock;
+}
+
 // Got retries no network error, so a test's failure is its first answer.
 const noRetries = got.extend({ retry: { limit: 0 } });
 
@@ -46,7 +59,7 @@ async function drain(crawl: Crawl) {
 }
 
 test('a page that is due every hour is requested again in the next run while the expansion budget keeps the crawl unfinished', async (t) => {
-  t.mock.timers.enable({ apis: ['Date'], now: Date.now() });
+  const clock = wallClock(Date.now());
   const log: string[] = [];
   // A large site whose robots.txt names 40 child sitemaps.
   await using microsoft = await new HttpServer(
@@ -74,7 +87,7 @@ test('a page that is due every hour is requested again in the next run while the
       '/programs': `<main><a href="${microsoft.origin}/">Microsoft</a><a href="${news.origin}/credits">Credits</a></main>`,
     })),
   ).serve(new TcpEndpoint());
-  const crawler = new Origins(noRetries, null, globalThis).crawler(
+  const crawler = new Origins(noRetries, null, clock).crawler(
     noRetries,
     [
       new PaginationReader({ strategy: 'all' }),
@@ -94,7 +107,7 @@ test('a page that is due every hour is requested again in the next run while the
   const first = crawler.crawl([`${list.origin}/programs`], null, options);
   await drain(first);
   assert.equal(first.complete, false);
-  t.mock.timers.setTime(Date.now() + hour);
+  clock.time += hour;
   log.length = 0;
 
   const second = crawler.crawl(
