@@ -2511,9 +2511,10 @@ test("connections read side by side, so one connection's pass never waits for an
   ]);
 });
 
-// What the pass channels publish of the connection named name while the
-// returned object is in scope; tests of one file run one at a time.
-function listen(name: string) {
+// What the pass channels publish of connection while the returned object is in
+// scope. The channels are process-wide and the tests of one file run at the
+// same time, so a listener matches its own connection object, not a name.
+function listen(connection: PassStarted['connection']) {
   const heard: (PassStarted | CopyProgress | PassFinished | PassFailed)[] = [];
   const hear = (message: unknown) => {
     if (
@@ -2521,7 +2522,7 @@ function listen(name: string) {
         message instanceof CopyProgress ||
         message instanceof PassFinished ||
         message instanceof PassFailed) &&
-      message.connection.name === name
+      message.connection === connection
     )
       heard.push(message);
   };
@@ -2536,25 +2537,24 @@ function listen(name: string) {
 }
 
 test("a pass publishes each copy's progress: what the source emitted, what committed, and how it ended", async () => {
-  using listened = listen('test');
   const source = new ContextSource({
     left: [record('left', 'a'), record('left', 'b')],
     right: [record('right', 'x'), new Error('right lost')],
   });
+  const connection = new Connection({
+    name: 'test',
+    source,
+    destination: new DrainingDestination(),
+    steps: [
+      new Copy(source.left, new NamedTarget('left')),
+      new Copy(source.right, new NamedTarget('right')),
+    ],
+  });
+  using listened = listen(connection);
   const pipeline = new Pipeline({
     clock: globalThis,
     history: new MemoryHistory(),
-    connections: [
-      new Connection({
-        name: 'test',
-        source,
-        destination: new DrainingDestination(),
-        steps: [
-          new Copy(source.left, new NamedTarget('left')),
-          new Copy(source.right, new NamedTarget('right')),
-        ],
-      }),
-    ],
+    connections: [connection],
   });
 
   await assert.rejects(pipeline.run(), PipelineError);
@@ -2590,17 +2590,18 @@ test("a pass publishes each copy's progress: what the source emitted, what commi
 test("a store that a subscriber binds to a pass's start holds the pass while the pass publishes, such as each copy's progress", async () => {
   const pass = new AsyncLocalStorage<PassStarted>();
   const progressIn: (PassStarted | undefined)[] = [];
+  const connection = leftOnly(
+    'stored',
+    new ContextSource({ left: [record('left', 'a'), record('left', 'b')] }),
+  );
   const hear = (message: unknown) => {
-    if (message instanceof CopyProgress && message.connection.name === 'stored')
+    if (message instanceof CopyProgress && message.connection === connection)
       progressIn.push(pass.getStore());
   };
-  const source = new ContextSource({
-    left: [record('left', 'a'), record('left', 'b')],
-  });
   const pipeline = new Pipeline({
     clock: globalThis,
     history: new MemoryHistory(),
-    connections: [leftOnly('stored', source)],
+    connections: [connection],
   });
   passChannels.start.bindStore(pass);
   passChannels.progress.subscribe(hear);
@@ -2616,19 +2617,22 @@ test("a store that a subscriber binds to a pass's start holds the pass while the
   assert.ok(
     progressIn.every(
       (started) =>
-        started instanceof PassStarted && started.connection.name === 'stored',
+        started instanceof PassStarted && started.connection === connection,
     ),
   );
   assert.equal(pass.getStore(), undefined);
 });
 
 test('a copy that fails before reading still reports how it ended', async () => {
-  using listened = listen('locked');
-  const source = new LockedSource(new Error('store locked'));
+  const connection = leftOnly(
+    'locked',
+    new LockedSource(new Error('store locked')),
+  );
+  using listened = listen(connection);
   const pipeline = new Pipeline({
     clock: globalThis,
     history: new MemoryHistory(),
-    connections: [leftOnly('locked', source)],
+    connections: [connection],
   });
 
   await assert.rejects(pipeline.run(), PipelineError);
@@ -2646,8 +2650,14 @@ test('a copy that fails before reading still reports how it ended', async () => 
 test('a pass publishes its end once its history recorded it, and a failed change signal as a failed pass with whose failure it is', async (t) => {
   const history = new MemoryHistory();
   const controller = new AbortController();
+  const connection = leftOnly('lost', new Lost());
   // Logged as the message arrives, so the log shows it after what the history recorded.
   const hear = (message: unknown) => {
+    if (
+      !(message instanceof PassFinished || message instanceof PassFailed) ||
+      message.connection !== connection
+    )
+      return;
     if (message instanceof PassFinished)
       history.log.push(
         `observed finish ${message.connection.name} ${passStatus(message.outcomes)}`,
@@ -2664,7 +2674,7 @@ test('a pass publishes its end once its history recorded it, and a failed change
   const pipeline = new Pipeline({
     clock: globalThis,
     history,
-    connections: [leftOnly('lost', new Lost())],
+    connections: [connection],
   });
 
   try {
@@ -2706,12 +2716,16 @@ test('a failure is config when the source lists its class in configErrors, and s
       return [{ gauge: failing, streams, interval: 5, timeout: 5 }];
     }
   }
-  using denied = listen('denied');
-  using lost = listen('lost');
+  const deniedConnection = leftOnly(
+    'denied',
+    new Failing(new StoreDeniedError('store denied')),
+  );
+  const lostConnection = leftOnly('lost', new Failing(new Error('store lost')));
+  using denied = listen(deniedConnection);
+  using lost = listen(lostConnection);
   // Watches until the failed pass that records the failure is published.
   const watchUntilFailed = async (
-    name: string,
-    source: ContextSource,
+    connection: PassStarted['connection'],
     heard: readonly unknown[],
   ) => {
     const controller = new AbortController();
@@ -2719,7 +2733,7 @@ test('a failure is config when the source lists its class in configErrors, and s
       for await (const _ of new Pipeline({
         clock: globalThis,
         history: new MemoryHistory(),
-        connections: [leftOnly(name, source)],
+        connections: [connection],
       }).watch({
         signal: AbortSignal.any([controller.signal, t.signal]),
       }));
@@ -2732,16 +2746,8 @@ test('a failure is config when the source lists its class in configErrors, and s
     await watching;
   };
 
-  await watchUntilFailed(
-    'denied',
-    new Failing(new StoreDeniedError('store denied')),
-    denied.heard,
-  );
-  await watchUntilFailed(
-    'lost',
-    new Failing(new Error('store lost')),
-    lost.heard,
-  );
+  await watchUntilFailed(deniedConnection, denied.heard);
+  await watchUntilFailed(lostConnection, lost.heard);
 
   assert.deepEqual(
     [...denied.heard, ...lost.heard].flatMap((message) =>
