@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict';
+import { AsyncLocalStorage, createHook } from 'node:async_hooks';
 import { execFile } from 'node:child_process';
-import { once } from 'node:events';
-import { watch } from 'node:fs';
 import { chmod, mkdir, utimes, writeFile } from 'node:fs/promises';
+import { constants } from 'node:os';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
 
@@ -22,6 +22,16 @@ const fullDiskAccess = new FullDiskAccess().remedy(
 );
 
 const execFileAsync = promisify(execFile);
+
+// The handles of the fs.watch watches that a test's own code opens. The tests
+// of a file run at the same time (@zukhruf/nx ADR 0026), so a handle belongs
+// to the test in whose async context its watch opens.
+const watchesOfTest = new AsyncLocalStorage<Set<object>>();
+createHook({
+  init(_asyncId, type, _triggerAsyncId, resource) {
+    if (type === 'FSEVENTWRAP') watchesOfTest.getStore()?.add(resource);
+  },
+}).enable();
 
 test('the store was last written when the index of its current version folder was, not an older folder', async () => {
   await using dir = await new TemporaryFiles().directory('mail-store-');
@@ -188,67 +198,74 @@ test('a version that its watch stops during its first read leaves no watch of th
   );
 });
 
-// Node closes each of the 4096 watches that failed, and each close builds the
-// FSEvents stream again, so this test takes one to three minutes.
-test(
-  'a version whose watch of the store fails rejects the next read with the error, and the read after it watches the store again',
-  { timeout: 600_000 },
-  async () => {
-    await using dir = await new TemporaryFiles().directory('mail-store-');
-    await writeFile(
-      join(dir.path, 'PersistenceInfo.plist'),
-      '<?xml version="1.0" encoding="UTF-8"?><plist version="1.0"><dict><key>LastUsedVersionDirectoryName</key><string>V10</string></dict></plist>',
+test('a version whose watch of the store fails rejects the next read with the error, and the read after it watches the store again', async () => {
+  await using dir = await new TemporaryFiles().directory('mail-store-');
+  await writeFile(
+    join(dir.path, 'PersistenceInfo.plist'),
+    '<?xml version="1.0" encoding="UTF-8"?><plist version="1.0"><dict><key>LastUsedVersionDirectoryName</key><string>V10</string></dict></plist>',
+  );
+  await mkdir(join(dir.path, 'V10/MailData'), { recursive: true });
+  open(join(dir.path, 'V10/MailData/Envelope Index'), {
+    journal: new RollbackJournal(),
+  }).close();
+  const watches = new Set<object>();
+  watchesOfTest.enterWith(watches);
+  using version = new MailStore(dir.path).version();
+  const controller = new AbortController();
+  const checks = new ChangeWatcher([version], {
+    interval: 50,
+    timeout: 1000,
+    clock: globalThis,
+  }).watch(controller.signal);
+  try {
+    const outcome = async () => {
+      const { value } = await checks.next();
+      assert.ok(value);
+      return value.get(version);
+    };
+    assert.deepEqual(await outcome(), { state: 'changed' });
+
+    // FSEvents fails a watch only when the process's one FSEvents stream
+    // passes 4096 paths, a refusal of the machine-wide fseventsd whose
+    // restarts stalled this process and every other watch of the Mac for
+    // minutes (#7130); a removed, renamed, unmounted or unreadable store
+    // fails no watch (a9dd7ccc). So the test reports the errno that libuv's
+    // FSEvents thread reports then, through the callback of the store's own
+    // watch handle, and Node closes the watch and emits its error.
+    const [watch] = watches;
+    assert.ok(
+      watches.size === 1 &&
+        watch &&
+        'onchange' in watch &&
+        typeof watch.onchange === 'function',
     );
-    await mkdir(join(dir.path, 'V10/MailData'), { recursive: true });
-    open(join(dir.path, 'V10/MailData/Envelope Index'), {
-      journal: new RollbackJournal(),
-    }).close();
-    await mkdir(join(dir.path, 'crowd'));
-    using version = new MailStore(dir.path).version();
-    const controller = new AbortController();
-    const checks = new ChangeWatcher([version], {
-      interval: 50,
-      timeout: 1000,
-      clock: globalThis,
-    }).watch(controller.signal);
-    try {
-      const outcome = async () => {
-        const { value } = await checks.next();
-        assert.ok(value);
-        return value.get(version);
-      };
-      assert.deepEqual(await outcome(), { state: 'changed' });
+    Reflect.apply(watch.onchange, watch, [
+      -constants.errno.EMFILE,
+      'change',
+      null,
+    ]);
 
-      // libuv watches every folder of a process through one FSEvents stream,
-      // and FSEventStreamStart refuses a stream of more than 4096 paths: the
-      // 4097th watch fails every running watch with EMFILE, the store's too.
-      // Node closes each failed watch itself, so the crowd leaves nothing open;
-      // each close restarts the stream, so the closes take one to two minutes.
-      const crowd = Array.from({ length: 4096 }, () =>
-        watch(join(dir.path, 'crowd'), { recursive: true }),
-      );
-      await Promise.all(crowd.map((watcher) => once(watcher, 'error')));
-
-      const failed = await outcome();
-      assert.ok(failed?.state === 'failed');
-      assert.ok(Error.isError(failed.error));
-      assert.equal(failed.error.message, 'EMFILE: too many open files, watch');
-      assert.notEqual((await outcome())?.state, 'failed');
+    const failed = await outcome();
+    assert.ok(failed?.state === 'failed');
+    assert.ok(Error.isError(failed.error));
+    assert.equal(failed.error.message, 'EMFILE: too many open files, watch');
+    assert.notEqual((await outcome())?.state, 'failed');
+    // fs.watch starts its FSEvents stream on libuv's FSEvents thread and says
+    // nothing when it runs, so a write right after the read can land before
+    // the stream does. Each check writes again, until the store's new watch
+    // sees one or the writes run out.
+    let later;
+    for (let writes = 0; writes < 40; writes += 1) {
       await writeFile(join(dir.path, 'V10/MailData/attachment'), 'downloaded');
-      let later = await outcome();
-      for (
-        let tries = 0;
-        later?.state === 'unchanged' && tries < 50;
-        tries += 1
-      )
-        later = await outcome();
-      assert.deepEqual(later, { state: 'changed' });
-    } finally {
-      controller.abort();
-      await checks.return();
+      later = await outcome();
+      if (later?.state !== 'unchanged') break;
     }
-  },
-);
+    assert.deepEqual(later, { state: 'changed' });
+  } finally {
+    controller.abort();
+    await checks.return();
+  }
+});
 
 test('an index without a column the reader needs fails with MissingColumnsError naming each missing table.column', async () => {
   await using dir = await new TemporaryFiles().directory('mail-store-');
