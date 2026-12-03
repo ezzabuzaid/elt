@@ -1,12 +1,13 @@
 import assert from 'node:assert/strict';
-import { execFile as execFileCallback, spawnSync } from 'node:child_process';
+import { AsyncLocalStorage } from 'node:async_hooks';
+import { ChildProcess, execFile as execFileCallback } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
+import { subscribe, unsubscribe } from 'node:diagnostics_channel';
 import { mkdirSync } from 'node:fs';
 import { chmod, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { type TestContext, test } from 'node:test';
-import { setTimeout as sleep } from 'node:timers/promises';
+import { test } from 'node:test';
 import { pathToFileURL } from 'node:url';
 import { promisify } from 'node:util';
 import { gzipSync } from 'node:zlib';
@@ -41,7 +42,7 @@ import {
   openDestination,
   warehouse,
 } from '@eltjs/elt-sqlite';
-import { launchNotesHidden, notesRunning } from '@eltjs/sdk-apple-notes';
+import { notesRunning } from '@eltjs/sdk-apple-notes';
 
 import { AppleNotesSource } from './apple-notes-source.ts';
 
@@ -1014,41 +1015,47 @@ const notesInFront = async () => {
   return (await appInfo(front.trim())).includes('com.apple.Notes');
 };
 
-// Quits Notes, so that a test can see who launches it, or skips the test.
-// Notes is the user's app: a test never quits it while it is in front.
-const quitNotes = async (t: TestContext): Promise<boolean> => {
-  if (process.platform !== 'darwin') {
-    t.skip('Notes runs only on macOS');
-    return false;
+// The command lines of the child processes that work starts. The
+// child_process channel tells of every process that this one starts, those of
+// the tests that run beside this one too; the async context of each start
+// says whether work made it.
+const processesStartedBy = async (work: () => Promise<unknown>) => {
+  const owner = new AsyncLocalStorage<true>();
+  const started: ChildProcess[] = [];
+  const onStart = (message: unknown) => {
+    if (
+      owner.getStore() &&
+      typeof message === 'object' &&
+      message !== null &&
+      'process' in message &&
+      message.process instanceof ChildProcess
+    )
+      started.push(message.process);
+  };
+  subscribe('child_process', onStart);
+  try {
+    await owner.run(true, work);
+  } finally {
+    unsubscribe('child_process', onStart);
   }
-  if (await notesInFront()) {
-    t.skip('Notes is the frontmost app, so it is in use');
-    return false;
-  }
-  if (await notesRunning())
-    try {
-      await execFile('/usr/bin/osascript', [
-        '-e',
-        'tell application id "com.apple.Notes" to quit',
-      ]);
-    } catch (error) {
-      t.skip(
-        `Notes cannot be quit (is Automation of Notes granted?): ${String(error)}`,
-      );
-      return false;
-    }
-  await waitFor(async () => assert.equal(await notesRunning(), false), {
-    signal: t.signal,
-    interval: 100,
-  });
-  return true;
+  return started.map((child) => child.spawnargs);
 };
 
 test(
   'a Notes watch launches a closed Notes, hidden and behind the app in front, when it starts',
   { timeout: 30_000 },
   async (t) => {
-    if (!(await quitNotes(t))) return;
+    if (process.platform !== 'darwin') {
+      t.skip('Notes runs only on macOS');
+      return;
+    }
+    // Notes is one app for the whole Mac. A Notes that runs belongs to the
+    // user, to another watch or to another test of this file, so the test
+    // never quits it.
+    if (await notesRunning()) {
+      t.skip('Notes runs, and a watch leaves a running Notes as it is');
+      return;
+    }
     await using scratch = await new TemporaryFiles().directory('elt-notes-');
     const path = await noteStoreFixture(scratch.path);
     const source = new AppleNotesSource({ path });
@@ -1076,10 +1083,8 @@ test(
       const passing = watching.next();
 
       await waitFor(
-        async () => {
-          assert.equal(await notesRunning(), true);
-          assert.match(await appInfo('com.apple.Notes'), /\(hidden\)/);
-        },
+        async () =>
+          assert.match(await appInfo('com.apple.Notes'), /\(hidden\)/),
         { signal: t.signal, interval: 100 },
       );
 
@@ -1087,32 +1092,25 @@ test(
       controller.abort();
       await passing;
     } finally {
+      // Notes stays running, hidden, as a watch leaves it.
       controller.abort();
       await watching.return(undefined);
-      // Leave Notes as a watch leaves it: running, hidden.
-      await launchNotesHidden(t.signal);
     }
   },
 );
 
-test('a Notes upkeep run whose watch stopped launches no Notes', async (t) => {
-  if (!(await quitNotes(t))) return;
+test('a Notes upkeep run whose watch stopped launches no Notes', async () => {
   const source = new AppleNotesSource({
     path: join(tmpdir(), 'elt-notes-upkeep', 'NoteStore.sqlite'),
   });
-  try {
-    const [upkeep] = source.upkeep();
-    assert.ok(upkeep);
+  const [upkeep] = source.upkeep();
+  assert.ok(upkeep);
 
-    const running = upkeep.run(AbortSignal.abort());
+  const started = await processesStartedBy(() =>
+    assert.rejects(upkeep.run(AbortSignal.abort()), { name: 'AbortError' }),
+  );
 
-    await assert.rejects(running, { name: 'AbortError' });
-    // A launch that went through lists Notes within a second.
-    await sleep(1000);
-    assert.equal(await notesRunning(), false);
-  } finally {
-    await launchNotesHidden(t.signal);
-  }
+  assert.deepEqual(started, []);
 });
 
 test('Notes declares the local Apple store as the coverage of every stream', async () => {
@@ -1261,7 +1259,10 @@ test('a Notes pass over a large store holds one note at a time, so it loads in a
     }).run();
   `;
 
-  const run = spawnSync(
+  // An asynchronous child, so the tests that run beside this one keep their
+  // event loop while the pass runs. A pass that fails rejects with what it
+  // wrote: V8 names a heap limit it reached in the first lines.
+  await execFile(
     process.execPath,
     ['--max-old-space-size=64', '--input-type=module', '-e', pass],
     {
@@ -1275,17 +1276,10 @@ test('a Notes pass over a large store holds one note at a time, so it loads in a
         STORE: path,
         OUT: scratch.path,
       },
-      encoding: 'utf8',
       timeout: 120_000,
     },
   );
 
-  // V8 names a heap limit it reached in the first lines it writes.
-  assert.equal(
-    run.status,
-    0,
-    `${run.signal ?? ''} ${run.error?.message ?? ''}\n${run.stderr.slice(0, 1000)}`,
-  );
   assert.deepEqual(
     noteRows(
       join(scratch.path, 'data.sqlite'),
