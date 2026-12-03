@@ -33,7 +33,11 @@ import type { PostgresLoad, Transaction } from './postgres-load.ts';
 import { commitOnce, expireBefore } from './postgres-numbering.ts';
 import { TargetReaderView } from './postgres-reader-view.ts';
 import { inWarehouse, marts, warehouse } from './postgres-schemas.ts';
-import { PostgresSession, type Queries } from './postgres-session.ts';
+import {
+  PostgresSession,
+  type Queries,
+  fixedText,
+} from './postgres-session.ts';
 import type { PostgresTable } from './postgres-table.ts';
 import {
   warehouse as declaration,
@@ -230,6 +234,7 @@ export abstract class PostgresWriter extends Writer {
     const rows = await transaction.unsafe(
       String.raw`SELECT indexname FROM pg_indexes WHERE schemaname = $1 AND tablename = $2 AND indexname LIKE '\_elt\_dedup\_%'`,
       [warehouse, this.table.raw],
+      fixedText,
     );
     return rows.map((row) => String(row.indexname));
   }
@@ -240,6 +245,7 @@ export abstract class PostgresWriter extends Writer {
     const [row] = await sql.unsafe(
       `SELECT "writer" FROM ${writersTable} WHERE "target" = $1 AND to_regclass(format('%I.%I', $2::text, "target")) IS NOT NULL`,
       [this.table.raw, warehouse],
+      fixedText,
     );
     if (row !== undefined && row.writer !== writer)
       throw new TargetOwnedError(this.table.name, String(row.writer), writer);
@@ -249,19 +255,26 @@ export abstract class PostgresWriter extends Writer {
   // Prepare refused an owner it found, but another writer that prepared at
   // the same time can have committed since: its owner refuses this commit,
   // which then leaves neither its rows nor its checkpoint.
+  // The three statements go out together and run in order in the commit's
+  // transaction, which fails with the first of them that fails.
   async #own(sql: Transaction, writer: string): Promise<void> {
-    await sql.unsafe(
-      `DELETE FROM ${writersTable} WHERE to_regclass(format('%I.%I', $1::text, "target")) IS NULL`,
-      [warehouse],
-    );
-    await sql.unsafe(
-      `INSERT INTO ${writersTable} ("target", "writer") VALUES ($1, $2) ON CONFLICT ("target") DO NOTHING`,
-      [this.table.raw, writer],
-    );
-    const [row] = await sql.unsafe(
-      `SELECT "writer" FROM ${writersTable} WHERE "target" = $1`,
-      [this.table.raw],
-    );
+    const [, , [row]] = await Promise.all([
+      sql.unsafe(
+        `DELETE FROM ${writersTable} WHERE to_regclass(format('%I.%I', $1::text, "target")) IS NULL`,
+        [warehouse],
+        fixedText,
+      ),
+      sql.unsafe(
+        `INSERT INTO ${writersTable} ("target", "writer") VALUES ($1, $2) ON CONFLICT ("target") DO NOTHING`,
+        [this.table.raw, writer],
+        fixedText,
+      ),
+      sql.unsafe(
+        `SELECT "writer" FROM ${writersTable} WHERE "target" = $1`,
+        [this.table.raw],
+        fixedText,
+      ),
+    ]);
     if (row?.writer !== writer)
       throw new TargetOwnedError(this.table.name, String(row?.writer), writer);
   }
@@ -704,6 +717,7 @@ export abstract class PostgresWriter extends Writer {
     const [row] = await sql.unsafe<{ partitions: string }[]>(
       `SELECT "partitions" FROM ${reloadsTable} WHERE "target" = $1`,
       [this.table.raw],
+      fixedText,
     );
     return row === undefined
       ? wholeStream
@@ -720,13 +734,16 @@ export abstract class PostgresWriter extends Writer {
     await sql.unsafe(
       `INSERT INTO ${reloadsTable} ("target", "partitions") VALUES ($1, $2) ON CONFLICT ("target") DO UPDATE SET "partitions" = excluded."partitions"`,
       [this.table.raw, JSON.stringify(reloads.partitions)],
+      fixedText,
     );
   }
 
   async #reloaded(sql: Queries): Promise<void> {
-    await sql.unsafe(`DELETE FROM ${reloadsTable} WHERE "target" = $1`, [
-      this.table.raw,
-    ]);
+    await sql.unsafe(
+      `DELETE FROM ${reloadsTable} WHERE "target" = $1`,
+      [this.table.raw],
+      fixedText,
+    );
   }
 
   // One stream's load. Operations wait in a session-private TEMP stage, so no
@@ -754,10 +771,9 @@ export abstract class PostgresWriter extends Writer {
     let reloads: Reloads = wholeStream;
     let mode: ReloadMode = await load.transaction(async (sql) => {
       await this.#refuse(sql, writer);
-      await sql.unsafe(`DROP TABLE IF EXISTS pg_temp.${stage}`);
-      await sql.unsafe(staging(stage));
-      await sql.unsafe(`DROP TABLE IF EXISTS pg_temp.${reloadStage}`);
-      await sql.unsafe(staging(reloadStage));
+      await sql.unsafe(
+        `DROP TABLE IF EXISTS pg_temp.${stage}; ${staging(stage)}; DROP TABLE IF EXISTS pg_temp.${reloadStage}; ${staging(reloadStage)}`,
+      );
       const target = await storedFit(
         sql,
         this.table,
@@ -773,10 +789,11 @@ export abstract class PostgresWriter extends Writer {
       });
       // A hidden target no reload continues is a leftover readers never saw.
       if (decided === 'continue') reloads = await this.#reloading(sql);
-      else {
-        await sql.unsafe(`DROP TABLE IF EXISTS ${this.#hidden}`);
-        await this.#reloaded(sql);
-      }
+      else
+        await Promise.all([
+          sql.unsafe(`DROP TABLE IF EXISTS ${this.#hidden}`),
+          this.#reloaded(sql),
+        ]);
       await this.#view.refuse(sql, target === 'stale');
       if (decided === 'evolve') {
         await this.#evolve(sql, stage, load);
@@ -993,10 +1010,11 @@ export abstract class PostgresWriter extends Writer {
         await drop();
         ({ mode, reloads } = committed);
       },
+      // The stages are dropped, so they are not emptied first.
       [Symbol.asyncDispose]: async () => {
-        await drop();
-        await sql.unsafe(`DROP TABLE pg_temp.${stage}`);
-        await sql.unsafe(`DROP TABLE pg_temp.${reloadStage}`);
+        await sql.unsafe(
+          `DROP TABLE pg_temp.${stage}; DROP TABLE pg_temp.${reloadStage}`,
+        );
       },
     };
   }

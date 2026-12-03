@@ -5,7 +5,7 @@ import type { EncodedValue } from './postgres-column.ts';
 import { storedColumns } from './postgres-fit.ts';
 import { expireBefore, minValid } from './postgres-numbering.ts';
 import { inWarehouse } from './postgres-schemas.ts';
-import type { Queries } from './postgres-session.ts';
+import { type Queries, fixedText } from './postgres-session.ts';
 
 export const version = '"_elt_row_hash"';
 
@@ -36,10 +36,7 @@ export class TargetHistory {
   ): Promise<void> {
     const columns = await storedColumns(sql, target);
     await sql.unsafe(
-      `CREATE TABLE IF NOT EXISTS ${this.qualifiedName} (${[...columns.map(({ name, type }) => `${quote(name)} ${type}`), '"replaced_in" INTEGER NOT NULL'].join(', ')})`,
-    );
-    await sql.unsafe(
-      `CREATE INDEX IF NOT EXISTS ${quote(`${this.name}_replaced`)} ON ${this.qualifiedName} ("replaced_in")`,
+      `CREATE TABLE IF NOT EXISTS ${this.qualifiedName} (${[...columns.map(({ name, type }) => `${quote(name)} ${type}`), '"replaced_in" INTEGER NOT NULL'].join(', ')}); CREATE INDEX IF NOT EXISTS ${quote(`${this.name}_replaced`)} ON ${this.qualifiedName} ("replaced_in")`,
     );
     await this.#follow(sql, target, change);
   }
@@ -57,13 +54,11 @@ export class TargetHistory {
     target: string,
     change: () => Promise<number>,
   ): Promise<{ columns: string[]; rewritten: boolean }> {
-    const columns = await storedColumns(sql, target);
-    const kept = new Map(
-      (await storedColumns(sql, this.qualifiedName)).map(({ name, type }) => [
-        name,
-        type,
-      ]),
-    );
+    const [columns, history] = await Promise.all([
+      storedColumns(sql, target),
+      storedColumns(sql, this.qualifiedName),
+    ]);
+    const kept = new Map(history.map(({ name, type }) => [name, type]));
     const rewritten = columns.some(({ name, type }) => {
       const had = kept.get(name);
       return had !== undefined && had !== type && !widens(had, type);
@@ -97,11 +92,11 @@ export class TargetHistory {
     const [history] = await sql.unsafe(
       'SELECT to_regclass($1) IS NOT NULL AS "exists"',
       [this.qualifiedName],
+      fixedText,
     );
     if (history?.exists !== true) return;
     await sql.unsafe(
-      `DELETE FROM ${this.qualifiedName} WHERE "replaced_in" <= $1`,
-      [await minValid(sql)],
+      `DELETE FROM ${this.qualifiedName} WHERE "replaced_in" <= ${Math.trunc(await minValid(sql))}`,
     );
   }
 

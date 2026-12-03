@@ -2,6 +2,7 @@ import { quote } from './identifier.ts';
 import type { TargetComments } from './postgres-comments.ts';
 import type { Transaction } from './postgres-load.ts';
 import { inMarts, marts } from './postgres-schemas.ts';
+import { fixedText } from './postgres-session.ts';
 
 // The position a reader reads at: the one a reading set for its
 // transaction, or, for a session that set none, past every commit, so the
@@ -57,6 +58,7 @@ export class TargetReaderView {
            WHERE r.ev_class = c.oid AND d.refobjid = to_regclass($2)) AS reads
        FROM pg_class c WHERE c.oid = to_regclass($1)`,
       [view, this.#target],
+      fixedText,
     );
     if (existing === undefined) return;
     if (
@@ -77,6 +79,7 @@ export class TargetReaderView {
     const [existing] = await sql.unsafe(
       'SELECT to_regclass($1) IS NOT NULL AS "exists"',
       [view],
+      fixedText,
     );
     if (existing?.exists !== true) {
       const columns = this.#columns.map(quote);

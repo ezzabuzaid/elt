@@ -1,6 +1,7 @@
 import type { StoredFit } from '@eltjs/elt';
 
 import type { Transaction } from './postgres-load.ts';
+import { fixedText } from './postgres-session.ts';
 import type { PostgresTable } from './postgres-table.ts';
 
 // The columns a relation stores, with each one's type as Postgres spells it
@@ -12,6 +13,7 @@ export function storedColumns(
   return sql.unsafe<{ name: string; type: string; required: boolean }[]>(
     'SELECT attname AS name, format_type(atttypid, atttypmod) AS type, attnotnull AS required FROM pg_attribute WHERE attrelid = to_regclass($1) AND attnum > 0 AND NOT attisdropped',
     [relation],
+    fixedText,
   );
 }
 
@@ -24,14 +26,12 @@ export async function storedFit(
   table: string,
   stage: string,
 ): Promise<StoredFit> {
-  const stored = await storedColumns(sql, table);
+  const [stored, staged] = await Promise.all([
+    storedColumns(sql, table),
+    storedColumns(sql, `pg_temp.${stage}`),
+  ]);
   if (stored.length === 0) return 'missing';
-  const types = new Map(
-    (await storedColumns(sql, `pg_temp.${stage}`)).map(({ name, type }) => [
-      name,
-      type,
-    ]),
-  );
+  const types = new Map(staged.map(({ name, type }) => [name, type]));
   const needed = [
     ...target.columns.map(
       (column) =>
