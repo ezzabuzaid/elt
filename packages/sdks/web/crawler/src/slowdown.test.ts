@@ -1,8 +1,9 @@
 import assert from 'node:assert/strict';
 import { setImmediate } from 'node:timers/promises';
 
-import { ClientRequestInterceptor } from '@mswjs/interceptors/ClientRequest';
 import { type TimerId, createClock } from '@sinonjs/fake-timers';
+import { TcpEndpoint } from '@zukhruf/net';
+import { HttpServer } from '@zukhruf/net/http';
 import { test } from '@zukhruf/parameterized-test';
 import { Msw } from '@zukhruf/testing/msw';
 import got from 'got';
@@ -21,13 +22,16 @@ import {
 
 // Synthetic upstream sites make refusals reproducible offline.
 
+// The XML of a sitemap that names these pages of its origin.
+function urlset(origin: string, paths: readonly string[]) {
+  return `<?xml version="1.0" encoding="UTF-8"?><urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">${paths
+    .map((path) => `<url><loc>${origin}${path}</loc></url>`)
+    .join('')}</urlset>`;
+}
+
 // A sitemap that names these pages of its origin.
 function sitemap(origin: string, paths: readonly string[]) {
-  return HttpResponse.xml(
-    `<?xml version="1.0" encoding="UTF-8"?><urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">${paths
-      .map((path) => `<url><loc>${origin}${path}</loc></url>`)
-      .join('')}</urlset>`,
-  );
+  return HttpResponse.xml(urlset(origin, paths));
 }
 
 // The clock of the reads, which the test moves: waits of seconds take no real
@@ -312,45 +316,36 @@ test('Got retries no refusal: a 503 is answered once, and its slowdown spaces th
 test('a page whose connection dropped and then answered 503 counts one refusal, and Got does not retry the 503', async (t) => {
   const requests: string[] = [];
   const attempts: ('drop' | 503)[] = ['drop', 503];
-  // msw gives a network error no code, so Got would not retry it; the
-  // interceptor under msw drops the connection as a short network outage does.
-  const interceptor = new ClientRequestInterceptor();
-  interceptor.on('request', ({ request, controller }) => {
-    const { pathname } = new URL(request.url);
+  // The site drops the connection of the first request for /a, as a short
+  // network outage does, so Got sees a real ECONNRESET and retries it.
+  await using site = await new HttpServer((request, response) => {
+    const pathname = request.url ?? '/';
     requests.push(pathname);
     const attempt = pathname === '/a' ? attempts.shift() : undefined;
-    if (pathname === '/robots.txt')
-      controller.respondWith(new Response(null, { status: 404 }));
-    else if (pathname === '/sitemap.xml')
-      controller.respondWith(sitemap('https://site.test', ['/a']));
-    else if (attempt === 'drop')
-      controller.errorWith(
-        Object.assign(new Error('read ECONNRESET'), {
-          code: 'ECONNRESET',
-          syscall: 'read',
-        }),
-      );
-    else if (attempt === 503)
-      controller.respondWith(new Response(null, { status: 503 }));
-    else controller.respondWith(HttpResponse.html('<p>A</p>'));
-  });
-  interceptor.apply();
-  try {
-    const time = clock(0);
-    const { crawler, origins } = read(2, null, time);
-    await crawled(
-      crawler.crawl(['https://site.test/sitemap.xml'], null, {
-        signal: t.signal,
-      }),
-      time,
-    );
+    if (pathname === '/robots.txt') response.writeHead(404).end();
+    else if (pathname === '/sitemap.xml') {
+      response.setHeader('content-type', 'application/xml');
+      response.end(urlset(`http://${request.headers.host}`, ['/a']));
+    } else if (attempt === 'drop') request.socket.destroy();
+    else if (attempt === 503) response.writeHead(503).end();
+    else {
+      response.setHeader('content-type', 'text/html');
+      response.end('<p>A</p>');
+    }
+  }).serve(new TcpEndpoint());
 
-    assert.deepEqual(requests, ['/robots.txt', '/sitemap.xml', '/a', '/a']);
-    // The 503 is the site's refusal; the drop before it is the network's.
-    assert.equal(slowdownOf(origins), 1000);
-  } finally {
-    interceptor.dispose();
-  }
+  const time = clock(0);
+  const { crawler, origins } = read(2, null, time);
+  await crawled(
+    crawler.crawl([`${site.origin}/sitemap.xml`], null, {
+      signal: t.signal,
+    }),
+    time,
+  );
+
+  assert.deepEqual(requests, ['/robots.txt', '/sitemap.xml', '/a', '/a']);
+  // The 503 is the site's refusal; the drop before it is the network's.
+  assert.equal(origins.snapshot()[site.origin]?.slowdown, 1000);
 });
 
 test('a 408 that Got retried away does not slow the origin', async (t) => {
@@ -691,44 +686,36 @@ test('Got retries no refusal of robots.txt: one 503 blocks and slows its origin'
 test('a robots.txt whose connection dropped before Got retried it does not slow its origin', async (t) => {
   const requests: string[] = [];
   let drops = 1;
-  // msw gives a network error no code, so Got would not retry it; the
-  // interceptor under msw drops the connection as a short network outage does.
-  const interceptor = new ClientRequestInterceptor();
-  interceptor.on('request', ({ request, controller }) => {
-    const { pathname } = new URL(request.url);
+  // The site drops the connection of the first request for robots.txt, as a
+  // short network outage does, so Got sees a real ECONNRESET and retries it.
+  await using site = await new HttpServer((request, response) => {
+    const pathname = request.url ?? '/';
     requests.push(pathname);
-    if (pathname === '/robots.txt' && drops-- > 0)
-      controller.errorWith(
-        Object.assign(new Error('read ECONNRESET'), {
-          code: 'ECONNRESET',
-          syscall: 'read',
-        }),
-      );
-    else if (pathname === '/robots.txt')
-      controller.respondWith(new Response(null, { status: 404 }));
-    else if (pathname === '/sitemap.xml')
-      controller.respondWith(sitemap('https://site.test', ['/a']));
-    else controller.respondWith(HttpResponse.html('<p>A</p>'));
-  });
-  interceptor.apply();
-  try {
-    const time = clock(0);
-    const { crawler, origins } = read(1, null, time);
-    await crawled(
-      crawler.crawl(['https://site.test/sitemap.xml'], null, {
-        signal: t.signal,
-      }),
-      time,
-    );
+    if (pathname === '/robots.txt' && drops-- > 0) request.socket.destroy();
+    else if (pathname === '/robots.txt') response.writeHead(404).end();
+    else if (pathname === '/sitemap.xml') {
+      response.setHeader('content-type', 'application/xml');
+      response.end(urlset(`http://${request.headers.host}`, ['/a']));
+    } else {
+      response.setHeader('content-type', 'text/html');
+      response.end('<p>A</p>');
+    }
+  }).serve(new TcpEndpoint());
 
-    assert.deepEqual(requests, [
-      '/robots.txt',
-      '/robots.txt',
-      '/sitemap.xml',
-      '/a',
-    ]);
-    assert.equal(slowdownOf(origins), 0);
-  } finally {
-    interceptor.dispose();
-  }
+  const time = clock(0);
+  const { crawler, origins } = read(1, null, time);
+  await crawled(
+    crawler.crawl([`${site.origin}/sitemap.xml`], null, {
+      signal: t.signal,
+    }),
+    time,
+  );
+
+  assert.deepEqual(requests, [
+    '/robots.txt',
+    '/robots.txt',
+    '/sitemap.xml',
+    '/a',
+  ]);
+  assert.equal(origins.snapshot()[site.origin]?.slowdown, 0);
 });
