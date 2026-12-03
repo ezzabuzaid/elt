@@ -790,7 +790,9 @@ test("requests are counted and timed in seconds by origin, lane and status, and 
   ).serve(new TcpEndpoint());
   await using data = await new Sqlite().database();
   const pipeline = new Pipeline({
-    clock: globalThis,
+    // The origins' delays pass in the clock's time, which a stalled event
+    // loop cannot stretch as it stretches a real timer.
+    clock: new InstantClock(Date),
     history: new SQLiteSyncHistory(),
     connections: [
       await connection(
@@ -860,26 +862,41 @@ test("requests are counted and timed in seconds by origin, lane and status, and 
       [missing, 1, boundaries],
     ]),
   );
-  // The pages took the site's 100 ms: a tenth of a second, not a hundred.
+  // Each page's duration is its exchange, the span of its request, in
+  // seconds; the site held each answer for 100 ms.
+  const exchanges = named(
+    telemetry.spans(crawling(origin)),
+    'elt.crawl.request',
+  );
+  const seconds = ([whole, nanos]: readonly [number, number]) =>
+    whole + nanos / 1e9;
   for (const { attributes, value } of durations.dataPoints.filter(of(origin)))
-    if (attributes['elt.crawl.lane'] === 'page')
-      assert.ok(
-        (value.sum ?? 0) >= 0.1 && (value.sum ?? 0) < 2,
-        `${value.sum} s`,
+    if (attributes['elt.crawl.lane'] === 'page') {
+      const path =
+        attributes['http.response.status_code'] === 404
+          ? '/missing'
+          : '/report';
+      const exchange = exchanges.find(
+        (span) => span.attributes['url.full'] === `${origin}${path}`,
       );
+      assert.ok(exchange);
+      assert.ok((value.sum ?? 0) >= 0.1, `${path}: ${value.sum} s`);
+      assert.ok(
+        Math.abs((value.sum ?? 0) - seconds(exchange.duration)) < 1e-6,
+        `${path}: ${value.sum} s for an exchange of ${seconds(exchange.duration)} s`,
+      );
+    }
   const waits = metric('elt.crawl.request.wait');
   assert.ok(waits?.dataPointType === DataPointType.HISTOGRAM);
   assert.equal(waits.descriptor.unit, 's');
-  // Three requests of one origin; the two pages each waited the origin's
-  // delay, the crawler's default of a second.
+  // Three requests of one origin, each after another request to it (the
+  // feed after robots.txt), so each waited the origin's delay, the crawler's
+  // default of a second.
   const [wait, ...others] = waits.dataPoints.filter(of(origin));
   assert.deepEqual(others, []);
   assert.deepEqual(wait?.attributes, { 'elt.origin': origin });
   assert.equal(wait.value.count, 3);
-  assert.ok(
-    (wait.value.sum ?? 0) > 1.5 && (wait.value.sum ?? 0) < 3.5,
-    `${wait.value.sum} s`,
-  );
+  assert.equal(wait.value.sum, 3);
 });
 
 test("a pass's and its crawl's starts and ends are records in the trace of their spans", async () => {
