@@ -16,14 +16,14 @@
   },
   "dependencies": {
     "@eltjs/sdk-macos-app-database": "0.0.1",
-    "@zukhruf/async": "^0.8.333",
-    "@zukhruf/fs": "^0.8.333",
-    "@zukhruf/process": "^0.8.333",
-    "@zukhruf/tcc": "^0.8.333"
+    "@zukhruf/async": "^0.8.335",
+    "@zukhruf/fs": "^0.8.335",
+    "@zukhruf/process": "^0.8.335",
+    "@zukhruf/tcc": "^0.8.335"
   },
   "devDependencies": {
-    "@zukhruf/parameterized-test": "^0.8.333",
-    "@zukhruf/sqlite-open": "^0.8.333",
-    "@zukhruf/testing": "^0.8.333"
+    "@zukhruf/parameterized-test": "^0.8.335",
+    "@zukhruf/sqlite-open": "^0.8.335",
+    "@zukhruf/testing": "^0.8.335"
   }
 }
