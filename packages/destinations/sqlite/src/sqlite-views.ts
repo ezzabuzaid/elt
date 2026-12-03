@@ -58,6 +58,7 @@ export function publishSQLiteViews(
     () => {
       // A declaration refuses an element of more than one statement, so a
       // query cannot append DDL.
+      // eslint-disable-next-line island/no-runtime-ddl -- the views a host publishes are its output, not fixed objects (elt-sqlite ADR 0012, elt-postgresql ADR 0014)
       new SqliteDeclaration(views.map(viewDefinition)).apply(database, {
         rows: 'replace',
       });

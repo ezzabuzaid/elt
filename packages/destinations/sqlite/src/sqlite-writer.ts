@@ -566,6 +566,7 @@ export abstract class SQLiteWriter extends Writer {
     this.dropDedupIndexes(database, null);
     const changedIn = this.#keepChanged(database, load);
     try {
+      // eslint-disable-next-line island/no-runtime-ddl -- a stream's raw table is the output of its load, not a fixed object (elt-sqlite ADR 0012, elt-postgresql ADR 0014)
       this.#declaration(this.table.raw).apply(database, { rows: 'keep' });
     } catch (cause) {
       throw new TypeError(
