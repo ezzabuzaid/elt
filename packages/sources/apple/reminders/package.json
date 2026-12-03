@@ -19,7 +19,7 @@
     "@eltjs/elt-sqlite": "*",
     "@zukhruf/async": "^0.8.335",
     "@zukhruf/fs": "^0.8.335",
-    "@zukhruf/parameterized-test": "^0.8.335",
+    "@zukhruf/parameterized-test": "^0.8.336",
     "@zukhruf/sqlite-open": "^0.8.335",
     "@zukhruf/testing": "^0.8.335"
   }
