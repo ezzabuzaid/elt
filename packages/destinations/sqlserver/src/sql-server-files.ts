@@ -4,16 +4,10 @@ import type {
   SqlServerDatabase,
 } from '@eltjs/sdk-microsoft-sql-server';
 
-import {
-  connect,
-  makeSchema,
-  takeLock,
-  transaction,
-} from './sql-server-connection.ts';
+import { sqlServerSession } from './sql-server-checkpoint-session.ts';
+import { connect } from './sql-server-connection.ts';
 import { failureType } from './sql-server-failure-type.ts';
-import { inWarehouse, warehouse } from './sql-server-schemas.ts';
-
-const table = inWarehouse('_elt_files');
+import { filesTable as table, warehouse } from './sql-server-warehouse.ts';
 
 // Each parameter is an nvarchar, so each is cast to the type of its column,
 // which the key can seek (ADR 0015).
@@ -32,27 +26,12 @@ export class SqlServerFiles extends DatabaseFiles<SqlServerConnection> {
     Object.freeze(this);
   }
 
-  // Two sessions make the table at once, and SQL Server refuses the second
-  // CREATE; the lock of _warehouse makes them take turns. A scope and a name
-  // compare by their bytes, as in SQLite and Postgres: the collation of a
-  // database can ignore case, and then a.PDF and a.pdf, the same bytes with
-  // two extensions, would be one file (ADR 0015).
+  // The host applied the warehouse, which holds the table; the storage only
+  // checks it.
   protected override async connect(): Promise<SqlServerConnection> {
     const connection = await connect(this.#database, globalThis);
     try {
-      const [found] = await connection.query(
-        `SELECT IIF(OBJECT_ID(N'${table}', N'U') IS NULL, 0, 1) AS [made]`,
-      );
-      if (found?.made !== 1) {
-        await makeSchema(connection, warehouse);
-        await transaction(connection, async () => {
-          await takeLock(connection, warehouse);
-          await connection.query(
-            `IF OBJECT_ID(N'${table}', N'U') IS NULL
-               CREATE TABLE ${table} ([scope] char(64) COLLATE Latin1_General_BIN2 NOT NULL, [name] varchar(128) COLLATE Latin1_General_BIN2 NOT NULL, [n] bigint NOT NULL, [bytes] varbinary(max) NOT NULL, PRIMARY KEY ([scope], [name], [n]))`,
-          );
-        });
-      }
+      await warehouse.check(sqlServerSession(connection));
       return connection;
     } catch (error) {
       await connection[Symbol.asyncDispose]();

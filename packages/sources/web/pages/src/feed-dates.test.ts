@@ -12,7 +12,7 @@ import { SQLiteDestination, SQLiteSyncHistory } from '@eltjs/elt-sqlite';
 import { AlwaysRevisit, ListingReader } from '@eltjs/sdk-web-crawler';
 
 import { ArticleExtractor } from './article-extractor.ts';
-import { withCheckpointTables } from './testing/checkpoint-tables.ts';
+import { withWarehouse } from './testing/warehouse.ts';
 import { WebSource } from './web-source.ts';
 import { WebStream } from './web-stream.ts';
 
@@ -228,9 +228,7 @@ async function run(inputs: readonly string[], cache: string, database: string) {
       },
     ],
   });
-  const destination = withCheckpointTables(
-    new SQLiteDestination({ path: database }),
-  );
+  const destination = withWarehouse(new SQLiteDestination({ path: database }));
   await new Pipeline({
     clock: globalThis,
     history: new SQLiteSyncHistory(),

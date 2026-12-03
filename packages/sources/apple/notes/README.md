@@ -3,6 +3,7 @@
 An ELT source for Apple Notes. It reads the Core Data store of Notes, `~/Library/Group Containers/group.com.apple.notes/NoteStore.sqlite`, in read-only mode through `@eltjs/sdk-apple-notes`. It does not use the network, and Notes does not have to be open.
 
 ```ts
+import { mkdir } from 'node:fs/promises';
 import { homedir } from 'node:os';
 
 import {
@@ -17,19 +18,21 @@ import {
   SQLiteColumns,
   SQLiteDestination,
   SQLiteSyncHistory,
-  checkpointTables,
   openDestination,
+  warehouse,
 } from '@eltjs/elt-sqlite';
 import { noteStorePath } from '@eltjs/sdk-apple-notes';
 import { MacOSDocumentParser } from '@eltjs/source-apple-macos/macos-document-parser';
 import { AppleNotesSource } from '@eltjs/source-apple-notes/apple-notes-source';
 
+await mkdir('./outputs', { recursive: true });
+
 const source = new AppleNotesSource({ path: noteStorePath(homedir()) });
 const destination = new SQLiteDestination({ path: './outputs/notes.sqlite' });
-// The host applies the checkpoint tables before the first pass.
+// The host applies the warehouse declaration before the first pass.
 {
   using database = openDestination(destination.path);
-  checkpointTables.apply(database, { rows: 'keep' });
+  warehouse.apply(database, { rows: 'keep' });
 }
 const files = new LocalFiles({ directory: './outputs/files' });
 const parser = new MacOSDocumentParser();

@@ -4,8 +4,6 @@ import type {
   SqlServerRead,
 } from '@eltjs/sdk-microsoft-sql-server';
 
-import { literal, quote } from './sql-server-identifiers.ts';
-
 // The parts of a SQL Server login, or an ADO.NET connection string.
 export type SqlServerLogin = ConstructorParameters<typeof SqlServerDatabase>[0];
 
@@ -56,9 +54,9 @@ export async function transaction<T>(
 
 // Holds the application lock elt:<name> until the transaction ends, so the
 // transactions that take the lock of one name run one at a time (ADR 0009).
-// The DDL that makes a schema and the objects its loads, views and
-// checkpoints share takes the lock of the schema: SQL Server refuses a second
-// session's CREATE SCHEMA or CREATE TABLE of the same name.
+// The views of marts take the lock of marts, as SQL Server refuses a second
+// session's CREATE VIEW of one name; _elt_loads and derived_status take the
+// lock of their table for the change of one row.
 export async function takeLock(
   connection: SqlServerConnection,
   name: string,
@@ -69,24 +67,4 @@ export async function takeLock(
      IF @result < 0 THROW 50000, N'The lock was not granted', 1;`,
     { resource: `elt:${name}` },
   );
-}
-
-// Makes the schema in a transaction of its own under its lock, when the
-// database has none. connection is outside any transaction.
-export async function makeSchema(
-  connection: SqlServerConnection,
-  schema: string,
-): Promise<void> {
-  const [made] = await connection.query(
-    'SELECT CASE WHEN SCHEMA_ID(@schema) IS NULL THEN 0 ELSE 1 END AS made',
-    { schema },
-  );
-  if (made?.made === 1) return;
-  await transaction(connection, async () => {
-    await takeLock(connection, schema);
-    await connection.query(
-      `IF SCHEMA_ID(@schema) IS NULL EXEC (${literal(`CREATE SCHEMA ${quote(schema)}`)})`,
-      { schema },
-    );
-  });
 }

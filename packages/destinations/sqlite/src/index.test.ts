@@ -65,8 +65,8 @@ import {
   type SQLiteTable,
   isReserved,
 } from './index.ts';
-import { withCheckpointTables } from './testing/checkpoint-tables.ts';
 import { storedRows } from './testing/stored-rows.ts';
+import { withWarehouse } from './testing/warehouse.ts';
 
 // The position of a claim that no run commits.
 const none: Format<null> = {
@@ -182,7 +182,7 @@ test('the public ELT API copies source records into SQLite', async () => {
 
   await using scratch = await new TemporaryFiles().directory('elt-test-');
   const source = new TestSource();
-  const destination = withCheckpointTables(
+  const destination = withWarehouse(
     new SQLiteDestination({
       path: join(scratch.path, 'records.sqlite'),
     }),
@@ -245,7 +245,7 @@ test('the macOS sqlite3 shell reads the catalog of a loaded file: every describe
 
   await using scratch = await new TemporaryFiles().directory('elt-test-');
   const source = new DescribedSource();
-  const destination = withCheckpointTables(
+  const destination = withWarehouse(
     new SQLiteDestination({
       path: join(scratch.path, 'records.sqlite'),
     }),
@@ -354,7 +354,7 @@ test('every name is sanitized as Airbyte does, around the names SQLite takes as 
       supportedSyncModes: ['full_refresh'],
     });
   await using scratch = await new TemporaryFiles().directory('elt-names-');
-  const destination = withCheckpointTables(
+  const destination = withWarehouse(
     new SQLiteDestination({
       path: join(scratch.path, 'out.sqlite'),
     }),
@@ -545,7 +545,7 @@ test('array fields load as JSON arrays that SQLite checks and reads element by e
 
   await using scratch = await new TemporaryFiles().directory('elt-lists-');
   const source = new ListSource();
-  const destination = withCheckpointTables(
+  const destination = withWarehouse(
     new SQLiteDestination({
       path: join(scratch.path, 'lists.sqlite'),
     }),
@@ -662,7 +662,7 @@ test('an array element of the wrong type fails its copy for each item type a str
 
   await using scratch = await new TemporaryFiles().directory('elt-lists-');
   const source = new ListSource();
-  const destination = withCheckpointTables(
+  const destination = withWarehouse(
     new SQLiteDestination({
       path: join(scratch.path, 'lists.sqlite'),
     }),
@@ -751,7 +751,7 @@ test('an array of objects loads as a JSON array of objects, which SQLite reads f
 
   await using scratch = await new TemporaryFiles().directory('elt-pages-');
   const source = new PageSource();
-  const destination = withCheckpointTables(
+  const destination = withWarehouse(
     new SQLiteDestination({
       path: join(scratch.path, 'pages.sqlite'),
     }),
@@ -848,7 +848,7 @@ test('an array item whose field is not a scalar fails its copy', async () => {
 
   await using scratch = await new TemporaryFiles().directory('elt-pages-');
   const source = new PageSource();
-  const destination = withCheckpointTables(
+  const destination = withWarehouse(
     new SQLiteDestination({
       path: join(scratch.path, 'pages.sqlite'),
     }),
@@ -1011,7 +1011,7 @@ test('watch loads and checkpoints before yielding, coalesces edits during a load
 
   await using scratch = await new TemporaryFiles().directory('elt-watch-');
   const source = new WatchingSource();
-  const destination = withCheckpointTables(
+  const destination = withWarehouse(
     new SQLiteDestination({
       path: join(scratch.path, 'data.sqlite'),
     }),
@@ -1249,7 +1249,7 @@ test('a cursor inside the primary key is rejected unless the policy replaces', a
 
   await using scratch = await new TemporaryFiles().directory('elt-policy-');
   const source = new MetricsSource();
-  const destination = withCheckpointTables(
+  const destination = withWarehouse(
     new SQLiteDestination({
       path: join(scratch.path, 'data.sqlite'),
     }),
@@ -1367,7 +1367,7 @@ test('replace loads a restated fact that cursor_newer discards', async () => {
 
   await using scratch = await new TemporaryFiles().directory('elt-restate-');
   const source = new RestatingSource();
-  const destination = withCheckpointTables(
+  const destination = withWarehouse(
     new SQLiteDestination({
       path: join(scratch.path, 'data.sqlite'),
     }),
@@ -1482,7 +1482,7 @@ test('deletions remove keyed rows from a deduplicating SQLite table', async () =
 
   await using scratch = await new TemporaryFiles().directory('elt-delete-');
   const source = new DeletingSource();
-  const sqlite = withCheckpointTables(
+  const sqlite = withWarehouse(
     new SQLiteDestination({
       path: join(scratch.path, 'd.sqlite'),
     }),
@@ -1572,7 +1572,7 @@ test('deletion streams require keyed deduplicating copies and well-formed keys',
   }
   await using scratch = await new TemporaryFiles().directory('elt-delete-');
   const source = new DeletingSource();
-  const sqlite = withCheckpointTables(
+  const sqlite = withWarehouse(
     new SQLiteDestination({
       path: join(scratch.path, 'd.sqlite'),
     }),
@@ -1717,7 +1717,7 @@ test('snapshot diffs load only changes, delete vanished keys and survive replay'
 
   await using scratch = await new TemporaryFiles().directory('elt-snap-');
   const source = new SnapshotSource();
-  const destination = withCheckpointTables(
+  const destination = withWarehouse(
     new SQLiteDestination({
       path: join(scratch.path, 'd.sqlite'),
     }),
@@ -1874,7 +1874,7 @@ test('a snapshot stream that emits no deletions keeps the rows of keys its upstr
   }
 
   await using scratch = await new TemporaryFiles().directory('elt-forget-');
-  const destination = withCheckpointTables(
+  const destination = withWarehouse(
     new SQLiteDestination({
       path: join(scratch.path, 'd.sqlite'),
     }),
@@ -1984,7 +1984,7 @@ test('a grouped snapshot stream that emits no deletions keeps the rows of a grou
   }
 
   await using scratch = await new TemporaryFiles().directory('elt-forget-');
-  const destination = withCheckpointTables(
+  const destination = withWarehouse(
     new SQLiteDestination({
       path: join(scratch.path, 'd.sqlite'),
     }),
@@ -2095,7 +2095,7 @@ test('grouped snapshot diffs keep unchanged groups without reading them, and sti
 
   await using scratch = await new TemporaryFiles().directory('elt-group-');
   const source = new GroupedSource();
-  const destination = withCheckpointTables(
+  const destination = withWarehouse(
     new SQLiteDestination({
       path: join(scratch.path, 'd.sqlite'),
     }),
@@ -2291,7 +2291,7 @@ test('a snapshot pass over an unchanged scan that the host stops partway ends lo
 
   await using scratch = await new TemporaryFiles().directory('elt-stop-');
   const source = new ScanningSource();
-  const destination = withCheckpointTables(
+  const destination = withWarehouse(
     new SQLiteDestination({
       path: join(scratch.path, 'd.sqlite'),
     }),
@@ -2410,7 +2410,7 @@ test('a grouped pass whose groups are all unchanged, stopped by the host partway
 
   await using scratch = await new TemporaryFiles().directory('elt-stop-');
   const source = new FilesSource();
-  const destination = withCheckpointTables(
+  const destination = withWarehouse(
     new SQLiteDestination({
       path: join(scratch.path, 'd.sqlite'),
     }),
@@ -2531,7 +2531,7 @@ test('an expiring stream keeps the rows its upstream expired and deletes only wh
   }
 
   await using scratch = await new TemporaryFiles().directory('elt-expire-');
-  const destination = withCheckpointTables(
+  const destination = withWarehouse(
     new SQLiteDestination({
       path: join(scratch.path, 'd.sqlite'),
     }),
@@ -2778,7 +2778,7 @@ test('a read that covers part of a stream deletes the vanished rows it covers, k
   }
 
   await using scratch = await new TemporaryFiles().directory('elt-covers-');
-  const destination = withCheckpointTables(
+  const destination = withWarehouse(
     new SQLiteDestination({
       path: join(scratch.path, 'd.sqlite'),
     }),
@@ -2931,7 +2931,7 @@ test('a diff whose next read repeats only a lookback window deletes none of the 
   }
 
   await using scratch = await new TemporaryFiles().directory('elt-keeps-');
-  const destination = withCheckpointTables(
+  const destination = withWarehouse(
     new SQLiteDestination({
       path: join(scratch.path, 'd.sqlite'),
     }),
@@ -3088,7 +3088,7 @@ test('a target has one writer, even when another loads only its own partitions',
 
   {
     await using scratch = await new TemporaryFiles().directory('elt-own-');
-    const destination = withCheckpointTables(
+    const destination = withWarehouse(
       new SQLiteDestination({
         path: join(scratch.path, 'out.sqlite'),
       }),
@@ -3146,7 +3146,7 @@ test('a writer may change its own mode, and dropping a target releases it', asyn
     }
   }
   await using scratch = await new TemporaryFiles().directory('elt-own-');
-  const destination = withCheckpointTables(
+  const destination = withWarehouse(
     new SQLiteDestination({
       path: join(scratch.path, 'out.sqlite'),
     }),
@@ -3227,7 +3227,7 @@ test('an explicit column naming a field the stream does not declare fails before
     primaryKey: ['id'],
     supportedSyncModes: ['full_refresh'],
   });
-  const destination = withCheckpointTables(
+  const destination = withWarehouse(
     new SQLiteDestination({
       path: join(scratch.path, 'out.sqlite'),
     }),
@@ -3288,7 +3288,7 @@ test('explicit int64 and local timestamp columns keep what the stream spells, wi
     },
     supportedSyncModes: ['full_refresh'],
   });
-  const destination = withCheckpointTables(
+  const destination = withWarehouse(
     new SQLiteDestination({
       path: join(scratch.path, 'out.sqlite'),
     }),
@@ -3464,7 +3464,7 @@ test('a partitioned stream resumes each partition from its own state', async () 
     b: [page('b', '/1')],
     c: [page('c', '/1')],
   });
-  const destination = withCheckpointTables(
+  const destination = withWarehouse(
     new SQLiteDestination({
       path: join(scratch.path, 'out.sqlite'),
     }),
@@ -3540,7 +3540,7 @@ test('a failing partition loads nothing and keeps its checkpoint, while the othe
     b: [page('b', '/1'), page('b', '/2')],
     c: [page('c', '/1')],
   });
-  const destination = withCheckpointTables(
+  const destination = withWarehouse(
     new SQLiteDestination({
       path: join(scratch.path, 'out.sqlite'),
     }),
@@ -3633,7 +3633,7 @@ test('a failing partition loads nothing and keeps its checkpoint, while the othe
 test('clear drops a target with its checkpoint, and a target dropped by hand reloads from no checkpoint', async () => {
   await using scratch = await new TemporaryFiles().directory('elt-part-');
   const source = new Sites(['a'], { a: [{ site: 'a', path: '/', views: 1 }] });
-  const destination = withCheckpointTables(
+  const destination = withWarehouse(
     new SQLiteDestination({
       path: join(scratch.path, 'out.sqlite'),
     }),
@@ -3705,7 +3705,7 @@ test('a full refresh whose partition fails keeps the previous table', async () =
     a: [{ site: 'a', path: '/', views: 1 }],
     b: [{ site: 'b', path: '/', views: 1 }],
   });
-  const destination = withCheckpointTables(
+  const destination = withWarehouse(
     new SQLiteDestination({
       path: join(scratch.path, 'out.sqlite'),
     }),
@@ -3820,7 +3820,7 @@ test('every table of a loaded file that no copy names is reserved: the sync hist
   const source = new ScriptedSource([files], {
     files: [record('files', 'one', 1), checkpoint('files', {})],
   });
-  const destination = withCheckpointTables(
+  const destination = withWarehouse(
     new SQLiteDestination({
       path: join(scratch.path, 'out.sqlite'),
     }),
@@ -3938,7 +3938,7 @@ test('two loads into one SQLite file commit side by side across their commits, a
   await using scratch = await new TemporaryFiles().directory(
     'elt-side-by-side-',
   );
-  const destination = withCheckpointTables(
+  const destination = withWarehouse(
     new SQLiteDestination({
       path: join(scratch.path, 'out.sqlite'),
     }),
@@ -4000,7 +4000,7 @@ test('a commit waits for a reader in another process instead of failing', async 
   await using scratch = await new TemporaryFiles().directory(
     'elt-busy-reader-',
   );
-  const destination = withCheckpointTables(
+  const destination = withWarehouse(
     new SQLiteDestination({
       path: join(scratch.path, 'out.sqlite'),
     }),
@@ -4029,7 +4029,7 @@ test('a clear waits for a reader in another process instead of failing', async (
   await using scratch = await new TemporaryFiles().directory(
     'elt-busy-reader-',
   );
-  const destination = withCheckpointTables(
+  const destination = withWarehouse(
     new SQLiteDestination({
       path: join(scratch.path, 'out.sqlite'),
     }),
@@ -4069,7 +4069,7 @@ test('file flush failure or cancellation leaves SQLite rows and checkpoints at t
     supportsFileTransfer: true,
   });
   const source = new ScriptedSource([stream], {});
-  const destination = withCheckpointTables(
+  const destination = withWarehouse(
     new SQLiteDestination({
       path: join(scratch.path, 'out.sqlite'),
     }),
@@ -4217,7 +4217,7 @@ test('stored file references follow committed SQLite rows and the rows of their 
     supportsFileTransfer: true,
   });
   const source = new ScriptedSource([stream], {});
-  const destination = withCheckpointTables(
+  const destination = withWarehouse(
     new SQLiteDestination({
       path: join(scratch.path, 'out.sqlite'),
     }),
@@ -4347,7 +4347,7 @@ test('a file whose own name ends in an extension too long to keep is stored unde
   const source = new ScriptedSource([stream], {
     docs: [{ ...record('docs', 'a', 1), file: path }],
   });
-  const destination = withCheckpointTables(
+  const destination = withWarehouse(
     new SQLiteDestination({
       path: join(scratch.path, 'out.sqlite'),
     }),
@@ -4409,7 +4409,7 @@ test('a stored file field that accepts only what a parser accepts stores no othe
       { ...record('docs', 'photo', 1), file: photo },
     ],
   });
-  const destination = withCheckpointTables(
+  const destination = withWarehouse(
     new SQLiteDestination({
       path: join(scratch.path, 'out.sqlite'),
     }),
@@ -4490,7 +4490,7 @@ test('stored files recover cleanup failures at the next run and isolate copies s
     supportsFileTransfer: true,
   });
   const source = new ScriptedSource([stream], {});
-  const destination = withCheckpointTables(
+  const destination = withWarehouse(
     new SQLiteDestination({
       path: join(scratch.path, 'out.sqlite'),
     }),
@@ -4611,7 +4611,7 @@ test('stored files recover cleanup failures at the next run and isolate copies s
 
 test('a stream that fails publishes none of its staged rows while its sibling commits, and a failing overwrite keeps the old table', async () => {
   await using scratch = await new TemporaryFiles().directory('elt-stage-');
-  const destination = withCheckpointTables(
+  const destination = withWarehouse(
     new SQLiteDestination({
       path: join(scratch.path, 'out.sqlite'),
     }),
@@ -4698,7 +4698,7 @@ test('a stream that fails publishes none of its staged rows while its sibling co
 
 test('a staged unit merges like its operations applied one at a time, under replace and cursor_newer', async () => {
   await using scratch = await new TemporaryFiles().directory('elt-merge-');
-  const destination = withCheckpointTables(
+  const destination = withWarehouse(
     new SQLiteDestination({
       path: join(scratch.path, 'out.sqlite'),
     }),
@@ -4766,7 +4766,7 @@ test('a staged unit merges like its operations applied one at a time, under repl
 
 test('a key named last merges like its operations applied one at a time', async () => {
   await using scratch = await new TemporaryFiles().directory('elt-last-');
-  const destination = withCheckpointTables(
+  const destination = withWarehouse(
     new SQLiteDestination({
       path: join(scratch.path, 'out.sqlite'),
     }),
@@ -4859,7 +4859,7 @@ test('a key and cursor that sanitizing renames merge under their renamed columns
   await using scratch = await new TemporaryFiles().directory(
     'elt-renamed-key-',
   );
-  const destination = withCheckpointTables(
+  const destination = withWarehouse(
     new SQLiteDestination({
       path: join(scratch.path, 'out.sqlite'),
     }),
@@ -4994,7 +4994,7 @@ test('a renamed stored-file column keeps its stored files through later commits,
       yield checkpoint('docs', {});
     }
   }
-  const destination = withCheckpointTables(
+  const destination = withWarehouse(
     new SQLiteDestination({
       path: join(scratch.path, 'out.sqlite'),
     }),
@@ -5047,7 +5047,7 @@ test('a renamed stored-file column keeps its stored files through later commits,
 
 test('a load holds no write transaction while the source reads, and a stream that fails before its first commit leaves nothing while its sibling commits', async () => {
   await using scratch = await new TemporaryFiles().directory('elt-short-');
-  const destination = withCheckpointTables(
+  const destination = withWarehouse(
     new SQLiteDestination({
       path: join(scratch.path, 'out.sqlite'),
     }),
@@ -5139,7 +5139,7 @@ test('a load holds no write transaction while the source reads, and a stream tha
 
 test('deduplicating a table whose history repeats a key is refused before the source is read', async () => {
   await using scratch = await new TemporaryFiles().directory('elt-repeats-');
-  const destination = withCheckpointTables(
+  const destination = withWarehouse(
     new SQLiteDestination({
       path: join(scratch.path, 'out.sqlite'),
     }),
@@ -5252,7 +5252,7 @@ test('a reset of a partition named by a renamed field replaces only that partiti
     stream: 'items',
     data: { 'Account Id': account, id },
   });
-  const destination = withCheckpointTables(
+  const destination = withWarehouse(
     new SQLiteDestination({
       path: join(scratch.path, 'out.sqlite'),
     }),
@@ -5303,7 +5303,7 @@ test('a reset of a partition named by a renamed field replaces only that partiti
 
 test('a native transaction rollback retains the original merge error and committed rows', async () => {
   await using scratch = await new TemporaryFiles().directory('elt-rollback-');
-  const destination = withCheckpointTables(
+  const destination = withWarehouse(
     new SQLiteDestination({
       path: join(scratch.path, 'out.sqlite'),
     }),
@@ -5347,7 +5347,7 @@ test('a native transaction rollback retains the original merge error and committ
 
 test('an overwrite_dedup whose key narrows builds its index after the old rows are gone', async () => {
   await using scratch = await new TemporaryFiles().directory('elt-rekey-');
-  const destination = withCheckpointTables(
+  const destination = withWarehouse(
     new SQLiteDestination({
       path: join(scratch.path, 'out.sqlite'),
     }),
@@ -5470,7 +5470,7 @@ test('interleaved streams commit on their own: a checkpoint of one never publish
     }
   }
   const source = new Interleaved();
-  const destination = withCheckpointTables(
+  const destination = withWarehouse(
     new SQLiteDestination({
       path: join(scratch.path, 'out.sqlite'),
     }),
@@ -5565,7 +5565,7 @@ test('interleaved streams commit on their own: a checkpoint of one never publish
 
 test('text with a lone surrogate fails its stream instead of loading as a replacement character, while the sibling loads', async () => {
   await using scratch = await new TemporaryFiles().directory('elt-text-');
-  const destination = withCheckpointTables(
+  const destination = withWarehouse(
     new SQLiteDestination({
       path: join(scratch.path, 'out.sqlite'),
     }),
@@ -5719,7 +5719,7 @@ function ledgerImport(directory: string) {
     },
   });
 
-  const destination = withCheckpointTables(
+  const destination = withWarehouse(
     new SQLiteDestination({
       path: join(directory, 'ledger.sqlite'),
     }),
@@ -5903,7 +5903,7 @@ test('a reset replaces only its partition at the next commit, and one a failure 
   const reset = { type: 'RESET' as const, stream: 'items' };
   const state = { type: 'STATE' as const, stream: 'items', state: {} };
   await using scratch = await new TemporaryFiles().directory('elt-reset-');
-  const destination = withCheckpointTables(
+  const destination = withWarehouse(
     new SQLiteDestination({
       path: join(scratch.path, 'items.sqlite'),
     }),
@@ -6011,7 +6011,7 @@ test('a reset of a partition reloads it into a hidden target: readers keep its o
   const reset = { type: 'RESET' as const, stream: 'items' };
   const state = { type: 'STATE' as const, stream: 'items', state: {} };
   await using scratch = await new TemporaryFiles().directory('elt-reset-');
-  const destination = withCheckpointTables(
+  const destination = withWarehouse(
     new SQLiteDestination({
       path: join(scratch.path, 'items.sqlite'),
     }),
@@ -6119,7 +6119,7 @@ test('a reset of a partition that a failure discards before a commit opens no re
   const reset = { type: 'RESET' as const, stream: 'items' };
   const state = { type: 'STATE' as const, stream: 'items', state: {} };
   await using scratch = await new TemporaryFiles().directory('elt-reset-');
-  const destination = withCheckpointTables(
+  const destination = withWarehouse(
     new SQLiteDestination({
       path: join(scratch.path, 'items.sqlite'),
     }),
@@ -6199,7 +6199,7 @@ test('a full refresh ignores resets, so an appending copy keeps its history', as
     }
   }
   await using scratch = await new TemporaryFiles().directory('elt-reset-');
-  const destination = withCheckpointTables(
+  const destination = withWarehouse(
     new SQLiteDestination({
       path: join(scratch.path, 'items.sqlite'),
     }),
@@ -6251,7 +6251,7 @@ async function shapeChanges(
     >
   >,
 ) {
-  const destination = withCheckpointTables(
+  const destination = withWarehouse(
     new SQLiteDestination({
       path: join(directory, 'items.sqlite'),
     }),
@@ -6695,7 +6695,7 @@ test('rows that repeat a new primary key fail its reset loudly, and a clear relo
 
 test('an overwrite whose stored table no longer fits reloads it rather than evolving it, so a stored value the new shape refuses is replaced', async () => {
   await using scratch = await new TemporaryFiles().directory('elt-evolve-');
-  const destination = withCheckpointTables(
+  const destination = withWarehouse(
     new SQLiteDestination({
       path: join(scratch.path, 'items.sqlite'),
     }),
@@ -6827,7 +6827,7 @@ test('a reset reloads into a hidden table: readers keep the old rows until the s
     stream: 'items',
     state: { at },
   });
-  const destination = withCheckpointTables(
+  const destination = withWarehouse(
     new SQLiteDestination({
       path: join(scratch.path, 'items.sqlite'),
     }),
@@ -6897,7 +6897,7 @@ test('a reset reloads into a hidden table: readers keep the old rows until the s
 test('a copy that declares its columns from the stream and stores its files keeps its rows, checkpoint and files when a field is added and then removed', async () => {
   await using scratch = await new TemporaryFiles().directory('elt-evolve-');
   const files = new LocalFiles({ directory: join(scratch.path, 'files') });
-  const destination = withCheckpointTables(
+  const destination = withWarehouse(
     new SQLiteDestination({
       path: join(scratch.path, 'docs.sqlite'),
     }),
@@ -7154,7 +7154,7 @@ async function checkedPipeline(
 ) {
   const source = new CheckedSource();
   const path = join(directory, 'data.sqlite');
-  const destination = withCheckpointTables(new SQLiteDestination({ path }));
+  const destination = withWarehouse(new SQLiteDestination({ path }));
   const history = new SQLiteSyncHistory();
   const pipeline = new Pipeline({
     clock,
@@ -7251,7 +7251,7 @@ test('under a watch, a stream whose change signal times out at one check and rea
     }
   }
   const source = new Slept();
-  const destination = withCheckpointTables(new SQLiteDestination({ path }));
+  const destination = withWarehouse(new SQLiteDestination({ path }));
   const pipeline = new Pipeline({
     clock,
     history: new SQLiteSyncHistory(),
@@ -7509,7 +7509,7 @@ test('a watch asks the source how current each stream is only for a check it rec
 test('one sync history records each connection’s first unchanged check at once, even right after another connection’s, and no second check within a minute', async (t) => {
   await using scratch = await new TemporaryFiles().directory('elt-checks-');
   const path = join(scratch.path, 'data.sqlite');
-  const destination = withCheckpointTables(new SQLiteDestination({ path }));
+  const destination = withWarehouse(new SQLiteDestination({ path }));
   const history = new SQLiteSyncHistory();
   const first = new CheckedSource();
   const second = new CheckedSource();
@@ -7640,7 +7640,7 @@ test('a failed change signal that the sync history cannot record rejects with a 
 test('a watch whose sync history cannot record a pass rejects with the history’s own error at once, though another connection waits for its next change', async () => {
   await using scratch = await new TemporaryFiles().directory('elt-stops-');
   const path = join(scratch.path, 'data.sqlite');
-  const destination = withCheckpointTables(new SQLiteDestination({ path }));
+  const destination = withWarehouse(new SQLiteDestination({ path }));
   const history = new SQLiteSyncHistory();
   const busy = new CheckedSource();
   const idle = new CheckedSource();

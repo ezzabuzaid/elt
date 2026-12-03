@@ -25,8 +25,9 @@ import {
   SqlServerDestination,
   type SqlServerLogin,
   SqlServerSyncHistory,
-  checkpointTables,
+  grantReading,
   sqlServerSession,
+  warehouse as warehouseDeclaration,
 } from './index.ts';
 
 const sqlServer = new SqlServer({
@@ -51,10 +52,10 @@ async function scratch() {
   await admin.query(
     `ALTER DATABASE [${database.database}] SET ALLOW_SNAPSHOT_ISOLATION ON; ALTER DATABASE [${database.database}] SET READ_COMMITTED_SNAPSHOT ON WITH ROLLBACK IMMEDIATE`,
   );
-  // The checkpoint tables, which a host applies before the first load.
+  // The warehouse, which a host applies before the first load.
   {
     await using host = await new SqlServerDatabase(login).connect(globalThis);
-    await checkpointTables.apply(sqlServerSession(host), { rows: 'keep' });
+    await warehouseDeclaration.apply(sqlServerSession(host), { rows: 'keep' });
   }
   return {
     login,
@@ -454,5 +455,53 @@ test(
       (await asOf(destination, 'SELECT * FROM marts.sync_attempts')).length,
       2,
     );
+  },
+);
+
+test(
+  'a user that the host grants reading reads the numbering of the database, and no other table of _warehouse, and a user without the grant reads none of it',
+  { skip: emulation },
+  async () => {
+    await using database = await scratch();
+    const { admin } = database;
+    await admin.query(
+      'CREATE USER [reader] WITHOUT LOGIN; CREATE USER [stranger] WITHOUT LOGIN;',
+    );
+    // A query as user, on the admin's session: an error comes back as the
+    // value, and the session is the admin's again after it.
+    const as = async (user: string, query: string): Promise<unknown> => {
+      await admin.query(`EXECUTE AS USER = N'${user}'`);
+      try {
+        return await admin.query(query);
+      } catch (error) {
+        return String(error);
+      } finally {
+        await admin.query('REVERT');
+      }
+    };
+    const numbering = [
+      '_warehouse._elt_epoch',
+      '_warehouse._elt_loads',
+      '_warehouse._elt_commits',
+    ];
+
+    await grantReading(sqlServerSession(admin), 'reader');
+
+    for (const table of numbering)
+      assert.deepEqual(
+        await as('reader', `SELECT COUNT(*) AS [rows] FROM ${table}`),
+        [{ rows: 0 }],
+        table,
+      );
+    for (const [user, table] of [
+      ['reader', '_warehouse._elt_files'],
+      ['reader', '_warehouse.sync_attempts'],
+      ['stranger', '_warehouse._elt_epoch'],
+    ] as const)
+      assert.match(
+        String(await as(user, `SELECT COUNT(*) AS [rows] FROM ${table}`)),
+        /^SqlServerPermissionError: SQL Server refused the read/,
+        `${user} ${table}`,
+      );
   },
 );

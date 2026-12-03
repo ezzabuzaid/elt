@@ -33,8 +33,8 @@ import { Connection, Copy, Pipeline } from '@eltjs/elt';
 import {
   SQLiteDestination,
   SQLiteSyncHistory,
-  checkpointTables,
   openDestination,
+  warehouse,
 } from '@eltjs/elt-sqlite';
 import {
   AlwaysRevisit,
@@ -52,13 +52,11 @@ import { WebStream } from '@eltjs/source-web-pages/web-stream';
 
 import { EltInstrumentation } from './elt-instrumentation.ts';
 
-// The destination, with the checkpoint tables in its file, as a host applies
-// them before the first load.
-function withCheckpointTables(
-  destination: SQLiteDestination,
-): SQLiteDestination {
+// The destination, with the warehouse declaration applied to its file, as a
+// host applies it before the first load.
+function withWarehouse(destination: SQLiteDestination): SQLiteDestination {
   using database = openDestination(destination.path);
-  checkpointTables.apply(database, { rows: 'keep' });
+  warehouse.apply(database, { rows: 'keep' });
   return destination;
 }
 
@@ -158,9 +156,7 @@ async function connection(
   streams: readonly string[],
   database: string,
 ) {
-  const destination = withCheckpointTables(
-    new SQLiteDestination({ path: database }),
-  );
+  const destination = withWarehouse(new SQLiteDestination({ path: database }));
   const catalog = await source.discover();
   return new Connection({
     name,
@@ -481,9 +477,7 @@ test('a connection that makes no pass is an error span of the pass and an error 
     cachePath: join(cache.path, 'web-http.sqlite'),
     streams: [{ stream: articles(), inputs: ['https://example.com/feed.xml'] }],
   });
-  const destination = withCheckpointTables(
-    new SQLiteDestination({ path: data.path }),
-  );
+  const destination = withWarehouse(new SQLiteDestination({ path: data.path }));
   // A wiring mistake: an incremental copy with no id, so the connection
   // never reads.
   const pipeline = new Pipeline({

@@ -1,21 +1,9 @@
 import { createHash, hash } from 'node:crypto';
 import type { DatabaseSync, SQLInputValue } from 'node:sqlite';
 
-import { Declaration } from '@zukhruf/sqlite-drift';
-
 import { identifiers, quote } from './sqlite-identifiers.ts';
 import type { SQLiteTable } from './sqlite-table.ts';
-
-export const histories = '_elt_histories';
-
-// Which table keeps the replaced rows of which target, by the target's
-// location, so a reader finds the history of each target.
-const registry = new Declaration(
-  [
-    `CREATE TABLE ${quote(histories)} ("target" TEXT PRIMARY KEY, "history" TEXT NOT NULL) STRICT`,
-  ],
-  { rows: 'replace' },
-);
+import { histories } from './sqlite-warehouse.ts';
 
 // The rows of a target that commits replaced or removed, each with the
 // number of the commit that did, as a SQL Server temporal table keeps them
@@ -42,7 +30,6 @@ export class SQLiteHistory {
     database.exec(
       `CREATE INDEX IF NOT EXISTS ${quote(`${this.name}_replaced_in`)} ON ${quote(this.name)} ("replaced_in")`,
     );
-    registry.apply(database);
     database
       .prepare(
         `INSERT INTO ${quote(histories)} ("target", "history") VALUES (?, ?) ON CONFLICT ("target") DO UPDATE SET "history" = excluded."history"`,
@@ -85,7 +72,6 @@ export function expireHistory(database: DatabaseSync, through: number): void {
         `SELECT 1 FROM sqlite_schema WHERE "type" = 'table' AND lower("name") = lower(?)`,
       )
       .get(name) !== undefined;
-  if (!exists(histories)) return;
   const kept = database
     .prepare(`SELECT "history" FROM ${quote(histories)}`)
     .all()

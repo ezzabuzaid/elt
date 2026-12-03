@@ -11,7 +11,7 @@ import {
 } from '@eltjs/elt';
 
 import { busyTimeout } from './open-destination.ts';
-import { syncHistory } from './sqlite-sync-history-schema.ts';
+import { syncHistory } from './sqlite-warehouse.ts';
 
 // The latest pass of a SQLite destination file and each stream's latest
 // outcome, with the errors of its failures in that attempt, one on each line,
@@ -25,7 +25,7 @@ export function readPassStatus(path: string): {
   readonly streams: readonly StreamPassStatus[];
 } {
   using data = reader(path);
-  if (data === null || syncHistory.drift(data) !== 'fits')
+  if (data === null || syncHistory.drift(data).drift !== 'fits')
     return { pass: null, streams: [] };
   const [first, ...others] = data
     .prepare(

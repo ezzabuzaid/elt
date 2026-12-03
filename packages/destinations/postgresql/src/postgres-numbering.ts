@@ -10,27 +10,12 @@ import { warehouse } from './postgres-schemas.ts';
 type Queries = postgres.Sql | postgres.TransactionSql;
 
 // In _warehouse, beside the sync history, so one numbering orders the commits
-// of every load of the database.
-const epochs = `${warehouse}."_elt_epoch"`;
-const loads = `${warehouse}."_elt_loads"`;
-const commits = `${warehouse}."_elt_commits"`;
-const numbers = `${warehouse}."_elt_commit_numbers"`;
-
-// How the database numbers its commits, as statements of the warehouse
-// declaration. The epoch names the numbering: the first load of a database
-// writes its row, so a database made again starts a numbering of its own.
-// min_valid is the oldest commit that a reading can read as of: a change of
-// the type of a column that is not a widening expires each position before
-// its commit. A number is an integer, so the sequence fails at its end rather
-// than wrap to a number that names another commit.
-export const numberingStatements = [
-  `CREATE TABLE ${epochs} ("id" integer PRIMARY KEY CHECK ("id" = 1), "epoch" text NOT NULL, "min_valid" integer NOT NULL DEFAULT 0, "expired_by" text CHECK ("expired_by" IN ('retention', 'type', 'clear')))`,
-  `CREATE TABLE ${loads} ("id" bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY, "connector" text, "dataset" text, "opened_at" timestamptz NOT NULL, "closed_at" timestamptz, CHECK (("connector" IS NULL) <> ("dataset" IS NULL)))`,
-  `CREATE INDEX "_elt_loads_open" ON ${loads} ("connector", "dataset") WHERE "closed_at" IS NULL`,
-  `CREATE SEQUENCE ${numbers} AS integer`,
-  `CREATE TABLE ${commits} ("number" integer PRIMARY KEY, "load" bigint NOT NULL REFERENCES ${loads} ("id"), "committed_at" timestamptz NOT NULL)`,
-  `CREATE INDEX "_elt_commits_load" ON ${commits} ("load", "number")`,
-] as const;
+// of every load of the database. Their statements are in the warehouse
+// declaration (postgres-warehouse.ts).
+export const epochs = `${warehouse}."_elt_epoch"`;
+export const loads = `${warehouse}."_elt_loads"`;
+export const commits = `${warehouse}."_elt_commits"`;
+export const numbers = `${warehouse}."_elt_commit_numbers"`;
 
 // A commit holds a transaction lock on its number from when it takes it
 // until it ends, in a key space of its own. Postgres releases the locks of a

@@ -52,7 +52,7 @@ import {
 import { ArticleExtractor } from './article-extractor.ts';
 import { WebClient } from './http/web-http.ts';
 import { RecordExtractor } from './record-extractor.ts';
-import { withCheckpointTables } from './testing/checkpoint-tables.ts';
+import { withWarehouse } from './testing/warehouse.ts';
 import { type WebInput, WebSource, webInput } from './web-source.ts';
 import { WebStream } from './web-stream.ts';
 
@@ -441,7 +441,7 @@ async function pipeline(
   path: string,
   time: PipelineClock = globalThis,
 ) {
-  const destination = withCheckpointTables(new SQLiteDestination({ path }));
+  const destination = withWarehouse(new SQLiteDestination({ path }));
   const history = new SQLiteSyncHistory();
   return new Pipeline({
     clock: time,
@@ -1426,7 +1426,7 @@ test('a failed full refresh tries later articles and preserves the last complete
       { stream: articles(), inputs: [`${upstream.origin}/sitemap.xml`] },
     ],
   });
-  const destination = withCheckpointTables(
+  const destination = withWarehouse(
     new SQLiteDestination({ path: database.path }),
   );
   const history = new SQLiteSyncHistory();
@@ -1685,7 +1685,7 @@ test(
         },
       ],
     });
-    const destination = withCheckpointTables(
+    const destination = withWarehouse(
       new SQLiteDestination({ path: database.path }),
     );
     const controller = new AbortController();
@@ -1799,7 +1799,7 @@ test(
         },
       ],
     });
-    const destination = withCheckpointTables(
+    const destination = withWarehouse(
       new SQLiteDestination({ path: database.path }),
     );
     const controller = new AbortController();

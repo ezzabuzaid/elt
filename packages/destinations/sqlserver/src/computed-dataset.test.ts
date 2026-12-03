@@ -35,9 +35,9 @@ import {
   type SqlServerTableIndex,
   TableIndexes,
   View,
-  checkpointTables,
   diskAnn,
   sqlServerSession,
+  warehouse,
 } from './index.ts';
 
 const sqlServer = new SqlServer({
@@ -62,10 +62,10 @@ async function scratch() {
   await admin.query(
     `ALTER DATABASE [${database.database}] SET ALLOW_SNAPSHOT_ISOLATION ON; ALTER DATABASE [${database.database}] SET READ_COMMITTED_SNAPSHOT ON WITH ROLLBACK IMMEDIATE`,
   );
-  // The checkpoint tables, which a host applies before the first load.
+  // The warehouse, which a host applies before the first load.
   {
     await using host = await new SqlServerDatabase(login).connect(globalThis);
-    await checkpointTables.apply(sqlServerSession(host), { rows: 'keep' });
+    await warehouse.apply(sqlServerSession(host), { rows: 'keep' });
   }
   return {
     login,
@@ -648,7 +648,6 @@ async function passageVectors(admin: SqlServerConnection) {
   await admin.query(
     'ALTER DATABASE SCOPED CONFIGURATION SET PREVIEW_FEATURES = ON',
   );
-  await admin.query('CREATE SCHEMA marts');
   await admin.query(
     `CREATE TABLE marts.passage_vectors ([id] int NOT NULL PRIMARY KEY CLUSTERED, [model] nvarchar(400) NOT NULL, [vector] vector(3) NOT NULL);
      INSERT INTO marts.passage_vectors ([id], [model], [vector])

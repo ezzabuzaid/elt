@@ -5,6 +5,7 @@ An ELT source for SharePoint Online sites. It reads the files, the lists and the
 The words in this README have one meaning each. See the glossary in [CONTEXT.md](./CONTEXT.md).
 
 ```ts
+import { mkdir } from 'node:fs/promises';
 import { join } from 'node:path';
 
 import {
@@ -19,8 +20,8 @@ import {
   SQLiteColumns,
   SQLiteDestination,
   SQLiteSyncHistory,
-  checkpointTables,
   openDestination,
+  warehouse,
 } from '@eltjs/elt-sqlite';
 import { OfficeDocumentParser } from '@eltjs/parser-office/office-document-parser';
 import { SharePointClient } from '@eltjs/sdk-microsoft-sharepoint';
@@ -36,17 +37,18 @@ const source = new SharePointSource({
   }),
   sites: ['https://contoso.sharepoint.com/sites/Sales'],
 });
-const warehouse = './outputs/warehouse';
+const outputs = './outputs/warehouse';
+await mkdir(outputs, { recursive: true });
 const destination = new SQLiteDestination({
-  path: join(warehouse, 'warehouse.sqlite'),
+  path: join(outputs, 'warehouse.sqlite'),
 });
-// The host applies the checkpoint tables before the first pass.
+// The host applies the warehouse declaration before the first pass.
 {
   using database = openDestination(destination.path);
-  checkpointTables.apply(database, { rows: 'keep' });
+  warehouse.apply(database, { rows: 'keep' });
 }
 const files = new LocalFiles({
-  directory: join(warehouse, 'sharepoint-files'),
+  directory: join(outputs, 'sharepoint-files'),
 });
 const parser = new OfficeDocumentParser();
 

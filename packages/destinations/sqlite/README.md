@@ -14,6 +14,24 @@ The words in these documents have one meaning each. See the glossary in [CONTEXT
 - `sqlite.table(name)` refuses a name that the destination gives to a relation of its own: `catalog`, `sync_attempts`, `extraction_coverage`, `sync_status`, `stream_status` and `derived_status`. The [naming rule](../../elt/README.md#names) renames a name that starts with `_elt_`.
 - A `View` or a `ComputedDataset` that has the name of a reader view or a raw table of a copy in the same file is refused before the pipeline reads.
 
+## The warehouse
+
+The file of a destination holds objects whose shape no stream decides: the numbering of the commits, the tables of the writers, the reloads, the files and the histories, the [catalog](#the-catalog), the sync history with `_elt_derived_status` and its views, and the [checkpoint tables](#checkpoints). `warehouse` is their declaration, a `SqliteDeclaration` of `@zukhruf/schema-drift/sqlite`. The host applies it to the file before the first load, and again after each upgrade of elt-sqlite. The destination makes none of these objects ([ADR 0012](./docs/adr/0012-the-host-applies-the-warehouse-declaration-that-the-destination-exports.md)):
+
+```ts
+import { openDestination, warehouse } from '@eltjs/elt-sqlite';
+
+{
+  using database = openDestination(path);
+  warehouse.apply(database, { rows: 'keep' });
+}
+```
+
+- A load, a clear, the [file storage](#files), the install of the [sync history](#sync-history), `installSQLiteCatalog`, and the refresh of a [view](#declare-a-view) or a [computed dataset](#declare-a-computed-dataset) only check the declaration. When an object is missing or stale, they throw `SchemaDriftError`, which names each one, and they make nothing in the file. The failure type of `SchemaDriftError` is `config`: the host must apply the declaration, so a retry does not help.
+- Give `rows: 'keep'`: the sync history, the numbering and the checkpoints are progress. With `'keep'`, `apply` rebuilds a stale table and keeps the rows of the columns that both shapes have. An object whose stored text is the declared one is not touched.
+- The tables, views and indexes of each stream are not in the declaration. A load makes them, and a refresh makes the tables of a computed dataset.
+- A `:memory:` destination cannot load, since each open is a new database that no host applied to.
+
 ## Columns
 
 `sqlite.table(name)` infers the columns from the JSON Schema of the stream. `sqlite.table(name, (columns) => [...])` declares them. `SQLiteColumns.fromSchema(schema)` gives the inferred columns, so a declaration can add to them.
@@ -100,7 +118,7 @@ Each commit in the SQLite file has a number. A reader that compares the file at 
   - A row of the table with no match goes into the history and leaves the table.
   - A new row with no match enters the table with the number of the commit.
 - An overwrite applies the difference in its one commit, to the records that it staged. A reload applies it, to the rows of its hidden table, in the commit at the end of the stream. The table keeps its indexes, its triggers and its reader view. When the table has a different shape than the hidden table, the reload puts the hidden table in its place, and every row of the table goes into the history.
-- The table `_elt_epoch` keeps the epoch, an id that names the numbering. A file that is made again, or tables that a different version declared in a different way, start a new epoch.
+- The table `_elt_epoch` keeps the epoch, an id that names the numbering. The first load writes it. A file that is made again, or a numbering that an apply with `rows: 'replace'` made again, starts a new epoch.
 - `destination.positions(after?)` gives the positions after the position `after`, in ascending order, or all positions. A position is `<epoch>:<number>`. It names the last commit of a closed load, when no other load has commits before and after it. With no `after`, it gives each position from [min valid](#retention) on. When `after` is of a different epoch, is after the newest commit, or is older than min valid, `positions` gives `{ expired }` with the reason. It opens the file read-only.
 - A clear that empties a table is a load of one commit. It does not close the open loads of its connection.
 - Each table has a [history](./CONTEXT.md) `_elt_history_<hash>`, which the table `_elt_histories` names. Before a commit changes or removes a row, it copies the row into the history, with `replaced_in`, its own number. This occurs for a deduplicated row with different values, a `DELETE`, a row of a reset partition that its reload does not bring again, a row that an overwrite or a reload does not bring again, the rows of a table that a reload of a different shape replaces, a row that loses or changes a value when its table evolves, and an output row of a computed dataset that a refresh changes or deletes. A commit into a hidden table copies nothing. The history has each column that the table had, and it does not drop a column. A field with the name `replaced_in` gets a different column name.
@@ -146,16 +164,7 @@ The destination keeps the [checkpoints](../../elt/README.md#checkpoints) of its 
 - No lock keeps a copy. A second run of a copy claims its checkpoint, and the older run's next commit throws `CheckpointFencedError` and writes nothing.
 - `isReserved` names the two tables, so a reader that follows the data of a file skips them, as it skips the tables of `_elt_`.
 - A checkpoint file of an earlier version, and its `.locks` folder, are not read.
-- The host applies the two tables to the file before the first load. `checkpointTables` is their declaration of `@zukhruf/schema-drift/sqlite`. A load and `checkpoints()` only check it, and throw `SchemaDriftError` when a table is missing or stale:
-
-```ts
-import { checkpointTables, openDestination } from '@eltjs/elt-sqlite';
-
-{
-  using database = openDestination(path);
-  checkpointTables.apply(database, { rows: 'keep' });
-}
-```
+- The two tables are in the [warehouse](#the-warehouse) declaration, which the host applies. A load and `checkpoints()` only check them, and throw `SchemaDriftError` when a table is missing or stale.
 
 ## Sync history
 
@@ -163,8 +172,8 @@ import { checkpointTables, openDestination } from '@eltjs/elt-sqlite';
 
 - It records only connections with a SQLite destination, and it refuses other connections when the pipeline validates. The destination must be a file, not `:memory:`.
 - Its tables are `_elt_sync_attempts`, `_elt_extraction_coverage` and `_elt_stream_checks`. The last one holds the latest check of each stream by a watch that found it unchanged.
-- `install()` makes those tables and `_elt_derived_status`, and publishes the views `sync_attempts`, `extraction_coverage`, `sync_status`, `stream_status` and `derived_status`, and the [catalog](#the-catalog), in each file.
-- `derived_status` has one row for each [view](#declare-a-view) and [computed dataset](#declare-a-computed-dataset) of the file: whether it waits for its inputs, refreshes, is current or failed, its `as_of`, when its last refresh that ended began to read, and for a computed dataset how many inputs it read, computed, found empty, failed on or has still to compute (`pending`, which each commit of a refresh lowers). A dataset in a file that no connection loads makes the table itself. The rules are those of [elt-postgresql](../postgresql/README.md#derived-status). The pipeline calls it before each run and watch. Tables that a different version declared in a different way are replaced, with their history.
+- Those tables, `_elt_derived_status` and the views `sync_attempts`, `extraction_coverage`, `sync_status`, `stream_status` and `derived_status` are in the [warehouse](#the-warehouse) declaration, which the host applies. `install()` checks it in each file, and throws `SchemaDriftError` when an object is missing or stale; then it writes the descriptions of those views and of the [catalog](#the-catalog).
+- `derived_status` has one row for each [view](#declare-a-view) and [computed dataset](#declare-a-computed-dataset) of the file: whether it waits for its inputs, refreshes, is current or failed, its `as_of`, when its last refresh that ended began to read, and for a computed dataset how many inputs it read, computed, found empty, failed on or has still to compute (`pending`, which each commit of a refresh lowers). The rules are those of [elt-postgresql](../postgresql/README.md#derived-status). The pipeline calls `install()` before each run and watch. A table or view of another shape makes `install()` refuse the file until the host applies the declaration again; with `rows: 'keep'` the history stays.
 - `new SQLiteSyncHistory({ soleWriter: true })` is for a host that knows that no other process runs a pass of its connections, such as the leader of the flight of a connection. Its install records as `failed` each pass of those connections that started and never ended, because the process that ran it ended first. Airbyte also fails the unfinished jobs of a connection before it starts the next. With no `soleWriter`, such a pass stays `running`, because a different process can still run it. See [ADR 0006](./docs/adr/0006-a-sole-writer-fails-the-passes-it-finds-unfinished.md).
 - In `stream_status` and `extraction_coverage`, `target_table` is the reader name. In `extraction_coverage`, `target_exists` tells whether that view is in the file.
 - `readPassStatus(path)` gives the latest pass of a SQLite file and the latest outcome of each stream. When several connections load the file, their latest passes show as one pass. It is `running` when one connection runs. Else it is `cancelled` when one pass stopped, `succeeded` when all passes succeeded, `failed` when all passes failed, and `partial` in all other cases. It starts with the first pass and completes with the last. Its error has the error of each pass that did not succeed, one on each line. Its failure type is `config` when one pass has a `config` failure. Its last success and its `current_as_of` are the earliest of the passes, or null when one pass has no value. Each stream has the error of its latest attempt when its copy failed or was partial in that attempt: the error of each failure, one on each line. A running, succeeded or cancelled stream has no error, so a later attempt that loads the stream clears it. When no file is at the path, it gives no pass and no streams. See [ADR 0008](./docs/adr/0008-a-file-that-several-connections-load-shows-one-pass.md).
@@ -181,7 +190,25 @@ for (const event of batch) if (!isReserved(event.table)) await accept(event);
 
 ## The catalog
 
-The view `catalog` lists each table, view and column of the SQLite file that readers query, with its description. The sync history publishes it in each file that its connections load. `installSQLiteCatalog({ path })` publishes it in a file that no pipeline loads.
+The view `catalog` lists each table, view and column of the SQLite file that readers query, with its description. `catalog` is its declaration: the view and `_elt_descriptions`, the table of the descriptions. The [warehouse](#the-warehouse) declaration holds it, so a host that applies `warehouse` applies it too. The sync history writes the description of the view in each file that its connections load, and `installSQLiteCatalog({ path })` in a file that no pipeline loads; both check the declaration first.
+
+A file that only takes views that the host publishes, and that no pipeline loads, needs only the catalog. Its host applies `catalog` alone, so the file holds no table of a load:
+
+```ts
+import {
+  catalog,
+  installSQLiteCatalog,
+  openDestination,
+  publishSQLiteViews,
+} from '@eltjs/elt-sqlite';
+
+{
+  using database = openDestination(path);
+  catalog.apply(database, { rows: 'keep' });
+  publishSQLiteViews(database, { views });
+}
+installSQLiteCatalog({ path });
+```
 
 ## Declare a view
 
@@ -319,7 +346,8 @@ One use case each, with a full program that you can run:
 - [ADR 0008](./docs/adr/0008-a-file-that-several-connections-load-shows-one-pass.md): a file that several connections load shows one pass.
 - [ADR 0009](./docs/adr/0009-the-sqlite-file-numbers-its-commits-and-keeps-a-history-of-each-row.md): the SQLite file numbers its commits and keeps a history of each row.
 - [ADR 0010](./docs/adr/0010-the-raw-table-shares-the-file-with-its-reader-view.md): the raw table shares the file with its reader view.
-- [ADR 0011](./docs/adr/0011-the-checkpoints-are-kept-in-the-file-of-the-destination-on-the-connection-of-the-load.md): the checkpoints are kept in the file of the destination, on the connection of the load (superseded in part: the host applies `checkpointTables`, #2625).
+- [ADR 0011](./docs/adr/0011-the-checkpoints-are-kept-in-the-file-of-the-destination-on-the-connection-of-the-load.md): the checkpoints are kept in the file of the destination, on the connection of the load (superseded in part: the host applies the checkpoint tables, with `warehouse`, #2625, #6877).
+- [ADR 0012](./docs/adr/0012-the-host-applies-the-warehouse-declaration-that-the-destination-exports.md): the host applies the warehouse declaration that the destination exports.
 
 ## Development
 
@@ -344,6 +372,7 @@ src/
   sqlite-as-of-definitions.ts asOfDefinitions: the views of a position of an attached file
   sqlite-sync-history.ts     SQLiteSyncHistory
   sqlite-catalog.ts          installSQLiteCatalog
+  sqlite-warehouse.ts        warehouse: the statements of the fixed objects of a file, and the names of those objects
 ```
 
 The files of derived datasets:

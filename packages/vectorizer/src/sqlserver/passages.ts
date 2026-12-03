@@ -20,7 +20,7 @@ import {
   marts,
   quote,
   sameDatabase,
-  warehouse,
+  warehouseSchema,
 } from '@eltjs/elt-sqlserver';
 
 import { copiesInto } from '../copies.ts';
@@ -122,7 +122,7 @@ export class Passages extends DerivedDataset<SqlServerTable> {
       `pk_elt_${hash('sha256', this.qualifiedName).slice(0, 16)}`,
     );
     this.#parts = inWarehouse(parts);
-    this.#partsName = `${warehouse}.${parts}`;
+    this.#partsName = `${warehouseSchema}.${parts}`;
     this.#catalog = quote(name);
     this.#language = language;
     this.#source = source;

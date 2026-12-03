@@ -14,7 +14,7 @@ import { SQLiteDestination, SQLiteSyncHistory } from '@eltjs/elt-sqlite';
 import { FixedRevisit, ListingReader } from '@eltjs/sdk-web-crawler';
 
 import { ArticleExtractor } from './article-extractor.ts';
-import { withCheckpointTables } from './testing/checkpoint-tables.ts';
+import { withWarehouse } from './testing/warehouse.ts';
 import { WebSource } from './web-source.ts';
 import { WebStream } from './web-stream.ts';
 
@@ -68,7 +68,7 @@ async function ran(run: Promise<unknown>, time: Clock) {
 
 // Every web stream of the source, copied incrementally into SQLite.
 async function pipeline(source: WebSource, path: string, time: Clock) {
-  const destination = withCheckpointTables(new SQLiteDestination({ path }));
+  const destination = withWarehouse(new SQLiteDestination({ path }));
   return new Pipeline({
     clock: time,
     history: new SQLiteSyncHistory(),

@@ -29,8 +29,8 @@ import {
   View,
   openDestination,
 } from './index.ts';
-import { withCheckpointTables } from './testing/checkpoint-tables.ts';
 import { storedRows } from './testing/stored-rows.ts';
+import { withWarehouse } from './testing/warehouse.ts';
 
 // The upstream of a test source, which the test fills before it reads.
 class Filled extends Gauge<number> {
@@ -182,7 +182,7 @@ const pipeline = (
 // A file, which keeps the checkpoints, and a pass of one copy of the stream with the
 // steps a test scripts for it.
 function notesFile(directory: string, stream = notes('notes')) {
-  const destination = withCheckpointTables(
+  const destination = withWarehouse(
     new SQLiteDestination({
       path: join(directory, 'data.sqlite'),
     }),
@@ -341,8 +341,8 @@ test('a reading of a position of a file made again, or past the newest commit, i
   const past = destination.reading(`${epoch}:${Number(number) + 1}`);
   for (const suffix of ['', '-wal', '-shm'])
     await rm(`${destination.path}${suffix}`, { force: true });
-  // The host applies the checkpoint tables to the new file.
-  withCheckpointTables(destination);
+  // The host applies the warehouse declaration to the new file.
+  withWarehouse(destination);
   await run();
 
   const remade = destination.reading(old);
@@ -572,7 +572,7 @@ test('a row that a later pass deletes reads as of the position before it', async
 
 test('the rows of a partition that a later pass resets read as of the position before it', async () => {
   await using scratch = await new TemporaryFiles().directory('elt-as-of-');
-  const destination = withCheckpointTables(
+  const destination = withWarehouse(
     new SQLiteDestination({
       path: join(scratch.path, 'data.sqlite'),
     }),
@@ -925,7 +925,7 @@ test('a reload that keeps the shape of the table keeps only the row that left in
 
 test('a reload that opens the first pass under a new key loads in place rows that repeat the old key', async () => {
   await using scratch = await new TemporaryFiles().directory('elt-as-of-');
-  const destination = withCheckpointTables(
+  const destination = withWarehouse(
     new SQLiteDestination({
       path: join(scratch.path, 'data.sqlite'),
     }),

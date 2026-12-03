@@ -37,8 +37,8 @@ import {
   type SqlServerLogin,
   SqlServerSetupError,
   SqlServerSyncHistory,
-  checkpointTables,
   sqlServerSession,
+  warehouse as warehouseDeclaration,
 } from './index.ts';
 
 // SQL Server 2025, the oldest engine that the destination loads.
@@ -50,12 +50,12 @@ const sqlServer = new SqlServer({
 const emulation = await SqlServer.emulation({ environment: process.env });
 
 // A database of its own for one test, which keeps row versions for readers
-// and has the checkpoint tables, as a host sets it up for the destination,
-// unless the test says it does not.
+// and has the warehouse, as a host sets it up for the destination, unless the
+// test says it does not.
 async function scratch({
   rowVersions = true,
-  checkpoints = rowVersions,
-}: { rowVersions?: boolean; checkpoints?: boolean } = {}) {
+  applied = rowVersions,
+}: { rowVersions?: boolean; applied?: boolean } = {}) {
   const database = await sqlServer.database();
   const login: SqlServerLogin = {
     server: database.host,
@@ -70,8 +70,8 @@ async function scratch({
     await admin.query(
       `ALTER DATABASE [${database.database}] SET ALLOW_SNAPSHOT_ISOLATION ON; ALTER DATABASE [${database.database}] SET READ_COMMITTED_SNAPSHOT ON WITH ROLLBACK IMMEDIATE`,
     );
-  // The checkpoint tables, which a host applies before the first load.
-  if (checkpoints) await applyCheckpointTables(login);
+  // The warehouse, which a host applies before the first load.
+  if (applied) await applyWarehouse(login);
   return {
     login,
     // The same login as an ADO.NET connection string.
@@ -85,11 +85,11 @@ async function scratch({
   };
 }
 
-// What a host runs before the first load: it applies the checkpoint tables of
-// the destination on a session of its own.
-async function applyCheckpointTables(login: SqlServerLogin): Promise<void> {
+// What a host runs before the first load and after each upgrade: it applies
+// the warehouse of the destination on a session of its own.
+async function applyWarehouse(login: SqlServerLogin): Promise<void> {
   await using host = await new SqlServerDatabase(login).connect(globalThis);
-  await checkpointTables.apply(sqlServerSession(host), { rows: 'keep' });
+  await warehouseDeclaration.apply(sqlServerSession(host), { rows: 'keep' });
 }
 
 // The upstream of a test source, which the test fills before it reads.
@@ -307,42 +307,6 @@ test(
         'SELECT COUNT(*) AS notes, COUNT(DISTINCT n) AS places, MIN(n) AS first, MAX(n) AS last FROM marts.notes',
       ),
       [{ notes: 2500, places: 2500, first: '1', last: '2500' }],
-    );
-  },
-);
-
-test(
-  'the first run into a new database makes what its targets share under the lock of _warehouse, so it waits while another session holds that lock',
-  { skip: emulation },
-  async () => {
-    await using database = await scratch();
-    const source = new Notes();
-    source.upstream = [{ n: 1, text: 'after the lock' }];
-    const { pipeline: run } = pipeline(database.login, source);
-    await using holder = await new SqlServerDatabase(database.login).connect(
-      globalThis,
-    );
-    await holder.query(
-      "BEGIN TRANSACTION; DECLARE @result int; EXEC @result = sp_getapplock @Resource = N'elt:_warehouse', @LockMode = N'Exclusive', @LockOwner = N'Transaction';",
-    );
-
-    const running = run.run();
-    const waiting = async (): Promise<void> => {
-      const [waiter] = await database.admin.query(
-        `SELECT TOP (1) request_session_id AS id FROM sys.dm_tran_locks WHERE resource_type = N'APPLICATION' AND request_status = N'WAIT' AND resource_database_id = DB_ID()`,
-      );
-      if (waiter === undefined) {
-        await setTimeout(100);
-        return waiting();
-      }
-    };
-    await waiting();
-    await holder.query('COMMIT');
-    await running;
-
-    assert.deepEqual(
-      await database.admin.query('SELECT text FROM marts.notes'),
-      [{ text: 'after the lock' }],
     );
   },
 );
@@ -789,7 +753,10 @@ test(
   'a pipeline into a database that keeps no row versions for readers records the pass as failed with the failure type config',
   { skip: emulation },
   async () => {
-    await using database = await scratch({ rowVersions: false });
+    await using database = await scratch({
+      rowVersions: false,
+      applied: true,
+    });
     const source = new Notes();
     source.upstream = [{ n: 1, text: 'first' }];
 
@@ -1449,10 +1416,10 @@ async function positionsOf(warehouse: SqlServerDestination) {
 }
 
 test(
-  'a pass into a database where the host applied no checkpoint tables fails with SchemaDriftError naming them, of the failure type config, and passes once the host applies them',
+  'a pass into a database where the host applied no warehouse fails with SchemaDriftError naming the missing tables, makes neither _warehouse nor marts, and passes once the host applies it',
   { skip: emulation },
   async () => {
-    await using database = await scratch({ checkpoints: false });
+    await using database = await scratch({ applied: false });
     const source = new Notes();
     source.upstream = [{ n: 1, text: 'first' }];
     const { pipeline: run } = pipeline(database.login, source);
@@ -1461,28 +1428,70 @@ test(
       () => assert.fail('the run succeeded'),
       (error: unknown) => error,
     );
-    await applyCheckpointTables(database.login);
+    const schemas = await database.admin.query(
+      "SELECT [name] FROM sys.schemas WHERE [name] IN (N'_warehouse', N'marts')",
+    );
+    await applyWarehouse(database.login);
     await run.run();
 
-    assert.ok(refused instanceof PipelineError, String(refused));
-    const failures = refused.results.flatMap(({ failures }) => failures);
-    assert.ok(failures.length > 0);
-    for (const { error, failureType } of failures) {
-      assert.ok(error instanceof SchemaDriftError, String(error));
-      assert.equal(failureType, 'config');
-      assert.deepEqual(error.objects, [
-        {
-          name: '_warehouse.zukhruf_checkpoints',
-          kind: 'table',
-          drift: 'missing',
-        },
-        {
-          name: '_warehouse.zukhruf_checkpoint_states',
-          kind: 'table',
-          drift: 'missing',
-        },
-      ]);
-    }
+    assert.ok(refused instanceof SchemaDriftError, String(refused));
+    for (const name of [
+      '_warehouse.sync_attempts',
+      '_warehouse._elt_epoch',
+      '_warehouse._elt_files',
+      '_warehouse.zukhruf_checkpoints',
+    ])
+      assert.ok(
+        refused.objects.some(
+          (object) => object.name === name && object.drift === 'missing',
+        ),
+        `${name} in ${JSON.stringify(refused.objects)}`,
+      );
+    assert.deepEqual(schemas, []);
+    assert.deepEqual(
+      await database.admin.query('SELECT n, text FROM marts.notes'),
+      [{ n: '1', text: 'first' }],
+    );
+  },
+);
+
+test(
+  'a warehouse that an older elt made at run time is stale: a load throws SchemaDriftError naming its tables, and the host apply with rows keep repairs it, keeps their rows, and the next pass loads',
+  { skip: emulation },
+  async () => {
+    await using database = await scratch({ applied: false });
+    // What an older elt left: the file storage made its table behind a guard
+    // at its first call, and stored a chunk of a file in it.
+    await database.admin.query('CREATE SCHEMA [_warehouse]');
+    await database.admin.query(
+      `IF OBJECT_ID(N'[_warehouse].[_elt_files]', N'U') IS NULL
+         CREATE TABLE [_warehouse].[_elt_files] ([scope] char(64) COLLATE Latin1_General_BIN2 NOT NULL, [name] varchar(128) COLLATE Latin1_General_BIN2 NOT NULL, [n] bigint NOT NULL, [bytes] varbinary(max) NOT NULL, PRIMARY KEY ([scope], [name], [n]));
+       INSERT INTO [_warehouse].[_elt_files] VALUES (REPLICATE('a', 64), 'notes.txt', 0, 0x6869);`,
+    );
+    const destination = new SqlServerDestination({ login: database.login });
+    const source = new Notes();
+    source.upstream = [{ n: 1, text: 'first' }];
+
+    const refused = await destination
+      .load({ clock: globalThis, connection: 'notes' })
+      .then(
+        () => assert.fail('the load opened'),
+        (error: unknown) => error,
+      );
+    await applyWarehouse(database.login);
+    await pipeline(database.login, source).pipeline.run();
+
+    assert.ok(refused instanceof SchemaDriftError, String(refused));
+    assert.deepEqual(
+      refused.objects.find(({ name }) => name === '_warehouse._elt_files'),
+      { name: '_warehouse._elt_files', kind: 'table', drift: 'stale' },
+    );
+    assert.deepEqual(
+      await database.admin.query(
+        'SELECT [name], [n], CONVERT(varchar(10), [bytes], 1) AS [bytes] FROM [_warehouse].[_elt_files]',
+      ),
+      [{ name: 'notes.txt', n: '0', bytes: '0x6869' }],
+    );
     assert.deepEqual(
       await database.admin.query('SELECT n, text FROM marts.notes'),
       [{ n: '1', text: 'first' }],

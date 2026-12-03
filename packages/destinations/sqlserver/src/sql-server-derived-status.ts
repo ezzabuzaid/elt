@@ -2,22 +2,7 @@ import { DerivedStatus, type PipelineClock } from '@eltjs/elt';
 import type { SqlServerConnection } from '@eltjs/sdk-microsoft-sql-server';
 
 import { takeLock, transaction } from './sql-server-connection.ts';
-import { inWarehouse, warehouse } from './sql-server-schemas.ts';
-
-const table = inWarehouse('derived_status');
-
-// One row for each derived dataset of the database: what its refreshes left,
-// which readers see through marts.derived_status. The sync history makes it
-// with its tables, and a dataset makes it too, so it never depends on the
-// order of the two.
-export const derivedStatusTable = `
-  IF OBJECT_ID(N'${table}', N'U') IS NULL
-    CREATE TABLE ${table} (
-      [dataset] nvarchar(300) NOT NULL PRIMARY KEY,
-      [kind] nvarchar(20) NOT NULL CHECK ([kind] IN (N'view', N'computed')),
-      [state] nvarchar(20) NOT NULL CHECK ([state] IN (N'waiting', N'refreshing', N'current', N'failed')),
-      [as_of] datetimeoffset(3) NULL, [refreshed_at] datetimeoffset(3) NULL, [refreshing_since] datetimeoffset(3) NULL, [error] nvarchar(max) NULL,
-      [inputs] bigint NULL, [computed] bigint NULL, [empty] bigint NULL, [failed] bigint NULL, [pending] bigint NULL);`;
+import { derivedStatus as table } from './sql-server-warehouse.ts';
 
 // The derived_status of the database, where dataset is the view of the
 // dataset in marts, such as marts.lengths.
@@ -50,20 +35,16 @@ export class SqlServerDerivedStatus extends DerivedStatus {
   }
 
   // In a transaction of its own, which takes no commit number: the status is
-  // no data of a position. The lock of _warehouse serializes the make of the
-  // table, and the update and the insert of one row. Each value is text,
-  // which SQL Server converts to the type of its column: an ISO 8601 time to
-  // datetimeoffset, a count to bigint.
+  // no data of a position. The lock of the table serializes the update and
+  // the insert of one row. Each value is text, which SQL Server converts to
+  // the type of its column: an ISO 8601 time to datetimeoffset, a count to
+  // bigint.
   protected override async write(
     values: Readonly<Record<string, string | number | null>>,
   ): Promise<void> {
     const columns = ['kind', ...Object.keys(values)];
     await transaction(this.#connection, async () => {
-      await takeLock(this.#connection, warehouse);
-      await this.#connection.query(
-        `IF SCHEMA_ID(N'${warehouse}') IS NULL EXEC (N'CREATE SCHEMA [${warehouse}]');`,
-      );
-      await this.#connection.query(derivedStatusTable);
+      await takeLock(this.#connection, table);
       await this.#connection.query(
         `UPDATE ${table} SET ${columns.map((column) => `[${column}] = @${column}`).join(', ')} WHERE [dataset] = @dataset;
          IF @@ROWCOUNT = 0

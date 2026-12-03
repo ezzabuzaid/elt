@@ -70,8 +70,8 @@ import { Connection, Copy, Pipeline } from '@eltjs/elt';
 import {
   SQLiteDestination,
   SQLiteSyncHistory,
-  checkpointTables,
   openDestination,
+  warehouse,
 } from '@eltjs/elt-sqlite';
 import { noteStorePath } from '@eltjs/sdk-apple-notes';
 import { AppleNotesSource } from '@eltjs/source-apple-notes/apple-notes-source';
@@ -82,10 +82,10 @@ const source = new AppleNotesSource({ path: noteStorePath(homedir()) });
 const destination = new SQLiteDestination({
   path: './outputs/notes.sqlite',
 });
-// The host applies the checkpoint tables before the first pass.
+// The host applies the warehouse declaration before the first pass.
 {
   using database = openDestination(destination.path);
-  checkpointTables.apply(database, { rows: 'keep' });
+  warehouse.apply(database, { rows: 'keep' });
 }
 const history = new SQLiteSyncHistory();
 
@@ -131,8 +131,8 @@ import { Connection, Copy, Pipeline } from '@eltjs/elt';
 import {
   SQLiteDestination,
   SQLiteSyncHistory,
-  checkpointTables,
   openDestination,
+  warehouse,
 } from '@eltjs/elt-sqlite';
 import { RemindersStore } from '@eltjs/sdk-apple-eventkit';
 import { AppleRemindersSource } from '@eltjs/source-apple-reminders/apple-reminders-source';
@@ -150,10 +150,10 @@ const source = new AppleRemindersSource({
 const destination = new SQLiteDestination({
   path: './outputs/reminders.sqlite',
 });
-// The host applies the checkpoint tables before the first pass.
+// The host applies the warehouse declaration before the first pass.
 {
   using database = openDestination(destination.path);
-  checkpointTables.apply(database, { rows: 'keep' });
+  warehouse.apply(database, { rows: 'keep' });
 }
 const history = new SQLiteSyncHistory();
 

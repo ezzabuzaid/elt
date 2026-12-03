@@ -16,8 +16,6 @@ import {
 } from '@eltjs/elt';
 
 import { busyTimeout } from './open-destination.ts';
-import { derivedStatus } from './sqlite-derived-status.ts';
-import { histories } from './sqlite-history.ts';
 import {
   identifiers,
   internalColumns,
@@ -25,7 +23,13 @@ import {
   rawTable,
 } from './sqlite-identifiers.ts';
 import { committedAt, readNumbering, sqliteFile } from './sqlite-loads.ts';
-import { attempts, checks, coverage } from './sqlite-sync-history-schema.ts';
+import {
+  attempts,
+  checks,
+  coverage,
+  derivedStatus,
+  histories,
+} from './sqlite-warehouse.ts';
 
 type Versioned = { readonly target: string; readonly history: string };
 

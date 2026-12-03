@@ -1,6 +1,6 @@
 import type { SQLOutputValue } from 'node:sqlite';
 
-import { Declaration } from '@zukhruf/sqlite-drift';
+import { SqliteDeclaration } from '@zukhruf/schema-drift/sqlite';
 import { open } from '@zukhruf/sqlite-open';
 import { transaction } from '@zukhruf/sqlite-transaction';
 
@@ -70,7 +70,7 @@ export class ComputedDataset<Input> extends DerivedDataset<SQLiteTable> {
         readonly parts: SQLitePartsTable;
       };
   readonly #table: string;
-  readonly #declaration: Declaration;
+  readonly #declaration: SqliteDeclaration;
   readonly #history: SQLiteHistory;
   // Every column of an output row, in table order.
   readonly #columns: readonly string[];
@@ -130,22 +130,19 @@ export class ComputedDataset<Input> extends DerivedDataset<SQLiteTable> {
     const ruleColumns = Object.entries(this.#ruleColumns).map(
       ([column, { type }]) => `${quote(column)} ${ruleColumnTypes[type]}`,
     );
-    this.#declaration = new Declaration(
-      [
-        `CREATE TABLE ${quote(this.#table)} (${[
-          `${quote(compute.key.name)} TEXT PRIMARY KEY`,
-          '"input_hash" TEXT NOT NULL',
-          '"rule" TEXT NOT NULL',
-          `"status" TEXT NOT NULL CHECK ("status" IN ('computed', 'empty', 'failed'))`,
-          '"error" TEXT',
-          ...ruleColumns,
-          '"committed_in" INTEGER NOT NULL',
-          '"_elt_row_hash" TEXT NOT NULL',
-        ].join(', ')}) STRICT`,
-        ...('parts' in this.#compute ? [this.#compute.parts.statement] : []),
-      ],
-      { rows: 'replace' },
-    );
+    this.#declaration = new SqliteDeclaration([
+      `CREATE TABLE ${quote(this.#table)} (${[
+        `${quote(compute.key.name)} TEXT PRIMARY KEY`,
+        '"input_hash" TEXT NOT NULL',
+        '"rule" TEXT NOT NULL',
+        `"status" TEXT NOT NULL CHECK ("status" IN ('computed', 'empty', 'failed'))`,
+        '"error" TEXT',
+        ...ruleColumns,
+        '"committed_in" INTEGER NOT NULL',
+        '"_elt_row_hash" TEXT NOT NULL',
+      ].join(', ')}) STRICT`,
+      ...('parts' in this.#compute ? [this.#compute.parts.statement] : []),
+    ]);
     Object.freeze(this);
   }
 
@@ -266,7 +263,7 @@ export class ComputedDataset<Input> extends DerivedDataset<SQLiteTable> {
         const commit = commits();
         // A new declaration replaces the tables, and the history keeps the
         // rows it drops.
-        if (this.#declaration.drift(database) === 'stale') {
+        if (this.#declaration.drift(database).drift === 'stale') {
           if (
             database.prepare(`SELECT 1 FROM ${table} LIMIT 1`).get() !==
             undefined
@@ -280,7 +277,7 @@ export class ComputedDataset<Input> extends DerivedDataset<SQLiteTable> {
           }
           parts?.keepAll(database, commit);
         }
-        this.#declaration.apply(database);
+        this.#declaration.apply(database, { rows: 'replace' });
         this.#history.create(database, written);
         parts?.create(database);
         publishSQLiteViews(database, {

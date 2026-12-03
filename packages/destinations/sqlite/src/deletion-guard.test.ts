@@ -23,8 +23,8 @@ import {
   SQLiteSyncHistory,
   type SQLiteTable,
 } from './index.ts';
-import { withCheckpointTables } from './testing/checkpoint-tables.ts';
 import { storedRows } from './testing/stored-rows.ts';
+import { withWarehouse } from './testing/warehouse.ts';
 
 // The upstream of a test source, which the test fills before it reads.
 class Filled extends Gauge<number> {
@@ -114,7 +114,7 @@ const incremental = (destination: SQLiteDestination) =>
 // A file, which keeps the checkpoints, and a pass of one copy that reads the messages
 // a test scripts for it.
 function notesFile(directory: string) {
-  const destination = withCheckpointTables(
+  const destination = withWarehouse(
     new SQLiteDestination({
       path: join(directory, 'data.sqlite'),
     }),

@@ -1,37 +1,13 @@
+import type { SqlServerSession } from '@zukhruf/schema-drift/sqlserver';
+
 import { type NumberedStore, type Numbering, numbering } from '@eltjs/elt';
 import type { SqlServerConnection } from '@eltjs/sdk-microsoft-sql-server';
 
 import { takeLock, transaction } from './sql-server-connection.ts';
 import { quote } from './sql-server-identifiers.ts';
-import { inWarehouse, warehouse } from './sql-server-schemas.ts';
+import { warehouse } from './sql-server-schemas.ts';
 import { SqlServerSetupError } from './sql-server-setup-error.ts';
-
-// In _warehouse, beside the sync history, so one numbering orders the commits
-// of every load of the database.
-const epochs = inWarehouse('_elt_epoch');
-const loads = inWarehouse('_elt_loads');
-const commits = inWarehouse('_elt_commits');
-
-// How the database numbers its commits (ADR 0002). The number of a commit is
-// the rowversion of its row in _elt_commits, which the commit inserts before
-// it changes a row; no other table of the destination has a rowversion
-// column. The epoch names the numbering, and mark names the copy of the
-// database that gave it: a restored copy gives numbers again that the
-// original gave, so it starts a new epoch. A name of a connection or a
-// dataset compares by its code points, as in Postgres.
-const tables = `
-  IF SCHEMA_ID(N'${warehouse}') IS NULL EXEC (N'CREATE SCHEMA ${quote(warehouse)}');
-  IF OBJECT_ID(N'${epochs}', N'U') IS NULL
-    CREATE TABLE ${epochs} ([id] int NOT NULL PRIMARY KEY CHECK ([id] = 1), [epoch] nvarchar(36) NOT NULL, [mark] nvarchar(400) NOT NULL, [min_valid] bigint NOT NULL DEFAULT 0, [expired_by] nvarchar(20) NULL CHECK ([expired_by] IN (N'retention', N'type', N'clear')));
-  IF OBJECT_ID(N'${loads}', N'U') IS NULL
-    CREATE TABLE ${loads} ([id] bigint IDENTITY(1, 1) NOT NULL PRIMARY KEY, [connector] nvarchar(max) COLLATE Latin1_General_100_BIN2 NULL, [dataset] nvarchar(max) COLLATE Latin1_General_100_BIN2 NULL, [opened_at] datetimeoffset(3) NOT NULL, [closed_at] datetimeoffset(3) NULL, CHECK (([connector] IS NULL AND [dataset] IS NOT NULL) OR ([connector] IS NOT NULL AND [dataset] IS NULL)));
-  IF OBJECT_ID(N'${commits}', N'U') IS NULL
-  BEGIN
-    CREATE TABLE ${commits} ([number] rowversion NOT NULL PRIMARY KEY, [load] bigint NOT NULL REFERENCES ${loads} ([id]), [committed_at] datetimeoffset(3) NOT NULL);
-    CREATE INDEX [_elt_commits_load] ON ${commits} ([load], [number]);
-  END;
-  INSERT INTO ${epochs} ([id], [epoch], [mark])
-    SELECT 1, CONVERT(nvarchar(36), NEWID()), @mark WHERE NOT EXISTS (SELECT 1 FROM ${epochs});`;
+import { commits, epochs, loads } from './sql-server-warehouse.ts';
 
 // How a SQL Server database names itself in the reasons of its positions.
 export const sqlServerDatabase: NumberedStore = {
@@ -105,36 +81,42 @@ export async function databaseCopy(
   return copy.mark;
 }
 
-// Makes the numbering if the database has none, under the lock of
-// _warehouse, and starts a new epoch when the database is another copy than
-// the one that numbered it, such as one restored from a backup. Only one of
-// two loads that find a new copy at once changes the epoch.
-export async function installNumbering(
+// Gives the database its epoch unless it has one, and a new epoch when the
+// database is another copy than the one that numbered it, such as one
+// restored from a backup. A declaration holds no rows, so the first load
+// writes the row, as Delta Lake writes the id of a table in the metaData of
+// its first commit; before it, the database has no numbering, as
+// readNumbering tells. The read of the row takes an update lock and holds it,
+// so of two first loads at once the second waits and finds the row, and of
+// two loads that find a new copy at once only one changes the epoch.
+export async function giveEpoch(
   connection: SqlServerConnection,
   mark: string,
 ): Promise<void> {
-  const [made] = await connection.query(
-    `SELECT CASE WHEN OBJECT_ID(N'${epochs}', N'U') IS NULL THEN 0 ELSE 1 END AS [made]`,
-  );
-  if (made?.made !== 1)
-    await transaction(connection, async () => {
-      await takeLock(connection, warehouse);
-      await connection.query(tables, { mark });
-    });
   await connection.query(
-    `UPDATE ${epochs} SET [epoch] = CONVERT(nvarchar(36), NEWID()), [mark] = @mark WHERE [id] = 1 AND [mark] <> @mark`,
+    `INSERT INTO ${epochs} ([id], [epoch], [mark])
+       SELECT 1, CONVERT(nvarchar(36), NEWID()), @mark WHERE NOT EXISTS (SELECT 1 FROM ${epochs} WITH (UPDLOCK, HOLDLOCK));
+     UPDATE ${epochs} SET [epoch] = CONVERT(nvarchar(36), NEWID()), [mark] = @mark WHERE [id] = 1 AND [mark] <> @mark;`,
     { mark },
   );
 }
 
-// Lets a reader read the positions and the readings of the database with its
-// own session: the numbering, and nothing else of _warehouse.
+/**
+ * Lets the database user or role `role` read the positions and the readings
+ * of the database with its own session: SELECT on the numbering, and nothing
+ * else of _warehouse. A grant is the host's, as the users are: the host calls
+ * it after each apply of the warehouse declaration, since an apply that
+ * rebuilds a table drops its grants.
+ */
 export async function grantReading(
-  connection: SqlServerConnection,
-  reader: string,
+  session: Pick<SqlServerSession, 'query'>,
+  role: string,
 ): Promise<void> {
-  await connection.query(
-    `GRANT SELECT ON ${epochs} TO ${quote(reader)}; GRANT SELECT ON ${commits} TO ${quote(reader)}; GRANT SELECT ON ${loads} TO ${quote(reader)}`,
+  if (typeof role !== 'string' || !role || role.length > 128)
+    throw new TypeError(`Invalid reader role: ${JSON.stringify(role)}`);
+  await session.query(
+    `GRANT SELECT ON ${epochs} TO ${quote(role)}; GRANT SELECT ON ${commits} TO ${quote(role)}; GRANT SELECT ON ${loads} TO ${quote(role)}`,
+    {},
   );
 }
 

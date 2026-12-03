@@ -11,8 +11,8 @@ import { Connection, Copy, Pipeline } from '@eltjs/elt';
 import {
   SQLiteDestination,
   SQLiteSyncHistory,
-  checkpointTables,
   openDestination,
+  warehouse,
 } from '@eltjs/elt-sqlite';
 import { accountsStorePath } from '@eltjs/sdk-apple-accounts';
 import { AppleAccountsSource } from '@eltjs/source-apple-accounts/apple-accounts-source';
@@ -21,10 +21,10 @@ const source = new AppleAccountsSource({
   path: accountsStorePath(homedir()),
 });
 const destination = new SQLiteDestination({ path: './accounts.sqlite' });
-// The host applies the checkpoint tables before the first pass.
+// The host applies the warehouse declaration before the first pass.
 {
   using database = openDestination(destination.path);
-  checkpointTables.apply(database, { rows: 'keep' });
+  warehouse.apply(database, { rows: 'keep' });
 }
 
 await new Pipeline({

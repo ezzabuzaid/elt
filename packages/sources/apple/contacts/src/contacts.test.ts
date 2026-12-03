@@ -36,20 +36,18 @@ import {
   SQLiteColumns,
   SQLiteDestination,
   SQLiteSyncHistory,
-  checkpointTables,
   openDestination,
+  warehouse,
 } from '@eltjs/elt-sqlite';
 import type { ImportScope } from '@eltjs/source-apple-macos/import-scope';
 
 import { AppleContactsSource } from './apple-contacts-source.ts';
 
-// The destination, with the checkpoint tables in its file, as a host applies
-// them before the first load.
-function withCheckpointTables(
-  destination: SQLiteDestination,
-): SQLiteDestination {
+// The destination, with the warehouse declaration applied to its file, as a
+// host applies it before the first load.
+function withWarehouse(destination: SQLiteDestination): SQLiteDestination {
   using database = openDestination(destination.path);
-  checkpointTables.apply(database, { rows: 'keep' });
+  warehouse.apply(database, { rows: 'keep' });
   return destination;
 }
 
@@ -105,7 +103,7 @@ const snake = (name: string) =>
 async function appleImport(source: Source, directory: string) {
   mkdirSync(directory, { recursive: true });
   const path = join(directory, 'data.sqlite');
-  const destination = withCheckpointTables(new SQLiteDestination({ path }));
+  const destination = withWarehouse(new SQLiteDestination({ path }));
   const files = new LocalFiles({ directory: join(directory, 'files') });
   const { streams } = await source.discover();
   const connection = new Connection({
@@ -652,7 +650,7 @@ test('Contacts scope keeps only one container and its related records and images
     preferences: preferencesFixture(scratch.path),
     scope: { collectionIds: ['LOCAL:ABContainer'] },
   });
-  const destination = withCheckpointTables(
+  const destination = withWarehouse(
     new SQLiteDestination({
       path: join(scratch.path, 'out.sqlite'),
     }),
@@ -708,7 +706,7 @@ test('a Contacts container scope keeps every stream to what belongs to that cont
     preferences: preferencesFixture(scratch.path),
     scope: { collectionIds: ['A:ABContainer'] },
   });
-  const destination = withCheckpointTables(
+  const destination = withWarehouse(
     new SQLiteDestination({
       path: join(scratch.path, 'out.sqlite'),
     }),
@@ -813,7 +811,7 @@ test('Contacts reads subscribed records, every custom value type, archived vCard
       preferences: preferencesFixture(scratch.path),
       scope,
     });
-    const destination = withCheckpointTables(
+    const destination = withWarehouse(
       new SQLiteDestination({
         path: join(scratch.path, `${name}.sqlite`),
       }),
@@ -924,7 +922,7 @@ test('Contacts loads each unknown vCard line row, two equal lines on one record 
     directory,
     preferences: preferencesFixture(scratch.path),
   });
-  const destination = withCheckpointTables(
+  const destination = withWarehouse(
     new SQLiteDestination({
       path: join(scratch.path, 'out.sqlite'),
     }),
@@ -987,7 +985,7 @@ test('Contacts loads each distribution-list choice row, two for one group, membe
     directory,
     preferences: preferencesFixture(scratch.path),
   });
-  const destination = withCheckpointTables(
+  const destination = withWarehouse(
     new SQLiteDestination({
       path: join(scratch.path, 'out.sqlite'),
     }),
@@ -1067,7 +1065,7 @@ test('Contacts loads each record row, two with one uniqueId in a store and the s
     directory,
     preferences: preferencesFixture(scratch.path),
   });
-  const destination = withCheckpointTables(
+  const destination = withWarehouse(
     new SQLiteDestination({
       path: join(scratch.path, 'out.sqlite'),
     }),
@@ -1153,7 +1151,7 @@ test('Contacts exports every stream of every account store by identifier', async
     directory,
     preferences: preferencesFixture(scratch.path),
   });
-  const destination = withCheckpointTables(
+  const destination = withWarehouse(
     new SQLiteDestination({
       path: join(scratch.path, 'out.sqlite'),
     }),
@@ -1577,7 +1575,7 @@ test('Contacts loads edits incrementally, deletes removed rows and writes nothin
     directory,
     preferences: preferencesFixture(scratch.path),
   });
-  const destination = withCheckpointTables(
+  const destination = withWarehouse(
     new SQLiteDestination({
       path: join(scratch.path, 'out.sqlite'),
     }),
@@ -1674,7 +1672,7 @@ test(
       directory,
       preferences: preferencesFixture(scratch.path),
     });
-    const destination = withCheckpointTables(
+    const destination = withWarehouse(
       new SQLiteDestination({
         path: join(scratch.path, 'out.sqlite'),
       }),
@@ -1834,7 +1832,7 @@ test('Contacts rejects image data in an encoding it does not know', async () => 
     directory,
     preferences: preferencesFixture(scratch.path),
   });
-  const destination = withCheckpointTables(
+  const destination = withWarehouse(
     new SQLiteDestination({
       path: join(scratch.path, 'out.sqlite'),
     }),
@@ -1878,7 +1876,7 @@ test(
       directory,
       preferences: preferencesFixture(scratch.path),
     });
-    const destination = withCheckpointTables(
+    const destination = withWarehouse(
       new SQLiteDestination({
         path: join(scratch.path, 'out.sqlite'),
       }),
@@ -2075,9 +2073,7 @@ test('a Contacts watch keeps every stream current while contactsd changes nothin
     preferences: preferencesFixture(dir.path),
   });
   const data = join(dir.path, 'out.sqlite');
-  const destination = withCheckpointTables(
-    new SQLiteDestination({ path: data }),
-  );
+  const destination = withWarehouse(new SQLiteDestination({ path: data }));
   const history = new SQLiteSyncHistory();
   const { streams } = await source.discover();
   const clock = createClock();
@@ -2262,11 +2258,11 @@ test('a Contacts pass over a large store holds one contact at a time, so it load
   // where its dependencies resolve.
   const pass = `
     const { Connection, Copy, Pipeline } = await import('@eltjs/elt');
-    const { SQLiteDestination, SQLiteSyncHistory, checkpointTables, openDestination } = await import('@eltjs/elt-sqlite');
+    const { SQLiteDestination, SQLiteSyncHistory, warehouse, openDestination } = await import('@eltjs/elt-sqlite');
     const { AppleContactsSource } = await import(process.env.SOURCE);
     const source = new AppleContactsSource({ directory: process.env.STORE, preferences: process.env.PREFERENCES });
     const destination = new SQLiteDestination({ path: process.env.OUT + '/data.sqlite' });
-    { using database = openDestination(destination.path); checkpointTables.apply(database, { rows: 'keep' }); }
+    { using database = openDestination(destination.path); warehouse.apply(database, { rows: 'keep' }); }
     const { streams } = await source.discover();
     const history = new SQLiteSyncHistory();
     let arrayBuffers = 0;

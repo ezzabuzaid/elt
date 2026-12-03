@@ -18,7 +18,7 @@ import {
 } from '@eltjs/sdk-web-crawler';
 
 import { RecordExtractor } from './record-extractor.ts';
-import { withCheckpointTables } from './testing/checkpoint-tables.ts';
+import { withWarehouse } from './testing/warehouse.ts';
 import { WebSource } from './web-source.ts';
 import { WebStream } from './web-stream.ts';
 
@@ -70,7 +70,7 @@ function sections(accept: string | null) {
 }
 
 async function pipeline(source: WebSource, path: string) {
-  const destination = withCheckpointTables(new SQLiteDestination({ path }));
+  const destination = withWarehouse(new SQLiteDestination({ path }));
   const history = new SQLiteSyncHistory();
   return new Pipeline({
     clock: globalThis,

@@ -5,17 +5,20 @@ An ELT source for macOS Notification Center. It reads `~/Library/Group Container
 The words in these documents have one meaning each. See the glossary in [CONTEXT.md](./CONTEXT.md), and the glossary of [elt](../../../elt/CONTEXT.md) for the words of all of elt.
 
 ```ts
+import { mkdir } from 'node:fs/promises';
 import { homedir } from 'node:os';
 
 import { Connection, Copy, Pipeline } from '@eltjs/elt';
 import {
   SQLiteDestination,
   SQLiteSyncHistory,
-  checkpointTables,
   openDestination,
+  warehouse,
 } from '@eltjs/elt-sqlite';
 import { notificationCenterStorePath } from '@eltjs/sdk-apple-notification-center';
 import { AppleNotificationCenterSource } from '@eltjs/source-apple-notification-center/apple-notification-center-source';
+
+await mkdir('./outputs', { recursive: true });
 
 const source = new AppleNotificationCenterSource({
   path: notificationCenterStorePath(homedir()),
@@ -23,10 +26,10 @@ const source = new AppleNotificationCenterSource({
 const destination = new SQLiteDestination({
   path: './outputs/notifications.sqlite',
 });
-// The host applies the checkpoint tables before the first pass.
+// The host applies the warehouse declaration before the first pass.
 {
   using database = openDestination(destination.path);
-  checkpointTables.apply(database, { rows: 'keep' });
+  warehouse.apply(database, { rows: 'keep' });
 }
 const pipeline = new Pipeline({
   clock: globalThis,

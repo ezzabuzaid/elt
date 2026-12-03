@@ -1,30 +1,13 @@
 import type { DatabaseSync } from 'node:sqlite';
 
-import { Declaration } from '@zukhruf/sqlite-drift';
-
 import { identifiers } from './sqlite-identifiers.ts';
-
-// SQLite has no COMMENT ON. Relation and column meanings live here instead,
-// beside what they describe, and the catalog view shows them to readers.
-export const descriptions = '"_elt_descriptions"';
-
-const descriptionsTable = new Declaration(
-  [
-    `CREATE TABLE ${descriptions} ("relation" TEXT NOT NULL COLLATE NOCASE, "column" TEXT NOT NULL COLLATE NOCASE, "data_type" TEXT, "description" TEXT NOT NULL, PRIMARY KEY ("relation", "column")) STRICT`,
-  ],
-  { rows: 'replace' },
-);
+import type { SQLiteView } from './sqlite-views.ts';
+import { descriptions } from './sqlite-warehouse.ts';
 
 export type ColumnDescription = {
   readonly description: string | null;
   readonly dataType?: string;
 };
-
-// A table another version declared otherwise is replaced; the next commit or
-// publication of each relation describes it again.
-export function createDescriptions(database: DatabaseSync): void {
-  descriptionsTable.apply(database);
-}
 
 // Replaces what a relation says about itself and its columns; a column
 // without a description says nothing, as a Postgres comment set to NULL. A
@@ -37,7 +20,6 @@ export function describe(
   description: string,
   columns: Readonly<Record<string, ColumnDescription>>,
 ): void {
-  createDescriptions(database);
   database.exec(
     `DELETE FROM ${descriptions} WHERE "relation" NOT IN (SELECT "name" FROM sqlite_schema)`,
   );
@@ -65,4 +47,23 @@ export function describe(
         dataType ?? declared.get(identifiers.key(column)) ?? null,
         description,
       );
+}
+
+// Describes each view and each of its columns, as the catalog shows them.
+export function describeViews(
+  database: DatabaseSync,
+  views: readonly SQLiteView[],
+): void {
+  for (const view of views)
+    describe(
+      database,
+      view.name,
+      view.description,
+      Object.fromEntries(
+        Object.entries(view.columns).map(([column, description]) => [
+          column,
+          { description },
+        ]),
+      ),
+    );
 }

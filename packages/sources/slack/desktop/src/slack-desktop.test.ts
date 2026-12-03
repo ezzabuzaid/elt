@@ -40,8 +40,8 @@ import {
   SQLiteColumns,
   SQLiteDestination,
   SQLiteSyncHistory,
-  checkpointTables,
   openDestination,
+  warehouse,
 } from '@eltjs/elt-sqlite';
 import {
   SlackDesktopFormatError,
@@ -52,13 +52,11 @@ import {
 
 import { SlackDesktopSource } from './slack-desktop-source.ts';
 
-// The destination, with the checkpoint tables in its file, as a host applies
-// them before the first load.
-function withCheckpointTables(
-  destination: SQLiteDestination,
-): SQLiteDestination {
+// The destination, with the warehouse declaration applied to its file, as a
+// host applies it before the first load.
+function withWarehouse(destination: SQLiteDestination): SQLiteDestination {
   using database = openDestination(destination.path);
-  checkpointTables.apply(database, { rows: 'keep' });
+  warehouse.apply(database, { rows: 'keep' });
   return destination;
 }
 
@@ -719,7 +717,7 @@ async function pipeline(
   directory: string,
   clock: PipelineClock,
 ) {
-  const destination = withCheckpointTables(
+  const destination = withWarehouse(
     new SQLiteDestination({
       path: join(directory, 'out.sqlite'),
     }),
@@ -1814,9 +1812,7 @@ test('downloads stay after Slack clears its list, with the file’s bytes while 
     ],
   });
   const source = new SlackDesktopSource({ directory: store.directory });
-  const destination = withCheckpointTables(
-    new SQLiteDestination({ path: out }),
-  );
+  const destination = withWarehouse(new SQLiteDestination({ path: out }));
   const files = new LocalFiles({ directory: join(dir.path, 'files') });
   const run = new Pipeline({
     clock: globalThis,

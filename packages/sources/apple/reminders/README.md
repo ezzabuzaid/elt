@@ -3,17 +3,20 @@
 An ELT source for Apple Reminders. It reads reminder lists and reminders through EventKit, with the `eventkit-helper` process of `@eltjs/sdk-apple-eventkit`. It does not use the network or the scripting API of Reminders, and Reminders does not have to be open.
 
 ```ts
+import { mkdir } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 
 import { Connection, Copy, Pipeline } from '@eltjs/elt';
 import {
   SQLiteDestination,
   SQLiteSyncHistory,
-  checkpointTables,
   openDestination,
+  warehouse,
 } from '@eltjs/elt-sqlite';
 import { RemindersStore } from '@eltjs/sdk-apple-eventkit';
 import { AppleRemindersSource } from '@eltjs/source-apple-reminders/apple-reminders-source';
+
+await mkdir('./outputs', { recursive: true });
 
 const source = new AppleRemindersSource({
   store: new RemindersStore(
@@ -26,10 +29,10 @@ const source = new AppleRemindersSource({
 const destination = new SQLiteDestination({
   path: './outputs/reminders.sqlite',
 });
-// The host applies the checkpoint tables before the first pass.
+// The host applies the warehouse declaration before the first pass.
 {
   using database = openDestination(destination.path);
-  checkpointTables.apply(database, { rows: 'keep' });
+  warehouse.apply(database, { rows: 'keep' });
 }
 
 await new Pipeline({

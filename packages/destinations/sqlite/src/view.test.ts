@@ -33,7 +33,7 @@ import {
   View,
   installSQLiteCatalog,
 } from './index.ts';
-import { withCheckpointTables } from './testing/checkpoint-tables.ts';
+import { withWarehouse } from './testing/warehouse.ts';
 
 // The upstream of a test source, which the test fills before it reads: a
 // watch finds it changed at its first check and unchanged after.
@@ -91,7 +91,7 @@ class Records extends Source {
 }
 
 function recordsPipeline(path: string, source: Records, sql: string) {
-  const destination = withCheckpointTables(new SQLiteDestination({ path }));
+  const destination = withWarehouse(new SQLiteDestination({ path }));
   return new Pipeline({
     clock: globalThis,
     history: new SQLiteSyncHistory(),
@@ -209,7 +209,7 @@ test(
     await using scratch = await new TemporaryFiles().directory('elt-view-');
     const path = join(scratch.path, 'data.sqlite');
     const source = new Records(['r1', 'r2']);
-    const destination = withCheckpointTables(new SQLiteDestination({ path }));
+    const destination = withWarehouse(new SQLiteDestination({ path }));
     const connection = new Connection({
       name: 'records',
       source,
@@ -350,7 +350,7 @@ test('a run refreshes the views beside two views that SQLite refuses, and then r
   await using scratch = await new TemporaryFiles().directory('elt-view-');
   const path = join(scratch.path, 'data.sqlite');
   const source = new Records(['r1', 'r2']);
-  const destination = withCheckpointTables(new SQLiteDestination({ path }));
+  const destination = withWarehouse(new SQLiteDestination({ path }));
   const view = (name: string, sql: string) =>
     new View({
       into: destination,
@@ -446,7 +446,7 @@ test('a view that reads a view still waiting for its copy waits too, and both ap
   await using scratch = await new TemporaryFiles().directory('elt-view-');
   const path = join(scratch.path, 'data.sqlite');
   const source = new Records(['r1', 'r2']);
-  const destination = withCheckpointTables(new SQLiteDestination({ path }));
+  const destination = withWarehouse(new SQLiteDestination({ path }));
   const pipeline = new Pipeline({
     clock: globalThis,
     history: new SQLiteSyncHistory(),
@@ -510,7 +510,7 @@ function judgedPipeline(
   candidates: { sql: string; columns: Readonly<Record<string, string>> },
   judged: { sql: string; columns: Readonly<Record<string, string>> },
 ) {
-  const destination = withCheckpointTables(new SQLiteDestination({ path }));
+  const destination = withWarehouse(new SQLiteDestination({ path }));
   return new Pipeline({
     clock: globalThis,
     history: new SQLiteSyncHistory(),
@@ -620,7 +620,7 @@ test('a view that reads a view declared after it is published by the refresh aft
   await using scratch = await new TemporaryFiles().directory('elt-view-');
   const path = join(scratch.path, 'data.sqlite');
   const source = new Records(['r1', 'r2']);
-  const destination = withCheckpointTables(new SQLiteDestination({ path }));
+  const destination = withWarehouse(new SQLiteDestination({ path }));
   const pipeline = new Pipeline({
     clock: globalThis,
     history: new SQLiteSyncHistory(),
@@ -682,7 +682,7 @@ test('under a watch, a view that reads a view still waiting for its copy waits t
     }
   }
   const source = new Checked(['r1']);
-  const destination = withCheckpointTables(new SQLiteDestination({ path }));
+  const destination = withWarehouse(new SQLiteDestination({ path }));
   const pipeline = new Pipeline({
     clock,
     history: new SQLiteSyncHistory(),

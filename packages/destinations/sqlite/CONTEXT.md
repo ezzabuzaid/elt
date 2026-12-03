@@ -25,7 +25,7 @@ The columns that a reader sees of a stream: its columns and `loaded_at`, or the 
 _Avoid_: Public columns, visible columns
 
 **Catalog**:
-The view `catalog` that lists each table, view and column of the SQLite file, with its description.
+The view `catalog` that lists each table, view and column of the SQLite file, with its description. Its declaration, `catalog`, holds the view and `_elt_descriptions`; the warehouse declaration holds it, and a file that only takes published views applies it alone.
 _Avoid_: Schema, metadata
 
 **View**:
@@ -65,8 +65,12 @@ The table `_elt_next_<hash>` that a reload commits into. When the stream ends wi
 _Avoid_: Shadow table, temp table
 
 **Checkpoint tables**:
-The tables `zukhruf_checkpoints` and `zukhruf_checkpoint_states` that keep the checkpoints of the copies in the destination's file. The host applies their declaration, `checkpointTables`, before the first load; the destination only checks them.
+The tables `zukhruf_checkpoints` and `zukhruf_checkpoint_states` that keep the checkpoints of the copies in the destination's file. They are part of the warehouse declaration.
 _Avoid_: Checkpoint file, state database
+
+**Warehouse declaration**:
+`warehouse`, the declaration of each object of a destination's file whose shape no stream decides: the numbering, `_elt_writers`, `_elt_reloads`, `_elt_files`, `_elt_histories`, the catalog, the sync history with its views, and the checkpoint tables. The host applies it before the first load; the destination only checks it, and throws `SchemaDriftError` when an object is missing or stale.
+_Avoid_: Schema, migration, system tables
 
 **Sole writer**:
 A `SQLiteSyncHistory` whose host knows that no other process runs a pass of its connections. Its install fails the passes that it finds unfinished.

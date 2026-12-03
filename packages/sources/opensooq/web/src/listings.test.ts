@@ -11,21 +11,19 @@ import { Connection, Copy, Pipeline, PipelineError } from '@eltjs/elt';
 import {
   SQLiteDestination,
   SQLiteSyncHistory,
-  checkpointTables,
   openDestination,
+  warehouse,
 } from '@eltjs/elt-sqlite';
 import { day, hour } from '@eltjs/sdk-web-crawler';
 import { WebSource } from '@eltjs/source-web-pages/web-source';
 
 import { listings } from './listings.ts';
 
-// The destination, with the checkpoint tables in its file, as a host applies
-// them before the first load.
-function withCheckpointTables(
-  destination: SQLiteDestination,
-): SQLiteDestination {
+// The destination, with the warehouse declaration applied to its file, as a
+// host applies it before the first load.
+function withWarehouse(destination: SQLiteDestination): SQLiteDestination {
   using database = openDestination(destination.path);
-  checkpointTables.apply(database, { rows: 'keep' });
+  warehouse.apply(database, { rows: 'keep' });
   return destination;
 }
 
@@ -225,7 +223,7 @@ async function category(pages: Record<string, () => object[]>) {
 }
 
 async function pipeline(source: WebSource, path: string) {
-  const destination = withCheckpointTables(new SQLiteDestination({ path }));
+  const destination = withWarehouse(new SQLiteDestination({ path }));
   const history = new SQLiteSyncHistory();
   return new Pipeline({
     clock: globalThis,

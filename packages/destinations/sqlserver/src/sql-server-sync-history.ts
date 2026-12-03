@@ -21,56 +21,34 @@ import {
   SqlServerUnavailableError,
 } from '@eltjs/sdk-microsoft-sql-server';
 
+import { sqlServerSession } from './sql-server-checkpoint-session.ts';
 import {
   type SqlServerLogin,
   connect,
-  takeLock,
   transaction,
 } from './sql-server-connection.ts';
 import { SqlServerDestination } from './sql-server-destination.ts';
-import {
-  databaseCopy,
-  grantReading,
-  installNumbering,
-} from './sql-server-numbering.ts';
-import { warehouse } from './sql-server-schemas.ts';
+import { catalog, syncHistoryViews } from './sql-server-sync-history-schema.ts';
+import type { SqlServerTable } from './sql-server-table.ts';
+import { publishViews } from './sql-server-views.ts';
 import {
   attempts,
-  catalog,
   checks,
   coverage,
   keyOf,
-  syncHistoryTables,
-  syncHistoryViews,
-} from './sql-server-sync-history-schema.ts';
-import type { SqlServerTable } from './sql-server-table.ts';
-import { publishViews } from './sql-server-views.ts';
+  warehouse,
+} from './sql-server-warehouse.ts';
 
 // Records every pass in the _warehouse schema, and shows readers that history
-// and the catalog through views in marts, as in elt-postgresql. readers are
-// the database users or roles that read the database as of a position with
-// their own session: each install grants them the numbering, and nothing
-// else of _warehouse.
+// and the catalog through views in marts, as in elt-postgresql. A user that
+// reads the database as of a position with its own session needs the
+// numbering, which the host grants with grantReading.
 export class SqlServerSyncHistory extends SyncHistory<SqlServerTable> {
   readonly #database: SqlServerDatabase;
-  readonly #readers: readonly string[];
 
-  constructor({
-    login,
-    readers = [],
-  }: {
-    login: SqlServerLogin;
-    readers?: readonly string[];
-  }) {
+  constructor({ login }: { login: SqlServerLogin }) {
     super();
     this.#database = new SqlServerDatabase(login);
-    this.#readers = Object.freeze(
-      readers.map((reader) => {
-        if (typeof reader !== 'string' || !reader || reader.length > 128)
-          throw new TypeError(`Invalid reader: ${JSON.stringify(reader)}`);
-        return reader;
-      }),
-    );
     Object.freeze(this);
   }
 
@@ -176,19 +154,16 @@ export class SqlServerSyncHistory extends SyncHistory<SqlServerTable> {
     }
   }
 
-  // Makes the history's tables, publishes its views and the catalog, and
-  // grants each reader the numbering; safe to repeat.
+  // Checks the warehouse that the host applied, which holds the history's
+  // tables and the numbering, then publishes the views of the history and
+  // the catalog with their descriptions; safe to repeat. A SQL Server
+  // declaration cannot describe its views yet (zukhruf #6949), so the install
+  // publishes them.
   override async install(): Promise<void> {
     await using session = await connect(this.#database, globalThis);
-    if (this.#readers.length > 0)
-      await installNumbering(session, await databaseCopy(session));
+    await warehouse.check(sqlServerSession(session));
     await transaction(session, async () => {
-      // The numbering of the destinations makes _warehouse too, under the
-      // same lock.
-      await takeLock(session, warehouse);
-      await session.query(syncHistoryTables);
       await publishViews(session, [...syncHistoryViews, catalog]);
-      for (const reader of this.#readers) await grantReading(session, reader);
     });
   }
 }

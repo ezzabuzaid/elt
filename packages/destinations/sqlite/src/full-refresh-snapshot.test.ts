@@ -24,7 +24,7 @@ import {
 } from '@eltjs/elt';
 
 import { SQLiteDestination, SQLiteSyncHistory } from './index.ts';
-import { withCheckpointTables } from './testing/checkpoint-tables.ts';
+import { withWarehouse } from './testing/warehouse.ts';
 
 // The upstream of a test source, which the test fills before it reads: a
 // watch finds it changed at its first check and unchanged after.
@@ -127,7 +127,7 @@ test('a full refresh checks a snapshot stream’s declaration as an incremental 
   await using scratch = await new TemporaryFiles().directory(
     'elt-full-refresh-declaration-',
   );
-  const destination = withCheckpointTables(
+  const destination = withWarehouse(
     new SQLiteDestination({
       path: join(scratch.path, 'd.sqlite'),
     }),
@@ -238,7 +238,7 @@ test('a full refresh of a snapshot stream loads every record of each scan as sca
   await using scratch = await new TemporaryFiles().directory(
     'elt-full-refresh-snapshot-',
   );
-  const destination = withCheckpointTables(
+  const destination = withWarehouse(
     new SQLiteDestination({
       path: join(scratch.path, 'd.sqlite'),
     }),
@@ -337,7 +337,7 @@ test('a full refresh of a grouped snapshot stream reads every group, also one wh
   await using scratch = await new TemporaryFiles().directory(
     'elt-full-refresh-grouped-',
   );
-  const destination = withCheckpointTables(
+  const destination = withWarehouse(
     new SQLiteDestination({
       path: join(scratch.path, 'd.sqlite'),
     }),

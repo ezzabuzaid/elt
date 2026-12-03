@@ -30,8 +30,8 @@ import {
 import {
   SQLiteDestination,
   SQLiteSyncHistory,
-  checkpointTables,
   openDestination,
+  warehouse,
 } from '@eltjs/elt-sqlite';
 import {
   type ClockLocation,
@@ -41,13 +41,11 @@ import {
 
 import { AppleClockSource } from './apple-clock-source.ts';
 
-// The destination, with the checkpoint tables in its file, as a host applies
-// them before the first load.
-function withCheckpointTables(
-  destination: SQLiteDestination,
-): SQLiteDestination {
+// The destination, with the warehouse declaration applied to its file, as a
+// host applies it before the first load.
+function withWarehouse(destination: SQLiteDestination): SQLiteDestination {
   using database = openDestination(destination.path);
-  checkpointTables.apply(database, { rows: 'keep' });
+  warehouse.apply(database, { rows: 'keep' });
   return destination;
 }
 
@@ -121,7 +119,7 @@ async function pipeline(
   selected?: readonly Stream[],
   syncMode: 'incremental' | 'full_refresh' = 'incremental',
 ) {
-  const destination = withCheckpointTables(
+  const destination = withWarehouse(
     new SQLiteDestination({
       path: join(directory, 'out.sqlite'),
     }),
@@ -856,9 +854,7 @@ test('a Clock watch keeps every stream current while its stores hold still', asy
   const location = await fixture(dir.path);
   const source = new AppleClockSource(location);
   const data = join(dir.path, 'out.sqlite');
-  const destination = withCheckpointTables(
-    new SQLiteDestination({ path: data }),
-  );
+  const destination = withWarehouse(new SQLiteDestination({ path: data }));
   const history = new SQLiteSyncHistory();
   const { streams } = await source.discover();
   const clock = createClock();

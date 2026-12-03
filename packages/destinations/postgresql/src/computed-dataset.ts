@@ -40,7 +40,6 @@ import {
   storedRuleValues,
 } from './postgres-rule-columns.ts';
 import { inMarts, inWarehouse, marts, warehouse } from './postgres-schemas.ts';
-import { makeSchema } from './postgres-session.ts';
 import { PostgresSetupError } from './postgres-setup-error.ts';
 import type { PostgresTable } from './postgres-table.ts';
 import { View, made } from './view.ts';
@@ -308,13 +307,12 @@ export class ComputedDataset<Input> extends DerivedDataset<PostgresTable> {
       });
   }
 
-  // Makes marts, brings the tables to their declaration, reads the rows of
-  // the keys that reuse gives, then removes the rows whose key has no input,
-  // and gives the output table to write. Each
-  // transaction takes the number of its commit at its first change, so one
-  // that changes no row takes none. The load has one session, so the commits
-  // of the calls take turns. reused reads the rows that a refresh reuses of
-  // the stored rows of some keys.
+  // Brings the tables to their declaration, reads the rows of the keys that
+  // reuse gives, then removes the rows whose key has no input, and gives the
+  // output table to write. Each transaction takes the number of its commit at
+  // its first change, so one that changes no row takes none. The load has one
+  // session, so the commits of the calls take turns. reused reads the rows
+  // that a refresh reuses of the stored rows of some keys.
   async #prepare<Row extends OutputRow | TableOutputRow>(
     load: PostgresLoad,
     status: PostgresDerivedStatus,
@@ -330,7 +328,6 @@ export class ComputedDataset<Input> extends DerivedDataset<PostgresTable> {
       let number: Promise<number> | undefined;
       return () => (number ??= load.number(sql));
     };
-    await makeSchema(load.sql, marts);
     const kept = await load.transaction(async (sql) => {
       const commit = commits(sql);
       await this.#declare(sql, commit);

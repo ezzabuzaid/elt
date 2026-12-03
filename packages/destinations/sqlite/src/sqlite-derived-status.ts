@@ -1,27 +1,15 @@
 import type { DatabaseSync } from 'node:sqlite';
 
-import { Declaration } from '@zukhruf/sqlite-drift';
 import { transaction } from '@zukhruf/sqlite-transaction';
 
 import { DerivedStatus, type PipelineClock } from '@eltjs/elt';
 
-export const derivedStatus = '"_elt_derived_status"';
-
-// One row for each derived dataset of the file: what its refreshes left,
-// which readers see through the view derived_status. The sync history makes
-// it with its tables, and a dataset in a file that no connection loads makes
-// it itself.
-export const derivedStatusTable = `CREATE TABLE ${derivedStatus} (
-    "dataset" TEXT PRIMARY KEY,
-    "kind" TEXT NOT NULL CHECK ("kind" IN ('view', 'computed')),
-    "state" TEXT NOT NULL CHECK ("state" IN ('waiting', 'refreshing', 'current', 'failed')),
-    "as_of" TEXT, "refreshed_at" TEXT, "refreshing_since" TEXT, "error" TEXT,
-    "inputs" INTEGER, "computed" INTEGER, "empty" INTEGER, "failed" INTEGER, "pending" INTEGER
-  ) STRICT`;
-
-const declaration = new Declaration([derivedStatusTable], { rows: 'replace' });
+import { derivedStatus, warehouse } from './sqlite-warehouse.ts';
 
 // The derived_status of the file: each write is a transaction of its own.
+// It opens on a file where the host applied the warehouse declaration: the
+// constructor checks it, and throws SchemaDriftError when an object is
+// missing or stale.
 export class SQLiteDerivedStatus extends DerivedStatus {
   readonly #database: DatabaseSync;
   readonly #dataset: string;
@@ -34,6 +22,7 @@ export class SQLiteDerivedStatus extends DerivedStatus {
     clock: PipelineClock,
   ) {
     super(clock);
+    warehouse.check(database);
     this.#database = database;
     this.#dataset = dataset;
     this.#kind = kind;
@@ -54,7 +43,6 @@ export class SQLiteDerivedStatus extends DerivedStatus {
     transaction(
       this.#database,
       () => {
-        declaration.apply(this.#database);
         const columns = ['dataset', 'kind', ...Object.keys(values)];
         const names = columns.map((column) => `"${column}"`);
         const placeholders = columns.map(() => '?');

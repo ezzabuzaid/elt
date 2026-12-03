@@ -25,7 +25,7 @@ import {
   asOfFunctions,
   asOfSelect,
 } from './index.ts';
-import { withCheckpointTables } from './testing/checkpoint-tables.ts';
+import { withWarehouse } from './testing/warehouse.ts';
 
 type Note = { readonly id: string; readonly body: string };
 
@@ -82,7 +82,7 @@ function notesImport(directory: string) {
       },
     },
   });
-  const destination = withCheckpointTables(
+  const destination = withWarehouse(
     new SQLiteDestination({
       path: join(directory, 'notes.sqlite'),
     }),

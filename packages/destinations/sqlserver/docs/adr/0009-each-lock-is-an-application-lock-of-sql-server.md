@@ -2,6 +2,8 @@
 
 Superseded in part on 2026-11-28 (#6281) for the lease of a copy. No lease keeps a copy: a newer claim of its checkpoint fences the older run, and the checkpoints are on the load's connection ([ADR 0018](./0018-the-checkpoints-are-kept-on-the-connection-of-the-load.md)).
 
+Superseded in part on 2026-12-02 (#6877) for the lock of the DDL of a schema. The destination makes no schema and no fixed table: the host applies the warehouse declaration, whose apply takes the lock of `@zukhruf/schema-drift`. The views of `marts` still take the lock of `marts`, and the write of a derived status the lock of its table ([ADR 0020](./0020-the-host-applies-the-warehouse-declaration-that-the-destination-exports.md)).
+
 Status: accepted by Ezz (2026-11-19); the lease of a copy accepted by Ezz (2026-11-25, datahub #5617).
 
 The siblings hold three kinds of lock:

@@ -13,7 +13,7 @@ The words in these documents have one meaning each. See the glossary in [CONTEXT
 | `SqlServerDestination`: the four destination sync modes, evolve, reload, reader views, extended properties                                                                                                                                                                       | Native `VECTOR` over TDS, when tedious has it ([tedious #1841](https://github.com/tediousjs/tedious/pull/1841))                     | A search API: the retriever of `@zukhruf/retrieval` searches the vectors ([ADR 0019](./docs/adr/0019-a-vector-index-is-kept-on-a-base-table-in-marts-by-its-owner.md)) |
 | Numbered commits, positions, history, readings, retention, a clear that forgets                                                                                                                                                                                                  | `float16` vector columns (`HalfVector`), for a model of more than 1,998 dimensions, such as `text-embedding-3-large` (3,072)        | System-versioned temporal tables as the history ([ADR 0001](./docs/adr/0001-the-sql-server-destination-takes-the-declarations-of-elt-postgresql.md))                   |
 | `View` and `ComputedDataset`, with `vector(n)` rule columns as `VECTOR(n)` and declared nonclustered indexes; `TableIndexes` with `diskAnn()` for the DiskANN index of a base table in `marts`                                                                                   | A bulk load through Azure Blob Storage and `BULK INSERT`, as the bulk mode of Airbyte, when a load is too slow through JSON batches | An ORM, or a query builder over the reader's SQL                                                                                                                       |
-| The checkpoints of the copies, `SqlServerSyncHistory` (with `derived_status`, `catalog` and named readers), `readPassStatus`                                                                                                                                                     | Microsoft Entra ID logins (managed identity), which `mssql` supports through `authentication`                                       | An `mssql://` URL                                                                                                                                                      |
+| The checkpoints of the copies, `SqlServerSyncHistory` (with `derived_status` and `catalog`), `grantReading`, `readPassStatus`                                                                                                                                                    | Microsoft Entra ID logins (managed identity), which `mssql` supports through `authentication`                                       | An `mssql://` URL                                                                                                                                                      |
 | The prerequisites in other packages: the `vector` rule column of elt, `dimensions` on `Embedding`, and the extraction of the rules that the destinations share ([ADR 0012](./docs/adr/0012-the-rules-that-the-destinations-share-move-into-elt-before-the-third-destination.md)) | SQL Server 2022 and older, which have no `VECTOR` and no `JSON` type                                                                | A migration of stored data between versions (elt AGENTS.md: stored data is disposable)                                                                                 |
 
 ### What the first release does
@@ -27,7 +27,7 @@ The words in these documents have one meaning each. See the glossary in [CONTEXT
 - `reading(position?)`: a session of its own that reads the database as of a position (see "Commit numbers and positions" below), and `readPassStatus(login)`.
 - `View`, and its rows of `derived_status` (see "Declare a view" and "Derived status" below).
 - `ComputedDataset` of a `Rule` or a `TableRule`, with `text`, `blob`, `integer` and `vector(n)` rule columns, the parts table of a `TableRule`, declared indexes, and its rows of `derived_status` (see "Declare a computed dataset" below).
-- A failure of the setup of the database is a `SqlServerSetupError`. Its [failure type](../../elt/README.md#failure-types) is `config`. A login without a permission that a statement of the destination or of its checkpoints needs is also `config`: a `SqlServerPermissionError` of sdk-microsoft-sql-server, and the SQL Server errors 229 and 230 (a permission on an object or a column) and 262 (a permission in the database, such as `CREATE TABLE`). A login that the server refuses (`SqlServerLoginError`: wrong credentials, a disabled login, a database that it may not open) is `config` too, as a wrong password is in elt-postgresql, and so is a `SchemaDriftError` of checkpoint tables that the host did not apply (see [Checkpoints](#checkpoints)). Each other error, for example a server that cannot be reached, is `system`.
+- A failure of the setup of the database is a `SqlServerSetupError`. Its [failure type](../../elt/README.md#failure-types) is `config`. A login without a permission that a statement of the destination or of its checkpoints needs is also `config`: a `SqlServerPermissionError` of sdk-microsoft-sql-server, and the SQL Server errors 229 and 230 (a permission on an object or a column) and 262 (a permission in the database, such as `CREATE TABLE`). A login that the server refuses (`SqlServerLoginError`: wrong credentials, a disabled login, a database that it may not open) is `config` too, as a wrong password is in elt-postgresql, and so is a `SchemaDriftError` of a warehouse that the host did not apply (see [The warehouse](#the-warehouse)). Each other error, for example a server that cannot be reached, is `system`.
 
 ## Load a stream into SQL Server
 
@@ -36,9 +36,9 @@ import { Connection, Copy, Pipeline } from '@eltjs/elt';
 import {
   SqlServerDestination,
   SqlServerSyncHistory,
-  checkpointTables,
   connectDestination,
   sqlServerSession,
+  warehouse,
 } from '@eltjs/elt-sqlserver';
 
 const login = {
@@ -47,11 +47,11 @@ const login = {
   user: 'elt_writer',
   password: '…',
 };
-const warehouse = new SqlServerDestination({ login });
-// The host applies the checkpoint tables before the first pass.
+const destination = new SqlServerDestination({ login });
+// The host applies the warehouse before the first pass.
 {
-  await using connection = await connectDestination(warehouse, globalThis);
-  await checkpointTables.apply(sqlServerSession(connection), { rows: 'keep' });
+  await using connection = await connectDestination(destination, globalThis);
+  await warehouse.apply(sqlServerSession(connection), { rows: 'keep' });
 }
 
 await new Pipeline({
@@ -61,9 +61,9 @@ await new Pipeline({
     new Connection({
       name: 'sharepoint',
       source: sharepoint,
-      destination: warehouse,
+      destination,
       steps: [
-        new Copy(sharepoint.driveItems, warehouse.table('drive_items'), {
+        new Copy(sharepoint.driveItems, destination.table('drive_items'), {
           id: 'sharepoint:drive-items',
           syncMode: 'incremental',
           destinationSyncMode: 'append_dedup',
@@ -74,8 +74,8 @@ await new Pipeline({
 }).run();
 ```
 
-- `SqlServerDestination({ login })` loads into the database of the login. Each relation that readers query is a view in `marts`, and each table of elt is in `_warehouse`, as in Postgres ([elt-postgresql ADR 0010](../postgresql/docs/adr/0010-readers-look-in-marts-and-elt-keeps-its-tables-in-warehouse.md)). The first load makes the two schemas.
-- `warehouse.table('drive_items')` names the reader view `marts.drive_items`, the reader name. The destination keeps the rows of the target in the raw table `_warehouse.raw_drive_items`.
+- `SqlServerDestination({ login })` loads into the database of the login. Each relation that readers query is a view in `marts`, and each table of elt is in `_warehouse`, as in Postgres ([elt-postgresql ADR 0010](../postgresql/docs/adr/0010-readers-look-in-marts-and-elt-keeps-its-tables-in-warehouse.md)). The host's apply of `warehouse` makes the two schemas (see [The warehouse](#the-warehouse)).
+- `destination.table('drive_items')` names the reader view `marts.drive_items`, the reader name. The destination keeps the rows of the target in the raw table `_warehouse.raw_drive_items`.
 - `login` is the parts of a login (`server`, `port`, `database`, `user`, `password`, `trustServerCertificate`) or an ADO.NET connection string, the two forms of `@eltjs/sdk-microsoft-sql-server`. The destination opens its sessions through the `SqlServerDatabase` of the SDK, which gets write sessions for it.
 - The login holds credentials, so `location()`, which checkpoints keep, names only the raw table. A getter gives the login to the views and computed datasets of the destination, so JSON and `util.inspect` do not show it.
 - The destination checks the declarations with no connection to the database.
@@ -176,8 +176,23 @@ function withdrawView(
 ): Promise<void>;
 
 class SqlServerSyncHistory {
-  constructor(options: { login: SqlServerLogin; readers?: readonly string[] });
+  constructor(options: { login: SqlServerLogin });
 }
+
+// Grants the database user or role SELECT on the numbering, and nothing else
+// of _warehouse. The host calls it after each apply of warehouse.
+function grantReading(
+  session: Pick<SqlServerSession, 'query'>,
+  role: string,
+): Promise<void>;
+
+// The fixed objects of a warehouse, which the host applies before the first
+// pass: warehouse.apply(sqlServerSession(connection), { rows: 'keep' }).
+const warehouse: SqlServerDeclaration; // of @zukhruf/schema-drift/sqlserver
+// The session of @zukhruf/schema-drift and @zukhruf/checkpoint on a
+// connection that the host holds.
+function sqlServerSession(connection: SqlServerConnection): SqlServerSession;
+const warehouseSchema: '_warehouse';
 
 type SqlServerReading = AsyncDisposable & {
   readonly sql: SqlServerConnection; // of @eltjs/sdk-microsoft-sql-server: its own session, in a SNAPSHOT transaction
@@ -196,7 +211,7 @@ function readPassStatus(login: SqlServerLogin): Promise<{
 | Call                                      | What happens                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
 | ----------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `new SqlServerDestination(…)`             | Checks the retention. No I/O                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
-| `pipeline.run()` → `load()`               | Opens one connection. Checks the engine and the row versioning of the database. Opens a load in `_warehouse._elt_loads`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
+| `pipeline.run()` → `load()`               | Opens one connection. Checks the engine and the row versioning of the database, then the warehouse that the host applied. Writes the epoch at the first load. Opens a load in `_warehouse._elt_loads`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
 | `prepare(…)`                              | Checks `_elt_writers` and the stored table. Makes a `#stage` table on the connection of the load. Evolves a stored table that no longer has the shape of the stream, in one commit, when the copy does not overwrite. Publishes no row of the stream                                                                                                                                                                                                                                                                                                                                                                                                                                    |
 | each operation                            | Goes to the stage in batches of at most 1,000 rows or 16 MiB, as one `NVARCHAR(MAX)` JSON parameter that `OPENJSON … WITH (…)` reads and casts for each column ([ADR 0011](./docs/adr/0011-a-batch-travels-as-one-json-parameter-that-openjson-reads.md))                                                                                                                                                                                                                                                                                                                                                                                                                               |
 | each commit                               | One transaction: inserts its commit row, takes `CAST(inserted.number AS bigint)` as its number ([ADR 0002](./docs/adr/0002-a-commit-number-is-the-rowversion-of-its-commit-row.md)), then one `INSERT` from the stage into the table for `append`, or one `MERGE` for `append_dedup`, whose `OUTPUT` puts each replaced or removed row into the history. The commit of an `overwrite` or `overwrite_dedup` run replaces the rows by difference instead: one `DELETE … OUTPUT deleted.*` into the history, then one `INSERT` ([ADR 0005](./docs/adr/0005-a-commit-is-one-merge-whose-output-keeps-the-replaced-rows-in-the-history.md))                                                  |
@@ -313,7 +328,7 @@ new DocumentText({
 });
 ```
 
-- The table is `_warehouse._elt_files`, which readers of `marts` do not see: `[scope] char(64)`, the SHA-256 of the scope; `[name] varchar(128)`, the SHA-256 of the bytes and the short source extension; `[n] bigint`, the place of the chunk from 0; and `[bytes] varbinary(max)`, at most 4 MiB. The key is `([scope], [name], [n])`. The first call of the storage makes the schema and the table.
+- The table is `_warehouse._elt_files`, which readers of `marts` do not see: `[scope] char(64)`, the SHA-256 of the scope; `[name] varchar(128)`, the SHA-256 of the bytes and the short source extension; `[n] bigint`, the place of the chunk from 0; and `[bytes] varbinary(max)`, at most 4 MiB. The key is `([scope], [name], [n])`. The host makes the table with `warehouse` (see [The warehouse](#the-warehouse)); each call of the storage only checks it.
 - `[scope]` and `[name]` compare by their bytes (`COLLATE Latin1_General_BIN2`), so `a.PDF` and `a.pdf` of the same bytes stay two files in a database whose collation ignores case ([ADR 0015](./docs/adr/0015-the-file-storage-compares-the-names-of-its-files-by-their-bytes.md)).
 - Each chunk goes as base64 in one JSON parameter, as a plain `blob()` does.
 - The ref is `<scope hash>/<name>`. The `MS_Description` of the ref column begins with the `reference` of the storage: "Name of a copy of the source file bytes in table _warehouse._elt_files of this database: the SHA-256 of its scope, a slash, and the SHA-256 of the bytes with a short source extension. Kept only while a row references it. Not the source file name, a URL or extracted text."
@@ -330,7 +345,7 @@ The descriptions of the source become `MS_Description` extended properties of ea
 - As in Postgres, a load takes no schema lock, and no transaction stays open between commits. Each commit is one short transaction.
 - A session that a pass holds, the load's or the history's, runs `SELECT 1` when it ran no statement for a minute, so the gateway of Azure SQL, which ends an idle session, keeps it for the whole pass. The load waits on the clock of the pipeline, the history on real time. When the server or the network ends the session of the history all the same, `finish` and `fail` record the outcome on a session of their own ([ADR 0016](./docs/adr/0016-a-session-that-runs-nothing-for-a-minute-runs-select-1.md)).
 - Readers never wait for a load: with `READ_COMMITTED_SNAPSHOT` on, a reader reads the last committed version of each row. A `DELETE` or a `MERGE` that escalates to a table lock does not block them.
-- Before the commits of a load, the writer makes the tables that the targets of one database share in `_warehouse`, when they are not there, in a transaction of its own that holds a transaction lock of `sp_getapplock` on `_warehouse`, as in Postgres. No commit holds that lock. The publication and the withdrawal of a view take the lock of `marts` ([ADR 0009](./docs/adr/0009-each-lock-is-an-application-lock-of-sql-server.md)).
+- The destination makes no table that the targets of one database share: the host applies them with `warehouse` (see [The warehouse](#the-warehouse)). The publication and the withdrawal of a view take the lock of `marts` ([ADR 0009](./docs/adr/0009-each-lock-is-an-application-lock-of-sql-server.md)).
 - The open of a load takes a transaction lock of `sp_getapplock` on `_warehouse._elt_loads` before it inserts the row of the load, so the opens of a database take turns. The open closes each open load of its owner with an `UPDATE`, which reads each row of the table with an update lock, because the owner is `NVARCHAR(MAX)` and has no index. Without the lock, two connections of one pipeline that open their loads at the same time each hold the row that it inserted and wait for the row of the other, and SQL Server stops one of them with error 1205 ([ADR 0009](./docs/adr/0009-each-lock-is-an-application-lock-of-sql-server.md)).
 - A commit applies the retention in its own transaction (see "Commit numbers and positions" below). It deletes the commits before `min_valid` by a range of the rowversion, which seeks the primary key, so it reads no commit row of another commit. It deletes the closed loads that have no commit `WITH (READPAST)`, so it skips each row of `_elt_loads` that another transaction holds, such as the row that an open inserted; the retention of a later commit deletes a load that it skipped. Without them, two commits that apply the retention at once, or a retention and an open, wait for each other, and SQL Server stops one with error 1205 ([ADR 0009](./docs/adr/0009-each-lock-is-an-application-lock-of-sql-server.md)).
 - The history records the checks of a connection in one transaction, with one `UPDATE` of `_warehouse.stream_checks` for each stream, or an `INSERT` when the row is not there. The `UPDATE` finds its row by the SHA-256 of the connection name and of the stream name, which is the primary key, so it seeks the row and locks only that row, and it needs no lock of `sp_getapplock`. An `UPDATE` that compares the names reads each row of the table with an update lock, and two connections of one watch that record their checks at the same time each hold the rows of their own streams and wait for the rows of the other, and SQL Server stops one with error 1205 ([ADR 0009](./docs/adr/0009-each-lock-is-an-application-lock-of-sql-server.md)).
@@ -392,19 +407,32 @@ The destination keeps the [checkpoints](../../elt/README.md#checkpoints) of its 
 - No lease keeps a copy. A second run of a copy claims its checkpoint, and the older run's next commit throws `CheckpointFencedError` and writes nothing.
 - `pipeline.reset` and `pipeline.clear` open the store on a connection of their own.
 - `_warehouse._elt_checkpoints`, `_warehouse._elt_checkpoint_entries` and the lease rows of an earlier version are not read.
-- The host applies the two tables before the first load. `checkpointTables` is their declaration of `@zukhruf/schema-drift/sqlserver`, with the schema `_warehouse` and the ledger in it. A load and `checkpoints()` only check the tables, and throw `SchemaDriftError` when one is missing or stale:
+- The host applies the two tables before the first load, with the rest of the warehouse (see [The warehouse](#the-warehouse)). A load and `checkpoints()` only check them, and throw `SchemaDriftError` when one is missing or stale.
+
+## The warehouse
+
+The host applies the objects of a warehouse whose shape no stream decides before the first pass, and again after each upgrade of elt-sqlserver. `warehouse` is their declaration of `@zukhruf/schema-drift/sqlserver`, with the ledger in `_warehouse`, as `warehouse` of [elt-postgresql](../postgresql/README.md) is ([ADR 0020](./docs/adr/0020-the-host-applies-the-warehouse-declaration-that-the-destination-exports.md)):
 
 ```ts
-import { checkpointTables, sqlServerSession } from '@eltjs/elt-sqlserver';
+import { sqlServerSession, warehouse } from '@eltjs/elt-sqlserver';
 import { SqlServerDatabase } from '@eltjs/sdk-microsoft-sql-server';
 
 {
   await using connection = await new SqlServerDatabase(login).connect(
     globalThis,
   );
-  await checkpointTables.apply(sqlServerSession(connection), { rows: 'keep' });
+  await warehouse.apply(sqlServerSession(connection), { rows: 'keep' });
 }
 ```
+
+- It holds the schemas `_warehouse` and `marts`; the numbering (`_elt_epoch`, `_elt_loads`, `_elt_commits` and its index); `_elt_writers` and `_elt_reloads`; `_elt_files`; the tables of the sync history and `derived_status`; and the two checkpoint tables of `@zukhruf/checkpoint/sqlserver`.
+- A load, a clear, `install()`, the file storage, the refresh of a `View` or a `ComputedDataset`, and `checkpoints()` only check it, and throw `SchemaDriftError`, of the failure type `config`, which names each missing or stale object. The destination runs no DDL on these objects.
+- With `rows: 'keep'`, the apply makes a table of an older shape again and keeps its rows. A warehouse that an earlier version made at run time has no ledger, so each of its tables is stale until the first apply. The rows of `_elt_commits` then take new numbers, so the positions that readers held before name no commit after it.
+- A declaration holds no rows. The first load writes the row of `_elt_epoch`, and a load into a copy of the database, such as one restored from a backup, starts a new epoch.
+- The views of the sync history and the catalog in `marts` are not in the declaration: a SQL Server declaration cannot describe them yet (zukhruf #6949). `install()` publishes them.
+- The tables, views and indexes of each stream, view and computed dataset are not in it either: a load and a refresh make them.
+- A database user or role that reads as of a position with its own session needs the numbering and nothing else of `_warehouse`. The host grants it with `grantReading(sqlServerSession(connection), 'reader')` after each apply, since an apply that makes a table again drops its grants. Who may read `marts` is a grant of the database, such as `GRANT SELECT ON SCHEMA::marts`. A user that does not exist fails the grant.
+- `warehouseSchema` is the name of the schema, `'_warehouse'`.
 
 ## Reader views
 
@@ -451,7 +479,7 @@ A package can declare its own kind of derived dataset for a SQL Server database,
 - `quote(name)` quotes a name for T-SQL: in brackets, with each `]` inside doubled.
 - `literal(text)` gives a Unicode string literal of T-SQL: in `N''`, with each `'` inside doubled, for text that a statement cannot take as a parameter, such as the text of a view or of `EXEC`.
 - `withdrawView(session, name)` removes the view `marts.<name>` and every view over it, deepest first, in a transaction of its own under the lock of `marts`, as a `View` does when its inputs are gone. Call it outside a transaction of the session. A kind that keeps a base table in `marts` calls it when a view stands at the name of its table, for example the `View` that a host declared before the passages of `@eltjs/vectorizer`: `DROP TABLE` of a view fails with error 3705.
-- `marts` and `warehouse` are the names of the two schemas (`'marts'` and `'_warehouse'`). `inMarts(name)` and `inWarehouse(name)` give the quoted, schema-qualified name of a relation in each, for example `[marts].[docs_passages]`.
+- `marts` and `warehouseSchema` are the names of the two schemas (`'marts'` and `'_warehouse'`). `inMarts(name)` and `inWarehouse(name)` give the quoted, schema-qualified name of a relation in each, for example `[marts].[docs_passages]`.
 - A relation that the kind makes for readers is in `marts`. When the kind has a `qualifiedName` such as `marts.docs_passages`, a `View` after it waits while that relation is missing.
 
 ## When something fails
@@ -465,11 +493,11 @@ As in [elt-postgresql](../postgresql/README.md#when-something-fails). Also:
 
 ## Sync history
 
-`SqlServerSyncHistory({ login, readers })` is the sync history of a pipeline that loads into SQL Server, with the tables, views and rules of [elt-postgresql](../postgresql/README.md#sync-history): `_warehouse.sync_attempts`, `extraction_coverage`, `stream_checks` and `derived_status`, and the views `sync_attempts`, `extraction_coverage`, `sync_status`, `stream_status`, `derived_status` and `catalog` in `marts`. `install()` makes them in one transaction. `readers` are database users or roles; each install grants them `SELECT` on the numbering and nothing else of `_warehouse`. Each attempt has a session of its own that holds a session lock of `sp_getapplock` on the attempt, so the next attempt of its connection finds a pass whose process stopped and records it as `failed` (elt-postgresql ADR 0009). The `catalog` reads the `MS_Description` extended properties. It lists each view and each base table of `marts` with its columns; `kind` is `view`, `table` or `column`. elt keeps each table of its own in `_warehouse`, so a base table of `marts` is one that its owner keeps for readers, such as the passages and passage vectors of a vectorizer ([ADR 0019](./docs/adr/0019-a-vector-index-is-kept-on-a-base-table-in-marts-by-its-owner.md)); its owner describes it with `MS_Description`. The sync history keeps no row versions, so a session that reads as of a position before the newest commit fails each of its views with error 245 and the message `The sync history cannot be read as of a position: it keeps no row versions`; a reading at the newest commit reads them. `readPassStatus(login)` gives the latest pass of the database and the latest outcome of each stream, as it does for Postgres. It reads them in one statement, so it needs no `SNAPSHOT` transaction, and it reads the failed passes of a database that keeps no row versions.
+`SqlServerSyncHistory({ login })` is the sync history of a pipeline that loads into SQL Server, with the tables, views and rules of [elt-postgresql](../postgresql/README.md#sync-history): `_warehouse.sync_attempts`, `extraction_coverage`, `stream_checks` and `derived_status`, and the views `sync_attempts`, `extraction_coverage`, `sync_status`, `stream_status`, `derived_status` and `catalog` in `marts`. The host applies the tables with `warehouse` (see [The warehouse](#the-warehouse)); `install()` checks them, then publishes the views with their descriptions in one transaction. Each attempt has a session of its own that holds a session lock of `sp_getapplock` on the attempt, so the next attempt of its connection finds a pass whose process stopped and records it as `failed` (elt-postgresql ADR 0009). The `catalog` reads the `MS_Description` extended properties. It lists each view and each base table of `marts` with its columns; `kind` is `view`, `table` or `column`. elt keeps each table of its own in `_warehouse`, so a base table of `marts` is one that its owner keeps for readers, such as the passages and passage vectors of a vectorizer ([ADR 0019](./docs/adr/0019-a-vector-index-is-kept-on-a-base-table-in-marts-by-its-owner.md)); its owner describes it with `MS_Description`. The sync history keeps no row versions, so a session that reads as of a position before the newest commit fails each of its views with error 245 and the message `The sync history cannot be read as of a position: it keeps no row versions`; a reading at the newest commit reads them. `readPassStatus(login)` gives the latest pass of the database and the latest outcome of each stream, as it does for Postgres. It reads them in one statement, so it needs no `SNAPSHOT` transaction, and it reads the failed passes of a database that keeps no row versions.
 
 ## Derived status
 
-As in [elt-postgresql](../postgresql/README.md#derived-status), from elt ADR 0025: one row of `_warehouse.derived_status` for each view and computed dataset, named with its schema, which readers see as `marts.derived_status`. The sync history makes the table and the view, and a dataset makes the table too when the database has none. A `View` writes its row through `DerivedStatus` of elt, in a transaction of its own that holds the lock of `_warehouse`; the row of `marts.record_count` has the dataset `marts.record_count`. `ComputedDataset` writes its rows in the same way, and takes the settled inputs off `pending` inside the transaction of each commit, with `GREATEST(pending - count, 0)`.
+As in [elt-postgresql](../postgresql/README.md#derived-status), from elt ADR 0025: one row of `_warehouse.derived_status` for each view and computed dataset, named with its schema, which readers see as `marts.derived_status`. The host applies the table with `warehouse`, and the sync history publishes the view. A `View` writes its row through `DerivedStatus` of elt, in a transaction of its own that holds the lock of the table; the row of `marts.record_count` has the dataset `marts.record_count`. `ComputedDataset` writes its rows in the same way, and takes the settled inputs off `pending` inside the transaction of each commit, with `GREATEST(pending - count, 0)`.
 
 ## Errors
 
@@ -482,7 +510,7 @@ As in [elt-postgresql](../postgresql/README.md#derived-status), from elt ADR 002
 | `SqlServerSetupError`, with the failure type `config`                             | No row versioning for readers, an engine older than SQL Server 2025                                                                                         | Run the `ALTER DATABASE` of the message, or use SQL Server 2025 |
 | `SqlServerLoginError` of sdk-microsoft-sql-server, with the failure type `config` | A login that the server refuses: wrong credentials, a disabled login, a database that it may not open                                                       | Fix the login                                                   |
 | An error 229, 230 or 262 of SQL Server, with the failure type `config`            | A login that may not do what a statement needs, such as `CREATE TABLE` for the checkpoints                                                                  | Grant the login the permission that the message names           |
-| `SchemaDriftError` of `@zukhruf/schema-drift`, with the failure type `config`     | The host did not apply `checkpointTables`, or applied the declaration of an older version: its `objects` name each missing or stale table                   | Apply `checkpointTables` (see [Checkpoints](#checkpoints))      |
+| `SchemaDriftError` of `@zukhruf/schema-drift`, with the failure type `config`     | The host did not apply `warehouse`, or applied the declaration of an older version: its `objects` name each missing or stale object                         | Apply `warehouse` (see [The warehouse](#the-warehouse))         |
 
 ## The same concepts in other systems
 
@@ -566,7 +594,7 @@ Each decision above that depends on the behavior of the server has a probe, whos
 - [ADR 0006](./docs/adr/0006-a-change-of-a-table-refreshes-the-views-over-it.md): a change of a table refreshes the views over it.
 - [ADR 0007](./docs/adr/0007-a-rule-column-can-be-a-vector-with-a-fixed-number-of-dimensions.md): a rule column can be a vector with a fixed number of dimensions.
 - [ADR 0008](./docs/adr/0008-a-computed-dataset-runs-the-sql-of-the-host-each-time-it-makes-its-raw-table.md): a computed dataset runs the SQL of the host each time it makes its raw table. Superseded by ADR 0013.
-- [ADR 0009](./docs/adr/0009-each-lock-is-an-application-lock-of-sql-server.md): each lock is an application lock of SQL Server.
+- [ADR 0009](./docs/adr/0009-each-lock-is-an-application-lock-of-sql-server.md): each lock is an application lock of SQL Server (superseded in part by ADR 0018 and ADR 0020).
 - [ADR 0010](./docs/adr/0010-a-reading-sets-its-position-in-the-session-context-and-reads-row-versions.md): a reading sets its position in the session context and reads row versions.
 - [ADR 0011](./docs/adr/0011-a-batch-travels-as-one-json-parameter-that-openjson-reads.md): a batch travels as one JSON parameter that `OPENJSON` reads.
 - [ADR 0012](./docs/adr/0012-the-rules-that-the-destinations-share-move-into-elt-before-the-third-destination.md): the rules that the destinations share move into elt before the third destination.
@@ -575,5 +603,6 @@ Each decision above that depends on the behavior of the server has a probe, whos
 - [ADR 0015](./docs/adr/0015-the-file-storage-compares-the-names-of-its-files-by-their-bytes.md): the file storage compares the names of its files by their bytes.
 - [ADR 0016](./docs/adr/0016-a-session-that-runs-nothing-for-a-minute-runs-select-1.md): a session that runs nothing for a minute runs `SELECT 1`.
 - [ADR 0017](./docs/adr/0017-a-start-writes-no-description-that-sql-server-already-holds.md): a start writes no description that SQL Server already holds.
-- [ADR 0018](./docs/adr/0018-the-checkpoints-are-kept-on-the-connection-of-the-load.md): the checkpoints are kept on the connection of the load (superseded in part: the host applies `checkpointTables`, #2625).
+- [ADR 0018](./docs/adr/0018-the-checkpoints-are-kept-on-the-connection-of-the-load.md): the checkpoints are kept on the connection of the load (superseded in part by ADR 0020).
 - [ADR 0019](./docs/adr/0019-a-vector-index-is-kept-on-a-base-table-in-marts-by-its-owner.md): a vector index is kept on a base table in `marts` by its owner.
+- [ADR 0020](./docs/adr/0020-the-host-applies-the-warehouse-declaration-that-the-destination-exports.md): the host applies the warehouse declaration that the destination exports.

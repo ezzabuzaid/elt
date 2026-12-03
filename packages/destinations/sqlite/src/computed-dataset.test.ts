@@ -47,7 +47,7 @@ import {
   SQLiteSyncHistory,
   View,
 } from './index.ts';
-import { withCheckpointTables } from './testing/checkpoint-tables.ts';
+import { withWarehouse } from './testing/warehouse.ts';
 
 // The version of an upstream, which the test moves to make a change.
 class Version extends Gauge<number> {
@@ -158,7 +158,7 @@ async function filesImport(directory: string) {
   const { mkdir } = await import('node:fs/promises');
   await mkdir(store);
   const host = new FilesHost();
-  const destination = withCheckpointTables(
+  const destination = withWarehouse(
     new SQLiteDestination({
       path: join(directory, 'data.sqlite'),
     }),
@@ -271,7 +271,7 @@ test('a computed dataset reads a view declared before it: the text of each file 
   await writeFile(join(store, 'b.txt'), 'receipt');
   await writeFile(join(store, 'scan.pdf'), 'not text');
   const host = new FilesHost();
-  const destination = withCheckpointTables(
+  const destination = withWarehouse(
     new SQLiteDestination({
       path: join(scratch.path, 'data.sqlite'),
     }),
@@ -868,7 +868,7 @@ async function copyingImport(directory: string, parser: TextParser) {
   await mkdir(copies);
   const storage = new CopyingFiles(held, copies);
   const host = new FilesHost();
-  const destination = withCheckpointTables(
+  const destination = withWarehouse(
     new SQLiteDestination({
       path: join(directory, 'data.sqlite'),
     }),
@@ -1332,7 +1332,7 @@ class Model extends Rule<string, typeof answered> {
 // computed dataset answers, which model makes from each file a row names.
 function modelImport(directory: string, model: Rule<string, RuleColumns>) {
   const host = new FilesHost();
-  const destination = withCheckpointTables(
+  const destination = withWarehouse(
     new SQLiteDestination({
       path: join(directory, 'data.sqlite'),
     }),

@@ -23,9 +23,9 @@ import {
   type SqlServerLogin,
   SqlServerSyncHistory,
   type SqlServerTable,
-  checkpointTables,
   readPassStatus,
   sqlServerSession,
+  warehouse,
 } from './index.ts';
 
 const sqlServer = new SqlServer({
@@ -35,10 +35,10 @@ const sqlServer = new SqlServer({
 
 const emulation = await SqlServer.emulation({ environment: process.env });
 
-// A database of its own for one test, which keeps row versions for readers
-// and has the checkpoint tables, as a host sets it up, unless the test says
-// otherwise.
-async function scratch({ rowVersions = true } = {}) {
+// A database of its own for one test, which keeps row versions for readers,
+// unless the test says otherwise, and has the warehouse, as a host sets it up
+// before the first pass, unless the test says the host applied nothing.
+async function scratch({ rowVersions = true, applied = true } = {}) {
   const database = await sqlServer.database();
   const login: SqlServerLogin = {
     server: database.host,
@@ -49,15 +49,14 @@ async function scratch({ rowVersions = true } = {}) {
     trustServerCertificate: true,
   };
   const admin = await new SqlServerDatabase(login).connect(globalThis);
-  if (rowVersions) {
+  if (rowVersions)
     await admin.query(
       `ALTER DATABASE [${database.database}] SET ALLOW_SNAPSHOT_ISOLATION ON; ALTER DATABASE [${database.database}] SET READ_COMMITTED_SNAPSHOT ON WITH ROLLBACK IMMEDIATE`,
     );
-    // The checkpoint tables, which a host applies before the first load.
-    {
-      await using host = await new SqlServerDatabase(login).connect(globalThis);
-      await checkpointTables.apply(sqlServerSession(host), { rows: 'keep' });
-    }
+  // The warehouse, which a host applies before the first load.
+  if (applied) {
+    await using host = await new SqlServerDatabase(login).connect(globalThis);
+    await warehouse.apply(sqlServerSession(host), { rows: 'keep' });
   }
   return {
     login,
@@ -312,5 +311,39 @@ test(
     assert.equal(status.pass?.state, 'failed');
     assert.equal(status.pass?.failureType, 'config');
     assert.match(String(status.pass?.error), /keeps no row versions/);
+  },
+);
+
+test(
+  'a load into a database where the host applied no warehouse records the pass with the failure type config, since only a person can apply it, and makes nothing there',
+  { skip: emulation },
+  async () => {
+    await using database = await scratch();
+    await using unapplied = await scratch({ applied: false });
+    const history = new SqlServerSyncHistory({ login: database.login });
+
+    await assert.rejects(
+      new Pipeline({
+        clock: globalThis,
+        history,
+        connections: [
+          connection(unapplied.login, 'notes', {
+            notes: [record('notes', 'n1')],
+          }),
+        ],
+      }).run(),
+      PipelineError,
+    );
+
+    assert.equal(
+      (await readPassStatus(database.login)).pass?.failureType,
+      'config',
+    );
+    assert.deepEqual(
+      await unapplied.admin.query(
+        "SELECT [name] FROM sys.schemas WHERE [name] IN (N'_warehouse', N'marts')",
+      ),
+      [],
+    );
   },
 );

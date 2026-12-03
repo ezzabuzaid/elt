@@ -12,7 +12,7 @@
 
 ## The program
 
-The program reads the ADO.NET connection string from `SQLSERVER_LOGIN`. It ran on SQL Server 2025 (RTM-CU11, Developer Edition) in Docker, in an empty database with row versioning on. Run from `packages/destinations/sqlserver` after `nx run elt-sqlserver:build`, with `SQLSERVER_LOGIN='Server=…;Database=…;User Id=…;Password=…' node load-a-stream-and-read-it-as-of-a-position.ts`.
+The program reads the ADO.NET connection string from `SQLSERVER_LOGIN`. It ran on SQL Server 2025 (RTM-CU11, Developer Edition) in Docker, in an empty database with row versioning on, on 2026-12-02. Run from `packages/destinations/sqlserver` after `nx run elt-sqlserver:build`, with `SQLSERVER_LOGIN='Server=…;Database=…;User Id=…;Password=…' node load-a-stream-and-read-it-as-of-a-position.ts`.
 
 ```ts title="load-a-stream-and-read-it-as-of-a-position.ts"
 import {
@@ -27,9 +27,9 @@ import {
 import {
   SqlServerDestination,
   SqlServerSyncHistory,
-  checkpointTables,
   connectDestination,
   sqlServerSession,
+  warehouse,
 } from '@eltjs/elt-sqlserver';
 
 // The tasks of a to-do app, as its API gives them on each read.
@@ -83,11 +83,11 @@ class TodoApp extends Source {
 // Server=localhost,1433;Database=warehouse;User Id=elt;Password=…;TrustServerCertificate=true
 const login = process.env.SQLSERVER_LOGIN!;
 const app = new TodoApp();
-const warehouse = new SqlServerDestination({ login });
-// The host applies the checkpoint tables before the first pass.
+const destination = new SqlServerDestination({ login });
+// The host applies the warehouse before the first pass.
 {
-  await using connection = await connectDestination(warehouse, globalThis);
-  await checkpointTables.apply(sqlServerSession(connection), { rows: 'keep' });
+  await using connection = await connectDestination(destination, globalThis);
+  await warehouse.apply(sqlServerSession(connection), { rows: 'keep' });
 }
 const pipeline = new Pipeline({
   clock: globalThis,
@@ -96,9 +96,9 @@ const pipeline = new Pipeline({
     new Connection({
       name: 'todo',
       source: app,
-      destination: warehouse,
+      destination,
       steps: [
-        new Copy(app.stream, warehouse.table('tasks'), {
+        new Copy(app.stream, destination.table('tasks'), {
           id: 'todo:tasks',
           syncMode: 'full_refresh',
           destinationSyncMode: 'overwrite',
@@ -109,7 +109,7 @@ const pipeline = new Pipeline({
 });
 
 const tasksAsOf = async (position?: string) => {
-  const reading = await warehouse.reading(position);
+  const reading = await destination.reading(position);
   if ('expired' in reading) throw new Error(reading.expired);
   await using _ = reading;
   console.log(`marts.tasks as of ${reading.position}:`);
@@ -121,7 +121,7 @@ const tasksAsOf = async (position?: string) => {
 };
 
 await pipeline.run();
-const [first] = await warehouse.positions();
+const [first] = await destination.positions();
 
 // The next read of the app: t1 is gone, t2 is done, t3 is new.
 app.tasks = [
@@ -130,7 +130,7 @@ app.tasks = [
 ];
 await pipeline.run();
 
-console.log({ positions: await warehouse.positions() });
+console.log({ positions: await destination.positions() });
 await tasksAsOf(first);
 await tasksAsOf();
 ```
@@ -140,18 +140,18 @@ Output:
 ```
 {
   positions: [
-    '9905B7EE-AA36-43B8-AFFB-626495B34C44:2004',
-    '9905B7EE-AA36-43B8-AFFB-626495B34C44:2005'
+    '9FA9A9C5-DD62-46A9-8B9F-C86C8103FE2C:2004',
+    '9FA9A9C5-DD62-46A9-8B9F-C86C8103FE2C:2005'
   ]
 }
-marts.tasks as of 9905B7EE-AA36-43B8-AFFB-626495B34C44:2004:
+marts.tasks as of 9FA9A9C5-DD62-46A9-8B9F-C86C8103FE2C:2004:
 ┌─────────┬──────┬────────────────────┬───────┐
 │ (index) │ id   │ title              │ done  │
 ├─────────┼──────┼────────────────────┼───────┤
 │ 0       │ 't1' │ 'Order the panels' │ false │
 │ 1       │ 't2' │ 'Book the crane'   │ false │
 └─────────┴──────┴────────────────────┴───────┘
-marts.tasks as of 9905B7EE-AA36-43B8-AFFB-626495B34C44:2005:
+marts.tasks as of 9FA9A9C5-DD62-46A9-8B9F-C86C8103FE2C:2005:
 ┌─────────┬──────┬──────────────────┬───────┐
 │ (index) │ id   │ title            │ done  │
 ├─────────┼──────┼──────────────────┼───────┤
@@ -168,7 +168,7 @@ Each pass is one commit, whose number is the `rowversion` of its row in `_wareho
 
 ## Things to know
 
-- **The host applies the checkpoint tables before the first pass.** `checkpointTables.apply(sqlServerSession(connection), { rows: 'keep' })` of elt-sqlserver makes them in `_warehouse`. A load only checks them, and throws `SchemaDriftError` when one is missing or stale ([elt-sqlserver](../../README.md#checkpoints)).
+- **The host applies the warehouse before the first pass.** `warehouse.apply(sqlServerSession(connection), { rows: 'keep' })` of elt-sqlserver makes `_warehouse`, `marts`, the numbering, the sync history and the checkpoint tables. A load only checks them, and throws `SchemaDriftError` when one is missing or stale ([elt-sqlserver](../../README.md#the-warehouse)).
 - **Dispose each reading.** `await using` ends its session. A reading holds one connection until then.
 - **A position can expire.** After the retention (30 days unless set), a commit deletes the history that only older positions read, and `reading(position)` gives `{ expired }` with the reason.
 - **The numbers are not dense.** Another `rowversion` of the database takes numbers too, so two positions can differ by more than 1.

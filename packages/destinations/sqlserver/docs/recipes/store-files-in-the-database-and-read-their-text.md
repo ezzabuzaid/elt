@@ -33,8 +33,8 @@ import {
   ComputedDataset,
   SqlServerDestination,
   SqlServerSyncHistory,
-  checkpointTables,
   sqlServerSession,
+  warehouse,
 } from '@eltjs/elt-sqlserver';
 import { SqlServerDatabase } from '@eltjs/sdk-microsoft-sql-server';
 
@@ -139,8 +139,8 @@ function host(parser: DocumentParser, source: Library) {
 }
 
 await using admin = await new SqlServerDatabase(login).connect(globalThis);
-// The host applies the checkpoint tables before the first pass.
-await checkpointTables.apply(sqlServerSession(admin), { rows: 'keep' });
+// The host applies the warehouse before the first pass.
+await warehouse.apply(sqlServerSession(admin), { rows: 'keep' });
 const show = async (title: string, sql: string) => {
   console.log(title);
   console.table(await admin.query(sql));
@@ -210,7 +210,7 @@ The second host has the same declarations and a new parser. Its refresh finds th
 
 ## Things to know
 
-- **The host applies the checkpoint tables before the first pass.** `checkpointTables.apply(sqlServerSession(connection), { rows: 'keep' })` of elt-sqlserver makes them in `_warehouse`. A load only checks them, and throws `SchemaDriftError` when one is missing or stale ([elt-sqlserver](../../README.md#checkpoints)).
+- **The host applies the warehouse before the first pass.** `warehouse.apply(sqlServerSession(connection), { rows: 'keep' })` of elt-sqlserver makes `_warehouse._elt_files` with the other fixed tables. A load and the file storage only check them, and throw `SchemaDriftError` when one is missing or stale ([elt-sqlserver](../../README.md#the-warehouse)).
 - **Readers do not see the files.** `_warehouse._elt_files` is not in `marts`. A reader joins `marts.document_text.ref` to the ref column.
 - **Names compare by their bytes.** `[scope]` and `[name]` are `COLLATE Latin1_General_BIN2` ([ADR 0015](../adr/0015-the-file-storage-compares-the-names-of-its-files-by-their-bytes.md)). A join of a ref column to `ref` uses the collation of the database, so on a collation that ignores case, add `COLLATE Latin1_General_BIN2` when two refs can differ only in case.
 - **Each call has a session of its own.** A save, a reconcile, an `open` and a `head` each log in once. A parser whose `identityFor` reads `head` logs in once for each file at each refresh.

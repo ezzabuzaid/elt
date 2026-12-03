@@ -28,7 +28,7 @@ export function checkpointSession(
 
 // The session of @zukhruf/checkpoint and @zukhruf/schema-drift (one shape) on
 // a connection that the host holds, each transaction its own on that
-// connection, such as a host's session to apply checkpointTables, or the
+// connection, such as a host's session to apply warehouse, or the
 // checkpoint store of checkpoints().
 export function sqlServerSession(
   connection: SqlServerConnection,

@@ -18,7 +18,7 @@ import {
 
 import { ArticleExtractor } from './article-extractor.ts';
 import { PageExtracted, pageChannels } from './page-channels.ts';
-import { withCheckpointTables } from './testing/checkpoint-tables.ts';
+import { withWarehouse } from './testing/warehouse.ts';
 import { WebSource } from './web-source.ts';
 import { WebStream } from './web-stream.ts';
 
@@ -56,7 +56,7 @@ test('each page publishes the records it gave once read, and a page whose finger
       },
     ],
   });
-  const destination = withCheckpointTables(
+  const destination = withWarehouse(
     new SQLiteDestination({ path: database.path }),
   );
   const pipeline = new Pipeline({

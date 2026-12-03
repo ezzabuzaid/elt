@@ -13,8 +13,8 @@ import { Connection, Copy, Pipeline } from '@eltjs/elt';
 import {
   SQLiteDestination,
   SQLiteSyncHistory,
-  checkpointTables,
   openDestination,
+  warehouse,
 } from '@eltjs/elt-sqlite';
 import { ArcDesktopSource } from '@eltjs/source-arc-desktop/arc-desktop-source';
 
@@ -23,10 +23,10 @@ const source = new ArcDesktopSource({ home: homedir() });
 const destination = new SQLiteDestination({
   path: join(folder.path, 'arc.sqlite'),
 });
-// The host applies the checkpoint tables before the first pass.
+// The host applies the warehouse declaration before the first pass.
 {
   using database = openDestination(destination.path);
-  checkpointTables.apply(database, { rows: 'keep' });
+  warehouse.apply(database, { rows: 'keep' });
 }
 const pipeline = new Pipeline({
   history: new SQLiteSyncHistory(),
@@ -89,4 +89,4 @@ second sidebarItems { count: 0, deleted: 0 }
 - `Profile 2` has favorites and no space. Its favorites have `spaceId` null.
 - The second pass writes nothing, because the sidebar file did not change.
 - The program deletes the temporary folder, and the copy of the sidebar in it, when it ends.
-- **The host applies the checkpoint tables before the first pass.** `checkpointTables.apply(database, { rows: 'keep' })` of elt-sqlite makes them in the file. A load only checks them, and throws `SchemaDriftError` when one is missing or stale ([elt-sqlite](../../../../../destinations/sqlite/README.md#checkpoints)).
+- **The host applies the warehouse declaration before the first pass.** `warehouse.apply(database, { rows: 'keep' })` of elt-sqlite makes the fixed tables and views of the file: the commit numbering, the sync history, the catalog and the checkpoint tables. A load, the sync history and the refresh of a view or computed dataset only check them, and throw `SchemaDriftError` when one is missing or stale ([elt-sqlite](../../../../../destinations/sqlite/README.md#checkpoints)).

@@ -43,8 +43,8 @@ import { Connection, Copy, IterableSource, Pipeline } from '@eltjs/elt';
 import {
   SQLiteDestination,
   SQLiteSyncHistory,
-  checkpointTables,
   openDestination,
+  warehouse,
 } from '@eltjs/elt-sqlite';
 import { Vectorizer } from '@eltjs/vectorizer/sqlite';
 
@@ -122,10 +122,10 @@ const source = new IterableSource({
 const destination = new SQLiteDestination({
   path: join(directory.path, 'tasks.sqlite'),
 });
-// The host applies the checkpoint tables before the first pass.
+// The host applies the warehouse declaration before the first pass.
 {
   using database = openDestination(destination.path);
-  checkpointTables.apply(database, { rows: 'keep' });
+  warehouse.apply(database, { rows: 'keep' });
 }
 const table = destination.table('tasks');
 const vectorizer = new Vectorizer({
@@ -206,7 +206,7 @@ fix-git:2 software-engineering 0.0159
 "Deploy two git branches\nSet up a git server where a push to main or dev deploys that branch to its own web folder."
 {
   state: 'current',
-  as_of: '2026-12-02T13:15:46.005Z',
+  as_of: '2026-12-02T14:11:56.633Z',
   pending_sources: 0,
   pending_vectors: 0,
   failed_sources: 0,
@@ -263,8 +263,8 @@ import {
 import {
   SQLiteDestination,
   SQLiteSyncHistory,
-  checkpointTables,
   openDestination,
+  warehouse,
 } from '@eltjs/elt-sqlite';
 import { Vectorizer } from '@eltjs/vectorizer/sqlite';
 
@@ -374,10 +374,10 @@ const files = new LocalFiles({ directory: join(directory.path, 'files') });
 const destination = new SQLiteDestination({
   path: join(directory.path, 'notes.sqlite'),
 });
-// The host applies the checkpoint tables before the first pass.
+// The host applies the warehouse declaration before the first pass.
 {
   using database = openDestination(destination.path);
-  checkpointTables.apply(database, { rows: 'keep' });
+  warehouse.apply(database, { rows: 'keep' });
 }
 const notes = destination.table('notes', (c) => [
   c.text('name').primaryKey(),
@@ -701,9 +701,9 @@ import { Connection, Copy, IterableSource, Pipeline } from '@eltjs/elt';
 import {
   SqlServerDestination,
   SqlServerSyncHistory,
-  checkpointTables,
   connectDestination,
   sqlServerSession,
+  warehouse,
 } from '@eltjs/elt-sqlserver';
 import { Vectorizer } from '@eltjs/vectorizer/sqlserver';
 
@@ -739,10 +739,10 @@ const source = new IterableSource({
   },
 });
 const destination = new SqlServerDestination({ login });
-// The host applies the checkpoint tables before the first pass.
+// The host applies the warehouse before the first pass.
 {
   await using connection = await connectDestination(destination, globalThis);
-  await checkpointTables.apply(sqlServerSession(connection), { rows: 'keep' });
+  await warehouse.apply(sqlServerSession(connection), { rows: 'keep' });
 }
 const table = destination.table('tasks');
 const vectorizer = new Vectorizer({

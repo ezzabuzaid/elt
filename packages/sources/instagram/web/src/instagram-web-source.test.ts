@@ -24,21 +24,19 @@ import {
   SQLiteColumns,
   SQLiteDestination,
   SQLiteSyncHistory,
-  checkpointTables,
   openDestination,
+  warehouse,
 } from '@eltjs/elt-sqlite';
 import { BrowserSessionNotFoundError } from '@eltjs/sdk-chromium-cookies';
 import { ScratchMac } from '@eltjs/sdk-chromium-cookies/test';
 
 import { InstagramWebSource } from './instagram-web-source.ts';
 
-// The destination, with the checkpoint tables in its file, as a host applies
-// them before the first load.
-function withCheckpointTables(
-  destination: SQLiteDestination,
-): SQLiteDestination {
+// The destination, with the warehouse declaration applied to its file, as a
+// host applies it before the first load.
+function withWarehouse(destination: SQLiteDestination): SQLiteDestination {
   using database = openDestination(destination.path);
-  checkpointTables.apply(database, { rows: 'keep' });
+  warehouse.apply(database, { rows: 'keep' });
   return destination;
 }
 
@@ -692,7 +690,7 @@ function commentNode(comment: Comment, parent?: string) {
 // --- The load: every stream into SQLite, as the Apple hosts load it --------
 
 async function pipeline(source: InstagramWebSource, directory: string) {
-  const destination = withCheckpointTables(
+  const destination = withWarehouse(
     new SQLiteDestination({
       path: join(directory, 'out.sqlite'),
     }),
@@ -2130,7 +2128,7 @@ test('a full refresh loads every account the browser’s account follows, and th
     ({ name }) => name === 'following',
   );
   assert.ok(following);
-  const destination = withCheckpointTables(
+  const destination = withWarehouse(
     new SQLiteDestination({
       path: join(dir.path, 'out.sqlite'),
     }),

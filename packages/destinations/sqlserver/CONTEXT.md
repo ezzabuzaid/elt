@@ -8,6 +8,10 @@ A host wants the data that elt copies in a SQL Server or Azure SQL database, wit
 One of the two SQL Server schemas of a database, which the destination fixes, as in elt-postgresql. `marts` holds each relation that readers query: the views, and the base tables that members keep there, such as the passages and passage vectors of a vectorizer (ADR 0019). `marts.catalog` lists them all. `_warehouse` holds each table of elt: the raw tables, their histories and file chunks, the writers, the checkpoints, the numbering and the sync history. A host names no schema.
 _Avoid_: Database (a database holds the two schemas), owner
 
+**Warehouse declaration**:
+The declaration `warehouse` of `@zukhruf/schema-drift/sqlserver` of each object whose shape no stream decides: the two schemas, the numbering, the writers and reloads, the files, the sync history, `derived_status` and the checkpoints. The host applies it before the first pass; the destination only checks it. The views of the sync history and the catalog in `marts` stay with `install()`, since a SQL Server declaration cannot describe them yet. See [ADR 0020](./docs/adr/0020-the-host-applies-the-warehouse-declaration-that-the-destination-exports.md).
+_Avoid_: Migration (the declaration has no steps), schema (a schema is one of the two SQL Server schemas), checkpoint tables (they are two of its objects)
+
 **Login**:
 What the destination connects with: the parts of a SQL Server login, or an ADO.NET connection string. It holds credentials, so no location names it.
 _Avoid_: URL (SQL Server has no URL form that `mssql` reads), connection (a connection is one session of the login)
@@ -123,6 +127,10 @@ _Avoid_: MVCC (the general term), `NOLOCK` (a dirty read)
 **Reading**:
 A `SNAPSHOT` transaction, of its own connection, that sees the database as of one position: its session context holds `elt.position` as a read-only key, which each reader view reads and the reader cannot change. At the newest position, the key holds the largest `bigint`, which reads each table as it is now.
 _Avoid_: Snapshot (a reading has one, but a snapshot alone shows commits inside a pass), time travel, `FOR SYSTEM_TIME AS OF`
+
+**Reader role**:
+A database user or role of the host that calls `positions()` and `reading()` with its own session. After each apply of the warehouse declaration, the host grants it `SELECT` on the numbering, and nothing else of `_warehouse`, with `grantReading`; who may read `marts` is a grant of the database. See [ADR 0020](./docs/adr/0020-the-host-applies-the-warehouse-declaration-that-the-destination-exports.md).
+_Avoid_: Reader (any session that queries `marts` is a reader), grantee
 
 **Application lock**:
 A lock of `sp_getapplock` on a name, owned by a session or by a transaction. Each lock of the destination is one.

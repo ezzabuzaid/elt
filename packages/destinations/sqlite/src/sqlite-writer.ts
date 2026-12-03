@@ -2,7 +2,7 @@ import { hash } from 'node:crypto';
 import type { DatabaseSync, SQLInputValue } from 'node:sqlite';
 
 import type { SqliteWrite } from '@zukhruf/checkpoint/sqlite';
-import { Declaration } from '@zukhruf/sqlite-drift';
+import { SqliteDeclaration } from '@zukhruf/schema-drift/sqlite';
 import { transaction } from '@zukhruf/sqlite-transaction';
 
 import type {
@@ -36,13 +36,7 @@ import { identifiers, quote } from './sqlite-identifiers.ts';
 import { SQLiteLoad, expire } from './sqlite-loads.ts';
 import { SQLiteReaderView } from './sqlite-reader-view.ts';
 import type { SQLiteTable } from './sqlite-table.ts';
-
-const writersTable = new Declaration(
-  [
-    'CREATE TABLE "_elt_writers" ("target" TEXT PRIMARY KEY, "writer" TEXT NOT NULL) STRICT',
-  ],
-  { rows: 'replace' },
-);
+import { reloadsTable, warehouse, writersTable } from './sqlite-warehouse.ts';
 
 export const seq = '"_elt_seq"';
 export const op = '"_elt_op"';
@@ -255,41 +249,34 @@ export abstract class SQLiteWriter extends Writer {
     throw new TypeError('Only deduplicating loads can apply deletions');
   }
 
-  // The owner lives beside the table it guards. A dropped table releases it,
-  // since nothing it held remains, and so does a table of owners another
-  // version declared otherwise, which is replaced empty.
-  private writers(database: DatabaseSync): void {
-    writersTable.apply(database);
-  }
-
   // Refuses, before anything is read, a target another writer owns.
   #refuse(database: DatabaseSync, writer: string): void {
-    if (!this.exists(database, '_elt_writers')) return;
     const owner = database
       .prepare(
-        `SELECT "writer" FROM "_elt_writers" WHERE "target" = ? AND "target" IN (SELECT lower("name") FROM sqlite_schema WHERE "type" = 'table')`,
+        `SELECT "writer" FROM ${writersTable} WHERE "target" = ? AND "target" IN (SELECT lower("name") FROM sqlite_schema WHERE "type" = 'table')`,
       )
       .get(this.table.location)?.writer;
     if (owner !== undefined && owner !== writer)
       throw new TargetOwnedError(this.table.name, String(owner), writer);
   }
 
-  // Records the owner with the target's first commit, in its transaction.
+  // Records the owner with the target's first commit, in its transaction. The
+  // owner lives in _elt_writers, beside the table it guards; a dropped table
+  // releases it, since nothing it held remains.
   // Prepare refused an owner it found, but another writer that prepared at
   // the same time can have committed since: its owner refuses this commit,
   // which then leaves neither its rows nor its checkpoint.
   private own(database: DatabaseSync, writer: string): void {
-    this.writers(database);
     database.exec(
-      `DELETE FROM "_elt_writers" WHERE "target" NOT IN (SELECT lower("name") FROM sqlite_schema WHERE "type" = 'table')`,
+      `DELETE FROM ${writersTable} WHERE "target" NOT IN (SELECT lower("name") FROM sqlite_schema WHERE "type" = 'table')`,
     );
     database
       .prepare(
-        'INSERT INTO "_elt_writers" ("target", "writer") VALUES (?, ?) ON CONFLICT ("target") DO NOTHING',
+        `INSERT INTO ${writersTable} ("target", "writer") VALUES (?, ?) ON CONFLICT ("target") DO NOTHING`,
       )
       .run(this.table.location, writer);
     const owner = database
-      .prepare('SELECT "writer" FROM "_elt_writers" WHERE "target" = ?')
+      .prepare(`SELECT "writer" FROM ${writersTable} WHERE "target" = ?`)
       .get(this.table.location)?.writer;
     if (owner !== writer)
       throw new TargetOwnedError(this.table.name, String(owner), writer);
@@ -333,11 +320,12 @@ export abstract class SQLiteWriter extends Writer {
     committed?: (values: FieldValues) => Promise<void>,
   ): Promise<void> {
     using database = openDestination(this.destination.path);
+    // The host applied the warehouse declaration; a clear only checks it.
+    warehouse.check(database);
     database.exec('BEGIN IMMEDIATE');
     try {
-      this.writers(database);
       const owner = database
-        .prepare('SELECT "writer" FROM "_elt_writers" WHERE "target" = ?')
+        .prepare(`SELECT "writer" FROM ${writersTable} WHERE "target" = ?`)
         .get(this.table.location)?.writer;
       if (owner !== undefined && owner !== writer)
         throw new TargetOwnedError(this.table.name, String(owner), writer);
@@ -354,7 +342,7 @@ export abstract class SQLiteWriter extends Writer {
         this.#reloaded(database);
       }
       database
-        .prepare('DELETE FROM "_elt_writers" WHERE "target" = ?')
+        .prepare(`DELETE FROM ${writersTable} WHERE "target" = ?`)
         .run(this.table.location);
       database.exec('COMMIT');
       database.exec('BEGIN IMMEDIATE');
@@ -451,20 +439,13 @@ export abstract class SQLiteWriter extends Writer {
     ];
   }
 
-  // The partitions that an open reload of the target reloads, in the
-  // writer's own table beside it, written in the commit that opens or
-  // continues the reload, so a run that resumes the reload continues it. A
-  // reload of the whole stream has no row.
-  #makeReloads(database: DatabaseSync): void {
-    database.exec(
-      'CREATE TABLE IF NOT EXISTS "_elt_reloads" ("target" TEXT PRIMARY KEY, "partitions" TEXT NOT NULL) STRICT',
-    );
-  }
-
+  // The partitions that an open reload of the target reloads are in
+  // _elt_reloads, written in the commit that opens or continues the reload,
+  // so a run that resumes the reload continues it. A reload of the whole
+  // stream has no row.
   #reloading(database: DatabaseSync): Reloads {
-    if (!this.exists(database, '_elt_reloads')) return wholeStream;
     const partitions = database
-      .prepare('SELECT "partitions" FROM "_elt_reloads" WHERE "target" = ?')
+      .prepare(`SELECT "partitions" FROM ${reloadsTable} WHERE "target" = ?`)
       .get(this.table.location)?.partitions;
     return typeof partitions === 'string'
       ? new SomePartitions(readPartitions(this.stream, JSON.parse(partitions)))
@@ -476,19 +457,17 @@ export abstract class SQLiteWriter extends Writer {
       this.#reloaded(database);
       return;
     }
-    this.#makeReloads(database);
     database
       .prepare(
-        'INSERT INTO "_elt_reloads" ("target", "partitions") VALUES (?, ?) ON CONFLICT ("target") DO UPDATE SET "partitions" = excluded."partitions"',
+        `INSERT INTO ${reloadsTable} ("target", "partitions") VALUES (?, ?) ON CONFLICT ("target") DO UPDATE SET "partitions" = excluded."partitions"`,
       )
       .run(this.table.location, JSON.stringify(reloads.partitions));
   }
 
   #reloaded(database: DatabaseSync): void {
-    if (this.exists(database, '_elt_reloads'))
-      database
-        .prepare('DELETE FROM "_elt_reloads" WHERE "target" = ?')
-        .run(this.table.location);
+    database
+      .prepare(`DELETE FROM ${reloadsTable} WHERE "target" = ?`)
+      .run(this.table.location);
   }
 
   // A reload's hidden target, beside the target and invisible to readers.
@@ -499,11 +478,10 @@ export abstract class SQLiteWriter extends Writer {
   // The table the stream needs under the name, by the text SQLite keeps of
   // its CREATE TABLE, which a CHECK alone can change. Evolving it keeps its
   // rows.
-  #declaration(name: string): Declaration {
-    return new Declaration(
-      [`CREATE TABLE ${this.table.definition(quote(name))}`],
-      { rows: 'keep' },
-    );
+  #declaration(name: string): SqliteDeclaration {
+    return new SqliteDeclaration([
+      `CREATE TABLE ${this.table.definition(quote(name))}`,
+    ]);
   }
 
   // Every stored file of the column that a row of the tables or of the
@@ -588,7 +566,7 @@ export abstract class SQLiteWriter extends Writer {
     this.dropDedupIndexes(database, null);
     const changedIn = this.#keepChanged(database, load);
     try {
-      this.#declaration(this.table.raw).apply(database);
+      this.#declaration(this.table.raw).apply(database, { rows: 'keep' });
     } catch (cause) {
       throw new TypeError(
         `The rows stored in ${this.table.quotedRaw} do not fit the new shape of stream ${this.stream.name}: ${errorMessage(cause)}. Clear the copy to load it again, or change the stream so they fit.`,
@@ -699,12 +677,12 @@ export abstract class SQLiteWriter extends Writer {
       database,
       () => {
         this.#refuse(database, writer);
-        const target = this.#declaration(this.table.raw).drift(database);
+        const target = this.#declaration(this.table.raw).drift(database).drift;
         let next = reloadMode({
           reloading,
           destinationSyncMode: this.configuration.destinationSyncMode,
           target,
-          hidden: this.#declaration(this.#hiddenName).drift(database),
+          hidden: this.#declaration(this.#hiddenName).drift(database).drift,
         });
         // A hidden target no reload continues is a leftover readers never saw.
         if (next === 'continue') reloads = this.#reloading(database);
@@ -884,7 +862,8 @@ export abstract class SQLiteWriter extends Writer {
               // target in place. A reload of partitions keeps the target's
               // shape: prepare evolves a stored target before it loads.
               const fits =
-                this.#declaration(this.table.raw).drift(database) === 'fits';
+                this.#declaration(this.table.raw).drift(database).drift ===
+                'fits';
               if (reloads instanceof SomePartitions && fits)
                 this.#reloadPartitionsInPlace(
                   database,

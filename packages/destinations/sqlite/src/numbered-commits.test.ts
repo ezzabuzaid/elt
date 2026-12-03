@@ -28,8 +28,8 @@ import {
   SQLiteSyncHistory,
   type SQLiteTable,
 } from './index.ts';
-import { withCheckpointTables } from './testing/checkpoint-tables.ts';
 import { storedRows } from './testing/stored-rows.ts';
+import { withWarehouse } from './testing/warehouse.ts';
 
 // The upstream of a test source, which the test fills before it reads.
 class Filled extends Gauge<number> {
@@ -181,7 +181,7 @@ const run = (connection: Connection<SQLiteTable>) =>
 // Connection a commits once, then waits while connection b runs a whole pass
 // into the same file, then commits again and ends.
 async function interleaved(directory: string) {
-  const destination = withCheckpointTables(
+  const destination = withWarehouse(
     new SQLiteDestination({
       path: join(directory, 'data.sqlite'),
     }),
@@ -239,7 +239,7 @@ test('no position falls inside two loads that overlap, and the end of the later 
 
 test('a pass that waits after its first commit shows no position of its load until it ends', async () => {
   await using scratch = await new TemporaryFiles().directory('elt-commits-');
-  const destination = withCheckpointTables(
+  const destination = withWarehouse(
     new SQLiteDestination({
       path: join(scratch.path, 'data.sqlite'),
     }),
@@ -287,7 +287,7 @@ test('a load that a killed process left open hides every later position, until t
   // reads.
   const pass = `
     import { Catalog, Connection, Copy, Gauge, Pipeline, Source, Stream } from '@eltjs/elt';
-    import { SQLiteDestination, SQLiteSyncHistory, checkpointTables, openDestination } from ${JSON.stringify(pathToFileURL(join(import.meta.dirname, 'index.ts')).href)};
+    import { SQLiteDestination, SQLiteSyncHistory, warehouse, openDestination } from ${JSON.stringify(pathToFileURL(join(import.meta.dirname, 'index.ts')).href)};
     class Hanging extends Source {
       identity = 'scripted';
       notes = new Stream({
@@ -311,7 +311,7 @@ test('a load that a killed process left open hides every later position, until t
     }
     const source = new Hanging();
     const destination = new SQLiteDestination({ path: process.env.DATABASE });
-    { using database = openDestination(destination.path); checkpointTables.apply(database, { rows: 'keep' }); }
+    { using database = openDestination(destination.path); warehouse.apply(database, { rows: 'keep' }); }
     await new Pipeline({ clock: globalThis,
       connections: [new Connection({ name: 'notes', source, destination,
         steps: [new Copy(source.notes, destination.table('notes'), { id: 'notes', syncMode: 'incremental', destinationSyncMode: 'append_dedup', cursorField: 'version' })] })],
@@ -329,7 +329,7 @@ test('a load that a killed process left open hides every later position, until t
   ).start({ stdin: 'ignore', stderr: 'inherit', ready: { line: 'committed' } });
   killed.signal('SIGKILL');
   await killed.ended;
-  const destination = withCheckpointTables(new SQLiteDestination({ path }));
+  const destination = withWarehouse(new SQLiteDestination({ path }));
   const stream = notes('notes');
 
   const left = walkable(destination);
@@ -354,7 +354,7 @@ test('a load that a killed process left open hides every later position, until t
 
 test('a load that a later load of its connection closed cannot commit, so the positions already listed stay', async () => {
   await using scratch = await new TemporaryFiles().directory('elt-commits-');
-  const destination = withCheckpointTables(
+  const destination = withWarehouse(
     new SQLiteDestination({
       path: join(scratch.path, 'data.sqlite'),
     }),
@@ -401,7 +401,7 @@ test('a load that a later load of its connection closed cannot commit, so the po
 
 test('a position of a file that was made again is expired', async () => {
   await using scratch = await new TemporaryFiles().directory('elt-commits-');
-  const destination = withCheckpointTables(
+  const destination = withWarehouse(
     new SQLiteDestination({
       path: join(scratch.path, 'data.sqlite'),
     }),
@@ -420,8 +420,8 @@ test('a position of a file that was made again is expired', async () => {
   const [old] = listed;
   for (const suffix of ['', '-wal', '-shm'])
     await rm(`${destination.path}${suffix}`, { force: true });
-  // The host applies the checkpoint tables to the new file.
-  withCheckpointTables(destination);
+  // The host applies the warehouse declaration to the new file.
+  withWarehouse(destination);
   await run(connection);
 
   const after = destination.positions(old);
@@ -456,7 +456,7 @@ test('a file that is not there, or that no load numbered, has no positions, and 
 
 test('a string that is not a position is refused', async () => {
   await using scratch = await new TemporaryFiles().directory('elt-commits-');
-  const destination = withCheckpointTables(
+  const destination = withWarehouse(
     new SQLiteDestination({
       path: join(scratch.path, 'data.sqlite'),
     }),
@@ -480,7 +480,7 @@ test('a string that is not a position is refused', async () => {
 
 test('a position past the newest commit of the file is expired', async () => {
   await using scratch = await new TemporaryFiles().directory('elt-commits-');
-  const destination = withCheckpointTables(
+  const destination = withWarehouse(
     new SQLiteDestination({
       path: join(scratch.path, 'data.sqlite'),
     }),
@@ -505,7 +505,7 @@ test('a position past the newest commit of the file is expired', async () => {
 
 test('each row of an append, an overwrite, a deduplicated copy and a reset partition names a commit of the load that last wrote it', async () => {
   await using scratch = await new TemporaryFiles().directory('elt-commits-');
-  const destination = withCheckpointTables(
+  const destination = withWarehouse(
     new SQLiteDestination({
       path: join(scratch.path, 'data.sqlite'),
     }),
@@ -608,7 +608,7 @@ test('each row of an append, an overwrite, a deduplicated copy and a reset parti
 
 test('a deduplicated update moves the row to the commit that made it, and a row the cursor kept stays with its own', async () => {
   await using scratch = await new TemporaryFiles().directory('elt-commits-');
-  const destination = withCheckpointTables(
+  const destination = withWarehouse(
     new SQLiteDestination({
       path: join(scratch.path, 'data.sqlite'),
     }),
@@ -645,7 +645,7 @@ test('a deduplicated update moves the row to the commit that made it, and a row 
 
 test("a reload's rows name the commit that swapped them in, not the commits that staged them", async () => {
   await using scratch = await new TemporaryFiles().directory('elt-commits-');
-  const destination = withCheckpointTables(
+  const destination = withWarehouse(
     new SQLiteDestination({
       path: join(scratch.path, 'data.sqlite'),
     }),

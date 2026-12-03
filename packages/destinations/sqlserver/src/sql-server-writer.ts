@@ -24,13 +24,9 @@ import type {
   SqlServerDatabase,
 } from '@eltjs/sdk-microsoft-sql-server';
 
+import { sqlServerSession } from './sql-server-checkpoint-session.ts';
 import type { EncodedValue, SqlServerColumn } from './sql-server-column.ts';
-import {
-  connect,
-  makeSchema,
-  takeLock,
-  transaction,
-} from './sql-server-connection.ts';
+import { connect, transaction } from './sql-server-connection.ts';
 import { numberOf, refreshDependents } from './sql-server-dependents.ts';
 import { TargetDescriptions } from './sql-server-descriptions.ts';
 import { storedColumns, storedFit } from './sql-server-fit.ts';
@@ -42,11 +38,16 @@ import {
   databaseCopy,
   expireBefore,
   forgetCommit,
-  installNumbering,
+  giveEpoch,
 } from './sql-server-numbering.ts';
 import { TargetReaderView } from './sql-server-reader-view.ts';
 import { inWarehouse, marts, warehouse } from './sql-server-schemas.ts';
 import type { SqlServerTable } from './sql-server-table.ts';
+import {
+  warehouse as declaration,
+  reloadsTable,
+  writersTable,
+} from './sql-server-warehouse.ts';
 
 // A batch goes to the stage at 1,000 rows or 16 MiB of JSON, whichever comes
 // first, as one parameter that OPENJSON reads (ADR 0011).
@@ -66,11 +67,6 @@ type Side = {
   readonly id: string;
   readonly rows?: string;
 };
-
-// The tables in _warehouse where each writer keeps the owner of its target
-// and the partitions of its open reload.
-const writersTable = inWarehouse('_elt_writers');
-const reloadsTable = inWarehouse('_elt_reloads');
 
 // How long the swap of a reload waits for a reader of the target before the
 // copy fails until its next run.
@@ -822,8 +818,9 @@ export abstract class SqlServerWriter extends Writer {
     committed?: (values: FieldValues) => Promise<void>,
   ): Promise<void> {
     await using connection = await connect(this.#database, clock);
-    await installNumbering(connection, await databaseCopy(connection));
-    await makeWriterTables(connection);
+    const mark = await databaseCopy(connection);
+    await declaration.check(sqlServerSession(connection));
+    await giveEpoch(connection, mark);
     await transaction(connection, async () => {
       const [row] = await connection.query(
         `SELECT [writer] FROM ${writersTable} WHERE [target] = @target`,
@@ -889,7 +886,6 @@ export abstract class SqlServerWriter extends Writer {
           (column) => `${column} binary(32) NULL`,
         ),
       ].join(', ')});`;
-    await makeWriterTables(connection);
     // A #temp table that a batch with parameters makes is dropped at the end
     // of that batch, so the stages are made by a batch with none.
     await connection.query(`${staging(stage)} ${staging(reloadStage)}`);
@@ -1016,21 +1012,18 @@ export abstract class SqlServerWriter extends Writer {
       return changed;
     };
     // The first commit claims the target: it owns the hidden target of a
-    // reload, or makes the table, before its transaction making marts for
-    // the reader view, and the made table is a change even with no row; or it
-    // finds the table made. A commit of a made target that no reader sees
-    // change takes back its commit row.
+    // reload, or makes the table and the reader view, and the made table is a
+    // change even with no row; or it finds the table made. A commit of a made
+    // target that no reader sees change takes back its commit row.
     const unclaimed = (): Claim => {
       if (open())
         return {
-          before: async () => {},
           claim: () => this.#own(connection, writer),
           changedNone: (committedIn) => forgetCommit(connection, committedIn),
           replaces: false,
         };
       if (mode === 'create')
         return {
-          before: () => makeSchema(connection, marts),
           claim: () => this.#create(connection, writer),
           changedNone: async () => {},
           replaces: this.replaces,
@@ -1038,7 +1031,6 @@ export abstract class SqlServerWriter extends Writer {
       return { ...claimed, replaces: this.replaces };
     };
     const claimed: Claim = {
-      before: async () => {},
       claim: async () => {},
       changedNone: (committedIn) => forgetCommit(connection, committedIn),
       replaces: false,
@@ -1103,7 +1095,6 @@ export abstract class SqlServerWriter extends Writer {
       commit: async (checkpoint) => {
         await flush();
         const claim = claiming();
-        await claim.before();
         const merged = async (committedIn: number) => {
           if (mode === 'reload') await this.#createHidden(connection);
           if (open()) await this.#reload(connection, reloads);
@@ -1149,7 +1140,6 @@ export abstract class SqlServerWriter extends Writer {
       // it.
       complete: async (checkpoint) => {
         if (!open()) return;
-        await makeSchema(connection, marts);
         const swap = async (committedIn: number) => {
           const target = await fit(this.qualifiedName);
           // A reload of partitions keeps the target's shape: a load whose
@@ -1196,9 +1186,7 @@ export abstract class SqlServerWriter extends Writer {
 // What the next commit of a stage does: whether it claims its target, and
 // whether it replaces the rows of the target.
 type Claim = {
-  // Runs before the commit's transaction.
-  readonly before: () => Promise<void>;
-  // Runs in it, before it merges.
+  // Runs in the commit's transaction, before it merges.
   readonly claim: () => Promise<void>;
   // Runs in it when no reader sees a row change.
   readonly changedNone: (committedIn: number) => Promise<void>;
@@ -1225,24 +1213,3 @@ export const writtenParameters = ({ loadedAt, committedIn }: Written) => ({
   loaded: loadedAt,
   committed: String(committedIn),
 });
-
-// Makes the tables of the writers in a transaction of their own, before the
-// commits of a load: SQL Server refuses a second session's CREATE TABLE of
-// one name, so the lock of _warehouse makes two sessions take turns, and no
-// commit holds that lock while it waits for its own target. connection is
-// outside any transaction.
-async function makeWriterTables(
-  connection: SqlServerConnection,
-): Promise<void> {
-  const [made] = await connection.query(
-    `SELECT IIF(OBJECT_ID(N'${writersTable}', N'U') IS NULL OR OBJECT_ID(N'${reloadsTable}', N'U') IS NULL, 0, 1) AS [made]`,
-  );
-  if (made?.made === 1) return;
-  await transaction(connection, async () => {
-    await takeLock(connection, warehouse);
-    await connection.query(
-      `IF OBJECT_ID(N'${writersTable}', N'U') IS NULL CREATE TABLE ${writersTable} ([target] nvarchar(128) NOT NULL PRIMARY KEY, [writer] nvarchar(max) NOT NULL);
-       IF OBJECT_ID(N'${reloadsTable}', N'U') IS NULL CREATE TABLE ${reloadsTable} ([target] nvarchar(128) NOT NULL PRIMARY KEY, [partitions] nvarchar(max) NOT NULL);`,
-    );
-  });
-}

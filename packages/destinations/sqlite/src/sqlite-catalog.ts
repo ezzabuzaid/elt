@@ -1,40 +1,21 @@
 import { transaction } from '@zukhruf/sqlite-transaction';
 
-import { readerCatalog } from '@eltjs/elt';
-
 import { openDestination } from './open-destination.ts';
-import { createDescriptions, descriptions } from './sqlite-descriptions.ts';
-import { publishSQLiteViews } from './sqlite-views.ts';
+import { describeViews } from './sqlite-descriptions.ts';
+import { catalog, catalogView } from './sqlite-warehouse.ts';
 
-// Lists what readers of one file can query: every described view and its
-// columns, from what loads and publications wrote there; safe to repeat.
-// Every column of a described view is described: loads refuse a reader view
-// with an undescribed column, and publications describe exactly their columns.
+// Describes the catalog view of one file, which lists what its readers can
+// query: every described view and its columns. The view is the catalog
+// declaration's, which the host applied alone or in the warehouse; this only
+// checks it, and throws SchemaDriftError when an object is missing or stale. Safe to repeat. Every
+// column of a described view is described: loads refuse a reader view with
+// an undescribed column, and publications describe exactly their columns.
 export function installSQLiteCatalog({ path }: { path: string }): void {
   if (path === ':memory:')
     throw new TypeError('A SQLite catalog requires a database file');
   using database = openDestination(path);
-  transaction(
-    database,
-    () => {
-      createDescriptions(database);
-      publishSQLiteViews(database, {
-        views: [
-          {
-            ...readerCatalog,
-            query: `SELECT 'view' AS "kind", s."name" AS "name", NULL AS "data_type", d."description" AS "description"
-            FROM sqlite_schema s JOIN ${descriptions} d ON d."relation" = s."name" AND d."column" = ''
-            WHERE s."type" = 'view'
-            UNION ALL
-            SELECT 'column', s."name" || '.' || c."column", c."data_type", c."description"
-            FROM sqlite_schema s JOIN ${descriptions} d ON d."relation" = s."name" AND d."column" = ''
-            JOIN ${descriptions} c ON c."relation" = s."name" AND c."column" <> ''
-            WHERE s."type" = 'view'
-            ORDER BY 2`,
-          },
-        ],
-      });
-    },
-    { mode: 'immediate' },
-  );
+  catalog.check(database);
+  transaction(database, () => describeViews(database, [catalogView]), {
+    mode: 'immediate',
+  });
 }
