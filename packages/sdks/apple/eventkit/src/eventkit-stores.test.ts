@@ -607,9 +607,9 @@ test('a watcher that writes anything but a change, or stops, fails the watch', a
 test('stopping a watch stops the helper process', async () => {
   await using stub = await StubEventKitHelper.create();
   const controller = new AbortController();
-  const watching = new CalendarStore(stub.path, { env: process.env }).watch(
-    controller.signal,
-  );
+  await using watching = new CalendarStore(stub.path, {
+    env: process.env,
+  }).watch(controller.signal);
   const running = () =>
     execFile('pgrep', ['-P', String(process.pid), '-f', `${stub.path} watch`]);
 
@@ -974,14 +974,16 @@ test(
 );
 
 // Each check of a watch over the changes of a store, one each second. A check
-// ends after one second, so a test of a helper that never subscribes ends.
+// ends within the longest read of the changes, as in a pipeline's watch, so a
+// helper that a loaded Mac starts slowly still subscribes in the first check.
 const checksOf = (
   changes: ReturnType<CalendarStore['changes']>,
   signal: AbortSignal,
+  timeout = changes.timeout,
 ) =>
   new ChangeWatcher([changes], {
     interval: 1000,
-    timeout: 1000,
+    timeout,
     clock: globalThis,
   }).watch(signal);
 
@@ -989,7 +991,9 @@ test('a quiet watch reports a check that found the store unchanged each second, 
   await using stub = await StubEventKitHelper.create();
   stub.watch({ lines: ['changed'], then: 'wait' });
   const controller = new AbortController();
-  const changes = new CalendarStore(stub.path, { env: process.env }).changes();
+  await using changes = new CalendarStore(stub.path, {
+    env: process.env,
+  }).changes();
   const checks = checksOf(changes, controller.signal);
   const running = () =>
     execFile('pgrep', ['-P', String(process.pid), '-f', `${stub.path} watch`]);
@@ -1014,7 +1018,7 @@ test(
   async () => {
     await using stub = await StubEventKitHelper.create();
     stub.watch({ lines: ['changed'], then: 'wait' });
-    const changes = new CalendarStore(stub.path, {
+    await using changes = new CalendarStore(stub.path, {
       env: process.env,
     }).changes();
     const controller = new AbortController();
@@ -1071,7 +1075,8 @@ test('no check says the store held still before the helper confirms its subscrip
   await using changes = new CalendarStore(stub.path, {
     env: process.env,
   }).changes();
-  const checks = checksOf(changes, controller.signal);
+  // A check ends after one second, so the test ends.
+  const checks = checksOf(changes, controller.signal, 1000);
 
   const first = await checks.next();
   controller.abort();
