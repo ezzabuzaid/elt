@@ -11,11 +11,11 @@
   },
   "dependencies": {
     "@eltjs/google-auth": "0.0.1",
-    "@zukhruf/async": "^0.8.326",
+    "@zukhruf/async": "^0.8.329",
     "zod": "4.6.5"
   },
   "devDependencies": {
-    "@zukhruf/testing": "^0.8.326",
+    "@zukhruf/testing": "^0.8.329",
     "msw": "^3.0.3"
   }
 }
