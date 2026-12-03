@@ -52,13 +52,20 @@ export class PostgresSyncHistory extends SyncHistory<PostgresTable> {
     connection: Connection<PostgresTable>,
     streamChecks: readonly StreamCheck[],
   ): Promise<void> {
-    await this.#write(async (transaction) => {
-      for (const { stream, at } of streamChecks)
-        await transaction`
-          INSERT INTO ${transaction.unsafe(checks)} (connector, stream, checked_at)
-          VALUES (${connection.name}, ${stream}, ${at})
-          ON CONFLICT (connector, stream) DO UPDATE SET checked_at = excluded.checked_at`;
-    });
+    // A connection copies each stream once, so no stream is checked twice
+    // in one batch, which one INSERT could not update twice.
+    await this.#connect(
+      (sql) => sql`
+        INSERT INTO ${sql.unsafe(checks)} (connector, stream, checked_at)
+        SELECT ${connection.name}, stream, checked_at
+        FROM jsonb_to_recordset(${sql.json(
+          streamChecks.map(({ stream, at }) => ({
+            stream,
+            checked_at: at.toISOString(),
+          })),
+        )}) AS c(stream text, checked_at timestamptz)
+        ON CONFLICT (connector, stream) DO UPDATE SET checked_at = excluded.checked_at`,
+    );
   }
 
   // Every selected stream is declared before reading, even if it produces no
@@ -85,17 +92,28 @@ export class PostgresSyncHistory extends SyncHistory<PostgresTable> {
         // A session lock outlives the transaction, so no reader sees the
         // attempt before its lock is held. A try never waits: when the hash
         // of another running attempt takes the key, that key is held anyway.
-        await transaction`
-          SELECT pg_try_advisory_lock(${transaction.unsafe(attemptLock)}, hashtext(${attempt.id}))`;
-        for (const { copy, coverage } of copies)
-          await transaction`
+        // The lock and the coverage go out together, and run in order.
+        await Promise.all([
+          transaction`
+            SELECT pg_try_advisory_lock(${transaction.unsafe(attemptLock)}, hashtext(${attempt.id}))`,
+          transaction`
             INSERT INTO ${transaction.unsafe(coverageTable)}
               (attempt_id, stream, target_table, sync_mode,
                destination_sync_mode, description, selection)
-            VALUES (${attempt.id}, ${copy.from.name},
-              ${copy.to.name}, ${copy.configuration.syncMode},
-              ${copy.configuration.destinationSyncMode}, ${coverage.description},
-              ${transaction.json(coverage.selection)})`;
+            SELECT ${attempt.id}::bigint, stream, target_table, sync_mode,
+              destination_sync_mode, description, selection
+            FROM jsonb_to_recordset(${transaction.json(
+              copies.map(({ copy, coverage }) => ({
+                stream: copy.from.name,
+                target_table: copy.to.name,
+                sync_mode: copy.configuration.syncMode,
+                destination_sync_mode: copy.configuration.destinationSyncMode,
+                description: coverage.description,
+                selection: coverage.selection,
+              })),
+            )}) AS c(stream text, target_table text, sync_mode text,
+              destination_sync_mode text, description text, selection jsonb)`,
+        ]);
         return attempt.id;
       });
       return {
@@ -123,10 +141,6 @@ export class PostgresSyncHistory extends SyncHistory<PostgresTable> {
   // DDL.
   override async install(): Promise<void> {
     await this.#connect((sql) => warehouse.check(postgresSession(sql)));
-  }
-
-  #write<T>(work: (transaction: postgres.TransactionSql) => Promise<T>) {
-    return this.#connect((sql) => sql.begin(work));
   }
 
   async #connect<T>(work: (sql: postgres.Sql) => Promise<T>): Promise<T> {
@@ -201,20 +215,40 @@ async function finish(
   upstream: ReadonlyMap<string, Date>,
   ended: Date,
 ): Promise<void> {
-  for (const outcome of outcomes)
-    await transaction`
-      UPDATE ${transaction.unsafe(coverageTable)} SET
-        status = ${copyStatus(outcome)},
-        written_count = ${outcome.count}, deleted_count = ${outcome.deleted},
-        failures = ${transaction.json(outcome.failures.map(recordedFailure))}
-      WHERE attempt_id = ${id} AND stream = ${outcome.copy.from.name}`;
-  for (const [stream, at] of upstream)
-    await transaction`
-      UPDATE ${transaction.unsafe(coverageTable)} SET upstream_current_as_of = ${at}
-      WHERE attempt_id = ${id} AND stream = ${stream}`;
-  await transaction`
-    UPDATE ${transaction.unsafe(attempts)} SET completed_at = ${ended},
-      status = ${passStatus(outcomes)}, error = ${passError(outcomes)},
-      failure_type = ${passFailureType(outcomes)}
-    WHERE id = ${id}`;
+  // A connection copies each stream once, so each row of the coverage
+  // matches one outcome, and one upstream time. The three statements go out
+  // together and run in order.
+  await Promise.all([
+    transaction`
+      UPDATE ${transaction.unsafe(coverageTable)} AS c SET
+        status = o.status, written_count = o.written_count,
+        deleted_count = o.deleted_count, failures = o.failures
+      FROM jsonb_to_recordset(${transaction.json(
+        outcomes.map((outcome) => ({
+          stream: outcome.copy.from.name,
+          status: copyStatus(outcome),
+          written_count: outcome.count,
+          deleted_count: outcome.deleted,
+          failures: outcome.failures.map(recordedFailure),
+        })),
+      )})
+        AS o(stream text, status text, written_count bigint,
+          deleted_count bigint, failures jsonb)
+      WHERE c.attempt_id = ${id} AND c.stream = o.stream`,
+    transaction`
+      UPDATE ${transaction.unsafe(coverageTable)} AS c
+      SET upstream_current_as_of = u.at
+      FROM jsonb_to_recordset(${transaction.json(
+        [...upstream].map(([stream, at]) => ({
+          stream,
+          at: at.toISOString(),
+        })),
+      )}) AS u(stream text, at timestamptz)
+      WHERE c.attempt_id = ${id} AND c.stream = u.stream`,
+    transaction`
+      UPDATE ${transaction.unsafe(attempts)} SET completed_at = ${ended},
+        status = ${passStatus(outcomes)}, error = ${passError(outcomes)},
+        failure_type = ${passFailureType(outcomes)}
+      WHERE id = ${id}`,
+  ]);
 }
