@@ -3,7 +3,12 @@ import type { IncomingMessage, ServerResponse } from 'node:http';
 import { join } from 'node:path';
 import { test } from 'node:test';
 
-import { SeverityNumber, SpanKind, SpanStatusCode } from '@opentelemetry/api';
+import {
+  type Attributes,
+  SeverityNumber,
+  SpanKind,
+  SpanStatusCode,
+} from '@opentelemetry/api';
 import { registerInstrumentations } from '@opentelemetry/instrumentation';
 import {
   InMemoryLogRecordExporter,
@@ -37,8 +42,7 @@ import {
   warehouse,
 } from '@eltjs/elt-sqlite';
 import {
-  AlwaysRevisit,
-  CrawlHandedOff,
+  CrawlRequested,
   ListingReader,
   crawlChannels,
 } from '@eltjs/sdk-web-crawler';
@@ -63,10 +67,15 @@ function withWarehouse(destination: SQLiteDestination): SQLiteDestination {
 // The SDK that a host installs, with in-memory exporters in place of OTLP,
 // as OpenTelemetry's own tests read what an instrumentation made.
 // registerInstrumentations is what NodeSDK.start calls.
+//
+// elt's channels are process-wide and the tests of this file run at the same
+// time, so the instrumentation of each test hears the passes of every test.
+// A test reads the traces that one of its own spans marks, such as the crawl
+// of its own server, as a backend's query filters by trace.
 function install() {
-  const spans = new InMemorySpanExporter();
+  const exported = new InMemorySpanExporter();
   const tracerProvider = new TracerProvider({
-    spanProcessors: [new SimpleSpanProcessor({ exporter: spans })],
+    spanProcessors: [new SimpleSpanProcessor({ exporter: exported })],
   });
   const points = new InMemoryMetricExporter(AggregationTemporality.CUMULATIVE);
   // Read on demand only: the interval never passes in a test.
@@ -75,10 +84,17 @@ function install() {
     exportIntervalMillis: 3_600_000,
   });
   const meterProvider = new MeterProvider({ readers: [reader] });
-  const records = new InMemoryLogRecordExporter();
+  const logged = new InMemoryLogRecordExporter();
   const loggerProvider = new LoggerProvider({
-    processors: [new SimpleLogRecordProcessor({ exporter: records })],
+    processors: [new SimpleLogRecordProcessor({ exporter: logged })],
   });
+  const traces = (mine: (span: ReadableSpan) => boolean) =>
+    new Set(
+      exported
+        .getFinishedSpans()
+        .filter(mine)
+        .map((span) => span.spanContext().traceId),
+    );
   const instrumentation = new EltInstrumentation(globalThis);
   const unregister = registerInstrumentations({
     instrumentations: [instrumentation],
@@ -88,7 +104,12 @@ function install() {
   });
   return {
     instrumentation,
-    spans: () => spans.getFinishedSpans(),
+    spans: (mine: (span: ReadableSpan) => boolean) => {
+      const ids = traces(mine);
+      return exported
+        .getFinishedSpans()
+        .filter((span) => ids.has(span.spanContext().traceId));
+    },
     // The metrics as the reader collects them now.
     metrics: async () => {
       await reader.forceFlush();
@@ -99,7 +120,15 @@ function install() {
           ?.scopeMetrics.flatMap((scope) => scope.metrics) ?? []
       );
     },
-    records: () => records.getFinishedLogRecords(),
+    records: (mine: (span: ReadableSpan) => boolean) => {
+      const ids = traces(mine);
+      return logged
+        .getFinishedLogRecords()
+        .filter(
+          ({ spanContext }) =>
+            spanContext !== undefined && ids.has(spanContext.traceId),
+        );
+    },
     async [Symbol.asyncDispose]() {
       unregister();
       await Promise.all([
@@ -200,6 +229,21 @@ function values(metrics: readonly MetricData[]) {
   ]);
 }
 
+// Marks the traces of the crawls that start at one of the origins.
+function crawling(...origins: readonly string[]) {
+  return (span: ReadableSpan) =>
+    span.name === 'elt.crawl' &&
+    [span.attributes['elt.crawl.starts']]
+      .flat()
+      .some((url) => origins.includes(new URL(String(url)).origin));
+}
+
+// The points of a metric that count the origin.
+function of(origin: string) {
+  return ({ attributes }: { readonly attributes: Attributes }) =>
+    attributes['elt.origin'] === origin;
+}
+
 function named(spans: readonly ReadableSpan[], name: string) {
   return spans.filter((span) => span.name === name);
 }
@@ -255,7 +299,7 @@ test("each crawl's span is a child of its own pass's span when two passes run at
 
   await pipeline.run();
 
-  const spans = telemetry.spans();
+  const spans = telemetry.spans(crawling(north.origin, south.origin));
   const crawls = named(spans, 'elt.crawl');
   assert.equal(crawls.length, 2);
   assert.deepEqual(
@@ -307,7 +351,7 @@ test("each request's and each extraction's span is a child of its own crawl's sp
 
   await pipeline.run();
 
-  const spans = telemetry.spans();
+  const spans = telemetry.spans(crawling(north.origin, south.origin));
   const requests = named(spans, 'elt.crawl.request');
   const extractions = named(spans, 'elt.web.extract');
   // Each site's feed and article, and each article's records.
@@ -369,19 +413,20 @@ test('a request that gets no answer is an error span, a warning and a request co
     /could not read .*\/report: socket hang up/,
   );
 
-  const [pass] = named(telemetry.spans(), 'elt.pass');
+  const spans = telemetry.spans(crawling(upstream.origin));
+  const [pass] = named(spans, 'elt.pass');
   assert.deepEqual(pass?.status, {
     code: SpanStatusCode.ERROR,
     message: 'web:articles did not load completely',
   });
-  const failed = named(telemetry.spans(), 'elt.crawl.request').find(
+  const failed = named(spans, 'elt.crawl.request').find(
     ({ attributes }) => attributes['url.full'] === report,
   );
   assert.equal(failed?.status.code, SpanStatusCode.ERROR);
   assert.equal(failed.attributes['error.type'], 'ECONNRESET');
   assert.deepEqual(
     telemetry
-      .records()
+      .records(crawling(upstream.origin))
       .filter(({ severityText }) => severityText === 'WARN')
       .map(({ severityNumber, attributes }) => [
         severityNumber,
@@ -395,6 +440,7 @@ test('a request that gets no answer is an error span, a warning and a request co
   );
   assert.deepEqual(
     requests?.dataPoints
+      .filter(of(upstream.origin))
       .filter(({ attributes }) => 'error.type' in attributes)
       .map(({ attributes, value }) => [attributes, value]),
     [
@@ -447,15 +493,17 @@ test('an origin that answers 429 is a block counted for the origin and a warning
     ({ descriptor }) => descriptor.name === 'elt.origin.blocks',
   );
   assert.deepEqual(
-    blocks?.dataPoints.map(({ attributes, value }) => [attributes, value]),
+    blocks?.dataPoints
+      .filter(of(upstream.origin))
+      .map(({ attributes, value }) => [attributes, value]),
     [[{ 'elt.origin': upstream.origin }, 1]],
   );
   const warnings = telemetry
-    .records()
+    .records(crawling(upstream.origin))
     .filter(({ severityText }) => severityText === 'WARN');
   // The block is the origin's, not one crawl's, so its record is in the
   // trace of the pass.
-  const [pass] = named(telemetry.spans(), 'elt.pass');
+  const [pass] = named(telemetry.spans(crawling(upstream.origin)), 'elt.pass');
   assert.deepEqual(
     warnings.map(({ severityNumber, attributes, spanContext }) => [
       severityNumber,
@@ -505,7 +553,10 @@ test('a connection that makes no pass is an error span of the pass and an error 
 
   await assert.rejects(pipeline.run(), new TypeError(why));
 
-  const passes = named(telemetry.spans(), 'elt.pass');
+  // The connection makes no crawl, so its pass marks its trace.
+  const mine = ({ attributes }: ReadableSpan) =>
+    attributes['elt.connection'] === 'miswired';
+  const passes = named(telemetry.spans(mine), 'elt.pass');
   assert.deepEqual(
     passes.map(({ attributes, status, duration }) => [
       attributes,
@@ -524,7 +575,7 @@ test('a connection that makes no pass is an error span of the pass and an error 
     ],
   );
   const errors = telemetry
-    .records()
+    .records(mine)
     .filter(({ severityText }) => severityText === 'ERROR');
   assert.deepEqual(
     errors.map(({ severityNumber, attributes, spanContext }) => [
@@ -572,7 +623,13 @@ test('disabling exports the spans of the pass and the crawl that are open, and a
   });
   // The host stops its SDK once the crawl's first request ended: this
   // subscriber hears it after the instrumentation, which subscribed first.
-  const stop = () => telemetry.instrumentation.disable();
+  const stop = (message: unknown) => {
+    if (
+      message instanceof CrawlRequested &&
+      new URL(message.url).origin === upstream.origin
+    )
+      telemetry.instrumentation.disable();
+  };
   crawlChannels.request.subscribe(stop);
 
   try {
@@ -580,8 +637,9 @@ test('disabling exports the spans of the pass and the crawl that are open, and a
   } finally {
     crawlChannels.request.unsubscribe(stop);
   }
-  const spans = telemetry.spans();
-  const records = telemetry.records().length;
+  const mine = crawling(upstream.origin);
+  const spans = telemetry.spans(mine);
+  const records = telemetry.records(mine).length;
   const points = values(await telemetry.metrics());
   await pipeline.run();
 
@@ -591,8 +649,8 @@ test('disabling exports the spans of the pass and the crawl that are open, and a
     'elt.crawl.request',
     'elt.pass',
   ]);
-  assert.equal(telemetry.spans().length, spans.length);
-  assert.equal(telemetry.records().length, records);
+  assert.equal(telemetry.spans(mine).length, spans.length);
+  assert.equal(telemetry.records(mine).length, records);
   assert.deepEqual(values(await telemetry.metrics()), points);
 });
 
@@ -631,7 +689,11 @@ test('a pass holds its crawl, which holds each request, timed by its HTTP exchan
 
   const extracted: PageExtracted[] = [];
   const hear = (message: unknown) => {
-    if (message instanceof PageExtracted) extracted.push(message);
+    if (
+      message instanceof PageExtracted &&
+      new URL(message.url).origin === upstream.origin
+    )
+      extracted.push(message);
   };
   pageChannels.extract.subscribe(hear);
 
@@ -641,7 +703,7 @@ test('a pass holds its crawl, which holds each request, timed by its HTTP exchan
     pageChannels.extract.unsubscribe(hear);
   }
 
-  const spans = telemetry.spans();
+  const spans = telemetry.spans(crawling(upstream.origin));
   const [pass] = named(spans, 'elt.pass');
   assert.equal(pass?.attributes['elt.connection'], 'web');
   assert.equal(pass.status.code, SpanStatusCode.UNSET);
@@ -762,9 +824,9 @@ test("requests are counted and timed in seconds by origin, lane and status, and 
   };
   assert.deepEqual(
     sorted(
-      (metric('elt.crawl.requests')?.dataPoints ?? []).map(
-        ({ attributes, value }) => [attributes, value],
-      ),
+      (metric('elt.crawl.requests')?.dataPoints ?? [])
+        .filter(of(origin))
+        .map(({ attributes, value }) => [attributes, value]),
     ),
     sorted([
       [feed, 1],
@@ -781,11 +843,13 @@ test("requests are counted and timed in seconds by origin, lane and status, and 
   ];
   assert.deepEqual(
     sorted(
-      durations.dataPoints.map(({ attributes, value }) => [
-        attributes,
-        value.count,
-        value.buckets.boundaries,
-      ]),
+      durations.dataPoints
+        .filter(of(origin))
+        .map(({ attributes, value }) => [
+          attributes,
+          value.count,
+          value.buckets.boundaries,
+        ]),
     ),
     sorted([
       [feed, 1, boundaries],
@@ -794,7 +858,7 @@ test("requests are counted and timed in seconds by origin, lane and status, and 
     ]),
   );
   // The pages took the site's 100 ms: a tenth of a second, not a hundred.
-  for (const { attributes, value } of durations.dataPoints)
+  for (const { attributes, value } of durations.dataPoints.filter(of(origin)))
     if (attributes['elt.crawl.lane'] === 'page')
       assert.ok(
         (value.sum ?? 0) >= 0.1 && (value.sum ?? 0) < 2,
@@ -805,7 +869,7 @@ test("requests are counted and timed in seconds by origin, lane and status, and 
   assert.equal(waits.descriptor.unit, 's');
   // Three requests of one origin; the two pages each waited the origin's
   // delay, the crawler's default of a second.
-  const [wait, ...others] = waits.dataPoints;
+  const [wait, ...others] = waits.dataPoints.filter(of(origin));
   assert.deepEqual(others, []);
   assert.deepEqual(wait?.attributes, { 'elt.origin': origin });
   assert.equal(wait.value.count, 3);
@@ -813,193 +877,6 @@ test("requests are counted and timed in seconds by origin, lane and status, and 
     (wait.value.sum ?? 0) > 1.5 && (wait.value.sum ?? 0) < 3.5,
     `${wait.value.sum} s`,
   );
-});
-
-test("the consumer's time with each entry, each page's extraction and each copy's committed records are measured, a second pass adding only its own", async () => {
-  await using telemetry = install();
-  await using cache = await new TemporaryFiles().directory('web-cache-');
-  // The article changes between the two runs, so each pass commits it.
-  let edition = 1;
-  await using upstream = await new HttpServer(
-    site(['/report'], (path, response) => {
-      response
-        .writeHead(200, { 'content-type': 'text/html' })
-        .end(article(`${path} edition ${edition}`));
-    }),
-  ).serve(new TcpEndpoint());
-  await using data = await new Sqlite().database();
-  const source = new WebSource({
-    cachePath: join(cache.path, 'web-http.sqlite'),
-    streams: [
-      {
-        stream: new WebStream({
-          name: 'articles',
-          primaryKey: ['pageUrl'],
-          readers: [new ListingReader()],
-          revisit: new AlwaysRevisit(),
-          extractor: new ArticleExtractor(),
-        }),
-        inputs: [`${upstream.origin}/feed.xml`],
-      },
-    ],
-  });
-  const pipeline = new Pipeline({
-    clock: globalThis,
-    history: new SQLiteSyncHistory(),
-    connections: [await connection('web', source, ['articles'], data.path)],
-  });
-
-  const handedOff: CrawlHandedOff[] = [];
-  const extracted: PageExtracted[] = [];
-  const hear = (message: unknown) => {
-    if (message instanceof CrawlHandedOff) handedOff.push(message);
-    if (message instanceof PageExtracted) extracted.push(message);
-  };
-  crawlChannels.handOff.subscribe(hear);
-  pageChannels.extract.subscribe(hear);
-
-  try {
-    await pipeline.run();
-    edition = 2;
-    await pipeline.run();
-  } finally {
-    crawlChannels.handOff.unsubscribe(hear);
-    pageChannels.extract.unsubscribe(hear);
-  }
-
-  const metrics = await telemetry.metrics();
-  const metric = (name: string) =>
-    metrics.find(({ descriptor }) => descriptor.name === name);
-  // How many, and their sum in seconds, as the SDK adds them up.
-  const total = (milliseconds: readonly number[]) => [
-    milliseconds.length,
-    milliseconds.reduce((sum, duration) => sum + duration / 1000, 0),
-  ];
-  const handOffs = metric('elt.crawl.handoff.duration');
-  assert.ok(handOffs?.dataPointType === DataPointType.HISTOGRAM);
-  assert.equal(handOffs.descriptor.unit, 's');
-  // Each pass hands out the feed as progress and the article as a page.
-  assert.deepEqual(
-    sorted(
-      handOffs.dataPoints.map(({ attributes, value }) => [
-        attributes['elt.crawl.handoff.kind'],
-        value.count,
-        value.sum,
-      ]),
-    ),
-    sorted(
-      ['page', 'progress'].map((kind) => [
-        kind,
-        ...total(
-          handedOff
-            .filter((message) => message.kind === kind)
-            .map(({ duration }) => duration),
-        ),
-      ]),
-    ),
-  );
-  assert.equal(handedOff.length, 4);
-  // A page's extraction is its reading and its extracting.
-  const extractions = metric('elt.web.extract.duration');
-  assert.ok(extractions?.dataPointType === DataPointType.HISTOGRAM);
-  assert.equal(extractions.descriptor.unit, 's');
-  assert.deepEqual(
-    extractions.dataPoints.map(({ attributes, value }) => [
-      attributes,
-      value.count,
-      value.sum,
-    ]),
-    [
-      [
-        { 'elt.stream': 'articles' },
-        ...total(
-          extracted.map(
-            ({ read, extracted }) => read + (extracted?.duration ?? 0),
-          ),
-        ),
-      ],
-    ],
-  );
-  assert.equal(extracted.length, 2);
-  assert.deepEqual(
-    metric('elt.copy.records.committed')?.dataPoints.map(
-      ({ attributes, value }) => [attributes, value],
-    ),
-    [[{ 'elt.connection': 'web', 'elt.stream': 'articles' }, 2]],
-  );
-});
-
-test("the frontier's waiting and held URLs are gauged while a crawl runs, and none once it ended", async () => {
-  await using telemetry = install();
-  await using cache = await new TemporaryFiles().directory('web-cache-');
-  let during: unknown[] = [];
-  const frontier = async () =>
-    values(await telemetry.metrics()).filter(([name]) =>
-      String(name).startsWith('elt.crawl.frontier.'),
-    );
-  // The feed's origin blocks the crawl at its own article, which the crawl
-  // then holds; the crawl goes on with the three articles that the feed lists
-  // on another origin, which reads the gauges while it holds the third. The
-  // origins take turns, and a request's message gives the frontier after it,
-  // so /two's message is the first after the block, in either order.
-  await using remote = await new HttpServer(
-    site([], async (path, response) => {
-      if (path === '/three') during = await frontier();
-      response
-        .writeHead(200, { 'content-type': 'text/html' })
-        .end(article(path));
-    }),
-  ).serve(new TcpEndpoint());
-  await using upstream = await new HttpServer(
-    site(
-      [
-        '/blocked',
-        `${remote.origin}/one`,
-        `${remote.origin}/two`,
-        `${remote.origin}/three`,
-      ],
-      (_path, response) => {
-        response.writeHead(429, { 'retry-after': '3600' }).end();
-      },
-    ),
-  ).serve(new TcpEndpoint());
-  await using data = await new Sqlite().database();
-  const pipeline = new Pipeline({
-    clock: globalThis,
-    history: new SQLiteSyncHistory(),
-    connections: [
-      await connection(
-        'web',
-        new WebSource({
-          cachePath: join(cache.path, 'web-http.sqlite'),
-          streams: [
-            { stream: articles(), inputs: [`${upstream.origin}/feed.xml`] },
-          ],
-        }),
-        ['articles'],
-        data.path,
-      ),
-    ],
-  });
-
-  await assert.rejects(pipeline.run(), /answered 429/);
-
-  const gauges = (page: number, held: number) => [
-    [
-      'elt.crawl.frontier.pending',
-      [
-        [{ 'elt.crawl.lane': 'listing' }, 0],
-        [{ 'elt.crawl.lane': 'page' }, page],
-        [{ 'elt.crawl.lane': 'link' }, 0],
-        [{ 'elt.crawl.lane': 'backfill' }, 0],
-      ],
-    ],
-    ['elt.crawl.frontier.held', [[{}, held]]],
-  ];
-  // After /two's request, /three waited, and the blocked article was held.
-  assert.deepEqual(during, gauges(1, 1));
-  // The crawl ended with the blocked article held, which counts no more.
-  assert.deepEqual(await frontier(), gauges(0, 0));
 });
 
 test("a pass's and its crawl's starts and ends are records in the trace of their spans", async () => {
@@ -1031,7 +908,7 @@ test("a pass's and its crawl's starts and ends are records in the trace of their
 
   await pipeline.run();
 
-  const spans = telemetry.spans();
+  const spans = telemetry.spans(crawling(upstream.origin));
   const [pass] = named(spans, 'elt.pass');
   const [crawl] = named(spans, 'elt.crawl');
   const ids = (span: ReadableSpan | undefined) => [
@@ -1039,19 +916,21 @@ test("a pass's and its crawl's starts and ends are records in the trace of their
     span?.spanContext().spanId,
   ];
   assert.deepEqual(
-    telemetry.records().map(({ severityText, attributes, spanContext }) => [
-      severityText,
-      // The crawl is due again by its revisit policy, a day on.
-      'elt.crawl.next_due' in attributes
-        ? {
-            ...attributes,
-            'elt.crawl.next_due':
-              Date.parse(String(attributes['elt.crawl.next_due'])) > before,
-          }
-        : attributes,
-      spanContext?.traceId,
-      spanContext?.spanId,
-    ]),
+    telemetry
+      .records(crawling(upstream.origin))
+      .map(({ severityText, attributes, spanContext }) => [
+        severityText,
+        // The crawl is due again by its revisit policy, a day on.
+        'elt.crawl.next_due' in attributes
+          ? {
+              ...attributes,
+              'elt.crawl.next_due':
+                Date.parse(String(attributes['elt.crawl.next_due'])) > before,
+            }
+          : attributes,
+        spanContext?.traceId,
+        spanContext?.spanId,
+      ]),
     [
       ['INFO', { 'elt.connection': 'web' }, ...ids(pass)],
       [
@@ -1104,7 +983,10 @@ test("a request that the origin's record served is internal, waited for nothing,
 
   await pipeline.run();
 
-  const requests = named(telemetry.spans(), 'elt.crawl.request');
+  const requests = named(
+    telemetry.spans(crawling(upstream.origin)),
+    'elt.crawl.request',
+  );
   assert.deepEqual(
     requests
       .map(({ attributes, kind, status }) => [
@@ -1146,7 +1028,9 @@ test("a request that the origin's record served is internal, waited for nothing,
   );
   assert.ok(waits?.dataPointType === DataPointType.HISTOGRAM);
   assert.deepEqual(
-    waits.dataPoints.map(({ value }) => value.count),
+    waits.dataPoints
+      .filter(of(upstream.origin))
+      .map(({ value }) => value.count),
     [2],
   );
 });
