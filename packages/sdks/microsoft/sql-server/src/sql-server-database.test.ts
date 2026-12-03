@@ -1082,9 +1082,9 @@ test('a connection lost in the middle of a read is unavailable', async () => {
   );
   await admin.connect();
   await admin.request().batch(`
-    CREATE TABLE dbo.bookings (note nvarchar(2000) NOT NULL);
+    CREATE TABLE dbo.bookings (id int PRIMARY KEY, note nvarchar(100) NOT NULL);
     INSERT dbo.bookings
-      SELECT TOP (4000) REPLICATE(N'x', 2000)
+      SELECT TOP (1000) ROW_NUMBER() OVER (ORDER BY (SELECT NULL)), REPLICATE(N'x', 100)
       FROM sys.all_objects AS a CROSS JOIN sys.all_objects AS b;`);
   await using reader = await readOnlyLogin(scratch, admin, '');
   await using session = await new SqlServerDatabase(reader.login).open();
@@ -1092,6 +1092,18 @@ test('a connection lost in the middle of a read is unavailable', async () => {
     ({ name }) => name === 'bookings',
   );
   assert.ok(bookings);
+  // The read waits on the lock of the last row, so the server is still
+  // running it when the connection is killed. Without it, a whole result
+  // fits in the buffers between server and client, such as those of an SSH
+  // forward to a remote engine, and the server has ended the statement
+  // before the first row reaches the read. The rows before the lock fill
+  // more than one network packet, so the first of them reaches the read.
+  const blocker = new sql.Transaction(admin);
+  await blocker.begin();
+  clients.defer(() => blocker.rollback());
+  await new sql.Request(blocker).batch(
+    `UPDATE dbo.bookings SET note = N'y' WHERE id = 1000;`,
+  );
 
   let killed = false;
   const lost = await (async () => {
