@@ -5,6 +5,12 @@ import { quote } from './identifier.ts';
 // A session, or a transaction of one, for work that runs only statements.
 export type Queries = Pick<postgres.Sql, 'unsafe'>;
 
+// postgres.js sends a statement with parameters in two round trips, a
+// Describe to learn their types and then its run, unless the session
+// prepared the same text before. A statement of fixed text is prepared, so
+// each later run of it on the session takes one.
+export const fixedText = { prepare: true } as const;
+
 // One session, closed however the work using it ends.
 export class PostgresSession implements AsyncDisposable {
   readonly sql: postgres.Sql;

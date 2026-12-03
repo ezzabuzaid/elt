@@ -1,4 +1,5 @@
 import type { Transaction } from './postgres-load.ts';
+import { fixedText } from './postgres-session.ts';
 
 // A target's descriptions as Postgres keeps them: one comment on the table or
 // its view, and one on each column.
@@ -26,6 +27,7 @@ export class TargetComments {
        SELECT format('COMMENT ON COLUMN %I.%I.%I IS %L', $1::text, $2::text, key, value)
        FROM jsonb_each_text($4::jsonb)`,
       [schema, name, this.#table, sql.json(this.#columns)],
+      fixedText,
     );
     await sql.unsafe(comments.map(({ statement }) => statement).join(';'));
   }
