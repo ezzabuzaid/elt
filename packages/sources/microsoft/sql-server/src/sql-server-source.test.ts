@@ -1402,6 +1402,11 @@ void test.each(
           await stall.reached;
 
           const reason = new Error('The host stopped discovery');
+          // What the clients send after the abort is no request of the
+          // discovery, and could count up to the last writes: the attention
+          // that cancels each statement in flight, and the rest of each login
+          // still under way.
+          requests.off('request', onRequest);
           stop.abort(reason);
 
           await assert.rejects(discovery, (error) => error === reason);
