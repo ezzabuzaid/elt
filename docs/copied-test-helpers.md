@@ -143,7 +143,7 @@ A third place in the package moves it into `src/testing/`. Until then, mirror ea
 
 | Repository | File                                                              | What differs                                                                                                                                                       |
 | ---------- | ----------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| zukhruf    | `packages/macos/tcc/src/client.test.ts`                           | The source. Bundle `com.zukhruf.tcc.probe`, named Probe; it returns the executable's path                                                                          |
+| zukhruf    | `packages/macos/tcc/src/client.test.ts`                           | The source. Bundle `com.zukhruf.tcc.probe`, named Probe; it returns nothing, since its tests read the pid that the app writes (zukhruf aeeea18e)                   |
 | elt        | `packages/sdks/apple/eventkit/src/eventkit-access.prompt.spec.ts` | Bundle `com.eltjs.eventkit.prompt`, named EventKit Prompt; it signs the bundle ad hoc, since macOS records a grant against the code signature, and returns nothing |
 
 A package exports no test support. A third place decides where the helper goes. Until then, mirror each fix in both files and name both in the commit.
