@@ -898,14 +898,18 @@ test(
       { lastSyncTime: '2026-10-15T08:00:00Z', name: 'users/1/pairedDevices/1' },
     ];
     await using wire = google({ devices, profile });
-    // A clock on which each wait takes a thousandth of its time, so a check
-    // comes each 300 ms. The API counts its quota of 300 calls a minute on
-    // the time of the process, and each check makes six calls, so the checks
-    // and the passes stay under it.
+    // A clock that runs a thousand times as fast as the real one, so a check
+    // comes each 300 ms. Its time and its timers run at one pace: the API
+    // counts its quota of 300 calls a minute on this clock's Date, and a
+    // check every 300 ms makes six calls, 1,200 a real minute, which a quota
+    // counted on the real time stops after 15 s.
+    const started = performance.now();
+    const epoch = Date.now();
+    const elapsed = () => (performance.now() - started) * 1000;
     const timers = new Map<object, NodeJS.Timeout>();
     const fast = {
-      Date: globalThis.Date,
-      performance: globalThis.performance,
+      Date: { now: () => epoch + elapsed() },
+      performance: { now: () => started + elapsed() },
       setTimeout: (callback: () => void, ms: number) => {
         const timer = {};
         timers.set(
