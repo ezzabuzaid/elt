@@ -47,7 +47,7 @@ export const cursors = new PostgresDeclaration(
     'CREATE SCHEMA proactive',
     ...PostgresCheckpointStore.declaration('proactive').statements,
   ],
-  { ledgerSchema: 'proactive' },
+  { name: '@eltjs/proactive/cursors', ledgerSchema: 'proactive' },
 );
 
 // Runs the automations over one warehouse. Each automation is an eca
