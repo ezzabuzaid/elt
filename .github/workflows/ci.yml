@@ -21,6 +21,10 @@ permissions:
 jobs:
   ci:
     runs-on: ubuntu-latest
+    # The longest green ci job took 23 minutes in the 36 green runs before
+    # 2026-12-01; a test that never ends (sdk-web-crawler:test) held every run
+    # of main to GitHub's 6-hour default from 2026-12-01 to 2026-12-03 (#6924).
+    timeout-minutes: 60
     steps:
       - name: Checkout
         uses: actions/checkout@v7
@@ -86,6 +90,8 @@ jobs:
   # has both, so neither job runs it.
   darwin:
     runs-on: macos-latest
+    # The longest green darwin job took 17 minutes in the same runs (#6924).
+    timeout-minutes: 40
     steps:
       - name: Checkout
         uses: actions/checkout@v7
