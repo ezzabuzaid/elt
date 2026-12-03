@@ -18,6 +18,19 @@ import {
 } from './index.ts';
 import { InstantClock } from './instant-clock.ts';
 
+// The real timers and a wall time of the test's own, which the test moves.
+// The tests of one file run at the same time, so none mocks the global Date.
+function wallClock(time = 0) {
+  const clock = {
+    time,
+    Date: { now: () => clock.time },
+    performance,
+    setTimeout,
+    clearTimeout,
+  };
+  return clock;
+}
+
 // Got retries no failure, so each visit is one answer.
 const noRetries = got.extend({ retry: { limit: 0 } });
 
@@ -45,8 +58,8 @@ function site(
 }
 
 // A crawler of a new read, whose waits take no real time.
-function crawler() {
-  return new Origins(noRetries, null, new InstantClock(Date)).crawler(
+function crawler(wall: { now(): number }) {
+  return new Origins(noRetries, null, new InstantClock(wall)).crawler(
     noRetries,
     [new LinkReader({ maxDepth: 3, maxPages: 100 })],
     new AdaptiveRevisit(),
@@ -118,18 +131,18 @@ const pages = {
 
 void test.each([1, 2, 3, 4, 5, 6, 7], (stop) =>
   test(`a crawl stopped after entry ${stop} and resumed from what its host kept hands out the rest, and ends with the pages, the due time and the failures of a crawl that was not stopped`, async (t) => {
-    t.mock.timers.enable({ apis: ['Date'], now: 0 });
+    const clock = wallClock();
     await using server = site(pages);
     const options: CrawlOptions = { signal: t.signal };
-    const whole = crawler().crawl([start], null, options);
+    const whole = crawler(clock.Date).crawl([start], null, options);
     const uninterrupted = await crawled(whole, null);
 
     const first = await crawled(
-      crawler().crawl([start], null, options),
+      crawler(clock.Date).crawl([start], null, options),
       null,
       stop,
     );
-    const resumed = crawler().crawl([start], first.kept, options);
+    const resumed = crawler(clock.Date).crawl([start], first.kept, options);
     const rest = await crawled(resumed, first.kept);
 
     const before = first.entries.slice(0, -1);
@@ -159,7 +172,7 @@ test('a snapshot puts only the URLs whose records changed since the last one: th
     '/p2': ['/p3', '/p1'],
     '/p3': ['/p1', '/p2'],
   });
-  const crawl = crawler().crawl([start], null, { signal: t.signal });
+  const crawl = crawler(Date).crawl([start], null, { signal: t.signal });
   const snapshots: { put: string[]; remove: string[] }[] = [];
 
   for await (const _ of crawl) snapshots.push(changed(crawl.snapshot()));
@@ -176,7 +189,7 @@ test('a snapshot puts only the URLs whose records changed since the last one: th
 
 test('a second snapshot with no step of the crawl between them puts and removes nothing', async (t) => {
   await using server = site(pages);
-  const crawl = crawler().crawl([start], null, { signal: t.signal });
+  const crawl = crawler(Date).crawl([start], null, { signal: t.signal });
   const snapshots: CrawlSnapshot[] = [];
 
   for await (const _ of crawl) {
@@ -192,7 +205,7 @@ test('a second snapshot with no step of the crawl between them puts and removes 
 
 test('a crawl is complete only once it requested every URL it had, and asking keeps the changes for the next snapshot', async (t) => {
   await using server = site(pages);
-  const crawl = crawler().crawl([start], null, { signal: t.signal });
+  const crawl = crawler(Date).crawl([start], null, { signal: t.signal });
   const running: boolean[] = [];
 
   for await (const _ of crawl) {
@@ -212,7 +225,7 @@ test('a crawl is complete only once it requested every URL it had, and asking ke
 });
 
 test('a crawl whose origin blocks it, leaving URLs held back, is not complete', async (t) => {
-  t.mock.timers.enable({ apis: ['Date'], now: 0 });
+  const clock = wallClock();
   await using server = new Msw().intercept(
     http.get(
       'https://site.test/robots.txt',
@@ -228,7 +241,7 @@ test('a crawl whose origin blocks it, leaving URLs held back, is not complete', 
       HttpResponse.html('<a href="/a">A</a><a href="/b">B</a>'),
     ),
   );
-  const crawl = crawler().crawl([start], null, { signal: t.signal });
+  const crawl = crawler(clock.Date).crawl([start], null, { signal: t.signal });
 
   await crawled(crawl, null);
 
@@ -237,7 +250,7 @@ test('a crawl whose origin blocks it, leaving URLs held back, is not complete', 
 
 test('an abandoned crawl is not complete', async (t) => {
   await using server = site(pages);
-  const crawl = crawler().crawl([start], null, { signal: t.signal });
+  const crawl = crawler(Date).crawl([start], null, { signal: t.signal });
   for await (const _ of crawl) break;
 
   crawl.abandon();
@@ -250,7 +263,7 @@ test('a URL found but never visited that robots.txt disallows leaves what the ho
     { '/': ['/private', '/a'], '/a': [] },
     'User-agent: *\nDisallow: /private\n',
   );
-  const crawl = crawler().crawl([start], null, { signal: t.signal });
+  const crawl = crawler(Date).crawl([start], null, { signal: t.signal });
   const snapshots: { put: string[]; remove: string[] }[] = [];
 
   for await (const _ of crawl) snapshots.push(changed(crawl.snapshot()));
@@ -289,14 +302,16 @@ test('a URL found but never visited that no reader admits, as past a budget, lea
 
 void test.each(['its own turn', 'a later turn'], (turn) =>
   test(`a page that the host fails in ${turn} is a failure of the crawl resumed from what the host kept`, async (t) => {
-    t.mock.timers.enable({ apis: ['Date'], now: 0 });
+    const clock = wallClock();
     await using server = site({
       '/': ['/a', '/b', '/c'],
       '/a': [],
       '/b': [],
       '/c': [],
     });
-    const crawl = crawler().crawl([start], null, { signal: t.signal });
+    const crawl = crawler(clock.Date).crawl([start], null, {
+      signal: t.signal,
+    });
     let kept: SavedCrawl | null = null;
     for await (const entry of crawl) {
       const at = described(entry);
@@ -307,14 +322,16 @@ void test.each(['its own turn', 'a later turn'], (turn) =>
       if (at === 'page /c') break;
     }
 
-    const resumed = crawler().crawl([start], kept, { signal: t.signal });
+    const resumed = crawler(clock.Date).crawl([start], kept, {
+      signal: t.signal,
+    });
 
     assert.deepEqual(resumed.failures(), ['https://site.test/a']);
   }),
 );
 
 test("a crawl resumed from URL records that its host's store gives back in the order of their keys requests an origin's URLs in the order found, also those found after an earlier resume", async (t) => {
-  t.mock.timers.enable({ apis: ['Date'], now: 0 });
+  const clock = wallClock();
   await using server = site({
     '/': ['/c', '/a', '/b'],
     '/c': ['/z'],
@@ -328,15 +345,19 @@ test("a crawl resumed from URL records that its host's store gives back in the o
     urls: new Map([...urls].toSorted(([a], [b]) => (a < b ? -1 : 1))),
   });
   const options = { signal: t.signal };
-  const first = await crawled(crawler().crawl([start], null, options), null, 1);
+  const first = await crawled(
+    crawler(clock.Date).crawl([start], null, options),
+    null,
+    1,
+  );
   const second = await crawled(
-    crawler().crawl([start], byKey(first.kept), options),
+    crawler(clock.Date).crawl([start], byKey(first.kept), options),
     first.kept,
     2,
   );
 
   const third = await crawled(
-    crawler().crawl([start], byKey(second.kept), options),
+    crawler(clock.Date).crawl([start], byKey(second.kept), options),
     second.kept,
   );
 
@@ -357,7 +378,7 @@ void test.each(
     test(`a crawl refuses a saved URL record that is ${name}`, (t) => {
       assert.throws(
         () =>
-          crawler().crawl(
+          crawler(Date).crawl(
             [start],
             {
               memento: { crawl: null, pages: {} },

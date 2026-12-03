@@ -1366,7 +1366,8 @@ test('a feed on a crawled page keeps the caller reason on cancellation', async (
     }),
   );
   try {
-    await entered.promise;
+    // A crawl that fails before it requests the feed ends the test with its failure.
+    await Promise.race([entered.promise, result]);
     stop.abort(reason);
     await assert.rejects(result, (error) => error === reason);
     await closed.promise;

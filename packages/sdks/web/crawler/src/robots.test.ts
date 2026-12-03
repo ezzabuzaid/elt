@@ -15,6 +15,19 @@ import {
   applySnapshot,
 } from './index.ts';
 
+// The real timers and a wall time of the test's own, which the test moves.
+// The tests of one file run at the same time, so none mocks the global Date.
+function wallClock(time = 0) {
+  const clock = {
+    time,
+    Date: { now: () => clock.time },
+    performance,
+    setTimeout,
+    clearTimeout,
+  };
+  return clock;
+}
+
 // Got retries no network error, so a test's failure is its first answer.
 const noRetries = got.extend({ retry: { limit: 0 } });
 
@@ -34,9 +47,12 @@ function site(requests: string[], robots: () => Response) {
   });
 }
 
-function crawler(headers: Record<string, string> = {}) {
+function crawler(
+  clock: ConstructorParameters<typeof Origins>[2],
+  headers: Record<string, string> = {},
+) {
   const http = got.extend({ retry: { limit: 0 }, headers });
-  return new Origins(http, null, globalThis).crawler(
+  return new Origins(http, null, clock).crawler(
     http,
     [new ListingReader()],
     new AdaptiveRevisit(),
@@ -72,7 +88,7 @@ test('a URL that robots.txt disallows is not requested, and the other pages are 
   );
 
   const result = await crawled(
-    crawler().crawl(starts, null, { signal: t.signal }),
+    crawler(globalThis).crawl(starts, null, { signal: t.signal }),
   );
 
   assert.equal(requests[0], '/robots.txt');
@@ -93,7 +109,9 @@ test("one download of a starting page's robots.txt gives both its rules and its 
   );
 
   const result = await crawled(
-    crawler().crawl(['https://site.test/'], null, { signal: t.signal }),
+    crawler(globalThis).crawl(['https://site.test/'], null, {
+      signal: t.signal,
+    }),
   );
 
   assert.deepEqual(result.pages.filter((page) => page !== '/').toSorted(), [
@@ -185,9 +203,13 @@ test('rules for another user agent do not apply, and rules for the client user a
   await using server = new Msw().intercept(site(requests, robots));
 
   const result = await crawled(
-    crawler({ 'user-agent': 'ExampleBot/1.0' }).crawl(starts, null, {
-      signal: t.signal,
-    }),
+    crawler(globalThis, { 'user-agent': 'ExampleBot/1.0' }).crawl(
+      starts,
+      null,
+      {
+        signal: t.signal,
+      },
+    ),
   );
 
   assert.ok(!requests.includes('/c'));
@@ -201,7 +223,7 @@ test('a robots.txt that answers 404 allows every URL', async (t) => {
   );
 
   const result = await crawled(
-    crawler().crawl(starts, null, { signal: t.signal }),
+    crawler(globalThis).crawl(starts, null, { signal: t.signal }),
   );
 
   assert.deepEqual(result.pages, ['/a', '/private/b', '/c']);
@@ -209,7 +231,7 @@ test('a robots.txt that answers 404 allows every URL', async (t) => {
 });
 
 test('a robots.txt that answers 503 holds its origin until Retry-After, and the crawl ends unfinished', async (t) => {
-  t.mock.timers.enable({ apis: ['Date'], now: 0 });
+  const clock = wallClock();
   const requests: string[] = [];
   await using server = new Msw().intercept(
     site(
@@ -223,7 +245,7 @@ test('a robots.txt that answers 503 holds its origin until Retry-After, and the 
   );
 
   const result = await crawled(
-    crawler().crawl(starts, null, { signal: t.signal }),
+    crawler(clock).crawl(starts, null, { signal: t.signal }),
   );
 
   assert.deepEqual(requests, ['/robots.txt']);
@@ -393,7 +415,7 @@ test('a link that the crawl does not select asks its website nothing, so a websi
 });
 
 test('a robots.txt that answers 429 holds its origin as a 5xx does, not allowing everything as other 4xx answers do', async (t) => {
-  t.mock.timers.enable({ apis: ['Date'], now: 0 });
+  const clock = wallClock();
   const requests: string[] = [];
   await using server = new Msw().intercept(
     site(
@@ -407,7 +429,7 @@ test('a robots.txt that answers 429 holds its origin as a 5xx does, not allowing
   );
 
   const result = await crawled(
-    crawler().crawl(starts, null, { signal: t.signal }),
+    crawler(clock).crawl(starts, null, { signal: t.signal }),
   );
 
   assert.deepEqual(requests, ['/robots.txt']);
@@ -432,7 +454,7 @@ test('Crawl-delay spaces the requests to its origin', async (t) => {
   );
 
   const result = await crawled(
-    crawler().crawl(starts, null, { signal: t.signal }),
+    crawler(globalThis).crawl(starts, null, { signal: t.signal }),
   );
 
   assert.deepEqual(result.pages, ['/a']);

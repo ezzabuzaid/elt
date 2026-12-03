@@ -20,6 +20,19 @@ import {
   hour,
 } from './index.ts';
 
+// The real timers and a wall time of the test's own, which the test moves.
+// The tests of one file run at the same time, so none mocks the global Date.
+function wallClock(time = 0) {
+  const clock = {
+    time,
+    Date: { now: () => clock.time },
+    performance,
+    setTimeout,
+    clearTimeout,
+  };
+  return clock;
+}
+
 // Got retries no network error, so a test's failure is its first answer.
 const noRetries = got.extend({ retry: { limit: 0 } });
 
@@ -302,7 +315,7 @@ test('a second expanded site whose robots.txt names no sitemap gets its /sitemap
 });
 
 test('a run that continues a crawl held back by the budget reads its list again when the list is due, and the new row comes back before the held sitemaps are read', async (t) => {
-  t.mock.timers.enable({ apis: ['Date'], now: Date.now() });
+  const clock = wallClock(Date.now());
   const log: string[] = [];
   await using microsoft: HttpServing<SocketAddress> = await new HttpServer(
     website(log, () => large(() => microsoft.origin, 40)),
@@ -315,7 +328,7 @@ test('a run that continues a crawl held back by the budget reads its list again 
     website(log, () => ({ '/programs': `<main>${rows}</main>` })),
   ).serve(new TcpEndpoint());
   // The list is due every hour, as the startup-credits app reads its lists.
-  const crawler = new Origins(noRetries, null, globalThis).crawler(
+  const crawler = new Origins(noRetries, null, clock).crawler(
     noRetries,
     [
       new PaginationReader({ strategy: 'all' }),
@@ -337,7 +350,7 @@ test('a run that continues a crawl held back by the budget reads its list again 
   const kept = applySnapshot(null, first.snapshot());
   assert.equal(first.complete, false);
   // An hour later, the list has a new row.
-  t.mock.timers.setTime(Date.now() + hour);
+  clock.time += hour;
   rows += `<a href="${vercel.origin}/">Vercel</a>`;
   log.length = 0;
 
@@ -348,7 +361,7 @@ test('a run that continues a crawl held back by the budget reads its list again 
   assert.equal(second.complete, false, 'the held sitemaps remain');
   // The list is due again an hour after the run that read it, not after the
   // run that started the crawl.
-  t.mock.timers.setTime(Date.now() + 60_000);
+  clock.time += 60_000;
   log.length = 0;
   await run(
     crawler.crawl(

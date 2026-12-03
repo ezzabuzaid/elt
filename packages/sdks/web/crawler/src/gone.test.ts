@@ -18,6 +18,19 @@ import {
 } from './index.ts';
 import { InstantClock } from './instant-clock.ts';
 
+// The real timers and a wall time of the test's own, which the test moves.
+// The tests of one file run at the same time, so none mocks the global Date.
+function wallClock(time = 0) {
+  const clock = {
+    time,
+    Date: { now: () => clock.time },
+    performance,
+    setTimeout,
+    clearTimeout,
+  };
+  return clock;
+}
+
 // Got retries no failure, so each visit is one answer.
 const noRetries = got.extend({ retry: { limit: 0 } });
 
@@ -86,7 +99,7 @@ test('a page that the crawl would hand back and that answers 404 or 410 is hande
 });
 
 test("a page's third failed visit in a row is gone: the two visits before are failures, and the third hands it out as gone and takes it out of the failures", async (t) => {
-  t.mock.timers.enable({ apis: ['Date'], now: 0 });
+  const clock = wallClock();
   await using server = shop(
     http.get('https://shop.test/sitemap.xml', () =>
       HttpResponse.xml(
@@ -98,15 +111,15 @@ test("a page's third failed visit in a row is gone: the two visits before are fa
       () => new HttpResponse(null, { status: 503 }),
     ),
   );
-  const crawler = new Origins(noRetries, null, new InstantClock(Date)).crawler(
+  const crawler = new Origins(
     noRetries,
-    [new ListingReader()],
-    new AlwaysRevisit(),
-  );
+    null,
+    new InstantClock(clock.Date),
+  ).crawler(noRetries, [new ListingReader()], new AlwaysRevisit());
   const visits = [];
   let kept: SavedCrawl | null = null;
   for (const time of [0, 3 * hour, 6 * hour]) {
-    t.mock.timers.setTime(time);
+    clock.time = time;
     const visit = await crawled(
       crawler.crawl(['https://shop.test/sitemap.xml'], kept, {
         signal: t.signal,
