@@ -1496,6 +1496,7 @@ test(
   'a watch checks again only when a known URL is due, so by default it does not crawl again soon after a crawl',
   { timeout: 10_000 },
   async () => {
+    const time = clock(Date.now());
     await using cache = await new TemporaryFiles().directory('web-cache-');
     const requests: string[] = [];
     await using upstream = await new HttpServer((request, response) => {
@@ -1536,14 +1537,21 @@ test(
         ],
       }),
       database.path,
+      time,
     );
     const controller = new AbortController();
     const watch = ingestion.watch({ signal: controller.signal });
     try {
-      assert.equal((await watch.next()).done, false);
+      const pass = watch.next();
+      await ran(pass, time);
+      assert.equal((await pass).done, false);
       const first = requests.splice(0);
-      // AdaptiveRevisit makes the feed and the article due a day later.
-      await setTimeout(300);
+      // AdaptiveRevisit makes the feed and the article due a day later, so
+      // the checks of the next ten seconds start no crawl.
+      const checked = time.fake.now + 10_000;
+      const next = watch.next();
+      while (time.fake.now < checked && !(await settled(next)))
+        time.fake.next();
 
       assert.deepEqual(first, ['/feed.xml', '/article']);
       assert.deepEqual(requests, []);
@@ -1558,6 +1566,7 @@ test(
   'pipeline watching refreshes edited articles and stops when cancelled',
   { timeout: 10_000 },
   async () => {
+    const time = clock(Date.now());
     await using cache = await new TemporaryFiles().directory('web-cache-');
     let body =
       'Original observation with enough readable content to keep the article.';
@@ -1593,11 +1602,18 @@ test(
         ],
       }),
       database.path,
+      time,
     );
     const controller = new AbortController();
     const watch = ingestion.watch({ signal: controller.signal });
+    // The watch's checks and the origin's delays run on the test's clock.
+    const passed = async () => {
+      const pass = watch.next();
+      await ran(pass, time);
+      return pass;
+    };
     try {
-      assert.equal((await watch.next()).done, false);
+      assert.equal((await passed()).done, false);
       assert.equal(
         database.connection.prepare('SELECT textContent FROM articles').get()
           ?.textContent,
@@ -1605,7 +1621,7 @@ test(
       );
       body =
         'Updated observation now includes a newly verified and published finding.';
-      assert.equal((await watch.next()).done, false);
+      assert.equal((await passed()).done, false);
       assert.equal(
         database.connection.prepare('SELECT textContent FROM articles').get()
           ?.textContent,
