@@ -20,11 +20,22 @@ import {
 
 // Synthetic upstream sites make what a crawl publishes reproducible offline.
 
-// What the crawl channels publish while the returned object is in scope;
-// tests of one file run one at a time.
-function listen() {
-  const heard: unknown[] = [];
-  const hear = (message: unknown) => heard.push(message);
+// What the crawl channels publish of crawl while the returned object is in
+// scope. The channels are process-wide and the tests of one file run at the
+// same time, so a listener matches its own crawl object.
+function listen(crawl: CrawlStarted['crawl']) {
+  const heard: (CrawlStarted | CrawlRequested | CrawlHandedOff | CrawlEnded)[] =
+    [];
+  const hear = (message: unknown) => {
+    if (
+      (message instanceof CrawlStarted ||
+        message instanceof CrawlRequested ||
+        message instanceof CrawlHandedOff ||
+        message instanceof CrawlEnded) &&
+      message.crawl === crawl
+    )
+      heard.push(message);
+  };
   const channels = Object.values(crawlChannels);
   for (const channel of channels) channel.subscribe(hear);
   return {
@@ -61,11 +72,12 @@ function crawler() {
 
 test('a crawl publishes its start, each URL it requested with its lane, roles and listing, and its end', async (t) => {
   await using server = new Msw().intercept(site());
-  using listened = listen();
-
-  for await (const _ of crawler().crawl(['https://site.test/'], null, {
+  const crawl = crawler().crawl(['https://site.test/'], null, {
     signal: t.signal,
-  }));
+  });
+  using listened = listen(crawl);
+
+  for await (const _ of crawl);
 
   const [started] = listened.heard;
   assert.ok(started instanceof CrawlStarted);
@@ -102,11 +114,12 @@ test('a crawl publishes its start, each URL it requested with its lane, roles an
 
 test("a request publishes how long the crawl waited for its origin's delay", async (t) => {
   await using server = new Msw().intercept(site());
-  using listened = listen();
-
-  for await (const _ of crawler().crawl(['https://site.test/'], null, {
+  const crawl = crawler().crawl(['https://site.test/'], null, {
     signal: t.signal,
-  }));
+  });
+  using listened = listen(crawl);
+
+  for await (const _ of crawl);
 
   const waits = listened.heard.flatMap((message) =>
     message instanceof CrawlRequested && message.served === 'network'
@@ -125,11 +138,12 @@ test("a request publishes how long the crawl waited for its origin's delay", asy
 
 test("a crawl publishes its consumer's time with each entry as the entry's hand-off", async (t) => {
   await using server = new Msw().intercept(site());
-  using listened = listen();
-
-  for await (const entry of crawler().crawl(['https://site.test/'], null, {
+  const crawl = crawler().crawl(['https://site.test/'], null, {
     signal: t.signal,
-  }))
+  });
+  using listened = listen(crawl);
+
+  for await (const entry of crawl)
     if ('response' in entry && entry.url === 'https://site.test/a')
       await sleep(200);
 
@@ -157,16 +171,23 @@ test('an origin that answers 429 publishes its block until its Retry-After', asy
         : undefined,
     ),
   );
-  using listened = listen();
+  // A block names only its origin, not a crawl; no other test of this file
+  // blocks site.test.
+  const blocks: OriginBlocked[] = [];
+  const hear = (message: unknown) => {
+    if (message instanceof OriginBlocked) blocks.push(message);
+  };
   const before = Date.now();
+  crawlChannels.block.subscribe(hear);
 
-  for await (const _ of crawler().crawl(['https://site.test/'], null, {
-    signal: t.signal,
-  }));
+  try {
+    for await (const _ of crawler().crawl(['https://site.test/'], null, {
+      signal: t.signal,
+    }));
+  } finally {
+    crawlChannels.block.unsubscribe(hear);
+  }
 
-  const blocks = listened.heard.filter(
-    (message) => message instanceof OriginBlocked,
-  );
   assert.equal(blocks.length, 1);
   assert.equal(blocks[0]?.origin, 'https://site.test');
   assert.ok((blocks[0]?.until ?? 0) >= before + 119_000);
@@ -176,11 +197,12 @@ test('a request that gets no answer publishes its error', async (t) => {
   await using server = new Msw().intercept(
     site((path) => (path === '/b' ? HttpResponse.error() : undefined)),
   );
-  using listened = listen();
-
-  for await (const _ of crawler().crawl(['https://site.test/'], null, {
+  const crawl = crawler().crawl(['https://site.test/'], null, {
     signal: t.signal,
-  }));
+  });
+  using listened = listen(crawl);
+
+  for await (const _ of crawl);
 
   const failed = listened.heard.flatMap((message) =>
     message instanceof CrawlRequested && 'error' in message.outcome
@@ -199,7 +221,6 @@ test('two crawls of one read that run at the same time put their own crawl on ev
         : HttpResponse.html('<p>other</p>'),
     ),
   );
-  using listened = listen();
   const client = got.extend({ retry: { limit: 0 } });
   const origins = new Origins(client, null, globalThis);
   const crawl = (start: string) =>
@@ -208,6 +229,8 @@ test('two crawls of one read that run at the same time put their own crawl on ev
       .crawl([start], null, { signal: t.signal });
   const onSite = crawl('https://site.test/');
   const onOther = crawl('https://other.test/');
+  using onSiteHeard = listen(onSite);
+  using onOtherHeard = listen(onOther);
 
   await Promise.all(
     [onSite, onOther].map(async (each) => {
@@ -215,18 +238,10 @@ test('two crawls of one read that run at the same time put their own crawl on ev
     }),
   );
 
-  for (const [each, host] of [
-    [onSite, 'site.test'],
-    [onOther, 'other.test'],
+  for (const [{ heard: own }, host] of [
+    [onSiteHeard, 'site.test'],
+    [onOtherHeard, 'other.test'],
   ] as const) {
-    const own = listened.heard.filter(
-      (message) =>
-        (message instanceof CrawlStarted ||
-          message instanceof CrawlRequested ||
-          message instanceof CrawlHandedOff ||
-          message instanceof CrawlEnded) &&
-        message.crawl === each,
-    );
     assert.ok(own[0] instanceof CrawlStarted, host);
     assert.ok(own.at(-1) instanceof CrawlEnded, host);
     const requested = own.flatMap((message) =>
