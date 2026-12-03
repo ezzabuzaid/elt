@@ -3268,6 +3268,14 @@ test('this Mac’s Teams app loads every account it keeps, and a second read wit
     'messages',
   ].map((name) => rows(out, `SELECT count(*) AS n FROM ${name}`)[0]?.n);
   if (accounts === 0) return t.skip('the Teams app keeps no signed-in account');
+  // Teams can start its cache over, as it did after a crash of its web view,
+  // and fills it again as it syncs; until then it keeps only its own lists,
+  // 48:<feed>, and no message.
+  if (
+    rows(out, `SELECT 1 FROM conversations WHERE id NOT LIKE '48:%'`).length ===
+    0
+  )
+    return t.skip('the Teams app has cached no chat or channel yet');
   assert.ok(Number(conversations) > 0);
   assert.ok(Number(messages) > 0);
   assert.deepEqual(
