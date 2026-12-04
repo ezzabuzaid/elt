@@ -52,17 +52,17 @@
   },
   "dependencies": {
     "@eltjs/elt": "*",
-    "@zukhruf/async": "^0.8.349",
-    "@zukhruf/pool": "^0.8.349",
-    "@zukhruf/process": "^0.8.349",
+    "@zukhruf/async": "^0.8.350",
+    "@zukhruf/pool": "^0.8.350",
+    "@zukhruf/process": "^0.8.350",
     "ai": "^7.0.165",
     "file-type": "22.2.0",
     "zod": "^4.3.6"
   },
   "devDependencies": {
     "@sinonjs/fake-timers": "15.4.0",
-    "@zukhruf/fs": "^0.8.349",
-    "@zukhruf/parameterized-test": "^0.8.349",
-    "@zukhruf/testing": "^0.8.349"
+    "@zukhruf/fs": "^0.8.350",
+    "@zukhruf/parameterized-test": "^0.8.350",
+    "@zukhruf/testing": "^0.8.350"
   }
 }
