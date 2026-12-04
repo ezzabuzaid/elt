@@ -15,7 +15,15 @@ func recognize(_ handler: VNImageRequestHandler) throws -> String? {
     do {
         try handler.perform([request])
     } catch {
-        throw NSError(domain: "Vision", code: 1, userInfo: [NSLocalizedDescriptionKey: "Cannot read image: Vision failed"])
+        // Keep Vision's own error: its domain and code are what tell a host
+        // why recognition failed (#2896).
+        let cause = error as NSError
+        let description = "Cannot read image: Vision failed: \(cause.domain) \(cause.code) \(cause.localizedDescription)"
+        throw NSError(
+            domain: "Vision",
+            code: 1,
+            userInfo: [NSLocalizedDescriptionKey: description, NSUnderlyingErrorKey: cause]
+        )
     }
     let lines = (request.results ?? []).compactMap { $0.topCandidates(1).first?.string }
     return lines.isEmpty ? nil : lines.joined(separator: "\n")
