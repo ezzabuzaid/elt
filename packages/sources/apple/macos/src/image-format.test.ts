@@ -9,7 +9,7 @@ import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 
 import { createClock } from '@sinonjs/fake-timers';
-import { type Clock, untilAborted } from '@zukhruf/async';
+import { type Clock, SemaphoreSlim, untilAborted } from '@zukhruf/async';
 import { TemporaryFiles } from '@zukhruf/fs';
 import { test } from '@zukhruf/parameterized-test';
 import {
@@ -48,9 +48,21 @@ const textRecognition = {
 // workers, as a host builds them, sized to three workers on every Mac, on a
 // store of the test's own. The pool runs on the real clock; the workers time
 // their warm-up and their reads on `clock`.
+// Vision lets about 16 processes of the whole Mac recognize text at once, and
+// one more fails its warm-up with CRImageReaderError 1 (#2896). The tests of
+// this file run at the same time, so at most three of their pools hold
+// workers at once, which leaves room for Vision's other users.
+const pools = new SemaphoreSlim(3);
+
 async function ocr(clock: Clock = globalThis) {
+  const permit = await pools.acquire({ signal: undefined });
   const folder = await new TemporaryFiles().directory('vision-store-');
   const store = join(folder.path, 'store.sqlite');
+  // The tests of this file run in one process, so each pool runs its own copy
+  // of the helper, which a test finds its workers by. A copy keeps the
+  // helper's signature, so Vision reads the models it compiled for it.
+  const own = join(folder.path, 'vision-worker');
+  await copyFile(helper, own, constants.COPYFILE_FICLONE);
   const offered = new PoolWorkers({
     kind: visionKind,
     store,
@@ -58,7 +70,7 @@ async function ocr(clock: Clock = globalThis) {
     size: new Fixed(workers),
     startup: new LeaderFirst(),
     eviction: new NoEviction(),
-    create: () => new VisionWorker(helper, { env: process.env, clock }),
+    create: () => new VisionWorker(own, { env: process.env, clock }),
   });
   const pool = new Pool({ kind: visionKind, store, clock: globalThis });
   let closed: Promise<void> | undefined;
@@ -68,11 +80,14 @@ async function ocr(clock: Clock = globalThis) {
       await offered[Symbol.asyncDispose]();
     } finally {
       await folder[Symbol.asyncDispose]();
+      permit[Symbol.dispose]();
     }
   };
   return {
     pool,
     ready: () => offered.ready(),
+    workerPids: () => workerPids(own),
+    leaderPid: (signal: AbortSignal) => leaderPid(own, signal),
     get stats() {
       return offered.stats;
     },
@@ -80,15 +95,14 @@ async function ocr(clock: Clock = globalThis) {
   };
 }
 
-async function workerPids() {
+async function workerPids(helper: string) {
   const { stdout } = await execute('/bin/ps', ['-axo', 'pid=,ppid=,comm=']);
   return stdout
     .trim()
     .split('\n')
     .flatMap((line) => {
       const [pid, parent, command] = line.trim().split(/\s+/);
-      return Number(parent) === process.pid &&
-        command?.endsWith('/vision-worker')
+      return Number(parent) === process.pid && command === helper
         ? [Number(pid)]
         : [];
     });
@@ -96,10 +110,10 @@ async function workerPids() {
 
 // The owner starts its leader once it won the election of its store, and
 // starts no other worker while the leader warms up.
-async function leaderPid(signal: AbortSignal): Promise<number> {
+async function leaderPid(helper: string, signal: AbortSignal): Promise<number> {
   const [leader] = await waitFor(
     async () => {
-      const pids = await workerPids();
+      const pids = await workerPids(helper);
       assert.equal(pids.length, 1, 'only the first worker may start');
       return pids;
     },
@@ -158,7 +172,7 @@ test(
     await writeFile(corrupt, 'not an image');
     await using vision = await ocr();
     await vision.ready();
-    const pids = await workerPids();
+    const pids = await vision.workerPids();
     assert.equal(pids.length, workers);
     const parser = new MacOSDocumentParser([new ImageFormat(vision.pool)]);
     assert.deepEqual(
@@ -171,7 +185,7 @@ test(
     );
     await assert.rejects(parser.parse(corrupt), /Cannot read image/);
     assert.equal(await parser.parse(note), 'Meet tomorrow');
-    assert.deepEqual(await workerPids(), pids);
+    assert.deepEqual(await vision.workerPids(), pids);
     const stop = new AbortController();
     stop.abort();
     await assert.rejects(parser.parse(note, stop.signal), {
@@ -201,10 +215,10 @@ test(
     // The eager pool replaces the killed worker after its back-off (1 s
     // after an early exit).
     await waitFor(
-      async () => assert.equal((await workerPids()).length, workers),
+      async () => assert.equal((await vision.workerPids()).length, workers),
       { signal: t.signal, interval: 100 },
     );
-    const recovered = await workerPids();
+    const recovered = await vision.workerPids();
     assert.equal(recovered.length, workers);
     assert.ok(!recovered.includes(pid));
     assert.ok(pids.slice(1).every((pid) => recovered.includes(pid)));
@@ -221,7 +235,7 @@ test(
     const path = join(directory.path, 'note.png');
     await image(path, 'Meet tomorrow');
     await using vision = await ocr();
-    const leader = await leaderPid(t.signal);
+    const leader = await vision.leaderPid(t.signal);
     // A stopped leader models slow native compilation without clearing Apple's
     // shared cache. No other worker may race that compilation.
     process.kill(leader, 'SIGSTOP');
@@ -232,19 +246,19 @@ test(
     reads.catch(() => undefined);
     try {
       await setTimeout(3_000);
-      assert.deepEqual(await workerPids(), [leader]);
+      assert.deepEqual(await vision.workerPids(), [leader]);
     } finally {
       process.kill(leader, 'SIGCONT');
     }
     await vision.ready();
-    const pids = await workerPids();
+    const pids = await vision.workerPids();
     assert.equal(pids.length, workers);
     assert.ok(pids.includes(leader));
     assert.deepEqual(
       await reads,
       Array.from({ length: workers }, () => 'Meet tomorrow'),
     );
-    assert.deepEqual(await workerPids(), pids);
+    assert.deepEqual(await vision.workerPids(), pids);
   },
 );
 
@@ -258,7 +272,7 @@ test(
     const path = join(directory.path, 'note.png');
     await image(path, 'Meet tomorrow');
     await using vision = await ocr();
-    const leader = await leaderPid(t.signal);
+    const leader = await vision.leaderPid(t.signal);
     process.kill(leader, 'SIGSTOP');
     const format = new ImageFormat(vision.pool);
     const stop = new AbortController();
@@ -272,7 +286,7 @@ test(
       process.kill(leader, 'SIGCONT');
     }
     await vision.ready();
-    assert.ok((await workerPids()).includes(leader));
+    assert.ok((await vision.workerPids()).includes(leader));
     assert.equal(await format.text(path), 'Meet tomorrow');
   },
 );
@@ -299,7 +313,7 @@ test(
       },
       () => undefined,
     );
-    const leader = await leaderPid(t.signal);
+    const leader = await vision.leaderPid(t.signal);
     process.kill(leader, 'SIGSTOP');
     try {
       assert.equal(warmed, false, 'the leader must still be warming up');
@@ -310,12 +324,12 @@ test(
     await ready;
     // A ready worker keeps no warm-up deadline: ten more minutes kill none.
     clock.tick(600_001);
-    const pids = await workerPids();
+    const pids = await vision.workerPids();
     assert.equal(pids.length, workers);
     assert.ok(pids.includes(leader));
     const parser = new MacOSDocumentParser([new ImageFormat(vision.pool)]);
     assert.equal(await parser.parse(path), 'Meet tomorrow');
-    assert.deepEqual(await workerPids(), pids);
+    assert.deepEqual(await vision.workerPids(), pids);
   },
 );
 
@@ -330,7 +344,7 @@ test(
     await image(path, 'Meet tomorrow');
     const clock = createClock();
     await using vision = await ocr(clock);
-    const leader = await leaderPid(t.signal);
+    const leader = await vision.leaderPid(t.signal);
     process.kill(leader, 'SIGSTOP');
     const format = new ImageFormat(vision.pool);
     const read = format.text(path);
@@ -346,7 +360,7 @@ test(
     assert.equal(await read, 'Meet tomorrow');
     await waitFor(
       async () => {
-        const pids = await workerPids();
+        const pids = await vision.workerPids();
         assert.equal(pids.length, workers);
         assert.ok(!pids.includes(leader));
       },
@@ -367,7 +381,7 @@ test(
     const clock = createClock();
     await using vision = await ocr(clock);
     await vision.ready();
-    const pids = await workerPids();
+    const pids = await vision.workerPids();
     const format = new ImageFormat(vision.pool);
     for (const pid of pids) process.kill(pid, 'SIGSTOP');
     const read = format.text(path);
@@ -385,10 +399,10 @@ test(
     // The eager pool replaces the killed worker after its back-off (1 s
     // after an early exit).
     await waitFor(
-      async () => assert.equal((await workerPids()).length, pids.length),
+      async () => assert.equal((await vision.workerPids()).length, pids.length),
       { signal: t.signal, interval: 100 },
     );
-    const recovered = await workerPids();
+    const recovered = await vision.workerPids();
     assert.equal(recovered.length, pids.length);
     assert.equal(
       recovered.filter((pid) => pids.includes(pid)).length,
@@ -399,11 +413,11 @@ test(
 
 test('disposing OCR during warm-up rejects readiness and stops every worker', async (t) => {
   await using vision = await ocr();
-  await leaderPid(t.signal);
+  await vision.leaderPid(t.signal);
   const ready = assert.rejects(vision.ready());
   await vision[Symbol.asyncDispose]();
   await ready;
-  assert.deepEqual(await workerPids(), []);
+  assert.deepEqual(await vision.workerPids(), []);
 });
 
 void test.each(
@@ -427,7 +441,7 @@ void test.each(
         );
         await using vision = await ocr();
         await vision.ready();
-        const pids = await workerPids();
+        const pids = await vision.workerPids();
         assert.equal(pids.length, workers);
         const parser = new MacOSDocumentParser([new ImageFormat(vision.pool)]);
         const path = join(directory.path, 'multilingual.png');
@@ -438,7 +452,7 @@ void test.each(
           ),
           Array.from({ length: workers }, () => text),
         );
-        assert.deepEqual(await workerPids(), pids);
+        assert.deepEqual(await vision.workerPids(), pids);
       },
     ),
 );
@@ -464,7 +478,7 @@ test(
     await using vision = await ocr();
     await vision.ready();
     const parser = new MacOSDocumentParser([new ImageFormat(vision.pool)]);
-    const pids = await workerPids();
+    const pids = await vision.workerPids();
     assert.equal(pids.length, workers);
     // SIGSTOP holds real native requests; the remaining worker must drain the queue.
     const paused = pids.slice(0, -1);
@@ -500,7 +514,7 @@ test(
         queued.map((index) => texts[index]),
       );
     }
-    assert.deepEqual(await workerPids(), pids);
+    assert.deepEqual(await vision.workerPids(), pids);
   },
 );
 
@@ -515,7 +529,7 @@ test(
     await image(path, 'Meet tomorrow');
     await using vision = await ocr();
     await vision.ready();
-    const pids = await workerPids();
+    const pids = await vision.workerPids();
     assert.equal(pids.length, workers);
     // Three reads hold the three workers before the aborts, so cancellation
     // meets an active request and a queued one. Identical reads share one
@@ -546,7 +560,7 @@ test(
       await Promise.all([...others, next]),
       Array.from({ length: workers }, () => 'Meet tomorrow'),
     );
-    assert.deepEqual(await workerPids(), pids);
+    assert.deepEqual(await vision.workerPids(), pids);
   },
 );
 
@@ -572,7 +586,7 @@ test(
       Array.from({ length: requests }, () => 'rejected'),
     );
     await assert.rejects(format.text(path), DisposedError);
-    assert.deepEqual(await workerPids(), []);
+    assert.deepEqual(await vision.workerPids(), []);
   },
 );
 
