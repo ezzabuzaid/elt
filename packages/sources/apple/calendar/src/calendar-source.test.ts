@@ -2225,10 +2225,12 @@ test('a Calendar pass over a large ICS export holds one record of a stream at a 
     ),
   });
   // A full refresh, so the heap holds the read and what the stream does with
-  // it, and no snapshot: it takes about 96 MB when the stream holds one
-  // record at a time, and about 160 MB when it holds every row and record of
-  // the read at once. The process loads the built source from this package's
-  // folder, where its dependencies resolve.
+  // it, and no snapshot: live heap peaks at about 109 MB after a full GC
+  // when the stream holds one record at a time (the read and its parsed ICS
+  // tree stay for the pass; #7214), and about 160 MB when it holds every row
+  // and record of the read at once, so a limit between them tells the two
+  // apart with room for the GC. The process loads the built source from this
+  // package's folder, where its dependencies resolve.
   const pass = `
     const { Connection, Copy, Pipeline } = await import('@eltjs/elt');
     const { SQLiteDestination, SQLiteSyncHistory, warehouse, openDestination } = await import('@eltjs/elt-sqlite');
@@ -2257,7 +2259,7 @@ test('a Calendar pass over a large ICS export holds one record of a stream at a 
 
   const run = spawnSync(
     process.execPath,
-    ['--max-old-space-size=112', '--input-type=module', '-e', pass],
+    ['--max-old-space-size=128', '--input-type=module', '-e', pass],
     {
       cwd: join(import.meta.dirname, '..'),
       env: {
