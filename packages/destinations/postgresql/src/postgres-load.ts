@@ -10,7 +10,7 @@ import {
   openLoad,
   releaseGate,
 } from './postgres-numbering.ts';
-import { PostgresSession } from './postgres-session.ts';
+import { PostgresSession, type Statement } from './postgres-session.ts';
 import { warehouse } from './postgres-warehouse.ts';
 
 // The load's one connection, inside one commit's transaction or on its own.
@@ -71,11 +71,22 @@ export class PostgresLoad implements AsyncDisposable {
   // What work does becomes durable and visible together, or not at all. A
   // failure lets go of the gate a commit number holds while it is taken.
   // BEGIN goes out with the first statements of work, which run after it.
-  async transaction<T>(work: (sql: Transaction) => Promise<T>): Promise<T> {
+  // work may send the COMMIT that ending gives with its last statements, and
+  // sends none after it; else COMMIT goes out once work is done. A COMMIT of
+  // a transaction a statement failed in answers ROLLBACK, with no error.
+  async transaction<T>(
+    work: (sql: Transaction, ending: () => Statement) => Promise<T>,
+  ): Promise<T> {
     const begun = this.sql.unsafe('BEGIN').execute();
+    let ending: Statement | undefined;
     try {
-      const [, result] = await Promise.all([begun, work(this.sql)]);
-      await this.sql.unsafe('COMMIT');
+      const [, result] = await Promise.all([
+        begun,
+        work(this.sql, () => (ending = this.sql.unsafe('COMMIT'))),
+      ]);
+      const { command } = await (ending ?? this.sql.unsafe('COMMIT'));
+      if (command !== 'COMMIT')
+        throw new Error(`The transaction ended in ${command}, not COMMIT`);
       return result;
     } catch (error) {
       await this.sql.unsafe('ROLLBACK');

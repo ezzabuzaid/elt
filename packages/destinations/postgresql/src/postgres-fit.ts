@@ -47,18 +47,32 @@ export function fit(
   staged: readonly StoredColumn[],
 ): StoredFit {
   if (stored.length === 0) return 'missing';
+  const spelled = (columns: readonly StoredColumn[]) =>
+    columns
+      .map(({ name, type, required }) => `${name} ${type} ${required}`)
+      .sort()
+      .join('\0');
+  return spelled(fitting(target, staged)) === spelled(stored)
+    ? 'fits'
+    : 'stale';
+}
+
+// The columns a table that fits the stream stores, given the columns of its
+// stage, which has each of the stream's.
+export function fitting(
+  target: PostgresTable,
+  staged: readonly StoredColumn[],
+): StoredColumn[] {
   const types = new Map(staged.map(({ name, type }) => [name, type]));
-  const needed = [
-    ...target.columns.map(
-      (column) =>
-        `${column.name} ${types.get(column.name)} ${column.isPrimaryKey}`,
-    ),
-    'loaded_at timestamp with time zone true',
-    'committed_in integer true',
-    '_elt_row_hash text false',
+  return [
+    ...target.columns.map((column) => {
+      const type = types.get(column.name);
+      if (type === undefined)
+        throw new TypeError(`The stage has no column ${column.name}`);
+      return { name: column.name, type, required: column.isPrimaryKey };
+    }),
+    { name: 'loaded_at', type: 'timestamp with time zone', required: true },
+    { name: 'committed_in', type: 'integer', required: true },
+    { name: '_elt_row_hash', type: 'text', required: false },
   ];
-  const has = stored.map(
-    ({ name, type, required }) => `${name} ${type} ${required}`,
-  );
-  return needed.sort().join('\0') === has.sort().join('\0') ? 'fits' : 'stale';
 }
