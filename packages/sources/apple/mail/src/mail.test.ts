@@ -2660,6 +2660,11 @@ test('Mail’s watch refreshes only accounts and smtpServers when only the Accou
     path: store.root,
     accounts: scratchAccounts(accountsPath),
   });
+  // Mail and maild hold the index open, also while Mail.app is closed, so the
+  // watch's first read is never the index's first connection. Without a
+  // holder, that read creates the index's -wal and -shm inside the watched
+  // folder, and the next check sees a change that no writer made (#7245).
+  using upstream = open(store.index);
   const abort = new AbortController();
   const watch = watchMail(
     source,
@@ -2674,9 +2679,7 @@ test('Mail’s watch refreshes only accounts and smtpServers when only the Accou
   ]);
 
   // A Mail change can add a mailbox host, so it refreshes the account streams
-  // too. It also absorbs the fixture's last writes, which FSEvents can report
-  // just after the watch starts.
-  using upstream = open(store.index);
+  // too.
   upstream.exec('UPDATE messages SET flagged=1 WHERE ROWID=1');
   assert.deepEqual(await nextPass(watch), [
     'accounts',
@@ -2702,6 +2705,11 @@ test('Mail watches index commits and file-only downloads, and cancels', async (t
     path: store.root,
     accounts: scratchAccounts(join(dir.path, 'Accounts4.sqlite')),
   });
+  // Mail and maild hold the index open, also while Mail.app is closed, so the
+  // watch's first read is never the index's first connection. Without a
+  // holder, that read creates the index's -wal and -shm inside the watched
+  // folder, and the next check sees a change that no writer made (#7245).
+  using upstream = open(store.index);
   const abort = new AbortController();
   const watch = watchMail(
     source,
@@ -2710,11 +2718,8 @@ test('Mail watches index commits and file-only downloads, and cancels', async (t
     AbortSignal.any([abort.signal, t.signal]),
   );
   assert.deepEqual(await nextPass(watch), ['messages', 'attachments']);
-  // A first commit absorbs the fixture's last writes, which FSEvents can
-  // report just after the watch starts, so each change below is seen alone.
   // Each commit changes the row: SQLite writes no page whose bytes stay the
   // same, so a commit of the value already there leaves data_version as it is.
-  using upstream = open(store.index);
   upstream.exec('UPDATE messages SET flagged=1 WHERE ROWID=1');
   assert.deepEqual(await nextPass(watch), ['messages', 'attachments']);
   upstream.exec('UPDATE messages SET flagged=0 WHERE ROWID=1');
