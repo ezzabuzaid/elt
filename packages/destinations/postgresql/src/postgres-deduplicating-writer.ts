@@ -67,8 +67,8 @@ export class PostgresDeduplicatingWriter extends PostgresWriter {
     if (!replacing) await this.index(transaction);
   }
 
-  protected override async replaced(transaction: Transaction): Promise<void> {
-    await this.index(transaction);
+  protected override get replaced(): readonly string[] {
+    return [this.#indexSQL];
   }
 
   protected override async inspect(sql: Transaction): Promise<void> {
@@ -90,9 +90,11 @@ export class PostgresDeduplicatingWriter extends PostgresWriter {
   }
 
   private async index(transaction: Transaction): Promise<void> {
-    await transaction.unsafe(
-      `CREATE UNIQUE INDEX IF NOT EXISTS ${quote(this.dedupIndex)} ON ${this.qualifiedName} (${this.keys.map((column) => column.quotedName).join(', ')})`,
-    );
+    await transaction.unsafe(this.#indexSQL);
+  }
+
+  get #indexSQL(): string {
+    return `CREATE UNIQUE INDEX IF NOT EXISTS ${quote(this.dedupIndex)} ON ${this.qualifiedName} (${this.keys.map((column) => column.quotedName).join(', ')})`;
   }
 
   // A rebuilt target's key index, created while it is empty and renamed with
@@ -210,9 +212,8 @@ export class PostgresDeduplicatingWriter extends PostgresWriter {
       `FROM ${stage} AS "_elt_new" JOIN ${into} AS "_elt_old" ON ${this.#same('"_elt_new"', '"_elt_old"')} WHERE "_elt_new".${seq} IN (${accepted}) AND ${this.#replaces('"_elt_new"', '"_elt_old"')}`,
     );
     await sql.unsafe(
-      `INSERT INTO ${into} AS "_elt_target" (${this.written.join(', ')}) SELECT ${this.staged} FROM ${stage} WHERE ${seq} IN (${accepted}) ORDER BY ${seq} ` +
+      `INSERT INTO ${into} AS "_elt_target" (${this.written.join(', ')}) SELECT ${this.staged(written)} FROM ${stage} WHERE ${seq} IN (${accepted}) ORDER BY ${seq} ` +
         `ON CONFLICT (${keys.join(', ')}) DO UPDATE SET ${this.written.map((field) => `${field} = excluded.${field}`).join(', ')} WHERE ${this.#replaces('excluded', '"_elt_target"')}`,
-      [written.loadedAt, written.committedIn],
     );
   }
 

@@ -201,17 +201,6 @@ async function retain(
       AND NOT EXISTS (SELECT 1 FROM ${sql.unsafe(commits)} AS c WHERE c."load" = l."id")`;
 }
 
-// The oldest commit that a reading can read as of, inside the transaction
-// sql runs in.
-export async function minValid(
-  sql: Pick<postgres.Sql, 'unsafe'>,
-): Promise<number> {
-  const [row] = await sql.unsafe<{ min_valid: number }[]>(
-    `SELECT "min_valid" FROM ${epochs}`,
-  );
-  return row?.min_valid ?? 0;
-}
-
 // Lets go of the gate that a commit holds while it takes its number. A commit
 // that failed between taking the gate and letting it go left it held by the
 // session, which outlives the transaction; letting go of a lock the session

@@ -1,11 +1,11 @@
 import { createHash } from 'node:crypto';
 
-import { quote } from './identifier.ts';
+import { literal, quote } from './identifier.ts';
 import type { EncodedValue } from './postgres-column.ts';
 import { type StoredColumn, storedColumns } from './postgres-fit.ts';
-import { expireBefore, minValid } from './postgres-numbering.ts';
+import { epochs, expireBefore } from './postgres-numbering.ts';
 import { inWarehouse } from './postgres-schemas.ts';
-import { type Queries, fixedText } from './postgres-session.ts';
+import type { Queries, Statement } from './postgres-session.ts';
 
 export const version = '"_elt_row_hash"';
 
@@ -113,16 +113,11 @@ export class TargetHistory {
   }
 
   // Deletes the rows that only a reading before min_valid reads, which the
-  // retention or a change of type left, once the history exists.
-  async expire(sql: Queries): Promise<void> {
-    const [history] = await sql.unsafe(
-      'SELECT to_regclass($1) IS NOT NULL AS "exists"',
-      [this.qualifiedName],
-      fixedText,
-    );
-    if (history?.exists !== true) return;
-    await sql.unsafe(
-      `DELETE FROM ${this.qualifiedName} WHERE "replaced_in" <= ${Math.trunc(await minValid(sql))}`,
+  // retention or a change of type left, once the history exists. One
+  // statement, so a commit sends it with its others.
+  expire(sql: Queries): Statement {
+    return sql.unsafe(
+      `DO $$BEGIN IF to_regclass(${literal(this.qualifiedName)}) IS NOT NULL THEN DELETE FROM ${this.qualifiedName} WHERE "replaced_in" <= coalesce((SELECT "min_valid" FROM ${epochs}), 0); END IF; END$$`,
     );
   }
 
@@ -151,7 +146,7 @@ export class TargetHistory {
     params: readonly string[] = [],
   ): Promise<void> {
     const followed = await this.#following(sql, replacedIn, target);
-    await followed.remove(sql, replacedIn, where, params);
+    await Promise.all(followed.remove(sql, replacedIn, where, params));
   }
 }
 
@@ -187,31 +182,45 @@ export class FollowedHistory {
     rows: string,
     params: readonly string[] = [],
   ): Promise<void> {
-    if (this.#rewritten) return;
-    await sql.unsafe(
-      `INSERT INTO ${this.#history} (${this.#columns.join(', ')}, "replaced_in") SELECT ${this.#columns.map((column) => `"_elt_old".${column}`).join(', ')}, ${Math.trunc(replacedIn)} ${rows}`,
-      [...params],
-    );
+    await Promise.all(this.#keeping(sql, replacedIn, rows, params));
   }
 
-  // Deletes the rows of the target that where selects, in commit replacedIn,
-  // and keeps them first. where is a WHERE clause over the target named
+  #keeping(
+    sql: Queries,
+    replacedIn: number,
+    rows: string,
+    params: readonly string[],
+  ): Statement[] {
+    if (this.#rewritten) return [];
+    return [
+      sql.unsafe(
+        `INSERT INTO ${this.#history} (${this.#columns.join(', ')}, "replaced_in") SELECT ${this.#columns.map((column) => `"_elt_old".${column}`).join(', ')}, ${Math.trunc(replacedIn)} ${rows}`,
+        [...params],
+      ),
+    ];
+  }
+
+  // The statements that delete the rows of the target that where selects, in
+  // commit replacedIn, and keep them first, unsent, so a commit sends them
+  // with its others. where is a WHERE clause over the target named
   // "_elt_old", or nothing for every row.
-  async remove(
+  remove(
     sql: Queries,
     replacedIn: number,
     where: string,
     params: readonly string[] = [],
-  ): Promise<void> {
-    await this.keep(
-      sql,
-      replacedIn,
-      `FROM ${this.#target} AS "_elt_old"${where}`,
-      params,
-    );
-    await sql.unsafe(`DELETE FROM ${this.#target} AS "_elt_old"${where}`, [
-      ...params,
-    ]);
+  ): Statement[] {
+    return [
+      ...this.#keeping(
+        sql,
+        replacedIn,
+        `FROM ${this.#target} AS "_elt_old"${where}`,
+        params,
+      ),
+      sql.unsafe(`DELETE FROM ${this.#target} AS "_elt_old"${where}`, [
+        ...params,
+      ]),
+    ];
   }
 }
 

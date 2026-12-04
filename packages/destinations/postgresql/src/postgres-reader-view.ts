@@ -2,7 +2,7 @@ import { quote } from './identifier.ts';
 import type { TargetComments } from './postgres-comments.ts';
 import type { Transaction } from './postgres-load.ts';
 import { inMarts, marts } from './postgres-schemas.ts';
-import { fixedText } from './postgres-session.ts';
+import { type Queries, fixedText } from './postgres-session.ts';
 
 // The position a reader reads at: the one a reading set for its
 // transaction, or, for a session that set none, past every commit, so the
@@ -42,14 +42,9 @@ export class TargetReaderView {
     return inMarts(this.#name);
   }
 
-  // Refuses, before anything is read, a reader view this load did not make:
-  // not a view, or a view of other columns or another table. A stale
-  // target's view still shows the stored columns, which evolving it replaces.
-  async refuse(sql: Transaction, stale: boolean): Promise<void> {
-    const view = this.qualifiedName;
-    const [existing] = await sql.unsafe<
-      { relkind: string; columns: string[]; reads: boolean }[]
-    >(
+  // What prepare reads of the view, with its other reads.
+  existing(sql: Queries) {
+    return sql.unsafe<ExistingView[]>(
       `SELECT c.relkind,
          ARRAY(SELECT attname::text FROM pg_attribute
            WHERE attrelid = c.oid AND attnum > 0 AND NOT attisdropped ORDER BY attnum) AS columns,
@@ -57,9 +52,15 @@ export class TargetReaderView {
            ON d.classid = 'pg_rewrite'::regclass AND d.objid = r.oid
            WHERE r.ev_class = c.oid AND d.refobjid = to_regclass($2)) AS reads
        FROM pg_class c WHERE c.oid = to_regclass($1)`,
-      [view, this.#target],
+      [this.qualifiedName, this.#target],
       fixedText,
     );
+  }
+
+  // Refuses, before anything is read, a reader view this load did not make:
+  // not a view, or a view of other columns or another table. A stale
+  // target's view still shows the stored columns, which evolving it replaces.
+  refuse([existing]: readonly ExistingView[], stale: boolean): void {
     if (existing === undefined) return;
     if (
       existing.relkind !== 'v' ||
@@ -67,7 +68,7 @@ export class TargetReaderView {
       (!stale && existing.columns.join('\0') !== this.#columns.join('\0'))
     )
       throw new TypeError(
-        `${view} is not a view of exactly ${this.#target}; drop it or reset the warehouse`,
+        `${this.qualifiedName} is not a view of exactly ${this.#target}; drop it or reset the warehouse`,
       );
   }
 
@@ -94,3 +95,9 @@ export class TargetReaderView {
     await sql.unsafe(`DROP VIEW IF EXISTS ${this.qualifiedName}`);
   }
 }
+
+type ExistingView = {
+  readonly relkind: string;
+  readonly columns: string[];
+  readonly reads: boolean;
+};

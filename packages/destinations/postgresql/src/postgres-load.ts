@@ -70,10 +70,11 @@ export class PostgresLoad implements AsyncDisposable {
 
   // What work does becomes durable and visible together, or not at all. A
   // failure lets go of the gate a commit number holds while it is taken.
+  // BEGIN goes out with the first statements of work, which run after it.
   async transaction<T>(work: (sql: Transaction) => Promise<T>): Promise<T> {
-    await this.sql.unsafe('BEGIN');
+    const begun = this.sql.unsafe('BEGIN').execute();
     try {
-      const result = await work(this.sql);
+      const [, result] = await Promise.all([begun, work(this.sql)]);
       await this.sql.unsafe('COMMIT');
       return result;
     } catch (error) {
