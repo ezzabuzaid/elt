@@ -180,7 +180,7 @@ The destination keeps the [checkpoints](../../elt/README.md#checkpoints) of its 
 
 ## Reserved names
 
-The destination and its sync history own each table, index and view whose name starts with `_elt_`, in any case, and the two tables of the [checkpoints](#checkpoints), `zukhruf_checkpoints` and `zukhruf_checkpoint_states`. Examples are `_elt_writers`, `_elt_descriptions`, `_elt_commits` and the sync history's `_elt_sync_attempts`. A stream, a view or a computed dataset never has such a name, and `publishSQLiteViews` refuses one. A reader that follows the data of a file, such as a changefeed, skips these tables with `isReserved(name)`:
+The destination and its sync history own each table, index and view whose name starts with `_elt_`, in any case, the two tables of the [checkpoints](#checkpoints), `zukhruf_checkpoints` and `zukhruf_checkpoint_states`, and `zukhruf_schema_drift`, the ledger that `@zukhruf/schema-drift` keeps in each file it applies a declaration to. Examples are `_elt_writers`, `_elt_descriptions`, `_elt_commits` and the sync history's `_elt_sync_attempts`. A stream, a view or a computed dataset never has such a name, and `publishSQLiteViews` refuses one. A reader that follows the data of a file, such as a changefeed, skips these tables with `isReserved(name)`:
 
 ```ts
 import { isReserved } from '@eltjs/elt-sqlite';
