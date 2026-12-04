@@ -1,6 +1,10 @@
 import assert from 'node:assert/strict';
 import { AsyncLocalStorage } from 'node:async_hooks';
-import { ChildProcess, execFile as execFileCallback } from 'node:child_process';
+import {
+  ChildProcess,
+  execFile as execFileCallback,
+  execFileSync,
+} from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import { subscribe, unsubscribe } from 'node:diagnostics_channel';
 import { mkdirSync } from 'node:fs';
@@ -1120,9 +1124,37 @@ test('a Notes watch launches a closed Notes hidden and behind the app in front, 
     // A check that never comes ends the watch, so the assertion fails.
     signal: AbortSignal.any([controller.signal, t.signal]),
   });
+  // Synchronous, so an abort listener can write it before the runner reports
+  // the timeout.
+  const observe = () => {
+    const notes =
+      execFileSync('/usr/bin/lsappinfo', ['info', '-app', 'com.apple.Notes'], {
+        encoding: 'utf8',
+      }).trim() || 'not running';
+    try {
+      using out = open(data, { readOnly: true });
+      const rows = (sql: string) => JSON.stringify(out.prepare(sql).all());
+      return `Notes: ${notes}; stream_status: ${rows('SELECT * FROM stream_status')}; sync_attempts: ${rows('SELECT * FROM sync_attempts')}`;
+    } catch (error) {
+      return `Notes: ${notes}; ${data}: ${String(error)}`;
+    }
+  };
+  // Every wait ends at the test's limit, and the runner then reports only
+  // that the test timed out. It prints the test's diagnostics beside the
+  // timeout, so the wait that holds the test names itself and what it saw.
+  const step = async <T>(name: string, wait: PromiseLike<T>) => {
+    const report = () =>
+      t.diagnostic(`${name} had not ended at the test's limit. ${observe()}`);
+    t.signal.addEventListener('abort', report, { once: true });
+    try {
+      return await wait;
+    } finally {
+      t.signal.removeEventListener('abort', report);
+    }
+  };
   const started = await processesStartedDuring(async () => {
     try {
-      await watching.next();
+      await step('the first pass', watching.next());
       using out = open(data, { readOnly: true });
       const status = out.prepare(
         'SELECT stream, status, last_successful_sync_at, current_as_of FROM stream_status',
@@ -1133,19 +1165,22 @@ test('a Notes watch launches a closed Notes hidden and behind the app in front, 
       // A pass that a check starts would come here.
       const after = watching.next();
       // Nothing changes, so only the watch's next check can move current_as_of.
-      await waitFor(
-        async () => {
-          await clock.tickAsync(1000);
-          const rows = status.all();
-          assert.ok(
-            !rows.some(
-              ({ current_as_of }) =>
-                String(current_as_of) <= String(pass?.started_at),
-            ),
-            `not current: ${JSON.stringify(rows)}`,
-          );
-        },
-        { signal: t.signal, interval: 10 },
+      await step(
+        'the check that moves current_as_of past the first pass',
+        waitFor(
+          async () => {
+            await clock.tickAsync(1000);
+            const rows = status.all();
+            assert.ok(
+              !rows.some(
+                ({ current_as_of }) =>
+                  String(current_as_of) <= String(pass?.started_at),
+              ),
+              `not current: ${JSON.stringify(rows)}`,
+            );
+          },
+          { signal: t.signal, interval: 10 },
+        ),
       );
 
       assert.equal(
@@ -1157,10 +1192,13 @@ test('a Notes watch launches a closed Notes hidden and behind the app in front, 
         assert.equal(row.last_successful_sync_at, pass?.completed_at);
       }
       if (!running) {
-        await waitFor(
-          async () =>
-            assert.match(await appInfo('com.apple.Notes'), /\(hidden\)/),
-          { signal: t.signal, interval: 100 },
+        await step(
+          'Notes running hidden',
+          waitFor(
+            async () =>
+              assert.match(await appInfo('com.apple.Notes'), /\(hidden\)/),
+            { signal: t.signal, interval: 100 },
+          ),
         );
         const frontAfter = await frontApp();
         if (front)
@@ -1171,10 +1209,13 @@ test('a Notes watch launches a closed Notes hidden and behind the app in front, 
           );
       }
       controller.abort();
-      assert.deepEqual(await after, { done: true, value: undefined });
+      assert.deepEqual(await step("the watch's end after abort", after), {
+        done: true,
+        value: undefined,
+      });
     } finally {
       controller.abort();
-      await watching.return(undefined);
+      await step("the watch's return", watching.return(undefined));
     }
   });
 
