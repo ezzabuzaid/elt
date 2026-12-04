@@ -41,9 +41,9 @@
   },
   "devDependencies": {
     "@sinonjs/fake-timers": "15.4.0",
-    "@zukhruf/chaos": "^0.8.336",
-    "@zukhruf/net": "^0.8.336",
-    "@zukhruf/parameterized-test": "^0.8.336",
-    "@zukhruf/testing": "^0.8.336"
+    "@zukhruf/chaos": "^0.8.341",
+    "@zukhruf/net": "^0.8.341",
+    "@zukhruf/parameterized-test": "^0.8.341",
+    "@zukhruf/testing": "^0.8.341"
   }
 }
