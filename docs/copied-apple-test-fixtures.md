@@ -35,7 +35,7 @@ Copied with changes:
 - `safariFixture` and `tabsFixture` call `openDatabase` in place of `open`.
 - `safariFixture` in elt also writes `HistoryAgeInDaysLimit` to Safari's preferences, so its fixed visit dates do not expire. The copy does not write it.
 
-`packages/sources/apple/books/src/books.test.ts` also has `escapeXml` and `xml`, without changes, and `writePlist`, which calls `run` in place of `execute`. The Books and Safari packages each have one place.
+`packages/sources/apple/books/src/books.test.ts` also has `escapeXml` and `xml`, without changes, and `writePlist`, which calls `run` in place of `execute` and writes and converts the plist at `<path>.writing`, then renames it over the target: a Books watch test checks the preferences file once a second, and a check between the XML write and plutil's in-place rewrite woke a stream twice (#7237). Safari's copy and Context Compiler's still write in place; mirror the staged rename there when a watch test of theirs reads the plist. The Books and Safari packages each have one place.
 
 ## Knowledge and Biome
 
