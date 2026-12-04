@@ -3,7 +3,7 @@ import { createHash } from 'node:crypto';
 import { literal, quote } from './identifier.ts';
 import type { EncodedValue } from './postgres-column.ts';
 import { type StoredColumn, storedColumns } from './postgres-fit.ts';
-import { epochs, expireBefore } from './postgres-numbering.ts';
+import { epochs, expiring } from './postgres-numbering.ts';
 import { inWarehouse } from './postgres-schemas.ts';
 import type { Queries, Statement } from './postgres-session.ts';
 
@@ -35,31 +35,9 @@ export class TargetHistory {
     target: string,
     change: () => Promise<number>,
   ): Promise<FollowedHistory> {
-    return this.createFrom(
-      sql,
-      target,
-      await storedColumns(sql, target),
-      change,
-    );
-  }
-
-  // As create, given the columns the target stores. before is DDL of the
-  // commit that runs first, in the same statement as the history's own.
-  async createFrom(
-    sql: Queries,
-    target: string,
-    columns: readonly StoredColumn[],
-    change: () => Promise<number>,
-    before: readonly string[] = [],
-  ): Promise<FollowedHistory> {
+    const columns = await storedColumns(sql, target);
     const [, history] = await Promise.all([
-      sql.unsafe(
-        [
-          ...before,
-          `CREATE TABLE IF NOT EXISTS ${this.qualifiedName} (${[...columns.map(({ name, type }) => `${quote(name)} ${type}`), '"replaced_in" INTEGER NOT NULL'].join(', ')})`,
-          `CREATE INDEX IF NOT EXISTS ${quote(`${this.name}_replaced`)} ON ${this.qualifiedName} ("replaced_in")`,
-        ].join('; '),
-      ),
+      sql.unsafe(this.#creating(columns).join('; ')),
       storedColumns(sql, this.qualifiedName),
     ]);
     await this.#follow(sql, columns, history, change);
@@ -67,6 +45,36 @@ export class TargetHistory {
     // follow in the same transaction would change nothing and expire
     // nothing: a keep after it copies.
     return new FollowedHistory(this.qualifiedName, target, columns, false);
+  }
+
+  // As create, as statement text, given the columns the target stores and
+  // those the history stored before, none when it did not exist. changedIn
+  // is the integer expression of the number of the commit the text runs in.
+  // Gives the statements, and the history as they make it follow the target.
+  claimed(
+    target: string,
+    columns: readonly StoredColumn[],
+    history: readonly StoredColumn[],
+    changedIn: string,
+  ): [string[], FollowedHistory] {
+    // A history the statements create has the target's columns already.
+    const had = history.length === 0 ? columns : history;
+    const rewritten = this.#rewrites(columns, had);
+    return [
+      [
+        ...this.#creating(columns),
+        ...(rewritten ? this.#expiring(changedIn) : []),
+        ...this.#altering(columns, had),
+      ],
+      new FollowedHistory(this.qualifiedName, target, columns, rewritten),
+    ];
+  }
+
+  #creating(columns: readonly StoredColumn[]): string[] {
+    return [
+      `CREATE TABLE IF NOT EXISTS ${this.qualifiedName} (${[...columns.map(({ name, type }) => `${quote(name)} ${type}`), '"replaced_in" INTEGER NOT NULL'].join(', ')})`,
+      `CREATE INDEX IF NOT EXISTS ${quote(`${this.name}_replaced`)} ON ${this.qualifiedName} ("replaced_in")`,
+    ];
   }
 
   // Takes each of the target's columns that the history does not have, and
@@ -83,32 +91,53 @@ export class TargetHistory {
     history: readonly StoredColumn[],
     change: () => Promise<number>,
   ): Promise<boolean> {
+    const rewritten = this.#rewrites(columns, history);
+    const statements = [
+      ...(rewritten ? this.#expiring(String(Math.trunc(await change()))) : []),
+      ...this.#altering(columns, history),
+    ];
+    if (statements.length > 0) await sql.unsafe(statements.join('; '));
+    return rewritten;
+  }
+
+  #rewrites(
+    columns: readonly StoredColumn[],
+    history: readonly StoredColumn[],
+  ): boolean {
     const kept = new Map(history.map(({ name, type }) => [name, type]));
-    const rewritten = columns.some(({ name, type }) => {
+    return columns.some(({ name, type }) => {
       const had = kept.get(name);
       return had !== undefined && had !== type && !widens(had, type);
     });
-    if (rewritten) {
-      const changedIn = await change();
-      await expireBefore(sql, changedIn, 'type');
-      await sql.unsafe(
-        `DELETE FROM ${this.qualifiedName} WHERE "replaced_in" <= $1`,
-        [changedIn],
-      );
-    }
-    for (const { name, type } of columns) {
+  }
+
+  // Expires each position before the commit changedIn, and the rows that
+  // only those positions read.
+  #expiring(changedIn: string): string[] {
+    return [
+      expiring(changedIn, 'type'),
+      `DELETE FROM ${this.qualifiedName} WHERE "replaced_in" <= ${changedIn}`,
+    ];
+  }
+
+  #altering(
+    columns: readonly StoredColumn[],
+    history: readonly StoredColumn[],
+  ): string[] {
+    const kept = new Map(history.map(({ name, type }) => [name, type]));
+    return columns.flatMap(({ name, type }) => {
       const column = quote(name);
       const had = kept.get(name);
       if (had === undefined)
-        await sql.unsafe(
+        return [
           `ALTER TABLE ${this.qualifiedName} ADD COLUMN ${column} ${type}`,
-        );
-      else if (had !== type)
-        await sql.unsafe(
+        ];
+      if (had !== type)
+        return [
           `ALTER TABLE ${this.qualifiedName} ALTER COLUMN ${column} TYPE ${type} USING ${column}::${type}`,
-        );
-    }
-    return rewritten;
+        ];
+      return [];
+    });
   }
 
   // The history after it follows the target's shape, in commit replacedIn.

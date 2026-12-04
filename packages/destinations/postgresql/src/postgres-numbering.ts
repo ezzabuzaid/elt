@@ -3,7 +3,7 @@ import type postgres from 'postgres';
 
 import { type NumberedStore, type Numbering, numbering } from '@eltjs/elt';
 
-import { identifier, quote } from './identifier.ts';
+import { identifier, literal, quote } from './identifier.ts';
 import { warehouse } from './postgres-schemas.ts';
 
 // A session, or a transaction of one.
@@ -121,10 +121,10 @@ export async function closeLoad(
 // ended, and a commit after its end would move a position that readers were
 // already given: the commit locks the row of its load, so a close that runs
 // at the same time waits for the commit or makes it fail. alongside sends
-// the commit's own first statements in the same round trip, and gives what
-// they read; a statement it sends at once goes out before the numbering's,
-// so it may only read. It sends nothing once they answer, so a refusal of
-// either throws before the commit sends anything more.
+// the commit's own first statements after the numbering's, in the same round
+// trip, and gives what they read. The numbering's answers are checked first,
+// so a closed load is refused before an error of alongside's statements; and
+// alongside sends nothing once its statements answer.
 export async function commitNumber<T>(
   sql: Queries,
   { load, owner }: { load: string; owner: LoadOwner },
@@ -152,10 +152,13 @@ export async function commitNumber<T>(
       WHERE "id" = ${load} AND "closed_at" IS NULL`,
     retained(sql, committedAt, retention),
   ]);
-  const [[, [taken], , [open], , [epoch]], read] = await Promise.all([
-    numbering,
-    alongside(),
-  ]);
+  // alongside's statements answer after the numbering's, so a refusal of a
+  // closed load comes before any failure of theirs, such as DDL that a later
+  // load of the owner already ran. Its failure is awaited only once the
+  // load is known to be open.
+  const reading = alongside();
+  reading.catch(() => {});
+  const [, [taken], , [open], , [epoch]] = await numbering;
   if (taken === undefined) throw new Error('No commit number was taken');
   if (open === undefined)
     throw new Error(
@@ -163,6 +166,7 @@ export async function commitNumber<T>(
         ? `A later load of connection ${owner.connector} closed this load, so it cannot commit; a connection runs one pass at a time`
         : `A later refresh of dataset ${owner.dataset} closed this one, so it cannot commit; a dataset refreshes one at a time`,
     );
+  const read = await reading;
   await retain(sql, epoch);
   return [taken.number, read];
 }
@@ -253,11 +257,18 @@ export async function expireBefore(
   changedIn: number,
   by: 'type' | 'clear',
 ): Promise<void> {
-  await sql.unsafe(
-    `UPDATE ${epochs} SET "min_valid" = $1, "expired_by" = $2 WHERE "min_valid" < $1`,
-    [changedIn, by],
-  );
+  await sql.unsafe(expiring(String(Math.trunc(changedIn)), by));
 }
+
+// As expireBefore, as the text of a statement, with changedIn an integer
+// expression, such as takenNumber.
+export function expiring(changedIn: string, by: 'type' | 'clear'): string {
+  return `UPDATE ${epochs} SET "min_valid" = ${changedIn}, "expired_by" = ${literal(by)} WHERE "min_valid" < ${changedIn}`;
+}
+
+// The number the transaction's commit took, in a statement sent after the
+// numbering's: nextval set the session's currval.
+export const takenNumber = `currval(${literal(numbers)})::integer`;
 
 // The high-water mark of the numbering, or null when the database has none.
 // pg_locks is not read in a snapshot, so a reader takes the mark first and

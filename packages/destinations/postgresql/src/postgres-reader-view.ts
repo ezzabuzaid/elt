@@ -82,11 +82,16 @@ export class TargetReaderView {
         [this.qualifiedName],
         fixedText,
       ),
-      this.#comments.formatted(sql, 'VIEW', marts, this.#name),
+      this.commenting(sql),
     ]).then(([[view], comments]) => ({
       exists: view?.exists === true,
       comments,
     }));
+  }
+
+  // The view's comments, as formatted gives them.
+  commenting(sql: Queries): Promise<string> {
+    return this.#comments.formatted(sql, 'VIEW', marts, this.#name);
   }
 
   // The text that describes the view as reading found it. The view is
@@ -114,7 +119,7 @@ type ExistingView = {
   readonly reads: boolean;
 };
 
-type ViewReading = {
+export type ViewReading = {
   readonly exists: boolean;
   readonly comments: string;
 };
