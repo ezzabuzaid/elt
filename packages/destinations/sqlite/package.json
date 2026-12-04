@@ -41,7 +41,7 @@
     "@zukhruf/schema-drift": "^0.8.350",
     "@zukhruf/sqlite-open": "^0.8.350",
     "@zukhruf/sqlite-transaction": "^0.8.350",
-    "@zukhruf/vectors": "^0.8.349"
+    "@zukhruf/vectors": "^0.8.350"
   },
   "devDependencies": {
     "@sinonjs/fake-timers": "15.4.0",
