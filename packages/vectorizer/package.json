@@ -86,10 +86,10 @@
     "@types/mssql": "^12.3.0",
     "@zukhruf/fs": "^0.8.350",
     "@zukhruf/parameterized-test": "^0.8.350",
-    "@zukhruf/retrieval": "^0.8.349",
+    "@zukhruf/retrieval": "^0.8.350",
     "@zukhruf/sqlite-open": "^0.8.350",
     "@zukhruf/testing": "^0.8.350",
-    "@zukhruf/vectors": "^0.8.349",
+    "@zukhruf/vectors": "^0.8.350",
     "gpt-tokenizer": "^4.1.2",
     "mssql": "^12.7.4",
     "postgres": "^3.4.9"

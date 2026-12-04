@@ -42,7 +42,7 @@
     "@zukhruf/checkpoint": "^0.8.350",
     "@zukhruf/fs": "^0.8.350",
     "@zukhruf/snapshot-differential": "^0.8.350",
-    "@zukhruf/vectors": "^0.8.349"
+    "@zukhruf/vectors": "^0.8.350"
   },
   "devDependencies": {
     "@zukhruf/parameterized-test": "^0.8.350",
