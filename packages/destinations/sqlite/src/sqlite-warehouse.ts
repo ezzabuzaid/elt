@@ -24,12 +24,15 @@ export function viewDefinition(view: SQLiteView): string {
 export const epochs = '"_elt_epoch"';
 export const loads = '"_elt_loads"';
 export const commits = '"_elt_commits"';
-export const numberingTables = new SqliteDeclaration([
-  `CREATE TABLE ${epochs} ("id" INTEGER PRIMARY KEY CHECK ("id" = 1), "epoch" TEXT NOT NULL, "min_valid" INTEGER NOT NULL DEFAULT 0, "expired_by" TEXT CHECK ("expired_by" IN ('retention', 'clear'))) STRICT`,
-  `CREATE TABLE ${loads} ("id" INTEGER PRIMARY KEY AUTOINCREMENT, "connector" TEXT, "dataset" TEXT, "opened_at" TEXT NOT NULL, "closed_at" TEXT, CHECK (("connector" IS NULL) <> ("dataset" IS NULL))) STRICT`,
-  `CREATE TABLE ${commits} ("number" INTEGER PRIMARY KEY AUTOINCREMENT, "load" INTEGER NOT NULL REFERENCES ${loads} ("id"), "committed_at" TEXT NOT NULL) STRICT`,
-  `CREATE INDEX "_elt_commits_load" ON ${commits} ("load", "number")`,
-]);
+export const numberingTables = new SqliteDeclaration(
+  [
+    `CREATE TABLE ${epochs} ("id" INTEGER PRIMARY KEY CHECK ("id" = 1), "epoch" TEXT NOT NULL, "min_valid" INTEGER NOT NULL DEFAULT 0, "expired_by" TEXT CHECK ("expired_by" IN ('retention', 'clear'))) STRICT`,
+    `CREATE TABLE ${loads} ("id" INTEGER PRIMARY KEY AUTOINCREMENT, "connector" TEXT, "dataset" TEXT, "opened_at" TEXT NOT NULL, "closed_at" TEXT, CHECK (("connector" IS NULL) <> ("dataset" IS NULL))) STRICT`,
+    `CREATE TABLE ${commits} ("number" INTEGER PRIMARY KEY AUTOINCREMENT, "load" INTEGER NOT NULL REFERENCES ${loads} ("id"), "committed_at" TEXT NOT NULL) STRICT`,
+    `CREATE INDEX "_elt_commits_load" ON ${commits} ("load", "number")`,
+  ],
+  { name: '@eltjs/elt-sqlite/numbering' },
+);
 
 // The owner of each target, beside the table it guards, and the partitions
 // of each open reload.
@@ -117,8 +120,9 @@ export const syncHistoryViews: readonly SQLiteView[] = Object.values(
 // derived_status that its view shows, and its views. A file whose history
 // another version made has no history this version can read until the host
 // applies the warehouse again.
-export const syncHistory = new SqliteDeclaration([
-  `CREATE TABLE ${attempts} (
+export const syncHistory = new SqliteDeclaration(
+  [
+    `CREATE TABLE ${attempts} (
     "id" INTEGER PRIMARY KEY,
     "connector" TEXT NOT NULL CHECK (trim("connector") <> ''), "source" TEXT NOT NULL,
     "started_at" TEXT NOT NULL, "completed_at" TEXT, ${status}, "error" TEXT,
@@ -126,8 +130,8 @@ export const syncHistory = new SqliteDeclaration([
     CHECK (("status" = 'running') = ("completed_at" IS NULL)),
     CHECK (("status" IN ('partial', 'failed')) = ("failure_type" IS NOT NULL))
   ) STRICT`,
-  `CREATE INDEX "_elt_sync_attempts_connector" ON ${attempts} ("connector", "id" DESC)`,
-  `CREATE TABLE ${coverage} (
+    `CREATE INDEX "_elt_sync_attempts_connector" ON ${attempts} ("connector", "id" DESC)`,
+    `CREATE TABLE ${coverage} (
     "attempt_id" INTEGER NOT NULL REFERENCES ${attempts}("id"),
     "stream" TEXT NOT NULL, "target_table" TEXT NOT NULL,
     "sync_mode" TEXT NOT NULL, "destination_sync_mode" TEXT NOT NULL,
@@ -139,20 +143,22 @@ export const syncHistory = new SqliteDeclaration([
     "upstream_current_as_of" TEXT,
     PRIMARY KEY ("attempt_id", "stream")
   ) STRICT`,
-  // Each stream's latest check by a watch that found it unchanged.
-  `CREATE TABLE ${checks} (
+    // Each stream's latest check by a watch that found it unchanged.
+    `CREATE TABLE ${checks} (
     "connector" TEXT NOT NULL, "stream" TEXT NOT NULL, "checked_at" TEXT NOT NULL,
     PRIMARY KEY ("connector", "stream")
   ) STRICT`,
-  `CREATE TABLE ${derivedStatus} (
+    `CREATE TABLE ${derivedStatus} (
     "dataset" TEXT PRIMARY KEY,
     "kind" TEXT NOT NULL CHECK ("kind" IN ('view', 'computed')),
     "state" TEXT NOT NULL CHECK ("state" IN ('waiting', 'refreshing', 'current', 'failed')),
     "as_of" TEXT, "refreshed_at" TEXT, "refreshing_since" TEXT, "error" TEXT,
     "inputs" INTEGER, "computed" INTEGER, "empty" INTEGER, "failed" INTEGER, "pending" INTEGER
   ) STRICT`,
-  ...syncHistoryViews.map(viewDefinition),
-]);
+    ...syncHistoryViews.map(viewDefinition),
+  ],
+  { name: '@eltjs/elt-sqlite/sync-history' },
+);
 
 // What readers of the file can query: every described view and its columns,
 // from what loads, publications and installs wrote in _elt_descriptions.
@@ -172,11 +178,16 @@ export const catalogView: SQLiteView = {
 // The descriptions and the catalog view that lists them: what a file needs
 // to take published views and show them to its readers. The warehouse
 // composes it; a host whose file holds only views, and no load, applies this
-// alone with rows: 'keep', so its file holds no table of a load.
-export const catalog = new SqliteDeclaration([
-  `CREATE TABLE ${descriptions} ("relation" TEXT NOT NULL COLLATE NOCASE, "column" TEXT NOT NULL COLLATE NOCASE, "data_type" TEXT, "description" TEXT NOT NULL, PRIMARY KEY ("relation", "column")) STRICT`,
-  viewDefinition(catalogView),
-]);
+// alone with rows: 'keep', so its file holds no table of a load. It has the
+// warehouse's name, so the warehouse can later take that file: apply refuses
+// an object whose ledger row another name owns.
+export const catalog = new SqliteDeclaration(
+  [
+    `CREATE TABLE ${descriptions} ("relation" TEXT NOT NULL COLLATE NOCASE, "column" TEXT NOT NULL COLLATE NOCASE, "data_type" TEXT, "description" TEXT NOT NULL, PRIMARY KEY ("relation", "column")) STRICT`,
+    viewDefinition(catalogView),
+  ],
+  { name: '@eltjs/elt-sqlite/warehouse' },
+);
 
 /**
  * The objects of a destination's file whose shape no stream decides: the
@@ -191,13 +202,16 @@ export const catalog = new SqliteDeclaration([
  * The tables, views and indexes of each stream are the destination's own
  * output, made at load.
  */
-export const warehouse = new SqliteDeclaration([
-  ...numberingTables.statements,
-  `CREATE TABLE ${writersTable} ("target" TEXT PRIMARY KEY, "writer" TEXT NOT NULL) STRICT`,
-  `CREATE TABLE ${reloadsTable} ("target" TEXT PRIMARY KEY, "partitions" TEXT NOT NULL) STRICT`,
-  `CREATE TABLE ${filesTable} ("scope" TEXT NOT NULL, "name" TEXT NOT NULL, "n" INTEGER NOT NULL, "bytes" BLOB NOT NULL, PRIMARY KEY ("scope", "name", "n")) STRICT`,
-  `CREATE TABLE ${quote(histories)} ("target" TEXT PRIMARY KEY, "history" TEXT NOT NULL) STRICT`,
-  ...catalog.statements,
-  ...syncHistory.statements,
-  ...SqliteCheckpointStore.declaration.statements,
-]);
+export const warehouse = new SqliteDeclaration(
+  [
+    ...numberingTables.statements,
+    `CREATE TABLE ${writersTable} ("target" TEXT PRIMARY KEY, "writer" TEXT NOT NULL) STRICT`,
+    `CREATE TABLE ${reloadsTable} ("target" TEXT PRIMARY KEY, "partitions" TEXT NOT NULL) STRICT`,
+    `CREATE TABLE ${filesTable} ("scope" TEXT NOT NULL, "name" TEXT NOT NULL, "n" INTEGER NOT NULL, "bytes" BLOB NOT NULL, PRIMARY KEY ("scope", "name", "n")) STRICT`,
+    `CREATE TABLE ${quote(histories)} ("target" TEXT PRIMARY KEY, "history" TEXT NOT NULL) STRICT`,
+    ...catalog.statements,
+    ...syncHistory.statements,
+    ...SqliteCheckpointStore.declaration.statements,
+  ],
+  { name: '@eltjs/elt-sqlite/warehouse' },
+);

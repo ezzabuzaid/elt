@@ -479,9 +479,10 @@ export abstract class SQLiteWriter extends Writer {
   // its CREATE TABLE, which a CHECK alone can change. Evolving it keeps its
   // rows.
   #declaration(name: string): SqliteDeclaration {
-    return new SqliteDeclaration([
-      `CREATE TABLE ${this.table.definition(quote(name))}`,
-    ]);
+    return new SqliteDeclaration(
+      [`CREATE TABLE ${this.table.definition(quote(name))}`],
+      { name: `@eltjs/elt-sqlite/stream:${name.toLowerCase()}` },
+    );
   }
 
   // Every stored file of the column that a row of the tables or of the

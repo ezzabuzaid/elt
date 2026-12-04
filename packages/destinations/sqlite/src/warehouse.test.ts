@@ -318,10 +318,17 @@ test('a file where the host applied only the catalog takes a published view, lis
       { kind: 'column', name: 'answers.answer', description: 'The number.' },
     ],
   );
-  assert.deepEqual(objects(path), [
-    { name: '_elt_descriptions' },
-    { name: 'answers' },
-    { name: 'catalog' },
-    { name: 'sqlite_autoindex__elt_descriptions_1' },
-  ]);
+  // The ledger of @zukhruf/schema-drift is not an object of the warehouse.
+  assert.deepEqual(
+    storedRows(
+      path,
+      `SELECT name FROM sqlite_schema WHERE name <> 'zukhruf_schema_drift' ORDER BY name`,
+    ),
+    [
+      { name: '_elt_descriptions' },
+      { name: 'answers' },
+      { name: 'catalog' },
+      { name: 'sqlite_autoindex__elt_descriptions_1' },
+    ],
+  );
 });

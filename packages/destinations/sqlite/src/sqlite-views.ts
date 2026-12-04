@@ -57,11 +57,15 @@ export function publishSQLiteViews(
     database,
     () => {
       // A declaration refuses an element of more than one statement, so a
-      // query cannot append DDL.
-      // eslint-disable-next-line island/no-runtime-ddl -- the views a host publishes are its output, not fixed objects (elt-sqlite ADR 0012, elt-postgresql ADR 0014)
-      new SqliteDeclaration(views.map(viewDefinition)).apply(database, {
-        rows: 'replace',
-      });
+      // query cannot append DDL. Each view is a declaration of its own, so a
+      // publication that leaves a view out does not drop it.
+      for (const view of views) {
+        const declaration = new SqliteDeclaration([viewDefinition(view)], {
+          name: `@eltjs/elt-sqlite/view:${view.name.toLowerCase()}`,
+        });
+        // eslint-disable-next-line island/no-runtime-ddl -- the views a host publishes are its output, not fixed objects (elt-sqlite ADR 0012, elt-postgresql ADR 0014)
+        declaration.apply(database, { rows: 'replace' });
+      }
       for (const view of views) {
         const columns = database
           .prepare('SELECT "name" FROM pragma_table_info(?)')

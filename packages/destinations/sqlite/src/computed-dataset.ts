@@ -130,19 +130,22 @@ export class ComputedDataset<Input> extends DerivedDataset<SQLiteTable> {
     const ruleColumns = Object.entries(this.#ruleColumns).map(
       ([column, { type }]) => `${quote(column)} ${ruleColumnTypes[type]}`,
     );
-    this.#declaration = new SqliteDeclaration([
-      `CREATE TABLE ${quote(this.#table)} (${[
-        `${quote(compute.key.name)} TEXT PRIMARY KEY`,
-        '"input_hash" TEXT NOT NULL',
-        '"rule" TEXT NOT NULL',
-        `"status" TEXT NOT NULL CHECK ("status" IN ('computed', 'empty', 'failed'))`,
-        '"error" TEXT',
-        ...ruleColumns,
-        '"committed_in" INTEGER NOT NULL',
-        '"_elt_row_hash" TEXT NOT NULL',
-      ].join(', ')}) STRICT`,
-      ...('parts' in this.#compute ? [this.#compute.parts.statement] : []),
-    ]);
+    this.#declaration = new SqliteDeclaration(
+      [
+        `CREATE TABLE ${quote(this.#table)} (${[
+          `${quote(compute.key.name)} TEXT PRIMARY KEY`,
+          '"input_hash" TEXT NOT NULL',
+          '"rule" TEXT NOT NULL',
+          `"status" TEXT NOT NULL CHECK ("status" IN ('computed', 'empty', 'failed'))`,
+          '"error" TEXT',
+          ...ruleColumns,
+          '"committed_in" INTEGER NOT NULL',
+          '"_elt_row_hash" TEXT NOT NULL',
+        ].join(', ')}) STRICT`,
+        ...('parts' in this.#compute ? [this.#compute.parts.statement] : []),
+      ],
+      { name: `@eltjs/elt-sqlite/computed:${this.#table.toLowerCase()}` },
+    );
     Object.freeze(this);
   }
 
