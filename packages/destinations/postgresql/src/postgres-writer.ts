@@ -27,7 +27,7 @@ import { postgresSession } from './postgres-checkpoint-session.ts';
 import type { EncodedValue, PostgresColumn } from './postgres-column.ts';
 import { TargetComments } from './postgres-comments.ts';
 import { rebindDependents } from './postgres-dependents.ts';
-import { storedColumns, storedFit } from './postgres-fit.ts';
+import { fit, storedColumns, storedFit } from './postgres-fit.ts';
 import {
   type FollowedHistory,
   TargetHistory,
@@ -41,6 +41,7 @@ import { inWarehouse, marts, warehouse } from './postgres-schemas.ts';
 import {
   PostgresSession,
   type Queries,
+  type Statement,
   fixedText,
 } from './postgres-session.ts';
 import type { PostgresTable } from './postgres-table.ts';
@@ -146,7 +147,9 @@ export abstract class PostgresWriter extends Writer {
 
   // What the target needs once a commit that replaces it removed the rows
   // that leave, before the records that enter: initialize made the rest.
-  protected async replaced(_sql: Transaction): Promise<void> {}
+  protected get replaced(): readonly string[] {
+    return [];
+  }
 
   // What a commit writes into each row: its values, when its load began,
   // its number, and the hash of its values.
@@ -159,9 +162,11 @@ export abstract class PostgresWriter extends Writer {
     ];
   }
 
-  // The staged values of each row, and what the commit writes beside them.
-  protected get staged(): string {
-    return `${this.table.columns.map((column) => column.quotedName).join(', ')}, $1::text::timestamptz, $2::integer, ${version}`;
+  // The staged values of each row, and what the commit writes beside them,
+  // as literals: a statement with parameters is described before it runs,
+  // which would hold back the statements sent after it.
+  protected staged({ loadedAt, committedIn }: Written): string {
+    return `${this.table.columns.map((column) => column.quotedName).join(', ')}, '${Temporal.Instant.from(loadedAt).toString()}'::timestamptz, ${Math.trunc(committedIn)}, ${version}`;
   }
 
   protected encode(record: unknown): EncodedValue[] {
@@ -198,8 +203,7 @@ export abstract class PostgresWriter extends Writer {
     _history: TargetHistory | null,
   ): Promise<void> {
     await sql.unsafe(
-      `INSERT INTO ${into} (${this.written.join(', ')}) SELECT ${this.staged} FROM ${stage} WHERE ${op} = 'R' ORDER BY ${seq}`,
-      [written.loadedAt, written.committedIn],
+      `INSERT INTO ${into} (${this.written.join(', ')}) SELECT ${this.staged(written)} FROM ${stage} WHERE ${op} = 'R' ORDER BY ${seq}`,
     );
   }
 
@@ -218,25 +222,27 @@ export abstract class PostgresWriter extends Writer {
   // commit and its loaded_at; and each record that no row matches enters
   // with this commit. What stays matches records, so it fits the index of
   // the mode, which the records that enter then fit too. history is the
-  // target's, as the commit's claim made it follow the target.
-  async #replace(
+  // target's, as the commit's claim made it follow the target. Gives the
+  // statements unsent, so the commit sends them with its others.
+  #replace(
     sql: Transaction,
     stage: string,
     written: Written,
     history: FollowedHistory,
-  ): Promise<void> {
+  ): Statement[] {
     const target = { table: this.qualifiedName, id: 'ctid' };
     const staged = { table: stage, id: seq, rows: this.kept(stage) };
-    await history.remove(
-      sql,
-      written.committedIn,
-      ` WHERE "_elt_old".ctid IN (${this.#unmatched(target, staged)})`,
-    );
-    await this.replaced(sql);
-    await sql.unsafe(
-      `INSERT INTO ${this.qualifiedName} (${this.written.join(', ')}) SELECT ${this.staged} FROM ${stage} WHERE ${seq} IN (${this.#unmatched(staged, target)}) ORDER BY ${seq}`,
-      [written.loadedAt, written.committedIn],
-    );
+    return [
+      ...history.remove(
+        sql,
+        written.committedIn,
+        ` WHERE "_elt_old".ctid IN (${this.#unmatched(target, staged)})`,
+      ),
+      ...this.replaced.map((statement) => sql.unsafe(statement)),
+      sql.unsafe(
+        `INSERT INTO ${this.qualifiedName} (${this.written.join(', ')}) SELECT ${this.staged(written)} FROM ${stage} WHERE ${seq} IN (${this.#unmatched(staged, target)}) ORDER BY ${seq}`,
+      ),
+    ];
   }
 
   // The existing library-owned dedup indexes on this table.
@@ -251,14 +257,17 @@ export abstract class PostgresWriter extends Writer {
 
   // The owner lives beside the table it guards. A dropped table releases it,
   // since nothing it held remains.
-  async #refuse(sql: Transaction, writer: string): Promise<void> {
-    const [row] = await sql.unsafe(
+  #owner(sql: Transaction) {
+    return sql.unsafe<{ writer: string }[]>(
       `SELECT "writer" FROM ${writersTable} WHERE "target" = $1 AND to_regclass(format('%I.%I', $2::text, "target")) IS NOT NULL`,
       [this.table.raw, warehouse],
       fixedText,
     );
+  }
+
+  #refuse([row]: readonly { writer: string }[], writer: string): void {
     if (row !== undefined && row.writer !== writer)
-      throw new TargetOwnedError(this.table.name, String(row.writer), writer);
+      throw new TargetOwnedError(this.table.name, row.writer, writer);
   }
 
   // Records the owner with the target's first commit, in its transaction.
@@ -726,12 +735,15 @@ export abstract class PostgresWriter extends Writer {
   // writer's own table beside it, written in the commit that opens or
   // continues the reload, so a run that resumes the reload continues it. A
   // reload of the whole stream has no row.
-  async #reloading(sql: Queries): Promise<Reloads> {
-    const [row] = await sql.unsafe<{ partitions: string }[]>(
+  #reloads(sql: Queries) {
+    return sql.unsafe<{ partitions: string }[]>(
       `SELECT "partitions" FROM ${reloadsTable} WHERE "target" = $1`,
       [this.table.raw],
       fixedText,
     );
+  }
+
+  #reloading([row]: readonly { partitions: string }[]): Reloads {
     return row === undefined
       ? wholeStream
       : new SomePartitions(
@@ -783,28 +795,38 @@ export abstract class PostgresWriter extends Writer {
     // partition opens one.
     let reloads: Reloads = wholeStream;
     let mode: ReloadMode = await load.transaction(async (sql) => {
-      await this.#refuse(sql, writer);
-      await sql.unsafe(
-        `DROP TABLE IF EXISTS pg_temp.${stage}; ${staging(stage)}; DROP TABLE IF EXISTS pg_temp.${reloadStage}; ${staging(reloadStage)}`,
-      );
-      const [target, hidden] = await Promise.all([
-        storedFit(sql, this.table, this.qualifiedName, stage),
-        storedFit(sql, this.table, this.#hidden, stage),
-      ]);
+      // The stages and every read go out together, in this order; the
+      // refusals then throw before prepare changes anything.
+      const [owner, , stored, storedHidden, staged, reloadRows, view] =
+        await Promise.all([
+          this.#owner(sql),
+          sql.unsafe(
+            `DROP TABLE IF EXISTS pg_temp.${stage}; ${staging(stage)}; DROP TABLE IF EXISTS pg_temp.${reloadStage}; ${staging(reloadStage)}`,
+          ),
+          storedColumns(sql, this.qualifiedName),
+          storedColumns(sql, this.#hidden),
+          storedColumns(sql, `pg_temp.${stage}`),
+          this.#reloads(sql),
+          this.#view.existing(sql),
+        ]);
+      this.#refuse(owner, writer);
+      const target = fit(this.table, stored, staged);
+      const hidden = fit(this.table, storedHidden, staged);
+      this.#view.refuse(view, target === 'stale');
       let decided = reloadMode({
         reloading,
         destinationSyncMode: this.configuration.destinationSyncMode,
         target,
         hidden,
       });
-      // A hidden target no reload continues is a leftover readers never saw.
-      if (decided === 'continue') reloads = await this.#reloading(sql);
-      else
+      // A hidden target or a reload that no reload continues is a leftover
+      // readers never saw.
+      if (decided === 'continue') reloads = this.#reloading(reloadRows);
+      else if (hidden !== 'missing' || reloadRows.length > 0)
         await Promise.all([
           sql.unsafe(`DROP TABLE IF EXISTS ${this.#hidden}`),
           this.#reloaded(sql),
         ]);
-      await this.#view.refuse(sql, target === 'stale');
       if (decided === 'evolve') {
         await this.#evolve(sql, stage, load);
         decided = 'load';
@@ -941,9 +963,20 @@ export abstract class PostgresWriter extends Writer {
             else await history.remove(sql, committedIn, into(), rows, values);
           }
           const written = { loadedAt: load.loadedAt, committedIn };
-          if (replaced !== null)
-            await this.#replace(sql, stage, written, replaced);
-          else if (open() && reloads instanceof SomePartitions) {
+          // The stage's TRUNCATE and the retention go out together, and with
+          // every statement of a commit that replaces the target.
+          const ending = [
+            sql.unsafe(`TRUNCATE ${stage}`),
+            this.#history.expire(sql),
+          ];
+          if (replaced !== null) {
+            await Promise.all([
+              ...this.#replace(sql, stage, written, replaced),
+              ...ending,
+            ]);
+            return;
+          }
+          if (open() && reloads instanceof SomePartitions) {
             // The rows of the reloaded partitions go to the hidden target,
             // the others to the target. A DELETE whose key does not name
             // its partition goes to both, so the reload cannot bring back a
@@ -967,8 +1000,7 @@ export abstract class PostgresWriter extends Writer {
             await this.merge(sql, reloadStage, written, this.#hidden, null);
             await sql.unsafe(`TRUNCATE ${reloadStage}`);
           } else await this.merge(sql, stage, written, into(), history);
-          await sql.unsafe(`TRUNCATE ${stage}`);
-          await this.#history.expire(sql);
+          await Promise.all(ending);
         };
         if (checkpoint === undefined) await load.commit(merge);
         else

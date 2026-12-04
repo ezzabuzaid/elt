@@ -1,7 +1,7 @@
 import { PostgresCheckpointStore } from '@zukhruf/checkpoint/postgres';
 import { PostgresDeclaration } from '@zukhruf/schema-drift/postgres';
 
-import { quote } from './identifier.ts';
+import { literal, quote } from './identifier.ts';
 import { derivedStatus } from './postgres-derived-status.ts';
 import { commits, epochs, loads, numbers } from './postgres-numbering.ts';
 import {
@@ -25,9 +25,6 @@ export const writersTable = inWarehouse('_elt_writers');
 export const reloadsTable = inWarehouse('_elt_reloads');
 // The chunks of the files of the copies (ADR 0010).
 export const filesTable = inWarehouse('_elt_files');
-
-// A text as a Postgres string constant: COMMENT takes no bind parameter.
-const literal = (text: string) => `'${text.replaceAll("'", "''")}'`;
 
 // The views of marts that every warehouse has, the sync history and the
 // catalog, in the order of their dependencies: each view, then the comments

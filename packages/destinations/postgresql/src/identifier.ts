@@ -15,3 +15,9 @@ export function identifier(name: string, what: string): string {
 export function quote(name: string): string {
   return `"${name.replaceAll('"', '""')}"`;
 }
+
+// A text as a SQL string literal, for a statement that takes no bind
+// parameters, such as COMMENT or the body of a DO block.
+export function literal(text: string): string {
+  return `'${text.replaceAll("'", "''")}'`;
+}

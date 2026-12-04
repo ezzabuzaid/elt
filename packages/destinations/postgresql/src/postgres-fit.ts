@@ -36,6 +36,16 @@ export async function storedFit(
     storedColumns(sql, table),
     storedColumns(sql, `pg_temp.${stage}`),
   ]);
+  return fit(target, stored, staged);
+}
+
+// Whether the columns a table stores are those the stream needs, given the
+// columns of its stage.
+export function fit(
+  target: PostgresTable,
+  stored: readonly StoredColumn[],
+  staged: readonly StoredColumn[],
+): StoredFit {
   if (stored.length === 0) return 'missing';
   const types = new Map(staged.map(({ name, type }) => [name, type]));
   const needed = [
