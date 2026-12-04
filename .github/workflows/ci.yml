@@ -58,6 +58,18 @@ jobs:
           advanced-security: false
           annotations: true
 
+      # Tests on this runner stall for 8-32 s at a time, all processes at once,
+      # while Docker SQL Server suites run beside them (#7224). The pressure of
+      # CPU, memory and I/O and the free memory are sampled every second until
+      # the job ends, and kept with the profile, to name the resource that runs
+      # out.
+      - name: Sample the runner's pressure
+        run: |
+          nohup sh -c 'while :; do
+            echo "$(date +%T) cpu $(head -1 /proc/pressure/cpu) | mem $(head -1 /proc/pressure/memory) $(sed -n 2p /proc/pressure/memory) | io $(sed -n 2p /proc/pressure/io) | $(free -m | awk "/Mem:/{print \"avail \" \$7 \" MB\"} /Swap:/{print \"swap \" \$3 \" MB\"}" | paste -sd " ")"
+            sleep 1
+          done' > "$RUNNER_TEMP/pressure.log" 2>&1 &
+
       # The projects tagged platform:darwin run in the darwin job. elt-sqlite's
       # tests read the destination with sqlite3, which the runner image has. The
       # profile goes to .nx, which git ignores, so the formatting check never
@@ -82,6 +94,7 @@ jobs:
             .nx/nx-profile.json
             packages/**/test-results.xml
             apps/**/test-results.xml
+            ${{ runner.temp }}/pressure.log
 
   # A project that reads a facility of macOS (its databases, plutil, osascript,
   # a Swift helper that swiftc builds) runs on a macOS runner, and so does a
