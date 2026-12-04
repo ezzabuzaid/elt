@@ -2,6 +2,8 @@
 
 Status: Accepted 2026-12-02 (backlog #6866).
 
+Status note, 2026-12-04: since `@zukhruf/schema-drift` 0.8.336 (S2, zukhruf #7069, taken in elt 67f75171), the apply of a declaration drops each object that the declaration's name owns in the ledger and no longer names; under rows `'keep'` it refuses a table that holds rows. So the sentence in Consequences, "The destination drops no relation that a declaration stops naming", holds only for an object that the ledger records no owner for. A function `marts.<name>_nearest` that an older release made is such an object: `TableIndexes` made it at run time, not the warehouse declaration, so it still stays until a person drops it.
+
 Decision-makers: Ezz, who ruled on 2026-12-01 that the retriever of `@zukhruf/retrieval` is the one search API and that `marts.<name>_nearest` goes ("I don't care how much code we change or long it takes. I need proper design with no backward compatibility. be ruthless"); the zukhruf session b993136b, which chose the shape from the probes P-A to P-E of #6866.
 
 [ADR 0014](./0014-each-vector-index-has-a-search-function-in-marts.md) gave each vector index of a computed dataset a search function, `marts.<name>_nearest(@query, @k)`, over the raw table in `_warehouse`. The search of #5475 showed four faults of that function (#6866, ruling of 2026-12-01):
