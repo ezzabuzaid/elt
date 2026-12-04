@@ -56,15 +56,18 @@ export class PostgresDeduplicatingWriter extends PostgresWriter {
     return this.configuration.destinationSyncMode === 'overwrite_dedup';
   }
 
-  protected override async initialize(
-    transaction: Transaction,
+  // A replacing load keeps only the rows its records match: its index is
+  // built once the rows that leave are gone, since they may repeat a key.
+  protected override initialize(
     replacing: boolean,
-  ): Promise<void> {
-    await transaction.unsafe(this.createTableSQL);
-    await this.dropOtherIndexes(transaction);
-    // A replacing load keeps only the rows its records match: its index is
-    // built once the rows that leave are gone, since they may repeat a key.
-    if (!replacing) await this.index(transaction);
+    indexes: readonly string[],
+  ): readonly string[] {
+    return [
+      ...indexes
+        .filter((index) => index !== this.dedupIndex)
+        .map((index) => `DROP INDEX ${inWarehouse(index)}`),
+      ...(replacing ? [] : [this.#indexSQL]),
+    ];
   }
 
   protected override get replaced(): readonly string[] {
@@ -81,16 +84,6 @@ export class PostgresDeduplicatingWriter extends PostgresWriter {
       throw new TypeError(
         'Existing deduplication keys and cursors must be non-null',
       );
-  }
-
-  private async dropOtherIndexes(transaction: Transaction): Promise<void> {
-    for (const index of await this.dedupIndexes(transaction))
-      if (index !== this.dedupIndex)
-        await transaction.unsafe(`DROP INDEX ${inWarehouse(index)}`);
-  }
-
-  private async index(transaction: Transaction): Promise<void> {
-    await transaction.unsafe(this.#indexSQL);
   }
 
   get #indexSQL(): string {

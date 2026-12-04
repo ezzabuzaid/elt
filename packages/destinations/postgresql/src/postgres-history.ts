@@ -35,16 +35,34 @@ export class TargetHistory {
     target: string,
     change: () => Promise<number>,
   ): Promise<FollowedHistory> {
-    const columns = await storedColumns(sql, target);
-    await sql.unsafe(
-      `CREATE TABLE IF NOT EXISTS ${this.qualifiedName} (${[...columns.map(({ name, type }) => `${quote(name)} ${type}`), '"replaced_in" INTEGER NOT NULL'].join(', ')}); CREATE INDEX IF NOT EXISTS ${quote(`${this.name}_replaced`)} ON ${this.qualifiedName} ("replaced_in")`,
-    );
-    await this.#follow(
+    return this.createFrom(
       sql,
-      columns,
-      await storedColumns(sql, this.qualifiedName),
+      target,
+      await storedColumns(sql, target),
       change,
     );
+  }
+
+  // As create, given the columns the target stores. before is DDL of the
+  // commit that runs first, in the same statement as the history's own.
+  async createFrom(
+    sql: Queries,
+    target: string,
+    columns: readonly StoredColumn[],
+    change: () => Promise<number>,
+    before: readonly string[] = [],
+  ): Promise<FollowedHistory> {
+    const [, history] = await Promise.all([
+      sql.unsafe(
+        [
+          ...before,
+          `CREATE TABLE IF NOT EXISTS ${this.qualifiedName} (${[...columns.map(({ name, type }) => `${quote(name)} ${type}`), '"replaced_in" INTEGER NOT NULL'].join(', ')})`,
+          `CREATE INDEX IF NOT EXISTS ${quote(`${this.name}_replaced`)} ON ${this.qualifiedName} ("replaced_in")`,
+        ].join('; '),
+      ),
+      storedColumns(sql, this.qualifiedName),
+    ]);
+    await this.#follow(sql, columns, history, change);
     // The history now has each of the target's columns with its type, so a
     // follow in the same transaction would change nothing and expire
     // nothing: a keep after it copies.

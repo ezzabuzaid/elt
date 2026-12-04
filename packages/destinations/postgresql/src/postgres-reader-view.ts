@@ -72,23 +72,35 @@ export class TargetReaderView {
       );
   }
 
-  // Created only when absent and never replaced by a commit: replacing a view
-  // readers can see would lock them out. prepare refused any view not this
-  // load's own.
+  // What describe reads: whether the view exists, and its comments. The reads
+  // go out when this is called, so a caller sends them with its other
+  // statements.
+  reading(sql: Queries): Promise<ViewReading> {
+    return Promise.all([
+      sql.unsafe<{ exists: boolean }[]>(
+        'SELECT to_regclass($1) IS NOT NULL AS "exists"',
+        [this.qualifiedName],
+        fixedText,
+      ),
+      this.#comments.formatted(sql, 'VIEW', marts, this.#name),
+    ]).then(([[view], comments]) => ({
+      exists: view?.exists === true,
+      comments,
+    }));
+  }
+
+  // The text that describes the view as reading found it. The view is
+  // created only when absent and never replaced by a commit: replacing a
+  // view readers can see would lock them out. prepare refused any view not
+  // this load's own.
+  described({ exists, comments }: ViewReading): string {
+    if (exists) return comments;
+    const columns = this.#columns.map(quote).join(', ');
+    return `CREATE VIEW ${this.qualifiedName} AS SELECT ${columns} FROM ${this.#target} WHERE "committed_in" <= ${position} UNION ALL SELECT ${columns} FROM ${this.#history} AS "_elt_old" WHERE "_elt_old"."committed_in" <= ${position} AND "_elt_old"."replaced_in" > ${position};${comments}`;
+  }
+
   async describe(sql: Transaction): Promise<void> {
-    const view = this.qualifiedName;
-    const [existing] = await sql.unsafe(
-      'SELECT to_regclass($1) IS NOT NULL AS "exists"',
-      [view],
-      fixedText,
-    );
-    if (existing?.exists !== true) {
-      const columns = this.#columns.map(quote);
-      await sql.unsafe(
-        `CREATE VIEW ${view} AS SELECT ${columns.join(', ')} FROM ${this.#target} WHERE "committed_in" <= ${position} UNION ALL SELECT ${columns.join(', ')} FROM ${this.#history} AS "_elt_old" WHERE "_elt_old"."committed_in" <= ${position} AND "_elt_old"."replaced_in" > ${position}`,
-      );
-    }
-    await this.#comments.write(sql, 'VIEW', marts, this.#name);
+    await sql.unsafe(this.described(await this.reading(sql)));
   }
 
   async drop(sql: Transaction): Promise<void> {
@@ -100,4 +112,9 @@ type ExistingView = {
   readonly relkind: string;
   readonly columns: string[];
   readonly reads: boolean;
+};
+
+type ViewReading = {
+  readonly exists: boolean;
+  readonly comments: string;
 };

@@ -120,16 +120,24 @@ export async function closeLoad(
 // records the commit. A load that a later load of its owner closed has
 // ended, and a commit after its end would move a position that readers were
 // already given: the commit locks the row of its load, so a close that runs
-// at the same time waits for the commit or makes it fail.
-export async function commitNumber(
+// at the same time waits for the commit or makes it fail. alongside sends
+// the commit's own first statements in the same round trip, and gives what
+// they read; a statement it sends at once goes out before the numbering's,
+// so it may only read. It sends nothing once they answer, so a refusal of
+// either throws before the commit sends anything more.
+export async function commitNumber<T>(
   sql: Queries,
   { load, owner }: { load: string; owner: LoadOwner },
   committedAt: Date,
   retention: Temporal.Duration,
-): Promise<number> {
-  // The four statements go out together and run in order in the commit's
-  // transaction, which fails with the first of them that fails.
-  const [, [taken], , [open]] = await Promise.all([
+  alongside: () => Promise<T>,
+): Promise<[number, T]> {
+  // The numbering's statements go out together and run in order in the
+  // commit's transaction, which fails with the first of them that fails. The
+  // commit's row takes the number from the session's currval, so it needs
+  // no answer first, and it is written only for an open load, so a closed
+  // one gets the refusal below rather than the error of its foreign key.
+  const numbering = Promise.all([
     sql`SELECT pg_advisory_lock_shared(${sql.unsafe(gate)})`,
     sql<{ number: number }[]>`
       SELECT "number", pg_advisory_xact_lock(${sql.unsafe(numberLock)}, "number")
@@ -138,6 +146,15 @@ export async function commitNumber(
     sql`
       SELECT 1 FROM ${sql.unsafe(loads)}
       WHERE "id" = ${load} AND "closed_at" IS NULL FOR SHARE`,
+    sql`
+      INSERT INTO ${sql.unsafe(commits)} ("number", "load", "committed_at")
+      SELECT currval(${numbers}), "id", ${committedAt}::timestamptz FROM ${sql.unsafe(loads)}
+      WHERE "id" = ${load} AND "closed_at" IS NULL`,
+    retained(sql, committedAt, retention),
+  ]);
+  const [[, [taken], , [open], , [epoch]], read] = await Promise.all([
+    numbering,
+    alongside(),
   ]);
   if (taken === undefined) throw new Error('No commit number was taken');
   if (open === undefined)
@@ -146,14 +163,8 @@ export async function commitNumber(
         ? `A later load of connection ${owner.connector} closed this load, so it cannot commit; a connection runs one pass at a time`
         : `A later refresh of dataset ${owner.dataset} closed this one, so it cannot commit; a dataset refreshes one at a time`,
     );
-  const [, [epoch]] = await Promise.all([
-    sql`
-      INSERT INTO ${sql.unsafe(commits)} ("number", "load", "committed_at")
-      VALUES (${taken.number}, ${load}, ${committedAt})`,
-    retained(sql, committedAt, retention),
-  ]);
   await retain(sql, epoch);
-  return taken.number;
+  return [taken.number, read];
 }
 
 // The newest commit older than the retention window at at, and min_valid,
@@ -223,11 +234,12 @@ export async function commitOnce(
     INSERT INTO ${sql.unsafe(loads)} ("connector", "opened_at")
     VALUES (${connector}, ${at}) RETURNING "id"`;
   if (load === undefined) throw new Error('The load was not recorded');
-  const number = await commitNumber(
+  const [number] = await commitNumber(
     sql,
     { load: load.id, owner: { connector } },
     at,
     retention,
+    async () => undefined,
   );
   await closeLoad(sql, load.id, at);
   return number;

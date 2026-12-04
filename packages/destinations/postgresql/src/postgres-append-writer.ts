@@ -1,13 +1,13 @@
-import type { Transaction } from './postgres-load.ts';
 import { inWarehouse } from './postgres-schemas.ts';
 import { PostgresWriter } from './postgres-writer.ts';
 
 export class PostgresAppendWriter extends PostgresWriter {
-  protected override async initialize(transaction: Transaction): Promise<void> {
-    await transaction.unsafe(this.createTableSQL);
-    // A mode change releases the deduplication index. Dropping only one that
-    // exists avoids an exclusive lock that would block readers every run.
-    for (const index of await this.dedupIndexes(transaction))
-      await transaction.unsafe(`DROP INDEX ${inWarehouse(index)}`);
+  // A mode change releases the deduplication index. Dropping only one that
+  // exists avoids an exclusive lock that would block readers every run.
+  protected override initialize(
+    _replacing: boolean,
+    indexes: readonly string[],
+  ): readonly string[] {
+    return indexes.map((index) => `DROP INDEX ${inWarehouse(index)}`);
   }
 }
