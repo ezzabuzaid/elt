@@ -1011,9 +1011,12 @@ test(
 const appInfo = async (app: string) =>
   (await execFile('/usr/bin/lsappinfo', ['info', '-app', app])).stdout;
 
-const notesInFront = async () => {
-  const { stdout: front } = await execFile('/usr/bin/lsappinfo', ['front']);
-  return (await appInfo(front.trim())).includes('com.apple.Notes');
+// The app in front, as lsappinfo names it: an ASN, or none on a Mac where no
+// app is in front, such as a CI runner with no user at it.
+const frontApp = async () => {
+  const { stdout } = await execFile('/usr/bin/lsappinfo', ['front']);
+  const front = stdout.trim();
+  return front.startsWith('ASN:') ? front : undefined;
 };
 
 // The command lines of the child processes that this process starts while
@@ -1088,6 +1091,9 @@ test('a Notes watch launches a closed Notes hidden and behind the app in front, 
   // A running Notes keeps its store live, so the source says nothing earlier
   // than each check.
   const running = await notesRunning();
+  // Notes launches behind the app in front; with no app in front, there is
+  // nothing for it to stay behind.
+  const front = await frontApp();
   await using dir = await new TemporaryFiles().directory('elt-notes-current-');
   const store = await noteStoreFixture(dir.path);
   const source = new AppleNotesSource({ path: store });
@@ -1156,7 +1162,13 @@ test('a Notes watch launches a closed Notes hidden and behind the app in front, 
             assert.match(await appInfo('com.apple.Notes'), /\(hidden\)/),
           { signal: t.signal, interval: 100 },
         );
-        assert.equal(await notesInFront(), false);
+        const frontAfter = await frontApp();
+        if (front)
+          assert.ok(
+            !frontAfter ||
+              !(await appInfo(frontAfter)).includes('com.apple.Notes'),
+            `Notes came to the front: before ${front}, after ${frontAfter}`,
+          );
       }
       controller.abort();
       assert.deepEqual(await after, { done: true, value: undefined });
