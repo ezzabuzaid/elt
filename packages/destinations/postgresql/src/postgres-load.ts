@@ -86,12 +86,23 @@ export class PostgresLoad implements AsyncDisposable {
 
   // Makes the transaction it runs in a commit of this load, and gives its
   // number.
-  number(sql: Transaction): Promise<number> {
+  async number(sql: Transaction): Promise<number> {
+    const [number] = await this.numbered(sql, async () => undefined);
+    return number;
+  }
+
+  // As number, with the commit's own first statements, which alongside
+  // sends with the numbering's, and what they read.
+  numbered<T>(
+    sql: Transaction,
+    alongside: () => Promise<T>,
+  ): Promise<[number, T]> {
     return commitNumber(
       sql,
       { load: this.#id, owner: this.#owner },
       new Date(this.#clock.Date.now()),
       this.#retention,
+      alongside,
     );
   }
 

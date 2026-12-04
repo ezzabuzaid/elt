@@ -115,22 +115,19 @@ export abstract class PostgresWriter extends Writer {
     );
   }
 
-  // Creates the target, or adopts the stored one, at the first commit.
+  // The DDL that creates the target, or adopts the stored one, at the first
+  // commit, once the table exists, given the library's dedup indexes on it.
   // replacing: that commit replaces the target, so its rows are moot.
   protected abstract initialize(
-    transaction: Transaction,
     replacing: boolean,
-  ): Promise<void>;
+    indexes: readonly string[],
+  ): readonly string[];
 
   // Refuses, before anything is read, stored rows the load cannot keep.
   protected async inspect(_sql: Transaction): Promise<void> {}
 
   get qualifiedName(): string {
     return inWarehouse(this.table.raw);
-  }
-
-  protected get createTableSQL(): string {
-    return `CREATE TABLE IF NOT EXISTS ${this.#tableSQL(this.qualifiedName)}`;
   }
 
   // A table named name with the target's columns.
@@ -246,13 +243,12 @@ export abstract class PostgresWriter extends Writer {
   }
 
   // The existing library-owned dedup indexes on this table.
-  protected async dedupIndexes(transaction: Transaction): Promise<string[]> {
-    const rows = await transaction.unsafe(
+  #dedupIndexes(sql: Transaction) {
+    return sql.unsafe<{ indexname: string }[]>(
       String.raw`SELECT indexname FROM pg_indexes WHERE schemaname = $1 AND tablename = $2 AND indexname LIKE '\_elt\_dedup\_%'`,
       [warehouse, this.table.raw],
       fixedText,
     );
-    return rows.map((row) => String(row.indexname));
   }
 
   // The owner lives beside the table it guards. A dropped table releases it,
@@ -274,8 +270,9 @@ export abstract class PostgresWriter extends Writer {
   // Prepare refused an owner it found, but another writer that prepared at
   // the same time can have committed since: its owner refuses this commit,
   // which then leaves neither its rows nor its checkpoint.
-  // The three statements go out together and run in order in the commit's
-  // transaction, which fails with the first of them that fails.
+  // The three statements go out together, when this is called, and run in
+  // order in the commit's transaction, which fails with the first of them
+  // that fails; the refusal sends nothing after them.
   async #own(sql: Transaction, writer: string): Promise<void> {
     const [, , [row]] = await Promise.all([
       sql.unsafe(
@@ -298,32 +295,66 @@ export abstract class PostgresWriter extends Writer {
       throw new TargetOwnedError(this.table.name, String(row?.writer), writer);
   }
 
-  // The target as its first commit, numbered committedIn, makes it: its
-  // owner, the table, its history and its comments, and the reader view.
-  // Gives the history as it then follows the target.
-  async #create(
+  // The first commit's own first statements, which go out with its number:
+  // the owner it records and, when it creates the target, the reads of the
+  // target's description, whose text it gives.
+  async #claiming(
     sql: Transaction,
     writer: string,
+    creating: boolean,
+  ): Promise<string | null> {
+    const [, description] = await Promise.all([
+      this.#own(sql, writer),
+      creating ? this.#description(sql) : null,
+    ]);
+    return description;
+  }
+
+  // The target as its first commit, numbered committedIn, makes it: the
+  // table and its history. Gives the history as it then follows the target.
+  // The commit sends the target's description after.
+  async #create(
+    sql: Transaction,
     replacing: boolean,
     committedIn: number,
   ): Promise<FollowedHistory> {
-    await this.#own(sql, writer);
-    await this.initialize(sql, replacing);
-    return this.#describe(sql, async () => committedIn);
+    const [, indexes, columns] = await Promise.all([
+      sql.unsafe(
+        `CREATE TABLE IF NOT EXISTS ${this.#tableSQL(this.qualifiedName)}`,
+      ),
+      this.#dedupIndexes(sql),
+      storedColumns(sql, this.qualifiedName),
+    ]);
+    return this.#history.createFrom(
+      sql,
+      this.qualifiedName,
+      columns,
+      async () => committedIn,
+      this.initialize(
+        replacing,
+        indexes.map(({ indexname }) => indexname),
+      ),
+    );
   }
 
-  // The history in the target's shape, the comments of the table, and its
-  // reader view, which reads each column of the target from its history too.
-  // change gives the number of the commit that changes the target's shape.
-  // Gives the history as it then follows the target.
+  // The history in the target's shape, and the target's description. change
+  // gives the number of the commit that changes the target's shape.
   async #describe(
     sql: Transaction,
     change: () => Promise<number>,
-  ): Promise<FollowedHistory> {
-    const history = await this.#history.create(sql, this.qualifiedName, change);
-    await this.#comments.write(sql, 'TABLE', warehouse, this.table.raw);
-    await this.#view.describe(sql);
-    return history;
+  ): Promise<void> {
+    await this.#history.create(sql, this.qualifiedName, change);
+    await sql.unsafe(await this.#description(sql));
+  }
+
+  // The text that describes the target: the comments of the table, and its
+  // reader view, which reads each column of the target from its history too.
+  // Its reads go out when this is called.
+  #description(sql: Transaction): Promise<string> {
+    return Promise.all([
+      this.#comments.formatted(sql, 'TABLE', warehouse, this.table.raw),
+      this.#view.reading(sql),
+    ]).then(([table, view]) => `${table};${this.#view.described(view)}`);
   }
 
   // The field's values in each of the tables and in the history: while a
@@ -871,22 +902,13 @@ export abstract class PostgresWriter extends Writer {
     // declaration, with _warehouse, marts and the numbering. Later commits
     // find it claimed.
     const unclaimed: Claim = {
-      claim: async (sql, committedIn) => {
-        if (open()) {
-          await this.#own(sql, writer);
-          return null;
-        }
-        const history = await this.#create(
-          sql,
-          writer,
-          this.replaces,
-          committedIn,
-        );
-        return this.replaces ? history : null;
-      },
+      head: (sql) => this.#claiming(sql, writer, !open()),
+      create: async (sql, committedIn) =>
+        open() ? null : this.#create(sql, this.replaces, committedIn),
     };
     const claimed: Claim = {
-      claim: async () => null,
+      head: async () => null,
+      create: async () => null,
     };
     let claiming = unclaimed;
     return {
@@ -945,14 +967,20 @@ export abstract class PostgresWriter extends Writer {
       // with it, on the load's one connection.
       commit: async (checkpoint) => {
         await flush();
-        const merge = async (sql: Transaction, committedIn: number) => {
+        const merge = async (sql: Transaction) => {
+          const [committedIn, description] = await load.numbered(sql, () =>
+            claiming.head(sql),
+          );
           if (mode === 'reload') {
             await sql.unsafe(`DROP TABLE IF EXISTS ${this.#hidden}`);
             await sql.unsafe(`CREATE TABLE ${this.#tableSQL(this.#hidden)}`);
             await this.build(sql, this.#hidden);
           }
           if (open()) await this.#reload(sql, reloads);
-          const replaced = await claiming.claim(sql, committedIn);
+          // The history of a target that the commit replaces, as its claim
+          // made it follow the target.
+          const created = await claiming.create(sql, committedIn);
+          const replaced = this.replaces ? created : null;
           // The rows of a hidden target were never shown, so only the target
           // keeps the rows a commit replaces.
           const history = open() ? null : this.#history;
@@ -963,9 +991,11 @@ export abstract class PostgresWriter extends Writer {
             else await history.remove(sql, committedIn, into(), rows, values);
           }
           const written = { loadedAt: load.loadedAt, committedIn };
-          // The stage's TRUNCATE and the retention go out together, and with
+          // The target's description, once its history follows it, the
+          // stage's TRUNCATE and the retention go out together, and with
           // every statement of a commit that replaces the target.
           const ending = [
+            ...(description === null ? [] : [sql.unsafe(description)]),
             sql.unsafe(`TRUNCATE ${stage}`),
             this.#history.expire(sql),
           ];
@@ -1002,11 +1032,8 @@ export abstract class PostgresWriter extends Writer {
           } else await this.merge(sql, stage, written, into(), history);
           await Promise.all(ending);
         };
-        if (checkpoint === undefined) await load.commit(merge);
-        else
-          await checkpoint(async () =>
-            merge(load.sql, await load.number(load.sql)),
-          );
+        if (checkpoint === undefined) await load.transaction(merge);
+        else await checkpoint(async () => merge(load.sql));
         claiming = claimed;
         // Its first commit made the hidden target, so the reload continues.
         if (mode === 'reload') mode = 'continue';
@@ -1070,10 +1097,14 @@ export abstract class PostgresWriter extends Writer {
 // Whether a stage's commit claims its target: the first does, the later ones
 // find it claimed.
 type Claim = {
-  // Runs in the commit's transaction. When the commit replaces the target's
-  // rows with the stage's, it gives the target's history as the claim made
-  // it follow the target; null when the commit does not replace them.
-  readonly claim: (
+  // The commit's own first statements, which go out with its number (see
+  // PostgresLoad.numbered). Gives the text of the target's description when
+  // the claim creates the target, which the commit sends with its last
+  // statements.
+  readonly head: (sql: Transaction) => Promise<string | null>;
+  // Runs once the commit has its number. Gives the target's history as the
+  // claim made it follow the target, or null when it creates no target.
+  readonly create: (
     sql: Transaction,
     committedIn: number,
   ) => Promise<FollowedHistory | null>;

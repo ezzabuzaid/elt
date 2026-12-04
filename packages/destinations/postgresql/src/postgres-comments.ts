@@ -1,5 +1,4 @@
-import type { Transaction } from './postgres-load.ts';
-import { fixedText } from './postgres-session.ts';
+import { type Queries, fixedText } from './postgres-session.ts';
 
 // A target's descriptions as Postgres keeps them: one comment on the table or
 // its view, and one on each column.
@@ -13,22 +12,26 @@ export class TargetComments {
     Object.freeze(this);
   }
 
-  // COMMENT does not accept bind parameters. Let Postgres quote identifiers
-  // and literals, including NULL to clear annotations removed from the schema.
-  async write(
-    sql: Transaction,
+  // The COMMENT statements, as one text. COMMENT does not accept bind
+  // parameters, so Postgres quotes identifiers and literals, including NULL
+  // to clear annotations removed from the schema. The read goes out when
+  // this is called, so a caller sends it with its other statements and runs
+  // the text later.
+  formatted(
+    sql: Queries,
     kind: 'TABLE' | 'VIEW',
     schema: string,
     name: string,
-  ): Promise<void> {
-    const comments = await sql.unsafe<{ statement: string }[]>(
-      `SELECT format('COMMENT ON ${kind} %I.%I IS %L', $1::text, $2::text, $3::text) AS statement
+  ): Promise<string> {
+    return sql
+      .unsafe<{ statement: string }[]>(
+        `SELECT format('COMMENT ON ${kind} %I.%I IS %L', $1::text, $2::text, $3::text) AS statement
        UNION ALL
        SELECT format('COMMENT ON COLUMN %I.%I.%I IS %L', $1::text, $2::text, key, value)
-       FROM jsonb_each_text($4::jsonb)`,
-      [schema, name, this.#table, sql.json(this.#columns)],
-      fixedText,
-    );
-    await sql.unsafe(comments.map(({ statement }) => statement).join(';'));
+       FROM jsonb_each_text($4::text::jsonb)`,
+        [schema, name, this.#table, JSON.stringify(this.#columns)],
+        fixedText,
+      )
+      .then((rows) => rows.map(({ statement }) => statement).join(';'));
   }
 }
