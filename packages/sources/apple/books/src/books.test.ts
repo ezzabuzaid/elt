@@ -194,13 +194,18 @@ function xml(value: unknown): string {
     .join('')}</dict>`;
 }
 
-// A property list as Safari writes it: binary, converted by plutil.
+// A property list as macOS writes one: binary, and replaced in one step. It is
+// written and converted beside the target and renamed over it, so a watch
+// that checks between the write and plutil's rewrite sees no change of its
+// own (#7237).
 async function writePlist(path: string, value: unknown): Promise<void> {
+  const staged = `${path}.writing`;
   await writeFile(
-    path,
+    staged,
     `<?xml version="1.0" encoding="UTF-8"?><plist version="1.0">${xml(value)}</plist>`,
   );
-  await run('/usr/bin/plutil', ['-convert', 'binary1', path]);
+  await run('/usr/bin/plutil', ['-convert', 'binary1', staged]);
+  await rename(staged, path);
 }
 
 // Seconds since 2001-01-01, as Safari's databases store times.
