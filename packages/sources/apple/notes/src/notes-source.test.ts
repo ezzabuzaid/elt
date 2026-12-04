@@ -1178,10 +1178,12 @@ test('a Notes watch launches a closed Notes hidden and behind the app in front, 
       'com.apple.Notes',
     ]);
   const ours = opens.filter(({ ours }) => ours);
+  // Another watch of this file can launch Notes first, also before this test
+  // collects any process; this watch then finds Notes running and leaves it.
+  // A closed Notes is proven launched above: it runs hidden, behind the app
+  // in front, which no watch makes without an open.
   if (running) assert.deepEqual(ours, []);
-  // Another watch of this file can launch Notes first; this watch then finds
-  // Notes running and leaves it.
-  else assert.ok(opens.length > 0 && ours.length <= 1, JSON.stringify(opens));
+  else assert.ok(ours.length <= 1, JSON.stringify(opens));
 });
 
 test('a Notes pass over a large store holds one note at a time, so it loads in a small heap', async () => {
