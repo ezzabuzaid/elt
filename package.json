@@ -30,7 +30,7 @@
     "@types/pg": "8.23.1",
     "@typescript/native": "npm:typescript@7.0.2",
     "@zukhruf/eslint": "^0.8.346",
-    "@zukhruf/git-hooks": "^0.8.341",
+    "@zukhruf/git-hooks": "^0.8.346",
     "@zukhruf/nx": "^0.8.346",
     "@zukhruf/testing": "^0.8.346",
     "eslint": "10.15.0",
