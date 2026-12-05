@@ -13,9 +13,9 @@
     "@eltjs/codec-apple-reference-date": "0.0.1",
     "@eltjs/codec-plist": "0.0.1",
     "@eltjs/sdk-macos-app-database": "0.0.1",
-    "@zukhruf/async": "^0.8.351",
-    "@zukhruf/sqlite-data-version": "^0.8.351",
-    "@zukhruf/sqlite-snapshot": "^0.8.351",
-    "@zukhruf/tcc": "^0.8.351"
+    "@zukhruf/async": "^0.8.353",
+    "@zukhruf/sqlite-data-version": "^0.8.353",
+    "@zukhruf/sqlite-snapshot": "^0.8.353",
+    "@zukhruf/tcc": "^0.8.353"
   }
 }

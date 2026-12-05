@@ -42,8 +42,8 @@
   },
   "devDependencies": {
     "@eltjs/elt-sqlite": "^0.12.0",
-    "@zukhruf/fs": "^0.8.351",
-    "@zukhruf/sqlite-open": "^0.8.351",
+    "@zukhruf/fs": "^0.8.353",
+    "@zukhruf/sqlite-open": "^0.8.353",
     "gpt-tokenizer": "^4.1.2"
   }
 }
