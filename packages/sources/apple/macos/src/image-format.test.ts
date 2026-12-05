@@ -50,7 +50,8 @@ const textRecognition = {
 // store of the test's own. The pool runs on the real clock; the workers time
 // their warm-up and their reads on `clock`.
 // Vision lets about 16 processes of the whole Mac recognize text at once, and
-// one more fails its warm-up with CRImageReaderError 1 (#2896). The tests of
+// one more fails its warm-up with CRImageReaderError 1 or, when several start
+// together, CRImageReaderErrorDomain -8 (#2896, #7262). The tests of
 // this file run at the same time, so at most three of their pools hold
 // workers at once, which leaves room for Vision's other users.
 const pools = new SemaphoreSlim(3);
