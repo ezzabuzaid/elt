@@ -30,11 +30,22 @@ func recognize(_ handler: VNImageRequestHandler) throws -> String? {
 }
 
 // Vision lets about 16 processes of the Mac recognize text at once and fails
-// the next one with CRImageReaderError 1. The slot frees when another process
-// ends, so the host waits and tries again instead of failing the file (#7230).
+// the next one with TextRecognition.CRImageReaderError 1, or, when several
+// start together, with com.apple.Vision 11 over CRImageReaderErrorDomain -8
+// "Encounted error while setting up a network". The slot frees when another
+// process ends, so the host waits and tries again instead of failing the file
+// (#7230, #7262). The refusal sits at a different depth of the
+// NSUnderlyingError chain for each kind, so the whole chain is read.
 func isVisionFull(_ error: Error) -> Bool {
-    guard let cause = (error as NSError).userInfo[NSUnderlyingErrorKey] as? NSError else { return false }
-    return cause.domain == "TextRecognition.CRImageReaderError" && cause.code == 1
+    var cause = (error as NSError).userInfo[NSUnderlyingErrorKey] as? NSError
+    for _ in 0..<8 {
+        guard let current = cause else { return false }
+        switch (current.domain, current.code) {
+        case ("TextRecognition.CRImageReaderError", 1), ("CRImageReaderErrorDomain", -8): return true
+        default: cause = current.userInfo[NSUnderlyingErrorKey] as? NSError
+        }
+    }
+    return false
 }
 
 // A parent that dies, even by SIGKILL, closes the read end of stdout, and macOS
