@@ -29,6 +29,14 @@ func recognize(_ handler: VNImageRequestHandler) throws -> String? {
     return lines.isEmpty ? nil : lines.joined(separator: "\n")
 }
 
+// Vision lets about 16 processes of the Mac recognize text at once and fails
+// the next one with CRImageReaderError 1. The slot frees when another process
+// ends, so the host waits and tries again instead of failing the file (#7230).
+func isVisionFull(_ error: Error) -> Bool {
+    guard let cause = (error as NSError).userInfo[NSUnderlyingErrorKey] as? NSError else { return false }
+    return cause.domain == "TextRecognition.CRImageReaderError" && cause.code == 1
+}
+
 // A parent that dies, even by SIGKILL, closes the read end of stdout, and macOS
 // has no parent-death signal. The watch has its own thread, because the main
 // thread can be in a warm-up that hangs (#3067). Stdin stays with the main
@@ -43,7 +51,8 @@ Thread.detachNewThread {
 
 // Exercise distinct recognition scripts before accepting files. English alone
 // leaves first-use model work for the first multilingual attachments. A failed
-// warm-up goes to stderr and exits 1, so the host reads why the worker ended.
+// warm-up goes to stderr and exits 1, so the host reads why the worker ended,
+// or 75 (EX_TEMPFAIL of sysexits.h) when Vision is full.
 do {
     for text in ["Context Compiler", "صباح الخير", "नमस्ते दुनिया", "안녕하세요", "Доброе утро", "สวัสดีครับ", "你好世界", "こんにちは世界"] {
         try autoreleasepool {
@@ -76,7 +85,7 @@ do {
     }
 } catch {
     FileHandle.standardError.write(Data("\(error)\n".utf8))
-    exit(1)
+    exit(isVisionFull(error) ? EX_TEMPFAIL : 1)
 }
 emit(["ready": true])
 
@@ -100,7 +109,7 @@ while let line = readLine() {
             let text = try recognize(VNImageRequestHandler(url: url))
             emit(["text": text as Any? ?? NSNull()])
         } catch {
-            emit(["error": error.localizedDescription])
+            emit([isVisionFull(error) ? "unavailable" : "error": error.localizedDescription])
         }
     }
 }

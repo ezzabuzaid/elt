@@ -1,9 +1,9 @@
 import { type Clock, Future } from '@zukhruf/async';
-import type { Worker } from '@zukhruf/pool';
+import { type Worker, WorkerUnavailableError } from '@zukhruf/pool';
 import {
   Command,
   Coprocess,
-  type ProcessEndedError,
+  ProcessEndedError,
   StartError,
 } from '@zukhruf/process';
 import { z } from 'zod';
@@ -13,7 +13,11 @@ import type { VisionRead, VisionText } from './vision-kind.ts';
 const response = z.union([
   z.object({ text: z.string().nullable() }),
   z.object({ error: z.string() }),
+  z.object({ unavailable: z.string() }),
 ]);
+
+// The helper's exit code when Vision is full: EX_TEMPFAIL of sysexits.h.
+const visionFull = 75;
 
 // One native Vision process, which keeps its models loaded and answers each
 // request with one line. Vision compiles its models once per helper binary and
@@ -46,12 +50,21 @@ export class VisionWorker implements Worker<VisionRead, VisionText> {
   // compile took up to about 195 s, and Vision on macOS 27 can hang in its ANE
   // compile (semaphore_wait in VNCRImageReaderDetector, #3067), so a warm-up
   // that runs 10 minutes is killed: the read that waits for it fails, and the
-  // next read starts a new worker.
+  // next read starts a new worker. A helper that found Vision full cannot
+  // serve now, so the pool waits and tries again on a new worker (pool ADR
+  // 0029).
   async ready(): Promise<void> {
     const deadline = this.#clock.setTimeout(() => this.kill(), 600_000);
     try {
       const helper = await this.#helper.wait();
       z.object({ ready: z.literal(true) }).parse(await helper.receive());
+    } catch (error) {
+      if (
+        error instanceof ProcessEndedError &&
+        error.end.exitCode === visionFull
+      )
+        throw new WorkerUnavailableError(error.message, { cause: error });
+      throw error;
     } finally {
       this.#clock.clearTimeout(deadline);
     }
@@ -65,6 +78,8 @@ export class VisionWorker implements Worker<VisionRead, VisionText> {
       const helper = await this.#helper.wait();
       const result = response.parse(await helper.request({ path }));
       if ('error' in result) throw new Error(result.error);
+      if ('unavailable' in result)
+        throw new WorkerUnavailableError(result.unavailable);
       return { text: result.text };
     } finally {
       this.#clock.clearTimeout(deadline);
