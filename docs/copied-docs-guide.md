@@ -1,6 +1,6 @@
 # The docs guide copied from zukhruf
 
-The `/coding:update-docs` skill reads the guide that `.claude/update-docs.json` names. Its writers follow the guide, and its judge checks each draft against it. zukhruf (`~/Desktop/experiments/mutex`) has the guide that the elt docs follow, as AGENTS.md says. elt keeps its own copy so that the repository is complete without a zukhruf checkout beside it (Ezz, 2026-11-25).
+The `/coding:update-docs` skill reads the guide that `.claude/update-docs.json` names. Its writers follow the guide, and its judge checks each draft against it. zukhruf (`~/Desktop/experiments/zukhruf`) has the guide that the elt docs follow, as AGENTS.md says. elt keeps its own copy so that the repository is complete without a zukhruf checkout beside it (Ezz, 2026-11-25).
 
 Mirror every fix in both copies and name both files in the commit. elt is the second place, so the guide stays copied until a third repository needs it (Rule of Three).
 
