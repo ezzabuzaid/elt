@@ -144,7 +144,6 @@ function listingsImport(
     | Pick<typeof globalThis, 'setTimeout' | 'clearTimeout'>
     | HandClock = globalThis,
   dimensions: () => number = () => 26,
-  batch?: number,
 ) {
   // Listings, loaded into raw_listings and read through listings; they can
   // change between runs.
@@ -187,7 +186,6 @@ function listingsImport(
             clock,
             key: 'id',
             fields: ['title', 'description'],
-            batch,
           }),
         }),
       ],
@@ -545,55 +543,6 @@ test(
     assert.equal(rows[64]?.status, 'computed');
     assert.equal(clock.timers.size, 0);
   },
-);
-
-test('a batch of 2 sends the model calls of at most 2 texts, and every listing gets its vector', async () => {
-  await using scratch = await new TemporaryFiles().directory('embedding-');
-  const model = new LetterModel('letters-1');
-  const listings = listingsImport(
-    scratch.path,
-    () => model,
-    globalThis,
-    () => 26,
-    2,
-  );
-  const titles = ['red car', 'blue van', 'old bus', 'new cab', 'big rig'];
-  listings.host.rows = titles.map((title, index) => ({
-    id: String(index + 1),
-    title,
-    description: null,
-  }));
-
-  await listings.run();
-
-  assert.deepEqual(
-    model.calls.map((values) => values.length),
-    [2, 2, 1],
-  );
-  assert.deepEqual(
-    listings.vectors().map(({ status, vector }) => ({ status, vector })),
-    titles.map((title) => ({
-      status: 'computed',
-      vector: unit(letters(title)),
-    })),
-  );
-});
-
-void test.each([0, -1, 1.5], (batch) =>
-  test(`a batch of ${batch} is refused when the rule is made, naming the option and the value`, () => {
-    assert.throws(
-      () =>
-        new Embedding({
-          model: new LetterModel('letters-1'),
-          dimensions: 26,
-          clock: globalThis,
-          key: 'id',
-          fields: ['title'],
-          batch,
-        }),
-      new RangeError(`batch is an integer of 1 or more, not ${batch}.`),
-    );
-  }),
 );
 
 test(
