@@ -43,7 +43,7 @@
     "@zukhruf/schema-drift": "^0.8.390",
     "@zukhruf/vectors": "^0.8.390",
     "pgvector": "^0.3.1",
-    "postgres": "^3.4.9"
+    "postgres": "^4.2.0"
   },
   "devDependencies": {
     "@zukhruf/fs": "^0.8.390",

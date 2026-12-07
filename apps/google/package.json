@@ -8,6 +8,6 @@
     "@eltjs/google-auth": "0.0.1",
     "@eltjs/source-google-health": "0.0.1",
     "@eltjs/source-google-search-console": "0.0.1",
-    "postgres": "^3.4.9"
+    "postgres": "^4.2.0"
   }
 }

@@ -7,7 +7,7 @@ import type postgres from 'postgres';
 // its own. A query runs on sql, and a transaction runs the work in
 // sql.begin, with a session of its connection. postgres.js rethrows at the
 // end of sql.begin the error of each query of the transaction, a caught one
-// too (uncaughtError of postgres/src/index.js 3.4.9), which the session
+// too (uncaught in scope of postgres/src/index.js 4.2.0), which the session
 // contract allows: a work never goes on after a failed query, and apply asks
 // the catalog whether its ledger exists (@zukhruf/schema-drift 0.8.324,
 // #7010). It moved here at the third place, from apps/proactive (#6429,
@@ -71,29 +71,15 @@ async function queried(
   parameters: readonly unknown[],
   signal: AbortSignal | undefined,
 ): Promise<readonly Record<string, unknown>[]> {
-  const pending = sql.unsafe(
-    text,
-    parameters.map((value) => parameter(sql, value)),
-  );
-  const cancel = () => pending.cancel();
-  signal?.addEventListener('abort', cancel, { once: true });
-  try {
-    return await pending;
-  } finally {
-    signal?.removeEventListener('abort', cancel);
-  }
+  return await sql.unsafe(text, parameters.map(parameter)).signal(signal);
 }
 
 // The checkpoint store sends text, numbers, bigints, booleans, null, bytes
 // (the SHA-256 that keys each row, a bytea) and arrays of text, numbers or
-// bytes, for its ANY and unnest; the declaration sends text and numbers. The
-// types of postgres.js leave bigint out, so a bigint goes as a typed int8
-// (oid 20), the type postgres.js gives one at run time.
-function parameter(
-  sql: postgres.Sql | postgres.TransactionSql,
-  value: unknown,
-): postgres.ParameterOrJSON<never> {
-  if (typeof value === 'bigint') return sql.typed(value, 20);
+// bytes, which its ANY and unnest cast; the declaration sends text and
+// numbers. postgres.js leaves the type of each parameter to the server and
+// writes the value for the type the server asks for.
+function parameter(value: unknown): postgres.ParameterOrJSON<never> {
   if (Array.isArray(value)) {
     const items: (string | number | Uint8Array)[] = [];
     for (const item of value)
@@ -104,12 +90,13 @@ function parameter(
       )
         items.push(item);
       else throw new TypeError(`A session was sent an array of ${typeof item}`);
-    return sql.array(items);
+    return items;
   }
   if (
     value === null ||
     typeof value === 'string' ||
     typeof value === 'number' ||
+    typeof value === 'bigint' ||
     typeof value === 'boolean' ||
     value instanceof Uint8Array
   )

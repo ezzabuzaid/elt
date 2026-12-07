@@ -199,12 +199,8 @@ function documentsImport(
 }
 
 const read = async (url: string, query: string) => {
-  const sql = postgres(url, { max: 1, onnotice: () => {} });
-  try {
-    return [...(await sql.unsafe(query))].map((row) => ({ ...row }));
-  } finally {
-    await sql.end();
-  }
+  await using sql = postgres(url, { max: 1, onnotice: () => {} });
+  return [...(await sql.unsafe(query))].map((row) => ({ ...row }));
 };
 
 const joined =

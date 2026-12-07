@@ -5077,17 +5077,15 @@ test('a stream whose shape changes is evolved in place under its reader view, ke
   // A reader that holds the view outlasts the change's wait; the next run
   // evolves the table, dropping the fields the stream removed, and keeps
   // every row.
-  const reader = postgres(database.connectionString, {
-    max: 1,
-    onnotice: () => {},
-  });
-  try {
+  {
+    await using reader = postgres(database.connectionString, {
+      max: 1,
+      onnotice: () => {},
+    });
     await reader.begin(async (sql) => {
       await sql`SELECT * FROM marts.items`;
       await assert.rejects(run({ id, name }, []), /lock timeout/);
     });
-  } finally {
-    await reader.end();
   }
   assert.ok((await shape()).includes('size text Size.'));
   await run({ id, name }, []);

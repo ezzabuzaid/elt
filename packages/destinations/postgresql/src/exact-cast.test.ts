@@ -139,63 +139,51 @@ const stored = async (sql: postgres.Sql) =>
 test('a number field that becomes an integer fails its copy, naming the column, while a stored value has a fraction, and the row and checkpoint stay as they were', async () => {
   await using database = await databases.database();
   const url = database.connectionString;
-  const sql = postgres(url, { max: 1, onnotice: () => {} });
-  try {
-    const states: unknown[] = [];
-    await run(url, 'number', [{ id: 'a', amount: 1.5 }], 1, states);
+  await using sql = postgres(url, { max: 1, onnotice: () => {} });
+  const states: unknown[] = [];
+  await run(url, 'number', [{ id: 'a', amount: 1.5 }], 1, states);
 
-    await assert.rejects(run(url, 'integer', [], 2, states), (error) => {
-      assert.ok(error instanceof PipelineError);
-      assert.match(String(error.errors[0]), /"amount"/);
-      assert.match(String(error.errors[0]), /bigint/i);
-      return true;
-    });
+  await assert.rejects(run(url, 'integer', [], 2, states), (error) => {
+    assert.ok(error instanceof PipelineError);
+    assert.match(String(error.errors[0]), /"amount"/);
+    assert.match(String(error.errors[0]), /bigint/i);
+    return true;
+  });
 
-    assert.deepEqual(await stored(sql), [
-      { id: 'a', amount: '1.5', type: 'double precision' },
-    ]);
-    await run(url, 'number', [], 3, states);
-    assert.deepEqual(states, [null, { run: 1 }]);
-  } finally {
-    await sql.end();
-  }
+  assert.deepEqual(await stored(sql), [
+    { id: 'a', amount: '1.5', type: 'double precision' },
+  ]);
+  await run(url, 'number', [], 3, states);
+  assert.deepEqual(states, [null, { run: 1 }]);
 });
 
 test('a number field that becomes an integer evolves in place, keeping its checkpoint, when each stored value is whole', async () => {
   await using database = await databases.database();
   const url = database.connectionString;
-  const sql = postgres(url, { max: 1, onnotice: () => {} });
-  try {
-    const states: unknown[] = [];
-    await run(url, 'number', [{ id: 'a', amount: 2 }], 1, states);
+  await using sql = postgres(url, { max: 1, onnotice: () => {} });
+  const states: unknown[] = [];
+  await run(url, 'number', [{ id: 'a', amount: 2 }], 1, states);
 
-    await run(url, 'integer', [], 2, states);
+  await run(url, 'integer', [], 2, states);
 
-    assert.deepEqual(await stored(sql), [
-      { id: 'a', amount: '2', type: 'bigint' },
-    ]);
-    assert.deepEqual(states, [null, { run: 1 }]);
-  } finally {
-    await sql.end();
-  }
+  assert.deepEqual(await stored(sql), [
+    { id: 'a', amount: '2', type: 'bigint' },
+  ]);
+  assert.deepEqual(states, [null, { run: 1 }]);
 });
 
 test('an integer field that becomes a number widens in place, keeping each value and the checkpoint', async () => {
   await using database = await databases.database();
   const url = database.connectionString;
-  const sql = postgres(url, { max: 1, onnotice: () => {} });
-  try {
-    const states: unknown[] = [];
-    await run(url, 'integer', [{ id: 'a', amount: 7 }], 1, states);
+  await using sql = postgres(url, { max: 1, onnotice: () => {} });
+  const states: unknown[] = [];
+  await run(url, 'integer', [{ id: 'a', amount: 7 }], 1, states);
 
-    await run(url, 'number', [{ id: 'b', amount: 0.25 }], 2, states);
+  await run(url, 'number', [{ id: 'b', amount: 0.25 }], 2, states);
 
-    assert.deepEqual(await stored(sql), [
-      { id: 'a', amount: '7', type: 'double precision' },
-      { id: 'b', amount: '0.25', type: 'double precision' },
-    ]);
-    assert.deepEqual(states, [null, { run: 1 }]);
-  } finally {
-    await sql.end();
-  }
+  assert.deepEqual(await stored(sql), [
+    { id: 'a', amount: '7', type: 'double precision' },
+    { id: 'b', amount: '0.25', type: 'double precision' },
+  ]);
+  assert.deepEqual(states, [null, { run: 1 }]);
 });

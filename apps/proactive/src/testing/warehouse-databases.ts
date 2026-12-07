@@ -13,13 +13,12 @@ export function warehouseDatabases(server: Postgres): PostgresTemplate {
   return server.template({
     key: [...warehouse.statements, ...cursors.statements].join(';\n'),
     build: async ({ connectionString }) => {
-      const sql = postgres(connectionString, { max: 1, onnotice: () => {} });
-      try {
-        await warehouse.apply(postgresSession(sql), { rows: 'replace' });
-        await cursors.apply(postgresSession(sql), { rows: 'keep' });
-      } finally {
-        await sql.end();
-      }
+      await using sql = postgres(connectionString, {
+        max: 1,
+        onnotice: () => {},
+      });
+      await warehouse.apply(postgresSession(sql), { rows: 'replace' });
+      await cursors.apply(postgresSession(sql), { rows: 'keep' });
     },
   });
 }

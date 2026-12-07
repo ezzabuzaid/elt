@@ -54,12 +54,11 @@ const sqlServer = new SqlServer({
 const postgresServer = new Postgres({ environment: process.env }).template({
   key: declaration.statements.join(';\n'),
   build: async ({ connectionString }) => {
-    const sql = postgres(connectionString, { max: 1, onnotice: () => {} });
-    try {
-      await declaration.apply(postgresSession(sql), { rows: 'replace' });
-    } finally {
-      await sql.end();
-    }
+    await using sql = postgres(connectionString, {
+      max: 1,
+      onnotice: () => {},
+    });
+    await declaration.apply(postgresSession(sql), { rows: 'replace' });
   },
 });
 

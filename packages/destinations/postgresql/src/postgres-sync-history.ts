@@ -144,16 +144,12 @@ export class PostgresSyncHistory extends SyncHistory<PostgresTable> {
   }
 
   async #connect<T>(work: (sql: postgres.Sql) => Promise<T>): Promise<T> {
-    const sql = postgres(this.#url, {
+    await using sql = postgres(this.#url, {
       max: 1,
       onnotice: () => {},
       connection: { application_name: 'elt-sync-history' },
     });
-    try {
-      return await work(sql);
-    } finally {
-      await sql.end();
-    }
+    return await work(sql);
   }
 }
 

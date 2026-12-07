@@ -23,6 +23,6 @@
     "@zukhruf/parameterized-test": "^0.8.390",
     "@zukhruf/testing": "^0.8.390",
     "msw": "^3.0.3",
-    "postgres": "^3.4.9"
+    "postgres": "^4.2.0"
   }
 }
