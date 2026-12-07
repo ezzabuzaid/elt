@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import { TemporaryFiles } from '@zukhruf/fs';
 import { test } from '@zukhruf/parameterized-test';
 import { SchemaDriftError } from '@zukhruf/schema-drift';
-import { open } from '@zukhruf/sqlite-open';
+import { PersistentWriteAheadLog, open } from '@zukhruf/sqlite-open';
 
 import {
   Catalog,
@@ -335,6 +335,103 @@ test('a file where the host applied only the catalog takes a published view, lis
       { name: 'answers' },
       { name: 'catalog' },
       { name: 'sqlite_autoindex__elt_descriptions_1' },
+    ],
+  );
+});
+
+const answers = {
+  name: 'answers',
+  description: 'The answer.',
+  columns: { answer: 'The number.' },
+  query: 'SELECT 42 AS answer',
+};
+
+// The schema and the descriptions of a file, to compare before and after.
+function storedFile(path: string) {
+  return {
+    schema: storedRows(
+      path,
+      'SELECT name, sql FROM sqlite_schema ORDER BY name',
+    ),
+    descriptions: storedRows(
+      path,
+      'SELECT * FROM _elt_descriptions ORDER BY relation, "column"',
+    ),
+  };
+}
+
+test('a publication that changes nothing succeeds while another connection holds the write lock of the file, and leaves it as it was', async () => {
+  await using scratch = await new TemporaryFiles().directory('elt-warehouse-');
+  const path = join(scratch.path, 'settings.sqlite');
+  {
+    using database = openDestination(path);
+    catalog.apply(database, { rows: 'keep' });
+    publishSQLiteViews(database, { views: [answers] });
+  }
+  const before = storedFile(path);
+
+  {
+    using holder = openDestination(path);
+    holder.exec('BEGIN EXCLUSIVE');
+    // No wait for the lock: a publication that asks for it fails at once.
+    using database = open(path, {
+      journal: new PersistentWriteAheadLog(),
+      timeout: 0,
+    });
+    publishSQLiteViews(database, { views: [answers] });
+  }
+
+  assert.deepEqual(storedFile(path), before);
+});
+
+test('an install of the catalog that changes nothing succeeds while another connection holds the write lock of the file, and leaves it as it was', async () => {
+  await using scratch = await new TemporaryFiles().directory('elt-warehouse-');
+  const path = join(scratch.path, 'settings.sqlite');
+  {
+    using database = openDestination(path);
+    catalog.apply(database, { rows: 'keep' });
+  }
+  installSQLiteCatalog({ path });
+  const before = storedFile(path);
+
+  {
+    using holder = openDestination(path);
+    holder.exec('BEGIN EXCLUSIVE');
+    installSQLiteCatalog({ path });
+  }
+
+  assert.deepEqual(storedFile(path), before);
+});
+
+test('a publication that changes only the descriptions of a view writes them to the catalog', async () => {
+  await using scratch = await new TemporaryFiles().directory('elt-warehouse-');
+  const path = join(scratch.path, 'settings.sqlite');
+  using database = openDestination(path);
+  catalog.apply(database, { rows: 'keep' });
+  publishSQLiteViews(database, { views: [answers] });
+
+  publishSQLiteViews(database, {
+    views: [
+      {
+        ...answers,
+        description: 'The answer to everything.',
+        columns: { answer: 'Forty-two.' },
+      },
+    ],
+  });
+
+  assert.deepEqual(
+    storedRows(
+      path,
+      `SELECT kind, name, description FROM catalog WHERE name IN ('answers', 'answers.answer')`,
+    ),
+    [
+      {
+        kind: 'view',
+        name: 'answers',
+        description: 'The answer to everything.',
+      },
+      { kind: 'column', name: 'answers.answer', description: 'Forty-two.' },
     ],
   );
 });

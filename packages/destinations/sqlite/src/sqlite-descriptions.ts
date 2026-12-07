@@ -9,23 +9,29 @@ export type ColumnDescription = {
   readonly dataType?: string;
 };
 
-// Replaces what a relation says about itself and its columns; a column
-// without a description says nothing, as a Postgres comment set to NULL. A
-// column without a stated type keeps the type SQLite declares for it, read
-// here because the catalog view cannot: shells keep a schema untrusted, which
-// refuses pragma functions inside views.
+// Replaces what a relation says about itself and its columns when it differs
+// from what the file holds; a column without a description says nothing, as a
+// Postgres comment set to NULL. A column without a stated type keeps the type
+// SQLite declares for it, read here because the catalog view cannot: shells
+// keep a schema untrusted, which refuses pragma functions inside views. It
+// reads before each write, since a write statement takes the write lock of
+// the file even when it changes no row: a description that changes nothing
+// runs only reads, so it goes on while another connection writes the file.
 export function describe(
   database: DatabaseSync,
   relation: string,
   description: string,
   columns: Readonly<Record<string, ColumnDescription>>,
 ): void {
-  database.exec(
-    `DELETE FROM ${descriptions} WHERE "relation" NOT IN (SELECT "name" FROM sqlite_schema)`,
-  );
-  database
-    .prepare(`DELETE FROM ${descriptions} WHERE "relation" = ?`)
-    .run(relation);
+  const orphaned = database
+    .prepare(
+      `SELECT 1 FROM ${descriptions} WHERE "relation" NOT IN (SELECT "name" FROM sqlite_schema) LIMIT 1`,
+    )
+    .get();
+  if (orphaned !== undefined)
+    database.exec(
+      `DELETE FROM ${descriptions} WHERE "relation" NOT IN (SELECT "name" FROM sqlite_schema)`,
+    );
   const declared = new Map(
     database
       .prepare('SELECT "name", "type" FROM pragma_table_info(?)')
@@ -35,18 +41,46 @@ export function describe(
         String(type).toLowerCase() || null,
       ]),
   );
-  const insert = database.prepare(
-    `INSERT INTO ${descriptions} ("relation", "column", "data_type", "description") VALUES (?, ?, ?, ?)`,
-  );
-  insert.run(relation, '', null, description);
+  const rows: (readonly [
+    column: string,
+    dataType: string | null,
+    description: string,
+  ])[] = [['', null, description]];
   for (const [column, { description, dataType }] of Object.entries(columns))
     if (description !== null)
-      insert.run(
-        relation,
+      rows.push([
         column,
         dataType ?? declared.get(identifiers.key(column)) ?? null,
         description,
+      ]);
+  const stored = new Map(
+    database
+      .prepare(
+        `SELECT "relation", "column", "data_type", "description" FROM ${descriptions} WHERE "relation" = ?`,
+      )
+      .all(relation)
+      .map((row) => [String(row.column), row]),
+  );
+  if (
+    stored.size === rows.length &&
+    rows.every(([column, dataType, description]) => {
+      const row = stored.get(column);
+      return (
+        row?.relation === relation &&
+        row.data_type === dataType &&
+        row.description === description
       );
+    })
+  )
+    return;
+  database
+    .prepare(`DELETE FROM ${descriptions} WHERE "relation" = ?`)
+    .run(relation);
+  const insert = database.prepare(
+    `INSERT INTO ${descriptions} ("relation", "column", "data_type", "description") VALUES (?, ?, ?, ?)`,
+  );
+  for (const [column, dataType, description] of rows)
+    insert.run(relation, column, dataType, description);
 }
 
 // Describes each view and each of its columns, as the catalog shows them.
