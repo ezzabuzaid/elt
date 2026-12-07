@@ -38,19 +38,19 @@
   },
   "dependencies": {
     "@eltjs/elt": "^0.12.0",
-    "@zukhruf/async": "^0.8.392",
-    "@zukhruf/checkpoint": "^0.8.392",
-    "@zukhruf/schema-drift": "^0.8.392",
-    "@zukhruf/vectors": "^0.8.392",
+    "@zukhruf/async": "^0.8.393",
+    "@zukhruf/checkpoint": "^0.8.393",
+    "@zukhruf/schema-drift": "^0.8.393",
+    "@zukhruf/vectors": "^0.8.393",
     "pgvector": "^0.3.1",
     "postgres": "^4.2.0"
   },
   "devDependencies": {
-    "@zukhruf/fs": "^0.8.392",
-    "@zukhruf/net": "^0.8.392",
-    "@zukhruf/parameterized-test": "^0.8.392",
-    "@zukhruf/process": "^0.8.392",
-    "@zukhruf/snapshot-differential": "^0.8.392",
-    "@zukhruf/testing": "^0.8.392"
+    "@zukhruf/fs": "^0.8.393",
+    "@zukhruf/net": "^0.8.393",
+    "@zukhruf/parameterized-test": "^0.8.393",
+    "@zukhruf/process": "^0.8.393",
+    "@zukhruf/snapshot-differential": "^0.8.393",
+    "@zukhruf/testing": "^0.8.393"
   }
 }
