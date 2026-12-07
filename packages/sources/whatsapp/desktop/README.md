@@ -1,6 +1,6 @@
 # @eltjs/source-whatsapp-desktop
 
-An ELT source for the data that WhatsApp for Mac keeps on this Mac. It reads the app's own stores with the `@eltjs/sdk-whatsapp-desktop` SDK. It uses no WhatsApp server, no session and no network. A Context Compiler import loads every stream into its `data.sqlite`, and readers query it through the `<snake_stream>` views. `apps/proactive` loads chats, messages, reactions, users, contacts and push names into the warehouse as `marts.whatsapp_<stream>`.
+An ELT source for the data that WhatsApp for Mac keeps on this Mac. It reads the app's own stores with the `@eltjs/sdk-whatsapp-desktop` SDK. It uses no WhatsApp server, no session and no network. A Context Compiler import loads every stream into the Context Compiler warehouse, one Postgres database, and readers query it through the `marts.whatsapp_<snake_stream>` views. `apps/proactive` loads chats, messages, reactions, users, contacts and push names into the warehouse as `marts.whatsapp_<stream>`.
 
 The words in this README have one meaning each. See the glossary in [CONTEXT.md](./CONTEXT.md).
 

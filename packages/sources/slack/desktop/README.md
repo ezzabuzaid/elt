@@ -1,6 +1,6 @@
 # @eltjs/source-slack-desktop
 
-An ELT source for the data that the Slack desktop app keeps on this Mac. It reads the app's own store with the `@eltjs/sdk-slack-desktop` SDK. It uses no Slack API, no token and no network. A Context Compiler import loads every stream into its `data.sqlite`, and readers query it through the `<snake_stream>` views.
+An ELT source for the data that the Slack desktop app keeps on this Mac. It reads the app's own store with the `@eltjs/sdk-slack-desktop` SDK. It uses no Slack API, no token and no network. A Context Compiler import loads every stream into the Context Compiler warehouse, one Postgres database, and readers query it through the `marts.slack_<snake_stream>` views.
 
 The words in this README have one meaning each. See the glossary in [CONTEXT.md](./CONTEXT.md).
 

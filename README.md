@@ -44,7 +44,7 @@ See the READMEs for [Mail streams](packages/sources/apple/mail/README.md), [Cont
 
 ### Library
 
-[Context Compiler](https://github.com/ezzabuzaid/context-compiler) is the app built on elt: a CLI that sets up, syncs and queries these sources on a Mac. This section uses the library directly.
+[Context Compiler](https://github.com/ezzabuzaid/context-compiler) is the app built on elt: a CLI that sets up and syncs these sources on a Mac into one Postgres warehouse that agents read with psql. This section uses the library directly.
 
 Use **Node.js 26** and npm. The Apple sources require macOS; Calendar and Reminders require **macOS 27**, the release the EventKit helper is built for.
 
@@ -339,7 +339,7 @@ Each file field chooses its own store. SQLite and Postgres receive an ordinary t
 
 Parsing is explicit. Omitting file-derived columns loads metadata only. The macOS parser reads PDFs with a text layer, TXT, Markdown, RTF, HTML, DOC, DOCX, ODT, WordML, vCards, and text in images through Vision. Add `new AudioFormat(model)` to transcribe audio with a caller-provided AI SDK model; without it, audio loads `null`. `LocalTranscriptionModel` from `transcription-local` is such a model that runs on this Mac over a speech model already installed on it, which `sdk-macos-speech-models` finds; it decodes audio with macOS's `afconvert`, Nx builds its native worker with Rust/Cargo and CMake, and installed models are reused in place and never modified. Video and unknown formats load `null`. Files it cannot read fail the copy. Attachments whose file is not on this Mac (not yet downloaded from iCloud) or that belong to a locked note keep their metadata with `null` content and reference. Tables have no file; their cells are in the note's `markdown`.
 
-Context Compiler's hosts parse no file inside an import; they read the stored copies into an `attachment_text` table after each pass. See [attachment text](packages/elt/README.md#attachment-text).
+Context Compiler's hosts parse no file inside an import; they keep the text of the stored copies in a `<connector>_attachment_text` view of the warehouse. See [attachment text](packages/elt/README.md#attachment-text).
 
 See [stored files and document parsing](packages/elt/README.md#stored-files-and-document-parsing) and the [macOS parser](packages/sources/apple/macos/README.md#parsing).
 

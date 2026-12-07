@@ -1,6 +1,6 @@
 # @eltjs/source-instagram-web
 
-An ELT source for Instagram profiles. Instagram has no Mac app: Meta keeps its iPhone and iPad app off Apple silicon Macs (`isIOSBinaryMacOSCompatible: false`), and no browser keeps its posts on disk. Thus the source reads instagram.com through the web client's own API. It signs in with the session of the browser profile that signed in to Instagram last. A Context Compiler import loads every stream into its `data.sqlite`.
+An ELT source for Instagram profiles. Instagram has no Mac app: Meta keeps its iPhone and iPad app off Apple silicon Macs (`isIOSBinaryMacOSCompatible: false`), and no browser keeps its posts on disk. Thus the source reads instagram.com through the web client's own API. It signs in with the session of the browser profile that signed in to Instagram last. A Context Compiler import loads every stream into the Context Compiler warehouse, one Postgres database. Readers use its `marts.instagram_<snake_stream>` views.
 
 The words in this README have one meaning each. See the glossary in [CONTEXT.md](./CONTEXT.md).
 
@@ -81,13 +81,13 @@ Every stream other than `following` is partitioned by `profileId`.
 - `profiles.reels` is NULL when Instagram does not send the reel count.
 - A post's tagged place is in `locationId`, `locationName`, `latitude` and `longitude`. They are NULL when the post has no place. `latitude` and `longitude` are NULL when Instagram sends a place without coordinates.
 
-Context Compiler reads the text of each stored file into `attachment_text` (see attachment text in [elt](../../../elt/README.md#attachment-text)). Thus you can find a timetable that a profile posted as images:
+Context Compiler keeps the text of each stored file in the `marts.instagram_attachment_text` view (see attachment text in [elt](../../../elt/README.md#attachment-text)). Thus you can find a timetable that a profile posted as images:
 
 ```sql
 SELECT p.url, t.content
-FROM media m
-JOIN posts p ON p.id = m."postId"
-JOIN attachment_text t ON t.ref = m."attachmentRef"
+FROM marts.instagram_media m
+JOIN marts.instagram_posts p ON p.id = m."postId"
+JOIN marts.instagram_attachment_text t ON t.ref = m."attachmentRef"
 WHERE t.content LIKE '%BodyPump%'
 ```
 

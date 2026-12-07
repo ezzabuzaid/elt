@@ -1,6 +1,6 @@
 # @eltjs/source-microsoft-teams
 
-An ELT source for the data that the new Microsoft Teams app (`com.microsoft.teams2`) keeps on this Mac. It reads the app's own store with the `@eltjs/sdk-microsoft-teams` SDK. It uses no Microsoft Graph, no token and no network. A Context Compiler import loads every stream into its `data.sqlite`, and readers query it through the `<snake_stream>` views.
+An ELT source for the data that the new Microsoft Teams app (`com.microsoft.teams2`) keeps on this Mac. It reads the app's own store with the `@eltjs/sdk-microsoft-teams` SDK. It uses no Microsoft Graph, no token and no network. A Context Compiler import loads every stream into the Context Compiler warehouse, one Postgres database, and readers query it through the `marts.teams_<snake_stream>` views.
 
 The words in this README have one meaning each. See the glossary in [CONTEXT.md](./CONTEXT.md).
 
