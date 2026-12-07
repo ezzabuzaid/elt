@@ -281,7 +281,7 @@ A target has one writer. Airbyte has the same rule: one stream owns one table, a
 
 To reset or reassign a target, clear it with the copy that owns it, as the Clear of Airbyte does:
 
-- `pipeline.clear()` clears every copy. `pipeline.clear([copy])` sends each copy to its connection. `connection.clear()` clears the copies of one connection.
+- `pipeline.clear()` clears every copy. `pipeline.clear([copy])` sends each copy to its connection, so `pipeline.clear(connection.steps)` clears the copies of one connection.
 - A clear first resets the checkpoint of the copy, which fences a live run of it, and then empties each target and releases its writer. The next run loads again from the start.
 - A clear empties a table. It does not drop it. Thus views over the table, such as the [warehouse](../../infra/README.md) views, continue to work.
 - A clear forgets the rows that it removes, as Delta Lake's `VACUUM` after a `DELETE` does: the history of the table keeps none of them, their stored files go, and each position before the clear expires, because no reading can read it exactly. Thus a host that must keep nothing of a scope, such as data that it no longer may hold, clears the copy and loads it again ([ADR 0023](./docs/adr/0023-a-clear-forgets-the-rows-it-removes.md)).
