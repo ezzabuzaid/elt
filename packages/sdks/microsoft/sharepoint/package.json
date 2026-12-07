@@ -37,13 +37,13 @@
   },
   "dependencies": {
     "@azure/msal-node": "^7.2.2",
-    "@zukhruf/async": "^0.8.389",
+    "@zukhruf/async": "^0.8.390",
     "zod": "4.6.5"
   },
   "devDependencies": {
-    "@zukhruf/fs": "^0.8.389",
-    "@zukhruf/parameterized-test": "^0.8.389",
-    "@zukhruf/testing": "^0.8.389",
+    "@zukhruf/fs": "^0.8.390",
+    "@zukhruf/parameterized-test": "^0.8.390",
+    "@zukhruf/testing": "^0.8.390",
     "msw": "^3.0.3"
   }
 }
