@@ -739,7 +739,7 @@ test('a clear empties the target at a position of its own and forgets the rows i
   const [history] = await sql<{ name: string }[]>`
     SELECT format('%I.%I', n.nspname, c.relname) AS name
     FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
-    WHERE c.relname LIKE '\_elt\_history\_%'`;
+    WHERE c.relname LIKE '\_elt\_history\_%' AND c.relkind = 'r'`;
 
   assert.notEqual(cleared.position, before);
   assert.deepEqual([...(await cleared.sql`SELECT * FROM marts.notes`)], []);
