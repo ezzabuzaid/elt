@@ -1,4 +1,5 @@
-import { SqliteDeclaration } from '@zukhruf/schema-drift/sqlite';
+import type { DatabaseSync } from 'node:sqlite';
+
 import { transaction } from '@zukhruf/sqlite-transaction';
 
 import {
@@ -20,19 +21,25 @@ import { copiesInto } from '../copies.ts';
 // The keyword index of the passages of a vectorizer: the table <name> keeps
 // the id, source, seq and text of each passage, and the FTS5 table <index>
 // indexes its text, as @zukhruf/retrieval's SqliteBM25Retriever reads it
-// (its ADR 0004). Triggers keep the index in step with the table, and the
-// table, the index and the triggers are one declaration, so a change to any
-// of them makes all of them again, and the refill fills the index through the
-// insert trigger (ADR 0002). A refresh writes the passages that changed and
-// removes the ones that are gone in one transaction, so a reader sees the
-// index of one refresh or of the next, never a part of one.
+// (its ADR 0004). Triggers keep the index in step with the table. When one
+// of the table, the index and the triggers is not stored as it is declared,
+// all of them are made again, and the refill fills the index through the
+// insert trigger; a missing one alone is made (ADR 0002). A refresh writes
+// the passages that changed and removes the ones that are gone in one
+// transaction, so a reader sees the index of one refresh or of the next,
+// never a part of one.
 export class KeywordIndex extends DerivedDataset<SQLiteTable> {
   readonly name: string;
   // The FTS5 table, which the passages view joins by rowid.
   readonly index: string;
   readonly #into: SQLiteDestination;
   readonly #parts: string;
-  readonly #declaration: SqliteDeclaration;
+  // Each object of the index by its name and the CREATE that makes it, which
+  // SQLite keeps as its text.
+  readonly #objects: readonly {
+    readonly name: string;
+    readonly statement: string;
+  }[];
 
   // name: the table of the passages' keywords. index: its FTS5 table. parts:
   // the raw parts table of the chunks, which keeps source, seq and text.
@@ -56,16 +63,28 @@ export class KeywordIndex extends DerivedDataset<SQLiteTable> {
     const fts = quote(index);
     const removal = `INSERT INTO ${fts} (${fts}, "rowid", "text") VALUES ('delete', old."rowid", old."text");`;
     const addition = `INSERT INTO ${fts} ("rowid", "text") VALUES (new."rowid", new."text");`;
-    this.#declaration = new SqliteDeclaration(
-      [
-        `CREATE TABLE ${table} ("rowid" INTEGER PRIMARY KEY, "id" TEXT NOT NULL UNIQUE, "source" TEXT NOT NULL, "seq" INTEGER NOT NULL, "text" TEXT NOT NULL, UNIQUE ("source", "seq")) STRICT`,
-        `CREATE VIRTUAL TABLE ${fts} USING fts5("text", content = '${name.replaceAll("'", "''")}')`,
-        `CREATE TRIGGER ${quote(`${name}_ai`)} AFTER INSERT ON ${table} BEGIN ${addition} END`,
-        `CREATE TRIGGER ${quote(`${name}_ad`)} AFTER DELETE ON ${table} BEGIN ${removal} END`,
-        `CREATE TRIGGER ${quote(`${name}_au`)} AFTER UPDATE ON ${table} BEGIN ${removal} ${addition} END`,
-      ],
-      { name: `@eltjs/vectorizer/keyword-index:${name.toLowerCase()}` },
-    );
+    this.#objects = [
+      {
+        name,
+        statement: `CREATE TABLE ${table} ("rowid" INTEGER PRIMARY KEY, "id" TEXT NOT NULL UNIQUE, "source" TEXT NOT NULL, "seq" INTEGER NOT NULL, "text" TEXT NOT NULL, UNIQUE ("source", "seq")) STRICT`,
+      },
+      {
+        name: index,
+        statement: `CREATE VIRTUAL TABLE ${fts} USING fts5("text", content = '${name.replaceAll("'", "''")}')`,
+      },
+      {
+        name: `${name}_ai`,
+        statement: `CREATE TRIGGER ${quote(`${name}_ai`)} AFTER INSERT ON ${table} BEGIN ${addition} END`,
+      },
+      {
+        name: `${name}_ad`,
+        statement: `CREATE TRIGGER ${quote(`${name}_ad`)} AFTER DELETE ON ${table} BEGIN ${removal} END`,
+      },
+      {
+        name: `${name}_au`,
+        statement: `CREATE TRIGGER ${quote(`${name}_au`)} AFTER UPDATE ON ${table} BEGIN ${removal} ${addition} END`,
+      },
+    ];
     Object.freeze(this);
   }
 
@@ -106,7 +125,7 @@ export class KeywordIndex extends DerivedDataset<SQLiteTable> {
       counts = transaction(
         database,
         () => {
-          this.#declaration.apply(database, { rows: 'replace' });
+          this.#make(database);
           // SQLite parses the ON CONFLICT of an INSERT of a SELECT only after
           // a WHERE.
           database
@@ -143,6 +162,50 @@ export class KeywordIndex extends DerivedDataset<SQLiteTable> {
       throw error;
     }
     await status.current({ ...counts, empty: 0, failed: 0, pending: 0 });
+  }
+
+  #make(database: DatabaseSync): void {
+    const stored = (name: string) =>
+      database
+        .prepare(
+          'SELECT "type", "name", "sql" FROM sqlite_schema WHERE lower("name") = lower(?)',
+        )
+        .get(name);
+    // An index or a trigger that someone else made on a table of the index
+    // goes.
+    const tables = new Set(
+      [this.name, this.index].map((name) => name.toLowerCase()),
+    );
+    const declared = new Set(
+      this.#objects.map(({ name }) => name.toLowerCase()),
+    );
+    for (const { type, name, tbl_name } of database
+      .prepare(
+        `SELECT "type", "name", "tbl_name" FROM sqlite_schema WHERE "type" IN ('index', 'trigger') AND "sql" IS NOT NULL`,
+      )
+      .all())
+      if (
+        tables.has(String(tbl_name).toLowerCase()) &&
+        !declared.has(String(name).toLowerCase())
+      )
+        database.exec(
+          `DROP ${String(type).toUpperCase()} ${quote(String(name))}`,
+        );
+    if (
+      this.#objects.some(({ name, statement }) => {
+        const found = stored(name);
+        return found !== undefined && found.sql !== statement;
+      })
+    )
+      for (const { name } of this.#objects.toReversed()) {
+        const found = stored(name);
+        if (found !== undefined)
+          database.exec(
+            `DROP ${String(found.type).toUpperCase()} ${quote(String(found.name))}`,
+          );
+      }
+    for (const { name, statement } of this.#objects)
+      if (stored(name) === undefined) database.exec(statement);
   }
 
   #missingParts(error: unknown): boolean {

@@ -23,7 +23,8 @@ import type { SQLiteView } from './sqlite-views.ts';
 // the commit that last wrote it, and the history keeps each row a commit
 // replaced or removed, as for the output rows.
 export class SQLitePartsTable {
-  readonly #name: string;
+  // The raw table of the parts.
+  readonly name: string;
   readonly #view: ReturnType<typeof partsView>;
   readonly #key: string;
   readonly #history: SQLiteHistory;
@@ -46,16 +47,16 @@ export class SQLitePartsTable {
     >;
   }) {
     this.#view = partsView({ dataset, description, rule });
-    this.#name = rawTable(this.#view.name);
+    this.name = rawTable(this.#view.name);
     this.#key = rule.key.name;
     this.#history = new SQLiteHistory({
-      raw: this.#name,
-      location: identifiers.key(this.#name),
+      raw: this.name,
+      location: identifiers.key(this.name),
     });
     const ruleColumns = { ...rule.output, ...rule.place };
     this.#ruleColumns = ruleColumns;
     this.#columns = Object.freeze(this.#view.columns.map(({ name }) => name));
-    this.statement = `CREATE TABLE ${quote(this.#name)} (${[
+    this.statement = `CREATE TABLE ${quote(this.name)} (${[
       `${quote(rule.key.name)} TEXT NOT NULL`,
       '"seq" INTEGER NOT NULL',
       ...Object.entries(ruleColumns).map(
@@ -69,7 +70,7 @@ export class SQLitePartsTable {
 
   // The relations that a copy of the pipeline must not make.
   get names(): readonly string[] {
-    return [this.#view.name, this.#name];
+    return [this.#view.name, this.name];
   }
 
   get view(): SQLiteView {
@@ -79,7 +80,7 @@ export class SQLitePartsTable {
       columns: Object.fromEntries(
         this.#view.columns.map(({ name, description }) => [name, description]),
       ),
-      query: `SELECT ${this.#columns.map(quote).join(', ')} FROM ${quote(this.#name)}`,
+      query: `SELECT ${this.#columns.map(quote).join(', ')} FROM ${quote(this.name)}`,
     };
   }
 
@@ -92,7 +93,7 @@ export class SQLitePartsTable {
   // its rows.
   keepAll(database: DatabaseSync, commit: () => number): void {
     if (
-      database.prepare(`SELECT 1 FROM ${quote(this.#name)} LIMIT 1`).get() ===
+      database.prepare(`SELECT 1 FROM ${quote(this.name)} LIMIT 1`).get() ===
       undefined
     )
       return;
@@ -100,7 +101,7 @@ export class SQLitePartsTable {
     this.#history.keep(
       database,
       commit(),
-      `FROM ${quote(this.#name)} AS "_elt_old"`,
+      `FROM ${quote(this.name)} AS "_elt_old"`,
     );
   }
 
@@ -108,7 +109,7 @@ export class SQLitePartsTable {
   read(database: DatabaseSync, key: string): RuleValues<RuleColumns>[] {
     return database
       .prepare(
-        `SELECT * FROM ${quote(this.#name)} WHERE ${quote(this.#key)} = ? ORDER BY "seq"`,
+        `SELECT * FROM ${quote(this.name)} WHERE ${quote(this.#key)} = ? ORDER BY "seq"`,
       )
       .all(key)
       .map((row) => storedRuleValues(this.#ruleColumns, row));
@@ -125,7 +126,7 @@ export class SQLitePartsTable {
     key: string,
     parts: readonly RuleValues<RuleColumns>[],
   ): void {
-    const table = quote(this.#name);
+    const table = quote(this.name);
     const keyColumn = quote(this.#key);
     const stored = new Map(
       database

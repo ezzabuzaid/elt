@@ -12,16 +12,21 @@ import {
   Connection,
   Copy,
   FileContent,
+  IterableSource,
   Pipeline,
+  Rule,
+  type RuleColumns,
   Source,
   type SourceMessage,
   Stream,
 } from '@eltjs/elt';
 
 import {
+  ComputedDataset,
   SQLiteDerivedStatus,
   SQLiteDestination,
   SQLiteSyncHistory,
+  View,
   catalog,
   installSQLiteCatalog,
   openDestination,
@@ -29,6 +34,7 @@ import {
   warehouse,
 } from './index.ts';
 import { storedRows } from './testing/stored-rows.ts';
+import { withWarehouse } from './testing/warehouse.ts';
 
 const notes = new Stream({
   name: 'notes',
@@ -330,5 +336,112 @@ test('a file where the host applied only the catalog takes a published view, lis
       { name: 'catalog' },
       { name: 'sqlite_autoindex__elt_descriptions_1' },
     ],
+  );
+});
+
+// Each note's text in capitals.
+class Shout extends Rule<string, RuleColumns> {
+  readonly key = { name: 'id', description: 'Note id.' };
+  readonly output = {
+    loud: { description: 'The text in capitals.', type: 'text' },
+  } as const;
+  readonly batch = 1;
+  readonly concurrency = 1;
+
+  read(row: Readonly<Record<string, unknown>>) {
+    return { key: String(row.id), input: String(row.text) };
+  }
+
+  async identity() {
+    return 'shout-v1';
+  }
+
+  async compute(inputs: readonly string[]) {
+    return inputs.map((text) => ({ value: { loud: text.toUpperCase() } }));
+  }
+}
+
+test('the ledger of @zukhruf/schema-drift names only the warehouse after passes that load a stream, evolve its table, publish a view and refresh a computed dataset', async () => {
+  await using scratch = await new TemporaryFiles().directory('elt-warehouse-');
+  const destination = withWarehouse(
+    new SQLiteDestination({ path: join(scratch.path, 'data.sqlite') }),
+  );
+  const pass = (properties: Readonly<Record<string, object>>) => {
+    const source = new IterableSource({
+      identity: 'notes',
+      streams: {
+        notes: {
+          description: 'The notes of the test.',
+          jsonSchema: {
+            type: 'object',
+            description: 'A note.',
+            properties: {
+              id: { type: 'string', description: 'Note id.' },
+              ...properties,
+            },
+            required: ['id'],
+          },
+          primaryKey: ['id'],
+          snapshot: () => [{ id: 'a', text: 'hello' }],
+        },
+      },
+    });
+    const target = destination.table('notes');
+    return new Pipeline({
+      clock: globalThis,
+      history: new SQLiteSyncHistory(),
+      connections: [
+        new Connection({
+          name: 'notes',
+          source,
+          destination,
+          steps: [
+            new Copy(source.streams.notes, target, {
+              id: 'notes',
+              syncMode: 'incremental',
+              destinationSyncMode: 'append_dedup',
+            }),
+          ],
+        }),
+      ],
+      derived: [
+        new View({
+          into: destination,
+          name: 'note_ids',
+          description: 'The id of each note.',
+          columns: { id: 'Note id.' },
+          sql: 'SELECT id FROM notes',
+        }),
+        new ComputedDataset({
+          into: destination,
+          name: 'loud_notes',
+          description: 'Each note in capitals.',
+          from: [target],
+          compute: new Shout(),
+        }),
+      ],
+    }).run();
+  };
+
+  await pass({ text: { type: 'string', description: 'Note text.' } });
+  await pass({
+    text: { type: 'string', description: 'Note text.' },
+    title: { type: 'string', description: 'Note title.' },
+  });
+
+  assert.deepEqual(
+    storedRows(destination.path, 'SELECT id, text, title FROM notes'),
+    [{ id: 'a', text: 'hello', title: null }],
+  );
+  assert.deepEqual(
+    storedRows(destination.path, 'SELECT id, loud FROM loud_notes'),
+    [{ id: 'a', loud: 'HELLO' }],
+  );
+  assert.deepEqual(
+    storedRows(
+      destination.path,
+      'SELECT DISTINCT owner FROM zukhruf_schema_drift ORDER BY owner',
+    ),
+    [{ owner: '@eltjs/elt-sqlite/warehouse' }],
   );
 });

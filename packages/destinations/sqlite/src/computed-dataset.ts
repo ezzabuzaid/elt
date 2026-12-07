@@ -1,6 +1,5 @@
 import type { SQLOutputValue } from 'node:sqlite';
 
-import { SqliteDeclaration } from '@zukhruf/schema-drift/sqlite';
 import { open } from '@zukhruf/sqlite-open';
 import { transaction } from '@zukhruf/sqlite-transaction';
 
@@ -70,7 +69,12 @@ export class ComputedDataset<Input> extends DerivedDataset<SQLiteTable> {
         readonly parts: SQLitePartsTable;
       };
   readonly #table: string;
-  readonly #declaration: SqliteDeclaration;
+  // The tables of the dataset, each by the CREATE TABLE that makes it, which
+  // SQLite keeps as its text.
+  readonly #tables: readonly {
+    readonly name: string;
+    readonly statement: string;
+  }[];
   readonly #history: SQLiteHistory;
   // Every column of an output row, in table order.
   readonly #columns: readonly string[];
@@ -130,9 +134,10 @@ export class ComputedDataset<Input> extends DerivedDataset<SQLiteTable> {
     const ruleColumns = Object.entries(this.#ruleColumns).map(
       ([column, { type }]) => `${quote(column)} ${ruleColumnTypes[type]}`,
     );
-    this.#declaration = new SqliteDeclaration(
-      [
-        `CREATE TABLE ${quote(this.#table)} (${[
+    this.#tables = [
+      {
+        name: this.#table,
+        statement: `CREATE TABLE ${quote(this.#table)} (${[
           `${quote(compute.key.name)} TEXT PRIMARY KEY`,
           '"input_hash" TEXT NOT NULL',
           '"rule" TEXT NOT NULL',
@@ -142,10 +147,9 @@ export class ComputedDataset<Input> extends DerivedDataset<SQLiteTable> {
           '"committed_in" INTEGER NOT NULL',
           '"_elt_row_hash" TEXT NOT NULL',
         ].join(', ')}) STRICT`,
-        ...('parts' in this.#compute ? [this.#compute.parts.statement] : []),
-      ],
-      { name: `@eltjs/elt-sqlite/computed:${this.#table.toLowerCase()}` },
-    );
+      },
+      ...('parts' in this.#compute ? [this.#compute.parts] : []),
+    ];
     Object.freeze(this);
   }
 
@@ -264,9 +268,34 @@ export class ComputedDataset<Input> extends DerivedDataset<SQLiteTable> {
       database,
       () => {
         const commit = commits();
+        const stored = (name: string) =>
+          database
+            .prepare(
+              'SELECT "type", "name", "sql" FROM sqlite_schema WHERE lower("name") = lower(?)',
+            )
+            .get(name);
+        // An index or a trigger that someone else made on a table of the
+        // dataset goes.
+        const names = new Set(
+          this.#tables.map(({ name }) => name.toLowerCase()),
+        );
+        for (const { type, name, tbl_name } of database
+          .prepare(
+            `SELECT "type", "name", "tbl_name" FROM sqlite_schema WHERE "type" IN ('index', 'trigger') AND "sql" IS NOT NULL`,
+          )
+          .all())
+          if (names.has(String(tbl_name).toLowerCase()))
+            database.exec(
+              `DROP ${String(type).toUpperCase()} ${quote(String(name))}`,
+            );
         // A new declaration replaces the tables, and the history keeps the
         // rows it drops.
-        if (this.#declaration.drift(database).drift === 'stale') {
+        if (
+          this.#tables.some(({ name, statement }) => {
+            const found = stored(name);
+            return found !== undefined && found.sql !== statement;
+          })
+        ) {
           if (
             database.prepare(`SELECT 1 FROM ${table} LIMIT 1`).get() !==
             undefined
@@ -279,8 +308,22 @@ export class ComputedDataset<Input> extends DerivedDataset<SQLiteTable> {
             );
           }
           parts?.keepAll(database, commit);
+          for (const { name } of this.#tables.toReversed()) {
+            const found = stored(name);
+            if (found !== undefined)
+              database.exec(
+                `DROP ${String(found.type).toUpperCase()} ${quote(String(found.name))}`,
+              );
+          }
         }
-        this.#declaration.apply(database, { rows: 'replace' });
+        // A dataset whose rule no longer has parts drops the raw table of the
+        // parts it had, named as partsView of @eltjs/elt names their view.
+        if (parts === undefined)
+          database.exec(
+            `DROP TABLE IF EXISTS ${quote(rawTable(`${this.name}_parts`))}`,
+          );
+        for (const { name, statement } of this.#tables)
+          if (stored(name) === undefined) database.exec(statement);
         this.#history.create(database, written);
         parts?.create(database);
         publishSQLiteViews(database, {

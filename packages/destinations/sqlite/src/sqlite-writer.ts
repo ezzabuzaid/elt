@@ -1,8 +1,7 @@
-import { hash } from 'node:crypto';
+import { hash, randomUUID } from 'node:crypto';
 import type { DatabaseSync, SQLInputValue } from 'node:sqlite';
 
 import type { SqliteWrite } from '@zukhruf/checkpoint/sqlite';
-import { SqliteDeclaration } from '@zukhruf/schema-drift/sqlite';
 import { transaction } from '@zukhruf/sqlite-transaction';
 
 import type {
@@ -14,6 +13,7 @@ import type {
   ReloadMode,
   Reloads,
   Stage,
+  StoredFit,
   TargetDescription,
 } from '@eltjs/elt';
 import {
@@ -475,14 +475,84 @@ export abstract class SQLiteWriter extends Writer {
     return `_elt_next_${this.hash}`;
   }
 
-  // The table the stream needs under the name, by the text SQLite keeps of
-  // its CREATE TABLE, which a CHECK alone can change. Evolving it keeps its
-  // rows.
-  #declaration(name: string): SqliteDeclaration {
-    return new SqliteDeclaration(
-      [`CREATE TABLE ${this.table.definition(quote(name))}`],
-      { name: `@eltjs/elt-sqlite/stream:${name.toLowerCase()}` },
+  // Whether the table stored under the name is the table the stream needs, by
+  // the text SQLite keeps of its CREATE TABLE, which a CHECK alone can change.
+  #fit(database: DatabaseSync, name: string): StoredFit {
+    const stored = database
+      .prepare('SELECT "sql" FROM sqlite_schema WHERE lower("name") = lower(?)')
+      .get(name);
+    if (stored === undefined) return 'missing';
+    return stored.sql === `CREATE TABLE ${this.table.definition(quote(name))}`
+      ? 'fits'
+      : 'stale';
+  }
+
+  // SQLite's ALTER TABLE cannot change the type or the CHECK of a column, so
+  // the table is made again, as https://www.sqlite.org/lang_altertable.html
+  // (Making Other Kinds Of Table Schema Changes) gives, in the order of
+  // @zukhruf/schema-drift (docs/copied-table-rebuild-from-schema-drift.md):
+  // the stored table is renamed away, the new definition is made under its
+  // name, so a value that the definition refuses fails naming the table, the
+  // columns both have are copied by name with the rowid of each row, and the
+  // old table is dropped. With legacy_alter_table on, the rename leaves each
+  // view that names the table naming the new one; a view that compiled before
+  // and does not now fails the rebuild. SQLite keeps the pragma after a
+  // rollback, so its old value comes back in any case.
+  #rebuild(database: DatabaseSync): void {
+    const views = database
+      .prepare(`SELECT "name" FROM sqlite_schema WHERE "type" = 'view'`)
+      .all()
+      .map(({ name }) => String(name))
+      .filter((view) => {
+        try {
+          database.prepare(`SELECT * FROM ${quote(view)} WHERE 0`);
+          return true;
+        } catch {
+          // The view was broken before the rebuild.
+          return false;
+        }
+      });
+    const old = `${this.table.raw}_${randomUUID().replaceAll('-', '')}`;
+    const legacy = Number(
+      database.prepare('PRAGMA legacy_alter_table').get()?.legacy_alter_table,
     );
+    database.exec('PRAGMA legacy_alter_table = ON');
+    try {
+      database.exec(
+        `ALTER TABLE ${this.table.quotedRaw} RENAME TO ${quote(old)}`,
+      );
+    } finally {
+      database.exec(`PRAGMA legacy_alter_table = ${legacy}`);
+    }
+    database.exec(
+      `CREATE TABLE ${this.table.definition(this.table.quotedRaw)}`,
+    );
+    const columns = (table: string) =>
+      database
+        .prepare('SELECT "name" FROM pragma_table_info(?)')
+        .all(table)
+        .map(({ name }) => String(name));
+    const kept = new Set(
+      columns(this.table.raw).map((name) => name.toLowerCase()),
+    );
+    const shared = [
+      rowid,
+      ...columns(old)
+        .filter((name) => kept.has(name.toLowerCase()))
+        .map(quote),
+    ].join(', ');
+    database.exec(
+      `INSERT INTO ${this.table.quotedRaw} (${shared}) SELECT ${shared} FROM ${quote(old)}`,
+    );
+    database.exec(`DROP TABLE ${quote(old)}`);
+    for (const view of views)
+      try {
+        database.prepare(`SELECT * FROM ${quote(view)} WHERE 0`);
+      } catch (error) {
+        throw new Error(`The rebuild breaks the view ${view}.`, {
+          cause: error,
+        });
+      }
   }
 
   // Every stored file of the column that a row of the tables or of the
@@ -556,7 +626,7 @@ export abstract class SQLiteWriter extends Writer {
   }
 
   // Brings a stored table the stream no longer fits to its shape, keeping
-  // every row: drift rebuilds it from the new definition and copies the
+  // every row: the rebuild makes it from the new definition and copies the
   // columns both have, by name, a column the stream added taking its default
   // (NULL) and one it dropped left behind. A value the new definition refuses
   // fails the load, naming the column, and the transaction leaves the table as
@@ -567,7 +637,7 @@ export abstract class SQLiteWriter extends Writer {
     this.dropDedupIndexes(database, null);
     const changedIn = this.#keepChanged(database, load);
     try {
-      this.#declaration(this.table.raw).apply(database, { rows: 'keep' });
+      this.#rebuild(database);
     } catch (cause) {
       throw new TypeError(
         `The rows stored in ${this.table.quotedRaw} do not fit the new shape of stream ${this.stream.name}: ${errorMessage(cause)}. Clear the copy to load it again, or change the stream so they fit.`,
@@ -678,12 +748,12 @@ export abstract class SQLiteWriter extends Writer {
       database,
       () => {
         this.#refuse(database, writer);
-        const target = this.#declaration(this.table.raw).drift(database).drift;
+        const target = this.#fit(database, this.table.raw);
         let next = reloadMode({
           reloading,
           destinationSyncMode: this.configuration.destinationSyncMode,
           target,
-          hidden: this.#declaration(this.#hiddenName).drift(database).drift,
+          hidden: this.#fit(database, this.#hiddenName),
         });
         // A hidden target no reload continues is a leftover readers never saw.
         if (next === 'continue') reloads = this.#reloading(database);
@@ -862,9 +932,7 @@ export abstract class SQLiteWriter extends Writer {
               // A target of another shape cannot take the rows of the hidden
               // target in place. A reload of partitions keeps the target's
               // shape: prepare evolves a stored target before it loads.
-              const fits =
-                this.#declaration(this.table.raw).drift(database).drift ===
-                'fits';
+              const fits = this.#fit(database, this.table.raw) === 'fits';
               if (reloads instanceof SomePartitions && fits)
                 this.#reloadPartitionsInPlace(
                   database,

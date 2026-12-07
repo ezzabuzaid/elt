@@ -11,7 +11,9 @@ import {
   IterableSource,
   type LoadedRow,
   Pipeline,
+  Rule,
   type RuleColumns,
+  type RuleResult,
   type RuleValues,
   TableRule,
   type TableRuleResult,
@@ -122,7 +124,41 @@ class Pieces extends TableRule<Note, RuleColumns, RuleColumns> {
   }
 }
 
+// Each note's text in capitals, one output row a note and no parts.
+class Upper extends Rule<Note, RuleColumns> {
+  readonly key = { name: 'id', description: 'Note id.' };
+  readonly output: RuleColumns = {
+    loud: { description: 'The text in capitals.', type: 'text' },
+  };
+  readonly batch = 1;
+  readonly concurrency = 1;
+
+  read(row: LoadedRow) {
+    return {
+      key: String(row.id),
+      input: { id: String(row.id), text: String(row.text) },
+    };
+  }
+
+  async identity() {
+    return 'upper-v1';
+  }
+
+  async compute(
+    notes: readonly Note[],
+  ): Promise<readonly RuleResult<RuleValues<RuleColumns>>[]> {
+    return notes.map(({ text }) => ({ value: { loud: text.toUpperCase() } }));
+  }
+}
+
 function pieces(directory: string, rule = new Pieces()) {
+  return notesPipeline(directory, rule);
+}
+
+function notesPipeline<
+  Compute extends
+    Rule<Note, RuleColumns> | TableRule<Note, RuleColumns, RuleColumns>,
+>(directory: string, rule: Compute) {
   const { host, source } = notesSource();
   const destination = withWarehouse(
     new SQLiteDestination({
@@ -250,6 +286,25 @@ test('a table rule keeps one output row for each key in the view of the dataset,
         },
       ],
     },
+  );
+});
+
+test('a dataset whose table rule becomes a rule drops the raw table of its parts', async () => {
+  await using scratch = await new TemporaryFiles().directory('elt-parts-');
+  const first = pieces(scratch.path);
+  first.host.rows = [{ id: 'a', text: 'one|two' }];
+  await first.pipeline.run();
+  const second = notesPipeline(scratch.path, new Upper());
+  second.host.rows = [{ id: 'a', text: 'one|two' }];
+
+  await second.pipeline.run();
+
+  assert.deepEqual(
+    rows(
+      second.destination.path,
+      `SELECT name FROM sqlite_schema WHERE name = 'raw_pieces_parts'`,
+    ),
+    [],
   );
 });
 

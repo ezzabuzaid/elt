@@ -1,6 +1,6 @@
 import type { DatabaseSync } from 'node:sqlite';
 
-import { SqliteDeclaration } from '@zukhruf/schema-drift/sqlite';
+import { open } from '@zukhruf/sqlite-open';
 import { transaction } from '@zukhruf/sqlite-transaction';
 
 import type { ReaderRelation } from '@eltjs/elt';
@@ -8,7 +8,11 @@ import type { ReaderRelation } from '@eltjs/elt';
 import { isReserved } from './reserved.ts';
 import { describeViews } from './sqlite-descriptions.ts';
 import { quote } from './sqlite-identifiers.ts';
-import { viewDefinition } from './sqlite-warehouse.ts';
+import {
+  catalogView,
+  syncHistoryViews,
+  viewDefinition,
+} from './sqlite-warehouse.ts';
 
 export type SQLiteView = ReaderRelation & { readonly query: string };
 
@@ -20,6 +24,46 @@ function text(value: string, what: string): void {
     !value.isWellFormed()
   )
     throw new TypeError(`Invalid ${what}`);
+}
+
+// The views of the warehouse, which the host applies: a publication leaves
+// each one that the file holds to it.
+const warehouseViews = new Set(
+  [catalogView, ...syncHistoryViews].map(({ name }) => name.toLowerCase()),
+);
+
+// The text that SQLite keeps of the view: SQLite keeps a CREATE from the name
+// to the last token, so the view is made in an empty database and its text
+// read back. prepare compiles the first statement of a text and ignores the
+// rest, so a query that holds another statement, such as DDL that it
+// appends, is refused.
+function madeText(view: SQLiteView): string {
+  const element = viewDefinition(view);
+  using blank = open(':memory:');
+  const statement = blank.prepare(element);
+  statement.run();
+  if (holds(blank, element.slice(statement.sourceSQL.length)))
+    throw new Error(
+      `An element of a declaration holds one statement. This element holds more: ${element}`,
+    );
+  return String(blank.prepare('SELECT "sql" FROM sqlite_schema').get()?.sql);
+}
+
+// Whether the text holds a statement. SQLite compiles no statement from a
+// text of spaces, comments and semicolons, and prepare then throws
+// ERR_INVALID_ARG_VALUE. Any other failure means that the text holds a
+// statement that does not compile.
+function holds(database: DatabaseSync, text: string): boolean {
+  try {
+    database.prepare(text);
+    return true;
+  } catch (error) {
+    return !(
+      Error.isError(error) &&
+      'code' in error &&
+      error.code === 'ERR_INVALID_ARG_VALUE'
+    );
+  }
 }
 
 /**
@@ -56,14 +100,23 @@ export function publishSQLiteViews(
   transaction(
     database,
     () => {
-      // A declaration refuses an element of more than one statement, so a
-      // query cannot append DDL. Each view is a declaration of its own, so a
-      // publication that leaves a view out does not drop it.
       for (const view of views) {
-        const declaration = new SqliteDeclaration([viewDefinition(view)], {
-          name: `@eltjs/elt-sqlite/view:${view.name.toLowerCase()}`,
-        });
-        declaration.apply(database, { rows: 'replace' });
+        const made = madeText(view);
+        const stored = database
+          .prepare(
+            'SELECT "type", "name", "sql" FROM sqlite_schema WHERE lower("name") = lower(?)',
+          )
+          .get(view.name);
+        if (stored !== undefined && warehouseViews.has(view.name.toLowerCase()))
+          throw new Error(
+            `An object of the declaration belongs to another declaration: ${view.name} (view) belongs to '@eltjs/elt-sqlite/warehouse'.`,
+          );
+        if (stored?.sql === made) continue;
+        if (stored !== undefined)
+          database.exec(
+            `DROP ${String(stored.type).toUpperCase()} ${quote(String(stored.name))}`,
+          );
+        database.exec(made);
       }
       for (const view of views) {
         const columns = database

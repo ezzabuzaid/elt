@@ -256,8 +256,8 @@ test('a member that the store refuses fails only the vectorizer: the run rejects
     // The store refuses to remove the keywords of c, after the refresh
     // already wrote the new text of a: a table that the vectorizer does not
     // declare refers to them. A trigger on docs_keywords would not refuse,
-    // since the refresh's apply drops each trigger on its table that the
-    // declaration does not name (@zukhruf/schema-drift ADR 0002).
+    // since the refresh drops each trigger on its table that the index does
+    // not make (vectorizer ADR 0002).
     using database = open(tasks.path);
     database.exec(
       `CREATE TABLE "pins" ("keyword" TEXT NOT NULL REFERENCES "docs_keywords" ("id")) STRICT`,
@@ -978,6 +978,28 @@ test('after a remake of the keyword index its FTS5 index checks and a keyword se
       ({ passage }) => passage.id,
     ),
     ['b:0'],
+  );
+});
+
+test('the ledger of @zukhruf/schema-drift names only the warehouse after a run of the vectorizer', async () => {
+  await using scratch = await new TemporaryFiles().directory('vectorizer-');
+  const tasks = tasksPipeline({
+    directory: scratch.path,
+    rows: () => [task('a', 'merge git branches')],
+  });
+
+  await tasks.pipeline.run();
+
+  assert.deepEqual(
+    rowsOf(tasks.path, 'SELECT "id" FROM "docs_keywords"').map(({ id }) => id),
+    ['a:0'],
+  );
+  assert.deepEqual(
+    rowsOf(
+      tasks.path,
+      'SELECT DISTINCT "owner" FROM "zukhruf_schema_drift" ORDER BY "owner"',
+    ).map(({ owner }) => owner),
+    ['@eltjs/elt-sqlite/warehouse'],
   );
 });
 

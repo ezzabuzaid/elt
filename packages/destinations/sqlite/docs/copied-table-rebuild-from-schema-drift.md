@@ -1,0 +1,44 @@
+# Code copied from schema-drift
+
+SQLite's `ALTER TABLE` cannot change the type or the `CHECK` of a column. To change them, a program makes the table again and copies its rows. `SqliteDeclaration` of `@zukhruf/schema-drift/sqlite` does this when a host applies a declaration with `rows: 'keep'`. Until 2026-12-07, the writer of this destination also used it for the raw table of a stream that evolves. Each such apply added a row to the ledger `zukhruf_schema_drift` for an object that the destination makes and drops itself. Ezz chose that elt-sqlite owns its load output, as elt-postgresql and elt-sqlserver do (#7518). Thus this repository keeps its own copies of schema-drift's mechanics.
+
+The Rule of Three counts places, not packages. The rebuild is in two places: schema-drift and the writer. The replace set is in three: schema-drift, the computed dataset and the keyword index. That is the third place, so the shared parts are due to move into schema-drift as a reconciler without a ledger (zukhruf #7549); Ezz chose to commit these copies first and extract after. Until then, a fix in one copy is made in each other copy too, and the commit names every file.
+
+The source is `packages/schema-drift/src/sqlite/sqlite-declaration.ts` in zukhruf, as published in `@zukhruf/schema-drift` 0.8.386. The copies are in `packages/destinations/sqlite/src` and `packages/vectorizer/src/sqlite` of this repository.
+
+## The rebuild
+
+**`SqliteDeclaration#keep` and `#rebuild`, and `compiled` and `verify` → `SQLiteWriter#rebuild` in `sqlite-writer.ts`.**
+
+The steps are the same:
+
+1. Find each view that compiles before the rebuild.
+2. Turn `legacy_alter_table` on, and rename the stored table to `<name>_<uuid>`. With the pragma on, the views and triggers that name the table keep that name, so they read the new table.
+3. Give `legacy_alter_table` its old value back. SQLite keeps the pragma after a rollback, so this happens in any case.
+4. Create the new table under the name, from its definition.
+5. Copy the rowid and the columns that both tables have. Names compare after `toLowerCase()`. A new column gets its default, and a dropped column is left behind.
+6. Drop the old table. Its indexes and triggers go with it.
+7. Fail when a view that compiled before no longer compiles: `The rebuild breaks the view <name>.`
+
+The order is that of schema-drift, not the order on the SQLite page (create the new table under another name, copy, drop, rename). In schema-drift's order, the copy writes into the table under its own name. Thus a value that the new definition refuses fails with SQLite's text for that table, such as `cannot store TEXT value in INTEGER column raw_items.at`. The writer puts that text into its error, which names the stream. In the order on the SQLite page, the text would name the temporary table. Also, without `legacy_alter_table`, the rename at the end fails when a view names the table: SQLite checks each view after a rename, and finds that the dropped table is gone.
+
+These parts differ:
+
+- **One table, in the writer's transaction.** The writer calls the rebuild for its raw table, inside the transaction of `prepare`. There is no ledger, and no check of which declaration owns the table.
+- **The rowid is `_rowid_`.** The naming rule of the destination keeps the name `_rowid_` from every column, and a raw table always has a rowid. Schema-drift takes the first of `rowid`, `_rowid_` and `oid` that no column has, and copies no rowid for a `WITHOUT ROWID` table.
+- **No `AUTOINCREMENT`.** A raw table has no `AUTOINCREMENT` column, so `sqlite_sequence` needs no row.
+- **No foreign keys.** A raw table has no foreign key, and no table refers to it. Thus the copy does not turn foreign keys off and does not run `PRAGMA foreign_key_check`.
+- **No check of trigger writes.** No trigger of elt reads a raw table, so the copy does not compile the writes of each table that has triggers.
+
+## The fit check
+
+**`SqliteDeclaration#drift` and `same` → `SQLiteWriter#fit` in `sqlite-writer.ts`.**
+
+Both look up the name in `sqlite_schema` with `lower("name") = lower(?)`. A missing name is `missing`. A stored text that is not the `CREATE TABLE` of the definition is `stale`. Otherwise the table `fits`.
+
+Schema-drift compares the tokens of the two texts, so a change of spaces or comments does not count. The writer compares the texts exactly. The writer makes each raw table and each hidden target from the definition, and a rename keeps the text: SQLite writes the new name as `"<name>"`, as the writer quotes it. A table whose text differs only in spaces or comments is made by another program. It is `stale`, and an evolve rebuilds it and keeps its rows.
+
+## The other copies of the same file
+
+- **`declare` and `holds` → `madeText` and `holds` in `sqlite-views.ts`.** A view is made in an empty database in memory, and its text is read back. The text that SQLite keeps starts at the name and ends at the last token, so this is the text to compare with `sqlite_schema`. The copy keeps the refusal of a query with a second statement, and its error text: `An element of a declaration holds one statement. This element holds more: …`.
+- **`apply` with `rows: 'replace'` → `ComputedDataset` in `computed-dataset.ts`, and `KeywordIndex#make` in `packages/vectorizer/src/sqlite/keyword-index.ts`.** First, each index and trigger on a table of the set that the set does not name is dropped. When an object is stored with another text, each stored object of the set is dropped in reverse order. Then each missing object is created. Both copies drop an object by the type that `sqlite_schema` gives, and they keep no ledger, so they drop no object that an earlier version of the set named and the set no longer names, with one exception: a computed dataset whose rule no longer has parts drops `raw_<name>_parts`, the raw table of its parts, which it can name without a ledger.
