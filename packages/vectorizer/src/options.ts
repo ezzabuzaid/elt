@@ -35,6 +35,7 @@ export type EmbeddingOptions = {
   readonly model: EmbeddingModel;
   readonly dimensions: number;
   readonly clock: Pick<PipelineClock, 'setTimeout' | 'clearTimeout'>;
+  readonly batch?: number;
 };
 
 // The columns of the key, in order.

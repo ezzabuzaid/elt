@@ -18,7 +18,8 @@ type Columns = { readonly vector: Extract<RuleColumn, { type: 'vector' }> };
 // and a model server that never answers takes 3 tries of undici's 300 s header
 // timeout, about 15 minutes for each batch. This is far above a batch of 64
 // short texts on a local model server, and it fails the rows of that batch: the
-// next refresh asks again.
+// next refresh asks again. A host whose model server is slower than that for a
+// batch, as a local server with long texts is, sends smaller batches (batch).
 const callLimitMs = 120_000;
 
 // The vector of each loaded row's text, made by an embedding model, so a
@@ -34,7 +35,7 @@ export class Embedding extends Rule<string, Columns> {
   override readonly output: Columns;
   // Rows embedded and committed together; the model's own limit on values in
   // one call splits a batch further inside embedMany.
-  override readonly batch = 64;
+  override readonly batch: number;
   // One call at a time: a local model server answers one call at a time.
   override readonly concurrency = 1;
   readonly #model: EmbeddingModel;
@@ -45,21 +46,28 @@ export class Embedding extends Rule<string, Columns> {
   // for text-embedding-3-small. key: the column that identifies a row, such
   // as id. fields: the columns whose text makes the vector, joined by line
   // breaks; a row with none has no vector. clock waits out the limit of each
-  // call (ADR 0019 of elt): an app gives globalThis.
+  // call (ADR 0019 of elt): an app gives globalThis. batch: the rows of one
+  // call, 64 unless set; a host lowers it when its model server can take
+  // longer than the limit of a call for a batch.
   constructor({
     model,
     dimensions,
     clock,
     key,
     fields,
+    batch = 64,
   }: {
     model: EmbeddingModel;
     dimensions: number;
     clock: Pick<PipelineClock, 'setTimeout' | 'clearTimeout'>;
     key: string;
     fields: readonly string[];
+    batch?: number;
   }) {
     super();
+    if (!Number.isInteger(batch) || batch < 1)
+      throw new RangeError(`batch is an integer of 1 or more, not ${batch}.`);
+    this.batch = batch;
     this.#model = model;
     this.output = {
       vector: {

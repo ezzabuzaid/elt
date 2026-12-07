@@ -220,7 +220,7 @@ fix-git:2 software-engineering 0.0159
 - `key` is the column, or the columns, that identify a source row.
 - `loading: { columns }` gives the text of these columns, with a line break between them.
 - `chunking` gives the sizes of [`@eltjs/chunking`](../chunking/README.md): the tokenizer of the embedding model, `maxTokens` and `overlapTokens`.
-- `embedding` gives the options of [`@eltjs/embedding`](../embedding/README.md) without `key` and `fields`: the AI SDK embedding model, its `dimensions` and the `clock` of its calls.
+- `embedding` gives the options of [`@eltjs/embedding`](../embedding/README.md) without `key` and `fields`: the AI SDK embedding model, its `dimensions`, the `clock` of its calls and, optionally, the `batch` of rows in one call.
 - `metadata` lists the columns of the source row that each passage gives beside its text. With no `metadata`, a passage has none.
 - `vectorizer.contract` gives the names that the store, the embedding retriever and the keyword index take: `{ passages, vectors, index }`.
 - The store's `metadata` reads the metadata of each passage from the other columns of its row. `(columns) => columns` keeps each metadata column, untyped; a zod schema's `parse` types them ([`@zukhruf/retrieval`](https://github.com/JanuaryLabs/zukhruf/tree/main/packages/retrieval#use-it)).

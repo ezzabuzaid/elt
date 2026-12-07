@@ -5,6 +5,10 @@ import assert from 'node:assert/strict';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 
+import type {
+  EmbeddingModelV4CallOptions,
+  EmbeddingModelV4Result,
+} from '@ai-sdk/provider';
 import { TemporaryFiles } from '@zukhruf/fs';
 import { test } from '@zukhruf/parameterized-test';
 import {
@@ -105,6 +109,7 @@ function tasksPipeline({
   columns = ['title', 'body'],
   closedWorld = false,
   incremental = false,
+  batch,
   after = () => [],
 }: {
   readonly directory: string;
@@ -118,6 +123,7 @@ function tasksPipeline({
   // An incremental copy with append_dedup, in place of a full refresh with
   // overwrite_dedup.
   readonly incremental?: boolean;
+  readonly batch?: number;
   readonly after?: (
     destination: SQLiteDestination,
   ) => readonly (View | Vectorizer)[];
@@ -145,7 +151,7 @@ function tasksPipeline({
     key,
     loading: { columns },
     chunking,
-    embedding: { model, dimensions: 26, clock: globalThis },
+    embedding: { model, dimensions: 26, clock: globalThis, batch },
     metadata,
   });
   const pipeline = new Pipeline({
@@ -915,6 +921,43 @@ test('passages that share a text each have a vector under their own id, and the 
       id,
       model: 'test/letters (26 dimensions)',
     })),
+  );
+});
+
+test('embedding options with a batch of 1 send the model one text a call, and every passage gets its vector', async () => {
+  await using scratch = await new TemporaryFiles().directory('vectorizer-');
+  // The number of texts in each call the model gets.
+  class CountingModel extends LetterModel {
+    readonly calls: number[] = [];
+
+    override async doEmbed(
+      options: EmbeddingModelV4CallOptions,
+    ): Promise<EmbeddingModelV4Result> {
+      this.calls.push(options.values.length);
+      return super.doEmbed(options);
+    }
+  }
+  const model = new CountingModel();
+  const tasks = tasksPipeline({
+    directory: scratch.path,
+    rows: () => [
+      task('a', 'red car'),
+      task('b', 'blue van'),
+      task('c', 'old bus'),
+    ],
+    model,
+    batch: 1,
+  });
+
+  await tasks.pipeline.run();
+
+  assert.deepEqual(model.calls, [1, 1, 1]);
+  assert.deepEqual(
+    rowsOf(
+      tasks.path,
+      'SELECT "id" FROM "docs_passage_vectors" ORDER BY "id"',
+    ).map(({ id }) => id),
+    ['a:0', 'b:0', 'c:0'],
   );
 });
 
