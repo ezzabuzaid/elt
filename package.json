@@ -2,7 +2,10 @@
   "name": "elt",
   "private": true,
   "license": "Apache-2.0",
-  "repository": "https://github.com/ezzabuzaid/elt",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/ezzabuzaid/elt"
+  },
   "type": "module",
   "workspaces": [
     "packages/*",
@@ -18,7 +21,7 @@
   },
   "devDependencies": {
     "@e18e/eslint-plugin": "^0.8.1",
-    "@eslint-react/eslint-plugin": "5.30.6",
+    "@eslint-react/eslint-plugin": "5.30.8",
     "@eslint/js": "10.0.1",
     "@nx/devkit": "24.0.6",
     "@nx/esbuild": "24.0.6",
@@ -29,22 +32,23 @@
     "@types/node": "26.6.1",
     "@types/pg": "8.23.1",
     "@typescript/native": "npm:typescript@7.0.2",
-    "@zukhruf/eslint": "0.8.353",
-    "@zukhruf/git-hooks": "0.8.353",
-    "@zukhruf/nx": "0.8.353",
-    "@zukhruf/testing": "0.8.353",
+    "@zukhruf/eslint": "0.8.386",
+    "@zukhruf/git-hooks": "0.8.386",
+    "@zukhruf/nx": "0.8.386",
+    "@zukhruf/testing": "0.8.386",
     "eslint": "10.16.0",
     "eslint-plugin-functional": "10.0.1",
-    "eslint-plugin-import-x": "4.18.1",
-    "eslint-plugin-jsx-a11y-x": "0.2.0",
+    "eslint-plugin-import-x": "4.19.0",
+    "eslint-plugin-jsx-a11y-x": "0.2.1",
     "eslint-plugin-react-hooks": "7.1.1",
-    "eslint-plugin-react-you-might-not-need-an-effect": "1.3.1",
+    "eslint-plugin-react-you-might-not-need-an-effect": "1.4.0",
     "eslint-plugin-unicorn": "80.0.0",
-    "jsonc-eslint-parser": "3.3.0",
+    "jsonc-eslint-parser": "3.3.2",
     "nx": "24.0.6",
     "prettier": "3.10.1",
     "typescript": "npm:@typescript/typescript6@6.0.2",
-    "typescript-eslint": "8.73.0"
+    "typescript-eslint": "8.74.0",
+    "eslint-plugin-package-json": "1.15.0"
   },
   "overrides": {
     "got": {

@@ -2,5 +2,5 @@
   "name": "source-microsoft-sql-server",
   "sourceRoot": "packages/sources/microsoft/sql-server/src",
   "projectType": "library",
-  "tags": ["layer:island", "test:docker"]
+  "tags": ["layer:island"]
 }

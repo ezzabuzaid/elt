@@ -2,5 +2,5 @@
   "name": "sdk-microsoft-sql-server",
   "sourceRoot": "packages/sdks/microsoft/sql-server/src",
   "projectType": "library",
-  "tags": ["layer:island", "layer:sdk", "test:docker"]
+  "tags": ["layer:island", "layer:sdk"]
 }

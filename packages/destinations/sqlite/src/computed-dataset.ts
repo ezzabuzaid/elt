@@ -280,7 +280,6 @@ export class ComputedDataset<Input> extends DerivedDataset<SQLiteTable> {
           }
           parts?.keepAll(database, commit);
         }
-        // eslint-disable-next-line island/no-runtime-ddl -- a computed dataset's table is the output of its refresh, not a fixed object (elt-sqlite ADR 0012, elt-postgresql ADR 0014)
         this.#declaration.apply(database, { rows: 'replace' });
         this.#history.create(database, written);
         parts?.create(database);

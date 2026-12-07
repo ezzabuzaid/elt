@@ -2,5 +2,5 @@
   "name": "elt-postgresql",
   "sourceRoot": "packages/destinations/postgresql/src",
   "projectType": "library",
-  "tags": ["layer:island", "test:docker"]
+  "tags": ["layer:island"]
 }

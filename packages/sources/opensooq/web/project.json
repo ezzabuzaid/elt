@@ -2,5 +2,5 @@
   "name": "source-opensooq-web",
   "sourceRoot": "packages/sources/opensooq/web/src",
   "projectType": "library",
-  "tags": ["layer:island", "test:docker"]
+  "tags": ["layer:island"]
 }

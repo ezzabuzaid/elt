@@ -16,11 +16,11 @@
   "dependencies": {
     "@crawlee/utils": "3.18.2",
     "@eltjs/codec-sitemap": "0.0.1",
-    "@zukhruf/async": "^0.8.353",
-    "fast-xml-parser": "^5.11.1",
+    "@zukhruf/async": "^0.8.386",
+    "fast-xml-parser": "^5.12.1",
     "fast-xml-validator": "^1.4.2",
     "feedscout": "2.2.1",
-    "feedsmith": "3.0.1",
+    "feedsmith": "3.1.0",
     "got": "16.1.0",
     "html-encoding-sniffer": "7.0.0",
     "http-cache-semantics": "4.3.0",
@@ -34,9 +34,9 @@
     "@types/html-encoding-sniffer": "3.0.2",
     "@types/http-cache-semantics": "4.2.0",
     "@types/jsdom": "28.0.3",
-    "@zukhruf/net": "^0.8.353",
-    "@zukhruf/parameterized-test": "^0.8.353",
-    "@zukhruf/testing": "^0.8.353",
+    "@zukhruf/net": "^0.8.386",
+    "@zukhruf/parameterized-test": "^0.8.386",
+    "@zukhruf/testing": "^0.8.386",
     "msw": "^3.0.3"
   }
 }

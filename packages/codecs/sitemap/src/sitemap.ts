@@ -1,5 +1,11 @@
 import { gunzipSync } from 'node:zlib';
 
+import {
+  COMMON_HTML,
+  CURRENCY,
+  ENTITY_ACTION,
+  EntityDecoder,
+} from '@nodable/entities';
 import { XMLParser } from 'fast-xml-parser';
 import { SyntaxValidator } from 'fast-xml-validator';
 import { z } from 'zod';
@@ -34,8 +40,13 @@ const parser = new XMLParser({
   ignoreAttributes: false,
   attributeNamePrefix: '@',
   parseTagValue: false,
-  // Decodes numeric character references (&#38;) as well as named ones.
-  htmlEntities: true,
+  // Numeric references (&#38;) and HTML's named entities, which feeds put in
+  // titles. A DOCTYPE's own entities are blocked: no sitemap or feed format
+  // declares one, and expanding them is the billion-laughs attack.
+  entityDecoder: new EntityDecoder({
+    namedEntities: { ...COMMON_HTML, ...CURRENCY },
+    onInputEntity: () => ENTITY_ACTION.BLOCK,
+  }),
   ignoreDeclaration: true,
   ignorePiTags: true,
   isArray: (name) => ['url', 'sitemap', 'item', 'entry', 'link'].includes(name),

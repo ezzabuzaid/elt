@@ -63,7 +63,6 @@ export function publishSQLiteViews(
         const declaration = new SqliteDeclaration([viewDefinition(view)], {
           name: `@eltjs/elt-sqlite/view:${view.name.toLowerCase()}`,
         });
-        // eslint-disable-next-line island/no-runtime-ddl -- the views a host publishes are its output, not fixed objects (elt-sqlite ADR 0012, elt-postgresql ADR 0014)
         declaration.apply(database, { rows: 'replace' });
       }
       for (const view of views) {

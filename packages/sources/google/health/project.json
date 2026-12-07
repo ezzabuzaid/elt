@@ -2,5 +2,5 @@
   "name": "source-google-health",
   "sourceRoot": "packages/sources/google/health/src",
   "projectType": "library",
-  "tags": ["layer:island", "test:docker"]
+  "tags": ["layer:island"]
 }
