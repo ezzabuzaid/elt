@@ -44,17 +44,17 @@
   "dependencies": {
     "@eltjs/elt": "^0.12.0",
     "@eltjs/sdk-microsoft-sql-server": "^0.12.0",
-    "@zukhruf/async": "^0.8.390",
-    "@zukhruf/snapshot-differential": "^0.8.390"
+    "@zukhruf/async": "^0.8.391",
+    "@zukhruf/snapshot-differential": "^0.8.391"
   },
   "devDependencies": {
     "@eltjs/elt-postgresql": "^0.12.0",
     "@sinonjs/fake-timers": "15.4.0",
     "@types/mssql": "^12.3.0",
-    "@zukhruf/chaos": "^0.8.390",
-    "@zukhruf/net": "^0.8.390",
-    "@zukhruf/parameterized-test": "^0.8.390",
-    "@zukhruf/testing": "^0.8.390",
+    "@zukhruf/chaos": "^0.8.391",
+    "@zukhruf/net": "^0.8.391",
+    "@zukhruf/parameterized-test": "^0.8.391",
+    "@zukhruf/testing": "^0.8.391",
     "mssql": "^12.7.4",
     "postgres": "^4.2.0"
   }
