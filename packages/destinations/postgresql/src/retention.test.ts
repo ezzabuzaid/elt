@@ -164,9 +164,7 @@ function warehouse(
 
 // A client of the test's own, ended with the test.
 function client(url: string, stack: AsyncDisposableStack): postgres.Sql {
-  return stack.adopt(postgres(url, { max: 1, onnotice: () => {} }), (sql) =>
-    sql.end(),
-  );
+  return stack.use(postgres(url, { max: 1, onnotice: () => {} }));
 }
 
 async function positions(destination: PostgresDestination) {

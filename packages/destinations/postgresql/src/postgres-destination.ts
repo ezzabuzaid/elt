@@ -18,7 +18,7 @@ import { PostgresAppendWriter } from './postgres-append-writer.ts';
 import { type PostgresReading, readAsOf } from './postgres-as-of.ts';
 import {
   checkpointSession,
-  inTransaction,
+  postgresSession,
 } from './postgres-checkpoint-session.ts';
 import type { PostgresColumn } from './postgres-column.ts';
 import { PostgresColumns } from './postgres-columns.ts';
@@ -124,9 +124,7 @@ export class PostgresDestination extends Destination<
     const session = new PostgresSession(this.#url, 'elt-checkpoints');
     try {
       const store = await PostgresCheckpointStore.open({
-        session: checkpointSession(session.sql, (work) =>
-          inTransaction(session.sql, work),
-        ),
+        session: postgresSession(session.sql),
         schema: warehouse,
       });
       return {

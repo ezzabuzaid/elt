@@ -4,7 +4,8 @@ import type postgres from 'postgres';
 // The session port of @zukhruf/schema-drift and @zukhruf/checkpoint, which
 // have one shape, over postgres.js, for a host: it applies the warehouse
 // declaration with it, grants its readers, and opens a checkpoint store of
-// its own. A query runs on sql, and a transaction runs the work in
+// its own; the checkpoints of PostgresDestination between runs use it too. A
+// query runs on sql, and a transaction runs the work in
 // sql.begin, with a session of its connection. postgres.js rethrows at the
 // end of sql.begin the error of each query of the transaction, a caught one
 // too (uncaught in scope of postgres/src/index.js 4.2.0), which the session
@@ -47,22 +48,6 @@ export function checkpointSession(
     query: inner.query,
     transaction: (work) => transaction(() => work(inner)),
   };
-}
-
-// A transaction of a connection that no load numbers, such as the one of a
-// reset between runs.
-export async function inTransaction(
-  sql: postgres.Sql,
-  work: () => Promise<void>,
-): Promise<void> {
-  await sql.unsafe('BEGIN');
-  try {
-    await work();
-    await sql.unsafe('COMMIT');
-  } catch (error) {
-    await sql.unsafe('ROLLBACK');
-    throw error;
-  }
 }
 
 async function queried(

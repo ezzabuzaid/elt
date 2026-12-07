@@ -106,19 +106,19 @@ async function stored(
     SELECT CASE WHEN c.relkind = 'v' THEN pg_get_viewdef(c.oid) END AS definition
     FROM pg_class c WHERE c.oid = to_regclass(${relation})`;
   if (existing?.definition == null) return false;
-  await sql.unsafe('SAVEPOINT "_elt_candidate"');
-  try {
-    await sql`CREATE TEMP VIEW "_elt_candidate" AS ${sql.unsafe(view.query)}`;
-    const [made] = await sql<{ definition: string }[]>`
-      SELECT pg_get_viewdef('pg_temp."_elt_candidate"'::regclass) AS definition`;
-    return made?.definition === existing.definition;
-  } catch (error) {
-    if (error instanceof postgres.PostgresError) return false;
-    throw error;
-  } finally {
-    await sql.unsafe('ROLLBACK TO SAVEPOINT "_elt_candidate"');
-    await sql.unsafe('RELEASE SAVEPOINT "_elt_candidate"');
-  }
+  return await sql.savepoint(async (candidate) => {
+    try {
+      await candidate`CREATE TEMP VIEW "_elt_candidate" AS ${candidate.unsafe(view.query)}`;
+      const [made] = await candidate<{ definition: string }[]>`
+        SELECT pg_get_viewdef('pg_temp."_elt_candidate"'::regclass) AS definition`;
+      return made?.definition === existing.definition;
+    } catch (error) {
+      if (error instanceof postgres.PostgresError) return false;
+      throw error;
+    } finally {
+      await candidate.rollback();
+    }
+  });
 }
 
 // COMMENT cannot bind values; Postgres quotes names and text itself.

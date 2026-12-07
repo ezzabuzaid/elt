@@ -44,14 +44,11 @@ export class PostgresDerivedStatus extends DerivedStatus {
   protected override async write(
     values: Readonly<Record<string, string | number | null>>,
   ): Promise<void> {
-    const columns = ['dataset', 'kind', ...Object.keys(values)];
-    const placeholders = columns.map((_, index) => `$${index + 1}`);
-    const assignments = columns
+    const sql = this.#sql;
+    const row = { dataset: this.#dataset, kind: this.#kind, ...values };
+    const assignments = Object.keys(row)
       .slice(1)
       .map((column) => `${column} = excluded.${column}`);
-    await this.#sql.unsafe(
-      `INSERT INTO ${derivedStatus} (${columns.join(', ')}) VALUES (${placeholders.join(', ')}) ON CONFLICT (dataset) DO UPDATE SET ${assignments.join(', ')}`,
-      [this.#dataset, this.#kind, ...Object.values(values)],
-    );
+    await sql`INSERT INTO ${sql.unsafe(derivedStatus)} ${sql(row)} ON CONFLICT (dataset) DO UPDATE SET ${sql.unsafe(assignments.join(', '))}`;
   }
 }

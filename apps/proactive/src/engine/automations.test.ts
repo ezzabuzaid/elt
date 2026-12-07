@@ -171,9 +171,7 @@ class CannotRead extends NotifyAutomation<never> {
 
 // A client of the test's own, ended with the test: it keeps the cursors.
 function client(url: string, stack: AsyncDisposableStack): postgres.Sql {
-  return stack.adopt(postgres(url, { max: 1, onnotice: () => {} }), (sql) =>
-    sql.end(),
-  );
+  return stack.use(postgres(url, { max: 1, onnotice: () => {} }));
 }
 
 test('an automation whose action fails does not stop the others, and a new automation tells nothing of what was true before it', async () => {

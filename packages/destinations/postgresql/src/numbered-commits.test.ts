@@ -200,9 +200,7 @@ async function position(
 
 // A client of the test's own, ended with the test.
 function client(url: string, stack: AsyncDisposableStack): postgres.Sql {
-  return stack.adopt(postgres(url, { max: 1, onnotice: () => {} }), (sql) =>
-    sql.end(),
-  );
+  return stack.use(postgres(url, { max: 1, onnotice: () => {} }));
 }
 
 const run = (url: string, connection: Connection<PostgresTable>) =>
