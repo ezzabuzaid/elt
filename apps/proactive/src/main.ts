@@ -24,17 +24,9 @@ import { PlanningMeetings } from './rules/planning-meetings/planning-meetings.ts
 import { readerUrl, warehouseUrl } from './warehouse.ts';
 
 using shutdown = new Shutdown();
-// postgres.js has no Symbol.asyncDispose, so the stack ends the clients.
-await using stack = new AsyncDisposableStack();
-const sql = stack.adopt(
-  postgres(readerUrl, { max: 1, onnotice: () => {} }),
-  (client) => client.end(),
-);
+await using sql = postgres(readerUrl, { max: 1, onnotice: () => {} });
 // The loading role keeps the cursor of each automation.
-const writer = stack.adopt(
-  postgres(warehouseUrl, { max: 1, onnotice: () => {} }),
-  (client) => client.end(),
-);
+await using writer = postgres(warehouseUrl, { max: 1, onnotice: () => {} });
 // The app owns its warehouse, and its rows can be loaded again: a stale
 // table of elt is made again, empty. agent_reader reads the warehouse as of
 // a position with its own session. A cursor is progress, so its tables keep

@@ -31,12 +31,7 @@ const warehouseUrl = 'postgres://warehouse:warehouse@127.0.0.1:55432/warehouse';
 // the declaration of elt-postgresql at start, and a stale table is made
 // again, empty.
 {
-  // postgres.js has no Symbol.asyncDispose, so the stack ends the client.
-  await using stack = new AsyncDisposableStack();
-  const sql = stack.adopt(
-    postgres(warehouseUrl, { max: 1, onnotice: () => {} }),
-    (client) => client.end(),
-  );
+  await using sql = postgres(warehouseUrl, { max: 1, onnotice: () => {} });
   await warehouse.apply(postgresSession(sql), { rows: 'replace' });
 }
 const directory = join(
