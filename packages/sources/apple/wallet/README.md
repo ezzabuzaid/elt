@@ -48,7 +48,7 @@ await new Pipeline({
 
 The constructor takes `{ directory }`, the folder of the passes. It has no default. `walletStorePath(home)` of `@eltjs/sdk-apple-wallet` gives the folder in the home folder `home`. To read a different folder, give it.
 
-A Context Compiler import loads every stream incrementally into its `data.sqlite`. Readers use its `<snake_stream>` views (`passes`, `pass_fields`, `pass_barcodes`, …). Passes come from Pass Viewer, which adds a `.pkpass` file to Wallet on this Mac, and from the iPhone of the user through iCloud.
+A Context Compiler import loads every stream incrementally into the Context Compiler warehouse, one Postgres database. Readers use its `marts.wallet_<snake_stream>` views (`passes`, `pass_fields`, `pass_barcodes`, …). Passes come from Pass Viewer, which adds a `.pkpass` file to Wallet on this Mac, and from the iPhone of the user through iCloud.
 
 ## Access
 

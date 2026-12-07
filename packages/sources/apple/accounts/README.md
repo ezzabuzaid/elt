@@ -50,7 +50,7 @@ await new Pipeline({
 
 The constructor takes `{ path }`, the path of the store. It has no default. `accountsStorePath(home)` of `@eltjs/sdk-apple-accounts` gives the path of the store in the home folder `home`. To read a different store, give its path.
 
-A Context Compiler import loads every stream incrementally into its `data.sqlite`. Readers use its `<snake_stream>` views. Every stream of a run reads one snapshot of the store: a read transaction on a read-only connection. The connection is never `immutable`, because accountsd keeps a write-ahead log.
+A Context Compiler import loads every stream incrementally into the Context Compiler warehouse, one Postgres database. Readers use its `marts.accounts_<snake_stream>` views. Every stream of a run reads one snapshot of the store: a read transaction on a read-only connection. The connection is never `immutable`, because accountsd keeps a write-ahead log.
 
 ## Access
 

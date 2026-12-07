@@ -58,7 +58,7 @@ await new Pipeline({
 
 `downloads` can give the downloaded file while it is still at its path. To store it and read its text, declare a stored-file column and a `ComputedDataset` with the `DocumentText` rule, as the [Notes README](../notes/README.md) shows.
 
-A Context Compiler import loads every stream incrementally into its `data.sqlite`, and readers query it through its `<snake_stream>` views. The import stores a download that is still on disk in its `files` folder and refers to it by `attachmentRef`.
+A Context Compiler import loads every stream incrementally into the Context Compiler warehouse, one Postgres database, and readers query it through its `marts.safari_<snake_stream>` views. The import stores a download that is still on disk in the warehouse's file storage and refers to it by `attachmentRef`.
 
 ## Stores
 

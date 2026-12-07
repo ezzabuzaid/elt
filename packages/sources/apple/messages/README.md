@@ -97,7 +97,7 @@ await new Pipeline({
 
 The `attachments` copy stores each file in `files` and keeps its reference in `attachmentRef`. The `attachment_text` dataset reads the text of the stored files after each pass. A `MacOSDocumentParser` without more formats reads documents and vCards only. To read text in images and voice messages, give it an `ImageFormat` and an `AudioFormat` (see [`@eltjs/source-apple-macos`](../macos/README.md)).
 
-A Context Compiler import loads every stream incrementally into its `data.sqlite`. It stores each attachment file in its `files` folder and refers to it by `attachmentRef`.
+A Context Compiler import loads every stream incrementally into the Context Compiler warehouse, one Postgres database. It stores each attachment file in the warehouse's file storage and refers to it by `attachmentRef`.
 
 ## Full Disk Access
 

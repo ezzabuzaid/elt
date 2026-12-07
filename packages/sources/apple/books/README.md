@@ -68,7 +68,7 @@ await new Pipeline({
 
 `bookFiles` supports file transfer. The example gives its copy the column `attachmentRef` from `source.bookFiles.file`, so a book whose bytes are on this Mac is stored in `./outputs/books-files`. The constructor requires the two folders: `new AppleBooksSource({ container, groupContainer })`. `booksLocation(home)` from `@eltjs/sdk-apple-books` gives the two folders in the home folder `home`. To read copies of the stores, give other folders.
 
-A Context Compiler import loads every stream incrementally into its `data.sqlite`. Readers use its `<snake_stream>` views. The import keeps each local book in its `files` folder, and `attachmentRef` refers to it.
+A Context Compiler import loads every stream incrementally into the Context Compiler warehouse, one Postgres database. Readers use its `marts.books_<snake_stream>` views. The import keeps each local book in the warehouse's file storage, and `attachmentRef` refers to it.
 
 ## Stores
 

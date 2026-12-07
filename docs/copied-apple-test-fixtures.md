@@ -8,14 +8,7 @@ Paths on the left are in this repo. Paths on the right are in Context Compiler. 
 
 ## NoteStore
 
-`packages/sources/apple/notes/src/notes.test.ts` → `apps/cli/src/cli.e2e.test.ts`.
-
-Copied without changes: `noteStoreSchema`, `noteEntities`, `noteTable`, `protobuf`, `NoteRun`, `noteBody` and `richNote`.
-
-Copied with changes: `noteStoreFixture`.
-
-- The copy calls `openDatabase` in place of `open`. Why: in `cli.e2e.test.ts`, `open` is the function of `node:fs/promises`.
-- `cli.e2e.test.ts` calls `appleSeconds` in place of `coreDataSeconds`. Why: its Safari fixture already defines that function.
+Context Compiler has no copy since context-compiler 615cfeb deleted `apps/cli/src/cli.e2e.test.ts`. The source is `packages/sources/apple/notes/src/notes.test.ts`.
 
 `packages/sources/apple/notes/src/notes-source.test.ts` is a second place in the Notes package. It has the same fixture with more rows, because its tests read them:
 
@@ -26,16 +19,9 @@ A third place in the Notes package moves the fixture to `src/testing/` (backlog 
 
 ## Safari
 
-`packages/sources/apple/safari/src/safari.test.ts` → `apps/cli/src/cli.e2e.test.ts`.
+Context Compiler has no copy since context-compiler 615cfeb deleted `apps/cli/src/cli.e2e.test.ts`. The source is `packages/sources/apple/safari/src/safari.test.ts`.
 
-Copied without changes: `writePlist`, `binaryPlist`, `escapeXml`, `xml`, `appleSeconds`, `int32s`, `bookmarksPlist`, `closedTabsPlist`, `historySchema`, `tabsSchema`, `cloudTabsSchema` and `archived`.
-
-Copied with changes:
-
-- `safariFixture` and `tabsFixture` call `openDatabase` in place of `open`.
-- `safariFixture` in elt also writes `HistoryAgeInDaysLimit` to Safari's preferences, so its fixed visit dates do not expire. The copy does not write it.
-
-`packages/sources/apple/books/src/books.test.ts` also has `escapeXml` and `xml`, without changes, and `writePlist`, which calls `run` in place of `execute` and writes and converts the plist at `<path>.writing`, then renames it over the target: a Books watch test checks the preferences file once a second, and a check between the XML write and plutil's in-place rewrite woke a stream twice (#7237). Safari's copy and Context Compiler's still write in place; mirror the staged rename there when a watch test of theirs reads the plist. The Books and Safari packages each have one place.
+`packages/sources/apple/books/src/books.test.ts` also has `escapeXml` and `xml`, without changes, and `writePlist`, which calls `run` in place of `execute` and writes and converts the plist at `<path>.writing`, then renames it over the target: a Books watch test checks the preferences file once a second, and a check between the XML write and plutil's in-place rewrite woke a stream twice (#7237). Safari's still writes in place; mirror the staged rename there when a watch test of its reads the plist. The Books and Safari packages each have one place.
 
 ## Knowledge and Biome
 
@@ -47,14 +33,14 @@ Copied with changes: `protobuf` and `Field`. The copy has no `bytes` and no `mes
 
 ## Messages
 
-`packages/sources/apple/messages/src/messages-source.test.ts` → `apps/ipay/src/ipay.test.ts`.
+`packages/sources/apple/messages/src/messages-source.test.ts` → `apps/ipay/src/imports-source.test.ts`.
 
 Copied without changes: `chatSchema` and `appleNanoseconds`.
 
 ## Mail
 
-`packages/sources/apple/mail/src/mail.test.ts` → `apps/ipay/src/ipay.test.ts` and `packages/connectors/mail/src/mail-presets.test.ts`.
+`packages/sources/apple/mail/src/mail.test.ts` → `apps/ipay/src/imports-source.test.ts` and `packages/connectors/mail/src/mail-presets.test.ts`.
 
-Copied with changes: `schema`, with the same text, is `envelopeIndexSchema` in both copies. The name says which store it describes, because `ipay.test.ts` also has `chatSchema`.
+Copied with changes: `schema`, with the same text, is `envelopeIndexSchema` in both copies. The name says which store it describes, because `imports-source.test.ts` also has `chatSchema`.
 
-Not a copy: `mime`. In elt it is one fixed message. In `ipay.test.ts` it is a function that builds each email of the test.
+Not a copy: `mime`. In elt it is one fixed message. In `imports-source.test.ts` it is a function that builds each email of the test.

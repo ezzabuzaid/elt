@@ -57,7 +57,7 @@ await new Pipeline({
 
 The constructor takes `{ biome, knowledge, pollIntervalMs }`: the Biome folder, the path of `knowledgeC.db`, and the poll interval of a watch (one minute when you do not give it). `biome` and `knowledge` have no default. `biomeDirectory(home)` of `@eltjs/sdk-apple-biome` and `knowledgeStorePath(home)` of `@eltjs/sdk-apple-knowledge` give them in the home folder `home`.
 
-A Context Compiler import loads every stream incrementally into its `data.sqlite`. Readers use its `<snake_stream>` views.
+A Context Compiler import loads every stream incrementally into the Context Compiler warehouse, one Postgres database. Readers use its `marts.activity_<snake_stream>` views.
 
 ## Stores
 
@@ -112,7 +112,7 @@ The source does not read these:
 
 ## Presets
 
-The Activity connector of Context Compiler has [presets](https://github.com/ezzabuzaid/context-compiler/blob/main/docs/connectors-and-hosts.md) that pair each start with its end:
+The Activity connector of Context Compiler has [presets](https://github.com/ezzabuzaid/context-compiler/tree/main/packages/connectors/activity/presets) that pair each start with its end:
 
 - `app_focus_sessions` and `screen_time_sessions` go from a start to the next record of the same device. That record is the end of the app, or, when the end is missing, the start of the next app.
 - `media_sessions` and `web_visits` pair the records of a playback or a visit by `usageId`. A visit starts at usage state 2 and ends at 1.

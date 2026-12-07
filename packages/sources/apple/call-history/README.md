@@ -57,7 +57,7 @@ await new Pipeline({
 
 The constructor takes `{ path, scope }`. `path` is the path of the store. It has no default. `callHistoryStorePath(home)` of `@eltjs/sdk-apple-call-history` gives the path of the store in the home folder `home`. `scope` is optional: see [Date range](#date-range).
 
-A Context Compiler import loads every stream incrementally into its `data.sqlite`. Readers use its `<snake_stream>` views (`calls`, `call_participants`). Every stream of a run reads one snapshot of the store: a read transaction on a read-only connection. The connection is never `immutable`, because callhistoryd keeps a write-ahead log.
+A Context Compiler import loads every stream incrementally into the Context Compiler warehouse, one Postgres database. Readers use its `marts.call_history_<snake_stream>` views (`calls`, `call_participants`). Every stream of a run reads one snapshot of the store: a read transaction on a read-only connection. The connection is never `immutable`, because callhistoryd keeps a write-ahead log.
 
 ## Access
 

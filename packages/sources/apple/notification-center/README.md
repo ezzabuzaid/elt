@@ -68,7 +68,7 @@ Notification Center keeps many notifications for some minutes only. A watch exam
 
 `new AppleNotificationCenterSource({ path, scope })` takes the path of the store and an optional scope: see [Date range](#date-range). `path` has no default. `notificationCenterStorePath(home)` of `@eltjs/sdk-apple-notification-center` gives the path of the store in the home folder `home`.
 
-A Context Compiler import loads every stream incrementally into its `data.sqlite`. Readers use its `<snake_stream>` views (`notifications`, `apps`, `categories`, `category_actions`). Every stream of a run reads one snapshot of the store: a read transaction on a read-only connection. The connection is never `immutable`, because usernoted keeps a write-ahead log.
+A Context Compiler import loads every stream incrementally into the Context Compiler warehouse, one Postgres database. Readers use its `marts.notification_center_<snake_stream>` views (`notifications`, `apps`, `categories`, `category_actions`). Every stream of a run reads one snapshot of the store: a read transaction on a read-only connection. The connection is never `immutable`, because usernoted keeps a write-ahead log.
 
 ## Access
 

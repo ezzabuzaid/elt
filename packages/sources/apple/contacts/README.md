@@ -53,7 +53,7 @@ await new Pipeline({
 
 The constructor requires `directory`, the Contacts folder, and `preferences`, the global preferences file that holds the region of the Mac. `addressBookDirectory(home)` and `globalPreferences(home)` from `@eltjs/sdk-apple-contacts` give them in the home folder `home`. To read only some accounts, give container IDs as `collectionIds` in `scope`: `new AppleContactsSource({ directory, preferences, scope: { collectionIds } })`.
 
-A Context Compiler import loads every stream incrementally into its `data.sqlite`. It stores each photo in its `files` folder and refers to it by `attachmentRef`.
+A Context Compiler import loads every stream incrementally into the Context Compiler warehouse, one Postgres database. It stores each photo in the warehouse's file storage and refers to it by `attachmentRef`.
 
 ## Access
 
