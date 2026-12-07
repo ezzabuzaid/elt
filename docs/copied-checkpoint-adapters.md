@@ -4,7 +4,7 @@ One adapter of `@zukhruf/checkpoint` is in two places, and one moved into a pack
 
 ## `PostgresSession` over postgres.js
 
-Moved at the third place (#6429). `packages/destinations/postgresql/src/postgres-checkpoint-session.ts` exports `postgresSession(sql)`, the session port of `@zukhruf/schema-drift` and `@zukhruf/checkpoint` (one shape) over postgres.js, and `@eltjs/elt-postgresql` exports it. The hosts apply the warehouse declaration with it, grant their readers with it, and `apps/proactive` opens its checkpoint store with it; the copy `sessionOf` in `apps/proactive/src/engine/automations.ts` is gone. `checkpointSession` in the same file stays the load's variant: its transaction runs `BEGIN` and `COMMIT` on the load's `max: 1` connection, so a stage's merge runs on the connection that holds its `TEMP` tables.
+Moved at the third place (#6429). `packages/destinations/postgresql/src/postgres-checkpoint-session.ts` exports `postgresSession(sql)`, the session port of `@zukhruf/schema-drift` and `@zukhruf/checkpoint` (one shape) over postgres.js, and `@eltjs/elt-postgresql` exports it. The hosts apply the warehouse declaration with it, grant their readers with it, `apps/proactive` opens its checkpoint store with it, and so does `PostgresDestination.checkpoints()`, the store of `pipeline.reset` and `pipeline.clear`, whose transaction runs in `sql.begin` (62710c40); the copy `sessionOf` in `apps/proactive/src/engine/automations.ts` is gone. `checkpointSession` in the same file stays the load's variant: its transaction runs `BEGIN` and `COMMIT` on the load's `max: 1` connection, so a stage's merge runs on the connection that holds its `TEMP` tables.
 
 ## Writing the changes of a keyed collection into a map state
 
