@@ -1,6 +1,8 @@
 import type { PostgresSession } from '@zukhruf/schema-drift/postgres';
 import type postgres from 'postgres';
 
+import { fixedText } from './postgres-session.ts';
+
 // The session port of @zukhruf/schema-drift and @zukhruf/checkpoint, which
 // have one shape, over postgres.js, for a host: it applies the warehouse
 // declaration with it, grants its readers, and opens a checkpoint store of
@@ -50,13 +52,18 @@ export function checkpointSession(
   };
 }
 
+// The checkpoint store and the declaration send each of their texts again
+// and again on a session, as the fence and the position of each commit, so
+// each is prepared and waits for its Describe only at its first run.
 async function queried(
   sql: postgres.Sql | postgres.TransactionSql,
   text: string,
   parameters: readonly unknown[],
   signal: AbortSignal | undefined,
 ): Promise<readonly Record<string, unknown>[]> {
-  return await sql.unsafe(text, parameters.map(parameter)).signal(signal);
+  return await sql
+    .unsafe(text, parameters.map(parameter), fixedText)
+    .signal(signal);
 }
 
 // The checkpoint store sends text, numbers, bigints, booleans, null, bytes

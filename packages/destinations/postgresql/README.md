@@ -208,7 +208,7 @@ A run holds one connection to the database and takes no lock. Loads into one dat
 
 Each commit:
 
-- Operations get to the stage in batches of at most 1000 rows or 16 MiB. Each batch goes as one JSON parameter and is cast for each column, so large text and binary values travel a few at a time.
+- Operations get to the stage in batches of at most 1000 rows or 16 MiB. Each batch goes as one JSON parameter and is cast for each column, so large text and binary values travel a few at a time. The parameter is sent as `text`, the type that its cast gives it, so the batch goes out with the other statements of the commit, with no wait for Postgres to describe the statement first.
 - A record that is too large to send alone, past the longest string of V8 or the largest message of Postgres (1 GB), fails its stream. The error names the table, its largest column and its key.
 - The first commit of a stream makes its table, comments, index and reader view, and records its writer.
 - A commit merges the stage of one stream into its table, by the dedup policy of the copy. Under `replace`, the result is the same as when the operations apply one at a time: a staged `DELETE` removes its key, only the records after the last `DELETE` of a key count, and the last record wins. Under `cursor_newer`, the records and deletions of a key compete by cursor: the greatest cursor wins, and the first one staged on a tie. A deletion that wins removes the stored row only when its cursor is greater than the cursor of the row, as a record replaces the row only then ([ADR 0032 of elt](../../elt/docs/adr/0032-a-deletion-older-than-the-stored-row-deletes-nothing.md)). Text cursors compare by bytes (`COLLATE "C"`), not by the collation of the database.
@@ -289,6 +289,7 @@ A reading as of a position:
 The destination keeps the [checkpoints](../../elt/README.md#checkpoints) of its incremental copies in `_warehouse.zukhruf_checkpoints` and `_warehouse.zukhruf_checkpoint_states` of `PostgresCheckpointStore` of `@zukhruf/checkpoint/postgres`, on the `max: 1` connection of each load. See [ADR 0013](./docs/adr/0013-the-checkpoints-are-kept-on-the-connection-of-the-load.md).
 
 - The store's transaction is the load's: `BEGIN` and `COMMIT` on that connection. A stage's merge runs in the write of the checkpoint commit, so its rows and its checkpoint commit together, exactly once. A failed commit lets go of the gate of the commit numbers, as a commit of the load does.
+- The session prepares each statement of the store and of the declaration check at its first run. A later run, such as the fence and the position of each commit, does not wait for Postgres to describe the statement.
 - No lock keeps a copy. A second run of a copy claims its checkpoint, and the older run's next commit throws `CheckpointFencedError` and writes nothing.
 - `pipeline.reset` and `pipeline.clear` open the store on a connection of their own.
 - A connector cannot be reset by a drop of a schema. A [clear](../../elt/README.md#target-ownership) forgets the rows that it removes, and `nx run infra:reset` resets the warehouse.

@@ -15,8 +15,9 @@ export type Statement = ReturnType<Queries['unsafe']>;
 
 // postgres.js sends a statement with parameters in two round trips, a
 // Describe to learn their types and then its run, unless the session
-// prepared the same text before. A statement of fixed text is prepared, so
-// each later run of it on the session takes one.
+// prepared the same text before or each parameter is typed (sql.typed). A
+// statement of fixed text is prepared, so each later run of it on the
+// session takes one. A tagged template is prepared by postgres.js itself.
 export const fixedText = { prepare: true } as const;
 
 // One session, closed however the work using it ends.

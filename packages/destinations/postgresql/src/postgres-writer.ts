@@ -900,7 +900,9 @@ export abstract class PostgresWriter extends Writer {
     const into = () => (open() ? this.#hidden : this.qualifiedName);
     const { columns } = this.table;
     // One JSON parameter per batch, cast back per column: no bind-parameter
-    // limit. Declared text so the driver sends it as given.
+    // limit. It is sent typed text (oid 25), the type its cast gives it, so
+    // the driver sends it as given and waits for no Describe, at the first
+    // run of the text too, which is new for each stream.
     const insert = `INSERT INTO ${stage} (${seq}, ${op}, ${columns.map((column) => column.quotedName).join(', ')}, ${version}) SELECT (row->>0)::bigint, row->>1, ${columns.map((column, index) => column.valueFrom('row', index + 2)).join(', ')}, row->>${columns.length + 2} FROM json_array_elements($1::text::json) AS row`;
     // Each staged row as its JSON, and how many bytes they add up to.
     let pending: string[] = [];
@@ -913,7 +915,9 @@ export abstract class PostgresWriter extends Writer {
       const rows = pending;
       pending = [];
       pendingBytes = 0;
-      return [sql.unsafe(insert, [`[${rows.join(',')}]`], fixedText)];
+      return [
+        sql.unsafe(insert, [sql.typed(`[${rows.join(',')}]`, 25)], fixedText),
+      ];
     };
     const flush = async () => {
       await Promise.all(unsent());

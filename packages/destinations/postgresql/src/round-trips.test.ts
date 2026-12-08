@@ -1,0 +1,276 @@
+import assert from 'node:assert/strict';
+import { type Socket, connect } from 'node:net';
+import { test } from 'node:test';
+
+import { Server, TcpEndpoint } from '@zukhruf/net';
+import { Postgres } from '@zukhruf/testing/postgres';
+
+import {
+  Catalog,
+  Connection,
+  Copy,
+  type CopyConfiguration,
+  Pipeline,
+  Source,
+  type SourceMessage,
+  Stream,
+} from '@eltjs/elt';
+
+import { PostgresDestination, PostgresSyncHistory } from './index.ts';
+import { warehouseDatabases } from './testing/warehouse-databases.ts';
+
+const databases = warehouseDatabases(
+  new Postgres({ environment: process.env }),
+);
+
+// What the client of one connection sent, message by message: a Parse, Bind
+// or Describe of a statement with the statement's text, a Flush, or another
+// message.
+type Sent =
+  | { readonly type: 'P' | 'B' | 'D'; readonly text: string }
+  | { readonly type: 'H' | 'other' };
+
+// A TCP proxy between the destination and the test server that reads what
+// each client connection sends, in the frontend protocol of Postgres.
+class Wire implements AsyncDisposable {
+  readonly url: string;
+  readonly #connections: readonly Sent[][];
+  readonly #serving: AsyncDisposable;
+
+  private constructor(
+    url: string,
+    connections: readonly Sent[][],
+    serving: AsyncDisposable,
+  ) {
+    this.url = url;
+    this.#connections = connections;
+    this.#serving = serving;
+  }
+
+  static async before(connectionString: string): Promise<Wire> {
+    const server = new URL(connectionString);
+    const connections: Sent[][] = [];
+    const serving = await new Server((client) => {
+      const sent: Sent[] = [];
+      connections.push(sent);
+      const upstream = connect(Number(server.port), server.hostname);
+      relay(client, upstream, sent);
+    }).serve(new TcpEndpoint());
+    const proxied = new URL(connectionString);
+    proxied.hostname = serving.address.address;
+    proxied.port = String(serving.address.port);
+    return new Wire(proxied.href, connections, serving);
+  }
+
+  // The texts of the statements whose Describe the client waited for, on
+  // each connection, in order: postgres.js sends Parse, Describe and Flush
+  // for a statement whose parameter types it does not know, and its Bind
+  // only once the server answered; a statement whose types it knows goes
+  // out as Parse, Describe, Bind, Execute and Sync at once, and a statement
+  // that the session prepared before as Bind, Execute and Sync.
+  waits(): string[][] {
+    return this.#connections.map((sent) =>
+      sent.flatMap((message, index) =>
+        message.type === 'D' && sent[index + 1]?.type === 'H'
+          ? [message.text]
+          : [],
+      ),
+    );
+  }
+
+  // The texts of the statements each connection ran, once per run.
+  runs(): string[][] {
+    return this.#connections.map((sent) =>
+      sent.flatMap((message) => (message.type === 'B' ? [message.text] : [])),
+    );
+  }
+
+  async [Symbol.asyncDispose](): Promise<void> {
+    await this.#serving[Symbol.asyncDispose]();
+  }
+}
+
+// Sends each byte as it comes, both ways, and reads the client's messages
+// into sent. The first message of a client has no type byte: a startup, or
+// a request for TLS that comes before it.
+function relay(client: Socket, upstream: Socket, sent: Sent[]): void {
+  const statements = new Map<string, string>();
+  const parsed = (name: string) =>
+    statements.get(name) ?? assert.fail(`statement ${name} was never parsed`);
+  let started = false;
+  let pending: Buffer = Buffer.alloc(0);
+  const cString = (body: Buffer, from: number) => {
+    const end = body.indexOf(0, from);
+    return { value: body.toString('utf8', from, end), next: end + 1 };
+  };
+  client.on('data', (data: Buffer) => {
+    upstream.write(data);
+    pending = Buffer.concat([pending, data]);
+    for (;;) {
+      if (!started) {
+        if (pending.length < 8) return;
+        const length = pending.readInt32BE(0);
+        if (pending.length < length) return;
+        started = pending.readInt32BE(4) === 196608;
+        pending = pending.subarray(length);
+        continue;
+      }
+      if (pending.length < 5) return;
+      const length = pending.readInt32BE(1);
+      if (pending.length < 1 + length) return;
+      const type = pending.toString('latin1', 0, 1);
+      const body = pending.subarray(5, 1 + length);
+      pending = pending.subarray(1 + length);
+      if (type === 'P') {
+        const name = cString(body, 0);
+        const text = cString(body, name.next).value;
+        statements.set(name.value, text);
+        sent.push({ type, text });
+      } else if (type === 'B') {
+        const portal = cString(body, 0);
+        const name = cString(body, portal.next).value;
+        sent.push({ type, text: parsed(name) });
+      } else if (type === 'D' && body.toString('latin1', 0, 1) === 'S')
+        sent.push({ type, text: parsed(cString(body, 1).value) });
+      else sent.push({ type: type === 'H' ? 'H' : 'other' });
+    }
+  });
+  upstream.on('data', (data) => client.write(data));
+  const close = () => {
+    client.destroy();
+    upstream.destroy();
+  };
+  for (const socket of [client, upstream]) {
+    socket.on('close', close);
+    socket.on('error', close);
+  }
+}
+
+// Notes keyed by id, read incrementally.
+const notes = new Stream({
+  name: 'notes',
+  jsonSchema: {
+    type: 'object',
+    description: 'A note.',
+    properties: { id: { type: 'string', description: 'Note id.' } },
+    required: ['id'],
+  },
+  primaryKey: ['id'],
+  supportedSyncModes: ['incremental'],
+  sourceDefinedCursor: true,
+});
+
+// Reads its ids in order, each note followed by a STATE that counts the
+// notes read, so each note commits with a checkpoint of its own.
+class Notes extends Source {
+  readonly identity = 'notes';
+  protected readonly catalog = new Catalog([notes]);
+  readonly #ids: readonly string[];
+
+  constructor(ids: readonly string[]) {
+    super();
+    this.#ids = ids;
+  }
+
+  override coverage() {
+    return { description: 'test', selection: {} };
+  }
+
+  override async currentAsOf() {
+    return null;
+  }
+
+  // No test watches: each runs the pipeline itself.
+  override changeSignals() {
+    return [];
+  }
+
+  protected override async open() {
+    return new AsyncDisposableStack();
+  }
+
+  protected override async *extract(
+    _configuration: CopyConfiguration,
+  ): AsyncGenerator<SourceMessage> {
+    for (const [index, id] of this.#ids.entries()) {
+      yield { stream: 'notes', data: { id } };
+      yield { type: 'STATE', stream: 'notes', state: { read: index + 1 } };
+    }
+  }
+}
+
+// A run of one incremental copy of the notes, whose destination connects
+// through the wire; the sync history connects to the server directly.
+async function loadThrough(wire: Wire, direct: string, ids: string[]) {
+  const destination = new PostgresDestination({ url: wire.url });
+  await new Pipeline({
+    clock: globalThis,
+    history: new PostgresSyncHistory({ url: direct }),
+    connections: [
+      new Connection({
+        name: 'notes',
+        source: new Notes(ids),
+        destination,
+        steps: [
+          new Copy(notes, destination.table('notes'), {
+            id: 'notes',
+            syncMode: 'incremental',
+            destinationSyncMode: 'append_dedup',
+          }),
+        ],
+      }),
+    ],
+  }).run();
+}
+
+const checkpointStatement = (text: string) =>
+  text.includes('zukhruf_checkpoint');
+
+test('a checkpoint commit on a warm session waits for no Describe: each statement of the checkpoint store waits for one only at its first run on a connection', async () => {
+  await using database = await databases.database();
+  await using wire = await Wire.before(database.connectionString);
+
+  await loadThrough(wire, database.connectionString, ['a', 'b', 'c']);
+
+  const fences = wire
+    .runs()
+    .map(
+      (runs) =>
+        runs.filter(
+          (text) => checkpointStatement(text) && /FOR UPDATE/.test(text),
+        ).length,
+    );
+  assert.ok(
+    fences.some((count) => count >= 2),
+    `a connection fenced the checkpoint ${Math.max(...fences)} times`,
+  );
+  assert.deepEqual(
+    wire
+      .waits()
+      .flatMap((texts) =>
+        texts.filter(
+          (text, index) =>
+            checkpointStatement(text) && texts.indexOf(text) !== index,
+        ),
+      ),
+    [],
+  );
+});
+
+test("staging a stream's rows waits for no Describe, on its first batch too", async () => {
+  await using database = await databases.database();
+  await using wire = await Wire.before(database.connectionString);
+
+  await loadThrough(wire, database.connectionString, ['a', 'b', 'c']);
+
+  const stageInsert = (text: string) =>
+    text.startsWith('INSERT INTO "_elt_stage_');
+  assert.ok(
+    wire.runs().some((runs) => runs.some(stageInsert)),
+    'no connection staged a row',
+  );
+  assert.deepEqual(
+    wire.waits().flatMap((texts) => texts.filter(stageInsert)),
+    [],
+  );
+});
