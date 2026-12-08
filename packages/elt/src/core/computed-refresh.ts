@@ -1,6 +1,6 @@
 import { hash } from 'node:crypto';
 
-import { ErrGroup } from '@zukhruf/async';
+import { Cond, ErrGroup } from '@zukhruf/async';
 import { Vector } from '@zukhruf/vectors';
 
 import { errorMessage } from '../state/sync-history.ts';
@@ -204,8 +204,8 @@ export type PreparedOutputs<Row> = {
   readonly reused: ReadonlyMap<string, Row>;
   // Writes the row of an input that the rule does not handle.
   store(row: UnmadeRow): Promise<void>;
-  // Writes the rows of one call, and takes settled inputs off the pending
-  // count of the dataset's status in the same commit.
+  // Writes rows, of one call or of many, and takes settled inputs off the
+  // pending count of the dataset's status in the same commit.
   settle(rows: readonly Row[], settled: number): Promise<void>;
   // How many output rows have each status that some row has.
   counts(): Promise<ReadonlyMap<string, number>>;
@@ -437,12 +437,18 @@ async function update<Input, Result, Row extends OutputHead>(
   }
   const work = [...groups.values()];
   // A group of calls, each taking the next batch once a place frees, so a
-  // slow call holds only its place. A call that fails stops the group taking
-  // more, and the calls beside it finish. An escalated failure of any call is
-  // the refresh's, so a failure of another call beside it does not hide it
-  // (ADR 0037).
+  // slow call holds only its place. A call hands its rows to the writer and
+  // frees its place, so the next call computes while the writer commits
+  // (ADR 0041). A call that fails, or whose hand finds that a commit failed,
+  // stops the group taking more, and the calls beside it finish. An
+  // escalated failure of any call is the refresh's, so a failure of another
+  // call or of a commit beside it does not hide it (ADR 0037).
   // The group does not take the caller's signal, as its stop is no failure:
   // the refresh reads the signal after the group.
+  const writer = new GroupCommit<Row>({
+    settle: (rows, settled) => outputs.settle(rows, settled),
+    queue: rule.concurrency,
+  });
   const failures: unknown[] = [];
   await ErrGroup.run(
     { limit: rule.concurrency, signal: undefined },
@@ -456,32 +462,36 @@ async function update<Input, Result, Row extends OutputHead>(
         await calls.go(async () => {
           // The caller's stop can come while the call waits for a place.
           if (signal?.aborted === true) return;
-          let results;
           try {
-            results = await rule.compute(
+            const results = await rule.compute(
               batch.map(([{ input }]) => input),
               signal,
+            );
+            await writer.hand(
+              batch.flatMap((group, index) => {
+                const result = results[index];
+                if (result === undefined || isGone(result)) return [];
+                return group.map(({ key, inputHash, rule: identity }) =>
+                  made({ key, inputHash, rule: identity }, result),
+                );
+              }),
+              batch.reduce((settled, group) => settled + group.length, 0),
             );
           } catch (error) {
             failures.push(error);
             calls.stop();
-            return;
           }
-          // Each call commits on its own, so readers see rows as they land.
-          await outputs.settle(
-            batch.flatMap((group, index) => {
-              const result = results[index];
-              if (result === undefined || isGone(result)) return [];
-              return group.map(({ key, inputHash, rule: identity }) =>
-                made({ key, inputHash, rule: identity }, result),
-              );
-            }),
-            batch.reduce((settled, group) => settled + group.length, 0),
-          );
         });
       }
     },
   );
+  // The refresh ends once the writer is done with every hand, also after a
+  // stop or a failure of a call.
+  try {
+    await writer.drain();
+  } catch (error) {
+    failures.push(error);
+  }
   if (failures.length > 0)
     throw (
       failures.find((failure) => failure instanceof EscalatedFailure) ??
@@ -492,6 +502,93 @@ async function update<Input, Result, Row extends OutputHead>(
     ...counts(await outputs.counts(), inputs),
     pending: 0,
   });
+}
+
+// The rows of one call, and how many inputs they settle.
+type Hand<Row> = { readonly rows: readonly Row[]; readonly settled: number };
+
+// What the writer does: nothing; a commit, with the hands that came since it
+// began, which the next commit takes; or nothing more, as a commit failed.
+type WriterState<Row> =
+  | { readonly kind: 'idle' }
+  | { readonly kind: 'committing'; readonly next: Hand<Row>[] }
+  | { readonly kind: 'failed'; readonly reason: unknown };
+
+// Commits the rows that the calls of a refresh hand it, one commit at a time,
+// each commit with every hand that came while the commit before it ran: the
+// group commit of the Postgres WAL writer, which flushes in one write the
+// records of each transaction that committed during the flush before. A
+// hand waits for no commit, so its call frees its place at once. It waits
+// only while queue hands already wait for the next commit, as the send of a
+// Kafka producer blocks while its buffer is full, so the rows in memory stay
+// bounded by the calls that run (ADR 0041).
+class GroupCommit<Row> {
+  readonly #settle: (rows: readonly Row[], settled: number) => Promise<void>;
+  readonly #queue: number;
+  // Broadcast at each change of the state.
+  readonly #changed = new Cond();
+  #state: WriterState<Row> = { kind: 'idle' };
+
+  constructor({
+    settle,
+    queue,
+  }: {
+    readonly settle: (rows: readonly Row[], settled: number) => Promise<void>;
+    readonly queue: number;
+  }) {
+    this.#settle = settle;
+    this.#queue = queue;
+  }
+
+  // Gives the rows of one call, and how many inputs they settle, to the next
+  // commit. Once a commit failed, it rejects with that failure, and the rows
+  // are not written.
+  async hand(rows: readonly Row[], settled: number): Promise<void> {
+    for (;;) {
+      const state = this.#state;
+      if (state.kind === 'failed') throw state.reason;
+      if (state.kind === 'idle') {
+        void this.#commit([{ rows, settled }]);
+        return;
+      }
+      if (state.next.length < this.#queue) {
+        state.next.push({ rows, settled });
+        return;
+      }
+      await this.#changed.wait({ signal: undefined });
+    }
+  }
+
+  // Ends once every handed row is committed, or rejects with the failure of
+  // a commit.
+  async drain(): Promise<void> {
+    for (let state = this.#state; state.kind !== 'idle'; state = this.#state) {
+      if (state.kind === 'failed') throw state.reason;
+      await this.#changed.wait({ signal: undefined });
+    }
+  }
+
+  // Commits hands, then the hands that came while it ran, until none came.
+  async #commit(hands: readonly Hand<Row>[]): Promise<void> {
+    for (let taken = hands; taken.length > 0;) {
+      const next: Hand<Row>[] = [];
+      this.#state = { kind: 'committing', next };
+      this.#changed.broadcast();
+      try {
+        await this.#settle(
+          taken.flatMap(({ rows }) => rows),
+          taken.reduce((sum, { settled }) => sum + settled, 0),
+        );
+      } catch (reason) {
+        this.#state = { kind: 'failed', reason };
+        this.#changed.broadcast();
+        return;
+      }
+      taken = next;
+    }
+    this.#state = { kind: 'idle' };
+    this.#changed.broadcast();
+  }
 }
 
 // An input that was gone before the rule read it gets no row.

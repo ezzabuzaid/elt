@@ -1,0 +1,332 @@
+import assert from 'node:assert/strict';
+import { hash } from 'node:crypto';
+import { setImmediate } from 'node:timers/promises';
+
+import { Latch } from '@zukhruf/async';
+import { test } from '@zukhruf/parameterized-test';
+import { waitFor } from '@zukhruf/testing/async';
+import { Postgres } from '@zukhruf/testing/postgres';
+import postgres from 'postgres';
+
+import {
+  Connection,
+  Copy,
+  DerivedDatasetError,
+  IterableSource,
+  type LoadedRow,
+  Pipeline,
+  Rule,
+  type RuleResult,
+  type RuleValues,
+} from '@eltjs/elt';
+
+import {
+  ComputedDataset,
+  PostgresDestination,
+  PostgresSyncHistory,
+} from './index.ts';
+import { warehouseDatabases } from './testing/warehouse-databases.ts';
+
+const databases = warehouseDatabases(
+  new Postgres({ environment: process.env }),
+);
+
+const columns = {
+  text: { type: 'text', description: 'The text made of the input.' },
+} as const;
+
+// A rule whose call on each input waits until the test releases that input,
+// and records the inputs it started and the ones it made.
+class Held extends Rule<string, typeof columns> {
+  override readonly key = { name: 'id', description: 'The row.' };
+  override readonly output = columns;
+  override readonly batch = 1;
+  override readonly concurrency: number;
+  readonly started: string[] = [];
+  readonly made: string[] = [];
+  readonly #releases = new Map<string, Latch>();
+
+  constructor(concurrency: number) {
+    super();
+    this.concurrency = concurrency;
+  }
+
+  override read(row: LoadedRow) {
+    return typeof row.id === 'string' ? { key: row.id, input: row.id } : null;
+  }
+
+  override async identity() {
+    return 'held-1';
+  }
+
+  override async compute(
+    inputs: readonly string[],
+  ): Promise<readonly RuleResult<RuleValues<typeof columns>>[]> {
+    return Promise.all(
+      inputs.map(async (input) => {
+        this.started.push(input);
+        await this.#release(input).wait();
+        this.made.push(input);
+        return { value: { text: `text of ${input}` } };
+      }),
+    );
+  }
+
+  release(input: string): void {
+    this.#release(input).open();
+  }
+
+  #release(input: string): Latch {
+    const latch = this.#releases.get(input) ?? new Latch();
+    this.#releases.set(input, latch);
+    return latch;
+  }
+}
+
+// A pipeline that loads one row for each id into _warehouse.raw_rows and
+// makes each row's output with rule into marts.held.
+function heldPipeline(url: string, ids: readonly string[], rule: Held) {
+  const source = new IterableSource({
+    identity: 'rows',
+    streams: {
+      rows: {
+        description: 'The rows of the test.',
+        jsonSchema: {
+          type: 'object',
+          description: 'A row.',
+          properties: { id: { type: 'string', description: 'Row id.' } },
+          required: ['id'],
+        },
+        primaryKey: ['id'],
+        snapshot: () => ids.map((id) => ({ id })),
+      },
+    },
+  });
+  const destination = new PostgresDestination({ url });
+  const target = destination.table('rows');
+  return new Pipeline({
+    clock: globalThis,
+    history: new PostgresSyncHistory({ url }),
+    connections: [
+      new Connection({
+        name: 'rows',
+        source,
+        destination,
+        steps: [new Copy(source.streams.rows, target)],
+      }),
+    ],
+    derived: [
+      new ComputedDataset({
+        into: destination,
+        name: 'held',
+        description: 'The text made of each row.',
+        from: [target],
+        compute: rule,
+      }),
+    ],
+  });
+}
+
+const client = (url: string, clients: AsyncDisposableStack) =>
+  clients.adopt(postgres(url, { max: 1, onnotice: () => {} }), (sql) =>
+    sql.end(),
+  );
+
+// Locks the status row of marts.held from a session of its own until the
+// dispose, so a commit of the dataset, which lowers the pending count in that
+// row, waits for it.
+async function holdStatus(sql: postgres.Sql): Promise<AsyncDisposable> {
+  const held = await sql.reserve();
+  await held`BEGIN`;
+  await held`
+    SELECT 1 FROM _warehouse.derived_status
+    WHERE dataset = 'marts.held' FOR UPDATE`;
+  return {
+    [Symbol.asyncDispose]: async () => {
+      await held`ROLLBACK`;
+      held.release();
+    },
+  };
+}
+
+// Ends once a session of the database waits for a lock, as the commit does
+// while holdStatus holds the status row.
+const commitWaits = (sql: postgres.Sql, signal: AbortSignal) =>
+  waitFor(
+    async () => {
+      const [waiting] = await sql`
+        SELECT count(*)::int AS n FROM pg_stat_activity
+        WHERE datname = current_database() AND wait_event_type = 'Lock'`;
+      assert.equal(waiting?.n, 1);
+    },
+    { signal },
+  );
+
+test('a call frees its place once its rows are made: with two calls at a time, a third input is computed while the rows of the first wait for their commit', async (t) => {
+  await using database = await databases.database();
+  await using clients = new AsyncDisposableStack();
+  const url = database.connectionString;
+  const sql = client(url, clients);
+  const holder = client(url, clients);
+  const ids = ['a', 'b', 'c'];
+  const rule = new Held(2);
+  const { signal } = t;
+  const running = heldPipeline(url, ids, rule).run();
+  clients.defer(async () => {
+    for (const id of ids) rule.release(id);
+    await running;
+  });
+
+  const started = await waitFor(
+    () => {
+      assert.equal(rule.started.length, 2);
+      return [...rule.started];
+    },
+    { signal },
+  );
+  const [first] = started;
+  assert.ok(first !== undefined);
+  {
+    await using _held = await holdStatus(holder);
+    rule.release(first);
+    await commitWaits(sql, signal);
+    await waitFor(() => assert.equal(rule.started.length, 3), { signal });
+    const [pending] = await sql`
+      SELECT count(*)::int AS n FROM _warehouse.raw_held WHERE id = ${first}`;
+    assert.equal(pending?.n, 0, `the rows of ${first} committed`);
+  }
+  for (const id of ids) rule.release(id);
+  await running;
+
+  assert.deepEqual(
+    [...(await sql`SELECT id, status FROM marts.held ORDER BY id`)],
+    ids.map((id) => ({ id, status: 'computed' })),
+  );
+});
+
+test('the rows of the calls that end while a commit runs commit together in the next commit, each with its input hash and rule', async (t) => {
+  await using database = await databases.database();
+  await using clients = new AsyncDisposableStack();
+  const url = database.connectionString;
+  const sql = client(url, clients);
+  const holder = client(url, clients);
+  const ids = ['a', 'b', 'c'];
+  const rule = new Held(3);
+  const { signal } = t;
+  const running = heldPipeline(url, ids, rule).run();
+  clients.defer(async () => {
+    for (const id of ids) rule.release(id);
+    await running;
+  });
+
+  await waitFor(() => assert.equal(rule.started.length, 3), { signal });
+  const [first, ...others] = rule.started;
+  assert.ok(first !== undefined);
+  {
+    await using _held = await holdStatus(holder);
+    rule.release(first);
+    await commitWaits(sql, signal);
+    for (const id of others) rule.release(id);
+    await waitFor(() => assert.equal(rule.made.length, 3), { signal });
+    // The calls hand their rows in the steps after their compute ends.
+    await setImmediate();
+  }
+  await running;
+
+  const rows = await sql<
+    {
+      id: string;
+      input_hash: string;
+      rule: string;
+      status: string;
+      text: string;
+      committed_in: string;
+    }[]
+  >`
+    SELECT id, input_hash, rule, status, text, committed_in::text
+    FROM _warehouse.raw_held ORDER BY id`;
+  const commits = Map.groupBy(rows, (row) => row.committed_in);
+  assert.deepEqual(
+    {
+      commits: [...commits.values()]
+        .map((group) => group.map(({ id }) => id))
+        .sort((one, other) => one.length - other.length),
+      rows: rows.map(({ committed_in: _, ...row }) => row),
+    },
+    {
+      commits: [[first], others.toSorted()],
+      rows: ids.map((id) => ({
+        id,
+        input_hash: hash('sha256', JSON.stringify(id)),
+        rule: 'held-1',
+        status: 'computed',
+        text: `text of ${id}`,
+      })),
+    },
+  );
+});
+
+// The commit fails once every call has ended, so only the drain of the
+// writer meets the failure; or while calls still run, so the hand of a call
+// meets it. With one call at a time, the inputs in flight when the commit
+// fails are the one it commits, one whose rows wait for the next commit and
+// one whose rows wait for room beside them.
+void test.each(
+  [
+    { when: 'once every call has ended', inputs: 1, inFlight: 1 },
+    { when: 'while calls still run', inputs: 20, inFlight: 3 },
+  ],
+  ({ when, inputs, inFlight }) =>
+    test(`a commit that fails ${when}, here on a check the table refuses every row by, fails the refresh with the error of Postgres, and the refresh computes no input but the ${inFlight} in flight`, async (t) => {
+      await using database = await databases.database();
+      await using clients = new AsyncDisposableStack();
+      const url = database.connectionString;
+      const sql = client(url, clients);
+      const ids = Array.from({ length: inputs }, (_, index) => `r${index}`);
+      const rule = new Held(1);
+      const { signal } = t;
+      const failing = heldPipeline(url, ids, rule)
+        .run()
+        .then(
+          () => assert.fail('the dataset reported no failure'),
+          (error: unknown) => error,
+        );
+      clients.defer(async () => {
+        for (const id of ids) rule.release(id);
+        await failing;
+      });
+
+      await waitFor(() => assert.equal(rule.started.length, 1), { signal });
+      await sql`
+        ALTER TABLE _warehouse.raw_held
+        ADD CONSTRAINT refused CHECK (false) NOT VALID`;
+      for (const id of ids) rule.release(id);
+      const failed = await failing;
+
+      assert.ok(failed instanceof DerivedDatasetError, String(failed));
+      assert.ok(
+        failed.cause instanceof postgres.PostgresError,
+        String(failed.cause),
+      );
+      assert.deepEqual(
+        {
+          code: failed.cause.code,
+          constraint: failed.cause.constraint_name,
+          state: (
+            await sql`SELECT state FROM marts.derived_status WHERE dataset = 'marts.held'`
+          ).map(({ state }) => state),
+          stored: (
+            await sql`SELECT count(*)::int AS n FROM _warehouse.raw_held`
+          ).map(({ n }) => n),
+          computedInFlightOnly: new Set(rule.started).size <= inFlight,
+        },
+        {
+          code: '23514',
+          constraint: 'refused',
+          state: ['failed'],
+          stored: [0],
+          computedInFlightOnly: true,
+        },
+      );
+    }),
+);

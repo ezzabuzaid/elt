@@ -71,8 +71,10 @@ export abstract class Rule<Input, Columns extends RuleColumns> {
   abstract readonly output: Columns;
   // How many inputs one compute call takes, such as the texts of one model
   // call, and how many calls run at once, such as files parsed side by side.
-  // The rows of a call commit as soon as it settles, so a slow call holds
-  // only its own place, never the calls after it.
+  // A call holds its place only while it computes: it hands its rows to the
+  // refresh's writer, which commits them with the rows of the calls that end
+  // while its previous commit runs (ADR 0041). A slow call never holds back
+  // the calls after it.
   abstract readonly batch: number;
   abstract readonly concurrency: number;
 
