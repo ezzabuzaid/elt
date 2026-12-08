@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { hash } from 'node:crypto';
 import {
   copyFile,
   mkdir,
@@ -1984,6 +1985,77 @@ test('an output of another rule identity is not reused: a text that moves to a n
     {
       calls: [['x'], ['x']],
       rows: [{ id: '2', rule: 'model-2', status: 'computed', answer: 'X' }],
+    },
+  );
+});
+
+// A rule that fails every input while it handles them, and handles none once
+// handles is false, as a parser that stops handling a format.
+class Unhandled extends Rule<string, typeof answered> {
+  override readonly key = { name: 'ref', description: 'The file.' };
+  override readonly output = answered;
+  override readonly batch = 1;
+  override readonly concurrency = 1;
+  handles = true;
+
+  override read(row: LoadedRow) {
+    return typeof row.ref === 'string'
+      ? { key: row.ref, input: row.ref }
+      : null;
+  }
+
+  override async identity() {
+    return this.handles ? 'unhandled-1' : null;
+  }
+
+  override async compute(
+    refs: readonly string[],
+  ): Promise<readonly RuleResult<RuleValues<typeof answered>>[]> {
+    return refs.map((ref) => ({ error: `${ref} is refused` }));
+  }
+}
+
+test('the rows of the inputs that the rule stops handling commit in one commit, each stored empty as unsupported with its input hash as the write of one row stored it', async (t) => {
+  await using scratch = await new TemporaryFiles().directory('elt-computed-');
+  const rule = new Unhandled();
+  const answers = modelImport(scratch.path, rule);
+  const refs = Array.from(
+    { length: 30 },
+    (_, index) => `r${String(index).padStart(2, '0')}`,
+  );
+  answers.host.rows = refs.map((ref) => ({ id: ref, ref }));
+  await answers.pipeline.run();
+  rule.handles = false;
+
+  await answers.pipeline.run();
+
+  const rows: {
+    ref: string;
+    version: string;
+    committed_in: number;
+  }[] = await answers.read(
+    'SELECT ref, input_hash, rule, status, error, answer, _elt_row_hash AS version, committed_in FROM raw_answers ORDER BY ref',
+    t.signal,
+  );
+  assert.deepEqual(
+    {
+      commits: new Set(rows.map(({ committed_in }) => committed_in)).size,
+      rows: rows.map(({ committed_in: _, version: __, ...row }) => row),
+      // The row hash that the write of one unsupported row stored for r00.
+      version: rows[0]?.version,
+    },
+    {
+      commits: 1,
+      rows: refs.map((ref) => ({
+        ref,
+        input_hash: hash('sha256', JSON.stringify(ref)),
+        rule: 'unsupported',
+        status: 'empty',
+        error: null,
+        answer: null,
+      })),
+      version:
+        '3509587b4f151120f99f6d24391be86a6689b35c9301217a5ad11724b1fab846',
     },
   );
 });

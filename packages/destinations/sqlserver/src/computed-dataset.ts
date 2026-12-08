@@ -378,8 +378,11 @@ export class ComputedDataset<Input> extends DerivedDataset<SqlServerTable> {
       session.run(() => load.transaction(() => work(commits())), { signal });
     return {
       reused: kept,
-      store: (output) =>
-        settle((commit) => this.#write(connection, commit, [output])),
+      // The rows go in the one MERGE that #write sends for many rows.
+      storeAll: async (outputs) => {
+        if (outputs.length === 0) return;
+        await settle((commit) => this.#write(connection, commit, outputs));
+      },
       settle: (outputs, settled) =>
         settle(async (commit) => {
           await this.#write(connection, commit, outputs);

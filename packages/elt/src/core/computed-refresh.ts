@@ -202,8 +202,9 @@ export type PreparedOutputs<Row> = {
   // its parts, read before prepare removed a row and before the refresh wrote
   // one.
   readonly reused: ReadonlyMap<string, Row>;
-  // Writes the row of an input that the rule does not handle.
-  store(row: UnmadeRow): Promise<void>;
+  // Writes the rows of the inputs that the rule does not handle, all in one
+  // commit, and nothing for no rows.
+  storeAll(rows: readonly UnmadeRow[]): Promise<void>;
   // Writes rows, of one call or of many, and takes settled inputs off the
   // pending count of the dataset's status in the same commit.
   settle(rows: readonly Row[], settled: number): Promise<void>;
@@ -417,10 +418,11 @@ async function update<Input, Result, Row extends OutputHead>(
       }),
     );
   });
-  for (const row of unsupported) {
-    if (signal?.aborted) return;
-    await outputs.store(row);
-  }
+  // The rows of the inputs that the rule does not handle go in one commit, so
+  // a refresh waits for one commit, not one for each row. A stop before it
+  // writes none of them, and the next refresh writes them.
+  if (signal?.aborted) return;
+  await outputs.storeAll(unsupported);
   await status.refreshing({
     ...counts(await outputs.counts(), inputs),
     pending: due.length,

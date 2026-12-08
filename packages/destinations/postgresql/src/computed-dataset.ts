@@ -411,7 +411,86 @@ export class ComputedDataset<Input> extends DerivedDataset<PostgresTable> {
       session.run(() => load.transaction(work), { signal });
     return {
       reused: kept,
-      store: (output) => settle((sql) => store(sql, commits(sql), output)),
+      // Writes the rows in one commit, as store writes each: a row with the
+      // values of its stored row keeps its commit, the history keeps each row
+      // that a row replaces, and a row has no parts. Beside the numbering and
+      // the history, one statement reads the stored rows and one writes the
+      // changed rows, each with every row in one JSON array, as the writer's
+      // stage INSERT takes its rows. The array goes as text, the type its
+      // cast gives, so neither statement waits for a Describe.
+      storeAll: async (outputs) => {
+        if (outputs.length === 0) return;
+        // A row with nothing made has no value of a rule column.
+        const rows = outputs.map(({ key, inputHash, rule, status, error }) => ({
+          key,
+          input_hash: inputHash,
+          rule,
+          status,
+          error,
+          version: rowHash(hashed, [key, inputHash, rule, status, error]),
+        }));
+        const recordset = `jsonb_to_recordset($1::text::jsonb) AS "_elt_new"("key" text, "input_hash" text, "rule" text, "status" text, "error" text, "version" text)`;
+        const hasParts =
+          parts === undefined
+            ? 'false'
+            : `EXISTS (SELECT 1 FROM ${parts.table} AS "_elt_part" WHERE "_elt_part".${key} = "_elt_new"."key")`;
+        await settle(async (sql) => {
+          const stored = await sql.unsafe<
+            {
+              key: string;
+              changed: boolean;
+              replaced: boolean;
+              parted: boolean;
+            }[]
+          >(
+            `SELECT "_elt_new"."key", "_elt_old"."_elt_row_hash" IS DISTINCT FROM "_elt_new"."version" AS "changed", "_elt_old"."_elt_row_hash" <> "_elt_new"."version" AS "replaced", ${hasParts} AS "parted" FROM ${recordset} LEFT JOIN ${table} AS "_elt_old" ON "_elt_old".${key} = "_elt_new"."key"`,
+            [sql.typed(JSON.stringify(rows), 25)],
+          );
+          const keys = (of: 'changed' | 'replaced' | 'parted') =>
+            stored.filter((row) => row[of]).map((row) => row.key);
+          const changed = new Set(keys('changed'));
+          const parted = keys('parted');
+          if (changed.size === 0 && parted.length === 0) return;
+          const number = await load.number(sql);
+          const replaced = keys('replaced');
+          if (replaced.length > 0)
+            await history.keep(
+              sql,
+              number,
+              table,
+              `FROM ${table} AS "_elt_old" WHERE "_elt_old".${key} IN (SELECT jsonb_array_elements_text($1::text::jsonb))`,
+              [JSON.stringify(replaced)],
+            );
+          if (changed.size > 0) {
+            // The values in the order of written.
+            const values = [
+              '"_elt_new"."key"',
+              '"_elt_new"."input_hash"',
+              '"_elt_new"."rule"',
+              '"_elt_new"."status"',
+              '"_elt_new"."error"',
+              ...Object.values(this.#ruleColumns).map(
+                (declared) => `NULL::${ruleColumnType(declared)}`,
+              ),
+              Math.trunc(number),
+              '"_elt_new"."version"',
+            ];
+            const updated = written
+              .slice(1)
+              .map((column) => `${column} = excluded.${column}`);
+            await sql.unsafe(
+              `INSERT INTO ${table} (${written.join(', ')}) SELECT ${values.join(', ')} FROM ${recordset} ON CONFLICT (${key}) DO UPDATE SET ${updated.join(', ')}`,
+              [
+                sql.typed(
+                  JSON.stringify(rows.filter((row) => changed.has(row.key))),
+                  25,
+                ),
+              ],
+            );
+          }
+          if (parted.length > 0) await parts?.remove(sql, number, parted);
+        });
+      },
       settle: (outputs, settled) =>
         settle(async (sql) => {
           const commit = commits(sql);

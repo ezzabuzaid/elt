@@ -18,6 +18,8 @@ import {
   Rule,
   type RuleResult,
   type RuleValues,
+  TableRule,
+  type TableRuleResult,
 } from '@eltjs/elt';
 
 import {
@@ -129,12 +131,69 @@ class HeldIdentity extends Rule<string, typeof columns> {
   }
 }
 
+// A rule that fails every input while it handles them, and handles none once
+// handles is false, as a parser that stops handling a format.
+class Unhandled extends Rule<string, typeof columns> {
+  override readonly key = { name: 'id', description: 'The row.' };
+  override readonly output = columns;
+  override readonly batch = 1;
+  override readonly concurrency = 1;
+  handles = true;
+
+  override read(row: LoadedRow) {
+    return typeof row.id === 'string' ? { key: row.id, input: row.id } : null;
+  }
+
+  override async identity() {
+    return this.handles ? 'unhandled-1' : null;
+  }
+
+  override async compute(
+    inputs: readonly string[],
+  ): Promise<readonly RuleResult<RuleValues<typeof columns>>[]> {
+    return inputs.map((input) => ({ error: `${input} is refused` }));
+  }
+}
+
+const place = {
+  start: { type: 'integer', description: 'Where the piece starts.' },
+} as const;
+
+// Unhandled as a table rule, whose rows keep their parts in
+// _warehouse.raw_held_parts.
+class UnhandledPieces extends TableRule<string, typeof columns, typeof place> {
+  override readonly key = { name: 'id', description: 'The row.' };
+  override readonly output = columns;
+  override readonly place = place;
+  override readonly batch = 1;
+  override readonly concurrency = 1;
+  handles = true;
+
+  override read(row: LoadedRow) {
+    return typeof row.id === 'string' ? { key: row.id, input: row.id } : null;
+  }
+
+  override async identity() {
+    return this.handles ? 'unhandled-1' : null;
+  }
+
+  override async compute(
+    inputs: readonly string[],
+  ): Promise<
+    readonly TableRuleResult<RuleValues<typeof columns & typeof place>>[]
+  > {
+    return inputs.map((input) => ({ error: `${input} is refused` }));
+  }
+}
+
 // A pipeline that loads one row for each id into _warehouse.raw_rows and
 // makes each row's output with rule into marts.held.
 function heldPipeline(
   url: string,
   ids: readonly string[],
-  rule: Rule<string, typeof columns>,
+  rule:
+    | Rule<string, typeof columns>
+    | TableRule<string, typeof columns, typeof place>,
 ) {
   const source = new IterableSource({
     identity: 'rows',
@@ -482,5 +541,130 @@ test('an identity read that throws fails the refresh with its error', async () =
       ).map(({ state }) => state),
     },
     { cause: 'The identity of r4 is refused', state: ['failed'] },
+  );
+});
+
+test('the rows of the inputs that the rule stops handling commit in one commit, each stored empty as unsupported with its input hash as the write of one row stored it, and the view as of before reads the failed rows they replaced', async () => {
+  await using database = await databases.database();
+  await using clients = new AsyncDisposableStack();
+  const url = database.connectionString;
+  const sql = client(url, clients);
+  const ids = Array.from(
+    { length: 30 },
+    (_, index) => `r${String(index).padStart(2, '0')}`,
+  );
+  const rule = new Unhandled();
+  const pipeline = heldPipeline(url, ids, rule);
+  await pipeline.run();
+  const marts = new PostgresDestination({ url });
+  const positions = await marts.positions();
+  const before = Array.isArray(positions) ? positions.at(-1) : undefined;
+  rule.handles = false;
+
+  await pipeline.run();
+
+  const rows = await sql<
+    {
+      id: string;
+      input_hash: string;
+      rule: string;
+      status: string;
+      error: string | null;
+      text: string | null;
+      version: string;
+      committed_in: string;
+    }[]
+  >`
+    SELECT id, input_hash, rule, status, error, text,
+      _elt_row_hash AS version, committed_in::text
+    FROM _warehouse.raw_held ORDER BY id`;
+  const then = await marts.reading(before);
+  if ('expired' in then) assert.fail(then.expired);
+  await using _then = then;
+  assert.deepEqual(
+    {
+      commits: new Set(rows.map(({ committed_in }) => committed_in)).size,
+      rows: rows.map(({ committed_in: _, version: __, ...row }) => row),
+      // The row hash that the write of one unsupported row stored for r00.
+      version: rows[0]?.version,
+      then: [
+        ...(await then.sql`SELECT id, status, rule, error FROM marts.held ORDER BY id`),
+      ],
+    },
+    {
+      commits: 1,
+      rows: ids.map((id) => ({
+        id,
+        input_hash: hash('sha256', JSON.stringify(id)),
+        rule: 'unsupported',
+        status: 'empty',
+        error: null,
+        text: null,
+      })),
+      version:
+        '88e5f9d59a6ecb2d32517c8c44773097daa56d167e59d3da01fde7505948e8bf',
+      then: ids.map((id) => ({
+        id,
+        status: 'failed',
+        rule: 'unhandled-1',
+        error: `${id} is refused`,
+      })),
+    },
+  );
+});
+
+test('the rows of the inputs that a table rule stops handling commit in one commit, each stored empty as unsupported as the write of one row stored it, with no parts', async () => {
+  await using database = await databases.database();
+  await using clients = new AsyncDisposableStack();
+  const url = database.connectionString;
+  const sql = client(url, clients);
+  const ids = Array.from(
+    { length: 30 },
+    (_, index) => `r${String(index).padStart(2, '0')}`,
+  );
+  const rule = new UnhandledPieces();
+  const pipeline = heldPipeline(url, ids, rule);
+  await pipeline.run();
+  rule.handles = false;
+
+  await pipeline.run();
+
+  const rows = await sql<
+    {
+      id: string;
+      input_hash: string;
+      rule: string;
+      status: string;
+      error: string | null;
+      version: string;
+      committed_in: string;
+    }[]
+  >`
+    SELECT id, input_hash, rule, status, error,
+      _elt_row_hash AS version, committed_in::text
+    FROM _warehouse.raw_held ORDER BY id`;
+  assert.deepEqual(
+    {
+      commits: new Set(rows.map(({ committed_in }) => committed_in)).size,
+      rows: rows.map(({ committed_in: _, version: __, ...row }) => row),
+      // The row hash that the write of one unsupported row stored for r00.
+      version: rows[0]?.version,
+      parts: (
+        await sql`SELECT count(*)::int AS n FROM _warehouse.raw_held_parts`
+      ).map(({ n }) => n),
+    },
+    {
+      commits: 1,
+      rows: ids.map((id) => ({
+        id,
+        input_hash: hash('sha256', JSON.stringify(id)),
+        rule: 'unsupported',
+        status: 'empty',
+        error: null,
+      })),
+      version:
+        '88e5f9d59a6ecb2d32517c8c44773097daa56d167e59d3da01fde7505948e8bf',
+      parts: [0],
+    },
   );
 });

@@ -422,10 +422,18 @@ export class ComputedDataset<Input> extends DerivedDataset<SQLiteTable> {
     };
     return {
       reused: kept,
-      store: async (output) => {
-        transaction(database, () => store(commits(), output), {
-          mode: 'immediate',
-        });
+      // The statements of each row run in the one transaction: SQLite runs
+      // in the process, so a row waits for no round trip, only a commit.
+      storeAll: async (outputs) => {
+        if (outputs.length === 0) return;
+        transaction(
+          database,
+          () => {
+            const commit = commits();
+            for (const output of outputs) store(commit, output);
+          },
+          { mode: 'immediate' },
+        );
       },
       settle: async (outputs, settled) => {
         transaction(

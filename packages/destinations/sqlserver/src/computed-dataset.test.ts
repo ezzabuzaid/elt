@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { hash } from 'node:crypto';
 
 import { test } from '@zukhruf/parameterized-test';
 import { SqlServer } from '@zukhruf/testing/sqlserver';
@@ -1042,6 +1043,100 @@ test(
             error: null,
           },
         ],
+      },
+    );
+  },
+);
+
+// A rule that fails every record while it handles them, and handles none
+// once handles is false, as a parser that stops handling a format.
+class Unhandled extends Rule<string, Measured> {
+  override readonly key = { name: 'id', description: 'The record.' };
+  override readonly output = measured(3);
+  override readonly batch = 1;
+  override readonly concurrency = 1;
+  handles = true;
+
+  override read(row: LoadedRow) {
+    return typeof row.id === 'string' ? { key: row.id, input: row.id } : null;
+  }
+
+  override async identity() {
+    return this.handles ? 'unhandled-1' : null;
+  }
+
+  override async compute(
+    ids: readonly string[],
+  ): Promise<readonly RuleResult<RuleValues<Measured>>[]> {
+    return ids.map((id) => ({ error: `${id} is refused` }));
+  }
+}
+
+test(
+  'the rows of the inputs that the rule stops handling commit in one commit, each stored empty as unsupported with its input hash as the write of one row stored it',
+  { skip: emulation },
+  async () => {
+    await using database = await scratch();
+    const ids = Array.from(
+      { length: 30 },
+      (_, index) => `r${String(index).padStart(2, '0')}`,
+    );
+    const rule = new Unhandled();
+    const destination = new SqlServerDestination({ login: database.login });
+    const source = new Records(ids);
+    const target = destination.table('records');
+    const pipeline = new Pipeline({
+      clock: globalThis,
+      history: new SqlServerSyncHistory({ login: database.login }),
+      connections: [
+        new Connection({
+          name: 'records',
+          source,
+          destination,
+          steps: [new Copy(source.records, target)],
+        }),
+      ],
+      derived: [
+        new ComputedDataset({
+          into: destination,
+          name: 'measures',
+          description: 'The size, label and vector of each record.',
+          from: [target],
+          compute: rule,
+        }),
+      ],
+    });
+    await pipeline.run();
+    rule.handles = false;
+
+    await pipeline.run();
+
+    const rows = plain(
+      await database.admin.query(
+        'SELECT [id], [input_hash], [rule], [status], [error], [size], [label], CAST([vector] AS nvarchar(max)) AS [vector], LOWER(CONVERT(char(64), [_elt_row_hash], 2)) AS [version], CAST([committed_in] AS int) AS [committed_in] FROM _warehouse.raw_measures ORDER BY [id]',
+      ),
+    );
+    assert.deepEqual(
+      {
+        commits: new Set(rows.map(({ committed_in }) => committed_in)).size,
+        rows: rows.map(({ committed_in: _, version: __, ...row }) => row),
+        // The row hash that the write of one unsupported row stored for r00.
+        version: rows[0]?.version,
+      },
+      {
+        commits: 1,
+        rows: ids.map((id) => ({
+          id,
+          input_hash: hash('sha256', JSON.stringify(id)),
+          rule: 'unsupported',
+          status: 'empty',
+          error: null,
+          size: null,
+          label: null,
+          vector: null,
+        })),
+        version:
+          '88e5f9d59a6ecb2d32517c8c44773097daa56d167e59d3da01fde7505948e8bf',
       },
     );
   },
