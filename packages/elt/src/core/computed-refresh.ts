@@ -341,18 +341,31 @@ async function update<Input, Result, Row extends OutputHead>(
   inputs: ReadonlyMap<string, Input>,
   made: (head: OutputHead, result: Result) => Row,
 ): Promise<void> {
+  // The identity of each input, in the order of the inputs. The rule reads
+  // rule.concurrency of them at a time, as it computes, so a rule that reads
+  // a stored file's head waits one round trip for a group of files, not one
+  // for each file. A failed read stops the group taking more, and the refresh
+  // fails with the first failure once the reads in flight end.
   const addressed: {
     readonly key: string;
     readonly input: Input;
     readonly inputHash: string;
     readonly identity: string | null;
   }[] = [];
-  for (const [key, input] of inputs) {
-    if (signal?.aborted) return;
-    const inputHash = hash('sha256', JSON.stringify(input));
-    const identity = await rule.identity(input);
-    addressed.push({ key, input, inputHash, identity });
-  }
+  await ErrGroup.run(
+    { limit: rule.concurrency, signal: undefined },
+    async (reads) => {
+      for (const [index, [key, input]] of [...inputs].entries())
+        await reads.go(async () => {
+          // The caller's stop can come while the read waits for a place.
+          if (signal?.aborted === true) return;
+          const inputHash = hash('sha256', JSON.stringify(input));
+          const identity = await rule.identity(input);
+          addressed[index] = { key, input, inputHash, identity };
+        });
+    },
+  );
+  if (signal?.aborted) return;
   const unsupported: UnmadeRow[] = [];
   const due: Due<Input>[] = [];
   // The key of a stored row that holds each address, computed or empty. A

@@ -83,9 +83,59 @@ class Held extends Rule<string, typeof columns> {
   }
 }
 
+// A rule whose identity of each input waits until the test opens its gate,
+// and that records the inputs whose identity it started to read, how many it
+// reads at once and the most it read at once. Its identity of an input in
+// refused throws.
+class HeldIdentity extends Rule<string, typeof columns> {
+  override readonly key = { name: 'id', description: 'The row.' };
+  override readonly output = columns;
+  override readonly batch = 1;
+  override readonly concurrency: number;
+  readonly gate = new Latch();
+  readonly started: string[] = [];
+  reading = 0;
+  most = 0;
+  readonly #refused: ReadonlySet<string>;
+
+  constructor(concurrency: number, refused: ReadonlySet<string>) {
+    super();
+    this.concurrency = concurrency;
+    this.#refused = refused;
+  }
+
+  override read(row: LoadedRow) {
+    return typeof row.id === 'string' ? { key: row.id, input: row.id } : null;
+  }
+
+  override async identity(input: string) {
+    this.started.push(input);
+    this.reading += 1;
+    this.most = Math.max(this.most, this.reading);
+    try {
+      await this.gate.wait();
+      if (this.#refused.has(input))
+        throw new Error(`The identity of ${input} is refused`);
+      return 'held-1';
+    } finally {
+      this.reading -= 1;
+    }
+  }
+
+  override async compute(
+    inputs: readonly string[],
+  ): Promise<readonly RuleResult<RuleValues<typeof columns>>[]> {
+    return inputs.map((input) => ({ value: { text: `text of ${input}` } }));
+  }
+}
+
 // A pipeline that loads one row for each id into _warehouse.raw_rows and
 // makes each row's output with rule into marts.held.
-function heldPipeline(url: string, ids: readonly string[], rule: Held) {
+function heldPipeline(
+  url: string,
+  ids: readonly string[],
+  rule: Rule<string, typeof columns>,
+) {
   const source = new IterableSource({
     identity: 'rows',
     streams: {
@@ -330,3 +380,107 @@ void test.each(
       );
     }),
 );
+
+test('a refresh reads the rule identities of its inputs side by side, at most rule.concurrency at once, and makes the row of every input', async (t) => {
+  await using database = await databases.database();
+  await using clients = new AsyncDisposableStack();
+  const url = database.connectionString;
+  const sql = client(url, clients);
+  const ids = Array.from({ length: 8 }, (_, index) => `r${index}`);
+  const rule = new HeldIdentity(3, new Set());
+  const { signal } = t;
+  const running = heldPipeline(url, ids, rule).run();
+  clients.defer(async () => {
+    rule.gate.open();
+    await running;
+  });
+
+  // A read beyond the limit would start in the steps after the reads before
+  // it, so before the check that sees them.
+  await waitFor(
+    () => assert.ok(rule.reading >= 3, `${rule.reading} reads at once`),
+    { signal },
+  );
+  const most = rule.most;
+  rule.gate.open();
+  await running;
+
+  assert.deepEqual(
+    {
+      most,
+      rows: [
+        ...(await sql`SELECT id, status, text FROM marts.held ORDER BY id`),
+      ],
+    },
+    {
+      most: 3,
+      rows: ids.map((id) => ({
+        id,
+        status: 'computed',
+        text: `text of ${id}`,
+      })),
+    },
+  );
+});
+
+test('a stop while identity reads wait starts no other identity read, and the refresh ends before it prepares its outputs', async (t) => {
+  await using database = await databases.database();
+  await using clients = new AsyncDisposableStack();
+  const url = database.connectionString;
+  const sql = client(url, clients);
+  const ids = Array.from({ length: 6 }, (_, index) => `r${index}`);
+  const rule = new HeldIdentity(2, new Set());
+  const { signal } = t;
+  const stop = new AbortController();
+  const running = heldPipeline(url, ids, rule).run({ signal: stop.signal });
+  clients.defer(async () => {
+    rule.gate.open();
+    await running;
+  });
+
+  await waitFor(() => assert.equal(rule.started.length, 2), { signal });
+  stop.abort();
+  rule.gate.open();
+  await running;
+
+  assert.deepEqual(
+    {
+      started: rule.started.length,
+      status: [
+        ...(await sql`SELECT state FROM marts.derived_status WHERE dataset = 'marts.held'`),
+      ],
+      table: (await sql`SELECT to_regclass('_warehouse.raw_held') AS name`).map(
+        ({ name }) => name,
+      ),
+    },
+    { started: 2, status: [], table: [null] },
+  );
+});
+
+test('an identity read that throws fails the refresh with its error', async () => {
+  await using database = await databases.database();
+  await using clients = new AsyncDisposableStack();
+  const url = database.connectionString;
+  const sql = client(url, clients);
+  const ids = Array.from({ length: 6 }, (_, index) => `r${index}`);
+  const rule = new HeldIdentity(3, new Set(['r4']));
+  rule.gate.open();
+
+  const failed = await heldPipeline(url, ids, rule)
+    .run()
+    .then(
+      () => assert.fail('the dataset reported no failure'),
+      (error: unknown) => error,
+    );
+
+  assert.ok(failed instanceof DerivedDatasetError, String(failed));
+  assert.deepEqual(
+    {
+      cause: Error.isError(failed.cause) ? failed.cause.message : failed.cause,
+      state: (
+        await sql`SELECT state FROM marts.derived_status WHERE dataset = 'marts.held'`
+      ).map(({ state }) => state),
+    },
+    { cause: 'The identity of r4 is refused', state: ['failed'] },
+  );
+});

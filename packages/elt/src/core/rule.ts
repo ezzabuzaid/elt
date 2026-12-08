@@ -70,7 +70,8 @@ export abstract class Rule<Input, Columns extends RuleColumns> {
   // The columns the rule adds to each output row.
   abstract readonly output: Columns;
   // How many inputs one compute call takes, such as the texts of one model
-  // call, and how many calls run at once, such as files parsed side by side.
+  // call, and how many calls run at once, such as files parsed side by side;
+  // a refresh reads that many identities at once too.
   // A call holds its place only while it computes: it hands its rows to the
   // refresh's writer, which commits them with the rows of the calls that end
   // while its previous commit runs (ADR 0041). A slow call never holds back

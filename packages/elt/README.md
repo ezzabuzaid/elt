@@ -1491,15 +1491,15 @@ See [ADR 0034](./docs/adr/0034-a-composite-dataset-refreshes-its-members-in-orde
 
 A computed dataset gives each input to its rule. A rule is a class that extends `Rule<Input, Columns>`, where `Columns` is the type of its `output`:
 
-| Member                    | Gives                                                                                                |
-| ------------------------- | ---------------------------------------------------------------------------------------------------- |
-| `key`                     | the name and the description of the key column, for example `ref`                                    |
-| `output`                  | the rule columns that the rule adds to each output, each with its kind and a description             |
-| `batch`                   | how many inputs one call of `compute` takes, for example the texts of one model call                 |
-| `concurrency`             | how many calls of `compute` run at the same time, for example files that are parsed side by side     |
-| `read(row)`               | the key and the input of one loaded row, or `null` when the row has no input                         |
-| `identity(input)`         | the rule identity of the input, or `null` when the rule does not handle it                           |
-| `compute(inputs, signal)` | one output for each input, in order: `{ value }`, `{ empty: true }`, `{ error }` or `{ gone: true }` |
+| Member                    | Gives                                                                                                                               |
+| ------------------------- | ----------------------------------------------------------------------------------------------------------------------------------- |
+| `key`                     | the name and the description of the key column, for example `ref`                                                                   |
+| `output`                  | the rule columns that the rule adds to each output, each with its kind and a description                                            |
+| `batch`                   | how many inputs one call of `compute` takes, for example the texts of one model call                                                |
+| `concurrency`             | how many calls of `compute`, and how many reads of `identity`, run at the same time, for example files that are parsed side by side |
+| `read(row)`               | the key and the input of one loaded row, or `null` when the row has no input                                                        |
+| `identity(input)`         | the rule identity of the input, or `null` when the rule does not handle it                                                          |
+| `compute(inputs, signal)` | one output for each input, in order: `{ value }`, `{ empty: true }`, `{ error }` or `{ gone: true }`                                |
 
 The dataset makes an output again when its input or its rule identity changes. See [ADR 0005](./docs/adr/0005-an-output-is-made-again-when-its-rule-identity-changes.md). An output is a function of its input hash and its rule identity, so a key whose input and rule identity a stored `computed` or `empty` row of another key already has takes that row, and the rule makes each input once for all the keys that share it; a `failed` row is never reused. See [ADR 0039](./docs/adr/0039-a-stored-output-answers-every-key-of-its-input-hash-and-rule-identity.md). The recipe [Write a rule and a table rule, and compute a dataset with them](./docs/recipes/write-a-rule-for-a-computed-dataset.md) gives a full program.
 
