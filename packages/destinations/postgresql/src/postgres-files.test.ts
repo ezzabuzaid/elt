@@ -22,6 +22,7 @@ import {
   type DocumentFile,
   DocumentParser,
   DocumentText,
+  FileContent,
   Pipeline,
   Source,
   type SourceMessage,
@@ -125,7 +126,8 @@ class HashParser extends DocumentParser {
 
 // A copy of documents that stores each file in the database, and a
 // computed dataset of the text of each stored file, read through the same
-// storage. The clock is the test's, so a test can outwait the retention.
+// storage, which its dispose closes. The clock is the test's, so a test can
+// outwait the retention.
 function documentsImport(
   url: string,
   parser: HashParser,
@@ -142,14 +144,16 @@ function documentsImport(
       ? {}
       : { retention: options.retention }),
   });
+  const files = destination.files();
   const target = destination.table('documents', (c) => [
     c.text('id'),
-    c.text('ref').from(documents.file.store(destination.files())),
+    c.text('ref').from(documents.file.store(files)),
   ]);
   const linked = destination.table('links');
   const now = options.now;
   return {
-    destination,
+    files,
+    [Symbol.asyncDispose]: () => files[Symbol.asyncDispose](),
     pipeline: new Pipeline({
       clock:
         now === undefined
@@ -178,7 +182,7 @@ function documentsImport(
           from: [target],
           compute: new DocumentText({
             parser: () => parser,
-            files: destination.files(),
+            files,
             column: 'ref',
           }),
         }),
@@ -189,7 +193,7 @@ function documentsImport(
           from: [linked],
           compute: new DocumentText({
             parser: () => parser,
-            files: destination.files(),
+            files,
             column: 'ref',
           }),
         }),
@@ -235,9 +239,9 @@ test('a copy stores each file in the database, an empty one too, and the text of
     ],
   };
   const parser = new HashParser('hash-v1');
-  const { pipeline } = documentsImport(url, parser, source);
+  await using imported = documentsImport(url, parser, source);
 
-  await pipeline.run();
+  await imported.pipeline.run();
 
   assert.deepEqual(await read(url, joined), [
     {
@@ -281,18 +285,27 @@ test('a second pipeline with no files folder and a parser of a new identity pars
       },
     ],
   };
-  await documentsImport(url, new HashParser('hash-v1'), source, {
-    mode: 'append',
-  }).pipeline.run();
+  {
+    await using first = documentsImport(
+      url,
+      new HashParser('hash-v1'),
+      source,
+      {
+        mode: 'append',
+      },
+    );
+    await first.pipeline.run();
+  }
   // The source file is gone too, and the append reads no row: only the
   // database holds the bytes.
   await rm(sources, { recursive: true });
   source.messages = {};
   const parser = new HashParser('hash-v2');
 
-  await documentsImport(url, parser, source, {
+  await using second = documentsImport(url, parser, source, {
     mode: 'append',
-  }).pipeline.run();
+  });
+  await second.pipeline.run();
 
   assert.deepEqual(
     {
@@ -330,12 +343,13 @@ test('the storage removes a file that no row names once the retention forgets th
   });
   let now = Date.now();
   const source = new Documents();
-  const { destination, pipeline } = documentsImport(
+  await using imported = documentsImport(
     url,
     new HashParser('hash-v1'),
     source,
     { retention: Temporal.Duration.from({ milliseconds: 20 }), now: () => now },
   );
+  const { files, pipeline } = imported;
   const refs = async () =>
     Object.fromEntries(
       (await read(url, 'SELECT id, ref FROM marts.documents')).map(
@@ -344,7 +358,7 @@ test('the storage removes a file that no row names once the retention forgets th
     );
   const bytes = async (ref: string) => {
     try {
-      await using opened = await destination.files().open(ref);
+      await using opened = await files.open(ref);
       return await readFile(opened.path, 'utf8');
     } catch (error) {
       if (error instanceof StoredFileMissingError) return 'missing';
@@ -403,8 +417,9 @@ test('head reads the first bytes of a stored file across its chunks, and no more
   // Past the end of the first chunk.
   const length = 4 * 1024 * 1024 + 16;
   const parser = new HashParser('hash-v1', length);
+  await using imported = documentsImport(url, parser, source);
 
-  await documentsImport(url, parser, source).pipeline.run();
+  await imported.pipeline.run();
 
   assert.ok(parser.heads.length > 0);
   for (const head of parser.heads)
@@ -428,8 +443,13 @@ test('a ref that the database does not hold fails only its row, with a message t
     ],
     links: [{ stream: 'links', data: { id: 'gone', ref } }],
   };
+  await using imported = documentsImport(
+    url,
+    new HashParser('hash-v1'),
+    source,
+  );
 
-  await documentsImport(url, new HashParser('hash-v1'), source).pipeline.run();
+  await imported.pipeline.run();
 
   assert.deepEqual(
     await read(url, 'SELECT ref, status, error FROM marts.link_text'),
@@ -440,5 +460,115 @@ test('a ref that the database does not hold fails only its row, with a message t
         error: `Table _warehouse._elt_files has no stored file ${ref}. Reload the copy that stored it to store the file again.`,
       },
     ],
+  );
+});
+
+// The sessions of the file storage on the database of url, as the server
+// lists them.
+const storageSessions = (url: string) =>
+  read(
+    url,
+    `SELECT pid, backend_start FROM pg_stat_activity WHERE datname = current_database() AND application_name = 'elt-files'`,
+  );
+
+test('a storage stores many files over one session of its own, which its dispose closes: 200 saves at once open one session, and each file reads back', async () => {
+  await using database = await databases.database();
+  const url = database.connectionString;
+  await using scratch = await new TemporaryFiles().directory('elt-db-files-');
+  const notes = Array.from({ length: 200 }, (_, n) => `note ${n}`);
+  const paths = await Promise.all(
+    notes.map(async (note, n) => {
+      const path = join(scratch.path, `${n}.txt`);
+      await writeFile(path, note);
+      return path;
+    }),
+  );
+  const destination = new PostgresDestination({ url });
+  const observed = await (async () => {
+    await using files = destination.files();
+    const refs = await Promise.all(
+      paths.map((path) => files.save('notes', new FileContent(path))),
+    );
+    const sessions = await storageSessions(url);
+    const stored = await Promise.all(
+      refs.map(async (ref) =>
+        Buffer.from(await files.head(ref, 64)).toString(),
+      ),
+    );
+    return { sessions: sessions.length, stored };
+  })();
+
+  assert.deepEqual(
+    { ...observed, afterDispose: await storageSessions(url) },
+    { sessions: 1, stored: notes, afterDispose: [] },
+  );
+});
+
+test('a save of a file of one chunk writes one row under the name of its bytes: the table counts one insert for each new file, none for a file it holds, and no update or delete', async () => {
+  await using database = await databases.database();
+  const url = database.connectionString;
+  await using scratch = await new TemporaryFiles().directory('elt-db-files-');
+  const contents = {
+    'a.txt': 'a',
+    'empty.txt': '',
+    'b.txt': 'b',
+    'again.txt': 'a',
+  };
+  for (const [name, content] of Object.entries(contents))
+    await writeFile(join(scratch.path, name), content);
+  const destination = new PostgresDestination({ url });
+
+  {
+    await using files = destination.files();
+    for (const name of Object.keys(contents))
+      await files.save('notes', new FileContent(join(scratch.path, name)));
+  }
+
+  assert.deepEqual(
+    await read(
+      url,
+      `SELECT n_tup_ins, n_tup_upd, n_tup_del FROM pg_stat_user_tables WHERE schemaname = '_warehouse' AND relname = '_elt_files'`,
+    ),
+    [{ n_tup_ins: '3', n_tup_upd: '0', n_tup_del: '0' }],
+  );
+});
+
+test('a save of bytes the scope holds gives the ref of the stored file and stores no second copy, for a file of one chunk and of three', async () => {
+  await using database = await databases.database();
+  const url = database.connectionString;
+  await using scratch = await new TemporaryFiles().directory('elt-db-files-');
+  const big = randomBytes(large);
+  await writeFile(join(scratch.path, 'note.txt'), 'note');
+  await writeFile(join(scratch.path, 'copy.txt'), 'note');
+  await writeFile(join(scratch.path, 'big.bin'), big);
+  await writeFile(join(scratch.path, 'copy.bin'), big);
+  await using files = new PostgresDestination({ url }).files();
+  const save = (name: string) =>
+    files.save('notes', new FileContent(join(scratch.path, name)));
+
+  const refs = {
+    note: [await save('note.txt'), await save('copy.txt')],
+    big: [await save('big.bin'), await save('copy.bin')],
+  };
+
+  const key = hash('sha256', 'notes');
+  assert.deepEqual(
+    {
+      refs,
+      rows: await read(
+        url,
+        'SELECT "name", count(*)::int AS "chunks" FROM _warehouse._elt_files GROUP BY "name" ORDER BY "chunks"',
+      ),
+    },
+    {
+      refs: {
+        note: Array(2).fill(`${key}/${hash('sha256', 'note')}.txt`),
+        big: Array(2).fill(`${key}/${hash('sha256', big)}.bin`),
+      },
+      rows: [
+        { name: `${hash('sha256', 'note')}.txt`, chunks: 1 },
+        { name: `${hash('sha256', big)}.bin`, chunks: 3 },
+      ],
+    },
   );
 });

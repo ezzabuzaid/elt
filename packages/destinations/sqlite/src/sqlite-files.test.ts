@@ -12,6 +12,7 @@ import { dirname, extname, join } from 'node:path';
 import { test } from 'node:test';
 
 import { TemporaryFiles } from '@zukhruf/fs';
+import { SchemaDriftError } from '@zukhruf/schema-drift';
 import { open } from '@zukhruf/sqlite-open';
 
 import {
@@ -21,6 +22,7 @@ import {
   type DocumentFile,
   DocumentParser,
   DocumentText,
+  FileContent,
   Pipeline,
   Source,
   type SourceMessage,
@@ -120,7 +122,8 @@ class HashParser extends DocumentParser {
 
 // A copy of documents that stores each file in the SQLite file, and a
 // computed dataset of the text of each stored file, read through the same
-// storage. The clock is the test's, so a test can outwait the retention.
+// storage, which its dispose closes. The clock is the test's, so a test can
+// outwait the retention.
 function documentsImport(
   path: string,
   parser: HashParser,
@@ -139,14 +142,17 @@ function documentsImport(
         : { retention: options.retention }),
     }),
   );
+  const files = destination.files();
   const target = destination.table('documents', (c) => [
     c.text('id'),
-    c.text('ref').from(documents.file.store(destination.files())),
+    c.text('ref').from(documents.file.store(files)),
   ]);
   const linked = destination.table('links');
   const now = options.now;
   return {
     destination,
+    files,
+    [Symbol.asyncDispose]: () => files[Symbol.asyncDispose](),
     pipeline: new Pipeline({
       clock:
         now === undefined
@@ -175,7 +181,7 @@ function documentsImport(
           from: [target],
           compute: new DocumentText({
             parser: () => parser,
-            files: destination.files(),
+            files,
             column: 'ref',
           }),
         }),
@@ -186,7 +192,7 @@ function documentsImport(
           from: [linked],
           compute: new DocumentText({
             parser: () => parser,
-            files: destination.files(),
+            files,
             column: 'ref',
           }),
         }),
@@ -233,13 +239,13 @@ test('a copy stores each file in the SQLite file, an empty one too, and the text
     ],
   };
   const parser = new HashParser('hash-v1');
-  const { pipeline } = documentsImport(
+  await using imported = documentsImport(
     join(scratch.path, 'data.sqlite'),
     parser,
     source,
   );
 
-  await pipeline.run();
+  await imported.pipeline.run();
 
   assert.deepEqual(read(join(scratch.path, 'data.sqlite'), joined), [
     {
@@ -282,18 +288,25 @@ test('a second pipeline with no files folder and a parser of a new identity pars
     ],
   };
   const path = join(scratch.path, 'data.sqlite');
-  await documentsImport(path, new HashParser('hash-v1'), source, {
-    mode: 'append',
-  }).pipeline.run();
+  {
+    await using first = documentsImport(
+      path,
+      new HashParser('hash-v1'),
+      source,
+      { mode: 'append' },
+    );
+    await first.pipeline.run();
+  }
   // The source file is gone too, and the append reads no row: only the
   // SQLite file holds the bytes.
   await rm(sources, { recursive: true });
   source.messages = {};
   const parser = new HashParser('hash-v2');
 
-  await documentsImport(path, parser, source, {
+  await using second = documentsImport(path, parser, source, {
     mode: 'append',
-  }).pipeline.run();
+  });
+  await second.pipeline.run();
 
   assert.deepEqual(
     {
@@ -328,12 +341,13 @@ test('the storage removes a file that no row names once the retention forgets th
   });
   let now = Date.now();
   const source = new Documents();
-  const { destination, pipeline } = documentsImport(
+  await using imported = documentsImport(
     join(scratch.path, 'data.sqlite'),
     new HashParser('hash-v1'),
     source,
     { retention: Temporal.Duration.from({ milliseconds: 20 }), now: () => now },
   );
+  const { destination, files, pipeline } = imported;
   const refs = () =>
     Object.fromEntries(
       read(destination.path, 'SELECT id, ref FROM documents').map(
@@ -342,7 +356,7 @@ test('the storage removes a file that no row names once the retention forgets th
     );
   const bytes = async (ref: string) => {
     try {
-      await using opened = await destination.files().open(ref);
+      await using opened = await files.open(ref);
       return await readFile(opened.path, 'utf8');
     } catch (error) {
       if (error instanceof StoredFileMissingError) return 'missing';
@@ -399,12 +413,13 @@ test('head reads the first bytes of a stored file across its chunks, and no more
   // Past the end of the first chunk.
   const length = 4 * 1024 * 1024 + 16;
   const parser = new HashParser('hash-v1', length);
-
-  await documentsImport(
+  await using imported = documentsImport(
     join(scratch.path, 'data.sqlite'),
     parser,
     source,
-  ).pipeline.run();
+  );
+
+  await imported.pipeline.run();
 
   assert.ok(parser.heads.length > 0);
   for (const head of parser.heads)
@@ -426,12 +441,13 @@ test('a ref that the SQLite file does not hold fails only its row, with a messag
     ],
     links: [{ stream: 'links', data: { id: 'gone', ref } }],
   };
-
-  await documentsImport(
+  await using imported = documentsImport(
     join(scratch.path, 'data.sqlite'),
     new HashParser('hash-v1'),
     source,
-  ).pipeline.run();
+  );
+
+  await imported.pipeline.run();
 
   assert.deepEqual(
     read(
@@ -446,4 +462,80 @@ test('a ref that the SQLite file does not hold fails only its row, with a messag
       },
     ],
   );
+});
+
+test('a save of bytes the scope holds gives the ref of the stored file and stores no second copy, for a file of one chunk and of three', async () => {
+  await using scratch = await new TemporaryFiles().directory('elt-db-files-');
+  const path = join(scratch.path, 'data.sqlite');
+  const big = randomBytes(large);
+  await writeFile(join(scratch.path, 'note.txt'), 'note');
+  await writeFile(join(scratch.path, 'copy.txt'), 'note');
+  await writeFile(join(scratch.path, 'big.bin'), big);
+  await writeFile(join(scratch.path, 'copy.bin'), big);
+  await using files = withWarehouse(new SQLiteDestination({ path })).files();
+  const save = (name: string) =>
+    files.save('notes', new FileContent(join(scratch.path, name)));
+
+  const refs = {
+    note: [await save('note.txt'), await save('copy.txt')],
+    big: [await save('big.bin'), await save('copy.bin')],
+  };
+
+  const key = hash('sha256', 'notes');
+  assert.deepEqual(
+    {
+      refs,
+      rows: read(
+        path,
+        'SELECT "name", count(*) AS "chunks" FROM _elt_files GROUP BY "name" ORDER BY "chunks"',
+      ),
+    },
+    {
+      refs: {
+        note: Array(2).fill(`${key}/${hash('sha256', 'note')}.txt`),
+        big: Array(2).fill(`${key}/${hash('sha256', big)}.bin`),
+      },
+      rows: [
+        { name: `${hash('sha256', 'note')}.txt`, chunks: 1 },
+        { name: `${hash('sha256', big)}.bin`, chunks: 3 },
+      ],
+    },
+  );
+});
+
+test('a storage whose first save failed on a file where the host applied nothing connects again at its next save, once the host applied the warehouse', async () => {
+  await using scratch = await new TemporaryFiles().directory('elt-db-files-');
+  await writeFile(join(scratch.path, 'note.txt'), 'note');
+  const destination = new SQLiteDestination({
+    path: join(scratch.path, 'data.sqlite'),
+  });
+  await using files = destination.files();
+  const save = () =>
+    files.save('notes', new FileContent(join(scratch.path, 'note.txt')));
+  await assert.rejects(save(), SchemaDriftError);
+  withWarehouse(destination);
+
+  const ref = await save();
+
+  assert.equal(ref, `${hash('sha256', 'notes')}/${hash('sha256', 'note')}.txt`);
+});
+
+test('a dispose while a save of three chunks runs waits for the save, which stores the whole file', async () => {
+  await using scratch = await new TemporaryFiles().directory('elt-db-files-');
+  const big = randomBytes(large);
+  await writeFile(join(scratch.path, 'big.bin'), big);
+  const destination = withWarehouse(
+    new SQLiteDestination({ path: join(scratch.path, 'data.sqlite') }),
+  );
+  const files = destination.files();
+  const saved = files.save(
+    'notes',
+    new FileContent(join(scratch.path, 'big.bin')),
+  );
+
+  await files[Symbol.asyncDispose]();
+
+  const ref = await saved;
+  await using reader = destination.files();
+  assert.ok(Buffer.from(await reader.head(ref, large)).equals(big));
 });

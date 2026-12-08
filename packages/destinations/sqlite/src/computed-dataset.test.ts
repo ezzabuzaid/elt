@@ -857,6 +857,10 @@ class CopyingFiles extends FileStorage {
   override failureType(): FailureType {
     throw new Error('unexpected failure');
   }
+
+  override async [Symbol.asyncDispose](): Promise<void> {
+    throw new Error('unexpected dispose');
+  }
 }
 
 // The rows of Files, loaded into raw_files, and the text of each file that

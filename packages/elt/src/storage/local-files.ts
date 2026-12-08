@@ -142,6 +142,10 @@ export class LocalFiles extends FileStorage {
       : 'system';
   }
 
+  // Each operation opens and closes its own files, so the storage holds
+  // nothing between them.
+  override async [Symbol.asyncDispose](): Promise<void> {}
+
   override async flush(scope: string): Promise<void> {
     await syncDirectory(join(this.directory, this.scopeFolder(scope))).catch(
       (error: NodeJS.ErrnoException) => {

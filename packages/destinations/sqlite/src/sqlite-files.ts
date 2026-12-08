@@ -32,6 +32,21 @@ export class SQLiteFiles extends DatabaseFiles<DatabaseSync> {
     }
   }
 
+  // ON CONFLICT names the key of the table, (scope, name, n), so a file the
+  // scope holds keeps its chunk 0, and no other constraint is ignored.
+  protected override async insert(
+    database: DatabaseSync,
+    scope: string,
+    name: string,
+    bytes: Uint8Array,
+  ): Promise<void> {
+    database
+      .prepare(
+        `INSERT INTO ${filesTable} ("scope", "name", "n", "bytes") VALUES (?, ?, 0, ?) ON CONFLICT ("scope", "name", "n") DO NOTHING`,
+      )
+      .run(scope, name, bytes);
+  }
+
   protected override async write(
     database: DatabaseSync,
     scope: string,

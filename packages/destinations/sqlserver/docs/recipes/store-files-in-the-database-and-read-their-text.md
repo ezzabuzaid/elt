@@ -6,7 +6,7 @@
 
 ## The steps
 
-1. Declare the ref column with `.store(destination.files())`, and give `destination.files()` to `DocumentText`.
+1. Make one storage, `await using files = destination.files()`. Declare the ref column with `.store(files)`, and give `files` to `DocumentText`. The dispose closes the connection of the storage after the pass.
 2. Run a pass. The copy stores each file in `_warehouse._elt_files`, and the refresh reads each file from there.
 3. Run the same declarations on a new host, with a parser of a new identity. No folder holds the files, and the source gives nothing new: the refresh reads each file again from the database.
 
@@ -99,14 +99,16 @@ class TextParser extends DocumentParser {
   }
 }
 
-// The same declarations on each host: no folder, only the database.
-function host(parser: DocumentParser, source: Library) {
+// A pass of the same declarations on each host: no folder, only the
+// database. The storage closes its connection when the pass ends.
+async function host(parser: DocumentParser, source: Library) {
   const destination = new SqlServerDestination({ login: login! });
+  await using files = destination.files();
   const documents = destination.table('documents', (c) => [
     c.text('id'),
-    c.text('documentRef').from(source.stream.file.store(destination.files())),
+    c.text('documentRef').from(source.stream.file.store(files)),
   ]);
-  return new Pipeline({
+  await new Pipeline({
     clock: globalThis,
     history: new SqlServerSyncHistory({ login: login! }),
     connections: [
@@ -130,12 +132,12 @@ function host(parser: DocumentParser, source: Library) {
         from: [documents],
         compute: new DocumentText({
           parser: () => parser,
-          files: destination.files(),
+          files,
           column: 'documentRef',
         }),
       }),
     ],
-  });
+  }).run();
 }
 
 await using admin = await new SqlServerDatabase(login).connect(globalThis);
@@ -151,7 +153,7 @@ source.documents = {
   'invoice.txt': 'Invoice 1042: 3 solar panels',
   'scan.bin': new Uint8Array(9 * 1024 * 1024).fill(7),
 };
-await host(new TextParser('text-v1'), source).run();
+await host(new TextParser('text-v1'), source);
 await show(
   'marts.documents joined to marts.document_text:',
   `SELECT d.[id], t.[status], t.[content] FROM marts.documents d JOIN marts.document_text t ON t.[ref] = d.[documentRef] ORDER BY d.[id]`,
@@ -165,7 +167,7 @@ await show(
 // new, and the parser has a new identity, so each text file is read again
 // from the database.
 source.documents = {};
-await host(new TextParser('text-v2'), source).run();
+await host(new TextParser('text-v2'), source);
 await show(
   'marts.document_text after a run on a new host:',
   `SELECT LEFT([ref], 8) + '…' + RIGHT([ref], 4) AS [ref], [rule], [status], [content] FROM marts.document_text ORDER BY [ref]`,
@@ -202,7 +204,7 @@ marts.document_text after a run on a new host:
 
 ## Why it works
 
-`destination.files()` is a `SqlServerFiles`, a subclass of `DatabaseFiles` of elt. A save writes the chunks of the file under a pending name, and renames them to the SHA-256 of the bytes and the extension when the scope has no file of that name. The 9 MiB `scan.bin` is three chunks: two of 4 MiB and one of 1 MiB. Each statement commits on its own, before the commit of the row that names the file.
+`destination.files()` is a `SqlServerFiles`, a subclass of `DatabaseFiles` of elt. It holds one session from its first call to its dispose, and checks `_warehouse._elt_files` once, when it connects. `invoice.txt` is one chunk, so one insert stores it under the SHA-256 of the bytes and the extension, when the scope has no file of that name. The 9 MiB `scan.bin` is three chunks: two of 4 MiB and one of 1 MiB. A save writes them under a pending name, and renames them to the SHA-256 of the bytes and the extension when the scope has no file of that name. Each statement commits on its own, before the commit of the row that names the file.
 
 `DocumentText` asks the storage for each ref. `open(ref)` writes a temporary copy, named as the stored file, into a folder of its own, and the dispose after the parse removes the folder. `identityFor` of the parser gets the name of the ref, so it sees `.bin` and `.txt` with no read of the bytes: `scan.bin` is `empty` with the rule `unsupported`.
 

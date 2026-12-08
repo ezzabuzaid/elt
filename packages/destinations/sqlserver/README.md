@@ -317,22 +317,24 @@ SQL Server takes the same `text().from(file).parse(parser)` and `text().from(fil
 `destination.files()` gives a [database file storage](../../elt/README.md#files-in-the-database): the copy stores each file in the database, and a `DocumentText` reads it from there, so a writer whose container gets a fresh disk keeps its files.
 
 ```ts
+await using files = destination.files();
 const documents = destination.table('documents', (c) => [
   c.text('id'),
-  c.text('documentRef').from(source.driveItems.file.store(destination.files())),
+  c.text('documentRef').from(source.driveItems.file.store(files)),
 ]);
 new DocumentText({
   parser: () => parser,
-  files: destination.files(),
+  files,
   column: 'documentRef',
 });
 ```
 
-- The table is `_warehouse._elt_files`, which readers of `marts` do not see: `[scope] char(64)`, the SHA-256 of the scope; `[name] varchar(128)`, the SHA-256 of the bytes and the short source extension; `[n] bigint`, the place of the chunk from 0; and `[bytes] varbinary(max)`, at most 4 MiB. The key is `([scope], [name], [n])`. The host makes the table with `warehouse` (see [The warehouse](#the-warehouse)); each call of the storage only checks it.
+- The table is `_warehouse._elt_files`, which readers of `marts` do not see: `[scope] char(64)`, the SHA-256 of the scope; `[name] varchar(128)`, the SHA-256 of the bytes and the short source extension; `[n] bigint`, the place of the chunk from 0; and `[bytes] varbinary(max)`, at most 4 MiB. The key is `([scope], [name], [n])`. The host makes the table with `warehouse` (see [The warehouse](#the-warehouse)); the storage only checks it, once, when it connects.
 - `[scope]` and `[name]` compare by their bytes (`COLLATE Latin1_General_BIN2`), so `a.PDF` and `a.pdf` of the same bytes stay two files in a database whose collation ignores case ([ADR 0015](./docs/adr/0015-the-file-storage-compares-the-names-of-its-files-by-their-bytes.md)).
 - Each chunk goes as base64 in one JSON parameter, as a plain `blob()` does.
 - The ref is `<scope hash>/<name>`. The `MS_Description` of the ref column begins with the `reference` of the storage: "Name of a copy of the source file bytes in table _warehouse._elt_files of this database: the SHA-256 of its scope, a slash, and the SHA-256 of the bytes with a short source extension. Kept only while a row references it. Not the source file name, a URL or extracted text."
-- Each call opens a session of its own with the login of the destination. A save commits each chunk on its own, before the rows that name the file commit. The reconcile keeps each file that a row of the target, of its history or of the hidden target of a reload names.
+- The storage holds one session of its own with the login of the destination, from its first call to its dispose, and sends its statements on it one at a time: the pool of one connection of a `SqlServerConnection` fails a statement that waits more than 30 seconds for the connection.
+- A file of one chunk is one `INSERT … SELECT … WHERE NOT EXISTS` under the name of its bytes, whose check holds the key range with `UPDLOCK, HOLDLOCK`, so a save of the same file on another session waits and then finds it. A longer file writes its chunks under a pending name, and one `UPDATE` renames them when the scope has no file of that name. Each statement commits on its own, before the rows that name the file commit. The reconcile keeps each file that a row of the target, of its history or of the hidden target of a reload names.
 - A ref that the table does not hold fails the row of a `DocumentText` with `Table _warehouse._elt_files has no stored file <ref>. Reload the copy that stored it to store the file again.` A login without a permission is a `config` failure, as for the destination.
 - Recipe: [store files in the database and read their text](./docs/recipes/store-files-in-the-database-and-read-their-text.md).
 

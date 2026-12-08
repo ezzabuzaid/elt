@@ -141,6 +141,9 @@ test('file storage declarations validate identities and keep parsing separate wi
     override failureType(): FailureType {
       throw new Error('unexpected failure');
     }
+    override async [Symbol.asyncDispose](): Promise<void> {
+      throw new Error('unexpected dispose');
+    }
   })();
   const parser = new (class extends DocumentParser {
     override async parse(): Promise<string> {
@@ -208,6 +211,9 @@ test('a file field accepts a file name only when its parser does, and a field of
     }
     override failureType(): FailureType {
       throw new Error('unexpected failure');
+    }
+    override async [Symbol.asyncDispose](): Promise<void> {
+      throw new Error('unexpected dispose');
     }
   })();
 

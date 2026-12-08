@@ -986,12 +986,13 @@ new Copy(
 
 ### Files in the database
 
-Each destination gives a file storage in its own database: `sqlite.files()`, `postgres.files()` and `sqlServer.files()`. A copy and a rule use it as they use `LocalFiles`:
+Each destination gives a file storage in its own database: `sqlite.files()`, `postgres.files()` and `sqlServer.files()`. A copy and a rule use it as they use `LocalFiles`, and you dispose it after the last run that uses it:
 
 ```ts
+await using files = postgres.files();
 const attachments = postgres.table('attachments', (c) => [
   c.text('id'),
-  c.text('attachmentRef').from(notes.attachments.file.store(postgres.files())),
+  c.text('attachmentRef').from(notes.attachments.file.store(files)),
 ]);
 const attachmentCopy = new Copy(notes.attachments, attachments);
 const attachmentText = new ComputedDataset({
@@ -1001,7 +1002,7 @@ const attachmentText = new ComputedDataset({
   from: [attachments],
   compute: new DocumentText({
     parser: () => new MacOSDocumentParser(),
-    files: postgres.files(),
+    files,
     column: 'attachmentRef',
   }),
 });
@@ -1010,7 +1011,8 @@ const attachmentText = new ComputedDataset({
 - Use it when the host of the writer gets a fresh disk, such as a container that a deploy or a restart makes again: a folder of `LocalFiles` is then empty, and the next reconcile fails the copy. The files of a database file storage stay with the rows that name them.
 - The table keeps each file in chunks of at most 4 MiB: the SHA-256 of the scope, the name of the file, the place of the chunk from 0, and its bytes. An empty file is one empty chunk. The name is the SHA-256 of the bytes and the short source extension, as `LocalFiles` names its files. The ref is `<scope hash>/<name>`. See each destination for its table.
 - The identity names the kind of database, not a server, a database or a folder. Thus a warehouse that moves keeps its refs and its checkpoints.
-- Each call of the storage uses a connection of its own, not the connection of the load. A save writes its chunks under a pending name, and then renames them to the name of the content in one statement, only when the scope has no file of that name. Thus a save again gives the same ref and never overwrites a file. Each statement commits on its own, so a save is durable when it resolves, before its rows commit, and `flush` has nothing to do. The pending chunks of a failed save are not referenced, so the next reconcile removes them.
+- The storage keeps one connection of its own, not the connection of the load. Its first call connects and checks the table, each later call uses that connection, and its dispose waits for the calls that run and closes it. A connect that fails is not kept, so the next call connects again. See [ADR 0040](./docs/adr/0040-a-database-file-storage-holds-one-connection-and-stores-a-file-of-one-chunk-in-one-insert.md).
+- A file of one chunk, an empty file too, goes in with one insert under the name of its content, which does nothing when the scope has the file. A longer file writes its chunks under a pending name, and then renames them to the name of the content in one statement, only when the scope has no file of that name, so no reader sees a part of it. Thus a save again gives the same ref and never overwrites a file. Each statement commits on its own, so a save is durable when it resolves, before its rows commit, and `flush` has nothing to do. The pending chunks of a failed save are not referenced, so the next reconcile removes them.
 - `open(ref)` writes a temporary copy, named as the file is stored, into a folder of its own (owner-only) in the temporary folder of the system. Its dispose removes the folder. `head(ref, length)` reads only the chunks that hold the first `length` bytes, and of those only the bytes it needs.
 - A ref that the table does not hold throws a `StoredFileMissingError` that names the table and the ref, and tells you to reload the copy that stored the file.
 - The storage calls its errors `config` or `system` as its destination does: an error of a permission is `config`.
@@ -1041,10 +1043,11 @@ For a different storage, extend the exported `FileStorage`:
 | `open(ref, signal?)`         | A `{ path }` that stays readable until it is disposed. A ref that the storage does not hold throws `StoredFileMissingError`. |
 | `head(ref, length, signal?)` | The first `length` bytes of the stored file, or all of them when the file is shorter, with no copy of the file.              |
 | `failureType(error)`         | The [failure type](#failure-types) of each error that `save`, `flush` or `retain` raised.                                    |
+| `[Symbol.asyncDispose]()`    | Frees what the storage holds, such as a connection, once its calls have settled. `LocalFiles` holds nothing.                 |
 
 - The transfer reads refs as text that it does not interpret. Thus an S3 storage can return its own form of ref, with no change to the destinations.
 - Two kinds exist now: `LocalFiles`, and the [database file storage](#files-in-the-database) of each destination. The reconcile of each scans the kept refs and the files of the scope at each commit: the folder of the scope, or the rows of its chunk 0. Neither keeps a separate index of objects.
-- For a storage in a database, extend `DatabaseFiles<Connection>`. It is a template class: it owns the content hash, the chunks, the pending name, the reconcile, the temporary copy and its dispose, and the missing ref. A subclass gives `identity`, `failureType`, `connect()` (a connection of its own, with the table made when absent) and the SQL of `write`, `rename`, `remove`, `names` and `read`. `SQLiteFiles`, `PostgresFiles` and `SqlServerFiles` are the three subclasses.
+- For a storage in a database, extend `DatabaseFiles<Connection>`. It is a template class: it owns the content hash, the chunks, the one connection and its dispose, the pending name, the reconcile, the temporary copy and its dispose, and the missing ref. A subclass gives `identity`, `failureType`, `connect()` (a connection of its own, which checks the table) and the SQL of `insert` (the one chunk of a file, when the scope has no file of that name), `write`, `rename`, `remove`, `names` and `read`. `SQLiteFiles`, `PostgresFiles` and `SqlServerFiles` are the three subclasses.
 - A rule reads a stored file only through its storage: `DocumentText` disposes each opened file after its parse. `LocalFiles` gives its own path, and its dispose does nothing. A database file storage gives a temporary copy, and its dispose removes it. See [ADR 0030](./docs/adr/0030-a-rule-reads-a-stored-file-through-its-storage.md).
 - A ref that `LocalFiles` does not hold throws a `StoredFileMissingError` that names the folder and the ref, and tells you to reload the copy that stored the file.
 - `LocalFiles` calls an error of the file system `config` when a person must change the folder: `EACCES` and `EPERM` (this process may not write it) and `EROFS` (a read-only file system). Each other error is `system`.
@@ -2478,6 +2481,7 @@ One use case each, with a full program that you can run:
 - [ADR 0037](./docs/adr/0037-an-escalated-failure-passes-every-bulkhead-and-the-run-or-the-watch-rejects-with-it.md): an escalated failure passes every bulkhead, and the run or the watch rejects with it.
 - [ADR 0038](./docs/adr/0038-a-copys-checkpoint-is-a-partition-of-a-consumer-group-kept-by-the-destination-and-a-commit-writes-the-stage-in-its-transaction.md): a copy's checkpoint is a partition of a consumer group, kept by the destination, and a commit writes the stage in its transaction.
 - [ADR 0039](./docs/adr/0039-a-stored-output-answers-every-key-of-its-input-hash-and-rule-identity.md): a stored output answers every key of its input hash and rule identity.
+- [ADR 0040](./docs/adr/0040-a-database-file-storage-holds-one-connection-and-stores-a-file-of-one-chunk-in-one-insert.md): a database file storage holds one connection and stores a file of one chunk in one insert.
 
 ## Development
 

@@ -21,6 +21,7 @@ import {
   type DocumentFile,
   DocumentParser,
   DocumentText,
+  FileContent,
   Pipeline,
   Source,
   type SourceMessage,
@@ -161,7 +162,8 @@ class HashParser extends DocumentParser {
 
 // A copy of documents that stores each file in the database, and a
 // computed dataset of the text of each stored file, read through the same
-// storage. The clock is the test's, so a test can outwait the retention.
+// storage, which its dispose closes. The clock is the test's, so a test can
+// outwait the retention.
 function documentsImport(
   login: SqlServerLogin,
   parser: HashParser,
@@ -178,14 +180,16 @@ function documentsImport(
       ? {}
       : { retention: options.retention }),
   });
+  const files = destination.files();
   const target = destination.table('documents', (c) => [
     c.text('id'),
-    c.text('ref').from(documents.file.store(destination.files())),
+    c.text('ref').from(documents.file.store(files)),
   ]);
   const linked = destination.table('links');
   const now = options.now;
   return {
-    destination,
+    files,
+    [Symbol.asyncDispose]: () => files[Symbol.asyncDispose](),
     pipeline: new Pipeline({
       clock:
         now === undefined
@@ -214,7 +218,7 @@ function documentsImport(
           from: [target],
           compute: new DocumentText({
             parser: () => parser,
-            files: destination.files(),
+            files,
             column: 'ref',
           }),
         }),
@@ -225,7 +229,7 @@ function documentsImport(
           from: [linked],
           compute: new DocumentText({
             parser: () => parser,
-            files: destination.files(),
+            files,
             column: 'ref',
           }),
         }),
@@ -269,9 +273,9 @@ test(
       ],
     };
     const parser = new HashParser('hash-v1');
-    const { pipeline } = documentsImport(login, parser, source);
+    await using imported = documentsImport(login, parser, source);
 
-    await pipeline.run();
+    await imported.pipeline.run();
 
     assert.deepEqual(await database.read(joined), [
       {
@@ -319,18 +323,25 @@ test(
         },
       ],
     };
-    await documentsImport(login, new HashParser('hash-v1'), source, {
-      mode: 'append',
-    }).pipeline.run();
+    {
+      await using first = documentsImport(
+        login,
+        new HashParser('hash-v1'),
+        source,
+        { mode: 'append' },
+      );
+      await first.pipeline.run();
+    }
     // The source file is gone too, and the append reads no row: only the
     // database holds the bytes.
     await rm(sources, { recursive: true });
     source.messages = {};
     const parser = new HashParser('hash-v2');
 
-    await documentsImport(login, parser, source, {
+    await using second = documentsImport(login, parser, source, {
       mode: 'append',
-    }).pipeline.run();
+    });
+    await second.pipeline.run();
 
     assert.deepEqual(
       {
@@ -371,7 +382,7 @@ test(
     });
     let now = Date.now();
     const source = new Documents();
-    const { destination, pipeline } = documentsImport(
+    await using imported = documentsImport(
       login,
       new HashParser('hash-v1'),
       source,
@@ -380,6 +391,7 @@ test(
         now: () => now,
       },
     );
+    const { files, pipeline } = imported;
     const refs = async () =>
       Object.fromEntries(
         (await database.read('SELECT id, ref FROM marts.documents')).map(
@@ -388,7 +400,7 @@ test(
       );
     const bytes = async (ref: string) => {
       try {
-        await using opened = await destination.files().open(ref);
+        await using opened = await files.open(ref);
         return await readFile(opened.path, 'utf8');
       } catch (error) {
         if (error instanceof StoredFileMissingError) return 'missing';
@@ -452,7 +464,9 @@ test(
     const length = 4 * 1024 * 1024 + 16;
     const parser = new HashParser('hash-v1', length);
 
-    await documentsImport(login, parser, source).pipeline.run();
+    await using imported = documentsImport(login, parser, source);
+
+    await imported.pipeline.run();
 
     assert.ok(parser.heads.length > 0);
     for (const head of parser.heads)
@@ -481,11 +495,13 @@ test(
       links: [{ stream: 'links', data: { id: 'gone', ref } }],
     };
 
-    await documentsImport(
+    await using imported = documentsImport(
       login,
       new HashParser('hash-v1'),
       source,
-    ).pipeline.run();
+    );
+
+    await imported.pipeline.run();
 
     assert.deepEqual(
       await database.read('SELECT ref, status, error FROM marts.link_text'),
@@ -524,11 +540,12 @@ test(
         },
       ],
     };
-    const { pipeline } = documentsImport(
+    await using imported = documentsImport(
       login,
       new HashParser('hash-v1'),
       source,
     );
+    const { pipeline } = imported;
 
     // The second run reconciles the stored files with both refs.
     await pipeline.run();
@@ -543,6 +560,86 @@ test(
         { status: 'computed', content: `.PDF ${hash('sha256', 'scan')}` },
         { status: 'computed', content: `.pdf ${hash('sha256', 'scan')}` },
       ],
+    );
+  },
+);
+
+test(
+  'a storage stores many files over one session of its own: 200 saves at once leave one session in the database, and each file reads back',
+  { skip: emulation },
+  async () => {
+    await using database = await scratchDatabase();
+    const { login } = database;
+    await using scratch = await new TemporaryFiles().directory('elt-db-files-');
+    const notes = Array.from({ length: 200 }, (_, n) => `note ${n}`);
+    const paths = await Promise.all(
+      notes.map(async (note, n) => {
+        const path = join(scratch.path, `${n}.txt`);
+        await writeFile(path, note);
+        return path;
+      }),
+    );
+    await using files = new SqlServerDestination({ login }).files();
+
+    const refs = await Promise.all(
+      paths.map((path) => files.save('notes', new FileContent(path))),
+    );
+
+    assert.deepEqual(
+      {
+        sessions: await database.read(
+          'SELECT COUNT(*) AS [sessions] FROM sys.dm_exec_sessions WHERE [database_id] = DB_ID() AND [session_id] <> @@SPID',
+        ),
+        stored: await Promise.all(
+          refs.map(async (ref) =>
+            Buffer.from(await files.head(ref, 64)).toString(),
+          ),
+        ),
+      },
+      { sessions: [{ sessions: 1 }], stored: notes },
+    );
+  },
+);
+
+test(
+  'a save of bytes the scope holds gives the ref of the stored file and stores no second copy, for a file of one chunk and of three',
+  { skip: emulation },
+  async () => {
+    await using database = await scratchDatabase();
+    const { login } = database;
+    await using scratch = await new TemporaryFiles().directory('elt-db-files-');
+    const big = randomBytes(large);
+    await writeFile(join(scratch.path, 'note.txt'), 'note');
+    await writeFile(join(scratch.path, 'copy.txt'), 'note');
+    await writeFile(join(scratch.path, 'big.bin'), big);
+    await writeFile(join(scratch.path, 'copy.bin'), big);
+    await using files = new SqlServerDestination({ login }).files();
+    const save = (name: string) =>
+      files.save('notes', new FileContent(join(scratch.path, name)));
+
+    const refs = {
+      note: [await save('note.txt'), await save('copy.txt')],
+      big: [await save('big.bin'), await save('copy.bin')],
+    };
+
+    const key = hash('sha256', 'notes');
+    assert.deepEqual(
+      {
+        refs,
+        rows: await database.read(
+          'SELECT [name], COUNT(*) AS [chunks] FROM _warehouse._elt_files GROUP BY [name] ORDER BY [chunks]',
+        ),
+      },
+      {
+        refs: {
+          note: Array(2).fill(`${key}/${hash('sha256', 'note')}.txt`),
+          big: Array(2).fill(`${key}/${hash('sha256', big)}.bin`),
+        },
+        rows: [
+          { name: `${hash('sha256', 'note')}.txt`, chunks: 1 },
+          { name: `${hash('sha256', big)}.bin`, chunks: 3 },
+        ],
+      },
     );
   },
 );

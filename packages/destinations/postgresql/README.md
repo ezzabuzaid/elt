@@ -173,11 +173,12 @@ Postgres takes the same `text().from(file).parse(parser)` and `text().from(file.
 - Parsed content is `TEXT`, and so is the ref of a stored file.
 - A plain `blob()` column stores an inline `BYTEA` value.
 
-`destination.files()` gives a [database file storage](../../elt/README.md#files-in-the-database): a copy gives it to `.store()`, and a `DocumentText` reads each file from it, `new DocumentText({ parser, files: destination.files(), column })`.
+`destination.files()` gives a [database file storage](../../elt/README.md#files-in-the-database): a copy gives it to `.store()`, and a `DocumentText` reads each file from it. Make one and dispose it after the last run that uses it: `await using files = destination.files()`, then `.store(files)` and `new DocumentText({ parser, files, column })`.
 
 - The table is `_warehouse._elt_files`, which readers of `marts` do not see ([ADR 0010](./docs/adr/0010-readers-look-in-marts-and-elt-keeps-its-tables-in-warehouse.md)): `"scope" TEXT`, the SHA-256 of the scope; `"name" TEXT`, the SHA-256 of the bytes and the short source extension; `"n" BIGINT`, the place of the chunk from 0; and `"bytes" BYTEA`, at most 4 MiB. The key is `("scope", "name", "n")`. The table is in the [warehouse declaration](#apply-the-warehouse); the storage checks it on its first call.
 - The ref is `<scope hash>/<name>`. The comment of the ref column begins with the `reference` of the storage: "Name of a copy of the source file bytes in table _warehouse._elt_files of this database: the SHA-256 of its scope, a slash, and the SHA-256 of the bytes with a short source extension. Kept only while a row references it. Not the source file name, a URL or extracted text."
-- Each call opens a session of its own (`application_name` `elt-files`). A save commits each chunk on its own, before the rows that name the file commit. The reconcile keeps each file that a row of the target, of its history or of the hidden target of a reload names.
+- The storage holds one session of its own (`application_name` `elt-files`) from its first call to its dispose, and checks the table once, when it connects. Calls that run at the same time share the session, which pipelines their statements. Each statement is of fixed text, so the session prepares it once.
+- A file of one chunk is one `INSERT … ON CONFLICT ("scope", "name", "n") DO NOTHING` under the name of its bytes. A longer file writes its chunks under a pending name, and one `UPDATE` renames them when the scope has no file of that name. Each statement commits on its own, before the rows that name the file commit. The reconcile keeps each file that a row of the target, of its history or of the hidden target of a reload names.
 - A ref that the table does not hold fails the row of a `DocumentText` with `Table _warehouse._elt_files has no stored file <ref>. Reload the copy that stored it to store the file again.` A role without a privilege (`42501`) is a `config` failure, as for the destination.
 
 ## Descriptions
@@ -548,7 +549,7 @@ class PostgresDestination extends Destination<PostgresTable> {
   reading(
     position?: string,
   ): Promise<PostgresReading | { readonly expired: string }>;
-  files(): FileStorage; // of @eltjs/elt, in _warehouse._elt_files
+  files(): FileStorage; // of @eltjs/elt, in _warehouse._elt_files; the caller disposes it
 }
 
 class PostgresTable extends Target {

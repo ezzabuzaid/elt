@@ -13,7 +13,7 @@ export class StoredFileMissingError extends Error {
 // Each scope belongs to one target field. Never remove another scope's objects.
 // A ref is text that only its storage resolves, so a reader of a stored file
 // reads it through the storage, never through a folder of its own.
-export abstract class FileStorage {
+export abstract class FileStorage implements AsyncDisposable {
   abstract readonly identity: string;
 
   // What a reference returned by save() is, for readers of the field holding it.
@@ -58,4 +58,9 @@ export abstract class FileStorage {
   // that a person must change the setup, such as a folder that this process
   // may not write.
   abstract failureType(error: unknown): FailureType;
+
+  // Frees what the storage holds, such as its connection to a database,
+  // once each operation that runs has settled. Whoever makes the storage
+  // disposes it after its last operation.
+  abstract [Symbol.asyncDispose](): Promise<void>;
 }

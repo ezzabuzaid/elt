@@ -2,6 +2,7 @@ import { createHash, hash, randomUUID } from 'node:crypto';
 import { open } from 'node:fs/promises';
 import { join } from 'node:path';
 
+import { Future, WaitGroup } from '@zukhruf/async';
 import { TemporaryFiles } from '@zukhruf/fs';
 
 import type { FileContent } from '../core/file-content.ts';
@@ -13,6 +14,47 @@ import { FileStorage, StoredFileMissingError } from '../core/file-storage.ts';
 // largest.
 const storedChunkSize = 4 * 1024 * 1024;
 
+// The connection that a storage holds between its operations.
+interface Hold<Connection extends AsyncDisposable | Disposable> {
+  // The connect that the operations share, which this call starts when the
+  // storage holds none.
+  connecting(connect: () => Promise<Connection>): Connecting<Connection>;
+  close(): Promise<void>;
+}
+
+// A storage before its first operation, after a connect that failed and
+// after its dispose: it holds no connection.
+class Unconnected<
+  Connection extends AsyncDisposable | Disposable,
+> implements Hold<Connection> {
+  connecting(connect: () => Promise<Connection>): Connecting<Connection> {
+    return new Connecting(Future.run(connect));
+  }
+
+  async close(): Promise<void> {}
+}
+
+// The connect that the first operation of a storage started, which each
+// later operation waits for.
+class Connecting<
+  Connection extends AsyncDisposable | Disposable,
+> implements Hold<Connection> {
+  readonly connection: Future<Connection>;
+
+  constructor(connection: Future<Connection>) {
+    this.connection = connection;
+  }
+
+  connecting(): Connecting<Connection> {
+    return this;
+  }
+
+  async close(): Promise<void> {
+    await using stack = new AsyncDisposableStack();
+    stack.use(await this.connection.wait());
+  }
+}
+
 // A file storage that keeps each file in a table of the database of a
 // destination, as ordered chunks of at most storedChunkSize bytes. A row of
 // the table is a scope (the SHA-256 of the scope), a name (the SHA-256 of the
@@ -22,15 +64,19 @@ const storedChunkSize = 4 * 1024 * 1024;
 // moves keeps its refs.
 //
 // This class owns the steps that each database shares; a subclass gives its
-// connection and its SQL. Each operation uses a connection of its own, not the
-// connection of a load, and each statement commits on its own: files and rows
-// do not share a transaction, so a save is durable when it resolves, before
-// the rows that name it commit.
+// connection and its SQL. The storage keeps one connection of its own, not
+// the connection of a load, from its first operation to its dispose, and the
+// operations that run at the same time share it. Each statement commits on
+// its own: files and rows do not share a transaction, so a save is durable
+// when it resolves, before the rows that name it commit.
 export abstract class DatabaseFiles<
   Connection extends AsyncDisposable | Disposable,
 > extends FileStorage {
   override readonly reference: string;
   readonly #table: string;
+  #hold: Hold<Connection> = new Unconnected();
+  // The operations that run now, which a dispose waits for.
+  readonly #running = new WaitGroup();
 
   // table: the table as readers of the database name it.
   constructor(table: string) {
@@ -39,8 +85,18 @@ export abstract class DatabaseFiles<
     this.reference = `Name of a copy of the source file bytes in table ${table} of this database: the SHA-256 of its scope, a slash, and the SHA-256 of the bytes with a short source extension. Kept only while a row references it. Not the source file name, a URL or extracted text.`;
   }
 
-  // A connection of the storage's own, with its table made when absent.
+  // A connection of the storage's own, whose table the subclass checks. The
+  // storage connects once, so it checks the table once.
   protected abstract connect(): Promise<Connection>;
+
+  // Inserts the one chunk of the file name of scope when scope has no file
+  // name, in one statement.
+  protected abstract insert(
+    connection: Connection,
+    scope: string,
+    name: string,
+    bytes: Uint8Array,
+  ): Promise<void>;
 
   // Inserts chunk n of the file name of scope.
   protected abstract write(
@@ -82,47 +138,86 @@ export abstract class DatabaseFiles<
     length: number,
   ): Promise<Uint8Array | undefined>;
 
-  // The chunks go under a pending name until the hash of all of them names
-  // the file, as LocalFiles links a temporary file. The rename publishes them
+  // Runs work on the connection of the storage. A connect that fails leaves
+  // the storage unconnected, so the next operation connects again.
+  async #use<T>(work: (connection: Connection) => Promise<T>): Promise<T> {
+    using _running = this.#running.add();
+    const hold = this.#hold.connecting(() => this.connect());
+    this.#hold = hold;
+    const connection = await hold.connection.wait().catch((error: unknown) => {
+      if (this.#hold === hold) this.#hold = new Unconnected();
+      throw error;
+    });
+    return await work(connection);
+  }
+
+  // A file of one chunk, as an empty file is, has the name of its bytes
+  // before it is written, so one statement inserts it, and does nothing when
+  // the scope has the file. The chunks of a longer file go under a pending
+  // name until the hash of all of them names the file, as LocalFiles links a
+  // temporary file, so no reader sees a part of it. The rename publishes them
   // only when the scope has no file of that name, so a save again never
   // overwrites a file, and the pending chunks then go. Pending chunks that a
   // failed save leaves are not referenced, so the next retain removes them.
   override async save(scope: string, content: FileContent): Promise<string> {
     const key = hash('sha256', scope);
-    const pending = `.pending-${randomUUID()}`;
-    await using connection = await this.connect();
-    const sha256 = createHash('sha256');
-    let n = 0;
-    for await (const chunk of content.chunks(storedChunkSize)) {
-      sha256.update(chunk);
-      await this.write(connection, key, pending, n++, chunk);
-    }
-    if (n === 0)
-      await this.write(connection, key, pending, 0, new Uint8Array());
-    const name = sha256.digest('hex') + fileExtension(content.path);
-    await this.rename(connection, key, pending, name);
-    await this.remove(connection, key, [pending]);
-    return `${key}/${name}`;
+    const extension = fileExtension(content.path);
+    return this.#use(async (connection) => {
+      await using chunks = content.chunks(storedChunkSize);
+      const first = await chunks.next();
+      const head = first.done === true ? new Uint8Array() : first.value;
+      const next = first.done === true ? first : await chunks.next();
+      if (next.done === true) {
+        const name = hash('sha256', head) + extension;
+        await this.insert(connection, key, name, head);
+        return `${key}/${name}`;
+      }
+      const pending = `.pending-${randomUUID()}`;
+      const sha256 = createHash('sha256').update(head);
+      await this.write(connection, key, pending, 0, head);
+      let n = 1;
+      for (
+        let chunk: IteratorResult<Uint8Array> = next;
+        chunk.done !== true;
+        chunk = await chunks.next()
+      ) {
+        sha256.update(chunk.value);
+        await this.write(connection, key, pending, n++, chunk.value);
+      }
+      const name = sha256.digest('hex') + extension;
+      await this.rename(connection, key, pending, name);
+      await this.remove(connection, key, [pending]);
+      return `${key}/${name}`;
+    });
   }
 
   // Each save committed its chunks before it resolved.
   override async flush(): Promise<void> {}
+
+  // Waits for each operation that runs, then closes the connection.
+  override async [Symbol.asyncDispose](): Promise<void> {
+    await this.#running.wait({ signal: undefined });
+    const hold = this.#hold;
+    this.#hold = new Unconnected();
+    await hold.close();
+  }
 
   override async retain(
     scope: string,
     references: ReadonlySet<string>,
   ): Promise<void> {
     const key = hash('sha256', scope);
-    await using connection = await this.connect();
-    const missing = new Set(references);
-    const obsolete: string[] = [];
-    for (const name of await this.names(connection, key))
-      if (!missing.delete(`${key}/${name}`)) obsolete.push(name);
-    if (missing.size > 0)
-      throw new Error(
-        `Stored attachment is missing or outside its scope: ${[...missing][0]}`,
-      );
-    if (obsolete.length > 0) await this.remove(connection, key, obsolete);
+    await this.#use(async (connection) => {
+      const missing = new Set(references);
+      const obsolete: string[] = [];
+      for (const name of await this.names(connection, key))
+        if (!missing.delete(`${key}/${name}`)) obsolete.push(name);
+      if (missing.size > 0)
+        throw new Error(
+          `Stored attachment is missing or outside its scope: ${[...missing][0]}`,
+        );
+      if (obsolete.length > 0) await this.remove(connection, key, obsolete);
+    });
   }
 
   // A temporary copy in a folder of its own (owner-only), named as the file
@@ -133,23 +228,24 @@ export abstract class DatabaseFiles<
     signal?: AbortSignal,
   ): Promise<{ readonly path: string } & AsyncDisposable> {
     const [key, name] = this.#parse(ref);
-    await using connection = await this.connect();
-    let chunk = await this.read(connection, key, name, 0, storedChunkSize);
-    if (chunk === undefined) throw this.#missing(ref);
-    const folder = await new TemporaryFiles().directory('elt-file-');
-    try {
-      const path = join(folder.path, name);
-      await using file = await open(path, 'wx', 0o600);
-      for (let n = 1; chunk !== undefined; n++) {
-        await file.writeFile(chunk);
-        signal?.throwIfAborted();
-        chunk = await this.read(connection, key, name, n, storedChunkSize);
+    return this.#use(async (connection) => {
+      let chunk = await this.read(connection, key, name, 0, storedChunkSize);
+      if (chunk === undefined) throw this.#missing(ref);
+      const folder = await new TemporaryFiles().directory('elt-file-');
+      try {
+        const path = join(folder.path, name);
+        await using file = await open(path, 'wx', 0o600);
+        for (let n = 1; chunk !== undefined; n++) {
+          await file.writeFile(chunk);
+          signal?.throwIfAborted();
+          chunk = await this.read(connection, key, name, n, storedChunkSize);
+        }
+        return { path, [Symbol.asyncDispose]: folder.cleanup };
+      } catch (error) {
+        await folder.cleanup();
+        throw error;
       }
-      return { path, [Symbol.asyncDispose]: folder.cleanup };
-    } catch (error) {
-      await folder.cleanup();
-      throw error;
-    }
+    });
   }
 
   // Reads only the chunks that hold the first length bytes, and of those
@@ -160,21 +256,22 @@ export abstract class DatabaseFiles<
     signal?: AbortSignal,
   ): Promise<Uint8Array> {
     const [key, name] = this.#parse(ref);
-    await using connection = await this.connect();
-    const parts: Uint8Array[] = [];
-    let wanted = length;
-    for (let n = 0; ; n++) {
-      signal?.throwIfAborted();
-      const chunk = await this.read(connection, key, name, n, wanted);
-      if (chunk === undefined) {
-        if (n === 0) throw this.#missing(ref);
-        break;
+    return this.#use(async (connection) => {
+      const parts: Uint8Array[] = [];
+      let wanted = length;
+      for (let n = 0; ; n++) {
+        signal?.throwIfAborted();
+        const chunk = await this.read(connection, key, name, n, wanted);
+        if (chunk === undefined) {
+          if (n === 0) throw this.#missing(ref);
+          break;
+        }
+        parts.push(chunk);
+        wanted -= chunk.length;
+        if (wanted <= 0) break;
       }
-      parts.push(chunk);
-      wanted -= chunk.length;
-      if (wanted <= 0) break;
-    }
-    return Buffer.concat(parts);
+      return Buffer.concat(parts);
+    });
   }
 
   // The scope and the name of a ref. A ref of another form names no file of

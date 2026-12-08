@@ -2,11 +2,13 @@ import { DatabaseFiles, type FailureType } from '@eltjs/elt';
 
 import { postgresSession } from './postgres-checkpoint-session.ts';
 import { failureType } from './postgres-failure-type.ts';
-import { PostgresSession } from './postgres-session.ts';
+import { PostgresSession, fixedText } from './postgres-session.ts';
 import { filesTable as table, warehouse } from './postgres-warehouse.ts';
 
 // The files of a copy in the database of its destination, in
-// _warehouse._elt_files, which readers of marts do not see (ADR 0010).
+// _warehouse._elt_files, which readers of marts do not see (ADR 0010). Each
+// statement is of fixed text, so the session prepares it once and each later
+// run of it takes one round trip.
 export class PostgresFiles extends DatabaseFiles<PostgresSession> {
   override readonly identity = JSON.stringify({ type: 'postgres-files' });
   readonly #url: string;
@@ -31,6 +33,21 @@ export class PostgresFiles extends DatabaseFiles<PostgresSession> {
     }
   }
 
+  // The key of the table is (scope, name, n), so a file the scope holds
+  // keeps its chunk 0, and the insert does nothing.
+  protected override async insert(
+    { sql }: PostgresSession,
+    scope: string,
+    name: string,
+    bytes: Uint8Array,
+  ): Promise<void> {
+    await sql.unsafe(
+      `INSERT INTO ${table} ("scope", "name", "n", "bytes") VALUES ($1, $2, 0, $3) ON CONFLICT ("scope", "name", "n") DO NOTHING`,
+      [scope, name, Buffer.from(bytes)],
+      fixedText,
+    );
+  }
+
   protected override async write(
     { sql }: PostgresSession,
     scope: string,
@@ -41,6 +58,7 @@ export class PostgresFiles extends DatabaseFiles<PostgresSession> {
     await sql.unsafe(
       `INSERT INTO ${table} ("scope", "name", "n", "bytes") VALUES ($1, $2, $3, $4)`,
       [scope, name, n, Buffer.from(bytes)],
+      fixedText,
     );
   }
 
@@ -53,6 +71,7 @@ export class PostgresFiles extends DatabaseFiles<PostgresSession> {
     await sql.unsafe(
       `UPDATE ${table} SET "name" = $3 WHERE "scope" = $1 AND "name" = $2 AND NOT EXISTS (SELECT 1 FROM ${table} WHERE "scope" = $1 AND "name" = $3)`,
       [scope, from, to],
+      fixedText,
     );
   }
 
@@ -64,6 +83,7 @@ export class PostgresFiles extends DatabaseFiles<PostgresSession> {
     await sql.unsafe(
       `DELETE FROM ${table} WHERE "scope" = $1 AND "name" IN (SELECT jsonb_array_elements_text($2::text::jsonb))`,
       [scope, JSON.stringify(names)],
+      fixedText,
     );
   }
 
@@ -75,6 +95,7 @@ export class PostgresFiles extends DatabaseFiles<PostgresSession> {
       await sql.unsafe(
         `SELECT "name" FROM ${table} WHERE "scope" = $1 AND "n" = 0`,
         [scope],
+        fixedText,
       )
     ).map(({ name }) => String(name));
   }
@@ -89,6 +110,7 @@ export class PostgresFiles extends DatabaseFiles<PostgresSession> {
     const [row] = await sql.unsafe(
       `SELECT substring("bytes" FROM 1 FOR $4::int) AS "bytes" FROM ${table} WHERE "scope" = $1 AND "name" = $2 AND "n" = $3`,
       [scope, name, n, length],
+      fixedText,
     );
     if (row === undefined) return undefined;
     if (!(row.bytes instanceof Uint8Array))

@@ -1,5 +1,8 @@
+import { Lock } from '@zukhruf/async';
+
 import { DatabaseFiles, type FailureType } from '@eltjs/elt';
 import type {
+  QueryParameter,
   SqlServerConnection,
   SqlServerDatabase,
 } from '@eltjs/sdk-microsoft-sql-server';
@@ -19,6 +22,12 @@ const name = (parameter: string) => `CAST(@${parameter} AS varchar(128))`;
 export class SqlServerFiles extends DatabaseFiles<SqlServerConnection> {
   override readonly identity = JSON.stringify({ type: 'sql-server-files' });
   readonly #database: SqlServerDatabase;
+  // A SqlServerConnection is a pool of one connection, which makes a
+  // statement that comes while another runs wait in the queue of its pool
+  // (tarn), and fails it after 30 seconds there (tarn's
+  // acquireTimeoutMillis). A read of 4 MiB on a slow link takes seconds, so
+  // the storage sends its statements one at a time itself.
+  readonly #statements = new Lock();
 
   constructor(database: SqlServerDatabase) {
     super('_warehouse._elt_files');
@@ -39,6 +48,38 @@ export class SqlServerFiles extends DatabaseFiles<SqlServerConnection> {
     }
   }
 
+  // Runs the statement when the statements before it have settled.
+  #query(
+    connection: SqlServerConnection,
+    text: string,
+    parameters: Readonly<Record<string, QueryParameter>>,
+  ): Promise<Record<string, unknown>[]> {
+    return this.#statements.run(() => connection.query(text, parameters), {
+      signal: undefined,
+    });
+  }
+
+  // The check holds the key range that it reads until the insert ends
+  // (UPDLOCK, HOLDLOCK), so a save of the same file on another session waits,
+  // then finds the file, and does not fail on the key. The chunk travels as
+  // base64 in one JSON parameter, as write sends it.
+  protected override async insert(
+    connection: SqlServerConnection,
+    key: string,
+    file: string,
+    bytes: Uint8Array,
+  ): Promise<void> {
+    await this.#query(
+      connection,
+      `INSERT INTO ${table} ([scope], [name], [n], [bytes]) SELECT ${scope}, ${name('name')}, 0, BASE64_DECODE(j.[b]) FROM OPENJSON(@chunk) WITH ([b] varchar(max) '$.b') AS j WHERE NOT EXISTS (SELECT 1 FROM ${table} WITH (UPDLOCK, HOLDLOCK) WHERE [scope] = ${scope} AND [name] = ${name('name')} AND [n] = 0)`,
+      {
+        scope: key,
+        name: file,
+        chunk: JSON.stringify({ b: bytes.toBase64() }),
+      },
+    );
+  }
+
   // The chunk travels as base64 in one JSON parameter, which OPENJSON reads
   // as varchar: BASE64_DECODE takes no nvarchar (ADR 0011).
   protected override async write(
@@ -48,7 +89,8 @@ export class SqlServerFiles extends DatabaseFiles<SqlServerConnection> {
     n: number,
     bytes: Uint8Array,
   ): Promise<void> {
-    await connection.query(
+    await this.#query(
+      connection,
       `INSERT INTO ${table} ([scope], [name], [n], [bytes]) SELECT ${scope}, ${name('name')}, j.[n], BASE64_DECODE(j.[b]) FROM OPENJSON(@chunk) WITH ([n] bigint '$.n', [b] varchar(max) '$.b') AS j`,
       {
         scope: key,
@@ -64,7 +106,8 @@ export class SqlServerFiles extends DatabaseFiles<SqlServerConnection> {
     from: string,
     to: string,
   ): Promise<void> {
-    await connection.query(
+    await this.#query(
+      connection,
       `UPDATE ${table} SET [name] = ${name('to')} WHERE [scope] = ${scope} AND [name] = ${name('from')} AND NOT EXISTS (SELECT 1 FROM ${table} WHERE [scope] = ${scope} AND [name] = ${name('to')})`,
       { scope: key, from, to },
     );
@@ -75,7 +118,8 @@ export class SqlServerFiles extends DatabaseFiles<SqlServerConnection> {
     key: string,
     names: readonly string[],
   ): Promise<void> {
-    await connection.query(
+    await this.#query(
+      connection,
       `DELETE FROM ${table} WHERE [scope] = ${scope} AND [name] IN (SELECT CAST([value] AS varchar(128)) FROM OPENJSON(@names))`,
       { scope: key, names: JSON.stringify(names) },
     );
@@ -86,7 +130,8 @@ export class SqlServerFiles extends DatabaseFiles<SqlServerConnection> {
     key: string,
   ): Promise<readonly string[]> {
     return (
-      await connection.query(
+      await this.#query(
+        connection,
         `SELECT [name] FROM ${table} WHERE [scope] = ${scope} AND [n] = 0`,
         { scope: key },
       )
@@ -100,7 +145,8 @@ export class SqlServerFiles extends DatabaseFiles<SqlServerConnection> {
     n: number,
     length: number,
   ): Promise<Uint8Array | undefined> {
-    const [row] = await connection.query(
+    const [row] = await this.#query(
+      connection,
       `SELECT SUBSTRING([bytes], 1, CAST(@length AS int)) AS [bytes] FROM ${table} WHERE [scope] = ${scope} AND [name] = ${name('name')} AND [n] = CAST(@n AS bigint)`,
       { scope: key, name: file, n: String(n), length: String(length) },
     );

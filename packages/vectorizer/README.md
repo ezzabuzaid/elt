@@ -370,7 +370,9 @@ await writeFile(
 await writeFile(join(folder, 'tuesday.txt'), 'Order panels for the barn roof.');
 
 const source = new NotesFolder(folder);
-const files = new LocalFiles({ directory: join(directory.path, 'files') });
+await using files = new LocalFiles({
+  directory: join(directory.path, 'files'),
+});
 const destination = new SQLiteDestination({
   path: join(directory.path, 'notes.sqlite'),
 });
@@ -916,7 +918,7 @@ type Loading =
   | { readonly columns: readonly [string, ...string[]] }
   | {
       readonly file: string;
-      readonly files: FileStorage; // of @eltjs/elt
+      readonly files: FileStorage; // of @eltjs/elt; the host disposes it
       readonly parser: () => DocumentParser; // of @eltjs/elt
     };
 

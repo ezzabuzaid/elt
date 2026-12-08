@@ -175,7 +175,8 @@ const entries = [
     call: async (destination: SQLiteDestination, directory: string) => {
       const file = join(directory, 'note.txt');
       await writeFile(file, 'a note');
-      return destination.files().save('notes', new FileContent(file));
+      await using files = destination.files();
+      return await files.save('notes', new FileContent(file));
     },
   },
   {
