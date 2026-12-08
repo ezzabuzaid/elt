@@ -1334,3 +1334,325 @@ test('a file that two rows name is measured once, and a file whose row moves to 
     },
   );
 });
+
+// A column of each kind a rule may add.
+const kinds = {
+  text: { type: 'text', description: 'A text.' },
+  size: { type: 'integer', description: 'A size.' },
+  bytes: { type: 'blob', description: 'Some bytes.' },
+  vector: { type: 'vector', dimensions: 3, description: 'A vector.' },
+} as const;
+
+// A rule that gives the row of each id the result the test sets for its
+// ref, all the inputs of a refresh in one call, so they commit in one group,
+// and records the refs it computed. A ref with no result set is empty.
+class Kinds extends Rule<string, typeof kinds> {
+  override readonly key = { name: 'id', description: 'The row.' };
+  override readonly output = kinds;
+  override readonly batch = 100;
+  override readonly concurrency = 1;
+  readonly results = new Map<string, RuleResult<RuleValues<typeof kinds>>>();
+  readonly computed: string[] = [];
+
+  override read(row: LoadedRow) {
+    return typeof row.id === 'string' && typeof row.ref === 'string'
+      ? { key: row.id, input: row.ref }
+      : null;
+  }
+
+  override async identity() {
+    return 'kinds-1';
+  }
+
+  override async compute(
+    refs: readonly string[],
+  ): Promise<readonly RuleResult<RuleValues<typeof kinds>>[]> {
+    this.computed.push(...refs);
+    return refs.map((ref) => this.results.get(ref) ?? { empty: true });
+  }
+}
+
+// A pipeline that copies the rows of host into _warehouse.raw_files and
+// keeps the result of rule for each row in marts.kinds.
+function kindsPipeline(url: string, host: FilesHost, rule: Kinds) {
+  const destination = new PostgresDestination({ url });
+  const target = destination.table('files');
+  return new Pipeline({
+    clock: globalThis,
+    history: new PostgresSyncHistory({ url }),
+    connections: [
+      new Connection({
+        name: 'files',
+        source: host.source,
+        destination,
+        steps: [new Copy(host.source.streams.files, target)],
+      }),
+    ],
+    derived: [
+      new ComputedDataset({
+        into: destination,
+        name: 'kinds',
+        description: 'A value of each kind for each row.',
+        from: [target],
+        compute: rule,
+      }),
+    ],
+  });
+}
+
+// The rule columns of each row of a reading of marts.kinds, by id, each as
+// text: the bytes in hex, the vector in the text of pgvector.
+const kindValues =
+  "SELECT id, text, size::text AS size, encode(bytes, 'hex') AS bytes, vector::text AS vector FROM marts.kinds ORDER BY id";
+
+test('a refresh stores each column of a row as the write of one row stored it, the text, integer, bytes and vector of a computed row and the error of a failed one, with the same row hash, in one commit', async () => {
+  await using database = await vectorDatabases.database();
+  await using clients = new AsyncDisposableStack();
+  const url = database.connectionString;
+  const sql = client(url, clients);
+  const host = new FilesHost();
+  const rule = new Kinds();
+  host.rows = ['a', 'b', 'c', 'd', 'e', 'f'].map((ref, index) => ({
+    id: String(index + 1),
+    ref,
+  }));
+  rule.results.set('a', {
+    value: {
+      text: 'naïve "quoted" \\ back\nslash 😀 \u0001',
+      size: -42,
+      bytes: new Uint8Array([0, 1, 0x5c, 0x78, 0xfe, 0xff]),
+      vector: Vector.from([1 / 3, -1, 2]),
+    },
+  });
+  rule.results.set('b', { value: {} });
+  rule.results.set('c', {
+    value: {
+      text: '',
+      size: Number.MAX_SAFE_INTEGER,
+      bytes: new Uint8Array(),
+      vector: Vector.from([1e-7, 3.4e38, -0]),
+    },
+  });
+  rule.results.set('d', {
+    value: {
+      text: 'lone \ud800 surrogate',
+      size: Number.MIN_SAFE_INTEGER,
+      bytes: new TextEncoder().encode('\\x00'),
+      vector: Vector.from([0, 0, 0]),
+    },
+  });
+  rule.results.set('e', { error: 'e is refused' });
+
+  await kindsPipeline(url, host, rule).run();
+
+  assert.deepEqual(
+    [
+      ...(await sql`
+        SELECT id, input_hash, rule, status, error, text, size::text AS size,
+          encode(bytes, 'hex') AS bytes, vector::text AS vector,
+          committed_in, _elt_row_hash AS version
+        FROM _warehouse.raw_kinds ORDER BY id`),
+    ],
+    // What the write of one row stored, as the reference: a lone surrogate
+    // goes as UTF-8 sends it, U+FFFD.
+    [
+      {
+        id: '1',
+        input_hash:
+          'ac8d8342bbb2362d13f0a559a3621bb407011368895164b628a54f7fc33fc43c',
+        rule: 'kinds-1',
+        status: 'computed',
+        error: null,
+        text: 'naïve "quoted" \\ back\nslash 😀 \u0001',
+        size: '-42',
+        bytes: '00015c78feff',
+        vector: '[0.33333334,-1,2]',
+        committed_in: 2,
+        version:
+          'f1725561b352a61c4e1b04353c425fd71277b62605da10a83daaf551e0294c97',
+      },
+      {
+        id: '2',
+        input_hash:
+          'c100f95c1913f9c72fc1f4ef0847e1e723ffe0bde0b36e5f36c13f81fe8c26ed',
+        rule: 'kinds-1',
+        status: 'computed',
+        error: null,
+        text: null,
+        size: null,
+        bytes: null,
+        vector: null,
+        committed_in: 2,
+        version:
+          '478c5d2368ad410da33ac1303da4ae902d372be49ee244249fceb1d6f83923f2',
+      },
+      {
+        id: '3',
+        input_hash:
+          '879923da020d1533f4d8e921ea7bac61e8ba41d3c89d17a4d14e3a89c6780d5d',
+        rule: 'kinds-1',
+        status: 'computed',
+        error: null,
+        text: '',
+        size: '9007199254740991',
+        bytes: '',
+        vector: '[1e-07,3.4e+38,0]',
+        committed_in: 2,
+        version:
+          'a0f619355332b524ce63e73eed1404ee336457ff61c9359fa960e6de5fdfee47',
+      },
+      {
+        id: '4',
+        input_hash:
+          '3fa5834dc920d385ca9b099c9fe55dcca163a6b256a261f8f147291b0e7cf633',
+        rule: 'kinds-1',
+        status: 'computed',
+        error: null,
+        text: 'lone \ufffd surrogate',
+        size: '-9007199254740991',
+        bytes: '5c783030',
+        vector: '[0,0,0]',
+        committed_in: 2,
+        version:
+          'b21e1f0c86d16f4ef23570cc76158dea86fb00dba96c4d6e09642894bb4e8bdb',
+      },
+      {
+        id: '5',
+        input_hash:
+          '8c8656c5d114d7f8b2a412d2d5fd03accce3ed050624a0493734591a9666b110',
+        rule: 'kinds-1',
+        status: 'failed',
+        error: 'e is refused',
+        text: null,
+        size: null,
+        bytes: null,
+        vector: null,
+        committed_in: 2,
+        version:
+          '2593e77dff953a9446319a824a50b28874156445ccf95ac369d7dd5114025808',
+      },
+      {
+        id: '6',
+        input_hash:
+          '30f8b180d63559f2512b744f60449e1245803dd6b6af9766e11acac8ddca0aae',
+        rule: 'kinds-1',
+        status: 'empty',
+        error: null,
+        text: null,
+        size: null,
+        bytes: null,
+        vector: null,
+        committed_in: 2,
+        version:
+          '51ce78726b92b27fe614ea1319993d628909e7cfc23592b762b28a2d4d9e35c2',
+      },
+    ],
+  );
+});
+
+test('a row that a refresh replaces keeps each value of every kind in the history, so a reading before shows it, and a row made again with the values it has, such as a failure tried again beside one that now succeeds, keeps its commit', async () => {
+  await using database = await vectorDatabases.database();
+  await using clients = new AsyncDisposableStack();
+  const url = database.connectionString;
+  const sql = client(url, clients);
+  const marts = new PostgresDestination({ url });
+  const host = new FilesHost();
+  const rule = new Kinds();
+  const pipeline = kindsPipeline(url, host, rule);
+  host.rows = [
+    { id: '1', ref: 'a' },
+    { id: '2', ref: 'b' },
+    { id: '3', ref: 'e' },
+    { id: '4', ref: 'g' },
+  ];
+  rule.results.set('e', { error: 'e is refused' });
+  rule.results.set('g', { error: 'g is refused' });
+  rule.results.set('a', {
+    value: {
+      text: 'first',
+      size: 1,
+      bytes: new Uint8Array([1]),
+      vector: Vector.from([1, 0, 0]),
+    },
+  });
+  rule.results.set('b', {
+    value: {
+      text: 'kept',
+      size: 2,
+      bytes: new Uint8Array([2]),
+      vector: Vector.from([0, 1, 0]),
+    },
+  });
+  rule.results.set('a2', {
+    value: {
+      text: 'second',
+      size: 3,
+      bytes: new Uint8Array([3]),
+      vector: Vector.from([0, 0, 1]),
+    },
+  });
+  await pipeline.run();
+  const positions = await marts.positions();
+  if ('expired' in positions) assert.fail(positions.expired);
+  const before = positions.at(-1);
+  const commits = async () =>
+    new Map(
+      (
+        await sql<
+          { id: string; committed_in: number }[]
+        >`SELECT id, committed_in FROM _warehouse.raw_kinds`
+      ).map(({ id, committed_in }) => [id, committed_in]),
+    );
+  const first = await commits();
+  host.rows = [
+    { id: '1', ref: 'a2' },
+    { id: '2', ref: 'b' },
+    { id: '3', ref: 'e' },
+    { id: '4', ref: 'g' },
+  ];
+  rule.results.set('g', {
+    value: {
+      text: 'fixed',
+      size: 4,
+      bytes: new Uint8Array([4]),
+      vector: Vector.from([1, 1, 1]),
+    },
+  });
+  rule.computed.length = 0;
+
+  await pipeline.run();
+
+  const then = await marts.reading(before);
+  if ('expired' in then) assert.fail(then.expired);
+  await using _then = then;
+  const now = await marts.reading();
+  if ('expired' in now) assert.fail(now.expired);
+  await using _now = now;
+  const second = await commits();
+  assert.deepEqual(
+    {
+      then: [...(await then.sql.unsafe(kindValues))],
+      now: [...(await now.sql.unsafe(kindValues))],
+      computed: rule.computed.toSorted(),
+      kept: ['1', '2', '3', '4'].filter(
+        (id) => second.get(id) === first.get(id),
+      ),
+    },
+    {
+      then: [
+        { id: '1', text: 'first', size: '1', bytes: '01', vector: '[1,0,0]' },
+        { id: '2', text: 'kept', size: '2', bytes: '02', vector: '[0,1,0]' },
+        { id: '3', text: null, size: null, bytes: null, vector: null },
+        { id: '4', text: null, size: null, bytes: null, vector: null },
+      ],
+      now: [
+        { id: '1', text: 'second', size: '3', bytes: '03', vector: '[0,0,1]' },
+        { id: '2', text: 'kept', size: '2', bytes: '02', vector: '[0,1,0]' },
+        { id: '3', text: null, size: null, bytes: null, vector: null },
+        { id: '4', text: 'fixed', size: '4', bytes: '04', vector: '[1,1,1]' },
+      ],
+      computed: ['a2', 'e', 'g'],
+      kept: ['2', '3'],
+    },
+  );
+});

@@ -784,3 +784,56 @@ test('a text that moves to a new key keeps its parts, each with its content and 
     },
   );
 });
+
+test('the commit that writes an output row writes its parts, and the commit that writes the failed row of an input whose parts were kept deletes them: a reading before it shows the computed row with its parts, a reading at it the failed row with none', async () => {
+  await using database = await databases.database();
+  await using clients = new AsyncDisposableStack();
+  const { host, marts, pipeline, rows } = pieces(
+    database.connectionString,
+    clients,
+  );
+  host.rows = [
+    { id: 'a', text: 'one|two' },
+    { id: 'b', text: 'three' },
+  ];
+  await pipeline.run();
+  const written = await rows(
+    'SELECT o.id, p.seq, o.committed_in = p.committed_in AS "together" FROM _warehouse.raw_pieces AS o JOIN _warehouse.raw_pieces_parts AS p USING (id) ORDER BY o.id, p.seq',
+  );
+  host.rows = [
+    { id: 'a', text: 'bad now' },
+    { id: 'b', text: 'three' },
+  ];
+
+  await pipeline.run();
+
+  const positions = await marts.positions();
+  if ('expired' in positions) assert.fail(positions.expired);
+  const [before, at] = positions.slice(-2);
+  if (before === undefined || at === undefined)
+    assert.fail('the second run made no commit');
+  const reading =
+    'SELECT o.id, o.status, count(p.seq)::int AS parts FROM marts.pieces AS o LEFT JOIN marts.pieces_parts AS p USING (id) GROUP BY o.id, o.status ORDER BY o.id';
+  assert.deepEqual(
+    {
+      written,
+      before: await asOf(marts, before, reading),
+      at: await asOf(marts, at, reading),
+    },
+    {
+      written: [
+        { id: 'a', seq: 0, together: true },
+        { id: 'a', seq: 1, together: true },
+        { id: 'b', seq: 0, together: true },
+      ],
+      before: [
+        { id: 'a', status: 'computed', parts: 2 },
+        { id: 'b', status: 'computed', parts: 1 },
+      ],
+      at: [
+        { id: 'a', status: 'failed', parts: 0 },
+        { id: 'b', status: 'computed', parts: 1 },
+      ],
+    },
+  );
+});

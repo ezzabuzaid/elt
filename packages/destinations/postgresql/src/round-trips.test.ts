@@ -10,13 +10,22 @@ import {
   Connection,
   Copy,
   type CopyConfiguration,
+  IterableSource,
+  type LoadedRow,
   Pipeline,
+  Rule,
+  type RuleResult,
+  type RuleValues,
   Source,
   type SourceMessage,
   Stream,
 } from '@eltjs/elt';
 
-import { PostgresDestination, PostgresSyncHistory } from './index.ts';
+import {
+  ComputedDataset,
+  PostgresDestination,
+  PostgresSyncHistory,
+} from './index.ts';
 import { warehouseDatabases } from './testing/warehouse-databases.ts';
 
 const databases = warehouseDatabases(
@@ -273,4 +282,96 @@ test("staging a stream's rows waits for no Describe, on its first batch too", as
     wire.waits().flatMap((texts) => texts.filter(stageInsert)),
     [],
   );
+});
+
+const lengths = {
+  text: { type: 'text', description: 'The id, written out.' },
+  size: { type: 'integer', description: 'How long the id is.' },
+} as const;
+
+// A rule that makes the values of every input in one call, so a refresh
+// commits all its rows in one group.
+class Lengths extends Rule<string, typeof lengths> {
+  override readonly key = { name: 'id', description: 'The row.' };
+  override readonly output = lengths;
+  override readonly batch = 100;
+  override readonly concurrency = 1;
+
+  override read(row: LoadedRow) {
+    return typeof row.id === 'string' ? { key: row.id, input: row.id } : null;
+  }
+
+  override async identity() {
+    return 'lengths-1';
+  }
+
+  override async compute(
+    inputs: readonly string[],
+  ): Promise<readonly RuleResult<RuleValues<typeof lengths>>[]> {
+    return inputs.map((input) => ({
+      value: { text: `row ${input}`, size: input.length },
+    }));
+  }
+}
+
+// How many statements a first refresh of rows with the given ids runs on
+// _warehouse.raw_lengths, through the wire.
+async function lengthsStatements(ids: readonly string[]): Promise<number> {
+  await using database = await databases.database();
+  await using wire = await Wire.before(database.connectionString);
+  const source = new IterableSource({
+    identity: 'rows',
+    streams: {
+      rows: {
+        description: 'The rows of the test.',
+        jsonSchema: {
+          type: 'object',
+          description: 'A row.',
+          properties: { id: { type: 'string', description: 'Row id.' } },
+          required: ['id'],
+        },
+        primaryKey: ['id'],
+        snapshot: () => ids.map((id) => ({ id })),
+      },
+    },
+  });
+  const destination = new PostgresDestination({ url: wire.url });
+  const target = destination.table('rows');
+  await new Pipeline({
+    clock: globalThis,
+    history: new PostgresSyncHistory({ url: database.connectionString }),
+    connections: [
+      new Connection({
+        name: 'rows',
+        source,
+        destination,
+        steps: [new Copy(source.streams.rows, target)],
+      }),
+    ],
+    derived: [
+      new ComputedDataset({
+        into: destination,
+        name: 'lengths',
+        description: 'The length of each row.',
+        from: [target],
+        compute: new Lengths(),
+      }),
+    ],
+  }).run();
+  return wire
+    .runs()
+    .flat()
+    .filter((text) => text.includes('raw_lengths')).length;
+}
+
+test('a refresh whose group commit writes 40 computed rows runs as many statements on the output table as one that writes one row', async () => {
+  const one = await lengthsStatements(['r00']);
+  const forty = await lengthsStatements(
+    Array.from(
+      { length: 40 },
+      (_, index) => `r${String(index).padStart(2, '0')}`,
+    ),
+  );
+
+  assert.deepEqual({ forty }, { forty: one });
 });

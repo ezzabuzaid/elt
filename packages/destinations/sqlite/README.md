@@ -281,7 +281,7 @@ At each refresh, the computed dataset compares the inputs with the output rows. 
 - It computes each key that is new, or whose input or rule identity changed. A key that is due takes the stored `computed` or `empty` output of another key with the same input hash and rule identity, and the rule runs once for the keys that share them (elt [ADR 0039](../../elt/docs/adr/0039-a-stored-output-answers-every-key-of-its-input-hash-and-rule-identity.md)). The refresh after the passes also computes each key whose status is `failed`, once for each pass ([ADR 0007](./docs/adr/0007-each-pass-tries-an-input-at-most-once.md)).
 - It deletes each output row whose key no input has any more.
 - It keeps an output row when the rule stops handling its input.
-- Each call of the rule commits as it settles, so readers see the output rows as they land. See [ADR 0003](./docs/adr/0003-each-rule-call-commits-as-it-settles.md).
+- The calls of the rule run side by side. Each hands its rows to the refresh's writer, which commits the rows of every call that ended during its previous commit in one transaction, so readers see the output rows land in groups. See [ADR 0003](./docs/adr/0003-each-rule-call-commits-as-it-settles.md) and [elt ADR 0041](../../elt/docs/adr/0041-a-computed-refresh-frees-a-call-after-its-compute-and-one-writer-commits-the-rows-in-groups.md).
 - When the declaration of the raw table changes, the refresh makes the table again. See [ADR 0004](./docs/adr/0004-a-changed-declaration-makes-the-table-again.md).
 
 A refresh is a load in `_elt_loads`, so a [reading](#commit-numbers-and-positions) shows the computed dataset as of a position, as it shows a table that a copy loads:

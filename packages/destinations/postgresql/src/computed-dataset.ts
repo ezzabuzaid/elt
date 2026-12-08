@@ -358,143 +358,129 @@ export class ComputedDataset<Input> extends DerivedDataset<PostgresTable> {
     });
     const written = this.#output.declared.map(({ name }) => quote(name));
     const hashed = this.#columns.map((name) => ({ name }));
-    // Writes a row in the commit that commit numbers, unless the stored row
-    // has the same values: then it keeps its commit. The history keeps the
-    // row it replaces. The row's parts are written in the same commit.
-    const store = async (
+    // Every column of a row but its commit, in the order of the row a write
+    // hashes, each with its declared type, so jsonb_to_recordset reads each
+    // value of a rule column with the input function of its type.
+    const recorded = this.#output.declared.filter(
+      ({ name }) => name !== 'committed_in',
+    );
+    const recordset = `jsonb_to_recordset($1::text::jsonb) AS "_elt_new"(${recorded
+      .map(({ name, type }) => `${quote(name)} ${type}`)
+      .join(', ')})`;
+    const hasParts =
+      parts === undefined
+        ? 'false'
+        : `EXISTS (SELECT 1 FROM ${parts.table} AS "_elt_part" WHERE "_elt_part".${key} = "_elt_new"."key")`;
+    // Writes the rows in the commit that commit numbers: a row with the
+    // values of its stored row keeps its commit, the history keeps each row
+    // that a row replaces, the parts of a row are written in the same commit,
+    // and a row with no parts deletes the stored parts of its key. Beside the
+    // numbering, the history and the parts, one statement reads the stored
+    // rows and one writes the changed rows, each with every row in one JSON
+    // array, as the writer's stage INSERT takes its rows. The array goes as
+    // text, the type its cast gives, so neither statement waits for a
+    // Describe.
+    const write = async (
       sql: Transaction,
       commit: () => Promise<number>,
-      output: OutputRow | TableOutputRow,
+      outputs: readonly (OutputRow | TableOutputRow)[],
     ) => {
-      const row = [
-        output.key,
-        output.inputHash,
-        output.rule,
-        output.status,
-        output.error,
-        ...Object.keys(this.#ruleColumns).map((column) =>
-          ruleValue('values' in output ? output.values[column] : undefined),
-        ),
-      ];
-      const version = rowHash(hashed, row);
-      const [before] = await sql.unsafe<{ hash: string }[]>(
-        `SELECT "_elt_row_hash" AS "hash" FROM ${table} WHERE ${key} = $1`,
-        [output.key],
+      const rows = outputs.map((output) => {
+        const row = [
+          output.key,
+          output.inputHash,
+          output.rule,
+          output.status,
+          output.error,
+          ...Object.keys(this.#ruleColumns).map((column) =>
+            ruleValue('values' in output ? output.values[column] : undefined),
+          ),
+        ];
+        const version = rowHash(hashed, row);
+        const values = [...row, version];
+        return {
+          // The key as Postgres reads it back, which the stored rows give.
+          key: output.key.toWellFormed(),
+          version,
+          record: Object.fromEntries(
+            recorded.map(({ name }, index) => [
+              name,
+              jsonValue(values[index] ?? null),
+            ]),
+          ),
+        };
+      });
+      const stored = await sql.unsafe<
+        { key: string; changed: boolean; replaced: boolean; parted: boolean }[]
+      >(
+        `SELECT "_elt_new"."key", "_elt_old"."_elt_row_hash" IS DISTINCT FROM "_elt_new"."version" AS "changed", "_elt_old"."_elt_row_hash" <> "_elt_new"."version" AS "replaced", ${hasParts} AS "parted" FROM jsonb_to_recordset($1::text::jsonb) AS "_elt_new"("key" text, "version" text) LEFT JOIN ${table} AS "_elt_old" ON "_elt_old".${key} = "_elt_new"."key"`,
+        [
+          sql.typed(
+            JSON.stringify(rows.map(({ key, version }) => ({ key, version }))),
+            25,
+          ),
+        ],
       );
-      if (before?.hash !== version) {
+      const keys = (of: 'changed' | 'replaced' | 'parted') =>
+        stored.filter((row) => row[of]).map((row) => row.key);
+      const changed = new Set(keys('changed'));
+      if (changed.size > 0) {
         const number = await commit();
-        if (before !== undefined)
+        const replaced = keys('replaced');
+        if (replaced.length > 0)
           await history.keep(
             sql,
             number,
             table,
-            `FROM ${table} AS "_elt_old" WHERE "_elt_old".${key} = $1`,
-            [output.key],
+            `FROM ${table} AS "_elt_old" WHERE "_elt_old".${key} IN (SELECT jsonb_array_elements_text($1::text::jsonb))`,
+            [JSON.stringify(replaced)],
           );
+        const selected = this.#output.declared.map(({ name }) =>
+          name === 'committed_in'
+            ? String(Math.trunc(number))
+            : `"_elt_new".${quote(name)}`,
+        );
         await sql.unsafe(
-          `INSERT INTO ${table} (${written.join(', ')}) VALUES (${written.map((_, index) => `$${index + 1}`).join(', ')}) ON CONFLICT (${key}) DO UPDATE SET ${written
+          `INSERT INTO ${table} (${written.join(', ')}) SELECT ${selected.join(', ')} FROM ${recordset} ON CONFLICT (${key}) DO UPDATE SET ${written
             .slice(1)
             .map((column) => `${column} = excluded.${column}`)
             .join(', ')}`,
-          [...row, number, version],
+          [
+            sql.typed(
+              JSON.stringify(
+                rows
+                  .filter((row) => changed.has(row.key))
+                  .map(({ record }) => record),
+              ),
+              25,
+            ),
+          ],
         );
       }
-      await parts?.write(
-        sql,
-        commit,
-        output.key,
-        'parts' in output ? output.parts : [],
+      if (parts === undefined) return;
+      for (const output of outputs)
+        if ('parts' in output)
+          await parts.write(sql, commit, output.key, output.parts);
+      const bare = new Set(
+        outputs
+          .filter((output) => !('parts' in output))
+          .map((output) => output.key.toWellFormed()),
       );
+      const lost = keys('parted').filter((id) => bare.has(id));
+      if (lost.length > 0) await parts.remove(sql, await commit(), lost);
     };
     const session = new Lock();
     const settle = (work: (sql: Transaction) => Promise<void>) =>
       session.run(() => load.transaction(work), { signal });
     return {
       reused: kept,
-      // Writes the rows in one commit, as store writes each: a row with the
-      // values of its stored row keeps its commit, the history keeps each row
-      // that a row replaces, and a row has no parts. Beside the numbering and
-      // the history, one statement reads the stored rows and one writes the
-      // changed rows, each with every row in one JSON array, as the writer's
-      // stage INSERT takes its rows. The array goes as text, the type its
-      // cast gives, so neither statement waits for a Describe.
       storeAll: async (outputs) => {
         if (outputs.length === 0) return;
-        // A row with nothing made has no value of a rule column.
-        const rows = outputs.map(({ key, inputHash, rule, status, error }) => ({
-          key,
-          input_hash: inputHash,
-          rule,
-          status,
-          error,
-          version: rowHash(hashed, [key, inputHash, rule, status, error]),
-        }));
-        const recordset = `jsonb_to_recordset($1::text::jsonb) AS "_elt_new"("key" text, "input_hash" text, "rule" text, "status" text, "error" text, "version" text)`;
-        const hasParts =
-          parts === undefined
-            ? 'false'
-            : `EXISTS (SELECT 1 FROM ${parts.table} AS "_elt_part" WHERE "_elt_part".${key} = "_elt_new"."key")`;
-        await settle(async (sql) => {
-          const stored = await sql.unsafe<
-            {
-              key: string;
-              changed: boolean;
-              replaced: boolean;
-              parted: boolean;
-            }[]
-          >(
-            `SELECT "_elt_new"."key", "_elt_old"."_elt_row_hash" IS DISTINCT FROM "_elt_new"."version" AS "changed", "_elt_old"."_elt_row_hash" <> "_elt_new"."version" AS "replaced", ${hasParts} AS "parted" FROM ${recordset} LEFT JOIN ${table} AS "_elt_old" ON "_elt_old".${key} = "_elt_new"."key"`,
-            [sql.typed(JSON.stringify(rows), 25)],
-          );
-          const keys = (of: 'changed' | 'replaced' | 'parted') =>
-            stored.filter((row) => row[of]).map((row) => row.key);
-          const changed = new Set(keys('changed'));
-          const parted = keys('parted');
-          if (changed.size === 0 && parted.length === 0) return;
-          const number = await load.number(sql);
-          const replaced = keys('replaced');
-          if (replaced.length > 0)
-            await history.keep(
-              sql,
-              number,
-              table,
-              `FROM ${table} AS "_elt_old" WHERE "_elt_old".${key} IN (SELECT jsonb_array_elements_text($1::text::jsonb))`,
-              [JSON.stringify(replaced)],
-            );
-          if (changed.size > 0) {
-            // The values in the order of written.
-            const values = [
-              '"_elt_new"."key"',
-              '"_elt_new"."input_hash"',
-              '"_elt_new"."rule"',
-              '"_elt_new"."status"',
-              '"_elt_new"."error"',
-              ...Object.values(this.#ruleColumns).map(
-                (declared) => `NULL::${ruleColumnType(declared)}`,
-              ),
-              Math.trunc(number),
-              '"_elt_new"."version"',
-            ];
-            const updated = written
-              .slice(1)
-              .map((column) => `${column} = excluded.${column}`);
-            await sql.unsafe(
-              `INSERT INTO ${table} (${written.join(', ')}) SELECT ${values.join(', ')} FROM ${recordset} ON CONFLICT (${key}) DO UPDATE SET ${updated.join(', ')}`,
-              [
-                sql.typed(
-                  JSON.stringify(rows.filter((row) => changed.has(row.key))),
-                  25,
-                ),
-              ],
-            );
-          }
-          if (parted.length > 0) await parts?.remove(sql, number, parted);
-        });
+        await settle((sql) => write(sql, commits(sql), outputs));
       },
       settle: (outputs, settled) =>
         settle(async (sql) => {
-          const commit = commits(sql);
-          for (const output of outputs) await store(sql, commit, output);
+          await write(sql, commits(sql), outputs);
           await status.settled(sql, settled);
         }),
       counts: async () =>
@@ -694,6 +680,19 @@ export class ComputedDataset<Input> extends DerivedDataset<PostgresTable> {
       ? connection.destination
       : undefined;
   }
+}
+
+// A value of a row as the JSON array of a write carries it to
+// jsonb_to_recordset, which reads a string with the input function of its
+// column's type: bytes in the hex form of bytea, and a string with each lone
+// surrogate as U+FFFD, as a parameter goes in UTF-8. A number is a safe
+// integer, which a rule's integer column only takes, and JSON keeps exactly.
+function jsonValue(
+  value: string | number | Buffer | null,
+): string | number | null {
+  if (value === null || typeof value === 'number') return value;
+  if (typeof value === 'string') return value.toWellFormed();
+  return `\\x${value.toHex()}`;
 }
 
 // The stored row of each of keys of a TableRule, with its parts, as a
