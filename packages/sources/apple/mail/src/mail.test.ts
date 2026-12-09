@@ -20,6 +20,7 @@ import { fileURLToPath } from 'node:url';
 import { crc32, deflateSync } from 'node:zlib';
 
 import { createClock } from '@sinonjs/fake-timers';
+import { SemaphoreSlim } from '@zukhruf/async';
 import {
   ConsumerGroup,
   type Format,
@@ -163,6 +164,7 @@ async function appleImport(source: Source, directory: string) {
         clock: globalThis,
         history,
         connections: [connection],
+        admission: new SemaphoreSlim(1),
       }).run(),
     read: (sql: string) => {
       using database = open(path, { readOnly: true });
@@ -807,6 +809,7 @@ async function pipeline(source: AppleMailSource, directory: string) {
         ),
       }),
     ],
+    admission: new SemaphoreSlim(1),
   });
 }
 
@@ -2500,6 +2503,7 @@ function watchMail(
         ),
       }),
     ],
+    admission: new SemaphoreSlim(1),
   }).watch({ signal });
 }
 
@@ -2864,6 +2868,7 @@ test(
           ],
         }),
       ],
+      admission: new SemaphoreSlim(1),
     }).run();
     const output = rows(
       destination.path,
@@ -2939,6 +2944,7 @@ test('A MIME attachment whose extension alone passes the 255-byte file name limi
         ],
       }),
     ],
+    admission: new SemaphoreSlim(1),
   }).run();
 
   const stored = rows(
@@ -3009,6 +3015,7 @@ test('An attachment Mail indexed before its message arrived, kept on disk under 
         ],
       }),
     ],
+    admission: new SemaphoreSlim(1),
   }).run();
 
   const stored = rows(
@@ -3181,6 +3188,7 @@ test('this Mac’s Mail accounts and SMTP servers read from the Accounts store w
           ),
         }),
       ],
+      admission: new SemaphoreSlim(1),
     }).run();
   } catch (error) {
     if (
@@ -3297,6 +3305,7 @@ test('a Mail watch makes no pass while Mail and the Accounts store hold still, a
         ),
       }),
     ],
+    admission: new SemaphoreSlim(1),
   }).watch({
     // A check that never comes ends the watch, so the assertion fails.
     signal: AbortSignal.any([controller.signal, t.signal]),

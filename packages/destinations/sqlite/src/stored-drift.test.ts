@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { join } from 'node:path';
 import { test } from 'node:test';
 
+import { SemaphoreSlim } from '@zukhruf/async';
 import { TemporaryFiles } from '@zukhruf/fs';
 import { SchemaDriftError } from '@zukhruf/schema-drift';
 import { open } from '@zukhruf/sqlite-open';
@@ -116,6 +117,7 @@ function importIn(directory: string) {
       }),
     ],
     history,
+    admission: new SemaphoreSlim(1),
   });
   return {
     path: destination.path,

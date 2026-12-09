@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import type { DatabaseSync } from 'node:sqlite';
 import { test } from 'node:test';
 
-import { Latch } from '@zukhruf/async';
+import { Latch, SemaphoreSlim } from '@zukhruf/async';
 import {
   ConsumerGroup,
   type Format,
@@ -256,6 +256,7 @@ async function pipeline(source: WebSource, path: string, routesFirst: boolean) {
         ),
       }),
     ],
+    admission: new SemaphoreSlim(1),
   });
 }
 
@@ -373,6 +374,7 @@ test('while the crawl of an input goes on, the routes of each checkpoint reach t
         sql: 'SELECT path FROM programs',
       }),
     ],
+    admission: new SemaphoreSlim(1),
   });
   // What a reader finds while the run writes, waiting out a commit.
   const found = (sql: string) => {

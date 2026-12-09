@@ -6,6 +6,8 @@ An ELT source for Apple Messages. It reads the database of Messages, `~/Library/
 import { mkdir } from 'node:fs/promises';
 import { homedir } from 'node:os';
 
+import { SemaphoreSlim } from '@zukhruf/async';
+
 import {
   Connection,
   Copy,
@@ -92,6 +94,7 @@ await new Pipeline({
       }),
     }),
   ],
+  admission: new SemaphoreSlim(1),
 }).run();
 ```
 

@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 
+import { SemaphoreSlim } from '@zukhruf/async';
 import { test } from '@zukhruf/parameterized-test';
 import { SqlServer } from '@zukhruf/testing/sqlserver';
 
@@ -192,6 +193,7 @@ function pieces(
         ...indexes,
       }),
     ],
+    admission: new SemaphoreSlim(1),
   });
   return { host, destination, pipeline };
 }
@@ -651,6 +653,7 @@ test(
           compute: new Pieces(),
         }),
       ],
+      admission: new SemaphoreSlim(1),
     });
 
     await assert.rejects(

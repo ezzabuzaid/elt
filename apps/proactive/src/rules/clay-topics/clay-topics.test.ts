@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
+import { SemaphoreSlim } from '@zukhruf/async';
 import { Postgres } from '@zukhruf/testing/postgres';
 
 import { Connection, Copy, IterableSource, Pipeline } from '@eltjs/elt';
@@ -127,6 +128,7 @@ function workspace(url: string) {
             steps: copies,
           }),
         ],
+        admission: new SemaphoreSlim(1),
       }).run();
       const positions = await destination.positions();
       if ('expired' in positions) assert.fail(positions.expired);

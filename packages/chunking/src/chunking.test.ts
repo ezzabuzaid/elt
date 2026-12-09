@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { join } from 'node:path';
 import { test } from 'node:test';
 
+import { SemaphoreSlim } from '@zukhruf/async';
 import { TemporaryFiles } from '@zukhruf/fs';
 import { open } from '@zukhruf/sqlite-open';
 import { countTokens } from 'gpt-tokenizer/encoding/cl100k_base';
@@ -86,6 +87,7 @@ function documentChunks(directory: string, chunking: () => Chunking) {
           compute: chunking(),
         }),
       ],
+      admission: new SemaphoreSlim(1),
     }).run();
   const rows = (sql: string) => {
     using database = open(path, { readOnly: true });

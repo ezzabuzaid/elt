@@ -8,6 +8,7 @@ import { dirname, join } from 'node:path';
 import type { DatabaseSync, SQLInputValue } from 'node:sqlite';
 import { pathToFileURL } from 'node:url';
 
+import { SemaphoreSlim } from '@zukhruf/async';
 import {
   ConsumerGroup,
   type Format,
@@ -1138,6 +1139,7 @@ async function pipeline(
           ),
       }),
     ],
+    admission: new SemaphoreSlim(1),
   });
 }
 
@@ -3747,6 +3749,7 @@ test('large WhatsApp passes stream payloads and reuse compact metadata within a 
   // this heap on repeat; compact metadata must fit alongside checkpoints.
   // Load the built source where its workspace dependencies resolve.
   const pass = `
+    const { SemaphoreSlim } = await import('@zukhruf/async');
     const { Connection, Copy, Pipeline } = await import('@eltjs/elt');
     const { SQLiteDestination, SQLiteSyncHistory, warehouse, openDestination } = await import('@eltjs/elt-sqlite');
     const { WhatsAppDesktopSource } = await import(process.env.SOURCE);
@@ -3755,7 +3758,7 @@ test('large WhatsApp passes stream payloads and reuse compact metadata within a 
     { using database = openDestination(destination.path); warehouse.apply(database, { rows: 'keep' }); }
     const { streams } = await source.discover();
     const history = new SQLiteSyncHistory();
-    const pipeline = new Pipeline({ clock: globalThis,
+    const pipeline = new Pipeline({ admission: new SemaphoreSlim(1), clock: globalThis,
       history,
       connections: [
         new Connection({

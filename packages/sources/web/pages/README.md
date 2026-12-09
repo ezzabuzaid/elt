@@ -5,6 +5,8 @@
 The words in these documents have one meaning each. See the glossary in [CONTEXT.md](./CONTEXT.md).
 
 ```ts
+import { SemaphoreSlim } from '@zukhruf/async';
+
 import { Connection, Copy, Pipeline } from '@eltjs/elt';
 import {
   SQLiteDestination,
@@ -72,6 +74,7 @@ const pipeline = new Pipeline({
       ],
     }),
   ],
+  admission: new SemaphoreSlim(1),
 });
 
 await pipeline.run({ signal: AbortSignal.timeout(120_000) });

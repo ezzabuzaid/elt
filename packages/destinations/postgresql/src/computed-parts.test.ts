@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 
+import { SemaphoreSlim } from '@zukhruf/async';
 import { test } from '@zukhruf/parameterized-test';
 import { Postgres } from '@zukhruf/testing/postgres';
 import postgres from 'postgres';
@@ -156,6 +157,7 @@ function pieces(
         compute: rule,
       }),
     ],
+    admission: new SemaphoreSlim(1),
   });
   const sql = clients.adopt(
     postgres(url, { max: 1, onnotice: () => {} }),
@@ -703,6 +705,7 @@ test('a computed dataset with a table rule refuses a pipeline whose copy makes p
         compute: new Pieces(),
       }),
     ],
+    admission: new SemaphoreSlim(1),
   });
 
   await assert.rejects(

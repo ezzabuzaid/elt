@@ -11,6 +11,7 @@ import {
 import { dirname, extname, join } from 'node:path';
 import { test } from 'node:test';
 
+import { SemaphoreSlim } from '@zukhruf/async';
 import { TemporaryFiles } from '@zukhruf/fs';
 import { SchemaDriftError } from '@zukhruf/schema-drift';
 import { open } from '@zukhruf/sqlite-open';
@@ -197,6 +198,7 @@ function documentsImport(
           }),
         }),
       ],
+      admission: new SemaphoreSlim(1),
     }),
   };
 }

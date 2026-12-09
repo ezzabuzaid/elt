@@ -3,6 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { join } from 'node:path';
 import { test } from 'node:test';
 
+import { SemaphoreSlim } from '@zukhruf/async';
 import { TemporaryFiles } from '@zukhruf/fs';
 import { Postgres } from '@zukhruf/testing/postgres';
 
@@ -81,6 +82,7 @@ async function setup(
         ],
       }),
     ],
+    admission: new SemaphoreSlim(1),
   }).run();
   const reading = await destination.reading();
   if ('expired' in reading) assert.fail(reading.expired);

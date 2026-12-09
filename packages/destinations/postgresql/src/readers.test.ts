@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { test } from 'node:test';
 
+import { SemaphoreSlim } from '@zukhruf/async';
 import { Postgres } from '@zukhruf/testing/postgres';
 import postgres from 'postgres';
 
@@ -70,6 +71,7 @@ test('a role that the host grants reading reads the positions of the database, a
         steps: [new Copy(source.streams.notes, destination.table('notes'))],
       }),
     ],
+    admission: new SemaphoreSlim(1),
   });
   await pipeline.run();
   const refused = await readings.positions().then(

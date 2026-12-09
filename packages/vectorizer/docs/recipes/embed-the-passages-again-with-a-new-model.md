@@ -25,6 +25,7 @@ import type {
   EmbeddingModelV4CallOptions,
   EmbeddingModelV4Result,
 } from '@ai-sdk/provider';
+import { SemaphoreSlim } from '@zukhruf/async';
 import { TemporaryFiles } from '@zukhruf/fs';
 import {
   SqliteEmbeddingRetriever,
@@ -142,6 +143,7 @@ function pipelineWith(model: LetterModel) {
       }),
     ],
     derived: [vectorizer],
+    admission: new SemaphoreSlim(1),
   });
   return { pipeline, vectorizer };
 }

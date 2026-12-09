@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
+import { SemaphoreSlim } from '@zukhruf/async';
 import { SqlServer } from '@zukhruf/testing/sqlserver';
 
 import {
@@ -113,6 +114,7 @@ function overwrite(login: SqlServerLogin, source: ReturnType<typeof notesOf>) {
         steps: [new Copy(source.streams.notes, destination.table('notes'))],
       }),
     ],
+    admission: new SemaphoreSlim(1),
   }).run();
 }
 
@@ -403,6 +405,7 @@ function deduplicating(login: SqlServerLogin, source: Scripted) {
         ],
       }),
     ],
+    admission: new SemaphoreSlim(1),
   });
 }
 

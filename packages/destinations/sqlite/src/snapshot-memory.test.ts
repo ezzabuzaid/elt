@@ -15,6 +15,7 @@ import { storedRows } from './testing/stored-rows.ts';
 // one record of each stream, so an incremental pass diffs every scan against
 // the snapshot the first saved.
 const passes = `
+  const { SemaphoreSlim } = await import('@zukhruf/async');
   const { Catalog, Connection, Copy, Gauge, Pipeline, Source, Stream, diffGroupedSnapshot, diffSnapshot, resumeGroupedSnapshot } = await import('@eltjs/elt');
   const { SQLiteDestination, SQLiteSyncHistory, warehouse, openDestination } = await import(process.env.DESTINATION);
   const { ClosedWorld } = await import('@zukhruf/snapshot-differential');
@@ -65,7 +66,7 @@ const passes = `
   const destination = new SQLiteDestination({ path: process.env.OUT + '/data.sqlite' });
   { using database = openDestination(destination.path); warehouse.apply(database, { rows: 'keep' }); }
   const history = new SQLiteSyncHistory();
-  const pipeline = new Pipeline({ clock: globalThis,
+  const pipeline = new Pipeline({ admission: new SemaphoreSlim(1), clock: globalThis,
     history,
     connections: [new Connection({
       name: 'parameters',

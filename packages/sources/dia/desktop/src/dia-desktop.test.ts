@@ -12,6 +12,7 @@ import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
 
 import { createClock } from '@sinonjs/fake-timers';
+import { SemaphoreSlim } from '@zukhruf/async';
 import { TemporaryFiles } from '@zukhruf/fs';
 import { test } from '@zukhruf/parameterized-test';
 import { open } from '@zukhruf/sqlite-open';
@@ -146,6 +147,7 @@ async function pipeline(
         ),
       }),
     ],
+    admission: new SemaphoreSlim(1),
   });
 }
 

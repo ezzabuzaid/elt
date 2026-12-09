@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
+import { SemaphoreSlim } from '@zukhruf/async';
 import { Postgres } from '@zukhruf/testing/postgres';
 import postgres from 'postgres';
 
@@ -144,6 +145,7 @@ function warehouse(url: string, stream = notes()) {
           steps: [copy],
         }),
       ],
+      admission: new SemaphoreSlim(1),
     });
   const pass = (...pass: Parameters<typeof pipelineOf>) =>
     pipelineOf(...pass).run();

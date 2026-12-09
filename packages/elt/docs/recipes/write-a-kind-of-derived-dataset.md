@@ -23,6 +23,7 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
+import { SemaphoreSlim } from '@zukhruf/async';
 import { open } from '@zukhruf/sqlite-open';
 import { transaction } from '@zukhruf/sqlite-transaction';
 
@@ -207,6 +208,7 @@ try {
     derived: [
       new WordCounts({ into: sqlite, name: 'word_counts', from: table }),
     ],
+    admission: new SemaphoreSlim(1),
   });
 
   const show = (label: string) => {
@@ -243,6 +245,7 @@ try {
     clock: globalThis,
     connections: [connection],
     derived: [new WordCounts({ into: sqlite, name: 'notes', from: table })],
+    admission: new SemaphoreSlim(1),
   });
   await clash.run().catch((error: unknown) => {
     console.log('refused', String(error));

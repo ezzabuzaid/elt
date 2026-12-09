@@ -91,6 +91,7 @@ new Pipeline({
   history,
   connections,
   derived: [text, readable, chunks, chunkTexts, vectors],
+  admission: new SemaphoreSlim(1),
 });
 ```
 

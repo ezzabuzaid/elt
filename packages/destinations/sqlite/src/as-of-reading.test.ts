@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import { test } from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
 
+import { SemaphoreSlim } from '@zukhruf/async';
 import { TemporaryFiles } from '@zukhruf/fs';
 
 import {
@@ -177,6 +178,7 @@ const pipeline = (
     connections: [connection],
     history: new SQLiteSyncHistory(),
     derived,
+    admission: new SemaphoreSlim(1),
   });
 
 // A file, which keeps the checkpoints, and a pass of one copy of the stream with the

@@ -8,6 +8,7 @@ The words in these documents have one meaning each. See the glossary in [CONTEXT
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 
+import { SemaphoreSlim } from '@zukhruf/async';
 import postgres from 'postgres';
 
 import { Connection, Copy, Pipeline } from '@eltjs/elt';
@@ -66,6 +67,7 @@ await new Pipeline({
       ),
     }),
   ],
+  admission: new SemaphoreSlim(1),
 }).run();
 ```
 

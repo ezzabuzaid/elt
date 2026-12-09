@@ -3,6 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 
+import { SemaphoreSlim } from '@zukhruf/async';
 import { TemporaryFiles } from '@zukhruf/fs';
 import { test } from '@zukhruf/parameterized-test';
 import { Postgres } from '@zukhruf/testing/postgres';
@@ -221,6 +222,7 @@ test('a table named notes makes the view marts.notes over the table _warehouse.r
         steps: [new Copy(source.notes, destination.table('notes'))],
       }),
     ],
+    admission: new SemaphoreSlim(1),
   }).run();
 
   const made = await relations(sql);
@@ -281,6 +283,7 @@ test('a role that may use marts only reads a reader view now and as of an earlie
         steps: [new Copy(source.notes, destination.table('notes'))],
       }),
     ],
+    admission: new SemaphoreSlim(1),
   });
   source.messages = [note('note-1', 'Groceries')];
   await pipeline.run();
@@ -340,6 +343,7 @@ test('stream_status and extraction_coverage name the reader view of each copy, t
         steps: [new Copy(source.notes, destination.table('notes'))],
       }),
     ],
+    admission: new SemaphoreSlim(1),
   }).run();
 
   assert.deepEqual(
@@ -384,6 +388,7 @@ test('a copy whose stream leaves a field undescribed fails at declaration, namin
         steps: [new Copy(source.notes, destination.table('notes'))],
       }),
     ],
+    admission: new SemaphoreSlim(1),
   });
 
   await assert.rejects(
@@ -458,6 +463,7 @@ test('a view or computed dataset whose relation takes the name of a reader view 
         }),
       ],
       derived: [derived],
+      admission: new SemaphoreSlim(1),
     });
   const lengths = (name: string, from: PostgresTable) =>
     new ComputedDataset({

@@ -3,7 +3,7 @@ import { join } from 'node:path';
 import { test } from 'node:test';
 import { pathToFileURL } from 'node:url';
 
-import { Latch } from '@zukhruf/async';
+import { Latch, SemaphoreSlim } from '@zukhruf/async';
 import { TemporaryFiles } from '@zukhruf/fs';
 import { Command } from '@zukhruf/process';
 
@@ -145,6 +145,7 @@ function shouted(
         compute: rule,
       }),
     ],
+    admission: new SemaphoreSlim(1),
   });
   return { host, destination, pipeline, rule };
 }
@@ -340,6 +341,7 @@ test('a refresh that a killed process left open hides every later position, unti
   // A process that loads two notes and is killed while the rule computes
   // the second, after the first one's commit.
   const killedRun = `
+    const { SemaphoreSlim } = await import('@zukhruf/async');
     import { Connection, Copy, IterableSource, Pipeline, Rule } from '@eltjs/elt';
     import { ComputedDataset, SQLiteDestination, SQLiteSyncHistory, warehouse, openDestination } from ${JSON.stringify(pathToFileURL(join(import.meta.dirname, 'index.ts')).href)};
     class Shout extends Rule {
@@ -358,7 +360,7 @@ test('a refresh that a killed process left open hides every later position, unti
     const destination = new SQLiteDestination({ path: process.env.DATABASE });
     { using database = openDestination(destination.path); warehouse.apply(database, { rows: 'keep' }); }
     const target = destination.table('notes');
-    await new Pipeline({ clock: globalThis, history: new SQLiteSyncHistory(),
+    await new Pipeline({ admission: new SemaphoreSlim(1), clock: globalThis, history: new SQLiteSyncHistory(),
       connections: [new Connection({ name: 'notes', source, destination, steps: [new Copy(source.streams.notes, target)] })],
       derived: [new ComputedDataset({ into: destination, name: 'loud_notes', description: 'Each note in capitals.', from: [target], compute: new Shout() })],
     }).run();

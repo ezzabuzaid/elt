@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { test } from 'node:test';
 
+import { SemaphoreSlim } from '@zukhruf/async';
 import { Postgres } from '@zukhruf/testing/postgres';
 import postgres from 'postgres';
 
@@ -76,6 +77,7 @@ test('a reload that swaps a table in keeps the views of others over it, their ow
           steps: [new Copy(source.streams.notes, destination.table('notes'))],
         }),
       ],
+      admission: new SemaphoreSlim(1),
     }).run();
   await run();
   // Roles belong to the whole server, which other tests share.
@@ -191,6 +193,7 @@ test('a shape change in place keeps the views of others that still fit it, and f
           ],
         }),
       ],
+      admission: new SemaphoreSlim(1),
     }).run();
   await run();
   await sql.unsafe(`

@@ -50,6 +50,7 @@ import type {
   EmbeddingModelV4CallOptions,
   EmbeddingModelV4Result,
 } from '@ai-sdk/provider';
+import { SemaphoreSlim } from '@zukhruf/async';
 import { ContextWindow, FusionRetriever } from '@zukhruf/retrieval';
 import {
   ContainsAll,
@@ -189,6 +190,7 @@ await new Pipeline({
     }),
   ],
   derived: [vectorizer],
+  admission: new SemaphoreSlim(1),
 }).run();
 
 // The retrievers send their SQL through a session that the host writes over

@@ -34,6 +34,7 @@ import type {
   EmbeddingModelV4CallOptions,
   EmbeddingModelV4Result,
 } from '@ai-sdk/provider';
+import { SemaphoreSlim } from '@zukhruf/async';
 import { FusionRetriever } from '@zukhruf/retrieval';
 import {
   AllWords,
@@ -178,6 +179,7 @@ function tasksPipeline(model: EmbeddingModelV4) {
       }),
     ],
     derived: [vectorizer],
+    admission: new SemaphoreSlim(1),
   });
   return { pipeline, vectorizer };
 }

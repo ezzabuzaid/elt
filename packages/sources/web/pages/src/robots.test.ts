@@ -3,6 +3,7 @@ import type { ServerResponse } from 'node:http';
 import { join } from 'node:path';
 import { test } from 'node:test';
 
+import { SemaphoreSlim } from '@zukhruf/async';
 import { TemporaryFiles } from '@zukhruf/fs';
 import { TcpEndpoint } from '@zukhruf/net';
 import { HttpServer } from '@zukhruf/net/http';
@@ -228,6 +229,7 @@ async function crawl(
         ),
       }),
     ],
+    admission: new SemaphoreSlim(1),
   }).run();
   return result?.count;
 }

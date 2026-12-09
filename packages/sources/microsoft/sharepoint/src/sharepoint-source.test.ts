@@ -7,7 +7,7 @@ import { setImmediate } from 'node:timers/promises';
 import { pathToFileURL } from 'node:url';
 
 import { createClock } from '@sinonjs/fake-timers';
-import { untilAborted } from '@zukhruf/async';
+import { SemaphoreSlim, untilAborted } from '@zukhruf/async';
 import { TemporaryFiles } from '@zukhruf/fs';
 import { test } from '@zukhruf/parameterized-test';
 import { open } from '@zukhruf/sqlite-open';
@@ -692,6 +692,7 @@ async function warehouse(
           }),
         ]
       : [],
+    admission: new SemaphoreSlim(1),
   });
 }
 
@@ -1621,6 +1622,7 @@ test('a pass over a large library holds one drive item at a time, so it loads in
   // process loads the built packages from this package's folder, where its
   // dependencies resolve.
   const pass = `
+    const { SemaphoreSlim } = await import('@zukhruf/async');
     const { Connection, Copy, Pipeline } = await import('@eltjs/elt');
     const { SQLiteDestination, SQLiteSyncHistory, warehouse: fileWarehouse, openDestination } = await import('@eltjs/elt-sqlite');
     const { SharePointClient } = await import('@eltjs/sdk-microsoft-sharepoint');
@@ -1652,7 +1654,7 @@ test('a pass over a large library holds one drive item at a time, so it loads in
     const destination = new SQLiteDestination({ path: process.env.OUT + '/warehouse.sqlite' });
     { using database = openDestination(destination.path); fileWarehouse.apply(database, { rows: 'keep' }); }
     const { streams } = await source.discover();
-    await new Pipeline({ clock: globalThis,
+    await new Pipeline({ admission: new SemaphoreSlim(1), clock: globalThis,
       history: new SQLiteSyncHistory(),
       connections: [
         new Connection({

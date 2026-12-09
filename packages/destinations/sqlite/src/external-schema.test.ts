@@ -3,6 +3,7 @@ import { join } from 'node:path';
 import type { DatabaseSync } from 'node:sqlite';
 import { test } from 'node:test';
 
+import { SemaphoreSlim } from '@zukhruf/async';
 import { TemporaryFiles } from '@zukhruf/fs';
 import { open } from '@zukhruf/sqlite-open';
 
@@ -108,6 +109,7 @@ function notesImport(directory: string) {
         compute: new Shout(),
       }),
     ],
+    admission: new SemaphoreSlim(1),
   });
   // Two passes, so the first position reads rows the second replaced.
   const load = async () => {

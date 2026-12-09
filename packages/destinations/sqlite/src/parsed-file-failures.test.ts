@@ -3,6 +3,7 @@ import { readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { test } from 'node:test';
 
+import { SemaphoreSlim } from '@zukhruf/async';
 import { TemporaryFiles } from '@zukhruf/fs';
 import { Command } from '@zukhruf/process';
 import { waitFor } from '@zukhruf/testing/async';
@@ -131,6 +132,7 @@ async function parsedImport(
           ],
         }),
       ],
+      admission: new SemaphoreSlim(1),
     }),
     read: async (sql: string, signal: AbortSignal) => {
       const { stdout } = await new Command(

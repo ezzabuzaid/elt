@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { hash } from 'node:crypto';
 import { setImmediate } from 'node:timers/promises';
 
-import { Latch } from '@zukhruf/async';
+import { Latch, SemaphoreSlim } from '@zukhruf/async';
 import { test } from '@zukhruf/parameterized-test';
 import { waitFor } from '@zukhruf/testing/async';
 import { Postgres } from '@zukhruf/testing/postgres';
@@ -233,6 +233,7 @@ function heldPipeline(
         compute: rule,
       }),
     ],
+    admission: new SemaphoreSlim(1),
   });
 }
 

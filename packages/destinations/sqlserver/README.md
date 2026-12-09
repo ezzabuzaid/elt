@@ -32,6 +32,8 @@ The words in these documents have one meaning each. See the glossary in [CONTEXT
 ## Load a stream into SQL Server
 
 ```ts
+import { SemaphoreSlim } from '@zukhruf/async';
+
 import { Connection, Copy, Pipeline } from '@eltjs/elt';
 import {
   SqlServerDestination,
@@ -71,6 +73,7 @@ await new Pipeline({
       ],
     }),
   ],
+  admission: new SemaphoreSlim(1),
 }).run();
 ```
 

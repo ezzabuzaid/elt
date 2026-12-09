@@ -1,3 +1,5 @@
+import { SemaphoreSlim } from '@zukhruf/async';
+
 import { Pipeline } from '@eltjs/elt';
 import { PostgresSyncHistory } from '@eltjs/elt-postgresql';
 
@@ -12,4 +14,5 @@ export default new Pipeline({
   clock: globalThis,
   history: new PostgresSyncHistory({ url: warehouseUrl }),
   connections: [appleMessages, slack, whatsapp, appleCalendar, appleMail],
+  admission: new SemaphoreSlim(5),
 });

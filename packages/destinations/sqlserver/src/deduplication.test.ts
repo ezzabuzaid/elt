@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { inspect } from 'node:util';
 
+import { SemaphoreSlim } from '@zukhruf/async';
 import { SqlServer } from '@zukhruf/testing/sqlserver';
 
 import {
@@ -183,6 +184,7 @@ function deduplicating(
           ),
         }),
       ],
+      admission: new SemaphoreSlim(1),
     }),
   };
 }
@@ -654,6 +656,7 @@ test(
           ],
         }),
       ],
+      admission: new SemaphoreSlim(1),
     });
 
     await pipeline.run();
@@ -855,6 +858,7 @@ test(
             ],
           }),
         ],
+        admission: new SemaphoreSlim(1),
       });
     };
     await keyed(['id']).run();
@@ -918,6 +922,7 @@ test(
           ],
         }),
       ],
+      admission: new SemaphoreSlim(1),
     });
     source.messages = { notes: [note('notes', 'n1', 1, 'first')] };
     await pipeline.run();
@@ -985,6 +990,7 @@ test(
             ],
           }),
         ],
+        admission: new SemaphoreSlim(1),
       }).run();
     };
     await run('append', [{ id: 'n1', version: null, body: 'no version' }]);

@@ -6,6 +6,8 @@ An ELT source for Safari. It reads the local stores of Safari in `~/Library/Safa
 import { mkdir } from 'node:fs/promises';
 import { homedir } from 'node:os';
 
+import { SemaphoreSlim } from '@zukhruf/async';
+
 import { Connection, Copy, Pipeline } from '@eltjs/elt';
 import {
   SQLiteDestination,
@@ -53,6 +55,7 @@ await new Pipeline({
       ),
     }),
   ],
+  admission: new SemaphoreSlim(1),
 }).run();
 ```
 

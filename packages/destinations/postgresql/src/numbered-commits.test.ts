@@ -3,6 +3,7 @@ import { join } from 'node:path';
 import { test } from 'node:test';
 import { pathToFileURL } from 'node:url';
 
+import { SemaphoreSlim } from '@zukhruf/async';
 import { Command } from '@zukhruf/process';
 import { waitFor } from '@zukhruf/testing/async';
 import { Postgres } from '@zukhruf/testing/postgres';
@@ -208,6 +209,7 @@ const run = (url: string, connection: Connection<PostgresTable>) =>
     clock: globalThis,
     connections: [connection],
     history: new PostgresSyncHistory({ url }),
+    admission: new SemaphoreSlim(1),
   }).run();
 
 // One connection of the name that copies its steps.
@@ -318,6 +320,7 @@ test('a load that a killed process left open hides every later position, until t
   // A process that commits once in a pass of notes, then is killed while it
   // reads.
   const pass = `
+    const { SemaphoreSlim } = await import('@zukhruf/async');
     import { Catalog, Connection, Copy, Gauge, Pipeline, Source, Stream } from '@eltjs/elt';
     import { PostgresDestination, PostgresSyncHistory } from ${JSON.stringify(pathToFileURL(join(import.meta.dirname, 'index.ts')).href)};
     class Hanging extends Source {
@@ -344,7 +347,7 @@ test('a load that a killed process left open hides every later position, until t
     const url = process.env.DATABASE;
     const source = new Hanging();
     const destination = new PostgresDestination({ url });
-    await new Pipeline({ clock: globalThis,
+    await new Pipeline({ admission: new SemaphoreSlim(1), clock: globalThis,
       connections: [new Connection({ name: 'raw', source, destination,
         steps: [new Copy(source.notes, destination.table('notes'), { id: 'notes', syncMode: 'incremental', destinationSyncMode: 'append_dedup', cursorField: 'version' })] })],
       history: new PostgresSyncHistory({ url }),
@@ -814,6 +817,7 @@ test('a clear is a commit of its connection, and its number is the first positio
     clock: globalThis,
     connections: [connection],
     history: new PostgresSyncHistory({ url }),
+    admission: new SemaphoreSlim(1),
   });
   await pipeline.run();
   const [loaded] = await walkable(destination);

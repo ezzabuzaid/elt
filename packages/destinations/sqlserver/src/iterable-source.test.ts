@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
+import { SemaphoreSlim } from '@zukhruf/async';
 import { SqlServer } from '@zukhruf/testing/sqlserver';
 
 import { Connection, Copy, IterableSource, Pipeline } from '@eltjs/elt';
@@ -85,6 +86,7 @@ test(
           ],
         }),
       ],
+      admission: new SemaphoreSlim(1),
     });
     const loaded = async () =>
       (

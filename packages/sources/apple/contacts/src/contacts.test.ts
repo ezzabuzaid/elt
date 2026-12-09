@@ -10,6 +10,7 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import { pathToFileURL } from 'node:url';
 
 import { createClock } from '@sinonjs/fake-timers';
+import { SemaphoreSlim } from '@zukhruf/async';
 import {
   ConsumerGroup,
   type Format,
@@ -138,6 +139,7 @@ async function appleImport(source: Source, directory: string) {
         clock: globalThis,
         history,
         connections: [connection],
+        admission: new SemaphoreSlim(1),
       }).run(),
     read: (sql: string) => {
       using database = open(path, { readOnly: true });
@@ -666,6 +668,7 @@ test('Contacts scope keeps only one container and its related records and images
         steps: await copies(source, destination),
       }),
     ],
+    admission: new SemaphoreSlim(1),
   }).run();
   assert.deepEqual(
     rows(destination.path, 'SELECT store, id, uniqueId FROM contacts'),
@@ -723,6 +726,7 @@ test('a Contacts container scope keeps every stream to what belongs to that cont
         steps: await copies(source, destination),
       }),
     ],
+    admission: new SemaphoreSlim(1),
   }).run();
 
   // Account A holds its container's groups, contacts and their details; the
@@ -827,6 +831,7 @@ test('Contacts reads subscribed records, every custom value type, archived vCard
           steps: await copies(source, destination),
         }),
       ],
+      admission: new SemaphoreSlim(1),
     }).run();
     return destination.path;
   };
@@ -938,6 +943,7 @@ test('Contacts loads each unknown vCard line row, two equal lines on one record 
         steps: await copies(source, destination),
       }),
     ],
+    admission: new SemaphoreSlim(1),
   });
 
   await pipeline.run();
@@ -1001,6 +1007,7 @@ test('Contacts loads each distribution-list choice row, two for one group, membe
         steps: await copies(source, destination),
       }),
     ],
+    admission: new SemaphoreSlim(1),
   });
 
   await pipeline.run();
@@ -1081,6 +1088,7 @@ test('Contacts loads each record row, two with one uniqueId in a store and the s
         steps: await copies(source, destination),
       }),
     ],
+    admission: new SemaphoreSlim(1),
   });
 
   await pipeline.run();
@@ -1168,6 +1176,7 @@ test('Contacts exports every stream of every account store by identifier', async
         steps: await copies(source, destination),
       }),
     ],
+    admission: new SemaphoreSlim(1),
   }).run();
 
   assert.deepEqual(
@@ -1596,6 +1605,7 @@ test('Contacts loads edits incrementally, deletes removed rows and writes nothin
         ),
       }),
     ],
+    admission: new SemaphoreSlim(1),
   });
   const counts = (results: Awaited<ReturnType<typeof pipeline.run>>) =>
     Object.fromEntries(
@@ -1690,6 +1700,7 @@ test(
           ),
         }),
       ],
+      admission: new SemaphoreSlim(1),
     });
     await pipeline.run();
     const store = join(directory, 'Sources/ACCOUNT-B/AddressBook-v22.abcddb');
@@ -1850,6 +1861,7 @@ test('Contacts rejects image data in an encoding it does not know', async () => 
         ),
       }),
     ],
+    admission: new SemaphoreSlim(1),
   });
 
   await assert.rejects(pipeline.run(), (error: Error) => {
@@ -1894,6 +1906,7 @@ test(
           ),
         }),
       ],
+      admission: new SemaphoreSlim(1),
     });
     // contactsd holds its connections, and so the WALs, open the whole time.
     using contactsd = open(
@@ -2091,6 +2104,7 @@ test('a Contacts watch keeps every stream current while contactsd changes nothin
         ),
       }),
     ],
+    admission: new SemaphoreSlim(1),
   }).watch({
     // A check that never comes ends the watch, so the assertion fails.
     signal: AbortSignal.any([controller.signal, t.signal]),
@@ -2257,6 +2271,7 @@ test('a Contacts pass over a large store holds one contact at a time, so it load
   // both. The process loads the built source from this package's folder,
   // where its dependencies resolve.
   const pass = `
+    const { SemaphoreSlim } = await import('@zukhruf/async');
     const { Connection, Copy, Pipeline } = await import('@eltjs/elt');
     const { SQLiteDestination, SQLiteSyncHistory, warehouse, openDestination } = await import('@eltjs/elt-sqlite');
     const { AppleContactsSource } = await import(process.env.SOURCE);
@@ -2269,7 +2284,7 @@ test('a Contacts pass over a large store holds one contact at a time, so it load
     const sample = setInterval(() => {
       arrayBuffers = Math.max(arrayBuffers, process.memoryUsage().arrayBuffers);
     }, 5);
-    await new Pipeline({ clock: globalThis,
+    await new Pipeline({ admission: new SemaphoreSlim(1), clock: globalThis,
       history,
       connections: [
         new Connection({

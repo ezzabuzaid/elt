@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { join } from 'node:path';
 import { test } from 'node:test';
 
-import { Latch } from '@zukhruf/async';
+import { Latch, SemaphoreSlim } from '@zukhruf/async';
 import { TemporaryFiles } from '@zukhruf/fs';
 import { Command } from '@zukhruf/process';
 import { open } from '@zukhruf/sqlite-open';
@@ -160,6 +160,7 @@ function notesPipeline(directory: string) {
         compute: shout,
       }),
     ],
+    admission: new SemaphoreSlim(1),
   });
   // What the sqlite3 shell that agents read with finds in shouts. For no rows,
   // sqlite3 -json prints nothing, not [].
@@ -486,6 +487,7 @@ test('a target dropped by hand does not stop a watch: its dataset waits with its
       }),
       refreshes,
     ],
+    admission: new SemaphoreSlim(2),
   });
   // What a reader finds; a table the pipeline has not made yet holds nothing.
   const read = (sql: string) => {
@@ -597,6 +599,7 @@ test(
         view('reads_broken', 'SELECT n FROM broken'),
         view('after_count', 'SELECT count(*) AS n FROM records'),
       ],
+      admission: new SemaphoreSlim(1),
     });
     const read = (sql: string) => {
       using database = open(path, { readOnly: true });
@@ -710,6 +713,7 @@ test(
 // waits for the test to kill it. It is a real process because only the death of
 // a process proves what its unfinished writes leave behind.
 const loadingProcess = `
+  const { SemaphoreSlim } = await import('@zukhruf/async');
   const { Catalog, Connection, Copy, Pipeline, Source, Stream } = await import('@eltjs/elt');
   const { SQLiteDestination, SQLiteSyncHistory, warehouse, openDestination } = await import(process.env.ELT_SQLITE);
   const { LOAD, DIE, DATA } = process.env;
@@ -746,7 +750,7 @@ const loadingProcess = `
   const source = new Bookings();
   const destination = new SQLiteDestination({ path: DATA });
   { using database = openDestination(destination.path); warehouse.apply(database, { rows: 'keep' }); }
-  await new Pipeline({
+  await new Pipeline({ admission: new SemaphoreSlim(1),
     clock: globalThis,
     history: new SQLiteSyncHistory({ soleWriter: true }),
     connections: [new Connection({

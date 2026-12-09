@@ -6,6 +6,7 @@ import type {
   EmbeddingModelV4CallOptions,
   EmbeddingModelV4Result,
 } from '@ai-sdk/provider';
+import { SemaphoreSlim } from '@zukhruf/async';
 import { TemporaryFiles } from '@zukhruf/fs';
 import { test } from '@zukhruf/parameterized-test';
 import { open } from '@zukhruf/sqlite-open';
@@ -189,6 +190,7 @@ function listingsImport(
           }),
         }),
       ],
+      admission: new SemaphoreSlim(1),
     });
   const vectors = () => {
     using database = open(path, { readOnly: true });

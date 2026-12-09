@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
+import { SemaphoreSlim } from '@zukhruf/async';
 import { Postgres } from '@zukhruf/testing/postgres';
 import postgres from 'postgres';
 
@@ -57,6 +58,7 @@ test('a full refresh of host rows that did not change writes no row', async () =
         ],
       }),
     ],
+    admission: new SemaphoreSlim(1),
   });
   await using clients = new AsyncDisposableStack();
   const sql = clients.adopt(

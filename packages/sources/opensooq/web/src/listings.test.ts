@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { join } from 'node:path';
 import { type TestContext, test } from 'node:test';
 
+import { SemaphoreSlim } from '@zukhruf/async';
 import { TemporaryFiles } from '@zukhruf/fs';
 import { TcpEndpoint } from '@zukhruf/net';
 import { HttpServer } from '@zukhruf/net/http';
@@ -243,6 +244,7 @@ async function pipeline(source: WebSource, path: string) {
         ),
       }),
     ],
+    admission: new SemaphoreSlim(1),
   });
 }
 

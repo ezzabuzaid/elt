@@ -15,6 +15,8 @@
 The program reads the ADO.NET connection string from `SQLSERVER_LOGIN`. It ran on SQL Server 2025 (RTM-CU11, Developer Edition) in Docker, in an empty database with row versioning on, on 2026-12-02. Run from `packages/destinations/sqlserver` after `nx run elt-sqlserver:build`, with `SQLSERVER_LOGIN='Server=…;Database=…;User Id=…;Password=…' node load-a-stream-and-read-it-as-of-a-position.ts`.
 
 ```ts title="load-a-stream-and-read-it-as-of-a-position.ts"
+import { SemaphoreSlim } from '@zukhruf/async';
+
 import {
   Catalog,
   Connection,
@@ -106,6 +108,7 @@ const pipeline = new Pipeline({
       ],
     }),
   ],
+  admission: new SemaphoreSlim(1),
 });
 
 const tasksAsOf = async (position?: string) => {

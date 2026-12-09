@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { basename, join } from 'node:path';
 
-import { Latch } from '@zukhruf/async';
+import { Latch, SemaphoreSlim } from '@zukhruf/async';
 import { TemporaryFiles } from '@zukhruf/fs';
 import { test } from '@zukhruf/parameterized-test';
 import { waitFor } from '@zukhruf/testing/async';
@@ -148,6 +148,7 @@ async function filesImport(url: string, directory: string) {
         }),
       }),
     ],
+    admission: new SemaphoreSlim(1),
   });
   return {
     host,
@@ -267,6 +268,7 @@ test('a computed dataset reads a view declared before it: the text of each file 
         }),
       }),
     ],
+    admission: new SemaphoreSlim(1),
   });
   host.rows = [
     { id: '1', ref: 'a.txt' },
@@ -742,6 +744,7 @@ function measuresPipeline(
         indexes,
       }),
     ],
+    admission: new SemaphoreSlim(1),
   });
 }
 
@@ -1397,6 +1400,7 @@ function kindsPipeline(url: string, host: FilesHost, rule: Kinds) {
         compute: rule,
       }),
     ],
+    admission: new SemaphoreSlim(1),
   });
 }
 

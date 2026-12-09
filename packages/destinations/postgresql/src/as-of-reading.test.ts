@@ -4,6 +4,7 @@ import { join } from 'node:path';
 import { test } from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
 
+import { SemaphoreSlim } from '@zukhruf/async';
 import { TemporaryFiles } from '@zukhruf/fs';
 import { Postgres } from '@zukhruf/testing/postgres';
 import postgres from 'postgres';
@@ -202,6 +203,7 @@ function warehouse(url: string, stream = notes()) {
           steps: [copy],
         }),
       ],
+      admission: new SemaphoreSlim(1),
     });
   return { destination, stream, connection };
 }

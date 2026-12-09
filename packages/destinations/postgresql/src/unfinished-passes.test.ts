@@ -3,6 +3,7 @@ import { join } from 'node:path';
 import { test } from 'node:test';
 import { pathToFileURL } from 'node:url';
 
+import { SemaphoreSlim } from '@zukhruf/async';
 import { Command } from '@zukhruf/process';
 import { waitFor } from '@zukhruf/testing/async';
 import { Postgres } from '@zukhruf/testing/postgres';
@@ -136,6 +137,7 @@ test('a pass that a killed process left running stays running until the next att
   const sql = client(url, clients);
   // A process that begins a pass of notes, then is killed while it reads.
   const pass = `
+    const { SemaphoreSlim } = await import('@zukhruf/async');
     import { Catalog, Connection, Copy, Gauge, Pipeline, Source, Stream } from '@eltjs/elt';
     import { PostgresDestination, PostgresSyncHistory } from ${JSON.stringify(pathToFileURL(join(import.meta.dirname, 'index.ts')).href)};
     class Hanging extends Source {
@@ -162,7 +164,7 @@ test('a pass that a killed process left running stays running until the next att
     const url = process.env.DATABASE;
     const source = new Hanging();
     const destination = new PostgresDestination({ url });
-    await new Pipeline({ clock: globalThis,
+    await new Pipeline({ admission: new SemaphoreSlim(1), clock: globalThis,
       connections: [new Connection({ name: 'notes', source, destination, steps: [new Copy(source.notes, destination.table('notes'))] })],
       history: new PostgresSyncHistory({ url }),
     }).run();
@@ -185,6 +187,7 @@ test('a pass that a killed process left running stays running until the next att
     clock: globalThis,
     connections: [notes(url, [{ stream: 'notes', data: { id: 'n1' } }])],
     history: new PostgresSyncHistory({ url }),
+    admission: new SemaphoreSlim(1),
   }).run();
 
   const ended = {
@@ -227,6 +230,7 @@ test('an attempt that begins while a pass of its connection runs, as a failed ch
     clock: globalThis,
     connections: [connection],
     history,
+    admission: new SemaphoreSlim(1),
   }).run();
   await wait.reached;
   {

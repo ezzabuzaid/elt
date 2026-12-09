@@ -25,6 +25,7 @@ import type {
   EmbeddingModelV4CallOptions,
   EmbeddingModelV4Result,
 } from '@ai-sdk/provider';
+import { SemaphoreSlim } from '@zukhruf/async';
 import { TemporaryFiles } from '@zukhruf/fs';
 import { FusionRetriever } from '@zukhruf/retrieval';
 import {
@@ -158,6 +159,7 @@ const pipeline = new Pipeline({
     }),
   ],
   derived: [vectorizer],
+  admission: new SemaphoreSlim(1),
 });
 
 async function search(query: string) {

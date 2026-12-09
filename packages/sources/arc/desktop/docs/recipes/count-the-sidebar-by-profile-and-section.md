@@ -6,6 +6,7 @@ A user wants to know what Arc's sidebar holds before an agent reads it: how many
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 
+import { SemaphoreSlim } from '@zukhruf/async';
 import { TemporaryFiles } from '@zukhruf/fs';
 import { open } from '@zukhruf/sqlite-open';
 
@@ -46,6 +47,7 @@ const pipeline = new Pipeline({
     }),
   ],
   clock: globalThis,
+  admission: new SemaphoreSlim(1),
 });
 
 for (const pass of ['first', 'second'])

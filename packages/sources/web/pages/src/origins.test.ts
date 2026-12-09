@@ -4,6 +4,7 @@ import { test } from 'node:test';
 import { setImmediate } from 'node:timers/promises';
 
 import { type TimerId, createClock } from '@sinonjs/fake-timers';
+import { SemaphoreSlim } from '@zukhruf/async';
 import { TemporaryFiles } from '@zukhruf/fs';
 import { TcpEndpoint } from '@zukhruf/net';
 import { HttpServer } from '@zukhruf/net/http';
@@ -87,6 +88,7 @@ async function pipeline(source: WebSource, path: string, time: Clock) {
         ),
       }),
     ],
+    admission: new SemaphoreSlim(1),
   });
 }
 

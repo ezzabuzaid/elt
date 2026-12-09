@@ -29,6 +29,7 @@ import {
   SimpleSpanProcessor,
   TracerProvider,
 } from '@opentelemetry/sdk-trace';
+import { SemaphoreSlim } from '@zukhruf/async';
 import { TemporaryFiles } from '@zukhruf/fs';
 import { TcpEndpoint } from '@zukhruf/net';
 import { HttpServer } from '@zukhruf/net/http';
@@ -296,6 +297,7 @@ test("each crawl's span is a child of its own pass's span when two passes run at
         southData.path,
       ),
     ],
+    admission: new SemaphoreSlim(2),
   });
 
   await pipeline.run();
@@ -348,6 +350,7 @@ test("each request's and each extraction's span is a child of its own crawl's sp
     connections: [
       await connection('web', source, ['north', 'south'], data.path),
     ],
+    admission: new SemaphoreSlim(1),
   });
 
   await pipeline.run();
@@ -406,6 +409,7 @@ test('a request that gets no answer is an error span, a warning and a request co
         data.path,
       ),
     ],
+    admission: new SemaphoreSlim(1),
   });
   const report = `${upstream.origin}/report`;
 
@@ -482,6 +486,7 @@ test('an origin that answers 429 is a block counted for the origin and a warning
         data.path,
       ),
     ],
+    admission: new SemaphoreSlim(1),
   });
   const before = Date.now();
 
@@ -549,6 +554,7 @@ test('a connection that makes no pass is an error span of the pass and an error 
         ],
       }),
     ],
+    admission: new SemaphoreSlim(1),
   });
   const why = 'Incremental copies require a stable id';
 
@@ -621,6 +627,7 @@ test('disabling exports the spans of the pass and the crawl that are open, and a
         data.path,
       ),
     ],
+    admission: new SemaphoreSlim(1),
   });
   // The host stops its SDK once the crawl's first request ended: this
   // subscriber hears it after the instrumentation, which subscribed first.
@@ -689,6 +696,7 @@ test('a pass holds its crawl, which holds each request, timed by its HTTP exchan
         data.path,
       ),
     ],
+    admission: new SemaphoreSlim(1),
   });
 
   const extracted: PageExtracted[] = [];
@@ -807,6 +815,7 @@ test("requests are counted and timed in seconds by origin, lane and status, and 
         data.path,
       ),
     ],
+    admission: new SemaphoreSlim(1),
   });
 
   // /missing answers 404, so the crawl hands it out as gone, which fails no read.
@@ -922,6 +931,7 @@ test("a pass's and its crawl's starts and ends are records in the trace of their
         data.path,
       ),
     ],
+    admission: new SemaphoreSlim(1),
   });
 
   const before = Date.now();
@@ -999,6 +1009,7 @@ test("a request that the origin's record served is internal, waited for nothing,
         data.path,
       ),
     ],
+    admission: new SemaphoreSlim(1),
   });
 
   await pipeline.run();

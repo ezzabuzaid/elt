@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
+import { SemaphoreSlim } from '@zukhruf/async';
 import { Postgres } from '@zukhruf/testing/postgres';
 import postgres from 'postgres';
 
@@ -97,6 +98,7 @@ function recordsPipeline(
       }),
     ],
     derived: derive(destination),
+    admission: new SemaphoreSlim(1),
   });
 }
 
@@ -362,6 +364,7 @@ function judgedPipeline(
         ...judged,
       }),
     ],
+    admission: new SemaphoreSlim(2),
   });
 }
 

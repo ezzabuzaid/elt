@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { join } from 'node:path';
 import { test } from 'node:test';
 
+import { SemaphoreSlim } from '@zukhruf/async';
 import { TemporaryFiles } from '@zukhruf/fs';
 import { open } from '@zukhruf/sqlite-open';
 
@@ -123,6 +124,7 @@ test(
           }),
         }),
       ],
+      admission: new SemaphoreSlim(1),
     });
 
     await pipeline.run();

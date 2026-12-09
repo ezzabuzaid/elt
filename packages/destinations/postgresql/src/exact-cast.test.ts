@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
+import { SemaphoreSlim } from '@zukhruf/async';
 import { Postgres } from '@zukhruf/testing/postgres';
 import postgres from 'postgres';
 
@@ -127,6 +128,7 @@ const run = (
         ],
       }),
     ],
+    admission: new SemaphoreSlim(1),
   }).run();
 };
 

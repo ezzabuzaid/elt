@@ -7,6 +7,8 @@ The words in this README have one meaning each. See the glossary in [CONTEXT.md]
 ```ts
 import { homedir } from 'node:os';
 
+import { SemaphoreSlim } from '@zukhruf/async';
+
 import { Connection, Copy, Pipeline } from '@eltjs/elt';
 import {
   SQLiteDestination,
@@ -44,6 +46,7 @@ await new Pipeline({
       ),
     }),
   ],
+  admission: new SemaphoreSlim(1),
 }).run();
 ```
 

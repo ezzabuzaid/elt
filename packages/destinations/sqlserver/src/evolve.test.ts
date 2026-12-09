@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
+import { SemaphoreSlim } from '@zukhruf/async';
 import { SqlServer } from '@zukhruf/testing/sqlserver';
 
 import {
@@ -174,6 +175,7 @@ function run(
         ],
       }),
     ],
+    admission: new SemaphoreSlim(1),
   }).run();
 }
 
@@ -542,6 +544,7 @@ test(
             ],
           }),
         ],
+        admission: new SemaphoreSlim(1),
       }).run();
     };
     await once(keyed({ type: 'integer' }), [{ id: 1 }]);

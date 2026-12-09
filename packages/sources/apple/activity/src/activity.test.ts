@@ -11,6 +11,7 @@ import { promisify } from 'node:util';
 import { crc32 } from 'node:zlib';
 
 import { createClock } from '@sinonjs/fake-timers';
+import { SemaphoreSlim } from '@zukhruf/async';
 import { TemporaryFiles } from '@zukhruf/fs';
 import { open } from '@zukhruf/sqlite-open';
 import { Client, FullDiskAccess } from '@zukhruf/tcc';
@@ -77,6 +78,7 @@ async function appleImport(source: Source, directory: string) {
         ),
       }),
     ],
+    admission: new SemaphoreSlim(1),
   });
   return {
     load: async () =>
@@ -1471,6 +1473,7 @@ test('an Activity watch wakes only the streams whose segments or database change
         ].map((stream) => new Copy(stream, destination.table(stream.name))),
       }),
     ],
+    admission: new SemaphoreSlim(1),
   }).watch({
     // A pass that never comes ends the watch, so the assertion fails.
     signal: AbortSignal.any([controller.signal, t.signal]),
@@ -1615,6 +1618,7 @@ test('an Activity watch keeps every stream current while its stores hold still',
         ),
       }),
     ],
+    admission: new SemaphoreSlim(1),
   }).watch({
     // A check that never comes ends the watch, so the assertion fails.
     signal: AbortSignal.any([controller.signal, t.signal]),
@@ -1696,6 +1700,7 @@ test('an Activity pass over a large knowledgeC holds one event at a time, so it 
   // of 128 leaves over 60 MB on each side. The process loads the built source
   // from this package's folder, where its dependencies resolve.
   const pass = `
+    const { SemaphoreSlim } = await import('@zukhruf/async');
     const { Connection, Copy, Pipeline } = await import('@eltjs/elt');
     const { SQLiteDestination, SQLiteSyncHistory, warehouse, openDestination } = await import('@eltjs/elt-sqlite');
     const { AppleActivitySource } = await import(process.env.SOURCE);
@@ -1704,7 +1709,7 @@ test('an Activity pass over a large knowledgeC holds one event at a time, so it 
     { using database = openDestination(destination.path); warehouse.apply(database, { rows: 'keep' }); }
     const { streams } = await source.discover();
     const history = new SQLiteSyncHistory();
-    await new Pipeline({ clock: globalThis,
+    await new Pipeline({ admission: new SemaphoreSlim(1), clock: globalThis,
       history,
       connections: [
         new Connection({

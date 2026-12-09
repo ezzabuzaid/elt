@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { join } from 'node:path';
 import { test } from 'node:test';
 
+import { SemaphoreSlim } from '@zukhruf/async';
 import { ConsumerGroup, MemoryCheckpointStore } from '@zukhruf/checkpoint';
 import { TemporaryFiles } from '@zukhruf/fs';
 import { TcpEndpoint } from '@zukhruf/net';
@@ -214,6 +215,7 @@ test('restarted source keeps unchanged rows and detects listing metadata and art
           ],
         }),
       ],
+      admission: new SemaphoreSlim(1),
     }).run();
   }
   assert.equal((await run())[0]?.count, 1);
@@ -316,6 +318,7 @@ test('an unchanged native-Markdown page requested again on a due visit loads not
           ],
         }),
       ],
+      admission: new SemaphoreSlim(1),
     }).run();
   }
   assert.equal((await run())[0]?.count, 1);

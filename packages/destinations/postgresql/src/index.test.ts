@@ -5,6 +5,7 @@ import { readFile, readdir, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 
+import { SemaphoreSlim } from '@zukhruf/async';
 import { TemporaryFiles } from '@zukhruf/fs';
 import { TcpEndpoint } from '@zukhruf/net';
 import { HttpServer } from '@zukhruf/net/http';
@@ -235,6 +236,7 @@ test('Postgres stores per-field attachment references and reconciles only the fi
         steps: [copy],
       }),
     ],
+    admission: new SemaphoreSlim(1),
   });
   const loaded = async () => [
     ...(await sql.unsafe('SELECT id, ref0, ref1 FROM marts.docs ORDER BY id')),
@@ -382,6 +384,7 @@ test('a renamed stored-file column keeps its stored files through later commits'
         ],
       }),
     ],
+    admission: new SemaphoreSlim(1),
   });
   const stored = async (id: string) =>
     (await sql`SELECT "Stored_Ref" AS ref FROM marts.docs WHERE id = ${id}`)[0]
@@ -448,6 +451,7 @@ test('schema annotations follow each copy, including projections, append history
         steps: [new Copy(stream, destination.table('notes'))],
       }),
     ],
+    admission: new SemaphoreSlim(1),
   });
   const history = new Pipeline({
     clock: globalThis,
@@ -465,6 +469,7 @@ test('schema annotations follow each copy, including projections, append history
         ],
       }),
     ],
+    admission: new SemaphoreSlim(1),
   });
   await full.run();
   await history.run();
@@ -533,6 +538,7 @@ test('schema annotations follow each copy, including projections, append history
         steps: [new Copy(revised, destination.table('notes'))],
       }),
     ],
+    admission: new SemaphoreSlim(1),
   }).run();
   const revisedComments = await comments('notes');
   assert.ok(revisedComments.relation.includes('Revised source meaning.'));
@@ -560,6 +566,7 @@ test('schema annotations follow each copy, including projections, append history
           steps: [new Copy(unschematized, titles)],
         }),
       ],
+      admission: new SemaphoreSlim(1),
     }).run(),
     new RegExp(
       `Reader view marts\\.${titles.name} needs JSON Schema descriptions for the stream, id, title of stream notes`,
@@ -613,6 +620,7 @@ void test.each(
               steps: [new Copy(stream, destination.table('items'))],
             }),
           ],
+          admission: new SemaphoreSlim(1),
         }).run(),
         /JSON Schema description/,
       );
@@ -686,6 +694,7 @@ test('file text survives replay, replacement and deletion with checkpoints', asy
         ],
       }),
     ],
+    admission: new SemaphoreSlim(1),
   });
   source.messages = [
     { stream: stream.name, data: { id: 'note', version: 1 }, file },
@@ -833,6 +842,7 @@ test('a copy creates its schema and a table typed from the stream schema', async
         steps: [new Copy(stream, destination.table('Items'))],
       }),
     ],
+    admission: new SemaphoreSlim(1),
   }).run();
 
   assert.equal(result?.count, 2);
@@ -928,6 +938,7 @@ test('overwrite replaces rows while readers keep seeing the previous load', asyn
           steps: [new Copy(stream, destination.table('items'))],
         }),
       ],
+      admission: new SemaphoreSlim(1),
     }).run();
   const first = new Messages(stream);
   first.messages = rows(stream, [{ id: 'old-1' }, { id: 'old-2' }]);
@@ -997,6 +1008,7 @@ test('append keeps every load', async () => {
         ],
       }),
     ],
+    admission: new SemaphoreSlim(1),
   });
 
   await pipeline.run();
@@ -1060,6 +1072,7 @@ test('cursor_newer keeps the greatest cursor by byte order; replace keeps the ne
           ],
         }),
       ],
+      admission: new SemaphoreSlim(1),
     }).run();
   };
   const names = async (table: string) =>
@@ -1159,6 +1172,7 @@ test('deletions remove keyed rows in source order', async () => {
         ],
       }),
     ],
+    admission: new SemaphoreSlim(1),
   });
   source.messages = rows(stream, [
     { day: '2026-01-01', id: 1, name: 'one' },
@@ -1227,6 +1241,7 @@ test('a source failure commits nothing: no table, rows or owner', async () => {
           steps: [new Copy(stream, destination.table('items'))],
         }),
       ],
+      admission: new SemaphoreSlim(1),
     }).run(),
     /source broke/,
   );
@@ -1296,6 +1311,7 @@ test('a table has one writer, even when another loads only its own partitions', 
           ],
         }),
       ],
+      admission: new SemaphoreSlim(1),
     }).run();
   const other = new Owned('b');
   const late = new Owned('c');
@@ -1318,6 +1334,7 @@ test('a table has one writer, even when another loads only its own partitions', 
           steps: [new Copy(stream, destination.table('records'))],
         }),
       ],
+      admission: new SemaphoreSlim(1),
     }).run(),
     /\{"source":"c","stream":"records"\} cannot write it/,
   );
@@ -1341,6 +1358,7 @@ test('a table has one writer, even when another loads only its own partitions', 
         steps: [new Copy(stream, destination.table('records'))],
       }),
     ],
+    admission: new SemaphoreSlim(1),
   }).run();
   assert.equal(late.extracted, 1);
 });
@@ -1394,6 +1412,7 @@ test('an overwrite rebuilds a table whose key column is stored as another type r
           ],
         }),
       ],
+      admission: new SemaphoreSlim(1),
     }).run();
   const indexes = async () =>
     (
@@ -1475,6 +1494,7 @@ test('a stored column that is NOT NULL where the stream allows null is relaxed i
         ],
       }),
     ],
+    admission: new SemaphoreSlim(1),
   }).run();
 
   assert.equal(await oid(), stored);
@@ -1540,6 +1560,7 @@ test('an explicit primary key a target gains or drops after a reset is added to 
           ],
         }),
       ],
+      admission: new SemaphoreSlim(1),
     });
   const run = (keyed: boolean, data: readonly object[]) => {
     source.messages = rows(stream, data);
@@ -1659,6 +1680,7 @@ test('an explicit column naming a field the stream does not declare fails before
           ],
         }),
       ],
+      admission: new SemaphoreSlim(1),
     }).run(),
     /Stream items does not describe field Missing Field/,
   );
@@ -1702,6 +1724,7 @@ test('a reader view over an undescribed field it renamed names the field, before
           ],
         }),
       ],
+      admission: new SemaphoreSlim(1),
     }).run(),
     /needs JSON Schema descriptions for Order Items of stream odd/,
   );
@@ -1749,6 +1772,7 @@ test('a checkpoint that fails inside its commit leaves neither its rows nor its 
         ],
       }),
     ],
+    admission: new SemaphoreSlim(1),
   });
   const state = async () =>
     (
@@ -1839,6 +1863,7 @@ test('a copy commits at each checkpoint, its rows share one loaded_at, and no ch
         ],
       }),
     ],
+    admission: new SemaphoreSlim(1),
   }).run();
 
   await held;
@@ -1919,6 +1944,7 @@ test('clear empties a table and keeps views on it, releasing its owner and check
         ],
       }),
     ],
+    admission: new SemaphoreSlim(1),
   });
   const control = async () => ({
     rows: (await sql`SELECT count(*)::int AS n FROM marts.items`).map(
@@ -2106,6 +2132,7 @@ test('a stream that fails publishes none of its staged rows while its sibling co
         ],
       }),
     ],
+    admission: new SemaphoreSlim(1),
   });
   await pipeline.run();
 
@@ -2212,6 +2239,7 @@ test("a failing partition's flushed rows are discarded while the next partition 
         ],
       }),
     ],
+    admission: new SemaphoreSlim(1),
   })
     .run()
     .then(
@@ -2287,6 +2315,7 @@ test('a staged unit merges like its operations applied one at a time, under repl
         ],
       }),
     ],
+    admission: new SemaphoreSlim(1),
   }).run();
 
   // replace applies the operations in source order: a is deleted then
@@ -2398,6 +2427,7 @@ test('every field name is sanitized as Airbyte does, around the names Postgres k
         ],
       }),
     ],
+    admission: new SemaphoreSlim(1),
   }).run();
 
   const described = async (relation: string) => [
@@ -2514,6 +2544,7 @@ test('a key named last merges like its operations applied one at a time', async 
         ],
       }),
     ],
+    admission: new SemaphoreSlim(1),
   }).run();
 
   const rows = async (table: string) =>
@@ -2573,6 +2604,7 @@ test('renamed columns keep their table across runs, and a field added upstream i
           ],
         }),
       ],
+      admission: new SemaphoreSlim(1),
     }).run();
   const row = (fields: readonly string[], id: string) => ({
     stream: 'odd',
@@ -2693,6 +2725,7 @@ test('a key and cursor past 63 bytes merge under their renamed columns, which th
         ],
       }),
     ],
+    admission: new SemaphoreSlim(1),
   });
   await pipeline.run();
 
@@ -2799,6 +2832,7 @@ test('a checkpoint lost between commit and save replays to the same rows', async
         ],
       }),
     ],
+    admission: new SemaphoreSlim(1),
   });
   const names = async () =>
     (await sql`SELECT id, name FROM marts.items ORDER BY id`).map(
@@ -2929,6 +2963,7 @@ test('array fields load as native arrays of their item type, in order, and an un
         ],
       }),
     ],
+    admission: new SemaphoreSlim(1),
   });
   const a = {
     id: 'a',
@@ -3113,6 +3148,7 @@ test('an array of objects loads as a jsonb array, each object with its fields, i
         ],
       }),
     ],
+    admission: new SemaphoreSlim(1),
   }).run();
 
   assert.equal(result?.count, 2);
@@ -3206,6 +3242,7 @@ test('an array item whose field is not a scalar fails its copy', async () => {
           ],
         }),
       ],
+      admission: new SemaphoreSlim(1),
     }).run(),
     /Field "copies" requires an array of object/,
   );
@@ -3298,6 +3335,7 @@ test('an array element of the wrong type fails its copy for each item type a str
             ],
           }),
         ],
+        admission: new SemaphoreSlim(1),
       }).run(),
       new RegExp(`Field "values" requires an array of ${stream.name} `),
       stream.name,
@@ -3355,6 +3393,7 @@ test("a statement that fails in one stream's merge does not erase a sibling's st
         ],
       }),
     ],
+    admission: new SemaphoreSlim(1),
   });
   await pipeline.run();
   // A constraint someone added to the table stays authoritative.
@@ -3472,6 +3511,7 @@ test('year 0000, which ISO counts astronomically, loads as 1 BC, and year 0001 s
         steps: [new Copy(moments, destination.table('moments'))],
       }),
     ],
+    admission: new SemaphoreSlim(1),
   }).run();
 
   assert.deepEqual(
@@ -3535,6 +3575,7 @@ test('each recorded failure keeps the causes its error chains, such as why a con
         ],
       }),
     ],
+    admission: new SemaphoreSlim(1),
   });
   const failures = async () => {
     await assert.rejects(pipeline.run(), PipelineError);
@@ -3613,6 +3654,7 @@ test('a watch whose poll fails records the failure with the causes its error cha
         ],
       }),
     ],
+    admission: new SemaphoreSlim(1),
   });
   const controller = new AbortController();
   const watching = pipeline.watch({ signal: controller.signal });
@@ -3685,6 +3727,7 @@ test('warehouse sync history distinguishes unchanged success, partial commits, f
         ),
       }),
     ],
+    admission: new SemaphoreSlim(1),
   });
   const run = () => pipeline.run();
   const status = async () => {
@@ -3818,6 +3861,7 @@ test('warehouse sync history distinguishes unchanged success, partial commits, f
     clock: globalThis,
     history: restarted,
     connections: pipeline.connections,
+    admission: new SemaphoreSlim(pipeline.connections.length),
   }).run();
   assert.equal(
     (await sql`SELECT count(*)::int AS n FROM marts.sync_attempts`)[0]?.n,
@@ -3892,6 +3936,7 @@ test('warehouse records failed partitions and validation errors without fabricat
           ...connection,
         }),
       ],
+      admission: new SemaphoreSlim(1),
     }).run(),
     PipelineError,
   );
@@ -3940,6 +3985,7 @@ test('warehouse records failed partitions and validation errors without fabricat
           ],
         }),
       ],
+      admission: new SemaphoreSlim(1),
     }).run(),
     /stable id/,
   );
@@ -3988,6 +4034,7 @@ test('one pipeline loads each connection into its own target, and a failing conn
       }),
       connection('mail', { items: [new Error('mail denied')] }),
     ],
+    admission: new SemaphoreSlim(2),
   });
 
   await assert.rejects(pipeline.run(), PipelineError);
@@ -4054,6 +4101,7 @@ test('each watch pass is recorded under its own connection when it completes', a
     clock: globalThis,
     history,
     connections: [connection('notes'), connection('mail')],
+    admission: new SemaphoreSlim(2),
   });
 
   const controller = new AbortController();
@@ -4129,6 +4177,7 @@ test('stream_status keeps each stream own latest outcome when a watch pass reads
         ),
       }),
     ],
+    admission: new SemaphoreSlim(1),
   });
 
   const controller = new AbortController();
@@ -4218,6 +4267,7 @@ async function readerNotes(url: string, files: LocalFiles) {
         steps: [copy],
       }),
     ],
+    admission: new SemaphoreSlim(1),
   });
   return { stream, source, destination, copy, pipeline };
 }
@@ -4546,6 +4596,7 @@ test('string formats load exactly: microsecond times typed, finer ones as text t
         ],
       }),
     ],
+    admission: new SemaphoreSlim(1),
   });
 
   // Typed microseconds would round both versions to .123456 and tie.
@@ -4682,6 +4733,7 @@ test('tables and reader views whose names sanitize alike, or pass 63 bytes, stay
         ),
       }),
     ],
+    admission: new SemaphoreSlim(1),
   });
 
   await pipeline.run();
@@ -4780,6 +4832,7 @@ test('a reset of a partition named by a renamed field replaces only that partiti
         ],
       }),
     ],
+    admission: new SemaphoreSlim(1),
   });
   const loaded = async () =>
     (
@@ -4902,6 +4955,7 @@ test('a reset replaces its partition, or the whole table, at the next commit; a 
         ],
       }),
     ],
+    admission: new SemaphoreSlim(1),
   });
   const loaded = async () =>
     (
@@ -5013,6 +5067,7 @@ test('a stream whose shape changes is evolved in place under its reader view, ke
           ],
         }),
       ],
+      admission: new SemaphoreSlim(1),
     });
   };
   const run = (...args: Parameters<typeof pipeline>) => pipeline(...args).run();
@@ -5183,6 +5238,7 @@ test('a load holds no transaction while the source reads, so a run over many tab
         ),
       }),
     ],
+    admission: new SemaphoreSlim(1),
   }).run();
 
   assert.deepEqual(held, [0]);
@@ -5276,6 +5332,7 @@ test('a reset reloads into a hidden table: readers keep the old rows until the s
         ],
       }),
     ],
+    admission: new SemaphoreSlim(1),
   });
   const visible = async () =>
     (await sql`SELECT id FROM marts.items ORDER BY id`).map(({ id }) => id);
@@ -5376,6 +5433,7 @@ test('rows past one JSON string stage in batches by size, and a record too large
         ],
       }),
     ],
+    admission: new SemaphoreSlim(1),
   });
   const stored = async () =>
     [
@@ -5520,6 +5578,7 @@ async function checkedPipeline(url: string, sql: postgres.Sql) {
         ],
       }),
     ],
+    admission: new SemaphoreSlim(1),
   });
   const streams = async () =>
     Object.fromEntries(

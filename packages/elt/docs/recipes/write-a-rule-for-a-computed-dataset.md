@@ -20,6 +20,7 @@ The program loads three bank texts with an `IterableSource` ([ADR 0033](../adr/0
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 
+import { SemaphoreSlim } from '@zukhruf/async';
 import { TemporaryFiles } from '@zukhruf/fs';
 
 import {
@@ -211,6 +212,7 @@ const pipeline = new Pipeline({
       compute: new Sentences(),
     }),
   ],
+  admission: new SemaphoreSlim(1),
 });
 
 const show = () => {

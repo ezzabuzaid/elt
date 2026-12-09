@@ -8,6 +8,8 @@ The words in these documents have one meaning each. See the glossary in [CONTEXT
 import { mkdir } from 'node:fs/promises';
 import { homedir } from 'node:os';
 
+import { SemaphoreSlim } from '@zukhruf/async';
+
 import { Connection, Copy, Pipeline } from '@eltjs/elt';
 import {
   SQLiteDestination,
@@ -57,6 +59,7 @@ await new Pipeline({
       ),
     }),
   ],
+  admission: new SemaphoreSlim(1),
 }).run();
 ```
 

@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { join } from 'node:path';
 
+import { SemaphoreSlim } from '@zukhruf/async';
 import { TemporaryFiles } from '@zukhruf/fs';
 import { test } from '@zukhruf/parameterized-test';
 import { open } from '@zukhruf/sqlite-open';
@@ -186,6 +187,7 @@ function notesPipeline<
         compute: rule,
       }),
     ],
+    admission: new SemaphoreSlim(1),
   });
   return { host, destination, pipeline, rule };
 }
@@ -679,6 +681,7 @@ void test.each(['pieces_parts', 'RAW_PIECES_PARTS'], (name) =>
           compute: new Pieces(),
         }),
       ],
+      admission: new SemaphoreSlim(1),
     });
 
     await assert.rejects(

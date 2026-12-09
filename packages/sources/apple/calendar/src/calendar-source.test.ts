@@ -11,7 +11,7 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { promisify } from 'node:util';
 
-import { Lock } from '@zukhruf/async';
+import { Lock, SemaphoreSlim } from '@zukhruf/async';
 import {
   ConsumerGroup,
   type Format,
@@ -192,6 +192,7 @@ async function appleImport(source: Source, directory: string) {
         clock: globalThis,
         history,
         connections: [connection],
+        admission: new SemaphoreSlim(1),
       }).run(options),
     read,
     // The documented views the streams publish, beside the catalog and the
@@ -752,6 +753,7 @@ test(
           ),
         }),
       ],
+      admission: new SemaphoreSlim(1),
     }).run();
 
     // EventKit cannot create attendees; the next test loads them.
@@ -1113,6 +1115,7 @@ test('Calendar validates its request range and preflights without the EventKit h
               steps: [new Copy(source.events, sqlite.table('events'), modes)],
             }),
           ],
+          admission: new SemaphoreSlim(1),
         }).run(),
       message,
     );
@@ -1135,6 +1138,7 @@ test('Calendar validates its request range and preflights without the EventKit h
           steps: [new Copy(forged, sqlite.table('forged-events'))],
         }),
       ],
+      admission: new SemaphoreSlim(1),
     }).run(),
     /discovered catalog/,
   );
@@ -1168,6 +1172,7 @@ test('Calendar rejects malformed records and preserves prior rows on native fail
           steps: [new Copy(source.events, sqlite.table('events'))],
         }),
       ],
+      admission: new SemaphoreSlim(1),
     }).run();
   const loaded = () => storedRows(sqlite.path, 'SELECT id, name FROM events');
 
@@ -1278,6 +1283,7 @@ test(
           ],
         }),
       ],
+      admission: new SemaphoreSlim(1),
     });
     const run = async () =>
       (await pipeline.run()).map(({ count, deleted }) => ({ count, deleted }));
@@ -1349,6 +1355,7 @@ test('Calendar snapshot incremental reconciles attendees who join and leave, whi
         ],
       }),
     ],
+    admission: new SemaphoreSlim(1),
   });
   const run = async () =>
     (await pipeline.run()).map(({ count, deleted }) => ({ count, deleted }));
@@ -1423,6 +1430,7 @@ test(
           steps: [copy],
         }),
       ],
+      admission: new SemaphoreSlim(1),
     });
 
     assert.deepEqual(await pipeline.run(), [{ copy, count: 2, deleted: 0 }]);
@@ -1600,6 +1608,7 @@ test(
           steps: [copy],
         }),
       ],
+      admission: new SemaphoreSlim(1),
     });
     const rescheduled = liveEventId(
       calendar,
@@ -1998,6 +2007,7 @@ test('an unchanged Calendar item writes nothing when the export lists its except
           ),
         }),
       ],
+      admission: new SemaphoreSlim(1),
     }).run();
 
   const first = await run();
@@ -2074,6 +2084,7 @@ test(
           ),
         }),
       ],
+      admission: new SemaphoreSlim(1),
     }).run();
 
     using database = open(sqlite.path, { readOnly: true });
@@ -2148,6 +2159,7 @@ test('Calendar ICS streams keep attachments and vendor properties, which a test 
         ),
       }),
     ],
+    admission: new SemaphoreSlim(1),
   }).run();
 
   assert.deepEqual(
@@ -2232,6 +2244,7 @@ test('a Calendar pass over a large ICS export holds one record of a stream at a 
   // apart with room for the GC. The process loads the built source from this
   // package's folder, where its dependencies resolve.
   const pass = `
+    const { SemaphoreSlim } = await import('@zukhruf/async');
     const { Connection, Copy, Pipeline } = await import('@eltjs/elt');
     const { SQLiteDestination, SQLiteSyncHistory, warehouse, openDestination } = await import('@eltjs/elt-sqlite');
     const { CalendarStore } = await import('@eltjs/sdk-apple-eventkit');
@@ -2246,7 +2259,7 @@ test('a Calendar pass over a large ICS export holds one record of a stream at a 
     const destination = new SQLiteDestination({ path: process.env.OUT + '/data.sqlite' });
     { using database = openDestination(destination.path); warehouse.apply(database, { rows: 'keep' }); }
     const history = new SQLiteSyncHistory();
-    await new Pipeline({ clock: globalThis,
+    await new Pipeline({ admission: new SemaphoreSlim(1), clock: globalThis,
       history,
       connections: [new Connection({
         name: 'calendar',
@@ -2359,6 +2372,7 @@ test('Calendar ICS snapshots delete a removed property with its parameters', asy
         ),
       }),
     ],
+    admission: new SemaphoreSlim(1),
   });
 
   await pipeline.run();
@@ -2443,6 +2457,7 @@ test('Calendar attachment files come from the fetcher, inline data, or stay null
           steps: [copy],
         }),
       ],
+      admission: new SemaphoreSlim(1),
     }).run(),
     [{ copy, count: 3, deleted: 0 }],
   );
@@ -2535,6 +2550,7 @@ test('A Calendar attachment whose extension alone passes the 255-byte file name 
         ],
       }),
     ],
+    admission: new SemaphoreSlim(1),
   }).run();
 
   using database = open(sqlite.path, { readOnly: true });
@@ -2587,6 +2603,7 @@ test('Calendar attachment files need a fetcher, but attachment metadata does not
           steps: [copy],
         }),
       ],
+      admission: new SemaphoreSlim(1),
     }).run();
 
   const files = new LocalFiles({ directory: join(scratch.path, 'files') });
@@ -2653,6 +2670,7 @@ test('Calendar incremental attachment copies fetch only new attachments and dele
         steps: [copy],
       }),
     ],
+    admission: new SemaphoreSlim(1),
   });
 
   assert.deepEqual(await pipeline.run(), [{ copy, count: 3, deleted: 0 }]);
@@ -2786,6 +2804,7 @@ async function googleAttachmentFiles(
         ],
       }),
     ],
+    admission: new SemaphoreSlim(1),
   }).run();
   using database = open(destination.path, { readOnly: true });
   const saved: Record<string, Uint8Array | null> = {};
@@ -3247,6 +3266,7 @@ test(
             steps: [copy],
           }),
         ],
+        admission: new SemaphoreSlim(1),
       }).watch({ signal });
     const helperRunning = () =>
       execFile('pgrep', [
@@ -3334,6 +3354,7 @@ test(
           steps: [new Copy(source.calendars, destination.table('calendars'))],
         }),
       ],
+      admission: new SemaphoreSlim(1),
     }).watch({ signal: t.signal });
     try {
       await watching.next();
@@ -3392,6 +3413,7 @@ test(
           ),
         }),
       ],
+      admission: new SemaphoreSlim(1),
     }).run();
 
     assert.equal(outcomes.length, streams.length);
@@ -3495,6 +3517,7 @@ test(
           ),
         }),
       ],
+      admission: new SemaphoreSlim(1),
     }).watch({ signal: t.signal });
     try {
       await watching.next();

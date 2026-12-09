@@ -3,6 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { join } from 'node:path';
 import { test } from 'node:test';
 
+import { SemaphoreSlim } from '@zukhruf/async';
 import { TemporaryFiles } from '@zukhruf/fs';
 import { Postgres } from '@zukhruf/testing/postgres';
 
@@ -85,6 +86,7 @@ function inbox(url: string) {
             steps: [copy],
           }),
         ],
+        admission: new SemaphoreSlim(1),
       }).run();
       const positions = await destination.positions();
       if ('expired' in positions) assert.fail(positions.expired);

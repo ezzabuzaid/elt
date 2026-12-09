@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { join } from 'node:path';
 import { test } from 'node:test';
 
+import { SemaphoreSlim } from '@zukhruf/async';
 import { TemporaryFiles } from '@zukhruf/fs';
 import { TcpEndpoint } from '@zukhruf/net';
 import { HttpServer } from '@zukhruf/net/http';
@@ -77,6 +78,7 @@ test('each page publishes the records it gave once read, and a page whose finger
         ),
       }),
     ],
+    admission: new SemaphoreSlim(1),
   });
   const heard: PageExtracted[] = [];
   const crawls: unknown[] = [];

@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import type { DatabaseSync } from 'node:sqlite';
 import { test } from 'node:test';
 
+import { SemaphoreSlim } from '@zukhruf/async';
 import { TemporaryFiles } from '@zukhruf/fs';
 import { open } from '@zukhruf/sqlite-open';
 
@@ -150,6 +151,7 @@ function file(
         }),
       ],
       history: new SQLiteSyncHistory(),
+      admission: new SemaphoreSlim(1),
     });
   const pass = (steps: readonly Step[]) => pipeline(steps).run();
   return { destination, pipeline, pass };
@@ -292,6 +294,7 @@ test('the retention keeps an open load that has no commit yet, and that load com
       }),
     ],
     history: new SQLiteSyncHistory(),
+    admission: new SemaphoreSlim(1),
   });
   await pass([note('n1', 1, 'first'), checkpoint('notes', 1)]);
   await pass([note('n1', 2, 'second'), checkpoint('notes', 2)]);

@@ -10,7 +10,7 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 
-import { Lock } from '@zukhruf/async';
+import { Lock, SemaphoreSlim } from '@zukhruf/async';
 import {
   ConsumerGroup,
   type Format,
@@ -184,6 +184,7 @@ async function appleImport(source: Source, directory: string) {
         clock: globalThis,
         history,
         connections: [connection],
+        admission: new SemaphoreSlim(1),
       }).run(options),
     read,
     // The documented views the streams publish, beside the catalog and the
@@ -831,6 +832,7 @@ test(
           ),
         }),
       ],
+      admission: new SemaphoreSlim(1),
     }).run();
     using database = open(sqlite.path, { readOnly: true });
     for (const stream of streams) {
@@ -1234,6 +1236,7 @@ test('Reminders rejects malformed records and preserves its target on access or 
           steps: [new Copy(source.reminders, destination.table('reminders'))],
         }),
       ],
+      admission: new SemaphoreSlim(1),
     }).run();
   const loaded = () => {
     using database = open(destination.path, { readOnly: true });
@@ -1334,6 +1337,7 @@ test(
           steps: [copy],
         }),
       ],
+      admission: new SemaphoreSlim(1),
     });
 
     assert.deepEqual(await pipeline.run(), [{ copy, count: 2, deleted: 0 }]);
@@ -1476,6 +1480,7 @@ test(
             steps: [copy],
           }),
         ],
+        admission: new SemaphoreSlim(1),
       }).watch({ signal });
     const helperRunning = () =>
       execFile('pgrep', [
@@ -1562,6 +1567,7 @@ test(
           steps: [new Copy(source.lists, destination.table('lists'))],
         }),
       ],
+      admission: new SemaphoreSlim(1),
     }).watch({ signal: t.signal });
     try {
       await watching.next();
@@ -1616,6 +1622,7 @@ test(
           ),
         }),
       ],
+      admission: new SemaphoreSlim(1),
     }).run();
 
     assert.equal(outcomes.length, streams.length);
@@ -1659,6 +1666,7 @@ test(
           ),
         }),
       ],
+      admission: new SemaphoreSlim(1),
     }).watch({ signal: t.signal });
     try {
       await watching.next();

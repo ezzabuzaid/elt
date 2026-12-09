@@ -23,6 +23,7 @@ import { once } from 'node:events';
 import { createServer } from 'node:http';
 import { join } from 'node:path';
 
+import { SemaphoreSlim } from '@zukhruf/async';
 import { TemporaryFiles } from '@zukhruf/fs';
 
 import { Connection, Copy, Pipeline } from '@eltjs/elt';
@@ -112,6 +113,7 @@ const pipeline = new Pipeline({
     }),
   ],
   clock: globalThis,
+  admission: new SemaphoreSlim(1),
 });
 
 const started = performance.now();

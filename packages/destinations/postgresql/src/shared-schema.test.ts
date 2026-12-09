@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { EventEmitter, once } from 'node:events';
 import { test } from 'node:test';
 
+import { SemaphoreSlim } from '@zukhruf/async';
 import { Postgres } from '@zukhruf/testing/postgres';
 import postgres from 'postgres';
 
@@ -112,6 +113,7 @@ test('connections whose first loads into the shared _warehouse and marts run at 
         steps: [new Copy(source.stream, destination.table(name))],
       });
     }),
+    admission: new SemaphoreSlim(names.length),
   }).run();
 
   const loaded = await Promise.all(
@@ -153,6 +155,7 @@ test('incremental connections that keep their checkpoints in the shared _warehou
         ],
       });
     }),
+    admission: new SemaphoreSlim(names.length),
   }).run();
 
   const checkpoints = await sql.unsafe(

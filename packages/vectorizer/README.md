@@ -7,7 +7,7 @@ The words in these documents have one meaning each. See the glossary in [CONTEXT
 ## Use it
 
 ```sh
-npm install @eltjs/vectorizer @eltjs/elt @eltjs/elt-sqlite @zukhruf/retrieval
+npm install @eltjs/vectorizer @eltjs/elt @eltjs/elt-sqlite @zukhruf/async @zukhruf/retrieval
 ```
 
 Each subpath writes through its engine's elt destination: `/sqlite` through `@eltjs/elt-sqlite`, `/postgresql` through `@eltjs/elt-postgresql` and `postgres`, `/sqlserver` through `@eltjs/elt-sqlserver`. These are optional peer dependencies, so a host installs only the one that it uses.
@@ -26,6 +26,7 @@ import type {
   EmbeddingModelV4CallOptions,
   EmbeddingModelV4Result,
 } from '@ai-sdk/provider';
+import { SemaphoreSlim } from '@zukhruf/async';
 import { TemporaryFiles } from '@zukhruf/fs';
 import { ContextWindow, FusionRetriever } from '@zukhruf/retrieval';
 import {
@@ -161,6 +162,7 @@ await new Pipeline({
     }),
   ],
   derived: [vectorizer],
+  admission: new SemaphoreSlim(1),
 }).run();
 
 using database = open(destination.path, { readOnly: true });
@@ -239,6 +241,7 @@ import type {
   EmbeddingModelV4CallOptions,
   EmbeddingModelV4Result,
 } from '@ai-sdk/provider';
+import { SemaphoreSlim } from '@zukhruf/async';
 import { TemporaryFiles } from '@zukhruf/fs';
 import {
   AndMatch,
@@ -408,6 +411,7 @@ await new Pipeline({
     }),
   ],
   derived: [vectorizer],
+  admission: new SemaphoreSlim(1),
 }).run();
 
 using database = open(destination.path, { readOnly: true });
@@ -442,7 +446,7 @@ monday.txt:0 "Call the cooperative about the cold store." 0 42
 `@eltjs/vectorizer/postgresql` writes the same contract into the database of a `PostgresDestination` of [elt-postgresql](../destinations/postgresql/README.md), and the Postgres retrievers of `@zukhruf/retrieval` read it. The server needs pgvector, for example the image `pgvector/pgvector:pg18`. The destination creates the extension `vector` when the database has none.
 
 ```sh
-npm install @eltjs/vectorizer @eltjs/elt @eltjs/elt-postgresql @zukhruf/retrieval postgres
+npm install @eltjs/vectorizer @eltjs/elt @eltjs/elt-postgresql @zukhruf/async @zukhruf/retrieval postgres
 ```
 
 The program applies the [warehouse declaration](../destinations/postgresql/README.md#apply-the-warehouse), as each host does before the first pass, loads the tasks of "Search the rows of a table" into Postgres, and searches them as that program does. `DATABASE_URL` names the database. It gives the passages and scores of the SQLite program. postgres.js reads a `bigint` as text, so the counts of `docs_status` are text.
@@ -453,6 +457,7 @@ import type {
   EmbeddingModelV4CallOptions,
   EmbeddingModelV4Result,
 } from '@ai-sdk/provider';
+import { SemaphoreSlim } from '@zukhruf/async';
 import { ContextWindow, FusionRetriever } from '@zukhruf/retrieval';
 import {
   AllWords,
@@ -589,6 +594,7 @@ await new Pipeline({
     }),
   ],
   derived: [vectorizer],
+  admission: new SemaphoreSlim(1),
 }).run();
 
 // The retrievers send their SQL through a session that the host writes over
@@ -680,12 +686,13 @@ fix-git:2 software-engineering 0.0159
 `@eltjs/vectorizer/sqlserver` writes the same contract into the database of an `SqlServerDestination` of [elt-sqlserver](../destinations/sqlserver/README.md), and the SQL Server retrievers of `@zukhruf/retrieval` read it.
 
 ```sh
-npm install @eltjs/vectorizer @eltjs/elt @eltjs/elt-sqlserver @zukhruf/retrieval mssql
+npm install @eltjs/vectorizer @eltjs/elt @eltjs/elt-sqlserver @zukhruf/async @zukhruf/retrieval mssql
 ```
 
 The program below does not define `LetterModel` and `tasks`, so it does not run as written. The recipe [Search the rows of a SQL Server table with Full-Text Search](./docs/recipes/search-the-rows-of-a-sql-server-table-with-full-text-search.md) gives the full program.
 
 ```ts
+import { SemaphoreSlim } from '@zukhruf/async';
 import { FusionRetriever } from '@zukhruf/retrieval';
 import {
   ContainsAll,
@@ -782,6 +789,7 @@ await new Pipeline({
     }),
   ],
   derived: [vectorizer],
+  admission: new SemaphoreSlim(1),
 }).run();
 
 // A reader needs only SELECT on the schema marts.

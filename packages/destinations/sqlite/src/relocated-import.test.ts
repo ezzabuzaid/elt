@@ -3,6 +3,7 @@ import { mkdir, readFile, rename, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { test } from 'node:test';
 
+import { SemaphoreSlim } from '@zukhruf/async';
 import { TemporaryFiles } from '@zukhruf/fs';
 import { ClosedWorld } from '@zukhruf/snapshot-differential';
 import { open } from '@zukhruf/sqlite-open';
@@ -147,6 +148,7 @@ async function importIn(folder: string, source: Notes, storesFiles: boolean) {
         ],
       }),
     ],
+    admission: new SemaphoreSlim(1),
   });
 }
 

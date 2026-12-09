@@ -19,6 +19,7 @@ import {
   type MetricData,
   PeriodicExportingMetricReader,
 } from '@opentelemetry/sdk-metrics';
+import { SemaphoreSlim } from '@zukhruf/async';
 import { TemporaryFiles } from '@zukhruf/fs';
 import { TcpEndpoint } from '@zukhruf/net';
 import { HttpServer } from '@zukhruf/net/http';
@@ -199,6 +200,7 @@ test("the frontier's waiting and held URLs are gauged while a crawl runs, and no
         data.path,
       ),
     ],
+    admission: new SemaphoreSlim(1),
   });
 
   await assert.rejects(pipeline.run(), /answered 429/);

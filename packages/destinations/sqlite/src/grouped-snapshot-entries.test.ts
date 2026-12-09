@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { join } from 'node:path';
 
+import { SemaphoreSlim } from '@zukhruf/async';
 import { TemporaryFiles } from '@zukhruf/fs';
 import { test } from '@zukhruf/parameterized-test';
 import { ClosedWorld } from '@zukhruf/snapshot-differential';
@@ -181,6 +182,7 @@ function siteFile(directory: string) {
             ),
           }),
         ],
+        admission: new SemaphoreSlim(1),
       }).run()
     ).map(({ count, deleted }) => ({ count, deleted }));
   const loaded = () =>

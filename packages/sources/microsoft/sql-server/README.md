@@ -5,6 +5,7 @@ An ELT source for one SQL Server database. Each user table that the login can re
 The words in this README have one meaning each. See the glossary in [CONTEXT.md](./CONTEXT.md).
 
 ```ts
+import { SemaphoreSlim } from '@zukhruf/async';
 import postgres from 'postgres';
 
 import { Connection, Pipeline } from '@eltjs/elt';
@@ -43,6 +44,7 @@ await new Pipeline({
       ),
     }),
   ],
+  admission: new SemaphoreSlim(1),
 }).run();
 ```
 

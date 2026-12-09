@@ -9,6 +9,7 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import { pathToFileURL } from 'node:url';
 
 import { createClock } from '@sinonjs/fake-timers';
+import { SemaphoreSlim } from '@zukhruf/async';
 import { TemporaryFiles } from '@zukhruf/fs';
 import { RollbackJournal, open } from '@zukhruf/sqlite-open';
 import { waitFor } from '@zukhruf/testing/async';
@@ -408,6 +409,7 @@ async function pipeline(source: AppleAccountsSource, directory: string) {
         ),
       }),
     ],
+    admission: new SemaphoreSlim(1),
   });
 }
 
@@ -907,6 +909,7 @@ test('watching the Accounts store reports each commit to it', async (t) => {
         ),
       }),
     ],
+    admission: new SemaphoreSlim(1),
   }).watch({
     signal: AbortSignal.any([abort.signal, t.signal]),
   });
@@ -1026,6 +1029,7 @@ test('an Accounts watch keeps every stream current while the Accounts store hold
         ),
       }),
     ],
+    admission: new SemaphoreSlim(1),
   }).watch({
     // A check that never comes ends the watch, so the assertion fails.
     signal: AbortSignal.any([controller.signal, t.signal]),
@@ -1106,6 +1110,7 @@ test('an Accounts pass over a large store holds one authorization at a time, so 
   // 70 MB cap sits well clear of both sides. The process loads the built
   // source from this package's folder, where its dependencies resolve.
   const pass = `
+    const { SemaphoreSlim } = await import('@zukhruf/async');
     const { Connection, Copy, Pipeline } = await import('@eltjs/elt');
     const { SQLiteDestination, SQLiteSyncHistory, warehouse, openDestination } = await import('@eltjs/elt-sqlite');
     const { AppleAccountsSource } = await import(process.env.SOURCE);
@@ -1114,7 +1119,7 @@ test('an Accounts pass over a large store holds one authorization at a time, so 
     { using database = openDestination(destination.path); warehouse.apply(database, { rows: 'keep' }); }
     const { streams } = await source.discover();
     const history = new SQLiteSyncHistory();
-    await new Pipeline({ clock: globalThis,
+    await new Pipeline({ admission: new SemaphoreSlim(1), clock: globalThis,
       history,
       connections: [
         new Connection({

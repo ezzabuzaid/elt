@@ -18,6 +18,7 @@
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 
+import { SemaphoreSlim } from '@zukhruf/async';
 import { TemporaryFiles } from '@zukhruf/fs';
 import { open } from '@zukhruf/sqlite-open';
 
@@ -117,6 +118,7 @@ const pass = (rows: readonly SourceMessage[]) =>
         ],
       }),
     ],
+    admission: new SemaphoreSlim(1),
   }).run();
 const price = (sku: string, cents: number, version: number) => ({
   stream: 'prices',

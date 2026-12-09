@@ -6,6 +6,7 @@ import { join } from 'node:path';
 import { setImmediate, setTimeout } from 'node:timers/promises';
 
 import { type TimerId, createClock } from '@sinonjs/fake-timers';
+import { SemaphoreSlim } from '@zukhruf/async';
 import { TemporaryFiles } from '@zukhruf/fs';
 import { TcpEndpoint } from '@zukhruf/net';
 import { HttpServer } from '@zukhruf/net/http';
@@ -460,6 +461,7 @@ async function pipeline(
         ),
       }),
     ],
+    admission: new SemaphoreSlim(1),
   });
 }
 
@@ -1450,6 +1452,7 @@ test('a failed full refresh tries later articles and preserves the last complete
         ),
       }),
     ],
+    admission: new SemaphoreSlim(1),
   });
   await refresh.run();
   const before = database.connection
@@ -1729,6 +1732,7 @@ test(
           ),
         }),
       ],
+      admission: new SemaphoreSlim(1),
     }).watch({ signal: controller.signal });
     try {
       assert.equal((await watch.next()).done, false);
@@ -1843,6 +1847,7 @@ test(
           ],
         }),
       ],
+      admission: new SemaphoreSlim(1),
     }).watch({ signal: controller.signal });
     try {
       assert.equal((await watch.next()).done, false);

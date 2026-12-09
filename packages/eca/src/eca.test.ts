@@ -5,6 +5,7 @@ import type { DatabaseSync } from 'node:sqlite';
 import { test } from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
 
+import { SemaphoreSlim } from '@zukhruf/async';
 import { TemporaryFiles } from '@zukhruf/fs';
 
 import {
@@ -152,6 +153,7 @@ function warehouse(directory: string, retention?: Temporal.Duration) {
           steps: [copy],
         }),
       ],
+      admission: new SemaphoreSlim(1),
     }).run();
   const port: Warehouse<DatabaseSync> = {
     stable: async (after) => destination.positions(after),

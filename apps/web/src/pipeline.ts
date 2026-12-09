@@ -1,5 +1,7 @@
 import { join } from 'node:path';
 
+import { SemaphoreSlim } from '@zukhruf/async';
+
 import { Connection, Copy, Pipeline } from '@eltjs/elt';
 import {
   SQLiteDestination,
@@ -36,6 +38,8 @@ const destination = new SQLiteDestination({ path: articlesPath });
 // Passes run only inside the 'sync' flight, so no other process runs one: a
 // pass left running belongs to a server that stopped, and is recorded as failed.
 const history = new SQLiteSyncHistory({ soleWriter: true });
+// One pass at a time, as the flight above runs one Sync at a time.
+const admission = new SemaphoreSlim(1);
 // Built on each Sync or Clear from the settings as they are then, because a
 // WebStream takes its include patterns when it is made.
 export default async function pipeline() {
@@ -84,5 +88,6 @@ export default async function pipeline() {
         ),
       }),
     ],
+    admission,
   });
 }

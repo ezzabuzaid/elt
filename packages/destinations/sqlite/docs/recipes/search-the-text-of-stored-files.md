@@ -19,6 +19,7 @@ The source of this program reads a folder with three files: a text invoice, an H
 import { mkdir, readdir, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 
+import { SemaphoreSlim } from '@zukhruf/async';
 import { TemporaryFiles } from '@zukhruf/fs';
 import { open } from '@zukhruf/sqlite-open';
 
@@ -152,6 +153,7 @@ const pipeline = new Pipeline({
     }),
   ],
   clock: globalThis,
+  admission: new SemaphoreSlim(1),
 });
 
 await pipeline.run();

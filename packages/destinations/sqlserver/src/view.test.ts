@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
+import { SemaphoreSlim } from '@zukhruf/async';
 import { SqlServer } from '@zukhruf/testing/sqlserver';
 
 import {
@@ -153,6 +154,7 @@ function recordsPipeline(
       }),
     ],
     derived: derive(destination),
+    admission: new SemaphoreSlim(1),
   });
   return { pipeline, destination };
 }
@@ -524,6 +526,7 @@ function judgedPipeline(
         ...judged,
       }),
     ],
+    admission: new SemaphoreSlim(2),
   });
 }
 

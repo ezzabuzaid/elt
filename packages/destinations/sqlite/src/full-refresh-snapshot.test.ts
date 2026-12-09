@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { join } from 'node:path';
 import { test } from 'node:test';
 
+import { SemaphoreSlim } from '@zukhruf/async';
 import { TemporaryFiles } from '@zukhruf/fs';
 import { ClosedWorld } from '@zukhruf/snapshot-differential';
 import { open } from '@zukhruf/sqlite-open';
@@ -147,6 +148,7 @@ test('a full refresh checks a snapshot stream’s declaration as an incremental 
         ],
       }),
     ],
+    admission: new SemaphoreSlim(1),
   });
 
   const error = await pipeline.run().then(
@@ -255,6 +257,7 @@ test('a full refresh of a snapshot stream loads every record of each scan as sca
         steps: [copy],
       }),
     ],
+    admission: new SemaphoreSlim(1),
   });
   const loaded = () => {
     using database = open(destination.path, { readOnly: true });
@@ -354,6 +357,7 @@ test('a full refresh of a grouped snapshot stream reads every group, also one wh
         steps: [copy],
       }),
     ],
+    admission: new SemaphoreSlim(1),
   });
   const loaded = () => {
     using database = open(destination.path, { readOnly: true });

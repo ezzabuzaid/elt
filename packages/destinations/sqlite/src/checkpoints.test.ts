@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { chmodSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 
+import { SemaphoreSlim } from '@zukhruf/async';
 import {
   CheckpointFencedError,
   IncompatibleCheckpointError,
@@ -150,6 +151,7 @@ function notesFile(
           ],
         }),
       ],
+      admission: new SemaphoreSlim(1),
     });
   const loaded = () =>
     storedRows(destination.path, 'SELECT id FROM notes ORDER BY id').map(
@@ -236,6 +238,7 @@ test('two connections whose copies load one table at once both prepare it, and o
           ],
         }),
       ],
+      admission: new SemaphoreSlim(1),
     });
   const loaded = () =>
     storedRows(destination.path, 'SELECT id FROM notes ORDER BY id').map(
@@ -425,6 +428,7 @@ void test.each(
               ],
             }),
           ],
+          admission: new SemaphoreSlim(1),
         }).run();
       const checkpoints = () =>
         storedRows(

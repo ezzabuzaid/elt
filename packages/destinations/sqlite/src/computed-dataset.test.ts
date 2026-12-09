@@ -11,7 +11,7 @@ import {
 import { basename, join } from 'node:path';
 import { setImmediate, setTimeout as sleep } from 'node:timers/promises';
 
-import { Latch, untilAborted } from '@zukhruf/async';
+import { Latch, SemaphoreSlim, untilAborted } from '@zukhruf/async';
 import { TemporaryFiles } from '@zukhruf/fs';
 import { test } from '@zukhruf/parameterized-test';
 import { Command } from '@zukhruf/process';
@@ -193,6 +193,7 @@ async function filesImport(directory: string) {
         }),
       }),
     ],
+    admission: new SemaphoreSlim(1),
   });
   return {
     host,
@@ -311,6 +312,7 @@ test('a computed dataset reads a view declared before it: the text of each file 
         }),
       }),
     ],
+    admission: new SemaphoreSlim(1),
   });
   host.rows = [
     { id: '1', ref: 'a.txt' },
@@ -903,6 +905,7 @@ async function copyingImport(directory: string, parser: TextParser) {
         }),
       }),
     ],
+    admission: new SemaphoreSlim(1),
   });
   return {
     storage,
@@ -1363,6 +1366,7 @@ function modelImport(directory: string, model: Rule<string, RuleColumns>) {
         compute: model,
       }),
     ],
+    admission: new SemaphoreSlim(1),
   });
   return {
     host,

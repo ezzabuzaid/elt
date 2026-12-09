@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { join } from 'node:path';
 
+import { SemaphoreSlim } from '@zukhruf/async';
 import { TemporaryFiles } from '@zukhruf/fs';
 import { test } from '@zukhruf/parameterized-test';
 import { open } from '@zukhruf/sqlite-open';
@@ -132,6 +133,7 @@ test('a table named notes makes the reader view notes over the raw table raw_not
         steps: [new Copy(source.notes, destination.table('notes'))],
       }),
     ],
+    admission: new SemaphoreSlim(1),
   }).run();
 
   using database = open(destination.path, { readOnly: true });
@@ -190,6 +192,7 @@ test('stream_status and extraction_coverage name the reader view of each copy, t
         steps: [new Copy(source.notes, destination.table('notes'))],
       }),
     ],
+    admission: new SemaphoreSlim(1),
   }).run();
 
   using database = open(destination.path, { readOnly: true });
@@ -243,6 +246,7 @@ test('a copy whose stream leaves a field undescribed fails at declaration, namin
         steps: [new Copy(source.notes, destination.table('notes'))],
       }),
     ],
+    admission: new SemaphoreSlim(1),
   });
 
   await assert.rejects(
@@ -311,6 +315,7 @@ test('a view or computed dataset whose relations take the name of a reader view 
         }),
       ],
       derived: [derived],
+      admission: new SemaphoreSlim(1),
     });
   const lengths = (name: string, from: SQLiteTable) =>
     new ComputedDataset({

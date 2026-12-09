@@ -16,6 +16,7 @@
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 
+import { SemaphoreSlim } from '@zukhruf/async';
 import { TemporaryFiles } from '@zukhruf/fs';
 import { open } from '@zukhruf/sqlite-open';
 
@@ -57,6 +58,7 @@ const pipeline = new Pipeline({
   history: new SQLiteSyncHistory(),
   connections,
   clock: globalThis,
+  admission: new SemaphoreSlim(2),
 });
 
 for (const pass of ['first', 'second']) {

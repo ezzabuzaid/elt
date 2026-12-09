@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { test } from 'node:test';
 
+import { SemaphoreSlim } from '@zukhruf/async';
 import { Postgres } from '@zukhruf/testing/postgres';
 import postgres from 'postgres';
 
@@ -118,6 +119,7 @@ const run = (url: string, ...connections: Connection<PostgresTable>[]) =>
     clock: globalThis,
     connections,
     history: new PostgresSyncHistory({ url }),
+    admission: new SemaphoreSlim(connections.length),
   }).run();
 
 // A wait the test ends, and a promise that settles once the read reached it.
@@ -299,6 +301,7 @@ test('int64 and localTimestamp columns keep the int64 and date-time-local format
         ],
       }),
     ],
+    admission: new SemaphoreSlim(1),
   }).run();
 
   assert.deepEqual(
@@ -408,6 +411,7 @@ test('a load whose role may not use the tables of its checkpoints, as after anot
           ],
         }),
       ],
+      admission: new SemaphoreSlim(1),
     });
   // The host applies the warehouse with the role, which then owns the
   // checkpoints, and the role's first load succeeds.

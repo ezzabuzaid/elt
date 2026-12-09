@@ -8,6 +8,7 @@ import { setTimeout } from 'node:timers/promises';
 import { pathToFileURL } from 'node:url';
 import { inspect } from 'node:util';
 
+import { SemaphoreSlim } from '@zukhruf/async';
 import { CheckpointFencedError } from '@zukhruf/checkpoint';
 import { SchemaDriftError } from '@zukhruf/schema-drift';
 import { waitFor } from '@zukhruf/testing/async';
@@ -178,6 +179,7 @@ const pipeline = (login: SqlServerLogin, source: Notes) => {
           ],
         }),
       ],
+      admission: new SemaphoreSlim(1),
     }),
   };
 };
@@ -381,6 +383,7 @@ test(
       clock: globalThis,
       history,
       connections: [first],
+      admission: new SemaphoreSlim(1),
     }).run();
     // A session that writes the load of the first pass holds its row, so each
     // open of the next pass waits on that row after it inserts its own, until
@@ -404,6 +407,7 @@ test(
       clock: globalThis,
       history,
       connections,
+      admission: new SemaphoreSlim(connections.length),
     }).run();
     try {
       await Promise.race([blocked(), running]);
@@ -445,6 +449,7 @@ test(
         clock: globalThis,
         history,
         connections: runs.map(({ connection }) => connection),
+        admission: new SemaphoreSlim(runs.length),
       }).run();
     const [first] = copies;
     assert.ok(first !== undefined);
@@ -514,6 +519,7 @@ test(
         clock: globalThis,
         history,
         connections: [copy.connection],
+        admission: new SemaphoreSlim(1),
       }).run();
     // After two passes, the first commit of a third expires each commit of the
     // first pass, so its retention deletes the load of the first pass.
@@ -643,7 +649,12 @@ test(
     );
     assert.ok(retainer !== undefined && opener !== undefined);
     const run = (copy: typeof retainer) =>
-      new Pipeline({ clock, history, connections: [copy.connection] }).run();
+      new Pipeline({
+        clock,
+        history,
+        connections: [copy.connection],
+        admission: new SemaphoreSlim(1),
+      }).run();
     await run(retainer);
     const [first] = await positionsOf(warehouse);
     retainer.source.upstream.push({ n: 2, text: 'the second note of notes_0' });
@@ -804,6 +815,7 @@ test(
             ],
           }),
         ],
+        admission: new SemaphoreSlim(1),
       }).run(),
       PipelineError,
     );
@@ -891,6 +903,7 @@ test(
             ],
           }),
         ],
+        admission: new SemaphoreSlim(1),
       });
     const loaded = async () =>
       (
@@ -1173,6 +1186,7 @@ test(
           ],
         }),
       ],
+      admission: new SemaphoreSlim(1),
     }).run();
 
     assert.deepEqual(
@@ -1323,6 +1337,7 @@ test(
           ],
         }),
       ],
+      admission: new SemaphoreSlim(1),
     });
 
     await run.run();

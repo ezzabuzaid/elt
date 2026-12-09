@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
+import { SemaphoreSlim } from '@zukhruf/async';
 import { SchemaDriftError } from '@zukhruf/schema-drift';
 import { Postgres } from '@zukhruf/testing/postgres';
 import postgres from 'postgres';
@@ -52,6 +53,7 @@ test('a pass into a database where the host applied no warehouse declaration fai
         steps: [new Copy(source.streams.notes, destination.table('notes'))],
       }),
     ],
+    admission: new SemaphoreSlim(1),
   });
 
   const refused = await pipeline.run().then(

@@ -5,6 +5,8 @@ An ELT source for the Contacts app. It reads the Core Data stores of Contacts in
 ```ts
 import { homedir } from 'node:os';
 
+import { SemaphoreSlim } from '@zukhruf/async';
+
 import { Connection, Copy, Pipeline } from '@eltjs/elt';
 import {
   SQLiteDestination,
@@ -48,6 +50,7 @@ await new Pipeline({
       ),
     }),
   ],
+  admission: new SemaphoreSlim(1),
 }).run();
 ```
 

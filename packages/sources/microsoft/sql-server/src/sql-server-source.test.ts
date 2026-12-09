@@ -6,6 +6,7 @@ import type { TestContext } from 'node:test';
 import { setTimeout as sleep } from 'node:timers/promises';
 
 import { createClock } from '@sinonjs/fake-timers';
+import { SemaphoreSlim } from '@zukhruf/async';
 import { Proxy, StallAfter, Vanish } from '@zukhruf/chaos';
 import { type Handler, Server, type Serving, TcpEndpoint } from '@zukhruf/net';
 import { test } from '@zukhruf/parameterized-test';
@@ -131,6 +132,7 @@ function syncer(
           ),
         }),
       ],
+      admission: new SemaphoreSlim(1),
     });
     return { source, results: await pipeline.run() };
   };
@@ -157,6 +159,7 @@ function watchSqlServer(
         ),
       }),
     ],
+    admission: new SemaphoreSlim(1),
   }).watch({ signal });
 }
 
@@ -901,6 +904,7 @@ test('a login the server refuses after discovery fails the copy as config, for t
           ),
         }),
       ],
+      admission: new SemaphoreSlim(1),
     }).run(),
   );
 
@@ -1000,6 +1004,7 @@ test('a tracked table the login cannot track falls back to its rowversion or to 
           ),
         }),
       ],
+      admission: new SemaphoreSlim(1),
     }).run(),
   );
   assert.deepEqual(
@@ -1473,6 +1478,7 @@ test('two databases that each hold a table of one name load side by side in one 
       await connection('billing', billing),
       await connection('impact', impact),
     ],
+    admission: new SemaphoreSlim(2),
   }).run();
 
   assert.deepEqual(
@@ -2362,6 +2368,7 @@ async function largeTableRead(
         ),
       }),
     ],
+    admission: new SemaphoreSlim(1),
   });
 }
 

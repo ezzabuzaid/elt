@@ -5,6 +5,7 @@ import assert from 'node:assert/strict';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 
+import { SemaphoreSlim } from '@zukhruf/async';
 import { TemporaryFiles } from '@zukhruf/fs';
 import { test } from '@zukhruf/parameterized-test';
 import {
@@ -175,6 +176,7 @@ function tasksPipeline({
       }),
     ],
     derived: [vectorizer, ...after(destination)],
+    admission: new SemaphoreSlim(1),
   });
   return { path, pipeline, vectorizer, destination, target };
 }
@@ -739,6 +741,7 @@ test('a key of two columns gives the JSON array of their values as the source, a
       }),
     ],
     derived: [vectorizer],
+    admission: new SemaphoreSlim(1),
   }).run();
 
   assert.deepEqual(
@@ -814,6 +817,7 @@ test('a key of one integer column gives its plain value as the source, and joins
         metadata: ['owner'],
       }),
     ],
+    admission: new SemaphoreSlim(1),
   }).run();
 
   assert.deepEqual(
@@ -1322,6 +1326,7 @@ test('two rows that share one stored file give two sources with the text of the 
         },
       }),
     ],
+    admission: new SemaphoreSlim(1),
   }).run();
 
   assert.deepEqual(
@@ -1387,6 +1392,7 @@ function notesPipeline({
         },
       }),
     ],
+    admission: new SemaphoreSlim(1),
   });
 }
 

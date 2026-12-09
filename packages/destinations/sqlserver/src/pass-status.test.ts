@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
+import { SemaphoreSlim } from '@zukhruf/async';
 import { SqlServer } from '@zukhruf/testing/sqlserver';
 
 import {
@@ -154,6 +155,7 @@ const run = (
     clock: globalThis,
     connections,
     history: new SqlServerSyncHistory({ login }),
+    admission: new SemaphoreSlim(connections.length),
   }).run();
 
 // A wait the test ends, and a promise that settles once the read reached it.
@@ -331,6 +333,7 @@ test(
             notes: [record('notes', 'n1')],
           }),
         ],
+        admission: new SemaphoreSlim(1),
       }).run(),
       PipelineError,
     );

@@ -4,6 +4,7 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 
+import { SemaphoreSlim } from '@zukhruf/async';
 import { test } from '@zukhruf/parameterized-test';
 import { FusionRetriever, type Metadata } from '@zukhruf/retrieval';
 import {
@@ -220,6 +221,7 @@ function tasksPipeline({
       }),
     ],
     derived: [vectorizer],
+    admission: new SemaphoreSlim(1),
   });
   return { pipeline, vectorizer, destination };
 }
@@ -1008,6 +1010,7 @@ test(
           sql: 'SELECT p.[name], p.[text] FROM marts.docs_chunks_parts AS p',
         }),
       ],
+      admission: new SemaphoreSlim(1),
     }).run();
     assert.deepEqual(
       await database.rows(

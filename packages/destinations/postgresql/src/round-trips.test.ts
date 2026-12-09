@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { type Socket, connect } from 'node:net';
 import { test } from 'node:test';
 
+import { SemaphoreSlim } from '@zukhruf/async';
 import { Server, TcpEndpoint } from '@zukhruf/net';
 import { Postgres } from '@zukhruf/testing/postgres';
 
@@ -229,6 +230,7 @@ async function loadThrough(wire: Wire, direct: string, ids: string[]) {
         ],
       }),
     ],
+    admission: new SemaphoreSlim(1),
   }).run();
 }
 
@@ -357,6 +359,7 @@ async function lengthsStatements(ids: readonly string[]): Promise<number> {
         compute: new Lengths(),
       }),
     ],
+    admission: new SemaphoreSlim(1),
   }).run();
   return wire
     .runs()

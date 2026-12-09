@@ -8,6 +8,7 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
 import { createClock } from '@sinonjs/fake-timers';
+import { SemaphoreSlim } from '@zukhruf/async';
 import {
   ConsumerGroup,
   type Format,
@@ -151,6 +152,7 @@ async function appleImport(source: Source, directory: string) {
         clock: globalThis,
         history,
         connections: [connection],
+        admission: new SemaphoreSlim(1),
       }).run(),
     read,
     // The documented views the streams publish, beside the catalog and the
@@ -594,6 +596,7 @@ test(
           ],
         }),
       ],
+      admission: new SemaphoreSlim(1),
     });
 
     await pipeline.run();
@@ -692,6 +695,7 @@ test('Messages scope filters chat and native dates before decoding attachments a
         ),
       }),
     ],
+    admission: new SemaphoreSlim(1),
   }).run();
   assert.deepEqual(
     messagesRows(destination.path, 'SELECT guid FROM messages'),
@@ -776,6 +780,7 @@ test('Messages exports every stream by guid, decodes archived text and streams l
         steps: [...plain, attachments],
       }),
     ],
+    admission: new SemaphoreSlim(1),
   }).run();
 
   assert.deepEqual(
@@ -995,6 +1000,7 @@ test('Messages loads edits and unsends incrementally and deletes removed message
         steps: [copy],
       }),
     ],
+    admission: new SemaphoreSlim(1),
   });
 
   await pipeline.run();
@@ -1253,6 +1259,7 @@ test(
           ],
         }),
       ],
+      admission: new SemaphoreSlim(1),
     });
     // Messages holds its connection, and so its WAL, open the whole time.
     using messages = open(path);
@@ -1438,6 +1445,7 @@ test('a Messages pass over a large chat.db holds one message at a time, so it lo
   // Bodies live outside the JavaScript heap, so the cap measures the rows
   // themselves; the pass itself needs about 20 MB.
   const pass = `
+    const { SemaphoreSlim } = await import('@zukhruf/async');
     const { Connection, Copy, Pipeline } = await import('@eltjs/elt');
     const { SQLiteDestination, SQLiteSyncHistory, warehouse, openDestination } = await import('@eltjs/elt-sqlite');
     const { AppleMessagesSource } = await import(process.env.SOURCE);
@@ -1446,7 +1454,7 @@ test('a Messages pass over a large chat.db holds one message at a time, so it lo
     { using database = openDestination(destination.path); warehouse.apply(database, { rows: 'keep' }); }
     const { streams } = await source.discover();
     const history = new SQLiteSyncHistory();
-    await new Pipeline({ clock: globalThis,
+    await new Pipeline({ admission: new SemaphoreSlim(1), clock: globalThis,
       history,
       connections: [
         new Connection({
@@ -1526,6 +1534,7 @@ test('a Messages watch keeps every stream current while chat.db holds still', as
         ),
       }),
     ],
+    admission: new SemaphoreSlim(1),
   }).watch({
     // A check that never comes ends the watch, so the assertion fails.
     signal: AbortSignal.any([controller.signal, t.signal]),

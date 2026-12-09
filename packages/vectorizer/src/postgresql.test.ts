@@ -6,6 +6,7 @@ import { randomUUID } from 'node:crypto';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 
+import { SemaphoreSlim } from '@zukhruf/async';
 import { TemporaryFiles } from '@zukhruf/fs';
 import { test } from '@zukhruf/parameterized-test';
 import {
@@ -170,6 +171,7 @@ function rowsPipeline<Schema extends StreamSchema>({
       }),
     ],
     derived: [vectorizer],
+    admission: new SemaphoreSlim(1),
   });
   return { pipeline, vectorizer };
 }
@@ -1191,6 +1193,7 @@ test('the status view counts the files whose text the parser failed, and the nex
           },
         }),
       ],
+      admission: new SemaphoreSlim(1),
     }).run();
   };
   const status = () =>

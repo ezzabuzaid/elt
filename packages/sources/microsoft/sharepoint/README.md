@@ -8,6 +8,8 @@ The words in this README have one meaning each. See the glossary in [CONTEXT.md]
 import { mkdir } from 'node:fs/promises';
 import { join } from 'node:path';
 
+import { SemaphoreSlim } from '@zukhruf/async';
+
 import {
   Connection,
   Copy,
@@ -99,6 +101,7 @@ await new Pipeline({
       }),
     }),
   ],
+  admission: new SemaphoreSlim(1),
 }).run();
 ```
 

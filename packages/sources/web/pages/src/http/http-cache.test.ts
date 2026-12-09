@@ -14,6 +14,7 @@ import { Sqlite } from '@zukhruf/testing/sqlite';
 
 // A new Node process for each scan proves the production cache survives restart.
 const scan = `
+import { SemaphoreSlim } from ${JSON.stringify(import.meta.resolve('@zukhruf/async'))};
 import { ArticleExtractor } from ${JSON.stringify(import.meta.resolve('@eltjs/source-web-pages/article-extractor'))};
 import { WebSource } from ${JSON.stringify(import.meta.resolve('@eltjs/source-web-pages/web-source'))};
 import { WebStream } from ${JSON.stringify(import.meta.resolve('@eltjs/source-web-pages/web-stream'))};
@@ -32,7 +33,7 @@ const source = new WebSource({ streams: [{ stream, inputs: [input] }], cachePath
 const destination = new SQLiteDestination({ path });
 { using database = openDestination(destination.path); warehouse.apply(database, { rows: 'keep' }); }
 const history = new SQLiteSyncHistory();
-const result = await new Pipeline({ clock: globalThis, history, connections: [new Connection({
+const result = await new Pipeline({ admission: new SemaphoreSlim(1), clock: globalThis, history, connections: [new Connection({
   name: 'web', source, destination,
   steps: [new Copy((await source.discover()).get('articles'), destination.table('articles'), {
     id, syncMode, destinationSyncMode: syncMode === 'full_refresh' ? 'overwrite' : 'append_dedup',

@@ -19,6 +19,8 @@ import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
+import { SemaphoreSlim } from '@zukhruf/async';
+
 import {
   Catalog,
   Connection,
@@ -137,6 +139,7 @@ async function host(parser: DocumentParser, source: Library) {
         }),
       }),
     ],
+    admission: new SemaphoreSlim(1),
   }).run();
 }
 

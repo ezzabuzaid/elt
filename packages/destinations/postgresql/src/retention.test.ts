@@ -3,6 +3,7 @@ import { writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { test } from 'node:test';
 
+import { SemaphoreSlim } from '@zukhruf/async';
 import { TemporaryFiles } from '@zukhruf/fs';
 import { Postgres } from '@zukhruf/testing/postgres';
 import postgres from 'postgres';
@@ -158,6 +159,7 @@ function warehouse(
           steps: [copy],
         }),
       ],
+      admission: new SemaphoreSlim(1),
     });
   return { destination, pass, clock, elapse };
 }
@@ -321,6 +323,7 @@ test('the retention keeps an open load that has no commit yet, and that load com
         steps: [copy],
       }),
     ],
+    admission: new SemaphoreSlim(1),
   });
   const openDrafts = () => sql`
     SELECT "id" FROM _warehouse."_elt_loads"

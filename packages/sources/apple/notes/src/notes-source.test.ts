@@ -18,6 +18,7 @@ import { promisify } from 'node:util';
 import { gzipSync } from 'node:zlib';
 
 import { createClock } from '@sinonjs/fake-timers';
+import { SemaphoreSlim } from '@zukhruf/async';
 import {
   ConsumerGroup,
   type Format,
@@ -417,6 +418,7 @@ const notesPipeline = async (source: AppleNotesSource, directory: string) => {
           ),
         }),
       ],
+      admission: new SemaphoreSlim(1),
     }),
   };
 };
@@ -948,6 +950,7 @@ test(
           ],
         }),
       ],
+      admission: new SemaphoreSlim(1),
     });
     // Notes holds its connection, and so its WAL, open the whole time.
     using notes = open(path);
@@ -1120,6 +1123,7 @@ test('a Notes watch launches a closed Notes hidden and behind the app in front, 
         ),
       }),
     ],
+    admission: new SemaphoreSlim(1),
   }).watch({
     // A check that never comes ends the watch, so the assertion fails.
     signal: AbortSignal.any([controller.signal, t.signal]),
@@ -1276,6 +1280,7 @@ test('a Notes pass over a large store holds one note at a time, so it loads in a
   // reads and validates a note at a time fits in 32. The process loads the
   // built source from this package's folder, where its dependencies resolve.
   const pass = `
+    const { SemaphoreSlim } = await import('@zukhruf/async');
     const { Connection, Copy, Pipeline } = await import('@eltjs/elt');
     const { SQLiteDestination, SQLiteSyncHistory, warehouse, openDestination } = await import('@eltjs/elt-sqlite');
     const { AppleNotesSource } = await import(process.env.SOURCE);
@@ -1284,7 +1289,7 @@ test('a Notes pass over a large store holds one note at a time, so it loads in a
     { using database = openDestination(destination.path); warehouse.apply(database, { rows: 'keep' }); }
     const { streams } = await source.discover();
     const history = new SQLiteSyncHistory();
-    await new Pipeline({ clock: globalThis,
+    await new Pipeline({ admission: new SemaphoreSlim(1), clock: globalThis,
       history,
       connections: [
         new Connection({

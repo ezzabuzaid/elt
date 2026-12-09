@@ -4,6 +4,7 @@ import { join } from 'node:path';
 import { test } from 'node:test';
 
 import { createClock } from '@sinonjs/fake-timers';
+import { SemaphoreSlim } from '@zukhruf/async';
 import { TemporaryFiles } from '@zukhruf/fs';
 import { Command } from '@zukhruf/process';
 import { open } from '@zukhruf/sqlite-open';
@@ -113,6 +114,7 @@ function recordsPipeline(path: string, source: Records, sql: string) {
         sql,
       }),
     ],
+    admission: new SemaphoreSlim(1),
   });
 }
 
@@ -237,6 +239,7 @@ test(
       clock: globalThis,
       connections: [connection],
       history: new ElsewhereHistory(),
+      admission: new SemaphoreSlim(1),
     }).run();
     const afterLoad = read('SELECT count(*) AS n FROM records');
     installSQLiteCatalog({ path });
@@ -245,6 +248,7 @@ test(
       clock: globalThis,
       connections: [connection],
       history: new SQLiteSyncHistory(),
+      admission: new SemaphoreSlim(1),
     }).run();
     const afterHistory = read('SELECT status FROM sync_status');
     await recordsPipeline(
@@ -383,6 +387,7 @@ test('a run refreshes the views beside two views that SQLite refuses, and then r
       view('also_broken', 'SELECT count(*) AS n FROM extras'),
       view('after_count', 'SELECT count(*) AS n FROM records'),
     ],
+    admission: new SemaphoreSlim(1),
   });
 
   const error = await pipeline.run().then(
@@ -480,6 +485,7 @@ test('a view that reads a view still waiting for its copy waits too, and both ap
         sql: 'SELECT n > 1 AS many FROM record_count',
       }),
     ],
+    admission: new SemaphoreSlim(1),
   });
   source.failing = true;
 
@@ -552,6 +558,7 @@ function judgedPipeline(
         ...judged,
       }),
     ],
+    admission: new SemaphoreSlim(2),
   });
 }
 
@@ -654,6 +661,7 @@ test('a view that reads a view declared after it is published by the refresh aft
         sql: 'SELECT count(*) AS n FROM raw_records',
       }),
     ],
+    admission: new SemaphoreSlim(1),
   });
 
   // The refresh that the commit of the copy asks for fails record_load,
@@ -716,6 +724,7 @@ test('under a watch, a view that reads a view still waiting for its copy waits t
         sql: 'SELECT n > 1 AS many FROM record_count',
       }),
     ],
+    admission: new SemaphoreSlim(1),
   });
   source.failing = true;
   const controller = new AbortController();

@@ -7,7 +7,7 @@ import { basename, join } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 
 import { createClock } from '@sinonjs/fake-timers';
-import { Latch } from '@zukhruf/async';
+import { Latch, SemaphoreSlim } from '@zukhruf/async';
 import {
   ConsumerGroup,
   type Format,
@@ -194,6 +194,7 @@ test('the public ELT API copies source records into SQLite', async () => {
     connections: [
       new Connection({ name: 'test', source, destination, steps: [copy] }),
     ],
+    admission: new SemaphoreSlim(1),
   }).run();
 
   assert.deepEqual(results, [{ copy, count: 1, deleted: 0 }]);
@@ -262,6 +263,7 @@ test('the macOS sqlite3 shell reads the catalog of a loaded file: every describe
       }),
     ],
     history,
+    admission: new SemaphoreSlim(1),
   }).run();
 
   // The shell readers use; it refuses virtual tables inside a view.
@@ -409,6 +411,7 @@ test('every name is sanitized as Airbyte does, around the names SQLite takes as 
         }),
       ],
       history,
+      admission: new SemaphoreSlim(1),
     }).run();
   };
   const view = () => storedRows(destination.path, 'SELECT * FROM odd');
@@ -558,6 +561,7 @@ test('array fields load as JSON arrays that SQLite checks and reads element by e
     connections: [
       new Connection({ name: 'test', source, destination, steps: [copy] }),
     ],
+    admission: new SemaphoreSlim(1),
   }).run();
 
   assert.deepEqual(results, [{ copy, count: 2, deleted: 0 }]);
@@ -681,6 +685,7 @@ test('an array element of the wrong type fails its copy for each item type a str
             steps: [new Copy(stream, destination.table(stream.name))],
           }),
         ],
+        admission: new SemaphoreSlim(1),
       }).run(),
       new RegExp(`Field "values" requires an array of ${stream.name} `),
       stream.name,
@@ -764,6 +769,7 @@ test('an array of objects loads as a JSON array of objects, which SQLite reads f
     connections: [
       new Connection({ name: 'test', source, destination, steps: [copy] }),
     ],
+    admission: new SemaphoreSlim(1),
   }).run();
 
   assert.deepEqual(results, [{ copy, count: 2, deleted: 0 }]);
@@ -866,6 +872,7 @@ test('an array item whose field is not a scalar fails its copy', async () => {
           steps: [new Copy(source.pages, destination.table('pages'))],
         }),
       ],
+      admission: new SemaphoreSlim(1),
     }).run(),
     /Field "copies" requires an array of object/,
   );
@@ -1035,6 +1042,7 @@ test('watch loads and checkpoints before yielding, coalesces edits during a load
         steps: [copy, other],
       }),
     ],
+    admission: new SemaphoreSlim(1),
   });
   const controller = new AbortController();
   const watching = pipeline.watch({ signal: controller.signal });
@@ -1201,6 +1209,7 @@ test('watch loads and checkpoints before yielding, coalesces edits during a load
         steps: [copy, copy],
       }),
     ],
+    admission: new SemaphoreSlim(1),
   });
   await assert.rejects(
     invalid.watch({ signal: new AbortController().signal }).next(),
@@ -1285,6 +1294,7 @@ test('a cursor inside the primary key is rejected unless the policy replaces', a
           ],
         }),
       ],
+      admission: new SemaphoreSlim(1),
     }).run();
 
   await assert.rejects(
@@ -1404,6 +1414,7 @@ test('replace loads a restated fact that cursor_newer discards', async () => {
               steps: [copy],
             }),
           ],
+          admission: new SemaphoreSlim(1),
         }).run(),
       );
     return results;
@@ -1504,6 +1515,7 @@ test('deletions remove keyed rows from a deduplicating SQLite table', async () =
         ],
       }),
     ],
+    admission: new SemaphoreSlim(1),
   });
   const names = () => {
     using database = open(sqlite.path, { readOnly: true });
@@ -1627,6 +1639,7 @@ test('deletion streams require keyed deduplicating copies and well-formed keys',
           steps: [to],
         }),
       ],
+      admission: new SemaphoreSlim(1),
     }).run();
   for (const [key, message] of [
     [{}, /exactly its primary key/],
@@ -1664,6 +1677,7 @@ test('deletion streams require keyed deduplicating copies and well-formed keys',
           steps: [new Copy(plain, sqlite.table('plain'))],
         }),
       ],
+      admission: new SemaphoreSlim(1),
     }).run(),
     /Stream items does not emit deletions/,
   );
@@ -1739,6 +1753,7 @@ test('snapshot diffs load only changes, delete vanished keys and survive replay'
         steps: [copy],
       }),
     ],
+    admission: new SemaphoreSlim(1),
   });
   const table = () =>
     storedRows(
@@ -1895,6 +1910,7 @@ test('a snapshot stream that emits no deletions keeps the rows of keys its upstr
         steps: [copy],
       }),
     ],
+    admission: new SemaphoreSlim(1),
   });
   const names = () => {
     using database = open(destination.path, { readOnly: true });
@@ -2005,6 +2021,7 @@ test('a grouped snapshot stream that emits no deletions keeps the rows of a grou
         steps: [copy],
       }),
     ],
+    admission: new SemaphoreSlim(1),
   });
   const names = () => {
     using database = open(destination.path, { readOnly: true });
@@ -2116,6 +2133,7 @@ test('grouped snapshot diffs keep unchanged groups without reading them, and sti
         steps: [copy],
       }),
     ],
+    admission: new SemaphoreSlim(1),
   });
   const names = () => {
     using database = open(destination.path, { readOnly: true });
@@ -2312,6 +2330,7 @@ test('a snapshot pass over an unchanged scan that the host stops partway ends lo
         steps: [copy],
       }),
     ],
+    admission: new SemaphoreSlim(1),
   });
   const lastStatus = () => {
     using database = open(destination.path, { readOnly: true });
@@ -2431,6 +2450,7 @@ test('a grouped pass whose groups are all unchanged, stopped by the host partway
         steps: [copy],
       }),
     ],
+    admission: new SemaphoreSlim(1),
   });
   assert.deepEqual(await pipeline.run(), [{ copy, count: 20_000, deleted: 0 }]);
 
@@ -2556,6 +2576,7 @@ test('an expiring stream keeps the rows its upstream expired and deletes only wh
         steps: copies,
       }),
     ],
+    admission: new SemaphoreSlim(1),
   });
   const loaded = (table: string) => {
     using database = open(destination.path, { readOnly: true });
@@ -2801,6 +2822,7 @@ test('a read that covers part of a stream deletes the vanished rows it covers, k
         ),
       }),
     ],
+    admission: new SemaphoreSlim(1),
   });
   const loaded = (table: string) => {
     using database = open(destination.path, { readOnly: true });
@@ -2953,6 +2975,7 @@ test('a diff whose next read repeats only a lookback window deletes none of the 
         ],
       }),
     ],
+    admission: new SemaphoreSlim(1),
   });
   const loaded = () => {
     using database = open(destination.path, { readOnly: true });
@@ -3056,6 +3079,7 @@ test('a target has one writer, even when another loads only its own partitions',
             ],
           }),
         ],
+        admission: new SemaphoreSlim(1),
       }).run();
     const other = new Records('b', 'b');
     const late = new Records('late', 'c');
@@ -3078,6 +3102,7 @@ test('a target has one writer, even when another loads only its own partitions',
             steps: [new Copy(late.records, target())],
           }),
         ],
+        admission: new SemaphoreSlim(1),
       }).run(),
       /\{"source":"late","stream":"records"\} cannot write it/,
     );
@@ -3166,6 +3191,7 @@ test('a writer may change its own mode, and dropping a target releases it', asyn
           steps: [new Copy(source.records, destination.table('Records'))],
         }),
       ],
+      admission: new SemaphoreSlim(1),
     }).run();
 
   await overwrite(first);
@@ -3186,6 +3212,7 @@ test('a writer may change its own mode, and dropping a target releases it', asyn
         ],
       }),
     ],
+    admission: new SemaphoreSlim(1),
   }).run();
   await assert.rejects(
     overwrite(second),
@@ -3260,6 +3287,7 @@ test('an explicit column naming a field the stream does not declare fails before
           ],
         }),
       ],
+      admission: new SemaphoreSlim(1),
     }).run(),
     /Stream items does not describe field Missing Field/,
   );
@@ -3328,6 +3356,7 @@ test('explicit int64 and local timestamp columns keep what the stream spells, wi
         ],
       }),
     ],
+    admission: new SemaphoreSlim(1),
   }).run();
 
   using database = open(destination.path, { readBigInts: true });
@@ -3485,6 +3514,7 @@ test('a partitioned stream resumes each partition from its own state', async () 
         steps: [copy],
       }),
     ],
+    admission: new SemaphoreSlim(1),
   });
   const rows = () => {
     using database = open(destination.path, { readOnly: true });
@@ -3561,6 +3591,7 @@ test('a failing partition loads nothing and keeps its checkpoint, while the othe
         steps: [copy],
       }),
     ],
+    admission: new SemaphoreSlim(1),
   });
   const rows = () => {
     using database = open(destination.path, { readOnly: true });
@@ -3655,6 +3686,7 @@ test('clear drops a target with its checkpoint, and a target dropped by hand rel
         steps: [copy('pages')],
       }),
     ],
+    admission: new SemaphoreSlim(1),
   });
   const saved = () => {
     using state = open(destination.path, { readOnly: true });
@@ -3685,6 +3717,7 @@ test('clear drops a target with its checkpoint, and a target dropped by hand rel
         steps: [copy('other')],
       }),
     ],
+    admission: new SemaphoreSlim(1),
   });
   await assert.rejects(other.clear(), TargetOwnedError);
   assert.equal(saved(), 1);
@@ -3721,6 +3754,7 @@ test('a full refresh whose partition fails keeps the previous table', async () =
         steps: [new Copy(source.pages, destination.table('pages'))],
       }),
     ],
+    admission: new SemaphoreSlim(1),
   });
   const rows = () => {
     using database = open(destination.path, { readOnly: true });
@@ -3842,6 +3876,7 @@ test('every table of a loaded file that no copy names is reserved: the sync hist
         ],
       }),
     ],
+    admission: new SemaphoreSlim(1),
   });
 
   await pipeline.run();
@@ -4102,6 +4137,7 @@ test('file flush failure or cancellation leaves SQLite rows and checkpoints at t
           ],
         }),
       ],
+      admission: new SemaphoreSlim(1),
     });
   const loaded = () => {
     using database = open(destination.path, { readOnly: true });
@@ -4260,6 +4296,7 @@ test('stored file references follow committed SQLite rows and the rows of their 
         steps: [copy],
       }),
     ],
+    admission: new SemaphoreSlim(1),
   });
   const loaded = () =>
     storedRows(
@@ -4372,6 +4409,7 @@ test('a file whose own name ends in an extension too long to keep is stored unde
         ],
       }),
     ],
+    admission: new SemaphoreSlim(1),
   }).run();
 
   using db = open(destination.path, { readOnly: true });
@@ -4435,6 +4473,7 @@ test('a stored file field that accepts only what a parser accepts stores no othe
         ],
       }),
     ],
+    admission: new SemaphoreSlim(1),
   }).run();
 
   using db = open(destination.path, { readOnly: true });
@@ -4519,6 +4558,7 @@ test('stored files recover cleanup failures at the next run and isolate copies s
         steps: [copy],
       }),
     ],
+    admission: new SemaphoreSlim(1),
   });
   const loaded = (table: string) => {
     using db = open(destination.path, { readOnly: true });
@@ -4573,6 +4613,7 @@ test('stored files recover cleanup failures at the next run and isolate copies s
         steps: [new Copy(stream, target('snapshot'))],
       }),
     ],
+    admission: new SemaphoreSlim(1),
   });
   await writeFile(path, '');
   source.scripts = { docs: [{ ...record('docs', 'a', 1), file: path }] };
@@ -4644,6 +4685,7 @@ test('a stream that fails publishes none of its staged rows while its sibling co
         ],
       }),
     ],
+    admission: new SemaphoreSlim(1),
   });
   const rows = (table: string) => {
     using database = open(destination.path, { readOnly: true });
@@ -4747,6 +4789,7 @@ test('a staged unit merges like its operations applied one at a time, under repl
         ],
       }),
     ],
+    admission: new SemaphoreSlim(1),
   }).run();
 
   using database = open(destination.path, { readOnly: true });
@@ -4841,6 +4884,7 @@ test('a key named last merges like its operations applied one at a time', async 
         ],
       }),
     ],
+    admission: new SemaphoreSlim(1),
   }).run();
 
   using database = open(destination.path, { readOnly: true });
@@ -4936,6 +4980,7 @@ test('a key and cursor that sanitizing renames merge under their renamed columns
         ],
       }),
     ],
+    admission: new SemaphoreSlim(1),
   }).run();
 
   using database = open(destination.path, { readOnly: true });
@@ -5026,6 +5071,7 @@ test('a renamed stored-file column keeps its stored files through later commits,
       }),
     ],
     history,
+    admission: new SemaphoreSlim(1),
   });
 
   messages = [{ stream: 'docs', data: { id: 'a', version: 1 }, file: path }];
@@ -5111,6 +5157,7 @@ test('a load holds no write transaction while the source reads, and a stream tha
         ],
       }),
     ],
+    admission: new SemaphoreSlim(1),
   })
     .run()
     .then(
@@ -5183,6 +5230,7 @@ test('deduplicating a table whose history repeats a key is refused before the so
           ],
         }),
       ],
+      admission: new SemaphoreSlim(1),
     }).run();
   await run('append');
   source.scripts = { items: [new Error('the source was read')] };
@@ -5274,6 +5322,7 @@ test('a reset of a partition named by a renamed field replaces only that partiti
         ],
       }),
     ],
+    admission: new SemaphoreSlim(1),
   });
 
   script = {
@@ -5323,6 +5372,7 @@ test('a native transaction rollback retains the original merge error and committ
         steps: [new Copy(stream, destination.table('items'))],
       }),
     ],
+    admission: new SemaphoreSlim(1),
   });
   await pipeline.run();
   using database = open(destination.path);
@@ -5389,6 +5439,7 @@ test('an overwrite_dedup whose key narrows builds its index after the old rows a
           ],
         }),
       ],
+      admission: new SemaphoreSlim(1),
     }).run();
 
   await run(['id', 'version']);
@@ -5502,6 +5553,7 @@ test('interleaved streams commit on their own: a checkpoint of one never publish
         ),
       }),
     ],
+    admission: new SemaphoreSlim(1),
   });
   const loaded = (table: string) => {
     using database = open(destination.path, { readOnly: true });
@@ -5601,6 +5653,7 @@ test('text with a lone surrogate fails its stream instead of loading as a replac
         ],
       }),
     ],
+    admission: new SemaphoreSlim(1),
   });
 
   const error = await pipeline.run().then(
@@ -5742,6 +5795,7 @@ function ledgerImport(directory: string) {
         ],
       }),
     ],
+    admission: new SemaphoreSlim(1),
   });
   const read = (sql: string) => {
     using database = open(destination.path, {
@@ -5933,6 +5987,7 @@ test('a reset replaces only its partition at the next commit, and one a failure 
         ],
       }),
     ],
+    admission: new SemaphoreSlim(1),
   });
 
   script = {
@@ -6040,6 +6095,7 @@ test('a reset of a partition reloads it into a hidden target: readers keep its o
         ],
       }),
     ],
+    admission: new SemaphoreSlim(1),
   });
   script = {
     a: [record('a', '1'), record('a', '2'), state],
@@ -6148,6 +6204,7 @@ test('a reset of a partition that a failure discards before a commit opens no re
         ],
       }),
     ],
+    admission: new SemaphoreSlim(1),
   });
   script = {
     a: [record('a', '1'), record('a', '2'), state],
@@ -6220,6 +6277,7 @@ test('a full refresh ignores resets, so an appending copy keeps its history', as
         ],
       }),
     ],
+    admission: new SemaphoreSlim(1),
   });
   const ids = () => {
     using database = open(destination.path, { readOnly: true });
@@ -6334,6 +6392,7 @@ async function shapeChanges(
           ],
         }),
       ],
+      admission: new SemaphoreSlim(1),
     });
   };
   const run = async (...args: Parameters<typeof pipeline>) =>
@@ -6747,6 +6806,7 @@ test('an overwrite whose stored table no longer fits reloads it rather than evol
           ],
         }),
       ],
+      admission: new SemaphoreSlim(1),
     }).run();
   };
   await run({ size: { type: 'string', description: 'Size.' } }, [
@@ -6849,6 +6909,7 @@ test('a reset reloads into a hidden table: readers keep the old rows until the s
         ],
       }),
     ],
+    admission: new SemaphoreSlim(1),
   });
   const visible = () => {
     using database = open(destination.path, { readOnly: true });
@@ -6983,6 +7044,7 @@ test('a copy that declares its columns from the stream and stores its files keep
           steps: [copy],
         }),
       ],
+      admission: new SemaphoreSlim(1),
     }).run();
     return results.map(({ count, deleted }) => ({ count, deleted }));
   };
@@ -7170,6 +7232,7 @@ async function checkedPipeline(
         ],
       }),
     ],
+    admission: new SemaphoreSlim(1),
   });
   const read = (sql: string) => storedRows(path, sql);
   const streams = () =>
@@ -7266,6 +7329,7 @@ test('under a watch, a stream whose change signal times out at one check and rea
         ],
       }),
     ],
+    admission: new SemaphoreSlim(1),
   });
   const read = (sql: string) => storedRows(path, sql);
   const controller = new AbortController();
@@ -7533,6 +7597,7 @@ test('one sync history records each connectionâ€™s first unchanged check at once
         steps: [new Copy(second.a, destination.table('second_a'))],
       }),
     ],
+    admission: new SemaphoreSlim(2),
   });
   const current = () => {
     using database = open(path, { readOnly: true });
@@ -7661,6 +7726,7 @@ test('a watch whose sync history cannot record a pass rejects with the historyâ€
         steps: [new Copy(idle.a, destination.table('idle_a'))],
       }),
     ],
+    admission: new SemaphoreSlim(2),
   });
   const controller = new AbortController();
   const watching = pipeline.watch({ signal: controller.signal });

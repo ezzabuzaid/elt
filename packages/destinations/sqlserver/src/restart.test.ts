@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
+import { SemaphoreSlim } from '@zukhruf/async';
 import { SqlServer } from '@zukhruf/testing/sqlserver';
 
 import {
@@ -174,6 +175,7 @@ function warehouse(login: SqlServerLogin, count: Counted = counted) {
         indexes: [{ type: 'nonclustered', columns: ['size'] }],
       }),
     ],
+    admission: new SemaphoreSlim(1),
   });
 }
 

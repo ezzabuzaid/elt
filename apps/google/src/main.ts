@@ -1,6 +1,7 @@
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 
+import { SemaphoreSlim } from '@zukhruf/async';
 import postgres from 'postgres';
 
 import { Connection, Copy, Pipeline } from '@eltjs/elt';
@@ -112,4 +113,5 @@ await new Pipeline({
       ),
     }),
   ],
+  admission: new SemaphoreSlim(2),
 }).run();

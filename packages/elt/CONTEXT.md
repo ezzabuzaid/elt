@@ -40,6 +40,10 @@ _Avoid_: Job, DAG, workflow
 One read of a connection over the copies that it selected, and what each copy loaded.
 _Avoid_: Sync, run (a run has one pass of each connection), batch
 
+**Admission**:
+The permit that each pass takes from the pipeline's `admission` semaphore before it begins, and gives back when it ends. A host gives one semaphore to several pipelines to bound the passes that run at once in its process ([ADR 0044](./docs/adr/0044-a-pipeline-admits-each-pass-through-a-semaphore-that-its-host-gives.md)).
+_Avoid_: Concurrency limit, throttle, lock
+
 **Run**:
 One call of `pipeline.run()`: one pass of each connection, with refreshes in the background at each commit, then one more refresh of each derived dataset.
 _Avoid_: Sync, execution

@@ -9,6 +9,7 @@ import { test } from 'node:test';
 import { setTimeout } from 'node:timers/promises';
 import { pathToFileURL } from 'node:url';
 
+import { SemaphoreSlim } from '@zukhruf/async';
 import { TemporaryFiles } from '@zukhruf/fs';
 import { RollbackJournal, UnchangedJournal, open } from '@zukhruf/sqlite-open';
 import { waitFor } from '@zukhruf/testing/async';
@@ -69,7 +70,12 @@ async function chromiumImport(source: Source, directory: string) {
   });
   const history = new SQLiteSyncHistory();
   const pipeline = () =>
-    new Pipeline({ clock: globalThis, history, connections: [connection] });
+    new Pipeline({
+      clock: globalThis,
+      history,
+      connections: [connection],
+      admission: new SemaphoreSlim(1),
+    });
   return {
     load: () => pipeline().run(),
     watch: (signal: AbortSignal) => pipeline().watch({ signal }),
@@ -1319,6 +1325,7 @@ test('a Chromium pass over a large History holds one visit at a time, so it load
   // loads the source from this package's folder, where its dependencies
   // resolve.
   const pass = `
+    const { SemaphoreSlim } = await import('@zukhruf/async');
     const { Connection, Copy, Pipeline } = await import('@eltjs/elt');
     const { SQLiteDestination, SQLiteSyncHistory, warehouse, openDestination } = await import('@eltjs/elt-sqlite');
     const { dia } = await import('@eltjs/sdk-chromium-browser');
@@ -1326,7 +1333,7 @@ test('a Chromium pass over a large History holds one visit at a time, so it load
     const source = new ChromiumSource({ browser: dia, home: process.env.HOME_FOLDER });
     const destination = new SQLiteDestination({ path: process.env.OUT + '/data.sqlite' });
     { using database = openDestination(destination.path); warehouse.apply(database, { rows: 'keep' }); }
-    await new Pipeline({ clock: globalThis,
+    await new Pipeline({ admission: new SemaphoreSlim(1), clock: globalThis,
       history: new SQLiteSyncHistory(),
       connections: [
         new Connection({

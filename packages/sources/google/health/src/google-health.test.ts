@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
+import { SemaphoreSlim } from '@zukhruf/async';
 import { waitFor } from '@zukhruf/testing/async';
 import { Msw } from '@zukhruf/testing/msw';
 import { Postgres } from '@zukhruf/testing/postgres';
@@ -217,6 +218,7 @@ async function load(
         ),
       }),
     ],
+    admission: new SemaphoreSlim(1),
   }).run();
 }
 
@@ -974,6 +976,7 @@ test(
           ),
         }),
       ],
+      admission: new SemaphoreSlim(1),
     }).watch({
       // A pass that never comes ends the watch, so the assertion fails.
       signal: AbortSignal.any([controller.signal, t.signal]),

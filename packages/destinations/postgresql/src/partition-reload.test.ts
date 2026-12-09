@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
+import { SemaphoreSlim } from '@zukhruf/async';
 import { Postgres } from '@zukhruf/testing/postgres';
 import postgres from 'postgres';
 
@@ -114,6 +115,7 @@ test('a reset of a partition reloads it into a hidden target: readers keep its o
         ],
       }),
     ],
+    admission: new SemaphoreSlim(1),
   });
   const loaded = async () =>
     (await sql`SELECT account, id FROM marts.items ORDER BY account, id`).map(
@@ -182,6 +184,7 @@ test('a reset of a partition that a failure discards before a commit opens no re
         ],
       }),
     ],
+    admission: new SemaphoreSlim(1),
   });
   source.script = {
     a: [record('a', '1'), record('a', '2'), state],

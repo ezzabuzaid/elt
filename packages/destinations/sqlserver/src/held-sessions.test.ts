@@ -4,6 +4,7 @@ import { setTimeout } from 'node:timers/promises';
 import { inspect } from 'node:util';
 
 import { createClock } from '@sinonjs/fake-timers';
+import { SemaphoreSlim } from '@zukhruf/async';
 import { waitFor } from '@zukhruf/testing/async';
 import { SqlServer } from '@zukhruf/testing/sqlserver';
 
@@ -168,6 +169,7 @@ function pass(
         ],
       }),
     ],
+    admission: new SemaphoreSlim(1),
   }).run();
 }
 

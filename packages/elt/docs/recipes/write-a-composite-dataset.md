@@ -20,6 +20,7 @@ The composite `order_report` has three members. The view `paid_orders` reads the
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 
+import { SemaphoreSlim } from '@zukhruf/async';
 import { TemporaryFiles } from '@zukhruf/fs';
 
 import {
@@ -188,6 +189,7 @@ const pipeline = (total: string) =>
         sql: 'SELECT customer FROM customer_totals ORDER BY cents DESC LIMIT 1',
       }),
     ],
+    admission: new SemaphoreSlim(1),
   });
 
 const read = (sql: string) => {

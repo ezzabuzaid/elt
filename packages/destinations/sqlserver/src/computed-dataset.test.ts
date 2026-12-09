@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { hash } from 'node:crypto';
 
+import { SemaphoreSlim } from '@zukhruf/async';
 import { test } from '@zukhruf/parameterized-test';
 import { SqlServer } from '@zukhruf/testing/sqlserver';
 import { Vector } from '@zukhruf/vectors';
@@ -209,6 +210,7 @@ function measuresPipeline(
       }),
       ...views(destination),
     ],
+    admission: new SemaphoreSlim(1),
   });
   return { pipeline, destination };
 }
@@ -1105,6 +1107,7 @@ test(
           compute: rule,
         }),
       ],
+      admission: new SemaphoreSlim(1),
     });
     await pipeline.run();
     rule.handles = false;

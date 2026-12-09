@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
+import { SemaphoreSlim } from '@zukhruf/async';
 import { ClosedWorld } from '@zukhruf/snapshot-differential';
 import { Postgres } from '@zukhruf/testing/postgres';
 
@@ -127,6 +128,7 @@ async function passInto(url: string, source: Notes) {
         ],
       }),
     ],
+    admission: new SemaphoreSlim(1),
   }).run();
 }
 

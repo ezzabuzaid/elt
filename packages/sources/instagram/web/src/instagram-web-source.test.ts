@@ -4,6 +4,7 @@ import { chmod, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
+import { SemaphoreSlim } from '@zukhruf/async';
 import { TemporaryFiles } from '@zukhruf/fs';
 import { test } from '@zukhruf/parameterized-test';
 import { RollbackJournal, UnavailableError, open } from '@zukhruf/sqlite-open';
@@ -730,6 +731,7 @@ async function pipeline(source: InstagramWebSource, directory: string) {
         ),
       }),
     ],
+    admission: new SemaphoreSlim(1),
   });
 }
 
@@ -2149,6 +2151,7 @@ test('a full refresh loads every account the browser’s account follows, and th
         ],
       }),
     ],
+    admission: new SemaphoreSlim(1),
   });
 
   const first = counts(await run.run());

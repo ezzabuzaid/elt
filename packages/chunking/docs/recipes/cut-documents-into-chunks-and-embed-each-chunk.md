@@ -26,6 +26,7 @@ import type {
   EmbeddingModelV4CallOptions,
   EmbeddingModelV4Result,
 } from '@ai-sdk/provider';
+import { SemaphoreSlim } from '@zukhruf/async';
 import { TemporaryFiles } from '@zukhruf/fs';
 import { open } from '@zukhruf/sqlite-open';
 import { countTokens } from 'gpt-tokenizer/encoding/cl100k_base';
@@ -248,6 +249,7 @@ const pipeline = new Pipeline({
     }),
   ],
   derived: [text, readable, chunks, chunkTexts, vectors],
+  admission: new SemaphoreSlim(1),
 });
 
 const show = () => {

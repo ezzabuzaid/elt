@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
+import { SemaphoreSlim } from '@zukhruf/async';
 import { Postgres } from '@zukhruf/testing/postgres';
 import postgres from 'postgres';
 
@@ -121,6 +122,7 @@ async function recordsDatabase() {
           ),
         }),
       ],
+      admission: new SemaphoreSlim(1),
     });
   // Ends each backend of the database that the application named, as a
   // restart of Postgres ends it, and gives how many it ended. The load names

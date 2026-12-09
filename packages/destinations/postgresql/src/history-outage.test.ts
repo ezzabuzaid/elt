@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { test } from 'node:test';
 
+import { SemaphoreSlim } from '@zukhruf/async';
 import { type Link, Proxy, Timeout, type Toxic } from '@zukhruf/chaos';
 import { Server, TcpEndpoint } from '@zukhruf/net';
 import { Postgres } from '@zukhruf/testing/postgres';
@@ -140,6 +141,7 @@ function notesPipeline(
         steps: [new Copy(notes, destination.table('notes'))],
       }),
     ],
+    admission: new SemaphoreSlim(1),
   });
 }
 

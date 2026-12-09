@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { setTimeout } from 'node:timers/promises';
 
+import { SemaphoreSlim } from '@zukhruf/async';
 import { Proxy, ResetPeer } from '@zukhruf/chaos';
 import { Server, TcpEndpoint } from '@zukhruf/net';
 import { waitFor } from '@zukhruf/testing/async';
@@ -155,6 +156,7 @@ async function outageDatabase() {
         compute: new Measure(started.resolve),
       }),
     ],
+    admission: new SemaphoreSlim(1),
   });
   const resources = stack.move();
   return {
@@ -251,6 +253,7 @@ async function failingRun(
       }),
     ],
     derived: [derived(destination, target)],
+    admission: new SemaphoreSlim(1),
   });
   const start = performance.now();
   const error = await pipeline.run().then(

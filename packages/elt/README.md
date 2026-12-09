@@ -9,13 +9,15 @@ The words in these documents have one meaning each. See the glossary in [CONTEXT
 ## Use it
 
 ```sh
-npm install @eltjs/elt @eltjs/elt-sqlite
+npm install @eltjs/elt @eltjs/elt-sqlite @zukhruf/async
 ```
 
 A pipeline needs a destination package: `@eltjs/elt-sqlite`, `@eltjs/elt-postgresql` or `@eltjs/elt-sqlserver`. The smallest program loads one row that the host holds into one SQLite file, with one run of the pipeline. It needs only Node, `@eltjs/elt` and `@eltjs/elt-sqlite`.
 
 ```ts
 import { DatabaseSync } from 'node:sqlite';
+
+import { SemaphoreSlim } from '@zukhruf/async';
 
 import { Connection, Copy, IterableSource, Pipeline } from '@eltjs/elt';
 import {
@@ -66,6 +68,7 @@ const pipeline = new Pipeline({
       ],
     }),
   ],
+  admission: new SemaphoreSlim(1),
 });
 
 await pipeline.run();
@@ -98,6 +101,8 @@ This example copies two streams of Apple Notes into one SQLite file. The pipelin
 
 ```ts
 import { homedir } from 'node:os';
+
+import { SemaphoreSlim } from '@zukhruf/async';
 
 import { Connection, Copy, Pipeline } from '@eltjs/elt';
 import {
@@ -141,6 +146,7 @@ const pipeline = new Pipeline({
   history,
   connections: [connection],
   clock: globalThis,
+  admission: new SemaphoreSlim(1),
 });
 
 const results = await pipeline.run(); // [{ copy, count, deleted }, ...] in declaration order
@@ -612,6 +618,8 @@ This example loads the tasks that a host holds into one SQLite file. It runs thr
 ```ts
 import { DatabaseSync } from 'node:sqlite';
 
+import { SemaphoreSlim } from '@zukhruf/async';
+
 import { Connection, Copy, IterableSource, Pipeline } from '@eltjs/elt';
 import {
   SQLiteDestination,
@@ -677,6 +685,7 @@ const pipeline = new Pipeline({
       ],
     }),
   ],
+  admission: new SemaphoreSlim(1),
 });
 
 const rows = () =>
@@ -731,6 +740,8 @@ This example runs two passes over the change log of a host. The second pass give
 
 ```ts
 import { DatabaseSync } from 'node:sqlite';
+
+import { SemaphoreSlim } from '@zukhruf/async';
 
 import { Connection, Copy, IterableSource, Pipeline } from '@eltjs/elt';
 import {
@@ -798,6 +809,7 @@ const pipeline = new Pipeline({
       ],
     }),
   ],
+  admission: new SemaphoreSlim(1),
 });
 
 const rows = () =>
@@ -896,6 +908,8 @@ class ChatSource extends Source<ChatDatabase> {
 A stream that supports file transfer, such as `attachments` of Notes, gives a file with each record. A copy declares in its columns what it takes from the file: the parsed text, or a stored file.
 
 ```ts
+import { SemaphoreSlim } from '@zukhruf/async';
+
 import { Connection, Copy, LocalFiles, Pipeline } from '@eltjs/elt';
 import { SQLiteSyncHistory } from '@eltjs/elt-sqlite';
 import { MacOSDocumentParser } from '@eltjs/source-apple-macos/macos-document-parser';
@@ -929,6 +943,7 @@ await new Pipeline({
       steps: [attachmentCopy],
     }),
   ],
+  admission: new SemaphoreSlim(1),
 }).run();
 ```
 
@@ -1110,7 +1125,8 @@ The source owns the detection of changes. For example, the [EventKit SDK](../sdk
 
 Passes and checks:
 
-- The passes of one connection run one after the other. The passes of different connections run side by side, and each waits only for the consumer. Thus a slow source never holds back a different source.
+- The passes of one connection run one after the other. The passes of different connections run side by side, as many at once as the [admission](#admission) has permits, and each waits only for the consumer and for its permit. Thus a slow source never holds back a different source while a permit is free.
+- A watch that stops while a pass waits for its permit ends with no error. The pass records nothing.
 - Changes that come while a pass extracts, or while the caller handles a result, go into the set of pending streams of that connection. They cause one next pass, not a queue with no limit.
 - The first check of a connection reads each gauge at once. Thus each selected stream is changed or failed. The first pass starts only when each interval had its first check, or its first read failed or timed out. Thus the first pass loads each stream that changed, as one pass.
 - Each interval and timeout of the change signals has its own checks. At a check, a stream is changed when one of its gauges changed, else failed when one of them failed, else unchanged.
@@ -1198,7 +1214,7 @@ A pipeline waits and reads the time: a watch waits between its checks, before it
 
 ## Run and failures
 
-`Pipeline({ connections, history })` is the orchestrator.
+`Pipeline({ connections, history, clock, admission })` is the orchestrator.
 
 Before a read, `run()` and `watch()` validate each declaration of each connection:
 
@@ -1207,7 +1223,7 @@ Before a read, `run()` and `watch()` validate each declaration of each connectio
 - A connection that is not valid stops the full pipeline before it extracts or makes storage. Its [sync history](#sync-history) records a failed attempt for that connection.
 - The validation uses metadata. The run checks storage permissions, existing constraints, target ownership and record values when it executes.
 
-`run()` then makes one pass for each connection, all side by side, so a slow source never holds back a different source:
+`run()` then makes one pass for each connection, side by side, as many at once as the [admission](#admission) has permits, so a slow source never holds back a different source while a permit is free:
 
 - Each pass locks the checkpoint of each incremental copy, opens one load on the destination, and prepares each target before it reads.
 - A copy whose target refuses it (the target of a different writer, or a reader view that the load did not make) fails and reads nothing.
@@ -1223,7 +1239,7 @@ A copy or a dataset that failed for a `transient` reason, such as a warehouse th
 - The run waits as a watch waits for a retry: 5 to 10 seconds, then 15 to 30, 45 to 90 and 135 to 270, until 5 failures in a row. The copies of a connection that failed in one pass load again in one pass.
 - A pass whose sync history failed for a `transient` reason loads again as a whole.
 - A `config` or a `system` failure is not tried again, and the run settles at once. A person must act on a `config` failure, and a `system` failure is most often a bug.
-- An escalated failure ends each wait, and the run rejects with it. A stop of the run's signal during a wait rejects the run with the signal's reason.
+- An escalated failure ends each wait, for a retry or for a permit, and the run rejects with it. A stop of the run's signal during a wait rejects the run with the signal's reason.
 - A copy keeps the failures of its last attempt, and its `count` and `deleted` add up those of all its attempts, since the destination keeps what each attempt committed. `run()` gives that outcome, or a `PipelineError` holds it.
 
 When a copy is not complete, `run()` throws one `PipelineError` after each pass ends:
@@ -1277,6 +1293,35 @@ Live check on 2026-09-26 (macOS 26.6.2): the Apple exporter ran two times agains
 - A run that was killed while it wrote published nothing that it staged.
 - The Search Console exporter loaded each stream into the Postgres warehouse on the same day.
 
+### Admission
+
+Each pass of each connection, in `run()` and in a watch, holds one permit of the pipeline's `admission`, a `SemaphoreSlim` of `@zukhruf/async`. The option is required. Give one `SemaphoreSlim` to each pipeline of a process to bound the passes of the whole process, as Airbyte's `MAX_SYNC_WORKERS` bounds its syncs. See [ADR 0044](./docs/adr/0044-a-pipeline-admits-each-pass-through-a-semaphore-that-its-host-gives.md).
+
+```ts
+import { SemaphoreSlim } from '@zukhruf/async';
+
+// At most two passes at once, across every pipeline of this process.
+const admission = new SemaphoreSlim(2);
+const notes = new Pipeline({
+  clock: globalThis,
+  history,
+  connections: [notesConnection],
+  admission,
+});
+const mail = new Pipeline({
+  clock: globalThis,
+  history,
+  connections: [mailConnection],
+  admission,
+});
+```
+
+- A pass takes its permit before it asks its source how current each stream is, and gives it back after its sync history recorded how it ended. A run's wait for a retry holds no permit.
+- A pass that waits for its permit has begun nothing: its sync history has no attempt for it, and its source opens nothing.
+- The permits go in the order that the passes asked for them, so a connection whose source changes all the time does not starve the others.
+- A refresh of derived data takes no permit.
+- A pipeline whose passes wait for one another, such as a test that holds the pass of one connection until another connection's pass ends, needs a permit for each of them.
+
 ## Sync history
 
 As the platform of Airbyte keeps the jobs and attempts of each connection apart from each connector, the orchestrator records each pass in a `SyncHistory`, from `elt`. It belongs to the orchestration. Give it as `Pipeline({ connections, history })`. The SQLite history is in [elt-sqlite](../destinations/sqlite/README.md#sync-history), and the Postgres history is in [elt-postgresql](../destinations/postgresql/README.md#sync-history).
@@ -1296,6 +1341,7 @@ The contract:
 - The helpers `copyStatus`, `passStatus`, `passError` and `passFailureType` get from the outcomes the status (`SyncStatus`), the error text and the failure type of a copy or a pass. `recordedFailure` makes the failure entry that the two histories store. `errorMessage` gives the message of a thrown value: the message of an `Error`, or the value as a string. `DeclaredCopy` and `RecordedPass` type the contract.
 
 ```ts
+import { SemaphoreSlim } from '@zukhruf/async';
 import postgres from 'postgres';
 
 import {
@@ -1332,6 +1378,7 @@ const recorded = new Pipeline({
       ],
     }),
   ],
+  admission: new SemaphoreSlim(1),
 });
 ```
 
@@ -1439,6 +1486,8 @@ What the history does not prove:
 ## Declare derived datasets on the pipeline
 
 ```ts
+import { SemaphoreSlim } from '@zukhruf/async';
+
 import { DocumentText, LocalFiles, Pipeline } from '@eltjs/elt';
 import { ComputedDataset, SQLiteSyncHistory, View } from '@eltjs/elt-sqlite';
 import { MacOSDocumentParser } from '@eltjs/source-apple-macos/macos-document-parser';
@@ -1468,6 +1517,7 @@ const pipeline = new Pipeline({
       sql: 'SELECT count(*) AS n FROM documents',
     }),
   ],
+  admission: new SemaphoreSlim(1),
 });
 ```
 
@@ -1731,6 +1781,7 @@ The `readPassStatus` of a destination reads its sync history and gives a `PassSt
 | Rule failure               | A row of `ai.vectorizer_errors` in pgai                                                                  |
 | Escalated failure          | The `Escalate` directive of Akka; an `UnexpectedError` of a Temporal worker, which ends the worker       |
 | One refresh in the queue   | A build watcher, which keeps one rebuild in its queue while a rebuild runs                               |
+| Admission                  | `MAX_SYNC_WORKERS` of Airbyte; the `QueuedRunCoordinator` of Dagster                                     |
 
 Airbyte has no step after a load. elt has one, because its hosts have no orchestrator.
 
@@ -1750,6 +1801,7 @@ class Pipeline<Target extends DestinationTarget> {
     history: SyncHistory<NoInfer<Target>>;
     derived?: readonly DeclaredDataset<NoInfer<Target>>[];
     clock: PipelineClock;
+    admission: SemaphoreSlim; // of @zukhruf/async: each pass holds one permit
   });
   readonly connections: readonly Connection<Target>[];
   readonly history: SyncHistory<Target>;
@@ -2505,6 +2557,7 @@ One use case each, with a full program that you can run:
 - [ADR 0041](./docs/adr/0041-a-computed-refresh-frees-a-call-after-its-compute-and-one-writer-commits-the-rows-in-groups.md): a computed refresh frees a call after its compute, and one writer commits the rows in groups.
 - [ADR 0042](./docs/adr/0042-a-system-failure-of-the-sync-history-fails-the-pass-that-met-it-not-the-watch.md): a system failure of the sync history fails the pass that met it, not the watch.
 - [ADR 0043](./docs/adr/0043-a-transient-failure-is-retried-by-run-and-by-a-watch-and-a-system-failure-fails-at-once.md): a transient failure is retried by run() and by a watch, and a system failure fails at once.
+- [ADR 0044](./docs/adr/0044-a-pipeline-admits-each-pass-through-a-semaphore-that-its-host-gives.md): a pipeline admits each pass through a semaphore that its host gives.
 
 ## Development
 

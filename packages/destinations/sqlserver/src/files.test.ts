@@ -3,6 +3,7 @@ import { readFile, readdir, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { test } from 'node:test';
 
+import { SemaphoreSlim } from '@zukhruf/async';
 import { TemporaryFiles } from '@zukhruf/fs';
 import { SqlServer } from '@zukhruf/testing/sqlserver';
 
@@ -176,6 +177,7 @@ test(
           ],
         }),
       ],
+      admission: new SemaphoreSlim(1),
     });
     source.messages = [
       { stream: stream.name, data: { id: 'note', version: 1 }, file: note },
@@ -293,6 +295,7 @@ test(
           ],
         }),
       ],
+      admission: new SemaphoreSlim(1),
     });
     const reference = async (id: string) =>
       String(

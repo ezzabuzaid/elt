@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { join } from 'node:path';
 
+import { SemaphoreSlim } from '@zukhruf/async';
 import { TemporaryFiles } from '@zukhruf/fs';
 import { test } from '@zukhruf/parameterized-test';
 import { open } from '@zukhruf/sqlite-open';
@@ -86,6 +87,7 @@ void test.each(modes, (mode) =>
           ],
         }),
       ],
+      admission: new SemaphoreSlim(1),
     });
     await pipeline.run();
 
@@ -162,6 +164,7 @@ void test.each(modes, (mode) =>
           ],
         }),
       ],
+      admission: new SemaphoreSlim(1),
     });
     await pipeline.run();
     const before = loaded(destination.path);
@@ -240,6 +243,7 @@ void test.each(modes, (mode) =>
             ],
           }),
         ],
+        admission: new SemaphoreSlim(1),
       });
       await pipeline.run();
       const before = loaded(destination.path);
@@ -314,6 +318,7 @@ void test.each(modes, (mode) =>
           ],
         }),
       ],
+      admission: new SemaphoreSlim(1),
     });
     await pipeline.run();
     const before = loaded(destination.path);
@@ -376,6 +381,7 @@ void test.each(modes, (mode) =>
           ],
         }),
       ],
+      admission: new SemaphoreSlim(1),
     });
     await pipeline.run();
     const before = loaded(destination.path);
@@ -427,6 +433,7 @@ void test.each(modes, (mode) =>
           ],
         }),
       ],
+      admission: new SemaphoreSlim(1),
     });
     await pipeline.run();
 
@@ -476,6 +483,7 @@ test('an incremental copy of a stream that declares no deletions keeps the row t
         ],
       }),
     ],
+    admission: new SemaphoreSlim(1),
   });
   await pipeline.run();
 
@@ -541,6 +549,7 @@ test('an incremental copy compares the rowVersion in place of the content: a row
         ],
       }),
     ],
+    admission: new SemaphoreSlim(1),
   });
   await pipeline.run();
 
@@ -596,6 +605,7 @@ test(
           ],
         }),
       ],
+      admission: new SemaphoreSlim(1),
     });
     const controller = new AbortController();
     const passes = (async () => {
@@ -678,6 +688,7 @@ test(
           ],
         }),
       ],
+      admission: new SemaphoreSlim(1),
     });
     const controller = new AbortController();
     const passes = (async () => {
@@ -744,6 +755,7 @@ test('each pass records the description of the stream as its coverage', async ()
         ],
       }),
     ],
+    admission: new SemaphoreSlim(1),
   });
 
   await pipeline.run();
@@ -807,6 +819,7 @@ test('a stream whose host cannot tell how current its rows are is not read, and 
         ],
       }),
     ],
+    admission: new SemaphoreSlim(1),
   });
 
   await assert.rejects(pipeline.run(), /the store is gone/);
@@ -853,6 +866,7 @@ test('an error of a class in configErrors fails the copy as config, and another 
         ],
       }),
     ],
+    admission: new SemaphoreSlim(1),
   });
   const failureTypes = () =>
     pipeline.run().then(
@@ -976,6 +990,7 @@ test('a key of two fields keeps one row for each pair, and a full refresh fails 
         ],
       }),
     ],
+    admission: new SemaphoreSlim(1),
   });
   const tasks = () => {
     using database = open(destination.path, { readOnly: true });
@@ -1147,6 +1162,7 @@ test('a changes pass whose checkpoint commit fails lands none of its rows and is
         ],
       }),
     ],
+    admission: new SemaphoreSlim(1),
   });
   await pipeline.run();
   changes = [{ name: 'c', text: 'c v5', version: 5 }];
@@ -1233,6 +1249,7 @@ test('a row may leave out a property that the schema does not require, and the p
         ],
       }),
     ],
+    admission: new SemaphoreSlim(1),
   });
 
   await pipeline.run();
@@ -1285,6 +1302,7 @@ test('a tombstone older than the stored row deletes nothing, and a newer tombsto
         ],
       }),
     ],
+    admission: new SemaphoreSlim(1),
   });
   await pipeline.run();
   // Each tombstone is older than the saved version 9: only its own version
@@ -1340,6 +1358,7 @@ test('a row given again at an older version than the stored row changes nothing'
         ],
       }),
     ],
+    admission: new SemaphoreSlim(1),
   });
   await pipeline.run();
   const first = versioned(destination.path);
@@ -1401,6 +1420,7 @@ test('an ordered stream that gives a version below the one before fails, naming 
         ],
       }),
     ],
+    admission: new SemaphoreSlim(1),
   });
 
   const error = await pipeline.run().then(
@@ -1463,6 +1483,7 @@ test('an ordered stream that gives a tombstone below the version before fails, n
         ],
       }),
     ],
+    admission: new SemaphoreSlim(1),
   });
 
   const error = await pipeline.run().then(
@@ -1524,6 +1545,7 @@ test('an ordered stream saves the rows that share a version together, so a pass 
         ],
       }),
     ],
+    admission: new SemaphoreSlim(1),
   });
   await pipeline.run().then(
     () => assert.fail('the host should fail the first pass'),
@@ -1590,6 +1612,7 @@ void test.each(
             ],
           }),
         ],
+        admission: new SemaphoreSlim(1),
       });
 
       await assert.rejects(pipeline.run(), {
@@ -1650,6 +1673,7 @@ void test.each(
             ],
           }),
         ],
+        admission: new SemaphoreSlim(1),
       });
 
       await pipeline.run();

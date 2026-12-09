@@ -1,4 +1,10 @@
-import { Backoff, Cond, type Gauge, delay } from '@zukhruf/async';
+import {
+  Backoff,
+  Cond,
+  type Gauge,
+  type SemaphoreSlim,
+  delay,
+} from '@zukhruf/async';
 import { CheckpointFencedError } from '@zukhruf/checkpoint';
 
 import {
@@ -132,6 +138,10 @@ export class WatchError extends AggregateError {
 // The orchestrator. Connections are independent: each pass reads one
 // connection's source into its destination, and passes of different
 // connections run side by side, so a slow source never holds back another.
+// The admission bounds how many run at once: each pass holds one of its
+// permits, and a host that gives one admission to each of its pipelines
+// bounds the passes of the whole process, as Airbyte's MAX_SYNC_WORKERS
+// bounds the syncs of a worker (ADR 0044).
 export class Pipeline<Target extends DestinationTarget> {
   readonly connections: readonly Connection<Target>[];
   readonly history: SyncHistory<Target>;
@@ -140,12 +150,14 @@ export class Pipeline<Target extends DestinationTarget> {
   readonly derived: readonly DerivedDataset<Target>[];
   readonly #declared: readonly DeclaredDataset<Target>[];
   readonly #clock: PipelineClock;
+  readonly #admission: SemaphoreSlim;
 
   constructor({
     connections,
     history,
     derived,
     clock,
+    admission,
   }: {
     connections: readonly Connection<Target>[];
     history: SyncHistory<NoInfer<Target>>;
@@ -154,6 +166,10 @@ export class Pipeline<Target extends DestinationTarget> {
     // Each wait and each read of the time of the pipeline, its sources and
     // its destination (ADR 0019).
     clock: PipelineClock;
+    // The permits of the passes: each pass of each connection, in run() and
+    // in a watch, waits for one before it begins and gives it back when it
+    // ended. Refreshes of derived data take none (ADR 0044).
+    admission: SemaphoreSlim;
   }) {
     if (!connections.every((connection) => connection instanceof Connection))
       throw new TypeError(
@@ -164,6 +180,7 @@ export class Pipeline<Target extends DestinationTarget> {
     this.#declared = Object.freeze([...(derived ?? [])]);
     this.derived = Object.freeze(this.#declared.flatMap(declaredMembers));
     this.#clock = clock;
+    this.#admission = admission;
     Object.freeze(this);
   }
 
@@ -219,15 +236,17 @@ export class Pipeline<Target extends DestinationTarget> {
   // could not reach, is tried again on the back-off of a watch's retries,
   // until it succeeds, fails for another reason or met the limit; the run
   // settles only then. A config or a system failure is not tried again: only
-  // a person or a fix of the code heals it (ADR 0043). A dataset failure
+  // a person or a fix of the code heals it (ADR 0043). A pass that waits for
+  // its permit of the admission begins nothing, and a stop during the wait
+  // rejects the run with the signal's reason (ADR 0044). A dataset failure
   // fails only its dataset: it stops no pass and no other dataset, and the
   // refresh after the passes tries it again (ADR 0031). Then a dataset whose
   // last refresh failed rejects the run as itself, since no sync history
   // recorded it: its DerivedDatasetError, or a DerivedDatasetsError when more
   // than one failed. Else a copy that did not load completely rejects it with
-  // a PipelineError. An escalated failure ends each wait for a retry and
-  // rejects the run as itself once every pass ended, and no refresh runs
-  // after it (ADR 0037).
+  // a PipelineError. An escalated failure ends each wait for a retry or for
+  // a permit and rejects the run as itself once every pass ended, and no
+  // refresh runs after it (ADR 0037).
   async run(options?: {
     readonly signal?: AbortSignal;
   }): Promise<CopyResult<Target>[]> {
@@ -612,8 +631,21 @@ export class Pipeline<Target extends DestinationTarget> {
         // Like a schedule after a failed sync, watching goes on: each pass
         // reports what did not load, and a retry or the source's next change
         // loads it again. A stopping watch stops the pass it is running, as
-        // run({ signal }) does.
-        const result = await this.#pass(connection, steps, signal, committed);
+        // run({ signal }) does. A watch that stops while the pass waits for
+        // its permit ends, as it does at any other wait.
+        let result: Pass<Target> | UnrecordedPass<Target>;
+        try {
+          result = await this.#pass(
+            connection,
+            steps,
+            signal,
+            signal,
+            committed,
+          );
+        } catch (error) {
+          if (signal.aborted && error === signal.reason) break;
+          throw error;
+        }
         const pass =
           result.kind === 'pass'
             ? result
@@ -708,7 +740,13 @@ export class Pipeline<Target extends DestinationTarget> {
     // The history's error for each copy whose last attempt it did not record.
     const unrecorded = new Map<Copy<Target>, unknown>();
     for (let attempt = 1, steps = connection.steps; ; attempt += 1) {
-      const result = await this.#pass(connection, steps, signal, committed);
+      const result = await this.#pass(
+        connection,
+        steps,
+        signal,
+        waits,
+        committed,
+      );
       if (
         result.kind === 'unrecorded' &&
         this.history.failureType(result.error) !== 'transient'
@@ -754,12 +792,18 @@ export class Pipeline<Target extends DestinationTarget> {
   // One read per pass, never held between watch passes: a long read can
   // block the upstream's own maintenance, such as SQLite WAL checkpoints.
   // committed is told each time a copy of the pass made rows visible.
+  // The pass holds a permit of the admission from before it asks its source
+  // until its history recorded how it ended. A pass that waits for its permit
+  // has begun nothing: when waits aborts, it rejects with waits' reason, and
+  // the history records no attempt (ADR 0044).
   async #pass(
     connection: Connection<Target>,
     steps: readonly Copy<Target>[],
     signal: AbortSignal | undefined,
+    waits: AbortSignal | undefined,
     committed: () => void,
   ): Promise<Pass<Target> | UnrecordedPass<Target>> {
+    using _admitted = await this.#admission.acquire({ signal: waits });
     const { source } = connection;
     // Asked before the read, so a store an app stopped writing is current
     // only as of then.

@@ -3,6 +3,7 @@ import { readdir, rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import type { DatabaseSync } from 'node:sqlite';
 
+import { SemaphoreSlim } from '@zukhruf/async';
 import { TemporaryFiles } from '@zukhruf/fs';
 import { test } from '@zukhruf/parameterized-test';
 import { open } from '@zukhruf/sqlite-open';
@@ -152,6 +153,7 @@ function notesImport(directory: string, retention?: Temporal.Duration) {
       ],
       history: new SQLiteSyncHistory(),
       derived,
+      admission: new SemaphoreSlim(1),
     }).run();
   return { destination, pass };
 }

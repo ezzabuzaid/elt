@@ -8,6 +8,7 @@ import type { DatabaseSync } from 'node:sqlite';
 import { setTimeout as sleep } from 'node:timers/promises';
 
 import { createClock } from '@sinonjs/fake-timers';
+import { SemaphoreSlim } from '@zukhruf/async';
 import { TemporaryFiles } from '@zukhruf/fs';
 import { test } from '@zukhruf/parameterized-test';
 import { RollbackJournal, open } from '@zukhruf/sqlite-open';
@@ -433,6 +434,7 @@ async function pipeline(
         ),
       }),
     ],
+    admission: new SemaphoreSlim(1),
   });
 }
 
@@ -1737,6 +1739,7 @@ test('a Wallet watch keeps every stream current while passd changes nothing', as
         ),
       }),
     ],
+    admission: new SemaphoreSlim(1),
   }).watch({
     // A check that never comes ends the watch, so the assertion fails.
     signal: AbortSignal.any([controller.signal, t.signal]),

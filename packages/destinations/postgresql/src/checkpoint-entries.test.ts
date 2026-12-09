@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { randomInt } from 'node:crypto';
 import { test } from 'node:test';
 
+import { SemaphoreSlim } from '@zukhruf/async';
 import type { Format, Json } from '@zukhruf/checkpoint';
 import { Postgres } from '@zukhruf/testing/postgres';
 import postgres from 'postgres';
@@ -202,6 +203,7 @@ async function pagesDatabase() {
         connections: [
           new Connection({ name: 'pages', source, destination, steps }),
         ],
+        admission: new SemaphoreSlim(1),
       }),
     };
   };

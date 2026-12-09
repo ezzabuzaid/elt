@@ -5,6 +5,7 @@ import { test } from 'node:test';
 import { pathToFileURL } from 'node:url';
 
 import { createClock } from '@sinonjs/fake-timers';
+import { SemaphoreSlim } from '@zukhruf/async';
 import { TemporaryFiles } from '@zukhruf/fs';
 import { TcpEndpoint } from '@zukhruf/net';
 import { HttpServer } from '@zukhruf/net/http';
@@ -135,6 +136,7 @@ test('a pass and each of its streams read running while it runs and cancelled on
     clock: globalThis,
     connections: [connection],
     history,
+    admission: new SemaphoreSlim(1),
   }).run({
     signal: controller.signal,
   });
@@ -201,6 +203,7 @@ test('a pass killed in the middle of a commit leaves a file that the sqlite3 she
       }),
     ],
     history: new SQLiteSyncHistory(),
+    admission: new SemaphoreSlim(1),
   }).run();
   // The connection of a load dies inside its commit, after SQLite spilled
   // the change to the write-ahead log.
@@ -300,6 +303,7 @@ test("a pass that did not load says whether its failures are the user's to fix, 
       }),
     ],
     history,
+    admission: new SemaphoreSlim(1),
   });
   const pass = async () => {
     await pipeline.run().catch((error: unknown) => {
@@ -408,6 +412,7 @@ test('each stream reads with the error of its latest attempt, which a later atte
       }),
     ],
     history: new SQLiteSyncHistory(),
+    admission: new SemaphoreSlim(1),
   });
   const streams = async () => {
     await pipeline.run().catch((error: unknown) => {
@@ -487,6 +492,7 @@ test('each recorded failure keeps the causes its error chains, such as why a con
       }),
     ],
     history,
+    admission: new SemaphoreSlim(1),
   });
   const failures = async () => {
     await assert.rejects(pipeline.run(), PipelineError);
@@ -535,6 +541,7 @@ test('a pass a killed process left running stays running, until a history that i
   const path = join(scratch.path, 'data.sqlite');
   // A process that begins a pass of notes, then is killed while it reads.
   const pass = `
+    const { SemaphoreSlim } = await import('@zukhruf/async');
     import { Catalog, Connection, Copy, Gauge, Pipeline, Source, Stream } from '@eltjs/elt';
     import { SQLiteDestination, SQLiteSyncHistory, warehouse, openDestination } from ${JSON.stringify(pathToFileURL(join(import.meta.dirname, 'index.ts')).href)};
     class Hanging extends Source {
@@ -558,7 +565,7 @@ test('a pass a killed process left running stays running, until a history that i
     const source = new Hanging();
     const destination = new SQLiteDestination({ path: process.env.DATABASE });
     { using database = openDestination(destination.path); warehouse.apply(database, { rows: 'keep' }); }
-    await new Pipeline({ clock: globalThis,
+    await new Pipeline({ admission: new SemaphoreSlim(1), clock: globalThis,
       connections: [new Connection({ name: 'notes', source, destination, steps: [new Copy(source.notes, destination.table('notes'))] })],
       history: new SQLiteSyncHistory(),
     }).run();
@@ -592,12 +599,14 @@ test('a pass a killed process left running stays running, until a history that i
     clock: globalThis,
     connections: [connection],
     history: new SQLiteSyncHistory(),
+    admission: new SemaphoreSlim(1),
   }).run();
   const shared = attempts();
   await new Pipeline({
     clock: globalThis,
     connections: [connection],
     history: new SQLiteSyncHistory({ soleWriter: true }),
+    admission: new SemaphoreSlim(1),
   }).run();
   const sole = attempts();
 
@@ -683,6 +692,7 @@ test('a sync history dates each pass on the clock of its pipeline, not on the cl
     clock,
     connections: [connection],
     history: new SQLiteSyncHistory(),
+    admission: new SemaphoreSlim(1),
   }).run();
   // A process begins a pass and is killed before the pass ends.
   clock.tick(1_000);
@@ -696,6 +706,7 @@ test('a sync history dates each pass on the clock of its pipeline, not on the cl
     clock,
     connections: [connection],
     history: new SQLiteSyncHistory({ soleWriter: true }),
+    admission: new SemaphoreSlim(1),
   }).run();
   // A connection that copies one stream twice fails before it reads.
   clock.tick(1_000);
@@ -722,6 +733,7 @@ test('a sync history dates each pass on the clock of its pipeline, not on the cl
         }),
       ],
       history: new SQLiteSyncHistory(),
+      admission: new SemaphoreSlim(1),
     }).run(),
     TypeError,
   );
@@ -825,6 +837,7 @@ test('a file that several connections load reads as one pass, which is only as g
         }),
     ),
     history: new SQLiteSyncHistory(),
+    admission: new SemaphoreSlim(2),
   });
   const pass = async () => {
     await pipeline.run().catch((error: unknown) => {
@@ -1005,6 +1018,7 @@ test('a connection that copies one stream twice is recorded as a failed pass and
         ],
       }),
     ],
+    admission: new SemaphoreSlim(1),
   });
   const why = 'Connection twice copies each stream once';
   const failed: unknown[] = [];
@@ -1083,6 +1097,7 @@ async function loadFailures(path: string) {
       }),
     ],
     history: new ElsewhereHistory(),
+    admission: new SemaphoreSlim(1),
   })
     .run()
     .then(
@@ -1161,6 +1176,7 @@ test('a load that a SQLite file refuses for another reason, such as a table that
         }),
       ],
       history: new SQLiteSyncHistory(),
+      admission: new SemaphoreSlim(1),
     }).run();
   await run(new Recording('first'));
 

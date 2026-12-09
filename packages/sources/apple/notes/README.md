@@ -6,6 +6,8 @@ An ELT source for Apple Notes. It reads the Core Data store of Notes, `~/Library
 import { mkdir } from 'node:fs/promises';
 import { homedir } from 'node:os';
 
+import { SemaphoreSlim } from '@zukhruf/async';
+
 import {
   Connection,
   Copy,
@@ -86,6 +88,7 @@ await new Pipeline({
       }),
     }),
   ],
+  admission: new SemaphoreSlim(1),
 }).run();
 ```
 

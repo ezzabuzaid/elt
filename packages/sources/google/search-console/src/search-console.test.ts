@@ -3,6 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { gzipSync } from 'node:zlib';
 
+import { SemaphoreSlim } from '@zukhruf/async';
 import { test } from '@zukhruf/parameterized-test';
 import { Msw } from '@zukhruf/testing/msw';
 import { Postgres } from '@zukhruf/testing/postgres';
@@ -339,6 +340,7 @@ async function inspectionRun(
         ),
       }),
     ],
+    admission: new SemaphoreSlim(1),
   }).run();
 }
 
@@ -418,6 +420,7 @@ test('Search Console maps positional analytics keys onto its dimensions', async 
       connections: [
         new Connection({ name: 'test', source, destination, steps: [copy] }),
       ],
+      admission: new SemaphoreSlim(1),
     }).run(),
     [{ copy, count: 1, deleted: 0 }],
   );
@@ -514,6 +517,7 @@ test('a restated day replaces the loaded row, and the next read starts at the la
         steps: [copy],
       }),
     ],
+    admission: new SemaphoreSlim(1),
   });
   const loaded = async () =>
     (
@@ -614,6 +618,7 @@ test('a re-read deletes the query rows and days Google stopped reporting, and ke
         ],
       }),
     ],
+    admission: new SemaphoreSlim(1),
   });
   await pipeline.run();
 
@@ -704,6 +709,7 @@ test('a re-read day keeps its unchanged query and page rows beside the ones that
         ],
       }),
     ],
+    admission: new SemaphoreSlim(1),
   });
   await pipeline.run();
 
@@ -787,6 +793,7 @@ test('a search type whose re-read day reports nothing loses that day’s total, 
         ],
       }),
     ],
+    admission: new SemaphoreSlim(1),
   });
   await pipeline.run();
 
@@ -838,6 +845,7 @@ test('a fractional click count is refused rather than stored', async () => {
           ],
         }),
       ],
+      admission: new SemaphoreSlim(1),
     }).run(),
     /clicks/,
   );
@@ -875,6 +883,7 @@ test('an analytics row whose keys do not match the requested dimensions fails th
           ],
         }),
       ],
+      admission: new SemaphoreSlim(1),
     }).run(),
     /1 keys for the 2 dimensions date, query/,
   );
@@ -931,6 +940,7 @@ test('analytics pagination follows startRow until a short page', async () => {
     connections: [
       new Connection({ name: 'test', source, destination, steps: [copy] }),
     ],
+    admission: new SemaphoreSlim(1),
   }).run();
 
   assert.deepEqual(
@@ -994,6 +1004,7 @@ test('sitemaps convert int64 text and second-precision times', async () => {
         ],
       }),
     ],
+    admission: new SemaphoreSlim(1),
   }).run();
 
   const [sitemap] =
@@ -1075,6 +1086,7 @@ test('a sitemap that reports one content type twice loads both entries, keyed by
         ],
       }),
     ],
+    admission: new SemaphoreSlim(1),
   }).run();
 
   assert.deepEqual(
@@ -1150,6 +1162,7 @@ test('a sitemaps list Google failed for one stream is asked for again by the nex
         ],
       }),
     ],
+    admission: new SemaphoreSlim(1),
   })
     .run()
     .then(
@@ -1343,6 +1356,7 @@ test(
       connections: [
         new Connection({ name: 'test', source, destination, steps: [copy] }),
       ],
+      admission: new SemaphoreSlim(1),
     }).watch({ signal: controller.signal });
     const history = query(SITE, 'date', monthsBack(16));
 
@@ -1423,6 +1437,7 @@ test('a feed report keeps an absent position as unknown, not as rank one', async
         ],
       }),
     ],
+    admission: new SemaphoreSlim(1),
   }).run();
 
   assert.deepEqual(
@@ -1495,6 +1510,7 @@ test('the country breakdown is a trailing snapshot, diffed rather than resumed b
         steps: [copy],
       }),
     ],
+    admission: new SemaphoreSlim(1),
   });
 
   assert.deepEqual(await pipeline.run(), [{ copy, count: 2, deleted: 0 }]);
@@ -1630,6 +1646,7 @@ test('two properties share tables through one source without deleting each other
           ],
         }),
       ],
+      admission: new SemaphoreSlim(1),
     });
   };
 
@@ -1707,6 +1724,7 @@ test('an unverified property is not offered as a readable site', async () => {
         steps: [new Copy(source.sites, destination.table('sites'))],
       }),
     ],
+    admission: new SemaphoreSlim(1),
   }).run();
 
   assert.deepEqual(
@@ -1771,6 +1789,7 @@ test(
       connections: [
         new Connection({ name: 'test', source, destination, steps: [copy] }),
       ],
+      admission: new SemaphoreSlim(1),
     }).watch({ signal: controller.signal });
 
     try {
@@ -1881,6 +1900,7 @@ test(
       connections: [
         new Connection({ name: 'test', source, destination, steps: [copy] }),
       ],
+      admission: new SemaphoreSlim(1),
     }).watch({ signal: controller.signal });
 
     try {
@@ -1951,6 +1971,7 @@ test(
       connections: [
         new Connection({ name: 'test', source, destination, steps: [copy] }),
       ],
+      admission: new SemaphoreSlim(1),
     }).watch({ signal: controller.signal });
 
     try {
@@ -2007,6 +2028,7 @@ test(
           ],
         }),
       ],
+      admission: new SemaphoreSlim(1),
     }).watch({ signal: controller.signal });
 
     try {
@@ -2065,6 +2087,7 @@ test('an incremental sites copy deletes a property that is no longer listed', as
         steps: [copy],
       }),
     ],
+    admission: new SemaphoreSlim(1),
   });
 
   assert.deepEqual(await pipeline.run(), [{ copy, count: 2, deleted: 0 }]);
@@ -2158,6 +2181,7 @@ test('one source loads every property; a newly listed one backfills while the ot
           ],
         }),
       ],
+      admission: new SemaphoreSlim(1),
     }).run();
   };
 
@@ -2251,6 +2275,7 @@ test('a property without permission is reported by name while the others load an
         ],
       }),
     ],
+    admission: new SemaphoreSlim(1),
   });
   const loaded = async () =>
     (await sql`SELECT DISTINCT "siteUrl" FROM daily ORDER BY "siteUrl"`).map(
@@ -2338,6 +2363,7 @@ test('a property Google refuses to the user is a config failure, and a quota ref
         ],
       }),
     ],
+    admission: new SemaphoreSlim(1),
   });
 
   const error = await pipeline.run().then(
@@ -2434,6 +2460,7 @@ test('a grant Google no longer refreshes is a config failure, asked once', async
           ],
         }),
       ],
+      admission: new SemaphoreSlim(1),
     })
       .run()
       .then(
@@ -2507,6 +2534,7 @@ test(
       connections: [
         new Connection({ name: 'test', source, destination, steps: [copy] }),
       ],
+      admission: new SemaphoreSlim(1),
     }).watch({ signal: controller.signal });
     const histories = [
       query(A, 'date', monthsBack(16)),
@@ -2618,6 +2646,7 @@ test(
           steps: [copy],
         }),
       ],
+      admission: new SemaphoreSlim(1),
     }).watch({ signal: controller.signal });
     const batch = async () => {
       const before = reads(searchConsole).length;
@@ -2821,6 +2850,7 @@ void test.each(unreadableSitemaps, ([label, broken, reason]) =>
           steps: [new Copy(source.sitemaps, destination.table('sitemaps'))],
         }),
       ],
+      admission: new SemaphoreSlim(1),
     }).run();
     await inspectionRun(source, warehouse);
 
@@ -2889,6 +2919,7 @@ test(
           steps: [new Copy(source.sites, destination.table('sites'))],
         }),
       ],
+      admission: new SemaphoreSlim(1),
     }).watch({ signal: controller.signal });
 
     try {
@@ -2944,6 +2975,7 @@ test('an RSS item without a link lists no page', async () => {
         steps: [new Copy(source.sitemaps, destination.table('sitemaps'))],
       }),
     ],
+    admission: new SemaphoreSlim(1),
   }).run();
 
   assert.deepEqual(
@@ -3498,6 +3530,7 @@ test(
           ],
         }),
       ],
+      admission: new SemaphoreSlim(1),
     });
     // Loaded once already, the source knows when the URL next falls due.
     await pipeline.run();
@@ -3601,6 +3634,7 @@ test(
           ].map((stream) => new Copy(stream, destination.table(stream.name))),
         }),
       ],
+      admission: new SemaphoreSlim(1),
     }).watch({ signal: controller.signal });
     // A probe lists the sites and sitemaps with the same calls a read makes,
     // so a pass shows in what it loaded, queried and downloaded.
@@ -3698,6 +3732,7 @@ test(
           ],
         }),
       ],
+      admission: new SemaphoreSlim(1),
     }).watch({ signal: controller.signal });
     const pass = async () => {
       const before = reads(searchConsole).length;
@@ -3776,6 +3811,7 @@ test(
           ],
         }),
       ],
+      admission: new SemaphoreSlim(1),
     }).watch({ signal: controller.signal });
     const inspecting = [
       'inspect https://example.com/a',

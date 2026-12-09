@@ -11,12 +11,13 @@ The words in these documents have one meaning each. See the glossary in [CONTEXT
 Install the package with the pipeline of elt:
 
 ```sh
-npm install @eltjs/elt @eltjs/elt-postgresql
+npm install @eltjs/elt @eltjs/elt-postgresql @zukhruf/async
 ```
 
 The smallest program loads the rows that the host holds into a Postgres database, through an `IterableSource` of elt:
 
 ```ts
+import { SemaphoreSlim } from '@zukhruf/async';
 import postgres from 'postgres';
 
 import { Connection, Copy, IterableSource, Pipeline } from '@eltjs/elt';
@@ -73,6 +74,7 @@ await new Pipeline({
       ],
     }),
   ],
+  admission: new SemaphoreSlim(1),
 }).run();
 ```
 
@@ -81,6 +83,7 @@ The run loads the two rows into the raw table `_warehouse.raw_tasks`, and reader
 ## Load a stream into Postgres
 
 ```ts
+import { SemaphoreSlim } from '@zukhruf/async';
 import postgres from 'postgres';
 
 import { Connection, Copy, Pipeline } from '@eltjs/elt';
@@ -115,6 +118,7 @@ await new Pipeline({
       ],
     }),
   ],
+  admission: new SemaphoreSlim(1),
 }).run();
 ```
 

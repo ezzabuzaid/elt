@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import { test } from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
 
-import { Latch } from '@zukhruf/async';
+import { Latch, SemaphoreSlim } from '@zukhruf/async';
 import { TemporaryFiles } from '@zukhruf/fs';
 import { Postgres } from '@zukhruf/testing/postgres';
 import postgres from 'postgres';
@@ -79,6 +79,7 @@ function warehouse(url: string, retention?: Temporal.Duration) {
           steps: [copy],
         }),
       ],
+      admission: new SemaphoreSlim(1),
     }).run();
   };
   const port: Warehouse<postgres.Sql> = {

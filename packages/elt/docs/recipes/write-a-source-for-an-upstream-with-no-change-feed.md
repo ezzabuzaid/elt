@@ -21,6 +21,7 @@ The program writes the reading list, runs the pipeline, then writes the list aga
 import { readFile, stat, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 
+import { SemaphoreSlim } from '@zukhruf/async';
 import { TemporaryFiles } from '@zukhruf/fs';
 import { ClosedWorld } from '@zukhruf/snapshot-differential';
 import { open } from '@zukhruf/sqlite-open';
@@ -175,6 +176,7 @@ const pipeline = new Pipeline({
     }),
   ],
   clock: globalThis,
+  admission: new SemaphoreSlim(1),
 });
 
 async function runAndShow(label: string) {

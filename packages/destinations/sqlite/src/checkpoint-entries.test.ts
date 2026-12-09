@@ -3,6 +3,7 @@ import { randomInt } from 'node:crypto';
 import { join } from 'node:path';
 import { test } from 'node:test';
 
+import { SemaphoreSlim } from '@zukhruf/async';
 import type { Format, Json } from '@zukhruf/checkpoint';
 import { TemporaryFiles } from '@zukhruf/fs';
 import { open } from '@zukhruf/sqlite-open';
@@ -201,6 +202,7 @@ function pagesFile(directory: string) {
         connections: [
           new Connection({ name: 'pages', source, destination, steps }),
         ],
+        admission: new SemaphoreSlim(1),
       }),
     };
   };

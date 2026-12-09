@@ -10,6 +10,7 @@ import {
 import { join } from 'node:path';
 import { test } from 'node:test';
 
+import { SemaphoreSlim } from '@zukhruf/async';
 import { TemporaryFiles } from '@zukhruf/fs';
 import { open } from '@zukhruf/sqlite-open';
 
@@ -109,6 +110,7 @@ test('stored file scopes flush when empty and remain usable across empty, null a
         ],
       }),
     ],
+    admission: new SemaphoreSlim(1),
   });
   const loaded = () => {
     using database = open(destination.path, { readOnly: true });
@@ -219,6 +221,7 @@ function storing(folder: string, source: OneFile, files: LocalFiles) {
         ],
       }),
     ],
+    admission: new SemaphoreSlim(1),
   });
 }
 

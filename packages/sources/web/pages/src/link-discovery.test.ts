@@ -4,6 +4,7 @@ import { test } from 'node:test';
 import { setImmediate } from 'node:timers/promises';
 
 import { type TimerId, createClock } from '@sinonjs/fake-timers';
+import { SemaphoreSlim } from '@zukhruf/async';
 import { TemporaryFiles } from '@zukhruf/fs';
 import { TcpEndpoint } from '@zukhruf/net';
 import { HttpServer } from '@zukhruf/net/http';
@@ -104,6 +105,7 @@ test('ordinary links reach unlisted articles while feed pages and unchanged reru
         ),
       }),
     ],
+    admission: new SemaphoreSlim(1),
   });
   assert.equal((await ingestion.run())[0]?.count, 2);
   assert.equal(requests.filter((url) => url === '/articles/listed').length, 1);
@@ -193,6 +195,7 @@ test('new URLs survive interruption, and only the page in flight and the due URL
     clock: globalThis,
     connections: [connection],
     history,
+    admission: new SemaphoreSlim(1),
   });
   const stopAfterOne = (message: unknown) => {
     if (
@@ -216,6 +219,7 @@ test('new URLs survive interruption, and only the page in flight and the due URL
     clock: globalThis,
     connections: [connection],
     history,
+    admission: new SemaphoreSlim(1),
   });
   assert.equal((await resumed.run())[0]?.count, 1);
   // The parent was in flight when the run stopped: it downloads once more, and the diff writes nothing for it.
@@ -309,6 +313,7 @@ test("a read stopped after two pages resumes from the crawl's URL records in the
         clock: globalThis,
         connections: [connection],
         history,
+        admission: new SemaphoreSlim(1),
       }).run({ signal: stop.signal }),
       (error) => error === reason,
     );
@@ -321,6 +326,7 @@ test("a read stopped after two pages resumes from the crawl's URL records in the
     clock: globalThis,
     connections: [connection],
     history,
+    admission: new SemaphoreSlim(1),
   }).run();
 
   assert.equal(resumed[0]?.count, 1);
@@ -436,6 +442,7 @@ test('Markdown pages supply links, and feeds declared on crawled pages are read 
         ),
       }),
     ],
+    admission: new SemaphoreSlim(1),
   });
   assert.equal((await ingestion.run())[0]?.count, 4);
   // The crawl's Markdown download, then the article reader's HTML companion for metadata.
@@ -583,6 +590,7 @@ test('an interruption during a long stretch of archive pages keeps the progress 
         clock: time,
         connections: [connection],
         history,
+        admission: new SemaphoreSlim(1),
       }).run({
         signal: stop.signal,
       }),
@@ -601,6 +609,7 @@ test('an interruption during a long stretch of archive pages keeps the progress 
     clock: time,
     connections: [connection],
     history,
+    admission: new SemaphoreSlim(1),
   }).run();
   await ran(second, time);
   assert.equal((await second)[0]?.count, 1);

@@ -19,6 +19,7 @@ import {
   MeterProvider,
   PeriodicExportingMetricReader,
 } from '@opentelemetry/sdk-metrics';
+import { SemaphoreSlim } from '@zukhruf/async';
 import { TemporaryFiles } from '@zukhruf/fs';
 import { TcpEndpoint } from '@zukhruf/net';
 import { HttpServer } from '@zukhruf/net/http';
@@ -179,6 +180,7 @@ test("the consumer's time with each entry, each page's extraction and each copy'
     clock: globalThis,
     history: new SQLiteSyncHistory(),
     connections: [await connection('web', source, ['articles'], data.path)],
+    admission: new SemaphoreSlim(1),
   });
 
   const handedOff: CrawlHandedOff[] = [];

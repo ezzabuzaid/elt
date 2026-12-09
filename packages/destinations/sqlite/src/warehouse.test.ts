@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 
+import { SemaphoreSlim } from '@zukhruf/async';
 import { TemporaryFiles } from '@zukhruf/fs';
 import { test } from '@zukhruf/parameterized-test';
 import { SchemaDriftError } from '@zukhruf/schema-drift';
@@ -104,6 +105,7 @@ function notesPipeline(destination: SQLiteDestination, ids: readonly string[]) {
         ],
       }),
     ],
+    admission: new SemaphoreSlim(1),
   });
 }
 
@@ -518,6 +520,7 @@ test('the ledger of @zukhruf/schema-drift names only the warehouse after passes 
           compute: new Shout(),
         }),
       ],
+      admission: new SemaphoreSlim(1),
     }).run();
   };
 

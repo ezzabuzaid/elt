@@ -27,6 +27,7 @@ docker run -d --name elt-reader-recipe -e POSTGRES_PASSWORD=postgres -p 127.0.0.
 The program makes the role `agent_reader` and the schema `marts`. A role belongs to the server, not to one database, so the program needs a server that has no role `agent_reader`, such as the new container above. A server of this repository's infra already has `agent_reader` (`infra/init/01-roles.sh`), and the program fails there at `CREATE ROLE`. Set `POSTGRES_URL` to use another server.
 
 ```ts title="read-as-a-reader.ts"
+import { SemaphoreSlim } from '@zukhruf/async';
 import postgres from 'postgres';
 
 import { Connection, Copy, IterableSource, Pipeline } from '@eltjs/elt';
@@ -104,6 +105,7 @@ const pipeline = new Pipeline({
       ],
     }),
   ],
+  admission: new SemaphoreSlim(1),
 });
 
 await pipeline.run();

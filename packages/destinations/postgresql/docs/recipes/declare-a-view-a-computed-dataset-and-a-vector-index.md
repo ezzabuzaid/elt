@@ -30,6 +30,7 @@ import type {
   EmbeddingModelV4CallOptions,
   EmbeddingModelV4Result,
 } from '@ai-sdk/provider';
+import { SemaphoreSlim } from '@zukhruf/async';
 import { toSql } from 'pgvector';
 import postgres from 'postgres';
 
@@ -156,6 +157,7 @@ const pipeline = new Pipeline({
     }),
   ],
   derived: [unread, vectors],
+  admission: new SemaphoreSlim(1),
 });
 
 await pipeline.run();

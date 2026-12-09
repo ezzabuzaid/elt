@@ -6,7 +6,13 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import { pathToFileURL } from 'node:url';
 import { promisify } from 'node:util';
 
-import { type Check, Gauge, Latch, untilAborted } from '@zukhruf/async';
+import {
+  type Check,
+  Gauge,
+  Latch,
+  SemaphoreSlim,
+  untilAborted,
+} from '@zukhruf/async';
 import {
   CheckpointFencedError,
   type CheckpointKey,
@@ -972,6 +978,7 @@ const contextPipeline = (
         ],
       }),
     ],
+    admission: new SemaphoreSlim(1),
   });
 
 test('one read per run covers every copy inside one source context, closed after the run', async () => {
@@ -1217,6 +1224,7 @@ test('each checkpoint commits its partition, and a failing partition keeps its l
         ],
       }),
     ],
+    admission: new SemaphoreSlim(1),
   });
   source.down.add('b');
 
@@ -1276,6 +1284,7 @@ test('a full refresh commits once, and a failing partition commits nothing', asy
         steps: [new Copy(source.pages, new NamedTarget('pages'))],
       }),
     ],
+    admission: new SemaphoreSlim(1),
   });
 
   await pipeline.run();
@@ -1374,6 +1383,7 @@ void test.each(['run', 'watch'] as const, (mode) =>
           ],
         }),
       ],
+      admission: new SemaphoreSlim(1),
     });
 
     const error = await ends[mode](pipeline, t.signal).then(
@@ -1429,6 +1439,7 @@ void test.each(['run', 'watch'] as const, (mode) =>
           ),
         }),
       ],
+      admission: new SemaphoreSlim(1),
     });
 
     const error = await ends[mode](pipeline, t.signal).then(
@@ -1483,6 +1494,7 @@ test('an empty full refresh still commits, so an overwrite clears its target', a
         ],
       }),
     ],
+    admission: new SemaphoreSlim(1),
   });
 
   const results = await pipeline.run();
@@ -1512,6 +1524,7 @@ test('a read context that does not open fails every copy with its error, and not
         ],
       }),
     ],
+    admission: new SemaphoreSlim(1),
   });
 
   const error = await pipeline.run().then(
@@ -1557,6 +1570,7 @@ test('a connection that copies one stream twice is refused before anything is pr
         ],
       }),
     ],
+    admission: new SemaphoreSlim(1),
   });
 
   await assert.rejects(pipeline.run(), {
@@ -1595,6 +1609,7 @@ test('the destination names the failure type of what it raised, and the source n
         ],
       }),
     ],
+    admission: new SemaphoreSlim(1),
   });
 
   const error = await pipeline.run().then(
@@ -1638,6 +1653,7 @@ test('a load that the destination cannot open fails every copy with the failure 
         ],
       }),
     ],
+    admission: new SemaphoreSlim(1),
   });
 
   const error = await pipeline.run().then(
@@ -1678,6 +1694,7 @@ const incrementalPipeline = (
         ),
       }),
     ],
+    admission: new SemaphoreSlim(1),
   });
 
 test('a stage that fails to commit fails only its stream: its later messages are ignored while the sibling commits and saves its checkpoint', async () => {
@@ -1874,6 +1891,7 @@ test('under a watch, a copy that a newer run of its checkpoint fenced is yielded
     clock,
     history: new MemoryHistory(),
     connections: incrementalPipeline(source, destination).connections,
+    admission: new SemaphoreSlim(1),
   });
   const controller = new AbortController();
   const watching = pipeline.watch({ signal: controller.signal });
@@ -2100,6 +2118,7 @@ test("an extract that emits another stream's message fails only its own stream, 
         ),
       }),
     ],
+    admission: new SemaphoreSlim(1),
   });
 
   const error = await pipeline.run().then(
@@ -2165,6 +2184,7 @@ test('a read that breaks fails every stream it had not ended, while a stream tha
         ),
       }),
     ],
+    admission: new SemaphoreSlim(1),
   });
 
   const error = await pipeline.run().then(
@@ -2327,6 +2347,7 @@ test('one connection failing leaves the others loaded, and every pass is recorde
         new ContextSource({ left: [new Error('upstream down')] }),
       ),
     ],
+    admission: new SemaphoreSlim(2),
   });
 
   const error = await pipeline.run().then(
@@ -2392,6 +2413,7 @@ test('copies that failed with the same message name that message once, with each
         ),
       }),
     ],
+    admission: new SemaphoreSlim(1),
   });
 
   const error = await pipeline.run().then(
@@ -2458,6 +2480,7 @@ test('a run its signal stops keeps each commit and checkpoint, drops what was st
         ],
       }),
     ],
+    admission: new SemaphoreSlim(1),
   });
   const controller = new AbortController();
   const reason = new Error('the user removed this connector');
@@ -2507,6 +2530,7 @@ test("connections read side by side, so one connection's pass never waits for an
       leftOnly('slow', new Slow()),
       leftOnly('fast', new ContextSource()),
     ],
+    admission: new SemaphoreSlim(2),
   });
 
   const results = await pipeline.run();
@@ -2522,6 +2546,251 @@ test("connections read side by side, so one connection's pass never waits for an
     'finish fast succeeded',
     'finish slow succeeded',
   ]);
+});
+
+// A source that counts the reads of every source that shares its count, as
+// they run at the same time. Each read holds its place for a macrotask, so a
+// read that could run beside it starts first. Its left stream changes at each
+// check, so a watch loads it again and again.
+class Counted extends ContextSource {
+  readonly #reads: { now: number; most: number };
+
+  constructor(reads: { now: number; most: number }) {
+    super();
+    this.#reads = reads;
+  }
+
+  override changeSignals(streams: readonly Stream[]): ChangeSignal[] {
+    const changing: Upstream = new Upstream(() => changing.reads.length);
+    return [{ gauge: changing, streams, interval: 5, timeout: 5 }];
+  }
+
+  protected override async *extract(
+    configuration: CopyConfiguration,
+    state: unknown,
+    partition: null,
+    context: ReadContext,
+  ) {
+    this.#reads.now += 1;
+    this.#reads.most = Math.max(this.#reads.most, this.#reads.now);
+    try {
+      await sleep(10);
+      yield* super.extract(configuration, state, partition, context);
+    } finally {
+      this.#reads.now -= 1;
+    }
+  }
+}
+
+test('an admission of one permit runs the passes of three connections one at a time, in the order they came, and each loads', async () => {
+  const reads = { now: 0, most: 0 };
+  const history = new MemoryHistory();
+  const pipeline = new Pipeline({
+    clock: globalThis,
+    history,
+    connections: ['first', 'second', 'third'].map((name) =>
+      leftOnly(name, new Counted(reads)),
+    ),
+    admission: new SemaphoreSlim(1),
+  });
+
+  const results = await pipeline.run();
+
+  assert.equal(reads.most, 1);
+  assert.deepEqual(history.log, [
+    'begin first left:test',
+    'finish first succeeded',
+    'begin second left:test',
+    'finish second succeeded',
+    'begin third left:test',
+    'finish third succeeded',
+  ]);
+  assert.deepEqual(
+    results.map(({ copy, count }) => [copy.to.name, count]),
+    [
+      ['first-left', 1],
+      ['second-left', 1],
+      ['third-left', 1],
+    ],
+  );
+});
+
+test('two pipelines that share one admission of one permit never run their passes at the same time', async () => {
+  const reads = { now: 0, most: 0 };
+  const history = new MemoryHistory();
+  const admission = new SemaphoreSlim(1);
+  const pipelines = ['first', 'second'].map(
+    (name) =>
+      new Pipeline({
+        clock: globalThis,
+        history,
+        connections: [leftOnly(name, new Counted(reads))],
+        admission,
+      }),
+  );
+
+  const results = await Promise.all(
+    pipelines.map((pipeline) => pipeline.run()),
+  );
+
+  assert.equal(reads.most, 1);
+  assert.deepEqual(history.log, [
+    'begin first left:test',
+    'finish first succeeded',
+    'begin second left:test',
+    'finish second succeeded',
+  ]);
+  assert.deepEqual(
+    results.flat().map(({ copy, count }) => [copy.to.name, count]),
+    [
+      ['first-left', 1],
+      ['second-left', 1],
+    ],
+  );
+});
+
+test('a run whose signal stops while a pass waits for its permit rejects with the reason, and the waiting pass begins no attempt and reads nothing', async () => {
+  const reading = Promise.withResolvers<void>();
+  class Holding extends ContextSource {
+    protected override async *extract(
+      configuration: CopyConfiguration,
+      _state: unknown,
+      _partition: null,
+      _context: ReadContext,
+      signal?: AbortSignal,
+    ) {
+      yield record(configuration.stream.name, 'held');
+      reading.resolve();
+      await new Promise((resolve) =>
+        signal?.addEventListener('abort', resolve, { once: true }),
+      );
+    }
+  }
+  const waiting = new ContextSource();
+  const history = new MemoryHistory();
+  const pipeline = new Pipeline({
+    clock: globalThis,
+    history,
+    connections: [
+      leftOnly('holding', new Holding()),
+      leftOnly('waiting', waiting),
+    ],
+    admission: new SemaphoreSlim(1),
+  });
+  const controller = new AbortController();
+  const reason = new Error('the host stops');
+
+  const run = pipeline.run({ signal: controller.signal });
+  await reading.promise;
+  controller.abort(reason);
+  const error = await run.then(
+    () => assert.fail('a stopped run must reject'),
+    (error: unknown) => error,
+  );
+
+  assert.equal(error, reason);
+  assert.deepEqual(history.log, [
+    'begin holding left:test',
+    'finish holding cancelled',
+  ]);
+  assert.deepEqual(waiting.opened, []);
+});
+
+test('an escalated failure of a pass ends the wait of a later pass for its permit: the run rejects with it, and the waiting pass begins no attempt', async () => {
+  const escalated = new EscalatedFailure(new Error('a newer host runs'));
+  const last = new ContextSource();
+  const history = new MemoryHistory();
+  const pipeline = new Pipeline({
+    clock: globalThis,
+    history,
+    connections: [
+      leftOnly('escalating', new ContextSource({ left: [escalated] })),
+      // Takes the permit that the escalating pass gives back, and holds it
+      // for a macrotask.
+      leftOnly('next', new Counted({ now: 0, most: 0 })),
+      leftOnly('last', last),
+    ],
+    admission: new SemaphoreSlim(1),
+  });
+
+  const error = await pipeline.run().then(
+    () => assert.fail('an escalated failure must reject the run'),
+    (error: unknown) => error,
+  );
+
+  assert.equal(error, escalated);
+  assert.deepEqual(
+    history.log.filter((entry) => entry.includes(' last ')),
+    [],
+  );
+  assert.deepEqual(last.opened, []);
+});
+
+test('a watch that stops while a pass waits for its permit ends with no error, and the waiting pass begins no attempt and reads nothing', async () => {
+  const checked = Promise.withResolvers<void>();
+  class Checked extends ContextSource {
+    override changeSignals(streams: readonly Stream[]): ChangeSignal[] {
+      const gauge = new Upstream(() => {
+        checked.resolve();
+        return 0;
+      });
+      return [{ gauge, streams, interval: 5, timeout: 5 }];
+    }
+  }
+  const waiting = new Checked();
+  const history = new MemoryHistory();
+  const admission = new SemaphoreSlim(1);
+  const pipeline = new Pipeline({
+    clock: globalThis,
+    history,
+    connections: [leftOnly('waiting', waiting)],
+    admission,
+  });
+  const controller = new AbortController();
+  using _held = admission.tryAcquire();
+
+  const watching = Array.fromAsync(
+    pipeline.watch({ signal: controller.signal }),
+  );
+  await checked.promise;
+  // From a macrotask, so the first pass has asked for its permit.
+  await sleep(20);
+  controller.abort(new Error('the host stops'));
+  const events = await watching;
+
+  assert.deepEqual(events, []);
+  assert.deepEqual(history.log, []);
+  assert.deepEqual(waiting.opened, []);
+});
+
+test('a watch with an admission of one permit keeps loading both of its connections, one pass at a time', async (t) => {
+  const reads = { now: 0, most: 0 };
+  const pipeline = new Pipeline({
+    clock: globalThis,
+    history: new MemoryHistory(),
+    connections: ['first', 'second'].map((name) =>
+      leftOnly(name, new Counted(reads)),
+    ),
+    admission: new SemaphoreSlim(1),
+  });
+  const controller = new AbortController();
+  const passes = new Map<string, number>();
+
+  for await (const event of pipeline.watch({
+    // A connection that never loads again ends the watch here, so the
+    // assertion fails.
+    signal: AbortSignal.any([controller.signal, t.signal]),
+  })) {
+    if (event.kind !== 'pass') continue;
+    const { name } = event.connection;
+    passes.set(name, (passes.get(name) ?? 0) + 1);
+    if ([...passes.values()].filter((count) => count >= 3).length === 2)
+      controller.abort();
+  }
+
+  assert.equal(reads.most, 1);
+  assert.ok((passes.get('first') ?? 0) >= 3, JSON.stringify([...passes]));
+  assert.ok((passes.get('second') ?? 0) >= 3, JSON.stringify([...passes]));
 });
 
 // What the pass channels publish of connection while the returned object is in
@@ -2568,6 +2837,7 @@ test("a pass publishes each copy's progress: what the source emitted, what commi
     clock: globalThis,
     history: new MemoryHistory(),
     connections: [connection],
+    admission: new SemaphoreSlim(1),
   });
 
   await assert.rejects(pipeline.run(), PipelineError);
@@ -2615,6 +2885,7 @@ test("a store that a subscriber binds to a pass's start holds the pass while the
     clock: globalThis,
     history: new MemoryHistory(),
     connections: [connection],
+    admission: new SemaphoreSlim(1),
   });
   passChannels.start.bindStore(pass);
   passChannels.progress.subscribe(hear);
@@ -2646,6 +2917,7 @@ test('a copy that fails before reading still reports how it ended', async () => 
     clock: globalThis,
     history: new MemoryHistory(),
     connections: [connection],
+    admission: new SemaphoreSlim(1),
   });
 
   await assert.rejects(pipeline.run(), PipelineError);
@@ -2688,6 +2960,7 @@ test('a pass publishes its end once its history recorded it, and a failed change
     clock: globalThis,
     history,
     connections: [connection],
+    admission: new SemaphoreSlim(1),
   });
 
   try {
@@ -2747,6 +3020,7 @@ test('a failure is config when the source lists its class in configErrors, and s
         clock: globalThis,
         history: new MemoryHistory(),
         connections: [connection],
+        admission: new SemaphoreSlim(1),
       }).watch({
         signal: AbortSignal.any([controller.signal, t.signal]),
       }));
@@ -2791,6 +3065,7 @@ test('a connection whose change signals break the contract stops alone and is re
       // Declares no change signal, so nothing tells about its stream.
       leftOnly('broken', new Signalled(() => [])),
     ],
+    admission: new SemaphoreSlim(2),
   });
   const controller = new AbortController();
   const passes: string[] = [];
@@ -2873,6 +3148,7 @@ test('a watch keeps loading the streams of its other change signals after one ch
         ]),
       ),
     ],
+    admission: new SemaphoreSlim(1),
   });
   const controller = new AbortController();
   const passes: string[][] = [];
@@ -2917,6 +3193,7 @@ test('a change signal that fails for a system reason is recorded one time for ea
         ]),
       ),
     ],
+    admission: new SemaphoreSlim(1),
   });
   const controller = new AbortController();
   // A wait that never ends fails the test at this deadline.
@@ -2969,6 +3246,7 @@ test('a change signal that fails for a system reason is recorded one time for ea
 // reaches the retry, then performance moves 10 s. SCENARIO clock-set-back:
 // the wall clock is set back an hour, and performance moves 10 s.
 const retryWatch = `
+const { SemaphoreSlim } = await import('@zukhruf/async');
 const { Catalog, Connection, Copy, Destination, Gauge, Pipeline, Source, Stream, SyncHistory, Target, Writer } = await import(process.env.ELT);
 let now = Date.now();
 let monotonic = 0;
@@ -3029,7 +3307,7 @@ class Forgetful extends SyncHistory {
   async begin() { return { finish: async () => {}, fail: async () => {}, [Symbol.asyncDispose]: async () => {} }; }
 }
 const source = new Notes();
-const pipeline = new Pipeline({
+const pipeline = new Pipeline({ admission: new SemaphoreSlim(1),
   clock,
   history: new Forgetful(),
   connections: [new Connection({ name: 'notes', source, destination: new Discarding(), steps: [new Copy(source.stream, new Named())] })],
@@ -3147,6 +3425,7 @@ test('streams whose copies failed for a system reason in one pass share one retr
     clock,
     history: new MemoryHistory(),
     connections: [leftAndRight('books', source)],
+    admission: new SemaphoreSlim(1),
   });
   const controller = new AbortController();
   const watching = pipeline.watch({
@@ -3224,6 +3503,7 @@ test('a change signal that fails for a config reason is not read again in that w
         ]),
       ),
     ],
+    admission: new SemaphoreSlim(1),
   });
   const controller = new AbortController();
   // A wait that never ends fails the test at this deadline.
@@ -3272,6 +3552,7 @@ test('each interval has its own checks: a change signal with a long interval is 
         ]),
       ),
     ],
+    admission: new SemaphoreSlim(1),
   });
   const controller = new AbortController();
   // A wait that never ends fails the test at this deadline.
@@ -3319,6 +3600,7 @@ test('the first pass of a watch waits for the first check of every change signal
         ]),
       ),
     ],
+    admission: new SemaphoreSlim(1),
   });
   const passes: string[][] = [];
 
@@ -3350,6 +3632,7 @@ test('the pipeline disposes each gauge of the change signals one time when the w
         ]),
       ),
     ],
+    admission: new SemaphoreSlim(1),
   });
   const controller = new AbortController();
 
@@ -3381,6 +3664,7 @@ test('a source whose change signals throw after it gave a gauge stops its connec
     clock: globalThis,
     history,
     connections: [leftOnly('broken', new Breaking())],
+    admission: new SemaphoreSlim(1),
   });
 
   const error = await (async () => {
@@ -3447,6 +3731,7 @@ test('change signals that name an unselected stream, miss a selected stream or g
         ]),
       ),
     ],
+    admission: new SemaphoreSlim(3),
   });
   const passes: string[] = [];
 
@@ -3510,6 +3795,7 @@ test('an upkeep runs when the watch starts and then at each interval, and runs n
         }),
       ),
     ],
+    admission: new SemaphoreSlim(1),
   });
   const controller = new AbortController();
   // A wait that never ends fails the test at this deadline.
@@ -3562,6 +3848,7 @@ test('an upkeep that fails for a system reason is recorded one time for each run
         }),
       ),
     ],
+    admission: new SemaphoreSlim(1),
   });
   const controller = new AbortController();
   // A wait that never ends fails the test at this deadline.
@@ -3607,6 +3894,7 @@ test('a watch whose sync history cannot record a check rejects with that error, 
     connections: [
       leftOnly('notes', new Kept({ interval: 5, run: async () => {} })),
     ],
+    admission: new SemaphoreSlim(1),
   });
 
   const outcome = await untilAborted(
@@ -3656,6 +3944,7 @@ test('an upkeep that fails for a config reason runs no more in that watch, while
         }),
       ),
     ],
+    admission: new SemaphoreSlim(1),
   });
   const controller = new AbortController();
   // A wait that never ends fails the test at this deadline.
@@ -3698,6 +3987,7 @@ test(
       clock: globalThis,
       history: new MemoryHistory(),
       connections: [leftOnly('deaf', new Deaf())],
+      admission: new SemaphoreSlim(1),
     });
     const controller = new AbortController();
     const passes: string[] = [];
@@ -3737,6 +4027,7 @@ test('a stopping watch waits for the gauges of its change signals to finish stop
     clock: globalThis,
     history: new MemoryHistory(),
     connections: [leftOnly('slow', new Slow())],
+    admission: new SemaphoreSlim(1),
   });
   const controller = new AbortController();
 
@@ -3782,6 +4073,7 @@ test(
       history: new MemoryHistory(),
       connections: [leftOnly('watching', new Changing())],
       derived: [new Refused()],
+      admission: new SemaphoreSlim(1),
     });
     const controller = new AbortController();
     const events: string[] = [];
@@ -3847,6 +4139,7 @@ test(
       history: new MemoryHistory(),
       connections: [leftOnly('reading', new Watching())],
       derived: [reading],
+      admission: new SemaphoreSlim(1),
     });
     const watched = new AbortController();
     const kinds: string[] = [];
@@ -3942,6 +4235,7 @@ test(
         }),
       ],
       derived: [new Refused(), after],
+      admission: new SemaphoreSlim(1),
     });
     const controller = new AbortController();
 
@@ -3997,6 +4291,7 @@ test('a run whose copy failed and whose dataset failed rejects with the dataset 
       ),
     ],
     derived: [new Refused(), new After()],
+    admission: new SemaphoreSlim(1),
   });
 
   const error = await pipeline.run().then(
@@ -4037,6 +4332,7 @@ test("a run whose dataset's failureType throws rejects with that error, and leav
     history: new MemoryHistory(),
     connections: [leftOnly('test', new ContextSource())],
     derived: [new Misclassifying()],
+    admission: new SemaphoreSlim(1),
   });
   const unhandled: unknown[] = [];
   const listener = (reason: unknown) => unhandled.push(reason);
@@ -4137,6 +4433,7 @@ test('a run whose copy fails for a transient reason at each attempt rejects afte
     clock,
     history,
     connections: [leftIncremental('dropping', source)],
+    admission: new SemaphoreSlim(1),
   });
 
   const error = await pipeline.run().then(
@@ -4173,6 +4470,7 @@ test("a run whose signal aborts while a copy waits for its retry rejects with th
     clock,
     history: new MemoryHistory(),
     connections: [leftIncremental('dropping', source)],
+    admission: new SemaphoreSlim(1),
   });
   const controller = new AbortController();
   const reason = new Error('the host stops');
@@ -4216,6 +4514,7 @@ test('a run whose other connection escalates a failure while a copy waits for it
       leftIncremental('dropping', source),
       leftOnly('escalating', new Escalating({ left: [escalated] })),
     ],
+    admission: new SemaphoreSlim(2),
   });
 
   // A wait that the escalation does not end holds the run until the test's
@@ -4236,6 +4535,7 @@ test('a run gives a copy that loaded at its second attempt with the records that
     clock,
     history: new MemoryHistory(),
     connections: [leftIncremental('dropping', source)],
+    admission: new SemaphoreSlim(1),
   });
 
   const results = await pipeline.run();
@@ -4272,6 +4572,7 @@ test('a stopped watch ends only once the derived refresh it started has ended', 
     history: new MemoryHistory(),
     connections: [leftOnly('reading', new Watching())],
     derived: [new Held()],
+    admission: new SemaphoreSlim(1),
   });
   const controller = new AbortController();
 
@@ -4319,6 +4620,7 @@ test('a stopping watch ends the pass it is running, which the extract sees and t
     clock: globalThis,
     history,
     connections: [leftOnly('reading', new Reading())],
+    admission: new SemaphoreSlim(1),
   });
   const controller = new AbortController();
   const removed = new Error('the user removed this connector');
@@ -4376,6 +4678,7 @@ test("breaking a watch's loop ends the pass another connection is running, recor
       leftOnly('quick', new Quick()),
       leftOnly('reading', new Reading()),
     ],
+    admission: new SemaphoreSlim(2),
   });
 
   const consumed = (async () => {
@@ -4417,6 +4720,7 @@ test('an invalid connection stops the whole pipeline before any read, and is rec
         ],
       }),
     ],
+    admission: new SemaphoreSlim(2),
   });
 
   await assert.rejects(pipeline.run(), {
@@ -4452,6 +4756,7 @@ test('a partitioned stream that lists no partitions reads nothing, and a later r
         ],
       }),
     ],
+    admission: new SemaphoreSlim(1),
   });
 
   await pipeline.run();

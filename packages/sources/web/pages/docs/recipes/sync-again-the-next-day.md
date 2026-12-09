@@ -21,6 +21,7 @@ import { once } from 'node:events';
 import { createServer } from 'node:http';
 import { join } from 'node:path';
 
+import { SemaphoreSlim } from '@zukhruf/async';
 import { TemporaryFiles } from '@zukhruf/fs';
 import { open } from '@zukhruf/sqlite-open';
 
@@ -122,6 +123,7 @@ const pipeline = new Pipeline({
     }),
   ],
   clock,
+  admission: new SemaphoreSlim(1),
 });
 
 async function sync(name: string) {
