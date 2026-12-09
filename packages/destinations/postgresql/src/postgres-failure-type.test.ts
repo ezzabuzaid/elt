@@ -36,7 +36,7 @@ function typed(destination: PostgresDestination, error: unknown) {
   ];
 }
 
-test('the Postgres destination calls a server it cannot reach, a session the server ended, a serialization conflict and a lock it could not get transient, and a relation that is not there system', async (t) => {
+test('the Postgres destination calls a server it cannot reach, a session the server ended, a serialization conflict transient, and a lock it could not get and a relation that is not there system', async (t) => {
   await using database = await server.database();
   const url = database.connectionString;
   const destination = new PostgresDestination({ url });
@@ -107,7 +107,7 @@ test('the Postgres destination calls a server it cannot reach, a session the ser
       ['ECONNREFUSED', 'transient'],
       ['57P01', 'transient'],
       ['40001', 'transient'],
-      ['55P03', 'transient'],
+      ['55P03', 'system'],
       ['42P01', 'system'],
     ],
   );

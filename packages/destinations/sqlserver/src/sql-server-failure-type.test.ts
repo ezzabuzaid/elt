@@ -18,7 +18,7 @@ const rejection = (attempt: Promise<unknown>) =>
     (error: unknown) => error,
   );
 
-test('the SQL Server destination calls a server it cannot reach, a lock it could not get and a deadlock transient, and an object that is not there system', async () => {
+test('the SQL Server destination calls a server it cannot reach and a deadlock transient, and a lock it could not get and an object that is not there system', async () => {
   await using database = await sqlServer.database();
   const login: SqlServerLogin = {
     server: database.host,
@@ -70,7 +70,7 @@ test('the SQL Server destination calls a server it cannot reach, a lock it could
     ]),
     [
       ['SqlServerUnavailableError', undefined, 'transient'],
-      ['SqlServerLockTimeoutError', undefined, 'transient'],
+      ['SqlServerLockTimeoutError', undefined, 'system'],
       ['RequestError', 1205, 'transient'],
       ['RequestError', 208, 'system'],
     ],

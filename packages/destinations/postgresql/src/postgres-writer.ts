@@ -68,9 +68,8 @@ export const seq = '"_elt_seq"';
 export const op = '"_elt_op"';
 
 // How long swapping in a rebuilt target waits for its readers before the
-// copy fails with lock_not_available (55P03), a transient failure: run()
-// and a watch try the copy again on their back-off, so a reader that holds
-// the target longer costs a rebuild of the target at each try.
+// copy fails with lock_not_available (55P03), a system failure: the swap
+// waits for the next run, and a reader is never blocked behind it.
 const swapTimeout = '3s';
 
 // One side of a difference: a table, what tells its rows apart, and which

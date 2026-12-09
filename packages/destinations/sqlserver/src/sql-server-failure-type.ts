@@ -2,7 +2,6 @@ import { SchemaDriftError } from '@zukhruf/schema-drift';
 
 import type { FailureType } from '@eltjs/elt';
 import {
-  SqlServerLockTimeoutError,
   SqlServerLoginError,
   SqlServerPermissionError,
   SqlServerUnavailableError,
@@ -38,10 +37,11 @@ function errorNumber(error: unknown): number | undefined {
 // (SqlServerPermissionError, or an error with one of permissionNumbers), as
 // elt-postgresql calls a wrong password config, and for tables the host has not
 // applied (SchemaDriftError); transient for a server that cannot be reached
-// or a session it ended (SqlServerUnavailableError), for a lock that another
-// session held for longer than the lock timeout (SqlServerLockTimeoutError)
-// and for an error with one of transientNumbers; system for every other
-// error, such as SQL that the server refuses.
+// or a session it ended (SqlServerUnavailableError) and for an error with one
+// of transientNumbers; system for every other error, such as SQL that the
+// server refuses. A lock timeout (SqlServerLockTimeoutError) is system: the
+// writer sets one only on the swap of a rebuilt target, so that a reader that
+// holds it defers the swap to the next run (sql-server-writer.ts).
 export function failureType(error: unknown): FailureType {
   const number = errorNumber(error);
   if (
@@ -53,7 +53,6 @@ export function failureType(error: unknown): FailureType {
   )
     return 'config';
   return error instanceof SqlServerUnavailableError ||
-    error instanceof SqlServerLockTimeoutError ||
     (number !== undefined && transientNumbers.has(number))
     ? 'transient'
     : 'system';

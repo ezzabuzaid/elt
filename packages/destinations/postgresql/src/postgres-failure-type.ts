@@ -18,8 +18,10 @@ const configCodes = new Set(['42501', '28P01', '28000', '3D000']);
 // could not start yet (57P01, 57P02, 57P03), a server with no free connection
 // slot (53300, which postgres.js also tries again), a transaction that
 // conflicted with another one (40001 serialization_failure, 40P01
-// deadlock_detected) and a lock that another transaction held for longer than
-// the lock timeout (55P03).
+// deadlock_detected). Not 55P03 lock_not_available: elt sets a lock timeout
+// only on the swap of a rebuilt target, so that a reader that holds the
+// target defers the swap to the next run (postgres-writer.ts); a retry would
+// rebuild the target again while the reader still holds it.
 const transientCodes = new Set([
   '08000',
   '08001',
@@ -33,7 +35,6 @@ const transientCodes = new Set([
   '53300',
   '40001',
   '40P01',
-  '55P03',
 ]);
 
 // The codes that postgres.js and Node.js give a connection that was closed,
