@@ -275,18 +275,7 @@ test(
       const first = await watching.next();
       source.version = 1;
       const lost = await watching.next();
-      // ADR 0042 retries each failed stream at its own jittered time, so
-      // the passes after the lost one load the streams one or more at a time.
-      const healed: (readonly [unknown, unknown])[] = [];
-      while (new Set(healed.map(([name]) => name)).size < streams.length) {
-        const next = await watching.next();
-        assert.ok(next.value?.kind === 'pass', String(next.value?.kind));
-        healed.push(
-          ...failures(next.value.outcomes).map(
-            ([name, f]) => [name, f] as const,
-          ),
-        );
-      }
+      const healed = await watching.next();
 
       assert.equal(await ended.promise, 1);
       assert.equal(first.value?.kind, 'pass');
@@ -295,14 +284,12 @@ test(
         lostConnection(lost.value.outcomes),
         failures(lost.value.outcomes).join(' '),
       );
-      assert.deepEqual(
-        healed.toSorted(([a], [b]) => String(a).localeCompare(String(b))),
-        [
-          ['alpha', []],
-          ['beta', []],
-          ['gamma', []],
-        ],
-      );
+      assert.ok(healed.value?.kind === 'pass', String(healed.value?.kind));
+      assert.deepEqual(failures(healed.value.outcomes), [
+        ['alpha', []],
+        ['beta', []],
+        ['gamma', []],
+      ]);
       assert.deepEqual(await database.loaded(), everyRecord);
     } finally {
       controller.abort();

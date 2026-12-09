@@ -59,7 +59,8 @@ const stopGraceMs = 1000;
 // Each wait is drawn from the second half of that delay, the equal jitter of
 // AWS's "Exponential Backoff and Jitter", so connections that failed
 // together, as at a lost link to the warehouse they share, do not all try
-// again at the same moment (ADR 0042).
+// again at the same moment. A wait is drawn once for the streams that failed
+// in one pass of a connection, so they try again in one pass (ADR 0042).
 // https://github.com/airbytehq/airbyte-platform/blob/f69abdf9567f1d496fdb7b69e2265e0104c5f2d3/airbyte-workers/src/main/kotlin/io/airbyte/workers/runtime/AirbyteWorkerRetryConfig.kt#L9-L13
 // https://github.com/airbytehq/airbyte-platform/blob/f69abdf9567f1d496fdb7b69e2265e0104c5f2d3/airbyte-commons-temporal/src/main/kotlin/io/airbyte/commons/temporal/scheduling/retries/BackoffPolicy.kt#L32-L42
 // https://github.com/airbytehq/airbyte-platform/blob/f69abdf9567f1d496fdb7b69e2265e0104c5f2d3/airbyte-commons-temporal/src/main/kotlin/io/airbyte/commons/temporal/scheduling/retries/RetryManager.kt#L94-L98
@@ -601,6 +602,11 @@ export class Pipeline<Target extends DestinationTarget> {
           result.kind === 'pass'
             ? result
             : this.#unrecorded(connection, result);
+        // The retry time of the streams that this pass failed, by how many
+        // times in a row each failed: streams that failed together retry in
+        // one pass, as the jitter spreads connections, not the streams of
+        // one pass (ADR 0042).
+        const retryAt = new Map<number, number>();
         for (const { copy, failures } of pass.outcomes) {
           const { name } = copy.from;
           loading.delete(name);
@@ -617,14 +623,13 @@ export class Pipeline<Target extends DestinationTarget> {
               ({ error }) => error instanceof CheckpointFencedError,
             ) &&
             inARow < retryLimit
-          )
-            retries.set(name, {
-              failures: inARow,
-              at:
-                this.#clock.performance.now() +
-                retryBackoff.duration(inARow - 1),
-            });
-          else retries.delete(name);
+          ) {
+            const at =
+              retryAt.get(inARow) ??
+              this.#clock.performance.now() + retryBackoff.duration(inARow - 1);
+            retryAt.set(inARow, at);
+            retries.set(name, { failures: inARow, at });
+          } else retries.delete(name);
         }
         yield pass;
       }

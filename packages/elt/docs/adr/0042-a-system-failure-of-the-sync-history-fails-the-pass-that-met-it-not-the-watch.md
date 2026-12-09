@@ -2,6 +2,8 @@
 
 Status: Accepted 2026-12-09 (backlog #7647, context-compiler #7613).
 
+Updated 2026-12-09 (#7647 hardening 1): the jitter of decision 5 is drawn once for each failed pass of a connection, not once for each stream. The streams that failed in one pass, with the same count of failures in a row, share one retry time, so they load again in one pass with one load and one record of the history. Streams that failed in different passes keep their own retry times. With one draw for each stream, the streams of one pass retried at different random times, and one retry became up to one pass for each stream. Jitter spreads the clients that failed together, here the connections that share a warehouse; the streams of one pass are one unit of work, as an Airbyte attempt retries its streams as a whole. Red before the change: elt's test "streams whose copies failed for a system reason in one pass share one retry" retried only one of its two streams, and elt-postgresql's lost-session watch test healed only alpha in the next pass.
+
 Decision-makers: Ezz approved hardening 1 of #7647, gave the missing table of a history the type `config`, and chose equal jitter for the retries. The session that built it chose the outcome of each failure point from the evidence below.
 
 Before this decision, `Pipeline.watch` took each error of the sync history as an error that no reader would see. Such an error stopped every connection, and the watch rejected with it (ADR 0011, ADR 0031). Two calls of the history open a new database session each time: `begin`, at the start of each pass, and `checked`, at each check that finds a stream unchanged.

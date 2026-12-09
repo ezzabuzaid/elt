@@ -59,6 +59,7 @@ import {
   SyncHistory,
   Target,
   type Upkeep,
+  type WatchEvent,
   type WriteOperation,
   Writer,
   errorMessage,
@@ -3090,6 +3091,104 @@ test('a wall clock set back an hour while a stream waits for its retry does not 
     early: false,
     loaded: [[]],
   });
+});
+
+test('streams whose copies failed for a system reason in one pass share one retry: the watch loads them again in one pass', async (t) => {
+  // The monotonic clock and the timers of the watch. The test moves the clock
+  // to the end of the retry timer, the one timer shorter than the checks'
+  // hour, and runs it.
+  const hour = 3_600_000;
+  let monotonic = 0;
+  const timers = new Map<
+    unknown,
+    { readonly at: number; readonly callback: () => void }
+  >();
+  const clock = {
+    Date: globalThis.Date,
+    performance: { now: () => monotonic },
+    setTimeout: (callback: () => void, ms: number) => {
+      const timer = Symbol('timer');
+      timers.set(timer, { at: monotonic + ms, callback });
+      return timer;
+    },
+    clearTimeout: (timer: unknown) => {
+      timers.delete(timer);
+    },
+  };
+  // Both streams fail while the store is busy, as a lost link to the
+  // warehouse fails every copy of a pass.
+  class Busy extends ContextSource {
+    busy = true;
+
+    override changeSignals(streams: readonly Stream[]): Iterable<ChangeSignal> {
+      return [
+        {
+          gauge: new Upstream(() => 0),
+          streams,
+          interval: hour,
+          timeout: hour,
+        },
+      ];
+    }
+
+    protected override async *extract(
+      configuration: CopyConfiguration,
+      state: unknown,
+      partition: null,
+      context: ReadContext,
+    ): AsyncIterable<SourceMessage> {
+      if (this.busy)
+        throw new Error(`${configuration.stream.name} store is busy`);
+      yield* super.extract(configuration, state, partition, context);
+    }
+  }
+  const source = new Busy();
+  const pipeline = new Pipeline({
+    clock,
+    history: new MemoryHistory(),
+    connections: [leftAndRight('books', source)],
+  });
+  const controller = new AbortController();
+  const watching = pipeline.watch({
+    signal: AbortSignal.any([controller.signal, t.signal]),
+  });
+  const outcomes = (event: WatchEvent<NamedTarget>) =>
+    event.kind === 'pass'
+      ? event.outcomes.map(({ copy, failures }) => [
+          copy.from.name,
+          failures.map(({ failureType }) => failureType),
+        ])
+      : event;
+  try {
+    const failed = await watching.next();
+    source.busy = false;
+    const retried = watching.next();
+    const retry = await waitFor(
+      () => {
+        const [timer] = [...timers.values()].filter(
+          ({ at }) => at - monotonic < hour,
+        );
+        assert.ok(timer, 'no retry timer');
+        return timer;
+      },
+      { signal: t.signal, interval: 1 },
+    );
+    monotonic = retry.at;
+    retry.callback();
+    const loaded = await retried;
+
+    assert.deepEqual(outcomes(failed.value), [
+      ['left', ['system']],
+      ['right', ['system']],
+    ]);
+    assert.deepEqual(outcomes(loaded.value), [
+      ['left', []],
+      ['right', []],
+    ]);
+  } finally {
+    controller.abort();
+    await watching.return(undefined);
+  }
 });
 
 test('a change signal that fails for a config reason is not read again in that watch, while the streams of the other change signals keep loading', async (t) => {
