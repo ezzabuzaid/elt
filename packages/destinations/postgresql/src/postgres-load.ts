@@ -14,7 +14,7 @@ import { PostgresSession, type Statement } from './postgres-session.ts';
 import { warehouse } from './postgres-warehouse.ts';
 
 // The load's one connection, inside one commit's transaction or on its own.
-export type Transaction = postgres.Sql;
+export type Transaction = postgres.ReservedSql;
 
 // A run's one connection to the database, and its record in the numbering of the
 // database: open from the start of the load until it is disposed, with a
@@ -22,23 +22,30 @@ export type Transaction = postgres.Sql;
 // of a derived dataset. No transaction stays open between commits, so
 // reading the source holds no locks on the targets and keeps nothing from
 // vacuum.
+// The connection is reserved: postgres.js never replaces a reserved
+// connection, so once its session ends, as a restart of Postgres ends it,
+// each statement of the load fails, and none runs on a new session without
+// the load's TEMP stages (ADR 0016).
 export class PostgresLoad implements AsyncDisposable {
-  readonly #connection: PostgresSession;
+  readonly #connection: AsyncDisposableStack;
   readonly #clock: PipelineClock;
   readonly #retention: Temporal.Duration;
   readonly #owner: LoadOwner;
   readonly #id: string;
+  readonly sql: Transaction;
   // When the load began, which each row it writes keeps in loaded_at.
   readonly loadedAt: string;
 
   private constructor(
-    connection: PostgresSession,
+    connection: AsyncDisposableStack,
+    sql: Transaction,
     owner: LoadOwner,
     { clock, retention }: Retaining,
     id: string,
     loadedAt: Date,
   ) {
     this.#connection = connection;
+    this.sql = sql;
     this.#clock = clock;
     this.#retention = retention;
     this.#owner = owner;
@@ -46,26 +53,29 @@ export class PostgresLoad implements AsyncDisposable {
     this.loadedAt = loadedAt.toISOString();
   }
 
-  get sql(): Transaction {
-    return this.#connection.sql;
-  }
-
+  // The check and the record of the load run in sql.begin, which a reserved
+  // connection does not have, on the session's one connection before the
+  // load reserves it; neither leaves anything on the session.
   static async open(
     url: string,
     owner: LoadOwner,
     retaining: Retaining,
   ): Promise<PostgresLoad> {
-    const connection = new PostgresSession(url, 'elt');
-    try {
-      const loadedAt = new Date(retaining.clock.Date.now());
-      // The host applied the warehouse declaration; a load only checks it.
-      await warehouse.check(postgresSession(connection.sql));
-      const id = await openLoad(connection.sql, owner, loadedAt);
-      return new PostgresLoad(connection, owner, retaining, id, loadedAt);
-    } catch (error) {
-      await connection[Symbol.asyncDispose]();
-      throw error;
-    }
+    await using connection = new AsyncDisposableStack();
+    const session = connection.use(new PostgresSession(url, 'elt'));
+    const loadedAt = new Date(retaining.clock.Date.now());
+    // The host applied the warehouse declaration; a load only checks it.
+    await warehouse.check(postgresSession(session.sql));
+    const id = await openLoad(session.sql, owner, loadedAt);
+    const sql = connection.use(await session.sql.reserve());
+    return new PostgresLoad(
+      connection.move(),
+      sql,
+      owner,
+      retaining,
+      id,
+      loadedAt,
+    );
   }
 
   // What work does becomes durable and visible together, or not at all. A
@@ -124,12 +134,10 @@ export class PostgresLoad implements AsyncDisposable {
     return this.transaction(async (sql) => work(sql, await this.number(sql)));
   }
 
+  // Releases the connection, then ends the session.
   async [Symbol.asyncDispose](): Promise<void> {
-    try {
-      await closeLoad(this.sql, this.#id, new Date(this.#clock.Date.now()));
-    } finally {
-      await this.#connection[Symbol.asyncDispose]();
-    }
+    await using connection = this.#connection;
+    await closeLoad(this.sql, this.#id, new Date(this.#clock.Date.now()));
   }
 }
 

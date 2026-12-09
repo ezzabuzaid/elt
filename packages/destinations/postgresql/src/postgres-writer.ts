@@ -348,10 +348,7 @@ export abstract class PostgresWriter extends Writer {
   // reload is open, the rows of the target and of its hidden target both
   // still refer to files, and a row of the history keeps its file for a
   // reading as of a position before the commit that replaced it.
-  private values(
-    sql: Transaction,
-    tables: () => readonly string[],
-  ): FieldValues {
+  private values(sql: Queries, tables: () => readonly string[]): FieldValues {
     const { table } = this;
     return async function* (field) {
       const column = table.columns.find((column) => column.field === field);

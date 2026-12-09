@@ -627,7 +627,7 @@ export class ComputedDataset<Input> extends DerivedDataset<PostgresTable> {
   // it made, as a view waits. Read as no rows, it would delete every output,
   // and the reload would pay the rule for each again.
   async #inputs(
-    sql: postgres.Sql,
+    sql: Transaction,
     connections: readonly Connection<PostgresTable>[],
   ): Promise<Map<string, Input> | null> {
     const inputs = new Map<string, Input>();

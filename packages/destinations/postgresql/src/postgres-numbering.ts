@@ -6,8 +6,8 @@ import { type NumberedStore, type Numbering, numbering } from '@eltjs/elt';
 import { identifier, literal, quote } from './identifier.ts';
 import { warehouse } from './postgres-schemas.ts';
 
-// A session, or a transaction of one.
-type Queries = postgres.Sql | postgres.TransactionSql;
+// A session, a transaction of one, or a connection reserved from one.
+type Queries = postgres.ISql;
 
 // In _warehouse, beside the sync history, so one numbering orders the commits
 // of every load of the database. Their statements are in the warehouse
@@ -220,7 +220,7 @@ async function retain(
 // that failed between taking the gate and letting it go left it held by the
 // session, which outlives the transaction; letting go of a lock the session
 // does not hold only warns.
-export async function releaseGate(sql: postgres.Sql): Promise<void> {
+export async function releaseGate(sql: Queries): Promise<void> {
   await sql`SELECT pg_advisory_unlock_shared(${sql.unsafe(gate)})`;
 }
 

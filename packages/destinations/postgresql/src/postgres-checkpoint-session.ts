@@ -33,12 +33,12 @@ export function postgresSession(sql: postgres.Sql): PostgresSession {
 }
 
 // The session of the checkpoint store and the warehouse declaration on one
-// connection of postgres.js, sql of max: 1. transaction runs the work's
-// transaction on that connection with BEGIN and COMMIT, as a load commits,
-// so the work inside it, a stage's merge among it, runs on the same
+// connection of postgres.js, sql, which the load reserved. transaction runs
+// the work's transaction on that connection with BEGIN and COMMIT, as a load
+// commits, so the work inside it, a stage's merge among it, runs on the same
 // connection, which holds the load's TEMP stages.
 export function checkpointSession(
-  sql: postgres.Sql,
+  sql: postgres.ISql,
   transaction: (work: () => Promise<void>) => Promise<void>,
 ): PostgresSession {
   const inner: PostgresSession = {
@@ -56,7 +56,7 @@ export function checkpointSession(
 // and again on a session, as the fence and the position of each commit, so
 // each is prepared and waits for its Describe only at its first run.
 async function queried(
-  sql: postgres.Sql | postgres.TransactionSql,
+  sql: postgres.ISql,
   text: string,
   parameters: readonly unknown[],
   signal: AbortSignal | undefined,

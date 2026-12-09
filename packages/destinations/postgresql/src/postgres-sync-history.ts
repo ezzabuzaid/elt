@@ -75,65 +75,62 @@ export class PostgresSyncHistory extends SyncHistory<PostgresTable> {
   // the locks of a session that ends, also of a killed process. So an attempt
   // of the connection that runs while no session holds its lock will get no
   // outcome, and the next attempt records it as failed, as Que and GoodJob
-  // tell a running job from an abandoned one by its advisory lock.
+  // tell a running job from an abandoned one by its advisory lock. The
+  // session's connection is reserved, so postgres.js never replaces it: once
+  // the session ends, finish and fail fail, and the next begin records the
+  // attempt as failed, as it records one whose process stopped (ADR 0016).
   override async begin(
     connection: Connection<PostgresTable>,
     copies: readonly DeclaredCopy<PostgresTable>[],
     at: Date,
   ): Promise<RecordedPass<PostgresTable>> {
-    const session = new PostgresSession(this.#url, 'elt-sync-history');
-    try {
-      const id = await session.sql.begin(async (transaction) => {
-        await failEnded(transaction, connection.name, at);
-        const [attempt] = await transaction<{ id: string }[]>`
-          INSERT INTO ${transaction.unsafe(attempts)} (connector, source, started_at)
-          VALUES (${connection.name}, ${connection.source.identity}, ${at}) RETURNING id`;
-        if (attempt === undefined)
-          throw new Error('Sync attempt was not recorded');
-        // A session lock outlives the transaction, so no reader sees the
-        // attempt before its lock is held. A try never waits: when the hash
-        // of another running attempt takes the key, that key is held anyway.
-        // The lock and the coverage go out together, and run in order.
-        await Promise.all([
-          transaction`
-            SELECT pg_try_advisory_lock(${transaction.unsafe(attemptLock)}, hashtext(${attempt.id}))`,
-          transaction`
-            INSERT INTO ${transaction.unsafe(coverageTable)}
-              (attempt_id, stream, target_table, sync_mode,
-               destination_sync_mode, description, selection)
-            SELECT ${attempt.id}::bigint, stream, target_table, sync_mode,
-              destination_sync_mode, description, selection
-            FROM jsonb_to_recordset(${transaction.json(
-              copies.map(({ copy, coverage }) => ({
-                stream: copy.from.name,
-                target_table: copy.to.name,
-                sync_mode: copy.configuration.syncMode,
-                destination_sync_mode: copy.configuration.destinationSyncMode,
-                description: coverage.description,
-                selection: coverage.selection,
-              })),
-            )}) AS c(stream text, target_table text, sync_mode text,
-              destination_sync_mode text, description text, selection jsonb)`,
-        ]);
-        return attempt.id;
-      });
-      return {
-        finish: async (outcomes, upstream, ended) => {
-          await session.sql.begin((transaction) =>
-            finish(transaction, id, outcomes, upstream, ended),
-          );
-        },
-        fail: async (error, failureType, ended) => {
-          await session.sql.begin((transaction) =>
-            fail(transaction, [id], error, failureType, ended),
-          );
-        },
-        [Symbol.asyncDispose]: () => session[Symbol.asyncDispose](),
-      };
-    } catch (error) {
-      await session[Symbol.asyncDispose]();
-      throw error;
-    }
+    await using pass = new AsyncDisposableStack();
+    const session = pass.use(
+      new PostgresSession(this.#url, 'elt-sync-history'),
+    );
+    const sql = pass.use(await session.sql.reserve());
+    const id = await inTransaction(sql, async () => {
+      await failEnded(sql, connection.name, at);
+      const [attempt] = await sql<{ id: string }[]>`
+        INSERT INTO ${sql.unsafe(attempts)} (connector, source, started_at)
+        VALUES (${connection.name}, ${connection.source.identity}, ${at}) RETURNING id`;
+      if (attempt === undefined)
+        throw new Error('Sync attempt was not recorded');
+      // A session lock outlives the transaction, so no reader sees the
+      // attempt before its lock is held. A try never waits: when the hash
+      // of another running attempt takes the key, that key is held anyway.
+      // The lock and the coverage go out together, and run in order.
+      await Promise.all([
+        sql`
+          SELECT pg_try_advisory_lock(${sql.unsafe(attemptLock)}, hashtext(${attempt.id}))`,
+        sql`
+          INSERT INTO ${sql.unsafe(coverageTable)}
+            (attempt_id, stream, target_table, sync_mode,
+             destination_sync_mode, description, selection)
+          SELECT ${attempt.id}::bigint, stream, target_table, sync_mode,
+            destination_sync_mode, description, selection
+          FROM jsonb_to_recordset(${sql.json(
+            copies.map(({ copy, coverage }) => ({
+              stream: copy.from.name,
+              target_table: copy.to.name,
+              sync_mode: copy.configuration.syncMode,
+              destination_sync_mode: copy.configuration.destinationSyncMode,
+              description: coverage.description,
+              selection: coverage.selection,
+            })),
+          )}) AS c(stream text, target_table text, sync_mode text,
+            destination_sync_mode text, description text, selection jsonb)`,
+      ]);
+      return attempt.id;
+    });
+    const owned = pass.move();
+    return {
+      finish: (outcomes, upstream, ended) =>
+        inTransaction(sql, () => finish(sql, id, outcomes, upstream, ended)),
+      fail: (error, failureType, ended) =>
+        inTransaction(sql, () => fail(sql, [id], error, failureType, ended)),
+      [Symbol.asyncDispose]: () => owned.disposeAsync(),
+    };
   }
 
   // Checks the warehouse declaration, which the host applied, with the views
@@ -163,6 +160,24 @@ export class PostgresSyncHistory extends SyncHistory<PostgresTable> {
   }
 }
 
+// Runs work in a transaction of sql, a reserved connection, which has no
+// sql.begin. work sends its statements on sql, and awaits each, so a failed
+// statement fails work, and the transaction rolls back.
+async function inTransaction<T>(
+  sql: postgres.ReservedSql,
+  work: () => Promise<T>,
+): Promise<T> {
+  await sql`BEGIN`;
+  try {
+    const result = await work();
+    await sql`COMMIT`;
+    return result;
+  } catch (error) {
+    await sql`ROLLBACK`;
+    throw error;
+  }
+}
+
 // The SQLSTATE codes of a table (42P01) or a column (42703) that is not there.
 const missingCodes = new Set(['42P01', '42703']);
 
@@ -175,7 +190,7 @@ const attemptLock = `hashtext('elt:sync-attempt')`;
 // come. Only Postgres knows which sessions live, so a try of each lock is the
 // test, and the lock it takes ends with the transaction.
 async function failEnded(
-  transaction: postgres.TransactionSql,
+  transaction: postgres.ReservedSql,
   connector: string,
   at: Date,
 ): Promise<void> {
@@ -200,7 +215,7 @@ async function failEnded(
 
 // Attempts that produced no outcomes, so what they committed is unknown.
 async function fail(
-  transaction: postgres.TransactionSql,
+  transaction: postgres.ReservedSql,
   ids: readonly string[],
   error: unknown,
   failureType: FailureType,
@@ -218,7 +233,7 @@ async function fail(
 }
 
 async function finish(
-  transaction: postgres.TransactionSql,
+  transaction: postgres.ReservedSql,
   id: string,
   outcomes: readonly CopyOutcome<PostgresTable>[],
   upstream: ReadonlyMap<string, Date>,

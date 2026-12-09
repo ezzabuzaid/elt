@@ -13,13 +13,13 @@ export const derivedStatus = `${warehouse}.derived_status`;
 // The derived_status of the database, where dataset is the view of the
 // dataset in marts, such as marts.lengths.
 export class PostgresDerivedStatus extends DerivedStatus {
-  readonly #sql: postgres.Sql;
+  readonly #sql: postgres.ISql;
   readonly #dataset: string;
   readonly #kind: 'view' | 'computed';
 
   // sql is a session outside any transaction, between the dataset's own.
   constructor(
-    sql: postgres.Sql,
+    sql: postgres.ISql,
     dataset: string,
     kind: 'view' | 'computed',
     clock: PipelineClock,

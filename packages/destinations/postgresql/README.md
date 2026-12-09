@@ -205,6 +205,7 @@ A run holds one connection to the database and takes no lock. Loads into one dat
 - As in the Postgres destination of Airbyte, no transaction stays open between commits. Thus the read of the source holds no locks on the targets and keeps nothing from vacuum, however many tables a run loads. See [ADR 0002](./docs/adr/0002-no-transaction-stays-open-between-commits.md).
 - The prepare of a stream only checks the stored table and makes its stage. Thus a run that fails before the first commit of a stream leaves nothing of that stream.
 - Each stream stages its operations in a `TEMP` table that only its session sees, and commits them at its own checkpoints. Each commit is one short transaction.
+- The load holds its connection as a reserved connection of postgres.js (`sql.reserve()`), from its start until it is disposed. postgres.js does not replace a reserved connection. Thus, when the session ends, for example because Postgres restarted, each statement after it fails with `57P01` or `CONNECTION_CLOSED`, which are `system`, and no statement runs on a new session without the stages. A watch then loads the failed streams again from their committed checkpoints. See [ADR 0016](./docs/adr/0016-a-pass-holds-one-reserved-connection-so-a-lost-session-fails-the-pass.md).
 
 Each commit:
 
@@ -286,7 +287,7 @@ A reading as of a position:
 
 ## Checkpoints
 
-The destination keeps the [checkpoints](../../elt/README.md#checkpoints) of its incremental copies in `_warehouse.zukhruf_checkpoints` and `_warehouse.zukhruf_checkpoint_states` of `PostgresCheckpointStore` of `@zukhruf/checkpoint/postgres`, on the `max: 1` connection of each load. See [ADR 0013](./docs/adr/0013-the-checkpoints-are-kept-on-the-connection-of-the-load.md).
+The destination keeps the [checkpoints](../../elt/README.md#checkpoints) of its incremental copies in `_warehouse.zukhruf_checkpoints` and `_warehouse.zukhruf_checkpoint_states` of `PostgresCheckpointStore` of `@zukhruf/checkpoint/postgres`, on the reserved connection of each load. See [ADR 0013](./docs/adr/0013-the-checkpoints-are-kept-on-the-connection-of-the-load.md).
 
 - The store's transaction is the load's: `BEGIN` and `COMMIT` on that connection. A stage's merge runs in the write of the checkpoint commit, so its rows and its checkpoint commit together, exactly once. A failed commit lets go of the gate of the commit numbers, as a commit of the load does.
 - The session prepares each statement of the store and of the declaration check at its first run. A later run, such as the fence and the position of each commit, does not wait for Postgres to describe the statement.
@@ -460,6 +461,7 @@ A package can declare its own kind of derived dataset for a Postgres database, f
 - A run declares each stream that a connection selected. A watch pass reads only the streams whose change signals changed, so an attempt vouches only for its own `extraction_coverage` rows.
 - A connection that is not valid or that stopped, a failed change signal and a failed upkeep each record a failed attempt with no outcomes.
 - Each attempt has a session of its own until its pass ends, and that session holds a lock on the attempt. A pass whose process stopped, for example a container restart, stays `running` until the next attempt of its connection begins. That attempt records it as `failed`, because no session holds its lock. The pipeline records a failed change signal while a pass of the same connection runs, and the running pass stays `running`. No host option is necessary, because Postgres knows which sessions are alive. See [ADR 0009](./docs/adr/0009-a-running-attempt-holds-a-lock-of-its-session.md).
+- That session is a reserved connection of postgres.js, which postgres.js does not replace. When the session ends while the pass runs, the record of the outcome fails with `57P01` or `CONNECTION_CLOSED`, which are `system`, and the next attempt of the connection records the pass as `failed`. See [ADR 0016](./docs/adr/0016-a-pass-holds-one-reserved-connection-so-a-lost-session-fails-the-pass.md).
 - `readPassStatus(url)` gives the latest pass of the database and the latest outcome of each stream, as `readPassStatus(path)` of elt-sqlite gives them for a file. The latest passes of the connections show as one pass. It is `running` when one connection runs. Else it is `cancelled` when one pass stopped, `succeeded` when all passes succeeded, `failed` when all passes failed, and `partial` in all other cases. It starts with the first pass and completes with the last. Its error has the error of each pass that did not succeed, one on each line. Its failure type is `config` when one pass has a `config` failure. Its last success and its `current_as_of` are the earliest of the passes, or null when one pass has no value. Each stream has the error of its latest attempt when its copy failed or was partial in that attempt: the error of each failure, one on each line. Times are ISO text. A database with no sync history gives no pass and no streams. It reads `marts`, so a reader role that may read `marts` can call it with its own URL.
 
 The relations in `marts`:
@@ -643,7 +645,7 @@ class PostgresSetupError extends Error {} // failure type config
 // For a kind of derived dataset in another package:
 class PostgresDerivedStatus extends DerivedStatus {
   constructor(
-    sql: postgres.Sql,
+    sql: postgres.ISql, // a session, or a connection reserved from one
     dataset: string,
     kind: 'view' | 'computed',
     clock: PipelineClock,
@@ -681,6 +683,7 @@ function inWarehouse(name: string): string; // "_warehouse"."<name>"
 - [ADR 0012](./docs/adr/0012-elt-postgresql-drops-in-where-elt-sqlite-was.md): elt-postgresql drops in where elt-sqlite was.
 - [ADR 0013](./docs/adr/0013-the-checkpoints-are-kept-on-the-connection-of-the-load.md): the checkpoints are kept on the connection of the load.
 - [ADR 0014](./docs/adr/0014-the-host-applies-the-warehouse-declaration-that-the-destination-exports.md): the host applies the warehouse declaration that the destination exports.
+- [ADR 0016](./docs/adr/0016-a-pass-holds-one-reserved-connection-so-a-lost-session-fails-the-pass.md): a pass holds one reserved connection, so a lost session fails the pass.
 
 **Copied code**
 
