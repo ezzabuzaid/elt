@@ -424,7 +424,7 @@ test('a load that a later load of its connection closed cannot commit, so the po
   );
 });
 
-test('a commit still in flight keeps every later commit of the database from being a position, and one that rolls back holds nothing back', async (t) => {
+test('a commit still in flight keeps every later commit of the database from being a position, one that rolls back holds nothing back, and the run loads the copy again', async (t) => {
   await using database = await databases.database();
   await using clients = new AsyncDisposableStack();
   const url = database.connectionString;
@@ -449,7 +449,7 @@ test('a commit still in flight keeps every later commit of the database from bei
   clients.defer(() => stalled.release());
   await stalled`BEGIN`;
   await stalled`LOCK TABLE _warehouse.raw_a_notes IN ACCESS EXCLUSIVE MODE`;
-  const second = assert.rejects(run(url, a('a2').connection), PipelineError);
+  const second = run(url, a('a2').connection);
   const pid = await waitFor(
     async () => {
       const [blocked] = await watcher<{ pid: number }[]>`
@@ -463,13 +463,24 @@ test('a commit still in flight keeps every later commit of the database from bei
 
   const during = await walkable(b.destination);
   await watcher`SELECT pg_terminate_backend(${pid})`;
-  await second;
-  await stalled`ROLLBACK`;
   const [b1] = await watcher`SELECT committed_in FROM _warehouse.raw_b_notes`;
-  const after = await walkable(b.destination);
+  // The ended commit rolled back. The run waits at least 5 s before it tries
+  // the copy again (57P01 is transient, ADR 0043), so no new commit is in
+  // flight yet.
+  const after = await waitFor(
+    async () => {
+      const listed = await walkable(b.destination);
+      assert.deepEqual(listed, [...before, Number(b1?.committed_in)]);
+      return listed;
+    },
+    { signal: t.signal, interval: 10 },
+  );
+  await stalled`ROLLBACK`;
+  const [retried] = await second;
 
   assert.deepEqual(during, before);
   assert.deepEqual(after, [...before, Number(b1?.committed_in)]);
+  assert.equal(retried?.count, 1);
 });
 
 test('two connections that commit many times at once lose no commit: each listed position stays listed, with the same commits at or below it', async () => {
