@@ -2138,9 +2138,13 @@ test(
   async (t) => {
     // The watch runs on a fake clock, so the due time is known.
     const clock = createClock(Date.now());
+    // When the source asked for its starting URL, by the fake clock: the
+    // clock keeps moving while the pass reads, so the end of a pass is later.
+    const feedAsked: number[] = [];
     await using cache = await new TemporaryFiles().directory('web-cache-');
     await using upstream = await new HttpServer((request, response) => {
       const url = new URL(request.url ?? '/', `http://${request.headers.host}`);
+      if (url.pathname === '/feed.xml') feedAsked.push(clock.now);
       if (url.pathname === '/feed.xml')
         response
           .writeHead(200, { 'content-type': 'application/rss+xml' })
@@ -2208,7 +2212,8 @@ test(
         setTimeout(1_000, 'no pass'),
       ]);
       const due = await passed(next);
-      const readAfter = clock.now - failedAt;
+      const readAfter =
+        (feedAsked.find((at) => at > failedAt) ?? clock.now) - failedAt;
 
       assert.equal(early, 'no pass');
       assert.equal(due.done, false);
