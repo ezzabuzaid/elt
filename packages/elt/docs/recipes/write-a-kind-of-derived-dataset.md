@@ -8,10 +8,11 @@
 
 1. Extend `DerivedDataset<SQLiteTable>`. Give it a `name`, the destination whose file holds its table, and the tables that it reads.
 2. In `validate(connections)`, refuse with no I/O a declaration that the copies of the pipeline cannot feed, for example a name that a copy of the same file makes.
-3. In `refresh({ clock, signal })`, open the file with `openDestination(path)`, and make a `SQLiteDerivedStatus` for the dataset.
-4. Read the inputs and write the output in one `immediate` transaction. Write only the rows that changed, and delete the rows that no input gives any more.
-5. Write the derived status: `current(counts)` when the refresh ends, `waiting()` when an input table is not there yet, and `failed(error)` before you throw a dataset failure.
-6. Declare the dataset in `derived` of the `Pipeline`.
+3. In `failureType(error)`, give the [failure type](../../README.md#failure-types) of an error of the refresh. A dataset that writes into a destination answers as that destination does: `this.#into.failureType(error)`.
+4. In `refresh({ clock, signal })`, open the file with `openDestination(path)`, and make a `SQLiteDerivedStatus` for the dataset.
+5. Read the inputs and write the output in one `immediate` transaction. Write only the rows that changed, and delete the rows that no input gives any more.
+6. Write the derived status: `current(counts)` when the refresh ends, `waiting()` when an input table is not there yet, and `failed(error)` before you throw a dataset failure.
+7. Declare the dataset in `derived` of the `Pipeline`.
 
 ## The program
 
@@ -77,6 +78,10 @@ class WordCounts extends DerivedDataset<SQLiteTable> {
       throw new TypeError(
         `Word counts ${this.name} has the name of a table that a copy makes`,
       );
+  }
+
+  override failureType(error: unknown) {
+    return this.#into.failureType(error);
   }
 
   override async refresh({
@@ -285,7 +290,7 @@ refused TypeError: Word counts notes has the name of a table that a copy makes
 
 - **The host applies the warehouse declaration before the first pass.** `warehouse.apply(database, { rows: 'keep' })` of elt-sqlite makes the fixed tables and views of the file: the commit numbering, the sync history, the catalog and the checkpoint tables. A load, the sync history and the refresh of a view or computed dataset only check them, and throw `SchemaDriftError` when one is missing or stale ([elt-sqlite](../../../destinations/sqlite/README.md#checkpoints)).
 - **A table that is not there yet is no failure.** The copy makes its table in its first commit. Until then, the read fails with `no such table`, and the dataset writes `waiting()`. The keyword index waits for its parts table in the same way.
-- **Any other error is a dataset failure.** Write `failed(errorMessage(error))`, then throw the error. The pipeline gives it as a `DerivedDatasetError`, and the refresh after the next pass tries the dataset again. Do not write `failed` when `signal` aborted, because a stop is not a failure of the dataset. See [ADR 0031](../adr/0031-a-dataset-failure-fails-only-its-dataset-and-a-watch-gives-it-beside-its-passes.md).
+- **Any other error is a dataset failure.** Write `failed(errorMessage(error))`, then throw the error. The pipeline gives it as a `DerivedDatasetError`. When `failureType` says `transient`, for example a file that another writer held past the busy timeout, the run and the watch try the dataset again after a backoff; otherwise the refresh after the next pass tries it again ([ADR 0043](../adr/0043-a-transient-failure-is-retried-by-run-and-by-a-watch-and-a-system-failure-fails-at-once.md)). Do not write `failed` when `signal` aborted, because a stop is not a failure of the dataset. See [ADR 0031](../adr/0031-a-dataset-failure-fails-only-its-dataset-and-a-watch-gives-it-beside-its-passes.md).
 - **`refresh` also gets `connections`, `earlier` and `trigger`.** Read the tables of the copies from `connections` when the dataset does not take them in its constructor, as `Reports` of what-is-going-on, a host in context-compiler, does (`apps/what-is-going-on/src/reports.ts`). `earlier` holds the derived datasets that this refresh follows, so a dataset that reads one of them can wait while it waits, as `View` of elt-sqlite does. `trigger` says whether a commit or the end of the passes asks for the refresh. `ComputedDataset` uses it to try a failed input at most once for each pass.
 - **Write only what changed.** The upsert changes a row only when its count is different, and the delete removes only the words that are gone. A refresh makes again only what changed, as the glossary says for [Refresh](../../CONTEXT.md).
 - **The commits of this dataset take no commit number.** elt-sqlite does not export its load in `_elt_loads`; only its own `ComputedDataset` makes one (`packages/destinations/sqlite/src/computed-dataset.ts`). Thus a [position](../../../destinations/sqlite/README.md#commit-numbers-and-positions) of the file numbers no commit of `word_counts`.

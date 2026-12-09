@@ -63,7 +63,7 @@ export const warehouse = new PostgresDeclaration(
       completed_at timestamptz,
       status text NOT NULL DEFAULT 'running' CHECK (status IN ('running', 'succeeded', 'partial', 'failed', 'cancelled')),
       error text,
-      failure_type text CHECK (failure_type IN ('config', 'system')),
+      failure_type text CHECK (failure_type IN ('config', 'system', 'transient')),
       CHECK ((status = 'running') = (completed_at IS NULL)),
       CHECK ((status IN ('partial', 'failed')) = (failure_type IS NOT NULL))
     )`,

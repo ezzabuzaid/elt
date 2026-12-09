@@ -80,7 +80,7 @@ export const warehouse = new SqlServerDeclaration(
       [started_at] datetimeoffset(3) NOT NULL, [completed_at] datetimeoffset(3) NULL,
       [status] nvarchar(20) NOT NULL DEFAULT N'running' CHECK ([status] IN ${statuses}),
       [error] nvarchar(max) NULL,
-      [failure_type] nvarchar(20) NULL CHECK ([failure_type] IN (N'config', N'system')),
+      [failure_type] nvarchar(20) NULL CHECK ([failure_type] IN (N'config', N'system', N'transient')),
       CHECK (([status] = N'running' AND [completed_at] IS NULL) OR ([status] <> N'running' AND [completed_at] IS NOT NULL)),
       CHECK (([status] IN (N'partial', N'failed') AND [failure_type] IS NOT NULL) OR ([status] NOT IN (N'partial', N'failed') AND [failure_type] IS NULL)))`,
     `CREATE TABLE ${coverage} (

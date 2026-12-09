@@ -3755,6 +3755,9 @@ test(
     const refused = new Error('the store refused the derived SQL');
     class Refused extends DerivedDataset<NamedTarget> {
       readonly name = 'refused';
+      override failureType(): FailureType {
+        return 'system';
+      }
       override async refresh(): Promise<void> {
         throw refused;
       }
@@ -3822,6 +3825,9 @@ test(
     // does, and then throws the reason; a refresh for a commit ends at once.
     class Reading extends DerivedDataset<NamedTarget> {
       readonly name = 'reading';
+      override failureType(): FailureType {
+        return 'system';
+      }
       started = new Latch();
       override async refresh({
         signal,
@@ -3877,6 +3883,9 @@ test(
     const tries: string[] = [];
     class Refused extends DerivedDataset<NamedTarget> {
       readonly name = 'refused';
+      override failureType(): FailureType {
+        return 'system';
+      }
       override async refresh({
         trigger,
       }: {
@@ -3888,6 +3897,9 @@ test(
     }
     class After extends DerivedDataset<NamedTarget> {
       readonly name = 'after';
+      override failureType(): FailureType {
+        return 'system';
+      }
       refreshes = 0;
       override async refresh(): Promise<void> {
         this.refreshes += 1;
@@ -3957,6 +3969,9 @@ test('a run whose copy failed and whose dataset failed rejects with the dataset 
   const refreshed: string[] = [];
   class Refused extends DerivedDataset<NamedTarget> {
     readonly name = 'refused';
+    override failureType(): FailureType {
+      return 'system';
+    }
     override async refresh(): Promise<void> {
       refreshed.push(this.name);
       throw refused;
@@ -3964,6 +3979,9 @@ test('a run whose copy failed and whose dataset failed rejects with the dataset 
   }
   class After extends DerivedDataset<NamedTarget> {
     readonly name = 'after';
+    override failureType(): FailureType {
+      return 'system';
+    }
     override async refresh(): Promise<void> {
       refreshed.push(this.name);
     }
@@ -4003,11 +4021,246 @@ test('a run whose copy failed and whose dataset failed rejects with the dataset 
   );
 });
 
+test("a run whose dataset's failureType throws rejects with that error, and leaves no rejection unhandled", async () => {
+  const broken = new Error('failureType has a bug');
+  class Misclassifying extends DerivedDataset<NamedTarget> {
+    readonly name = 'misclassifying';
+    override failureType(): FailureType {
+      throw broken;
+    }
+    override async refresh(): Promise<void> {
+      throw new Error('the store refused the derived SQL');
+    }
+  }
+  const pipeline = new Pipeline({
+    clock: globalThis,
+    history: new MemoryHistory(),
+    connections: [leftOnly('test', new ContextSource())],
+    derived: [new Misclassifying()],
+  });
+  const unhandled: unknown[] = [];
+  const listener = (reason: unknown) => unhandled.push(reason);
+  process.on('unhandledRejection', listener);
+  try {
+    const error = await pipeline.run().then(
+      () => assert.fail('the run resolved'),
+      (error: unknown) => error,
+    );
+    // Node.js reports an unhandled rejection once the microtasks ran.
+    await sleep(0);
+
+    assert.equal(error, broken);
+    assert.deepEqual(unhandled, []);
+  } finally {
+    process.off('unhandledRejection', listener);
+  }
+});
+
+// A source whose left stream commits one record and then loses its store, a
+// failure that it calls transient, on each of its first reads up to failing,
+// and loads on each read after them.
+class Dropping extends ContextSource {
+  readonly dropped = new Error('the store dropped the connection');
+  readonly failing: number;
+  reads = 0;
+
+  constructor(failing: number) {
+    super();
+    this.failing = failing;
+  }
+
+  override failureType(error: unknown): FailureType {
+    return error === this.dropped ? 'transient' : 'system';
+  }
+
+  protected override async *extract(
+    configuration: CopyConfiguration,
+    state: unknown,
+    partition: null,
+    context: ReadContext,
+  ): AsyncGenerator<SourceMessage> {
+    if (configuration.stream !== this.left) {
+      yield* super.extract(configuration, state, partition, context);
+      return;
+    }
+    this.reads += 1;
+    yield record('left', `left-${this.reads}`);
+    yield checkpoint('left', this.reads);
+    if (this.reads <= this.failing) throw this.dropped;
+  }
+}
+
+// One incremental copy of the left stream of source, so that each checkpoint
+// commits the record before it.
+const leftIncremental = (name: string, source: ContextSource) =>
+  new Connection({
+    name,
+    source,
+    destination: new DrainingDestination(),
+    steps: [
+      new Copy(source.left, new NamedTarget(`${name}-left`), {
+        id: `${name}-left`,
+        syncMode: 'incremental',
+        destinationSyncMode: 'append',
+      }),
+    ],
+  });
+
+// The clock of a run whose waits for a retry, its timers of 5 s or more, the
+// test sees: the length of each goes into waits, and started opens at the
+// first. Such a timer fires at once, or never when held, until a stop clears
+// it. Each other timer runs on globalThis.
+function retryClock({ held }: { held: boolean }) {
+  const waits: number[] = [];
+  const started = new Latch();
+  const clock = {
+    Date: globalThis.Date,
+    performance: globalThis.performance,
+    setTimeout: (callback: () => void, ms: number) => {
+      if (ms < 5_000) return globalThis.setTimeout(callback, ms);
+      waits.push(ms);
+      started.open();
+      return held
+        ? globalThis.setTimeout(callback, 2 ** 31 - 1).unref()
+        : globalThis.setTimeout(callback, 0);
+    },
+    clearTimeout: globalThis.clearTimeout,
+  };
+  return { clock, waits, started };
+}
+
+test('a run whose copy fails for a transient reason at each attempt rejects after 5 attempts, which the history records each, with one wait of the back-off before each next attempt', async () => {
+  const { clock, waits } = retryClock({ held: false });
+  const source = new Dropping(Number.POSITIVE_INFINITY);
+  const history = new MemoryHistory();
+  const pipeline = new Pipeline({
+    clock,
+    history,
+    connections: [leftIncremental('dropping', source)],
+  });
+
+  const error = await pipeline.run().then(
+    () => assert.fail('the run resolved'),
+    (error: unknown) => error,
+  );
+
+  assert.ok(error instanceof PipelineError, String(error));
+  assert.deepEqual(
+    {
+      failures: error.results.map(({ failures }) =>
+        failures.map(({ error, failureType }) => [error, failureType]),
+      ),
+      reads: source.reads,
+      finished: history.log.filter((line) => line.startsWith('finish')).length,
+      // Each wait is drawn from the second half of 10 s, 30 s, 90 s and 270 s.
+      waits: waits.map(
+        (ms, index) => ms >= 5_000 * 3 ** index && ms <= 10_000 * 3 ** index,
+      ),
+    },
+    {
+      failures: [[[source.dropped, 'transient']]],
+      reads: 5,
+      finished: 5,
+      waits: [true, true, true, true],
+    },
+  );
+});
+
+test("a run whose signal aborts while a copy waits for its retry rejects with the signal's reason, and begins no further attempt", async (t) => {
+  const { clock, started } = retryClock({ held: true });
+  const source = new Dropping(Number.POSITIVE_INFINITY);
+  const pipeline = new Pipeline({
+    clock,
+    history: new MemoryHistory(),
+    connections: [leftIncremental('dropping', source)],
+  });
+  const controller = new AbortController();
+  const reason = new Error('the host stops');
+
+  // A wait that the abort does not end holds the run until the test's limit.
+  const run = untilAborted(
+    pipeline.run({ signal: controller.signal }),
+    t.signal,
+  ).then(
+    () => assert.fail('the run resolved'),
+    (error: unknown) => error,
+  );
+  await started.wait();
+  controller.abort(reason);
+  const error = await run;
+
+  assert.equal(error, reason);
+  assert.equal(source.reads, 1);
+});
+
+test('a run whose other connection escalates a failure while a copy waits for its retry rejects with the escalated failure, and the copy begins no further attempt', async (t) => {
+  const { clock, started } = retryClock({ held: true });
+  const escalated = new EscalatedFailure(new Error('a newer host runs'));
+  // A source whose read opens once the copy of the other connection waits
+  // for its retry, and whose left stream then escalates.
+  class Escalating extends ContextSource {
+    protected override async open(
+      streams: readonly Stream[],
+      signal: AbortSignal | undefined,
+      states: { get(stream: string): unknown },
+    ): Promise<ReadContext> {
+      await started.wait();
+      return super.open(streams, signal, states);
+    }
+  }
+  const source = new Dropping(Number.POSITIVE_INFINITY);
+  const pipeline = new Pipeline({
+    clock,
+    history: new MemoryHistory(),
+    connections: [
+      leftIncremental('dropping', source),
+      leftOnly('escalating', new Escalating({ left: [escalated] })),
+    ],
+  });
+
+  // A wait that the escalation does not end holds the run until the test's
+  // limit.
+  const error = await untilAborted(pipeline.run(), t.signal).then(
+    () => assert.fail('the run resolved'),
+    (error: unknown) => error,
+  );
+
+  assert.equal(error, escalated);
+  assert.equal(source.reads, 1);
+});
+
+test('a run gives a copy that loaded at its second attempt with the records that both attempts committed', async () => {
+  const { clock } = retryClock({ held: false });
+  const source = new Dropping(1);
+  const pipeline = new Pipeline({
+    clock,
+    history: new MemoryHistory(),
+    connections: [leftIncremental('dropping', source)],
+  });
+
+  const results = await pipeline.run();
+
+  assert.deepEqual(
+    {
+      reads: source.reads,
+      results: results.map(({ copy, count, deleted }) => [
+        copy.id,
+        count,
+        deleted,
+      ]),
+    },
+    { reads: 2, results: [['dropping-left', 2, 0]] },
+  );
+});
+
 test('a stopped watch ends only once the derived refresh it started has ended', async () => {
   const started = new Latch();
   const events: string[] = [];
   class Held extends DerivedDataset<NamedTarget> {
     readonly name = 'held';
+    override failureType(): FailureType {
+      return 'system';
+    }
     override async refresh(): Promise<void> {
       started.open();
       await sleep(200);

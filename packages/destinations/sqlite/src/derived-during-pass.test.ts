@@ -14,6 +14,7 @@ import {
   Copy,
   type CopyConfiguration,
   DerivedDataset,
+  type FailureType,
   Gauge,
   type LoadedRow,
   Pipeline,
@@ -451,6 +452,9 @@ test('a target dropped by hand does not stop a watch: its dataset waits with its
   // can wait for the refresh that it means.
   class Refreshes extends DerivedDataset<ReturnType<typeof destination.table>> {
     readonly name = 'refreshes';
+    override failureType(): FailureType {
+      return 'system';
+    }
     count = 0;
     override async refresh(): Promise<void> {
       this.count += 1;

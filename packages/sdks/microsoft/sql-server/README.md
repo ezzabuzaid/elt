@@ -38,3 +38,5 @@ for (const table of await session.tables()) {
 | `SqlServerLockTimeoutError` | A query waited longer for a lock than its `lockTimeout` allows. A later attempt can succeed.      |
 | `SqlServerVersionError`     | The server is older than SQL Server 2016.                                                         |
 | `ChangeHistoryExpiredError` | The Change Tracking history no longer includes the position. Read the table again from the start. |
+
+`SqlServerUnavailableError` covers a connection that failed, a request whose connection failed under it, and a session that the server ended (severity 20 and above). A request error that mssql gives before the server runs the batch, such as a parameter that it cannot validate (`EPARAM`), is not one: the query fails with that `RequestError` of mssql as it is.

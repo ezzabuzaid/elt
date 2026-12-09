@@ -1015,7 +1015,7 @@ const attachmentText = new ComputedDataset({
 - A file of one chunk, an empty file too, goes in with one insert under the name of its content, which does nothing when the scope has the file. A longer file writes its chunks under a pending name, and then renames them to the name of the content in one statement, only when the scope has no file of that name, so no reader sees a part of it. Thus a save again gives the same ref and never overwrites a file. Each statement commits on its own, so a save is durable when it resolves, before its rows commit, and `flush` has nothing to do. The pending chunks of a failed save are not referenced, so the next reconcile removes them.
 - `open(ref)` writes a temporary copy, named as the file is stored, into a folder of its own (owner-only) in the temporary folder of the system. Its dispose removes the folder. `head(ref, length)` reads only the chunks that hold the first `length` bytes, and of those only the bytes it needs.
 - A ref that the table does not hold throws a `StoredFileMissingError` that names the table and the ref, and tells you to reload the copy that stored the file.
-- The storage calls its errors `config` or `system` as its destination does: an error of a permission is `config`.
+- The storage calls its errors `config`, `system` or `transient` as its destination does: an error of a permission is `config`, and a lost connection is `transient`.
 
 ### Files and rows
 
@@ -1123,7 +1123,7 @@ Passes and checks:
 
 Retries:
 
-- A stream whose copy failed for a `system` reason, by any one of its failures, loads again with no change. The platform of Airbyte also tries a failed sync attempt again, with these delays for an attempt that made no progress: 10 seconds after the failure, then 30, 90 and 270 seconds after each next failure in a row.
+- A stream whose copy failed for a `system` or a `transient` reason, by any one of its failures, loads again with no change. The platform of Airbyte also tries a failed sync attempt again, with these delays for an attempt that made no progress: 10 seconds after the failure, then 30, 90 and 270 seconds after each next failure in a row.
 - Each wait is a random time in the second half of that delay: 5 to 10 seconds, then 15 to 30, 45 to 90 and 135 to 270. This is the equal jitter of AWS ("Exponential Backoff and Jitter"). Thus connections that failed together, such as at a lost link to the warehouse that they share, do not all try again at the same moment. See [ADR 0042](./docs/adr/0042-a-system-failure-of-the-sync-history-fails-the-pass-that-met-it-not-the-watch.md).
 - After the fifth failure in a row, the stream waits for the next change of its source, and that change starts the count again.
 - A pass that loads the stream completely stops the count. Records that a failed pass committed do not change the wait.
@@ -1147,8 +1147,8 @@ When a watch stops:
 
 - When each connection stopped, or the signal aborts, the watch throws the errors of the stopped connections together as a `WatchError`. A `WatchError` is an `AggregateError`. Its message joins entries `Connection <name>: <message>`, and each error has the error that stopped the connection as its `cause`.
 - A `WatchError` holds only failures that the sync history recorded.
-- The sync history gives the type of each error that it throws (`failureType`). A `system` failure of the history, such as a warehouse that the link cannot reach, fails only the pass or the check that met it. The watch goes on, as Airbyte runs a new attempt and Kafka Connect restarts only the task that failed:
-  - A pass whose start or end the history could not record is yielded with the error of the history as a `system` failure of each copy. Each copy then loads again as a copy that failed for a `system` reason does. When the start failed, the pass read nothing. When the end failed, the copies committed once each, and the attempt stays `running` until the next pass of the connection records it as failed.
+- The sync history gives the type of each error that it throws (`failureType`). A `system` or a `transient` failure of the history, such as a warehouse that the link cannot reach, fails only the pass or the check that met it. The watch goes on, as Airbyte runs a new attempt and Kafka Connect restarts only the task that failed:
+  - A pass whose start or end the history could not record is yielded with the error of the history as a failure of each copy, of the type that the history gives it. Each copy then loads again as a failed copy does. When the start failed, the pass read nothing. When the end failed, the copies committed once each, and the attempt stays `running` until the next pass of the connection records it as failed.
   - A check that the history could not record is skipped. The next check that the history records says as much.
   - A failure that the history could not record, such as a failed change signal or upkeep, waits. The watch records it again with the delays of a retry, until the history records it. A stop of the watch drops a failure that still waits, except the failure that stopped a connection: the watch then rejects with a `SuppressedError`, as below.
 - A `config` failure of the history, such as a role that may not write its tables or a table of the history that is not there, stops each connection at once, and the watch rejects with that error itself. When the history cannot record a failure for a `config` reason, the watch rejects with a `SuppressedError`. Its `error` is the error of the history, and its `suppressed` is the failure. See [ADR 0042](./docs/adr/0042-a-system-failure-of-the-sync-history-fails-the-pass-that-met-it-not-the-watch.md).
@@ -1218,6 +1218,14 @@ Before a read, `run()` and `watch()` validate each declaration of each connectio
 - A full refresh commits one time, when its stream ends, so a failure keeps the earlier target. An empty overwrite empties the target. An empty append keeps the records that are there.
 - There is no rollback across the pipeline.
 
+A copy or a dataset that failed for a `transient` reason, such as a warehouse that the run could not reach, is tried again before `run()` settles. See [ADR 0043](./docs/adr/0043-a-transient-failure-is-retried-by-run-and-by-a-watch-and-a-system-failure-fails-at-once.md).
+
+- The run waits as a watch waits for a retry: 5 to 10 seconds, then 15 to 30, 45 to 90 and 135 to 270, until 5 failures in a row. The copies of a connection that failed in one pass load again in one pass.
+- A pass whose sync history failed for a `transient` reason loads again as a whole.
+- A `config` or a `system` failure is not tried again, and the run settles at once. A person must act on a `config` failure, and a `system` failure is most often a bug.
+- An escalated failure ends each wait, and the run rejects with it. A stop of the run's signal during a wait rejects the run with the signal's reason.
+- A copy keeps the failures of its last attempt, and its `count` and `deleted` add up those of all its attempts, since the destination keeps what each attempt committed. `run()` gives that outcome, or a `PipelineError` holds it.
+
 When a copy is not complete, `run()` throws one `PipelineError` after each pass ends:
 
 ```ts
@@ -1237,7 +1245,7 @@ try {
 - The `message` of `PipelineError`, and the error that `passError` gives the sync history, names each distinct failure message once, with each copy and partition that failed with it. Thus a store that refuses five streams gives its remedy once: `The following copies did not load completely: calls, contacts: Turn on … Full Disk Access.; notes: The store is corrupt.`
 - A failure after rows committed, such as a checkpoint that the store could not save or a cleanup error after the publication, shows in the same way, with the committed counts. It does not mean a rollback.
 - A count of zero also covers an empty input that committed.
-- A `PipelineError` holds only failures that the sync history recorded. A pass that could not run, such as a pass whose sync history the pipeline could not write, is recorded nowhere. Thus `run()` rejects with that error itself, after each other pass ends.
+- A `PipelineError` holds only failures that the sync history recorded. A pass that could not run, such as a pass whose sync history the pipeline could not write, is recorded nowhere. Thus `run()` rejects with that error itself, after each other pass ends: at once for a `config` or a `system` failure of the history, and after the retries for a `transient` one.
 - When the history cannot record why a connection failed its validation, `run()` and `watch()` reject with a `SuppressedError`. Its `error` is the error of the history, and its `suppressed` is the error of the validation.
 
 `run({ signal })` stops a run on request, as Airbyte cancels a sync:
@@ -1368,15 +1376,17 @@ Each failure tells whose it is to fix, as the `failure_type` of Airbyte does (`A
 - The destination decides for each error that a call into it throws: its `load`, the `prepare` and the dispose of its `Load`, and each call of a `Stage`.
 - The destination also decides for each error of its checkpoints: a claim, a read and a commit.
 - A file storage decides for each error that its `save`, `flush` or `retain` throws. A read of the file content of the source inside a `save` stays the source's.
+- The sync history decides for each error that its `install`, `begin` or `checked` throws, and each error of a `RecordedPass`. A watch stops only at a `config` failure of the history. See [ADR 0042](./docs/adr/0042-a-system-failure-of-the-sync-history-fails-the-pass-that-met-it-not-the-watch.md).
+- A derived dataset decides for each error of its refresh. Each kind answers with the destination it writes, and a composite asks the member that failed.
 - The source decides for each other error: its read, a message that breaks the contract, and a failure that ends a connection before a pass, such as a declaration that is not valid or a change signal that failed.
-- `config` means that the upstream or the destination refused what the user set up or granted, so only the user can fix it. `system` is for each other error.
-- `Destination.failureType` and `FileStorage.failureType` are abstract, so each side decides for its own errors. The destinations of this repository say which of their errors are `config` in their READMEs.
+- `config` means that the upstream or the destination refused what the user set up or granted, so only the user can fix it. `transient` means that the failure heals by itself on a later try, such as a connection that was lost, refused or timed out, or a conflict with another transaction: the Airbyte protocol's `transient_error` and Kafka Connect's `RetriableException`. `system` is for each other error, most often a bug.
+- `run()` and a watch try a `transient` failure again, and a watch also a `system` failure of a copy. See [ADR 0043](./docs/adr/0043-a-transient-failure-is-retried-by-run-and-by-a-watch-and-a-system-failure-fails-at-once.md).
+- `Destination.failureType`, `FileStorage.failureType`, `SyncHistory.failureType` and `DerivedDataset.failureType` are abstract, so each side decides for its own errors. The destinations of this repository say which of their errors are `config` in their READMEs.
 - A source lists in `configErrors` the error classes that mean `config`. The default `failureType` returns `config` for an instance of a listed class and `system` for each other error. Thus a source that lists nothing calls each failure `system`.
 - The Apple sources list the `*UnavailableError` of their SDKs (the macOS access that the store of the app needs). SQL Server lists its permission and connection errors.
 - A source that decides from more than the class overrides `failureType`. Search Console maps a `401` or `403` from Google.
-- `sync_attempts` and `sync_status` hold the `failure_type` of the pass: `config` when any failure is `config`, `system` for a pass that failed in a different way, and NULL after success, while it runs, or when it was cancelled. Each entry of `extraction_coverage.failures` holds its own.
+- `sync_attempts` and `sync_status` hold the `failure_type` of the pass: `config` when any failure is `config`, else `system` when any failure is `system`, `transient` for a pass whose failures are all `transient`, and NULL after success, while it runs, or when it was cancelled. Each entry of `extraction_coverage.failures` holds its own.
 - The error of a `config` failure tells what the user can change. The `*UnavailableError` of an Apple store names the macOS access it needs and the client macOS charges for it (`@zukhruf/tcc`). A [watch](#watch-for-changes) loads again only a stream that failed for a `system` reason.
-- elt has no `transient_error`, because nothing reads it yet.
 
 Each failure in `extraction_coverage.failures` keeps a `stacktrace` beside its `error` message. The stacktrace is the error as Node renders it, with its stack and each `cause` that it chains. A download that failed on the network has the message `fetch failed`, and its stacktrace tells why, for example `[cause]: Error: connect ECONNREFUSED 127.0.0.1:443` with `code: 'ECONNREFUSED'`. Airbyte keeps the same split: each `FailureReason` of the failure summary of an attempt has a short message and a separate `stacktrace` (`airbyte-platform` `FailureHelper.kt`), and its Python traceback has the chained causes. Each entry is `{ partition, error, failure_type, stacktrace }`:
 
@@ -1592,6 +1602,7 @@ A rule gives one output row for each key. When the output of a dataset is not on
 | `name`                                                      | the name of the dataset, which a failure gives                                            |
 | `validate(connections)`                                     | optional: refuses, with no I/O, a declaration that the copies of the pipeline cannot feed |
 | `refresh({ connections, clock, earlier, signal, trigger })` | brings the data in step with what the copies committed. It is safe to repeat              |
+| `failureType(error)`                                        | the [failure type](#failure-types) of an error of `refresh`, as the store it writes tells |
 
 The arguments of `refresh`:
 
@@ -1615,6 +1626,7 @@ The recipe [Write a kind of derived dataset whose output is not one row for each
 - **A dataset failure**, for example SQL that SQLite refuses, fails only its dataset. The dataset records `failed` and the error in `derived_status`. The other datasets still refresh in the order of the list, and the passes go on. A dataset that reads the failed one reads what the failed one made last. No sync history records a dataset failure. See [ADR 0031](./docs/adr/0031-a-dataset-failure-fails-only-its-dataset-and-a-watch-gives-it-beside-its-passes.md).
   - A watch yields a `DatasetFailure`, `{ kind: 'refresh', dataset, error }`, when the dataset starts to fail. `dataset` is its name, and `error` is its own error, for example the error of the store. While the dataset keeps failing, the watch yields no more failures for it. After a refresh of it ends with no failure, a new failure is yielded again.
   - A run rejects after its last refresh when the last refresh of a dataset failed. When one dataset failed, the run rejects with its `DerivedDatasetError`: its `dataset` names the dataset, and its `cause` is the error of the store. When more than one failed, the run rejects with a `DerivedDatasetsError`, an `AggregateError` whose `errors` holds the `DerivedDatasetError` of each, in the order of the list. A dataset failure comes before a `PipelineError`: no sync history records it, so the run rejects with it also when copies failed. The sync history still records the copies that failed.
+  - A dataset that failed for a `transient` reason, by the type that its `failureType` gives, is tried again once its retry is due, on the delays of a watch's retries, also while no pass comes. A run settles only after its last retry. A dataset that failed for another reason waits for the refresh after the next pass. A composite asks the member that failed. When `failureType` itself throws, no more refreshes run, and the run or the watch rejects with that error. See [ADR 0043](./docs/adr/0043-a-transient-failure-is-retried-by-run-and-by-a-watch-and-a-system-failure-fails-at-once.md).
   - A view that reads a view declared after it fails its first refresh, while the later view is not there yet. The refresh after the passes tries it again, and then the later view is there.
   - A refresh that the stop of a run or a watch ended is not a failure.
 - **A copy that failed** keeps its last committed rows. The derived data of those rows stays as it was.
@@ -1657,7 +1669,7 @@ A destination that numbers its commits gives positions, so a reader can read it 
 
 Each destination keeps its own `View` and `ComputedDataset`, and drives three rules of `@eltjs/elt` with its own storage:
 
-- `refreshComputed({ rule, inputs, prepare, status, trigger, signal })` brings the outputs of a computed dataset in step with its inputs. The destination gives `inputs`, or `null` while a relation that the dataset reads is gone, and `prepare(keys, reuse)`, which makes the table match its declaration, gives `reuse` every stored row, reads the rows of the keys that `reuse` gives with their values or parts, then removes each row whose key has no input, and gives those rows as `reused` with `store`, `settle` and `counts`; `reusedRow` builds each of them from what the destination read. Each write is one commit. The rule decides what is due: an input whose hash or rule identity changed, or a failed row on the refresh after the passes, each input at most once for each pass. A due input whose input hash and rule identity a stored computed or empty row holds takes that row; the rule gets each other input hash and rule identity once. It runs `rule.concurrency` calls of `rule.batch` inputs. A call gives its rows to one writer and frees its place, so the next call computes while the rows commit. The writer runs one commit at a time, and each commit has the rows of every call that ended while the commit before it ran (group commit). A call waits only while the rows of `rule.concurrency` calls already wait for the next commit, and the refresh ends once every row is committed. See [ADR 0041](./docs/adr/0041-a-computed-refresh-frees-a-call-after-its-compute-and-one-writer-commits-the-rows-in-groups.md). It fails each output whose value does not fit its rule column, so a destination gets only values that fit: it keeps each kind in its own form. The kind of the rule sets the rows that `prepare` takes: an `OutputRow` with the values of a `Rule`, or a `TableOutputRow` of a `TableRule`, whose computed row has its parts, each with the values of its content and place columns. An empty or failed row has no values and no parts. The destination writes the output row and its parts in one commit.
+- `refreshComputed({ rule, inputs, prepare, status, trigger, signal })` brings the outputs of a computed dataset in step with its inputs. The destination gives `inputs`, or `null` while a relation that the dataset reads is gone, and `prepare(keys, reuse)`, which makes the table match its declaration, gives `reuse` every stored row, reads the rows of the keys that `reuse` gives with their values or parts, then removes each row whose key has no input, and gives those rows as `reused` with `storeAll`, `settle` and `counts`; `reusedRow` builds each of them from what the destination read. Each write is one commit. The rule decides what is due: an input whose hash or rule identity changed, or a failed row on the refresh after the passes, each input at most once for each pass. A due input whose input hash and rule identity a stored computed or empty row holds takes that row; the rule gets each other input hash and rule identity once. It runs `rule.concurrency` calls of `rule.batch` inputs. A call gives its rows to one writer and frees its place, so the next call computes while the rows commit. The writer runs one commit at a time, and each commit has the rows of every call that ended while the commit before it ran (group commit). A call waits only while the rows of `rule.concurrency` calls already wait for the next commit, and the refresh ends once every row is committed. See [ADR 0041](./docs/adr/0041-a-computed-refresh-frees-a-call-after-its-compute-and-one-writer-commits-the-rows-in-groups.md). It fails each output whose value does not fit its rule column, so a destination gets only values that fit: it keeps each kind in its own form. The kind of the rule sets the rows that `prepare` takes: an `OutputRow` with the values of a `Rule`, or a `TableOutputRow` of a `TableRule`, whose computed row has its parts, each with the values of its content and place columns. An empty or failed row has no values and no parts. The destination writes the output row and its parts in one commit.
 - `refreshView({ publish, missing, awaited, withdraw, status })` publishes a view, or lets it wait while the relation that the store's error names is one that a copy or an earlier derived dataset makes. While it waits, `withdraw` removes the view of its name that an earlier declaration made, as dbt drops a model's relation, so a view after it that reads it waits too. Any other error is the view's own failure.
 - `DerivedStatus` gives the states of a row of `derived_status`: `waiting`, `refreshing` with counts, `current` with `as_of`, and `failed`. A destination writes the values in its `write`, and takes settled inputs off `pending` inside its own commit.
 - `computedColumns` names the columns that each output row keeps beside the rule's own, with their descriptions.
@@ -1686,9 +1698,8 @@ The `readPassStatus` of a destination reads its sync history and gives a `PassSt
 
 - **elt has no full refresh that resumes.** A full refresh has no checkpoints. It commits one time, at the end, and a failure keeps the earlier target. See [Incremental copies and checkpoints](#incremental-copies-and-checkpoints).
 - **elt has no query API and no general transform step.** Readers query the stored tables with SQL. The step after a load is a derived dataset: a view, a computed dataset with a rule, or a kind of its own. See [Attachment text](#attachment-text).
-- **elt has no `transient_error`.** Nothing reads it yet. A failure is `config` or `system`. See [Failure types](#failure-types).
 - **elt is not compatible with the wire protocol of Airbyte.** It uses the words of the platform of Airbyte, and a protocol in the process. The wire protocol enum of Airbyte does not have `overwrite_dedup`. See [Sync modes](#sync-modes).
-- **The pipeline does not reconcile on a schedule, and it does not disable a connection.** A watch loads when a source reports a change, and it loads a stream again after a `system` failure. See [Watch for changes](#watch-for-changes).
+- **The pipeline does not reconcile on a schedule, and it does not disable a connection.** A watch loads when a source reports a change, and it loads a stream again after a `system` or a `transient` failure. See [Watch for changes](#watch-for-changes).
 
 ## Who uses it
 
@@ -1922,7 +1933,7 @@ type ExtractionCoverage = {
   readonly description: string;
   readonly selection: { readonly [field: string]: JsonValue };
 };
-type FailureType = 'config' | 'system';
+type FailureType = 'config' | 'system' | 'transient';
 type ChangeSignal = {
   readonly gauge: Gauge; // Gauge and Check of @zukhruf/async
   readonly streams: readonly Stream[];
@@ -2157,6 +2168,7 @@ abstract class SyncHistory<Target extends DestinationTarget> {
     connection: Connection<Target>,
     checks: readonly StreamCheck[],
   ): Promise<void>;
+  abstract failureType(error: unknown): FailureType;
 }
 type DeclaredCopy<Target> = {
   readonly copy: Copy<Target>;
@@ -2217,7 +2229,7 @@ class FileContent {
   chunks(size: number): AsyncGenerator<Uint8Array>;
 }
 function fileExtension(name: string): string;
-abstract class FileStorage {
+abstract class FileStorage implements AsyncDisposable {
   abstract readonly identity: string;
   abstract readonly reference: string;
   abstract save(scope: string, content: FileContent): Promise<string>;
@@ -2236,6 +2248,7 @@ abstract class FileStorage {
     signal?: AbortSignal,
   ): Promise<Uint8Array>;
   abstract failureType(error: unknown): FailureType;
+  abstract [Symbol.asyncDispose](): Promise<void>;
 }
 class StoredFileMissingError extends Error {}
 class LocalFiles extends FileStorage {
@@ -2246,7 +2259,7 @@ abstract class DatabaseFiles<
   Connection extends AsyncDisposable | Disposable,
 > extends FileStorage {
   constructor(table: string);
-  protected abstract connect(): Promise<Connection>; // and write, rename, remove, names and read
+  protected abstract connect(): Promise<Connection>; // and insert, write, rename, remove, names and read
 }
 abstract class DocumentParser {
   constructor(identity: string);
@@ -2271,6 +2284,7 @@ abstract class DerivedDataset<Target extends DestinationTarget> {
     readonly signal?: AbortSignal;
     readonly trigger: RefreshTrigger;
   }): Promise<void>;
+  abstract failureType(error: unknown): FailureType;
 }
 abstract class CompositeDataset<Target extends DestinationTarget> {
   abstract readonly name: string;
@@ -2490,6 +2504,7 @@ One use case each, with a full program that you can run:
 - [ADR 0040](./docs/adr/0040-a-database-file-storage-holds-one-connection-and-stores-a-file-of-one-chunk-in-one-insert.md): a database file storage holds one connection and stores a file of one chunk in one insert.
 - [ADR 0041](./docs/adr/0041-a-computed-refresh-frees-a-call-after-its-compute-and-one-writer-commits-the-rows-in-groups.md): a computed refresh frees a call after its compute, and one writer commits the rows in groups.
 - [ADR 0042](./docs/adr/0042-a-system-failure-of-the-sync-history-fails-the-pass-that-met-it-not-the-watch.md): a system failure of the sync history fails the pass that met it, not the watch.
+- [ADR 0043](./docs/adr/0043-a-transient-failure-is-retried-by-run-and-by-a-watch-and-a-system-failure-fails-at-once.md): a transient failure is retried by run() and by a watch, and a system failure fails at once.
 
 ## Development
 

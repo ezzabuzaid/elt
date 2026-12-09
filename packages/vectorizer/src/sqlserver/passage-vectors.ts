@@ -3,6 +3,7 @@ import { hash } from 'node:crypto';
 import {
   type Connection,
   DerivedDataset,
+  type FailureType,
   type PipelineClock,
   errorMessage,
 } from '@eltjs/elt';
@@ -125,6 +126,10 @@ export class PassageVectors extends DerivedDataset<SqlServerTable> {
       throw new TypeError(
         `Passage vectors ${this.name} needs ${this.qualifiedName}, which a copy of the pipeline makes`,
       );
+  }
+
+  override failureType(error: unknown): FailureType {
+    return this.#into.failureType(error);
   }
 
   override async refresh({

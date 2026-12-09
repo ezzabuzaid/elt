@@ -157,7 +157,7 @@ const outcomes = (
     : event.value;
 
 test(
-  'under a watch, a pass whose sync history cannot be reached fails alone as a system failure, and its retry loads the change once the link is back',
+  'under a watch, a pass whose sync history cannot be reached fails alone as a transient failure, and its retry loads the change once the link is back',
   { timeout: 60_000 },
   async (t) => {
     await using database = await databases.database();
@@ -190,7 +190,7 @@ test(
       const retried = await watching.next();
 
       assert.deepEqual(outcomes(first), [['notes', 1, []]]);
-      assert.deepEqual(outcomes(failed), [['notes', 0, ['system']]]);
+      assert.deepEqual(outcomes(failed), [['notes', 0, ['transient']]]);
       assert.match(
         String(
           failed.value?.kind === 'pass' &&
@@ -298,7 +298,7 @@ test('under a watch, a sync history whose role may no longer record a pass stops
   }
 });
 
-test('the Postgres sync history calls a store without its declaration or without a table of it config, and a server it cannot reach system', async () => {
+test('the Postgres sync history calls a store without its declaration or without a table of it config, and a server it cannot reach transient', async () => {
   await using applied = await databases.database();
   await using unapplied = await server.database();
   await using proxy = new Proxy(
@@ -352,6 +352,6 @@ test('the Postgres sync history calls a store without its declaration or without
   assert.match(unreachable[0] ?? '', /CONNECT_TIMEOUT/);
   assert.deepEqual(
     [undeclared[1], dropped[1], unreachable[1]],
-    ['config', 'config', 'system'],
+    ['config', 'config', 'transient'],
   );
 });

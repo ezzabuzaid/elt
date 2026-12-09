@@ -111,10 +111,19 @@ export function combinedPass(
       : 'partial',
     completedAt,
     error,
-    failureType: ended.some(({ failureType }) => failureType === 'config')
-      ? 'config'
-      : 'system',
+    failureType: mostDemandingFailureType(ended),
   };
+}
+
+// The type that asks the most of a person: config, then system, then
+// transient, which heals by itself.
+function mostDemandingFailureType(
+  passes: readonly { readonly failureType: FailureType | null }[],
+): FailureType {
+  const types = new Set(passes.map(({ failureType }) => failureType));
+  if (types.has('config')) return 'config';
+  if (types.has('system')) return 'system';
+  return 'transient';
 }
 
 function earliest(instants: readonly string[]): string {
@@ -214,6 +223,7 @@ function failureType(value: unknown): FailureType {
   switch (value) {
     case 'config':
     case 'system':
+    case 'transient':
       return value;
     default:
       throw new TypeError(`Unknown failure type ${String(value)}`);

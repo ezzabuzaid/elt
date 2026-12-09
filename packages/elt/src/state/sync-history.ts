@@ -144,18 +144,21 @@ export function passStatus(
     : 'failed';
 }
 
-// Whose a pass's failures are to fix: config when any one is the user's, null
-// when nothing failed or the run was stopped on request.
+// Whose a pass's failures are to fix: config when any one is the user's, else
+// system when any one is not transient, else transient, which heals by
+// itself; null when nothing failed or the run was stopped on request.
 export function passFailureType(
   outcomes: readonly CopyOutcome<DestinationTarget>[],
 ): FailureType | null {
   const status = passStatus(outcomes);
   if (status === 'succeeded' || status === 'cancelled') return null;
-  return outcomes.some(({ failures }) =>
-    failures.some(({ failureType }) => failureType === 'config'),
-  )
-    ? 'config'
-    : 'system';
+  const types = new Set(
+    outcomes.flatMap(({ failures }) =>
+      failures.map(({ failureType }) => failureType),
+    ),
+  );
+  if (types.has('config')) return 'config';
+  return types.has('system') ? 'system' : 'transient';
 }
 
 // What did not load in a pass, or null when every copy loaded completely.

@@ -92,9 +92,13 @@ export type ExtractionCoverage = {
 // Whose a failure is to fix, as Airbyte's failure_type: config when the
 // upstream or the destination refused what the user set up or granted, so
 // only they can fix it, such as an app's store macOS keeps behind an access
-// the user has not given; system for every other failure. Airbyte's
-// transient_error has no reader here yet.
-export type FailureType = 'config' | 'system';
+// the user has not given; transient when it heals by itself on a later try,
+// such as a connection that was lost, refused or timed out, or a conflict
+// with another transaction, as Airbyte's transient_error and Kafka Connect's
+// RetriableException; system for every other failure, most often a bug that
+// no retry heals. A run retries a transient failure, and a watch a transient
+// or a system one (ADR 0043).
+export type FailureType = 'config' | 'system' | 'transient';
 
 export type JsonValue =
   | string

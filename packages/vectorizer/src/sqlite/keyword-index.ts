@@ -5,6 +5,7 @@ import { transaction } from '@zukhruf/sqlite-transaction';
 import {
   type Connection,
   DerivedDataset,
+  type FailureType,
   type PipelineClock,
   errorMessage,
 } from '@eltjs/elt';
@@ -102,6 +103,10 @@ export class KeywordIndex extends DerivedDataset<SQLiteTable> {
         throw new TypeError(
           `Keyword index ${this.name} needs ${name}, which a copy of the pipeline makes`,
         );
+  }
+
+  override failureType(error: unknown): FailureType {
+    return this.#into.failureType(error);
   }
 
   override async refresh({

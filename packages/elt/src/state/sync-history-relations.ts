@@ -15,7 +15,7 @@ const attempt = {
   error:
     'Pipeline error message, or NULL after success or before completion. Per-copy failures and partitions are in extraction_coverage.',
   failure_type:
-    "Whose the failure is to fix, as the source classified it: config when at least one failure needs the user to change what they set up or granted, such as macOS access to the app's store; system for every other failure, which the user cannot fix by granting or configuring. NULL after success, before completion, or when cancelled.",
+    "Whose the failure is to fix, as the source classified it: config when at least one failure needs the user to change what they set up or granted, such as macOS access to the app's store; else system when at least one failure needs a fix of the code or of a declaration, such as SQL that the store refuses; else transient, a failure that heals by itself on a later try, such as a warehouse that could not be reached for a moment, which the pipeline tries again. NULL after success, before completion, or when cancelled.",
 };
 
 // How readers see the sync history: what each pass declared and loaded.
@@ -57,7 +57,7 @@ export const syncHistoryRelations = {
       deleted_count:
         'Accepted deletion operations committed by this copy during this pass, including already-absent keys. Not a count of rows actually removed. NULL means no counts were reported.',
       failures:
-        'Array of {partition, error, failure_type, stacktrace} from pass outcomes. A null partition denotes a whole-stream or non-partition-specific failure; failure_type is config or system, as in sync_attempts. error is the message; stacktrace is the error with its stack and every cause it chains, such as the code of a refused connection behind "fetch failed". Empty array means none recorded; check status before assuming success.',
+        'Array of {partition, error, failure_type, stacktrace} from pass outcomes. A null partition denotes a whole-stream or non-partition-specific failure; failure_type is config, system or transient (heals by itself on a later try), as in sync_attempts. error is the message; stacktrace is the error with its stack and every cause it chains, such as the code of a refused connection behind "fetch failed". Empty array means none recorded; check status before assuming success.',
     },
   },
   sync_status: {

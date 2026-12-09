@@ -10,6 +10,7 @@ import { SQL_SERVER_FULL_IMAGE, SqlServer } from '@zukhruf/testing/sqlserver';
 import sql from 'mssql';
 
 import { SqlServerDatabase, SqlServerUnavailableError } from './index.ts';
+import { readError } from './sql-server-request.ts';
 
 const sqlServer = new SqlServer({
   environment: process.env,
@@ -179,4 +180,29 @@ test("a gauge query of a session whose cancel SQL Server never acknowledges reje
 
   assert.equal(stopped, reason);
   assert.deepEqual(counts, new Map([['[dbo].[notes]', '2']]));
+});
+
+test('a request error that the driver gave before the server ran anything stays as it is, and one whose connection was reset under it means the server cannot be reached', () => {
+  // The errors that mssql makes when it rejects a value that a parameter's
+  // type does not accept, before it sends the batch (lib/tedious/request.js,
+  // new RequestError(e, 'EPARAM')), and when the socket of a request is
+  // reset: a RequestError takes the code of the error that it wraps, and
+  // else its own. The types of mssql list neither code.
+  const invalid = new sql.RequestError(
+    Object.assign(new TypeError('Invalid string.'), { code: 'EPARAM' }),
+  );
+  const reset = new sql.RequestError(
+    Object.assign(new Error('read ECONNRESET'), { code: 'ECONNRESET' }),
+  );
+
+  const [kept, unavailable] = [invalid, reset].map((error) =>
+    readError(error, 'test'),
+  );
+
+  assert.equal(kept, invalid);
+  assert.ok(
+    unavailable instanceof SqlServerUnavailableError,
+    inspect(unavailable),
+  );
+  assert.equal(unavailable.cause, reset);
 });

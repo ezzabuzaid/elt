@@ -1,6 +1,7 @@
 import { errorMessage } from '../state/sync-history.ts';
 import type { PipelineClock } from './clock.ts';
 import type { Connection } from './connection.ts';
+import type { FailureType } from './source.ts';
 import type { Target as DestinationTarget } from './target.ts';
 
 // Why the pipeline refreshes: a copy committed while its pass reads, or the
@@ -84,4 +85,11 @@ export abstract class DerivedDataset<Target extends DestinationTarget> {
     readonly signal?: AbortSignal;
     readonly trigger: RefreshTrigger;
   }): Promise<void>;
+
+  // What kind of failure an error of refresh is, as the store that the
+  // dataset writes tells it: transient for one that heals by itself, such as
+  // a warehouse it could not reach, which the pipeline tries again on the
+  // back-off of its retries; config and system fail the dataset until the
+  // next pass (ADR 0043).
+  abstract failureType(error: unknown): FailureType;
 }

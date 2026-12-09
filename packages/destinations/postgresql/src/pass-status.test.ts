@@ -475,12 +475,24 @@ test('a load into a database where the host applied no warehouse declaration rec
   );
 });
 
-test('a load that cannot reach the server records the pass with the failure type system, since a retry can reach it', async () => {
+test('a load that cannot reach the server is of the failure type transient, since a retry can reach it', async () => {
   await using database = await databases.database();
-  const url = database.connectionString;
-  const unreachable = new URL(url);
+  const unreachable = new URL(database.connectionString);
   unreachable.hostname = '127.0.0.1';
   unreachable.port = '1';
+  await using clients = new AsyncDisposableStack();
+  const sql = client(unreachable.href, clients);
 
-  assert.equal(await failureTypeOf(url, unreachable.href), 'system');
+  const refused = await sql`SELECT 1`.then(
+    () => assert.fail('the server answered'),
+    (error: unknown) => error,
+  );
+
+  assert.deepEqual(
+    [
+      Error.isError(refused) && 'code' in refused ? refused.code : refused,
+      new PostgresDestination({ url: unreachable.href }).failureType(refused),
+    ],
+    ['ECONNREFUSED', 'transient'],
+  );
 });

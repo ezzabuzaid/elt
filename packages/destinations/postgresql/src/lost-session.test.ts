@@ -13,7 +13,6 @@ import {
   type CopyOutcome,
   Gauge,
   Pipeline,
-  PipelineError,
   Source,
   Stream,
 } from '@eltjs/elt';
@@ -132,10 +131,13 @@ async function recordsDatabase() {
       WHERE datname = current_database() AND application_name = ${application}`;
     return ended.filter(({ ended }) => ended).length;
   };
-  // The status and the error of each attempt, the oldest first.
+  // The status, the error and the failure type of each attempt, the oldest
+  // first.
   const attempts = () =>
-    sql<{ status: string; error: string | null }[]>`
-      SELECT status, error FROM _warehouse.sync_attempts ORDER BY id`;
+    sql<
+      { status: string; error: string | null; failure_type: string | null }[]
+    >`
+      SELECT status, error, failure_type FROM _warehouse.sync_attempts ORDER BY id`;
   // The ids each stream's table holds.
   const loaded = async () =>
     Object.fromEntries(
@@ -173,7 +175,7 @@ const failures = (outcomes: readonly CopyOutcome<PostgresTable>[]) =>
     ),
   ]);
 
-// Whether every copy failed, each failure system and of a lost connection:
+// Whether every copy failed, each failure transient and of a lost connection:
 // the statement that met the ended backend (57P01), or one sent on the
 // connection after it (CONNECTION_CLOSED); never a statement that ran on a
 // new backend without the pass's stages (42P01, 3F000).
@@ -183,7 +185,7 @@ const lostConnection = (outcomes: readonly CopyOutcome<PostgresTable>[]) =>
       failures.length > 0 &&
       failures.every(
         ({ failureType, error }) =>
-          failureType === 'system' &&
+          failureType === 'transient' &&
           Error.isError(error) &&
           'code' in error &&
           ['57P01', 'CONNECTION_CLOSED'].includes(String(error.code)),
@@ -196,54 +198,56 @@ const everyRecord = {
   gamma: ['gamma-1', 'gamma-2'],
 };
 
-test('a run whose load loses its session fails every copy as system with the lost connection, and the next run loads every stream', async () => {
+test('a run whose load loses its session retries the copies that lost it, and resolves with every stream loaded, as the history records the failed attempt as transient and then the success', async () => {
   await using database = await recordsDatabase();
   const ended = Promise.withResolvers<number>();
   const source = new Records(async (read) => {
     if (read === 1) ended.resolve(await database.terminate('elt'));
   });
 
-  const error = await database
-    .pipeline(source)
-    .run()
-    .then(
-      () => assert.fail('the run loaded'),
-      (error: unknown) => error,
-    );
-  await database.pipeline(source).run();
+  const results = await database.pipeline(source).run();
 
   assert.equal(await ended.promise, 1);
-  assert.ok(error instanceof PipelineError, String(error));
-  assert.ok(lostConnection(error.results), failures(error.results).join(' '));
+  assert.deepEqual(
+    results.map(({ copy, count }) => [copy.from.name, count]),
+    [
+      ['alpha', 2],
+      ['beta', 2],
+      ['gamma', 2],
+    ],
+  );
+  assert.deepEqual(
+    (await database.attempts()).map(({ status, failure_type }) => [
+      status,
+      failure_type,
+    ]),
+    [
+      ['failed', 'transient'],
+      ['succeeded', null],
+    ],
+  );
   assert.deepEqual(await database.loaded(), everyRecord);
 });
 
-test('a run whose sync history loses the session of its pass rejects as system with the lost connection, and the next run records that attempt as failed', async () => {
+test('a run whose sync history loses the session of its pass retries the pass, and resolves with every stream loaded, as the history records that attempt as failed and then the success', async () => {
   await using database = await recordsDatabase();
   const ended = Promise.withResolvers<number>();
   const source = new Records(async (read) => {
     if (read === 1) ended.resolve(await database.terminate('elt-sync-history'));
   });
 
-  const error = await database
-    .pipeline(source)
-    .run()
-    .then(
-      () => assert.fail('the run recorded its pass'),
-      (error: unknown) => error,
-    );
-  await database.pipeline(source).run();
+  const results = await database.pipeline(source).run();
 
   assert.equal(await ended.promise, 1);
-  assert.ok(
-    Error.isError(error) &&
-      'code' in error &&
-      ['57P01', 'CONNECTION_CLOSED'].includes(String(error.code)),
-    String(error),
-  );
-  assert.equal(
-    new PostgresSyncHistory({ url: 'postgres://unused' }).failureType(error),
-    'system',
+  // Each full-refresh copy committed its 2 rows in the lost pass and again in
+  // the retried pass, and a copy's count adds up the commits of its attempts.
+  assert.deepEqual(
+    results.map(({ copy, count }) => [copy.from.name, count]),
+    [
+      ['alpha', 4],
+      ['beta', 4],
+      ['gamma', 4],
+    ],
   );
   assert.deepEqual(
     (await database.attempts()).map(({ status, error }) => [status, error]),
@@ -259,7 +263,7 @@ test('a run whose sync history loses the session of its pass rejects as system w
 });
 
 test(
-  'under a watch, a pass whose load loses its session fails every copy as system with the lost connection, and the next pass loads every stream',
+  'under a watch, a pass whose load loses its session fails every copy as transient with the lost connection, and the next pass loads every stream',
   { timeout: 60_000 },
   async (t) => {
     await using database = await recordsDatabase();

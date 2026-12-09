@@ -126,7 +126,7 @@ export const syncHistory = new SqliteDeclaration(
     "id" INTEGER PRIMARY KEY,
     "connector" TEXT NOT NULL CHECK (trim("connector") <> ''), "source" TEXT NOT NULL,
     "started_at" TEXT NOT NULL, "completed_at" TEXT, ${status}, "error" TEXT,
-    "failure_type" TEXT CHECK ("failure_type" IN ('config', 'system')),
+    "failure_type" TEXT CHECK ("failure_type" IN ('config', 'system', 'transient')),
     CHECK (("status" = 'running') = ("completed_at" IS NULL)),
     CHECK (("status" IN ('partial', 'failed')) = ("failure_type" IS NOT NULL))
   ) STRICT`,

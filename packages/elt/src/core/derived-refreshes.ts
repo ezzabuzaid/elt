@@ -1,4 +1,4 @@
-import { Cond, Latch } from '@zukhruf/async';
+import { type Backoff, Cond, Latch, delay } from '@zukhruf/async';
 
 import type { PipelineClock } from './clock.ts';
 import { type DeclaredDataset, declaredMembers } from './composite-dataset.ts';
@@ -10,9 +10,10 @@ import {
   type RefreshTrigger,
 } from './derived-dataset.ts';
 import { EscalatedFailure } from './escalated-failure.ts';
+import type { FailureType } from './source.ts';
 import type { Target as DestinationTarget } from './target.ts';
 
-// No refresh runs.
+// No refresh runs, and no dataset waits for a retry.
 class Idle {}
 
 // A refresh runs; done opens once it ended.
@@ -23,8 +24,9 @@ class Running {
   }
 }
 
-// A refresh escalated a failure: no refresh runs again, as an actor whose
-// supervisor escalated stays suspended (ADR 0037).
+// A refresh escalated a failure, or an error that the refreshes did not
+// expect: no refresh runs again, as an actor whose supervisor escalated stays
+// suspended (ADR 0037).
 class Escalated {}
 
 type Kind = RefreshTrigger['kind'];
@@ -41,6 +43,20 @@ class Queued {
   }
 }
 
+// No refresh runs, and a dataset that failed for a transient reason waits for
+// its retry; aborting ended stops the wait.
+class Waiting {
+  readonly ended = new AbortController();
+}
+
+// When a pipeline tries a dataset again after it failed for a transient
+// reason: the pipeline's policy for its retries.
+type RetryPolicy = {
+  // The failures in a row after which the dataset waits for the next pass.
+  readonly limit: number;
+  readonly backoff: Backoff;
+};
+
 // A pipeline's refreshes of its derived datasets. In the background, one
 // refresh runs at a time, and a copy that commits while one runs asks for one
 // more, so no pass waits on them, as a build watcher keeps one rebuild queued
@@ -49,48 +65,70 @@ class Queued {
 // one when it skips only the models that read a failed one: the other
 // datasets still refresh (ADR 0031). A composite is one dataset in the
 // bulkhead: its first failed member fails it, and the members after that one
-// wait for the next refresh (ADR 0034). A refresh that signal's abort ended
-// is no failure. An escalated failure passes the bulkhead: it stops its
-// refresh, refresh() rejects with it, and escalate gets the one of a refresh
-// in the background, after which no copy's request starts a refresh
-// (ADR 0037).
-export class DerivedRefreshes<Target extends DestinationTarget> {
+// wait for the next refresh (ADR 0034). A dataset that failed for a transient
+// reason, such as a warehouse it could not reach, is tried again once its
+// retry is due, on the policy's back-off, until it succeeds, fails for
+// another reason or met the limit, as a watch loads a failed copy again
+// (ADR 0043). A refresh that signal's abort ended is no failure. An escalated
+// failure passes the bulkhead: it stops its refresh, and escalate gets it,
+// after which no copy's request starts a refresh (ADR 0037). So does an error
+// that the refreshes did not expect, such as a throw of a dataset's
+// failureType, as an actor's supervisor escalates a failure that it has no
+// rule for: the run or the watch rejects with it, and no refresh hides it.
+export class DerivedRefreshes<
+  Target extends DestinationTarget,
+> implements Disposable {
   readonly #datasets: readonly DeclaredDataset<Target>[];
   readonly #connections: readonly Connection<Target>[];
   readonly #clock: PipelineClock;
   readonly #signal: AbortSignal | undefined;
-  readonly #escalate: (failure: EscalatedFailure) => void;
-  #state: Idle | Running | Queued | Escalated = new Idle();
+  readonly #retry: RetryPolicy;
+  readonly #escalate: (failure: unknown) => void;
+  #state: Idle | Running | Queued | Waiting | Escalated = new Idle();
   // Each dataset's keys that commit refreshes tried since the last pass
   // refresh, for each member of a composite its own; the memory of the
   // passes that run, which ends with them.
   readonly #tried = new Map<DerivedDataset<Target>, Set<string>>();
   // The error of each declared dataset whose last refresh failed.
   readonly #failing = new Map<DeclaredDataset<Target>, unknown>();
+  // Each dataset whose last refresh failed for a transient reason: the kind
+  // of that refresh, how many times in a row it failed, and the clock's
+  // performance.now() at which it is tried again. A retry time is a
+  // deadline, which a monotonic clock keeps. A copy of the watch's retries
+  // (docs/copied-retry-deadlines.md).
+  readonly #retries = new Map<
+    DeclaredDataset<Target>,
+    { readonly kind: Kind; readonly failures: number; readonly at: number }
+  >();
   // Each dataset that started to fail, until failures() gives it: one for
   // each run of failures, as the watch records a failed change signal once.
   readonly #started: DatasetFailure[] = [];
   readonly #failed = new Cond();
+  // Wakes each wait of refresh() once the state changed.
+  readonly #changed = new Cond();
 
   constructor({
     datasets,
     connections,
     clock,
     signal,
+    retry,
     escalate,
   }: {
     datasets: readonly DeclaredDataset<Target>[];
     connections: readonly Connection<Target>[];
     clock: PipelineClock;
     signal: AbortSignal | undefined;
-    // Called once, with the escalated failure of a refresh in the
-    // background, which no caller awaits.
-    escalate: (failure: EscalatedFailure) => void;
+    retry: RetryPolicy;
+    // Called once, with the escalated failure of a refresh or an error that
+    // the refreshes did not expect.
+    escalate: (failure: unknown) => void;
   }) {
     this.#datasets = datasets;
     this.#connections = connections;
     this.#clock = clock;
     this.#signal = signal;
+    this.#retry = retry;
     this.#escalate = escalate;
   }
 
@@ -103,32 +141,38 @@ export class DerivedRefreshes<Target extends DestinationTarget> {
     );
   }
 
+  // A request ends the wait for a retry: the refresh it starts tries each
+  // dataset whose retry is due.
   request(kind: Kind): void {
-    if (this.#datasets.length === 0 || this.#state instanceof Escalated) return;
-    if (this.#state instanceof Idle) {
+    const state = this.#state;
+    if (this.#datasets.length === 0 || state instanceof Escalated) return;
+    if (state instanceof Idle || state instanceof Waiting) {
+      if (state instanceof Waiting) state.ended.abort();
       const done = new Latch();
       this.#state = new Running(done);
       void this.#run(done, kind);
       return;
     }
     this.#state = new Queued(
-      this.#state.done,
-      this.#state instanceof Queued && this.#state.kind === 'pass'
-        ? 'pass'
-        : kind,
+      state.done,
+      state instanceof Queued && state.kind === 'pass' ? 'pass' : kind,
     );
   }
 
+  // Once the refresh that runs ended; a wait for a retry is no refresh.
   async settled(): Promise<void> {
-    if (this.#state instanceof Idle || this.#state instanceof Escalated) return;
-    await this.#state.done.wait();
+    if (this.#state instanceof Running || this.#state instanceof Queued)
+      await this.#state.done.wait();
   }
 
-  // Once the background refresh ended, refreshes every dataset once more for
-  // the passes that ended, as the end of a run.
+  // Refreshes every dataset once more for the passes that ended, as the end
+  // of a run, once the refresh in the background ended, and then each dataset
+  // that failed for a transient reason again once its retry is due, until no
+  // dataset waits for a retry or a refresh escalated.
   async refresh(): Promise<void> {
-    await this.settled();
-    await this.#refresh('pass');
+    this.request('pass');
+    while (!(this.#state instanceof Idle || this.#state instanceof Escalated))
+      await this.#changed.wait({ signal: undefined });
   }
 
   // Each dataset that started to fail, as its refresh ended, until signal
@@ -146,19 +190,40 @@ export class DerivedRefreshes<Target extends DestinationTarget> {
     }
   }
 
+  // Ends the wait for a retry, so no timer outlives the run or the watch.
+  [Symbol.dispose](): void {
+    if (!(this.#state instanceof Waiting)) return;
+    this.#state.ended.abort();
+    this.#state = new Idle();
+    this.#changed.broadcast();
+  }
+
   // Every dataset in declared order, each after the ones it can read.
   async #refresh(kind: Kind): Promise<void> {
     // Every dataset declared before, failed or not, with the members of each
     // composite in their place.
     const earlier: DerivedDataset<Target>[] = [];
+    // The retry time of the datasets that this refresh failed for a
+    // transient reason, by how many times in a row each failed: one deadline
+    // for them, as for the copies that failed in one pass (ADR 0042).
+    const retryAt = new Map<number, number>();
     for (const dataset of this.#datasets) {
       const members = declaredMembers(dataset);
       const before = earlier.length;
       earlier.push(...members);
+      const retry = this.#retries.get(dataset);
       // A failed dataset waits for the refresh after the passes, as a failed
-      // input does, so a dataset that always fails is tried once a pass.
-      if (kind === 'commit' && this.#failing.has(dataset)) continue;
-      let failure: { readonly error: unknown } | undefined;
+      // input does, so a dataset that always fails is tried once a pass. One
+      // that failed for a transient reason is tried before that once its
+      // retry is due, as the kind of refresh that failed.
+      let as = kind;
+      if (kind === 'commit' && this.#failing.has(dataset)) {
+        if (retry === undefined || retry.at > this.#clock.performance.now())
+          continue;
+        as = retry.kind;
+      }
+      let failure:
+        { readonly error: unknown; readonly type: FailureType } | undefined;
       for (const [index, member] of members.entries()) {
         const tried = this.#tried.get(member) ?? new Set<string>();
         this.#tried.set(member, tried);
@@ -168,7 +233,7 @@ export class DerivedRefreshes<Target extends DestinationTarget> {
             clock: this.#clock,
             earlier: earlier.slice(0, before + index),
             signal: this.#signal,
-            trigger: { kind, tried },
+            trigger: { kind: as, tried },
           });
         } catch (error) {
           // A stop is not the dataset's failure.
@@ -178,18 +243,26 @@ export class DerivedRefreshes<Target extends DestinationTarget> {
           // failed refresh took, which no output records.
           this.#tried.delete(member);
           // A composite names the member that failed, and the members after
-          // it wait, so none reads what the failed one left stale.
+          // it wait, so none reads what the failed one left stale. The
+          // member that failed tells the type of its own error.
           failure = {
             error:
               member === dataset
                 ? error
                 : new DerivedDatasetError(member.name, error),
+            type: member.failureType(error),
           };
           break;
         }
       }
+      // The passes it followed ended, and their memory with them.
+      if (as === 'pass')
+        for (const member of members) this.#tried.delete(member);
       if (failure === undefined) {
-        if (this.#signal?.aborted !== true) this.#failing.delete(dataset);
+        if (this.#signal?.aborted !== true) {
+          this.#failing.delete(dataset);
+          this.#retries.delete(dataset);
+        }
         continue;
       }
       if (!this.#failing.has(dataset)) {
@@ -201,12 +274,22 @@ export class DerivedRefreshes<Target extends DestinationTarget> {
         this.#failed.broadcast();
       }
       this.#failing.set(dataset, failure.error);
+      // A failure that is not transient, or the last failure the limit
+      // allows, ends the run of retries.
+      const inARow = (retry?.failures ?? 0) + 1;
+      if (failure.type === 'transient' && inARow < this.#retry.limit) {
+        const at =
+          retryAt.get(inARow) ??
+          this.#clock.performance.now() +
+            this.#retry.backoff.duration(inARow - 1);
+        retryAt.set(inARow, at);
+        this.#retries.set(dataset, { kind: as, failures: inARow, at });
+      } else this.#retries.delete(dataset);
     }
-    // The passes it follows ended, and their memory with them.
-    if (kind === 'pass') this.#tried.clear();
   }
 
-  // Refreshes once, and once more while a copy asked for it.
+  // Refreshes once, and once more while a copy asked for it; then waits for
+  // the first retry that is due, if any.
   async #run(done: Latch, first: Kind): Promise<void> {
     try {
       for (let kind = first; ;) {
@@ -216,13 +299,52 @@ export class DerivedRefreshes<Target extends DestinationTarget> {
         this.#state = new Running(done);
       }
     } catch (error) {
-      if (!(error instanceof EscalatedFailure)) throw error;
       // In one step, so a caller that sees no refresh run has been told.
       this.#state = new Escalated();
       this.#escalate(error);
     } finally {
-      if (!(this.#state instanceof Escalated)) this.#state = new Idle();
+      if (!(this.#state instanceof Escalated)) this.#rest();
+      this.#changed.broadcast();
       done.open();
     }
+  }
+
+  // Waits for the first retry that is due, or is idle when none is, or when
+  // signal aborted.
+  #rest(): void {
+    const due = Math.min(...[...this.#retries.values()].map(({ at }) => at));
+    if (!Number.isFinite(due) || this.#signal?.aborted === true) {
+      this.#state = new Idle();
+      return;
+    }
+    const waiting = new Waiting();
+    this.#state = waiting;
+    void this.#wait(waiting, due);
+  }
+
+  // Asks for a commit refresh once the retry at at is due, which tries each
+  // dataset whose retry is due. A request, a dispose or an abort of signal
+  // ends the wait before that.
+  async #wait(waiting: Waiting, at: number): Promise<void> {
+    const signal =
+      this.#signal === undefined
+        ? waiting.ended.signal
+        : AbortSignal.any([waiting.ended.signal, this.#signal]);
+    try {
+      await delay(at - this.#clock.performance.now(), {
+        clock: this.#clock,
+        signal,
+      });
+    } catch (error) {
+      if (error !== signal.reason) throw error;
+      // A request or a dispose ended it and moved on; an abort of signal
+      // leaves the refreshes idle.
+      if (this.#state === waiting) {
+        this.#state = new Idle();
+        this.#changed.broadcast();
+      }
+      return;
+    }
+    if (this.#state === waiting) this.request('commit');
   }
 }

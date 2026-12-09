@@ -27,7 +27,7 @@ import {
   DerivedDatasetsError,
 } from './derived-dataset.ts';
 import { DerivedRefreshes } from './derived-refreshes.ts';
-import type { EscalatedFailure } from './escalated-failure.ts';
+import { EscalatedFailure } from './escalated-failure.ts';
 import { interleave } from './interleave.ts';
 import {
   PassFailed,
@@ -49,7 +49,9 @@ import type { Upkeep } from './upkeep.ts';
 const stopGraceMs = 1000;
 
 // When a watch loads a stream again, with no change, after its copy failed
-// for a system reason, as Airbyte's platform retries a failed sync attempt:
+// for a system or a transient reason, and a run a copy or a dataset that
+// failed for a transient reason (ADR 0043), as Airbyte's platform retries a
+// failed sync attempt:
 // 10 s after the first failure and three times longer after each further one
 // in a row, at most 30 minutes, until 5 in a row failed; the source's next
 // change then starts over. Airbyte also stops at 10 failures in all, which
@@ -212,13 +214,18 @@ export class Pipeline<Target extends DestinationTarget> {
   // catching up: the run ends as its passes did, and the next refresh goes on.
   // While the passes read, each commit asks for a refresh in the background,
   // so derived data follows a long pass. After the passes, the run refreshes
-  // every dataset once more, also when copies or datasets failed. A dataset
-  // failure fails only its dataset: it stops no pass and no other dataset,
-  // and the refresh after the passes tries it again (ADR 0031). Then a
-  // dataset whose last refresh failed rejects the run as itself, since no
-  // sync history recorded it: its DerivedDatasetError, or a
-  // DerivedDatasetsError when more than one failed. Else a copy that did not
-  // load completely rejects it with a PipelineError. An escalated failure
+  // every dataset once more, also when copies or datasets failed. A copy or
+  // a dataset that failed for a transient reason, such as a warehouse it
+  // could not reach, is tried again on the back-off of a watch's retries,
+  // until it succeeds, fails for another reason or met the limit; the run
+  // settles only then. A config or a system failure is not tried again: only
+  // a person or a fix of the code heals it (ADR 0043). A dataset failure
+  // fails only its dataset: it stops no pass and no other dataset, and the
+  // refresh after the passes tries it again (ADR 0031). Then a dataset whose
+  // last refresh failed rejects the run as itself, since no sync history
+  // recorded it: its DerivedDatasetError, or a DerivedDatasetsError when more
+  // than one failed. Else a copy that did not load completely rejects it with
+  // a PipelineError. An escalated failure ends each wait for a retry and
   // rejects the run as itself once every pass ended, and no refresh runs
   // after it (ADR 0037).
   async run(options?: {
@@ -226,49 +233,55 @@ export class Pipeline<Target extends DestinationTarget> {
   }): Promise<CopyResult<Target>[]> {
     const signal = options?.signal;
     await this.#declare();
-    let escalated: EscalatedFailure | undefined;
-    const refreshes = new DerivedRefreshes({
+    // Aborted with the escalated failure of a pass or of a refresh, or an
+    // error that the refreshes did not expect, which ends each wait for a
+    // retry, and which the run rejects with.
+    const escalation = new AbortController();
+    const waits = AbortSignal.any(
+      signal === undefined ? [escalation.signal] : [escalation.signal, signal],
+    );
+    using refreshes = new DerivedRefreshes({
       datasets: this.#declared,
       connections: this.connections,
       clock: this.#clock,
       signal,
-      escalate: (failure) => {
-        escalated = failure;
-      },
+      retry: { limit: retryLimit, backoff: retryBackoff },
+      escalate: (failure) => escalation.abort(failure),
     });
-    let passes: PromiseSettledResult<Pass<Target>>[];
+    let passes: PromiseSettledResult<readonly CopyOutcome<Target>[]>[];
     try {
       passes = await Promise.allSettled(
         this.connections.map(async (connection) => {
-          const pass = await this.#pass(
-            connection,
-            connection.steps,
-            signal,
-            () => refreshes.request('commit'),
-          );
-          if (pass.kind === 'unrecorded') throw pass.error;
-          return pass;
+          try {
+            return await this.#attempts(connection, signal, waits, () =>
+              refreshes.request('commit'),
+            );
+          } catch (error) {
+            if (error instanceof EscalatedFailure) escalation.abort(error);
+            throw error;
+          }
         }),
       );
     } finally {
       await refreshes.settled();
     }
-    if (escalated !== undefined) throw escalated;
-    // A pass rejects only with an error no history recorded, such as the
-    // history's own, or with an escalated failure; the run rejects with it
-    // once every other pass ended.
+    escalation.signal.throwIfAborted();
+    // A connection rejects only with an error no history recorded, such as
+    // the history's own, or with the reason of a stop during a wait for a
+    // retry; the run rejects with it once every other connection ended.
     const unrecorded = passes.find(
       (pass): pass is PromiseRejectedResult => pass.status === 'rejected',
     );
     if (unrecorded !== undefined) throw unrecorded.reason;
     const results = passes.flatMap((pass) =>
-      pass.status === 'fulfilled' ? pass.value.outcomes : [],
+      pass.status === 'fulfilled' ? pass.value : [],
     );
     // A copy that a newer claim of its checkpoint fenced is cancelled too,
     // with that failure, which the PipelineError below reports.
     if (signal?.aborted === true && results.some(({ cancelled }) => cancelled))
       throw signal.reason;
     await refreshes.refresh();
+    escalation.signal.throwIfAborted();
     const [first, second, ...rest] = refreshes.failing;
     if (first !== undefined)
       throw second === undefined
@@ -305,17 +318,19 @@ export class Pipeline<Target extends DestinationTarget> {
     const controller = new AbortController();
     const watching = AbortSignal.any([signal, controller.signal]);
     const stopped: unknown[] = [];
-    // An escalated failure of a refresh aborts the watch before the watch
-    // throws it: the merged loops below end only on that abort, so a throw
-    // from failures() would wait for them without end.
-    let escalated: EscalatedFailure | undefined;
-    const refreshes = new DerivedRefreshes({
+    // An escalated failure of a refresh, or an error that the refreshes did
+    // not expect, aborts the watch before the watch throws it: the merged
+    // loops below end only on that abort, so a throw from failures() would
+    // wait for them without end.
+    let escalated: { readonly failure: unknown } | undefined;
+    using refreshes = new DerivedRefreshes({
       datasets: this.#declared,
       connections: this.connections,
       clock: this.#clock,
       signal: watching,
+      retry: { limit: retryLimit, backoff: retryBackoff },
       escalate: (failure) => {
-        escalated = failure;
+        escalated = { failure };
         controller.abort();
       },
     });
@@ -357,7 +372,7 @@ export class Pipeline<Target extends DestinationTarget> {
       await events.return(undefined);
       await refreshes.settled();
     }
-    if (escalated !== undefined) throw escalated;
+    if (escalated !== undefined) throw escalated.failure;
     if (stopped.length > 0)
       throw new WatchError(stopped, stopped.map(errorMessage).join('; '));
   }
@@ -381,10 +396,11 @@ export class Pipeline<Target extends DestinationTarget> {
     // failed to load stays current only as of before that change.
     const loading = new Set<string>();
     const loaded = new Set<string>();
-    // Each stream whose copy last failed for a system reason: how many times
-    // in a row, and the clock's performance.now() at which the watch loads it
-    // again. A retry time is a deadline, which a monotonic clock keeps: a
-    // wall clock set back or forward would move it.
+    // Each stream whose copy last failed for a system or a transient reason:
+    // how many times in a row, and the clock's performance.now() at which the
+    // watch loads it again. A retry time is a deadline, which a monotonic
+    // clock keeps: a wall clock set back or forward would move it.
+    // DerivedRefreshes keeps a copy (docs/copied-retry-deadlines.md).
     const retries = new Map<
       string,
       { readonly failures: number; readonly at: number }
@@ -618,7 +634,10 @@ export class Pipeline<Target extends DestinationTarget> {
           // A copy that a newer claim of its checkpoint fenced is not
           // loaded again: two watches would fence each other in turn.
           if (
-            failures.some(({ failureType }) => failureType === 'system') &&
+            failures.some(
+              ({ failureType }) =>
+                failureType === 'system' || failureType === 'transient',
+            ) &&
             !failures.some(
               ({ error }) => error instanceof CheckpointFencedError,
             ) &&
@@ -665,6 +684,71 @@ export class Pipeline<Target extends DestinationTarget> {
       ]);
       graced.abort();
     }
+  }
+
+  // The passes of one connection in a run: the first reads every copy, and
+  // each next one the copies whose last attempt failed for a transient
+  // reason, such as a warehouse it could not reach, after the wait of
+  // retryBackoff for the attempt, one wait for the copies of the pass, until
+  // each loaded or failed otherwise, or retryLimit attempts ran (ADR 0043).
+  // A pass that the history could not record for a transient reason is
+  // tried again as a whole. Gives the outcome of each copy's last attempt,
+  // in the order of the first, with the count and the deleted of all its
+  // attempts summed, since the destination keeps what each attempt
+  // committed. Rejects with the history's error when it could not record a
+  // pass for another reason, or the last attempt of a copy, and with waits'
+  // reason when it aborts during a wait.
+  async #attempts(
+    connection: Connection<Target>,
+    signal: AbortSignal | undefined,
+    waits: AbortSignal,
+    committed: () => void,
+  ): Promise<readonly CopyOutcome<Target>[]> {
+    const outcomes = new Map<Copy<Target>, CopyOutcome<Target>>();
+    // The history's error for each copy whose last attempt it did not record.
+    const unrecorded = new Map<Copy<Target>, unknown>();
+    for (let attempt = 1, steps = connection.steps; ; attempt += 1) {
+      const result = await this.#pass(connection, steps, signal, committed);
+      if (
+        result.kind === 'unrecorded' &&
+        this.history.failureType(result.error) !== 'transient'
+      )
+        throw result.error;
+      const pass =
+        result.kind === 'pass' ? result : this.#unrecorded(connection, result);
+      for (const outcome of pass.outcomes) {
+        const before = outcomes.get(outcome.copy);
+        outcomes.set(
+          outcome.copy,
+          before === undefined
+            ? outcome
+            : {
+                ...outcome,
+                count: before.count + outcome.count,
+                deleted: before.deleted + outcome.deleted,
+              },
+        );
+        if (result.kind === 'unrecorded')
+          unrecorded.set(outcome.copy, result.error);
+        else unrecorded.delete(outcome.copy);
+      }
+      // A copy that a newer claim of its checkpoint fenced is not loaded
+      // again, as a watch does not load it again.
+      const failed = pass.outcomes.filter(
+        ({ failures, cancelled }) =>
+          !cancelled &&
+          failures.some(({ failureType }) => failureType === 'transient') &&
+          !failures.some(({ error }) => error instanceof CheckpointFencedError),
+      );
+      if (failed.length === 0 || attempt === retryLimit) break;
+      await delay(retryBackoff.duration(attempt - 1), {
+        clock: this.#clock,
+        signal: waits,
+      });
+      steps = failed.map(({ copy }) => copy);
+    }
+    if (unrecorded.size > 0) throw [...unrecorded.values()][0];
+    return [...outcomes.values()];
   }
 
   // One read per pass, never held between watch passes: a long read can
@@ -785,15 +869,17 @@ export class Pipeline<Target extends DestinationTarget> {
   }
 
   // A pass that its sync history could not record fails alone when the
-  // history failed for a system reason, such as a warehouse it cannot reach:
-  // each copy gets the history's error as a system failure, so the watch
-  // loads it again as it does a failed copy, and a later pass records the
-  // outcome. A config failure of the history rejects (ADR 0042).
+  // history failed for a system or a transient reason, such as a warehouse it
+  // cannot reach: each copy gets the history's error with its failure type,
+  // so a watch, or a run for a transient one, loads it again as it does a
+  // failed copy, and a later pass records the outcome. A config failure of
+  // the history rejects (ADR 0042, ADR 0043).
   #unrecorded(
     connection: Connection<Target>,
     { error, outcomes }: UnrecordedPass<Target>,
   ): Pass<Target> {
-    if (this.history.failureType(error) === 'config') throw error;
+    const failureType = this.history.failureType(error);
+    if (failureType === 'config') throw error;
     return Object.freeze({
       kind: 'pass',
       connection,
@@ -802,7 +888,7 @@ export class Pipeline<Target extends DestinationTarget> {
           ...outcome,
           failures: [
             ...outcome.failures,
-            { partition: null, error, failureType: 'system' as const },
+            { partition: null, error, failureType },
           ],
         })),
       ),

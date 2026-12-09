@@ -1,4 +1,8 @@
-import { DerivedDataset, type PipelineClock } from '@eltjs/elt';
+import {
+  DerivedDataset,
+  type FailureType,
+  type PipelineClock,
+} from '@eltjs/elt';
 import {
   type SqlServerDestination,
   type SqlServerTable,
@@ -38,6 +42,10 @@ export class FormerViews extends DerivedDataset<SqlServerTable> {
     this.#into = into;
     this.#tables = Object.freeze([...tables]);
     Object.freeze(this);
+  }
+
+  override failureType(error: unknown): FailureType {
+    return this.#into.failureType(error);
   }
 
   override async refresh({

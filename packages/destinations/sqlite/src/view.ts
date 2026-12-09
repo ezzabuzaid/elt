@@ -1,6 +1,7 @@
 import {
   type Connection,
   DerivedDataset,
+  type FailureType,
   type PipelineClock,
   refreshView,
 } from '@eltjs/elt';
@@ -51,6 +52,10 @@ export class View extends DerivedDataset<SQLiteTable> {
       throw new TypeError(
         `View ${this.name} has the name of a relation a copy makes`,
       );
+  }
+
+  override failureType(error: unknown): FailureType {
+    return this.into.failureType(error);
   }
 
   override async refresh({

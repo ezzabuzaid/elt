@@ -16,7 +16,6 @@ import {
   Gauge,
   Pipeline,
   type PipelineClock,
-  PipelineError,
   Source,
   type SourceMessage,
   Stream,
@@ -361,7 +360,7 @@ test(
 );
 
 test(
-  'a pass whose load session the server ends while the stream waits fails with an error that says so, and its attempt is recorded as failed',
+  'a pass whose load session the server ends while the stream waits fails its attempt with an error that says so, and the run retries the pass and resolves with the stream loaded, as the history records the failed attempt and then the success',
   { skip: emulation },
   async () => {
     await using database = await scratch();
@@ -378,20 +377,22 @@ test(
     } finally {
       wait.release();
     }
-    const failed = await passing.then(
-      () => assert.fail('the pass loaded'),
-      (error: unknown) => error,
-    );
+    const results = await passing;
 
-    assert.ok(failed instanceof PipelineError, inspect(failed));
-    assert.match(inspect(failed), /The session of this connection ended/);
-    const [attempt, ...others] = await database.admin.query(
-      'SELECT status, error FROM marts.sync_attempts',
+    assert.deepEqual(
+      results.map(({ count }) => count),
+      [1],
+    );
+    const [failed, succeeded, ...others] = await database.admin.query(
+      'SELECT status, error FROM marts.sync_attempts ORDER BY attempt_id',
     );
     assert.deepEqual(others, []);
-    assert.equal(attempt?.status, 'failed');
+    assert.deepEqual(
+      [failed?.status, succeeded?.status],
+      ['failed', 'succeeded'],
+    );
     assert.match(
-      String(attempt?.error),
+      String(failed?.error),
       /notes: SQL Server .+ cannot be reached\./,
     );
   },

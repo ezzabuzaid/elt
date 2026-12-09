@@ -2,6 +2,8 @@
 
 Status: Accepted 2026-12-09 (backlog #7647, fix 2).
 
+Updated 2026-12-09 by [elt ADR 0043](../../../../elt/docs/adr/0043-a-transient-failure-is-retried-by-run-and-by-a-watch-and-a-system-failure-fails-at-once.md) (#3187): `57P01` and `CONNECTION_CLOSED` are `transient`, not `system`. A run, not only a watch, now retries the copies or the pass that lost their session and resolves, and `src/lost-session.test.ts` asserts that.
+
 Decision-makers: Ezz, who approved the reserved connection of the load and of the pass record (2026-12-09); the elt session of #7647, from the evidence, on the rest.
 
 A load kept its stages in `TEMP` tables, and the sync history kept the lock of a running attempt, on a postgres.js session of `max: 1` (`PostgresSession`). When the backend of that session ends, for example because Postgres restarts or the link drops, postgres.js opens a new connection for the next statement and tells nobody. The new session has no stages, no attempt lock and no prepared statements. On 2026-12-08 every copy of a pass failed with `42P01` (a stage that is not there) and `3F000`, and the attempt of the pass could be recorded on a session that did not hold its lock (ADR 0009). The stage held rows that were applied and not committed, so a load that goes on in a new session cannot be correct.
@@ -30,7 +32,7 @@ The load and the pass record each hold one reserved connection of postgres.js (`
 - After a lost session, `finish` and `fail` fail, and elt gives the pass as failed with that `system` error (elt ADR 0042). The attempt stays `running` until the next attempt of its connection, which records it as `failed` because no session holds its lock. This replaces the consequence of ADR 0009 that the outcome of such a pass replaces its `failed` record: no outcome is recorded on a new session.
 - ADR 0013 and the comments that say the load's `max: 1` connection mean the reserved connection.
 - The source still reads after the session is lost, until the next statement of the load fails. To stop the read at once, the load must signal elt core. That is a change of the core API, and is not part of this decision.
-- A watch retries each failed stream at its own time, with jitter (elt ADR 0042). After a lost session, the streams of one pass thus load again in more than one pass.
+- A watch retries the streams that failed in one pass at one jittered time (elt ADR 0042, since elt 4e29c06e). After a lost session, the streams of the pass thus load again in one pass.
 
 ## Confirmation
 

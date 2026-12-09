@@ -5,6 +5,7 @@ import postgres from 'postgres';
 import {
   type Connection,
   DerivedDataset,
+  type FailureType,
   type PipelineClock,
   errorMessage,
 } from '@eltjs/elt';
@@ -89,6 +90,10 @@ export class KeywordIndex extends DerivedDataset<PostgresTable> {
       throw new TypeError(
         `Keyword index ${this.name} needs ${this.qualifiedName}, which a copy of the pipeline makes`,
       );
+  }
+
+  override failureType(error: unknown): FailureType {
+    return this.#into.failureType(error);
   }
 
   override async refresh({

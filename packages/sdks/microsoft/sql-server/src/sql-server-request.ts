@@ -55,17 +55,33 @@ function refused(error: unknown): boolean {
   );
 }
 
-// A failed statement as what it means. The connection failed under it when
-// the error has no server number, such as ECONNRESET, or when the server ended
-// the session: SQL Server ends the connection at severity 20 and above, as
-// error 596 does for a session that was killed. A read that waited longer for a
-// lock than its lock timeout allows fails as such (error 1222). A refused read
-// names the grant it needs (errors 229 and 230).
+// The codes that mssql and tedious give a request whose connection failed
+// under it: a socket that failed or was reset, a request that timed out, a
+// connection that closed before the request completed (tedious's ECLOSE,
+// mssql's ECONNCLOSED), and a request with no connection.
+const connectionCodes = new Set([
+  'ESOCKET',
+  'ECONNRESET',
+  'ETIMEOUT',
+  'ECLOSE',
+  'ECONNCLOSED',
+  'ENOCONN',
+]);
+
+// A failed statement as what it means. The connection failed under it for a
+// ConnectionError, for a request error with one of connectionCodes, or when
+// the server ended the session: SQL Server ends the connection at severity 20
+// and above, as error 596 does for a session that was killed. A request error
+// that the driver gave before the server ran anything, such as a parameter it
+// could not validate (EPARAM), stays as it is, since no later try heals it. A
+// read that waited longer for a lock than its lock timeout allows fails as
+// such (error 1222). A refused read names the grant it needs (errors 229 and
+// 230).
 export function readError(error: unknown, location: string): unknown {
   if (
     error instanceof sql.ConnectionError ||
     (error instanceof sql.RequestError &&
-      (typeof error.number !== 'number' || Number(error.class) >= 20))
+      (connectionCodes.has(error.code) || Number(error.class) >= 20))
   )
     return connectionFailure(location, error);
   if (!(error instanceof sql.RequestError)) return error;

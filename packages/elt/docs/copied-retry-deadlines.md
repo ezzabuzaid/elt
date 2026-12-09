@@ -1,0 +1,35 @@
+# Code copied: the retry deadlines of a watch
+
+A watch loads a stream again after its copy failed, on a back-off, until 5 failures in a row (ADR 0011, ADR 0042). Since ADR 0043, `DerivedRefreshes` tries a derived dataset again after a transient failure on the same back-off. It keeps its own copy of the watch's bookkeeping of those retries, and does not share it with the watch yet.
+
+The reason is the Rule of Three. It counts places, not files. The bookkeeping is in two places: the watch and `DerivedRefreshes`. When a third place needs it, the shared parts move into one retry schedule that both use, and its boundary comes from the three working copies. Until then, a fix in one copy is made in the other copy too, and the commit names both files. This note is the input for that step.
+
+Paths are in `packages/elt/src/core`. Line numbers are those of the commit that adds this note.
+
+## What is copied
+
+**`Pipeline.#watch` in `pipeline.ts` → `DerivedRefreshes` in `derived-refreshes.ts`.**
+
+| Part                                                                                                                                       | Watch (`pipeline.ts`) | Copy (`derived-refreshes.ts`) |
+| ------------------------------------------------------------------------------------------------------------------------------------------ | --------------------- | ----------------------------- |
+| A map of each thing whose last try failed: how many times in a row, and the deadline on `clock.performance.now()` of its next try          | `retries`, :399-407   | `#retries`, :94-102           |
+| One deadline for the things that one try failed together, keyed by how many times in a row each failed (`retryAt`), so they retry together | :621-625              | :206-209                      |
+| `inARow`, the failures in a row so far plus this one                                                                                       | :633                  | :279                          |
+| The limit: a retry only while `inARow` is below 5; else the run of retries ends                                                            | :644                  | :280                          |
+| The deadline: `retryAt.get(inARow) ?? now + backoff.duration(inARow - 1)`, then `retryAt.set(inARow, at)`                                  | :646-650              | :281-286                      |
+| A success, another type of failure or the limit deletes the entry                                                                          | :651                  | :264, :287                    |
+| The next wait ends at the smallest deadline: `Math.min(...[...retries.values()].map(({ at }) => at))`                                      | :596                  | :315                          |
+
+The limit and the back-off are the same values: the watch reads the module constants `retryLimit` and `retryBackoff` of `pipeline.ts`, and the pipeline gives the same two to `DerivedRefreshes` as its `RetryPolicy`.
+
+## What differs, and why
+
+- **The key.** The watch keys an entry by the name of the stream, since a change signal names streams. `DerivedRefreshes` keys it by the declared dataset, since a composite is one dataset in the bulkhead (ADR 0034).
+- **The kind of the refresh.** An entry of `DerivedRefreshes` also keeps the kind of the refresh that failed (`commit` or `pass`). The retry runs as that kind, so a pass refresh that failed tries its inputs again too. A copy has no such kind.
+- **Which failures retry.** The watch retries a copy after a `system` or a `transient` failure (ADR 0011), and never a copy that a newer claim of its checkpoint fenced. `DerivedRefreshes` retries a dataset only after a `transient` failure: a dataset that failed for another reason waits for the refresh after the next pass (ADR 0031). A dataset has no checkpoint, so nothing fences it.
+- **How the wait runs.** The watch waits in its own loop, with a timer of the clock that wakes a `Cond`, and checks every deadline when it wakes. `DerivedRefreshes` has no loop: after a refresh, it moves to a `Waiting` state and runs one `delay` to the smallest deadline, which a request, a dispose or the signal ends.
+
+## Not counted
+
+- `Pipeline.#attempts` in `pipeline.ts` retries the copies of a connection in `run()` with the same limit and back-off. It is a plain loop over attempts: it counts the attempt, waits `retryBackoff.duration(attempt - 1)` and runs the next pass. It keeps no deadline and no count in a row per copy, so it holds none of the bookkeeping above.
+- `Pipeline.#recordWatched` waits `retryBackoff.duration(retries)` between its tries to record a failure. It is a loop of the same kind.

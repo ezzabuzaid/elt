@@ -6,6 +6,7 @@ import { transaction } from '@zukhruf/sqlite-transaction';
 import {
   type Connection,
   DerivedDataset,
+  type FailureType,
   type OutputRow,
   type PipelineClock,
   type PreparedOutputs,
@@ -176,6 +177,10 @@ export class ComputedDataset<Input> extends DerivedDataset<SQLiteTable> {
         throw new TypeError(
           `Computed dataset ${this.name} needs ${name}, which a copy of the pipeline makes`,
         );
+  }
+
+  override failureType(error: unknown): FailureType {
+    return this.#into.failureType(error);
   }
 
   override async refresh({
