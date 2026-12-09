@@ -2,7 +2,7 @@
 
 A request to Microsoft Graph can get 429, 503 or 504 when Graph throttles the app. The client must then wait and send the request again. `@eltjs/google-auth` already does this for Google's APIs in `packages/google-auth/src/retry.ts`. This package keeps its own copy of that knowledge in `src/graph-retry.ts`, and does not share it with google-auth yet.
 
-The reason is the Rule of Three. It counts places, not packages. Code that a second place needs is copied, and it is extracted only when a third place needs it. The boundary of a shared package then comes from three working copies, not from a guess. When a third consumer needs this code, the shared parts move to one package (backlog #4563). Until then, a fix in one copy is made in the other copy too, and the commit names both files. This note is the input for that step.
+The reason is the Rule of Three. It counts places, not packages. Code that a second place needs is copied, and it is extracted only when a third place needs it. The count says when, never the shape: the shared code is designed from the leading tools and the copies are forced onto it. When a third consumer needs this code, the shared parts move to one package (backlog #4563). Until then, a fix in one copy is made in the other copy too, and the commit names both files. This note is the input for that step.
 
 Paths on the left are in `packages/google-auth/src`. Paths on the right are in `packages/sdks/microsoft/sharepoint/src`.
 

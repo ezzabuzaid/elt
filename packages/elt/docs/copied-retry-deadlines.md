@@ -2,7 +2,7 @@
 
 A watch loads a stream again after its copy failed, on a back-off, until 5 failures in a row (ADR 0011, ADR 0042). Since ADR 0043, `DerivedRefreshes` tries a derived dataset again after a transient failure on the same back-off. It keeps its own copy of the watch's bookkeeping of those retries, and does not share it with the watch yet.
 
-The reason is the Rule of Three. It counts places, not files. The bookkeeping is in two places: the watch and `DerivedRefreshes`. When a third place needs it, the shared parts move into one retry schedule that both use, and its boundary comes from the three working copies. Until then, a fix in one copy is made in the other copy too, and the commit names both files. This note is the input for that step.
+The reason is the Rule of Three. It counts places, not files. The bookkeeping is in two places: the watch and `DerivedRefreshes`. When a third place needs it, one retry schedule replaces the copies. The count says when, never the shape: the schedule is designed from the leading tools and the copies are forced onto it. Until then, a fix in one copy is made in the other copy too, and the commit names both files. This note is the input for that step.
 
 Paths are in `packages/elt/src/core`. Line numbers are those of the commit that adds this note.
 

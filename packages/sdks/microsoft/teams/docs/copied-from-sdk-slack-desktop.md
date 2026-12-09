@@ -2,7 +2,7 @@
 
 The Slack app and the Teams app both keep their data in Chromium's IndexedDB, and the two SDKs read a live store the same way. This SDK keeps its own copy of that code, and does not share it with `sdk-slack-desktop` yet.
 
-The reason is the Rule of Three. It counts places, not packages. Code that a second place needs is copied, and it is extracted only when a third place needs it. The boundary of the shared code then comes from three working copies, not from a guess. The next reader of a live Chromium IndexedDB is the third place. When it comes, the shared parts move to their own package (backlog #2596). Until then, a fix in one copy is made in the other copy too, and the commit names both files. This note is the input for that step.
+The reason is the Rule of Three. It counts places, not packages. Code that a second place needs is copied, and it is extracted only when a third place needs it. The count says when, never the shape: the shared code is designed from the leading tools and the copies are forced onto it. The next reader of a live Chromium IndexedDB is the third place. When it comes, the shared parts move to their own package (backlog #2596). Until then, a fix in one copy is made in the other copy too, and the commit names both files. This note is the input for that step.
 
 Paths on the left are in `packages/sdks/slack/desktop/src`. Paths on the right are in `packages/sdks/microsoft/teams/src`.
 
