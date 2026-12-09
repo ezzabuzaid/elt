@@ -2102,7 +2102,7 @@ test(
       requests.splice(0);
       // A read again at once would request the feed within the origin's
       // one-second delay; the starting URL is due 8 s after the read began,
-      // and the watch's own retry comes 10 s after the failure.
+      // and the watch's own retry comes 5 to 10 s after the failure.
       const next = watch.next();
       await setTimeout(4_000);
 
@@ -2157,7 +2157,7 @@ test(
               name: 'pages',
               primaryKey: ['id'],
               readers: [new ListingReader()],
-              revisit: new FailedWait({ every: day, retryAfter: 5_000 }),
+              revisit: new FailedWait({ every: day, retryAfter: 2_000 }),
               extractor: new OpensOnSecondTry(),
             }),
             inputs: [`${upstream.origin}/feed.xml`],
@@ -2193,10 +2193,11 @@ test(
           failed.value.outcomes.some(({ failures }) => failures.length > 0),
       );
 
-      // The starting URL is due 5 s after the failure, and the watch's own
-      // retry 10 s after it, so a pass between them comes from the source.
+      // The starting URL is due 2 s after the failure, and the watch's own
+      // retry comes 5 to 10 s after it, so a pass before 5 s comes from the
+      // source.
       const next = watch.next();
-      await clock.tickAsync(4_000);
+      await clock.tickAsync(1_000);
       const early = await Promise.race([
         next.then(() => 'a pass'),
         setTimeout(1_000, 'no pass'),
@@ -2206,8 +2207,8 @@ test(
 
       assert.equal(early, 'no pass');
       assert.equal(due.done, false);
-      assert.ok(readAfter >= 5_000, `read again after ${readAfter} ms`);
-      assert.ok(readAfter < 10_000, `read again after ${readAfter} ms`);
+      assert.ok(readAfter >= 2_000, `read again after ${readAfter} ms`);
+      assert.ok(readAfter < 5_000, `read again after ${readAfter} ms`);
       assert.deepEqual(
         database.connection
           .prepare('SELECT id, heading FROM pages')

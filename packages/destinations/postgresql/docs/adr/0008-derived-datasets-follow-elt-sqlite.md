@@ -1,5 +1,7 @@
 # Derived datasets follow elt-sqlite
 
+Status: superseded in part on 2026-12-09 by [elt ADR 0041](../../../../elt/docs/adr/0041-a-computed-refresh-frees-a-call-after-its-compute-and-one-writer-commits-the-rows-in-groups.md) (#7681). A call no longer commits its own rows through the `Lock`: it hands them to the refresh's writer and frees its place, and the writer commits the rows of several calls in one transaction.
+
 The derived datasets of elt (ADR 0001 of elt) shipped for SQLite first: `View` and `ComputedDataset`. Datahub moved to Postgres for production (2026-11-18), and its pipeline declares both kinds (backlog #3186). The Postgres kinds take the same declarations and give readers the same columns, so a host changes its destination and nothing else of its derived data.
 
 Postgres differs from SQLite in four ways that the kinds must meet:
