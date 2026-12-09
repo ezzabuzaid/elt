@@ -7755,7 +7755,7 @@ const outcomes = (event: IteratorResult<WatchEvent<SQLiteTable>, undefined>) =>
     : event.value;
 
 test(
-  'under a watch, a stream whose load failed for a system reason loads again about ten seconds later with no change, and a sibling’s change does not pull it in sooner',
+  'under a watch, a stream whose load failed for a system reason loads again five to ten seconds later with no change, and a sibling’s change does not pull it in sooner',
   { timeout: 30_000 },
   async () => {
     await using scratch = await new TemporaryFiles().directory('elt-retry-');
@@ -7782,7 +7782,7 @@ test(
       assert.deepEqual(outcomes(failed), [['a', 'system']]);
       assert.deepEqual(outcomes(sibling), [['b', null]]);
       assert.deepEqual(outcomes(retried), [['a', null]]);
-      assert.ok(waited >= 9_000, `retried after ${waited} ms`);
+      assert.ok(waited >= 5_000, `retried after ${waited} ms`);
       assert.equal(streams().a?.current_as_of, startedAt());
     } finally {
       clearTimeout(deadline);

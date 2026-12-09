@@ -28,6 +28,7 @@ import {
   transaction,
 } from './sql-server-connection.ts';
 import { SqlServerDestination } from './sql-server-destination.ts';
+import { failureType } from './sql-server-failure-type.ts';
 import { catalog, syncHistoryViews } from './sql-server-sync-history-schema.ts';
 import type { SqlServerTable } from './sql-server-table.ts';
 import { publishViews } from './sql-server-views.ts';
@@ -38,6 +39,10 @@ import {
   keyOf,
   warehouse,
 } from './sql-server-warehouse.ts';
+
+// The numbers of the errors of SQL Server for an object (208) or a column
+// (207) that is not there.
+const missingNumbers = new Set([207, 208]);
 
 // Records every pass in the _warehouse schema, and shows readers that history
 // and the catalog through views in marts, as in elt-postgresql. A user that
@@ -57,6 +62,20 @@ export class SqlServerSyncHistory extends SyncHistory<SqlServerTable> {
       throw new TypeError(
         `Connection ${name}: SQL Server sync history records SQL Server destinations only`,
       );
+  }
+
+  // What the destination calls config, and an object (208) or a column (207)
+  // of the history that is not there: the history runs only its own
+  // statements on the tables of the warehouse declaration, so only the
+  // host's apply of the declaration brings them back. Every other error is
+  // system, such as a server that cannot be reached.
+  override failureType(error: unknown): FailureType {
+    return Error.isError(error) &&
+      'number' in error &&
+      typeof error.number === 'number' &&
+      missingNumbers.has(error.number)
+      ? 'config'
+      : failureType(error);
   }
 
   protected override async recordChecks(

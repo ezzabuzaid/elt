@@ -17,6 +17,7 @@ import {
   type CopyConfiguration,
   DerivedDatasetError,
   DerivedDatasetsError,
+  type FailureType,
   Gauge,
   Pipeline,
   PipelineError,
@@ -187,6 +188,11 @@ class ElsewhereHistory extends SyncHistory<SQLiteTable> {
   protected override async recordChecks(): Promise<void> {}
 
   override async install(): Promise<void> {}
+
+  // It records nothing, so it raises no error.
+  override failureType(): FailureType {
+    return 'config';
+  }
 
   override async begin(): Promise<RecordedPass<SQLiteTable>> {
     return {

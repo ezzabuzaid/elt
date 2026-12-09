@@ -1124,6 +1124,7 @@ Passes and checks:
 Retries:
 
 - A stream whose copy failed for a `system` reason, by any one of its failures, loads again with no change. The platform of Airbyte also tries a failed sync attempt again, with these delays for an attempt that made no progress: 10 seconds after the failure, then 30, 90 and 270 seconds after each next failure in a row.
+- Each wait is a random time in the second half of that delay: 5 to 10 seconds, then 15 to 30, 45 to 90 and 135 to 270. This is the equal jitter of AWS ("Exponential Backoff and Jitter"). Thus connections that failed together, such as at a lost link to the warehouse that they share, do not all try again at the same moment. See [ADR 0042](./docs/adr/0042-a-system-failure-of-the-sync-history-fails-the-pass-that-met-it-not-the-watch.md).
 - After the fifth failure in a row, the stream waits for the next change of its source, and that change starts the count again.
 - A pass that loads the stream completely stops the count. Records that a failed pass committed do not change the wait.
 - A stream whose copy failed only for `config` reasons does not load again until its source reports a change, because only the user can fix it.
@@ -1145,8 +1146,12 @@ When a change signal fails:
 When a watch stops:
 
 - When each connection stopped, or the signal aborts, the watch throws the errors of the stopped connections together as a `WatchError`. A `WatchError` is an `AggregateError`. Its message joins entries `Connection <name>: <message>`, and each error has the error that stopped the connection as its `cause`.
-- A `WatchError` holds only failures that the sync history recorded. An error that the sync history throws itself, such as a write that fails or an error of the host code in a history wrapper, is recorded nowhere. It stops each connection at once, and the watch rejects with that error itself.
-- When the history cannot record a failure, the watch rejects with a `SuppressedError`. Its `error` is the error of the history, and its `suppressed` is the failure.
+- A `WatchError` holds only failures that the sync history recorded.
+- The sync history gives the type of each error that it throws (`failureType`). A `system` failure of the history, such as a warehouse that the link cannot reach, fails only the pass or the check that met it. The watch goes on, as Airbyte runs a new attempt and Kafka Connect restarts only the task that failed:
+  - A pass whose start or end the history could not record is yielded with the error of the history as a `system` failure of each copy. Each copy then loads again as a copy that failed for a `system` reason does. When the start failed, the pass read nothing. When the end failed, the copies committed once each, and the attempt stays `running` until the next pass of the connection records it as failed.
+  - A check that the history could not record is skipped. The next check that the history records says as much.
+  - A failure that the history could not record, such as a failed change signal or upkeep, waits. The watch records it again with the delays of a retry, until the history records it. A stop of the watch drops a failure that still waits, except the failure that stopped a connection: the watch then rejects with a `SuppressedError`, as below.
+- A `config` failure of the history, such as a role that may not write its tables or a table of the history that is not there, stops each connection at once, and the watch rejects with that error itself. When the history cannot record a failure for a `config` reason, the watch rejects with a `SuppressedError`. Its `error` is the error of the history, and its `suppressed` is the failure. See [ADR 0042](./docs/adr/0042-a-system-failure-of-the-sync-history-fails-the-pass-that-met-it-not-the-watch.md).
 - A dataset failure does not stop the watch. The watch yields it as a `DatasetFailure`. See [When a derived dataset fails](#when-a-derived-dataset-fails).
 - The pipeline does not reconcile on a schedule, and it does not disable a connection.
 
@@ -1277,6 +1282,7 @@ The contract:
 - A `RecordedPass` is `AsyncDisposable`. The pipeline disposes it when the pass ends, with an outcome or not. Thus a history can hold what shows that a pass still runs. For example, the Postgres history holds a session with a lock on the attempt ([elt-postgresql ADR 0009](../destinations/postgresql/docs/adr/0009-a-running-attempt-holds-a-lock-of-its-session.md)). The SQLite history holds nothing and disposes nothing.
 - A pass ends `succeeded`, `partial`, `failed` or, when the signal of its run stopped it, `cancelled`.
 - A history does not read a clock. `at` is the time of the event, which the pipeline reads from its clock: the start of a pass, its end, or the install. A history records `at`, not the time of its database, so the times of a pass and of a check come from one clock. See [ADR 0019](./docs/adr/0019-a-pipeline-waits-and-reads-the-time-on-the-clock-that-its-caller-gives.md).
+- A subclass implements `failureType(error)`: the type of an error that the history threw. Only the history knows which errors of its store mean that a person must change the setup. The three histories of elt give what their destination gives, and `config` also for a table or a column of the history that is not there. A watch stops at a `config` failure, and a `system` failure fails only the pass or the check that met it. See [When a watch stops](#when-a-watch-stops) and [ADR 0042](./docs/adr/0042-a-system-failure-of-the-sync-history-fails-the-pass-that-met-it-not-the-watch.md).
 - A subclass implements `recordChecks(connection, checks)`, which is durable when it resolves. Each check is a `StreamCheck`, `{ stream, at }`. `checked()` calls it for the first check of a connection at once, and then at most one time each minute, because each record is a write.
 - Readers see the history through the relations of `syncHistoryRelations`, which both histories publish with the same descriptions: `sync_attempts`, `extraction_coverage`, `sync_status`, `stream_status` and `derived_status`. A pass that succeeded says nothing of the derived data: each view and computed dataset writes its own row of `derived_status` at each refresh, with its state, the time that its data is as of, and for a computed dataset how many inputs it has still to compute. See [ADR 0025](./docs/adr/0025-each-derived-dataset-tells-readers-how-current-it-is.md).
 - The helpers `copyStatus`, `passStatus`, `passError` and `passFailureType` get from the outcomes the status (`SyncStatus`), the error text and the failure type of a copy or a pass. `recordedFailure` makes the failure entry that the two histories store. `errorMessage` gives the message of a thrown value: the message of an `Error`, or the value as a string. `DeclaredCopy` and `RecordedPass` type the contract.
@@ -2483,6 +2489,7 @@ One use case each, with a full program that you can run:
 - [ADR 0039](./docs/adr/0039-a-stored-output-answers-every-key-of-its-input-hash-and-rule-identity.md): a stored output answers every key of its input hash and rule identity.
 - [ADR 0040](./docs/adr/0040-a-database-file-storage-holds-one-connection-and-stores-a-file-of-one-chunk-in-one-insert.md): a database file storage holds one connection and stores a file of one chunk in one insert.
 - [ADR 0041](./docs/adr/0041-a-computed-refresh-frees-a-call-after-its-compute-and-one-writer-commits-the-rows-in-groups.md): a computed refresh frees a call after its compute, and one writer commits the rows in groups.
+- [ADR 0042](./docs/adr/0042-a-system-failure-of-the-sync-history-fails-the-pass-that-met-it-not-the-watch.md): a system failure of the sync history fails the pass that met it, not the watch.
 
 ## Development
 

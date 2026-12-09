@@ -21,6 +21,7 @@ import {
 import { openDestination } from './open-destination.ts';
 import { describeViews } from './sqlite-descriptions.ts';
 import { SQLiteDestination } from './sqlite-destination.ts';
+import { failureType } from './sqlite-failure-type.ts';
 import type { SQLiteTable } from './sqlite-table.ts';
 import {
   attempts,
@@ -47,6 +48,17 @@ export class SQLiteSyncHistory extends SyncHistory<SQLiteTable> {
 
   override validate(connection: Connection<SQLiteTable>): void {
     this.#path(connection);
+  }
+
+  // What the destination calls config, and SQLite's ERROR (1), such as a
+  // table or a column of the history that is not there: the history runs
+  // only its own statements on the tables it declares, so only its next
+  // install brings them back. Every other error is system, such as a file
+  // that another process holds locked.
+  override failureType(error: unknown): FailureType {
+    return Error.isError(error) && 'errcode' in error && error.errcode === 1
+      ? 'config'
+      : failureType(error);
   }
 
   protected override async recordChecks(

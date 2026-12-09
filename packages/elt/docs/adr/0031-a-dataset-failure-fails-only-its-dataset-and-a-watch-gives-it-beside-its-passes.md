@@ -1,5 +1,7 @@
 # A dataset failure fails only its dataset, and a watch gives it beside its passes
 
+Superseded in part on 2026-12-09 (#7647) by [ADR 0042](./0042-a-system-failure-of-the-sync-history-fails-the-pass-that-met-it-not-the-watch.md): "An error that the sync history could not record stops every connection" now holds only for a `config` failure of the history. A `system` failure of the history, such as a warehouse that the link cannot reach, fails only the pass or the check that met it.
+
 The first derived dataset whose refresh failed stopped the whole watch. `DerivedRefreshes` kept the failure, started no more refreshes, and aborted every connection, and `Pipeline.watch` then rejected with the `DerivedDatasetError`. ADR 0003 gave this rule with no reason. Commit 710ce3fa already made one case wait in place of stopping, a computed dataset over a table that a person dropped, because a stop of every connection was the problem there too.
 
 datahub's local warehouse is SQL Server 2025 in Docker. That server refuses the vector index of a computed dataset: error 343 when `PREVIEW_FEATURES` is off, and error 42217 when it is on, because the key is a `bigint` (elt-sqlserver ADR 0013). Thus datahub's watch stopped at its first pass on each local run, and no other dataset and no other connection got new data (datahub #5453). datahub will also host its writer in its web process (#5408). There, a watch that rejects stops the web server.

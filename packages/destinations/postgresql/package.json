@@ -46,6 +46,7 @@
     "postgres": "^4.2.0"
   },
   "devDependencies": {
+    "@zukhruf/chaos": "^0.8.399",
     "@zukhruf/fs": "^0.8.399",
     "@zukhruf/net": "^0.8.399",
     "@zukhruf/parameterized-test": "^0.8.399",

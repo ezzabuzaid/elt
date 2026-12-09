@@ -1,7 +1,8 @@
-import { Cond, type Gauge, delay } from '@zukhruf/async';
+import { Backoff, Cond, type Gauge, delay } from '@zukhruf/async';
 import { CheckpointFencedError } from '@zukhruf/checkpoint';
 
 import {
+  type RecordedPass,
   type StreamCheck,
   type SyncHistory,
   errorMessage,
@@ -55,13 +56,22 @@ const stopGraceMs = 1000;
 // binds only once attempts that made progress break up a run of failures; a
 // watch does not count progress. As in Airbyte, a config failure is never
 // retried: only the user can fix it, and the source's next change loads it.
+// Each wait is drawn from the second half of that delay, the equal jitter of
+// AWS's "Exponential Backoff and Jitter", so connections that failed
+// together, as at a lost link to the warehouse they share, do not all try
+// again at the same moment (ADR 0042).
 // https://github.com/airbytehq/airbyte-platform/blob/f69abdf9567f1d496fdb7b69e2265e0104c5f2d3/airbyte-workers/src/main/kotlin/io/airbyte/workers/runtime/AirbyteWorkerRetryConfig.kt#L9-L13
 // https://github.com/airbytehq/airbyte-platform/blob/f69abdf9567f1d496fdb7b69e2265e0104c5f2d3/airbyte-commons-temporal/src/main/kotlin/io/airbyte/commons/temporal/scheduling/retries/BackoffPolicy.kt#L32-L42
 // https://github.com/airbytehq/airbyte-platform/blob/f69abdf9567f1d496fdb7b69e2265e0104c5f2d3/airbyte-commons-temporal/src/main/kotlin/io/airbyte/commons/temporal/scheduling/retries/RetryManager.kt#L94-L98
 // https://github.com/airbytehq/airbyte-platform/blob/f69abdf9567f1d496fdb7b69e2265e0104c5f2d3/airbyte-workers/src/main/kotlin/io/airbyte/workers/temporal/scheduling/ConnectionManagerWorkflowImpl.kt#L534
+// https://aws.amazon.com/blogs/architecture/exponential-backoff-and-jitter/
 const retryLimit = 5;
-const retryDelayMs = (failures: number) =>
-  Math.min(10_000 * 3 ** (failures - 1), 30 * 60_000);
+const retryBackoff = new Backoff({
+  initial: 10_000,
+  multiplier: 3,
+  max: 30 * 60_000,
+  jitter: { kind: 'equal' },
+});
 
 // What a source answered, before a pass, about how current a copy's upstream
 // is, or why it could not tell.
@@ -76,6 +86,15 @@ type Asked<Target extends DestinationTarget> =
 export type Pass<Target extends DestinationTarget> = {
   readonly kind: 'pass';
   readonly connection: Connection<Target>;
+  readonly outcomes: readonly CopyOutcome<Target>[];
+};
+
+// A pass that its sync history could not record, with the history's error:
+// at its start, so it read nothing and each outcome is empty, or at its end,
+// after its copies committed what each outcome holds.
+type UnrecordedPass<Target extends DestinationTarget> = {
+  readonly kind: 'unrecorded';
+  readonly error: unknown;
   readonly outcomes: readonly CopyOutcome<Target>[];
 };
 
@@ -219,11 +238,16 @@ export class Pipeline<Target extends DestinationTarget> {
     let passes: PromiseSettledResult<Pass<Target>>[];
     try {
       passes = await Promise.allSettled(
-        this.connections.map((connection) =>
-          this.#pass(connection, connection.steps, signal, () =>
-            refreshes.request('commit'),
-          ),
-        ),
+        this.connections.map(async (connection) => {
+          const pass = await this.#pass(
+            connection,
+            connection.steps,
+            signal,
+            () => refreshes.request('commit'),
+          );
+          if (pass.kind === 'unrecorded') throw pass.error;
+          return pass;
+        }),
       );
     } finally {
       await refreshes.settled();
@@ -259,11 +283,15 @@ export class Pipeline<Target extends DestinationTarget> {
   // its failure is recorded (ADR 0020); a connection whose change signals
   // break the contract stops alone, and its failure is recorded; the rest keep
   // watching. Once every connection stopped, or signal aborts, the recorded
-  // failures are thrown together as a WatchError. An error the sync history
-  // could not record stops every connection and rejects as itself. A dataset
-  // failure stops nothing: the watch gives it beside the passes once, when
-  // the dataset starts to fail, the other datasets still refresh, and the
-  // refresh after the next pass tries it again (ADR 0031). An escalated
+  // failures are thrown together as a WatchError. A system failure of the
+  // sync history, such as a warehouse it cannot reach, fails only the pass or
+  // the check that met it: the pass is given with that failure and loads
+  // again as a failed copy does, a check is skipped, and a failure waits for
+  // its record. A config failure of the sync history stops every connection
+  // and rejects as itself (ADR 0042). A dataset failure stops nothing: the
+  // watch gives it beside the passes once, when the dataset starts to fail,
+  // the other datasets still refresh, and the refresh after the next pass
+  // tries it again (ADR 0031). An escalated
   // failure stops every connection, and the watch rejects with it as itself
   // once they stopped (ADR 0037).
   async *watch({
@@ -367,8 +395,8 @@ export class Pipeline<Target extends DestinationTarget> {
     });
     let finished = false;
     // Change signals that cannot be read as declared, which the history
-    // records once the connection stopped, and a check the history could not
-    // record, which stops the whole watch.
+    // records once the connection stopped, and an error that the history
+    // raised for a config reason, which stops the whole watch.
     let failure: { readonly error: unknown } | undefined;
     let unrecorded: { readonly error: unknown } | undefined;
     // Change signals that break the contract stop their connection: watching
@@ -400,8 +428,14 @@ export class Pipeline<Target extends DestinationTarget> {
           if (watching.aborted) return;
           if (!failed) {
             try {
-              await this.#recordFailure(connection, error, [...streams.keys()]);
+              await this.#recordWatched(
+                connection,
+                error,
+                [...streams.keys()],
+                watching,
+              );
             } catch (suppressed) {
+              if (watching.aborted) return;
               unrecorded = { error: suppressed };
               changed.broadcast();
               return;
@@ -463,9 +497,14 @@ export class Pipeline<Target extends DestinationTarget> {
                 if (failing.has(name)) continue;
                 failing.add(name);
                 try {
-                  await this.#recordFailure(connection, outcome.error, [name]);
+                  await this.#recordWatched(
+                    connection,
+                    outcome.error,
+                    [name],
+                    watching,
+                  );
                 } catch (error) {
-                  unrecorded = { error };
+                  if (!watching.aborted) unrecorded = { error };
                   return;
                 }
                 continue;
@@ -491,14 +530,18 @@ export class Pipeline<Target extends DestinationTarget> {
                 ? [{ stream, at: checkedAt }]
                 : [];
             });
+            // A check that the history could not record for a system
+            // reason is skipped: the next check it records says as much.
             if (current.length > 0)
               try {
                 await this.history.checked(connection, at, () =>
                   checked(connection.source, current),
                 );
               } catch (error) {
-                unrecorded = { error };
-                return;
+                if (this.history.failureType(error) === 'config') {
+                  unrecorded = { error };
+                  return;
+                }
               }
           }
         } catch (error) {
@@ -553,7 +596,11 @@ export class Pipeline<Target extends DestinationTarget> {
         // reports what did not load, and a retry or the source's next change
         // loads it again. A stopping watch stops the pass it is running, as
         // run({ signal }) does.
-        const pass = await this.#pass(connection, steps, signal, committed);
+        const result = await this.#pass(connection, steps, signal, committed);
+        const pass =
+          result.kind === 'pass'
+            ? result
+            : this.#unrecorded(connection, result);
         for (const { copy, failures } of pass.outcomes) {
           const { name } = copy.from;
           loading.delete(name);
@@ -573,7 +620,9 @@ export class Pipeline<Target extends DestinationTarget> {
           )
             retries.set(name, {
               failures: inARow,
-              at: this.#clock.performance.now() + retryDelayMs(inARow),
+              at:
+                this.#clock.performance.now() +
+                retryBackoff.duration(inARow - 1),
             });
           else retries.delete(name);
         }
@@ -581,14 +630,19 @@ export class Pipeline<Target extends DestinationTarget> {
       }
       if (unrecorded !== undefined) throw unrecorded.error;
       if (failure !== undefined) {
-        await this.#recordFailure(connection, failure.error, [
-          ...streams.keys(),
-        ]);
+        await this.#recordWatched(
+          connection,
+          failure.error,
+          [...streams.keys()],
+          signal,
+        );
         stopped.push(connectionError(connection, failure.error));
       }
     } catch (error) {
-      // No history recorded this error, so no reader would see it: every
-      // connection stops at once, rather than once each next changes.
+      // An error that the history raised for a config reason, or one that
+      // no history recorded by the time the watch stopped: no reader would
+      // see it, so every connection stops at once, rather than once each
+      // next changes.
       everyone.abort();
       throw error;
     } finally {
@@ -616,7 +670,7 @@ export class Pipeline<Target extends DestinationTarget> {
     steps: readonly Copy<Target>[],
     signal: AbortSignal | undefined,
     committed: () => void,
-  ): Promise<Pass<Target>> {
+  ): Promise<Pass<Target> | UnrecordedPass<Target>> {
     const { source } = connection;
     // Asked before the read, so a store an app stopped writing is current
     // only as of then.
@@ -629,11 +683,27 @@ export class Pipeline<Target extends DestinationTarget> {
         }
       }),
     );
-    await using record = await this.history.begin(
-      connection,
-      steps.map((copy) => ({ copy, coverage: source.coverage(copy.from) })),
-      this.#now(),
-    );
+    const declared = steps.map((copy) => ({
+      copy,
+      coverage: source.coverage(copy.from),
+    }));
+    let begun: RecordedPass<Target>;
+    try {
+      begun = await this.history.begin(connection, declared, this.#now());
+    } catch (error) {
+      return {
+        kind: 'unrecorded',
+        error,
+        outcomes: steps.map((copy) => ({
+          copy,
+          count: 0,
+          deleted: 0,
+          failures: [],
+          cancelled: false,
+        })),
+      };
+    }
+    await using record = begun;
     // The pass runs in the stores that subscribers bind to its start, so a
     // subscriber's async context follows the pass's work, as a span's
     // context follows it (Node diagnostics_channel, Channel.runStores).
@@ -675,22 +745,33 @@ export class Pipeline<Target extends DestinationTarget> {
               : [],
           ),
         ];
-        await record.finish(
-          outcomes,
-          new Map(
-            asked.flatMap((answer) =>
-              'upstream' in answer && answer.upstream !== null
-                ? [[answer.copy.from.name, answer.upstream]]
-                : [],
+        try {
+          await record.finish(
+            outcomes,
+            new Map(
+              asked.flatMap((answer) =>
+                'upstream' in answer && answer.upstream !== null
+                  ? [[answer.copy.from.name, answer.upstream]]
+                  : [],
+              ),
             ),
-          ),
-          this.#now(),
-        );
+            this.#now(),
+          );
+        } catch (error) {
+          // The copies committed once each, and the attempt stays running
+          // until the next start of a pass records it as failed.
+          if (escalated !== undefined) throw escalated;
+          return {
+            kind: 'unrecorded' as const,
+            error,
+            outcomes: Object.freeze(outcomes),
+          };
+        }
         passChannels.finish.publish(new PassFinished(connection, outcomes));
         // The history recorded the copies that it stopped as cancelled.
         if (escalated !== undefined) throw escalated;
         return Object.freeze({
-          kind: 'pass',
+          kind: 'pass' as const,
           connection,
           outcomes: Object.freeze(outcomes),
         });
@@ -698,10 +779,62 @@ export class Pipeline<Target extends DestinationTarget> {
     );
   }
 
+  // A pass that its sync history could not record fails alone when the
+  // history failed for a system reason, such as a warehouse it cannot reach:
+  // each copy gets the history's error as a system failure, so the watch
+  // loads it again as it does a failed copy, and a later pass records the
+  // outcome. A config failure of the history rejects (ADR 0042).
+  #unrecorded(
+    connection: Connection<Target>,
+    { error, outcomes }: UnrecordedPass<Target>,
+  ): Pass<Target> {
+    if (this.history.failureType(error) === 'config') throw error;
+    return Object.freeze({
+      kind: 'pass',
+      connection,
+      outcomes: Object.freeze(
+        outcomes.map((outcome) => ({
+          ...outcome,
+          failures: [
+            ...outcome.failures,
+            { partition: null, error, failureType: 'system' as const },
+          ],
+        })),
+      ),
+    });
+  }
+
+  // Records a failure while a watch runs. When the history fails for a
+  // system reason, the failure waits, and the watch records it again on the
+  // back-off of its retries until the history records it (ADR 0042). It
+  // rejects with a SuppressedError that holds both errors when the history
+  // fails for a config reason, or when signal aborts while the failure waits.
+  async #recordWatched(
+    connection: Connection<Target>,
+    failure: unknown,
+    stopped: readonly string[],
+    signal: AbortSignal,
+  ): Promise<void> {
+    for (let retries = 0; ; retries += 1)
+      try {
+        return await this.#recordFailure(connection, failure, stopped);
+      } catch (error) {
+        if (this.history.failureType(error) === 'config')
+          throw unrecordedFailure(connection, failure, error);
+        await delay(retryBackoff.duration(retries), {
+          clock: this.#clock,
+          signal,
+        }).catch((stop: unknown) => {
+          throw stop === signal.reason
+            ? unrecordedFailure(connection, failure, error)
+            : stop;
+        });
+      }
+  }
+
   // Records a failure as a failed attempt of the streams that it stopped: why
-  // a connection stopped, or why the change signal of one stream failed. When
-  // the history cannot, the SuppressedError holds both errors, as a failed
-  // dispose does.
+  // a connection stopped, or why the change signal of one stream failed. It
+  // rejects with the history's own error when the history cannot.
   async #recordFailure(
     connection: Connection<Target>,
     failure: unknown,
@@ -716,7 +849,7 @@ export class Pipeline<Target extends DestinationTarget> {
         stopped.includes(copy.from.name) &&
         steps.findIndex(({ from }) => from.name === copy.from.name) === index,
     );
-    try {
+    {
       await using record = await this.history.begin(
         connection,
         streams.map((copy) => ({
@@ -726,12 +859,6 @@ export class Pipeline<Target extends DestinationTarget> {
         this.#now(),
       );
       await record.fail(failure, failureType, this.#now());
-    } catch (error) {
-      throw new SuppressedError(
-        error,
-        failure,
-        `Connection ${connection.name} stopped (${errorMessage(failure)}), and its sync history could not record why: ${errorMessage(error)}`,
-      );
     }
     passChannels.failure.publish(
       new PassFailed(connection, failure, failureType),
@@ -754,7 +881,9 @@ export class Pipeline<Target extends DestinationTarget> {
           connection,
           error,
           connection.steps.map(({ from }) => from.name),
-        );
+        ).catch((unrecorded: unknown) => {
+          throw unrecordedFailure(connection, error, unrecorded);
+        });
         throw error;
       }
     for (const dataset of this.#declared) {
@@ -788,6 +917,20 @@ export class Pipeline<Target extends DestinationTarget> {
     if (new Set(derived).size !== derived.length)
       throw new TypeError('Pipeline derived dataset names must be distinct');
   }
+}
+
+// A failure that the sync history could not record: the SuppressedError
+// holds the history's error and the failure, as a failed dispose does.
+function unrecordedFailure(
+  connection: Connection<DestinationTarget>,
+  failure: unknown,
+  error: unknown,
+): SuppressedError {
+  return new SuppressedError(
+    error,
+    failure,
+    `Connection ${connection.name} stopped (${errorMessage(failure)}), and its sync history could not record why: ${errorMessage(error)}`,
+  );
 }
 
 function connectionError(

@@ -18,6 +18,7 @@ import {
 
 import { postgresSession } from './postgres-checkpoint-session.ts';
 import { PostgresDestination } from './postgres-destination.ts';
+import { failureType } from './postgres-failure-type.ts';
 import { PostgresSession } from './postgres-session.ts';
 import {
   attempts,
@@ -143,11 +144,27 @@ export class PostgresSyncHistory extends SyncHistory<PostgresTable> {
     await this.#connect((sql) => warehouse.check(postgresSession(sql)));
   }
 
+  // What the destination calls config, and a table or a column of the
+  // history that is not there (42P01, 42703): the history runs only its own
+  // statements on the tables of the warehouse declaration, and has no TEMP
+  // table that a lost session takes away, so only the host's apply of the
+  // declaration brings it back. Every other error is system, such as a
+  // server that cannot be reached.
+  override failureType(error: unknown): FailureType {
+    return error instanceof postgres.PostgresError &&
+      missingCodes.has(error.code)
+      ? 'config'
+      : failureType(error);
+  }
+
   async #connect<T>(work: (sql: postgres.Sql) => Promise<T>): Promise<T> {
     await using session = new PostgresSession(this.#url, 'elt-sync-history');
     return await work(session.sql);
   }
 }
+
+// The SQLSTATE codes of a table (42P01) or a column (42703) that is not there.
+const missingCodes = new Set(['42P01', '42703']);
 
 // The key space of the lock that the session of each running attempt holds,
 // apart from the two-key locks of the checkpoints and the commit numbers.

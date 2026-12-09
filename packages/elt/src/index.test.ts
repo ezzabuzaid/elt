@@ -2245,6 +2245,12 @@ class MemoryHistory extends SyncHistory<NamedTarget> {
 
   override async install(): Promise<void> {}
 
+  // It keeps its records in memory, which no outage takes away, so an error
+  // of it is a refusal that a test wrote.
+  override failureType(): FailureType {
+    return 'config';
+  }
+
   finished(connection: string): Promise<void> {
     return this.#pass(connection).wait();
   }
@@ -3018,6 +3024,7 @@ class Discarding extends Destination {
 class Forgetful extends SyncHistory {
   async install() {}
   async recordChecks() {}
+  failureType() { return 'config'; }
   async begin() { return { finish: async () => {}, fail: async () => {}, [Symbol.asyncDispose]: async () => {} }; }
 }
 const source = new Notes();

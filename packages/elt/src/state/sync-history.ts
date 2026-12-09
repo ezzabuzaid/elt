@@ -88,6 +88,14 @@ export abstract class SyncHistory<Target extends DestinationTarget> {
     connection: Connection<Target>,
     checks: readonly StreamCheck[],
   ): Promise<void>;
+
+  // What kind of failure an error that this history raised is: what its
+  // install, begin, checked or a RecordedPass threw. Only the history knows
+  // which errors of its store mean that a person must change the setup, as
+  // a destination knows it for its load. A watch stops at a config failure,
+  // and a system failure fails only the pass or the check that met it
+  // (ADR 0042).
+  abstract failureType(error: unknown): FailureType;
 }
 
 // A failure as a history records it in a copy's failures. stacktrace is the
