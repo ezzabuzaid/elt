@@ -1,5 +1,3 @@
-import { hash } from 'node:crypto';
-
 import {
   type OutputRow,
   type RuleColumns,
@@ -107,7 +105,7 @@ export class SqlServerPartsTable {
       columns: this.declared,
       indexes,
     });
-    this.history = new TargetHistory(hash('sha256', this.table).slice(0, 40));
+    this.history = new TargetHistory(this.table);
     this.view = new TargetReaderView(
       view.name,
       this.table,

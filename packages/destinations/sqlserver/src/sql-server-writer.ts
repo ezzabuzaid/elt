@@ -111,7 +111,7 @@ export abstract class SqlServerWriter extends Writer {
     this.table = table;
     this.#database = database;
     this.#retention = retention;
-    this.history = new TargetHistory(this.#hash);
+    this.history = new TargetHistory(this.qualifiedName);
     const description = describeTarget(configuration, table.columns);
     const { missing } = description;
     if (missing.length > 0)

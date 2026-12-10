@@ -1,5 +1,9 @@
-import type { SQLOutputValue } from 'node:sqlite';
+import { hash } from 'node:crypto';
+import type { DatabaseSync, SQLOutputValue, StatementSync } from 'node:sqlite';
+import { isDeepStrictEqual } from 'node:util';
 
+import { CheckpointFencedError, ConsumerGroup } from '@zukhruf/checkpoint';
+import { SqliteCheckpointStore } from '@zukhruf/checkpoint/sqlite';
 import { open } from '@zukhruf/sqlite-open';
 import { transaction } from '@zukhruf/sqlite-transaction';
 
@@ -23,12 +27,17 @@ import {
   reusedRow,
 } from '@eltjs/elt';
 
+import {
+  type ComputedPosition,
+  type InputPosition,
+  computedPosition,
+} from './computed-position.ts';
 import { busyTimeout } from './open-destination.ts';
 import { SQLiteDerivedStatus } from './sqlite-derived-status.ts';
 import { SQLiteDestination } from './sqlite-destination.ts';
 import { SQLiteHistory, rowHash } from './sqlite-history.ts';
 import { identifiers, quote, rawTable } from './sqlite-identifiers.ts';
-import { SQLiteLoad } from './sqlite-loads.ts';
+import { SQLiteLoad, readNumbering } from './sqlite-loads.ts';
 import { SQLitePartsTable } from './sqlite-parts-table.ts';
 import {
   ruleColumnTypes,
@@ -38,6 +47,23 @@ import {
 import type { SQLiteTable } from './sqlite-table.ts';
 import { publishSQLiteViews } from './sqlite-views.ts';
 import { View } from './view.ts';
+
+// A relation of from as a refresh reads it, in the file that holds it: a
+// view before the dataset, which keeps no log of its changes, or the reader
+// view of a table that a copy loads, whose raw table and history are its log.
+type InputRelation = ViewInput | TableInput;
+type ViewInput = {
+  readonly kind: 'view';
+  readonly file: string;
+  readonly name: string;
+};
+type TableInput = {
+  readonly kind: 'table';
+  readonly file: string;
+  readonly name: string;
+  readonly raw: string;
+  readonly history: string;
+};
 
 // Data computed on write from what the pipeline's copies load: a rule makes
 // one output row for each input, such as the text of each stored file, as
@@ -58,6 +84,13 @@ import { View } from './view.ts';
 // raw_<name>_parts, which readers query through the view <name>_parts. The
 // commit that writes an output row writes its parts, and the two tables are
 // one declaration, so a change to either makes both again.
+// A refresh gives the rule only the columns it reads. When from holds only
+// tables, a refresh that ends current keeps its position in a consumer group
+// of the dataset's own (ADR 0013), and the next refresh ends current at once
+// while no input committed a row or replaced one since, the rule's
+// fingerprint, each file's epoch and every relation are the same, no
+// position is before its file's min_valid, and it is no refresh after the
+// passes with failed rows to try again.
 export class ComputedDataset<Input> extends DerivedDataset<SQLiteTable> {
   readonly name: string;
   readonly #into: SQLiteDestination;
@@ -82,6 +115,9 @@ export class ComputedDataset<Input> extends DerivedDataset<SQLiteTable> {
   // The rule columns of an output row: none for a table rule, whose columns
   // are the parts'.
   readonly #ruleColumns: RuleColumns;
+  // The SHA-256 of what the dataset declares of its tables and their views:
+  // the stream of its position, so a changed declaration starts with none.
+  readonly #declaration: string;
 
   constructor({
     into,
@@ -151,6 +187,18 @@ export class ComputedDataset<Input> extends DerivedDataset<SQLiteTable> {
       },
       ...('parts' in this.#compute ? [this.#compute.parts] : []),
     ];
+    this.#declaration = hash(
+      'sha256',
+      JSON.stringify({
+        tables: this.#tables.map(({ statement }) => statement),
+        description,
+        key: compute.key,
+        columns:
+          compute instanceof TableRule
+            ? { ...compute.output, ...compute.place }
+            : compute.output,
+      }),
+    );
     Object.freeze(this);
   }
 
@@ -207,14 +255,106 @@ export class ComputedDataset<Input> extends DerivedDataset<SQLiteTable> {
       'computed',
       clock,
     );
+    const inputs = this.#inputRelations(connections);
+    const tables = inputs.filter(
+      (input): input is TableInput => input.kind === 'table',
+    );
+    // A view keeps no log of its changes, so it is read at every refresh.
+    if (tables.length < inputs.length) {
+      await this.#compare(load, status, { inputs, trigger, signal });
+      return;
+    }
+    const [claimed, fingerprint] = await Promise.all([
+      new ConsumerGroup(
+        this.name,
+        new SqliteCheckpointStore({ database: load.database }),
+      ).claim({ stream: this.#declaration, partition: '0' }, computedPosition),
+      this.#compute.rule.fingerprint(),
+    ]);
+    const position = claimed.checkpoint?.position;
+    if (
+      position !== undefined &&
+      position.fingerprint === fingerprint &&
+      this.#unchanged(load.database, tables, position, trigger)
+    ) {
+      await status.current();
+      return;
+    }
+    const read = await this.#compare(load, status, {
+      inputs,
+      trigger,
+      signal,
+    });
+    if (read === null || signal?.aborted === true) return;
+    const outputs = identities(load.database, this.#outputs);
+    if (outputs === null) return;
+    try {
+      await claimed.commit({ fingerprint, inputs: read, outputs });
+    } catch (error) {
+      // A later refresh claimed the position, and keeps its own.
+      if (!(error instanceof CheckpointFencedError)) throw error;
+    }
+  }
+
+  // Whether the dataset's tables and views are the ones the position wrote,
+  // each table of from the one it read, in the same numbering, from a
+  // position that its file still reads, with no commit since that wrote or
+  // replaced a row of it, and a refresh after the passes finds no failed row
+  // to try again.
+  #unchanged(
+    database: DatabaseSync,
+    tables: readonly TableInput[],
+    position: ComputedPosition,
+    trigger: RefreshTrigger,
+  ): boolean {
+    return (
+      isDeepStrictEqual(
+        position.outputs,
+        identities(database, this.#outputs),
+      ) &&
+      position.inputs.length === tables.length &&
+      tables.every((table, index) => {
+        const kept = position.inputs[index];
+        return kept !== undefined && unchangedSince(table, kept);
+      }) &&
+      (trigger.kind === 'commit' ||
+        database
+          .prepare(
+            `SELECT EXISTS (SELECT 1 FROM ${quote(this.#table)} WHERE "status" = 'failed') AS "failed"`,
+          )
+          .get()?.failed === 0)
+    );
+  }
+
+  // Compares the outputs with every input, as the kind of the rule gives the
+  // rows that a refresh reuses: the values of a Rule's row, or the parts of a
+  // TableRule's. Gives where it read each table of from, or null while a
+  // table it reads is gone or one has no numbering.
+  async #compare(
+    load: SQLiteLoad,
+    status: SQLiteDerivedStatus,
+    {
+      inputs,
+      trigger,
+      signal,
+    }: {
+      readonly inputs: readonly InputRelation[];
+      readonly trigger: RefreshTrigger;
+      readonly signal: AbortSignal | undefined;
+    },
+  ): Promise<readonly InputPosition[] | null> {
+    let positions: readonly InputPosition[] | null = null;
     const refresh = {
-      inputs: async () => this.#inputs(connections),
+      inputs: async () => {
+        const read = this.#inputs(inputs);
+        if (read === null) return null;
+        positions = read.positions;
+        return read.inputs;
+      },
       status,
       trigger,
       signal,
     };
-    // The kind of the rule gives the rows that a refresh reuses: the values
-    // of a Rule's row, or the parts of a TableRule's.
     const compute = this.#compute;
     if ('parts' in compute) {
       const { rule, parts } = compute;
@@ -237,6 +377,18 @@ export class ComputedDataset<Input> extends DerivedDataset<SQLiteTable> {
             }),
           ),
       });
+    return positions;
+  }
+
+  // The relations that the declaration makes: each table, its history and
+  // its view.
+  get #outputs(): string[] {
+    return [
+      this.name,
+      this.#table,
+      this.#history.name,
+      ...('parts' in this.#compute ? this.#compute.parts.relations : []),
+    ];
   }
 
   // Brings the table to its declaration, in the commit that keeps each row a
@@ -465,43 +617,109 @@ export class ComputedDataset<Input> extends DerivedDataset<SQLiteTable> {
 
   // Each input by key, from the rows of each relation of from that exists
   // yet: what the copies loaded, or what a view before this dataset gives. A
-  // key read twice keeps its first input.
+  // key read twice keeps its first input. Each relation gives only the
+  // columns the rule reads that it has, so a row reads as the whole row
+  // would. Each relation is read in one snapshot of its file, which also
+  // gives where it read each table: the epoch of its file, the newest commit
+  // of the snapshot and the identity of its raw table and history; none when
+  // a file has no numbering yet.
   // null while a relation reads a table that is gone, such as one a person
   // dropped by hand: its copy loads it again, and the dataset waits with what it
   // made, as a view waits. Read as no rows, it would delete every output, and the
   // reload would pay the rule for each again.
-  #inputs(
-    connections: readonly Connection<SQLiteTable>[],
-  ): Map<string, Input> | null {
+  #inputs(relations: readonly InputRelation[]): {
+    readonly inputs: Map<string, Input>;
+    readonly positions: readonly InputPosition[] | null;
+  } | null {
     const inputs = new Map<string, Input>();
-    for (const target of this.#from) {
-      const path =
-        target instanceof View
-          ? target.into.path
-          : this.#source(connections, target);
-      if (path === undefined) continue;
-      using database = open(path, { readOnly: true, timeout: busyTimeout });
-      if (
-        database
-          .prepare('SELECT 1 FROM sqlite_schema WHERE lower("name") = lower(?)')
-          .get(target.name) === undefined
-      )
-        continue;
-      let rows: Record<string, SQLOutputValue>[];
-      try {
-        rows = database.prepare(`SELECT * FROM ${quote(target.name)}`).all();
-      } catch (error) {
-        if (Error.isError(error) && error.message.startsWith('no such table: '))
-          return null;
-        throw error;
-      }
-      for (const row of rows) {
-        const read = this.#compute.rule.read(row);
-        if (read !== null && !inputs.has(read.key))
-          inputs.set(read.key, read.input);
+    let positions: InputPosition[] | null = [];
+    const rule = this.#compute.rule;
+    for (const relation of relations) {
+      using database = open(relation.file, {
+        readOnly: true,
+        timeout: busyTimeout,
+      });
+      const read = transaction(
+        database,
+        () => {
+          const position =
+            relation.kind === 'table'
+              ? inputPosition(database, relation)
+              : null;
+          if (
+            database
+              .prepare(
+                'SELECT 1 FROM sqlite_schema WHERE lower("name") = lower(?)',
+              )
+              .get(relation.name) === undefined
+          )
+            return { rows: [], position };
+          const from = quote(relation.name);
+          let all: StatementSync;
+          try {
+            all = database.prepare(`SELECT * FROM ${from}`);
+          } catch (error) {
+            if (
+              Error.isError(error) &&
+              error.message.startsWith('no such table: ')
+            )
+              return null;
+            throw error;
+          }
+          const columns = all.columns().map(({ name }) => name);
+          const selected = rule.reads
+            .filter((column) => columns.includes(column))
+            .map(quote);
+          // SQLite selects at least one column; a relation with none of the
+          // rule's gives each of its rows as one with no column.
+          const rows: Record<string, SQLOutputValue>[] =
+            selected.length === 0
+              ? database
+                  .prepare(`SELECT 1 FROM ${from}`)
+                  .all()
+                  .map(() => ({}))
+              : database
+                  .prepare(`SELECT ${selected.join(', ')} FROM ${from}`)
+                  .all();
+          return { rows, position };
+        },
+        { mode: 'deferred' },
+      );
+      if (read === null) return null;
+      if (relation.kind === 'table')
+        positions =
+          positions === null || read.position === null
+            ? null
+            : [...positions, read.position];
+      for (const row of read.rows) {
+        const input = rule.read(row);
+        if (input !== null && !inputs.has(input.key))
+          inputs.set(input.key, input.input);
       }
     }
-    return inputs;
+    return { inputs, positions };
+  }
+
+  // The relations of from that a refresh reads, each in its file: each view,
+  // and each table that a copy of the pipeline loads into a SQLite file.
+  #inputRelations(
+    connections: readonly Connection<SQLiteTable>[],
+  ): InputRelation[] {
+    return this.#from.flatMap((target): InputRelation[] => {
+      if (target instanceof View)
+        return [{ kind: 'view', file: target.into.path, name: target.name }];
+      const file = this.#source(connections, target);
+      if (file === undefined) return [];
+      return [
+        {
+          kind: 'table',
+          file,
+          name: target.name,
+          raw: target.raw,
+          history: new SQLiteHistory(target).name,
+        },
+      ];
+    });
   }
 
   // The file of the copy of the pipeline that loads target.
@@ -523,4 +741,75 @@ export class ComputedDataset<Input> extends DerivedDataset<SQLiteTable> {
       destination.path === this.#into.path
     );
   }
+}
+
+// Where a read in the open transaction of database finds table: the epoch
+// of the file, the newest commit that the snapshot sees, which SQLite
+// settled as it writes one transaction at a time, and the identity of the
+// raw table and its history; null while the file has no numbering or one of
+// the two tables.
+function inputPosition(
+  database: DatabaseSync,
+  table: TableInput,
+): InputPosition | null {
+  const numbering = readNumbering(database);
+  const tables = identities(database, [table.raw, table.history]);
+  return numbering === null || tables === null
+    ? null
+    : {
+        file: table.file,
+        epoch: numbering.epoch,
+        mark: numbering.settled,
+        tables,
+      };
+}
+
+// Whether table is the one that kept read, in the same numbering, from a
+// position that its file still reads, with no commit since that wrote a row
+// of the raw table or replaced one into the history. One snapshot of the
+// file answers each.
+function unchangedSince(table: TableInput, kept: InputPosition): boolean {
+  if (kept.file !== table.file) return false;
+  using database = open(table.file, { readOnly: true, timeout: busyTimeout });
+  return transaction(
+    database,
+    () => {
+      const numbering = readNumbering(database);
+      return (
+        numbering !== null &&
+        numbering.epoch === kept.epoch &&
+        kept.mark >= numbering.minValid &&
+        isDeepStrictEqual(
+          identities(database, [table.raw, table.history]),
+          kept.tables,
+        ) &&
+        database
+          .prepare(
+            `SELECT EXISTS (SELECT 1 FROM ${quote(table.raw)} WHERE "committed_in" > ?) OR EXISTS (SELECT 1 FROM ${quote(table.history)} WHERE "replaced_in" > ?) AS "changed"`,
+          )
+          .get(kept.mark, kept.mark)?.changed === 0
+      );
+    },
+    { mode: 'deferred' },
+  );
+}
+
+// The identity of each of names, a table or a view of database, by name:
+// the rowid of its row in sqlite_schema, which a relation dropped and made
+// again does not keep unless it was the newest object of the file. null
+// when one of them does not exist.
+function identities(
+  database: DatabaseSync,
+  names: readonly string[],
+): Record<string, number> | null {
+  const rowid = database.prepare(
+    `SELECT rowid AS "id" FROM sqlite_schema WHERE "type" IN ('table', 'view') AND lower("name") = lower(?)`,
+  );
+  const found: Record<string, number> = {};
+  for (const name of names) {
+    const id = rowid.get(name)?.id;
+    if (typeof id !== 'number') return null;
+    found[name] = id;
+  }
+  return found;
 }

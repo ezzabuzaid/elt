@@ -73,6 +73,12 @@ export class SQLitePartsTable {
     return [this.#view.name, this.name];
   }
 
+  // The relations that the declaration makes: the view, the table and its
+  // history.
+  get relations(): readonly string[] {
+    return [...this.names, this.#history.name];
+  }
+
   get view(): SQLiteView {
     return {
       name: this.#view.name,
