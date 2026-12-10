@@ -149,7 +149,7 @@ Give **Full Disk Access** to the process that runs the pipeline. Mail's store ne
 - If `PersistenceInfo.plist` does not parse, or the index is not a database, the read fails with that error.
 - If the process cannot read the Accounts store, only `accounts` and `smtpServers` fail, with `StoreUnavailableError`, which names the Accounts store.
 - If `Envelope Index` does not have a column that the source reads, for example after a Mail release changes the layout, the read fails with `MissingColumnsError`, and no stream of that read loads. The error names each missing `table.column`: `The database at "<path>" lacks the columns …: its owner changed its layout. Update the reader to the new layout.`
-- If Mail changes a file during a read, the stream fails with `MailChangingError`. The next run tries again.
+- If Mail changes a file during a read, the stream fails with `MailChangingError`, a transient failure. The run reads the stream again after its back-off, as for every transient failure.
 
 Each error keeps its cause. The pipeline reports failures for each stream, and it keeps the data and the checkpoint of the last commit.
 

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { hash } from 'node:crypto';
-import { existsSync, mkdirSync, readFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import {
   chmod,
   mkdir,
@@ -44,6 +44,7 @@ import {
   type CopyConfiguration,
   LocalFiles,
   Pipeline,
+  type PipelineClock,
   PipelineError,
   type ReadMessage,
   type ResumedPartition,
@@ -1540,6 +1541,73 @@ test('A detached file removed mid-read fails only messageParts and attachments, 
     messageParts: removed,
   });
   assertFailed(configuration.failed, { configuration: removed });
+});
+
+// The real clock, except that a wait of the run's retry of a transient
+// failure (5 s and longer, ADR 0043) ends at once.
+const skippingRetryWaits: PipelineClock = {
+  Date: globalThis.Date,
+  performance: globalThis.performance,
+  setTimeout: (callback: () => void, ms: number) =>
+    globalThis.setTimeout(callback, ms < 5_000 ? ms : 0),
+  clearTimeout: globalThis.clearTimeout,
+};
+
+test('A run whose read meets a file Mail rewrites reads it again and loads it', async () => {
+  await using dir = await new TemporaryFiles().directory('elt-mail-changing-');
+  const store = await fixture(join(dir.path, 'Mail'));
+  const rules = join(store.root, 'V10/MailData/SyncedRules.plist');
+  const unchanged = await readFile(rules);
+  // Mail writes its store only while it runs, so the first open of the
+  // Accounts store, which comes after the pass listed Mail's files and
+  // before it reads rules, rewrites the rules file as Mail would.
+  const accounts = new (class extends AccountsStore {
+    #rewrites = 1;
+    override open() {
+      if (this.#rewrites > 0) {
+        this.#rewrites -= 1;
+        writeFileSync(rules, unchanged);
+      }
+      return super.open();
+    }
+  })(join(dir.path, 'Mail/Accounts4.sqlite'));
+  const source = new AppleMailSource({ path: store.root, accounts });
+  const destination = withWarehouse(
+    new SQLiteDestination({ path: join(dir.path, 'out.sqlite') }),
+  );
+
+  await new Pipeline({
+    clock: skippingRetryWaits,
+    history: new SQLiteSyncHistory(),
+    connections: [
+      new Connection({
+        name: 'test',
+        source,
+        destination,
+        steps: [source.accounts, source.rules].map(
+          (stream) => new Copy(stream, destination.table(stream.name)),
+        ),
+      }),
+    ],
+    admission: new SemaphoreSlim(1),
+  }).run();
+
+  assert.deepEqual(
+    rows(
+      join(dir.path, 'out.sqlite'),
+      'SELECT status, failure_type FROM sync_attempts ORDER BY attempt_id',
+    ),
+    [
+      { status: 'partial', failure_type: 'transient' },
+      { status: 'succeeded', failure_type: null },
+    ],
+  );
+  assert.ok(
+    Number(
+      rows(join(dir.path, 'out.sqlite'), 'SELECT count(*) AS n FROM rules')[0]
+        ?.n,
+    ) > 0,
+  );
 });
 
 test('Two files for one indexed message fail the whole read', async () => {
