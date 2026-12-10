@@ -85,6 +85,8 @@ class Label extends Rule<LoadedRow, typeof label> {
   override readonly output = label;
   override readonly batch = 10;
   override readonly concurrency = 1;
+  // read passes the row on, and compute uses these columns of it.
+  override readonly reads = ['customer', 'cents', 'orders'];
 
   override read(row: LoadedRow) {
     return typeof row.customer === 'string'
@@ -94,6 +96,10 @@ class Label extends Rule<LoadedRow, typeof label> {
 
   override async identity() {
     return 'label-1';
+  }
+
+  override fingerprint() {
+    return this.identity();
   }
 
   override async compute(

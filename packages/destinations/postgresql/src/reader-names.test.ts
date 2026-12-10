@@ -105,6 +105,7 @@ class TitleLength extends Rule<string, typeof length> {
   override readonly output = length;
   override readonly batch = 10;
   override readonly concurrency = 1;
+  override readonly reads = ['id', 'title'] as const;
 
   override read(row: LoadedRow) {
     return typeof row.id === 'string' && typeof row.title === 'string'
@@ -114,6 +115,10 @@ class TitleLength extends Rule<string, typeof length> {
 
   override async identity() {
     return 'title-length-1';
+  }
+
+  override fingerprint() {
+    return this.identity();
   }
 
   override async compute(
@@ -138,6 +143,7 @@ class TitleWords extends TableRule<string, typeof word, typeof place> {
   override readonly place = place;
   override readonly batch = 10;
   override readonly concurrency = 1;
+  override readonly reads = ['id', 'title'] as const;
 
   override read(row: LoadedRow) {
     return typeof row.id === 'string' && typeof row.title === 'string'
@@ -147,6 +153,10 @@ class TitleWords extends TableRule<string, typeof word, typeof place> {
 
   override async identity() {
     return 'title-words-1';
+  }
+
+  override fingerprint() {
+    return this.identity();
   }
 
   override async compute(

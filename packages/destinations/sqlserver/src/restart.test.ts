@@ -118,6 +118,7 @@ class Size extends Rule<string, typeof sized> {
   override readonly output = sized;
   override readonly batch = 10;
   override readonly concurrency = 1;
+  override readonly reads = ['id'] as const;
 
   override read(row: LoadedRow) {
     return typeof row.id === 'string' ? { key: row.id, input: row.id } : null;
@@ -125,6 +126,10 @@ class Size extends Rule<string, typeof sized> {
 
   override async identity() {
     return 'size-1';
+  }
+
+  override fingerprint() {
+    return this.identity();
   }
 
   override async compute(

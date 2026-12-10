@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { execFile } from 'node:child_process';
-import { join } from 'node:path';
+import { tmpdir } from 'node:os';
+import { extname, join } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { pathToFileURL } from 'node:url';
 import { promisify } from 'node:util';
@@ -39,12 +40,15 @@ import {
   DerivedDataset,
   DerivedDatasetError,
   Destination,
+  type DocumentFile,
   DocumentParser,
+  DocumentText,
   EscalatedFailure,
   type FailureType,
   FileRead,
   FileStorage,
   type Load,
+  type LoadedRow,
   LocalFiles,
   type Partition,
   PassFailed,
@@ -242,6 +246,56 @@ test('a file field accepts a file name only when its parser does, and a field of
   assert.equal(narrowed.accepts('proposal.docx'), true);
   assert.equal(narrowed.accepts('team photo.jpg'), false);
   assert.equal(JSON.parse(JSON.stringify(narrowed)).accepting, 'documents');
+});
+
+// A parser that picks a format by the extension of a file and names each
+// format in its identity, as MacOSDocumentParser does.
+class FormatsParser extends DocumentParser {
+  readonly #formats: Readonly<Record<string, string>>;
+
+  constructor(formats: Readonly<Record<string, string>>) {
+    super(JSON.stringify(['formats', ...Object.values(formats)]));
+    this.#formats = formats;
+  }
+
+  override async parse(): Promise<string> {
+    throw new Error('unexpected parse');
+  }
+
+  override async identityFor(file: DocumentFile): Promise<string | null> {
+    return this.#formats[extname(file.name).slice(1)] ?? null;
+  }
+}
+
+test('the fingerprint of document text follows the parser the host gives now: another identity of one of its formats changes it, and another parser of the same formats keeps it', async () => {
+  let parser = new FormatsParser({ pdf: 'pdf@1', m4a: 'speech@1' });
+  const rule = new DocumentText({
+    parser: () => parser,
+    files: new LocalFiles({ directory: tmpdir() }),
+    column: 'ref',
+  });
+  const before = await rule.fingerprint();
+
+  parser = new FormatsParser({ pdf: 'pdf@1', m4a: 'speech@1' });
+  assert.equal(await rule.fingerprint(), before);
+  parser = new FormatsParser({ pdf: 'pdf@1', m4a: 'speech@2' });
+  assert.notEqual(await rule.fingerprint(), before);
+});
+
+test('document text reads only the column of its refs: that column alone gives the key and input that the whole row gives', () => {
+  const rule = new DocumentText({
+    parser: () => new FormatsParser({ pdf: 'pdf@1' }),
+    files: new LocalFiles({ directory: tmpdir() }),
+    column: 'attachment',
+  });
+  const row: LoadedRow = { id: 7, attachment: 'a1b2', name: 'invoice.pdf' };
+  const read = rule.read(row);
+
+  assert.notEqual(read, null);
+  assert.deepEqual(
+    rule.read(Object.fromEntries(rule.reads.map((name) => [name, row[name]]))),
+    read,
+  );
 });
 
 test('date formats accept a canonical UTC timestamp and a real calendar date', () => {

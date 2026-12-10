@@ -48,6 +48,7 @@ class Shout extends Rule<Note, RuleColumns> {
   };
   readonly batch = 10;
   readonly concurrency = 1;
+  readonly reads = ['id', 'body'] as const;
 
   read(row: Readonly<Record<string, unknown>>) {
     return {
@@ -58,6 +59,10 @@ class Shout extends Rule<Note, RuleColumns> {
 
   async identity() {
     return 'shout-v1';
+  }
+
+  fingerprint() {
+    return this.identity();
   }
 
   async compute(

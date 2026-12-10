@@ -37,6 +37,7 @@ export class Embedding extends Rule<string, Columns> {
   override readonly batch = 64;
   // One call at a time: a local model server answers one call at a time.
   override readonly concurrency = 1;
+  override readonly reads: readonly string[];
   readonly #model: EmbeddingModel;
   readonly #clock: Pick<PipelineClock, 'setTimeout' | 'clearTimeout'>;
   readonly #fields: readonly string[];
@@ -74,6 +75,7 @@ export class Embedding extends Rule<string, Columns> {
       description: `The ${key} of the row the vector is made from.`,
     };
     this.#fields = Object.freeze([...fields]);
+    this.reads = [key, ...fields];
     Object.freeze(this);
   }
 
@@ -95,6 +97,10 @@ export class Embedding extends Rule<string, Columns> {
         ? this.#model
         : `${this.#model.provider}/${this.#model.modelId}`;
     return `${model} (${this.output.vector.dimensions} dimensions)`;
+  }
+
+  override fingerprint(): Promise<string> {
+    return this.identity();
   }
 
   override async compute(

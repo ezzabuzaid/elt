@@ -114,6 +114,7 @@ class Pieces extends TableRule<Note, RuleColumns, RuleColumns> {
   readonly place: RuleColumns;
   readonly batch = 10;
   readonly concurrency = 1;
+  readonly reads = ['id', 'text'] as const;
 
   constructor({
     output = content,
@@ -133,6 +134,10 @@ class Pieces extends TableRule<Note, RuleColumns, RuleColumns> {
 
   async identity() {
     return 'pieces-v1';
+  }
+
+  fingerprint() {
+    return this.identity();
   }
 
   async compute(

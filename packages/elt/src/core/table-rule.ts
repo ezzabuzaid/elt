@@ -32,6 +32,8 @@ export abstract class TableRule<
   // As for a Rule: the inputs of one compute call, and the calls at once.
   abstract readonly batch: number;
   abstract readonly concurrency: number;
+  // As for a Rule: the only columns of a loaded row that read looks at.
+  abstract readonly reads: readonly string[];
 
   // The key and input of one loaded row, or null when the row has none.
   abstract read(
@@ -41,6 +43,10 @@ export abstract class TableRule<
   // What would make the parts of input. null means the rule does not handle
   // the input: an output made before stays, and a missing one is stored empty.
   abstract identity(input: Input): Promise<string | null>;
+
+  // As for a Rule: a value that changes whenever identity could change for
+  // some input; it only tells a refresh whether it may skip.
+  abstract fingerprint(): Promise<string>;
 
   // One result for each input, in order.
   abstract compute(

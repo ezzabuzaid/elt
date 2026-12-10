@@ -7,7 +7,7 @@
 ## The steps
 
 1. Declare the rule columns of the rule in an object `as const`. Give each column its kind and a description.
-2. Write a class that extends `Rule<Input, Columns>`. Give it `key`, `output`, `batch`, `concurrency`, `read(row)`, `identity(input)` and `compute(inputs, signal)`.
+2. Write a class that extends `Rule<Input, Columns>`. Give it `key`, `output`, `batch`, `concurrency`, `reads`, `read(row)`, `identity(input)`, `fingerprint()` and `compute(inputs, signal)`. `reads` names the only columns that `read` looks at; `fingerprint()` changes whenever `identity` could change for some input.
 3. For parts, write a class that extends `TableRule<Input, Columns, Place>`. Give it the same members, and `place` for the place columns of each part.
 4. Declare a `ComputedDataset` for each rule in `derived` of the pipeline. Give it the target of the copy in `from`, and the rule in `compute`.
 5. Run the pipeline. Query the view `<name>` for the output rows, and the view `<name>_parts` for the parts of a table rule.
@@ -64,6 +64,7 @@ class Charges extends Rule<string, typeof charge> {
   // Reading a text takes microseconds: one call takes many texts.
   override readonly batch = 100;
   override readonly concurrency = 1;
+  override readonly reads = ['id', 'text'];
 
   override read(row: LoadedRow) {
     return readText(row);
@@ -71,6 +72,10 @@ class Charges extends Rule<string, typeof charge> {
 
   override async identity() {
     return 'charges@1';
+  }
+
+  override fingerprint() {
+    return this.identity();
   }
 
   override async compute(
@@ -109,6 +114,7 @@ class Sentences extends TableRule<string, typeof sentence, typeof place> {
   override readonly place = place;
   override readonly batch = 100;
   override readonly concurrency = 1;
+  override readonly reads = ['id', 'text'];
   readonly #segmenter = new Intl.Segmenter('en', { granularity: 'sentence' });
 
   override read(row: LoadedRow) {
@@ -117,6 +123,10 @@ class Sentences extends TableRule<string, typeof sentence, typeof place> {
 
   override async identity() {
     return 'sentences@1';
+  }
+
+  override fingerprint() {
+    return this.identity();
   }
 
   override async compute(

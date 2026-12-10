@@ -79,6 +79,7 @@ class Measure extends Rule<string, typeof size> {
   override readonly output = size;
   override readonly batch = 10;
   override readonly concurrency = 1;
+  override readonly reads = ['ref'] as const;
   readonly #started: () => void;
   #computes = 0;
 
@@ -95,6 +96,10 @@ class Measure extends Rule<string, typeof size> {
 
   override async identity() {
     return 'measure-1';
+  }
+
+  override fingerprint() {
+    return this.identity();
   }
 
   override async compute(
@@ -300,6 +305,7 @@ test('a run whose dataset fails for a config or a system reason rejects at once,
           } as const;
           override readonly batch = 10;
           override readonly concurrency = 1;
+          override readonly reads = ['ref'] as const;
           override read(row: LoadedRow) {
             return typeof row.ref === 'string'
               ? { key: row.ref, input: row.ref }
@@ -307,6 +313,10 @@ test('a run whose dataset fails for a config or a system reason rejects at once,
           }
           override async identity() {
             return 'vectors-1';
+          }
+
+          override fingerprint() {
+            return this.identity();
           }
           override async compute(refs: readonly string[]) {
             return refs.map(() => ({ value: {} }));

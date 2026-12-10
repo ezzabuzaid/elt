@@ -19,6 +19,7 @@ import {
   Connection,
   Copy,
   IterableSource,
+  type LoadedRow,
   Pipeline,
   type PipelineClock,
 } from '@eltjs/elt';
@@ -224,6 +225,45 @@ const unit = (values: readonly number[]) => {
   );
   return [...Float32Array.from(rounded, (value) => value / length)];
 };
+
+test('an embedding reads only its key and text columns: those columns alone give the key and input that the whole row gives', () => {
+  const rule = new Embedding({
+    model: new LetterModel('letters-1'),
+    dimensions: 26,
+    clock: globalThis,
+    key: 'id',
+    fields: ['title', 'description'],
+  });
+  const row: LoadedRow = {
+    id: 'l1',
+    title: 'red car',
+    description: 'fast',
+    price: 12,
+  };
+  const read = rule.read(row);
+
+  assert.notEqual(read, null);
+  assert.deepEqual(
+    rule.read(Object.fromEntries(rule.reads.map((name) => [name, row[name]]))),
+    read,
+  );
+});
+
+test('the fingerprint of an embedding is the identity of its vectors: another model or another number of dimensions changes it', async () => {
+  const rule = (modelId: string, dimensions: number) =>
+    new Embedding({
+      model: new LetterModel(modelId),
+      dimensions,
+      clock: globalThis,
+      key: 'id',
+      fields: ['title'],
+    });
+  const fingerprint = await rule('letters-1', 26).fingerprint();
+
+  assert.equal(fingerprint, await rule('letters-1', 26).identity());
+  assert.notEqual(await rule('letters-2', 26).fingerprint(), fingerprint);
+  assert.notEqual(await rule('letters-1', 13).fingerprint(), fingerprint);
+});
 
 test('each listing with text gets the unit vector of its title and description from the model, and a listing with no text gets none', async () => {
   await using scratch = await new TemporaryFiles().directory('embedding-');

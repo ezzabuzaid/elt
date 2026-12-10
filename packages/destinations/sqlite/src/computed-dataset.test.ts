@@ -1304,6 +1304,7 @@ class Model extends Rule<string, typeof answered> {
   override readonly output = answered;
   override readonly batch = 1;
   override readonly concurrency: number;
+  override readonly reads = ['ref'] as const;
   // The inputs of each call, in the order the calls began.
   readonly calls: string[][] = [];
   readonly holding = new Set<string>();
@@ -1321,6 +1322,10 @@ class Model extends Rule<string, typeof answered> {
 
   override async identity() {
     return 'model-1';
+  }
+
+  override fingerprint() {
+    return this.identity();
   }
 
   override async compute(inputs: readonly string[], signal?: AbortSignal) {
@@ -1599,6 +1604,7 @@ class NamedColumns extends Rule<string, RuleColumns> {
   override readonly output: RuleColumns;
   override readonly batch = 1;
   override readonly concurrency = 1;
+  override readonly reads = [] as const;
 
   constructor(output: readonly string[]) {
     super();
@@ -1613,6 +1619,10 @@ class NamedColumns extends Rule<string, RuleColumns> {
 
   override async identity() {
     return null;
+  }
+
+  override async fingerprint() {
+    return String(await this.identity());
   }
 
   override async compute() {
@@ -1662,6 +1672,7 @@ class Measure extends Rule<string, typeof measured> {
   override readonly output = measured;
   override readonly batch = 10;
   override readonly concurrency = 1;
+  override readonly reads = ['ref'] as const;
   readonly answers = new Map<string, RuleValues<typeof measured>>();
 
   override read(row: LoadedRow) {
@@ -1672,6 +1683,10 @@ class Measure extends Rule<string, typeof measured> {
 
   override async identity() {
     return 'measure-1';
+  }
+
+  override fingerprint() {
+    return this.identity();
   }
 
   override async compute(
@@ -1824,6 +1839,7 @@ class Texts extends Rule<string, typeof answered> {
   override readonly output = answered;
   override readonly batch = 8;
   override readonly concurrency = 1;
+  override readonly reads = ['id', 'ref'] as const;
   readonly calls: string[][] = [];
   readonly failing = new Set<string>();
   // The texts in which the model finds nothing to keep.
@@ -1838,6 +1854,10 @@ class Texts extends Rule<string, typeof answered> {
 
   override async identity() {
     return this.model;
+  }
+
+  override fingerprint() {
+    return this.identity();
   }
 
   override async compute(
@@ -2000,6 +2020,7 @@ class Unhandled extends Rule<string, typeof answered> {
   override readonly output = answered;
   override readonly batch = 1;
   override readonly concurrency = 1;
+  override readonly reads = ['ref'] as const;
   handles = true;
 
   override read(row: LoadedRow) {
@@ -2010,6 +2031,10 @@ class Unhandled extends Rule<string, typeof answered> {
 
   override async identity() {
     return this.handles ? 'unhandled-1' : null;
+  }
+
+  override async fingerprint() {
+    return String(await this.identity());
   }
 
   override async compute(

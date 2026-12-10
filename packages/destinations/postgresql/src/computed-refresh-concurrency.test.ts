@@ -44,6 +44,7 @@ class Held extends Rule<string, typeof columns> {
   override readonly output = columns;
   override readonly batch = 1;
   override readonly concurrency: number;
+  override readonly reads = ['id'] as const;
   readonly started: string[] = [];
   readonly made: string[] = [];
   readonly #releases = new Map<string, Latch>();
@@ -59,6 +60,10 @@ class Held extends Rule<string, typeof columns> {
 
   override async identity() {
     return 'held-1';
+  }
+
+  override fingerprint() {
+    return this.identity();
   }
 
   override async compute(
@@ -94,6 +99,7 @@ class HeldIdentity extends Rule<string, typeof columns> {
   override readonly output = columns;
   override readonly batch = 1;
   override readonly concurrency: number;
+  override readonly reads = ['id'] as const;
   readonly gate = new Latch();
   readonly started: string[] = [];
   reading = 0;
@@ -124,6 +130,10 @@ class HeldIdentity extends Rule<string, typeof columns> {
     }
   }
 
+  override async fingerprint() {
+    return 'held-1';
+  }
+
   override async compute(
     inputs: readonly string[],
   ): Promise<readonly RuleResult<RuleValues<typeof columns>>[]> {
@@ -138,6 +148,7 @@ class Unhandled extends Rule<string, typeof columns> {
   override readonly output = columns;
   override readonly batch = 1;
   override readonly concurrency = 1;
+  override readonly reads = ['id'] as const;
   handles = true;
 
   override read(row: LoadedRow) {
@@ -146,6 +157,10 @@ class Unhandled extends Rule<string, typeof columns> {
 
   override async identity() {
     return this.handles ? 'unhandled-1' : null;
+  }
+
+  override async fingerprint() {
+    return String(await this.identity());
   }
 
   override async compute(
@@ -167,6 +182,7 @@ class UnhandledPieces extends TableRule<string, typeof columns, typeof place> {
   override readonly place = place;
   override readonly batch = 1;
   override readonly concurrency = 1;
+  override readonly reads = ['id'] as const;
   handles = true;
 
   override read(row: LoadedRow) {
@@ -175,6 +191,10 @@ class UnhandledPieces extends TableRule<string, typeof columns, typeof place> {
 
   override async identity() {
     return this.handles ? 'unhandled-1' : null;
+  }
+
+  override async fingerprint() {
+    return String(await this.identity());
   }
 
   override async compute(

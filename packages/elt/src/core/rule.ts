@@ -78,6 +78,12 @@ export abstract class Rule<Input, Columns extends RuleColumns> {
   // the calls after it.
   abstract readonly batch: number;
   abstract readonly concurrency: number;
+  // The columns of a loaded row that read looks at, so a destination can
+  // select only those (projection pushdown, as Spark's
+  // SupportsPushDownRequiredColumns.pruneColumns). read looks at no other
+  // column: over a row of these columns alone it gives what it gives over
+  // the whole row.
+  abstract readonly reads: readonly string[];
 
   // The key and input of one loaded row, or null when the row has none, such
   // as an attachment row with no stored file.
@@ -88,6 +94,15 @@ export abstract class Rule<Input, Columns extends RuleColumns> {
   // What would make the output of input. null means the rule does not handle
   // the input: an output made before stays, and a missing one is stored empty.
   abstract identity(input: Input): Promise<string | null>;
+
+  // A value that changes whenever identity could change for some input, such
+  // as after a new parser, model or prompt, made from what identity reads. A
+  // rule whose identity does not depend on its input gives that identity. It
+  // only tells a refresh whether it may skip: each output is still made again
+  // by the identity of its own input, so a new speech model remakes only the
+  // audio files, and this is not the one identity of the whole rule that ADR
+  // 0005 rejected.
+  abstract fingerprint(): Promise<string>;
 
   // One result for each input, in order.
   abstract compute(

@@ -419,6 +419,7 @@ class Lengths extends Rule<string, typeof lengths> {
   override readonly output = lengths;
   override readonly batch = 100;
   override readonly concurrency = 1;
+  override readonly reads = ['id'] as const;
 
   override read(row: LoadedRow) {
     return typeof row.id === 'string' ? { key: row.id, input: row.id } : null;
@@ -426,6 +427,10 @@ class Lengths extends Rule<string, typeof lengths> {
 
   override async identity() {
     return 'lengths-1';
+  }
+
+  override fingerprint() {
+    return this.identity();
   }
 
   override async compute(

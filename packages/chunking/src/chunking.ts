@@ -93,6 +93,7 @@ export class Chunking extends TableRule<string, typeof content, typeof place> {
   // batch keeps the commits few.
   override readonly batch = 32;
   override readonly concurrency = 1;
+  override readonly reads: readonly string[];
   readonly #tokenizer: Tokenizer;
   readonly #maxTokens: number;
   readonly #overlapTokens: number;
@@ -137,6 +138,7 @@ export class Chunking extends TableRule<string, typeof content, typeof place> {
       description: `The ${key} of the row the chunks are cut from.`,
     };
     this.#fields = Object.freeze([...fields]);
+    this.reads = [key, ...fields];
     Object.freeze(this);
   }
 
@@ -153,6 +155,10 @@ export class Chunking extends TableRule<string, typeof content, typeof place> {
   // they name them all (ADR 0005).
   override async identity(): Promise<string> {
     return `${manifest.name}@${manifest.version} ${this.#tokenizer.name} ${this.#maxTokens}/${this.#overlapTokens}`;
+  }
+
+  override fingerprint(): Promise<string> {
+    return this.identity();
   }
 
   override async compute(

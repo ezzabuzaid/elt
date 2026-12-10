@@ -154,6 +154,7 @@ class Measure extends Rule<string, Measured> {
   override readonly output: Measured;
   override readonly batch = 10;
   override readonly concurrency = 1;
+  override readonly reads = ['id'] as const;
   readonly answers = new Map<string, RuleValues<Measured>>();
   model = 'measure-1';
 
@@ -168,6 +169,10 @@ class Measure extends Rule<string, Measured> {
 
   override async identity() {
     return this.model;
+  }
+
+  override fingerprint() {
+    return this.identity();
   }
 
   override async compute(
@@ -899,6 +904,7 @@ class NamedColumns extends Rule<string, RuleColumns> {
   override readonly output: RuleColumns;
   override readonly batch = 1;
   override readonly concurrency = 1;
+  override readonly reads = [] as const;
 
   constructor(output: readonly string[]) {
     super();
@@ -913,6 +919,10 @@ class NamedColumns extends Rule<string, RuleColumns> {
 
   override async identity() {
     return null;
+  }
+
+  override async fingerprint() {
+    return String(await this.identity());
   }
 
   override async compute() {
@@ -1057,6 +1067,7 @@ class Unhandled extends Rule<string, Measured> {
   override readonly output = measured(3);
   override readonly batch = 1;
   override readonly concurrency = 1;
+  override readonly reads = ['id'] as const;
   handles = true;
 
   override read(row: LoadedRow) {
@@ -1065,6 +1076,10 @@ class Unhandled extends Rule<string, Measured> {
 
   override async identity() {
     return this.handles ? 'unhandled-1' : null;
+  }
+
+  override async fingerprint() {
+    return String(await this.identity());
   }
 
   override async compute(

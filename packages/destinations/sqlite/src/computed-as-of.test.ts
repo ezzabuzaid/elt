@@ -47,6 +47,7 @@ class Shout extends Rule<Note, RuleColumns> {
   readonly output: RuleColumns;
   readonly batch = 1;
   readonly concurrency = 1;
+  readonly reads = ['id', 'text'] as const;
   readonly holding = new Map<string, Hold>();
 
   constructor(
@@ -67,6 +68,10 @@ class Shout extends Rule<Note, RuleColumns> {
 
   async identity() {
     return 'shout-v1';
+  }
+
+  fingerprint() {
+    return this.identity();
   }
 
   async compute(
@@ -351,6 +356,8 @@ test('a refresh that a killed process left open hides every later position, unti
       concurrency = 1;
       read(row) { return { key: String(row.id), input: { id: String(row.id), text: String(row.text) } }; }
       async identity() { return 'shout-v1'; }
+      reads = ['id', 'text'];
+      fingerprint() { return this.identity(); }
       async compute([{ id, text }]) {
         if (id === 'b') { process.stdout.write('committed\\n'); await new Promise(() => setInterval(() => {}, 1 << 30)); }
         return [{ value: { loud: text.toUpperCase() + ':loud' } }];

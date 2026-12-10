@@ -36,9 +36,9 @@ export class DocumentText extends Rule<string, typeof columns> {
   // beyond the OCR workers waits in the host's pool.
   override readonly batch = 1;
   override readonly concurrency = availableParallelism();
+  override readonly reads: readonly [string];
   readonly #parser: () => DocumentParser;
   readonly #files: FileStorage;
-  readonly #column: string;
 
   // parser: asked once per refresh, so a host's changed choice, such as a
   // speech model, applies from the next refresh. files: the storage that
@@ -55,15 +55,21 @@ export class DocumentText extends Rule<string, typeof columns> {
     super();
     this.#parser = parser;
     this.#files = files;
-    this.#column = column;
+    this.reads = [column];
     Object.freeze(this);
   }
 
   override read(
     row: LoadedRow,
   ): { readonly key: string; readonly input: string } | null {
-    const ref = row[this.#column];
+    const ref = row[this.reads[0]];
     return typeof ref === 'string' ? { key: ref, input: ref } : null;
+  }
+
+  // The parser names every format it can choose, so its identity changes
+  // whenever the identity of some file could.
+  override fingerprint(): Promise<string> {
+    return Promise.resolve(this.#parser().identity);
   }
 
   // A file that the storage does not hold has no first bytes to identify it

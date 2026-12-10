@@ -76,6 +76,7 @@ export class PassageChunks extends TableRule<
   override readonly place: Chunking['place'];
   override readonly batch: number;
   override readonly concurrency: number;
+  override readonly reads: readonly string[];
   readonly #chunking: Chunking;
   readonly #source: (row: LoadedRow) => string | null;
   readonly #fields: readonly string[];
@@ -98,6 +99,7 @@ export class PassageChunks extends TableRule<
     this.place = this.#chunking.place;
     this.batch = this.#chunking.batch;
     this.concurrency = this.#chunking.concurrency;
+    this.reads = [...keyColumns(key), ...fields];
     this.#source = sourceOf(key);
     this.#fields = Object.freeze([...fields]);
     this.#maxIdLength = maxIdLength;
@@ -112,6 +114,10 @@ export class PassageChunks extends TableRule<
 
   override identity(): Promise<string> {
     return this.#chunking.identity();
+  }
+
+  override fingerprint(): Promise<string> {
+    return this.identity();
   }
 
   override async compute(
@@ -162,6 +168,7 @@ export class OnePart extends TableRule<
   // Taking the text is synchronous work, as cutting it is.
   override readonly batch = 32;
   override readonly concurrency = 1;
+  override readonly reads: readonly string[];
   readonly #source: (row: LoadedRow) => string | null;
   readonly #fields: readonly string[];
   readonly #maxIdLength: number | undefined;
@@ -176,6 +183,7 @@ export class OnePart extends TableRule<
     maxIdLength: number | undefined;
   }) {
     super();
+    this.reads = [...keyColumns(key), ...fields];
     this.#source = sourceOf(key);
     this.#fields = Object.freeze([...fields]);
     this.#maxIdLength = maxIdLength;
@@ -191,6 +199,10 @@ export class OnePart extends TableRule<
   // The code makes every passage, so its version names them (elt ADR 0005).
   override async identity(): Promise<string> {
     return `${manifest.name}@${manifest.version} none`;
+  }
+
+  override fingerprint(): Promise<string> {
+    return this.identity();
   }
 
   override async compute(

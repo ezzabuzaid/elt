@@ -104,6 +104,7 @@ class Shout extends Rule<string, typeof loud> {
   readonly output = loud;
   readonly batch = 1;
   readonly concurrency = 1;
+  readonly reads = ['id'] as const;
 
   read(row: LoadedRow) {
     return { key: String(row.id), input: String(row.id) };
@@ -111,6 +112,10 @@ class Shout extends Rule<string, typeof loud> {
 
   async identity() {
     return 'shout-v1';
+  }
+
+  fingerprint() {
+    return this.identity();
   }
 
   async compute(inputs: readonly string[], signal?: AbortSignal) {

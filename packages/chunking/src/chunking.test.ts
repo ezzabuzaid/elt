@@ -7,7 +7,13 @@ import { TemporaryFiles } from '@zukhruf/fs';
 import { open } from '@zukhruf/sqlite-open';
 import { countTokens } from 'gpt-tokenizer/encoding/cl100k_base';
 
-import { Connection, Copy, IterableSource, Pipeline } from '@eltjs/elt';
+import {
+  Connection,
+  Copy,
+  IterableSource,
+  type LoadedRow,
+  Pipeline,
+} from '@eltjs/elt';
 import {
   ComputedDataset,
   SQLiteDestination,
@@ -223,6 +229,31 @@ test('the rule identity names the package version, the vocabulary and the two si
       fields: ['body'],
     }).identity(),
     `@eltjs/chunking@${manifest.version} o200k_base 512/0`,
+  );
+});
+
+test('the fingerprint of a chunking is its identity, so another size changes it', async () => {
+  const fingerprint = await sizes(800, 400).fingerprint();
+
+  assert.equal(fingerprint, await sizes(800, 400).identity());
+  assert.notEqual(await sizes(800, 200).fingerprint(), fingerprint);
+});
+
+test('a chunking reads only its key and text columns: those columns alone give the key and input that the whole row gives', () => {
+  const rule = new Chunking({
+    tokenizer: cl100k,
+    maxTokens: 800,
+    overlapTokens: 0,
+    key: 'id',
+    fields: ['title', 'body'],
+  });
+  const row: LoadedRow = { id: 'd1', title: 'Notes', body: 'One.', pages: 3 };
+  const read = rule.read(row);
+
+  assert.notEqual(read, null);
+  assert.deepEqual(
+    rule.read(Object.fromEntries(rule.reads.map((name) => [name, row[name]]))),
+    read,
   );
 });
 

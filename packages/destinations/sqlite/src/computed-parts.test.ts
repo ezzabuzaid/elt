@@ -76,6 +76,7 @@ class Pieces extends TableRule<Note, RuleColumns, RuleColumns> {
   readonly place: RuleColumns;
   readonly batch = 1;
   readonly concurrency = 1;
+  readonly reads = ['id', 'text'] as const;
   readonly nudges = new Map<'tokens' | 'start', number>();
   handles = true;
 
@@ -97,6 +98,10 @@ class Pieces extends TableRule<Note, RuleColumns, RuleColumns> {
 
   async identity() {
     return this.handles ? 'pieces-v1' : null;
+  }
+
+  async fingerprint() {
+    return String(await this.identity());
   }
 
   async compute(
@@ -133,6 +138,7 @@ class Upper extends Rule<Note, RuleColumns> {
   };
   readonly batch = 1;
   readonly concurrency = 1;
+  readonly reads = ['id', 'text'] as const;
 
   read(row: LoadedRow) {
     return {
@@ -143,6 +149,10 @@ class Upper extends Rule<Note, RuleColumns> {
 
   async identity() {
     return 'upper-v1';
+  }
+
+  fingerprint() {
+    return this.identity();
   }
 
   async compute(
