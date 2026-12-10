@@ -112,7 +112,7 @@ class Site extends Source {
       records: () => page.items.map((id) => ({ site, id })),
     }));
     const options = { policy: new ClosedWorld(), signal };
-    let snapshot = await resumeGroupedSnapshot(configuration, states);
+    await using snapshot = await resumeGroupedSnapshot(configuration, states);
     if (!this.parts) {
       yield* diffGroupedSnapshot(
         configuration,
@@ -142,7 +142,6 @@ class Site extends Source {
         { ...options, continues: group !== undefined },
       ))
         if ('type' in message && message.type === 'STATE') {
-          snapshot = message.snapshot;
           yield {
             type: 'STATE',
             stream: message.stream,
@@ -232,13 +231,13 @@ void test.each(
       version: 'a Date',
       fingerprint: new Date(0),
       error:
-        /Checkpoint state diff value p2 must be losslessly JSON serializable/,
+        /Snapshot items returned group p2 with a fingerprint that is not a string/,
     },
     {
       version: 'a lone surrogate',
       fingerprint: 'v\uD800',
       error:
-        /Checkpoint state diff value p2 field fingerprint has a lone surrogate/,
+        /Snapshot items returned group p2 with a fingerprint that is not well-formed Unicode/,
     },
   ],
   ({ version, fingerprint, error }) =>

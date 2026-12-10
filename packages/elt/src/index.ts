@@ -114,7 +114,6 @@ export {
   diffGroupedSnapshot,
   diffSnapshot,
   type FailedGroup,
-  type GroupedSnapshotState,
   type KeptGroup,
   resumeGroupedSnapshot,
   type SnapshotDiffOptions,

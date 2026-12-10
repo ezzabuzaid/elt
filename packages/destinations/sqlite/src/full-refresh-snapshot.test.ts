@@ -112,15 +112,19 @@ test('a full refresh checks a snapshot stream’s declaration as an incremental 
     ) {
       if (configuration.stream === deleting)
         yield* diffSnapshot(configuration, rows, states, { signal: undefined });
-      else if (configuration.stream === forgetting)
+      else if (configuration.stream === forgetting) {
+        await using snapshot = await resumeGroupedSnapshot(
+          configuration,
+          states,
+        );
         yield* diffGroupedSnapshot(
           configuration,
           [{ key: 'g', fingerprint: '1', records: () => rows }],
-          await resumeGroupedSnapshot(configuration, states),
+          snapshot,
           states,
           { policy: new ClosedWorld(), signal: undefined },
         );
-      else
+      } else
         yield* diffSnapshot(configuration, rows, states, { signal: undefined });
     }
   }
@@ -323,6 +327,7 @@ test('a full refresh of a grouped snapshot stream reads every group, also one wh
       _signal: AbortSignal | undefined,
       states: PartitionStates,
     ) {
+      await using snapshot = await resumeGroupedSnapshot(configuration, states);
       yield* diffGroupedSnapshot(
         configuration,
         groups.map(({ key, rows }) => ({
@@ -330,7 +335,7 @@ test('a full refresh of a grouped snapshot stream reads every group, also one wh
           fingerprint: 'unchanged',
           records: () => rows,
         })),
-        await resumeGroupedSnapshot(configuration, states),
+        snapshot,
         states,
         { policy: new ClosedWorld(), signal: undefined },
       );

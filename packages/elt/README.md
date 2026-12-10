@@ -469,10 +469,13 @@ protected override async *extract(configuration, state, partition, context, sign
 }
 ```
 
-- The snapshot is the map state `snapshot` of the stream, or of the partition: one value for each key, the SHA-256 of the record under the JSON of the key values. The diff reads it when the extract starts, so a run holds the snapshot of the one stream that it reads.
-- Each run emits new or changed records, a `DELETE` for each vanished key that the policy judges deleted, and then one `STATE`, whose state is `null`. The `STATE` commits only the keys whose value changed, so the position of the checkpoint stays small.
+- The snapshot is the map state `snapshot` of the stream, or of the partition: one value for each key, the SHA-256 of the record under the JSON of the key values.
+- **Where the snapshot is during a pass.** When the extract starts, the diff fills a `SqliteSnapshotIndex` of `@zukhruf/snapshot-differential/sqlite` from the map state. The index keeps the snapshot in an anonymous temporary file of SQLite, which goes when the extract ends, also when the process dies. The diff asks it about one key at a time, so the heap of a pass does not grow with the keys of the stream ([ADR 0045](./docs/adr/0045-a-snapshot-pass-keeps-its-snapshot-in-a-sqlite-index-and-a-whole-scan-commits-a-state-every-10000-changes.md)). The pass still reads the whole map state from the store to fill the index.
+- Each run emits new or changed records, a `DELETE` for each vanished key that the policy judges deleted, and then a `STATE`, whose state is `null`, or the `to` of `state` (below). Each `STATE` commits only the keys whose value changed, so the position of the checkpoint stays small.
 - Records that did not change make no writes.
 - The first run (an empty snapshot) loads all records and deletes nothing.
+- **A large scan commits a `STATE` every 10,000 changes.** A scan in one call gives its diff `stateEvery: 10_000` of `@zukhruf/snapshot-differential`: after every 10,000 inserts and updates, the diff writes the entries that it put since the last `STATE` into the map state and yields a `STATE`, which commits them with the records before it. Thus no `STATE` holds the changes of a whole first load, and a pass that stops keeps what it committed. The next pass is a complete scan against those entries: it skips the keys that did not change, and judges the rest. The diff keeps one set of listed keys for the whole scan, and judges the vanished keys once, in the last `STATE`. A scan of fewer changes commits once. A call that gives `continues` is a part that the source cut itself by the pages of its upstream, and its diff yields one `STATE`, at its end.
+- **A state of the source moves only with the last `STATE`.** A source that keeps a state of its own beside the snapshot, such as the day from which its next read starts, gives it to the diff as `state: { from, to }`: `from` is the state that the extract got, which the last `STATE` committed, and `to` is the state after this scan. Each `STATE` before the last carries `from`, and the last carries `to`. A `STATE` before the last commits only a part of the records of the scan, so a pass that stops after it resumes from the state before the scan and reads those records again. A source that wrote `to` into each `STATE` would lose them. The differential says which state ends the diff: it yields a flush for a state after which the diff goes on, and one finish, its last change ([ADR 0045](./docs/adr/0045-a-snapshot-pass-keeps-its-snapshot-in-a-sqlite-index-and-a-whole-scan-commits-a-state-every-10000-changes.md)). With no `state`, each `STATE` carries `null`.
 
 The policy is a `DeletionPolicy`. It is a Strategy that gives each vanished key a verdict:
 
@@ -495,10 +498,11 @@ Some records come from inputs that the source can fingerprint and not read, such
 
 ```ts
 protected override async *extract(configuration, state, partition, context, signal, states) {
+  await using snapshot = await resumeGroupedSnapshot(configuration, states);
   yield* diffGroupedSnapshot(
     configuration,
     this.files(configuration.stream),
-    await resumeGroupedSnapshot(configuration, states),
+    snapshot,
     states,
     { policy: new ClosedWorld(), signal },
   );
@@ -509,9 +513,10 @@ protected override async *extract(configuration, state, partition, context, sign
 - In an incremental copy, a group whose fingerprint is equal to the saved fingerprint of its key keeps its saved rows. The diff does not call its `records()`. The diff reads and compares each other group, and each group whose fingerprint is `null`, record by record.
 - A source that knows that a group did not change can give a kept group, `{ key, kept: true }`, with no fingerprint. The group keeps its saved rows. A kept group that the snapshot does not have fails the diff. A full refresh reads each group, so it refuses a kept group.
 - A source that could not read an input, such as a page that answered 503, can give a failed group, `{ key, failed: true }`. The group keeps its saved rows, so a failure deletes nothing, and a row that another group gives moved out of it. A failed group that the snapshot does not have keeps nothing. A full refresh gives no rows for a failed group: the failure fails the read, so the target keeps its last complete scan.
-- **The snapshot is in map states** ([ADR 0038](./docs/adr/0038-a-copys-checkpoint-is-a-partition-of-a-consumer-group-kept-by-the-destination-and-a-commit-writes-the-stage-in-its-transaction.md)). It has three keyed collections, each in its own [map state](#incremental-copies-and-checkpoints) of the stream, and of the partition for a partitioned stream: `diff` has `<group key>: { fingerprint, snapshot }`, with `snapshot` as above; `diff:unknown` has `<key>: { saved, holder? }`, the keys that the policy judged unknown and the keys that wait for the last part of a scan in parts, with the group that held them; `diff:listed` has `<group key>: true`, the groups that the earlier parts of an open scan listed. `resumeGroupedSnapshot(configuration, states)` reads the three map states and checks each value. The snapshot is empty on the first run.
-- **A commit writes what changed.** The `STATE` of the diff has `state: null`, and the diff sets and deletes in the map states only the values that changed: each group that the diff read and that changed, a group that a record moved out of, the unknown keys that changed, and the groups that a part lists for the first time in its scan. The part that ends a scan removes every listed group. Thus a part that reads one page writes the value of that page and its listed value, not the whole snapshot.
-- **A scan in several calls.** The `STATE` also has `snapshot`, the new snapshot. A source that diffs one scan in several calls of one `extract`, as the web source diffs each page of a crawl, gives it to the next call, and yields `{ type: 'STATE', stream, state }` with a `state` of its own. A source that diffs once yields the messages as they are.
+- **The snapshot is in map states** ([ADR 0038](./docs/adr/0038-a-copys-checkpoint-is-a-partition-of-a-consumer-group-kept-by-the-destination-and-a-commit-writes-the-stage-in-its-transaction.md)). It has three keyed collections, each in its own [map state](#incremental-copies-and-checkpoints) of the stream, and of the partition for a partitioned stream: `diff` has `<group key>: { fingerprint, snapshot }`, with `snapshot` as above; `diff:unknown` has `<key>: { saved, holder? }`, the keys that the policy judged unknown, the keys that wait for the last part of a scan in parts, and the keys that vanished from a group read before a `STATE` of a whole scan, with the group that held them; `diff:listed` has `<group key>: true`, the groups that the earlier parts of an open scan listed. `resumeGroupedSnapshot(configuration, states)` fills a `SqliteGroupedSnapshotIndex` from the three map states, which checks each value, and gives it. The diff asks the index about one group at a time, so a pass holds one group of the snapshot, not all of it ([ADR 0045](./docs/adr/0045-a-snapshot-pass-keeps-its-snapshot-in-a-sqlite-index-and-a-whole-scan-commits-a-state-every-10000-changes.md)). The caller disposes of the index with `await using`. The snapshot is empty on the first run, and in a full refresh, which reads no map state.
+- **A commit writes what changed.** The `STATE` of the diff has `state: null`, or the `from` or `to` of its `state` option, and the diff sets and deletes in the map states only the values that changed: each group that the diff read and that changed, a group that a record moved out of, the unknown keys that changed, and the groups that a part lists for the first time in its scan. The part that ends a scan removes every listed group. Thus a part that reads one page writes the value of that page and its listed value, not the whole snapshot.
+- **A scan in several calls.** Each diff leaves in the index the snapshot of its scan. A source that diffs one scan in several calls of one `extract`, as the web source diffs each page of a crawl, gives the same index to each call, and yields `{ type: 'STATE', stream, state }` with a `state` of its own. A source that diffs once yields the messages as they are.
+- **A large scan commits a `STATE` every 10,000 changes**, as for `diffSnapshot`. The `STATE` comes after the group that brings the changes to 10,000 or more, so a group of more records is in one `STATE`. Each `STATE` also puts the groups that a record moved out of, so the committed map states hold each key once.
 - **Deletions:** the policy judges each key that no group gave in this run, kept or read. With `ClosedWorld`, a vanished input deletes its rows, and a changed input deletes the rows that it does not give now. The groups must still come from a complete list: the source lists each input on each run, and it skips only the read.
 - **Fingerprints:** a fingerprint must change each time that the records of the group can change, also when the parse code of the source changes. A version constant in the fingerprint does this. A fingerprint that misses a change keeps old rows, and no error tells of it.
 - **Moves:** a row that moves to a different group is compared with its earlier fingerprint, wherever it was. Thus it loads only when it changed. The diff refuses a key that comes two times in one run, also from a kept group, and a group key that comes two times in one run.
@@ -561,13 +566,14 @@ yield *
   diffSnapshot(configuration, rows, states, {
     policy: new ClosedWorld(),
     rereads: (record) => String(record.date) >= nextStart,
+    state: { from: state, to: { date: nextStart } },
     signal,
   });
 ```
 
 - **What stays:** only the records that `rereads` accepts stay in the saved snapshot. This is the lookback window. Thus the snapshot holds no more than what the next read compares. A record that is not in the snapshot cannot vanish from that read, so its row stays and is never deleted.
 - **What is deleted:** a kept record that the next read does not give now. An example is a query that Google stopped to report for a day that the source reads again, or each row of a day that comes back empty.
-- **Who decides:** the source sets where its next read starts, from its own checkpoint. Thus `rereads` and that start come from the same value. When the source keeps fewer records than the next read covers, rows that the read stopped to give stay. When it keeps more, the diff deletes rows that the read did not ask for.
+- **Who decides:** the source sets where its next read starts, from its own checkpoint. Thus `rereads` and that start come from the same value. The source gives that start as the `to` of `state`, so a pass that stops before the last `STATE` reads again from the start before it. When the source keeps fewer records than the next read covers, rows that the read stopped to give stay. When it keeps more, the diff deletes rows that the read did not ask for.
 - **Precedent:** the Search Console source of Airbyte reads only final data, and it says that its ["syncs do not delete rows"](https://github.com/airbytehq/airbyte/blob/4bc984c55bafae1fdf1f09d9dcc62fbea0a98241/docs/integrations/sources/google-search-console.md#L246-L247). Fivetran syncs a rollback window of seven days again and does not find deletes. The [`delete-insert` of dlt](https://github.com/dlt-hub/dlt/blob/5084786a456038fab4b4e05f50492a718430d0a6/docs/website/docs/general-usage/merge-loading.md#L22-L29) with a merge key replaces at the destination each day that a load brings. A day that comes back empty brings no merge key, so it keeps its rows.
 
 ### Scans in parts
@@ -2056,21 +2062,22 @@ function diffSnapshot<Data extends Record<string, unknown>>(
 function resumeGroupedSnapshot(
   configuration: CopyConfiguration,
   states: PartitionStates,
-): Promise<GroupedSnapshot>; // GroupedSnapshot of @zukhruf/snapshot-differential
+): Promise<GroupedSnapshotIndex>; // of @zukhruf/snapshot-differential; filled from the map states; empty in a full refresh
 function diffGroupedSnapshot<Data extends Record<string, unknown>>(
   configuration: CopyConfiguration,
   groups:
     | AsyncIterable<SnapshotGroup<Data> | KeptGroup | FailedGroup>
     | Iterable<SnapshotGroup<Data> | KeptGroup | FailedGroup>,
-  snapshot: GroupedSnapshot,
+  snapshot: GroupedSnapshotIndex,
   states: PartitionStates,
   options: SnapshotDiffOptions,
-): AsyncGenerator<RecordMessage | DeleteMessage | GroupedSnapshotState>;
-// GroupedSnapshotState: a StateMessage with state null and snapshot, the new
-// GroupedSnapshot; the changes of each STATE are in the map states.
+): AsyncGenerator<RecordMessage | DeleteMessage | StateMessage>;
+// Each StateMessage carries state.from, the last carries state.to, and with no
+// state each carries null; its changes are in the map states.
 type SnapshotDiffOptions = {
   readonly policy?: DeletionPolicy; // of @zukhruf/snapshot-differential
-  readonly continues?: boolean;
+  readonly continues?: boolean; // one part of a scan, one STATE; left out: a whole scan, a STATE every 10,000 changes
+  readonly state?: { readonly from: unknown; readonly to: unknown }; // the source's state: the committed one, and the one after the scan
   readonly signal: AbortSignal | undefined;
 };
 // KeptGroup: { key, kept: true }, and FailedGroup: { key, failed: true },
@@ -2558,6 +2565,7 @@ One use case each, with a full program that you can run:
 - [ADR 0042](./docs/adr/0042-a-system-failure-of-the-sync-history-fails-the-pass-that-met-it-not-the-watch.md): a system failure of the sync history fails the pass that met it, not the watch.
 - [ADR 0043](./docs/adr/0043-a-transient-failure-is-retried-by-run-and-by-a-watch-and-a-system-failure-fails-at-once.md): a transient failure is retried by run() and by a watch, and a system failure fails at once.
 - [ADR 0044](./docs/adr/0044-a-pipeline-admits-each-pass-through-a-semaphore-that-its-host-gives.md): a pipeline admits each pass through a semaphore that its host gives.
+- [ADR 0045](./docs/adr/0045-a-snapshot-pass-keeps-its-snapshot-in-a-sqlite-index-and-a-whole-scan-commits-a-state-every-10000-changes.md): a snapshot pass keeps its snapshot in a SQLite index, and a whole scan commits a STATE every 10,000 changes.
 
 ## Development
 

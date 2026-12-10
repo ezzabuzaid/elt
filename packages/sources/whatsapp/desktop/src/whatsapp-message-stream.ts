@@ -32,13 +32,12 @@ export abstract class WhatsAppMessageStream<
     signal: AbortSignal | undefined,
     states: PartitionStates,
   ): ReturnType<typeof diffSnapshot<SchemaRecord<P>>> {
-    const snapshot = await resumeGroupedSnapshot(configuration, states);
+    await using snapshot = await resumeGroupedSnapshot(configuration, states);
     yield* diffGroupedSnapshot(
       configuration,
-      this.#groups(
-        scan,
-        snapshot.groups.size === 0 || configuration.syncMode !== 'incremental',
-      ),
+      // A snapshot with no group, also the empty one of a full refresh,
+      // needs every payload. Before its diff, every group is unread.
+      this.#groups(scan, !Iterator.from(snapshot.unread()).some(() => true)),
       snapshot,
       states,
       {

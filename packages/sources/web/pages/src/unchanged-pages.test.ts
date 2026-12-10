@@ -8,8 +8,8 @@ import { TemporaryFiles } from '@zukhruf/fs';
 import { TcpEndpoint } from '@zukhruf/net';
 import { HttpServer } from '@zukhruf/net/http';
 import {
-  type GroupedSnapshot,
-  SnapshotDifferential,
+  type GroupedSnapshotIndex,
+  MemoryGroupedSnapshotIndex,
 } from '@zukhruf/snapshot-differential';
 import { Sqlite } from '@zukhruf/testing/sqlite';
 import got, { type Got } from 'got';
@@ -18,7 +18,6 @@ import {
   Connection,
   Copy,
   CopyConfiguration,
-  type GroupedSnapshotState,
   Pipeline,
   diffGroupedSnapshot,
   resumeGroupedSnapshot,
@@ -97,7 +96,7 @@ test('committed groups skip extraction after 304 and identical 200, but fresh an
       { version: 1, encode: () => null, decode: () => null },
     );
   async function scan(
-    snapshot: GroupedSnapshot,
+    snapshot: GroupedSnapshotIndex,
     configuration = incremental,
     client = http,
   ) {
@@ -106,7 +105,7 @@ test('committed groups skip extraction after 304 and identical 200, but fresh an
       upstream.origin,
       signal,
     );
-    let next: GroupedSnapshotState | null = null;
+    let committed = false;
     let records = 0;
     for await (const message of diffGroupedSnapshot(
       configuration,
@@ -132,33 +131,35 @@ test('committed groups skip extraction after 304 and identical 200, but fresh an
       { signal, policy: new ListedPages() },
     )) {
       if ('type' in message && message.type === 'STATE') {
-        next = message;
+        committed = true;
         await states.commit(null);
       }
       if ('data' in message) records++;
     }
-    return { state: next, snapshot: next?.snapshot ?? snapshot, records };
+    return { committed, records };
   }
-  const first = await scan(SnapshotDifferential.noGroups);
+  await using empty = new MemoryGroupedSnapshotIndex();
+  const first = await scan(empty);
   assert.equal(first.records, 1);
   assert.equal(extractions, 1);
-  assert.ok(first.state !== null);
+  assert.ok(first.committed);
   // The map states that the first STATE committed, read back from the store.
-  const unchanged = await scan(
-    await resumeGroupedSnapshot(incremental, await claim()),
-  );
+  await using resumed = await resumeGroupedSnapshot(incremental, await claim());
+  const unchanged = await scan(resumed);
   assert.equal(unchanged.records, 0);
   assert.equal(extractions, 1);
   assert.equal(revalidated, 1);
-  assert.equal((await scan(unchanged.snapshot, incremental, got)).records, 0);
+  // Each diff leaves the snapshot of its scan in the index it was given.
+  assert.equal((await scan(resumed, incremental, got)).records, 0);
   assert.equal(extractions, 1);
   revision++;
-  const edited = await scan(unchanged.snapshot);
+  const edited = await scan(resumed);
   assert.equal(edited.records, 1);
   assert.equal(extractions, 2);
-  assert.equal((await scan(SnapshotDifferential.noGroups)).records, 1);
+  await using another = new MemoryGroupedSnapshotIndex();
+  assert.equal((await scan(another)).records, 1);
   assert.equal(extractions, 3);
-  assert.equal((await scan(edited.snapshot, full)).records, 1);
+  assert.equal((await scan(resumed, full)).records, 1);
   assert.equal(extractions, 4);
 });
 

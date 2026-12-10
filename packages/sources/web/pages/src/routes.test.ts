@@ -703,6 +703,96 @@ test('a run that stops after the web stream commits its crawl and before the rou
   );
 });
 
+test('a routes stream that stops after the first STATE of a scan of more routes than one STATE commits gives the rest of them in the next run', async () => {
+  await using cache = await new TemporaryFiles().directory('web-cache-');
+  // The home page links the program page more times than one STATE of a
+  // scan commits (10,000).
+  const links = 12_000;
+  await using site = await new HttpServer(
+    website(() => ({
+      '/': `<nav>${Array.from({ length: links }, (_, link) => `<a href="/startups">Link ${link}</a>`).join('')}</nav>`,
+      '/startups': '<p>Credits.</p>',
+      '/robots.txt': { type: 'text/plain', body: '' },
+    })),
+  ).serve(new TcpEndpoint());
+  await using list = await new HttpServer(
+    website(() => ({
+      '/programs': `<main><a href="${site.origin}/">Vercel</a></main>`,
+    })),
+  ).serve(new TcpEndpoint());
+  // The home page is due again only the next day, so the next run reads
+  // only the list, and the routes of the home page come from the state of
+  // the web stream.
+  const source = new WebSource({
+    cachePath: join(cache.path, 'web-http.sqlite'),
+    userAgent: 'elt-test/1.0',
+    streams: [
+      {
+        stream: programs(site.origin, new FixedRevisit({ every: day })),
+        inputs: [`${list.origin}/programs`],
+      },
+    ],
+  });
+  const catalog = (await source.discover()).streams.map(
+    (stream) =>
+      new CopyConfiguration(stream, {
+        syncMode: 'incremental',
+        destinationSyncMode: 'append_dedup',
+      }),
+  );
+  const checkpoints = new Checkpoints();
+  // A read in which the routes stream stops at its first STATE that commits
+  // routes of the home page when stops is set, as a copy whose target fails
+  // then, while the web stream reads on. It gives the place of each route of
+  // the home page that a STATE of the routes stream committed.
+  const read = async (stops: boolean) => {
+    const committed: number[] = [];
+    let pending: number[] = [];
+    let stopped = false;
+    for await (const message of source.read(
+      catalog,
+      await checkpoints.resumed(source, catalog),
+      { clock: new InstantClock(Date) },
+    )) {
+      if (message instanceof StreamStatus)
+        assert.notEqual(message.status, 'FAILED', String(message.error));
+      else if (message.stream !== 'programs_routes') {
+        if ('type' in message && message.type === 'STATE')
+          await checkpoints.save(message);
+      } else if (stopped) continue;
+      else if ('type' in message) {
+        if (message.type !== 'STATE') continue;
+        await checkpoints.save(message);
+        committed.push(...pending);
+        pending = [];
+        stopped = stops && committed.length > 0;
+      } else {
+        const { listingUrl, how, position } = z
+          .object({
+            listingUrl: z.string(),
+            how: z.string(),
+            position: z.number(),
+          })
+          .parse(message.data);
+        if (listingUrl === `${site.origin}/` && how === 'link')
+          pending.push(position);
+      }
+    }
+    return committed;
+  };
+
+  const stopped = await read(true);
+  const next = await read(false);
+
+  assert.deepEqual(
+    {
+      stopped: stopped.length < links,
+      committed: new Set([...stopped, ...next]).size,
+    },
+    { stopped: true, committed: links },
+  );
+});
+
 test('the state of the web stream drops the routes that the routes stream committed, also when each run is a new process', async () => {
   await using cache = await new TemporaryFiles().directory('web-cache-');
   await using site = await new HttpServer(

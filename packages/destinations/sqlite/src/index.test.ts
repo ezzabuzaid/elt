@@ -1985,6 +1985,7 @@ test('a grouped snapshot stream that emits no deletions keeps the rows of a grou
       _signal: AbortSignal | undefined,
       states: PartitionStates,
     ) {
+      await using snapshot = await resumeGroupedSnapshot(configuration, states);
       yield* diffGroupedSnapshot(
         configuration,
         groups.map(({ key, rows }) => ({
@@ -1992,7 +1993,7 @@ test('a grouped snapshot stream that emits no deletions keeps the rows of a grou
           fingerprint: null,
           records: () => rows,
         })),
-        await resumeGroupedSnapshot(configuration, states),
+        snapshot,
         states,
         { signal: undefined },
       );
@@ -2093,6 +2094,7 @@ test('grouped snapshot diffs keep unchanged groups without reading them, and sti
       _signal: AbortSignal | undefined,
       states: PartitionStates,
     ) {
+      await using snapshot = await resumeGroupedSnapshot(configuration, states);
       yield* diffGroupedSnapshot(
         configuration,
         groups.map(({ key, fingerprint, rows }) => ({
@@ -2103,7 +2105,7 @@ test('grouped snapshot diffs keep unchanged groups without reading them, and sti
             return rows;
           },
         })),
-        await resumeGroupedSnapshot(configuration, states),
+        snapshot,
         states,
         { policy: new ClosedWorld(), signal: undefined },
       );
@@ -2414,16 +2416,11 @@ test('a grouped pass whose groups are all unchanged, stopped by the host partway
           };
         }
       }
-      yield* diffGroupedSnapshot(
-        configuration,
-        files(),
-        await resumeGroupedSnapshot(configuration, states),
-        states,
-        {
-          policy: new ClosedWorld(),
-          signal,
-        },
-      );
+      await using snapshot = await resumeGroupedSnapshot(configuration, states);
+      yield* diffGroupedSnapshot(configuration, files(), snapshot, states, {
+        policy: new ClosedWorld(),
+        signal,
+      });
     }
   }
 
@@ -2535,7 +2532,11 @@ test('an expiring stream keeps the rows its upstream expired and deletes only wh
           states,
           { policy: new Retention(scan.horizon), signal: undefined },
         );
-      else
+      else {
+        await using snapshot = await resumeGroupedSnapshot(
+          configuration,
+          states,
+        );
         yield* diffGroupedSnapshot(
           configuration,
           scan.groups.map(({ key, fingerprint, rows }) => ({
@@ -2543,10 +2544,11 @@ test('an expiring stream keeps the rows its upstream expired and deletes only wh
             fingerprint,
             records: () => rows,
           })),
-          await resumeGroupedSnapshot(configuration, states),
+          snapshot,
           states,
           { policy: new Retention(scan.horizon), signal: undefined },
         );
+      }
     }
   }
 
@@ -2781,7 +2783,11 @@ test('a read that covers part of a stream deletes the vanished rows it covers, k
           policy: coverage,
           signal: undefined,
         });
-      else
+      else {
+        await using snapshot = await resumeGroupedSnapshot(
+          configuration,
+          states,
+        );
         yield* diffGroupedSnapshot(
           configuration,
           [...new Set(scan.rows.map(({ channel }) => channel))].map(
@@ -2791,10 +2797,11 @@ test('a read that covers part of a stream deletes the vanished rows it covers, k
               records: () => scan.rows.filter((row) => row.channel === channel),
             }),
           ),
-          await resumeGroupedSnapshot(configuration, states),
+          snapshot,
           states,
           { policy: coverage, signal: undefined },
         );
+      }
     }
   }
 

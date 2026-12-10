@@ -59,10 +59,11 @@ export abstract class MailMessageStream extends AppleMailStream {
     signal: AbortSignal | undefined,
     states: PartitionStates,
   ): AsyncGenerator<SourceMessage> {
+    await using snapshot = await resumeGroupedSnapshot(configuration, states);
     yield* diffGroupedSnapshot(
       configuration,
       this.#accepted(scan, records),
-      await resumeGroupedSnapshot(configuration, states),
+      snapshot,
       states,
       { policy: new ClosedWorld(), signal },
     );

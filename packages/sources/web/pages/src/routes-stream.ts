@@ -84,21 +84,25 @@ export const routesState = z.object({
   undelivered: z.number().int().nonnegative(),
 });
 
+type RoutesState = z.infer<typeof routesState>;
+
 /**
  * The rows of the listings that the crawl of one input read, as one scan.
  * The last read of a listing that a reader read replaces that reader's rows;
  * a reader that skipped it keeps its rows, and the rows of every other
- * listing stay.
+ * listing stay. committed is the state that the last STATE of the stream
+ * committed, null before its first; the scan gives the state after it.
  */
 export async function* routeRecords(
   configuration: CopyConfiguration,
   states: PartitionStates,
   inputUrl: string,
   groups: Outbox,
+  committed: RoutesState | null,
   signal: AbortSignal | undefined,
-): AsyncGenerator<SourceMessage> {
+): AsyncGenerator<SourceMessage, RoutesState | null> {
   const last = groups.at(-1);
-  if (last === undefined) return;
+  if (last === undefined) return committed;
   // Each listing's routes by the reader that named them. A redirect is named
   // by the crawl, as one reader after the stream's readers.
   const read = new Map<string, Map<number, readonly Route[]>>();
@@ -112,7 +116,8 @@ export async function* routeRecords(
     );
     read.set(listingUrl, named);
   }
-  for await (const message of diffSnapshot(
+  const delivered = { undelivered: last.seq + 1 };
+  yield* diffSnapshot(
     configuration,
     validateRecords(
       configuration.stream,
@@ -137,13 +142,9 @@ export async function* routeRecords(
         ({ key }) =>
           read.get(String(key.listingUrl))?.has(Number(key.reader)) === true,
       ),
+      state: { from: committed, to: delivered },
       signal,
     },
-  ))
-    yield 'type' in message && message.type === 'STATE'
-      ? {
-          ...message,
-          state: { undelivered: last.seq + 1 },
-        }
-      : message;
+  );
+  return delivered;
 }

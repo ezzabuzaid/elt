@@ -85,19 +85,17 @@ export abstract class DatedAnalyticsStream extends SearchConsoleStream {
     // Google may still restate every day from the next read's first, so the
     // snapshot keeps those days: a row a re-read no longer returns is deleted,
     // and the days before stay as loaded.
-    for await (const message of diffSnapshot(
+    yield* diffSnapshot(
       configuration,
       validateRecords(this.stream, rows, 'Search Console'),
       states,
       {
         policy: new ClosedWorld(),
         rereads: (record) => String(record.date) >= settled,
+        state: { from: state, to: { date: settled } },
         signal,
       },
-    ))
-      yield 'type' in message && message.type === 'STATE'
-        ? { ...message, state: { date: settled } }
-        : message;
+    );
   }
 
   // What a row carries for the report type it came from, beside its

@@ -17,18 +17,18 @@
     "@eltjs/source-apple-messages": "0.0.1",
     "@eltjs/source-slack-desktop": "0.0.1",
     "@eltjs/source-whatsapp-desktop": "0.0.1",
-    "@zukhruf/async": "^0.8.404",
-    "@zukhruf/checkpoint": "^0.8.404",
-    "@zukhruf/fs": "^0.8.404",
-    "@zukhruf/process": "^0.8.404",
-    "@zukhruf/schema-drift": "^0.8.404",
-    "@zukhruf/shutdown": "^0.8.404",
-    "@zukhruf/sqlite-open": "^0.8.404",
+    "@zukhruf/async": "^0.8.416",
+    "@zukhruf/checkpoint": "^0.8.416",
+    "@zukhruf/fs": "^0.8.416",
+    "@zukhruf/process": "^0.8.416",
+    "@zukhruf/schema-drift": "^0.8.416",
+    "@zukhruf/shutdown": "^0.8.416",
+    "@zukhruf/sqlite-open": "^0.8.416",
     "postgres": "^4.2.0",
     "yaml": "2.9.0",
     "zod": "4.6.5"
   },
   "devDependencies": {
-    "@zukhruf/testing": "^0.8.404"
+    "@zukhruf/testing": "^0.8.416"
   }
 }

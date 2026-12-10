@@ -116,18 +116,11 @@ export abstract class BiomeActivityStream<P extends Properties, E> {
         records: () => this.#read(segment),
       })),
     );
-    yield* diffGroupedSnapshot(
-      configuration,
-      groups,
-      await resumeGroupedSnapshot(configuration, states),
-      states,
-      {
-        policy: new Retention(
-          retainedSince(scan.startedAt, this.retentionDays),
-        ),
-        signal,
-      },
-    );
+    await using snapshot = await resumeGroupedSnapshot(configuration, states);
+    yield* diffGroupedSnapshot(configuration, groups, snapshot, states, {
+      policy: new Retention(retainedSince(scan.startedAt, this.retentionDays)),
+      signal,
+    });
   }
 
   async *#read(segment: BiomeSegment<E>): AsyncGenerator<SchemaRecord<P>> {
