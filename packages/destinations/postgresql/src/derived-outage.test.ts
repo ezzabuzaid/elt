@@ -38,10 +38,6 @@ const databases = warehouseDatabases(
 // first wait of a retry (5 to 10 s), as the outage of 2026-12-08 was.
 const outageMs = 15_000;
 
-// The shortest wait before a pipeline tries a failed dataset again: half of
-// the first delay of 10 s, by the equal jitter of its retries.
-const shortestRetryMs = 5_000;
-
 // Rows that each name a file.
 function filesSource() {
   return new IterableSource({
@@ -235,7 +231,9 @@ test(
 );
 
 // A pipeline that copies the files into the database of url, with one
-// derived dataset of into.
+// derived dataset of into. The pipeline waits on its clock before it tries a
+// failed dataset again, so a run that set no timer on it tried the dataset
+// once, however long the machine took.
 async function failingRun(
   url: string,
   derived: (
@@ -246,8 +244,17 @@ async function failingRun(
   const source = filesSource();
   const destination = new PostgresDestination({ url });
   const target = destination.table('files');
+  let timers = 0;
   const pipeline = new Pipeline({
-    clock: globalThis,
+    clock: {
+      setTimeout(callback: () => void, ms: number) {
+        timers++;
+        return globalThis.setTimeout(callback, ms);
+      },
+      clearTimeout: globalThis.clearTimeout,
+      performance,
+      Date,
+    },
     history: new PostgresSyncHistory({ url }),
     connections: [
       new Connection({
@@ -260,7 +267,6 @@ async function failingRun(
     derived: [derived(destination, target)],
     admission: new SemaphoreSlim(1),
   });
-  const start = performance.now();
   const error = await pipeline.run().then(
     () => assert.fail('the dataset reported no failure'),
     (error: unknown) => error,
@@ -269,7 +275,7 @@ async function failingRun(
   return {
     cause: error.cause,
     failureType: destination.failureType(error.cause),
-    tried: performance.now() - start < shortestRetryMs ? 'once' : 'again',
+    tried: timers === 0 ? 'once' : 'again',
   };
 }
 
