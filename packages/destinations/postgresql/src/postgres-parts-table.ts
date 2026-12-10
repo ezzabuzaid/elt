@@ -1,5 +1,3 @@
-import { hash } from 'node:crypto';
-
 import {
   type RuleColumns,
   type RuleValues,
@@ -88,7 +86,7 @@ export class PostgresPartsTable {
       ),
       `PRIMARY KEY (${this.#key}, "seq")`,
     ].join(', ')})`;
-    this.history = new TargetHistory(hash('sha256', this.table).slice(0, 40));
+    this.history = new TargetHistory(this.table);
     this.view = new TargetReaderView(
       view,
       this.table,

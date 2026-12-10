@@ -103,7 +103,7 @@ export abstract class PostgresWriter extends Writer {
     this.url = url;
     this.table = table;
     this.#retention = retention;
-    this.#history = new TargetHistory(this.#hash);
+    this.#history = new TargetHistory(this.qualifiedName);
     const description = describeTarget(configuration, table.columns);
     const { missing } = description;
     if (missing.length > 0)

@@ -504,3 +504,113 @@ test('a refresh whose group commit writes 40 computed rows runs as many statemen
 
   assert.deepEqual({ forty }, { forty: one });
 });
+
+// A rule over the ref of each row, which reads no other column.
+class RefLengths extends Rule<string, typeof lengths> {
+  override readonly key = { name: 'ref', description: 'The ref.' };
+  override readonly output = lengths;
+  override readonly batch = 100;
+  override readonly concurrency = 1;
+  override readonly reads = ['ref'];
+
+  override read(row: LoadedRow) {
+    return typeof row.ref === 'string'
+      ? { key: row.ref, input: row.ref }
+      : null;
+  }
+
+  override async identity() {
+    return 'ref-lengths-1';
+  }
+
+  override fingerprint() {
+    return this.identity();
+  }
+
+  override async compute(
+    inputs: readonly string[],
+  ): Promise<readonly RuleResult<RuleValues<typeof lengths>>[]> {
+    return inputs.map((input) => ({
+      value: { text: input, size: input.length },
+    }));
+  }
+}
+
+test('a refresh selects only the columns that the rule reads from each input, and none from an input that has none of them', async () => {
+  await using database = await databases.database();
+  await using wire = await Wire.before(database.connectionString);
+  const source = new IterableSource({
+    identity: 'items',
+    streams: {
+      items: {
+        description: 'The items of the test.',
+        jsonSchema: {
+          type: 'object',
+          description: 'An item.',
+          properties: {
+            id: { type: 'string', description: 'Item id.' },
+            ref: { type: 'string', description: 'The ref.' },
+            extra: { type: 'string', description: 'A column no rule reads.' },
+          },
+          required: ['id', 'ref', 'extra'],
+        },
+        primaryKey: ['id'],
+        snapshot: () => [{ id: '1', ref: 'a', extra: 'x' }],
+      },
+      notes: {
+        description: 'The notes of the test.',
+        jsonSchema: {
+          type: 'object',
+          description: 'A note.',
+          properties: { id: { type: 'string', description: 'Note id.' } },
+          required: ['id'],
+        },
+        primaryKey: ['id'],
+        snapshot: () => [{ id: 'n1' }],
+      },
+    },
+  });
+  const destination = new PostgresDestination({ url: wire.url });
+  const items = destination.table('items');
+  const notes = destination.table('notes');
+
+  await new Pipeline({
+    clock: globalThis,
+    history: new PostgresSyncHistory({ url: database.connectionString }),
+    connections: [
+      new Connection({
+        name: 'items',
+        source,
+        destination,
+        steps: [
+          new Copy(source.streams.items, items),
+          new Copy(source.streams.notes, notes),
+        ],
+      }),
+    ],
+    derived: [
+      new ComputedDataset({
+        into: destination,
+        name: 'ref_lengths',
+        description: 'The length of each ref.',
+        from: [items, notes],
+        compute: new RefLengths(),
+      }),
+    ],
+    admission: new SemaphoreSlim(1),
+  }).run();
+
+  assert.deepEqual(
+    [
+      ...new Set(
+        wire
+          .runs()
+          .flat()
+          .filter((text) =>
+            /^SELECT .*FROM "marts"\."(items|notes)"$/.test(text),
+          ),
+      ),
+    ],
+    ['SELECT "ref" FROM "marts"."items"', 'SELECT  FROM "marts"."notes"'],
+  );
+});

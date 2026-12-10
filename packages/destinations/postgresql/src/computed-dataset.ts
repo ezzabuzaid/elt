@@ -1,6 +1,9 @@
 import { hash } from 'node:crypto';
+import { isDeepStrictEqual } from 'node:util';
 
 import { Lock } from '@zukhruf/async';
+import { CheckpointFencedError, ConsumerGroup } from '@zukhruf/checkpoint';
+import { PostgresCheckpointStore } from '@zukhruf/checkpoint/postgres';
 import postgres from 'postgres';
 
 import {
@@ -23,7 +26,12 @@ import {
   reusedRow,
 } from '@eltjs/elt';
 
+import {
+  type ComputedPosition,
+  computedPosition,
+} from './computed-position.ts';
 import { identifier, quote } from './identifier.ts';
+import { checkpointSession } from './postgres-checkpoint-session.ts';
 import { TargetComments } from './postgres-comments.ts';
 import { rebindDependents } from './postgres-dependents.ts';
 import { PostgresDerivedStatus } from './postgres-derived-status.ts';
@@ -33,6 +41,7 @@ import { TargetHistory, rowHash } from './postgres-history.ts';
 import { identifiers, rawTable } from './postgres-identifiers.ts';
 import { type PostgresIndex, TableIndexes } from './postgres-indexes.ts';
 import { PostgresLoad, type Transaction } from './postgres-load.ts';
+import { epochs, settledIn } from './postgres-numbering.ts';
 import { PostgresPartsTable } from './postgres-parts-table.ts';
 import { TargetReaderView } from './postgres-reader-view.ts';
 import {
@@ -58,6 +67,25 @@ type Reused<Row> = (
 type DeclaredTable = Pick<
   PostgresPartsTable,
   'table' | 'declared' | 'statement' | 'history' | 'view'
+>;
+
+// A relation of from as a refresh reads it: a view before the dataset, which
+// keeps no log of its changes, or a table a copy loads, read through its
+// reader view, whose raw table and history are its log.
+type InputRelation = ViewInput | TableInput;
+type ViewInput = { readonly kind: 'view'; readonly reader: string };
+type TableInput = {
+  readonly kind: 'table';
+  readonly reader: string;
+  readonly raw: string;
+  readonly history: string;
+};
+
+// Each relation a refresh looks up, by name: its oid, or null when it does
+// not exist, and its columns.
+type Relations = ReadonlyMap<
+  string,
+  { readonly oid: string | null; readonly columns: readonly string[] }
 >;
 
 // Data computed on write from what the pipeline's copies load into one
@@ -90,6 +118,13 @@ type DeclaredTable = Pick<
 // SQLSTATE 42501; both are of failure type config.
 // indexes declares the indexes of raw_<name>, which each refresh brings in
 // place, in the transaction that makes the tables (elt-sqlserver ADR 0013).
+// A refresh selects only the columns the rule reads. When from holds only
+// tables, a refresh that ends current keeps its position in a consumer group
+// of the dataset's own (ADR 0018), and the next refresh ends current at once
+// while no input committed a row or replaced one since, the rule's
+// fingerprint, the epoch and every relation are the same, the position is
+// not before min_valid, and it is no refresh after the passes with failed
+// rows to try again.
 export class ComputedDataset<Input> extends DerivedDataset<PostgresTable> {
   readonly name: string;
   // The database the dataset lives in.
@@ -110,6 +145,10 @@ export class ComputedDataset<Input> extends DerivedDataset<PostgresTable> {
   // Whether a table of the dataset has a vector column, so a missing type
   // is the type vector of pgvector.
   readonly #vectors: boolean;
+  // The SHA-256 of what the dataset declares of its tables, their views and
+  // indexes: the stream of its position, so a changed declaration starts
+  // with none.
+  readonly #declaration: string;
 
   constructor({
     into,
@@ -183,7 +222,7 @@ export class ComputedDataset<Input> extends DerivedDataset<PostgresTable> {
         ? { ...compute.output, ...compute.place }
         : compute.output,
     ).some(({ type }) => type === 'vector');
-    const history = new TargetHistory(hash('sha256', table).slice(0, 40));
+    const history = new TargetHistory(table);
     this.#output = Object.freeze({
       table,
       declared,
@@ -209,6 +248,19 @@ export class ComputedDataset<Input> extends DerivedDataset<PostgresTable> {
         }),
       ),
     });
+    this.#declaration = hash(
+      'sha256',
+      JSON.stringify({
+        tables: this.#tables.map(({ statement }) => statement),
+        description,
+        key: compute.key,
+        columns:
+          compute instanceof TableRule
+            ? { ...compute.output, ...compute.place }
+            : compute.output,
+        indexes,
+      }),
+    );
     Object.freeze(this);
   }
 
@@ -282,14 +334,139 @@ export class ComputedDataset<Input> extends DerivedDataset<PostgresTable> {
       'computed',
       clock,
     );
+    const inputs = this.#inputRelations(connections);
+    const tables = inputs.filter(
+      (input): input is TableInput => input.kind === 'table',
+    );
+    // A view keeps no log of its changes, so it is read at every refresh.
+    if (tables.length < inputs.length) {
+      const found = await relations(
+        load.sql,
+        inputs.map(({ reader }) => reader),
+      );
+      await this.#compare(load, status, { inputs, found, trigger, signal });
+      return;
+    }
+    const outputs = this.#outputRelations;
+    const logged = tables.flatMap(({ raw, history }) => [raw, history]);
+    const [store, fingerprint] = await Promise.all([
+      PostgresCheckpointStore.open({
+        session: checkpointSession(load.sql, (work) => load.transaction(work)),
+        schema: warehouse,
+      }),
+      this.#compute.rule.fingerprint(),
+    ]);
+    const [claimed, found, [epoch]] = await Promise.all([
+      new ConsumerGroup(this.name, store).claim(
+        { stream: this.#declaration, partition: '0' },
+        computedPosition,
+      ),
+      relations(load.sql, [
+        ...tables.map(({ reader }) => reader),
+        ...logged,
+        ...outputs,
+      ]),
+      load.sql.unsafe<{ epoch: string; min_valid: number }[]>(
+        `SELECT "epoch", "min_valid" FROM ${epochs}`,
+      ),
+    ]);
+    if (epoch === undefined) throw new Error('The database has no epoch');
+    const read = oids(logged, found);
+    const position = claimed.checkpoint?.position;
+    if (
+      position !== undefined &&
+      position.epoch === epoch.epoch &&
+      position.mark >= epoch.min_valid &&
+      position.fingerprint === fingerprint &&
+      read !== null &&
+      isDeepStrictEqual(position.inputs, read) &&
+      isDeepStrictEqual(position.outputs, oids(outputs, found)) &&
+      (await this.#unchanged(load.sql, tables, position, trigger))
+    ) {
+      await status.current();
+      return;
+    }
+    const mark = await load.transaction((sql) => settledIn(sql));
+    const compared = await this.#compare(load, status, {
+      inputs,
+      found,
+      trigger,
+      signal,
+    });
+    if (!compared || read === null || signal?.aborted === true) return;
+    const written = oids(outputs, await relations(load.sql, outputs));
+    if (written === null) return;
+    try {
+      await claimed.commit({
+        epoch: epoch.epoch,
+        mark,
+        fingerprint,
+        inputs: read,
+        outputs: written,
+      });
+    } catch (error) {
+      // A later refresh claimed the position, and keeps its own.
+      if (!(error instanceof CheckpointFencedError)) throw error;
+    }
+  }
+
+  // Whether no input table committed a row or replaced one since the
+  // position, and a refresh after the passes finds no failed row to try
+  // again. Each statement goes out without a wait for the one before.
+  async #unchanged(
+    sql: Transaction,
+    tables: readonly TableInput[],
+    { mark }: ComputedPosition,
+    trigger: RefreshTrigger,
+  ): Promise<boolean> {
+    const since = String(Math.trunc(mark));
+    const answers = await Promise.all([
+      ...tables.map(({ raw, history }) =>
+        sql.unsafe<{ changed: boolean }[]>(
+          `SELECT EXISTS (SELECT 1 FROM ${raw} WHERE "committed_in" > ${since}) OR EXISTS (SELECT 1 FROM ${history} WHERE "replaced_in" > ${since}) AS "changed"`,
+        ),
+      ),
+      ...(trigger.kind === 'pass'
+        ? [
+            sql.unsafe<{ changed: boolean }[]>(
+              `SELECT EXISTS (SELECT 1 FROM ${this.#output.table} WHERE "status" = 'failed') AS "changed"`,
+            ),
+          ]
+        : []),
+    ]);
+    return answers.every(([answer]) => answer?.changed === false);
+  }
+
+  // Compares the outputs with every input, as the kind of the rule gives the
+  // rows that a refresh reuses: the values of a Rule's row, or the parts of a
+  // TableRule's. Gives whether it read the inputs, which it does not while a
+  // table it reads is gone.
+  async #compare(
+    load: PostgresLoad,
+    status: PostgresDerivedStatus,
+    {
+      inputs,
+      found,
+      trigger,
+      signal,
+    }: {
+      readonly inputs: readonly InputRelation[];
+      readonly found: Relations;
+      readonly trigger: RefreshTrigger;
+      readonly signal: AbortSignal | undefined;
+    },
+  ): Promise<boolean> {
+    let read = false;
     const refresh = {
-      inputs: () => this.#inputs(load.sql, connections),
+      inputs: async () => {
+        const rows = await this.#inputs(load.sql, inputs, found);
+        read = rows !== null;
+        return rows;
+      },
       status,
       trigger,
       signal,
     };
-    // The kind of the rule gives the rows that a refresh reuses: the values
-    // of a Rule's row, or the parts of a TableRule's.
     const compute = this.#compute;
     if ('parts' in compute) {
       const { rule, parts } = compute;
@@ -310,6 +487,17 @@ export class ComputedDataset<Input> extends DerivedDataset<PostgresTable> {
             this.#reusedValues(sql, stored, ids),
           ),
       });
+    return read;
+  }
+
+  // The relations that the declaration makes: each table, its history and
+  // its view.
+  get #outputRelations(): string[] {
+    return this.#tables.flatMap(({ table, history, view }) => [
+      table,
+      history.qualifiedName,
+      view.qualifiedName,
+    ]);
   }
 
   // Brings the tables to their declaration, reads the rows of the keys that
@@ -626,42 +814,62 @@ export class ComputedDataset<Input> extends DerivedDataset<PostgresTable> {
   }
 
   // Each input by key, from the rows of each relation of from that exists
-  // yet: what the copies loaded, through its reader view, or what a view
-  // before this dataset gives. A key read twice keeps its first
-  // input.
+  // yet, as found describes them: what the copies loaded, through its reader
+  // view, or what a view before this dataset gives. A key read twice keeps
+  // its first input. Each relation gives only the columns the rule reads
+  // that it has, so a row reads as the whole row would.
   // null while a relation reads a table that is gone, such as one a person
   // dropped by hand: its copy loads it again, and the dataset waits with what
   // it made, as a view waits. Read as no rows, it would delete every output,
   // and the reload would pay the rule for each again.
   async #inputs(
     sql: Transaction,
-    connections: readonly Connection<PostgresTable>[],
+    relations: readonly InputRelation[],
+    found: Relations,
   ): Promise<Map<string, Input> | null> {
     const inputs = new Map<string, Input>();
-    for (const target of this.#from) {
-      const relation =
-        target instanceof View
-          ? inMarts(target.name)
-          : this.#loaded(connections, target);
-      if (relation === undefined) continue;
-      const [exists] = await sql.unsafe(
-        'SELECT to_regclass($1) IS NOT NULL AS "exists"',
-        [relation],
-      );
-      if (exists?.exists !== true) {
-        if (target instanceof View) continue;
+    const rule = this.#compute.rule;
+    for (const relation of relations) {
+      const reader = found.get(relation.reader);
+      if (reader === undefined || reader.oid === null) {
+        if (relation.kind === 'view') continue;
         return null;
       }
+      const selected = rule.reads
+        .filter((column) => reader.columns.includes(column))
+        .map(quote);
       for await (const rows of sql
-        .unsafe(`SELECT * FROM ${relation}`)
+        .unsafe(`SELECT ${selected.join(', ')} FROM ${relation.reader}`)
         .cursor(1000))
         for (const row of rows) {
-          const read = this.#compute.rule.read(row);
+          const read = rule.read(row);
           if (read !== null && !inputs.has(read.key))
             inputs.set(read.key, read.input);
         }
     }
     return inputs;
+  }
+
+  // The relations of from that a refresh reads: each view, and each table
+  // that a copy of the pipeline loads into a Postgres database.
+  #inputRelations(
+    connections: readonly Connection<PostgresTable>[],
+  ): InputRelation[] {
+    return this.#from.flatMap((target): InputRelation[] => {
+      if (target instanceof View)
+        return [{ kind: 'view', reader: inMarts(target.name) }];
+      const reader = this.#loaded(connections, target);
+      if (reader === undefined) return [];
+      const raw = inWarehouse(target.raw);
+      return [
+        {
+          kind: 'table',
+          reader,
+          raw,
+          history: new TargetHistory(raw).qualifiedName,
+        },
+      ];
+    });
   }
 
   // The reader view of a target a copy of the pipeline loads; undefined
@@ -687,6 +895,36 @@ export class ComputedDataset<Input> extends DerivedDataset<PostgresTable> {
       ? connection.destination
       : undefined;
   }
+}
+
+// The oid and the columns of each of names, in one statement.
+async function relations(
+  sql: Transaction,
+  names: readonly string[],
+): Promise<Relations> {
+  const rows = await sql.unsafe<
+    { name: string; oid: string | null; columns: string[] }[]
+  >(
+    `SELECT "r"."name", "c"."oid"::text AS "oid", ARRAY(SELECT "a"."attname"::text FROM pg_attribute AS "a" WHERE "a"."attrelid" = "c"."oid" AND "a"."attnum" > 0 AND NOT "a"."attisdropped" ORDER BY "a"."attnum") AS "columns" FROM jsonb_array_elements_text($1::text::jsonb) AS "r"("name") LEFT JOIN pg_class AS "c" ON "c"."oid" = to_regclass("r"."name")`,
+    [sql.typed(JSON.stringify(names), 25)],
+  );
+  return new Map(
+    rows.map(({ name, oid, columns }) => [name, { oid, columns }]),
+  );
+}
+
+// The oid of each of names, or null when one of them does not exist.
+function oids(
+  names: readonly string[],
+  found: Relations,
+): Record<string, string> | null {
+  const named: Record<string, string> = {};
+  for (const name of names) {
+    const oid = found.get(name)?.oid;
+    if (oid === undefined || oid === null) return null;
+    named[name] = oid;
+  }
+  return named;
 }
 
 // A value of a row as the JSON array of a write carries it to

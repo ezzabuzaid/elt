@@ -681,7 +681,7 @@ class Measure extends Rule<string, Measured> {
   override readonly output: Measured;
   override readonly batch = 10;
   override readonly concurrency = 1;
-  override readonly reads = ['ref'] as const;
+  override readonly reads: readonly string[] = ['ref'];
   readonly answers = new Map<string, RuleValues<Measured>>();
 
   constructor(dimensions: number) {
@@ -1265,6 +1265,7 @@ test('a rule output column that differs from the column of the history only in c
 // name one file share its size and vector; it records the refs of each call.
 class MeasureById extends Measure {
   override readonly key = { name: 'id', description: 'The row.' };
+  override readonly reads = ['id', 'ref'];
   readonly calls: string[][] = [];
 
   override read(row: LoadedRow) {

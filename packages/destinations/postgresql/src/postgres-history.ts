@@ -1,4 +1,4 @@
-import { createHash } from 'node:crypto';
+import { createHash, hash } from 'node:crypto';
 
 import { literal, quote } from './identifier.ts';
 import type { EncodedValue } from './postgres-column.ts';
@@ -13,12 +13,14 @@ export const version = '"_elt_row_hash"';
 // number of the commit that did, as a SQL Server temporal table keeps them
 // beside its current table. Each column has the type of the target's column
 // of the same name, and changes its type when the target's does; a column
-// that the target drops stays, with its last type.
+// that the target drops stays, with its last type. Its name is the first 40
+// hex digits of the SHA-256 of the target's qualified name, so whoever names
+// a target names its history.
 export class TargetHistory {
   readonly name: string;
 
-  constructor(key: string) {
-    this.name = `_elt_history_${key}`;
+  constructor(target: string) {
+    this.name = `_elt_history_${hash('sha256', target).slice(0, 40)}`;
   }
 
   get qualifiedName(): string {

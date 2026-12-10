@@ -154,7 +154,7 @@ class Measure extends Rule<string, Measured> {
   override readonly output: Measured;
   override readonly batch = 10;
   override readonly concurrency = 1;
-  override readonly reads = ['id'] as const;
+  override readonly reads: readonly string[] = ['id'];
   readonly answers = new Map<string, RuleValues<Measured>>();
   model = 'measure-1';
 
@@ -978,6 +978,7 @@ class TitledRecords extends Records {
 // Measure whose input is the title of each record, so records with one title
 // share its size, label and vector; it records the titles of each call.
 class MeasureByTitle extends Measure {
+  override readonly reads = ['id', 'title'];
   readonly calls: string[][] = [];
 
   override read(row: LoadedRow) {
