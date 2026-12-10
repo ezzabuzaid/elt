@@ -97,7 +97,7 @@ export type HistoryDownload = {
   readonly transient: boolean;
   readonly referrer: string | null;
   readonly siteUrl: string | null;
-  readonly embedderDownloadData: string | null;
+  readonly embedderDownloadData: Uint8Array | null;
   readonly tabUrl: string | null;
   readonly tabReferrerUrl: string | null;
   readonly httpMethod: string | null;
@@ -278,7 +278,9 @@ class StoredHistory implements ChromiumHistory {
            CAST(end_time AS TEXT) AS end_time, received_bytes, total_bytes,
            state, danger_type, interrupt_reason, hash, opened,
            CAST(last_access_time AS TEXT) AS last_access_time, transient,
-           referrer, site_url, embedder_download_data, tab_url,
+           referrer, site_url,
+           CAST(embedder_download_data AS BLOB) AS embedder_download_data,
+           tab_url,
            tab_referrer_url, http_method, by_ext_id, by_ext_name,
            by_web_app_id, etag, last_modified, mime_type, original_mime_type
          FROM downloads ORDER BY id`,
@@ -304,7 +306,7 @@ class StoredHistory implements ChromiumHistory {
         transient: flag(row.transient),
         referrer: optionalText(row.referrer),
         siteUrl: optionalText(row.site_url),
-        embedderDownloadData: optionalText(row.embedder_download_data),
+        embedderDownloadData: optionalBytes(row.embedder_download_data),
         tabUrl: optionalText(row.tab_url),
         tabReferrerUrl: optionalText(row.tab_referrer_url),
         httpMethod: optionalText(row.http_method),
@@ -384,6 +386,14 @@ function text(value: unknown): string {
 // Chromium writes an empty text for none.
 function optionalText(value: unknown): string | null {
   return value === null || value === '' ? null : text(value);
+}
+
+// Bytes Chromium writes into a VARCHAR column, read as a BLOB, since the text
+// can hold NUL bytes; an empty value is none.
+function optionalBytes(value: unknown): Uint8Array | null {
+  if (!(value instanceof Uint8Array))
+    throw new TypeError(`History holds ${String(value)} for bytes`);
+  return value.length === 0 ? null : value;
 }
 
 // Chromium's ids start at 1, and it writes 0 for none.

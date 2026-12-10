@@ -82,8 +82,9 @@ const properties = {
   },
   embedderDownloadData: {
     ...nullableText,
+    contentEncoding: 'base64',
     description:
-      'What the browser that embeds Chromium keeps for the download.',
+      'What the browser that embeds Chromium keeps for the download, as the bytes of a protobuf.',
   },
   tabUrl: {
     ...nullableText,
@@ -152,6 +153,10 @@ export class DownloadsStream extends ChromiumStream<
     profileId,
     row,
   }: Profiled<HistoryDownload>): RecordDraft<typeof properties> {
-    return { profileId, ...row };
+    return {
+      profileId,
+      ...row,
+      embedderDownloadData: row.embedderDownloadData?.toBase64() ?? null,
+    };
   }
 }
