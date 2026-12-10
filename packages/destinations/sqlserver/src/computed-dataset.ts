@@ -1,8 +1,6 @@
 import { hash } from 'node:crypto';
-import { isDeepStrictEqual } from 'node:util';
 
 import { Lock } from '@zukhruf/async';
-import { CheckpointFencedError, ConsumerGroup } from '@zukhruf/checkpoint';
 import { SqlServerCheckpointStore } from '@zukhruf/checkpoint/sqlserver';
 
 import {
@@ -26,10 +24,7 @@ import {
 } from '@eltjs/elt';
 import type { SqlServerConnection } from '@eltjs/sdk-microsoft-sql-server';
 
-import {
-  type ComputedPosition,
-  computedPosition,
-} from './computed-position.ts';
+import { SqlServerChangeLog } from './sql-server-change-log.ts';
 import { checkpointSession } from './sql-server-checkpoint-session.ts';
 import { refreshDependents } from './sql-server-dependents.ts';
 import { SqlServerDerivedStatus } from './sql-server-derived-status.ts';
@@ -44,9 +39,10 @@ import { TargetHistory, rowHash } from './sql-server-history.ts';
 import { identifiers, quote, rawTable } from './sql-server-identifiers.ts';
 import { type SqlServerIndex, TableIndexes } from './sql-server-indexes.ts';
 import { SqlServerLoad } from './sql-server-load.ts';
-import { expireBefore, settledMark } from './sql-server-numbering.ts';
+import { expireBefore } from './sql-server-numbering.ts';
 import { SqlServerPartsTable } from './sql-server-parts-table.ts';
 import { TargetReaderView } from './sql-server-reader-view.ts';
+import { relations } from './sql-server-relations.ts';
 import {
   type Declared,
   batchValue,
@@ -65,7 +61,6 @@ import {
   warehouse,
 } from './sql-server-schemas.ts';
 import type { SqlServerTable } from './sql-server-table.ts';
-import { epochs } from './sql-server-warehouse.ts';
 import { View, made } from './view.ts';
 
 // The columns of each table of the dataset that the destination writes for
@@ -100,13 +95,6 @@ type TableInput = {
   readonly history: string;
 };
 
-// Each relation a refresh looks up, by name: its identity, or null when it
-// does not exist, and its columns.
-type Relations = ReadonlyMap<
-  string,
-  { readonly identity: string | null; readonly columns: readonly string[] }
->;
-
 // Data computed on write from what the pipeline's copies load into one SQL
 // Server database, as in elt-postgresql: a rule makes one output row for each
 // input, such as the vector of each passage. The pipeline refreshes it as its
@@ -128,12 +116,8 @@ type Relations = ReadonlyMap<
 // neither list takes one. Each refresh
 // makes or drops the difference in place, before it writes a row (ADR 0013).
 // A refresh selects only the columns the rule reads. When from holds only
-// tables, a refresh that ends current keeps its position in a consumer group
-// of the dataset's own (ADR 0021), and the next refresh ends current at once
-// while no input committed a row or replaced one since, the rule's
-// fingerprint, the epoch and every relation are the same, the position is
-// not before min_valid, and it is no refresh after the passes with failed
-// rows to try again.
+// tables, it gives refreshComputed of elt the change log of its inputs (ADR
+// 0021), and keeps its position in the database's checkpoint store.
 export class ComputedDataset<Input> extends DerivedDataset<SqlServerTable> {
   readonly name: string;
   // The database the dataset lives in.
@@ -342,131 +326,50 @@ export class ComputedDataset<Input> extends DerivedDataset<SqlServerTable> {
       (input): input is TableInput => input.kind === 'table',
     );
     // A view keeps no log of its changes, so it is read at every refresh.
-    if (tables.length < inputs.length) {
-      const found = await relations(
-        connection,
-        inputs.map(({ reader }) => reader),
-      );
-      await this.#compare(load, status, { inputs, found, trigger, signal });
-      return;
-    }
-    const outputs = this.#outputRelations;
-    const logged = tables.flatMap(({ raw, history }) => [raw, history]);
-    const fingerprint = await this.#compute.rule.fingerprint();
-    const store = await SqlServerCheckpointStore.open({
-      session: checkpointSession(connection, (work) => load.transaction(work)),
-      schema: warehouse,
-    });
-    const claimed = await new ConsumerGroup(this.name, store).claim(
-      { stream: this.#declaration, partition: '0' },
-      computedPosition,
-    );
-    const found = await relations(connection, [
-      ...tables.map(({ reader }) => reader),
-      ...logged,
-      ...outputs,
-    ]);
-    const [epoch] = await connection.query(
-      `SELECT [epoch], CONVERT(nvarchar(20), [min_valid]) AS [min_valid] FROM ${epochs}`,
-    );
-    if (epoch === undefined) throw new Error('The database has no epoch');
-    const read = named(logged, found);
-    const position = claimed.checkpoint?.position;
-    if (
-      position !== undefined &&
-      position.epoch === epoch.epoch &&
-      position.mark >= Number(epoch.min_valid) &&
-      position.fingerprint === fingerprint &&
-      read !== null &&
-      isDeepStrictEqual(position.inputs, read) &&
-      isDeepStrictEqual(position.outputs, named(outputs, found)) &&
-      (await this.#unchanged(connection, tables, position, trigger))
-    ) {
-      await status.current();
-      return;
-    }
-    const mark = await settledMark(connection);
-    const compared = await this.#compare(load, status, {
-      inputs,
-      found,
-      trigger,
-      signal,
-    });
-    if (!compared || read === null || mark === null || signal?.aborted === true)
-      return;
-    const written = named(outputs, await relations(connection, outputs));
-    if (written === null) return;
-    try {
-      await claimed.commit({
-        epoch: String(epoch.epoch),
-        mark,
-        fingerprint,
-        inputs: read,
-        outputs: written,
-      });
-    } catch (error) {
-      // A later refresh claimed the position, and keeps its own.
-      if (!(error instanceof CheckpointFencedError)) throw error;
-    }
+    const log =
+      tables.length < inputs.length
+        ? null
+        : new SqlServerChangeLog({
+            dataset: this.name,
+            declaration: this.#declaration,
+            store: await SqlServerCheckpointStore.open({
+              session: checkpointSession(connection, (work) =>
+                load.transaction(work),
+              ),
+              schema: warehouse,
+            }),
+            connection,
+            tables,
+            outputs: this.#outputRelations,
+            output: this.#output.table,
+          });
+    await this.#compare(load, status, { inputs, log, trigger, signal });
   }
 
-  // Whether no input table committed a row or replaced one since the
-  // position, and a refresh after the passes finds no failed row to try
-  // again, in one statement.
-  async #unchanged(
-    connection: SqlServerConnection,
-    tables: readonly TableInput[],
-    { mark }: ComputedPosition,
-    trigger: RefreshTrigger,
-  ): Promise<boolean> {
-    const changes = [
-      ...tables.map(
-        ({ raw, history }) =>
-          `EXISTS (SELECT 1 FROM ${raw} WHERE [committed_in] > CAST(@mark AS bigint)) OR EXISTS (SELECT 1 FROM ${history} WHERE [replaced_in] > CAST(@mark AS bigint))`,
-      ),
-      ...(trigger.kind === 'pass'
-        ? [
-            `EXISTS (SELECT 1 FROM ${this.#output.table} WHERE [status] = N'failed')`,
-          ]
-        : []),
-    ];
-    if (changes.length === 0) return true;
-    const [answer] = await connection.query(
-      `SELECT CASE WHEN ${changes.join(' OR ')} THEN 1 ELSE 0 END AS [changed]`,
-      { mark: String(mark) },
-    );
-    return answer?.changed === 0;
-  }
-
-  // Compares the outputs with every input, as the kind of the rule gives the
-  // rows that a refresh reuses: the values of a Rule's row, or the parts of a
-  // TableRule's. Gives whether it read the inputs, which it does not while a
-  // table it reads is gone.
+  // Refreshes the outputs, as the kind of the rule gives the rows that a
+  // refresh reuses: the values of a Rule's row, or the parts of a
+  // TableRule's.
   async #compare(
     load: SqlServerLoad,
     status: SqlServerDerivedStatus,
     {
       inputs,
-      found,
+      log,
       trigger,
       signal,
     }: {
       readonly inputs: readonly InputRelation[];
-      readonly found: Relations;
+      readonly log: SqlServerChangeLog | null;
       readonly trigger: RefreshTrigger;
       readonly signal: AbortSignal | undefined;
     },
-  ): Promise<boolean> {
-    let read = false;
+  ): Promise<void> {
     const refresh = {
-      inputs: async () => {
-        const rows = await this.#inputs(load.connection, inputs, found);
-        read = rows !== null;
-        return rows;
-      },
+      inputs: () => this.#inputs(load.connection, inputs),
       status,
       trigger,
       signal,
+      log,
     };
     const compute = this.#compute;
     if ('parts' in compute) {
@@ -500,7 +403,6 @@ export class ComputedDataset<Input> extends DerivedDataset<SqlServerTable> {
               this.#reusedValues(connection, stored, ids),
           ),
       });
-    return read;
   }
 
   // The relations that the declaration makes: each table, its history and
@@ -804,7 +706,7 @@ export class ComputedDataset<Input> extends DerivedDataset<SqlServerTable> {
   }
 
   // Each input by key, from the rows of each relation of from that exists
-  // yet, as found describes them: what a copy into the database loaded,
+  // yet: what a copy into the database loaded,
   // which validate checked, through its reader view, or what a view before
   // this dataset gives. A key read twice keeps its first input. Each
   // relation gives only the columns the rule reads that it has, so a row
@@ -815,12 +717,15 @@ export class ComputedDataset<Input> extends DerivedDataset<SqlServerTable> {
   // output, and the next refresh would pay the rule for each again.
   async #inputs(
     connection: SqlServerConnection,
-    relations: readonly InputRelation[],
-    found: Relations,
+    from: readonly InputRelation[],
   ): Promise<Map<string, Input> | null> {
     const inputs = new Map<string, Input>();
     const rule = this.#compute.rule;
-    for (const relation of relations) {
+    const found = await relations(
+      connection,
+      from.map(({ reader }) => reader),
+    );
+    for (const relation of from) {
       const reader = found.get(relation.reader);
       if (reader === undefined || reader.identity === null) {
         if (relation.kind === 'view') continue;
@@ -880,50 +785,6 @@ export class ComputedDataset<Input> extends DerivedDataset<SqlServerTable> {
 
 const shape = ({ name, type, required }: Declared) =>
   `${name} ${type} ${required}`;
-
-// The identity and the columns of each of names, in one statement. The
-// identity is the object_id and the create_date of the relation, which one
-// dropped and made again does not keep.
-async function relations(
-  connection: SqlServerConnection,
-  names: readonly string[],
-): Promise<Relations> {
-  const found = new Map<
-    string,
-    { readonly identity: string | null; readonly columns: string[] }
-  >();
-  for (const row of await connection.query(
-    `SELECT r.[value] AS [name], IIF(o.[object_id] IS NULL, NULL, CONCAT(o.[object_id], N' ', CONVERT(nvarchar(30), o.[create_date], 126))) AS [identity], c.[name] AS [column]
-     FROM OPENJSON(@names) AS r
-     LEFT JOIN sys.objects AS o ON o.[object_id] = OBJECT_ID(r.[value])
-     LEFT JOIN sys.columns AS c ON c.[object_id] = o.[object_id]
-     ORDER BY CAST(r.[key] AS int), c.[column_id]`,
-    { names: JSON.stringify(names) },
-  )) {
-    const name = String(row.name);
-    const relation = found.get(name) ?? {
-      identity: row.identity === null ? null : String(row.identity),
-      columns: [],
-    };
-    if (row.column !== null) relation.columns.push(String(row.column));
-    found.set(name, relation);
-  }
-  return found;
-}
-
-// The identity of each of names, or null when one of them does not exist.
-function named(
-  names: readonly string[],
-  found: Relations,
-): Record<string, string> | null {
-  const identities: Record<string, string> = {};
-  for (const name of names) {
-    const identity = found.get(name)?.identity;
-    if (identity === undefined || identity === null) return null;
-    identities[name] = identity;
-  }
-  return identities;
-}
 
 // The stored row of each of keys of a TableRule, with its parts, as a
 // refresh reuses it.

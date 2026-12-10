@@ -294,3 +294,34 @@ test('a refresh whose last position is before min_valid reads its inputs in full
     [{ ref: 'a', rule: 'refs-1', text: 'a @ refs-1' }],
   );
 });
+
+test('a refresh whose stored position it cannot decode resets it and reads its inputs in full, then keeps a position it can read', async () => {
+  await using database = await databases.database();
+  await using clients = new AsyncDisposableStack();
+  const url = database.connectionString;
+  const sql = client(url, clients);
+  const refs = refsImport(url);
+  refs.host.items = [
+    { id: '1', ref: 'a' },
+    { id: '2', ref: 'b' },
+  ];
+  await refs.pipeline.run();
+  // A position of a format version this code does not know, as one that an
+  // older elt kept, and a row removed with no history row, which only a full
+  // read finds.
+  await sql`UPDATE _warehouse.zukhruf_checkpoints SET version = 1 WHERE position LIKE '{"fingerprint"%'`;
+  await sql`DELETE FROM _warehouse.raw_items WHERE id = '2'`;
+
+  await refs.refresh();
+
+  assert.deepEqual(
+    [...(await sql.unsafe(outputs))],
+    [{ ref: 'a', rule: 'refs-1', text: 'a @ refs-1' }],
+  );
+  assert.deepEqual(
+    [
+      ...(await sql`SELECT version FROM _warehouse.zukhruf_checkpoints WHERE position LIKE '{"fingerprint"%'`),
+    ],
+    [{ version: 2 }],
+  );
+});

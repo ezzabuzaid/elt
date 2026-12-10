@@ -2,6 +2,8 @@
 
 Status: Accepted 2026-12-10 (elt backlog #7810, Step A, step 2 of 3).
 
+Updated 2026-12-10 (#7810 step 4): the position, its claim and commit, and the skip rule moved into `refreshComputed` of `@eltjs/elt` ([elt ADR 0046](../../../../elt/docs/adr/0046-a-computed-refresh-keeps-a-consumer-position-over-the-change-log-of-its-inputs.md)), at strike 3 of the Rule of Three. The position is now `{ fingerprint, inputs, outputs }` with an identity, an epoch and a mark for each input; the identity of an input is the oid of its raw table and of its history. `PostgresChangeLog` gives the facts of the database: the oids, the epoch and `min_valid`, `settledIn` before the reads, one `EXISTS` statement for each input, pipelined, and whether a failed row exists. `computed-position.ts` is gone.
+
 Decision-makers: Ezz decided Step A of #7810 on 2026-12-10. The elt-postgresql implementer session of 2026-12-10 chose where the position is kept and how a remade relation invalidates it.
 
 Each refresh of a `ComputedDataset` read every row and every column of each relation of `from` (`SELECT *`), then asked the rule for the identity of every input. A WhatsApp sync of context-compiler refreshes `attachmentText` about 5 times, and each refresh read all 93,992 rows of `marts.whatsapp_messages` (83 MB, 13 to 19 s). elt-sqlite ADR 0002 chose this full compare when elt had no feed of what each commit added or removed. Since elt-sqlite ADR 0009, each loaded row has `committed_in`, each row that a commit replaces or removes goes into a history with `replaced_in`, and `settledMark` gives a high-water mark: that is a change log.
