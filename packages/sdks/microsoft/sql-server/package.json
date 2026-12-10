@@ -37,7 +37,9 @@
   },
   "dependencies": {
     "@types/mssql": "^12.3.0",
-    "mssql": "^12.7.4"
+    "@zukhruf/async": "^0.8.424",
+    "mssql": "^12.7.4",
+    "tedious": "^20.4.4"
   },
   "devDependencies": {
     "@sinonjs/fake-timers": "15.4.0",
