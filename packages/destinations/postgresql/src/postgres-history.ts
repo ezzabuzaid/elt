@@ -58,13 +58,53 @@ export class TargetHistory {
     changedIn: string,
   ): [string[], FollowedHistory] {
     // A history the statements create has the target's columns already.
-    const had = history.length === 0 ? columns : history;
-    const rewritten = this.#rewrites(columns, had);
+    const [statements, followed] = this.#followed(
+      target,
+      columns,
+      history.length === 0 ? columns : history,
+      changedIn,
+    );
+    return [[...this.#creating(columns), ...statements], followed];
+  }
+
+  // The history as it follows the target's shape in the commit changedIn,
+  // from the columns of both, which it reads when this is called: the
+  // statement that makes it follow, unsent, if the shape changed, and the
+  // history as it then follows the target. changedIn is as for claimed.
+  async following(
+    sql: Queries,
+    target: string,
+    changedIn: string,
+  ): Promise<Following> {
+    const [columns, history] = await Promise.all([
+      storedColumns(sql, target),
+      storedColumns(sql, this.qualifiedName),
+    ]);
+    const [statements, followed] = this.#followed(
+      target,
+      columns,
+      history,
+      changedIn,
+    );
+    return [
+      statements.length === 0 ? [] : [sql.unsafe(statements.join('; '))],
+      followed,
+    ];
+  }
+
+  // The statements that make a history of the columns history follow a
+  // target of the columns columns, and the history as they make it follow.
+  #followed(
+    target: string,
+    columns: readonly StoredColumn[],
+    history: readonly StoredColumn[],
+    changedIn: string,
+  ): [string[], FollowedHistory] {
+    const rewritten = this.#rewrites(columns, history);
     return [
       [
-        ...this.#creating(columns),
         ...(rewritten ? this.#expiring(changedIn) : []),
-        ...this.#altering(columns, had),
+        ...this.#altering(columns, history),
       ],
       new FollowedHistory(this.qualifiedName, target, columns, rewritten),
     ];
@@ -146,17 +186,13 @@ export class TargetHistory {
     replacedIn: number,
     target: string,
   ): Promise<FollowedHistory> {
-    const [columns, history] = await Promise.all([
-      storedColumns(sql, target),
-      storedColumns(sql, this.qualifiedName),
-    ]);
-    const rewritten = await this.#follow(
+    const [follow, followed] = await this.following(
       sql,
-      columns,
-      history,
-      async () => replacedIn,
+      target,
+      String(Math.trunc(replacedIn)),
     );
-    return new FollowedHistory(this.qualifiedName, target, columns, rewritten);
+    await Promise.all(follow);
+    return followed;
   }
 
   // Deletes the rows that only a reading before min_valid reads, which the
@@ -180,7 +216,7 @@ export class TargetHistory {
     params: readonly string[] = [],
   ): Promise<void> {
     const followed = await this.#following(sql, replacedIn, target);
-    await followed.keep(sql, replacedIn, rows, params);
+    await Promise.all(followed.keep(sql, replacedIn, rows, params));
   }
 
   // Deletes the rows of the target that where selects, in commit replacedIn,
@@ -196,6 +232,10 @@ export class TargetHistory {
     await Promise.all(followed.remove(sql, replacedIn, where, params));
   }
 }
+
+// The statements that make a history follow its target, unsent, and the
+// history as they make it follow.
+export type Following = readonly [readonly Statement[], FollowedHistory];
 
 // A history in a transaction in which it follows its target: it has each
 // column of the target, with the target's type, until the target's shape
@@ -220,23 +260,15 @@ export class FollowedHistory {
     this.#rewritten = rewritten;
   }
 
-  // Copies the rows of the target that rows selects, as replaced in commit
-  // replacedIn. rows is the FROM clause of a SELECT in which "_elt_old"
-  // names the target.
-  async keep(
+  // The statement that copies the rows of the target that rows selects, as
+  // replaced in commit replacedIn, unsent, so a commit sends it with its
+  // others. rows is the FROM clause of a SELECT in which "_elt_old" names
+  // the target.
+  keep(
     sql: Queries,
     replacedIn: number,
     rows: string,
     params: readonly string[] = [],
-  ): Promise<void> {
-    await Promise.all(this.#keeping(sql, replacedIn, rows, params));
-  }
-
-  #keeping(
-    sql: Queries,
-    replacedIn: number,
-    rows: string,
-    params: readonly string[],
   ): Statement[] {
     if (this.#rewritten) return [];
     return [
@@ -258,7 +290,7 @@ export class FollowedHistory {
     params: readonly string[] = [],
   ): Statement[] {
     return [
-      ...this.#keeping(
+      ...this.keep(
         sql,
         replacedIn,
         `FROM ${this.#target} AS "_elt_old"${where}`,

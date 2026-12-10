@@ -561,7 +561,9 @@ export class ComputedDataset<Input> extends DerivedDataset<PostgresTable> {
       const [kept] = await sql.unsafe(`SELECT 1 FROM ${table} LIMIT 1`);
       if (kept === undefined) continue;
       const followed = await history.create(sql, table, commit);
-      await followed.keep(sql, await commit(), `FROM ${table} AS "_elt_old"`);
+      await Promise.all(
+        followed.keep(sql, await commit(), `FROM ${table} AS "_elt_old"`),
+      );
     }
     await rebindDependents(
       sql,

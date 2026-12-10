@@ -215,6 +215,7 @@ Each commit:
 
 - Operations get to the stage in batches of at most 1000 rows or 16 MiB. Each batch goes as one JSON parameter and is cast for each column, so large text and binary values travel a few at a time. The parameter is sent as `text`, the type that its cast gives it, so the batch goes out with the other statements of the commit, with no wait for Postgres to describe the statement first.
 - A record that is too large to send alone, past the longest string of V8 or the largest message of Postgres (1 GB), fails its stream. The error names the table, its largest column and its key.
+- A commit with its checkpoint waits four times for Postgres on a warm session: for the fence of the checkpoint, for the numbering with the last rows of the stage, for the merge with the writes of the checkpoint, and for the `COMMIT`. The statements of the merge go out together, and a failure of one of them fails the copy with its own error, not with the `25P02` of the statements after it. See [ADR 0017](./docs/adr/0017-a-stream-commit-sends-its-merge-with-the-checkpoint-writes-and-waits-four-times.md).
 - The first commit of a stream makes its table, comments, index and reader view, and records its writer.
 - A commit merges the stage of one stream into its table, by the dedup policy of the copy. Under `replace`, the result is the same as when the operations apply one at a time: a staged `DELETE` removes its key, only the records after the last `DELETE` of a key count, and the last record wins. Under `cursor_newer`, the records and deletions of a key compete by cursor: the greatest cursor wins, and the first one staged on a tie. A deletion that wins removes the stored row only when its cursor is greater than the cursor of the row, as a record replaces the row only then ([ADR 0032 of elt](../../elt/docs/adr/0032-a-deletion-older-than-the-stored-row-deletes-nothing.md)). Text cursors compare by bytes (`COLLATE "C"`), not by the collation of the database.
 - Each row has `loaded_at` (`TIMESTAMPTZ`), the time on the clock of the pipeline when the load that wrote its values opened. A deduplicating load or an overwrite that brings the same values again leaves the row, its `loaded_at` and its `committed_in` as they are.
@@ -688,6 +689,7 @@ function inWarehouse(name: string): string; // "_warehouse"."<name>"
 - [ADR 0013](./docs/adr/0013-the-checkpoints-are-kept-on-the-connection-of-the-load.md): the checkpoints are kept on the connection of the load.
 - [ADR 0014](./docs/adr/0014-the-host-applies-the-warehouse-declaration-that-the-destination-exports.md): the host applies the warehouse declaration that the destination exports.
 - [ADR 0016](./docs/adr/0016-a-pass-holds-one-reserved-connection-so-a-lost-session-fails-the-pass.md): a pass holds one reserved connection, so a lost session fails the pass.
+- [ADR 0017](./docs/adr/0017-a-stream-commit-sends-its-merge-with-the-checkpoint-writes-and-waits-four-times.md): a stream commit sends its merge with the checkpoint writes, and waits four times.
 
 **Copied code**
 

@@ -5,6 +5,7 @@ import { test } from 'node:test';
 import { SemaphoreSlim } from '@zukhruf/async';
 import { Server, TcpEndpoint } from '@zukhruf/net';
 import { Postgres } from '@zukhruf/testing/postgres';
+import postgres from 'postgres';
 
 import {
   Catalog,
@@ -14,6 +15,7 @@ import {
   IterableSource,
   type LoadedRow,
   Pipeline,
+  PipelineError,
   Rule,
   type RuleResult,
   type RuleValues,
@@ -34,11 +36,12 @@ const databases = warehouseDatabases(
 );
 
 // What the client of one connection sent, message by message: a Parse, Bind
-// or Describe of a statement with the statement's text, a Flush, or another
-// message.
-type Sent =
-  | { readonly type: 'P' | 'B' | 'D'; readonly text: string }
-  | { readonly type: 'H' | 'other' };
+// or Describe of a statement with the statement's text, a simple Query with
+// its text, a Flush, or another message, each with the flight that sent it.
+type Sent = { readonly flight: number } & (
+  | { readonly type: 'P' | 'B' | 'D' | 'Q'; readonly text: string }
+  | { readonly type: 'H' | 'other' }
+);
 
 // A TCP proxy between the destination and the test server that reads what
 // each client connection sends, in the frontend protocol of Postgres.
@@ -88,6 +91,32 @@ class Wire implements AsyncDisposable {
     );
   }
 
+  // Each transaction of each connection, from its BEGIN to its COMMIT: the
+  // texts it ran, by Bind or by simple Query, and how many flights it took,
+  // each one a wait for the server.
+  transactions(): { readonly texts: string[]; readonly flights: number }[] {
+    return this.#connections.flatMap((sent) => {
+      const ran = sent.flatMap((message) =>
+        message.type === 'B' || message.type === 'Q' ? [message] : [],
+      );
+      return ran.flatMap((begin, index) => {
+        if (begin.text !== 'BEGIN') return [];
+        const rest = ran.slice(index + 1);
+        const end = rest.findIndex(({ text }) =>
+          ['BEGIN', 'COMMIT', 'ROLLBACK'].includes(text),
+        );
+        const commit = rest[end];
+        if (commit?.text !== 'COMMIT') return [];
+        return [
+          {
+            texts: rest.slice(0, end).map(({ text }) => text),
+            flights: commit.flight - begin.flight + 1,
+          },
+        ];
+      });
+    });
+  }
+
   // The texts of the statements each connection ran, once per run.
   runs(): string[][] {
     return this.#connections.map((sent) =>
@@ -102,16 +131,38 @@ class Wire implements AsyncDisposable {
 
 // Sends each byte as it comes, both ways, and reads the client's messages
 // into sent. The first message of a client has no type byte: a startup, or
-// a request for TLS that comes before it.
+// a request for TLS that comes before it, which the server answers with one
+// byte.
+// A flight is what the client sends from a moment the server has answered
+// all it was sent until the next such moment: a Sync or a simple Query is
+// answered by a ReadyForQuery, and a Flush, once each of those before it is
+// answered, by the reply that ends what it flushed: the RowDescription or
+// NoData of a Describe, the suspension or end of a cursor's Execute, or an
+// error. Each flight after the first waited for the server.
 function relay(client: Socket, upstream: Socket, sent: Sent[]): void {
   const statements = new Map<string, string>();
   const parsed = (name: string) =>
     statements.get(name) ?? assert.fail(`statement ${name} was never parsed`);
   let started = false;
   let pending: Buffer = Buffer.alloc(0);
+  let flight = 0;
+  let answered = true;
+  // The startup is answered by a ReadyForQuery too.
+  let syncs = 1;
+  let readies = 0;
+  let describing = false;
+  let tlsAnswer = false;
+  let replies: Buffer = Buffer.alloc(0);
   const cString = (body: Buffer, from: number) => {
     const end = body.indexOf(0, from);
     return { value: body.toString('utf8', from, end), next: end + 1 };
+  };
+  const flown = () => {
+    if (answered) {
+      flight += 1;
+      answered = false;
+    }
+    return flight;
   };
   client.on('data', (data: Buffer) => {
     upstream.write(data);
@@ -122,6 +173,8 @@ function relay(client: Socket, upstream: Socket, sent: Sent[]): void {
         const length = pending.readInt32BE(0);
         if (pending.length < length) return;
         started = pending.readInt32BE(4) === 196608;
+        tlsAnswer = !started;
+        flown();
         pending = pending.subarray(length);
         continue;
       }
@@ -131,21 +184,44 @@ function relay(client: Socket, upstream: Socket, sent: Sent[]): void {
       const type = pending.toString('latin1', 0, 1);
       const body = pending.subarray(5, 1 + length);
       pending = pending.subarray(1 + length);
+      const at = flown();
+      if (type === 'S' || type === 'Q') syncs += 1;
+      if (type === 'H') describing = true;
       if (type === 'P') {
         const name = cString(body, 0);
         const text = cString(body, name.next).value;
         statements.set(name.value, text);
-        sent.push({ type, text });
+        sent.push({ flight: at, type, text });
       } else if (type === 'B') {
         const portal = cString(body, 0);
         const name = cString(body, portal.next).value;
-        sent.push({ type, text: parsed(name) });
-      } else if (type === 'D' && body.toString('latin1', 0, 1) === 'S')
-        sent.push({ type, text: parsed(cString(body, 1).value) });
-      else sent.push({ type: type === 'H' ? 'H' : 'other' });
+        sent.push({ flight: at, type, text: parsed(name) });
+      } else if (type === 'Q')
+        sent.push({ flight: at, type, text: cString(body, 0).value });
+      else if (type === 'D' && body.toString('latin1', 0, 1) === 'S')
+        sent.push({ flight: at, type, text: parsed(cString(body, 1).value) });
+      else sent.push({ flight: at, type: type === 'H' ? 'H' : 'other' });
     }
   });
-  upstream.on('data', (data) => client.write(data));
+  upstream.on('data', (data: Buffer) => {
+    replies = Buffer.concat([replies, data]);
+    if (tlsAnswer && replies.length > 0) {
+      tlsAnswer = false;
+      replies = replies.subarray(1);
+    }
+    for (;;) {
+      if (replies.length < 5) break;
+      const length = replies.readInt32BE(1);
+      if (replies.length < 1 + length) break;
+      const type = replies.toString('latin1', 0, 1);
+      replies = replies.subarray(1 + length);
+      if (type === 'Z') readies += 1;
+      if (['T', 'n', 's', 'C', 'E'].includes(type) && readies === syncs)
+        describing = false;
+      if (readies === syncs && !describing) answered = true;
+    }
+    client.write(data);
+  });
   const close = () => {
     client.destroy();
     upstream.destroy();
@@ -265,6 +341,51 @@ test('a checkpoint commit on a warm session waits for no Describe: each statemen
         ),
       ),
     [],
+  );
+});
+
+test("a stream's commit with its checkpoint, on a warm session, waits four times: for the fence, for the numbering, for the merge with the checkpoint's writes, and for the COMMIT", async () => {
+  await using database = await databases.database();
+  await using wire = await Wire.before(database.connectionString);
+
+  await loadThrough(wire, database.connectionString, ['a', 'b', 'c', 'd']);
+
+  const commits = wire
+    .transactions()
+    .filter(({ texts }) =>
+      texts.some(
+        (text) => checkpointStatement(text) && /FOR UPDATE/.test(text),
+      ),
+    );
+  assert.equal(commits.length, 4);
+  assert.deepEqual(
+    commits.slice(1).map(({ flights }) => flights),
+    [4, 4, 4],
+  );
+});
+
+test("a merge statement that fails in the flight of the checkpoint's writes fails the copy with its own error, not with the abort of the checkpoint's statements after it", async () => {
+  await using database = await databases.database();
+  await using wire = await Wire.before(database.connectionString);
+  await loadThrough(wire, database.connectionString, ['a']);
+  await using sql = postgres(database.connectionString, {
+    max: 1,
+    onnotice: () => {},
+  });
+  await sql.unsafe(
+    `ALTER TABLE _warehouse.raw_notes ADD CONSTRAINT "no_b" CHECK ("id" <> 'b')`,
+  );
+
+  await assert.rejects(
+    loadThrough(wire, database.connectionString, ['a', 'b']),
+    (error) => {
+      assert.ok(error instanceof PipelineError, String(error));
+      assert.deepEqual(
+        error.errors.map((failure) => Object(failure).code),
+        ['23514'],
+      );
+      return true;
+    },
   );
 });
 
