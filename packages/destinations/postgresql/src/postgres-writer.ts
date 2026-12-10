@@ -1023,11 +1023,14 @@ export abstract class PostgresWriter extends Writer {
           // A commit that claims the target of a load that replaces it.
           const replacing = this.replaces && claiming === unclaimed && !open();
           // The last rows go to the stage with the claim, after the number.
+          // When the claim fails, the stage fails with 25P02, so the claim,
+          // which goes out first, is awaited first and throws its own error.
           const [committedIn, followed] = await load.numbered(sql, async () => {
-            const [followed] = await Promise.all([
-              claiming(sql),
-              Promise.all(unsent()),
-            ]);
+            const claimed = claiming(sql);
+            const staged = Promise.all(unsent());
+            staged.catch(() => {});
+            const followed = await claimed;
+            await staged;
             return followed;
           });
           if (mode === 'reload') {

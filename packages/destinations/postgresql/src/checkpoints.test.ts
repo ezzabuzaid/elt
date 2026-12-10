@@ -306,3 +306,62 @@ test('a checkpoint state that holds U+0000, which JSONB would refuse, resumes as
     state,
   );
 });
+
+test('a commit whose claim of the target fails on the server fails its copy with the claim error, not with the 25P02 of the rows the commit stages after the claim', async () => {
+  await using database = await databases.database();
+  const url = database.connectionString;
+  await using clients = new AsyncDisposableStack();
+  const sql = clients.adopt(
+    postgres(url, { max: 1, onnotice: () => {} }),
+    (sql) => sql.end(),
+  );
+  const destination = new PostgresDestination({ url });
+  const source = new Notes(notes, ['a']);
+  const held = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  source.hold = {
+    at: 'a',
+    wait: async () => {
+      held.resolve();
+      await release.promise;
+    },
+  };
+  const running = rejection(
+    new Pipeline({
+      clock: globalThis,
+      history: new PostgresSyncHistory({ url }),
+      connections: [
+        new Connection({
+          name: 'notes',
+          source,
+          destination,
+          steps: [
+            new Copy(notes, destination.table('notes'), {
+              id: 'notes',
+              syncMode: 'incremental',
+              destinationSyncMode: 'append',
+            }),
+          ],
+        }),
+      ],
+      admission: new SemaphoreSlim(1),
+    }).run(),
+  );
+  await held.promise;
+  // Prepare found no target. A table of another shape takes its name before
+  // the commit, so the claim, which describes the target's columns, fails.
+  await sql`CREATE TABLE _warehouse.raw_notes ("other" text)`;
+  release.resolve();
+  const error = await running;
+
+  assert.ok(error instanceof PipelineError, String(error));
+  const failure = error.results[0]?.failures[0]?.error;
+  assert.ok(failure instanceof postgres.PostgresError, String(failure));
+  assert.deepEqual(
+    { code: failure.code, message: failure.message },
+    {
+      code: '42703',
+      message: 'column "id" of relation "_warehouse.raw_notes" does not exist',
+    },
+  );
+});
