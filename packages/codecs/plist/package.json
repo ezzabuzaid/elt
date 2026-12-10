@@ -13,7 +13,7 @@
     "@eltjs/codec-apple-reference-date": "0.0.1"
   },
   "devDependencies": {
-    "@zukhruf/fs": "^0.8.424",
-    "@zukhruf/testing": "^0.8.424"
+    "@zukhruf/fs": "^0.8.428",
+    "@zukhruf/testing": "^0.8.428"
   }
 }
