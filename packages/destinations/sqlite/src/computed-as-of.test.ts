@@ -346,7 +346,8 @@ test('a refresh that a killed process left open hides every later position, unti
   const killedRun = `
     const { SemaphoreSlim } = await import('@zukhruf/async');
     import { Connection, Copy, IterableSource, Pipeline, UniformRule } from '@eltjs/elt';
-    import { ComputedDataset, SQLiteDestination, SQLiteSyncHistory, warehouse, openDestination } from ${JSON.stringify(pathToFileURL(join(import.meta.dirname, 'index.ts')).href)};
+    import { open } from '@zukhruf/sqlite-open';
+    import { ComputedDataset, SQLiteDestination, SQLiteSyncHistory, warehouse } from ${JSON.stringify(pathToFileURL(join(import.meta.dirname, 'index.ts')).href)};
     class Shout extends UniformRule {
       key = { name: 'id', description: 'Note id.' };
       output = { loud: { description: 'The text in capitals.', type: 'text' } };
@@ -362,7 +363,7 @@ test('a refresh that a killed process left open hides every later position, unti
     }
     const source = new IterableSource({ identity: 'notes', streams: { notes: { description: 'Two notes.', jsonSchema: { type: 'object', description: 'A note.', properties: { id: { type: 'string', description: 'Note id.' }, text: { type: 'string', description: 'Note text.' } }, required: ['id', 'text'] }, primaryKey: ['id'], snapshot: () => [{ id: 'a', text: 'one' }, { id: 'b', text: 'two' }] } } });
     const destination = new SQLiteDestination({ path: process.env.DATABASE });
-    { using database = openDestination(destination.path); warehouse.apply(database, { rows: 'keep' }); }
+    { using database = open(destination.path, { timeout: 30_000 }); warehouse.apply(database, { rows: 'keep' }); }
     const target = destination.table('notes');
     await new Pipeline({ admission: new SemaphoreSlim(1), clock: globalThis, history: new SQLiteSyncHistory(),
       connections: [new Connection({ name: 'notes', source, destination, steps: [new Copy(source.streams.notes, target)] })],

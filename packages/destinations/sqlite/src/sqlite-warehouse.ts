@@ -196,9 +196,10 @@ export const catalog = new SqliteDeclaration(
  * derived_status and its views, and the checkpoint tables of
  * @zukhruf/checkpoint. The host applies it to the file before the first load
  * and again after each upgrade, with rows: 'keep' to keep the history and the
- * checkpoints: `warehouse.apply(openDestination(path), { rows: 'keep' })`. A
- * load, a clear, the file storage, a refresh and the sync history's install
- * only check it, and throw SchemaDriftError for a missing or stale object.
+ * checkpoints: `warehouse.apply(open(path), { rows: 'keep' })`, with open of
+ * @zukhruf/sqlite-open. A load, a clear, the file storage, a refresh and the
+ * sync history's install only check it, and throw SchemaDriftError for a
+ * missing or stale object.
  * The tables, views and indexes of each stream are the destination's own
  * output, made at load.
  */

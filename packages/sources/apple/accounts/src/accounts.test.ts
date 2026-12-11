@@ -18,7 +18,6 @@ import { Connection, Copy, Pipeline, PipelineError } from '@eltjs/elt';
 import {
   SQLiteDestination,
   SQLiteSyncHistory,
-  openDestination,
   warehouse,
 } from '@eltjs/elt-sqlite';
 import {
@@ -31,7 +30,7 @@ import { AppleAccountsSource } from './apple-accounts-source.ts';
 // The destination, with the warehouse declaration applied to its file, as a
 // host applies it before the first load.
 function withWarehouse(destination: SQLiteDestination): SQLiteDestination {
-  using database = openDestination(destination.path);
+  using database = open(destination.path, { timeout: 30_000 });
   warehouse.apply(database, { rows: 'keep' });
   return destination;
 }
@@ -1112,11 +1111,12 @@ test('an Accounts pass over a large store holds one authorization at a time, so 
   const pass = `
     const { SemaphoreSlim } = await import('@zukhruf/async');
     const { Connection, Copy, Pipeline } = await import('@eltjs/elt');
-    const { SQLiteDestination, SQLiteSyncHistory, warehouse, openDestination } = await import('@eltjs/elt-sqlite');
+    const { SQLiteDestination, SQLiteSyncHistory, warehouse } = await import('@eltjs/elt-sqlite');
+    const { open } = await import('@zukhruf/sqlite-open');
     const { AppleAccountsSource } = await import(process.env.SOURCE);
     const source = new AppleAccountsSource({ path: process.env.STORE });
     const destination = new SQLiteDestination({ path: process.env.OUT + '/out.sqlite' });
-    { using database = openDestination(destination.path); warehouse.apply(database, { rows: 'keep' }); }
+    { using database = open(destination.path, { timeout: 30_000 }); warehouse.apply(database, { rows: 'keep' }); }
     const { streams } = await source.discover();
     const history = new SQLiteSyncHistory();
     await new Pipeline({ admission: new SemaphoreSlim(1), clock: globalThis,

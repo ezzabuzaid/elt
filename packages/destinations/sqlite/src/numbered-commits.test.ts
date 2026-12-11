@@ -290,7 +290,8 @@ test('a load that a killed process left open hides every later position, until t
   const pass = `
     const { SemaphoreSlim } = await import('@zukhruf/async');
     import { Catalog, Connection, Copy, Gauge, Pipeline, Source, Stream } from '@eltjs/elt';
-    import { SQLiteDestination, SQLiteSyncHistory, warehouse, openDestination } from ${JSON.stringify(pathToFileURL(join(import.meta.dirname, 'index.ts')).href)};
+    import { open } from '@zukhruf/sqlite-open';
+    import { SQLiteDestination, SQLiteSyncHistory, warehouse } from ${JSON.stringify(pathToFileURL(join(import.meta.dirname, 'index.ts')).href)};
     class Hanging extends Source {
       identity = 'scripted';
       notes = new Stream({
@@ -314,7 +315,7 @@ test('a load that a killed process left open hides every later position, until t
     }
     const source = new Hanging();
     const destination = new SQLiteDestination({ path: process.env.DATABASE });
-    { using database = openDestination(destination.path); warehouse.apply(database, { rows: 'keep' }); }
+    { using database = open(destination.path, { timeout: 30_000 }); warehouse.apply(database, { rows: 'keep' }); }
     await new Pipeline({ admission: new SemaphoreSlim(1), clock: globalThis,
       connections: [new Connection({ name: 'notes', source, destination,
         steps: [new Copy(source.notes, destination.table('notes'), { id: 'notes', syncMode: 'incremental', destinationSyncMode: 'append_dedup', cursorField: 'version' })] })],

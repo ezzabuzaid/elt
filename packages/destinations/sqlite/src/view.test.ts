@@ -1,5 +1,4 @@
 import assert from 'node:assert/strict';
-import { chmodSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
 
@@ -18,23 +17,14 @@ import {
   type CopyConfiguration,
   DerivedDatasetError,
   DerivedDatasetsError,
-  type FailureType,
   Gauge,
   Pipeline,
   PipelineError,
-  type RecordedPass,
   Source,
   Stream,
-  SyncHistory,
 } from '@eltjs/elt';
 
-import {
-  SQLiteDestination,
-  SQLiteSyncHistory,
-  type SQLiteTable,
-  View,
-  installSQLiteCatalog,
-} from './index.ts';
+import { SQLiteDestination, SQLiteSyncHistory, View } from './index.ts';
 import { withWarehouse } from './testing/warehouse.ts';
 
 // The upstream of a test source, which the test fills before it reads: a
@@ -182,88 +172,6 @@ test('a view a pipeline declares appears once the tables it reads have loaded, w
   );
   assert.equal(schemaVersion(path), version);
 });
-
-// A sync history that a host keeps in a different store, so that the load
-// is the last connection that writes the SQLite file in a pass. No host has
-// one, but nothing in the destination prevents it.
-class ElsewhereHistory extends SyncHistory<SQLiteTable> {
-  protected override async recordChecks(): Promise<void> {}
-
-  override async install(): Promise<void> {}
-
-  // It records nothing, so it raises no error.
-  override failureType(): FailureType {
-    return 'config';
-  }
-
-  override async begin(): Promise<RecordedPass<SQLiteTable>> {
-    return {
-      finish: async () => {},
-      fail: async () => {},
-      [Symbol.asyncDispose]: async () => {},
-    };
-  }
-}
-
-test(
-  'a reader that cannot write the folder reads the file after each writer of it closed last: the load, the catalog, the sync history and a view',
-  {
-    skip:
-      process.platform === 'win32' || process.getuid?.() === 0
-        ? 'the folder mode must deny writes to this process'
-        : false,
-  },
-  async () => {
-    await using scratch = await new TemporaryFiles().directory('elt-view-');
-    const path = join(scratch.path, 'data.sqlite');
-    const source = new Records(['r1', 'r2']);
-    const destination = withWarehouse(new SQLiteDestination({ path }));
-    const connection = new Connection({
-      name: 'records',
-      source,
-      destination,
-      steps: [new Copy(source.records, destination.table('records'))],
-    });
-    // What a reader in a sandbox reads, with the folder closed to writes.
-    const read = (sql: string) => {
-      chmodSync(scratch.path, 0o555);
-      try {
-        using database = open(path, { readOnly: true });
-        return { ...database.prepare(sql).get() };
-      } finally {
-        chmodSync(scratch.path, 0o755);
-      }
-    };
-
-    await new Pipeline({
-      clock: globalThis,
-      connections: [connection],
-      history: new ElsewhereHistory(),
-      admission: new SemaphoreSlim(1),
-    }).run();
-    const afterLoad = read('SELECT count(*) AS n FROM records');
-    installSQLiteCatalog({ path });
-    const afterCatalog = read('SELECT count(*) AS n FROM catalog');
-    await new Pipeline({
-      clock: globalThis,
-      connections: [connection],
-      history: new SQLiteSyncHistory(),
-      admission: new SemaphoreSlim(1),
-    }).run();
-    const afterHistory = read('SELECT status FROM sync_status');
-    await recordsPipeline(
-      path,
-      source,
-      'SELECT count(*) AS n FROM records',
-    ).run();
-    const afterView = read('SELECT n FROM record_count');
-
-    assert.deepEqual(afterLoad, { n: 2 });
-    assert.ok(Number(afterCatalog.n) > 0);
-    assert.deepEqual(afterHistory, { status: 'succeeded' });
-    assert.deepEqual(afterView, { n: 2 });
-  },
-);
 
 test('a view that reads a table no copy of the pipeline makes fails the run with the error of SQLite, after the copies loaded', async (t) => {
   await using scratch = await new TemporaryFiles().directory('elt-view-');

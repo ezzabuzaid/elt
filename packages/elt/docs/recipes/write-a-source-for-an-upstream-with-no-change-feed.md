@@ -44,7 +44,6 @@ import {
 import {
   SQLiteDestination,
   SQLiteSyncHistory,
-  openDestination,
   warehouse,
 } from '@eltjs/elt-sqlite';
 
@@ -156,7 +155,7 @@ const sqlite = new SQLiteDestination({
 });
 // The host applies the warehouse declaration before the first pass.
 {
-  using database = openDestination(sqlite.path);
+  using database = open(sqlite.path, { timeout: 30_000 });
   warehouse.apply(database, { rows: 'keep' });
 }
 const pipeline = new Pipeline({

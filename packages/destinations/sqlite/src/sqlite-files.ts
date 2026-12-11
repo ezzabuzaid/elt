@@ -1,8 +1,10 @@
 import type { DatabaseSync } from 'node:sqlite';
 
+import { open } from '@zukhruf/sqlite-open';
+
 import { DatabaseFiles, type FailureType } from '@eltjs/elt';
 
-import { openDestination } from './open-destination.ts';
+import { busyTimeout } from './busy-timeout.ts';
 import { failureType } from './sqlite-failure-type.ts';
 import { filesTable, warehouse } from './sqlite-warehouse.ts';
 
@@ -22,7 +24,7 @@ export class SQLiteFiles extends DatabaseFiles<DatabaseSync> {
   // connection checks it, and throws SchemaDriftError when an object is
   // missing or stale.
   protected override async connect(): Promise<DatabaseSync> {
-    const database = openDestination(this.#path);
+    const database = open(this.#path, { timeout: busyTimeout });
     try {
       warehouse.check(database);
       return database;

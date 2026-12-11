@@ -1,5 +1,4 @@
 export { ComputedDataset } from './computed-dataset.ts';
-export { openDestination } from './open-destination.ts';
 export { installSQLiteCatalog } from './sqlite-catalog.ts';
 export { SQLiteColumn } from './sqlite-column.ts';
 export { SQLiteColumns } from './sqlite-columns.ts';

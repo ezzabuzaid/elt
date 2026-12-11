@@ -717,7 +717,8 @@ test(
 const loadingProcess = `
   const { SemaphoreSlim } = await import('@zukhruf/async');
   const { Catalog, Connection, Copy, Pipeline, Source, Stream } = await import('@eltjs/elt');
-  const { SQLiteDestination, SQLiteSyncHistory, warehouse, openDestination } = await import(process.env.ELT_SQLITE);
+  const { SQLiteDestination, SQLiteSyncHistory, warehouse } = await import(process.env.ELT_SQLITE);
+  const { open } = await import('@zukhruf/sqlite-open');
   const { LOAD, DIE, DATA } = process.env;
   class Bookings extends Source {
     identity = 'bookings';
@@ -751,7 +752,7 @@ const loadingProcess = `
   }
   const source = new Bookings();
   const destination = new SQLiteDestination({ path: DATA });
-  { using database = openDestination(destination.path); warehouse.apply(database, { rows: 'keep' }); }
+  { using database = open(destination.path, { timeout: 30_000 }); warehouse.apply(database, { rows: 'keep' }); }
   await new Pipeline({ admission: new SemaphoreSlim(1),
     clock: globalThis,
     history: new SQLiteSyncHistory({ soleWriter: true }),

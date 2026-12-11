@@ -52,7 +52,6 @@ import {
   SQLiteDestination,
   SQLiteSyncHistory,
   type SQLiteTable,
-  openDestination,
   warehouse,
 } from '@eltjs/elt-sqlite';
 import {
@@ -66,7 +65,7 @@ import { AppleBooksSource } from './apple-books-source.ts';
 // The destination, with the warehouse declaration applied to its file, as a
 // host applies it before the first load.
 function withWarehouse(destination: SQLiteDestination): SQLiteDestination {
-  using database = openDestination(destination.path);
+  using database = open(destination.path, { timeout: 30_000 });
   warehouse.apply(database, { rows: 'keep' });
   return destination;
 }
@@ -3177,11 +3176,12 @@ test('a Books pass over a large annotation store holds one annotation at a time,
   const pass = `
     const { SemaphoreSlim } = await import('@zukhruf/async');
     const { Connection, Copy, Pipeline } = await import('@eltjs/elt');
-    const { SQLiteDestination, SQLiteSyncHistory, warehouse, openDestination } = await import('@eltjs/elt-sqlite');
+    const { SQLiteDestination, SQLiteSyncHistory, warehouse } = await import('@eltjs/elt-sqlite');
+    const { open } = await import('@zukhruf/sqlite-open');
     const { AppleBooksSource } = await import(process.env.SOURCE);
     const source = new AppleBooksSource({ container: process.env.CONTAINER, groupContainer: process.env.GROUP_CONTAINER });
     const destination = new SQLiteDestination({ path: process.env.OUT + '/data.sqlite' });
-    { using database = openDestination(destination.path); warehouse.apply(database, { rows: 'keep' }); }
+    { using database = open(destination.path, { timeout: 30_000 }); warehouse.apply(database, { rows: 'keep' }); }
     const { streams } = await source.discover();
     const history = new SQLiteSyncHistory();
     await new Pipeline({ admission: new SemaphoreSlim(1), clock: globalThis,

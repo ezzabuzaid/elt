@@ -34,7 +34,6 @@ import {
   SQLiteDestination,
   SQLiteSyncHistory,
   warehouse as fileWarehouse,
-  openDestination,
 } from '@eltjs/elt-sqlite';
 import { OfficeDocumentParser } from '@eltjs/parser-office/office-document-parser';
 import {
@@ -55,7 +54,7 @@ import {
 // The destination, with the warehouse declaration applied to its file, as a
 // host applies it before the first load.
 function withWarehouse(destination: SQLiteDestination): SQLiteDestination {
-  using database = openDestination(destination.path);
+  using database = open(destination.path, { timeout: 30_000 });
   fileWarehouse.apply(database, { rows: 'keep' });
   return destination;
 }
@@ -1624,7 +1623,8 @@ test('a pass over a large library holds one drive item at a time, so it loads in
   const pass = `
     const { SemaphoreSlim } = await import('@zukhruf/async');
     const { Connection, Copy, Pipeline } = await import('@eltjs/elt');
-    const { SQLiteDestination, SQLiteSyncHistory, warehouse: fileWarehouse, openDestination } = await import('@eltjs/elt-sqlite');
+    const { SQLiteDestination, SQLiteSyncHistory, warehouse: fileWarehouse } = await import('@eltjs/elt-sqlite');
+    const { open } = await import('@zukhruf/sqlite-open');
     const { SharePointClient } = await import('@eltjs/sdk-microsoft-sharepoint');
     const { Msw } = await import('@zukhruf/testing/msw');
     const { http } = await import('msw');
@@ -1652,7 +1652,7 @@ test('a pass over a large library holds one drive item at a time, so it loads in
     const client = new SharePointClient({ tenantId: tenant, clientId: 'client-id', clientSecret: 'client-secret', clock: globalThis });
     const source = new SharePointSource({ client, sites: ['${SALES}'] });
     const destination = new SQLiteDestination({ path: process.env.OUT + '/warehouse.sqlite' });
-    { using database = openDestination(destination.path); fileWarehouse.apply(database, { rows: 'keep' }); }
+    { using database = open(destination.path, { timeout: 30_000 }); fileWarehouse.apply(database, { rows: 'keep' }); }
     const { streams } = await source.discover();
     await new Pipeline({ admission: new SemaphoreSlim(1), clock: globalThis,
       history: new SQLiteSyncHistory(),

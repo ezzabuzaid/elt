@@ -15,7 +15,7 @@ import {
   staleness,
 } from '@eltjs/elt';
 
-import { busyTimeout } from './open-destination.ts';
+import { busyTimeout } from './busy-timeout.ts';
 import {
   identifiers,
   internalColumns,

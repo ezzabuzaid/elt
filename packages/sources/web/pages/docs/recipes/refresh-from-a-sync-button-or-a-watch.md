@@ -25,12 +25,12 @@ import { join } from 'node:path';
 
 import { SemaphoreSlim } from '@zukhruf/async';
 import { TemporaryFiles } from '@zukhruf/fs';
+import { open } from '@zukhruf/sqlite-open';
 
 import { Connection, Copy, Pipeline } from '@eltjs/elt';
 import {
   SQLiteDestination,
   SQLiteSyncHistory,
-  openDestination,
   warehouse,
 } from '@eltjs/elt-sqlite';
 import { FixedRevisit, ListingReader } from '@eltjs/sdk-web-crawler';
@@ -73,7 +73,7 @@ const destination = new SQLiteDestination({
 });
 // The host applies the warehouse declaration before the first pass.
 {
-  using database = openDestination(destination.path);
+  using database = open(destination.path, { timeout: 30_000 });
   warehouse.apply(database, { rows: 'keep' });
 }
 const source = new WebSource({

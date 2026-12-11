@@ -721,51 +721,46 @@ test('a plain snapshot scanned in parts keeps the keys of its open parts in the 
 
 void test.each(
   [
-    { file: 'a new data file', before: () => {} },
     {
-      file: 'a data file whose files others can read',
-      before: (path: string) => {
-        for (const file of [path, `${path}-wal`, `${path}-shm`])
-          chmodSync(file, 0o644);
-      },
+      file: 'a data file that its host made owner-only',
+      before: (path: string) => chmodSync(path, 0o600),
+      modes: [0o600, 0o600, 0o600],
+    },
+    {
+      file: 'a data file that its host made readable by others',
+      before: (path: string) => chmodSync(path, 0o644),
+      modes: [0o644, 0o644, 0o644],
     },
   ],
-  ({ file, before }) =>
+  ({ file, before, modes }) =>
     test(
-      `${file} and its -wal and -shm files are owner-only once the destination writes it`,
+      `${file} gives its -wal and -shm files its mode, which the destination keeps as it writes`,
       {
         skip:
           process.platform === 'win32' ? 'Windows has no file modes' : false,
       },
       async () => {
         await using scratch = await new TemporaryFiles().directory(
-          'elt-owner-only-',
+          'elt-file-mode-',
         );
         const { destination, pipeline } = notesFile(
           scratch.path,
           notes,
           'append',
         );
-        const modes = () =>
-          ['', '-wal', '-shm'].map(
-            (suffix) => statSync(`${destination.path}${suffix}`).mode & 0o777,
-          );
-        const source = new Notes(notes, ['a']);
-        await pipeline(source).run();
-        // The file is owner-only from the run that makes it, not only once a
-        // later run opens it again.
-        const created = modes();
         before(destination.path);
-        source.ids = ['a', 'b'];
+        // SQLite deletes the -wal and -shm files at the last close, so a
+        // connection stays open while the destination writes.
+        using reader = open(destination.path);
+        reader.prepare('SELECT 1 FROM sqlite_schema').get();
 
-        await pipeline(source).run();
+        await pipeline(new Notes(notes, ['a'])).run();
 
         assert.deepEqual(
-          { created, written: modes() },
-          {
-            created: [0o600, 0o600, 0o600],
-            written: [0o600, 0o600, 0o600],
-          },
+          ['', '-wal', '-shm'].map(
+            (suffix) => statSync(`${destination.path}${suffix}`).mode & 0o777,
+          ),
+          modes,
         );
       },
     ),

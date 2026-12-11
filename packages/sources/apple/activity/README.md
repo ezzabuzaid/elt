@@ -9,12 +9,12 @@ import { mkdir } from 'node:fs/promises';
 import { homedir } from 'node:os';
 
 import { SemaphoreSlim } from '@zukhruf/async';
+import { open } from '@zukhruf/sqlite-open';
 
 import { Connection, Copy, Pipeline } from '@eltjs/elt';
 import {
   SQLiteDestination,
   SQLiteSyncHistory,
-  openDestination,
   warehouse,
 } from '@eltjs/elt-sqlite';
 import { biomeDirectory } from '@eltjs/sdk-apple-biome';
@@ -32,7 +32,7 @@ const destination = new SQLiteDestination({
 });
 // The host applies the warehouse declaration before the first pass.
 {
-  using database = openDestination(destination.path);
+  using database = open(destination.path, { timeout: 30_000 });
   warehouse.apply(database, { rows: 'keep' });
 }
 

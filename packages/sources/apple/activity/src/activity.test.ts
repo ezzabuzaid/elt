@@ -27,7 +27,6 @@ import {
 import {
   SQLiteDestination,
   SQLiteSyncHistory,
-  openDestination,
   warehouse,
 } from '@eltjs/elt-sqlite';
 import { AppInFocus, BiomeStore, biomeDirectory } from '@eltjs/sdk-apple-biome';
@@ -38,7 +37,7 @@ import { AppleActivitySource } from './apple-activity-source.ts';
 // The destination, with the warehouse declaration applied to its file, as a
 // host applies it before the first load.
 function withWarehouse(destination: SQLiteDestination): SQLiteDestination {
-  using database = openDestination(destination.path);
+  using database = open(destination.path, { timeout: 30_000 });
   warehouse.apply(database, { rows: 'keep' });
   return destination;
 }
@@ -1702,11 +1701,12 @@ test('an Activity pass over a large knowledgeC holds one event at a time, so it 
   const pass = `
     const { SemaphoreSlim } = await import('@zukhruf/async');
     const { Connection, Copy, Pipeline } = await import('@eltjs/elt');
-    const { SQLiteDestination, SQLiteSyncHistory, warehouse, openDestination } = await import('@eltjs/elt-sqlite');
+    const { SQLiteDestination, SQLiteSyncHistory, warehouse } = await import('@eltjs/elt-sqlite');
+    const { open } = await import('@zukhruf/sqlite-open');
     const { AppleActivitySource } = await import(process.env.SOURCE);
     const source = new AppleActivitySource({ biome: process.env.BIOME, knowledge: process.env.KNOWLEDGE });
     const destination = new SQLiteDestination({ path: process.env.OUT + '/data.sqlite' });
-    { using database = openDestination(destination.path); warehouse.apply(database, { rows: 'keep' }); }
+    { using database = open(destination.path, { timeout: 30_000 }); warehouse.apply(database, { rows: 'keep' }); }
     const { streams } = await source.discover();
     const history = new SQLiteSyncHistory();
     await new Pipeline({ admission: new SemaphoreSlim(1), clock: globalThis,

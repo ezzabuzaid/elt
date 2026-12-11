@@ -1,3 +1,5 @@
+import { open } from '@zukhruf/sqlite-open';
+
 import {
   type Connection,
   DerivedDataset,
@@ -6,7 +8,7 @@ import {
   refreshView,
 } from '@eltjs/elt';
 
-import { openDestination } from './open-destination.ts';
+import { busyTimeout } from './busy-timeout.ts';
 import { SQLiteDerivedStatus } from './sqlite-derived-status.ts';
 import { SQLiteDestination } from './sqlite-destination.ts';
 import type { SQLiteTable } from './sqlite-table.ts';
@@ -67,7 +69,7 @@ export class View extends DerivedDataset<SQLiteTable> {
     readonly earlier: readonly DerivedDataset<SQLiteTable>[];
     readonly clock: PipelineClock;
   }): Promise<void> {
-    using database = openDestination(this.into.path);
+    using database = open(this.into.path, { timeout: busyTimeout });
     await refreshView({
       publish: async () => {
         database.prepare(this.#view.query);

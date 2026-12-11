@@ -23,6 +23,7 @@
     "@opentelemetry/sdk-trace": "3.0.0",
     "@zukhruf/fs": "^0.8.473",
     "@zukhruf/net": "^0.8.473",
+    "@zukhruf/sqlite-open": "^0.8.473",
     "@zukhruf/testing": "^0.8.473"
   }
 }

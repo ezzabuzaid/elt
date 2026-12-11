@@ -8,12 +8,12 @@ The words in this README have one meaning each. See the glossary in [CONTEXT.md]
 import { homedir } from 'node:os';
 
 import { SemaphoreSlim } from '@zukhruf/async';
+import { open } from '@zukhruf/sqlite-open';
 
 import { Connection, Copy, Pipeline } from '@eltjs/elt';
 import {
   SQLiteDestination,
   SQLiteSyncHistory,
-  openDestination,
   warehouse,
 } from '@eltjs/elt-sqlite';
 import { slackDesktopDirectory } from '@eltjs/sdk-slack-desktop';
@@ -26,7 +26,7 @@ const source = new SlackDesktopSource({
 const destination = new SQLiteDestination({ path: './slack.sqlite' });
 // The host applies the warehouse declaration before the first pass.
 {
-  using database = openDestination(destination.path);
+  using database = open(destination.path, { timeout: 30_000 });
   warehouse.apply(database, { rows: 'keep' });
 }
 

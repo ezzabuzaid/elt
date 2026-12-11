@@ -17,7 +17,8 @@ import { storedRows } from './testing/stored-rows.ts';
 const passes = `
   const { SemaphoreSlim } = await import('@zukhruf/async');
   const { Catalog, Connection, Copy, Gauge, Pipeline, Source, Stream, diffGroupedSnapshot, diffSnapshot, resumeGroupedSnapshot } = await import('@eltjs/elt');
-  const { SQLiteDestination, SQLiteSyncHistory, warehouse, openDestination } = await import(process.env.DESTINATION);
+  const { SQLiteDestination, SQLiteSyncHistory, warehouse } = await import(process.env.DESTINATION);
+  const { open } = await import('@zukhruf/sqlite-open');
   const { ClosedWorld } = await import('@zukhruf/snapshot-differential');
   const keys = Number(process.env.KEYS);
   const fullRefresh = process.env.SYNC_MODE === 'full_refresh';
@@ -64,7 +65,7 @@ const passes = `
   }
   const source = new Parameters();
   const destination = new SQLiteDestination({ path: process.env.OUT + '/data.sqlite' });
-  { using database = openDestination(destination.path); warehouse.apply(database, { rows: 'keep' }); }
+  { using database = open(destination.path, { timeout: 30_000 }); warehouse.apply(database, { rows: 'keep' }); }
   const history = new SQLiteSyncHistory();
   const pipeline = new Pipeline({ admission: new SemaphoreSlim(1), clock: globalThis,
     history,

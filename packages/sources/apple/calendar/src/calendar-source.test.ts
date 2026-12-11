@@ -43,7 +43,6 @@ import {
   SQLiteDestination,
   SQLiteSyncHistory,
   type SQLiteTable,
-  openDestination,
   warehouse,
 } from '@eltjs/elt-sqlite';
 import { GaxiosError, type GoogleRequester } from '@eltjs/google-auth';
@@ -75,7 +74,7 @@ import { storedRows } from './testing/stored-rows.ts';
 // The destination, with the warehouse declaration applied to its file, as a
 // host applies it before the first load.
 function withWarehouse(destination: SQLiteDestination): SQLiteDestination {
-  using database = openDestination(destination.path);
+  using database = open(destination.path, { timeout: 30_000 });
   warehouse.apply(database, { rows: 'keep' });
   return destination;
 }
@@ -2246,7 +2245,8 @@ test('a Calendar pass over a large ICS export holds one record of a stream at a 
   const pass = `
     const { SemaphoreSlim } = await import('@zukhruf/async');
     const { Connection, Copy, Pipeline } = await import('@eltjs/elt');
-    const { SQLiteDestination, SQLiteSyncHistory, warehouse, openDestination } = await import('@eltjs/elt-sqlite');
+    const { SQLiteDestination, SQLiteSyncHistory, warehouse } = await import('@eltjs/elt-sqlite');
+    const { open } = await import('@zukhruf/sqlite-open');
     const { CalendarStore } = await import('@eltjs/sdk-apple-eventkit');
     const { AppleCalendarSource } = await import(process.env.SOURCE);
     const source = new AppleCalendarSource({
@@ -2257,7 +2257,7 @@ test('a Calendar pass over a large ICS export holds one record of a stream at a 
       endAt: '2025-02-01T00:00:00.000Z',
     });
     const destination = new SQLiteDestination({ path: process.env.OUT + '/data.sqlite' });
-    { using database = openDestination(destination.path); warehouse.apply(database, { rows: 'keep' }); }
+    { using database = open(destination.path, { timeout: 30_000 }); warehouse.apply(database, { rows: 'keep' }); }
     const history = new SQLiteSyncHistory();
     await new Pipeline({ admission: new SemaphoreSlim(1), clock: globalThis,
       history,

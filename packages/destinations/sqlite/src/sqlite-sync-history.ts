@@ -1,5 +1,6 @@
 import type { DatabaseSync } from 'node:sqlite';
 
+import { open } from '@zukhruf/sqlite-open';
 import { transaction } from '@zukhruf/sqlite-transaction';
 
 import {
@@ -18,7 +19,7 @@ import {
   recordedFailure,
 } from '@eltjs/elt';
 
-import { openDestination } from './open-destination.ts';
+import { busyTimeout } from './busy-timeout.ts';
 import { describeViews } from './sqlite-descriptions.ts';
 import { SQLiteDestination } from './sqlite-destination.ts';
 import { failureType } from './sqlite-failure-type.ts';
@@ -240,6 +241,6 @@ function write<T>(
   path: string,
   work: (database: DatabaseSync) => T extends PromiseLike<unknown> ? never : T,
 ): T {
-  using database = openDestination(path);
+  using database = open(path, { timeout: busyTimeout });
   return transaction(database, () => work(database), { mode: 'immediate' });
 }

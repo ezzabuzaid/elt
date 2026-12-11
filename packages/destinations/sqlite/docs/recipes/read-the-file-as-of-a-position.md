@@ -36,7 +36,6 @@ import {
   SQLiteDestination,
   SQLiteSyncHistory,
   asOfSelect,
-  openDestination,
   warehouse,
 } from '@eltjs/elt-sqlite';
 
@@ -96,7 +95,7 @@ const destination = new SQLiteDestination({
 });
 // The host applies the warehouse declaration before the first pass.
 {
-  using database = openDestination(destination.path);
+  using database = open(destination.path, { timeout: 30_000 });
   warehouse.apply(database, { rows: 'keep' });
 }
 const pass = (rows: readonly SourceMessage[]) =>

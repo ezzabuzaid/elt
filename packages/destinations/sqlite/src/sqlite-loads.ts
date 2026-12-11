@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
 
+import { open } from '@zukhruf/sqlite-open';
 import { transaction } from '@zukhruf/sqlite-transaction';
 
 import {
@@ -10,7 +11,7 @@ import {
   numbering,
 } from '@eltjs/elt';
 
-import { openDestination } from './open-destination.ts';
+import { busyTimeout } from './busy-timeout.ts';
 import { expireHistory } from './sqlite-history.ts';
 import { quote } from './sqlite-identifiers.ts';
 import {
@@ -59,7 +60,7 @@ export class SQLiteLoad implements Disposable {
     owner: LoadOwner,
     retaining: Retaining,
   ): SQLiteLoad {
-    const database = openDestination(path);
+    const database = open(path, { timeout: busyTimeout });
     const loadedAt = now(retaining.clock);
     try {
       // The host applied the warehouse declaration; a load only checks it.

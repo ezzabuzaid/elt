@@ -236,8 +236,7 @@ export function sameDatabase(
 }
 
 // A data source of the database of destination, with XACT_ABORT ON, for a
-// derived dataset that another package declares, as openDestination of
-// elt-sqlite opens the file of its destination. The owner disposes it.
+// derived dataset that another package declares. The owner disposes it.
 export function connectDestination(
   destination: SqlServerDestination,
 ): SqlServerDataSource {

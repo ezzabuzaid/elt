@@ -1,6 +1,7 @@
+import { open } from '@zukhruf/sqlite-open';
 import { transaction } from '@zukhruf/sqlite-transaction';
 
-import { openDestination } from './open-destination.ts';
+import { busyTimeout } from './busy-timeout.ts';
 import { describeViews } from './sqlite-descriptions.ts';
 import { catalog, catalogView } from './sqlite-warehouse.ts';
 
@@ -15,7 +16,7 @@ import { catalog, catalogView } from './sqlite-warehouse.ts';
 export function installSQLiteCatalog({ path }: { path: string }): void {
   if (path === ':memory:')
     throw new TypeError('A SQLite catalog requires a database file');
-  using database = openDestination(path);
+  using database = open(path, { timeout: busyTimeout });
   catalog.check(database);
   transaction(database, () => describeViews(database, [catalogView]), {
     mode: 'deferred',

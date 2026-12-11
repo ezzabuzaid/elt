@@ -24,7 +24,6 @@ import { Connection, Copy, Pipeline } from '@eltjs/elt';
 import {
   SQLiteDestination,
   SQLiteSyncHistory,
-  openDestination,
   warehouse,
 } from '@eltjs/elt-sqlite';
 import { chrome, dia } from '@eltjs/sdk-chromium-browser';
@@ -35,7 +34,7 @@ const path = join(folder.path, 'browsers.sqlite');
 const destination = new SQLiteDestination({ path });
 // The host applies the warehouse declaration before the first pass.
 {
-  using database = openDestination(destination.path);
+  using database = open(destination.path, { timeout: 30_000 });
   warehouse.apply(database, { rows: 'keep' });
 }
 const connections = [dia, chrome].map((browser) => {

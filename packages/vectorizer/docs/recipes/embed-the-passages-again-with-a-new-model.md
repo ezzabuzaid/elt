@@ -38,7 +38,6 @@ import { Connection, Copy, IterableSource, Pipeline } from '@eltjs/elt';
 import {
   SQLiteDestination,
   SQLiteSyncHistory,
-  openDestination,
   warehouse,
 } from '@eltjs/elt-sqlite';
 import { Vectorizer } from '@eltjs/vectorizer/sqlite';
@@ -112,7 +111,7 @@ function pipelineWith(model: LetterModel) {
   const destination = new SQLiteDestination({ path });
   // The host applies the warehouse declaration before the first pass.
   {
-    using database = openDestination(destination.path);
+    using database = open(destination.path, { timeout: 30_000 });
     warehouse.apply(database, { rows: 'keep' });
   }
   const table = destination.table('tasks');

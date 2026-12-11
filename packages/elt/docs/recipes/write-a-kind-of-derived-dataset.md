@@ -2,14 +2,14 @@
 
 **Use case.** A host loads notes, and a reader wants one row for each word of the notes, with the number of notes that have the word. A `View` cannot do this, because SQL alone cannot split a text into words. A `ComputedDataset` cannot do it either, because it keeps one output for each key: one row for each note, not one row for each word that many notes share. Without its own kind of derived dataset, the host counts the words after each run, and a reader sees counts that are not in step with the loaded notes.
 
-**What you need.** `DerivedDataset` of `@eltjs/elt`, and the parts that elt-sqlite gives a kind in another package: `openDestination`, `SQLiteDerivedStatus` and `quote`. See [Write a kind of derived dataset in another package](../../../destinations/sqlite/README.md#write-a-kind-of-derived-dataset-in-another-package) in elt-sqlite. `transaction` of `@zukhruf/sqlite-transaction` opens the transaction of the refresh.
+**What you need.** `DerivedDataset` of `@eltjs/elt`, and the parts that elt-sqlite gives a kind in another package: `SQLiteDerivedStatus` and `quote`. `open` of `@zukhruf/sqlite-open` opens the file. See [Write a kind of derived dataset in another package](../../../destinations/sqlite/README.md#write-a-kind-of-derived-dataset-in-another-package) in elt-sqlite. `transaction` of `@zukhruf/sqlite-transaction` opens the transaction of the refresh.
 
 ## The steps
 
 1. Extend `DerivedDataset<SQLiteTable>`. Give it a `name`, the destination whose file holds its table, and the tables that it reads.
 2. In `validate(connections)`, refuse with no I/O a declaration that the copies of the pipeline cannot feed, for example a name that a copy of the same file makes.
 3. In `failureType(error)`, give the [failure type](../../README.md#failure-types) of an error of the refresh. A dataset that writes into a destination answers as that destination does: `this.#into.failureType(error)`.
-4. In `refresh({ clock, signal })`, open the file with `openDestination(path)`, and make a `SQLiteDerivedStatus` for the dataset.
+4. In `refresh({ clock, signal })`, open the file with `open(path, { timeout: 30_000 })`, and make a `SQLiteDerivedStatus` for the dataset.
 5. Read the inputs and write the output in one `immediate` transaction. Write only the rows that changed, and delete the rows that no input gives any more.
 6. Write the derived status: `current(counts)` when the refresh ends, `waiting()` when an input table is not there yet, and `failed(error)` before you throw a dataset failure.
 7. Declare the dataset in `derived` of the `Pipeline`.
@@ -41,7 +41,6 @@ import {
   SQLiteDestination,
   SQLiteSyncHistory,
   type SQLiteTable,
-  openDestination,
   quote,
   warehouse,
 } from '@eltjs/elt-sqlite';
@@ -92,7 +91,7 @@ class WordCounts extends DerivedDataset<SQLiteTable> {
     readonly clock: PipelineClock;
     readonly signal?: AbortSignal;
   }): Promise<void> {
-    using database = openDestination(this.#into.path);
+    using database = open(this.#into.path, { timeout: 30_000 });
     const status = new SQLiteDerivedStatus(
       database,
       this.name,
@@ -186,7 +185,7 @@ try {
   });
   // The host applies the warehouse declaration before the first pass.
   {
-    using database = openDestination(sqlite.path);
+    using database = open(sqlite.path, { timeout: 30_000 });
     warehouse.apply(database, { rows: 'keep' });
   }
   const table = sqlite.table('notes');

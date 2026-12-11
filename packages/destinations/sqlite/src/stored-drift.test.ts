@@ -22,7 +22,6 @@ import {
 import {
   SQLiteDestination,
   SQLiteSyncHistory,
-  openDestination,
   readPassStatus,
   warehouse,
 } from './index.ts';
@@ -132,7 +131,7 @@ function importIn(directory: string) {
 // The host's apply after an upgrade: the history is progress, so its rows
 // stay.
 function applyWarehouse(path: string): void {
-  using database = openDestination(path);
+  using database = open(path, { timeout: 30_000 });
   warehouse.apply(database, { rows: 'keep' });
 }
 

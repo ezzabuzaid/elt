@@ -2,6 +2,7 @@ import { hash, randomUUID } from 'node:crypto';
 import type { DatabaseSync, SQLInputValue } from 'node:sqlite';
 
 import type { SqliteWrite } from '@zukhruf/checkpoint/sqlite';
+import { open } from '@zukhruf/sqlite-open';
 import { transaction } from '@zukhruf/sqlite-transaction';
 
 import type {
@@ -27,7 +28,7 @@ import {
   wholeStream,
 } from '@eltjs/elt';
 
-import { openDestination } from './open-destination.ts';
+import { busyTimeout } from './busy-timeout.ts';
 import type { SQLiteColumn } from './sqlite-column.ts';
 import { describe } from './sqlite-descriptions.ts';
 import type { SQLiteDestination } from './sqlite-destination.ts';
@@ -319,7 +320,7 @@ export abstract class SQLiteWriter extends Writer {
     { writer, clock, connection }: Clearing,
     committed?: (values: FieldValues) => Promise<void>,
   ): Promise<void> {
-    using database = openDestination(this.destination.path);
+    using database = open(this.destination.path, { timeout: busyTimeout });
     // The host applied the warehouse declaration; a clear only checks it.
     warehouse.check(database);
     database.exec('BEGIN IMMEDIATE');

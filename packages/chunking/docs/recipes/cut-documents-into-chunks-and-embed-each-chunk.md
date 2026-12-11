@@ -50,7 +50,6 @@ import {
   SQLiteDestination,
   SQLiteSyncHistory,
   View,
-  openDestination,
   warehouse,
 } from '@eltjs/elt-sqlite';
 import { Embedding } from '@eltjs/embedding';
@@ -173,7 +172,7 @@ const destination = new SQLiteDestination({
 });
 // The host applies the warehouse declaration before the first pass.
 {
-  using database = openDestination(destination.path);
+  using database = open(destination.path, { timeout: 30_000 });
   warehouse.apply(database, { rows: 'keep' });
 }
 const documents = destination.table('documents', (c) => [
