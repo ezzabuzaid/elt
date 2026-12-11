@@ -1,5 +1,7 @@
 # A database file storage holds one connection and stores a file of one chunk in one insert
 
+Updated 2026-12-11 (54c74a9e, #7826): the reason of decision 3 no longer holds. `SqlServerFiles` now runs on a `SqlServerDataSource` of `@zukhruf/sql`, an mssql pool that sets no 30-second limit on a wait for a connection. The storage still sends its statements one at a time through its `Lock`, so 200 saves at once hold one connection of the pool, not one connection for each save up to the size of the pool. From 2026-12-10 (66fb753a, #7707) to then, a `SqlServerConnection` held one tedious connection, not an mssql pool.
+
 Status: Accepted 2026-12-08 (backlog #7648).
 
 Decision-makers: Ezz approved the design of #7648: one connection for the life of the storage, one check of its table, and one insert for a file of one chunk. The session that built #7648 chose the SQL of each engine and the serial statements on SQL Server from the evidence below.

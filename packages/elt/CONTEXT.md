@@ -109,11 +109,11 @@ The state of a source that a copy committed with the rows before it. The next pa
 _Avoid_: Cursor (a cursor is one field of a record), bookmark, offset, checkpoint store (the destination keeps it)
 
 **Consumer group**:
-The reader whose checkpoints a run claims and commits, as Kafka's `group.id`: the connection, by its name. Renaming a connection starts its checkpoints over.
+The reader whose checkpoints a run claims and commits, as Kafka's `group.id`: the connection, by its name, or a computed dataset, by its name. Renaming a connection starts its checkpoints over.
 _Avoid_: Owner, job
 
 **Checkpoint stream**:
-What a copy reads, as the key of its checkpoints names it: the copy's id, the source identity, the location of the target and the selection of the copy. A copy whose input changes identity has a new checkpoint.
+What a copy reads, as the key of its checkpoints names it: the copy's id, the source identity, the location of the target and the selection of the copy. A copy whose input changes identity has a new checkpoint. The checkpoint stream of a computed dataset is the SHA-256 of what the dataset declares of its tables, so a changed declaration starts with no position ([ADR 0046](./docs/adr/0046-a-computed-refresh-keeps-a-consumer-position-over-the-change-log-of-its-inputs.md)).
 _Avoid_: Binding, fingerprint (a fingerprint names a record or a group)
 
 **Partition** (of a checkpoint):
@@ -121,7 +121,7 @@ The part of a checkpoint stream that one claim owns: the scope of a partition of
 _Avoid_: Shard, space
 
 **Position**:
-What a partition's checkpoint holds, `CopyPosition`: the source's state, whether the partition is reloading, and the declarations of its stream. A claim whose stored declarations differ fails the copy with `StreamChangeError`.
+What a partition's checkpoint holds. For a copy, `CopyPosition`: the source's state, whether the partition is reloading, and the declarations of its stream. A claim whose stored declarations differ fails the copy with `StreamChangeError`. For a computed dataset, in its partition `'0'`, the position of its last refresh that ended `current`: `{ fingerprint, inputs, outputs }`: the rule's fingerprint, the identity, epoch and mark of each input that it read, and the identity of each relation of the dataset. elt claims and commits both kinds ([ADR 0046](./docs/adr/0046-a-computed-refresh-keeps-a-consumer-position-over-the-change-log-of-its-inputs.md)).
 _Avoid_: Offset, binding
 
 **Map state**:
@@ -205,7 +205,7 @@ What a source says a pass over one stream asks the upstream for, from its config
 _Avoid_: Range, completeness
 
 **Failure type**:
-Whose a failure is to fix: `config` when only the user can fix it, and `system` for each other failure.
+Whose a failure is to fix: `config` when only the user can fix it, `transient` when it heals by itself on a later try, such as a lost connection, and `system` for each other failure, most often a bug ([ADR 0043](./docs/adr/0043-a-transient-failure-is-retried-by-run-and-by-a-watch-and-a-system-failure-fails-at-once.md)).
 _Avoid_: Error class, severity
 
 **Stored file**:

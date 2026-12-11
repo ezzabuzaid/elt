@@ -206,7 +206,7 @@ marts.document_text after a run on a new host:
 
 ## Why it works
 
-`destination.files()` is a `SqlServerFiles`, a subclass of `DatabaseFiles` of elt. It holds one session from its first call to its dispose, and checks `_warehouse._elt_files` once, when it connects. `invoice.txt` is one chunk, so one insert stores it under the SHA-256 of the bytes and the extension, when the scope has no file of that name. The 9 MiB `scan.bin` is three chunks: two of 4 MiB and one of 1 MiB. A save writes them under a pending name, and renames them to the SHA-256 of the bytes and the extension when the scope has no file of that name. Each statement commits on its own, before the commit of the row that names the file.
+`destination.files()` is a `SqlServerFiles`, a subclass of `DatabaseFiles` of elt. It holds one `SqlServerDataSource` of its own from its first call to its dispose, sends its statements one at a time, and checks `_warehouse._elt_files` once, when it connects. `invoice.txt` is one chunk, so one insert stores it under the SHA-256 of the bytes and the extension, when the scope has no file of that name. The 9 MiB `scan.bin` is three chunks: two of 4 MiB and one of 1 MiB. A save writes them under a pending name, and renames them to the SHA-256 of the bytes and the extension when the scope has no file of that name. Each statement commits on its own, before the commit of the row that names the file.
 
 `DocumentText` asks the storage for each ref. `open(ref)` writes a temporary copy, named as the stored file, into a folder of its own, and the dispose after the parse removes the folder. `identityFor` of the parser gets the name of the ref, so it sees `.bin` and `.txt` with no read of the bytes: `scan.bin` is `empty` with the rule `unsupported`.
 

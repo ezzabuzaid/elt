@@ -66,6 +66,7 @@ A pipeline declares connections of copies; the smallest one copies Notes into SQ
 import { mkdir } from 'node:fs/promises';
 import { homedir } from 'node:os';
 
+import { SemaphoreSlim } from '@zukhruf/async';
 import { open } from '@zukhruf/sqlite-open';
 
 import { Connection, Copy, Pipeline } from '@eltjs/elt';
@@ -92,6 +93,7 @@ const history = new SQLiteSyncHistory();
 
 const pipeline = new Pipeline({
   clock: globalThis,
+  admission: new SemaphoreSlim(1),
   history,
   connections: [
     new Connection({
@@ -128,6 +130,7 @@ Reminders reads through EventKit, so Reminders.app need not be open. Grant the p
 import { mkdir } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 
+import { SemaphoreSlim } from '@zukhruf/async';
 import { open } from '@zukhruf/sqlite-open';
 
 import { Connection, Copy, Pipeline } from '@eltjs/elt';
@@ -161,6 +164,7 @@ const history = new SQLiteSyncHistory();
 
 await new Pipeline({
   clock: globalThis,
+  admission: new SemaphoreSlim(1),
   history,
   connections: [
     new Connection({
@@ -184,6 +188,8 @@ To retain the latest version of each note across runs, keep the quick-start impo
 
 ```ts
 const pipeline = new Pipeline({
+  clock: globalThis,
+  admission: new SemaphoreSlim(1),
   history,
   connections: [
     new Connection({
@@ -224,6 +230,8 @@ const mail = new AppleMailSource({
   accounts: new AccountsStore(accountsStorePath(homedir())),
 });
 await new Pipeline({
+  clock: globalThis,
+  admission: new SemaphoreSlim(1),
   history,
   connections: [
     new Connection({
@@ -291,7 +299,7 @@ for await (const event of pipeline.watch({ signal: controller.signal })) {
 }
 ```
 
-Watching subscribes before the initial sync, then each connection runs a pass over the copies whose streams its source reported changed. Each iteration yields one pass, `{ kind: 'pass', connection, outcomes }`, or a dataset failure, `{ kind: 'refresh', dataset, error }`, when a derived dataset starts to fail; the other datasets and the passes go on. Passes of one connection never overlap; passes of different connections run side by side, so a slow source never holds back another. Changes received during a pass or while you handle its results remain pending for that connection's next pass. The loop body is for application work after a sync; it does not need to extract or load anything.
+Watching subscribes before the initial sync, then each connection runs a pass over the copies whose streams its source reported changed. Each iteration yields one pass, `{ kind: 'pass', connection, outcomes }`, or a dataset failure, `{ kind: 'refresh', dataset, error }`, when a derived dataset starts to fail; the other datasets and the passes go on. Passes of one connection never overlap; passes of different connections run side by side, as many at once as the pipeline's `admission` has permits, so a slow source never holds back another while a permit is free. Changes received during a pass or while you handle its results remain pending for that connection's next pass. The loop body is for application work after a sync; it does not need to extract or load anything.
 
 Triggers are source-specific. Calendar and Reminders use EventKit notifications, which cover the whole event store: an edit in either app reruns watched copies of both. Notes checks its store's SQLite `data_version` every second, which changes with each commit Notes makes; filesystem notifications miss those commits while Notes keeps the store open. Only Notes syncs iCloud notes, so a Notes watch keeps Notes running: it launches Notes hidden and in the background when it starts, and every 30 seconds relaunches it the same way if it has stopped, whether you quit it or macOS closed it to free disk space. A Notes you have open is left as it is. Notes watching needs the same **Full Disk Access** as reading.
 
@@ -325,6 +333,8 @@ const attachments = new Copy(
 );
 
 await new Pipeline({
+  clock: globalThis,
+  admission: new SemaphoreSlim(1),
   history,
   connections: [
     new Connection({
@@ -374,7 +384,7 @@ A cursor that is itself part of the primary key is equal on every conflict, so `
 
 ## Failure behavior
 
-- A pass is one source read over every stream its connection selected; streams may interleave, and each stages its rows apart from the others. `run()` makes one pass per connection, side by side. Each checkpoint is a commit point: the destination commits the rows before it, then the checkpoint is saved. A full refresh commits once, so a failure keeps its previous output.
+- A pass is one source read over every stream its connection selected; streams may interleave, and each stages its rows apart from the others. `run()` makes one pass per connection, side by side, as many at once as the pipeline's `admission` has permits. Each checkpoint is a commit point: the destination commits the rows before it, then the checkpoint is saved. A full refresh commits once, so a failure keeps its previous output.
 - Data and state commits are separate, so delivery is **at least once**: retries can replay records since the last saved checkpoint. Deduplication reconciles replayed versions.
 - Every copy runs even when one fails, and a failing connection or partition does not stop the others: each checkpoint commits, and the rest resume from theirs next run. `PipelineError` then lists every copy's committed counts and failures, per pass, and every connection whose pass could not run; it never implies rollback of what committed.
 - There is no pipeline-wide rollback, automatic schema migration, or resumable full refresh. Streams agree with each other where the source pins one view of its upstream (Messages, Notes, Contacts, Calendar, Reminders); Search Console's streams are read independently.

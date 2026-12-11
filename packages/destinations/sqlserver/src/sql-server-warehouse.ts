@@ -48,7 +48,7 @@ const statuses = `(N'running', N'succeeded', N'partial', N'failed', N'cancelled'
  * writers, the reloads and the files, the sync history, derived_status, and
  * the checkpoints of the copies, with the ledger of @zukhruf/schema-drift in
  * _warehouse. The host applies it before the first pass and after each
- * upgrade, on sqlServerSession of its own connection, with rows: 'keep'.
+ * upgrade, on a SqlServerDataSource of its own, with rows: 'keep'.
  * Each load, clear, install, file storage, refresh and checkpoints() only
  * checks it, and throws SchemaDriftError for a missing or stale object. The
  * tables, views and indexes of each stream are the destination's own output,

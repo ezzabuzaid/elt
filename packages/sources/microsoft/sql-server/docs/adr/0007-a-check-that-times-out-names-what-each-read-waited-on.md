@@ -1,5 +1,7 @@
 # A check that times out names what each read waited on
 
+Superseded in part on 2026-12-11 (#7826) for the check of a connection before the pool lends it. `SqlServerDataSource` of `@zukhruf/sql` checks only the socket of a connection (`validateConnection: 'socket'`), and runs no `SELECT 1` ([ADR 0003 of the SDK](../../../../../sdks/microsoft/sql-server/docs/adr/0003-the-sdk-reads-through-sql-server-data-source-of-zukhruf-sql.md)).
+
 The reads of one check have 10 seconds. A read that still waited at 10 seconds failed with the reason of the check's signal, `The operation was aborted due to timeout`. The sync history recorded only that message for each stream of the gauge. Thus a check that timed out on Azure SQL Database did not tell whether the time went to the login through the gateway or to a query (datahub #5380).
 
 Thus each read of a check fails at the abort with an `Error` that names its phase and its time in that phase, for example `timed out in open after 9800 ms`. Its `cause` is the reason of the signal, the `TimeoutError` of the check. The phases are:

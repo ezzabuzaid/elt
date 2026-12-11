@@ -131,7 +131,7 @@ A message whose fingerprint did not change keeps its saved rows, and the run doe
 - No date, message-count or file-size window applies.
 - A change to flags, membership, bytes or availability updates the rows. A key that is gone gives a delete. A snapshot with no changes writes zero rows.
 - The scan time and the checkpoint size increase with the archive. The temporary MIME disk space increases with the largest message. The destination staging and the stored files need more disk space.
-- The index is consistent in its transaction, but the files and settings of Mail are separate from it. A change during a run can fail a stream. Then run again.
+- The index is consistent in its transaction, but the files and settings of Mail are separate from it. A change during a run can fail a stream with `MailChangingError`. The run then reads the stream again after its back-off (see [Access and failures](#access-and-failures)).
 
 ## Watching
 
