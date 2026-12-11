@@ -12,12 +12,12 @@
   "dependencies": {
     "@eltjs/codec-chromium-indexeddb": "0.0.1",
     "@eltjs/sdk-macos-app-database": "0.0.1",
-    "@zukhruf/fs": "^0.8.469",
-    "@zukhruf/sqlite-data-version": "^0.8.469",
-    "@zukhruf/tcc": "^0.8.469"
+    "@zukhruf/fs": "^0.8.473",
+    "@zukhruf/sqlite-data-version": "^0.8.473",
+    "@zukhruf/tcc": "^0.8.473"
   },
   "devDependencies": {
-    "@zukhruf/parameterized-test": "^0.8.469",
-    "@zukhruf/testing": "^0.8.469"
+    "@zukhruf/parameterized-test": "^0.8.473",
+    "@zukhruf/testing": "^0.8.473"
   }
 }
