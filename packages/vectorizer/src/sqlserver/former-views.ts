@@ -1,8 +1,4 @@
-import {
-  DerivedDataset,
-  type FailureType,
-  type PipelineClock,
-} from '@eltjs/elt';
+import { DerivedDataset, type FailureType } from '@eltjs/elt';
 import {
   type SqlServerDestination,
   type SqlServerTable,
@@ -48,21 +44,17 @@ export class FormerViews extends DerivedDataset<SqlServerTable> {
     return this.#into.failureType(error);
   }
 
-  override async refresh({
-    clock,
-  }: {
-    readonly clock: PipelineClock;
-  }): Promise<void> {
-    await using session = await connectDestination(this.#into, clock);
+  override async refresh(): Promise<void> {
+    await using dataSource = connectDestination(this.#into);
     for (const table of this.#tables) {
       // Read first: a base table stands at the name on every refresh after
       // the first, withdrawView drops what stands there with DROP VIEW, and
       // it takes the lock of marts, which the refresh of each View takes too.
-      const views = await session.query(
+      const views = await dataSource.query(
         `SELECT 1 AS [view] WHERE OBJECT_ID(@name, N'V') IS NOT NULL`,
         { name: inMarts(table) },
       );
-      if (views.length > 0) await withdrawView(session, table);
+      if (views.length > 0) await withdrawView(dataSource, table);
     }
   }
 }

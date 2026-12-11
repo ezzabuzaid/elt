@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
 import { SemaphoreSlim } from '@zukhruf/async';
+import type { SqlServerQueryable } from '@zukhruf/sql/sqlserver';
 import { SqlServer } from '@zukhruf/testing/sqlserver';
 
 import {
@@ -19,22 +20,17 @@ import {
   Stream,
   type StreamSchema,
 } from '@eltjs/elt';
-import {
-  type SqlServerConnection,
-  SqlServerDatabase,
-} from '@eltjs/sdk-microsoft-sql-server';
+import { SqlServerDatabase } from '@eltjs/sdk-microsoft-sql-server';
 
 import {
   SqlServerDestination,
   type SqlServerLogin,
   SqlServerSyncHistory,
-  sqlServerSession,
   warehouse,
 } from './index.ts';
 
 const sqlServer = new SqlServer({
   environment: process.env,
-  image: 'mcr.microsoft.com/mssql/server:2025-latest',
 });
 
 const emulation = await SqlServer.emulation({ environment: process.env });
@@ -50,14 +46,15 @@ async function scratch() {
     password: database.password,
     trustServerCertificate: true,
   };
-  const admin = await new SqlServerDatabase(login).connect(globalThis);
+  const admin = new SqlServerDatabase(login).dataSource();
   await admin.query(
     `ALTER DATABASE [${database.database}] SET ALLOW_SNAPSHOT_ISOLATION ON; ALTER DATABASE [${database.database}] SET READ_COMMITTED_SNAPSHOT ON WITH ROLLBACK IMMEDIATE`,
+    {},
   );
   // The warehouse, which a host applies before the first load.
   {
-    await using host = await new SqlServerDatabase(login).connect(globalThis);
-    await warehouse.apply(sqlServerSession(host), { rows: 'keep' });
+    await using host = new SqlServerDatabase(login).dataSource();
+    await warehouse.apply(host, { rows: 'keep' });
   }
   return {
     login,
@@ -126,13 +123,13 @@ async function positionsOf(login: SqlServerLogin) {
 
 // The rows that a session reads of a relation as of a position.
 async function asOf(login: SqlServerLogin, position: string, query: string) {
-  await using reader = await new SqlServerDatabase(login).connect(globalThis);
+  await using reader = new SqlServerDatabase(login).dataSource();
   // A session context value is a sql_variant, which holds no nvarchar(max).
   await reader.query(
     `DECLARE @position bigint = CAST(@number AS bigint); EXEC sp_set_session_context @key = N'elt.position', @value = @position, @read_only = 1`,
     { number: String(position.split(':')[1]) },
   );
-  return await reader.query(query);
+  return await reader.query(query, {});
 }
 
 // Whether a run failed with a TypeError of its copy whose message matches.
@@ -154,13 +151,16 @@ test(
     const [before] = await positionsOf(database.login);
     await database.admin.query(
       `CREATE USER [analyst] WITHOUT LOGIN; GRANT SELECT ON _warehouse.raw_notes TO [analyst];`,
+      {},
     );
-    await database.admin.query('CREATE SCHEMA reports');
+    await database.admin.query('CREATE SCHEMA reports', {});
     await database.admin.query(
       'CREATE VIEW reports.everything AS SELECT * FROM marts.notes',
+      {},
     );
     await database.admin.query(
       'CREATE VIEW reports.loud AS SELECT * FROM reports.everything',
+      {},
     );
 
     source = notesOf(
@@ -180,9 +180,11 @@ test(
       {
         loud: await database.admin.query(
           'SELECT id, title, body FROM reports.loud ORDER BY id',
+          {},
         ),
         analyst: await database.admin.query(
           `EXECUTE AS USER = N'analyst'; SELECT COUNT(*) AS [rows] FROM _warehouse.raw_notes; REVERT;`,
+          {},
         ),
         before: await asOf(
           database.login,
@@ -212,9 +214,10 @@ test(
       [{ id: '1', title: 'a' }],
     );
     await overwrite(database.login, source);
-    await database.admin.query('CREATE SCHEMA reports');
+    await database.admin.query('CREATE SCHEMA reports', {});
     await database.admin.query(
       'CREATE VIEW reports.bound WITH SCHEMABINDING AS SELECT id, title FROM _warehouse.raw_notes',
+      {},
     );
     const positions = await positionsOf(database.login);
     source = notesOf(
@@ -235,10 +238,11 @@ test(
     const stopped = {
       notes: await database.admin.query(
         'SELECT id, title FROM marts.notes ORDER BY id',
+        {},
       ),
       positions: await positionsOf(database.login),
     };
-    await database.admin.query('DROP VIEW reports.bound');
+    await database.admin.query('DROP VIEW reports.bound', {});
     await overwrite(database.login, source);
 
     assert.deepEqual(
@@ -246,6 +250,7 @@ test(
         stopped,
         swapped: await database.admin.query(
           'SELECT id, title, body FROM marts.notes ORDER BY id',
+          {},
         ),
       },
       {
@@ -266,9 +271,10 @@ test(
       [{ id: '1', title: 'a' }],
     );
     await overwrite(database.login, source);
-    await database.admin.query('CREATE SCHEMA reports');
+    await database.admin.query('CREATE SCHEMA reports', {});
     await database.admin.query(
       'CREATE VIEW reports.titles AS SELECT title FROM marts.notes',
+      {},
     );
     source = notesOf(described({ id: { type: 'string' } }), [{ id: '2' }]);
 
@@ -280,7 +286,7 @@ test(
     );
 
     assert.deepEqual(
-      await database.admin.query('SELECT title FROM reports.titles'),
+      await database.admin.query('SELECT title FROM reports.titles', {}),
       [{ title: 'a' }],
     );
   },
@@ -309,6 +315,7 @@ test(
         listed: (await positionsOf(database.login)).includes(String(before)),
         notes: await database.admin.query(
           'SELECT id, score FROM marts.notes ORDER BY id',
+          {},
         ),
       },
       { listed: false, notes: [{ id: '2', score: 2.5 }] },
@@ -416,10 +423,11 @@ const record = (account: string, id: string) => ({
 const reset = { type: 'RESET' as const, stream: 'items' };
 const state = { type: 'STATE' as const, stream: 'items', state: {} };
 
-async function itemsOf(connection: SqlServerConnection) {
+async function itemsOf(connection: SqlServerQueryable) {
   return (
     await connection.query(
       'SELECT account, id FROM marts.items ORDER BY account, id',
+      {},
     )
   ).map(({ account, id }) => `${String(account)}${String(id)}`);
 }

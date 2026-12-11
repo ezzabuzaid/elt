@@ -1,10 +1,9 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { setTimeout } from 'node:timers/promises';
-import { inspect } from 'node:util';
 
-import { createClock } from '@sinonjs/fake-timers';
 import { SemaphoreSlim } from '@zukhruf/async';
+import type { SqlServerQueryable } from '@zukhruf/sql/sqlserver';
 import { waitFor } from '@zukhruf/testing/async';
 import { SqlServer } from '@zukhruf/testing/sqlserver';
 
@@ -16,27 +15,21 @@ import {
   type CopyConfiguration,
   Gauge,
   Pipeline,
-  type PipelineClock,
   Source,
   type SourceMessage,
   Stream,
 } from '@eltjs/elt';
-import {
-  type SqlServerConnection,
-  SqlServerDatabase,
-} from '@eltjs/sdk-microsoft-sql-server';
+import { SqlServerDatabase } from '@eltjs/sdk-microsoft-sql-server';
 
 import {
   SqlServerDestination,
   type SqlServerLogin,
   SqlServerSyncHistory,
-  sqlServerSession,
   warehouse,
 } from './index.ts';
 
 const sqlServer = new SqlServer({
   environment: process.env,
-  image: 'mcr.microsoft.com/mssql/server:2025-latest',
 });
 
 const emulation = await SqlServer.emulation({ environment: process.env });
@@ -53,14 +46,15 @@ async function scratch() {
     password: database.password,
     trustServerCertificate: true,
   };
-  const admin = await new SqlServerDatabase(login).connect(globalThis);
+  const admin = new SqlServerDatabase(login).dataSource();
   await admin.query(
     `ALTER DATABASE [${database.database}] SET ALLOW_SNAPSHOT_ISOLATION ON; ALTER DATABASE [${database.database}] SET READ_COMMITTED_SNAPSHOT ON WITH ROLLBACK IMMEDIATE`,
+    {},
   );
   // The warehouse, which a host applies before the first load.
   {
-    await using host = await new SqlServerDatabase(login).connect(globalThis);
-    await warehouse.apply(sqlServerSession(host), { rows: 'keep' });
+    await using host = new SqlServerDatabase(login).dataSource();
+    await warehouse.apply(host, { rows: 'keep' });
   }
   return {
     login,
@@ -143,17 +137,11 @@ class Waiting extends Source {
   }
 }
 
-// A pass of one copy of the notes into marts.notes: an incremental copy
-// keeps its checkpoint in the database.
-function pass(
-  login: SqlServerLogin,
-  source: Waiting,
-  clock: PipelineClock,
-  syncMode: 'full_refresh' | 'incremental',
-) {
+// A pass of one copy of the notes into marts.notes.
+function pass(login: SqlServerLogin, source: Waiting) {
   const destination = new SqlServerDestination({ login });
   return new Pipeline({
-    clock,
+    clock: globalThis,
     history: new SqlServerSyncHistory({ login }),
     connections: [
       new Connection({
@@ -163,7 +151,7 @@ function pass(
         steps: [
           new Copy(source.stream, destination.table('notes'), {
             id: 'notes:notes',
-            syncMode,
+            syncMode: 'full_refresh',
             destinationSyncMode: 'append',
           }),
         ],
@@ -175,13 +163,14 @@ function pass(
 
 // Each other session of the database: when its last statement ended, and
 // how many application locks it holds.
-async function sessions(admin: SqlServerConnection) {
+async function sessions(admin: SqlServerQueryable) {
   const rows = await admin.query(
     `SELECT s.session_id AS spid, s.last_request_end_time AS ended,
        (SELECT COUNT(*) FROM sys.dm_tran_locks AS l WHERE l.request_session_id = s.session_id AND l.resource_type = N'APPLICATION') AS locks
      FROM sys.dm_exec_sessions AS s
      WHERE s.database_id = DB_ID() AND s.is_user_process = 1 AND s.session_id <> @@SPID
      ORDER BY s.session_id`,
+    {},
   );
   return rows.map(({ spid, ended, locks }) => {
     assert.ok(ended instanceof Date);
@@ -189,91 +178,25 @@ async function sessions(admin: SqlServerConnection) {
   });
 }
 
-test(
-  'while the stream of a pass waits, a minute on the clock of the pipeline runs a statement on the session of its load',
-  { skip: emulation },
-  async (t) => {
-    await using database = await scratch();
-    const wait = latch();
-    const source = new Waiting(wait.step);
-    const clock = createClock(Date.now());
-    const passing = pass(database.login, source, clock, 'full_refresh');
-    await wait.reached;
-
-    let before;
-    try {
-      before = await sessions(database.admin);
-      // The history holds the lock of the attempt; the load holds none.
-      const load = before.find(({ locks }) => locks === 0);
-      await clock.tickAsync(60_000);
-      // The statement reaches the server in real time once the clock moved,
-      // less than a real minute after the last statement of the load, so no
-      // timer of real time ran it.
-      await waitFor(
-        async () => {
-          const now = (await sessions(database.admin)).find(
-            ({ spid }) => spid === load?.spid,
-          );
-          assert.ok(load !== undefined && now !== undefined);
-          assert.ok(
-            now.ended > load.ended && now.ended < load.ended + 60_000,
-            inspect({ load, now }),
-          );
-        },
-        { signal: t.signal },
-      );
-    } finally {
-      wait.release();
-      await passing;
-    }
-
-    assert.deepEqual(
-      before.map(({ locks }) => locks).toSorted(),
-      [0, 1],
-      inspect(before),
-    );
-  },
-);
-
-test(
-  'every session that a pass holds runs a statement in each minute that its stream waits, and none ends',
-  { skip: emulation },
-  async () => {
-    await using database = await scratch();
-    const wait = latch();
-    const source = new Waiting(wait.step);
-    const passing = pass(database.login, source, globalThis, 'incremental');
-    await wait.reached;
-
-    let before;
-    let after;
-    try {
-      before = await sessions(database.admin);
-      await setTimeout(65_000);
-      after = await sessions(database.admin);
-    } finally {
-      wait.release();
-      await passing;
-    }
-
-    // The history holds the lock of the attempt; the load, which keeps the
-    // checkpoints on its own connection, holds none.
-    assert.deepEqual(
-      before.map(({ locks }) => locks).toSorted(),
-      [0, 1],
-      inspect(before),
-    );
-    assert.deepEqual(
-      after.map(({ spid }) => spid),
-      before.map(({ spid }) => spid),
-    );
-    for (const [index, { spid, ended }] of before.entries())
-      assert.ok(
-        (after[index]?.ended ?? 0) > ended,
-        `session ${spid} ran nothing during the wait`,
-      );
-  },
-);
+// Runs text in a transaction of dataSource, and holds the transaction open
+// until its disposal, which commits it (a copy of `holding` in the tests of
+// sdk-microsoft-sql-server and source-microsoft-sql-server).
+async function holding(dataSource: SqlServerQueryable, text: string) {
+  const ran = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  const transaction = dataSource.transaction(async (open) => {
+    await open.query(text, {});
+    ran.resolve();
+    await release.promise;
+  });
+  await Promise.race([ran.promise, transaction]);
+  return {
+    [Symbol.asyncDispose]: async () => {
+      release.resolve();
+      await transaction;
+    },
+  };
+}
 
 test(
   'a pass whose history session the server ends while the stream waits records its outcome on a session of its own, and its run gives its result',
@@ -282,14 +205,14 @@ test(
     await using database = await scratch();
     const wait = latch();
     const source = new Waiting(wait.step);
-    const passing = pass(database.login, source, globalThis, 'full_refresh');
+    const passing = pass(database.login, source);
     await wait.reached;
 
     try {
       const history = (await sessions(database.admin)).find(
         ({ locks }) => locks === 1,
       );
-      await database.admin.query(`KILL ${Number(history?.spid)}`);
+      await database.admin.query(`KILL ${Number(history?.spid)}`, {});
     } finally {
       wait.release();
     }
@@ -302,6 +225,7 @@ test(
     assert.deepEqual(
       await database.admin.query(
         'SELECT a.status, a.error, c.status AS stream, c.written_count AS written FROM marts.sync_attempts AS a JOIN marts.extraction_coverage AS c ON c.attempt_id = a.attempt_id',
+        {},
       ),
       [{ status: 'succeeded', error: null, stream: 'succeeded', written: '1' }],
     );
@@ -309,42 +233,38 @@ test(
 );
 
 test(
-  'a pass whose history session the server ends while it records the outcome records it again on a session of its own',
+  'a pass whose record of the outcome loses its session to the server records it again on another session',
   { skip: emulation },
   async (t) => {
     await using database = await scratch();
     const wait = latch();
     const source = new Waiting(wait.step);
-    const passing = pass(database.login, source, globalThis, 'full_refresh');
+    const passing = pass(database.login, source);
     await wait.reached;
 
-    await using holder = await new SqlServerDatabase(database.login).connect(
-      globalThis,
+    await using holder = new SqlServerDatabase(database.login).dataSource();
+    // The record of the outcome waits for the rows that holder locks.
+    const held = await holding(
+      holder,
+      'SELECT COUNT(*) AS [rows] FROM _warehouse.extraction_coverage WITH (UPDLOCK, HOLDLOCK)',
     );
     try {
-      const history = (await sessions(database.admin)).find(
-        ({ locks }) => locks === 1,
-      );
-      const [locking] = await holder.query('SELECT @@SPID AS spid');
-      // The record of the outcome waits for the rows that holder locks.
-      await holder.query(
-        'BEGIN TRANSACTION; SELECT COUNT(*) AS [rows] FROM _warehouse.extraction_coverage WITH (UPDLOCK, HOLDLOCK)',
-      );
       wait.release();
-      await waitFor(
+      const recording = await waitFor(
         async () => {
           const [blocked] = await database.admin.query(
-            'SELECT COUNT(*) AS [waits] FROM sys.dm_exec_requests WHERE session_id = CAST(@spid AS int) AND blocking_session_id = CAST(@holder AS int)',
-            { spid: String(history?.spid), holder: String(locking?.spid) },
+            'SELECT session_id AS [spid] FROM sys.dm_exec_requests WHERE blocking_session_id <> 0 AND database_id = DB_ID()',
+            {},
           );
-          assert.equal(blocked?.waits, 1);
+          assert.ok(blocked !== undefined);
+          return Number(blocked.spid);
         },
         { signal: t.signal },
       );
-      await database.admin.query(`KILL ${Number(history?.spid)}`);
+      await database.admin.query(`KILL ${recording}`, {});
     } finally {
       wait.release();
-      await holder.query('IF @@TRANCOUNT > 0 COMMIT');
+      await held[Symbol.asyncDispose]();
     }
     const results = await passing;
 
@@ -355,6 +275,7 @@ test(
     assert.deepEqual(
       await database.admin.query(
         'SELECT a.status, a.error, c.status AS stream FROM marts.sync_attempts AS a JOIN marts.extraction_coverage AS c ON c.attempt_id = a.attempt_id',
+        {},
       ),
       [{ status: 'succeeded', error: null, stream: 'succeeded' }],
     );
@@ -362,20 +283,20 @@ test(
 );
 
 test(
-  'a pass whose load session the server ends while the stream waits fails its attempt with an error that says so, and the run retries the pass and resolves with the stream loaded, as the history records the failed attempt and then the success',
+  'a pass whose sessions without a lock the server ends while the stream waits loads the stream in that pass: its stage is a table of _warehouse, and the load borrows another connection',
   { skip: emulation },
   async () => {
     await using database = await scratch();
     const wait = latch();
     const source = new Waiting(wait.step);
-    const passing = pass(database.login, source, globalThis, 'full_refresh');
+    const passing = pass(database.login, source);
     await wait.reached;
 
     try {
-      const load = (await sessions(database.admin)).find(
+      for (const { spid } of (await sessions(database.admin)).filter(
         ({ locks }) => locks === 0,
-      );
-      await database.admin.query(`KILL ${Number(load?.spid)}`);
+      ))
+        await database.admin.query(`KILL ${spid}`, {});
     } finally {
       wait.release();
     }
@@ -385,8 +306,60 @@ test(
       results.map(({ count }) => count),
       [1],
     );
+    assert.deepEqual(
+      await database.admin.query(
+        'SELECT status, error, failure_type FROM marts.sync_attempts ORDER BY attempt_id',
+        {},
+      ),
+      [{ status: 'succeeded', error: null, failure_type: null }],
+    );
+  },
+);
+
+test(
+  'a pass whose load session the server ends in the middle of a commit fails its attempt as transient with no error of its stage, and the run retries the pass and resolves with the stream loaded, as the history records the failed attempt and then the success',
+  { skip: emulation },
+  async (t) => {
+    await using database = await scratch();
+    const wait = latch();
+    const source = new Waiting(wait.step);
+    const passing = pass(database.login, source);
+    await wait.reached;
+
+    await using holder = new SqlServerDatabase(database.login).dataSource();
+    // The commit takes the number of the load, and waits for the row of the
+    // load that holder locks.
+    const held = await holding(
+      holder,
+      'SELECT COUNT(*) AS [loads] FROM _warehouse._elt_loads WITH (XLOCK, HOLDLOCK)',
+    );
+    try {
+      wait.release();
+      const committing = await waitFor(
+        async () => {
+          const [blocked] = await database.admin.query(
+            'SELECT session_id AS [spid] FROM sys.dm_exec_requests WHERE blocking_session_id <> 0 AND database_id = DB_ID()',
+            {},
+          );
+          assert.ok(blocked !== undefined);
+          return Number(blocked.spid);
+        },
+        { signal: t.signal },
+      );
+      await database.admin.query(`KILL ${committing}`, {});
+    } finally {
+      wait.release();
+      await held[Symbol.asyncDispose]();
+    }
+    const results = await passing;
+
+    assert.deepEqual(
+      results.map(({ count }) => count),
+      [1],
+    );
     const [failed, succeeded, ...others] = await database.admin.query(
       'SELECT status, error, failure_type FROM marts.sync_attempts ORDER BY attempt_id',
+      {},
     );
     assert.deepEqual(others, []);
     assert.deepEqual(
@@ -395,8 +368,8 @@ test(
     );
     assert.match(
       String(failed?.error),
-      /notes: SQL Server .+ cannot be reached\./,
+      /notes:notes: Cannot continue the execution because the session is in the kill state\./,
     );
-    assert.doesNotMatch(String(failed?.error), /208|#elt_stage_/);
+    assert.doesNotMatch(String(failed?.error), /208|_elt_stage_/);
   },
 );

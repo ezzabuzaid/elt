@@ -26,13 +26,11 @@ import {
   SqlServerSyncHistory,
   type SqlServerTableIndex,
   diskAnn,
-  sqlServerSession,
   warehouse,
 } from './index.ts';
 
 const sqlServer = new SqlServer({
   environment: process.env,
-  image: 'mcr.microsoft.com/mssql/server:2025-latest',
 });
 
 const emulation = await SqlServer.emulation({ environment: process.env });
@@ -48,20 +46,21 @@ async function scratch() {
     password: database.password,
     trustServerCertificate: true,
   };
-  const admin = await new SqlServerDatabase(login).connect(globalThis);
+  const admin = new SqlServerDatabase(login).dataSource();
   await admin.query(
     `ALTER DATABASE [${database.database}] SET ALLOW_SNAPSHOT_ISOLATION ON; ALTER DATABASE [${database.database}] SET READ_COMMITTED_SNAPSHOT ON WITH ROLLBACK IMMEDIATE`,
+    {},
   );
   // The warehouse, which a host applies before the first load.
   {
-    await using host = await new SqlServerDatabase(login).connect(globalThis);
-    await warehouse.apply(sqlServerSession(host), { rows: 'keep' });
+    await using host = new SqlServerDatabase(login).dataSource();
+    await warehouse.apply(host, { rows: 'keep' });
   }
   return {
     login,
     admin,
     rows: async (query: string) =>
-      (await admin.query(query)).map((row) => ({ ...row })),
+      (await admin.query(query, {})).map((row) => ({ ...row })),
     async [Symbol.asyncDispose]() {
       await admin[Symbol.asyncDispose]();
       await database[Symbol.asyncDispose]();
@@ -222,7 +221,7 @@ async function asOf(
   const reading = await destination.reading(position);
   if ('expired' in reading) assert.fail(reading.expired);
   await using _ = reading;
-  return (await reading.sql.query(query)).map((row) => ({ ...row }));
+  return (await reading.sql.query(query, {})).map((row) => ({ ...row }));
 }
 
 const parts =
@@ -502,6 +501,7 @@ test(
     await first.pipeline.run();
     await database.admin.query(
       'CREATE VIEW marts.piece_texts AS SELECT * FROM marts.pieces_parts',
+      {},
     );
     const before = await newest(first.destination);
     const [output] = await database.rows(

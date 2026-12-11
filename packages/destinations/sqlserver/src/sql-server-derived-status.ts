@@ -1,34 +1,33 @@
-import { DerivedStatus, type PipelineClock } from '@eltjs/elt';
-import type { SqlServerConnection } from '@eltjs/sdk-microsoft-sql-server';
+import type { SqlServerQueryable } from '@zukhruf/sql/sqlserver';
 
-import { takeLock, transaction } from './sql-server-connection.ts';
+import { DerivedStatus, type PipelineClock } from '@eltjs/elt';
+
+import { takeLock } from './sql-server-connection.ts';
 import { derivedStatus as table } from './sql-server-warehouse.ts';
 
 // The derived_status of the database, where dataset is the view of the
 // dataset in marts, such as marts.lengths.
 export class SqlServerDerivedStatus extends DerivedStatus {
-  readonly #connection: SqlServerConnection;
+  readonly #queryable: SqlServerQueryable;
   readonly #dataset: string;
   readonly #kind: 'view' | 'computed';
 
-  // connection is a session outside any transaction, between the dataset's
-  // own.
+  // queryable is outside any transaction, between the dataset's own.
   constructor(
-    connection: SqlServerConnection,
+    queryable: SqlServerQueryable,
     dataset: string,
     kind: 'view' | 'computed',
     clock: PipelineClock,
   ) {
     super(clock);
-    this.#connection = connection;
+    this.#queryable = queryable;
     this.#dataset = dataset;
     this.#kind = kind;
   }
 
-  // Inside the transaction of a commit that settled count inputs, on the
-  // session of the status.
-  async settled(count: number): Promise<void> {
-    await this.#connection.query(
+  // Inside the transaction of a commit that settled count inputs.
+  async settled(transaction: SqlServerQueryable, count: number): Promise<void> {
+    await transaction.query(
       `UPDATE ${table} SET [pending] = GREATEST([pending] - CAST(@count AS bigint), 0) WHERE [dataset] = @dataset`,
       { count: String(count), dataset: this.#dataset },
     );
@@ -43,9 +42,9 @@ export class SqlServerDerivedStatus extends DerivedStatus {
     values: Readonly<Record<string, string | number | null>>,
   ): Promise<void> {
     const columns = ['kind', ...Object.keys(values)];
-    await transaction(this.#connection, async () => {
-      await takeLock(this.#connection, table);
-      await this.#connection.query(
+    await this.#queryable.transaction(async (transaction) => {
+      await takeLock(transaction, table);
+      await transaction.query(
         `UPDATE ${table} SET ${columns.map((column) => `[${column}] = @${column}`).join(', ')} WHERE [dataset] = @dataset;
          IF @@ROWCOUNT = 0
            INSERT INTO ${table} ([dataset], ${columns.map((column) => `[${column}]`).join(', ')})

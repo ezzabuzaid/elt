@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
 import { SemaphoreSlim } from '@zukhruf/async';
+import { SqlServerConnectionClosedError } from '@zukhruf/sql/sqlserver';
 import { waitFor } from '@zukhruf/testing/async';
 import { SqlServer } from '@zukhruf/testing/sqlserver';
 
@@ -17,23 +18,18 @@ import {
   type SourceMessage,
   Stream,
 } from '@eltjs/elt';
-import {
-  SqlServerDatabase,
-  SqlServerUnavailableError,
-} from '@eltjs/sdk-microsoft-sql-server';
+import { SqlServerDatabase } from '@eltjs/sdk-microsoft-sql-server';
 
 import {
   SqlServerDestination,
   type SqlServerLogin,
   SqlServerSyncHistory,
   grantReading,
-  sqlServerSession,
   warehouse as warehouseDeclaration,
 } from './index.ts';
 
 const sqlServer = new SqlServer({
   environment: process.env,
-  image: 'mcr.microsoft.com/mssql/server:2025-latest',
 });
 
 const emulation = await SqlServer.emulation({ environment: process.env });
@@ -49,14 +45,15 @@ async function scratch() {
     password: database.password,
     trustServerCertificate: true,
   };
-  const admin = await new SqlServerDatabase(login).connect(globalThis);
+  const admin = new SqlServerDatabase(login).dataSource();
   await admin.query(
     `ALTER DATABASE [${database.database}] SET ALLOW_SNAPSHOT_ISOLATION ON; ALTER DATABASE [${database.database}] SET READ_COMMITTED_SNAPSHOT ON WITH ROLLBACK IMMEDIATE`,
+    {},
   );
   // The warehouse, which a host applies before the first load.
   {
-    await using host = await new SqlServerDatabase(login).connect(globalThis);
-    await warehouseDeclaration.apply(sqlServerSession(host), { rows: 'keep' });
+    await using host = new SqlServerDatabase(login).dataSource();
+    await warehouseDeclaration.apply(host, { rows: 'keep' });
   }
   return {
     login,
@@ -208,7 +205,7 @@ async function asOf(
   const reading = await destination.reading(position);
   if ('expired' in reading) assert.fail(reading.expired);
   await using _reading = reading;
-  return (await reading.sql.query(query)).map((row) => ({ ...row }));
+  return (await reading.sql.query(query, {})).map((row) => ({ ...row }));
 }
 
 const ordered = 'SELECT [id], [body] FROM marts.notes ORDER BY [id]';
@@ -223,18 +220,21 @@ test(
     const before = await newest(destination);
     const [commit] = await database.admin.query(
       'SELECT TOP (1) [committed_at] FROM _warehouse._elt_commits ORDER BY [number] DESC',
+      {},
     );
     await run([note('n1', 2, 'second'), removal('n2', 2), note('n3', 1)]);
     await database.admin.query(
       'CREATE VIEW marts.bodies AS SELECT [id], UPPER([body]) AS [loud] FROM marts.notes',
+      {},
     );
 
     const reading = await destination.reading(before);
     if ('expired' in reading) assert.fail(reading.expired);
     await using _reading = reading;
-    const then = await reading.sql.query(ordered);
+    const then = await reading.sql.query(ordered, {});
     const loud = await reading.sql.query(
       'SELECT [id], [loud] FROM marts.bodies ORDER BY [id]',
+      {},
     );
 
     assert.equal(reading.position, before);
@@ -262,7 +262,7 @@ test(
 );
 
 test(
-  'a reading cannot change its position, at an earlier position or at the newest one, as the session context refuses a change of its key',
+  'a reading cannot change its position, at an earlier position or at the newest one, as the session context refuses a change of its key, and the refusal ends its transaction',
   { skip: emulation },
   async () => {
     await using database = await scratch();
@@ -275,20 +275,27 @@ test(
     for (const [position, body] of [
       [before, 'first'],
       [undefined, 'second'],
-    ] as const) {
-      const reading = await destination.reading(position);
-      if ('expired' in reading) assert.fail(reading.expired);
-      await using _reading = reading;
-      const move = (number: string) =>
-        reading.sql.query(
-          `DECLARE @position bigint = CAST(@number AS bigint); EXEC sp_set_session_context @key = N'elt.position', @value = @position`,
-          { number },
-        );
+    ] as const)
+      for (const target of [later, before]) {
+        const reading = await destination.reading(position);
+        if ('expired' in reading) assert.fail(reading.expired);
+        await using _reading = reading;
 
-      await assert.rejects(move(later.split(':')[1] ?? ''), /read_only/);
-      await assert.rejects(move(before.split(':')[1] ?? ''), /read_only/);
-      assert.deepEqual(await reading.sql.query(ordered), [{ id: 'n1', body }]);
-    }
+        const read = await reading.sql.query(ordered, {});
+        await assert.rejects(
+          reading.sql.query(
+            `DECLARE @position bigint = CAST(@number AS bigint); EXEC sp_set_session_context @key = N'elt.position', @value = @position`,
+            { number: target.split(':')[1] ?? '' },
+          ),
+          /read_only/,
+        );
+        // XACT_ABORT ON rolls the transaction of the reading back at the
+        // refusal, so no read after it sees another position.
+        const after = reading.sql.query(ordered, {});
+
+        assert.deepEqual(read, [{ id: 'n1', body }]);
+        await assert.rejects(after, /read_only/);
+      }
   },
 );
 
@@ -302,7 +309,7 @@ test(
     const reading = await destination.reading();
     if ('expired' in reading) assert.fail(reading.expired);
     const opened = reading.position;
-    const [session] = await reading.sql.query('SELECT @@SPID AS [id]');
+    const [session] = await reading.sql.query('SELECT @@SPID AS [id]', {});
     const sessions = () =>
       database.admin.query(
         'SELECT 1 AS [open] FROM sys.dm_exec_sessions WHERE [session_id] = CAST(@id AS int)',
@@ -312,7 +319,7 @@ test(
     let read;
     try {
       await run([note('n1', 2, 'changed'), note('n2', 1), checkpoint(2)]);
-      read = await reading.sql.query(ordered);
+      read = await reading.sql.query(ordered, {});
       assert.equal((await sessions()).length, 1);
     } finally {
       await reading[Symbol.asyncDispose]();
@@ -324,8 +331,8 @@ test(
       [{ id: 'n1', body: 'n1' }],
     );
     await assert.rejects(
-      reading.sql.query('SELECT 1'),
-      SqlServerUnavailableError,
+      reading.sql.query('SELECT 1', {}),
+      SqlServerConnectionClosedError,
     );
     // The server lets go of a session after its connection closes.
     await waitFor(async () => assert.equal((await sessions()).length, 0), {
@@ -351,12 +358,12 @@ test(
     ]);
     await wait.reached;
     try {
-      const half = await database.admin.query(ordered);
+      const half = await database.admin.query(ordered, {});
       const reading = await destination.reading();
       if ('expired' in reading) assert.fail(reading.expired);
       await using _reading = reading;
 
-      const during = await reading.sql.query(ordered);
+      const during = await reading.sql.query(ordered, {});
 
       assert.deepEqual(
         half.map((row) => ({ ...row })),
@@ -390,6 +397,7 @@ test(
     // The commit is internal, so only the raw table shows it.
     const [written] = await database.admin.query(
       `SELECT CONVERT(nvarchar(20), [committed_in]) AS [committed_in] FROM _warehouse.raw_notes WHERE [id] = N'n2'`,
+      {},
     );
     const inside = `${before.split(':')[0]}:${String(written?.committed_in)}`;
 
@@ -468,17 +476,18 @@ test(
     const { admin } = database;
     await admin.query(
       'CREATE USER [reader] WITHOUT LOGIN; CREATE USER [stranger] WITHOUT LOGIN;',
+      {},
     );
     // A query as user, on the admin's session: an error comes back as the
     // value, and the session is the admin's again after it.
     const as = async (user: string, query: string): Promise<unknown> => {
-      await admin.query(`EXECUTE AS USER = N'${user}'`);
+      await admin.query(`EXECUTE AS USER = N'${user}'`, {});
       try {
-        return await admin.query(query);
+        return await admin.query(query, {});
       } catch (error) {
         return String(error);
       } finally {
-        await admin.query('REVERT');
+        await admin.query('REVERT', {});
       }
     };
     const numbering = [
@@ -487,7 +496,7 @@ test(
       '_warehouse._elt_commits',
     ];
 
-    await grantReading(sqlServerSession(admin), 'reader');
+    await grantReading(admin, 'reader');
 
     for (const table of numbering)
       assert.deepEqual(
@@ -502,7 +511,7 @@ test(
     ] as const)
       assert.match(
         String(await as(user, `SELECT COUNT(*) AS [rows] FROM ${table}`)),
-        /^SqlServerPermissionError: SQL Server refused the read/,
+        /^SqlServerPermissionDeniedError: The SELECT permission was denied/,
         `${user} ${table}`,
       );
   },

@@ -1,3 +1,5 @@
+import type { SqlServerQueryable } from '@zukhruf/sql/sqlserver';
+
 import {
   type OutputRow,
   type RuleColumns,
@@ -6,7 +8,6 @@ import {
   type TableRule,
   partsView,
 } from '@eltjs/elt';
-import type { SqlServerConnection } from '@eltjs/sdk-microsoft-sql-server';
 
 import { TargetDescriptions } from './sql-server-descriptions.ts';
 import { TargetHistory, rowHash } from './sql-server-history.ts';
@@ -123,7 +124,7 @@ export class SqlServerPartsTable {
 
   // The stored parts of each of keys, in order.
   async read(
-    connection: SqlServerConnection,
+    connection: SqlServerQueryable,
     keys: readonly string[],
   ): Promise<ReadonlyMap<string, readonly RuleValues<RuleColumns>[]>> {
     const columns = { ...this.#rule.output, ...this.#rule.place };
@@ -155,7 +156,7 @@ export class SqlServerPartsTable {
   // history keeps each part that the commit replaces or deletes. A row with
   // no parts, empty or failed, keeps none.
   async write(
-    connection: SqlServerConnection,
+    connection: SqlServerQueryable,
     commit: () => Promise<number>,
     outputs: readonly (OutputRow | TableOutputRow)[],
   ): Promise<void> {
@@ -219,7 +220,7 @@ export class SqlServerPartsTable {
   // Deletes every part of the keys whose key hashes are given, in the commit
   // replacedIn, and the history keeps them.
   async remove(
-    connection: SqlServerConnection,
+    connection: SqlServerQueryable,
     replacedIn: number,
     keyHashes: readonly string[],
   ): Promise<void> {
@@ -235,7 +236,7 @@ export class SqlServerPartsTable {
   // One MERGE on the key hash and seq of the changed parts, from OPENJSON of
   // their values, whose output the history keeps (ADR 0005, 0011).
   async #merge(
-    connection: SqlServerConnection,
+    connection: SqlServerQueryable,
     commit: () => Promise<number>,
     changed: readonly {
       readonly key: string;

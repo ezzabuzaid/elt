@@ -1,7 +1,7 @@
 import type { CheckpointStore } from '@zukhruf/checkpoint';
+import type { SqlServerQueryable } from '@zukhruf/sql/sqlserver';
 
-import type { ChangeLog, InputLog } from '@eltjs/elt';
-import type { SqlServerConnection } from '@eltjs/sdk-microsoft-sql-server';
+import type { ChangeLog, InputLog, InputMark } from '@eltjs/elt';
 
 import { settledMark } from './sql-server-numbering.ts';
 import { relations } from './sql-server-relations.ts';
@@ -11,17 +11,20 @@ import { epochs } from './sql-server-warehouse.ts';
 // each row, and the history that names the commit that replaced each row.
 type LoggedTable = { readonly raw: string; readonly history: string };
 
+// An input with the tables that log its changes.
+type SqlServerInput = InputLog & LoggedTable;
+
 // The change log of the inputs of a computed dataset in one SQL Server
 // database (ADR 0021), as in elt-postgresql: the database numbers every
 // commit, so each input has its epoch and its settled mark,
 // MIN_ACTIVE_ROWVERSION() - 1. The identity of a relation is its object_id
 // and its create_date, which a relation dropped and made again does not
 // keep; of an input, the identity of its raw table and of its history.
-export class SqlServerChangeLog implements ChangeLog {
+export class SqlServerChangeLog implements ChangeLog<SqlServerInput> {
   readonly dataset: string;
   readonly declaration: string;
   readonly store: CheckpointStore<unknown>;
-  readonly #connection: SqlServerConnection;
+  readonly #connection: SqlServerQueryable;
   readonly #tables: readonly LoggedTable[];
   // Each table, history and view of the dataset.
   readonly #outputs: readonly string[];
@@ -40,7 +43,7 @@ export class SqlServerChangeLog implements ChangeLog {
     readonly dataset: string;
     readonly declaration: string;
     readonly store: CheckpointStore<unknown>;
-    readonly connection: SqlServerConnection;
+    readonly connection: SqlServerQueryable;
     readonly tables: readonly LoggedTable[];
     readonly outputs: readonly string[];
     readonly output: string;
@@ -54,13 +57,14 @@ export class SqlServerChangeLog implements ChangeLog {
     this.#output = output;
   }
 
-  async inputs(): Promise<readonly InputLog[] | null> {
+  async inputs(): Promise<readonly SqlServerInput[] | null> {
     const found = await named(
       this.#connection,
       this.#tables.flatMap(({ raw, history }) => [raw, history]),
     );
     const [epoch] = await this.#connection.query(
       `SELECT [epoch], CONVERT(nvarchar(20), [min_valid]) AS [min_valid] FROM ${epochs}`,
+      {},
     );
     if (epoch === undefined) throw new Error('The database has no epoch');
     if (found === null) return null;
@@ -68,6 +72,9 @@ export class SqlServerChangeLog implements ChangeLog {
       identity: JSON.stringify([found[raw], found[history]]),
       epoch: String(epoch.epoch),
       minValid: Number(epoch.min_valid),
+      raw,
+      history,
+      mark: () => settledMark(this.#connection),
     }));
   }
 
@@ -75,19 +82,13 @@ export class SqlServerChangeLog implements ChangeLog {
     return named(this.#connection, this.#outputs);
   }
 
-  async marks(): Promise<readonly number[] | null> {
-    const mark = await settledMark(this.#connection);
-    return mark === null ? null : this.#tables.map(() => mark);
-  }
-
   // One statement answers for every input.
-  async changedSince(marks: readonly number[]): Promise<boolean> {
-    if (this.#tables.length === 0) return false;
+  async changedSince(
+    marked: readonly InputMark<SqlServerInput>[],
+  ): Promise<boolean> {
+    if (marked.length === 0) return false;
     const parameters: Record<string, string> = {};
-    const changes = this.#tables.map(({ raw, history }, index) => {
-      const mark = marks[index];
-      if (mark === undefined)
-        throw new TypeError(`The input ${raw} was given no mark`);
+    const changes = marked.map(({ input: { raw, history }, mark }, index) => {
       parameters[`mark${index}`] = String(mark);
       return `EXISTS (SELECT 1 FROM ${raw} WHERE [committed_in] > CAST(@mark${index} AS bigint)) OR EXISTS (SELECT 1 FROM ${history} WHERE [replaced_in] > CAST(@mark${index} AS bigint))`;
     });
@@ -101,6 +102,7 @@ export class SqlServerChangeLog implements ChangeLog {
   async failed(): Promise<boolean> {
     const [answer] = await this.#connection.query(
       `SELECT CASE WHEN EXISTS (SELECT 1 FROM ${this.#output} WHERE [status] = N'failed') THEN 1 ELSE 0 END AS [failed]`,
+      {},
     );
     return answer?.failed !== 0;
   }
@@ -108,7 +110,7 @@ export class SqlServerChangeLog implements ChangeLog {
 
 // The identity of each of names, or null when one of them does not exist.
 async function named(
-  connection: SqlServerConnection,
+  connection: SqlServerQueryable,
   names: readonly string[],
 ): Promise<Record<string, string> | null> {
   const found = await relations(connection, names);

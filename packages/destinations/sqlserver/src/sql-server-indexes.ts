@@ -1,7 +1,8 @@
 import { hash } from 'node:crypto';
 
+import type { SqlServerQueryable } from '@zukhruf/sql/sqlserver';
+
 import type { DatasetIndex } from '@eltjs/elt';
-import type { SqlServerConnection } from '@eltjs/sdk-microsoft-sql-server';
 
 import { identifiers, quote } from './sql-server-identifiers.ts';
 
@@ -113,7 +114,7 @@ export class TableIndexes {
   // runs outside a transaction, since SQL Server makes a vector index only
   // there (error 574); a reconcile that stops between two of them makes the
   // rest the next time.
-  async reconcile(connection: SqlServerConnection): Promise<void> {
+  async reconcile(connection: SqlServerQueryable): Promise<void> {
     const stored = new Set(
       (
         await connection.query(
@@ -124,9 +125,12 @@ export class TableIndexes {
     );
     for (const name of stored)
       if (!this.#declared.has(name))
-        await connection.query(`DROP INDEX ${quote(name)} ON ${this.#table}`);
+        await connection.query(
+          `DROP INDEX ${quote(name)} ON ${this.#table}`,
+          {},
+        );
     for (const [name, statement] of this.#declared)
-      if (!stored.has(name)) await connection.query(statement);
+      if (!stored.has(name)) await connection.query(statement, {});
   }
 }
 

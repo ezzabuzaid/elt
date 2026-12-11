@@ -1,4 +1,4 @@
-import type { SqlServerConnection } from '@eltjs/sdk-microsoft-sql-server';
+import type { SqlServerQueryable } from '@zukhruf/sql/sqlserver';
 
 import type { SqlServerColumn } from './sql-server-column.ts';
 import type { TargetHistory } from './sql-server-history.ts';
@@ -18,7 +18,7 @@ export class SqlServerAppendWriter extends SqlServerWriter {
   );
 
   protected override async merge(
-    connection: SqlServerConnection,
+    connection: SqlServerQueryable,
     stage: string,
     written: Written,
     into: string,

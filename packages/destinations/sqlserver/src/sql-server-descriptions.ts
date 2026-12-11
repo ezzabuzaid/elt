@@ -1,4 +1,4 @@
-import type { SqlServerConnection } from '@eltjs/sdk-microsoft-sql-server';
+import type { SqlServerQueryable } from '@zukhruf/sql/sqlserver';
 
 // SQL Server keeps at most 7,500 bytes in an extended property, and a value
 // of nvarchar takes 2 bytes for each UTF-16 code unit.
@@ -32,7 +32,7 @@ export class TargetDescriptions {
   }
 
   async write(
-    connection: SqlServerConnection,
+    connection: SqlServerQueryable,
     kind: 'TABLE' | 'VIEW',
     schema: string,
     name: string,

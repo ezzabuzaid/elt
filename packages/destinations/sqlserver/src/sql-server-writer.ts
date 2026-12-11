@@ -1,6 +1,10 @@
 import { hash } from 'node:crypto';
 
 import type { SqlServerWrite } from '@zukhruf/checkpoint/sqlserver';
+import {
+  SqlServerLockTimeoutError,
+  type SqlServerQueryable,
+} from '@zukhruf/sql/sqlserver';
 
 import {
   type Clearing,
@@ -19,20 +23,20 @@ import {
   reloadMode,
   wholeStream,
 } from '@eltjs/elt';
-import type {
-  SqlServerConnection,
-  SqlServerDatabase,
-} from '@eltjs/sdk-microsoft-sql-server';
+import type { SqlServerDatabase } from '@eltjs/sdk-microsoft-sql-server';
 
-import { sqlServerSession } from './sql-server-checkpoint-session.ts';
 import type { EncodedValue, SqlServerColumn } from './sql-server-column.ts';
-import { connect, transaction } from './sql-server-connection.ts';
-import { numberOf, refreshDependents } from './sql-server-dependents.ts';
+import { transaction, waitingAtMost } from './sql-server-connection.ts';
+import { refreshDependents } from './sql-server-dependents.ts';
 import { TargetDescriptions } from './sql-server-descriptions.ts';
 import { storedColumns, storedFit } from './sql-server-fit.ts';
 import { TargetHistory, rowHash } from './sql-server-history.ts';
 import { quote } from './sql-server-identifiers.ts';
-import type { SqlServerLoad } from './sql-server-load.ts';
+import {
+  type SqlServerLoad,
+  reloadStagePrefix,
+  stagePrefix,
+} from './sql-server-load.ts';
 import {
   commitOnce,
   databaseCopy,
@@ -71,8 +75,6 @@ type Side = {
 // How long the swap of a reload waits for a reader of the target before the
 // copy fails until its next run.
 const swapTimeout = 3000;
-// The error of a statement that waited swapTimeout for a lock.
-const lockTimeout = 1222;
 
 // The columns of a raw table that the destination writes for itself, which no
 // stream declares.
@@ -166,14 +168,14 @@ export abstract class SqlServerWriter extends Writer {
   }
 
   // Refuses, before anything is read, stored rows the load cannot keep.
-  protected async inspect(_connection: SqlServerConnection): Promise<void> {}
+  protected async inspect(_connection: SqlServerQueryable): Promise<void> {}
 
   // Moves the stage into into, the table or the hidden target of a reload, as
   // one commit, numbered in written, and gives whether it changed a row.
   // history keeps the rows of the table that the merge replaces or removes;
   // it is null for a hidden target, whose rows no reader saw.
   protected abstract merge(
-    connection: SqlServerConnection,
+    connection: SqlServerQueryable,
     stage: string,
     written: Written,
     into: string,
@@ -209,7 +211,7 @@ export abstract class SqlServerWriter extends Writer {
   // the key hash, which the records that enter then fit too. Gives whether it
   // changed a row.
   async #replace(
-    connection: SqlServerConnection,
+    connection: SqlServerQueryable,
     stage: string,
     written: Written,
   ): Promise<boolean> {
@@ -281,10 +283,7 @@ export abstract class SqlServerWriter extends Writer {
 
   // The owner lives beside the table it guards. A dropped table releases it,
   // since nothing it held remains.
-  async #refuse(
-    connection: SqlServerConnection,
-    writer: string,
-  ): Promise<void> {
+  async #refuse(connection: SqlServerQueryable, writer: string): Promise<void> {
     const [row] = await connection.query(
       `SELECT [writer] FROM ${writersTable} WHERE [target] = @target AND OBJECT_ID(QUOTENAME(@schema) + N'.' + QUOTENAME([target]), N'U') IS NOT NULL`,
       { target: this.table.raw, schema: warehouse },
@@ -301,7 +300,7 @@ export abstract class SqlServerWriter extends Writer {
   // that inserts it, so two commits at once would both insert and the second
   // would fail on the primary key; UPDLOCK, HOLDLOCK makes the second wait for
   // the first and then find its owner.
-  async #own(connection: SqlServerConnection, writer: string): Promise<void> {
+  async #own(connection: SqlServerQueryable, writer: string): Promise<void> {
     await connection.query(
       `DELETE FROM ${writersTable} WHERE OBJECT_ID(QUOTENAME(@schema) + N'.' + QUOTENAME([target]), N'U') IS NULL;
        IF NOT EXISTS (SELECT 1 FROM ${writersTable} WITH (UPDLOCK, HOLDLOCK) WHERE [target] = @target)
@@ -318,10 +317,7 @@ export abstract class SqlServerWriter extends Writer {
 
   // The target as its first commit makes it: its owner, the table, its
   // history and its descriptions, and the reader view.
-  async #create(
-    connection: SqlServerConnection,
-    writer: string,
-  ): Promise<void> {
+  async #create(connection: SqlServerQueryable, writer: string): Promise<void> {
     await this.#own(connection, writer);
     await connection.query(
       `IF OBJECT_ID(@table, N'U') IS NULL
@@ -393,7 +389,7 @@ export abstract class SqlServerWriter extends Writer {
   // writer's own table beside it, written in the commit that opens or
   // continues the reload, so a run that resumes the reload continues it. A
   // reload of the whole stream has no row.
-  async #reloading(connection: SqlServerConnection): Promise<Reloads> {
+  async #reloading(connection: SqlServerQueryable): Promise<Reloads> {
     const [row] = await connection.query(
       `SELECT [partitions] FROM ${reloadsTable} WHERE [target] = @target`,
       { target: this.table.raw },
@@ -406,7 +402,7 @@ export abstract class SqlServerWriter extends Writer {
   }
 
   async #reload(
-    connection: SqlServerConnection,
+    connection: SqlServerQueryable,
     reloads: Reloads,
   ): Promise<void> {
     if (!(reloads instanceof SomePartitions)) {
@@ -423,7 +419,7 @@ export abstract class SqlServerWriter extends Writer {
     );
   }
 
-  async #reloaded(connection: SqlServerConnection): Promise<void> {
+  async #reloaded(connection: SqlServerQueryable): Promise<void> {
     await connection.query(
       `DELETE FROM ${reloadsTable} WHERE [target] = @target`,
       { target: this.table.raw },
@@ -432,11 +428,12 @@ export abstract class SqlServerWriter extends Writer {
 
   // The hidden target of a new reload, with the target's columns and the
   // index of its key hash, which a deduplicating merge fills it by.
-  async #createHidden(connection: SqlServerConnection): Promise<void> {
+  async #createHidden(connection: SqlServerQueryable): Promise<void> {
     await connection.query(
       `DROP TABLE IF EXISTS ${this.#hidden};
        CREATE TABLE ${this.#tableSQL(this.#hidden)};
        ${this.#keyIndex === null ? '' : `CREATE UNIQUE INDEX ${quote(this.#keyIndex)} ON ${this.#hidden} (${keyHash});`}`,
+      {},
     );
   }
 
@@ -449,7 +446,7 @@ export abstract class SqlServerWriter extends Writer {
   // with this commit, and the loaded_at of the load that wrote it. Gives
   // whether it changed a row.
   async #reloadInPlace(
-    connection: SqlServerConnection,
+    connection: SqlServerQueryable,
     committedIn: number,
     scope: Within | null,
   ): Promise<boolean> {
@@ -474,14 +471,14 @@ export abstract class SqlServerWriter extends Writer {
        SELECT @@ROWCOUNT AS [rows];`,
       { ...parameters, committed: String(committedIn) },
     );
-    await connection.query(`DROP TABLE ${this.#hidden}`);
+    await connection.query(`DROP TABLE ${this.#hidden}`, {});
     return removed > 0 || entered?.rows !== 0;
   }
 
   // The permissions of the target, and of each of its columns that the
   // stream still has, as the statements that give them to the table that
   // takes its place.
-  async #grants(connection: SqlServerConnection): Promise<string[]> {
+  async #grants(connection: SqlServerQueryable): Promise<string[]> {
     const names = new Set(this.table.columns.map(({ name }) => name));
     const rows = await connection.query(
       `SELECT p.[state_desc], p.[permission_name], USER_NAME(p.[grantee_principal_id]) AS [grantee], COL_NAME(p.[major_id], p.[minor_id]) AS [column]
@@ -509,78 +506,72 @@ export abstract class SqlServerWriter extends Writer {
   // expires. The table takes the target's permissions, the reader view is
   // defined again over the new columns, and the
   // views over the table, its history or its reader view refresh (ADR 0006).
-  // SET LOCK_TIMEOUT lasts to the end of a batch with parameters, so it is a
-  // batch with none.
   async #swap(
-    connection: SqlServerConnection,
+    transaction: SqlServerQueryable,
     committedIn: number,
   ): Promise<void> {
-    await connection.query(`SET LOCK_TIMEOUT ${swapTimeout}`);
-    try {
-      await connection.query(
-        `UPDATE ${this.#hidden} SET [committed_in] = CAST(@committed AS bigint)`,
-        { committed: String(committedIn) },
-      );
-      const relations = [
-        this.qualifiedName,
-        this.history.qualifiedName,
-        this.#view.qualifiedName,
-      ];
-      await refreshDependents(
-        connection,
-        {
-          roots: relations,
-          views: [this.#view.qualifiedName],
-          changed: this.qualifiedName,
-        },
-        async () => {
-          const [target] = await connection.query(
-            `SELECT IIF(OBJECT_ID(@table, N'U') IS NULL, 0, 1) AS [made]`,
-            { table: this.qualifiedName },
-          );
-          const replacing = target?.made === 1;
-          const grants = replacing ? await this.#grants(connection) : [];
-          if (replacing) {
-            if (
-              (await this.history.follow(connection, this.#hidden)) ===
-              'retyped'
-            )
-              await expireBefore(connection, committedIn, 'type');
-            else
-              await this.history.keep(
-                connection,
-                committedIn,
-                this.qualifiedName,
-                `SELECT * FROM ${this.qualifiedName}`,
-                {},
-              );
-            await connection.query('EXEC sp_rename @table, @replaced', {
-              table: this.qualifiedName,
-              replaced: this.#replacedName,
-            });
-          }
-          await connection.query('EXEC sp_rename @hidden, @raw', {
-            hidden: this.#hidden,
-            raw: this.table.raw,
-          });
-          if (replacing)
-            await connection.query(
-              `DROP TABLE ${inWarehouse(this.#replacedName)}`,
+    const connection = waitingAtMost(swapTimeout, transaction);
+    await connection.query(
+      `UPDATE ${this.#hidden} SET [committed_in] = CAST(@committed AS bigint)`,
+      { committed: String(committedIn) },
+    );
+    const relations = [
+      this.qualifiedName,
+      this.history.qualifiedName,
+      this.#view.qualifiedName,
+    ];
+    await refreshDependents(
+      connection,
+      {
+        roots: relations,
+        views: [this.#view.qualifiedName],
+        changed: this.qualifiedName,
+      },
+      async () => {
+        const [target] = await connection.query(
+          `SELECT IIF(OBJECT_ID(@table, N'U') IS NULL, 0, 1) AS [made]`,
+          { table: this.qualifiedName },
+        );
+        const replacing = target?.made === 1;
+        const grants = replacing ? await this.#grants(connection) : [];
+        if (replacing) {
+          if (
+            (await this.history.follow(connection, this.#hidden)) === 'retyped'
+          )
+            await expireBefore(connection, committedIn, 'type');
+          else
+            await this.history.keep(
+              connection,
+              committedIn,
+              this.qualifiedName,
+              `SELECT * FROM ${this.qualifiedName}`,
+              {},
             );
-          for (const grant of grants) await connection.query(grant);
-          await this.history.create(connection, this.qualifiedName);
-          await this.#descriptions.write(
-            connection,
-            'TABLE',
-            warehouse,
-            this.table.raw,
+          await connection.query('EXEC sp_rename @table, @replaced', {
+            table: this.qualifiedName,
+            replaced: this.#replacedName,
+          });
+        }
+        await connection.query('EXEC sp_rename @hidden, @raw', {
+          hidden: this.#hidden,
+          raw: this.table.raw,
+        });
+        if (replacing)
+          await connection.query(
+            `DROP TABLE ${inWarehouse(this.#replacedName)}`,
+            {},
           );
-          await this.#view.replace(connection);
-        },
-      );
-    } finally {
-      await connection.query('SET LOCK_TIMEOUT -1');
-    }
+        for (const grant of grants) await connection.query(grant, {});
+        await this.history.create(connection, this.qualifiedName);
+        await this.#descriptions.write(
+          connection,
+          'TABLE',
+          warehouse,
+          this.table.raw,
+        );
+        await this.#view.replace(connection);
+      },
+    );
   }
 
   // Refuses a conversion of a stored column from its type from to the type
@@ -591,7 +582,7 @@ export abstract class SqlServerWriter extends Writer {
   // trusted, and a value that it cannot parse fails the ALTER. JSON has no
   // comparison, so it compares as its text.
   async #refuseInexactCast(
-    connection: SqlServerConnection,
+    connection: SqlServerQueryable,
     column: SqlServerColumn,
     from: string,
   ): Promise<void> {
@@ -606,6 +597,7 @@ export abstract class SqlServerWriter extends Writer {
     try {
       changes = await connection.query(
         `SELECT TOP (1) 1 AS [changed] FROM ${this.qualifiedName} WHERE ${name} IS NOT NULL AND (${back} IS NULL OR ${differs})`,
+        {},
       );
     } catch (cause) {
       throw new TypeError(
@@ -622,7 +614,7 @@ export abstract class SqlServerWriter extends Writer {
   // Drops the CHECK constraints on a column of the target, such as the one of
   // an array column, which stop an ALTER or a DROP of the column.
   async #dropChecks(
-    connection: SqlServerConnection,
+    connection: SqlServerQueryable,
     column: string,
   ): Promise<void> {
     const checks = await connection.query(
@@ -633,6 +625,7 @@ export abstract class SqlServerWriter extends Writer {
     for (const { name } of checks)
       await connection.query(
         `ALTER TABLE ${this.qualifiedName} DROP CONSTRAINT ${quote(String(name))}`,
+        {},
       );
   }
 
@@ -654,7 +647,7 @@ export abstract class SqlServerWriter extends Writer {
   // again from the stored rows, so a table whose key index is of another key
   // fails the copy.
   async #evolve(load: SqlServerLoad, stage: string): Promise<void> {
-    const { connection } = load;
+    const connection = load.dataSource;
     const keyIndex = this.#keyIndex;
     const table = this.qualifiedName;
     const [hashes] =
@@ -671,88 +664,88 @@ export abstract class SqlServerWriter extends Writer {
       throw new TypeError(
         `${table} no longer has the shape of stream ${this.stream.name}, and its stored key hashes are of another key or of key values of another type; clear the copy to load it again`,
       );
-    await connection.query(`SET LOCK_TIMEOUT ${swapTimeout}`);
-    try {
-      await load.commit(async (committedIn) => {
-        const stored = new Map(
-          (await storedColumns(connection, { table: this.qualifiedName })).map(
-            (column) => [column.name, column],
-          ),
+    await load.commit(async (transaction, committedIn) => {
+      const connection = waitingAtMost(swapTimeout, transaction);
+      const stored = new Map(
+        (await storedColumns(connection, this.qualifiedName)).map((column) => [
+          column.name,
+          column,
+        ]),
+      );
+      const types = new Map(
+        (await storedColumns(connection, stage)).map(({ name, type }) => [
+          name,
+          type,
+        ]),
+      );
+      const changed = [...stored.values()]
+        .filter(
+          ({ name, type }) =>
+            !internalColumns.has(name) && types.get(name) !== type,
+        )
+        .map(({ name }) => `${quote(name)} IS NOT NULL`)
+        .join(' OR ');
+      const kept =
+        changed === ''
+          ? 0
+          : await this.history.keep(
+              connection,
+              committedIn,
+              this.qualifiedName,
+              `UPDATE ${this.qualifiedName} SET [committed_in] = CAST(@committed AS bigint), [loaded_at] = CAST(@loaded AS datetimeoffset(3)), ${version} = NULL OUTPUT deleted.* WHERE ${changed}`,
+              writtenParameters({ loadedAt: load.loadedAt, committedIn }),
+            );
+      let retyped = false;
+      // refreshDependents names the schema-bound views that stop the
+      // change; any other error that is not the wait for a reader is a
+      // stored value that the new shape refuses.
+      try {
+        await refreshDependents(
+          connection,
+          {
+            roots: [
+              this.qualifiedName,
+              this.history.qualifiedName,
+              this.#view.qualifiedName,
+            ],
+            views: [this.#view.qualifiedName],
+            changed: this.qualifiedName,
+          },
+          async () => {
+            await this.#alter(connection, stored, types);
+            retyped =
+              (await this.history.follow(connection, this.qualifiedName)) ===
+              'retyped';
+            if (retyped) await expireBefore(connection, committedIn, 'type');
+            await this.history.create(connection, this.qualifiedName);
+            await this.#descriptions.write(
+              connection,
+              'TABLE',
+              warehouse,
+              this.table.raw,
+            );
+            await this.#view.replace(connection);
+          },
         );
-        const types = new Map(
-          (await storedColumns(connection, { stage })).map(({ name, type }) => [
-            name,
-            type,
-          ]),
+      } catch (cause) {
+        if (
+          cause instanceof TypeError ||
+          cause instanceof SqlServerLockTimeoutError
+        )
+          throw cause;
+        throw new TypeError(
+          `The rows stored in ${table} do not fit the new shape of stream ${this.stream.name}: ${Error.isError(cause) ? cause.message : String(cause)}. Clear the copy to load it again, or change the stream so they fit.`,
+          { cause },
         );
-        const changed = [...stored.values()]
-          .filter(
-            ({ name, type }) =>
-              !internalColumns.has(name) && types.get(name) !== type,
-          )
-          .map(({ name }) => `${quote(name)} IS NOT NULL`)
-          .join(' OR ');
-        const kept =
-          changed === ''
-            ? 0
-            : await this.history.keep(
-                connection,
-                committedIn,
-                this.qualifiedName,
-                `UPDATE ${this.qualifiedName} SET [committed_in] = CAST(@committed AS bigint), [loaded_at] = CAST(@loaded AS datetimeoffset(3)), ${version} = NULL OUTPUT deleted.* WHERE ${changed}`,
-                writtenParameters({ loadedAt: load.loadedAt, committedIn }),
-              );
-        let retyped = false;
-        // refreshDependents names the schema-bound views that stop the
-        // change; any other error that is not the wait for a reader is a
-        // stored value that the new shape refuses.
-        try {
-          await refreshDependents(
-            connection,
-            {
-              roots: [
-                this.qualifiedName,
-                this.history.qualifiedName,
-                this.#view.qualifiedName,
-              ],
-              views: [this.#view.qualifiedName],
-              changed: this.qualifiedName,
-            },
-            async () => {
-              await this.#alter(connection, stored, types);
-              retyped =
-                (await this.history.follow(connection, this.qualifiedName)) ===
-                'retyped';
-              if (retyped) await expireBefore(connection, committedIn, 'type');
-              await this.history.create(connection, this.qualifiedName);
-              await this.#descriptions.write(
-                connection,
-                'TABLE',
-                warehouse,
-                this.table.raw,
-              );
-              await this.#view.replace(connection);
-            },
-          );
-        } catch (cause) {
-          if (cause instanceof TypeError || numberOf(cause) === lockTimeout)
-            throw cause;
-          throw new TypeError(
-            `The rows stored in ${table} do not fit the new shape of stream ${this.stream.name}: ${Error.isError(cause) ? cause.message : String(cause)}. Clear the copy to load it again, or change the stream so they fit.`,
-            { cause },
-          );
-        }
-        if (kept === 0 && !retyped) await forgetCommit(connection, committedIn);
-      });
-    } finally {
-      await connection.query('SET LOCK_TIMEOUT -1');
-    }
+      }
+      if (kept === 0 && !retyped) await forgetCommit(connection, committedIn);
+    });
   }
 
   // The ALTER statements of #evolve, from the stored columns and the types
   // that the stage spells for the stream's columns.
   async #alter(
-    connection: SqlServerConnection,
+    connection: SqlServerQueryable,
     stored: ReadonlyMap<
       string,
       { readonly type: string; readonly required: boolean }
@@ -760,7 +753,7 @@ export abstract class SqlServerWriter extends Writer {
     types: ReadonlyMap<string, string>,
   ): Promise<void> {
     const alter = (statement: string) =>
-      connection.query(`ALTER TABLE ${this.qualifiedName} ${statement}`);
+      connection.query(`ALTER TABLE ${this.qualifiedName} ${statement}`, {});
     for (const column of this.table.columns) {
       const existing = stored.get(column.name);
       if (existing === undefined) {
@@ -791,7 +784,7 @@ export abstract class SqlServerWriter extends Writer {
   // still name files, and a row of the history keeps its file for a reading
   // as of a position before the commit that replaced it.
   #values(
-    connection: SqlServerConnection,
+    connection: SqlServerQueryable,
     tables: () => readonly string[],
   ): FieldValues {
     const { table } = this;
@@ -800,10 +793,11 @@ export abstract class SqlServerWriter extends Writer {
       if (column === undefined)
         throw new TypeError(`Unknown target field: ${field}`);
       for (const name of tables()) {
-        const stored = await storedColumns(connection, { table: name });
+        const stored = await storedColumns(connection, name);
         if (!stored.some((stored) => stored.name === column.name)) continue;
         for (const row of await connection.query(
           `SELECT ${column.quotedName} AS [value] FROM ${name}`,
+          {},
         ))
           yield row.value;
       }
@@ -817,11 +811,11 @@ export abstract class SqlServerWriter extends Writer {
     { writer, clock, connection: connector }: Clearing,
     committed?: (values: FieldValues) => Promise<void>,
   ): Promise<void> {
-    await using connection = await connect(this.#database, clock);
-    const mark = await databaseCopy(connection);
-    await declaration.check(sqlServerSession(connection));
-    await giveEpoch(connection, mark);
-    await transaction(connection, async () => {
+    await using dataSource = this.#database.dataSource();
+    const mark = await databaseCopy(dataSource);
+    await declaration.check(dataSource);
+    await giveEpoch(dataSource, mark);
+    await dataSource.transaction(async (connection) => {
       const [row] = await connection.query(
         `SELECT [writer] FROM ${writersTable} WHERE [target] = @target`,
         { target: this.table.raw },
@@ -839,7 +833,7 @@ export abstract class SqlServerWriter extends Writer {
           new Date(clock.Date.now()),
           this.#retention,
         );
-        await connection.query(`DELETE FROM ${this.qualifiedName}`);
+        await connection.query(`DELETE FROM ${this.qualifiedName}`, {});
         await expireBefore(connection, committedIn, 'clear');
         await this.history.expire(connection);
       }
@@ -848,21 +842,23 @@ export abstract class SqlServerWriter extends Writer {
         { target: this.table.raw },
       );
       // Clearing a copy also abandons the reload it left open.
-      await connection.query(`DROP TABLE IF EXISTS ${this.#hidden}`);
+      await connection.query(`DROP TABLE IF EXISTS ${this.#hidden}`, {});
       await this.#reloaded(connection);
     });
     await committed?.(
-      this.#values(connection, () => [
+      this.#values(dataSource, () => [
         this.qualifiedName,
         this.history.qualifiedName,
       ]),
     );
   }
 
-  // One stream's load. Operations wait in a #temp table of the load's
-  // connection, so no other session sees them and a crash leaves nothing
-  // behind. prepare only refuses and stages, so a run that fails before a
-  // commit leaves no rows behind. Each commit is one transaction that merges
+  // One stream's load. Operations wait in a stage table of _warehouse named
+  // after the load and the target, so no other load writes it, and a
+  // connection that the server ends takes no staged operation with it; the
+  // stage goes when the stage is disposed, or when a later load finds its
+  // load closed. prepare only refuses and stages, so a run that fails before
+  // a commit leaves no rows behind. Each commit is one transaction that merges
   // the stage into the table, or into a reload's hidden target until
   // complete() gives its rows to the table. The first commit also makes the
   // table, or the hidden target of a new reload.
@@ -870,10 +866,12 @@ export abstract class SqlServerWriter extends Writer {
     load: SqlServerLoad,
     { writer, reloading }: { writer: string; reloading: boolean },
   ): Promise<Stage<SqlServerWrite>> {
-    const { connection } = load;
-    const stage = `#elt_stage_${this.#hash}`;
+    const connection = load.dataSource;
+    const stage = inWarehouse(`${stagePrefix}${load.id}_${this.#hash}`);
     // The rows of a commit that belong to the partitions a reload reloads.
-    const reloadStage = `#elt_reload_stage_${this.#hash}`;
+    const reloadStage = inWarehouse(
+      `${reloadStagePrefix}${load.id}_${this.#hash}`,
+    );
     const { columns } = this.table;
     const staging = (table: string) =>
       `DROP TABLE IF EXISTS ${table}; CREATE TABLE ${table} (${[
@@ -886,31 +884,29 @@ export abstract class SqlServerWriter extends Writer {
           (column) => `${column} binary(32) NULL`,
         ),
       ].join(', ')});`;
-    // A #temp table that a batch with parameters makes is dropped at the end
-    // of that batch, so the stages are made by a batch with none.
-    await connection.query(`${staging(stage)} ${staging(reloadStage)}`);
+    await connection.query(`${staging(stage)} ${staging(reloadStage)}`, {});
     // What an open reload reloads; the whole stream until a RESET of a
     // partition opens one.
     let reloads: Reloads = wholeStream;
-    const fit = (table: string) =>
-      storedFit(connection, this.table, {
+    const fit = (inside: SqlServerQueryable, table: string) =>
+      storedFit(inside, this.table, {
         table,
         stage,
         keyIndex: this.#keyIndex,
       });
-    let mode: ReloadMode = await load.transaction(async () => {
+    let mode: ReloadMode = await transaction(connection, async (connection) => {
       await this.#refuse(connection, writer);
-      const target = await fit(this.qualifiedName);
+      const target = await fit(connection, this.qualifiedName);
       const decided = reloadMode({
         reloading,
         destinationSyncMode: this.configuration.destinationSyncMode,
         target,
-        hidden: await fit(this.#hidden),
+        hidden: await fit(connection, this.#hidden),
       });
       // A hidden target no reload continues is a leftover readers never saw.
       if (decided === 'continue') reloads = await this.#reloading(connection);
       else {
-        await connection.query(`DROP TABLE IF EXISTS ${this.#hidden}`);
+        await connection.query(`DROP TABLE IF EXISTS ${this.#hidden}`, {});
         await this.#reloaded(connection);
       }
       await this.#view.refuse(connection, target === 'stale');
@@ -919,7 +915,7 @@ export abstract class SqlServerWriter extends Writer {
     });
     if (mode === 'evolve') {
       await this.#evolve(load, stage);
-      await load.transaction(() => this.inspect(connection));
+      await connection.transaction((inside) => this.inspect(inside));
       mode = 'load';
     }
     const fresh = mode === 'create' || mode === 'reload';
@@ -971,7 +967,7 @@ export abstract class SqlServerWriter extends Writer {
       pending = [];
       pendingBytes = 0;
       resets = [];
-      await connection.query(`TRUNCATE TABLE ${stage}`);
+      await connection.query(`TRUNCATE TABLE ${stage}`, {});
     };
     // Moves the stage into the target, or the hidden target of an open
     // reload, and gives whether a reader sees a row change. The first commit
@@ -980,7 +976,11 @@ export abstract class SqlServerWriter extends Writer {
     // hidden target, the others to the target; a deletion whose key does not
     // name its partition goes to both, so the reload cannot bring back a row
     // that the source deleted.
-    const merge = async (written: Written, replacing: boolean) => {
+    const merge = async (
+      connection: SqlServerQueryable,
+      written: Written,
+      replacing: boolean,
+    ) => {
       if (replacing) return this.#replace(connection, stage, written);
       if (!open())
         return this.merge(
@@ -1008,7 +1008,7 @@ export abstract class SqlServerWriter extends Writer {
         this.history,
       );
       await this.merge(connection, reloadStage, written, this.#hidden, null);
-      await connection.query(`TRUNCATE TABLE ${reloadStage}`);
+      await connection.query(`TRUNCATE TABLE ${reloadStage}`, {});
       return changed;
     };
     // The first commit claims the target: it owns the hidden target of a
@@ -1018,13 +1018,13 @@ export abstract class SqlServerWriter extends Writer {
     const unclaimed = (): Claim => {
       if (open())
         return {
-          claim: () => this.#own(connection, writer),
-          changedNone: (committedIn) => forgetCommit(connection, committedIn),
+          claim: (connection) => this.#own(connection, writer),
+          changedNone: forgetCommit,
           replaces: false,
         };
       if (mode === 'create')
         return {
-          claim: () => this.#create(connection, writer),
+          claim: (connection) => this.#create(connection, writer),
           changedNone: async () => {},
           replaces: this.replaces,
         };
@@ -1032,7 +1032,7 @@ export abstract class SqlServerWriter extends Writer {
     };
     const claimed: Claim = {
       claim: async () => {},
-      changedNone: (committedIn) => forgetCommit(connection, committedIn),
+      changedNone: forgetCommit,
       replaces: false,
     };
     let claiming = unclaimed;
@@ -1091,14 +1091,17 @@ export abstract class SqlServerWriter extends Writer {
           await flush();
       },
       // Each commit is one transaction, the checkpoint's when one commits
-      // with it, on the load's one connection.
+      // with it, on the load's data source.
       commit: async (checkpoint) => {
         await flush();
         const claim = claiming();
-        const merged = async (committedIn: number) => {
+        const merged = async (
+          connection: SqlServerQueryable,
+          committedIn: number,
+        ) => {
           if (mode === 'reload') await this.#createHidden(connection);
           if (open()) await this.#reload(connection, reloads);
-          await claim.claim();
+          await claim.claim(connection);
           // The rows of a hidden target were never shown, so only the target
           // keeps the rows a commit replaces.
           let changed = false;
@@ -1121,15 +1124,19 @@ export abstract class SqlServerWriter extends Writer {
           }
           changed =
             (await merge(
+              connection,
               { loadedAt: load.loadedAt, committedIn },
               claim.replaces,
             )) || changed;
-          await connection.query(`TRUNCATE TABLE ${stage}`);
-          if (!changed) await claim.changedNone(committedIn);
+          await connection.query(`TRUNCATE TABLE ${stage}`, {});
+          if (!changed) await claim.changedNone(connection, committedIn);
           await this.history.expire(connection);
         };
         if (checkpoint === undefined) await load.commit(merged);
-        else await checkpoint(async () => merged(await load.number()));
+        else
+          await checkpoint(async (connection) =>
+            merged(connection, await load.number(connection)),
+          );
         claiming = () => claimed;
         // Its first commit made the hidden target, so the reload continues.
         if (mode === 'reload') mode = 'continue';
@@ -1140,8 +1147,11 @@ export abstract class SqlServerWriter extends Writer {
       // it.
       complete: async (checkpoint) => {
         if (!open()) return;
-        const swap = async (committedIn: number) => {
-          const target = await fit(this.qualifiedName);
+        const swap = async (
+          connection: SqlServerQueryable,
+          committedIn: number,
+        ) => {
+          const target = await fit(connection, this.qualifiedName);
           // A reload of partitions keeps the target's shape: a load whose
           // stored target no longer fits refuses it in prepare.
           let changed = true;
@@ -1163,7 +1173,10 @@ export abstract class SqlServerWriter extends Writer {
           await this.history.expire(connection);
         };
         if (checkpoint === undefined) await load.commit(swap);
-        else await checkpoint(async () => swap(await load.number()));
+        else
+          await checkpoint(async (connection) =>
+            swap(connection, await load.number(connection)),
+          );
         mode = 'load';
         reloads = wholeStream;
         committed = { mode, reloads };
@@ -1177,6 +1190,7 @@ export abstract class SqlServerWriter extends Writer {
       [Symbol.asyncDispose]: async () => {
         await connection.query(
           `DROP TABLE IF EXISTS ${stage}; DROP TABLE IF EXISTS ${reloadStage}`,
+          {},
         );
       },
     };
@@ -1187,9 +1201,12 @@ export abstract class SqlServerWriter extends Writer {
 // whether it replaces the rows of the target.
 type Claim = {
   // Runs in the commit's transaction, before it merges.
-  readonly claim: () => Promise<void>;
+  readonly claim: (transaction: SqlServerQueryable) => Promise<void>;
   // Runs in it when no reader sees a row change.
-  readonly changedNone: (committedIn: number) => Promise<void>;
+  readonly changedNone: (
+    transaction: SqlServerQueryable,
+    committedIn: number,
+  ) => Promise<void>;
   readonly replaces: boolean;
 };
 

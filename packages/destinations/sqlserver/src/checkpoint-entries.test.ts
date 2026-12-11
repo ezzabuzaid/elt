@@ -26,13 +26,11 @@ import {
   SqlServerDestination,
   type SqlServerLogin,
   SqlServerSyncHistory,
-  sqlServerSession,
   warehouse,
 } from './index.ts';
 
 const sqlServer = new SqlServer({
   environment: process.env,
-  image: 'mcr.microsoft.com/mssql/server:2025-latest',
 });
 
 const emulation = await SqlServer.emulation({ environment: process.env });
@@ -199,15 +197,16 @@ async function pagesDatabase() {
     password: database.password,
     trustServerCertificate: true,
   };
-  const admin = await new SqlServerDatabase(login).connect(globalThis);
+  const admin = new SqlServerDatabase(login).dataSource();
   // The destination reads row versions (elt-sqlserver ADR 0010).
   await admin.query(
     `ALTER DATABASE [${database.database}] SET ALLOW_SNAPSHOT_ISOLATION ON; ALTER DATABASE [${database.database}] SET READ_COMMITTED_SNAPSHOT ON WITH ROLLBACK IMMEDIATE`,
+    {},
   );
   // The warehouse, which a host applies before the first load.
   {
-    await using host = await new SqlServerDatabase(login).connect(globalThis);
-    await warehouse.apply(sqlServerSession(host), { rows: 'keep' });
+    await using host = new SqlServerDatabase(login).dataSource();
+    await warehouse.apply(host, { rows: 'keep' });
   }
   const destination = new SqlServerDestination({ login });
   const pipeline = (source: Keyed) => {
@@ -238,9 +237,9 @@ async function pagesDatabase() {
     await resetting.reset(steps.filter((copy) => copy.from.name === stream));
   };
   const loaded = async () =>
-    (await admin.query('SELECT site, url FROM marts.pages ORDER BY url')).map(
-      ({ site, url }) => `${String(site)}${String(url)}`,
-    );
+    (
+      await admin.query('SELECT site, url FROM marts.pages ORDER BY url', {})
+    ).map(({ site, url }) => `${String(site)}${String(url)}`);
   return {
     run,
     forget,

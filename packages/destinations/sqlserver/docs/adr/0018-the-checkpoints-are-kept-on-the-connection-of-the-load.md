@@ -1,5 +1,7 @@
 # The checkpoints are kept on the connection of the load
 
+Superseded in part on 2026-12-11 (#7826) by [ADR 0022](./0022-the-destination-works-through-sql-server-data-source-of-zukhruf-sql.md): the checkpoints are kept on the data source of the load, and the store's commit runs the write of the stage in its transaction. The stage is a table of `_warehouse`, not a `#temp` table, and `sqlServerSession` is gone: the host applies `warehouse` on a `SqlServerDataSource`.
+
 Superseded in part on 2026-12-02 (#2625, #6877) for who makes the checkpoint tables. The host applies them before the first load, in `warehouse`, the declaration of `@zukhruf/schema-drift/sqlserver` that the destination exports, which holds the statements of `SqlServerCheckpointStore.declaration('_warehouse')` with the other fixed objects of the warehouse and its ledger in `_warehouse`; the host applies it through `sqlServerSession(connection)` ([ADR 0020](./0020-the-host-applies-the-warehouse-declaration-that-the-destination-exports.md)). A load and `checkpoints()` only check the tables, and throw `SchemaDriftError`, of the failure type `config`, when one is missing or stale ([checkpoint ADR 0014](https://github.com/JanuaryLabs/zukhruf/blob/main/packages/checkpoint/docs/adr/0014-a-store-checks-its-tables-when-it-opens-and-the-host-applies-the-declaration-that-the-store-exports.md); [elt-postgresql ADR 0014](../../../postgresql/docs/adr/0014-the-host-applies-the-warehouse-declaration-that-the-destination-exports.md)).
 
 Status: Accepted 2026-11-28 (backlog #6281).

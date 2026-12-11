@@ -11,13 +11,11 @@ import {
   SqlServerDestination,
   type SqlServerLogin,
   SqlServerSyncHistory,
-  sqlServerSession,
   warehouse,
 } from './index.ts';
 
 const sqlServer = new SqlServer({
   environment: process.env,
-  image: 'mcr.microsoft.com/mssql/server:2025-latest',
 });
 
 const emulation = await SqlServer.emulation({ environment: process.env });
@@ -35,15 +33,16 @@ test(
       password: database.password,
       trustServerCertificate: true,
     };
-    await using admin = await new SqlServerDatabase(login).connect(globalThis);
+    await using admin = new SqlServerDatabase(login).dataSource();
     // The destination reads row versions (elt-sqlserver ADR 0010).
     await admin.query(
       `ALTER DATABASE [${database.database}] SET ALLOW_SNAPSHOT_ISOLATION ON; ALTER DATABASE [${database.database}] SET READ_COMMITTED_SNAPSHOT ON WITH ROLLBACK IMMEDIATE`,
+      {},
     );
     // The warehouse, which a host applies before the first load.
     {
-      await using host = await new SqlServerDatabase(login).connect(globalThis);
-      await warehouse.apply(sqlServerSession(host), { rows: 'keep' });
+      await using host = new SqlServerDatabase(login).dataSource();
+      await warehouse.apply(host, { rows: 'keep' });
     }
     const rows = [
       { name: 'a', text: 'a' },
@@ -92,6 +91,7 @@ test(
       (
         await admin.query(
           'SELECT name, text, CONVERT(nvarchar(20), committed_in) AS committed_in FROM _warehouse.raw_tasks ORDER BY name',
+          {},
         )
       ).map(({ name, text, committed_in }) => ({ name, text, committed_in }));
     await pipeline.run();

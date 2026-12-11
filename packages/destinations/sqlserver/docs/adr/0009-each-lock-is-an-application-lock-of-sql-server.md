@@ -1,5 +1,7 @@
 # Each lock is an application lock of SQL Server, and each copy holds a lease
 
+Superseded in part on 2026-12-11 (#7826) by [ADR 0022](./0022-the-destination-works-through-sql-server-data-source-of-zukhruf-sql.md): the lock of an attempt of the sync history is owned by a transaction that stays open for the pass on a connection of its own, not by a session.
+
 Superseded in part on 2026-11-28 (#6281) for the lease of a copy. No lease keeps a copy: a newer claim of its checkpoint fences the older run, and the checkpoints are on the load's connection ([ADR 0018](./0018-the-checkpoints-are-kept-on-the-connection-of-the-load.md)).
 
 Superseded in part on 2026-12-02 (#6877) for the lock of the DDL of a schema. The destination makes no schema and no fixed table: the host applies the warehouse declaration, whose apply takes the lock of `@zukhruf/schema-drift`. The views of `marts` still take the lock of `marts`, and the write of a derived status the lock of its table ([ADR 0020](./0020-the-host-applies-the-warehouse-declaration-that-the-destination-exports.md)).

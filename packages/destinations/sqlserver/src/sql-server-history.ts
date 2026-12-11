@@ -1,6 +1,6 @@
 import { createHash, hash } from 'node:crypto';
 
-import type { SqlServerConnection } from '@eltjs/sdk-microsoft-sql-server';
+import type { SqlServerQueryable } from '@zukhruf/sql/sqlserver';
 
 import type { EncodedValue } from './sql-server-column.ts';
 import { storedColumns } from './sql-server-fit.ts';
@@ -26,8 +26,8 @@ export class TargetHistory {
   }
 
   // Made with the target, with the target's columns, none NOT NULL.
-  async create(connection: SqlServerConnection, target: string): Promise<void> {
-    const columns = (await storedColumns(connection, { table: target })).filter(
+  async create(connection: SqlServerQueryable, target: string): Promise<void> {
+    const columns = (await storedColumns(connection, target)).filter(
       ({ name }) => name !== '_elt_row',
     );
     await connection.query(
@@ -48,16 +48,16 @@ export class TargetHistory {
   // in another way, it drops itself and gives 'retyped': the caller then
   // expires each position before the change, which only its rows read.
   async follow(
-    connection: SqlServerConnection,
+    connection: SqlServerQueryable,
     table: string,
   ): Promise<'follows' | 'retyped'> {
     const kept = new Map(
-      (await storedColumns(connection, { table: this.qualifiedName })).map(
+      (await storedColumns(connection, this.qualifiedName)).map(
         ({ name, type }) => [name, type],
       ),
     );
     if (kept.size === 0) return 'follows';
-    const next = (await storedColumns(connection, { table })).filter(
+    const next = (await storedColumns(connection, table)).filter(
       ({ name }) => name !== '_elt_row',
     );
     const changed = next.filter(({ name, type }) => {
@@ -67,17 +67,19 @@ export class TargetHistory {
     if (
       changed.some(({ name, type }) => !widens(String(kept.get(name)), type))
     ) {
-      await connection.query(`DROP TABLE ${this.qualifiedName}`);
+      await connection.query(`DROP TABLE ${this.qualifiedName}`, {});
       return 'retyped';
     }
     for (const { name, type } of changed)
       await connection.query(
         `ALTER TABLE ${this.qualifiedName} ALTER COLUMN ${quote(name)} ${type} NULL`,
+        {},
       );
     const added = next.filter(({ name }) => !kept.has(name));
     if (added.length > 0)
       await connection.query(
         `ALTER TABLE ${this.qualifiedName} ADD ${added.map(({ name, type }) => `${quote(name)} ${type} NULL`).join(', ')}`,
+        {},
       );
     return 'follows';
   }
@@ -88,13 +90,13 @@ export class TargetHistory {
   // insert outputs a deleted row of nulls, which it does not keep. Gives how
   // many rows it kept.
   async keep(
-    connection: SqlServerConnection,
+    connection: SqlServerQueryable,
     replacedIn: number,
     target: string,
     changes: string,
     params: Readonly<Record<string, string>>,
   ): Promise<number> {
-    const columns = (await storedColumns(connection, { table: target }))
+    const columns = (await storedColumns(connection, target))
       .filter(({ name }) => name !== '_elt_row')
       .map(({ name }) => quote(name));
     const [kept] = await connection.query(
@@ -111,7 +113,7 @@ export class TargetHistory {
   // keeps them in the same statement. where is a condition over the columns
   // of target. Gives how many rows it kept.
   remove(
-    connection: SqlServerConnection,
+    connection: SqlServerQueryable,
     replacedIn: number,
     target: string,
     where: string,
@@ -128,7 +130,7 @@ export class TargetHistory {
 
   // Deletes the rows that only a reading before min_valid reads, which the
   // retention left, once the history exists.
-  async expire(connection: SqlServerConnection): Promise<void> {
+  async expire(connection: SqlServerQueryable): Promise<void> {
     await connection.query(
       `IF OBJECT_ID(@history, N'U') IS NOT NULL DELETE FROM ${this.qualifiedName} WHERE [replaced_in] <= CAST(@kept AS bigint)`,
       {

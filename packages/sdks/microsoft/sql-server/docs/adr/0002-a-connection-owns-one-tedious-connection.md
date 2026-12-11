@@ -1,6 +1,6 @@
 # A connection owns one tedious connection
 
-Status: accepted (2026-12-10, elt #7707).
+Status: superseded by [ADR 0003](./0003-the-sdk-reads-through-sql-server-data-source-of-zukhruf-sql.md) (2026-12-11, elt #7826).
 
 `SqlServerConnection` is one session of SQL Server. Its owner keeps state on the session from one statement to the next: a `#temp` table, the session context, a session lock or a transaction. The load of elt-sqlserver stages its rows in a `#elt_stage_` table of its session.
 

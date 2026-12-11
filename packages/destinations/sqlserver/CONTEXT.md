@@ -136,9 +136,9 @@ _Avoid_: Reader (any session that queries `marts` is a reader), grantee
 A lock of `sp_getapplock` on a name, owned by a session or by a transaction. Each lock of the destination is one.
 _Avoid_: Advisory lock (Postgres's word), mutex (a lock of `@zukhruf/mutex`, which the destination does not use since elt 32d406bf)
 
-**Held session**:
-A session that a pass keeps from its start to its end: the session of the load, which also keeps the checkpoints, and of the history's attempt. Each one runs `SELECT 1` when it ran no statement for a minute, so a gateway that ends idle sessions keeps it (ADR 0016).
-_Avoid_: Keepalive (TCP's own, which the gateway of Azure SQL does not count), connection pool (a held session is one connection)
+**Held transaction**:
+A transaction that stays open on one connection for more than one statement: the SNAPSHOT transaction of a reading, and the transaction that holds the lock of an attempt of the sync history for the pass. Every other statement borrows a connection of a data source for that statement only (ADR 0022).
+_Avoid_: Held session (no session is held outside a transaction)
 
 **Vector column**:
 A `vector(n)` column of a rule: n float32 values that a model made. The destination keeps it as `VECTOR(n)`, at most 1,998 dimensions, and sends each value as the JSON text of `@zukhruf/vectors/sqlserver`. `sys.columns` gives its dimensions in `vector_dimensions`, so a column of other dimensions does not fit its declaration.

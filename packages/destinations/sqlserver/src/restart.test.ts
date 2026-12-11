@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
 import { SemaphoreSlim } from '@zukhruf/async';
+import type { SqlServerQueryable } from '@zukhruf/sql/sqlserver';
 import { SqlServer } from '@zukhruf/testing/sqlserver';
 
 import {
@@ -18,10 +19,7 @@ import {
   Stream,
   UniformRule,
 } from '@eltjs/elt';
-import {
-  type SqlServerConnection,
-  SqlServerDatabase,
-} from '@eltjs/sdk-microsoft-sql-server';
+import { SqlServerDatabase } from '@eltjs/sdk-microsoft-sql-server';
 
 import {
   ComputedDataset,
@@ -29,13 +27,11 @@ import {
   type SqlServerLogin,
   SqlServerSyncHistory,
   View,
-  sqlServerSession,
   warehouse as warehouseDeclaration,
 } from './index.ts';
 
 const sqlServer = new SqlServer({
   environment: process.env,
-  image: 'mcr.microsoft.com/mssql/server:2025-latest',
 });
 
 const emulation = await SqlServer.emulation({ environment: process.env });
@@ -51,14 +47,15 @@ async function scratch() {
     password: database.password,
     trustServerCertificate: true,
   };
-  const admin = await new SqlServerDatabase(login).connect(globalThis);
+  const admin = new SqlServerDatabase(login).dataSource();
   await admin.query(
     `ALTER DATABASE [${database.database}] SET ALLOW_SNAPSHOT_ISOLATION ON; ALTER DATABASE [${database.database}] SET READ_COMMITTED_SNAPSHOT ON WITH ROLLBACK IMMEDIATE`,
+    {},
   );
   // The warehouse, which a host applies before the first load.
   {
-    await using host = await new SqlServerDatabase(login).connect(globalThis);
-    await warehouseDeclaration.apply(sqlServerSession(host), { rows: 'keep' });
+    await using host = new SqlServerDatabase(login).dataSource();
+    await warehouseDeclaration.apply(host, { rows: 'keep' });
   }
   return {
     login,
@@ -185,12 +182,13 @@ function warehouse(login: SqlServerLogin, count: Counted = counted) {
 // that fails ends the SNAPSHOT transaction of its reading, so each view
 // needs a reading of its own.
 async function readings(
-  admin: SqlServerConnection,
+  admin: SqlServerQueryable,
   destination: SqlServerDestination,
   stack: AsyncDisposableStack,
 ) {
   const views = await admin.query(
     "SELECT QUOTENAME([name]) AS [name] FROM sys.views WHERE [schema_id] = SCHEMA_ID(N'marts') ORDER BY [name]",
+    {},
   );
   const open = [];
   for (const { name } of views) {
@@ -207,7 +205,7 @@ async function failures(open: Awaited<ReturnType<typeof readings>>) {
   const failed: Record<string, unknown> = {};
   for (const { view, reading } of open)
     try {
-      await reading.sql.query(`SELECT count(*) AS [n] FROM ${view}`);
+      await reading.sql.query(`SELECT count(*) AS [n] FROM ${view}`, {});
     } catch (error) {
       failed[view] =
         Error.isError(error) && 'number' in error ? error.number : error;
@@ -269,11 +267,12 @@ test(
     assert.deepEqual(
       {
         rows: (
-          await database.admin.query('SELECT n FROM marts.record_count')
+          await database.admin.query('SELECT n FROM marts.record_count', {})
         ).map((row) => ({ ...row })),
         catalog: (
           await database.admin.query(
             "SELECT [name], [description] FROM marts.catalog WHERE [name] LIKE N'record[_]count%' ORDER BY [name]",
+            {},
           )
         ).map((row) => ({ ...row })),
         failed: await failures(open),

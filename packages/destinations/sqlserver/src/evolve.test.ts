@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
 import { SemaphoreSlim } from '@zukhruf/async';
+import type { SqlServerQueryable } from '@zukhruf/sql/sqlserver';
 import { SqlServer } from '@zukhruf/testing/sqlserver';
 
 import {
@@ -22,13 +23,11 @@ import {
   SqlServerDestination,
   type SqlServerLogin,
   SqlServerSyncHistory,
-  sqlServerSession,
   warehouse,
 } from './index.ts';
 
 const sqlServer = new SqlServer({
   environment: process.env,
-  image: 'mcr.microsoft.com/mssql/server:2025-latest',
 });
 
 const emulation = await SqlServer.emulation({ environment: process.env });
@@ -44,14 +43,15 @@ async function scratch() {
     password: database.password,
     trustServerCertificate: true,
   };
-  const admin = await new SqlServerDatabase(login).connect(globalThis);
+  const admin = new SqlServerDatabase(login).dataSource();
   await admin.query(
     `ALTER DATABASE [${database.database}] SET ALLOW_SNAPSHOT_ISOLATION ON; ALTER DATABASE [${database.database}] SET READ_COMMITTED_SNAPSHOT ON WITH ROLLBACK IMMEDIATE`,
+    {},
   );
   // The warehouse, which a host applies before the first load.
   {
-    await using host = await new SqlServerDatabase(login).connect(globalThis);
-    await warehouse.apply(sqlServerSession(host), { rows: 'keep' });
+    await using host = new SqlServerDatabase(login).dataSource();
+    await warehouse.apply(host, { rows: 'keep' });
   }
   return {
     login,
@@ -191,13 +191,13 @@ async function newest(login: SqlServerLogin) {
 
 // The rows that a session reads of a relation as of a position.
 async function asOf(login: SqlServerLogin, position: string, query: string) {
-  await using reader = await new SqlServerDatabase(login).connect(globalThis);
+  await using reader = new SqlServerDatabase(login).dataSource();
   // A session context value is a sql_variant, which holds no nvarchar(max).
   await reader.query(
     `DECLARE @position bigint = CAST(@number AS bigint); EXEC sp_set_session_context @key = N'elt.position', @value = @position, @read_only = 1`,
     { number: String(position.split(':')[1]) },
   );
-  return await reader.query(query);
+  return await reader.query(query, {});
 }
 
 // The type of a column of the raw table, as sys.columns names it.
@@ -221,6 +221,26 @@ async function failure(running: Promise<unknown>): Promise<string> {
     return String(error.errors[0]);
   }
   assert.fail('the run fails');
+}
+
+// Runs text in a transaction of dataSource, and holds the transaction open
+// until its disposal, which commits it (a copy of `holding` in the tests of
+// sdk-microsoft-sql-server and source-microsoft-sql-server).
+async function holding(dataSource: SqlServerQueryable, text: string) {
+  const ran = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  const transaction = dataSource.transaction(async (open) => {
+    await open.query(text, {});
+    ran.resolve();
+    await release.promise;
+  });
+  await Promise.race([ran.promise, transaction]);
+  return {
+    [Symbol.asyncDispose]: async () => {
+      release.resolve();
+      await transaction;
+    },
+  };
 }
 
 test(
@@ -248,7 +268,7 @@ test(
     assert.match(message, /\[amount\]/);
     assert.match(message, /bigint/);
     assert.deepEqual(
-      await database.admin.query('SELECT id, amount FROM marts.measures'),
+      await database.admin.query('SELECT id, amount FROM marts.measures', {}),
       [{ id: 'a', amount: 1.5 }],
     );
     await run(database.login, {
@@ -287,6 +307,7 @@ test(
         type: await typeOf(database.admin, 'amount'),
         rows: await database.admin.query(
           'SELECT id, amount FROM marts.measures ORDER BY id',
+          {},
         ),
         states,
         listed: (await positionsOf(database.login)).includes(before),
@@ -347,6 +368,7 @@ test(
         second: await read(second),
         now: await database.admin.query(
           'SELECT id, amount, note FROM marts.measures ORDER BY id',
+          {},
         ),
       },
       {
@@ -389,6 +411,7 @@ test(
         tags: await typeOf(database.admin, 'tags'),
         rows: await database.admin.query(
           'SELECT id, size FROM marts.measures ORDER BY id',
+          {},
         ),
         states,
         before: await asOf(
@@ -440,6 +463,7 @@ test(
         ),
         now: await database.admin.query(
           'SELECT id, amount FROM marts.measures ORDER BY id',
+          {},
         ),
       },
       {
@@ -469,11 +493,9 @@ test(
       states,
     } as const;
     {
-      await using reader = await new SqlServerDatabase(database.login).connect(
-        globalThis,
-      );
-      await reader.query('BEGIN TRANSACTION');
-      await reader.query(
+      await using readers = new SqlServerDatabase(database.login).dataSource();
+      const reader = await holding(
+        readers,
         'SELECT COUNT(*) AS [rows] FROM _warehouse.raw_measures WITH (TABLOCK, HOLDLOCK)',
       );
 
@@ -483,7 +505,7 @@ test(
 
       assert.match(message, /lock/i);
       assert.equal(await typeOf(database.admin, 'amount'), 'bigint');
-      await reader.query('ROLLBACK');
+      await reader[Symbol.asyncDispose]();
     }
 
     await run(database.login, { ...reshaped, number: 3 });
@@ -493,6 +515,7 @@ test(
         type: await typeOf(database.admin, 'amount'),
         rows: await database.admin.query(
           'SELECT id, amount FROM marts.measures',
+          {},
         ),
         states,
       },
@@ -570,6 +593,7 @@ test(
     });
     await database.admin.query(
       'CREATE VIEW dbo.bound WITH SCHEMABINDING AS SELECT id, amount FROM _warehouse.raw_measures',
+      {},
     );
 
     const message = await failure(

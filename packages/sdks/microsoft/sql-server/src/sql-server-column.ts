@@ -1,5 +1,6 @@
+import { quoteIdentifier } from '@zukhruf/sql/sqlserver';
+
 import type { SqlServerCodec } from './codecs/sql-server-codec.ts';
-import { quoteName } from './quote-name.ts';
 import type { SqlServerValue } from './values.ts';
 
 export class SqlServerColumn {
@@ -31,6 +32,6 @@ export class SqlServerColumn {
   }
 
   get quoted(): string {
-    return quoteName(this.name);
+    return quoteIdentifier(this.name);
   }
 }

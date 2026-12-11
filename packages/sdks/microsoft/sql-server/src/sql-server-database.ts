@@ -1,29 +1,21 @@
-import sql from 'mssql';
-
-import { cellNumber } from './cells.ts';
-import { SqlServerVersionError } from './errors.ts';
-import { SqlServerConnection } from './sql-server-connection.ts';
-import { SqlServerPool } from './sql-server-pool.ts';
 import {
-  type SqlServerRead,
-  connectionFailure,
-  markBusyLogin,
-  query,
-} from './sql-server-request.ts';
+  type SqlServerConnectionStringOptions,
+  SqlServerDataSource,
+  type SqlServerDataSourceOptions,
+} from '@zukhruf/sql/sqlserver';
+
+import { cellNumber, cellText } from './cells.ts';
+import { SqlServerVersionError } from './errors.ts';
 import { SqlServerSession } from './sql-server-session.ts';
 
 // One database on a SQL Server, named by its parts or by an ADO.NET
 // connection string (Server=host,port;Database=name;User Id=...;Password=...),
-// the form SQL Server's own tools print. A connection string cuts a value at
-// its first ';' and drops its braces, so a password that holds them reaches
-// the server whole only through the parts.
+// the form SQL Server's own tools print, which SqlServerDataSource reads. A
+// connection string cuts a value at its first ';' and drops its braces, so a
+// password that holds them reaches the server whole only through the parts.
 export class SqlServerDatabase {
-  // Server and database, without credentials.
-  readonly location: string;
-  // The database's own name, which stays when the server is reached another
-  // way.
-  readonly name: string;
-  readonly #config: sql.config;
+  readonly #connection:
+    SqlServerDataSourceOptions | SqlServerConnectionStringOptions;
 
   constructor(
     named:
@@ -39,9 +31,14 @@ export class SqlServerDatabase {
           trustServerCertificate?: boolean;
         },
   ) {
-    const config: sql.config =
+    // The pool keeps an idle connection for 5 minutes, so a session that runs
+    // a query every 30 seconds, as a watch checks, logs in only once. A probe
+    // saw Azure SQL's gateway keep a session idle for 10 minutes and end one
+    // idle for 20 (ADR 0001).
+    const pool = { min: 0, max: 4, idleTimeoutMillis: 5 * 60_000 };
+    this.#connection =
       typeof named === 'string'
-        ? sql.ConnectionPool.parseConnectionString(named)
+        ? { connectionString: named, pool }
         : {
             server: named.server,
             port: named.port,
@@ -49,71 +46,38 @@ export class SqlServerDatabase {
             user: named.user,
             password: named.password,
             options: { trustServerCertificate: named.trustServerCertificate },
+            pool,
           };
-    // Without a database the login's default one opens, which the caller
-    // did not choose.
-    if (!config.server || !config.database)
-      throw new TypeError(
-        'A SQL Server database needs its Server and its Database',
-      );
-    const instance = config.options?.instanceName;
-    this.location = `${config.server}${instance ? `\\${instance}` : ''}:${config.port ?? 1433}/${config.database}`;
-    this.name = config.database;
-    // A read streams a whole table, so no time limit fits every table. The
-    // pool keeps an idle connection for 5 minutes, so a session that runs a
-    // query every 30 seconds, as a watch checks, logs in only once. A probe
-    // saw Azure SQL's gateway keep a session idle for 10 minutes and end one
-    // idle for 20 (ADR 0001).
-    this.#config = {
-      ...config,
-      requestTimeout: 0,
-      pool: { min: 0, max: 4, idleTimeoutMillis: 5 * 60_000 },
-      beforeConnect: markBusyLogin,
-    };
     Object.freeze(this);
   }
 
-  // One session of the database, for work that keeps state from one
-  // statement to the next, such as a load that stages its rows in a #temp
-  // table, or a lock of the session. It waits on clock while it runs nothing.
-  connect(clock: SqlServerRead['clock']): Promise<SqlServerConnection> {
-    return SqlServerConnection.open(this.#config, this.location, clock);
+  // A data source of the database, for work that writes it. Dispose it to
+  // close its connections.
+  dataSource(): SqlServerDataSource {
+    return new SqlServerDataSource(this.#connection);
   }
 
-  // A pool of connections, for statements that each stand alone. Dispose it
-  // to close its connections.
-  pool(): Promise<SqlServerPool> {
-    return SqlServerPool.open(this.#config, this.location);
-  }
-
-  // The signal cancels the queries that open the session, and an aborted
-  // open closes what it opened. Connecting takes no signal: the driver gives
-  // up after 15 s (connectionTimeout of mssql).
+  // The signal cancels the query that opens the session, and an aborted open
+  // closes what it opened.
   async open(options?: {
     readonly signal?: AbortSignal;
   }): Promise<SqlServerSession> {
-    const pool = new sql.ConnectionPool(this.#config);
+    const dataSource = this.dataSource();
     try {
-      await pool.connect();
-    } catch (cause) {
-      throw connectionFailure(this.location, cause);
-    }
-    try {
-      const [[edition, major, snapshot] = []] = await query(
-        pool.request(),
-        this.location,
-        `SELECT CAST(SERVERPROPERTY('EngineEdition') AS int), CAST(SERVERPROPERTY('ProductMajorVersion') AS int), CAST(snapshot_isolation_state AS int) FROM sys.databases WHERE database_id = DB_ID()`,
-        [],
-        options?.signal,
+      const [row = {}] = await dataSource.query(
+        `SELECT CAST(SERVERPROPERTY('EngineEdition') AS int) AS edition, CAST(SERVERPROPERTY('ProductMajorVersion') AS int) AS major, CAST(snapshot_isolation_state AS int) AS snapshot, DB_NAME() AS name FROM sys.databases WHERE database_id = DB_ID()`,
+        {},
+        { signal: options?.signal },
       );
-      const version = cellNumber(major, 'ProductMajorVersion');
+      const name = cellText(row.name, 'DB_NAME');
+      const version = cellNumber(row.major, 'ProductMajorVersion');
       // Azure SQL Database (5) and Managed Instance (8) report version 12
       // but run the current engine.
-      if (edition !== 5 && edition !== 8 && version < 13)
-        throw new SqlServerVersionError(this.location, version);
-      return new SqlServerSession(pool, this.location, snapshot === 1);
+      if (row.edition !== 5 && row.edition !== 8 && version < 13)
+        throw new SqlServerVersionError(name, version);
+      return new SqlServerSession(dataSource, name, row.snapshot === 1);
     } catch (error) {
-      await pool.close();
+      await dataSource[Symbol.asyncDispose]();
       throw error;
     }
   }

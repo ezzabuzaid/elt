@@ -30,7 +30,6 @@ import {
   SqlServerDestination,
   SqlServerSyncHistory,
   connectDestination,
-  sqlServerSession,
   warehouse,
 } from '@eltjs/elt-sqlserver';
 
@@ -88,8 +87,8 @@ const app = new TodoApp();
 const destination = new SqlServerDestination({ login });
 // The host applies the warehouse before the first pass.
 {
-  await using connection = await connectDestination(destination, globalThis);
-  await warehouse.apply(sqlServerSession(connection), { rows: 'keep' });
+  await using dataSource = connectDestination(destination);
+  await warehouse.apply(dataSource, { rows: 'keep' });
 }
 const pipeline = new Pipeline({
   clock: globalThis,
@@ -171,7 +170,7 @@ Each pass is one commit, whose number is the `rowversion` of its row in `_wareho
 
 ## Things to know
 
-- **The host applies the warehouse before the first pass.** `warehouse.apply(sqlServerSession(connection), { rows: 'keep' })` of elt-sqlserver makes `_warehouse`, `marts`, the numbering, the sync history and the checkpoint tables. A load only checks them, and throws `SchemaDriftError` when one is missing or stale ([elt-sqlserver](../../README.md#the-warehouse)).
+- **The host applies the warehouse before the first pass.** `warehouse.apply(dataSource, { rows: 'keep' })` of elt-sqlserver makes `_warehouse`, `marts`, the numbering, the sync history and the checkpoint tables. A load only checks them, and throws `SchemaDriftError` when one is missing or stale ([elt-sqlserver](../../README.md#the-warehouse)).
 - **Dispose each reading.** `await using` ends its session. A reading holds one connection until then.
 - **A position can expire.** After the retention (30 days unless set), a commit deletes the history that only older positions read, and `reading(position)` gives `{ expired }` with the reason.
 - **The numbers are not dense.** Another `rowversion` of the database takes numbers too, so two positions can differ by more than 1.

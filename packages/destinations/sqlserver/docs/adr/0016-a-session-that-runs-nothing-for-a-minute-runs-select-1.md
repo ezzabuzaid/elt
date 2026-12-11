@@ -1,5 +1,7 @@
 # A session that runs nothing for a minute runs SELECT 1
 
+Superseded on 2026-12-11 (#7826) by [ADR 0022](./0022-the-destination-works-through-sql-server-data-source-of-zukhruf-sql.md): the destination works through `SqlServerDataSource` of `@zukhruf/sql`, which holds a connection only inside a transaction, and no session runs `SELECT 1`.
+
 Superseded in part on 2026-11-28 (#6281) for two rows of the table: the session of `SqlServerCheckpointStore` and the session of `SqlServerStore` of `@zukhruf/mutex/sqlserver` are gone. The checkpoints are on the load's session and a newer claim fences the older run, so a pass holds the history's session and the load's ([ADR 0018](./0018-the-checkpoints-are-kept-on-the-connection-of-the-load.md)).
 
 Status: accepted (2026-11-22, #5290).

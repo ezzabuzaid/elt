@@ -26,7 +26,7 @@ import {
 import { copiesInto } from '../copies.ts';
 import { binary, mostIdCharacters, numberOf } from './passages.ts';
 
-type Session = Awaited<ReturnType<typeof connectDestination>>;
+type DataSource = ReturnType<typeof connectDestination>;
 
 // The most characters of a model identity: the rule identity of Embedding,
 // <provider>/<model id> (<n> dimensions), which the column model keeps in a
@@ -139,9 +139,9 @@ export class PassageVectors extends DerivedDataset<SqlServerTable> {
     readonly clock: PipelineClock;
     readonly signal?: AbortSignal;
   }): Promise<void> {
-    await using session = await connectDestination(this.#into, clock);
+    await using dataSource = connectDestination(this.#into);
     const status = new SqlServerDerivedStatus(
-      session,
+      dataSource,
       this.qualifiedName,
       'computed',
       clock,
@@ -150,8 +150,9 @@ export class PassageVectors extends DerivedDataset<SqlServerTable> {
       // The embeddings have no table yet while they wait for their input, so
       // the vectors wait with them, and make nothing.
       try {
-        await session.query(
+        await dataSource.query(
           `SELECT TOP (0) 1 AS [embedding] FROM ${this.#embeddings}`,
+          {},
         );
       } catch (error) {
         if (!this.#missingEmbeddings(error)) throw error;
@@ -160,17 +161,18 @@ export class PassageVectors extends DerivedDataset<SqlServerTable> {
       }
       // Two refreshes of one table take turns, so neither makes the table or
       // its index while the other makes them. The lock is the session's,
-      // since a vector index is made only outside a transaction (error 574);
-      // it ends with the session.
-      await session.query(
+      // since a vector index is made only outside a transaction (error 574).
+      // The lock ends when the refresh disposes the data source, which closes
+      // the session that holds it (see Passages).
+      await dataSource.query(
         `DECLARE @result int;
          EXEC @result = sp_getapplock @Resource = @resource, @LockMode = N'Exclusive', @LockOwner = N'Session', @LockTimeout = -1;
          IF @result < 0 THROW 50000, N'The lock was not granted', 1;`,
         { resource: `elt:${this.qualifiedName}` },
       );
-      await this.#declare(session);
-      await this.#index(session);
-      const counts = await this.#write(session);
+      await this.#declare(dataSource);
+      await this.#index(dataSource);
+      const counts = await this.#write(dataSource);
       await status.current({ ...counts, empty: 0, failed: 0, pending: 0 });
     } catch (error) {
       // A stop is not the dataset's failure.
@@ -181,19 +183,19 @@ export class PassageVectors extends DerivedDataset<SqlServerTable> {
 
   // Makes the table again when it does not keep the hash of this
   // declaration. Its indexes go with it, and #index makes them again.
-  async #declare(session: Session): Promise<void> {
-    const [stored] = await session.query(
+  async #declare(dataSource: DataSource): Promise<void> {
+    const [stored] = await dataSource.query(
       `SELECT CAST([value] AS nvarchar(100)) AS [declared] FROM sys.extended_properties WHERE [class] = 1 AND [major_id] = OBJECT_ID(@table) AND [minor_id] = 0 AND [name] = N'elt_declaration'`,
       { table: this.#table },
     );
     if (stored?.declared === this.#declared) return;
-    await session.query(`DROP TABLE IF EXISTS ${this.#table}`);
-    await session.query(this.#declaration);
+    await dataSource.query(`DROP TABLE IF EXISTS ${this.#table}`, {});
+    await dataSource.query(this.#declaration, {});
     // Last, so a make that stopped half way is made again by the next
     // refresh. The connection sends each parameter as nvarchar(max), which
     // the sql_variant value of a property refuses (error 206), so the hash
     // goes through a variable of a fixed length.
-    await session.query(
+    await dataSource.query(
       `DECLARE @value nvarchar(100) = @declared; EXEC sp_addextendedproperty @name = N'elt_declaration', @value = @value, @level0type = N'SCHEMA', @level0name = @schema, @level1type = N'TABLE', @level1name = @table`,
       { declared: this.#declared, schema: marts, table: this.name },
     );
@@ -204,9 +206,9 @@ export class PassageVectors extends DerivedDataset<SqlServerTable> {
   // its graph as the rows come, and a search gives the answers of an exact
   // one meanwhile (#6866 probe P-E). SQL Server 2025 refuses the index
   // (probe P-B), which is a setup error of the declaration.
-  async #index(session: Session): Promise<void> {
+  async #index(dataSource: DataSource): Promise<void> {
     try {
-      await this.#indexes.reconcile(session);
+      await this.#indexes.reconcile(dataSource);
     } catch (error) {
       const number = numberOf(error);
       if (
@@ -232,18 +234,20 @@ export class PassageVectors extends DerivedDataset<SqlServerTable> {
   // error 2628, where a cast would cut it and no search would find its
   // vectors.
   async #write(
-    session: Session,
+    dataSource: DataSource,
   ): Promise<{ readonly inputs: number; readonly computed: number }> {
-    await session.query(
+    await dataSource.query(
       `MERGE ${this.#table} AS t
          USING (SELECT e.[id] COLLATE ${binary} AS [id], e.[vector], e.[rule] COLLATE ${binary} AS [model], e.[committed_in] FROM ${this.#embeddings} AS e WHERE e.[status] = N'computed') AS n
          ON t.[id] = n.[id]
          WHEN MATCHED AND (t.[committed_in] <> n.[committed_in] OR t.[model] <> n.[model]) THEN UPDATE SET [vector] = n.[vector], [model] = n.[model], [committed_in] = n.[committed_in]
          WHEN NOT MATCHED BY TARGET THEN INSERT ([id], [vector], [model], [committed_in]) VALUES (n.[id], n.[vector], n.[model], n.[committed_in])
          WHEN NOT MATCHED BY SOURCE THEN DELETE;`,
+      {},
     );
-    const [counts] = await session.query(
+    const [counts] = await dataSource.query(
       `SELECT (SELECT COUNT_BIG(*) FROM ${this.#embeddings} WHERE [status] = N'computed') AS [inputs], (SELECT COUNT_BIG(*) FROM ${this.#table}) AS [computed]`,
+      {},
     );
     return {
       inputs: Number(counts?.inputs),

@@ -1,4 +1,4 @@
-import type { SqlServerConnection } from '@eltjs/sdk-microsoft-sql-server';
+import type { SqlServerQueryable } from '@zukhruf/sql/sqlserver';
 
 // Each relation that a computed refresh looks up, by name: its identity, or
 // null when it does not exist, and its columns.
@@ -11,7 +11,7 @@ type Relations = ReadonlyMap<
 // identity is the object_id and the create_date of the relation, which one
 // dropped and made again does not keep.
 export async function relations(
-  connection: SqlServerConnection,
+  connection: SqlServerQueryable,
   names: readonly string[],
 ): Promise<Relations> {
   const found = new Map<

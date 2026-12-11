@@ -1,9 +1,9 @@
 import type { Gauge } from '@zukhruf/async';
+import { SqlServerError } from '@zukhruf/sql/sqlserver';
 
-import {
-  SqlServerPermissionError,
-  type SqlServerSession,
-  type SqlServerTable,
+import type {
+  SqlServerSession,
+  SqlServerTable,
 } from '@eltjs/sdk-microsoft-sql-server';
 
 import type { WatchGauges } from './watch-gauges.ts';
@@ -36,10 +36,16 @@ export class WholeTableGauges {
         '',
       );
     } catch (error) {
-      if (!(error instanceof SqlServerPermissionError)) throw error;
+      // The login may not read the state of the server or database: 297, or
+      // first 300 on SQL Server 2022 and later, which name VIEW SERVER
+      // PERFORMANCE STATE before 297.
+      if (!(
+        error instanceof SqlServerError && [297, 300].includes(error.number)
+      ))
+        throw error;
       return new WholeTableGauges(
         ['statistics', 'rowCounts'],
-        ` Granting the login ${error.grant} would wake a watch on any write, also to a column with no statistics.`,
+        ' Granting the login VIEW SERVER STATE (VIEW DATABASE STATE on Azure SQL Database) would wake a watch on any write, also to a column with no statistics.',
       );
     }
   }

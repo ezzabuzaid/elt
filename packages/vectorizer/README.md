@@ -446,7 +446,7 @@ monday.txt:0 "Call the cooperative about the cold store." 0 42
 `@eltjs/vectorizer/postgresql` writes the same contract into the database of a `PostgresDestination` of [elt-postgresql](../destinations/postgresql/README.md), and the Postgres retrievers of `@zukhruf/retrieval` read it. The server needs pgvector, for example the image `pgvector/pgvector:pg18`. The destination creates the extension `vector` when the database has none.
 
 ```sh
-npm install @eltjs/vectorizer @eltjs/elt @eltjs/elt-postgresql @zukhruf/async @zukhruf/retrieval postgres
+npm install @eltjs/vectorizer @eltjs/elt @eltjs/elt-postgresql @zukhruf/async @zukhruf/retrieval @zukhruf/sql postgres
 ```
 
 The program applies the [warehouse declaration](../destinations/postgresql/README.md#apply-the-warehouse), as each host does before the first pass, loads the tasks of "Search the rows of a table" into Postgres, and searches them as that program does. `DATABASE_URL` names the database. It gives the passages and scores of the SQLite program. postgres.js reads a `bigint` as text, so the counts of `docs_status` are text.
@@ -467,8 +467,8 @@ import {
   PostgresKeywordIndex,
   PostgresPassageStore,
   PostgresPassageVectors,
-  type PostgresSession,
 } from '@zukhruf/retrieval/postgres';
+import { PostgresJsQueryable } from '@zukhruf/sql/postgres';
 import { countTokens } from 'gpt-tokenizer/encoding/cl100k_base';
 import postgres from 'postgres';
 
@@ -597,22 +597,12 @@ await new Pipeline({
   admission: new SemaphoreSlim(1),
 }).run();
 
-// The retrievers send their SQL through a session that the host writes over
-// its own driver, here postgres.js.
+// The retrievers send their SQL through the port of @zukhruf/sql, here over
+// postgres.js.
 const sql = postgres(url, { max: 1 });
 try {
-  const session: PostgresSession = {
-    query: async (text, parameters) => [
-      ...(await sql.unsafe(
-        text,
-        parameters.map((value) =>
-          typeof value === 'number' ? value : String(value),
-        ),
-      )),
-    ],
-  };
   const store = new PostgresPassageStore({
-    session,
+    queryable: new PostgresJsQueryable(sql),
     schema: vectorizer.contract.schema,
     passages: vectorizer.contract.passages,
     metadata: (columns) => columns,
@@ -672,7 +662,7 @@ fix-git:2 software-engineering 0.0159
 }
 ```
 
-- `vectorizer.contract` is `{ schema: 'marts', passages, vectors, index: { column, configuration } }`, the options of `PostgresPassageStore`, `PostgresPassageVectors` (the vectors that `HnswSearch` of `PgvectorEmbeddingRetriever` searches) and `PostgresKeywordIndex`. The retrievers send their SQL through a `PostgresSession`, which the host writes over its own driver.
+- `vectorizer.contract` is `{ schema: 'marts', passages, vectors, index: { column, configuration } }`, the options of `PostgresPassageStore`, `PostgresPassageVectors` (the vectors that `HnswSearch` of `PgvectorEmbeddingRetriever` searches) and `PostgresKeywordIndex`. The retrievers send their SQL through a `PostgresQueryable` of `@zukhruf/sql`: `PostgresJsQueryable` over postgres.js, or `NodePostgresQueryable` over pg.
 - `AllWords` finds only the passages that hold every word of the query, ranked by `ts_rank_cd`. `DropMostFrequent`, with `dropTokensThreshold` 10 when absent, drops the most frequent word and tries again while fewer than 10 passages hold every word. Postgres has no OR (zukhruf retrieval ADRs 0018 and 0027).
 - Every relation of the contract is a view in `marts`, so a reader with `SELECT` on the views of `marts` searches. The views read the raw tables in `_warehouse` with the rights of their owner, and the reader may not read `_warehouse` itself.
 - The keyword index is the table `_warehouse.raw_docs_keywords`: `id text COLLATE "C"` (its primary key), `source`, `seq`, `text`, and `keywords`, a `tsvector` that Postgres generates from the text with the text search configuration `keywords.configuration`, `'english'` when absent. A GIN index indexes `keywords`. The passages view gives `keywords`, and the retrievers leave it out of the metadata. A change of the configuration makes the table again at the next refresh. See [ADR 0002](./docs/adr/0002-the-keyword-index-is-a-member-that-keeps-a-keywords-table-and-its-full-text-index-in-step.md).
@@ -686,7 +676,7 @@ fix-git:2 software-engineering 0.0159
 `@eltjs/vectorizer/sqlserver` writes the same contract into the database of an `SqlServerDestination` of [elt-sqlserver](../destinations/sqlserver/README.md), and the SQL Server retrievers of `@zukhruf/retrieval` read it.
 
 ```sh
-npm install @eltjs/vectorizer @eltjs/elt @eltjs/elt-sqlserver @zukhruf/async @zukhruf/retrieval mssql
+npm install @eltjs/vectorizer @eltjs/elt @eltjs/elt-sqlserver @zukhruf/async @zukhruf/retrieval @zukhruf/sql
 ```
 
 The program below does not define `LetterModel` and `tasks`, so it does not run as written. The recipe [Search the rows of a SQL Server table with Full-Text Search](./docs/recipes/search-the-rows-of-a-sql-server-table-with-full-text-search.md) gives the full program.
@@ -703,15 +693,14 @@ import {
   SqlServerPassageStore,
   SqlServerPassageVectors,
 } from '@zukhruf/retrieval/sqlserver';
+import { SqlServerDataSource } from '@zukhruf/sql/sqlserver';
 import { countTokens } from 'gpt-tokenizer/encoding/cl100k_base';
-import mssql from 'mssql';
 
 import { Connection, Copy, IterableSource, Pipeline } from '@eltjs/elt';
 import {
   SqlServerDestination,
   SqlServerSyncHistory,
   connectDestination,
-  sqlServerSession,
   warehouse,
 } from '@eltjs/elt-sqlserver';
 import { Vectorizer } from '@eltjs/vectorizer/sqlserver';
@@ -750,8 +739,8 @@ const source = new IterableSource({
 const destination = new SqlServerDestination({ login });
 // The host applies the warehouse before the first pass.
 {
-  await using connection = await connectDestination(destination, globalThis);
-  await warehouse.apply(sqlServerSession(connection), { rows: 'keep' });
+  await using dataSource = connectDestination(destination);
+  await warehouse.apply(dataSource, { rows: 'keep' });
 }
 const table = destination.table('tasks');
 const vectorizer = new Vectorizer({
@@ -793,20 +782,16 @@ await new Pipeline({
 }).run();
 
 // A reader needs only SELECT on the schema marts.
-const pool = await new mssql.ConnectionPool({
-  ...login,
+await using reader = new SqlServerDataSource({
+  server: login.server,
+  port: login.port,
+  database: login.database,
   user: 'reader',
-}).connect();
-const session = {
-  query: async (sql: string, parameters: Readonly<Record<string, unknown>>) => {
-    const request = pool.request();
-    for (const [name, value] of Object.entries(parameters))
-      request.input(name, value);
-    return (await request.query(sql)).recordset ?? [];
-  },
-};
+  password: '…',
+  options: { trustServerCertificate: true },
+});
 const store = new SqlServerPassageStore({
-  session,
+  queryable: reader,
   schema: vectorizer.contract.schema,
   passages: vectorizer.contract.passages,
   metadata: (columns) => columns,
@@ -836,7 +821,6 @@ const search = new FusionRetriever({
 const { passages } = await search.retrieve('deploy git branches');
 for (const { passage, score } of passages)
   console.log(passage.id, passage.metadata.category, score.toFixed(4));
-await pool.close();
 ```
 
 The full program of the recipe ran on SQL Server 2025 (RTM-CU11, Express Edition) in Docker on an amd64 engine, and the recipe gives its output. SQL Server 2025 runs only where Docker runs amd64 natively, and on the Mac of the build Docker emulates amd64, which Microsoft does not support (the tests skip there, #5469). `src/sqlserver.test.ts` makes the same calls with SQL Server 2025 and Full-Text Search, and CI runs it on amd64. This follows elt-sqlserver, whose recipe of a vector index ran on Azure SQL Database because the container could not run it.
@@ -850,7 +834,7 @@ The full program of the recipe ran on SQL Server 2025 (RTM-CU11, Express Edition
 - `indexing: { vectors }` is `'none'` when absent, and `ExactSearch` of `@zukhruf/retrieval` compares every vector with `VECTOR_DISTANCE`. `indexing: { vectors: diskAnn() }`, with `diskAnn()` of elt-sqlserver, puts a DiskANN index with the cosine metric on `marts.docs_passage_vectors`, which `ApproximateSearch` of `@zukhruf/retrieval` reads. Only Azure SQL Database, SQL database in Fabric and Azure SQL Managed Instance on the Always-up-to-date policy have that index. SQL Server 2025 refuses it (error 343, or 42217 with `PREVIEW_FEATURES` on), and the refresh of `docs_passage_vectors` fails with a `SqlServerSetupError` of failure type `config` (`src/sqlserver.test.ts`).
 - The vectors are the base table `marts.docs_passage_vectors`: `id`, `vector VECTOR(n)`, `model NVARCHAR(400)` and `committed_in BIGINT`. A refresh copies the computed rows of `docs_embeddings` into it in one `MERGE`. A DiskANN index lives only on a base table, so SQL Server keeps a second copy of each vector.
 - A view in `marts` at the name of either base table, such as the `View` of `docs_passages` that a host declared before it moved to the vectorizer, is withdrawn with every view over it, deepest first, at the start of each refresh of the vectorizer, before the chunks, as dbt drops the relation of a model whose materialization changed. A base table at the name stays. It goes first because such a view can read the parts of the host's own `docs_chunks`: the chunks of the vectorizer remake those parts, elt-sqlserver refuses a change that a view over them no longer fits (error 207, `Invalid column name`), and every run failed. The member `docs_former_views` does it, and keeps no relation and no row of `derived_status` (`src/sqlserver.test.ts`, #6866).
-- A server with no Full-Text Search makes the full-text catalog, which is only metadata, and refuses the full-text index with error 7609. The passages member then drops the table that it made and fails with a `SqlServerSetupError`, of failure type `config`, so the run leaves no passages table (`src/sqlserver.test.ts`, commit 0b726dd4, #5401). On Linux, install the package `mssql-server-fts`. Azure SQL Database has Full-Text Search.
+- A server with no Full-Text Search makes the full-text catalog, which is only metadata, and refuses the full-text index with error 7609. The passages member then drops the table that it made and fails with a `SqlServerSetupError`, of failure type `config`, so the run leaves no passages table (commit 0b726dd4, #5401; every server of the tests has Full-Text Search, `@zukhruf/testing` ADR 0051, so no test runs this case). On Linux, install the package `mssql-server-fts`. Azure SQL Database has Full-Text Search.
 - A passage id has at most 450 characters, the most that a full-text key of SQL Server holds. A source row whose passage ids would be longer is a rule failure of its own: its row of `docs_chunks` is `failed`, with an error that names the length and the limit, and `derived_status` counts it in `failed`, as `failed_sources` of `docs_status` does. The other rows go on. Give the vectorizer a shorter source key.
 
 ## The relations

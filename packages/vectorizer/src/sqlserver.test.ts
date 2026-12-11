@@ -2,7 +2,6 @@
 // read back through the store and the retrievers of @zukhruf/retrieval, as a
 // host reads it. The embedding model is the one stand-in (LetterModel).
 import assert from 'node:assert/strict';
-import { randomUUID } from 'node:crypto';
 
 import { SemaphoreSlim } from '@zukhruf/async';
 import { test } from '@zukhruf/parameterized-test';
@@ -17,11 +16,13 @@ import {
   type SqlServerMatch,
   SqlServerPassageStore,
   SqlServerPassageVectors,
-  type SqlServerSession,
 } from '@zukhruf/retrieval/sqlserver';
+import {
+  SqlServerDataSource,
+  type SqlServerQueryable,
+} from '@zukhruf/sql/sqlserver';
 import { SqlServer } from '@zukhruf/testing/sqlserver';
 import { countTokens } from 'gpt-tokenizer/encoding/cl100k_base';
-import mssql from 'mssql';
 
 import { Chunking } from '@eltjs/chunking';
 import {
@@ -41,33 +42,25 @@ import {
   View,
   connectDestination,
   diskAnn,
-  sqlServerSession,
   warehouse,
 } from '@eltjs/elt-sqlserver';
 
 import { type ChunkingOptions, Vectorizer } from './sqlserver.ts';
 import { LetterModel } from './testing/letter-model.ts';
 
-const image = 'mcr.microsoft.com/mssql/server:2025-latest';
-
-// The server of the tests, with Full-Text Search, which the keyword index
-// needs.
-const fullText = new SqlServer({
-  environment: process.env,
-  image,
-  fullTextSearch: true,
-});
+// The server of the tests. Its image has Full-Text Search, which the keyword
+// index needs (@zukhruf/testing ADR 0051).
+const sqlServer = new SqlServer({ environment: process.env });
 
 // SQL Server 2025 crashes at start about once in 41 starts when an arm64
 // engine emulates amd64 (#5469), so a test that runs it runs only where the
 // engine runs amd64 natively, as on CI.
 const emulation = await SqlServer.emulation({ environment: process.env });
 
-// A database of its own for one test on server, which keeps row versions for
-// readers (elt-sqlserver README), and a pool of it for the reads of the
-// test.
-async function scratch(server: SqlServer) {
-  const database = await server.database();
+// A database of its own for one test, which keeps row versions for readers
+// (elt-sqlserver README), and a data source of it for the reads of the test.
+async function scratch() {
+  const database = await sqlServer.database();
   const login: SqlServerLogin = {
     server: database.host,
     port: database.port,
@@ -77,57 +70,29 @@ async function scratch(server: SqlServer) {
     trustServerCertificate: true,
   };
   // ROLLBACK IMMEDIATE ends every other session of the database, so the
-  // change runs on a session of its own, before the pool of the test opens.
-  const admin = new mssql.ConnectionPool({
-    server: database.host,
-    port: database.port,
-    database: database.database,
-    user: database.user,
-    password: database.password,
-    pool: { min: 1, max: 1 },
-    options: { trustServerCertificate: true },
-  });
-  try {
-    await admin.connect();
-    await admin
-      .request()
-      .batch(
-        `ALTER DATABASE [${database.database}] SET ALLOW_SNAPSHOT_ISOLATION ON; ALTER DATABASE [${database.database}] SET READ_COMMITTED_SNAPSHOT ON WITH ROLLBACK IMMEDIATE`,
-      );
-  } finally {
-    await admin.close();
-  }
+  // change runs before any other session opens.
+  const dataSource = new SqlServerDataSource(database.config);
+  await dataSource.query(
+    `ALTER DATABASE [${database.database}] SET ALLOW_SNAPSHOT_ISOLATION ON; ALTER DATABASE [${database.database}] SET READ_COMMITTED_SNAPSHOT ON WITH ROLLBACK IMMEDIATE`,
+    {},
+  );
   // The warehouse, which a host applies before the first load.
   {
-    await using host = await connectDestination(
-      new SqlServerDestination({ login }),
-      globalThis,
-    );
-    await warehouse.apply(sqlServerSession(host), { rows: 'keep' });
+    await using host = connectDestination(new SqlServerDestination({ login }));
+    await warehouse.apply(host, { rows: 'keep' });
   }
-  const pool = await database.pool();
   return {
     login,
-    pool,
-    async rows(sql: string): Promise<Record<string, unknown>[]> {
-      return (await pool.request().query(sql)).recordset;
-    },
+    dataSource,
+    rows: (sql: string) => dataSource.query(sql, {}),
+    // A login of the server with no permission in the database.
+    newLogin: () => database.login(),
     async [Symbol.asyncDispose]() {
+      await dataSource[Symbol.asyncDispose]();
       await database[Symbol.asyncDispose]();
     },
   };
 }
-
-// The session a host writes over mssql, as the README of
-// @zukhruf/retrieval shows.
-const session = (pool: mssql.ConnectionPool): SqlServerSession => ({
-  query: async (sql, parameters) => {
-    const request = pool.request();
-    for (const [name, value] of Object.entries(parameters))
-      request.input(name, value);
-    return (await request.query(sql)).recordset ?? [];
-  },
-});
 
 type Task = {
   readonly name: string;
@@ -228,12 +193,12 @@ function tasksPipeline({
 
 // The store and the retrievers of @zukhruf/retrieval over the contract.
 function retrieval(
-  pool: mssql.ConnectionPool,
+  queryable: SqlServerQueryable,
   vectorizer: Vectorizer,
   model: LetterModel,
 ) {
   const store = new SqlServerPassageStore({
-    session: session(pool),
+    queryable,
     schema: vectorizer.contract.schema,
     passages: vectorizer.contract.passages,
     metadata: (columns) => columns,
@@ -286,7 +251,7 @@ test(
   'a vector search, a keyword search and their fusion through @zukhruf/retrieval/sqlserver give the passages of the contract, with their id, source, seq, offsets, text and metadata',
   { skip: emulation },
   async () => {
-    await using database = await scratch(fullText);
+    await using database = await scratch();
     const model = new LetterModel();
     const { pipeline, vectorizer } = tasksPipeline({
       login: database.login,
@@ -297,7 +262,7 @@ test(
     await pipeline.run();
 
     const { store, meaning, words } = retrieval(
-      database.pool,
+      database.dataSource,
       vectorizer,
       model,
     );
@@ -354,7 +319,7 @@ test(
   'a reader that may only SELECT on the schema marts searches by keywords and by vectors, and may not read the tables of _warehouse',
   { skip: emulation },
   async () => {
-    await using database = await scratch(fullText);
+    await using database = await scratch();
     const model = new LetterModel();
     const { pipeline, vectorizer } = tasksPipeline({
       login: database.login,
@@ -362,53 +327,31 @@ test(
       model,
     });
     await pipeline.run();
-    // Logins belong to the whole server, which other tests share.
-    const name = `reader_${randomUUID().replaceAll('-', '')}`;
-    const password = `${randomUUID()}A!`;
-    await database.pool
-      .request()
-      .batch(
-        `CREATE LOGIN [${name}] WITH PASSWORD = '${password}', CHECK_POLICY = OFF; CREATE USER [${name}] FOR LOGIN [${name}]; GRANT SELECT ON SCHEMA::marts TO [${name}];`,
-      );
-    const reader = new mssql.ConnectionPool({
-      server: database.login.server,
-      port: database.login.port,
-      database: database.login.database,
-      user: name,
-      password,
-      options: { trustServerCertificate: true },
-    });
-    try {
-      await reader.connect();
+    await using login = await database.newLogin();
+    await database.rows(`GRANT SELECT ON SCHEMA::marts TO [${login.user}]`);
+    await using reader = new SqlServerDataSource(login.config);
 
-      const { meaning, words } = retrieval(reader, vectorizer, model);
-      const text = 'Write the release notes\nNotes for the git tag';
-      const {
-        passages: [best],
-      } = await meaning.retrieve(text, { topK: 1 });
-      const denied = await reader
-        .request()
-        .query('SELECT COUNT(*) AS [rows] FROM _warehouse.raw_tasks')
-        .then(
-          () => undefined,
-          (error: unknown) =>
-            Error.isError(error) && 'number' in error ? error.number : error,
-        );
-
-      assert.deepEqual(
-        {
-          words: ids(await words().retrieve('git')).toSorted(),
-          best: best?.passage.id,
-          denied,
-        },
-        { words: ['a:0', 'c:0'], best: 'c:0', denied: 229 },
+    const { meaning, words } = retrieval(reader, vectorizer, model);
+    const text = 'Write the release notes\nNotes for the git tag';
+    const {
+      passages: [best],
+    } = await meaning.retrieve(text, { topK: 1 });
+    const denied = await reader
+      .query('SELECT COUNT(*) AS [rows] FROM _warehouse.raw_tasks', {})
+      .then(
+        () => undefined,
+        (error: unknown) =>
+          Error.isError(error) && 'number' in error ? error.number : error,
       );
-    } finally {
-      await reader.close();
-      await database.pool
-        .request()
-        .batch(`DROP USER [${name}]; DROP LOGIN [${name}];`);
-    }
+
+    assert.deepEqual(
+      {
+        words: ids(await words().retrieve('git')).toSorted(),
+        best: best?.passage.id,
+        denied,
+      },
+      { words: ['a:0', 'c:0'], best: 'c:0', denied: 229 },
+    );
   },
 );
 
@@ -416,7 +359,7 @@ test(
   'the sources a and A are two source rows, so a:0 and A:0 are two passages, each with its own text and metadata, under the case-insensitive collation of the database',
   { skip: emulation },
   async () => {
-    await using database = await scratch(fullText);
+    await using database = await scratch();
     const model = new LetterModel();
     const { pipeline, vectorizer } = tasksPipeline({
       login: database.login,
@@ -430,7 +373,7 @@ test(
     await pipeline.run();
 
     const { store, meaning, words } = retrieval(
-      database.pool,
+      database.dataSource,
       vectorizer,
       model,
     );
@@ -480,7 +423,7 @@ test(
   'a run ends only once the full-text index holds its passages, so docs_status is current and a keyword search finds the passages of each run at once',
   { skip: emulation },
   async () => {
-    await using database = await scratch(fullText);
+    await using database = await scratch();
     let rows = [task('a', 'alpha first'), task('b', 'bravo first')];
     const model = new LetterModel();
     const { pipeline, vectorizer } = tasksPipeline({
@@ -488,7 +431,7 @@ test(
       rows: () => rows,
       model,
     });
-    const { words } = retrieval(database.pool, vectorizer, model);
+    const { words } = retrieval(database.dataSource, vectorizer, model);
     const state = async () =>
       (await database.rows('SELECT [state] FROM marts.docs_status'))[0]?.state;
 
@@ -519,7 +462,7 @@ test(
   'a source row whose passage id would be longer than 450 characters fails alone, as a rule failure that names the limit and the length, and the other rows get their keyword rows',
   { skip: emulation },
   async () => {
-    await using database = await scratch(fullText);
+    await using database = await scratch();
     const model = new LetterModel();
     // 449 characters, a colon and the seq 0: 451 characters.
     const long = 'k'.repeat(449);
@@ -531,7 +474,7 @@ test(
 
     await pipeline.run();
 
-    const { words } = retrieval(database.pool, vectorizer, model);
+    const { words } = retrieval(database.dataSource, vectorizer, model);
     const [failed] = await database.rows(
       `SELECT [status], [error] FROM marts.docs_chunks WHERE [source] = N'${long}'`,
     );
@@ -576,7 +519,7 @@ test(
   'another language of the keyword index makes the table and its full-text index again in that language, and a search finds each passage after the run',
   { skip: emulation },
   async () => {
-    await using database = await scratch(fullText);
+    await using database = await scratch();
     const model = new LetterModel();
     const rows = () => [deploy, build, notes];
     await tasksPipeline({ login: database.login, rows, model }).pipeline.run();
@@ -589,7 +532,7 @@ test(
 
     await german.pipeline.run();
 
-    const { words } = retrieval(database.pool, german.vectorizer, model);
+    const { words } = retrieval(database.dataSource, german.vectorizer, model);
     assert.deepEqual(
       {
         language: await database.rows(
@@ -603,46 +546,10 @@ test(
 );
 
 test(
-  'a server with no Full-Text Search fails the passages with a SqlServerSetupError of failure type config, and makes no passages table',
-  { skip: emulation },
-  async () => {
-    await using database = await scratch(
-      new SqlServer({ environment: process.env, image }),
-    );
-    const { pipeline, destination } = tasksPipeline({
-      login: database.login,
-      rows: () => [deploy],
-    });
-
-    const error = await pipeline.run().then(
-      () =>
-        assert.fail('a server with no Full-Text Search should fail the run'),
-      (failure: unknown) => failure,
-    );
-
-    assert.ok(error instanceof DerivedDatasetError, String(error));
-    assert.equal(error.dataset, 'docs');
-    assert.ok(error.cause instanceof DerivedDatasetError);
-    assert.equal(error.cause.dataset, 'docs_passages');
-    const cause = error.cause.cause;
-    assert.ok(cause instanceof SqlServerSetupError, String(cause));
-    assert.deepEqual(
-      {
-        failureType: destination.failureType(cause),
-        table: await database.rows(
-          "SELECT OBJECT_ID(N'marts.docs_passages') AS [table]",
-        ),
-      },
-      { failureType: 'config', table: [{ table: null }] },
-    );
-  },
-);
-
-test(
   'passages that share a text each have a vector under their own id in docs_passage_vectors, and the model embeds the text once',
   { skip: emulation },
   async () => {
-    await using database = await scratch(fullText);
+    await using database = await scratch();
     const model = new LetterModel();
     const { pipeline, vectorizer } = tasksPipeline({
       login: database.login,
@@ -656,7 +563,7 @@ test(
 
     await pipeline.run();
 
-    const { meaning } = retrieval(database.pool, vectorizer, model);
+    const { meaning } = retrieval(database.dataSource, vectorizer, model);
     assert.deepEqual(
       {
         embedded: model.embedded.toSorted(),
@@ -683,7 +590,7 @@ test(
   'a row that the host stops giving leaves the passages, the keyword search, the embeddings and the passage vectors, and the vector of a row that shared its text stays',
   { skip: emulation },
   async () => {
-    await using database = await scratch(fullText);
+    await using database = await scratch();
     const model = new LetterModel();
     let rows = [task('a', 'same text'), task('b', 'same text')];
     const { pipeline, vectorizer } = tasksPipeline({
@@ -696,7 +603,11 @@ test(
 
     await pipeline.run();
 
-    const { meaning, words } = retrieval(database.pool, vectorizer, model);
+    const { meaning, words } = retrieval(
+      database.dataSource,
+      vectorizer,
+      model,
+    );
     const idsOf = async (relation: string) =>
       (
         await database.rows(`SELECT [id] FROM marts.${relation} ORDER BY [id]`)
@@ -724,7 +635,7 @@ test(
   'a metadata value that the source changes, only in its case, reaches the passages while their text stays, under the case-insensitive collation of the database',
   { skip: emulation },
   async () => {
-    await using database = await scratch(fullText);
+    await using database = await scratch();
     const model = new LetterModel();
     let rows = [task('a', 'alpha words', '', 'ops')];
     const { pipeline, vectorizer } = tasksPipeline({
@@ -737,7 +648,7 @@ test(
 
     await pipeline.run();
 
-    const { store, words } = retrieval(database.pool, vectorizer, model);
+    const { store, words } = retrieval(database.dataSource, vectorizer, model);
     assert.deepEqual(
       {
         stored: [...(await store.get(['a:0'])).values()].map(
@@ -766,7 +677,7 @@ test(
   'another model embeds each passage again, and docs_passage_vectors gives each passage the vector and the identity of the new model',
   { skip: emulation },
   async () => {
-    await using database = await scratch(fullText);
+    await using database = await scratch();
     const rows = () => [deploy, build, notes];
     const before = new LetterModel();
     await tasksPipeline({
@@ -785,7 +696,7 @@ test(
 
     await next.pipeline.run();
 
-    const { meaning } = retrieval(database.pool, next.vectorizer, after);
+    const { meaning } = retrieval(database.dataSource, next.vectorizer, after);
     const a = JSON.stringify([1, ...Array.from({ length: 25 }, () => 0)]);
     assert.deepEqual(
       {
@@ -811,7 +722,7 @@ test(
   'a passage whose text a later run changes gets the vector of its new text in docs_passage_vectors, under the same model',
   { skip: emulation },
   async () => {
-    await using database = await scratch(fullText);
+    await using database = await scratch();
     const model = new LetterModel();
     let rows = [task('a', 'alpha'), task('b', 'bravo')];
     const { pipeline, vectorizer } = tasksPipeline({
@@ -824,7 +735,7 @@ test(
 
     await pipeline.run();
 
-    const { meaning } = retrieval(database.pool, vectorizer, model);
+    const { meaning } = retrieval(database.dataSource, vectorizer, model);
     assert.deepEqual(
       {
         zulu: (await meaning.retrieve('zulu', { topK: 1 })).passages.map(
@@ -849,7 +760,7 @@ test(
   'a DiskANN index of the vectors fails the passage vectors on SQL Server 2025 with a SqlServerSetupError of failure type config that names indexing none, and the passages and the keyword search stay',
   { skip: emulation },
   async () => {
-    await using database = await scratch(fullText);
+    await using database = await scratch();
     const model = new LetterModel();
     const { pipeline, vectorizer, destination } = tasksPipeline({
       login: database.login,
@@ -867,7 +778,7 @@ test(
     assert.ok(error.cause instanceof DerivedDatasetError, String(error.cause));
     const cause = error.cause.cause;
     assert.ok(cause instanceof SqlServerSetupError, String(cause));
-    const { words } = retrieval(database.pool, vectorizer, model);
+    const { words } = retrieval(database.dataSource, vectorizer, model);
     assert.deepEqual(
       {
         dataset: error.cause.dataset,
@@ -894,7 +805,7 @@ void test.each(['docs_passages', 'docs_passage_vectors'], (name) =>
     `a view that the host published in marts as ${name} before the vectorizer gives way, with the view over it, to the base table of the vectorizer, which a search reads`,
     { skip: emulation },
     async () => {
-      await using database = await scratch(fullText);
+      await using database = await scratch();
       // A host's earlier pipeline left the view and a view over it in marts;
       // SQL makes the same objects without the cost of a second pipeline.
       await database.rows(
@@ -921,7 +832,11 @@ void test.each(['docs_passages', 'docs_passage_vectors'], (name) =>
 
       await pipeline.run();
 
-      const { meaning, words } = retrieval(database.pool, vectorizer, model);
+      const { meaning, words } = retrieval(
+        database.dataSource,
+        vectorizer,
+        model,
+      );
       assert.deepEqual(
         {
           objects: await database.rows(
@@ -952,7 +867,7 @@ test(
   'a host that moves from its own chunks and a View of passages over their parts to the vectorizer of the same name runs green: the view gives way before the chunks remake their parts, and a search reads the base table',
   { skip: emulation },
   async () => {
-    await using database = await scratch(fullText);
+    await using database = await scratch();
     // The host's earlier pipeline: chunks keyed by name, so their parts have
     // a name column, which the parts of the vectorizer do not have, and a
     // View of passages that reads it.
@@ -1027,7 +942,11 @@ test(
 
     await pipeline.run();
 
-    const { meaning, words } = retrieval(database.pool, vectorizer, model);
+    const { meaning, words } = retrieval(
+      database.dataSource,
+      vectorizer,
+      model,
+    );
     assert.deepEqual(
       {
         objects: await database.rows(

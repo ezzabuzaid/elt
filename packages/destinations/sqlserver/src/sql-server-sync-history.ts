@@ -1,6 +1,14 @@
 import { hash } from 'node:crypto';
 
 import {
+  SqlServerColumnNotFoundError,
+  SqlServerConnectionClosedError,
+  type SqlServerDataSource,
+  type SqlServerQueryable,
+  SqlServerTableDoesNotExistError,
+} from '@zukhruf/sql/sqlserver';
+
+import {
   type Connection,
   type CopyOutcome,
   type DeclaredCopy,
@@ -15,18 +23,9 @@ import {
   passStatus,
   recordedFailure,
 } from '@eltjs/elt';
-import {
-  type SqlServerConnection,
-  SqlServerDatabase,
-  SqlServerUnavailableError,
-} from '@eltjs/sdk-microsoft-sql-server';
+import { SqlServerDatabase } from '@eltjs/sdk-microsoft-sql-server';
 
-import { sqlServerSession } from './sql-server-checkpoint-session.ts';
-import {
-  type SqlServerLogin,
-  connect,
-  transaction,
-} from './sql-server-connection.ts';
+import { type SqlServerLogin, transaction } from './sql-server-connection.ts';
 import { SqlServerDestination } from './sql-server-destination.ts';
 import { failureType } from './sql-server-failure-type.ts';
 import { catalog, syncHistoryViews } from './sql-server-sync-history-schema.ts';
@@ -39,10 +38,6 @@ import {
   keyOf,
   warehouse,
 } from './sql-server-warehouse.ts';
-
-// The numbers of the errors of SQL Server for an object (208) or a column
-// (207) that is not there.
-const missingNumbers = new Set([207, 208]);
 
 // Records every pass in the _warehouse schema, and shows readers that history
 // and the catalog through views in marts, as in elt-postgresql. A user that
@@ -70,10 +65,8 @@ export class SqlServerSyncHistory extends SyncHistory<SqlServerTable> {
   // host's apply of the declaration brings them back. Every other error is
   // system, such as a server that cannot be reached.
   override failureType(error: unknown): FailureType {
-    return Error.isError(error) &&
-      'number' in error &&
-      typeof error.number === 'number' &&
-      missingNumbers.has(error.number)
+    return error instanceof SqlServerTableDoesNotExistError ||
+      error instanceof SqlServerColumnNotFoundError
       ? 'config'
       : failureType(error);
   }
@@ -82,10 +75,10 @@ export class SqlServerSyncHistory extends SyncHistory<SqlServerTable> {
     connection: Connection<SqlServerTable>,
     streamChecks: readonly StreamCheck[],
   ): Promise<void> {
-    await using session = await connect(this.#database, globalThis);
-    await transaction(session, async () => {
+    await using dataSource = this.#database.dataSource();
+    await dataSource.transaction(async (transaction) => {
       for (const { stream, at } of streamChecks)
-        await session.query(
+        await transaction.query(
           `UPDATE ${checks} SET [checked_at] = CAST(@at AS datetimeoffset(3)) WHERE [connector_key] = ${keyOf('@connector')} AND [stream_key] = ${keyOf('@stream')};
            IF @@ROWCOUNT = 0
              INSERT INTO ${checks} ([connector], [stream], [checked_at]) VALUES (@connector, @stream, CAST(@at AS datetimeoffset(3)));`,
@@ -95,82 +88,73 @@ export class SqlServerSyncHistory extends SyncHistory<SqlServerTable> {
   }
 
   // Every selected stream is declared before reading, even if it produces no
-  // rows or the process dies. The pass's own session holds an application
-  // lock on its attempt until the pipeline disposes the pass, and the server
-  // lets go of the locks of a session that ends, also of a killed process.
-  // So an attempt of the connection that runs while no session holds its lock
-  // will get no outcome, and the next attempt records it as failed (ADR
-  // 0009).
+  // rows or the process dies. A transaction of the pass, on a connection of
+  // its own, holds an application lock on its attempt until the pipeline
+  // disposes the pass, and the server lets go of the locks of a transaction
+  // whose session ends, also of a killed process. So an attempt of the
+  // connection that runs while no transaction holds its lock will get no
+  // outcome, and the next attempt records it as failed (ADR 0009). A record
+  // borrows a connection of the data source of the pass, so a record after
+  // the server or the network ended the session of the lock replaces the
+  // failure that the next begin may have recorded. A record sets the same
+  // values again, so it is safe to repeat: one whose session ended runs once
+  // more.
   override async begin(
     connection: Connection<SqlServerTable>,
     copies: readonly DeclaredCopy<SqlServerTable>[],
     at: Date,
   ): Promise<RecordedPass<SqlServerTable>> {
-    const session = await connect(this.#database, globalThis);
-    try {
-      const id = await transaction(session, async () => {
-        await failEnded(session, connection.name, at);
-        const [attempt] = await session.query(
-          `INSERT INTO ${attempts} ([connector], [source], [started_at]) OUTPUT CONVERT(nvarchar(20), inserted.[id]) AS [id] VALUES (@connector, @source, CAST(@at AS datetimeoffset(3)))`,
+    await using stack = new AsyncDisposableStack();
+    const dataSource = stack.use(this.#database.dataSource());
+    const id = await transaction(dataSource, async (recording) => {
+      await failEnded(recording, connection.name, at);
+      const [attempt] = await recording.query(
+        `INSERT INTO ${attempts} ([connector], [source], [started_at]) OUTPUT CONVERT(nvarchar(20), inserted.[id]) AS [id] VALUES (@connector, @source, CAST(@at AS datetimeoffset(3)))`,
+        {
+          connector: connection.name,
+          source: connection.source.identity,
+          at: at.toISOString(),
+        },
+      );
+      if (typeof attempt?.id !== 'string')
+        throw new Error('Sync attempt was not recorded');
+      // The lock is held before the attempt commits, so no reader sees the
+      // attempt before its lock is held.
+      stack.use(await holdLock(dataSource, attemptLock(attempt.id)));
+      for (const { copy, coverage: covered } of copies)
+        await recording.query(
+          `INSERT INTO ${coverage} ([attempt_id], [stream], [target_table], [sync_mode], [destination_sync_mode], [description], [selection])
+           VALUES (CAST(@attempt AS bigint), @stream, @target, @syncMode, @destinationSyncMode, @description, CAST(@selection AS json))`,
           {
-            connector: connection.name,
-            source: connection.source.identity,
-            at: at.toISOString(),
+            attempt: attempt.id,
+            stream: copy.from.name,
+            target: copy.to.name,
+            syncMode: copy.configuration.syncMode,
+            destinationSyncMode: copy.configuration.destinationSyncMode,
+            description: covered.description,
+            selection: JSON.stringify(covered.selection),
           },
         );
-        if (typeof attempt?.id !== 'string')
-          throw new Error('Sync attempt was not recorded');
-        // A lock of the session outlives the transaction, so no reader sees
-        // the attempt before its lock is held.
-        await session.query(
-          `DECLARE @result int;
-           EXEC @result = sp_getapplock @Resource = @resource, @LockMode = N'Exclusive', @LockOwner = N'Session', @LockTimeout = 0;
-           IF @result < 0 THROW 50000, N'The lock of the attempt was not granted', 1;`,
-          { resource: attemptLock(attempt.id) },
-        );
-        for (const { copy, coverage: covered } of copies)
-          await session.query(
-            `INSERT INTO ${coverage} ([attempt_id], [stream], [target_table], [sync_mode], [destination_sync_mode], [description], [selection])
-             VALUES (CAST(@attempt AS bigint), @stream, @target, @syncMode, @destinationSyncMode, @description, CAST(@selection AS json))`,
-            {
-              attempt: attempt.id,
-              stream: copy.from.name,
-              target: copy.to.name,
-              syncMode: copy.configuration.syncMode,
-              destinationSyncMode: copy.configuration.destinationSyncMode,
-              description: covered.description,
-              selection: JSON.stringify(covered.selection),
-            },
-          );
-        return attempt.id;
-      });
-      // The session runs SELECT 1 each idle minute on real time, as no
-      // caller has another correct value. When the server or the network ends
-      // it all the same, the record goes on a session of its own and replaces
-      // the failure that the next begin may have recorded (ADR 0016). A record
-      // sets the same values again, so it is safe to repeat.
-      const record = async (
-        work: (session: SqlServerConnection) => Promise<void>,
-      ) => {
-        try {
-          await transaction(session, () => work(session));
-        } catch (error) {
-          if (!sessionEnded(error)) throw error;
-          await using again = await connect(this.#database, globalThis);
-          await transaction(again, () => work(again));
-        }
-      };
-      return {
-        finish: (outcomes, upstream, ended) =>
-          record((session) => finish(session, id, outcomes, upstream, ended)),
-        fail: (error, failureType, ended) =>
-          record((session) => fail(session, [id], error, failureType, ended)),
-        [Symbol.asyncDispose]: () => session[Symbol.asyncDispose](),
-      };
-    } catch (error) {
-      await session[Symbol.asyncDispose]();
-      throw error;
-    }
+      return attempt.id;
+    });
+    const owned = stack.move();
+    const record = async (
+      work: (recording: SqlServerQueryable) => Promise<void>,
+    ) => {
+      try {
+        await dataSource.transaction(work);
+      } catch (error) {
+        if (!(error instanceof SqlServerConnectionClosedError)) throw error;
+        await dataSource.transaction(work);
+      }
+    };
+    return {
+      finish: (outcomes, upstream, ended) =>
+        record((recording) => finish(recording, id, outcomes, upstream, ended)),
+      fail: (error, failureType, ended) =>
+        record((recording) => fail(recording, [id], error, failureType, ended)),
+      [Symbol.asyncDispose]: () => owned.disposeAsync(),
+    };
   }
 
   // Checks the warehouse that the host applied, which holds the history's
@@ -179,20 +163,46 @@ export class SqlServerSyncHistory extends SyncHistory<SqlServerTable> {
   // declaration cannot describe its views yet (zukhruf #6949), so the install
   // publishes them.
   override async install(): Promise<void> {
-    await using session = await connect(this.#database, globalThis);
-    await warehouse.check(sqlServerSession(session));
-    await transaction(session, async () => {
-      await publishViews(session, [...syncHistoryViews, catalog]);
-    });
+    await using dataSource = this.#database.dataSource();
+    await warehouse.check(dataSource);
+    await dataSource.transaction((transaction) =>
+      publishViews(transaction, [...syncHistoryViews, catalog]),
+    );
   }
 }
 
-// Whether a record failed because its session ended: the statement failed,
-// or the statement and then the rollback of its transaction did, and the
-// server rolled back what the session did not commit.
-const sessionEnded = (error: unknown): boolean =>
-  error instanceof SqlServerUnavailableError ||
-  (error instanceof SuppressedError && sessionEnded(error.suppressed));
+// Holds the application lock resource in a transaction of its own, on a
+// connection of the data source that it keeps until it is disposed. A
+// session that the server or the network ended let go of the lock with its
+// transaction, so its dispose has nothing left to release.
+async function holdLock(
+  dataSource: SqlServerDataSource,
+  resource: string,
+): Promise<AsyncDisposable> {
+  const { promise: granted, resolve: grant } = Promise.withResolvers<void>();
+  const { promise: released, resolve: release } = Promise.withResolvers<void>();
+  const held = dataSource.transaction(async (holding) => {
+    await holding.query(
+      `DECLARE @result int;
+       EXEC @result = sp_getapplock @Resource = @resource, @LockMode = N'Exclusive', @LockOwner = N'Transaction', @LockTimeout = 0;
+       IF @result < 0 THROW 50000, N'The lock of the attempt was not granted', 1;`,
+      { resource },
+    );
+    grant();
+    await released;
+  });
+  await Promise.race([granted, held]);
+  return {
+    [Symbol.asyncDispose]: async () => {
+      release();
+      try {
+        await held;
+      } catch (error) {
+        if (!(error instanceof SqlServerConnectionClosedError)) throw error;
+      }
+    },
+  };
+}
 
 // The application lock of an attempt, named by its hash, as sp_getapplock
 // keeps 255 characters of a name.
@@ -204,7 +214,7 @@ const attemptLock = (id: string) =>
 // come. Only the server knows which sessions live, so a try of each lock is
 // the test, and the lock it takes ends with the transaction.
 async function failEnded(
-  session: SqlServerConnection,
+  session: SqlServerQueryable,
   connector: string,
   at: Date,
 ): Promise<void> {
@@ -237,7 +247,7 @@ async function failEnded(
 
 // Attempts that produced no outcomes, so what they committed is unknown.
 async function fail(
-  session: SqlServerConnection,
+  session: SqlServerQueryable,
   ids: readonly string[],
   error: unknown,
   failureType: FailureType,
@@ -261,7 +271,7 @@ async function fail(
 }
 
 async function finish(
-  session: SqlServerConnection,
+  session: SqlServerQueryable,
   id: string,
   outcomes: readonly CopyOutcome<SqlServerTable>[],
   upstream: ReadonlyMap<string, Date>,

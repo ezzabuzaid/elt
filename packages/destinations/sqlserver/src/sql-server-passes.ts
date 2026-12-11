@@ -1,3 +1,5 @@
+import { SqlServerTableDoesNotExistError } from '@zukhruf/sql/sqlserver';
+
 import {
   type PassStatus,
   type StreamPassStatus,
@@ -7,7 +9,7 @@ import {
 } from '@eltjs/elt';
 import { SqlServerDatabase } from '@eltjs/sdk-microsoft-sql-server';
 
-import { type SqlServerLogin, connect } from './sql-server-connection.ts';
+import type { SqlServerLogin } from './sql-server-connection.ts';
 import { inMarts } from './sql-server-schemas.ts';
 
 // The latest pass of each connection and each stream's latest outcome, as
@@ -38,15 +40,13 @@ export async function readPassStatus(login: SqlServerLogin): Promise<{
   readonly pass: PassStatus | null;
   readonly streams: readonly StreamPassStatus[];
 }> {
-  await using connection = await connect(
-    new SqlServerDatabase(login),
-    globalThis,
-  );
+  await using dataSource = new SqlServerDatabase(login).dataSource();
   let rows;
   try {
-    rows = await connection.query(status);
+    rows = await dataSource.query(status, {});
   } catch (error) {
-    if (Object(error).number === 208) return { pass: null, streams: [] };
+    if (error instanceof SqlServerTableDoesNotExistError)
+      return { pass: null, streams: [] };
     throw error;
   }
   const [first, ...others] = rows

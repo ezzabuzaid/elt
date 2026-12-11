@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
 import { SemaphoreSlim } from '@zukhruf/async';
+import type { SqlServerQueryable } from '@zukhruf/sql/sqlserver';
 import { SqlServer } from '@zukhruf/testing/sqlserver';
 
 import {
@@ -16,10 +17,7 @@ import {
   Source,
   Stream,
 } from '@eltjs/elt';
-import {
-  type SqlServerConnection,
-  SqlServerDatabase,
-} from '@eltjs/sdk-microsoft-sql-server';
+import { SqlServerDatabase } from '@eltjs/sdk-microsoft-sql-server';
 
 import {
   SqlServerDestination,
@@ -27,13 +25,11 @@ import {
   SqlServerSyncHistory,
   type SqlServerTable,
   View,
-  sqlServerSession,
   warehouse,
 } from './index.ts';
 
 const sqlServer = new SqlServer({
   environment: process.env,
-  image: 'mcr.microsoft.com/mssql/server:2025-latest',
 });
 
 const emulation = await SqlServer.emulation({ environment: process.env });
@@ -49,14 +45,15 @@ async function scratch() {
     password: database.password,
     trustServerCertificate: true,
   };
-  const admin = await new SqlServerDatabase(login).connect(globalThis);
+  const admin = new SqlServerDatabase(login).dataSource();
   await admin.query(
     `ALTER DATABASE [${database.database}] SET ALLOW_SNAPSHOT_ISOLATION ON; ALTER DATABASE [${database.database}] SET READ_COMMITTED_SNAPSHOT ON WITH ROLLBACK IMMEDIATE`,
+    {},
   );
   // The warehouse, which a host applies before the first load.
   {
-    await using host = await new SqlServerDatabase(login).connect(globalThis);
-    await warehouse.apply(sqlServerSession(host), { rows: 'keep' });
+    await using host = new SqlServerDatabase(login).dataSource();
+    await warehouse.apply(host, { rows: 'keep' });
   }
   return {
     login,
@@ -171,10 +168,11 @@ const count = (into: SqlServerDestination, sql: string) =>
 const plain = (rows: readonly Record<string, unknown>[]) =>
   rows.map((row) => ({ ...row }));
 
-const views = async (database: { admin: SqlServerConnection }) =>
+const views = async (database: { admin: SqlServerQueryable }) =>
   (
     await database.admin.query(
       "SELECT [name] FROM sys.views WHERE SCHEMA_NAME([schema_id]) = N'marts' ORDER BY [name]",
+      {},
     )
   ).map(({ name }) => String(name));
 
@@ -224,6 +222,7 @@ test(
     const made = () =>
       database.admin.query(
         "SELECT [object_id], [modify_date] FROM sys.objects WHERE [object_id] = OBJECT_ID(N'marts.record_count')",
+        {},
       );
 
     await pipeline.run();
@@ -234,11 +233,12 @@ test(
     assert.deepEqual(
       {
         rows: plain(
-          await database.admin.query('SELECT n FROM marts.record_count'),
+          await database.admin.query('SELECT n FROM marts.record_count', {}),
         ),
         catalog: plain(
           await database.admin.query(
             "SELECT [kind], [name], [description] FROM marts.catalog WHERE [name] LIKE N'record[_]count%' ORDER BY [name]",
+            {},
           ),
         ),
         same: plain(await made()),
@@ -280,11 +280,13 @@ test(
       `CREATE TABLE marts.passages ([id] nvarchar(100) NOT NULL PRIMARY KEY, [text] nvarchar(max) NOT NULL);
        EXEC sp_addextendedproperty N'MS_Description', N'One row per passage.', 'SCHEMA', N'marts', 'TABLE', N'passages';
        EXEC sp_addextendedproperty N'MS_Description', N'Text of the passage.', 'SCHEMA', N'marts', 'TABLE', N'passages', 'COLUMN', N'text';`,
+      {},
     );
 
     const catalog = plain(
       await database.admin.query(
         "SELECT [kind], [name], [data_type], [description] FROM marts.catalog WHERE [name] LIKE N'passages%' OR [name] LIKE N'record[_]count%' OR [name] LIKE N'raw[_]records%' ORDER BY [name]",
+        {},
       ),
     );
 
@@ -342,7 +344,7 @@ test(
     assert.deepEqual(
       {
         loaded: plain(
-          await database.admin.query('SELECT id FROM marts.records'),
+          await database.admin.query('SELECT id FROM marts.records', {}),
         ),
         views: (await views(database)).includes('record_count'),
       },
@@ -367,6 +369,7 @@ test(
     const waited = plain(
       await database.admin.query(
         'SELECT [dataset], [state] FROM marts.derived_status',
+        {},
       ),
     );
     source.failing = false;
@@ -379,7 +382,7 @@ test(
         waited,
         before: before.includes('record_count'),
         rows: plain(
-          await database.admin.query('SELECT n FROM marts.record_count'),
+          await database.admin.query('SELECT n FROM marts.record_count', {}),
         ),
       },
       {
@@ -402,6 +405,7 @@ test(
       plain(
         await database.admin.query(
           'SELECT [dataset], [kind], [state], IIF([error] IS NULL, 0, 1) AS [failing], IIF([as_of] IS NULL, 0, 1) AS [dated] FROM marts.derived_status ORDER BY [dataset]',
+          {},
         ),
       );
     const counting = (query: string) =>
@@ -469,7 +473,7 @@ test(
         errors: failed.errors.map(({ message }: Error) => message),
         before: before.filter((name) => name.startsWith('record_')),
         rows: plain(
-          await database.admin.query('SELECT many FROM marts.record_load'),
+          await database.admin.query('SELECT many FROM marts.record_load', {}),
         ),
       },
       { errors: ['the store is gone'], before: [], rows: [{ many: true }] },
@@ -580,6 +584,7 @@ test(
         status: plain(
           await database.admin.query(
             'SELECT [dataset], [state] FROM marts.derived_status ORDER BY [dataset]',
+            {},
           ),
         ),
       },
@@ -623,7 +628,9 @@ test(
     await pipeline.run();
 
     assert.deepEqual(
-      plain(await database.admin.query('SELECT many FROM marts.record_load')),
+      plain(
+        await database.admin.query('SELECT many FROM marts.record_load', {}),
+      ),
       [{ many: true }],
     );
   },
@@ -638,15 +645,20 @@ test(
     await recordsPipeline(database.login, source, (marts) => [
       count(marts, 'SELECT count(*) AS n FROM records'),
     ]).pipeline.run();
-    await database.admin.query('CREATE SCHEMA reports');
+    await database.admin.query('CREATE SCHEMA reports', {});
     await database.admin.query(
       'CREATE VIEW reports.loaded AS SELECT * FROM marts.record_count',
+      {},
     );
     await database.admin.query(
       "EXEC sp_addextendedproperty N'MS_Description', N'What loaded.', 'SCHEMA', N'reports', 'VIEW', N'loaded'",
+      {},
     );
     const object = () =>
-      database.admin.query("SELECT OBJECT_ID(N'marts.record_count') AS [id]");
+      database.admin.query(
+        "SELECT OBJECT_ID(N'marts.record_count') AS [id]",
+        {},
+      );
     const made = plain(await object());
 
     await recordsPipeline(database.login, source, (marts) => [
@@ -663,14 +675,18 @@ test(
       {
         same: plain(await object()),
         view: plain(
-          await database.admin.query('SELECT n, first FROM marts.record_count'),
+          await database.admin.query(
+            'SELECT n, first FROM marts.record_count',
+            {},
+          ),
         ),
         reports: plain(
-          await database.admin.query('SELECT * FROM reports.loaded'),
+          await database.admin.query('SELECT * FROM reports.loaded', {}),
         ),
         description: plain(
           await database.admin.query(
             "SELECT CAST([value] AS nvarchar(100)) AS [d] FROM sys.extended_properties WHERE [major_id] = OBJECT_ID(N'reports.loaded') AND [minor_id] = 0 AND [name] = N'MS_Description'",
+            {},
           ),
         ),
       },
@@ -721,11 +737,13 @@ test(
         rows: plain(
           await database.admin.query(
             'SELECT id, title FROM marts.every_record ORDER BY id',
+            {},
           ),
         ),
         described: plain(
           await database.admin.query(
             "SELECT [description] FROM marts.catalog WHERE [name] = N'every_record.title'",
+            {},
           ),
         ),
       },
@@ -760,7 +778,9 @@ test(
       const reading = await destination.reading(position);
       if ('expired' in reading) assert.fail(reading.expired);
       await using _reading = reading;
-      return plain(await reading.sql.query('SELECT n FROM marts.record_count'));
+      return plain(
+        await reading.sql.query('SELECT n FROM marts.record_count', {}),
+      );
     };
 
     assert.deepEqual(

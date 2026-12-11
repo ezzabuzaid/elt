@@ -1,14 +1,13 @@
 import { Lock } from '@zukhruf/async';
+import type {
+  SqlServerDataSource,
+  SqlServerParameters,
+  SqlServerRow,
+} from '@zukhruf/sql/sqlserver';
 
 import { DatabaseFiles, type FailureType } from '@eltjs/elt';
-import type {
-  QueryParameter,
-  SqlServerConnection,
-  SqlServerDatabase,
-} from '@eltjs/sdk-microsoft-sql-server';
+import type { SqlServerDatabase } from '@eltjs/sdk-microsoft-sql-server';
 
-import { sqlServerSession } from './sql-server-checkpoint-session.ts';
-import { connect } from './sql-server-connection.ts';
 import { failureType } from './sql-server-failure-type.ts';
 import { filesTable as table, warehouse } from './sql-server-warehouse.ts';
 
@@ -19,14 +18,12 @@ const name = (parameter: string) => `CAST(@${parameter} AS varchar(128))`;
 
 // The files of a copy in the database of its destination, in
 // _warehouse._elt_files, which readers of marts do not see.
-export class SqlServerFiles extends DatabaseFiles<SqlServerConnection> {
+export class SqlServerFiles extends DatabaseFiles<SqlServerDataSource> {
   override readonly identity = JSON.stringify({ type: 'sql-server-files' });
   readonly #database: SqlServerDatabase;
-  // A SqlServerConnection is a pool of one connection, which makes a
-  // statement that comes while another runs wait in the queue of its pool
-  // (tarn), and fails it after 30 seconds there (tarn's
-  // acquireTimeoutMillis). A read of 4 MiB on a slow link takes seconds, so
-  // the storage sends its statements one at a time itself.
+  // The storage sends its statements one at a time, so 200 saves at once
+  // hold one connection of its data source, not one connection for each
+  // save up to the size of its pool.
   readonly #statements = new Lock();
 
   constructor(database: SqlServerDatabase) {
@@ -37,26 +34,26 @@ export class SqlServerFiles extends DatabaseFiles<SqlServerConnection> {
 
   // The host applied the warehouse, which holds the table; the storage only
   // checks it.
-  protected override async connect(): Promise<SqlServerConnection> {
-    const connection = await connect(this.#database, globalThis);
-    try {
-      await warehouse.check(sqlServerSession(connection));
-      return connection;
-    } catch (error) {
-      await connection[Symbol.asyncDispose]();
-      throw error;
-    }
-  }
-
   // Runs the statement when the statements before it have settled.
   #query(
-    connection: SqlServerConnection,
+    dataSource: SqlServerDataSource,
     text: string,
-    parameters: Readonly<Record<string, QueryParameter>>,
-  ): Promise<Record<string, unknown>[]> {
-    return this.#statements.run(() => connection.query(text, parameters), {
+    parameters: SqlServerParameters,
+  ): Promise<readonly SqlServerRow[]> {
+    return this.#statements.run(() => dataSource.query(text, parameters), {
       signal: undefined,
     });
+  }
+
+  protected override async connect(): Promise<SqlServerDataSource> {
+    const dataSource = this.#database.dataSource();
+    try {
+      await warehouse.check(dataSource);
+      return dataSource;
+    } catch (error) {
+      await dataSource[Symbol.asyncDispose]();
+      throw error;
+    }
   }
 
   // The check holds the key range that it reads until the insert ends
@@ -64,7 +61,7 @@ export class SqlServerFiles extends DatabaseFiles<SqlServerConnection> {
   // then finds the file, and does not fail on the key. The chunk travels as
   // base64 in one JSON parameter, as write sends it.
   protected override async insert(
-    connection: SqlServerConnection,
+    connection: SqlServerDataSource,
     key: string,
     file: string,
     bytes: Uint8Array,
@@ -83,7 +80,7 @@ export class SqlServerFiles extends DatabaseFiles<SqlServerConnection> {
   // The chunk travels as base64 in one JSON parameter, which OPENJSON reads
   // as varchar: BASE64_DECODE takes no nvarchar (ADR 0011).
   protected override async write(
-    connection: SqlServerConnection,
+    connection: SqlServerDataSource,
     key: string,
     file: string,
     n: number,
@@ -101,7 +98,7 @@ export class SqlServerFiles extends DatabaseFiles<SqlServerConnection> {
   }
 
   protected override async rename(
-    connection: SqlServerConnection,
+    connection: SqlServerDataSource,
     key: string,
     from: string,
     to: string,
@@ -114,7 +111,7 @@ export class SqlServerFiles extends DatabaseFiles<SqlServerConnection> {
   }
 
   protected override async remove(
-    connection: SqlServerConnection,
+    connection: SqlServerDataSource,
     key: string,
     names: readonly string[],
   ): Promise<void> {
@@ -126,7 +123,7 @@ export class SqlServerFiles extends DatabaseFiles<SqlServerConnection> {
   }
 
   protected override async names(
-    connection: SqlServerConnection,
+    connection: SqlServerDataSource,
     key: string,
   ): Promise<readonly string[]> {
     return (
@@ -139,7 +136,7 @@ export class SqlServerFiles extends DatabaseFiles<SqlServerConnection> {
   }
 
   protected override async read(
-    connection: SqlServerConnection,
+    connection: SqlServerDataSource,
     key: string,
     file: string,
     n: number,

@@ -26,13 +26,11 @@ import {
   SqlServerDestination,
   type SqlServerLogin,
   SqlServerSyncHistory,
-  sqlServerSession,
   warehouse,
 } from './index.ts';
 
 const sqlServer = new SqlServer({
   environment: process.env,
-  image: 'mcr.microsoft.com/mssql/server:2025-latest',
 });
 
 const emulation = await SqlServer.emulation({ environment: process.env });
@@ -48,14 +46,15 @@ async function scratch() {
     password: database.password,
     trustServerCertificate: true,
   };
-  const admin = await new SqlServerDatabase(login).connect(globalThis);
+  const admin = new SqlServerDatabase(login).dataSource();
   await admin.query(
     `ALTER DATABASE [${database.database}] SET ALLOW_SNAPSHOT_ISOLATION ON; ALTER DATABASE [${database.database}] SET READ_COMMITTED_SNAPSHOT ON WITH ROLLBACK IMMEDIATE`,
+    {},
   );
   // The warehouse, which a host applies before the first load.
   {
-    await using host = await new SqlServerDatabase(login).connect(globalThis);
-    await warehouse.apply(sqlServerSession(host), { rows: 'keep' });
+    await using host = new SqlServerDatabase(login).dataSource();
+    await warehouse.apply(host, { rows: 'keep' });
   }
   return {
     login,
@@ -196,10 +195,12 @@ test(
 
     const [type] = await admin.query(
       `SELECT TYPE_NAME([user_type_id]) AS [content] FROM sys.columns WHERE [object_id] = OBJECT_ID(N'marts.attachments') AND [name] = N'content'`,
+      {},
     );
     assert.deepEqual({ ...type }, { content: 'nvarchar' });
     const initial = await admin.query(
       'SELECT [id], [content], [loaded_at] FROM marts.attachments ORDER BY [id]',
+      {},
     );
     assert.deepEqual(
       initial.map(({ id, content }) => ({ id, content })),
@@ -215,6 +216,7 @@ test(
     assert.deepEqual(
       await admin.query(
         'SELECT [id], [content], [loaded_at] FROM marts.attachments ORDER BY [id]',
+        {},
       ),
       initial,
     );
@@ -228,7 +230,10 @@ test(
     assert.equal(await content('note'), 'updated');
     assert.deepEqual(
       (
-        await admin.query('SELECT [id] FROM marts.attachments ORDER BY [id]')
+        await admin.query(
+          'SELECT [id] FROM marts.attachments ORDER BY [id]',
+          {},
+        )
       ).map(({ id }) => id),
       ['missing', 'note'],
     );
@@ -247,8 +252,9 @@ test(
 
     await pipeline.clear();
     assert.equal(
-      (await admin.query('SELECT COUNT(*) AS [n] FROM marts.attachments'))[0]
-        ?.n,
+      (
+        await admin.query('SELECT COUNT(*) AS [n] FROM marts.attachments', {})
+      )[0]?.n,
       0,
     );
   },
@@ -319,6 +325,7 @@ test(
     // A commit that fails keeps the stored reference and its bytes.
     await admin.query(
       'ALTER TABLE _warehouse.raw_docs ADD CONSTRAINT [reject_two] CHECK ([version] <> 2)',
+      {},
     );
     await writeFile(path, 'replacement');
     source.messages = [
@@ -329,6 +336,7 @@ test(
     assert.equal(await readFile(join(directory, first), 'utf8'), 'original');
     await admin.query(
       'ALTER TABLE _warehouse.raw_docs DROP CONSTRAINT [reject_two]',
+      {},
     );
 
     await pipeline.run();

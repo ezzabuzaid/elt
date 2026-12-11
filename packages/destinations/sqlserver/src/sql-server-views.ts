@@ -1,7 +1,8 @@
-import type { ReaderRelation } from '@eltjs/elt';
-import type { SqlServerConnection } from '@eltjs/sdk-microsoft-sql-server';
+import type { SqlServerQueryable } from '@zukhruf/sql/sqlserver';
 
-import { takeLock, transaction } from './sql-server-connection.ts';
+import type { ReaderRelation } from '@eltjs/elt';
+
+import { takeLock } from './sql-server-connection.ts';
 import { refreshDependents } from './sql-server-dependents.ts';
 import { TargetDescriptions } from './sql-server-descriptions.ts';
 import { inMarts, marts } from './sql-server-schemas.ts';
@@ -19,7 +20,7 @@ export type SqlServerView = ReaderRelation & { readonly query: string };
 // a later publication. Supply trusted SQL, and list dependencies before
 // dependents.
 export async function publishViews(
-  connection: SqlServerConnection,
+  connection: SqlServerQueryable,
   views: readonly SqlServerView[],
 ): Promise<void> {
   await takeLock(connection, marts);
@@ -38,6 +39,7 @@ export async function publishViews(
         async () => {
           await connection.query(
             `CREATE OR ALTER VIEW ${relation} AS ${view.query}`,
+            {},
           );
         },
       );
@@ -69,7 +71,7 @@ export async function publishViews(
 // VIEW kept as CREATE   VIEW (probe of 2026-11-20), so the comparison skips
 // the words before the name.
 async function stored(
-  connection: SqlServerConnection,
+  connection: SqlServerQueryable,
   relation: string,
   query: string,
 ): Promise<boolean> {
@@ -93,15 +95,15 @@ async function stored(
 // A View calls it when its inputs are gone. A member that keeps a base table
 // in marts calls it when a view stands at the name of its table, such as the
 // View that the host declared before the member, as dbt drops the relation of
-// a model whose materialization changed. connection is outside any
+// a model whose materialization changed. queryable is outside any
 // transaction.
 export async function withdrawView(
-  connection: SqlServerConnection,
+  queryable: SqlServerQueryable,
   name: string,
 ): Promise<void> {
-  await transaction(connection, async () => {
-    await takeLock(connection, marts);
-    const readers = await connection.query(
+  await queryable.transaction(async (transaction) => {
+    await takeLock(transaction, marts);
+    const readers = await transaction.query(
       `WITH [readers] AS (
          SELECT d.[referencing_id] AS [id], 1 AS [depth] FROM sys.sql_expression_dependencies AS d
          WHERE d.[referenced_id] = OBJECT_ID(@view, N'V')
@@ -115,7 +117,7 @@ export async function withdrawView(
       { view: inMarts(name) },
     );
     for (const { view } of readers)
-      await connection.query(`DROP VIEW ${String(view)}`);
-    await connection.query(`DROP VIEW IF EXISTS ${inMarts(name)}`);
+      await transaction.query(`DROP VIEW ${String(view)}`, {});
+    await transaction.query(`DROP VIEW IF EXISTS ${inMarts(name)}`, {});
   });
 }

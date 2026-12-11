@@ -1,4 +1,5 @@
-import { quoteName } from './quote-name.ts';
+import { quoteIdentifier } from '@zukhruf/sql/sqlserver';
+
 import type { SqlServerColumn } from './sql-server-column.ts';
 
 // Whether the table keeps a Change Tracking history the login can read:
@@ -38,7 +39,7 @@ export class SqlServerTable {
   }
 
   get quoted(): string {
-    return `${quoteName(this.schema)}.${quoteName(this.name)}`;
+    return `${quoteIdentifier(this.schema)}.${quoteIdentifier(this.name)}`;
   }
 
   // The rowversion column, which SQL Server sets on every insert and update.

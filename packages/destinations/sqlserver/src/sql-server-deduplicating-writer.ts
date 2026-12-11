@@ -1,13 +1,12 @@
+import type { SqlServerQueryable } from '@zukhruf/sql/sqlserver';
+
 import {
   type CopyConfiguration,
   type Deduplication,
   type DeleteOperation,
   deduplicationColumns,
 } from '@eltjs/elt';
-import type {
-  SqlServerConnection,
-  SqlServerDatabase,
-} from '@eltjs/sdk-microsoft-sql-server';
+import type { SqlServerDatabase } from '@eltjs/sdk-microsoft-sql-server';
 
 import type { EncodedValue, SqlServerColumn } from './sql-server-column.ts';
 import { SqlServerColumns } from './sql-server-columns.ts';
@@ -56,12 +55,13 @@ export class SqlServerDeduplicatingWriter extends SqlServerWriter {
   }
 
   protected override async inspect(
-    connection: SqlServerConnection,
+    connection: SqlServerQueryable,
   ): Promise<void> {
     const tracked =
       this.cursor === undefined ? this.keys : [...this.keys, this.cursor];
     const nulls = await connection.query(
       `SELECT TOP (1) 1 AS [null] FROM ${this.qualifiedName} WHERE ${tracked.map((column) => `${column.quotedName} IS NULL`).join(' OR ')}`,
+      {},
     );
     if (nulls.length > 0)
       throw new TypeError(
@@ -117,7 +117,7 @@ export class SqlServerDeduplicatingWriter extends SqlServerWriter {
   // loaded_at as they are. A hidden target has no history: no reader saw its
   // rows.
   protected override async merge(
-    connection: SqlServerConnection,
+    connection: SqlServerQueryable,
     stage: string,
     written: Written,
     into: string,

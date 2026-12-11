@@ -1,7 +1,6 @@
-import type { SqlServerSession } from '@zukhruf/schema-drift/sqlserver';
+import type { SqlServerQueryable } from '@zukhruf/sql/sqlserver';
 
 import { type NumberedStore, type Numbering, numbering } from '@eltjs/elt';
-import type { SqlServerConnection } from '@eltjs/sdk-microsoft-sql-server';
 
 import { takeLock, transaction } from './sql-server-connection.ts';
 import { quote } from './sql-server-identifiers.ts';
@@ -31,12 +30,13 @@ function owned(owner: LoadOwner): readonly ['connector' | 'dataset', string] {
 // and refuses a SNAPSHOT transaction. Any user of the database can read its
 // row of sys.databases. Gives whether the database is an Azure SQL Database.
 export async function requireRowVersions(
-  connection: SqlServerConnection,
+  connection: SqlServerQueryable,
 ): Promise<{ readonly name: string; readonly azure: boolean }> {
   const [setup] = await connection.query(
     `SELECT CAST(SERVERPROPERTY('EngineEdition') AS int) AS [edition], CAST(SERVERPROPERTY('ProductMajorVersion') AS int) AS [major],
        CAST([is_read_committed_snapshot_on] AS int) AS [committed_snapshot], CAST([snapshot_isolation_state] AS int) AS [snapshot], DB_NAME() AS [name]
      FROM sys.databases WHERE [database_id] = DB_ID()`,
+    {},
   );
   const name = String(setup?.name);
   // Azure SQL Database (5) and Managed Instance (8) report version 12 but run
@@ -68,13 +68,14 @@ export async function requireRowVersions(
 // restore changes and a restart does not; Azure SQL Database has no such
 // view, so there each value of sys.databases that a restore changes.
 export async function databaseCopy(
-  connection: SqlServerConnection,
+  connection: SqlServerQueryable,
 ): Promise<string> {
   const { name, azure } = await requireRowVersions(connection);
   const [copy] = await connection.query(
     azure
       ? `SELECT CONCAT([database_id], N' ', CONVERT(nvarchar(30), [create_date], 126), N' ', [physical_database_name]) AS [mark] FROM sys.databases WHERE [database_id] = DB_ID()`
       : 'SELECT CONVERT(nvarchar(36), [recovery_fork_guid]) AS [mark] FROM sys.database_recovery_status WHERE [database_id] = DB_ID()',
+    {},
   );
   if (typeof copy?.mark !== 'string')
     throw new TypeError(`Database ${name} gave no mark of its copy`);
@@ -90,7 +91,7 @@ export async function databaseCopy(
 // so of two first loads at once the second waits and finds the row, and of
 // two loads that find a new copy at once only one changes the epoch.
 export async function giveEpoch(
-  connection: SqlServerConnection,
+  connection: SqlServerQueryable,
   mark: string,
 ): Promise<void> {
   await connection.query(
@@ -109,7 +110,7 @@ export async function giveEpoch(
  * rebuilds a table drops its grants.
  */
 export async function grantReading(
-  session: Pick<SqlServerSession, 'query'>,
+  session: Pick<SqlServerQueryable, 'query'>,
   role: string,
 ): Promise<void> {
   if (typeof role !== 'string' || !role || role.length > 128)
@@ -128,14 +129,14 @@ export async function grantReading(
 // until SQL Server killed one (error 1205). The open takes the lock of
 // _elt_loads before it inserts, so two opens run one at a time.
 export async function openLoad(
-  connection: SqlServerConnection,
+  connection: SqlServerQueryable,
   owner: LoadOwner,
   openedAt: Date,
 ): Promise<string> {
   const [column, name] = owned(owner);
-  const [load] = await transaction(connection, async () => {
-    await takeLock(connection, `${warehouse}._elt_loads`);
-    return connection.query(
+  const [load] = await transaction(connection, async (transaction) => {
+    await takeLock(transaction, `${warehouse}._elt_loads`);
+    return transaction.query(
       `DECLARE @load table ([id] bigint);
        INSERT INTO ${loads} ([${column}], [opened_at]) OUTPUT inserted.[id] INTO @load VALUES (@name, CAST(@at AS datetimeoffset(3)));
        UPDATE ${loads} SET [closed_at] = CAST(@at AS datetimeoffset(3))
@@ -150,7 +151,7 @@ export async function openLoad(
 }
 
 export async function closeLoad(
-  connection: SqlServerConnection,
+  connection: SqlServerQueryable,
   load: string,
   closedAt: Date,
 ): Promise<void> {
@@ -167,7 +168,7 @@ export async function closeLoad(
 // shared lock on the row of its load, so a close that runs at the same time
 // waits for the commit.
 export async function commitNumber(
-  connection: SqlServerConnection,
+  connection: SqlServerQueryable,
   { load, owner }: { load: string; owner: LoadOwner },
   committedAt: Date,
   retention: Temporal.Duration,
@@ -196,7 +197,7 @@ export async function commitNumber(
 // commits: its number is a gap, as the number of a commit that rolled back
 // is, so no reader sees a position that changed nothing.
 export async function forgetCommit(
-  connection: SqlServerConnection,
+  connection: SqlServerQueryable,
   number: number,
 ): Promise<void> {
   await connection.query(
@@ -216,7 +217,7 @@ export async function forgetCommit(
 // min_valid, and the DELETE of the loads skips each row that another
 // transaction holds, which a later retention deletes.
 async function retain(
-  connection: SqlServerConnection,
+  connection: SqlServerQueryable,
   at: Date,
   retention: Temporal.Duration,
 ): Promise<void> {
@@ -247,10 +248,11 @@ async function retain(
 // The oldest commit that a reading can read as of, inside the transaction
 // connection runs in.
 export async function minValid(
-  connection: SqlServerConnection,
+  connection: SqlServerQueryable,
 ): Promise<number> {
   const [row] = await connection.query(
     `SELECT CONVERT(nvarchar(20), [min_valid]) AS [min_valid] FROM ${epochs}`,
+    {},
   );
   return Number(row?.min_valid ?? 0);
 }
@@ -259,7 +261,7 @@ export async function minValid(
 // taken inside the caller's transaction: the load opens, commits and closes
 // in it. It is not a pass, so it leaves the open loads of its connector open.
 export async function commitOnce(
-  connection: SqlServerConnection,
+  connection: SqlServerQueryable,
   connector: string,
   at: Date,
   retention: Temporal.Duration,
@@ -284,7 +286,7 @@ export async function commitOnce(
 // commit, for by: a change of type that is not a widening, or a clear that
 // forgets the rows it removes.
 export async function expireBefore(
-  connection: SqlServerConnection,
+  connection: SqlServerQueryable,
   changedIn: number,
   by: 'type' | 'clear',
 ): Promise<void> {
@@ -297,11 +299,12 @@ export async function expireBefore(
 // The numbering as the transaction that connection runs in sees it, with
 // settled taken before its snapshot.
 export async function numberingIn(
-  connection: SqlServerConnection,
+  connection: SqlServerQueryable,
   settled: number,
 ): Promise<Numbering | null> {
   const [row] = await connection.query(
     `SELECT [epoch], CONVERT(nvarchar(20), [min_valid]) AS [min_valid], [expired_by] FROM ${epochs}`,
+    {},
   );
   if (row === undefined) return null;
   const spans = await connection.query(
@@ -309,6 +312,7 @@ export async function numberingIn(
        CASE WHEN l.[closed_at] IS NULL THEN NULL ELSE CONVERT(nvarchar(20), MAX(CAST(c.[number] AS bigint))) END AS [last]
      FROM ${commits} AS c JOIN ${loads} AS l ON l.[id] = c.[load]
      GROUP BY l.[id], l.[closed_at]`,
+    {},
   );
   const { expired_by: expiredBy } = row;
   return numbering({
@@ -331,10 +335,11 @@ export async function numberingIn(
 // snapshot that begins after the read sees each commit at or below the mark
 // (ADR 0002). Null when the database has no numbering.
 export async function settledMark(
-  connection: SqlServerConnection,
+  connection: SqlServerQueryable,
 ): Promise<number | null> {
   const [mark] = await connection.query(
     `SELECT CONVERT(nvarchar(20), CAST(MIN_ACTIVE_ROWVERSION() AS bigint) - 1) AS [settled], CASE WHEN OBJECT_ID(N'${epochs}', N'U') IS NULL THEN 0 ELSE 1 END AS [made]`,
+    {},
   );
   return mark?.made === 1 ? Number(mark.settled) : null;
 }
@@ -342,7 +347,7 @@ export async function settledMark(
 // When the commit number was made, and the newest commit, as the transaction
 // that connection runs in sees them; undefined for a number of no commit.
 export async function committedAt(
-  connection: SqlServerConnection,
+  connection: SqlServerQueryable,
   number: number,
 ): Promise<{ readonly at: Date; readonly newest: number } | undefined> {
   const [row] = await connection.query(
@@ -357,19 +362,13 @@ export async function committedAt(
 }
 
 // The numbering in a SNAPSHOT transaction of its own, with the high-water
-// mark read before it. connection is a session of its own, which keeps the
-// SNAPSHOT isolation level after.
+// mark read before it.
 export async function readNumbering(
-  connection: SqlServerConnection,
+  queryable: SqlServerQueryable,
 ): Promise<Numbering | null> {
-  const settled = await settledMark(connection);
+  const settled = await settledMark(queryable);
   if (settled === null) return null;
-  await connection.query(
-    'SET TRANSACTION ISOLATION LEVEL SNAPSHOT; BEGIN TRANSACTION',
-  );
-  try {
-    return await numberingIn(connection, settled);
-  } finally {
-    await connection.query('COMMIT');
-  }
+  return transaction(queryable, (snapshot) => numberingIn(snapshot, settled), {
+    isolationLevel: 'snapshot',
+  });
 }

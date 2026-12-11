@@ -10,14 +10,16 @@ import { SemaphoreSlim } from '@zukhruf/async';
 import { Proxy, StallAfter, Vanish } from '@zukhruf/chaos';
 import { type Handler, Server, type Serving, TcpEndpoint } from '@zukhruf/net';
 import { test } from '@zukhruf/parameterized-test';
+import {
+  SqlServerAuthenticationFailedError,
+  SqlServerConnectionClosedError,
+  SqlServerDataSource,
+  SqlServerDatabaseNotReachableError,
+  SqlServerPermissionDeniedError,
+} from '@zukhruf/sql/sqlserver';
 import { waitFor } from '@zukhruf/testing/async';
 import { Postgres } from '@zukhruf/testing/postgres';
-import {
-  type Database,
-  SQL_SERVER_FULL_IMAGE,
-  SqlServer,
-} from '@zukhruf/testing/sqlserver';
-import sql from 'mssql';
+import { type Database, SqlServer } from '@zukhruf/testing/sqlserver';
 import postgres from 'postgres';
 
 import {
@@ -36,20 +38,12 @@ import {
   warehouse as declaration,
   postgresSession,
 } from '@eltjs/elt-postgresql';
-import {
-  SqlServerDatabase,
-  SqlServerLoginError,
-  SqlServerPermissionError,
-  SqlServerUnavailableError,
-} from '@eltjs/sdk-microsoft-sql-server';
+import { SqlServerDatabase } from '@eltjs/sdk-microsoft-sql-server';
 
 import { sqlServerCopies } from './sql-server-copies.ts';
 import { SqlServerSource } from './sql-server-source.ts';
 
-const sqlServer = new SqlServer({
-  environment: process.env,
-  image: SQL_SERVER_FULL_IMAGE,
-});
+const sqlServer = new SqlServer({ environment: process.env });
 // Each database is a clone of a template where the warehouse declaration of
 // elt-postgresql is applied, as a host applies it before a pass.
 const postgresServer = new Postgres({ environment: process.env }).template({
@@ -67,35 +61,36 @@ const postgresServer = new Postgres({ environment: process.env }).template({
 // The database belongs to Zukhruf; this scope owns only the server login.
 async function readOnlyLogin(
   database: Database,
-  admin: sql.ConnectionPool,
+  admin: SqlServerDataSource,
   setup: string,
 ) {
   await using resources = new AsyncDisposableStack();
   const user = `reader_${randomUUID().replaceAll('-', '').slice(0, 12)}`;
   const password = `Reader-${randomUUID()}`;
-  await admin
-    .request()
-    .batch(
-      `CREATE LOGIN [${user}] WITH PASSWORD = '${password}', CHECK_POLICY = OFF`,
-    );
+  await admin.query(
+    `CREATE LOGIN [${user}] WITH PASSWORD = '${password}', CHECK_POLICY = OFF`,
+    {},
+  );
   // SQL Server refuses to drop a login that is logged in, and a connection
   // closed while it streamed stays logged in for a moment after the client
   // lets go, so the drop waits up to five seconds for its sessions to end.
   resources.defer(async () => {
-    await admin.request().batch(`
+    await admin.query(
+      `
       DECLARE @waited int = 0;
       WHILE EXISTS (SELECT 1 FROM sys.dm_exec_sessions WHERE login_name = N'${user}') AND @waited < 100
       BEGIN
         WAITFOR DELAY '00:00:00.050';
         SET @waited += 1;
       END;
-      DROP LOGIN [${user}];`);
-  });
-  await admin
-    .request()
-    .batch(
-      `CREATE USER [${user}] FOR LOGIN [${user}]; ALTER ROLE db_datareader ADD MEMBER [${user}]; ${setup.replaceAll('{user}', `[${user}]`)}`,
+      DROP LOGIN [${user}];`,
+      {},
     );
+  });
+  await admin.query(
+    `CREATE USER [${user}] FOR LOGIN [${user}]; ALTER ROLE db_datareader ADD MEMBER [${user}]; ${setup.replaceAll('{user}', `[${user}]`)}`,
+    {},
+  );
   const owned = resources.move();
   return {
     login: user,
@@ -236,15 +231,33 @@ function signalFailures(source: SqlServerSource) {
   };
 }
 
+// A transaction that ran text and holds its locks until its disposal, which
+// commits it. A copy is in the tests of @eltjs/sdk-microsoft-sql-server
+// (docs/copied-from-source-microsoft-sql-server.md).
+async function holding(dataSource: SqlServerDataSource, text: string) {
+  const ran = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  const transaction = dataSource.transaction(async (open) => {
+    await open.query(text, {});
+    ran.resolve();
+    await release.promise;
+  });
+  await Promise.race([ran.promise, transaction]);
+  return {
+    [Symbol.asyncDispose]: async () => {
+      release.resolve();
+      await transaction;
+    },
+  };
+}
+
 // The sessions SQL Server has open for a login.
-async function sessionsOf(admin: sql.ConnectionPool, login: string) {
-  const { recordset } = await admin
-    .request()
-    .input('login', login)
-    .query<{ sessions: number }>(
-      'SELECT COUNT(*) AS sessions FROM sys.dm_exec_sessions WHERE login_name = @login',
-    );
-  return recordset[0]?.sessions;
+async function sessionsOf(admin: SqlServerDataSource, login: string) {
+  const [row] = await admin.query(
+    'SELECT COUNT(*) AS sessions FROM sys.dm_exec_sessions WHERE login_name = @login',
+    { login },
+  );
+  return row?.sessions;
 }
 
 // A test that needs a server that is down, that never answers a login, or
@@ -256,9 +269,7 @@ async function sessionsOf(admin: sql.ConnectionPool, login: string) {
 
 // The sockets that a hop accepted, in order, each emitted at its accept and
 // handed on to the hop's proxy: what the client received through the hop is
-// the socket's bytesWritten. grpc-go's ListenerWrapper. A copy is in
-// @eltjs/sdk-microsoft-sql-server
-// (docs/copied-from-source-microsoft-sql-server.md).
+// the socket's bytesWritten. grpc-go's ListenerWrapper.
 function recordAccepts(forward: Handler) {
   const accepts = new EventEmitter<{ connection: [Socket] }>();
   const accepted: Socket[] = [];
@@ -298,29 +309,28 @@ function failureTypes(error: {
 void test.each([false, true], (snapshot) =>
   test(`a Change Tracking table loads every row, then applies what changed, deletions included, and writes nothing when nothing changed${snapshot ? ', in a database that allows snapshot isolation' : ''}`, async () => {
     await using server = await sqlServer.database();
-    if (snapshot) {
+    // The shared server's databases allow snapshot isolation (ADR 0052 of
+    // @zukhruf/testing), so each case sets it.
+    {
       await using configuration = new AsyncDisposableStack();
-      const master = configuration.adopt(
-        new sql.ConnectionPool({
-          ...sql.ConnectionPool.parseConnectionString(server.connectionString),
-          database: 'master',
+      const master = configuration.use(
+        new SqlServerDataSource({
+          connectionString: server.connectionString.replace(
+            `Database=${server.database}`,
+            'Database=master',
+          ),
         }),
-        (pool) => pool.close(),
       );
-      await master.connect();
-      await master
-        .request()
-        .batch(
-          `ALTER DATABASE [${server.database}] SET ALLOW_SNAPSHOT_ISOLATION ON;`,
-        );
+      await master.query(
+        `ALTER DATABASE [${server.database}] SET ALLOW_SNAPSHOT_ISOLATION ${snapshot ? 'ON' : 'OFF'};`,
+        {},
+      );
     }
     await using warehouse = await postgresServer.database();
     await using clients = new AsyncDisposableStack();
-    const admin = clients.adopt(
-      new sql.ConnectionPool(server.connectionString),
-      (pool) => pool.close(),
+    const admin = clients.use(
+      new SqlServerDataSource({ connectionString: server.connectionString }),
     );
-    await admin.connect();
     const warehouseSql = clients.adopt(
       postgres(warehouse.connectionString, { max: 2, onnotice: () => {} }),
       (client) => client.end(),
@@ -328,11 +338,14 @@ void test.each([false, true], (snapshot) =>
     const history = new PostgresSyncHistory({
       url: warehouse.connectionString,
     });
-    await admin.request().batch(`
+    await admin.query(
+      `
       ALTER DATABASE CURRENT SET CHANGE_TRACKING = ON;
       CREATE TABLE dbo.orders (id int PRIMARY KEY, total decimal(9, 2) NOT NULL);
       ALTER TABLE dbo.orders ENABLE CHANGE_TRACKING;
-      INSERT dbo.orders VALUES (1, 1.00), (2, 2.00), (3, 3.00);`);
+      INSERT dbo.orders VALUES (1, 1.00), (2, 2.00), (3, 3.00);`,
+      {},
+    );
     await using reader = await readOnlyLogin(
       server,
       admin,
@@ -355,11 +368,10 @@ void test.each([false, true], (snapshot) =>
       [3, '3.00'],
     ]);
     assert.equal(first.results[0]?.count, 3);
-    await admin
-      .request()
-      .batch(
-        'UPDATE dbo.orders SET total = 20.00 WHERE id = 2; DELETE dbo.orders WHERE id = 3; INSERT dbo.orders VALUES (4, 4.00);',
-      );
+    await admin.query(
+      'UPDATE dbo.orders SET total = 20.00 WHERE id = 2; DELETE dbo.orders WHERE id = 3; INSERT dbo.orders VALUES (4, 4.00);',
+      {},
+    );
 
     const second = await sync();
 
@@ -384,11 +396,9 @@ test('tables and columns named as Postgres cannot hold them load whole, under na
   await using server = await sqlServer.database();
   await using warehouse = await postgresServer.database();
   await using clients = new AsyncDisposableStack();
-  const admin = clients.adopt(
-    new sql.ConnectionPool(server.connectionString),
-    (pool) => pool.close(),
+  const admin = clients.use(
+    new SqlServerDataSource({ connectionString: server.connectionString }),
   );
-  await admin.connect();
   const warehouseSql = clients.adopt(
     postgres(warehouse.connectionString, { max: 2, onnotice: () => {} }),
     (client) => client.end(),
@@ -400,7 +410,8 @@ test('tables and columns named as Postgres cannot hold them load whole, under na
   const part = 'k'.repeat(100);
   const placed = 'd'.repeat(60);
   const longTable = 't'.repeat(100);
-  await admin.request().batch(`
+  await admin.query(
+    `
     ALTER DATABASE CURRENT SET CHANGE_TRACKING = ON;
     CREATE TABLE dbo.[Line Items] (
       [last] int NOT NULL,
@@ -415,7 +426,9 @@ test('tables and columns named as Postgres cannot hold them load whole, under na
       (1, 1, N'one', 1.50, '2025-01-02T03:04:05+02:00', 0.5),
       (2, 1, N'two', 2.50, '2025-01-02T03:04:05-01:00', 1.5);
     CREATE TABLE dbo.[${longTable}] (id int PRIMARY KEY);
-    INSERT dbo.[${longTable}] VALUES (7);`);
+    INSERT dbo.[${longTable}] VALUES (7);`,
+    {},
+  );
   await using reader = await readOnlyLogin(
     server,
     admin,
@@ -462,11 +475,10 @@ test('tables and columns named as Postgres cannot hold them load whole, under na
     2,
   );
 
-  await admin
-    .request()
-    .batch(
-      "UPDATE dbo.[Line Items] SET loaded_at = N'uno' WHERE [last] = 1; DELETE dbo.[Line Items] WHERE [last] = 2;",
-    );
+  await admin.query(
+    "UPDATE dbo.[Line Items] SET loaded_at = N'uno' WHERE [last] = 1; DELETE dbo.[Line Items] WHERE [last] = 2;",
+    {},
+  );
   const second = await sync();
 
   assert.deepEqual(await loaded(), [
@@ -484,21 +496,22 @@ test('a truncated Change Tracking table, whose history no longer reaches the las
   await using server = await sqlServer.database();
   await using warehouse = await postgresServer.database();
   await using clients = new AsyncDisposableStack();
-  const admin = clients.adopt(
-    new sql.ConnectionPool(server.connectionString),
-    (pool) => pool.close(),
+  const admin = clients.use(
+    new SqlServerDataSource({ connectionString: server.connectionString }),
   );
-  await admin.connect();
   const warehouseSql = clients.adopt(
     postgres(warehouse.connectionString, { max: 2, onnotice: () => {} }),
     (client) => client.end(),
   );
   const history = new PostgresSyncHistory({ url: warehouse.connectionString });
-  await admin.request().batch(`
+  await admin.query(
+    `
     ALTER DATABASE CURRENT SET CHANGE_TRACKING = ON;
     CREATE TABLE dbo.items (id int PRIMARY KEY, name nvarchar(10) NOT NULL);
     ALTER TABLE dbo.items ENABLE CHANGE_TRACKING;
-    INSERT dbo.items VALUES (1, N'one'), (2, N'two');`);
+    INSERT dbo.items VALUES (1, N'one'), (2, N'two');`,
+    {},
+  );
   await using reader = await readOnlyLogin(
     server,
     admin,
@@ -511,9 +524,10 @@ test('a truncated Change Tracking table, whose history no longer reaches the las
   );
   await sync();
 
-  await admin
-    .request()
-    .batch("TRUNCATE TABLE dbo.items; INSERT dbo.items VALUES (3, N'three');");
+  await admin.query(
+    "TRUNCATE TABLE dbo.items; INSERT dbo.items VALUES (3, N'three');",
+    {},
+  );
   await sync();
 
   assert.deepEqual(
@@ -528,11 +542,9 @@ test('a Change Tracking table truncated after a sync that read the version its t
   await using server = await sqlServer.database();
   await using warehouse = await postgresServer.database();
   await using clients = new AsyncDisposableStack();
-  const admin = clients.adopt(
-    new sql.ConnectionPool(server.connectionString),
-    (pool) => pool.close(),
+  const admin = clients.use(
+    new SqlServerDataSource({ connectionString: server.connectionString }),
   );
-  await admin.connect();
   const warehouseSql = clients.adopt(
     postgres(warehouse.connectionString, { max: 2, onnotice: () => {} }),
     (client) => client.end(),
@@ -541,11 +553,14 @@ test('a Change Tracking table truncated after a sync that read the version its t
   // Tracking begins at the current version, after the rows were written, so
   // the first sync reads the version that the tracking began at, and the
   // truncate leaves the tracking generation as it was.
-  await admin.request().batch(`
+  await admin.query(
+    `
     ALTER DATABASE CURRENT SET CHANGE_TRACKING = ON;
     CREATE TABLE dbo.items (id int PRIMARY KEY, name nvarchar(10) NOT NULL);
     INSERT dbo.items VALUES (1, N'one'), (2, N'two');
-    ALTER TABLE dbo.items ENABLE CHANGE_TRACKING;`);
+    ALTER TABLE dbo.items ENABLE CHANGE_TRACKING;`,
+    {},
+  );
   await using reader = await readOnlyLogin(
     server,
     admin,
@@ -558,9 +573,10 @@ test('a Change Tracking table truncated after a sync that read the version its t
   );
   await sync();
 
-  await admin
-    .request()
-    .batch("TRUNCATE TABLE dbo.items; INSERT dbo.items VALUES (3, N'three');");
+  await admin.query(
+    "TRUNCATE TABLE dbo.items; INSERT dbo.items VALUES (3, N'three');",
+    {},
+  );
   await sync();
 
   assert.deepEqual(
@@ -575,21 +591,22 @@ test('a column added to a Change Tracking table reaches every row: the table loa
   await using server = await sqlServer.database();
   await using warehouse = await postgresServer.database();
   await using clients = new AsyncDisposableStack();
-  const admin = clients.adopt(
-    new sql.ConnectionPool(server.connectionString),
-    (pool) => pool.close(),
+  const admin = clients.use(
+    new SqlServerDataSource({ connectionString: server.connectionString }),
   );
-  await admin.connect();
   const warehouseSql = clients.adopt(
     postgres(warehouse.connectionString, { max: 2, onnotice: () => {} }),
     (client) => client.end(),
   );
   const history = new PostgresSyncHistory({ url: warehouse.connectionString });
-  await admin.request().batch(`
+  await admin.query(
+    `
     ALTER DATABASE CURRENT SET CHANGE_TRACKING = ON;
     CREATE TABLE dbo.items (id int PRIMARY KEY, name nvarchar(10) NOT NULL);
     ALTER TABLE dbo.items ENABLE CHANGE_TRACKING;
-    INSERT dbo.items VALUES (1, N'one'), (2, N'two');`);
+    INSERT dbo.items VALUES (1, N'one'), (2, N'two');`,
+    {},
+  );
   await using reader = await readOnlyLogin(
     server,
     admin,
@@ -602,11 +619,10 @@ test('a column added to a Change Tracking table reaches every row: the table loa
   );
   await sync();
 
-  await admin
-    .request()
-    .batch(
-      "ALTER TABLE dbo.items ADD size char(1) NULL; EXEC('UPDATE dbo.items SET size = ''L'' WHERE id = 1');",
-    );
+  await admin.query(
+    "ALTER TABLE dbo.items ADD size char(1) NULL; EXEC('UPDATE dbo.items SET size = ''L'' WHERE id = 1');",
+    {},
+  );
   const { results } = await sync();
 
   assert.equal(results[0]?.count, 2);
@@ -625,19 +641,20 @@ test('a column added to a rowversion table reaches every stored row, and a row d
   await using server = await sqlServer.database();
   await using warehouse = await postgresServer.database();
   await using clients = new AsyncDisposableStack();
-  const admin = clients.adopt(
-    new sql.ConnectionPool(server.connectionString),
-    (pool) => pool.close(),
+  const admin = clients.use(
+    new SqlServerDataSource({ connectionString: server.connectionString }),
   );
-  await admin.connect();
   const warehouseSql = clients.adopt(
     postgres(warehouse.connectionString, { max: 2, onnotice: () => {} }),
     (client) => client.end(),
   );
   const history = new PostgresSyncHistory({ url: warehouse.connectionString });
-  await admin.request().batch(`
+  await admin.query(
+    `
     CREATE TABLE dbo.events (id int PRIMARY KEY, kind varchar(10) NOT NULL, stamp rowversion);
-    INSERT dbo.events (id, kind) VALUES (1, 'open'), (2, 'open');`);
+    INSERT dbo.events (id, kind) VALUES (1, 'open'), (2, 'open');`,
+    {},
+  );
   await using reader = await readOnlyLogin(server, admin, '');
   const sync = syncer(
     reader.connectionString,
@@ -647,11 +664,10 @@ test('a column added to a rowversion table reaches every stored row, and a row d
   await sync();
   // A default fills the existing row without bumping its rowversion, so only
   // a read from the first row brings it.
-  await admin
-    .request()
-    .batch(
-      "DELETE dbo.events WHERE id = 2; ALTER TABLE dbo.events ADD size char(1) NOT NULL DEFAULT 'M';",
-    );
+  await admin.query(
+    "DELETE dbo.events WHERE id = 2; ALTER TABLE dbo.events ADD size char(1) NOT NULL DEFAULT 'M';",
+    {},
+  );
 
   const { results } = await sync();
 
@@ -671,35 +687,35 @@ test('a rowversion table loads inserts and updates, a row still being written ar
   await using server = await sqlServer.database();
   {
     await using configuration = new AsyncDisposableStack();
-    const master = configuration.adopt(
-      new sql.ConnectionPool({
-        ...sql.ConnectionPool.parseConnectionString(server.connectionString),
-        database: 'master',
+    const master = configuration.use(
+      new SqlServerDataSource({
+        connectionString: server.connectionString.replace(
+          `Database=${server.database}`,
+          'Database=master',
+        ),
       }),
-      (pool) => pool.close(),
     );
-    await master.connect();
-    await master
-      .request()
-      .batch(
-        `ALTER DATABASE [${server.database}] SET READ_COMMITTED_SNAPSHOT ON;`,
-      );
+    await master.query(
+      `ALTER DATABASE [${server.database}] SET READ_COMMITTED_SNAPSHOT ON;`,
+      {},
+    );
   }
   await using warehouse = await postgresServer.database();
   await using clients = new AsyncDisposableStack();
-  const admin = clients.adopt(
-    new sql.ConnectionPool(server.connectionString),
-    (pool) => pool.close(),
+  const admin = clients.use(
+    new SqlServerDataSource({ connectionString: server.connectionString }),
   );
-  await admin.connect();
   const warehouseSql = clients.adopt(
     postgres(warehouse.connectionString, { max: 2, onnotice: () => {} }),
     (client) => client.end(),
   );
   const history = new PostgresSyncHistory({ url: warehouse.connectionString });
-  await admin.request().batch(`
+  await admin.query(
+    `
     CREATE TABLE dbo.events (id int PRIMARY KEY, kind varchar(10) NOT NULL, stamp rowversion);
-    INSERT dbo.events (id, kind) VALUES (1, 'open'), (2, 'open');`);
+    INSERT dbo.events (id, kind) VALUES (1, 'open'), (2, 'open');`,
+    {},
+  );
   await using reader = await readOnlyLogin(server, admin, '');
   const sync = syncer(
     reader.connectionString,
@@ -711,57 +727,47 @@ test('a rowversion table loads inserts and updates, a row still being written ar
       ({ id, kind }) => `${id}:${kind}`,
     );
   await sync();
-  const writer = clients.adopt(
-    new sql.ConnectionPool(server.connectionString),
-    (pool) => pool.close(),
+  const writer = clients.use(
+    new SqlServerDataSource({ connectionString: server.connectionString }),
   );
-  await writer.connect();
-  const open = new sql.Transaction(writer);
-  let committed = false;
-  try {
-    await open.begin();
-    await new sql.Request(open).query(
-      "INSERT dbo.events (id, kind) VALUES (3, 'open')",
+  // A failed assertion rolls the write back.
+  await writer.transaction(async (open) => {
+    await open.query("INSERT dbo.events (id, kind) VALUES (3, 'open')", {});
+    await admin.query(
+      "UPDATE dbo.events SET kind = 'closed' WHERE id = 1; DELETE dbo.events WHERE id = 2;",
+      {},
     );
-    await admin
-      .request()
-      .batch(
-        "UPDATE dbo.events SET kind = 'closed' WHERE id = 1; DELETE dbo.events WHERE id = 2;",
-      );
 
     await sync();
 
     assert.deepEqual(await loaded(), ['1:open', '2:open']);
-    await open.commit();
-    committed = true;
-    await sync();
-    assert.deepEqual(await loaded(), ['1:closed', '2:open', '3:open']);
-    const { results } = await sync();
-    assert.equal(results[0]?.count, 0);
-  } finally {
-    if (!committed) await open.rollback();
-  }
+  });
+  await sync();
+  assert.deepEqual(await loaded(), ['1:closed', '2:open', '3:open']);
+  const { results } = await sync();
+  assert.equal(results[0]?.count, 0);
 });
 
 test('a keyed table with no change feed writes only the rows that are new or changed and deletes the rows that are gone, and a table with no key is read in full', async () => {
   await using server = await sqlServer.database();
   await using warehouse = await postgresServer.database();
   await using clients = new AsyncDisposableStack();
-  const admin = clients.adopt(
-    new sql.ConnectionPool(server.connectionString),
-    (pool) => pool.close(),
+  const admin = clients.use(
+    new SqlServerDataSource({ connectionString: server.connectionString }),
   );
-  await admin.connect();
   const warehouseSql = clients.adopt(
     postgres(warehouse.connectionString, { max: 2, onnotice: () => {} }),
     (client) => client.end(),
   );
   const history = new PostgresSyncHistory({ url: warehouse.connectionString });
-  await admin.request().batch(`
+  await admin.query(
+    `
     CREATE TABLE dbo.log (message nvarchar(20) NOT NULL);
     CREATE TABLE dbo.codes (code char(2) PRIMARY KEY, label nvarchar(20) NOT NULL);
     INSERT dbo.log VALUES (N'started'), (N'stopped');
-    INSERT dbo.codes VALUES ('EU', N'Europe'), ('AS', N'Asia'), ('NA', N'North America');`);
+    INSERT dbo.codes VALUES ('EU', N'Europe'), ('AS', N'Asia'), ('NA', N'North America');`,
+    {},
+  );
   await using reader = await readOnlyLogin(server, admin, '');
   const sync = syncer(
     reader.connectionString,
@@ -780,11 +786,14 @@ test('a keyed table with no change feed writes only the rows that are new or cha
     results.map(({ copy, count }) => [copy.from.name, count]);
   await sync();
 
-  await admin.request().batch(`
+  await admin.query(
+    `
     DELETE dbo.log WHERE message = N'started';
     DELETE dbo.codes WHERE code = 'AS';
     UPDATE dbo.codes SET label = N'Europa' WHERE code = 'EU';
-    INSERT dbo.codes VALUES ('AF', N'Africa');`);
+    INSERT dbo.codes VALUES ('AF', N'Africa');`,
+    {},
+  );
   const changed = await sync();
 
   // The table with no key loads every row again; the keyed one only the
@@ -815,11 +824,9 @@ test(
     await using server = await sqlServer.database();
     await using warehouse = await postgresServer.database();
     await using clients = new AsyncDisposableStack();
-    const admin = clients.adopt(
-      new sql.ConnectionPool(server.connectionString),
-      (pool) => pool.close(),
+    const admin = clients.use(
+      new SqlServerDataSource({ connectionString: server.connectionString }),
     );
-    await admin.connect();
     const warehouseSql = clients.adopt(
       postgres(warehouse.connectionString, { max: 2, onnotice: () => {} }),
       (client) => client.end(),
@@ -829,12 +836,15 @@ test(
     });
     // One page and five rows more; a lone surrogate on the second page fails
     // it. Pages follow id, so id 10003 is always on the second page.
-    await admin.request().batch(`
+    await admin.query(
+      `
     ALTER DATABASE CURRENT SET CHANGE_TRACKING = ON;
     CREATE TABLE dbo.items (id int PRIMARY KEY, name nvarchar(10) NOT NULL);
     ALTER TABLE dbo.items ENABLE CHANGE_TRACKING;
     INSERT dbo.items SELECT TOP (10005) ROW_NUMBER() OVER (ORDER BY (SELECT NULL)), N'item' FROM sys.all_objects AS a CROSS JOIN sys.all_objects AS b;
-    UPDATE dbo.items SET name = NCHAR(55296) WHERE id = 10003;`);
+    UPDATE dbo.items SET name = NCHAR(55296) WHERE id = 10003;`,
+      {},
+    );
     await using reader = await readOnlyLogin(
       server,
       admin,
@@ -858,9 +868,10 @@ test(
         await warehouseSql`SELECT count(*)::int AS rows, count(DISTINCT id)::int AS ids FROM marts.dbo_items`
       )[0];
     assert.deepEqual({ ...(await count()) }, { rows: 10000, ids: 10000 });
-    await admin
-      .request()
-      .batch("UPDATE dbo.items SET name = N'fixed' WHERE id = 10003;");
+    await admin.query(
+      "UPDATE dbo.items SET name = N'fixed' WHERE id = 10003;",
+      {},
+    );
     const { results } = await sync();
     assert.equal(results[0]?.count, 5);
     assert.deepEqual({ ...(await count()) }, { rows: 10005, ids: 10005 });
@@ -871,21 +882,18 @@ test('a login the server refuses after discovery fails the copy as config, for t
   await using server = await sqlServer.database();
   await using warehouse = await postgresServer.database();
   await using clients = new AsyncDisposableStack();
-  const admin = clients.adopt(
-    new sql.ConnectionPool(server.connectionString),
-    (pool) => pool.close(),
+  const admin = clients.use(
+    new SqlServerDataSource({ connectionString: server.connectionString }),
   );
-  await admin.connect();
-  await admin
-    .request()
-    .batch(
-      'CREATE TABLE dbo.items (id int PRIMARY KEY); INSERT dbo.items VALUES (1);',
-    );
+  await admin.query(
+    'CREATE TABLE dbo.items (id int PRIMARY KEY); INSERT dbo.items VALUES (1);',
+    {},
+  );
   await using reader = await readOnlyLogin(server, admin, '');
   const source = await SqlServerSource.discover(
     new SqlServerDatabase(reader.connectionString),
   );
-  await admin.request().batch(`ALTER LOGIN ${reader.user} DISABLE;`);
+  await admin.query(`ALTER LOGIN ${reader.user} DISABLE;`, {});
   const destination = new PostgresDestination({
     url: warehouse.connectionString,
   });
@@ -911,7 +919,9 @@ test('a login the server refuses after discovery fails the copy as config, for t
   assert.deepEqual(
     error.results.map(({ copy, failures }) => [
       copy.from.name,
-      failures.map(({ error }) => error instanceof SqlServerLoginError),
+      failures.map(
+        ({ error }) => error instanceof SqlServerAuthenticationFailedError,
+      ),
     ]),
     [['dbo.items', [true]]],
   );
@@ -922,24 +932,25 @@ test('a tracked table the login cannot track falls back to its rowversion or to 
   await using server = await sqlServer.database();
   await using warehouse = await postgresServer.database();
   await using clients = new AsyncDisposableStack();
-  const admin = clients.adopt(
-    new sql.ConnectionPool(server.connectionString),
-    (pool) => pool.close(),
+  const admin = clients.use(
+    new SqlServerDataSource({ connectionString: server.connectionString }),
   );
-  await admin.connect();
   const warehouseSql = clients.adopt(
     postgres(warehouse.connectionString, { max: 2, onnotice: () => {} }),
     (client) => client.end(),
   );
   const history = new PostgresSyncHistory({ url: warehouse.connectionString });
-  await admin.request().batch(`
+  await admin.query(
+    `
     ALTER DATABASE CURRENT SET CHANGE_TRACKING = ON;
     CREATE TABLE dbo.plain (id int PRIMARY KEY, name nvarchar(10) NOT NULL);
     CREATE TABLE dbo.stamped (id int PRIMARY KEY, name nvarchar(10) NOT NULL, stamp rowversion);
     ALTER TABLE dbo.plain ENABLE CHANGE_TRACKING;
     ALTER TABLE dbo.stamped ENABLE CHANGE_TRACKING;
     INSERT dbo.plain VALUES (1, N'a');
-    INSERT dbo.stamped (id, name) VALUES (1, N'b');`);
+    INSERT dbo.stamped (id, name) VALUES (1, N'b');`,
+    {},
+  );
   await using reader = await readOnlyLogin(server, admin, '');
   const sync = syncer(
     reader.connectionString,
@@ -968,9 +979,7 @@ test('a tracked table the login cannot track falls back to its rowversion or to 
     ),
   });
   assert.deepEqual(await names(), { plain: ['a'], stamped: ['b'] });
-  await admin
-    .request()
-    .batch("UPDATE dbo.stamped SET name = N'c' WHERE id = 1;");
+  await admin.query("UPDATE dbo.stamped SET name = N'c' WHERE id = 1;", {});
   const { results } = await sync();
   // The snapshot writes nothing for its unchanged row; the rowversion read
   // only the update.
@@ -986,7 +995,7 @@ test('a tracked table the login cannot track falls back to its rowversion or to 
   const discovered = await SqlServerSource.discover(
     new SqlServerDatabase(reader.connectionString),
   );
-  await admin.request().batch(`DENY SELECT ON dbo.plain TO ${reader.user};`);
+  await admin.query(`DENY SELECT ON dbo.plain TO ${reader.user};`, {});
   const destination = new PostgresDestination({
     url: warehouse.connectionString,
   });
@@ -1011,11 +1020,16 @@ test('a tracked table the login cannot track falls back to its rowversion or to 
     error.results.map(({ copy, failures }) => [
       copy.from.name,
       failures.map(({ error }) =>
-        error instanceof SqlServerPermissionError ? error.grant : String(error),
+        error instanceof SqlServerPermissionDeniedError
+          ? /The (\w+) permission was denied on the object '(\w+)'/
+              .exec(error.message)
+              ?.slice(1)
+              .join(' ON ')
+          : String(error),
       ),
     ]),
     [
-      ['dbo.plain', ['SELECT ON [dbo].[plain]']],
+      ['dbo.plain', ['SELECT ON plain']],
       ['dbo.stamped', []],
     ],
   );
@@ -1035,17 +1049,16 @@ test('every type arrives in Postgres exactly, beside the offset and base type it
   await using server = await sqlServer.database();
   await using warehouse = await postgresServer.database();
   await using clients = new AsyncDisposableStack();
-  const admin = clients.adopt(
-    new sql.ConnectionPool(server.connectionString),
-    (pool) => pool.close(),
+  const admin = clients.use(
+    new SqlServerDataSource({ connectionString: server.connectionString }),
   );
-  await admin.connect();
   const warehouseSql = clients.adopt(
     postgres(warehouse.connectionString, { max: 2, onnotice: () => {} }),
     (client) => client.end(),
   );
   const history = new PostgresSyncHistory({ url: warehouse.connectionString });
-  await admin.request().batch(`
+  await admin.query(
+    `
     CREATE TABLE dbo.everything (
       id bigint PRIMARY KEY, amount decimal(38, 10), cash money, wide float,
       stamp7 datetime2(7), stamp3 datetime2(3), legacy datetime, coarse smalldatetime,
@@ -1060,7 +1073,9 @@ test('every type arrives in Postgres exactly, beside the offset and base type it
        '2025-01-02T03:04:05.1234567-14:00', '2025-01-02T03:04:05.123+05:30', '23:59:59.9999999', '12:00:00', '0001-01-01',
        0x00FF, '/1/2/', geography::STGeomFromText('POINT(-122.349 47.651 10 3)', 4326), CAST(1.50 AS decimal(5, 2)),
        N'hello', 'someone@example.com'),
-      (1, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL);`);
+      (1, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL);`,
+    {},
+  );
   await using reader = await readOnlyLogin(server, admin, '');
   const sync = syncer(
     reader.connectionString,
@@ -1146,18 +1161,19 @@ test('every type arrives in Postgres exactly, beside the offset and base type it
 test('discovery keeps only the schemas asked for, and refuses a schema asked for that holds no readable table', async () => {
   await using server = await sqlServer.database();
   await using clients = new AsyncDisposableStack();
-  const admin = clients.adopt(
-    new sql.ConnectionPool(server.connectionString),
-    (pool) => pool.close(),
+  const admin = clients.use(
+    new SqlServerDataSource({ connectionString: server.connectionString }),
   );
-  await admin.connect();
-  await admin.request().batch(`
+  await admin.query(
+    `
     EXEC('CREATE SCHEMA sales');
     EXEC('CREATE SCHEMA audit');
     CREATE TABLE sales.orders (id int PRIMARY KEY);
     CREATE TABLE audit.events (id int PRIMARY KEY);
     -- Outside the schemas asked for, so a filter that keeps it is caught.
-    CREATE TABLE dbo.other (id int PRIMARY KEY);`);
+    CREATE TABLE dbo.other (id int PRIMARY KEY);`,
+    {},
+  );
   await using reader = await readOnlyLogin(server, admin, '');
   const database = new SqlServerDatabase(reader.connectionString);
 
@@ -1181,14 +1197,15 @@ test(
   async (t) => {
     await using server = await sqlServer.database();
     await using clients = new AsyncDisposableStack();
-    const admin = clients.adopt(
-      new sql.ConnectionPool(server.connectionString),
-      (pool) => pool.close(),
+    const admin = clients.use(
+      new SqlServerDataSource({ connectionString: server.connectionString }),
     );
-    await admin.connect();
-    await admin.request().batch(`
+    await admin.query(
+      `
     CREATE TABLE dbo.items (id int PRIMARY KEY);
-    CREATE TABLE dbo.other (id int PRIMARY KEY);`);
+    CREATE TABLE dbo.other (id int PRIMARY KEY);`,
+      {},
+    );
     // A server permission, so it is granted in master.
     await using reader = await readOnlyLogin(
       server,
@@ -1198,18 +1215,14 @@ test(
     const database = new SqlServerDatabase(reader.connectionString);
     const requests = async (where: string) =>
       (
-        await admin
-          .request()
-          .input('login', reader.login)
-          .query<{ requests: number }>(
-            `SELECT COUNT(*) AS requests FROM sys.dm_exec_requests AS r JOIN sys.dm_exec_sessions AS s ON s.session_id = r.session_id WHERE s.login_name = @login ${where}`,
-          )
-      ).recordset[0]?.requests;
-    const blocker = new sql.Transaction(admin);
-    await blocker.begin();
-    let committed = false;
-    try {
-      await new sql.Request(blocker).batch(
+        await admin.query(
+          `SELECT COUNT(*) AS requests FROM sys.dm_exec_requests AS r JOIN sys.dm_exec_sessions AS s ON s.session_id = r.session_id WHERE s.login_name = @login ${where}`,
+          { login: reader.login },
+        )
+      )[0]?.requests;
+    {
+      await using blocker = await holding(
+        admin,
         'ALTER TABLE dbo.other ADD note nvarchar(10) NULL;',
       );
       const stop = new AbortController();
@@ -1231,18 +1244,14 @@ test(
         async () => assert.equal(await sessionsOf(admin, reader.login), 0),
         { signal: t.signal },
       );
-      await blocker.commit();
-      committed = true;
-      const source = await SqlServerSource.discover(database, {
-        signal: t.signal,
-      });
-      assert.deepEqual(
-        source.streams.map(({ name }) => name),
-        ['dbo.items', 'dbo.other'],
-      );
-    } finally {
-      if (!committed) await blocker.rollback();
     }
+    const source = await SqlServerSource.discover(database, {
+      signal: t.signal,
+    });
+    assert.deepEqual(
+      source.streams.map(({ name }) => name),
+      ['dbo.items', 'dbo.other'],
+    );
   },
 );
 
@@ -1309,21 +1318,24 @@ void test.each(
       async () => {
         await using server = await sqlServer.database();
         await using clients = new AsyncDisposableStack();
-        const admin = clients.adopt(
-          new sql.ConnectionPool(server.connectionString),
-          (pool) => pool.close(),
+        const admin = clients.use(
+          new SqlServerDataSource({
+            connectionString: server.connectionString,
+          }),
         );
-        await admin.connect();
         // Names long enough that the stall positions fall inside the read of
         // the tables and inside the read of the last writes.
-        await admin.request().batch(`
+        await admin.query(
+          `
       DECLARE @table int = 0;
       WHILE @table < 800
       BEGIN
         DECLARE @create nvarchar(max) = CONCAT(N'CREATE TABLE dbo.', REPLICATE(N'n', 110), N'_', @table, N' (id int PRIMARY KEY)');
         EXEC(@create);
         SET @table += 1;
-      END;`);
+      END;`,
+          {},
+        );
         // A server permission, so it is granted in master.
         await using reader = await readOnlyLogin(
           server,
@@ -1345,32 +1357,24 @@ void test.each(
           `Server=${hop.address.address},${hop.address.port}`,
         );
         const database = new SqlServerDatabase(connectionString);
-        const probe = new sql.ConnectionPool(connectionString);
-        await probe.connect();
-        await probe.close();
         await SqlServerSource.discover(database);
-        // The probe's login, then the connections of opening the session: the
-        // pool's try, which carries only its login, and three more, each with
-        // its login. The pool lends a connection five times, and checks it at
-        // each lend before its query: the version, the tables, the columns and
-        // the keys, which run at once, and the last writes. Which of the
-        // three carries which query varies by run, but the last writes are
-        // the last request of the discovery, since they wait for every
-        // answer before them, and the check of their connection comes right
-        // before them.
-        assert.equal(accepted.length, 5);
-        const [probeConnection, tryConnection, ...queryConnections] = accepted;
-        assert.ok(probeConnection && tryConnection);
-        const login = probeConnection.bytesWritten;
-        assert.equal(tryConnection.bytesWritten, login);
+        // The connections of opening the session: the pool's try, which
+        // carries only its login, and three more, each with its login. The
+        // pool lends a connection five times, and checks only its socket at
+        // each lend: the version, the tables, the columns and the keys, which
+        // run at once, and the last writes. Which of the three carries which
+        // query varies by run, but the last writes are the last request of
+        // the discovery, since they wait for every answer before them.
+        assert.equal(accepted.length, 4);
+        const [tryConnection, ...queryConnections] = accepted;
+        assert.ok(tryConnection);
+        const login = tryConnection.bytesWritten;
         assert.ok(login < 20_000, `a login of ${login} bytes`);
-        const logins = requests.of(probeConnection).length;
-        assert.equal(requests.of(tryConnection).length, logins);
+        const logins = requests.of(tryConnection).length;
         const discovered = requests.of(tryConnection, ...queryConnections);
-        assert.equal(discovered.length, 4 * logins + 5 * 2);
-        const [check, lastWritesRequest] = discovered.slice(-2);
-        assert.ok(check && lastWritesRequest);
-        assert.equal(check.socket, lastWritesRequest.socket);
+        assert.equal(discovered.length, 4 * logins + 5);
+        const lastWritesRequest = discovered.at(-1);
+        assert.ok(lastWritesRequest);
         const lastWrites =
           lastWritesRequest.socket.bytesWritten - lastWritesRequest.start;
         const { from, bytes } = stallAt({ login, lastWrites });
@@ -1442,16 +1446,13 @@ test('two databases that each hold a table of one name load side by side in one 
     [billing, "N'invoice'"],
     [impact, "N'brief'"],
   ] as const) {
-    const admin = clients.adopt(
-      new sql.ConnectionPool(server.connectionString),
-      (pool) => pool.close(),
+    const admin = clients.use(
+      new SqlServerDataSource({ connectionString: server.connectionString }),
     );
-    await admin.connect();
-    await admin
-      .request()
-      .batch(
-        `CREATE TABLE dbo.files (id int PRIMARY KEY, name nvarchar(10) NOT NULL); INSERT dbo.files VALUES (1, ${name});`,
-      );
+    await admin.query(
+      `CREATE TABLE dbo.files (id int PRIMARY KEY, name nvarchar(10) NOT NULL); INSERT dbo.files VALUES (1, ${name});`,
+      {},
+    );
   }
   // Each connection names its reader views after its database.
   const connection = async (name: string, server: Database) => {
@@ -1498,17 +1499,16 @@ test('a column already named as a datetimeoffset or sql_variant sibling would be
   await using server = await sqlServer.database();
   await using warehouse = await postgresServer.database();
   await using clients = new AsyncDisposableStack();
-  const admin = clients.adopt(
-    new sql.ConnectionPool(server.connectionString),
-    (pool) => pool.close(),
+  const admin = clients.use(
+    new SqlServerDataSource({ connectionString: server.connectionString }),
   );
-  await admin.connect();
   const warehouseSql = clients.adopt(
     postgres(warehouse.connectionString, { max: 2, onnotice: () => {} }),
     (client) => client.end(),
   );
   const history = new PostgresSyncHistory({ url: warehouse.connectionString });
-  await admin.request().batch(`
+  await admin.query(
+    `
     ALTER DATABASE CURRENT SET CHANGE_TRACKING = ON;
     CREATE TABLE dbo.clashing (
       anything sql_variant PRIMARY KEY,
@@ -1520,7 +1520,9 @@ test('a column already named as a datetimeoffset or sql_variant sibling would be
     ALTER TABLE dbo.clashing ENABLE CHANGE_TRACKING;
     -- One row each: a VALUES list gives a column one type across its rows.
     INSERT dbo.clashing VALUES (CAST(1 AS int), 7, '2025-01-02T03:04:05+02:00', 8, 9, 10);
-    INSERT dbo.clashing VALUES (CAST(N'two' AS nvarchar(10)), 70, '2025-01-02T03:04:05-01:00', 80, 90, 100);`);
+    INSERT dbo.clashing VALUES (CAST(N'two' AS nvarchar(10)), 70, '2025-01-02T03:04:05-01:00', 80, 90, 100);`,
+    {},
+  );
   await using reader = await readOnlyLogin(
     server,
     admin,
@@ -1565,11 +1567,10 @@ test('a column already named as a datetimeoffset or sql_variant sibling would be
     FROM pg_attribute WHERE attrelid = 'marts.dbo_clashing'::regclass AND attname = 'placed'`;
   assert.match(String(placed?.text), /placed_offset_3 holds the offset/);
 
-  await admin
-    .request()
-    .batch(
-      "DELETE dbo.clashing WHERE anything = CAST(N'two' AS nvarchar(10));",
-    );
+  await admin.query(
+    "DELETE dbo.clashing WHERE anything = CAST(N'two' AS nvarchar(10));",
+    {},
+  );
   const { results } = await sync();
 
   // Applied by Change Tracking as one deletion, not by reading the table again.
@@ -1589,17 +1590,18 @@ test(
   async () => {
     await using server = await sqlServer.database();
     await using clients = new AsyncDisposableStack();
-    const admin = clients.adopt(
-      new sql.ConnectionPool(server.connectionString),
-      (pool) => pool.close(),
+    const admin = clients.use(
+      new SqlServerDataSource({ connectionString: server.connectionString }),
     );
-    await admin.connect();
-    await admin.request().batch(`
+    await admin.query(
+      `
     ALTER DATABASE CURRENT SET CHANGE_TRACKING = ON;
     CREATE TABLE dbo.tracked (id int PRIMARY KEY);
     ALTER TABLE dbo.tracked ENABLE CHANGE_TRACKING;
     CREATE TABLE dbo.stamped (id int PRIMARY KEY, stamp rowversion);
-    CREATE TABLE dbo.plain (id int PRIMARY KEY);`);
+    CREATE TABLE dbo.plain (id int PRIMARY KEY);`,
+      {},
+    );
     await using reader = await readOnlyLogin(
       server,
       admin,
@@ -1624,9 +1626,9 @@ test(
         'dbo.tracked',
       ]);
 
-      await admin.request().batch('INSERT dbo.tracked VALUES (1);');
+      await admin.query('INSERT dbo.tracked VALUES (1);', {});
       assert.deepEqual(await woken(), ['dbo.tracked']);
-      await admin.request().batch('INSERT dbo.stamped (id) VALUES (1);');
+      await admin.query('INSERT dbo.stamped (id) VALUES (1);', {});
       assert.deepEqual(await woken(), ['dbo.stamped']);
     } finally {
       controller.abort();
@@ -1641,23 +1643,24 @@ test(
   async (t) => {
     await using server = await sqlServer.database();
     await using clients = new AsyncDisposableStack();
-    const admin = clients.adopt(
-      new sql.ConnectionPool(server.connectionString),
-      (pool) => pool.close(),
+    const admin = clients.use(
+      new SqlServerDataSource({ connectionString: server.connectionString }),
     );
-    await admin.connect();
     // The index gives title statistics, which SQL Server counts changes in.
     // It builds the statistics of a table created empty when a query first
     // needs them, as the queries of a real database have; here the refresh
     // builds them.
-    await admin.request().batch(`
+    await admin.query(
+      `
     CREATE TABLE dbo.notes (id int PRIMARY KEY, title nvarchar(20) NOT NULL);
     CREATE INDEX notes_title ON dbo.notes (title);
     CREATE TABLE dbo.other (id int PRIMARY KEY);
     INSERT dbo.notes VALUES (1, N'a');
     INSERT dbo.other VALUES (1);
     UPDATE STATISTICS dbo.notes;
-    UPDATE STATISTICS dbo.other;`);
+    UPDATE STATISTICS dbo.other;`,
+      {},
+    );
     await using reader = await readOnlyLogin(server, admin, '');
     const source = await SqlServerSource.discover(
       new SqlServerDatabase(reader.connectionString),
@@ -1674,23 +1677,20 @@ test(
     await using watch = watcher(t, source, warehouse.connectionString);
     assert.deepEqual(await watch.first(), ['dbo.notes', 'dbo.other']);
 
-    await admin.request().batch("INSERT dbo.notes VALUES (2, N'b');");
+    await admin.query("INSERT dbo.notes VALUES (2, N'b');", {});
     assert.deepEqual(await watch.woken(), ['dbo.notes']);
-    await admin
-      .request()
-      .batch("UPDATE dbo.notes SET title = N'c' WHERE id = 1;");
+    await admin.query("UPDATE dbo.notes SET title = N'c' WHERE id = 1;", {});
     assert.deepEqual(await watch.woken(), ['dbo.notes']);
-    await admin.request().batch('UPDATE STATISTICS dbo.notes;');
+    await admin.query('UPDATE STATISTICS dbo.notes;', {});
     assert.deepEqual(await watch.woken(), ['dbo.notes']);
     // The refresh sets the count back to 0, the count the last check read,
     // and an update leaves the row count as it was.
-    await admin
-      .request()
-      .batch(
-        "UPDATE dbo.notes SET title = N'd' WHERE id = 1; UPDATE STATISTICS dbo.notes;",
-      );
+    await admin.query(
+      "UPDATE dbo.notes SET title = N'd' WHERE id = 1; UPDATE STATISTICS dbo.notes;",
+      {},
+    );
     assert.deepEqual(await watch.woken(), ['dbo.notes']);
-    await admin.request().batch('TRUNCATE TABLE dbo.notes;');
+    await admin.query('TRUNCATE TABLE dbo.notes;', {});
     assert.deepEqual(await watch.woken(), ['dbo.notes']);
   },
 );
@@ -1701,12 +1701,11 @@ test(
   async (t) => {
     await using server = await sqlServer.database();
     await using clients = new AsyncDisposableStack();
-    const admin = clients.adopt(
-      new sql.ConnectionPool(server.connectionString),
-      (pool) => pool.close(),
+    const admin = clients.use(
+      new SqlServerDataSource({ connectionString: server.connectionString }),
     );
-    await admin.connect();
-    await admin.request().batch(`
+    await admin.query(
+      `
     ALTER DATABASE CURRENT SET CHANGE_TRACKING = ON;
     CREATE TABLE dbo.tracked (id int PRIMARY KEY);
     ALTER TABLE dbo.tracked ENABLE CHANGE_TRACKING;
@@ -1719,7 +1718,9 @@ test(
     INSERT dbo.notes VALUES (1, N'x');
     INSERT dbo.other VALUES (1);
     UPDATE STATISTICS dbo.notes;
-    UPDATE STATISTICS dbo.other;`);
+    UPDATE STATISTICS dbo.other;`,
+      {},
+    );
     await using reader = await readOnlyLogin(
       server,
       admin,
@@ -1748,18 +1749,17 @@ test(
     ]);
 
     // Only the insert into dbo.other moves a count.
-    await admin
-      .request()
-      .batch(
-        "UPDATE dbo.notes SET body = N'y' WHERE id = 1; INSERT dbo.other VALUES (2);",
-      );
+    await admin.query(
+      "UPDATE dbo.notes SET body = N'y' WHERE id = 1; INSERT dbo.other VALUES (2);",
+      {},
+    );
     assert.deepEqual(await watch.woken(), ['dbo.other']);
     // The rowversion moves, which a table read by Change Tracking ignores.
-    await admin.request().batch('INSERT dbo.stamped (id) VALUES (1);');
+    await admin.query('INSERT dbo.stamped (id) VALUES (1);', {});
     assert.deepEqual(await watch.woken(), ['dbo.stamped']);
     // 51 minutes after the start, past 08:00 on the clock.
     watch.clock.setSystemTime(watch.clock.now + 50 * 60_000);
-    await admin.request().batch('INSERT dbo.other VALUES (3);');
+    await admin.query('INSERT dbo.other VALUES (3);', {});
     assert.deepEqual(await watch.woken(), ['dbo.other']);
     watch.clock.setSystemTime(watch.clock.now + 10 * 60_000);
     assert.deepEqual(await watch.woken(), [
@@ -1776,16 +1776,17 @@ test(
   async (t) => {
     await using server = await sqlServer.database();
     await using clients = new AsyncDisposableStack();
-    const admin = clients.adopt(
-      new sql.ConnectionPool(server.connectionString),
-      (pool) => pool.close(),
+    const admin = clients.use(
+      new SqlServerDataSource({ connectionString: server.connectionString }),
     );
-    await admin.connect();
-    await admin.request().batch(`
+    await admin.query(
+      `
     CREATE TABLE dbo.notes (id int PRIMARY KEY, body nvarchar(50) NOT NULL);
     CREATE TABLE dbo.log (message nvarchar(20) NOT NULL);
     INSERT dbo.notes VALUES (1, N'x');
-    UPDATE STATISTICS dbo.notes;`);
+    UPDATE STATISTICS dbo.notes;`,
+      {},
+    );
     // A server permission, so it is granted in master.
     await using reader = await readOnlyLogin(
       server,
@@ -1806,11 +1807,9 @@ test(
     await using watch = watcher(t, source, warehouse.connectionString);
     assert.deepEqual(await watch.first(), ['dbo.log', 'dbo.notes']);
 
-    await admin
-      .request()
-      .batch("UPDATE dbo.notes SET body = N'y' WHERE id = 1;");
+    await admin.query("UPDATE dbo.notes SET body = N'y' WHERE id = 1;", {});
     assert.deepEqual(await watch.woken(), ['dbo.notes']);
-    await admin.request().batch("INSERT dbo.log VALUES (N'started');");
+    await admin.query("INSERT dbo.log VALUES (N'started');", {});
     assert.deepEqual(await watch.woken(), ['dbo.log']);
   },
 );
@@ -1821,16 +1820,17 @@ test(
   async (t) => {
     await using server = await sqlServer.database();
     await using clients = new AsyncDisposableStack();
-    const admin = clients.adopt(
-      new sql.ConnectionPool(server.connectionString),
-      (pool) => pool.close(),
+    const admin = clients.use(
+      new SqlServerDataSource({ connectionString: server.connectionString }),
     );
-    await admin.connect();
     // Created empty, and no query has needed their statistics since, so
     // SQL Server has not built them and they count nothing.
-    await admin.request().batch(`
+    await admin.query(
+      `
     CREATE TABLE dbo.notes (id int PRIMARY KEY, title nvarchar(20) NOT NULL);
-    CREATE TABLE dbo.other (id int PRIMARY KEY);`);
+    CREATE TABLE dbo.other (id int PRIMARY KEY);`,
+      {},
+    );
     await using reader = await readOnlyLogin(server, admin, '');
     const source = await SqlServerSource.discover(
       new SqlServerDatabase(reader.connectionString),
@@ -1839,9 +1839,9 @@ test(
     await using watch = watcher(t, source, warehouse.connectionString);
     assert.deepEqual(await watch.first(), ['dbo.notes', 'dbo.other']);
 
-    await admin.request().batch("INSERT dbo.notes VALUES (1, N'a');");
+    await admin.query("INSERT dbo.notes VALUES (1, N'a');", {});
     assert.deepEqual(await watch.woken(), ['dbo.notes']);
-    await admin.request().batch('DELETE dbo.notes WHERE id = 1;');
+    await admin.query('DELETE dbo.notes WHERE id = 1;', {});
     assert.deepEqual(await watch.woken(), ['dbo.notes']);
   },
 );
@@ -1852,19 +1852,20 @@ test(
   async (t) => {
     await using server = await sqlServer.database();
     await using clients = new AsyncDisposableStack();
-    const admin = clients.adopt(
-      new sql.ConnectionPool(server.connectionString),
-      (pool) => pool.close(),
+    const admin = clients.use(
+      new SqlServerDataSource({ connectionString: server.connectionString }),
     );
-    await admin.connect();
     // Three sync strategies, so the first check reads the database version,
     // the statistics and the row counts.
-    await admin.request().batch(`
+    await admin.query(
+      `
     ALTER DATABASE CURRENT SET CHANGE_TRACKING = ON;
     CREATE TABLE dbo.tracked (id int PRIMARY KEY);
     ALTER TABLE dbo.tracked ENABLE CHANGE_TRACKING;
     CREATE TABLE dbo.stamped (id int PRIMARY KEY, stamp rowversion);
-    CREATE TABLE dbo.plain (id int PRIMARY KEY);`);
+    CREATE TABLE dbo.plain (id int PRIMARY KEY);`,
+      {},
+    );
     await using reader = await readOnlyLogin(
       server,
       admin,
@@ -1873,14 +1874,14 @@ test(
     const source = await SqlServerSource.discover(
       new SqlServerDatabase(reader.connectionString),
     );
-    await admin.request().batch(`ALTER LOGIN ${reader.user} DISABLE;`);
+    await admin.query(`ALTER LOGIN ${reader.user} DISABLE;`, {});
     const failedLogins = async () =>
       (
-        await admin
-          .request()
-          .input('login', reader.login)
-          .query("EXEC sp_readerrorlog 0, 1, N'Login failed', @login")
-      ).recordset.length;
+        await admin.query(
+          "EXEC sp_readerrorlog 0, 1, N'Login failed', @login",
+          { login: reader.login },
+        )
+      ).length;
     await using warehouse = await postgresServer.database();
     using signals = signalFailures(source);
     const watch = watcher(t, source, warehouse.connectionString);
@@ -1891,7 +1892,7 @@ test(
       });
       assert.deepEqual(
         signals.failures.map(({ error, failureType }) => [
-          error instanceof SqlServerLoginError,
+          error instanceof SqlServerAuthenticationFailedError,
           failureType,
         ]),
         [
@@ -1919,19 +1920,20 @@ test(
   async (t) => {
     await using server = await sqlServer.database();
     await using clients = new AsyncDisposableStack();
-    const admin = clients.adopt(
-      new sql.ConnectionPool(server.connectionString),
-      (pool) => pool.close(),
+    const admin = clients.use(
+      new SqlServerDataSource({ connectionString: server.connectionString }),
     );
-    await admin.connect();
     // Three sync strategies, so each check reads the database version, the
     // statistics and the row counts.
-    await admin.request().batch(`
+    await admin.query(
+      `
     ALTER DATABASE CURRENT SET CHANGE_TRACKING = ON;
     CREATE TABLE dbo.tracked (id int PRIMARY KEY);
     ALTER TABLE dbo.tracked ENABLE CHANGE_TRACKING;
     CREATE TABLE dbo.stamped (id int PRIMARY KEY, stamp rowversion);
-    CREATE TABLE dbo.plain (id int PRIMARY KEY);`);
+    CREATE TABLE dbo.plain (id int PRIMARY KEY);`,
+      {},
+    );
     await using reader = await readOnlyLogin(
       server,
       admin,
@@ -1939,13 +1941,11 @@ test(
     );
     const loggedIn = async () =>
       (
-        await admin
-          .request()
-          .input('login', reader.login)
-          .query<{ session: string }>(
-            `SELECT CONCAT(session_id, ' ', CONVERT(varchar(27), login_time, 126)) AS session FROM sys.dm_exec_sessions WHERE login_name = @login ORDER BY session`,
-          )
-      ).recordset.map(({ session }) => session);
+        await admin.query(
+          `SELECT CONCAT(session_id, ' ', CONVERT(varchar(27), login_time, 126)) AS session FROM sys.dm_exec_sessions WHERE login_name = @login ORDER BY session`,
+          { login: reader.login },
+        )
+      ).map(({ session }) => session);
     const source = await SqlServerSource.discover(
       new SqlServerDatabase(reader.connectionString),
     );
@@ -1973,18 +1973,19 @@ test(
   async (t) => {
     await using server = await sqlServer.database();
     await using clients = new AsyncDisposableStack();
-    const admin = clients.adopt(
-      new sql.ConnectionPool(server.connectionString),
-      (pool) => pool.close(),
+    const admin = clients.use(
+      new SqlServerDataSource({ connectionString: server.connectionString }),
     );
-    await admin.connect();
-    await admin.request().batch(`
+    await admin.query(
+      `
     ALTER DATABASE CURRENT SET CHANGE_TRACKING = ON;
     CREATE TABLE dbo.tracked (id int PRIMARY KEY);
     ALTER TABLE dbo.tracked ENABLE CHANGE_TRACKING;
     CREATE TABLE dbo.plain (id int PRIMARY KEY);
     INSERT dbo.tracked VALUES (1);
-    INSERT dbo.plain VALUES (1);`);
+    INSERT dbo.plain VALUES (1);`,
+      {},
+    );
     await using reader = await readOnlyLogin(
       server,
       admin,
@@ -2020,7 +2021,7 @@ test(
     });
     assert.deepEqual(
       signals.failures.map(({ error, failureType }) => [
-        error instanceof SqlServerUnavailableError,
+        error instanceof SqlServerDatabaseNotReachableError,
         failureType,
       ]),
       [
@@ -2040,16 +2041,17 @@ test(
   async (t) => {
     await using server = await sqlServer.database();
     await using clients = new AsyncDisposableStack();
-    const admin = clients.adopt(
-      new sql.ConnectionPool(server.connectionString),
-      (pool) => pool.close(),
+    const admin = clients.use(
+      new SqlServerDataSource({ connectionString: server.connectionString }),
     );
-    await admin.connect();
-    await admin.request().batch(`
+    await admin.query(
+      `
     ALTER DATABASE CURRENT SET CHANGE_TRACKING = ON;
     CREATE TABLE dbo.tracked (id int PRIMARY KEY);
     ALTER TABLE dbo.tracked ENABLE CHANGE_TRACKING;
-    CREATE TABLE dbo.plain (id int PRIMARY KEY);`);
+    CREATE TABLE dbo.plain (id int PRIMARY KEY);`,
+      {},
+    );
     await using reader = await readOnlyLogin(
       server,
       admin,
@@ -2121,16 +2123,13 @@ test(
   async (t) => {
     await using server = await sqlServer.database();
     await using clients = new AsyncDisposableStack();
-    const admin = clients.adopt(
-      new sql.ConnectionPool(server.connectionString),
-      (pool) => pool.close(),
+    const admin = clients.use(
+      new SqlServerDataSource({ connectionString: server.connectionString }),
     );
-    await admin.connect();
-    await admin
-      .request()
-      .batch(
-        'CREATE TABLE dbo.plain (id int PRIMARY KEY); INSERT dbo.plain VALUES (1);',
-      );
+    await admin.query(
+      'CREATE TABLE dbo.plain (id int PRIMARY KEY); INSERT dbo.plain VALUES (1);',
+      {},
+    );
     await using reader = await readOnlyLogin(server, admin, '');
     const source = await SqlServerSource.discover(
       new SqlServerDatabase(reader.connectionString),
@@ -2158,17 +2157,18 @@ test(
   async (t) => {
     await using server = await sqlServer.database();
     await using clients = new AsyncDisposableStack();
-    const admin = clients.adopt(
-      new sql.ConnectionPool(server.connectionString),
-      (pool) => pool.close(),
+    const admin = clients.use(
+      new SqlServerDataSource({ connectionString: server.connectionString }),
     );
-    await admin.connect();
-    await admin.request().batch(`
+    await admin.query(
+      `
     CREATE TABLE dbo.other (id int PRIMARY KEY);
     CREATE TABLE dbo.plain (id int PRIMARY KEY);
     CREATE TABLE dbo.stamped (id int PRIMARY KEY, stamp rowversion);
     INSERT dbo.other VALUES (1);
-    INSERT dbo.plain VALUES (1);`);
+    INSERT dbo.plain VALUES (1);`,
+      {},
+    );
     // A server permission, so it is granted in master. With it, a check reads
     // the statistics, the row counts and the last writes.
     await using reader = await readOnlyLogin(
@@ -2191,28 +2191,22 @@ test(
       'dbo.plain',
       'dbo.stamped',
     ]);
-    const blocker = new sql.Transaction(admin);
-    await blocker.begin();
-    let committed = false;
-    try {
-      await new sql.Request(blocker).batch('TRUNCATE TABLE dbo.other;');
-      await admin.request().batch('INSERT dbo.stamped (id) VALUES (1);');
+    {
+      await using blocker = await holding(admin, 'TRUNCATE TABLE dbo.other;');
+      await admin.query('INSERT dbo.stamped (id) VALUES (1);', {});
 
       // The statistics, the row counts and the last writes wait on the lock
       // and give no news; the database version takes no lock.
       const locked = await watch.woken();
       const failed =
         await warehouseSql`SELECT count(*)::int AS attempts FROM _warehouse.sync_attempts WHERE status = 'failed'`;
-      await blocker.commit();
-      committed = true;
+      await blocker[Symbol.asyncDispose]();
       const committedWoken = await watch.woken();
 
       assert.deepEqual(locked, ['dbo.stamped']);
       assert.deepEqual(signals.failures, []);
       assert.deepEqual([...failed], [{ attempts: 0 }]);
       assert.deepEqual(committedWoken, ['dbo.other']);
-    } finally {
-      if (!committed) await blocker.rollback();
     }
   },
 );
@@ -2223,16 +2217,13 @@ test(
   async (t) => {
     await using server = await sqlServer.database();
     await using clients = new AsyncDisposableStack();
-    const admin = clients.adopt(
-      new sql.ConnectionPool(server.connectionString),
-      (pool) => pool.close(),
+    const admin = clients.use(
+      new SqlServerDataSource({ connectionString: server.connectionString }),
     );
-    await admin.connect();
-    await admin
-      .request()
-      .batch(
-        'CREATE TABLE dbo.plain (id int PRIMARY KEY); INSERT dbo.plain VALUES (1);',
-      );
+    await admin.query(
+      'CREATE TABLE dbo.plain (id int PRIMARY KEY); INSERT dbo.plain VALUES (1);',
+      {},
+    );
     await using reader = await readOnlyLogin(server, admin, '');
     await using proxy = new Proxy(
       { host: server.host, port: server.port },
@@ -2292,18 +2283,19 @@ test(
   async (t) => {
     await using server = await sqlServer.database();
     await using clients = new AsyncDisposableStack();
-    const admin = clients.adopt(
-      new sql.ConnectionPool(server.connectionString),
-      (pool) => pool.close(),
+    const admin = clients.use(
+      new SqlServerDataSource({ connectionString: server.connectionString }),
     );
-    await admin.connect();
-    await admin.request().batch(`
+    await admin.query(
+      `
     ALTER DATABASE CURRENT SET CHANGE_TRACKING = ON;
     CREATE TABLE dbo.items (id int PRIMARY KEY);
     ALTER TABLE dbo.items ENABLE CHANGE_TRACKING;
     CREATE TABLE dbo.other (id int PRIMARY KEY);
     ALTER TABLE dbo.other ENABLE CHANGE_TRACKING;
-    INSERT dbo.items VALUES (1), (2);`);
+    INSERT dbo.items VALUES (1), (2);`,
+      {},
+    );
     await using reader = await readOnlyLogin(
       server,
       admin,
@@ -2320,7 +2312,7 @@ test(
     await using watch = watcher(t, source, warehouse.connectionString);
     assert.deepEqual(await watch.first(), ['dbo.items', 'dbo.other']);
 
-    await admin.request().batch('TRUNCATE TABLE dbo.items;');
+    await admin.query('TRUNCATE TABLE dbo.items;', {});
     assert.deepEqual(await watch.woken(), ['dbo.items']);
     assert.deepEqual(
       [...(await warehouseSql`SELECT id FROM marts.dbo_items`)],
@@ -2334,16 +2326,19 @@ test(
 async function largeTableRead(
   server: Database,
   warehouse: Database,
-  admin: sql.ConnectionPool,
+  admin: SqlServerDataSource,
   hop: Serving<SocketAddress>,
   reader: { connectionString: string },
   clock: PipelineClock,
 ) {
-  await admin.request().batch(`
+  await admin.query(
+    `
     CREATE TABLE dbo.bookings (note nvarchar(2000) NOT NULL);
     INSERT dbo.bookings
       SELECT TOP (${largeTableRows}) REPLICATE(N'x', 2000)
-      FROM sys.all_objects AS a CROSS JOIN sys.all_objects AS b;`);
+      FROM sys.all_objects AS a CROSS JOIN sys.all_objects AS b;`,
+    {},
+  );
   const source = await SqlServerSource.discover(
     new SqlServerDatabase(
       reader.connectionString.replace(
@@ -2382,11 +2377,9 @@ test(
     await using server = await sqlServer.database();
     await using warehouse = await postgresServer.database();
     await using clients = new AsyncDisposableStack();
-    const admin = clients.adopt(
-      new sql.ConnectionPool(server.connectionString),
-      (pool) => pool.close(),
+    const admin = clients.use(
+      new SqlServerDataSource({ connectionString: server.connectionString }),
     );
-    await admin.connect();
     await using reader = await readOnlyLogin(server, admin, '');
     await using proxy = new Proxy(
       { host: server.host, port: server.port },
@@ -2427,13 +2420,19 @@ test(
     assert.deepEqual(
       error.results.flatMap(({ failures }) =>
         failures.map(({ error: failure, failureType }) => [
-          failure instanceof SqlServerUnavailableError,
+          failure instanceof SqlServerConnectionClosedError,
           failureType,
           // The check that found no row between two checks an hour apart.
-          String(Error.isError(failure) ? failure.cause : failure),
+          String(failure),
         ]),
       ),
-      [[true, 'system', 'Error: The server sent no row for over 3600000 ms']],
+      [
+        [
+          true,
+          'system',
+          'SqlServerConnectionClosedError: The server sent no row for over 3600000 ms',
+        ],
+      ],
     );
     stalled[Symbol.dispose]();
     const loaded = await pipeline.run();
@@ -2451,11 +2450,9 @@ test(
     await using server = await sqlServer.database();
     await using warehouse = await postgresServer.database();
     await using clients = new AsyncDisposableStack();
-    const admin = clients.adopt(
-      new sql.ConnectionPool(server.connectionString),
-      (pool) => pool.close(),
+    const admin = clients.use(
+      new SqlServerDataSource({ connectionString: server.connectionString }),
     );
-    await admin.connect();
     await using reader = await readOnlyLogin(server, admin, '');
     await using proxy = new Proxy(
       { host: server.host, port: server.port },
@@ -2499,11 +2496,9 @@ test(
     await using server = await sqlServer.database();
     await using warehouse = await postgresServer.database();
     await using clients = new AsyncDisposableStack();
-    const admin = clients.adopt(
-      new sql.ConnectionPool(server.connectionString),
-      (pool) => pool.close(),
+    const admin = clients.use(
+      new SqlServerDataSource({ connectionString: server.connectionString }),
     );
-    await admin.connect();
     await using reader = await readOnlyLogin(server, admin, '');
     await using proxy = new Proxy(
       { host: server.host, port: server.port },
@@ -2550,16 +2545,13 @@ test(
     await using server = await sqlServer.database();
     await using warehouse = await postgresServer.database();
     await using clients = new AsyncDisposableStack();
-    const admin = clients.adopt(
-      new sql.ConnectionPool(server.connectionString),
-      (pool) => pool.close(),
+    const admin = clients.use(
+      new SqlServerDataSource({ connectionString: server.connectionString }),
     );
-    await admin.connect();
-    await admin
-      .request()
-      .batch(
-        'CREATE TABLE dbo.items (id int PRIMARY KEY); INSERT dbo.items VALUES (1);',
-      );
+    await admin.query(
+      'CREATE TABLE dbo.items (id int PRIMARY KEY); INSERT dbo.items VALUES (1);',
+      {},
+    );
     await using reader = await readOnlyLogin(server, admin, '');
     const source = await SqlServerSource.discover(
       new SqlServerDatabase(reader.connectionString),
@@ -2568,29 +2560,28 @@ test(
     await using watch = watcher(t, source, warehouse.connectionString);
     await watch.first();
 
-    await admin.request().batch(`ALTER LOGIN ${reader.user} DISABLE;`);
+    await admin.query(`ALTER LOGIN ${reader.user} DISABLE;`, {});
     try {
-      const { recordset } = await admin
-        .request()
-        .query<{ id: number }>(
-          `SELECT session_id AS id FROM sys.dm_exec_sessions WHERE QUOTENAME(login_name) = '${reader.user}'`,
-        );
-      for (const { id } of recordset) await admin.request().batch(`KILL ${id}`);
+      const sessions = await admin.query(
+        `SELECT session_id AS id FROM sys.dm_exec_sessions WHERE QUOTENAME(login_name) = '${reader.user}'`,
+        {},
+      );
+      for (const { id } of sessions) await admin.query(`KILL ${id}`, {});
       await watch.check();
       await waitFor(() => assert.ok(signals.failures.length > 0), {
         signal: t.signal,
       });
       const failures = signals.failures.map(({ error, failureType }) => [
-        error instanceof SqlServerLoginError,
+        error instanceof SqlServerAuthenticationFailedError,
         failureType,
       ]);
       const failedLogins = async () =>
         (
-          await admin
-            .request()
-            .input('login', reader.login)
-            .query("EXEC sp_readerrorlog 0, 1, N'Login failed', @login")
-        ).recordset.length;
+          await admin.query(
+            "EXEC sp_readerrorlog 0, 1, N'Login failed', @login",
+            { login: reader.login },
+          )
+        ).length;
       const refused = await failedLogins();
       for (let check = 0; check < 3; check += 1) await watch.check();
       // A login that a check tried would be refused in milliseconds.
@@ -2600,7 +2591,7 @@ test(
       assert.ok(refused > 0);
       assert.equal(await failedLogins(), refused);
     } finally {
-      await admin.request().batch(`ALTER LOGIN ${reader.user} ENABLE;`);
+      await admin.query(`ALTER LOGIN ${reader.user} ENABLE;`, {});
     }
   },
 );

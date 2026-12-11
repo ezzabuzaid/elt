@@ -1,4 +1,8 @@
 import { type Gauge, Group } from '@zukhruf/async';
+import {
+  SqlServerAuthenticationFailedError,
+  SqlServerPermissionDeniedError,
+} from '@zukhruf/sql/sqlserver';
 
 import {
   Catalog,
@@ -15,10 +19,6 @@ import type {
   SqlServerDatabase,
   SqlServerSession,
   SqlServerTable,
-} from '@eltjs/sdk-microsoft-sql-server';
-import {
-  SqlServerLoginError,
-  SqlServerPermissionError,
 } from '@eltjs/sdk-microsoft-sql-server';
 
 import { ChangeTrackingStream } from './change-tracking-stream.ts';
@@ -117,21 +117,23 @@ export class SqlServerSource extends Source<OpenRead> {
     for (const schema of schemas ?? [])
       if (!tables.some((table) => table.schema === schema))
         throw new TypeError(
-          `The schemas to keep name ${schema}, which holds no table this login can read in ${database.location}`,
+          `The schemas to keep name ${schema}, which holds no table this login can read in ${session.name}`,
         );
     const whole = await WholeTableGauges.discover(session, { signal });
     return new SqlServerSource(
+      session.name,
       database,
       tables.map((table) => streamFor(table, whole)),
     );
   }
 
   private constructor(
+    name: string,
     database: SqlServerDatabase,
     streams: readonly SqlServerStream[],
   ) {
     super();
-    this.identity = `sql-server:${database.name}`;
+    this.identity = `sql-server:${name}`;
     this.#database = database;
     this.#streams = new Map(
       streams.map((stream) => [stream.stream.name, stream]),
@@ -157,8 +159,8 @@ export class SqlServerSource extends Source<OpenRead> {
   // A server that cannot be reached now is a system failure: a later
   // attempt, or the next check of a watch, can succeed.
   protected override readonly configErrors = [
-    SqlServerLoginError,
-    SqlServerPermissionError,
+    SqlServerAuthenticationFailedError,
+    SqlServerPermissionDeniedError,
   ];
 
   coverage(stream: Stream): ExtractionCoverage {

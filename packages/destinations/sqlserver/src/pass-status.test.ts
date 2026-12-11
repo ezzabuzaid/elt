@@ -25,13 +25,11 @@ import {
   SqlServerSyncHistory,
   type SqlServerTable,
   readPassStatus,
-  sqlServerSession,
   warehouse,
 } from './index.ts';
 
 const sqlServer = new SqlServer({
   environment: process.env,
-  image: 'mcr.microsoft.com/mssql/server:2025-latest',
 });
 
 const emulation = await SqlServer.emulation({ environment: process.env });
@@ -49,15 +47,19 @@ async function scratch({ rowVersions = true, applied = true } = {}) {
     password: database.password,
     trustServerCertificate: true,
   };
-  const admin = await new SqlServerDatabase(login).connect(globalThis);
-  if (rowVersions)
-    await admin.query(
-      `ALTER DATABASE [${database.database}] SET ALLOW_SNAPSHOT_ISOLATION ON; ALTER DATABASE [${database.database}] SET READ_COMMITTED_SNAPSHOT ON WITH ROLLBACK IMMEDIATE`,
-    );
+  const admin = new SqlServerDatabase(login).dataSource();
+  // @zukhruf/testing makes each database keep row versions (its ADR 0052),
+  // so a test without them turns them off.
+  await admin.query(
+    rowVersions
+      ? `ALTER DATABASE [${database.database}] SET ALLOW_SNAPSHOT_ISOLATION ON; ALTER DATABASE [${database.database}] SET READ_COMMITTED_SNAPSHOT ON WITH ROLLBACK IMMEDIATE`
+      : `ALTER DATABASE [${database.database}] SET ALLOW_SNAPSHOT_ISOLATION OFF; ALTER DATABASE [${database.database}] SET READ_COMMITTED_SNAPSHOT OFF WITH ROLLBACK IMMEDIATE`,
+    {},
+  );
   // The warehouse, which a host applies before the first load.
   if (applied) {
-    await using host = await new SqlServerDatabase(login).connect(globalThis);
-    await warehouse.apply(sqlServerSession(host), { rows: 'keep' });
+    await using host = new SqlServerDatabase(login).dataSource();
+    await warehouse.apply(host, { rows: 'keep' });
   }
   return {
     login,
@@ -242,6 +244,7 @@ test(
     const failed = await readPassStatus(login);
     const [times] = await admin.query(
       'SELECT MIN([started_at]) AS [started], MAX([completed_at]) AS [completed] FROM marts.sync_attempts',
+      {},
     );
     await run(
       login,
@@ -345,6 +348,7 @@ test(
     assert.deepEqual(
       await unapplied.admin.query(
         "SELECT [name] FROM sys.schemas WHERE [name] IN (N'_warehouse', N'marts')",
+        {},
       ),
       [],
     );

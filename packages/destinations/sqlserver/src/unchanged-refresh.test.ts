@@ -21,13 +21,11 @@ import {
   SqlServerDestination,
   type SqlServerLogin,
   SqlServerSyncHistory,
-  sqlServerSession,
   warehouse,
 } from './index.ts';
 
 const sqlServer = new SqlServer({
   environment: process.env,
-  image: 'mcr.microsoft.com/mssql/server:2025-latest',
 });
 
 // A database of its own, with the row versions that the destination needs
@@ -43,13 +41,14 @@ async function scratch() {
     password: database.password,
     trustServerCertificate: true,
   };
-  const admin = await new SqlServerDatabase(login).connect(globalThis);
+  const admin = new SqlServerDatabase(login).dataSource();
   await admin.query(
     `ALTER DATABASE [${database.database}] SET ALLOW_SNAPSHOT_ISOLATION ON; ALTER DATABASE [${database.database}] SET READ_COMMITTED_SNAPSHOT ON WITH ROLLBACK IMMEDIATE`,
+    {},
   );
   {
-    await using host = await new SqlServerDatabase(login).connect(globalThis);
-    await warehouse.apply(sqlServerSession(host), { rows: 'keep' });
+    await using host = new SqlServerDatabase(login).dataSource();
+    await warehouse.apply(host, { rows: 'keep' });
   }
   return {
     login,
@@ -210,12 +209,16 @@ test('a run whose commits changed none of the inputs of a computed dataset reads
       rows: refs.rule.rows.length,
       identities: refs.rule.identities,
       notes: plain(
-        await database.admin.query('SELECT COUNT(*) AS [n] FROM marts.notes'),
+        await database.admin.query(
+          'SELECT COUNT(*) AS [n] FROM marts.notes',
+          {},
+        ),
       ),
-      outputs: plain(await database.admin.query(outputs)),
+      outputs: plain(await database.admin.query(outputs, {})),
       status: plain(
         await database.admin.query(
           "SELECT [state], CAST([inputs] AS int) AS [inputs], CAST([computed] AS int) AS [computed], CAST([failed] AS int) AS [failed], CAST([pending] AS int) AS [pending] FROM marts.derived_status WHERE [dataset] = N'marts.ref_text'",
+          {},
         ),
       ),
     },
@@ -263,7 +266,7 @@ test('after an input row is inserted, one updated and one deleted, the next refr
 
   await refs.pipeline.run();
 
-  assert.deepEqual(plain(await database.admin.query(outputs)), [
+  assert.deepEqual(plain(await database.admin.query(outputs, {})), [
     { ref: 'a2', rule: 'refs-1', text: 'a2 @ refs-1' },
     { ref: 'c', rule: 'refs-1', text: 'c @ refs-1' },
   ]);
@@ -278,7 +281,7 @@ test('a new fingerprint of the rule makes the next refresh read its inputs and m
 
   await refs.pipeline.run();
 
-  assert.deepEqual(plain(await database.admin.query(outputs)), [
+  assert.deepEqual(plain(await database.admin.query(outputs, {})), [
     { ref: 'a', rule: 'refs-2', text: 'a @ refs-2' },
   ]);
 });
@@ -300,6 +303,7 @@ test('a failed output row makes the refresh after the passes read its inputs and
     plain(
       await database.admin.query(
         'SELECT [ref], [status], [text] FROM marts.ref_text ORDER BY [ref]',
+        {},
       ),
     ),
     [
@@ -326,11 +330,12 @@ test('an input table made again by hand, with rows of commits before the last re
      DROP TABLE _warehouse.raw_items;
      EXEC sp_rename N'_warehouse.raw_items_again', N'raw_items';
      EXEC (@view);`,
+    {},
   );
 
   await refs.refresh();
 
-  assert.deepEqual(plain(await database.admin.query(outputs)), [
+  assert.deepEqual(plain(await database.admin.query(outputs, {})), [
     { ref: 'a', rule: 'refs-1', text: 'a @ refs-1' },
   ]);
 });
@@ -348,11 +353,12 @@ test('a refresh whose last position is before min_valid reads its inputs in full
   await database.admin.query(
     `DELETE FROM _warehouse.raw_items WHERE [id] = N'2';
      UPDATE _warehouse._elt_epoch SET [min_valid] = (SELECT MAX(CAST([number] AS bigint)) FROM _warehouse._elt_commits), [expired_by] = N'retention';`,
+    {},
   );
 
   await refs.refresh();
 
-  assert.deepEqual(plain(await database.admin.query(outputs)), [
+  assert.deepEqual(plain(await database.admin.query(outputs, {})), [
     { ref: 'a', rule: 'refs-1', text: 'a @ refs-1' },
   ]);
 });
@@ -370,11 +376,12 @@ test('a database with another epoch than the position makes the next refresh rea
   await database.admin.query(
     `DELETE FROM _warehouse.raw_items WHERE [id] = N'2';
      UPDATE _warehouse._elt_epoch SET [epoch] = N'another';`,
+    {},
   );
 
   await refs.refresh();
 
-  assert.deepEqual(plain(await database.admin.query(outputs)), [
+  assert.deepEqual(plain(await database.admin.query(outputs, {})), [
     { ref: 'a', rule: 'refs-1', text: 'a @ refs-1' },
   ]);
 });
@@ -387,11 +394,11 @@ test('a table of the dataset dropped by hand makes the next refresh compare its 
     { id: '2', ref: 'b' },
   ];
   await refs.pipeline.run();
-  await database.admin.query('DROP TABLE _warehouse.raw_ref_text');
+  await database.admin.query('DROP TABLE _warehouse.raw_ref_text', {});
 
   await refs.refresh();
 
-  assert.deepEqual(plain(await database.admin.query(outputs)), [
+  assert.deepEqual(plain(await database.admin.query(outputs, {})), [
     { ref: 'a', rule: 'refs-1', text: 'a @ refs-1' },
     { ref: 'b', rule: 'refs-1', text: 'b @ refs-1' },
   ]);

@@ -7,12 +7,12 @@ import {
   type Sample,
   untilAborted,
 } from '@zukhruf/async';
+import { SqlServerLockTimeoutError } from '@zukhruf/sql/sqlserver';
 
 import type { PipelineClock } from '@eltjs/elt';
-import {
-  type SqlServerDatabase,
-  SqlServerLockTimeoutError,
-  type SqlServerSession,
+import type {
+  SqlServerDatabase,
+  SqlServerSession,
 } from '@eltjs/sdk-microsoft-sql-server';
 
 // What a read of a check waits on: the login of the session, or one query.

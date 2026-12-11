@@ -1,3 +1,5 @@
+import { SqlServerTableDoesNotExistError } from '@zukhruf/sql/sqlserver';
+
 import {
   type Connection,
   DerivedDataset,
@@ -6,9 +8,6 @@ import {
   refreshView,
 } from '@eltjs/elt';
 
-import { sqlServerSession } from './sql-server-checkpoint-session.ts';
-import { connect, transaction } from './sql-server-connection.ts';
-import { numberOf } from './sql-server-dependents.ts';
 import { SqlServerDerivedStatus } from './sql-server-derived-status.ts';
 import {
   SqlServerDestination,
@@ -24,11 +23,6 @@ import {
   withdrawView,
 } from './sql-server-views.ts';
 import { warehouse as declaration } from './sql-server-warehouse.ts';
-
-// The error of a relation that no schema has: CREATE VIEW over it fails with
-// it. A relation that goes away after the view was made fails each read of
-// the view with 4413 instead (ADR 0006).
-const invalidObject = 208;
 
 // A view over what the pipeline loads into one SQL Server database: derived
 // data that SQL Server computes on each read, as a dbt model materialized as
@@ -87,19 +81,21 @@ export class View extends DerivedDataset<SqlServerTable> {
     readonly earlier: readonly DerivedDataset<SqlServerTable>[];
     readonly clock: PipelineClock;
   }): Promise<void> {
-    await using connection = await connect(this.into[database], clock);
-    await declaration.check(sqlServerSession(connection));
+    await using dataSource = this.into[database].dataSource();
+    await declaration.check(dataSource);
     await refreshView({
       publish: () =>
-        transaction(connection, () => publishViews(connection, [this.#view])),
+        dataSource.transaction((transaction) =>
+          publishViews(transaction, [this.#view]),
+        ),
       missing: missingRelation,
       awaited: new Set([
         ...made(connections, this.into),
         ...earlier.flatMap((dataset) => derivedRelation(dataset) ?? []),
       ]),
-      withdraw: () => withdrawView(connection, this.name),
+      withdraw: () => withdrawView(dataSource, this.name),
       status: new SqlServerDerivedStatus(
-        connection,
+        dataSource,
         this.qualifiedName,
         'view',
         clock,
@@ -108,14 +104,16 @@ export class View extends DerivedDataset<SqlServerTable> {
   }
 }
 
-// The schema-qualified relation that SQL Server found missing, in lower case,
-// as the database compares names, with a bare name resolved in marts, where
+// The schema-qualified relation that SQL Server found missing, as CREATE
+// VIEW over a relation that no schema has fails (a relation that goes away
+// after the view was made fails each read of the view with 4413 instead, ADR
+// 0006), in lower case, as the database compares names, with a bare name
+// resolved in marts, where
 // the view's SQL reads bare names from first. The message names the relation
 // without brackets, as [_warehouse].[raw_x] gives '_warehouse.raw_x' (probe
 // of 2026-11-20).
 function missingRelation(error: unknown): string | undefined {
-  if (numberOf(error) !== invalidObject || !Error.isError(error))
-    return undefined;
+  if (!(error instanceof SqlServerTableDoesNotExistError)) return undefined;
   const name = /^Invalid object name '(.+)'\.$/.exec(error.message)?.[1];
   if (name === undefined) return undefined;
   return identifiers.key(name.includes('.') ? name : `${marts}.${name}`);

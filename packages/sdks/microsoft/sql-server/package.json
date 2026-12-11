@@ -14,7 +14,6 @@
   "homepage": "https://github.com/ezzabuzaid/elt/tree/main/packages/sdks/microsoft/sql-server#readme",
   "keywords": [
     "sql-server",
-    "mssql",
     "azure-sql",
     "change-tracking"
   ],
@@ -36,17 +35,10 @@
     "access": "public"
   },
   "dependencies": {
-    "@types/mssql": "^12.3.2",
-    "@zukhruf/async": "^0.8.461",
-    "@zukhruf/sql": "^0.8.461",
-    "mssql": "^12.8.4",
-    "tedious": "^20.4.4"
+    "@zukhruf/sql": "^0.8.469"
   },
   "devDependencies": {
-    "@sinonjs/fake-timers": "15.4.0",
-    "@zukhruf/chaos": "^0.8.461",
-    "@zukhruf/net": "^0.8.461",
-    "@zukhruf/parameterized-test": "^0.8.461",
-    "@zukhruf/testing": "^0.8.461"
+    "@zukhruf/parameterized-test": "^0.8.469",
+    "@zukhruf/testing": "^0.8.469"
   }
 }

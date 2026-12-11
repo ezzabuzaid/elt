@@ -13,7 +13,7 @@
 
 ## Start the server
 
-The image of Microsoft has no Full-Text Search. These commands add the package `mssql-server-fts` of the same server version, as `new SqlServer({ image, fullTextSearch: true })` of `@zukhruf/testing` does for the tests (`src/sqlserver.test.ts`). SQL Server 2025 runs only where Docker runs amd64 natively. Where an arm64 engine emulates amd64, as on a Mac, the server can crash at start (#5469).
+The image of Microsoft has no Full-Text Search. These commands add the package `mssql-server-fts` of the same server version, as the image of the SQL Server of `@zukhruf/testing` does for the tests (its ADR 0051). SQL Server 2025 runs only where Docker runs amd64 natively. Where an arm64 engine emulates amd64, as on a Mac, the server can crash at start (#5469).
 
 ```sh
 docker pull --platform linux/amd64 mcr.microsoft.com/mssql/server:2025-latest
@@ -60,17 +60,15 @@ import {
   SqlServerKeywordRetriever,
   SqlServerPassageStore,
   SqlServerPassageVectors,
-  type SqlServerSession,
 } from '@zukhruf/retrieval/sqlserver';
+import { SqlServerDataSource } from '@zukhruf/sql/sqlserver';
 import { countTokens } from 'gpt-tokenizer/encoding/cl100k_base';
-import mssql from 'mssql';
 
 import { Connection, Copy, IterableSource, Pipeline } from '@eltjs/elt';
 import {
   SqlServerDestination,
   SqlServerSyncHistory,
   connectDestination,
-  sqlServerSession,
   warehouse,
 } from '@eltjs/elt-sqlserver';
 import { Vectorizer } from '@eltjs/vectorizer/sqlserver';
@@ -151,8 +149,8 @@ const source = new IterableSource({
 const destination = new SqlServerDestination({ login });
 // The host applies the warehouse before the first pass.
 {
-  await using connection = await connectDestination(destination, globalThis);
-  await warehouse.apply(sqlServerSession(connection), { rows: 'keep' });
+  await using dataSource = connectDestination(destination);
+  await warehouse.apply(dataSource, { rows: 'keep' });
 }
 const table = destination.table('tasks');
 const vectorizer = new Vectorizer({
@@ -193,65 +191,52 @@ await new Pipeline({
   admission: new SemaphoreSlim(1),
 }).run();
 
-// The retrievers send their SQL through a session that the host writes over
-// its own driver, here mssql.
-const pool = await new mssql.ConnectionPool(login).connect();
-try {
-  const session: SqlServerSession = {
-    query: async (sql, parameters) => {
-      const request = pool.request();
-      for (const [name, value] of Object.entries(parameters))
-        request.input(name, value);
-      return (await request.query(sql)).recordset ?? [];
-    },
-  };
-  const store = new SqlServerPassageStore({
-    session,
-    schema: vectorizer.contract.schema,
-    passages: vectorizer.contract.passages,
-    metadata: (columns) => columns,
-  });
-  const meaning = new SqlServerEmbeddingRetriever({
-    model,
-    search: new ExactSearch(
-      new SqlServerPassageVectors({
-        store,
-        table: vectorizer.contract.vectors,
-      }),
-    ),
-  });
-  const words = new SqlServerKeywordRetriever({
-    matching: new ContainsAll(
-      new SqlServerKeywordIndex({ store, ...vectorizer.contract.index }),
-    ),
-  });
-  const search = new FusionRetriever({
-    retrievers: {
-      meaning: { retriever: meaning },
-      words: { retriever: words },
-    },
-  });
+// The retrievers send their SQL through a data source of @zukhruf/sql.
+await using reader = new SqlServerDataSource({ connectionString: login });
+const store = new SqlServerPassageStore({
+  queryable: reader,
+  schema: vectorizer.contract.schema,
+  passages: vectorizer.contract.passages,
+  metadata: (columns) => columns,
+});
+const meaning = new SqlServerEmbeddingRetriever({
+  model,
+  search: new ExactSearch(
+    new SqlServerPassageVectors({
+      store,
+      table: vectorizer.contract.vectors,
+    }),
+  ),
+});
+const words = new SqlServerKeywordRetriever({
+  matching: new ContainsAll(
+    new SqlServerKeywordIndex({ store, ...vectorizer.contract.index }),
+  ),
+});
+const search = new FusionRetriever({
+  retrievers: {
+    meaning: { retriever: meaning },
+    words: { retriever: words },
+  },
+});
 
-  const { passages } = await search.retrieve('deploy git branches', {
-    topK: 3,
-  });
-  for (const { passage, score } of passages)
-    console.log(passage.id, passage.metadata['category'], score.toFixed(4));
+const { passages } = await search.retrieve('deploy git branches', {
+  topK: 3,
+});
+for (const { passage, score } of passages)
+  console.log(passage.id, passage.metadata['category'], score.toFixed(4));
 
-  const [widened] = await new ContextWindow({
-    store,
-    windowSize: 5,
-  }).postprocess(passages, 'deploy git branches');
-  console.log(JSON.stringify(widened?.passage.text));
+const [widened] = await new ContextWindow({
+  store,
+  windowSize: 5,
+}).postprocess(passages, 'deploy git branches');
+console.log(JSON.stringify(widened?.passage.text));
 
-  const status = await pool.request().query('SELECT * FROM marts.docs_status');
-  console.log({ ...status.recordset[0] });
-} finally {
-  await pool.close();
-}
+const [status] = await reader.query('SELECT * FROM marts.docs_status', {});
+console.log({ ...status });
 ```
 
-Output, from a run on SQL Server 2025 (RTM-CU11, Developer Edition) in Docker on an amd64 engine, with `@zukhruf/retrieval` 0.8.313:
+Output, from a run on SQL Server 2025 (RTM-CU11, Express Edition, the image of `@zukhruf/testing`) in Docker on an amd64 engine, with `@zukhruf/retrieval` and `@zukhruf/sql` 0.8.461:
 
 ```
 git-multibranch:0 system-administration 0.0328
@@ -260,7 +245,7 @@ fix-git:2 software-engineering 0.0159
 "Deploy two git branches\nSet up a git server where a push to main or dev deploys that branch to its own web folder."
 {
   state: 'current',
-  as_of: 2026-12-02T14:12:26.039Z,
+  as_of: 2026-12-11T15:15:09.747Z,
   pending_sources: '0',
   pending_vectors: '0',
   failed_sources: '0',
@@ -280,7 +265,7 @@ fix-git:2 software-engineering 0.0159
 
 ## Things to know
 
-- **The host applies the warehouse before the first pass.** `warehouse.apply(sqlServerSession(connection), { rows: 'keep' })` of elt-sqlserver makes `_warehouse`, `marts` and their fixed tables. A load and a refresh only check them, and throw `SchemaDriftError` when one is missing or stale ([elt-sqlserver](../../../destinations/sqlserver/README.md#the-warehouse)).
+- **The host applies the warehouse before the first pass.** `warehouse.apply(dataSource, { rows: 'keep' })` of elt-sqlserver, with the data source of `connectDestination(destination)`, makes `_warehouse`, `marts` and their fixed tables. A load and a refresh only check them, and throw `SchemaDriftError` when one is missing or stale ([elt-sqlserver](../../../destinations/sqlserver/README.md#the-warehouse)).
 - **`vectorizer.contract` is `{ schema: 'marts', passages, vectors, index: { table } }`.** These are the options of `SqlServerPassageStore`, `SqlServerPassageVectors` (`table: vectors`) and `SqlServerKeywordIndex` (README, "Search in SQL Server").
 - **The passages are a base table in `marts`.** `marts.docs_passages` has the id, source, seq, offsets and text of each passage and the metadata columns, and a full-text index on `text` with `STOPLIST = OFF`, `CHANGE_TRACKING AUTO` and the language of `keywords.language`, an LCID: 1033 (English) when absent. So `contract.index.table` is `contract.passages`, and `CONTAINSTABLE` reads this table, not a view ([ADR 0002](../adr/0002-the-keyword-index-is-a-member-that-keeps-a-keywords-table-and-its-full-text-index-in-step.md), [ADR 0003](../adr/0003-the-vectors-are-keyed-by-passage-id-and-the-embedding-reuses-a-stored-vector-of-the-same-text.md)).
 - **A reader needs only `SELECT` on `marts`.** With `GRANT SELECT ON SCHEMA::marts`, a reader searches by keywords and by vectors, and may not read the tables of `_warehouse` (`src/sqlserver.test.ts`).

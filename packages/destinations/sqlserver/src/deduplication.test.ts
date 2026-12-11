@@ -3,6 +3,7 @@ import { test } from 'node:test';
 import { inspect } from 'node:util';
 
 import { SemaphoreSlim } from '@zukhruf/async';
+import type { SqlServerQueryable } from '@zukhruf/sql/sqlserver';
 import { SqlServer } from '@zukhruf/testing/sqlserver';
 
 import {
@@ -18,22 +19,17 @@ import {
   type SourceMessage,
   Stream,
 } from '@eltjs/elt';
-import {
-  type SqlServerConnection,
-  SqlServerDatabase,
-} from '@eltjs/sdk-microsoft-sql-server';
+import { SqlServerDatabase } from '@eltjs/sdk-microsoft-sql-server';
 
 import {
   SqlServerDestination,
   type SqlServerLogin,
   SqlServerSyncHistory,
-  sqlServerSession,
   warehouse as warehouseDeclaration,
 } from './index.ts';
 
 const sqlServer = new SqlServer({
   environment: process.env,
-  image: 'mcr.microsoft.com/mssql/server:2025-latest',
 });
 
 const emulation = await SqlServer.emulation({ environment: process.env });
@@ -49,14 +45,15 @@ async function scratch() {
     password: database.password,
     trustServerCertificate: true,
   };
-  const admin = await new SqlServerDatabase(login).connect(globalThis);
+  const admin = new SqlServerDatabase(login).dataSource();
   await admin.query(
     `ALTER DATABASE [${database.database}] SET ALLOW_SNAPSHOT_ISOLATION ON; ALTER DATABASE [${database.database}] SET READ_COMMITTED_SNAPSHOT ON WITH ROLLBACK IMMEDIATE`,
+    {},
   );
   // The warehouse, which a host applies before the first load.
   {
-    await using host = await new SqlServerDatabase(login).connect(globalThis);
-    await warehouseDeclaration.apply(sqlServerSession(host), { rows: 'keep' });
+    await using host = new SqlServerDatabase(login).dataSource();
+    await warehouseDeclaration.apply(host, { rows: 'keep' });
   }
   return {
     login,
@@ -191,9 +188,10 @@ function deduplicating(
 
 // Each row of a reader view as `id:version:body`, in the binary order of the
 // id.
-async function notesOf(admin: SqlServerConnection, view: string) {
+async function notesOf(admin: SqlServerQueryable, view: string) {
   const rows = await admin.query(
     `SELECT id, version, body FROM marts.${view} ORDER BY CAST(id COLLATE Latin1_General_100_BIN2_UTF8 AS varchar(max))`,
+    {},
   );
   return rows.map(
     ({ id, version, body }) =>
@@ -203,13 +201,13 @@ async function notesOf(admin: SqlServerConnection, view: string) {
 
 // The rows that a session reads as of a position, as a reading sets it.
 async function asOf(login: SqlServerLogin, position: string, sql: string) {
-  await using reader = await new SqlServerDatabase(login).connect(globalThis);
+  await using reader = new SqlServerDatabase(login).dataSource();
   // A session context value is a sql_variant, which holds no nvarchar(max).
   await reader.query(
     `DECLARE @position bigint = CAST(@number AS bigint); EXEC sp_set_session_context @key = N'elt.position', @value = @position, @read_only = 1`,
     { number: numberOf(position) },
   );
-  return await reader.query(sql);
+  return await reader.query(sql, {});
 }
 
 async function positionsOf(warehouse: SqlServerDestination) {
@@ -223,12 +221,14 @@ const numberOf = (position: string | undefined) =>
   String(position?.split(':')[1]);
 
 // The rows that the history of a raw table kept, oldest first.
-async function historyOf(admin: SqlServerConnection) {
+async function historyOf(admin: SqlServerQueryable) {
   const [table] = await admin.query(
     `SELECT name FROM sys.tables WHERE SCHEMA_NAME(schema_id) = N'_warehouse' AND name LIKE N'[_]elt[_]history[_]%'`,
+    {},
   );
   return admin.query(
     `SELECT id, version, body, CONVERT(nvarchar(20), committed_in) AS committed_in, CONVERT(nvarchar(20), replaced_in) AS replaced_in FROM _warehouse.[${String(table?.name)}] ORDER BY replaced_in, id`,
+    {},
   );
 }
 
@@ -251,6 +251,7 @@ test(
     const [before] = await positionsOf(warehouse);
     const [, firstLoad] = await database.admin.query(
       'SELECT CONVERT(nvarchar(40), loaded_at, 127) AS loaded_at FROM _warehouse.raw_notes ORDER BY id',
+      {},
     );
 
     source.messages = {
@@ -276,6 +277,7 @@ test(
     assert.deepEqual(
       await database.admin.query(
         'SELECT id, CONVERT(nvarchar(20), committed_in) AS committed_in FROM _warehouse.raw_notes ORDER BY id',
+        {},
       ),
       [
         { id: 'n1', committed_in: numberOf(after) },
@@ -286,6 +288,7 @@ test(
     assert.deepEqual(
       await database.admin.query(
         "SELECT CONVERT(nvarchar(40), loaded_at, 127) AS loaded_at FROM _warehouse.raw_notes WHERE id = N'n2'",
+        {},
       ),
       [firstLoad],
     );
@@ -416,9 +419,10 @@ const checkpoint = (read: number): SourceMessage => ({
 
 // The commit that wrote each stored note. The commit is internal, so only
 // the raw table shows it.
-const commitsOf = (admin: SqlServerConnection) =>
+const commitsOf = (admin: SqlServerQueryable) =>
   admin.query(
     'SELECT id, CONVERT(nvarchar(20), committed_in) AS committed_in FROM _warehouse.raw_notes ORDER BY id',
+    {},
   );
 
 test(
@@ -729,9 +733,9 @@ test(
 
     const bodies = async (view: string) =>
       Object.fromEntries(
-        (await database.admin.query(`SELECT id, body FROM marts.${view}`)).map(
-          ({ id, body }) => [String(id), String(body)],
-        ),
+        (
+          await database.admin.query(`SELECT id, body FROM marts.${view}`, {})
+        ).map(({ id, body }) => [String(id), String(body)]),
       );
     assert.deepEqual(await bodies('newer'), {
       x: 'x-first',
@@ -784,6 +788,7 @@ test(
     assert.deepEqual(
       await database.admin.query(
         'SELECT CONVERT(nvarchar(20), committed_in) AS committed_in FROM _warehouse.raw_notes',
+        {},
       ),
       [{ committed_in: numberOf(before[0]) }],
     );

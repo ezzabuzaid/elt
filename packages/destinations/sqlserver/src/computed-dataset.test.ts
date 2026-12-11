@@ -3,6 +3,7 @@ import { hash } from 'node:crypto';
 
 import { SemaphoreSlim } from '@zukhruf/async';
 import { test } from '@zukhruf/parameterized-test';
+import type { SqlServerQueryable } from '@zukhruf/sql/sqlserver';
 import { SqlServer } from '@zukhruf/testing/sqlserver';
 import { Vector } from '@zukhruf/vectors';
 import { fromSql } from '@zukhruf/vectors/sqlserver';
@@ -24,10 +25,7 @@ import {
   Stream,
   UniformRule,
 } from '@eltjs/elt';
-import {
-  type SqlServerConnection,
-  SqlServerDatabase,
-} from '@eltjs/sdk-microsoft-sql-server';
+import { SqlServerDatabase } from '@eltjs/sdk-microsoft-sql-server';
 
 import {
   ComputedDataset,
@@ -39,13 +37,11 @@ import {
   TableIndexes,
   View,
   diskAnn,
-  sqlServerSession,
   warehouse,
 } from './index.ts';
 
 const sqlServer = new SqlServer({
   environment: process.env,
-  image: 'mcr.microsoft.com/mssql/server:2025-latest',
 });
 
 const emulation = await SqlServer.emulation({ environment: process.env });
@@ -61,14 +57,15 @@ async function scratch() {
     password: database.password,
     trustServerCertificate: true,
   };
-  const admin = await new SqlServerDatabase(login).connect(globalThis);
+  const admin = new SqlServerDatabase(login).dataSource();
   await admin.query(
     `ALTER DATABASE [${database.database}] SET ALLOW_SNAPSHOT_ISOLATION ON; ALTER DATABASE [${database.database}] SET READ_COMMITTED_SNAPSHOT ON WITH ROLLBACK IMMEDIATE`,
+    {},
   );
   // The warehouse, which a host applies before the first load.
   {
-    await using host = await new SqlServerDatabase(login).connect(globalThis);
-    await warehouse.apply(sqlServerSession(host), { rows: 'keep' });
+    await using host = new SqlServerDatabase(login).dataSource();
+    await warehouse.apply(host, { rows: 'keep' });
   }
   return {
     login,
@@ -258,7 +255,7 @@ test(
 
     await pipeline.run();
 
-    const rows = plain(await database.admin.query(measures));
+    const rows = plain(await database.admin.query(measures, {}));
     assert.deepEqual(
       {
         rows: rows.map(({ vector, ...row }) => ({
@@ -271,16 +268,19 @@ test(
         distance: plain(
           await database.admin.query(
             "SELECT VECTOR_DISTANCE('euclidean', [vector], CAST(N'[0.5,-1,2]' AS VECTOR(3))) AS [distance] FROM marts.measures WHERE [id] = N'r1'",
+            {},
           ),
         ),
         declared: plain(
           await database.admin.query(
             "SELECT c.[name], TYPE_NAME(c.[user_type_id]) AS [type], c.[vector_dimensions] AS [dimensions] FROM sys.columns AS c WHERE c.[object_id] = OBJECT_ID(N'_warehouse.raw_measures') AND c.[name] IN (N'id', N'size', N'label', N'vector') ORDER BY c.[name]",
+            {},
           ),
         ),
         status: plain(
           await database.admin.query(
             'SELECT [dataset], [kind], [state], CAST([inputs] AS int) AS [inputs], CAST([computed] AS int) AS [computed], CAST([failed] AS int) AS [failed], CAST([pending] AS int) AS [pending] FROM marts.derived_status',
+            {},
           ),
         ),
       },
@@ -343,6 +343,7 @@ test(
       plain(
         await database.admin.query(
           'SELECT [id], [status], [error], IIF([vector] IS NULL, 0, 1) AS [stored], [committed_in] FROM _warehouse.raw_measures ORDER BY [id]',
+          {},
         ),
       );
 
@@ -385,6 +386,7 @@ test(
       plain(
         await database.admin.query(
           'SELECT [id], [committed_in] FROM _warehouse.raw_measures ORDER BY [id]',
+          {},
         ),
       );
     measure.answers.set('r1', { label: 'first' });
@@ -410,11 +412,13 @@ test(
         then: plain(
           await then.sql.query(
             'SELECT [id], [label] FROM marts.measures ORDER BY [id]',
+            {},
           ),
         ),
         now: plain(
           await database.admin.query(
             'SELECT [id], [rule], [label] FROM marts.measures ORDER BY [id]',
+            {},
           ),
         ),
       },
@@ -447,7 +451,7 @@ test(
 
     assert.deepEqual(
       {
-        rows: plain(await database.admin.query(measures)).map(
+        rows: plain(await database.admin.query(measures, {})).map(
           ({ id, status, vector }) => ({
             id,
             status,
@@ -460,6 +464,7 @@ test(
         dimensions: plain(
           await database.admin.query(
             "SELECT c.[vector_dimensions] AS [dimensions] FROM sys.columns AS c WHERE c.[object_id] = OBJECT_ID(N'_warehouse.raw_measures') AND c.[name] = N'vector'",
+            {},
           ),
         ),
       },
@@ -473,7 +478,7 @@ test(
 
 // The nonclustered and vector indexes of a table, each with its key columns
 // in order, sorted by those columns and then by name.
-const indexesOf = async (admin: SqlServerConnection, table: string) =>
+const indexesOf = async (admin: SqlServerQueryable, table: string) =>
   plain(
     await admin.query(
       `SELECT i.[name], i.[type_desc] AS [type], STRING_AGG(c.[name], N',') WITHIN GROUP (ORDER BY ic.[key_ordinal]) AS [columns]
@@ -490,10 +495,11 @@ const indexesOf = async (admin: SqlServerConnection, table: string) =>
     return order(a) === order(b) ? 0 : order(a) < order(b) ? -1 : 1;
   });
 
-const rowsOf = async (admin: SqlServerConnection) =>
+const rowsOf = async (admin: SqlServerQueryable) =>
   plain(
     await admin.query(
       'SELECT [id], [_elt_row], [committed_in] FROM _warehouse.raw_measures ORDER BY [id]',
+      {},
     ),
   );
 
@@ -512,6 +518,7 @@ test(
     ]).pipeline.run();
     await database.admin.query(
       'CREATE INDEX [by_hand] ON _warehouse.raw_measures ([committed_in])',
+      {},
     );
     const first = await indexesOf(database.admin, '_warehouse.raw_measures');
     const rows = await rowsOf(database.admin);
@@ -578,6 +585,7 @@ test(
     ]).pipeline.run();
     await database.admin.query(
       'CREATE INDEX [ix_by_hand] ON _warehouse.raw_measures ([size])',
+      {},
     );
     const rows = await rowsOf(database.admin);
     const declared = (
@@ -644,6 +652,7 @@ test(
         dimensions: plain(
           await database.admin.query(
             "SELECT c.[vector_dimensions] AS [dimensions] FROM sys.columns AS c WHERE c.[object_id] = OBJECT_ID(N'_warehouse.raw_measures') AND c.[name] = N'vector'",
+            {},
           ),
         ),
       },
@@ -659,14 +668,16 @@ test(
 // on, only on a table whose clustered key is a single int (error 42217), and
 // only over at least 100 vectors (error 42266); Azure SQL takes the nvarchar
 // key that a member has.
-async function passageVectors(admin: SqlServerConnection) {
+async function passageVectors(admin: SqlServerQueryable) {
   await admin.query(
     'ALTER DATABASE SCOPED CONFIGURATION SET PREVIEW_FEATURES = ON',
+    {},
   );
   await admin.query(
     `CREATE TABLE marts.passage_vectors ([id] int NOT NULL PRIMARY KEY CLUSTERED, [model] nvarchar(400) NOT NULL, [vector] vector(3) NOT NULL);
      INSERT INTO marts.passage_vectors ([id], [model], [vector])
        SELECT [value], N'model', CAST(JSON_ARRAY([value], 1, -1) AS vector(3)) FROM GENERATE_SERIES(1, 100);`,
+    {},
   );
   return (indexes: readonly SqlServerTableIndex[]) =>
     new TableIndexes({
@@ -689,11 +700,13 @@ test(
     const declared = await passageVectors(database.admin);
     await database.admin.query(
       'CREATE INDEX [by_hand] ON marts.passage_vectors ([model])',
+      {},
     );
     const vectorIndexes = async () =>
       plain(
         await database.admin.query(
           "SELECT i.[name], v.[vector_index_type] AS [type], v.[distance_metric] AS [metric] FROM sys.vector_indexes AS v JOIN sys.indexes AS i ON i.[object_id] = v.[object_id] AND i.[index_id] = v.[index_id] WHERE v.[object_id] = OBJECT_ID(N'marts.passage_vectors')",
+          {},
         ),
       );
     const vector = (metric: 'cosine' | 'euclidean'): SqlServerTableIndex => ({
@@ -850,6 +863,7 @@ test(
       plain(
         await database.admin.query(
           'SELECT [dataset], [state] FROM marts.derived_status ORDER BY [dataset]',
+          {},
         ),
       );
     source.failing = true;
@@ -866,7 +880,7 @@ test(
         waiting,
         current: await status(),
         rows: plain(
-          await database.admin.query('SELECT n FROM marts.measure_count'),
+          await database.admin.query('SELECT n FROM marts.measure_count', {}),
         ),
       },
       {
@@ -1033,7 +1047,7 @@ test(
     assert.deepEqual(
       {
         calls: measure.calls,
-        rows: plain(await database.admin.query(measures)).map(
+        rows: plain(await database.admin.query(measures, {})).map(
           ({ vector, ...row }) => ({
             ...row,
             vector:
@@ -1140,6 +1154,7 @@ test(
     const rows = plain(
       await database.admin.query(
         'SELECT [id], [input_hash], [rule], [status], [error], [size], [label], CAST([vector] AS nvarchar(max)) AS [vector], LOWER(CONVERT(char(64), [_elt_row_hash], 2)) AS [version], CAST([committed_in] AS int) AS [committed_in] FROM _warehouse.raw_measures ORDER BY [id]',
+        {},
       ),
     );
     assert.deepEqual(

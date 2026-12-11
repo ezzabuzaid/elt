@@ -39,7 +39,6 @@ import {
   SqlServerDestination,
   SqlServerSyncHistory,
   connectDestination,
-  sqlServerSession,
   warehouse,
 } from '@eltjs/elt-sqlserver';
 
@@ -52,8 +51,8 @@ const login = {
 const destination = new SqlServerDestination({ login });
 // The host applies the warehouse before the first pass.
 {
-  await using connection = await connectDestination(destination, globalThis);
-  await warehouse.apply(sqlServerSession(connection), { rows: 'keep' });
+  await using dataSource = connectDestination(destination);
+  await warehouse.apply(dataSource, { rows: 'keep' });
 }
 
 await new Pipeline({
@@ -167,14 +166,14 @@ class TableIndexes {
     columns: readonly { name: string; type: string }[]; // the SQL Server types
     indexes: readonly SqlServerTableIndex[];
   });
-  reconcile(connection: SqlServerConnection): Promise<void>;
+  reconcile(connection: SqlServerQueryable): Promise<void>;
 }
 
 // Removes the view marts.<name> and every view over it, deepest first, in a
 // transaction of its own under the lock of marts. connection is outside any
 // transaction.
 function withdrawView(
-  connection: SqlServerConnection,
+  connection: SqlServerQueryable,
   name: string,
 ): Promise<void>;
 
@@ -185,20 +184,17 @@ class SqlServerSyncHistory {
 // Grants the database user or role SELECT on the numbering, and nothing else
 // of _warehouse. The host calls it after each apply of warehouse.
 function grantReading(
-  session: Pick<SqlServerSession, 'query'>,
+  session: Pick<SqlServerQueryable, 'query'>,
   role: string,
 ): Promise<void>;
 
 // The fixed objects of a warehouse, which the host applies before the first
-// pass: warehouse.apply(sqlServerSession(connection), { rows: 'keep' }).
+// pass: warehouse.apply(dataSource, { rows: 'keep' }).
 const warehouse: SqlServerDeclaration; // of @zukhruf/schema-drift/sqlserver
-// The session of @zukhruf/schema-drift and @zukhruf/checkpoint on a
-// connection that the host holds.
-function sqlServerSession(connection: SqlServerConnection): SqlServerSession;
 const warehouseSchema: '_warehouse';
 
 type SqlServerReading = AsyncDisposable & {
-  readonly sql: SqlServerConnection; // of @eltjs/sdk-microsoft-sql-server: its own session, in a SNAPSHOT transaction
+  readonly sql: SqlServerQueryable; // of @zukhruf/sql/sqlserver: one SNAPSHOT transaction on a connection of its own
   readonly position: string;
   readonly at: Temporal.Instant; // when the commit of the position was made
 };
@@ -336,7 +332,7 @@ new DocumentText({
 - `[scope]` and `[name]` compare by their bytes (`COLLATE Latin1_General_BIN2`), so `a.PDF` and `a.pdf` of the same bytes stay two files in a database whose collation ignores case ([ADR 0015](./docs/adr/0015-the-file-storage-compares-the-names-of-its-files-by-their-bytes.md)).
 - Each chunk goes as base64 in one JSON parameter, as a plain `blob()` does.
 - The ref is `<scope hash>/<name>`. The `MS_Description` of the ref column begins with the `reference` of the storage: "Name of a copy of the source file bytes in table _warehouse._elt_files of this database: the SHA-256 of its scope, a slash, and the SHA-256 of the bytes with a short source extension. Kept only while a row references it. Not the source file name, a URL or extracted text."
-- The storage holds one session of its own with the login of the destination, from its first call to its dispose, and sends its statements on it one at a time: the pool of one connection of a `SqlServerConnection` fails a statement that waits more than 30 seconds for the connection.
+- The storage holds one `SqlServerDataSource` of its own with the login of the destination, from its first call to its dispose, and sends its statements one at a time, so many saves at once hold one connection of it.
 - A file of one chunk is one `INSERT … SELECT … WHERE NOT EXISTS` under the name of its bytes, whose check holds the key range with `UPDLOCK, HOLDLOCK`, so a save of the same file on another session waits and then finds it. A longer file writes its chunks under a pending name, and one `UPDATE` renames them when the scope has no file of that name. Each statement commits on its own, before the rows that name the file commit. The reconcile keeps each file that a row of the target, of its history or of the hidden target of a reload names.
 - A ref that the table does not hold fails the row of a `DocumentText` with `Table _warehouse._elt_files has no stored file <ref>. Reload the copy that stored it to store the file again.` A login without a permission is a `config` failure, as for the destination.
 - Recipe: [store files in the database and read their text](./docs/recipes/store-files-in-the-database-and-read-their-text.md).
@@ -348,7 +344,7 @@ The descriptions of the source become `MS_Description` extended properties of ea
 ## Locks and commits
 
 - As in Postgres, a load takes no schema lock, and no transaction stays open between commits. Each commit is one short transaction.
-- A session that a pass holds, the load's or the history's, runs `SELECT 1` when it ran no statement for a minute, so the gateway of Azure SQL, which ends an idle session, keeps it for the whole pass. The load waits on the clock of the pipeline, the history on real time. When the server or the network ends the session of the history all the same, `finish` and `fail` record the outcome on a session of their own ([ADR 0016](./docs/adr/0016-a-session-that-runs-nothing-for-a-minute-runs-select-1.md)).
+- A load works through a `SqlServerDataSource` of `@zukhruf/sql`, which holds a connection only inside a transaction. It stages each stream in tables of `_warehouse` named after the load, so a connection that the server ends takes no staged row with it, and the next load of the database drops the stages of a load that is no longer open. No session runs `SELECT 1` when it is idle (ADR 0022).
 - Readers never wait for a load: with `READ_COMMITTED_SNAPSHOT` on, a reader reads the last committed version of each row. A `DELETE` or a `MERGE` that escalates to a table lock does not block them.
 - The destination makes no table that the targets of one database share: the host applies them with `warehouse` (see [The warehouse](#the-warehouse)). The publication and the withdrawal of a view take the lock of `marts` ([ADR 0009](./docs/adr/0009-each-lock-is-an-application-lock-of-sql-server.md)).
 - The open of a load takes a transaction lock of `sp_getapplock` on `_warehouse._elt_loads` before it inserts the row of the load, so the opens of a database take turns. The open closes each open load of its owner with an `UPDATE`, which reads each row of the table with an update lock, because the owner is `NVARCHAR(MAX)` and has no index. Without the lock, two connections of one pipeline that open their loads at the same time each hold the row that it inserted and wait for the row of the other, and SQL Server stops one of them with error 1205 ([ADR 0009](./docs/adr/0009-each-lock-is-an-application-lock-of-sql-server.md)).
@@ -398,7 +394,7 @@ How SQL Server is different:
 A reading as of a position:
 
 - Each reader view reads its table as of the position in `SESSION_CONTEXT(N'elt.position')`: the rows of the table with `committed_in <= P`, and the rows of the history with `committed_in <= P < replaced_in`. A session that sets nothing reads the table as it is now. A view built on a reader view reads as of the same position ([ADR 0010](./docs/adr/0010-a-reading-sets-its-position-in-the-session-context-and-reads-row-versions.md)).
-- `await destination.reading(position?)` gives `{ sql, position, at }` or `{ expired }`, as in Postgres. With no position, it reads the newest position. `sql` is a `SqlServerConnection` of its own session, in a `SNAPSHOT` transaction, so a commit after the reading begins shows in no read. Dispose the reading to end the session.
+- `await destination.reading(position?)` gives `{ sql, position, at }` or `{ expired }`, as in Postgres. With no position, it reads the newest position. `sql` is a `SqlServerQueryable` of its own session, in a `SNAPSHOT` transaction, so a commit after the reading begins shows in no read. Dispose the reading to end the session.
 - The position is a read-only key of the session context, so the reader cannot change it: a change fails with error 15664. Below the newest commit that the snapshot sees, the key holds the number of the position. At the newest commit, it holds the largest `bigint`, which reads each table as it is now, because a key with no value cannot be read-only ([ADR 0010](./docs/adr/0010-a-reading-sets-its-position-in-the-session-context-and-reads-row-versions.md)).
 - A reading fails with error 3961, which ends its transaction, when it reads an object whose metadata changed after the reading began, such as a view that a changed declaration made again. A start of a pipeline whose declarations did not change changes no object of the database, so it fails no reading ([ADR 0017](./docs/adr/0017-a-start-writes-no-description-that-sql-server-already-holds.md)).
 - A position of another epoch, past the newest commit, or before `min_valid` gives `{ expired }` with the reason, such as a clear that forgot the rows. A commit inside a pass, or a text that is not a position, is a `TypeError`.
@@ -408,7 +404,7 @@ A reading as of a position:
 The destination keeps the [checkpoints](../../elt/README.md#checkpoints) of its incremental copies in the warehouse's schema, in the tables `zukhruf_checkpoints` and `zukhruf_checkpoint_states` of `SqlServerCheckpointStore` of `@zukhruf/checkpoint/sqlserver`, on the connection of each load. See [ADR 0018](./docs/adr/0018-the-checkpoints-are-kept-on-the-connection-of-the-load.md).
 
 - The store's transaction runs on the load's connection, as a commit of the load does, so a stage's merge runs in the write of the checkpoint commit, and its rows and its checkpoint commit together, exactly once.
-- The store keys each row by the SHA-256 of its names, as `binary(32)`, so a key of any length fits. `SqlServerConnection.query` of sdk-microsoft-sql-server takes text, numbers, bytes and `null` for it.
+- The store keys each row by the SHA-256 of its names, as `binary(32)`, so a key of any length fits. `SqlServerQueryable.query` of sdk-microsoft-sql-server takes text, numbers, bytes and `null` for it.
 - No lease keeps a copy. A second run of a copy claims its checkpoint, and the older run's next commit throws `CheckpointFencedError` and writes nothing.
 - `pipeline.reset` and `pipeline.clear` open the store on a connection of their own.
 - `_warehouse._elt_checkpoints`, `_warehouse._elt_checkpoint_entries` and the lease rows of an earlier version are not read.
@@ -419,14 +415,12 @@ The destination keeps the [checkpoints](../../elt/README.md#checkpoints) of its 
 The host applies the objects of a warehouse whose shape no stream decides before the first pass, and again after each upgrade of elt-sqlserver. `warehouse` is their declaration of `@zukhruf/schema-drift/sqlserver`, with the ledger in `_warehouse`, as `warehouse` of [elt-postgresql](../postgresql/README.md) is ([ADR 0020](./docs/adr/0020-the-host-applies-the-warehouse-declaration-that-the-destination-exports.md)):
 
 ```ts
-import { sqlServerSession, warehouse } from '@eltjs/elt-sqlserver';
+import { warehouse } from '@eltjs/elt-sqlserver';
 import { SqlServerDatabase } from '@eltjs/sdk-microsoft-sql-server';
 
 {
-  await using connection = await new SqlServerDatabase(login).connect(
-    globalThis,
-  );
-  await warehouse.apply(sqlServerSession(connection), { rows: 'keep' });
+  await using dataSource = new SqlServerDatabase(login).dataSource();
+  await warehouse.apply(dataSource, { rows: 'keep' });
 }
 ```
 
@@ -436,7 +430,7 @@ import { SqlServerDatabase } from '@eltjs/sdk-microsoft-sql-server';
 - A declaration holds no rows. The first load writes the row of `_elt_epoch`, and a load into a copy of the database, such as one restored from a backup, starts a new epoch.
 - The views of the sync history and the catalog in `marts` are not in the declaration: a SQL Server declaration cannot describe them yet (zukhruf #6949). `install()` publishes them.
 - The tables, views and indexes of each stream, view and computed dataset are not in it either: a load and a refresh make them.
-- A database user or role that reads as of a position with its own session needs the numbering and nothing else of `_warehouse`. The host grants it with `grantReading(sqlServerSession(connection), 'reader')` after each apply, since an apply that makes a table again drops its grants. Who may read `marts` is a grant of the database, such as `GRANT SELECT ON SCHEMA::marts`. A user that does not exist fails the grant.
+- A database user or role that reads as of a position with its own session needs the numbering and nothing else of `_warehouse`. The host grants it with `grantReading(dataSource, 'reader')` after each apply, since an apply that makes a table again drops its grants. Who may read `marts` is a grant of the database, such as `GRANT SELECT ON SCHEMA::marts`. A user that does not exist fails the grant.
 - `warehouseSchema` is the name of the schema, `'_warehouse'`.
 
 ## Reader views
@@ -479,7 +473,7 @@ A `TableRule` gives many parts for one input, as in [elt-postgresql](../postgres
 
 A package can declare its own kind of derived dataset for a SQL Server database, for example the passages of [`@eltjs/vectorizer`](../../vectorizer/README.md). elt-sqlserver gives it the parts that its own kinds use, as [elt-sqlite](../sqlite/README.md#write-a-kind-of-derived-dataset-in-another-package) does:
 
-- `connectDestination(destination, clock)` opens one session of the database of the destination, outside any transaction and with `XACT_ABORT ON`, as each writer of the destination does. The caller disposes it (`await using`). The login stays private.
+- `connectDestination(destination)` gives a `SqlServerDataSource` of the database of the destination, with `XACT_ABORT ON`, as each writer of the destination uses. The caller disposes it (`await using`). The login stays private.
 - `sameDatabase(destination, into)` tells whether a destination of a connection loads into the database of `into`: the same server, port and database. `View` and `ComputedDataset` use it to find the copies that make their relations.
 - `new SqlServerDerivedStatus(session, dataset, kind, clock)` writes the row of the dataset in `_warehouse.derived_status`. `dataset` is the relation with its schema, for example `marts.docs_passages`. `kind` is `'view'` or `'computed'`. Call `refreshing(counts)`, `current(counts)`, `waiting()` or `failed(error)` outside a transaction of the session, as `View` and `ComputedDataset` do.
 - `rawTable(name)` gives the name of the raw table of the relation `name` under the [naming rule](../../elt/README.md#names), for example `raw_docs_chunks_parts` for the parts of the computed dataset `docs_chunks`.
@@ -608,9 +602,10 @@ Each decision above that depends on the behavior of the server has a probe, whos
 - [ADR 0013](./docs/adr/0013-a-computed-dataset-declares-its-indexes-and-the-destination-reconciles-them.md): a computed dataset declares its indexes and the destination reconciles them (superseded in part by ADR 0019).
 - [ADR 0014](./docs/adr/0014-each-vector-index-has-a-search-function-in-marts.md): each vector index has a search function in `marts` (superseded by ADR 0019).
 - [ADR 0015](./docs/adr/0015-the-file-storage-compares-the-names-of-its-files-by-their-bytes.md): the file storage compares the names of its files by their bytes.
-- [ADR 0016](./docs/adr/0016-a-session-that-runs-nothing-for-a-minute-runs-select-1.md): a session that runs nothing for a minute runs `SELECT 1`.
+- [ADR 0016](./docs/adr/0016-a-session-that-runs-nothing-for-a-minute-runs-select-1.md): a session that runs nothing for a minute runs `SELECT 1`. Superseded by ADR 0022.
 - [ADR 0017](./docs/adr/0017-a-start-writes-no-description-that-sql-server-already-holds.md): a start writes no description that SQL Server already holds.
 - [ADR 0018](./docs/adr/0018-the-checkpoints-are-kept-on-the-connection-of-the-load.md): the checkpoints are kept on the connection of the load (superseded in part by ADR 0020).
 - [ADR 0019](./docs/adr/0019-a-vector-index-is-kept-on-a-base-table-in-marts-by-its-owner.md): a vector index is kept on a base table in `marts` by its owner.
 - [ADR 0020](./docs/adr/0020-the-host-applies-the-warehouse-declaration-that-the-destination-exports.md): the host applies the warehouse declaration that the destination exports.
 - [ADR 0021](./docs/adr/0021-a-computed-refresh-keeps-its-position-and-skips-while-no-input-changed.md): a computed refresh keeps its position, and skips while no input changed.
+- [ADR 0022](./docs/adr/0022-the-destination-works-through-sql-server-data-source-of-zukhruf-sql.md): the destination works through `SqlServerDataSource` of `@zukhruf/sql`.

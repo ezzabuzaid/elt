@@ -2,6 +2,10 @@ import { hash } from 'node:crypto';
 
 import { Lock } from '@zukhruf/async';
 import { SqlServerCheckpointStore } from '@zukhruf/checkpoint/sqlserver';
+import {
+  type SqlServerQueryable,
+  SqlServerTableDoesNotExistError,
+} from '@zukhruf/sql/sqlserver';
 
 import {
   type Connection,
@@ -22,10 +26,9 @@ import {
   reservedColumns,
   reusedRow,
 } from '@eltjs/elt';
-import type { SqlServerConnection } from '@eltjs/sdk-microsoft-sql-server';
 
 import { SqlServerChangeLog } from './sql-server-change-log.ts';
-import { checkpointSession } from './sql-server-checkpoint-session.ts';
+import { transaction } from './sql-server-connection.ts';
 import { refreshDependents } from './sql-server-dependents.ts';
 import { SqlServerDerivedStatus } from './sql-server-derived-status.ts';
 import { TargetDescriptions } from './sql-server-descriptions.ts';
@@ -38,7 +41,7 @@ import { storedColumns } from './sql-server-fit.ts';
 import { TargetHistory, rowHash } from './sql-server-history.ts';
 import { identifiers, quote, rawTable } from './sql-server-identifiers.ts';
 import { type SqlServerIndex, TableIndexes } from './sql-server-indexes.ts';
-import { SqlServerLoad } from './sql-server-load.ts';
+import { type SqlServerLoad, openSqlServerLoad } from './sql-server-load.ts';
 import { expireBefore } from './sql-server-numbering.ts';
 import { SqlServerPartsTable } from './sql-server-parts-table.ts';
 import { TargetReaderView } from './sql-server-reader-view.ts';
@@ -78,7 +81,7 @@ type DeclaredTable = Pick<
 // Reads the rows that a refresh reuses of the stored rows of keys, in the
 // transaction that prepares the outputs.
 type Reused<Row> = (
-  connection: SqlServerConnection,
+  connection: SqlServerQueryable,
   stored: ReadonlyMap<string, StoredOutput>,
   keys: readonly string[],
 ) => Promise<ReadonlyMap<string, Row>>;
@@ -317,18 +320,17 @@ export class ComputedDataset<Input> extends DerivedDataset<SqlServerTable> {
   }): Promise<void> {
     // Open from the start, so it closes a refresh that a process ended; with
     // no commit it is no span, and leaves the positions as they are.
-    await using load = await SqlServerLoad.open(
+    await using load = await openSqlServerLoad(
       this.into[database],
       { dataset: this.name },
       { clock, retention: this.into.retention },
     );
     const status = new SqlServerDerivedStatus(
-      load.connection,
+      load.dataSource,
       this.qualifiedName,
       'computed',
       clock,
     );
-    const { connection } = load;
     const inputs = this.#inputRelations;
     const tables = inputs.filter(
       (input): input is TableInput => input.kind === 'table',
@@ -341,12 +343,10 @@ export class ComputedDataset<Input> extends DerivedDataset<SqlServerTable> {
             dataset: this.name,
             declaration: this.#declaration,
             store: await SqlServerCheckpointStore.open({
-              session: checkpointSession(connection, (work) =>
-                load.transaction(work),
-              ),
+              queryable: load.dataSource,
               schema: warehouse,
             }),
-            connection,
+            connection: load.dataSource,
             tables,
             outputs: this.#outputRelations,
             output: this.#output.table,
@@ -373,7 +373,7 @@ export class ComputedDataset<Input> extends DerivedDataset<SqlServerTable> {
     },
   ): Promise<void> {
     const refresh = {
-      inputs: () => this.#inputs(load.connection, inputs),
+      inputs: () => this.#inputs(load.dataSource, inputs),
       status,
       trigger,
       signal,
@@ -427,8 +427,8 @@ export class ComputedDataset<Input> extends DerivedDataset<SqlServerTable> {
   // reuse gives, then removes the rows whose key has no input, with their
   // parts, and gives the output table to write. Each transaction takes the
   // number of its commit at its first change, so one that changes no row
-  // takes none. The load has one session, so the transactions of the calls
-  // take turns. reused reads the rows that a refresh reuses of the stored
+  // takes none. The transactions of the calls take turns, so two commits of
+  // one refresh never merge into the output table at once. reused reads the rows that a refresh reuses of the stored
   // rows of some keys.
   async #prepare<Row extends OutputRow | TableOutputRow>(
     load: SqlServerLoad,
@@ -438,19 +438,19 @@ export class ComputedDataset<Input> extends DerivedDataset<SqlServerTable> {
     signal: AbortSignal | undefined,
     reused: Reused<Row>,
   ): Promise<PreparedOutputs<Row>> {
-    const { connection } = load;
     const { table, history } = this.#output;
     const parts = 'parts' in this.#compute ? this.#compute.parts : undefined;
-    const commits = () => {
+    const commits = (connection: SqlServerQueryable) => {
       let number: Promise<number> | undefined;
-      return () => (number ??= load.number());
+      return () => (number ??= load.number(connection));
     };
-    const kept = await load.transaction(async () => {
-      const commit = commits();
+    const kept = await transaction(load.dataSource, async (connection) => {
+      const commit = commits(connection);
       await this.#declare(connection, commit);
       const rows = new Map<string, StoredOutput>();
       for (const row of await connection.query(
         `SELECT ${quote(this.#compute.rule.key.name)} AS [key], [input_hash], [rule], [status] FROM ${table}`,
+        {},
       ))
         rows.set(String(row.key), {
           inputHash: String(row.input_hash),
@@ -475,27 +475,42 @@ export class ComputedDataset<Input> extends DerivedDataset<SqlServerTable> {
         await declared.history.expire(connection);
       return taken;
     });
-    for (const { indexes } of this.#tables) await indexes.reconcile(connection);
-    const session = new Lock();
-    const settle = (work: (commit: () => Promise<number>) => Promise<void>) =>
-      session.run(() => load.transaction(() => work(commits())), { signal });
+    for (const { indexes } of this.#tables)
+      await indexes.reconcile(load.dataSource);
+    const turns = new Lock();
+    const settle = (
+      work: (
+        connection: SqlServerQueryable,
+        commit: () => Promise<number>,
+      ) => Promise<void>,
+    ) =>
+      turns.run(
+        () =>
+          transaction(load.dataSource, (connection) =>
+            work(connection, commits(connection)),
+          ),
+        { signal },
+      );
     return {
       reused: kept,
       // The rows go in the one MERGE that #write sends for many rows.
       storeAll: async (outputs) => {
         if (outputs.length === 0) return;
-        await settle((commit) => this.#write(connection, commit, outputs));
+        await settle((connection, commit) =>
+          this.#write(connection, commit, outputs),
+        );
       },
       settle: (outputs, settled) =>
-        settle(async (commit) => {
+        settle(async (connection, commit) => {
           await this.#write(connection, commit, outputs);
-          await status.settled(settled);
+          await status.settled(connection, settled);
         }),
       counts: async () =>
         new Map(
           (
-            await connection.query(
+            await load.dataSource.query(
               `SELECT [status], COUNT(*) AS [n] FROM ${table} GROUP BY [status]`,
+              {},
             )
           ).map(({ status, n }) => [String(status), Number(n)]),
         ),
@@ -505,7 +520,7 @@ export class ComputedDataset<Input> extends DerivedDataset<SqlServerTable> {
   // The stored row of each of keys of a Rule, with its values, as a refresh
   // reuses it.
   async #reusedValues(
-    connection: SqlServerConnection,
+    connection: SqlServerQueryable,
     stored: ReadonlyMap<string, StoredOutput>,
     keys: readonly string[],
   ): Promise<ReadonlyMap<string, OutputRow>> {
@@ -541,7 +556,7 @@ export class ComputedDataset<Input> extends DerivedDataset<SqlServerTable> {
   // (ADR 0005), and the parts of each row in the same commit. A row with the
   // values of its stored row keeps its commit.
   async #write(
-    connection: SqlServerConnection,
+    connection: SqlServerQueryable,
     commit: () => Promise<number>,
     outputs: readonly (OutputRow | TableOutputRow)[],
   ): Promise<void> {
@@ -552,7 +567,7 @@ export class ComputedDataset<Input> extends DerivedDataset<SqlServerTable> {
 
   // The MERGE of the output rows whose row hash changed.
   async #merge(
-    connection: SqlServerConnection,
+    connection: SqlServerQueryable,
     commit: () => Promise<number>,
     outputs: readonly (OutputRow | TableOutputRow)[],
   ): Promise<void> {
@@ -657,13 +672,13 @@ export class ComputedDataset<Input> extends DerivedDataset<SqlServerTable> {
   // such as a vector of other dimensions, expires each position before the
   // commit, which only the rows of the old history read.
   async #declare(
-    connection: SqlServerConnection,
+    connection: SqlServerQueryable,
     commit: () => Promise<number>,
   ): Promise<void> {
     const tables = this.#tables;
     const stored: (readonly Declared[])[] = [];
     for (const { table } of tables)
-      stored.push(await storedColumns(connection, { table }));
+      stored.push(await storedColumns(connection, table));
     const missing = stored.every((columns) => columns.length === 0);
     const fits = tables.every(
       ({ declared }, index) =>
@@ -671,7 +686,7 @@ export class ComputedDataset<Input> extends DerivedDataset<SqlServerTable> {
     );
     if (missing || fits) {
       for (const { table, statement, history, view } of tables) {
-        if (missing) await connection.query(statement);
+        if (missing) await connection.query(statement, {});
         await history.create(connection, table);
         await view.describe(connection);
       }
@@ -700,10 +715,10 @@ export class ComputedDataset<Input> extends DerivedDataset<SqlServerTable> {
             `SELECT * FROM ${table}`,
             {},
           );
-          await connection.query(`DROP TABLE ${table}`);
+          await connection.query(`DROP TABLE ${table}`, {});
         }
         for (const { table, statement, history, view } of tables) {
-          await connection.query(statement);
+          await connection.query(statement, {});
           if ((await history.follow(connection, table)) === 'retyped')
             await expireBefore(connection, committedIn, 'type');
           await history.create(connection, table);
@@ -722,9 +737,11 @@ export class ComputedDataset<Input> extends DerivedDataset<SqlServerTable> {
   // null while the reader view of a copy is gone, such as one a person
   // dropped by hand: its copy makes it again, and the dataset waits with
   // what it made, as a view waits. Read as no rows, it would delete every
-  // output, and the next refresh would pay the rule for each again.
+  // output, and the next refresh would pay the rule for each again. The
+  // catalog gives the columns of each relation; the read itself tells that a
+  // relation is gone.
   async #inputs(
-    connection: SqlServerConnection,
+    connection: SqlServerQueryable,
     from: readonly InputRelation[],
   ): Promise<Map<string, Input> | null> {
     const inputs = new Map<string, Input>();
@@ -735,23 +752,17 @@ export class ComputedDataset<Input> extends DerivedDataset<SqlServerTable> {
     );
     for (const relation of from) {
       const reader = found.get(relation.reader);
-      if (reader === undefined || reader.identity === null) {
+      const rows =
+        reader === undefined || reader.identity === null
+          ? null
+          : await selectRows(connection, relation.reader, {
+              columns: reader.columns,
+              reads: rule.reads,
+            });
+      if (rows === null) {
         if (relation.kind === 'view') continue;
         return null;
       }
-      const selected = rule.reads
-        .filter((column) => reader.columns.includes(column))
-        .map(quote);
-      // T-SQL selects at least one column; a relation with none of the
-      // rule's gives each of its rows as one with no column.
-      const rows =
-        selected.length === 0
-          ? (
-              await connection.query(`SELECT 1 AS [_] FROM ${relation.reader}`)
-            ).map(() => ({}))
-          : await connection.query(
-              `SELECT ${selected.join(', ')} FROM ${relation.reader}`,
-            );
       for (const row of rows) {
         const read = rule.read(row);
         if (read !== null && !inputs.has(read.key))
@@ -798,7 +809,7 @@ const shape = ({ name, type, required }: Declared) =>
 // refresh reuses it.
 async function reusedParts(
   parts: SqlServerPartsTable,
-  connection: SqlServerConnection,
+  connection: SqlServerQueryable,
   stored: ReadonlyMap<string, StoredOutput>,
   keys: readonly string[],
 ): Promise<ReadonlyMap<string, TableOutputRow>> {
@@ -814,4 +825,35 @@ async function reusedParts(
     if (taken !== null) reused.set(key, taken);
   }
   return reused;
+}
+
+// The rows of reader, of its columns that the rule reads. T-SQL selects at
+// least one column, so a reader with none of the rule's gives each of its rows
+// as one with no column. null when reader is gone: a person dropped it after
+// the catalog gave its columns, and the read fails with Invalid object name
+// (208).
+async function selectRows(
+  connection: SqlServerQueryable,
+  reader: string,
+  {
+    columns,
+    reads,
+  }: { readonly columns: readonly string[]; readonly reads: readonly string[] },
+): Promise<readonly Readonly<Record<string, unknown>>[] | null> {
+  const selected = reads
+    .filter((column) => columns.includes(column))
+    .map(quote);
+  try {
+    return selected.length === 0
+      ? (await connection.query(`SELECT 1 AS [_] FROM ${reader}`, {})).map(
+          () => ({}),
+        )
+      : await connection.query(
+          `SELECT ${selected.join(', ')} FROM ${reader}`,
+          {},
+        );
+  } catch (error) {
+    if (error instanceof SqlServerTableDoesNotExistError) return null;
+    throw error;
+  }
 }

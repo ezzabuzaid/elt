@@ -11,6 +11,7 @@ import { inspect } from 'node:util';
 import { SemaphoreSlim } from '@zukhruf/async';
 import { CheckpointFencedError } from '@zukhruf/checkpoint';
 import { SchemaDriftError } from '@zukhruf/schema-drift';
+import type { SqlServerQueryable } from '@zukhruf/sql/sqlserver';
 import { waitFor } from '@zukhruf/testing/async';
 import { SqlServer } from '@zukhruf/testing/sqlserver';
 
@@ -28,24 +29,19 @@ import {
   Stream,
   TargetOwnedError,
 } from '@eltjs/elt';
-import {
-  type SqlServerConnection,
-  SqlServerDatabase,
-} from '@eltjs/sdk-microsoft-sql-server';
+import { SqlServerDatabase } from '@eltjs/sdk-microsoft-sql-server';
 
 import {
   SqlServerDestination,
   type SqlServerLogin,
   SqlServerSetupError,
   SqlServerSyncHistory,
-  sqlServerSession,
   warehouse as warehouseDeclaration,
 } from './index.ts';
 
 // SQL Server 2025, the oldest engine that the destination loads.
 const sqlServer = new SqlServer({
   environment: process.env,
-  image: 'mcr.microsoft.com/mssql/server:2025-latest',
 });
 
 const emulation = await SqlServer.emulation({ environment: process.env });
@@ -66,11 +62,15 @@ async function scratch({
     password: database.password,
     trustServerCertificate: true,
   };
-  const admin = await new SqlServerDatabase(login).connect(globalThis);
-  if (rowVersions)
-    await admin.query(
-      `ALTER DATABASE [${database.database}] SET ALLOW_SNAPSHOT_ISOLATION ON; ALTER DATABASE [${database.database}] SET READ_COMMITTED_SNAPSHOT ON WITH ROLLBACK IMMEDIATE`,
-    );
+  const admin = new SqlServerDatabase(login).dataSource();
+  // @zukhruf/testing makes each database keep row versions (its ADR 0052),
+  // so a test without them turns them off.
+  await admin.query(
+    rowVersions
+      ? `ALTER DATABASE [${database.database}] SET ALLOW_SNAPSHOT_ISOLATION ON; ALTER DATABASE [${database.database}] SET READ_COMMITTED_SNAPSHOT ON WITH ROLLBACK IMMEDIATE`
+      : `ALTER DATABASE [${database.database}] SET ALLOW_SNAPSHOT_ISOLATION OFF; ALTER DATABASE [${database.database}] SET READ_COMMITTED_SNAPSHOT OFF WITH ROLLBACK IMMEDIATE`,
+    {},
+  );
   // The warehouse, which a host applies before the first load.
   if (applied) await applyWarehouse(login);
   return {
@@ -89,8 +89,8 @@ async function scratch({
 // What a host runs before the first load and after each upgrade: it applies
 // the warehouse of the destination on a session of its own.
 async function applyWarehouse(login: SqlServerLogin): Promise<void> {
-  await using host = await new SqlServerDatabase(login).connect(globalThis);
-  await warehouseDeclaration.apply(sqlServerSession(host), { rows: 'keep' });
+  await using host = new SqlServerDatabase(login).dataSource();
+  await warehouseDeclaration.apply(host, { rows: 'keep' });
 }
 
 // The upstream of a test source, which the test fills before it reads.
@@ -184,6 +184,26 @@ const pipeline = (login: SqlServerLogin, source: Notes) => {
   };
 };
 
+// Runs text in a transaction of dataSource, and holds the transaction open
+// until its disposal, which commits it (a copy of `holding` in the tests of
+// sdk-microsoft-sql-server and source-microsoft-sql-server).
+async function holding(dataSource: SqlServerQueryable, text: string) {
+  const ran = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  const transaction = dataSource.transaction(async (open) => {
+    await open.query(text, {});
+    ran.resolve();
+    await release.promise;
+  });
+  await Promise.race([ran.promise, transaction]);
+  return {
+    [Symbol.asyncDispose]: async () => {
+      release.resolve();
+      await transaction;
+    },
+  };
+}
+
 test(
   'a pipeline appends each run of a stream to its reader view, resumes from its checkpoint, records each pass, and gives a position for each pass that committed',
   { skip: emulation },
@@ -205,7 +225,10 @@ test(
     const afterNothing = await warehouse.positions();
 
     assert.deepEqual(
-      await database.admin.query('SELECT n, text FROM marts.notes ORDER BY n'),
+      await database.admin.query(
+        'SELECT n, text FROM marts.notes ORDER BY n',
+        {},
+      ),
       [
         { n: '1', text: 'first' },
         { n: '2', text: 'second' },
@@ -215,6 +238,7 @@ test(
     assert.deepEqual(
       await database.admin.query(
         'SELECT COUNT(DISTINCT loaded_at) AS loads FROM marts.notes',
+        {},
       ),
       [{ loads: 2 }],
     );
@@ -222,6 +246,7 @@ test(
     assert.deepEqual(
       await database.admin.query(
         `SELECT a.status, c.target_table, c.written_count FROM marts.sync_attempts AS a JOIN marts.extraction_coverage AS c ON c.attempt_id = a.attempt_id ORDER BY a.attempt_id`,
+        {},
       ),
       [
         { status: 'succeeded', target_table: 'notes', written_count: '2' },
@@ -251,6 +276,7 @@ test(
 
     const [commit] = await database.admin.query(
       `SELECT CONVERT(nvarchar(20), CAST(c.number AS bigint)) AS number, e.epoch FROM _warehouse._elt_commits AS c CROSS JOIN _warehouse._elt_epoch AS e`,
+      {},
     );
     assert.deepEqual(await warehouse.positions(), [
       `${String(commit?.epoch)}:${String(commit?.number)}`,
@@ -259,6 +285,7 @@ test(
       (
         await database.admin.query(
           `SELECT name FROM sys.columns WHERE object_id = OBJECT_ID(N'marts.notes') ORDER BY column_id`,
+          {},
         )
       ).map(({ name }) => name),
       ['n', 'text', 'loaded_at'],
@@ -273,16 +300,22 @@ test(
     await using database = await scratch();
     await database.admin.query(
       'CREATE TABLE dbo.writes (id int IDENTITY PRIMARY KEY, version rowversion)',
+      {},
     );
     const source = new Notes();
     const { warehouse, pipeline: run } = pipeline(database.login, source);
     source.upstream = [{ n: 1, text: 'after an open write' }];
-    await database.admin.query('BEGIN TRANSACTION');
-    await database.admin.query('INSERT INTO dbo.writes DEFAULT VALUES');
-
-    await run.run();
-    const held = await warehouse.positions();
-    await database.admin.query('COMMIT');
+    const write = await holding(
+      database.admin,
+      'INSERT INTO dbo.writes DEFAULT VALUES',
+    );
+    let held;
+    try {
+      await run.run();
+      held = await warehouse.positions();
+    } finally {
+      await write[Symbol.asyncDispose]();
+    }
     const settled = await warehouse.positions();
 
     assert.deepEqual(held, []);
@@ -307,6 +340,7 @@ test(
     assert.deepEqual(
       await database.admin.query(
         'SELECT COUNT(*) AS notes, COUNT(DISTINCT n) AS places, MIN(n) AS first, MAX(n) AS last FROM marts.notes',
+        {},
       ),
       [{ notes: 2500, places: 2500, first: '1', last: '2500' }],
     );
@@ -342,7 +376,7 @@ function notesConnection(
 // Waits until count requests of the database wait for a lock, each in a
 // batch or for a lock whose name has text, or until run ends first.
 async function waitingIn(
-  admin: SqlServerConnection,
+  admin: SqlServerQueryable,
   text: string,
   run: Promise<unknown>,
   count = 1,
@@ -389,13 +423,15 @@ test(
     // open of the next pass waits on that row after it inserts its own, until
     // all of them run at once (platform setup that no operation of the
     // destination gives).
-    await using holder = await new SqlServerDatabase(login).connect(globalThis);
-    await holder.query(
-      'BEGIN TRANSACTION; UPDATE _warehouse._elt_loads SET closed_at = closed_at',
+    await using holderSource = new SqlServerDatabase(login).dataSource();
+    const holder = await holding(
+      holderSource,
+      'UPDATE _warehouse._elt_loads SET closed_at = closed_at',
     );
     const blocked = async (): Promise<void> => {
       const [requests] = await database.admin.query(
         'SELECT COUNT(*) AS waiting FROM sys.dm_exec_requests WHERE blocking_session_id <> 0 AND database_id = DB_ID()',
+        {},
       );
       if (Number(requests?.waiting) < names.length) {
         await setTimeout(100);
@@ -412,14 +448,14 @@ test(
     try {
       await Promise.race([blocked(), running]);
     } finally {
-      await holder.query('COMMIT');
+      await holder[Symbol.asyncDispose]();
     }
     await running;
 
     const loaded = [];
     for (const name of names)
       loaded.push(
-        ...(await database.admin.query(`SELECT text FROM marts.${name}`)),
+        ...(await database.admin.query(`SELECT text FROM marts.${name}`, {})),
       );
     assert.deepEqual(
       loaded,
@@ -471,22 +507,23 @@ test(
     // A session holds the row of the numbering, so each commit waits for it at
     // its retention, until both commits wait there (platform setup that no
     // operation of the destination gives).
-    await using holder = await new SqlServerDatabase(login).connect(globalThis);
-    await holder.query(
-      'BEGIN TRANSACTION; UPDATE _warehouse._elt_epoch SET min_valid = min_valid',
+    await using holderSource = new SqlServerDatabase(login).dataSource();
+    const holder = await holding(
+      holderSource,
+      'UPDATE _warehouse._elt_epoch SET min_valid = min_valid',
     );
     read.resolve();
     try {
       await waitingIn(admin, "N'retention'", running, copies.length);
     } finally {
-      await holder.query('COMMIT');
+      await holder[Symbol.asyncDispose]();
     }
     await running;
 
     assert.deepEqual(
       [
-        ...(await admin.query('SELECT text FROM marts.notes_0')),
-        ...(await admin.query('SELECT text FROM marts.notes_1')),
+        ...(await admin.query('SELECT text FROM marts.notes_0', {})),
+        ...(await admin.query('SELECT text FROM marts.notes_1', {})),
       ],
       [
         { text: 'the note of notes_0' },
@@ -540,13 +577,14 @@ test(
     // load of the first pass, until the open has inserted its load and the
     // retention has deleted the load of the first pass (platform setup that no
     // operation of the destination gives).
-    await using opens = await new SqlServerDatabase(login).connect(globalThis);
-    await opens.query(
-      "BEGIN TRANSACTION; DECLARE @result int; EXEC @result = sp_getapplock @Resource = N'elt:_warehouse._elt_loads', @LockMode = N'Exclusive', @LockOwner = N'Transaction';",
+    await using holders = new SqlServerDatabase(login).dataSource();
+    const opens = await holding(
+      holders,
+      "DECLARE @result int; EXEC @result = sp_getapplock @Resource = N'elt:_warehouse._elt_loads', @LockMode = N'Exclusive', @LockOwner = N'Transaction';",
     );
-    await using second = await new SqlServerDatabase(login).connect(globalThis);
-    await second.query(
-      'BEGIN TRANSACTION; UPDATE _warehouse._elt_loads SET closed_at = closed_at WHERE id = (SELECT MAX(id) FROM _warehouse._elt_loads WHERE closed_at IS NOT NULL)',
+    const second = await holding(
+      holders,
+      'UPDATE _warehouse._elt_loads SET closed_at = closed_at WHERE id = (SELECT MAX(id) FROM _warehouse._elt_loads WHERE closed_at IS NOT NULL)',
     );
 
     const opening = run(opener);
@@ -554,18 +592,18 @@ test(
       await waitingIn(admin, 'elt:_warehouse._elt_loads', opening);
       read.resolve();
       await waitingIn(admin, "N'retention'", retaining);
-      await opens.query('COMMIT');
+      await opens[Symbol.asyncDispose]();
       await waitingIn(admin, 'INTO @load', opening);
     } finally {
-      await opens.query('IF @@TRANCOUNT > 0 COMMIT');
-      await second.query('COMMIT');
+      await opens[Symbol.asyncDispose]();
+      await second[Symbol.asyncDispose]();
     }
     await Promise.all([retaining, opening]);
 
     assert.deepEqual(
       [
-        ...(await admin.query('SELECT text FROM marts.notes_0')),
-        ...(await admin.query('SELECT text FROM marts.notes_1')),
+        ...(await admin.query('SELECT text FROM marts.notes_0', {})),
+        ...(await admin.query('SELECT text FROM marts.notes_1', {})),
       ],
       [
         { text: 'the note of notes_0' },
@@ -613,6 +651,7 @@ test(
     assert.deepEqual(
       await admin.query(
         'SELECT [connector], COUNT(*) AS [streams], MIN([checked_at]) AS [checked_at] FROM _warehouse.stream_checks GROUP BY [connector] ORDER BY [connector]',
+        {},
       ),
       connections.map(({ name }) => ({
         connector: name,
@@ -686,6 +725,7 @@ test(
         (
           await admin.query(
             'SELECT CONVERT(nvarchar(20), CAST(number AS bigint)) AS number FROM _warehouse._elt_commits ORDER BY number',
+            {},
           )
         ).map(({ number }) => number),
         [second, third].map((position) => position.split(':')[1]),
@@ -693,12 +733,14 @@ test(
       assert.deepEqual(
         await admin.query(
           'SELECT CONVERT(nvarchar(20), min_valid) AS min_valid, expired_by FROM _warehouse._elt_epoch',
+          {},
         ),
         [{ min_valid: second.split(':')[1], expired_by: 'retention' }],
       );
       assert.deepEqual(
         await admin.query(
           'SELECT connector, CASE WHEN closed_at IS NULL THEN 1 ELSE 0 END AS [open] FROM _warehouse._elt_loads ORDER BY id',
+          {},
         ),
         [
           { connector: 'notes_0', open: 0 },
@@ -716,7 +758,10 @@ test(
       if ('expired' in reading) assert.fail(reading.expired);
       await using _reading = reading;
       assert.deepEqual(
-        await reading.sql.query('SELECT text FROM marts.notes_0 ORDER BY n'),
+        await reading.sql.query(
+          'SELECT text FROM marts.notes_0 ORDER BY n',
+          {},
+        ),
         [
           { text: 'the note of notes_0' },
           { text: 'the second note of notes_0' },
@@ -726,7 +771,7 @@ test(
       read.resolve();
       await opening;
     }
-    assert.deepEqual(await admin.query('SELECT text FROM marts.notes_1'), [
+    assert.deepEqual(await admin.query('SELECT text FROM marts.notes_1', {}), [
       { text: 'the note of notes_1' },
     ]);
   },
@@ -754,6 +799,7 @@ test(
     assert.deepEqual(
       await database.admin.query(
         `SELECT IIF(SCHEMA_ID(N'_warehouse') IS NULL, 0, 1) AS made`,
+        {},
       ),
       [{ made: 0 }],
     );
@@ -779,6 +825,7 @@ test(
     assert.deepEqual(
       await database.admin.query(
         'SELECT status, failure_type FROM marts.sync_attempts',
+        {},
       ),
       [{ status: 'failed', failure_type: 'config' }],
     );
@@ -823,6 +870,7 @@ test(
     assert.deepEqual(
       await database.admin.query(
         'SELECT status, failure_type FROM marts.sync_attempts',
+        {},
       ),
       [{ status: 'failed', failure_type: 'config' }],
     );
@@ -869,7 +917,10 @@ test(
       inspect(outcome?.failures),
     );
     assert.deepEqual(
-      await database.admin.query('SELECT n, text FROM marts.notes ORDER BY n'),
+      await database.admin.query(
+        'SELECT n, text FROM marts.notes ORDER BY n',
+        {},
+      ),
       [
         { n: '1', text: 'newer' },
         { n: '2', text: 'after' },
@@ -907,7 +958,10 @@ test(
       });
     const loaded = async () =>
       (
-        await database.admin.query('SELECT text FROM marts.notes ORDER BY n')
+        await database.admin.query(
+          'SELECT text FROM marts.notes ORDER BY n',
+          {},
+        )
       ).map(({ text }) => String(text));
     // A run of source waits before its first note, once its copy prepared
     // the table and before it commits, until released.
@@ -983,6 +1037,7 @@ test(
     // the database would.
     await database.admin.query(
       `ALTER TABLE _warehouse.raw_notes ADD CONSTRAINT refuse CHECK ([text] <> N'refused')`,
+      {},
     );
     source.upstream.push({ n: 2, text: 'refused' });
 
@@ -992,9 +1047,11 @@ test(
     );
     const refused = await database.admin.query(
       'SELECT n, text FROM marts.notes ORDER BY n',
+      {},
     );
     await database.admin.query(
       'ALTER TABLE _warehouse.raw_notes DROP CONSTRAINT refuse',
+      {},
     );
     await run.run();
 
@@ -1003,7 +1060,10 @@ test(
     assert.deepEqual(refused, [{ n: '1', text: 'first' }]);
     assert.deepEqual(source.states, [null, { after: 1 }, { after: 1 }]);
     assert.deepEqual(
-      await database.admin.query('SELECT n, text FROM marts.notes ORDER BY n'),
+      await database.admin.query(
+        'SELECT n, text FROM marts.notes ORDER BY n',
+        {},
+      ),
       [
         { n: '1', text: 'first' },
         { n: '2', text: 'refused' },
@@ -1024,7 +1084,7 @@ test(
     const [before] = await positionsOf(warehouse);
 
     await run.clear();
-    const cleared = await database.admin.query('SELECT n FROM marts.notes');
+    const cleared = await database.admin.query('SELECT n FROM marts.notes', {});
     const expired = await warehouse.positions(before);
     await run.run();
 
@@ -1033,9 +1093,10 @@ test(
       assert.fail('the position before the clear expired');
     assert.match(expired.expired, /a clear that forgot the rows of its table/);
     assert.deepEqual(source.states, [null, null]);
-    assert.deepEqual(await database.admin.query('SELECT n FROM marts.notes'), [
-      { n: '1' },
-    ]);
+    assert.deepEqual(
+      await database.admin.query('SELECT n FROM marts.notes', {}),
+      [{ n: '1' }],
+    );
   },
 );
 
@@ -1056,15 +1117,16 @@ test(
     source.upstream.push({ n: 2, text: 'after the backup' });
     await run.run();
     const [, lost] = await positionsOf(warehouse);
-    await using master = await new SqlServerDatabase({
+    await using master = new SqlServerDatabase({
       ...database.login,
       database: 'master',
-    }).connect(globalThis);
+    }).dataSource();
     await master.query(
       `ALTER DATABASE [${database.name}] SET SINGLE_USER WITH ROLLBACK IMMEDIATE;
      RESTORE DATABASE [${database.name}] FROM DISK = N'${backup}' WITH REPLACE;
      ALTER DATABASE [${database.name}] SET MULTI_USER;
      EXEC master.dbo.xp_delete_file 0, N'${backup}';`,
+      {},
     );
     const restored = new Notes();
     restored.upstream = [{ n: 3, text: 'after the restore' }];
@@ -1192,6 +1254,7 @@ test(
     assert.deepEqual(
       await database.admin.query(
         `SELECT name, data_type FROM marts.catalog WHERE kind = N'column' AND name LIKE N'things.%' ORDER BY name`,
+        {},
       ),
       [
         { name: 'things.at', data_type: 'datetimeoffset(7)' },
@@ -1218,6 +1281,7 @@ test(
          CONVERT(nvarchar(20), big) AS big, CONVERT(nvarchar(20), money) AS money,
          BASE64_ENCODE(bytes) AS bytes, count, ratio, flag, CAST(tags AS nvarchar(max)) AS tags, none
        FROM marts.things`,
+        {},
       ),
       [
         {
@@ -1354,6 +1418,7 @@ test(
     assert.deepEqual(
       await database.admin.query(
         'SELECT id, name FROM marts.people ORDER BY name',
+        {},
       ),
       [
         { id: 'a', name: 'lower' },
@@ -1390,10 +1455,11 @@ test(
       new Date(),
     );
     const holders = await database.admin.query(
-      `SELECT DISTINCT request_session_id AS id FROM sys.dm_tran_locks WHERE resource_type = N'APPLICATION' AND request_owner_type = N'SESSION' AND resource_database_id = DB_ID()`,
+      `SELECT DISTINCT request_session_id AS id FROM sys.dm_tran_locks WHERE resource_type = N'APPLICATION' AND request_owner_type = N'TRANSACTION' AND resource_database_id = DB_ID()`,
+      {},
     );
     for (const { id } of holders)
-      await database.admin.query(`KILL ${Number(id)}`);
+      await database.admin.query(`KILL ${Number(id)}`, {});
     await using running = await history.begin(
       connection('notes'),
       [],
@@ -1406,6 +1472,7 @@ test(
     assert.deepEqual(
       await database.admin.query(
         'SELECT connector, status, error FROM marts.sync_attempts ORDER BY attempt_id',
+        {},
       ),
       [
         { connector: 'notes', status: 'succeeded', error: null },
@@ -1445,6 +1512,7 @@ test(
     );
     const schemas = await database.admin.query(
       "SELECT [name] FROM sys.schemas WHERE [name] IN (N'_warehouse', N'marts')",
+      {},
     );
     await applyWarehouse(database.login);
     await run.run();
@@ -1464,7 +1532,7 @@ test(
       );
     assert.deepEqual(schemas, []);
     assert.deepEqual(
-      await database.admin.query('SELECT n, text FROM marts.notes'),
+      await database.admin.query('SELECT n, text FROM marts.notes', {}),
       [{ n: '1', text: 'first' }],
     );
   },
@@ -1477,11 +1545,12 @@ test(
     await using database = await scratch({ applied: false });
     // What an older elt left: the file storage made its table behind a guard
     // at its first call, and stored a chunk of a file in it.
-    await database.admin.query('CREATE SCHEMA [_warehouse]');
+    await database.admin.query('CREATE SCHEMA [_warehouse]', {});
     await database.admin.query(
       `IF OBJECT_ID(N'[_warehouse].[_elt_files]', N'U') IS NULL
          CREATE TABLE [_warehouse].[_elt_files] ([scope] char(64) COLLATE Latin1_General_BIN2 NOT NULL, [name] varchar(128) COLLATE Latin1_General_BIN2 NOT NULL, [n] bigint NOT NULL, [bytes] varbinary(max) NOT NULL, PRIMARY KEY ([scope], [name], [n]));
        INSERT INTO [_warehouse].[_elt_files] VALUES (REPLICATE('a', 64), 'notes.txt', 0, 0x6869);`,
+      {},
     );
     const destination = new SqlServerDestination({ login: database.login });
     const source = new Notes();
@@ -1504,11 +1573,12 @@ test(
     assert.deepEqual(
       await database.admin.query(
         'SELECT [name], [n], CONVERT(varchar(10), [bytes], 1) AS [bytes] FROM [_warehouse].[_elt_files]',
+        {},
       ),
       [{ name: 'notes.txt', n: '0', bytes: '0x6869' }],
     );
     assert.deepEqual(
-      await database.admin.query('SELECT n, text FROM marts.notes'),
+      await database.admin.query('SELECT n, text FROM marts.notes', {}),
       [{ n: '1', text: 'first' }],
     );
   },

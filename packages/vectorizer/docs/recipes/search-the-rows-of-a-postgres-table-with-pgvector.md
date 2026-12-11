@@ -10,7 +10,7 @@
 2. Apply the [warehouse declaration](../../../destinations/postgresql/README.md#apply-the-warehouse) with the loading role: `warehouse.apply(postgresSession(sql), { rows: 'keep' })`.
 3. Declare a `Vectorizer` with `into: destination` and `from` the table of a copy.
 4. Run the pipeline with the loading role's URL.
-5. Write a `PostgresSession` over a driver that connects with the reader's URL.
+5. Give `PostgresJsQueryable` of `@zukhruf/sql` a postgres.js client that connects with the reader's URL.
 6. Give `vectorizer.contract` to `PostgresPassageStore`, `PostgresPassageVectors` and `PostgresKeywordIndex`, give the vectors to `PgvectorEmbeddingRetriever` through `HnswSearch`, and search.
 
 ## The program
@@ -44,8 +44,8 @@ import {
   PostgresKeywordIndex,
   PostgresPassageStore,
   PostgresPassageVectors,
-  type PostgresSession,
 } from '@zukhruf/retrieval/postgres';
+import { PostgresJsQueryable } from '@zukhruf/sql/postgres';
 import postgres from 'postgres';
 
 import { Connection, Copy, IterableSource, Pipeline } from '@eltjs/elt';
@@ -192,17 +192,7 @@ function readerSession(settings: Record<string, string> = {}) {
     onnotice: () => {},
     connection: settings,
   });
-  const session: PostgresSession = {
-    query: async (text, parameters) => [
-      ...(await sql.unsafe(
-        text,
-        parameters.map((value) =>
-          typeof value === 'number' ? value : String(value),
-        ),
-      )),
-    ],
-  };
-  return { sql, session };
+  return { sql, queryable: new PostgresJsQueryable(sql) };
 }
 
 await using clients = new AsyncDisposableStack();
@@ -214,7 +204,7 @@ await first.pipeline.run();
 const reader = readerSession();
 clients.defer(() => reader.sql.end());
 const store = new PostgresPassageStore({
-  session: reader.session,
+  queryable: reader.queryable,
   schema: first.vectorizer.contract.schema,
   passages: first.vectorizer.contract.passages,
   metadata: (columns) => columns,
@@ -286,7 +276,7 @@ const meaning = new PgvectorEmbeddingRetriever({
   search: new HnswSearch(
     new PostgresPassageVectors({
       store: new PostgresPassageStore({
-        session: planned.session,
+        queryable: planned.queryable,
         schema: second.vectorizer.contract.schema,
         passages: second.vectorizer.contract.passages,
         metadata: (columns) => columns,
@@ -342,7 +332,7 @@ hnsw.iterative_scan = off: 2 passages
 
 - **Who may read `marts` stays a grant of the database.** Give it with default privileges before the first run, as step 1 does. Then the views that a refresh makes again keep the grant. The recipe [Read the warehouse as of a position as a reader role](../../../destinations/postgresql/docs/recipes/read-the-warehouse-as-of-a-position-as-a-reader-role.md) of elt-postgresql gives the same grants, and the grants of a reading as of a position.
 - **The keyword search finds only the passages that hold every word**, because the program gives `PgvectorKeywordRetriever` an `AllWords`. A `DropMostFrequent` drops the most frequent word while fewer than `dropTokensThreshold` passages match, 10 when absent. Postgres has no OR (README, "Search in Postgres").
-- **The retrievers send their SQL through the host's driver.** `PostgresSession` has one method, `query(text, parameters)`. This program writes it over postgres.js. The run-time parameters of the session, such as `enable_seqscan`, are the host's choice.
+- **The retrievers send their SQL through the host's driver.** `PostgresJsQueryable` of `@zukhruf/sql` sends it over postgres.js, and `NodePostgresQueryable` over pg. The run-time parameters of the session, such as `enable_seqscan`, are the host's choice.
 - **The program forbids the full read and the sort only to show the index.** On 1000 rows the planner reads the 64 vectors of the new model in full and sorts them, with no index. On a table whose statistics say that the model passes most rows, the planner uses HNSW.
 - **`indexing: { vectors }` declares the index of the vectors.** When it is absent, the index is HNSW with `vector_cosine_ops`. `'none'` compares every vector. See [Search in Postgres](../../README.md#search-in-postgres).
 - **A retriever finds only the vectors of its own model.** A retriever with the old model finds only the passages that the new model did not embed yet. When the refresh ends, each vector has the new model. See [A new model](../../README.md#a-new-model).

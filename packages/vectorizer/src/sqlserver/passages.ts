@@ -26,7 +26,7 @@ import {
 
 import { copiesInto } from '../copies.ts';
 
-type Session = Awaited<ReturnType<typeof connectDestination>>;
+type DataSource = ReturnType<typeof connectDestination>;
 
 // The collation of every passage id and source: UTF-16 code units, so a and A
 // are two passages under a case-insensitive database, as @zukhruf/retrieval
@@ -153,9 +153,9 @@ export class Passages extends DerivedDataset<SqlServerTable> {
     readonly clock: PipelineClock;
     readonly signal?: AbortSignal;
   }): Promise<void> {
-    await using session = await connectDestination(this.#into, clock);
+    await using dataSource = connectDestination(this.#into);
     const status = new SqlServerDerivedStatus(
-      session,
+      dataSource,
       this.qualifiedName,
       'computed',
       clock,
@@ -164,7 +164,10 @@ export class Passages extends DerivedDataset<SqlServerTable> {
       // The chunks have no parts table yet while they wait for their input,
       // so the passages wait with them, and make nothing.
       try {
-        await session.query(`SELECT TOP (0) 1 AS [part] FROM ${this.#parts}`);
+        await dataSource.query(
+          `SELECT TOP (0) 1 AS [part] FROM ${this.#parts}`,
+          {},
+        );
       } catch (error) {
         if (!this.#missingParts(error)) throw error;
         await status.waiting();
@@ -172,18 +175,21 @@ export class Passages extends DerivedDataset<SqlServerTable> {
       }
       // Two refreshes of one table take turns, so neither makes the table
       // while the other makes it. The lock is the session's, since the
-      // full-text statements run outside a transaction; it ends with the
-      // session.
-      await session.query(
+      // full-text statements run outside a transaction. The refresh runs one
+      // call at a time, and the pool of the data source lends the connection
+      // that it freed last (tarn's free.pop()), so each call runs on the
+      // session that holds the lock; the lock ends when the refresh disposes
+      // the data source, which closes that session.
+      await dataSource.query(
         `DECLARE @result int;
          EXEC @result = sp_getapplock @Resource = @resource, @LockMode = N'Exclusive', @LockOwner = N'Session', @LockTimeout = -1;
          IF @result < 0 THROW 50000, N'The lock was not granted', 1;`,
         { resource: `elt:${this.qualifiedName}` },
       );
-      await this.#declare(session, await this.#declaration(session));
-      const counts = await this.#write(session);
+      await this.#declare(dataSource, await this.#declaration(dataSource));
+      const counts = await this.#write(dataSource);
       await status.refreshing({ ...counts, empty: 0, failed: 0, pending: 0 });
-      await this.#populated(session, clock, signal);
+      await this.#populated(dataSource, clock, signal);
       await status.current({ ...counts, empty: 0, failed: 0, pending: 0 });
     } catch (error) {
       // A stop is not the dataset's failure.
@@ -196,11 +202,11 @@ export class Passages extends DerivedDataset<SqlServerTable> {
   // column takes the type and the collation that the source gives it, as
   // SQL Server describes them, so the passages hold the values of the source
   // rows as they are.
-  async #declaration(session: Session): Promise<readonly string[]> {
+  async #declaration(dataSource: DataSource): Promise<readonly string[]> {
     const metadata =
       this.#metadata.length === 0
         ? []
-        : await session.query(
+        : await dataSource.query(
             `SELECT [name], [system_type_name] AS [type], [collation_name] AS [collation] FROM sys.dm_exec_describe_first_result_set(@sql, NULL, 0) ORDER BY [column_ordinal]`,
             {
               sql: `SELECT ${this.#metadata.map((column) => `s.${quote(column)}`).join(', ')} FROM ${this.#source} AS s`,
@@ -232,28 +238,31 @@ export class Passages extends DerivedDataset<SqlServerTable> {
   // index (probed on SQL Server 2022): the member then drops the table that
   // it made just before, so it leaves no passages table.
   async #declare(
-    session: Session,
+    dataSource: DataSource,
     declaration: readonly string[],
   ): Promise<void> {
     const declared = hash('sha256', declaration.join(';\n'));
-    await session.query(
+    await dataSource.query(
       `IF NOT EXISTS (SELECT 1 FROM sys.fulltext_catalogs WHERE [name] = ${literal(this.name)}) CREATE FULLTEXT CATALOG ${this.#catalog}`,
+      {},
     );
-    const [stored] = await session.query(
+    const [stored] = await dataSource.query(
       `SELECT (SELECT CAST([value] AS nvarchar(100)) FROM sys.extended_properties WHERE [class] = 1 AND [major_id] = OBJECT_ID(@table) AND [minor_id] = 0 AND [name] = N'elt_declaration') AS [declared],
               (SELECT COUNT(*) FROM sys.fulltext_indexes WHERE [object_id] = OBJECT_ID(@table)) AS [indexed]`,
       { table: this.#table },
     );
     if (stored?.declared === declared && Number(stored.indexed) === 1) return;
-    await session.query(
+    await dataSource.query(
       `IF EXISTS (SELECT 1 FROM sys.fulltext_indexes WHERE [object_id] = OBJECT_ID(${literal(this.#table)})) DROP FULLTEXT INDEX ON ${this.#table}`,
+      {},
     );
-    await session.query(`DROP TABLE IF EXISTS ${this.#table}`);
+    await dataSource.query(`DROP TABLE IF EXISTS ${this.#table}`, {});
     try {
-      for (const statement of declaration) await session.query(statement);
+      for (const statement of declaration)
+        await dataSource.query(statement, {});
     } catch (error) {
       if (numberOf(error) !== noFullTextSearch) throw error;
-      await session.query(`DROP TABLE IF EXISTS ${this.#table}`);
+      await dataSource.query(`DROP TABLE IF EXISTS ${this.#table}`, {});
       throw new SqlServerSetupError(
         `Keyword index ${this.name} needs Full-Text Search, and the server has none: install it (on Linux, the package mssql-server-fts), or use Azure SQL Database, which has it`,
         { cause: error },
@@ -264,7 +273,7 @@ export class Passages extends DerivedDataset<SqlServerTable> {
     // the sql_variant value of a property refuses (error 206), so the hash
     // goes through a variable of a fixed length, as elt-sqlserver's
     // descriptions do.
-    await session.query(
+    await dataSource.query(
       `DECLARE @value nvarchar(100) = @declared; EXEC sp_addextendedproperty @name = N'elt_declaration', @value = @value, @level0type = N'SCHEMA', @level0name = @schema, @level1type = N'TABLE', @level1name = @table`,
       { declared, schema: marts, table: this.name },
     );
@@ -277,13 +286,13 @@ export class Passages extends DerivedDataset<SqlServerTable> {
   // unit, so a metadata value that changes only its case under a
   // case-insensitive collation is written too, and two NULLs are equal.
   async #write(
-    session: Session,
+    dataSource: DataSource,
   ): Promise<{ readonly inputs: number; readonly computed: number }> {
     const values = ['start', 'end', 'text', ...this.#metadata].map(quote);
     const row = (alias: string) =>
       `(SELECT ${values.map((column) => `${alias}.${column}`).join(', ')} FOR JSON PATH, WITHOUT_ARRAY_WRAPPER, INCLUDE_NULL_VALUES) COLLATE ${binary}`;
     const columns = ['[id]', '[source]', '[seq]', ...values];
-    await session.query(
+    await dataSource.query(
       `MERGE ${this.#table} AS k
          USING (SELECT CAST(CONCAT(p.[source], N':', p.[seq]) AS NVARCHAR(${mostIdCharacters})) COLLATE ${binary} AS [id], p.[source], p.[seq], p.[start], p.[end], p.[text]${this.#metadata
            .map((column) => `, s.${quote(column)}`)
@@ -294,9 +303,11 @@ export class Passages extends DerivedDataset<SqlServerTable> {
          WHEN MATCHED AND ${row('k')} <> ${row('n')} THEN UPDATE SET ${values.map((column) => `${column} = n.${column}`).join(', ')}
          WHEN NOT MATCHED BY TARGET THEN INSERT (${columns.join(', ')}) VALUES (${columns.map((column) => `n.${column}`).join(', ')})
          WHEN NOT MATCHED BY SOURCE THEN DELETE;`,
+      {},
     );
-    const [counts] = await session.query(
+    const [counts] = await dataSource.query(
       `SELECT (SELECT COUNT_BIG(*) FROM ${this.#parts}) AS [inputs], (SELECT COUNT_BIG(*) FROM ${this.#table}) AS [computed]`,
+      {},
     );
     return {
       inputs: Number(counts?.inputs),
@@ -309,13 +320,13 @@ export class Passages extends DerivedDataset<SqlServerTable> {
   // waiting. Both are needed: no change waits while the first population
   // still runs. OBJECTPROPERTYEX gives a sql_variant, so each is cast.
   async #populated(
-    session: Session,
+    dataSource: DataSource,
     clock: PipelineClock,
     signal: AbortSignal | undefined,
   ): Promise<void> {
     await poll(
       async () => {
-        const [state] = await session.query(
+        const [state] = await dataSource.query(
           `SELECT CAST(OBJECTPROPERTYEX(OBJECT_ID(@table), 'TableFulltextPopulateStatus') AS INT) AS [populating],
                   CAST(OBJECTPROPERTYEX(OBJECT_ID(@table), 'TableFulltextPendingChanges') AS INT) AS [pending]`,
           { table: this.#table },

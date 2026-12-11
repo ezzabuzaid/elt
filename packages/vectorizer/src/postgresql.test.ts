@@ -22,8 +22,11 @@ import {
   PostgresKeywordIndex,
   PostgresPassageStore,
   PostgresPassageVectors,
-  type PostgresSession,
 } from '@zukhruf/retrieval/postgres';
+import {
+  PostgresJsQueryable,
+  type PostgresParameter,
+} from '@zukhruf/sql/postgres';
 import { waitFor } from '@zukhruf/testing/async';
 import { Postgres } from '@zukhruf/testing/postgres';
 import { countTokens } from 'gpt-tokenizer/encoding/cl100k_base';
@@ -209,12 +212,6 @@ function tasksPipeline({
   });
 }
 
-// A parameter of the retrievers' SQL, which binds only text and numbers.
-function parameter(value: unknown): string | number {
-  if (typeof value === 'string' || typeof value === 'number') return value;
-  throw new TypeError(`A retriever bound ${String(value)}`);
-}
-
 // The retrievers of @zukhruf/retrieval over the contract, on a session of
 // its own whose run-time parameters are settings.
 function retrieval(
@@ -228,16 +225,18 @@ function retrieval(
     onnotice: () => {},
     connection: settings,
   });
-  let last: { text: string; parameters: (string | number)[] } | undefined;
-  const session: PostgresSession = {
-    query: async (text, parameters) => {
-      last = { text, parameters: parameters.map(parameter) };
-      return [...(await sql.unsafe(last.text, last.parameters))];
-    },
-  };
+  const queryable = new PostgresJsQueryable(sql);
+  let last:
+    { text: string; parameters: readonly PostgresParameter[] } | undefined;
   const { contract } = vectorizer;
   const store = new PostgresPassageStore({
-    session,
+    // Keeps the last statement that a retriever sent, which plan explains.
+    queryable: {
+      query: (text, parameters, options) => {
+        last = { text, parameters };
+        return queryable.query(text, parameters, options);
+      },
+    },
     schema: contract.schema,
     passages: contract.passages,
     metadata: (columns) => columns,
@@ -248,7 +247,10 @@ function retrieval(
     plan: async () => {
       if (last === undefined) assert.fail('no retriever sent a statement');
       return (
-        await sql.unsafe(`EXPLAIN (COSTS OFF) ${last.text}`, last.parameters)
+        await queryable.query(
+          `EXPLAIN (COSTS OFF) ${last.text}`,
+          last.parameters,
+        )
       ).map((row) => String(row['QUERY PLAN']));
     },
     // The search that the HNSW index of the vectors serves, as the tests

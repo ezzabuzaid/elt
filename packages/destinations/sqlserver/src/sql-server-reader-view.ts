@@ -1,4 +1,4 @@
-import type { SqlServerConnection } from '@eltjs/sdk-microsoft-sql-server';
+import type { SqlServerQueryable } from '@zukhruf/sql/sqlserver';
 
 import type { TargetDescriptions } from './sql-server-descriptions.ts';
 import { quote } from './sql-server-identifiers.ts';
@@ -46,7 +46,7 @@ export class TargetReaderView {
   // Refuses, before anything is read, a reader view this load did not make:
   // not a view, or a view of other columns or another table. A stale
   // target's view still shows the stored columns, which evolving it replaces.
-  async refuse(connection: SqlServerConnection, stale: boolean): Promise<void> {
+  async refuse(connection: SqlServerQueryable, stale: boolean): Promise<void> {
     const view = this.qualifiedName;
     const [existing] = await connection.query(
       `SELECT o.[type],
@@ -72,7 +72,7 @@ export class TargetReaderView {
 
   // Made only when absent and never replaced by a commit: prepare refused any
   // view not this load's own.
-  async describe(connection: SqlServerConnection): Promise<void> {
+  async describe(connection: SqlServerQueryable): Promise<void> {
     const [existing] = await connection.query(
       `SELECT IIF(OBJECT_ID(@view, N'V') IS NULL, 0, 1) AS [made]`,
       { view: this.qualifiedName },
@@ -83,20 +83,22 @@ export class TargetReaderView {
 
   // Defined again over a target that took the place of another, whose
   // columns it then shows, with its grants and the views over it kept.
-  async replace(connection: SqlServerConnection): Promise<void> {
+  async replace(connection: SqlServerQueryable): Promise<void> {
     await this.#define(connection, 'CREATE OR ALTER');
     await this.#descriptions.write(connection, 'VIEW', marts, this.#name);
   }
 
-  // CREATE VIEW must be the only statement of its batch.
+  // CREATE VIEW must be the only statement of its batch, so it runs in a
+  // nested sp_executesql: a swap sets the lock timeout of each statement
+  // before it (waitingAtMost of sql-server-connection.ts).
   async #define(
-    connection: SqlServerConnection,
+    connection: SqlServerQueryable,
     verb: 'CREATE' | 'CREATE OR ALTER',
   ): Promise<void> {
     const columns = this.#columns.map(quote).join(', ');
     const kept = this.#columns.map((column) => `o.${quote(column)}`);
-    await connection.query(
-      `${verb} VIEW ${this.qualifiedName} AS SELECT ${columns} FROM ${this.#target} WHERE [committed_in] <= ${position} UNION ALL SELECT ${kept.join(', ')} FROM ${this.#history} AS o WHERE o.[committed_in] <= ${position} AND o.[replaced_in] > ${position}`,
-    );
+    await connection.query('EXEC sp_executesql @statement', {
+      statement: `${verb} VIEW ${this.qualifiedName} AS SELECT ${columns} FROM ${this.#target} WHERE [committed_in] <= ${position} UNION ALL SELECT ${kept.join(', ')} FROM ${this.#history} AS o WHERE o.[committed_in] <= ${position} AND o.[replaced_in] > ${position}`,
+    });
   }
 }

@@ -1,5 +1,6 @@
+import type { SqlServerQueryable } from '@zukhruf/sql/sqlserver';
+
 import type { StoredFit } from '@eltjs/elt';
-import type { SqlServerConnection } from '@eltjs/sdk-microsoft-sql-server';
 
 import type { SqlServerTable } from './sql-server-table.ts';
 
@@ -20,20 +21,15 @@ type StoredColumn = {
 };
 
 // The columns a table stores, in order, with each one's type and whether it
-// is NOT NULL; none when it does not exist. stage names a #temp table of the
-// session, which tempdb keeps.
+// is NOT NULL; none when it does not exist.
 export async function storedColumns(
-  connection: SqlServerConnection,
-  relation: { readonly table: string } | { readonly stage: string },
+  connection: SqlServerQueryable,
+  table: string,
 ): Promise<readonly StoredColumn[]> {
-  const [catalog, object] =
-    'table' in relation
-      ? ['sys', relation.table]
-      : ['tempdb.sys', `tempdb..${relation.stage}`];
   const rows = await connection.query(
     `SELECT c.[name], ${columnType} AS [type], CAST(c.[is_nullable] AS int) AS [nullable]
-     FROM ${catalog}.columns AS c WHERE c.[object_id] = OBJECT_ID(@object) ORDER BY c.[column_id]`,
-    { object },
+     FROM sys.columns AS c WHERE c.[object_id] = OBJECT_ID(@table) ORDER BY c.[column_id]`,
+    { table },
   );
   return rows.map(({ name, type, nullable }) => ({
     name: String(name),
@@ -47,7 +43,7 @@ export async function storedColumns(
 // hashes are of. The stage is built from the same column declarations, so
 // SQL Server spells both alike.
 export async function storedFit(
-  connection: SqlServerConnection,
+  connection: SqlServerQueryable,
   target: SqlServerTable,
   {
     table,
@@ -55,10 +51,10 @@ export async function storedFit(
     keyIndex,
   }: { table: string; stage: string; keyIndex: string | null },
 ): Promise<StoredFit> {
-  const stored = await storedColumns(connection, { table });
+  const stored = await storedColumns(connection, table);
   if (stored.length === 0) return 'missing';
   const types = new Map(
-    (await storedColumns(connection, { stage })).map(({ name, type }) => [
+    (await storedColumns(connection, stage)).map(({ name, type }) => [
       name,
       type,
     ]),
