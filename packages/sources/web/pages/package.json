@@ -39,7 +39,7 @@
     "@eltjs/sdk-web-article": "0.0.1",
     "@eltjs/sdk-web-crawler": "0.0.1",
     "@eltjs/sdk-web-product": "0.0.1",
-    "@zukhruf/async": "^0.8.473",
+    "@zukhruf/async": "^0.8.474",
     "@zukhruf/checkpoint": "^0.8.473",
     "@zukhruf/snapshot-differential": "^0.8.473",
     "got": "16.1.0",
@@ -51,8 +51,8 @@
     "@sinonjs/fake-timers": "15.4.0",
     "@zukhruf/fs": "^0.8.473",
     "@zukhruf/net": "^0.8.473",
-    "@zukhruf/parameterized-test": "^0.8.473",
-    "@zukhruf/sqlite-open": "^0.8.473",
+    "@zukhruf/parameterized-test": "^0.8.474",
+    "@zukhruf/sqlite-open": "^0.8.474",
     "@zukhruf/testing": "^0.8.473"
   }
 }

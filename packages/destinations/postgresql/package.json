@@ -38,7 +38,7 @@
   },
   "dependencies": {
     "@eltjs/elt": "^0.12.0",
-    "@zukhruf/async": "^0.8.473",
+    "@zukhruf/async": "^0.8.474",
     "@zukhruf/checkpoint": "^0.8.473",
     "@zukhruf/schema-drift": "^0.8.473",
     "@zukhruf/sql": "^0.8.473",
@@ -50,7 +50,7 @@
     "@zukhruf/chaos": "^0.8.473",
     "@zukhruf/fs": "^0.8.473",
     "@zukhruf/net": "^0.8.473",
-    "@zukhruf/parameterized-test": "^0.8.473",
+    "@zukhruf/parameterized-test": "^0.8.474",
     "@zukhruf/process": "^0.8.473",
     "@zukhruf/snapshot-differential": "^0.8.473",
     "@zukhruf/testing": "^0.8.473"

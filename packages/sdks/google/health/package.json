@@ -11,7 +11,7 @@
   },
   "dependencies": {
     "@eltjs/google-auth": "0.0.1",
-    "@zukhruf/async": "^0.8.473",
+    "@zukhruf/async": "^0.8.474",
     "zod": "4.6.5"
   },
   "devDependencies": {

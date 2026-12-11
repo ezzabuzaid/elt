@@ -13,7 +13,7 @@
     "@eltjs/codec-plist": "0.0.1",
     "@eltjs/sdk-macos-app-database": "0.0.1",
     "@zone-eu/mailsplit": "5.4.19",
-    "@zukhruf/async": "^0.8.473",
+    "@zukhruf/async": "^0.8.474",
     "@zukhruf/fs": "^0.8.473",
     "@zukhruf/sqlite-data-version": "^0.8.473",
     "@zukhruf/sqlite-snapshot": "^0.8.473",
@@ -22,8 +22,8 @@
   },
   "devDependencies": {
     "@types/libmime": "5.3.0",
-    "@zukhruf/parameterized-test": "^0.8.473",
-    "@zukhruf/sqlite-open": "^0.8.473",
+    "@zukhruf/parameterized-test": "^0.8.474",
+    "@zukhruf/sqlite-open": "^0.8.474",
     "@zukhruf/testing": "^0.8.473"
   }
 }

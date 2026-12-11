@@ -13,7 +13,7 @@
     "@eltjs/elt": "*",
     "@eltjs/google-auth": "0.0.1",
     "@eltjs/sdk-google-health": "0.0.1",
-    "@zukhruf/async": "^0.8.473",
+    "@zukhruf/async": "^0.8.474",
     "p-memoize": "^8.0.0"
   },
   "devDependencies": {
