@@ -24,7 +24,7 @@ import { open } from '@zukhruf/sqlite-open';
 import { warehouse } from '@eltjs/elt-sqlite';
 
 {
-  using database = open(path, { timeout: 30_000 });
+  using database = open(path);
   warehouse.apply(database, { rows: 'keep' });
 }
 ```
@@ -94,7 +94,8 @@ SQLite takes the `text().from(file).parse(parser)` and `text().from(file.store(s
 
 ## Locks and commits
 
-- The SQLite file has a [write-ahead log](./CONTEXT.md). Each connection that writes the file opens it with `open(path, { timeout: 30_000 })` of `@zukhruf/sqlite-open`, whose journal is `WriteAheadLog`. A host that opens the file to write opens it the same way.
+- The SQLite file has a [write-ahead log](./CONTEXT.md). Each connection of the destination that writes the file opens it with `open` of `@zukhruf/sqlite-open`, whose journal is `WriteAheadLog`, and waits up to 30 seconds for the commit of another connection.
+- A host opens the file with `open(path)`. An up-to-date `warehouse.apply` takes no write lock, and `open` waits 5 seconds by default. A host connection that writes while a load commits gives a longer timeout: [Write the file while a load writes it](./docs/recipes/write-the-file-while-a-load-writes-it.md).
 - Readers never wait for a commit, and a commit never waits for readers.
 - SQLite deletes the `-wal` and `-shm` files when the last connection closes, and a reader makes them again. Thus a reader opens the file only from a folder that it can write. A reader that cannot write the folder fails with `SQLITE_READONLY_DIRECTORY` (1544, "attempt to write a readonly database").
 - The destination sets no file mode. The host makes the file, usually when it applies the warehouse, and decides its mode; SQLite gives the `-wal` and `-shm` files the mode of the file. The file holds the checkpoints of every copy beside its rows, so a host that wants it owner-only makes it with mode `0600` ([ADR 0014](./docs/adr/0014-each-connection-opens-the-file-with-a-plain-write-ahead-log.md)).
@@ -208,7 +209,7 @@ import {
 } from '@eltjs/elt-sqlite';
 
 {
-  using database = open(path, { timeout: 30_000 });
+  using database = open(path);
   catalog.apply(database, { rows: 'keep' });
   publishSQLiteViews(database, { views });
 }
@@ -321,7 +322,7 @@ A computed dataset whose rule is a `TableRule` keeps two tables. `raw_<name>` ha
 
 A package can declare its own kind of derived dataset for a SQLite file, for example the keyword index of [`@eltjs/vectorizer`](../../vectorizer/README.md). elt-sqlite gives it the parts that its own kinds use:
 
-- `open(path, { timeout: 30_000 })` of `@zukhruf/sqlite-open` opens the file to write, with a write-ahead log, as each writer of the file does.
+- `open(path, { timeout: 30_000 })` of `@zukhruf/sqlite-open` opens the file to write, with a write-ahead log. The timeout lets the refresh wait for the commit of a load, as each writer of the destination waits 30 seconds.
 - `new SQLiteDerivedStatus(database, dataset, kind, clock)` writes the row of the dataset in `derived_status`. `kind` is `'view'` or `'computed'`. Call `refreshing(counts)`, `current(counts)`, `waiting()` or `failed(error)`, as `View` and `ComputedDataset` do.
 - `rawTable(name)` gives the name of the raw table of the relation `name` under the [naming rule](#names), for example `raw_docs_chunks_parts` for the parts of the computed dataset `docs_chunks`.
 - `quote(name)` quotes a name for SQL: in double quotes, with each double quote inside doubled.

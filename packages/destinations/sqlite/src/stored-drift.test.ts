@@ -131,7 +131,7 @@ function importIn(directory: string) {
 // The host's apply after an upgrade: the history is progress, so its rows
 // stay.
 function applyWarehouse(path: string): void {
-  using database = open(path, { timeout: 30_000 });
+  using database = open(path);
   warehouse.apply(database, { rows: 'keep' });
 }
 

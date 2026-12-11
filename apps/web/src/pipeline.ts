@@ -32,7 +32,7 @@ const destination = new SQLiteDestination({ path: articlesPath });
 // file at start, before the first load; the history and the checkpoints are
 // progress, so their rows stay.
 {
-  using database = open(articlesPath, { timeout: 30_000 });
+  using database = open(articlesPath);
   warehouse.apply(database, { rows: 'keep' });
 }
 // Passes run only inside the 'sync' flight, so no other process runs one: a

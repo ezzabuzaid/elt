@@ -165,7 +165,7 @@ const path = join(folder.path, 'shop.sqlite');
 const sqlite = new SQLiteDestination({ path });
 // The host applies the warehouse declaration before the first pass.
 {
-  using database = open(sqlite.path, { timeout: 30_000 });
+  using database = open(sqlite.path);
   warehouse.apply(database, { rows: 'keep' });
 }
 

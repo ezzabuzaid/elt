@@ -65,7 +65,7 @@ const passes = `
   }
   const source = new Parameters();
   const destination = new SQLiteDestination({ path: process.env.OUT + '/data.sqlite' });
-  { using database = open(destination.path, { timeout: 30_000 }); warehouse.apply(database, { rows: 'keep' }); }
+  { using database = open(destination.path); warehouse.apply(database, { rows: 'keep' }); }
   const history = new SQLiteSyncHistory();
   const pipeline = new Pipeline({ admission: new SemaphoreSlim(1), clock: globalThis,
     history,

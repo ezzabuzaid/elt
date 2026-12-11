@@ -139,7 +139,7 @@ await using scratch = await new TemporaryFiles().directory('elt-sandbox-');
     path: join(folder, 'shop.sqlite'),
   });
   {
-    using database = open(destination.path, { timeout: 30_000 });
+    using database = open(destination.path);
     warehouse.apply(database, { rows: 'keep' });
   }
   await pass(destination);
@@ -157,7 +157,6 @@ await using scratch = await new TemporaryFiles().directory('elt-sandbox-');
   {
     using database = open(destination.path, {
       journal: new PersistentWriteAheadLog(),
-      timeout: 30_000,
     });
     warehouse.apply(database, { rows: 'keep' });
     await pass(destination);

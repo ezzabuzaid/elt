@@ -752,7 +752,7 @@ const loadingProcess = `
   }
   const source = new Bookings();
   const destination = new SQLiteDestination({ path: DATA });
-  { using database = open(destination.path, { timeout: 30_000 }); warehouse.apply(database, { rows: 'keep' }); }
+  { using database = open(destination.path); warehouse.apply(database, { rows: 'keep' }); }
   await new Pipeline({ admission: new SemaphoreSlim(1),
     clock: globalThis,
     history: new SQLiteSyncHistory({ soleWriter: true }),

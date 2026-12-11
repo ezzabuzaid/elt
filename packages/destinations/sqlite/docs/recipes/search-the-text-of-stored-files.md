@@ -120,7 +120,7 @@ const sqlite = new SQLiteDestination({
 });
 // The host applies the warehouse declaration before the first pass.
 {
-  using database = open(sqlite.path, { timeout: 30_000 });
+  using database = open(sqlite.path);
   warehouse.apply(database, { rows: 'keep' });
 }
 const documents = sqlite.table('documents', (c) => [

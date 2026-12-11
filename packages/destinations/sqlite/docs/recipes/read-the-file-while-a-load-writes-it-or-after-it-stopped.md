@@ -6,7 +6,7 @@
 
 ## The steps
 
-1. Open each host connection that writes the file with `open(path, { timeout: 30_000 })`. Its journal is `WriteAheadLog`, the default of `open`, the same as the destination's.
+1. Open the file with `open(path)` to apply the warehouse. Its journal is `WriteAheadLog`, the default of `open`, the same as the destination's.
 2. Do not open the file with `RollbackJournal`.
 3. Read with `sqlite3 -readonly`, or with `open(path, { readOnly: true })`. The reader needs no step after a killed pass.
 
@@ -125,7 +125,7 @@ for (const journal of ['write-ahead log', 'rollback journal']) {
     path: join(folder, 'shop.sqlite'),
   });
   {
-    using database = open(destination.path, { timeout: 30_000 });
+    using database = open(destination.path);
     warehouse.apply(database, { rows: 'keep' });
     database.exec('CREATE TABLE "notes" ("sku" TEXT, "note" BLOB)');
   }

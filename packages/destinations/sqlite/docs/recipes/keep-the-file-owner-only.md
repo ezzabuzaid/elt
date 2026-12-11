@@ -110,7 +110,7 @@ for (const ownerOnly of [false, true]) {
   // The host makes the file before its first open, with the mode it wants.
   if (ownerOnly) closeSync(openSync(destination.path, 'wx', 0o600));
   {
-    using database = open(destination.path, { timeout: 30_000 });
+    using database = open(destination.path);
     warehouse.apply(database, { rows: 'keep' });
   }
   // SQLite deletes -wal and -shm at the last close, so the host reads the

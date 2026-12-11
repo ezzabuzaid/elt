@@ -41,7 +41,7 @@ import { AppleCallHistorySource } from './apple-call-history-source.ts';
 // The destination, with the warehouse declaration applied to its file, as a
 // host applies it before the first load.
 function withWarehouse(destination: SQLiteDestination): SQLiteDestination {
-  using database = open(destination.path, { timeout: 30_000 });
+  using database = open(destination.path);
   warehouse.apply(database, { rows: 'keep' });
   return destination;
 }
@@ -1158,7 +1158,7 @@ test('a Call History pass over a large store holds one call at a time, so it loa
     const { AppleCallHistorySource } = await import(process.env.SOURCE);
     const source = new AppleCallHistorySource({ path: process.env.STORE });
     const destination = new SQLiteDestination({ path: process.env.OUT + '/data.sqlite' });
-    { using database = open(destination.path, { timeout: 30_000 }); warehouse.apply(database, { rows: 'keep' }); }
+    { using database = open(destination.path); warehouse.apply(database, { rows: 'keep' }); }
     const { streams } = await source.discover();
     const history = new SQLiteSyncHistory();
     await new Pipeline({ admission: new SemaphoreSlim(1), clock: globalThis,

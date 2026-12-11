@@ -13,7 +13,7 @@ Each connection that wrote the SQLite file opened it with `openDestination(path)
 Each connection of the destination that writes the file opens it with `open(path, { timeout: busyTimeout })` of `@zukhruf/sqlite-open`. The journal is `WriteAheadLog`, the default of `open`. SQLite deletes the `-wal` and `-shm` files when the last connection closes.
 
 - **The host decides the mode of the file.** The host makes the file, usually when it applies the warehouse before the first load. The destination never sets a mode. SQLite gives the `-wal` and `-shm` files the mode of the file: a file made `0600` gives `600 600 600`, and a file made `0640` gives `640 640 640`.
-- **Hosts open the file with `open` of `@zukhruf/sqlite-open`.** A host that applies the warehouse, or a kind of derived dataset in another package, calls `open(path, { timeout: 30_000 })`.
+- **Hosts open the file with `open(path)` of `@zukhruf/sqlite-open`.** A host applies the warehouse before the first load, and an up-to-date `warehouse.apply` takes no write lock, so the 5 seconds that `open` waits by default are enough. A kind of derived dataset in another package writes while loads commit, so it calls `open(path, { timeout: 30_000 })`, as the keyword index of `@eltjs/vectorizer` does.
 - **`busyTimeout` stays in the package.** `src/busy-timeout.ts` holds the 30 seconds that a connection waits for the commit of another. The writers and the readers of the package use it.
 
 ## Considered Options

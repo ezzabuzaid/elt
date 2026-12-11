@@ -46,7 +46,7 @@ import { AppleContactsSource } from './apple-contacts-source.ts';
 // The destination, with the warehouse declaration applied to its file, as a
 // host applies it before the first load.
 function withWarehouse(destination: SQLiteDestination): SQLiteDestination {
-  using database = open(destination.path, { timeout: 30_000 });
+  using database = open(destination.path);
   warehouse.apply(database, { rows: 'keep' });
   return destination;
 }
@@ -2277,7 +2277,7 @@ test('a Contacts pass over a large store holds one contact at a time, so it load
     const { AppleContactsSource } = await import(process.env.SOURCE);
     const source = new AppleContactsSource({ directory: process.env.STORE, preferences: process.env.PREFERENCES });
     const destination = new SQLiteDestination({ path: process.env.OUT + '/data.sqlite' });
-    { using database = open(destination.path, { timeout: 30_000 }); warehouse.apply(database, { rows: 'keep' }); }
+    { using database = open(destination.path); warehouse.apply(database, { rows: 'keep' }); }
     const { streams } = await source.discover();
     const history = new SQLiteSyncHistory();
     let arrayBuffers = 0;

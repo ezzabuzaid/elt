@@ -63,7 +63,7 @@ import { AppleRemindersSource } from './apple-reminders-source.ts';
 // The destination, with the warehouse declaration applied to its file, as a
 // host applies it before the first load.
 function withWarehouse(destination: SQLiteDestination): SQLiteDestination {
-  using database = open(destination.path, { timeout: 30_000 });
+  using database = open(destination.path);
   warehouse.apply(database, { rows: 'keep' });
   return destination;
 }

@@ -157,7 +157,7 @@ function refsImport(directory: string, { notes }: { notes: boolean }) {
   };
   // Changes the file as a person does, outside every load.
   const change = (sql: string) => {
-    using database = open(destination.path, { timeout: 30_000 });
+    using database = open(destination.path);
     database.exec(sql);
   };
   return { host, rule, pipeline, refresh, read, change };

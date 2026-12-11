@@ -32,7 +32,7 @@ const stream = new WebStream({
 });
 const source = new WebSource({ streams: [{ stream, inputs: [input] }], cachePath, userAgent: 'elt-test/1.0' });
 const destination = new SQLiteDestination({ path });
-{ using database = open(destination.path, { timeout: 30_000 }); warehouse.apply(database, { rows: 'keep' }); }
+{ using database = open(destination.path); warehouse.apply(database, { rows: 'keep' }); }
 const history = new SQLiteSyncHistory();
 const result = await new Pipeline({ admission: new SemaphoreSlim(1), clock: globalThis, history, connections: [new Connection({
   name: 'web', source, destination,

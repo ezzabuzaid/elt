@@ -315,7 +315,7 @@ test('a load that a killed process left open hides every later position, until t
     }
     const source = new Hanging();
     const destination = new SQLiteDestination({ path: process.env.DATABASE });
-    { using database = open(destination.path, { timeout: 30_000 }); warehouse.apply(database, { rows: 'keep' }); }
+    { using database = open(destination.path); warehouse.apply(database, { rows: 'keep' }); }
     await new Pipeline({ admission: new SemaphoreSlim(1), clock: globalThis,
       connections: [new Connection({ name: 'notes', source, destination,
         steps: [new Copy(source.notes, destination.table('notes'), { id: 'notes', syncMode: 'incremental', destinationSyncMode: 'append_dedup', cursorField: 'version' })] })],

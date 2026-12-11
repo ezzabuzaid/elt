@@ -54,7 +54,7 @@ import {
 // The destination, with the warehouse declaration applied to its file, as a
 // host applies it before the first load.
 function withWarehouse(destination: SQLiteDestination): SQLiteDestination {
-  using database = open(destination.path, { timeout: 30_000 });
+  using database = open(destination.path);
   fileWarehouse.apply(database, { rows: 'keep' });
   return destination;
 }
@@ -1652,7 +1652,7 @@ test('a pass over a large library holds one drive item at a time, so it loads in
     const client = new SharePointClient({ tenantId: tenant, clientId: 'client-id', clientSecret: 'client-secret', clock: globalThis });
     const source = new SharePointSource({ client, sites: ['${SALES}'] });
     const destination = new SQLiteDestination({ path: process.env.OUT + '/warehouse.sqlite' });
-    { using database = open(destination.path, { timeout: 30_000 }); fileWarehouse.apply(database, { rows: 'keep' }); }
+    { using database = open(destination.path); fileWarehouse.apply(database, { rows: 'keep' }); }
     const { streams } = await source.discover();
     await new Pipeline({ admission: new SemaphoreSlim(1), clock: globalThis,
       history: new SQLiteSyncHistory(),

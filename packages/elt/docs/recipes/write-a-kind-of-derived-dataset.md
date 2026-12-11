@@ -9,7 +9,7 @@
 1. Extend `DerivedDataset<SQLiteTable>`. Give it a `name`, the destination whose file holds its table, and the tables that it reads.
 2. In `validate(connections)`, refuse with no I/O a declaration that the copies of the pipeline cannot feed, for example a name that a copy of the same file makes.
 3. In `failureType(error)`, give the [failure type](../../README.md#failure-types) of an error of the refresh. A dataset that writes into a destination answers as that destination does: `this.#into.failureType(error)`.
-4. In `refresh({ clock, signal })`, open the file with `open(path, { timeout: 30_000 })`, and make a `SQLiteDerivedStatus` for the dataset.
+4. In `refresh({ clock, signal })`, open the file with `open(path, { timeout: 30_000 })`, so that the refresh waits for the commit of a load, and make a `SQLiteDerivedStatus` for the dataset.
 5. Read the inputs and write the output in one `immediate` transaction. Write only the rows that changed, and delete the rows that no input gives any more.
 6. Write the derived status: `current(counts)` when the refresh ends, `waiting()` when an input table is not there yet, and `failed(error)` before you throw a dataset failure.
 7. Declare the dataset in `derived` of the `Pipeline`.
@@ -185,7 +185,7 @@ try {
   });
   // The host applies the warehouse declaration before the first pass.
   {
-    using database = open(sqlite.path, { timeout: 30_000 });
+    using database = open(sqlite.path);
     warehouse.apply(database, { rows: 'keep' });
   }
   const table = sqlite.table('notes');

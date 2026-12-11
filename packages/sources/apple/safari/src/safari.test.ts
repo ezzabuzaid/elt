@@ -64,7 +64,7 @@ import { AppleSafariSource } from './apple-safari-source.ts';
 // The destination, with the warehouse declaration applied to its file, as a
 // host applies it before the first load.
 function withWarehouse(destination: SQLiteDestination): SQLiteDestination {
-  using database = open(destination.path, { timeout: 30_000 });
+  using database = open(destination.path);
   warehouse.apply(database, { rows: 'keep' });
   return destination;
 }
@@ -3403,7 +3403,7 @@ test('a Safari pass over a large History.db holds one visit at a time, so it loa
     const { AppleSafariSource } = await import(process.env.SOURCE);
     const source = new AppleSafariSource({ directory: process.env.DIRECTORY, container: process.env.CONTAINER });
     const destination = new SQLiteDestination({ path: process.env.OUT + '/data.sqlite' });
-    { using database = open(destination.path, { timeout: 30_000 }); warehouse.apply(database, { rows: 'keep' }); }
+    { using database = open(destination.path); warehouse.apply(database, { rows: 'keep' }); }
     const { streams } = await source.discover();
     const history = new SQLiteSyncHistory();
     await new Pipeline({ admission: new SemaphoreSlim(1), clock: globalThis,

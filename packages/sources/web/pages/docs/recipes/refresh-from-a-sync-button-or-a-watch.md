@@ -73,7 +73,7 @@ const destination = new SQLiteDestination({
 });
 // The host applies the warehouse declaration before the first pass.
 {
-  using database = open(destination.path, { timeout: 30_000 });
+  using database = open(destination.path);
   warehouse.apply(database, { rows: 'keep' });
 }
 const source = new WebSource({

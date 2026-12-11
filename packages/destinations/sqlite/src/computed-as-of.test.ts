@@ -363,7 +363,7 @@ test('a refresh that a killed process left open hides every later position, unti
     }
     const source = new IterableSource({ identity: 'notes', streams: { notes: { description: 'Two notes.', jsonSchema: { type: 'object', description: 'A note.', properties: { id: { type: 'string', description: 'Note id.' }, text: { type: 'string', description: 'Note text.' } }, required: ['id', 'text'] }, primaryKey: ['id'], snapshot: () => [{ id: 'a', text: 'one' }, { id: 'b', text: 'two' }] } } });
     const destination = new SQLiteDestination({ path: process.env.DATABASE });
-    { using database = open(destination.path, { timeout: 30_000 }); warehouse.apply(database, { rows: 'keep' }); }
+    { using database = open(destination.path); warehouse.apply(database, { rows: 'keep' }); }
     const target = destination.table('notes');
     await new Pipeline({ admission: new SemaphoreSlim(1), clock: globalThis, history: new SQLiteSyncHistory(),
       connections: [new Connection({ name: 'notes', source, destination, steps: [new Copy(source.streams.notes, target)] })],

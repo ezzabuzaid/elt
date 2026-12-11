@@ -39,7 +39,7 @@ import { ChromiumSource } from './chromium-source.ts';
 // The destination, with the warehouse declaration applied to its file, as a
 // host applies it before the first load.
 function withWarehouse(destination: SQLiteDestination): SQLiteDestination {
-  using database = open(destination.path, { timeout: 30_000 });
+  using database = open(destination.path);
   warehouse.apply(database, { rows: 'keep' });
   return destination;
 }
@@ -1369,7 +1369,7 @@ test('a Chromium pass over a large History holds one visit at a time, so it load
     const { ChromiumSource } = await import(process.env.SOURCE);
     const source = new ChromiumSource({ browser: dia, home: process.env.HOME_FOLDER });
     const destination = new SQLiteDestination({ path: process.env.OUT + '/data.sqlite' });
-    { using database = open(destination.path, { timeout: 30_000 }); warehouse.apply(database, { rows: 'keep' }); }
+    { using database = open(destination.path); warehouse.apply(database, { rows: 'keep' }); }
     await new Pipeline({ admission: new SemaphoreSlim(1), clock: globalThis,
       history: new SQLiteSyncHistory(),
       connections: [

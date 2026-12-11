@@ -7,7 +7,7 @@ import { type SQLiteDestination, warehouse } from '@eltjs/elt-sqlite';
 export function withWarehouse(
   destination: SQLiteDestination,
 ): SQLiteDestination {
-  using database = open(destination.path, { timeout: 30_000 });
+  using database = open(destination.path);
   warehouse.apply(database, { rows: 'keep' });
   return destination;
 }

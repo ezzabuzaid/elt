@@ -1001,7 +1001,7 @@ test('an index and a trigger that a host made on the table stay after a reload t
   }).run();
   {
     // A host's own index and trigger: no operation of elt makes them.
-    using database = open(destination.path, { timeout: 30_000 });
+    using database = open(destination.path);
     database.exec('CREATE INDEX "notes_by_body" ON "raw_notes" ("body")');
     database.exec(
       'CREATE TRIGGER "notes_seen" AFTER INSERT ON "raw_notes" BEGIN SELECT 1; END',
