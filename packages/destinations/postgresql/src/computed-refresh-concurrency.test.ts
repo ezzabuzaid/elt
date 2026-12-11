@@ -20,6 +20,7 @@ import {
   type RuleValues,
   TableRule,
   type TableRuleResult,
+  UniformRule,
 } from '@eltjs/elt';
 
 import {
@@ -39,11 +40,12 @@ const columns = {
 
 // A rule whose call on each input waits until the test releases that input,
 // and records the inputs it started and the ones it made.
-class Held extends Rule<string, typeof columns> {
+class Held extends UniformRule<string, typeof columns, readonly ['id']> {
   override readonly key = { name: 'id', description: 'The row.' };
   override readonly output = columns;
   override readonly batch = 1;
   override readonly concurrency: number;
+  override readonly reads = ['id'] as const;
   readonly started: string[] = [];
   readonly made: string[] = [];
   readonly #releases = new Map<string, Latch>();
@@ -53,11 +55,11 @@ class Held extends Rule<string, typeof columns> {
     this.concurrency = concurrency;
   }
 
-  override read(row: LoadedRow) {
+  override read(row: LoadedRow<'id'>) {
     return typeof row.id === 'string' ? { key: row.id, input: row.id } : null;
   }
 
-  override async identity() {
+  override async madeBy() {
     return 'held-1';
   }
 
@@ -89,11 +91,12 @@ class Held extends Rule<string, typeof columns> {
 // and that records the inputs whose identity it started to read, how many it
 // reads at once and the most it read at once. Its identity of an input in
 // refused throws.
-class HeldIdentity extends Rule<string, typeof columns> {
+class HeldIdentity extends Rule<string, typeof columns, readonly ['id']> {
   override readonly key = { name: 'id', description: 'The row.' };
   override readonly output = columns;
   override readonly batch = 1;
   override readonly concurrency: number;
+  override readonly reads = ['id'] as const;
   readonly gate = new Latch();
   readonly started: string[] = [];
   reading = 0;
@@ -106,7 +109,7 @@ class HeldIdentity extends Rule<string, typeof columns> {
     this.#refused = refused;
   }
 
-  override read(row: LoadedRow) {
+  override read(row: LoadedRow<'id'>) {
     return typeof row.id === 'string' ? { key: row.id, input: row.id } : null;
   }
 
@@ -124,6 +127,10 @@ class HeldIdentity extends Rule<string, typeof columns> {
     }
   }
 
+  override async fingerprint() {
+    return 'held-1';
+  }
+
   override async compute(
     inputs: readonly string[],
   ): Promise<readonly RuleResult<RuleValues<typeof columns>>[]> {
@@ -133,19 +140,24 @@ class HeldIdentity extends Rule<string, typeof columns> {
 
 // A rule that fails every input while it handles them, and handles none once
 // handles is false, as a parser that stops handling a format.
-class Unhandled extends Rule<string, typeof columns> {
+class Unhandled extends Rule<string, typeof columns, readonly ['id']> {
   override readonly key = { name: 'id', description: 'The row.' };
   override readonly output = columns;
   override readonly batch = 1;
   override readonly concurrency = 1;
+  override readonly reads = ['id'] as const;
   handles = true;
 
-  override read(row: LoadedRow) {
+  override read(row: LoadedRow<'id'>) {
     return typeof row.id === 'string' ? { key: row.id, input: row.id } : null;
   }
 
   override async identity() {
     return this.handles ? 'unhandled-1' : null;
+  }
+
+  override async fingerprint() {
+    return String(await this.identity());
   }
 
   override async compute(
@@ -161,20 +173,30 @@ const place = {
 
 // Unhandled as a table rule, whose rows keep their parts in
 // _warehouse.raw_held_parts.
-class UnhandledPieces extends TableRule<string, typeof columns, typeof place> {
+class UnhandledPieces extends TableRule<
+  string,
+  typeof columns,
+  typeof place,
+  readonly ['id']
+> {
   override readonly key = { name: 'id', description: 'The row.' };
   override readonly output = columns;
   override readonly place = place;
   override readonly batch = 1;
   override readonly concurrency = 1;
+  override readonly reads = ['id'] as const;
   handles = true;
 
-  override read(row: LoadedRow) {
+  override read(row: LoadedRow<'id'>) {
     return typeof row.id === 'string' ? { key: row.id, input: row.id } : null;
   }
 
   override async identity() {
     return this.handles ? 'unhandled-1' : null;
+  }
+
+  override async fingerprint() {
+    return String(await this.identity());
   }
 
   override async compute(
@@ -192,8 +214,8 @@ function heldPipeline(
   url: string,
   ids: readonly string[],
   rule:
-    | Rule<string, typeof columns>
-    | TableRule<string, typeof columns, typeof place>,
+    | Rule<string, typeof columns, readonly string[]>
+    | TableRule<string, typeof columns, typeof place, readonly string[]>,
 ) {
   const source = new IterableSource({
     identity: 'rows',

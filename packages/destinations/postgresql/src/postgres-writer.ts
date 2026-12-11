@@ -36,6 +36,7 @@ import {
 } from './postgres-fit.ts';
 import {
   type FollowedHistory,
+  type Following,
   TargetHistory,
   rowHash,
   version,
@@ -102,7 +103,7 @@ export abstract class PostgresWriter extends Writer {
     this.url = url;
     this.table = table;
     this.#retention = retention;
-    this.#history = new TargetHistory(this.#hash);
+    this.#history = new TargetHistory(this.qualifiedName);
     const description = describeTarget(configuration, table.columns);
     const { missing } = description;
     if (missing.length > 0)
@@ -197,18 +198,21 @@ export abstract class PostgresWriter extends Writer {
   // Moves the staged operations into the target, or the hidden target of a
   // reload; every row of a run shares its loaded_at, and each row names the
   // commit that wrote it. history keeps the rows of the target that the
-  // merge replaces or removes; it is null for a hidden target, whose rows no
-  // reader saw.
-  protected async merge(
+  // merge replaces or removes, as it follows the target in the commit; it is
+  // null for a hidden target, whose rows no reader saw. Gives the
+  // statements unsent, so the commit sends them with its others.
+  protected merge(
     sql: Transaction,
     stage: string,
     written: Written,
     into: string,
-    _history: TargetHistory | null,
-  ): Promise<void> {
-    await sql.unsafe(
-      `INSERT INTO ${into} (${this.written.join(', ')}) SELECT ${this.staged(written)} FROM ${stage} WHERE ${op} = 'R' ORDER BY ${seq}`,
-    );
+    _history: FollowedHistory | null,
+  ): Statement[] {
+    return [
+      sql.unsafe(
+        `INSERT INTO ${into} (${this.written.join(', ')}) SELECT ${this.staged(written)} FROM ${stage} WHERE ${op} = 'R' ORDER BY ${seq}`,
+      ),
+    ];
   }
 
   // The ids of the rows of left that no row of right matches, as multisets:
@@ -929,25 +933,33 @@ export abstract class PostgresWriter extends Writer {
       resets = [];
       await sql.unsafe(`TRUNCATE ${stage}`);
     };
+    // The target's history as it follows the target in a commit, which reads
+    // the shapes of both with its first statements, and the statement that
+    // makes it follow, which goes out with the merge; null while a reload of
+    // the whole stream is open, as the commit merges into the hidden target
+    // only.
+    const following = async (sql: Transaction): Promise<Following | null> =>
+      open() && !(reloads instanceof SomePartitions)
+        ? null
+        : this.#history.following(sql, this.qualifiedName, takenNumber);
     // The first commit claims the target: it owns the hidden target of a
     // reload, or creates or adopts the table, with its own first statements,
     // which go out with its number (see PostgresLoad.numbered); the load
     // checked the warehouse declaration, with _warehouse, marts and the
-    // numbering. Gives the target's history as the claim made it follow the
-    // target, or null when it creates no target. Later commits find it
-    // claimed.
-    const unclaimed = async (
-      sql: Transaction,
-    ): Promise<FollowedHistory | null> => {
+    // numbering. The claim makes the history follow the target. Later
+    // commits find it claimed.
+    const unclaimed = async (sql: Transaction): Promise<Following | null> => {
       if (open()) {
-        await this.#own(sql, writer);
-        return null;
+        const [, followed] = await Promise.all([
+          this.#own(sql, writer),
+          following(sql),
+        ]);
+        return followed;
       }
       const [claim, history] = this.#claim(found, this.replaces);
       await Promise.all([this.#own(sql, writer), sql.unsafe(claim)]);
-      return history;
+      return [[], history];
     };
-    const claimed = async () => null;
     let claiming = unclaimed;
     return {
       fresh,
@@ -1004,16 +1016,22 @@ export abstract class PostgresWriter extends Writer {
       // Each commit is one transaction, the checkpoint's when one commits
       // with it, on the load's one connection.
       commit: async (checkpoint) => {
-        // ending gives the COMMIT of the commit's own transaction, which its
-        // last statements send; a checkpoint's transaction sends its own.
-        const merge = async (sql: Transaction, ending?: () => Statement) => {
+        // The commit's statements after its number, unsent: they need no
+        // answer of one another, so they go out together, in order, and the
+        // first that fails fails the transaction with its own error.
+        const merge = async (sql: Transaction): Promise<Statement[]> => {
+          // A commit that claims the target of a load that replaces it.
+          const replacing = this.replaces && claiming === unclaimed && !open();
           // The last rows go to the stage with the claim, after the number.
-          const [committedIn, created] = await load.numbered(sql, async () => {
-            const [created] = await Promise.all([
-              claiming(sql),
-              Promise.all(unsent()),
-            ]);
-            return created;
+          // When the claim fails, the stage fails with 25P02, so the claim,
+          // which goes out first, is awaited first and throws its own error.
+          const [committedIn, followed] = await load.numbered(sql, async () => {
+            const claimed = claiming(sql);
+            const staged = Promise.all(unsent());
+            staged.catch(() => {});
+            const followed = await claimed;
+            await staged;
+            return followed;
           });
           if (mode === 'reload') {
             await sql.unsafe(`DROP TABLE IF EXISTS ${this.#hidden}`);
@@ -1021,63 +1039,75 @@ export abstract class PostgresWriter extends Writer {
             await this.build(sql, this.#hidden);
           }
           if (open()) await this.#reload(sql, reloads);
-          // The history of a target that the commit replaces, as its claim
-          // made it follow the target.
-          const replaced = this.replaces ? created : null;
+          const [follow, target] = followed ?? [[], null];
           // The rows of a hidden target were never shown, so only the target
           // keeps the rows a commit replaces.
-          const history = open() ? null : this.#history;
+          const history = open() ? null : target;
+          const replaced = replacing ? history : null;
+          const written = { loadedAt: load.loadedAt, committedIn };
+          const statements: Statement[] = [...follow];
           for (const partition of resets) {
             const [rows, values] = this.#scope(partition);
-            if (history === null)
-              await sql.unsafe(`DELETE FROM ${into()}${rows}`, values);
-            else await history.remove(sql, committedIn, into(), rows, values);
+            statements.push(
+              ...(history === null
+                ? [sql.unsafe(`DELETE FROM ${into()}${rows}`, values)]
+                : history.remove(sql, committedIn, rows, values)),
+            );
           }
-          const written = { loadedAt: load.loadedAt, committedIn };
-          // The stage's TRUNCATE, the retention and the COMMIT go out
-          // together, and with every statement of a commit that replaces the
-          // target.
-          const last = [
-            sql.unsafe(`TRUNCATE ${stage}`),
-            this.#history.expire(sql),
-            ...(ending === undefined ? [] : [ending()]),
-          ];
-          if (replaced !== null) {
-            await Promise.all([
-              ...this.#replace(sql, stage, written, replaced),
-              ...last,
-            ]);
-            return;
-          }
-          if (open() && reloads instanceof SomePartitions) {
+          if (replaced !== null)
+            statements.push(...this.#replace(sql, stage, written, replaced));
+          else if (open() && reloads instanceof SomePartitions) {
             // The rows of the reloaded partitions go to the hidden target,
             // the others to the target. A DELETE whose key does not name
             // its partition goes to both, so the reload cannot bring back a
             // row that the source deleted.
             const [within, values] = this.#within(reloads.partitions);
-            await sql.unsafe(
-              `INSERT INTO ${reloadStage} SELECT * FROM ${stage} WHERE (${within}) IS TRUE OR (${op} = 'D' AND (${within}) IS NULL)`,
-              values,
+            statements.push(
+              sql.unsafe(
+                `INSERT INTO ${reloadStage} SELECT * FROM ${stage} WHERE (${within}) IS TRUE OR (${op} = 'D' AND (${within}) IS NULL)`,
+                values,
+              ),
+              sql.unsafe(
+                `DELETE FROM ${stage} WHERE (${within}) IS TRUE`,
+                values,
+              ),
+              ...this.merge(sql, stage, written, this.qualifiedName, target),
+              ...this.merge(sql, reloadStage, written, this.#hidden, null),
+              sql.unsafe(`TRUNCATE ${reloadStage}`),
             );
-            await sql.unsafe(
-              `DELETE FROM ${stage} WHERE (${within}) IS TRUE`,
-              values,
+          } else
+            statements.push(
+              ...this.merge(sql, stage, written, into(), history),
             );
-            await this.merge(
-              sql,
-              stage,
-              written,
-              this.qualifiedName,
-              this.#history,
-            );
-            await this.merge(sql, reloadStage, written, this.#hidden, null);
-            await sql.unsafe(`TRUNCATE ${reloadStage}`);
-          } else await this.merge(sql, stage, written, into(), history);
-          await Promise.all(last);
+          return [
+            ...statements,
+            sql.unsafe(`TRUNCATE ${stage}`),
+            this.#history.expire(sql),
+          ];
         };
-        if (checkpoint === undefined) await load.transaction(merge);
-        else await checkpoint(async () => merge(load.sql));
-        claiming = claimed;
+        if (checkpoint === undefined)
+          await load.transaction(async (sql, ending) => {
+            await Promise.all([...(await merge(sql)), ending()]);
+          });
+        else {
+          // write resolves once the merge's statements are sent, so they go
+          // out with the checkpoint's own writes, which the store sends
+          // after it. When one of them fails, each statement after it fails
+          // with 25P02, the checkpoint's too, so the commit throws the
+          // merge's own error.
+          let merged: Promise<unknown> = Promise.resolve();
+          try {
+            await checkpoint(async () => {
+              merged = Promise.all(await merge(load.sql));
+              merged.catch(() => {});
+            });
+          } catch (error) {
+            await merged;
+            throw error;
+          }
+          await merged;
+        }
+        claiming = following;
         // Its first commit made the hidden target, so the reload continues.
         if (mode === 'reload') mode = 'continue';
         committed = { mode, reloads };

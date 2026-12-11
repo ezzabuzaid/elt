@@ -1,5 +1,3 @@
-import { hash } from 'node:crypto';
-
 import {
   type OutputRow,
   type RuleColumns,
@@ -47,7 +45,7 @@ export class SqlServerPartsTable {
   readonly names: readonly string[];
   readonly #key: string;
   readonly #rule: Pick<
-    TableRule<unknown, RuleColumns, RuleColumns>,
+    TableRule<unknown, RuleColumns, RuleColumns, readonly string[]>,
     'output' | 'place'
   >;
   // Every column of a part that readers see and the row hash counts, in
@@ -63,7 +61,7 @@ export class SqlServerPartsTable {
     dataset: string;
     description: string;
     rule: Pick<
-      TableRule<unknown, RuleColumns, RuleColumns>,
+      TableRule<unknown, RuleColumns, RuleColumns, readonly string[]>,
       'key' | 'output' | 'place'
     >;
     indexes: readonly SqlServerIndex[];
@@ -107,7 +105,7 @@ export class SqlServerPartsTable {
       columns: this.declared,
       indexes,
     });
-    this.history = new TargetHistory(hash('sha256', this.table).slice(0, 40));
+    this.history = new TargetHistory(this.table);
     this.view = new TargetReaderView(
       view.name,
       this.table,

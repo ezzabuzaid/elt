@@ -1,0 +1,38 @@
+import type { SqlServerConnection } from '@eltjs/sdk-microsoft-sql-server';
+
+// Each relation that a computed refresh looks up, by name: its identity, or
+// null when it does not exist, and its columns.
+type Relations = ReadonlyMap<
+  string,
+  { readonly identity: string | null; readonly columns: readonly string[] }
+>;
+
+// The identity and the columns of each of names, in one statement. The
+// identity is the object_id and the create_date of the relation, which one
+// dropped and made again does not keep.
+export async function relations(
+  connection: SqlServerConnection,
+  names: readonly string[],
+): Promise<Relations> {
+  const found = new Map<
+    string,
+    { readonly identity: string | null; readonly columns: string[] }
+  >();
+  for (const row of await connection.query(
+    `SELECT r.[value] AS [name], IIF(o.[object_id] IS NULL, NULL, CONCAT(o.[object_id], N' ', CONVERT(nvarchar(30), o.[create_date], 126))) AS [identity], c.[name] AS [column]
+     FROM OPENJSON(@names) AS r
+     LEFT JOIN sys.objects AS o ON o.[object_id] = OBJECT_ID(r.[value])
+     LEFT JOIN sys.columns AS c ON c.[object_id] = o.[object_id]
+     ORDER BY CAST(r.[key] AS int), c.[column_id]`,
+    { names: JSON.stringify(names) },
+  )) {
+    const name = String(row.name);
+    const relation = found.get(name) ?? {
+      identity: row.identity === null ? null : String(row.identity),
+      columns: [],
+    };
+    if (row.column !== null) relation.columns.push(String(row.column));
+    found.set(name, relation);
+  }
+  return found;
+}

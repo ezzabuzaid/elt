@@ -7,6 +7,7 @@ import { SqlServerPool } from './sql-server-pool.ts';
 import {
   type SqlServerRead,
   connectionFailure,
+  markBusyLogin,
   query,
 } from './sql-server-request.ts';
 import { SqlServerSession } from './sql-server-session.ts';
@@ -116,24 +117,4 @@ export class SqlServerDatabase {
       throw error;
     }
   }
-}
-
-// The login errors SQL Server raises while it fails over or is busy.
-const busyLoginErrors = new Set([4060, 10928, 10929, 40197, 40501, 40613]);
-
-// Marks a failed login as transient when the server raised one of those errors
-// on the way. tedious keeps only the last error of a login, and SQL Server
-// follows 4060 with 18456, which alone means a refused login. tedious also
-// leaves its own mark off the error of its last retry, so a database that stays
-// unavailable through its retries would read as refused.
-function markBusyLogin(
-  connection: Parameters<NonNullable<sql.config['beforeConnect']>>[0],
-): void {
-  let busy = false;
-  connection.on('errorMessage', ({ number }) => {
-    busy ||= busyLoginErrors.has(number);
-  });
-  connection.once('connect', (error) => {
-    if (error !== undefined && busy) error.isTransient = true;
-  });
 }

@@ -2,13 +2,18 @@ import type {
   ChangeSignal,
   CopyConfiguration,
   ExtractionCoverage,
+  FailureType,
   PartitionStates,
   SourceMessage,
   Stream,
 } from '@eltjs/elt';
 import { Catalog, Source } from '@eltjs/elt';
 import type { AccountsStore } from '@eltjs/sdk-apple-accounts';
-import { MailStore, StoreUnavailableError } from '@eltjs/sdk-apple-mail';
+import {
+  MailChangingError,
+  MailStore,
+  StoreUnavailableError,
+} from '@eltjs/sdk-apple-mail';
 import type { ImportScope } from '@eltjs/source-apple-macos/import-scope';
 import { localAppleStoreCoverage } from '@eltjs/source-apple-macos/local-apple-store-coverage';
 
@@ -236,6 +241,14 @@ export class AppleMailSource extends Source<MailScan> {
   // Full Disk Access opens both stores Mail reads: its own and the system's
   // Accounts store, which holds account settings.
   protected override readonly configErrors = [StoreUnavailableError];
+
+  // Mail rewrites a file of its store while a pass reads it; a later pass
+  // reads the file as Mail left it.
+  override failureType(error: unknown): FailureType {
+    return error instanceof MailChangingError
+      ? 'transient'
+      : super.failureType(error);
+  }
 
   override coverage(_stream: Stream): ExtractionCoverage {
     return { ...localAppleStoreCoverage, selection: this.scope };

@@ -56,10 +56,10 @@ const passes = `
             records: () => records(group * 20, Math.min(keys, group * 20 + 20)),
           };
       }
-      if (grouped)
-        yield* diffGroupedSnapshot(configuration, groups(), await resumeGroupedSnapshot(configuration, states),
- states, { policy: new ClosedWorld() });
-      else yield* diffSnapshot(configuration, records(0, keys), states, { policy: new ClosedWorld() });
+      if (grouped) {
+        await using snapshot = await resumeGroupedSnapshot(configuration, states);
+        yield* diffGroupedSnapshot(configuration, groups(), snapshot, states, { policy: new ClosedWorld() });
+      } else yield* diffSnapshot(configuration, records(0, keys), states, { policy: new ClosedWorld() });
     }
   }
   const source = new Parameters();
@@ -223,5 +223,50 @@ test('a grouped full refresh reads its groups one record at a time, in the same 
 
   assert.deepEqual(loaded, [
     { stream: 'parameters0', status: 'succeeded', written_count: 400_000 },
+  ]);
+});
+
+test('a snapshot stream of many keys first-loads and diffs again in a heap far smaller than its snapshot', async (t) => {
+  await using directory = await new TemporaryFiles().directory(
+    'elt-snapshot-memory-',
+  );
+
+  // 300,000 keys save about 57 MB of state. The snapshot of a pass is in a
+  // SQLite index on disk, and a first load commits a STATE every 10,000
+  // changes, so neither pass holds the snapshot, nor the changes of the whole
+  // load, in its heap.
+  const loaded = await runPasses(
+    directory.path,
+    {
+      streams: 1,
+      keys: 300_000,
+      heapMb: 48,
+    },
+    t.signal,
+  );
+
+  assert.deepEqual(loaded, [
+    { stream: 'parameters0', status: 'succeeded', written_count: 1 },
+  ]);
+});
+
+test('a grouped snapshot stream of many keys first-loads and diffs again in the same small heap', async (t) => {
+  await using directory = await new TemporaryFiles().directory(
+    'elt-snapshot-memory-',
+  );
+
+  const loaded = await runPasses(
+    directory.path,
+    {
+      streams: 1,
+      keys: 300_000,
+      heapMb: 48,
+      grouped: true,
+    },
+    t.signal,
+  );
+
+  assert.deepEqual(loaded, [
+    { stream: 'parameters0', status: 'succeeded', written_count: 1 },
   ]);
 });

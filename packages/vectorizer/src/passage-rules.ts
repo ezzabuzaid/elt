@@ -3,8 +3,8 @@ import {
   type LoadedRow,
   type RuleColumns,
   type RuleValues,
-  TableRule,
   type TableRuleResult,
+  UniformTableRule,
   rowText,
 } from '@eltjs/elt';
 
@@ -21,7 +21,9 @@ const source = {
 // Passage.source of a loaded row, or null when the row has no key: the
 // plain value of a key of one column, or the JSON array of the values of a
 // key of several columns, as the destination reads them back (ADR 0001).
-export function sourceOf(key: SourceKey): (row: LoadedRow) => string | null {
+export function sourceOf(
+  key: SourceKey,
+): (row: LoadedRow<string>) => string | null {
   if (typeof key === 'string')
     return (row) => {
       const value = row[key];
@@ -66,18 +68,20 @@ export function passageRule({
 // The chunks of Chunking, keyed by the source of each row (a Decorator):
 // Chunking cuts and names what made the chunks; the vectorizer reads the key,
 // which may span several columns.
-export class PassageChunks extends TableRule<
+export class PassageChunks extends UniformTableRule<
   PassageInput,
-  Chunking['output'],
-  Chunking['place']
+  Chunking<string, readonly string[]>['output'],
+  Chunking<string, readonly string[]>['place'],
+  readonly string[]
 > {
   override readonly key = source;
-  override readonly output: Chunking['output'];
-  override readonly place: Chunking['place'];
+  override readonly output: Chunking<string, readonly string[]>['output'];
+  override readonly place: Chunking<string, readonly string[]>['place'];
   override readonly batch: number;
   override readonly concurrency: number;
-  readonly #chunking: Chunking;
-  readonly #source: (row: LoadedRow) => string | null;
+  override readonly reads: readonly string[];
+  readonly #chunking: Chunking<string, readonly string[]>;
+  readonly #source: (row: LoadedRow<string>) => string | null;
   readonly #fields: readonly string[];
   readonly #maxIdLength: number | undefined;
 
@@ -98,6 +102,7 @@ export class PassageChunks extends TableRule<
     this.place = this.#chunking.place;
     this.batch = this.#chunking.batch;
     this.concurrency = this.#chunking.concurrency;
+    this.reads = [...keyColumns(key), ...fields];
     this.#source = sourceOf(key);
     this.#fields = Object.freeze([...fields]);
     this.#maxIdLength = maxIdLength;
@@ -105,20 +110,21 @@ export class PassageChunks extends TableRule<
   }
 
   override read(
-    row: LoadedRow,
+    row: LoadedRow<string>,
   ): { readonly key: string; readonly input: PassageInput } | null {
     return readPassage(row, this.#source, this.#fields, this.#maxIdLength);
   }
 
-  override identity(): Promise<string> {
-    return this.#chunking.identity();
+  override madeBy(): Promise<string> {
+    return this.#chunking.madeBy();
   }
 
   override async compute(
     inputs: readonly PassageInput[],
   ): Promise<
     readonly TableRuleResult<
-      RuleValues<Chunking['output']> & RuleValues<Chunking['place']>
+      RuleValues<Chunking<string, readonly string[]>['output']> &
+        RuleValues<Chunking<string, readonly string[]>['place']>
     >[]
   > {
     const results = await this.#chunking.compute(inputs.map(textOf));
@@ -151,10 +157,11 @@ const span = {
 // are rows of one parts table and one SQL reads them (pgai chunking_none).
 // Offsets count code points, as ContextWindow of @zukhruf/retrieval merges
 // by them.
-export class OnePart extends TableRule<
+export class OnePart extends UniformTableRule<
   PassageInput,
   typeof whole,
-  typeof span
+  typeof span,
+  readonly string[]
 > {
   override readonly key = source;
   override readonly output = whole;
@@ -162,7 +169,8 @@ export class OnePart extends TableRule<
   // Taking the text is synchronous work, as cutting it is.
   override readonly batch = 32;
   override readonly concurrency = 1;
-  readonly #source: (row: LoadedRow) => string | null;
+  override readonly reads: readonly string[];
+  readonly #source: (row: LoadedRow<string>) => string | null;
   readonly #fields: readonly string[];
   readonly #maxIdLength: number | undefined;
 
@@ -176,6 +184,7 @@ export class OnePart extends TableRule<
     maxIdLength: number | undefined;
   }) {
     super();
+    this.reads = [...keyColumns(key), ...fields];
     this.#source = sourceOf(key);
     this.#fields = Object.freeze([...fields]);
     this.#maxIdLength = maxIdLength;
@@ -183,13 +192,13 @@ export class OnePart extends TableRule<
   }
 
   override read(
-    row: LoadedRow,
+    row: LoadedRow<string>,
   ): { readonly key: string; readonly input: PassageInput } | null {
     return readPassage(row, this.#source, this.#fields, this.#maxIdLength);
   }
 
   // The code makes every passage, so its version names them (elt ADR 0005).
-  override async identity(): Promise<string> {
+  override async madeBy(): Promise<string> {
     return `${manifest.name}@${manifest.version} none`;
   }
 
@@ -215,8 +224,8 @@ export class OnePart extends TableRule<
 // alone when the ids have no most length, so the input hash of a host with no
 // limit stays the hash of its text.
 function readPassage(
-  row: LoadedRow,
-  source: (row: LoadedRow) => string | null,
+  row: LoadedRow<string>,
+  source: (row: LoadedRow<string>) => string | null,
   fields: readonly string[],
   maxIdLength: number | undefined,
 ): { readonly key: string; readonly input: PassageInput } | null {

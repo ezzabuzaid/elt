@@ -469,10 +469,13 @@ protected override async *extract(configuration, state, partition, context, sign
 }
 ```
 
-- The snapshot is the map state `snapshot` of the stream, or of the partition: one value for each key, the SHA-256 of the record under the JSON of the key values. The diff reads it when the extract starts, so a run holds the snapshot of the one stream that it reads.
-- Each run emits new or changed records, a `DELETE` for each vanished key that the policy judges deleted, and then one `STATE`, whose state is `null`. The `STATE` commits only the keys whose value changed, so the position of the checkpoint stays small.
+- The snapshot is the map state `snapshot` of the stream, or of the partition: one value for each key, the SHA-256 of the record under the JSON of the key values.
+- **Where the snapshot is during a pass.** When the extract starts, the diff fills a `SqliteSnapshotIndex` of `@zukhruf/snapshot-differential/sqlite` from the map state. The index keeps the snapshot in an anonymous temporary file of SQLite, which goes when the extract ends, also when the process dies. The diff asks it about one key at a time, so the heap of a pass does not grow with the keys of the stream ([ADR 0045](./docs/adr/0045-a-snapshot-pass-keeps-its-snapshot-in-a-sqlite-index-and-a-whole-scan-commits-a-state-every-10000-changes.md)). The pass still reads the whole map state from the store to fill the index.
+- Each run emits new or changed records, a `DELETE` for each vanished key that the policy judges deleted, and then a `STATE`, whose state is `null`, or the `to` of `state` (below). Each `STATE` commits only the keys whose value changed, so the position of the checkpoint stays small.
 - Records that did not change make no writes.
 - The first run (an empty snapshot) loads all records and deletes nothing.
+- **A large scan commits a `STATE` every 10,000 changes.** A scan in one call gives its diff `stateEvery: 10_000` of `@zukhruf/snapshot-differential`: after every 10,000 inserts and updates, the diff writes the entries that it put since the last `STATE` into the map state and yields a `STATE`, which commits them with the records before it. Thus no `STATE` holds the changes of a whole first load, and a pass that stops keeps what it committed. The next pass is a complete scan against those entries: it skips the keys that did not change, and judges the rest. The diff keeps one set of listed keys for the whole scan, and judges the vanished keys once, in the last `STATE`. A scan of fewer changes commits once. A call that gives `continues` is a part that the source cut itself by the pages of its upstream, and its diff yields one `STATE`, at its end.
+- **A state of the source moves only with the last `STATE`.** A source that keeps a state of its own beside the snapshot, such as the day from which its next read starts, gives it to the diff as `state: { from, to }`: `from` is the state that the extract got, which the last `STATE` committed, and `to` is the state after this scan. Each `STATE` before the last carries `from`, and the last carries `to`. A `STATE` before the last commits only a part of the records of the scan, so a pass that stops after it resumes from the state before the scan and reads those records again. A source that wrote `to` into each `STATE` would lose them. The differential says which state ends the diff: it yields a flush for a state after which the diff goes on, and one finish, its last change ([ADR 0045](./docs/adr/0045-a-snapshot-pass-keeps-its-snapshot-in-a-sqlite-index-and-a-whole-scan-commits-a-state-every-10000-changes.md)). With no `state`, each `STATE` carries `null`.
 
 The policy is a `DeletionPolicy`. It is a Strategy that gives each vanished key a verdict:
 
@@ -495,10 +498,11 @@ Some records come from inputs that the source can fingerprint and not read, such
 
 ```ts
 protected override async *extract(configuration, state, partition, context, signal, states) {
+  await using snapshot = await resumeGroupedSnapshot(configuration, states);
   yield* diffGroupedSnapshot(
     configuration,
     this.files(configuration.stream),
-    await resumeGroupedSnapshot(configuration, states),
+    snapshot,
     states,
     { policy: new ClosedWorld(), signal },
   );
@@ -509,9 +513,10 @@ protected override async *extract(configuration, state, partition, context, sign
 - In an incremental copy, a group whose fingerprint is equal to the saved fingerprint of its key keeps its saved rows. The diff does not call its `records()`. The diff reads and compares each other group, and each group whose fingerprint is `null`, record by record.
 - A source that knows that a group did not change can give a kept group, `{ key, kept: true }`, with no fingerprint. The group keeps its saved rows. A kept group that the snapshot does not have fails the diff. A full refresh reads each group, so it refuses a kept group.
 - A source that could not read an input, such as a page that answered 503, can give a failed group, `{ key, failed: true }`. The group keeps its saved rows, so a failure deletes nothing, and a row that another group gives moved out of it. A failed group that the snapshot does not have keeps nothing. A full refresh gives no rows for a failed group: the failure fails the read, so the target keeps its last complete scan.
-- **The snapshot is in map states** ([ADR 0038](./docs/adr/0038-a-copys-checkpoint-is-a-partition-of-a-consumer-group-kept-by-the-destination-and-a-commit-writes-the-stage-in-its-transaction.md)). It has three keyed collections, each in its own [map state](#incremental-copies-and-checkpoints) of the stream, and of the partition for a partitioned stream: `diff` has `<group key>: { fingerprint, snapshot }`, with `snapshot` as above; `diff:unknown` has `<key>: { saved, holder? }`, the keys that the policy judged unknown and the keys that wait for the last part of a scan in parts, with the group that held them; `diff:listed` has `<group key>: true`, the groups that the earlier parts of an open scan listed. `resumeGroupedSnapshot(configuration, states)` reads the three map states and checks each value. The snapshot is empty on the first run.
-- **A commit writes what changed.** The `STATE` of the diff has `state: null`, and the diff sets and deletes in the map states only the values that changed: each group that the diff read and that changed, a group that a record moved out of, the unknown keys that changed, and the groups that a part lists for the first time in its scan. The part that ends a scan removes every listed group. Thus a part that reads one page writes the value of that page and its listed value, not the whole snapshot.
-- **A scan in several calls.** The `STATE` also has `snapshot`, the new snapshot. A source that diffs one scan in several calls of one `extract`, as the web source diffs each page of a crawl, gives it to the next call, and yields `{ type: 'STATE', stream, state }` with a `state` of its own. A source that diffs once yields the messages as they are.
+- **The snapshot is in map states** ([ADR 0038](./docs/adr/0038-a-copys-checkpoint-is-a-partition-of-a-consumer-group-kept-by-the-destination-and-a-commit-writes-the-stage-in-its-transaction.md)). It has three keyed collections, each in its own [map state](#incremental-copies-and-checkpoints) of the stream, and of the partition for a partitioned stream: `diff` has `<group key>: { fingerprint, snapshot }`, with `snapshot` as above; `diff:unknown` has `<key>: { saved, holder? }`, the keys that the policy judged unknown, the keys that wait for the last part of a scan in parts, and the keys that vanished from a group read before a `STATE` of a whole scan, with the group that held them; `diff:listed` has `<group key>: true`, the groups that the earlier parts of an open scan listed. `resumeGroupedSnapshot(configuration, states)` fills a `SqliteGroupedSnapshotIndex` from the three map states, which checks each value, and gives it. The diff asks the index about one group at a time, so a pass holds one group of the snapshot, not all of it ([ADR 0045](./docs/adr/0045-a-snapshot-pass-keeps-its-snapshot-in-a-sqlite-index-and-a-whole-scan-commits-a-state-every-10000-changes.md)). The caller disposes of the index with `await using`. The snapshot is empty on the first run, and in a full refresh, which reads no map state.
+- **A commit writes what changed.** The `STATE` of the diff has `state: null`, or the `from` or `to` of its `state` option, and the diff sets and deletes in the map states only the values that changed: each group that the diff read and that changed, a group that a record moved out of, the unknown keys that changed, and the groups that a part lists for the first time in its scan. The part that ends a scan removes every listed group. Thus a part that reads one page writes the value of that page and its listed value, not the whole snapshot.
+- **A scan in several calls.** Each diff leaves in the index the snapshot of its scan. A source that diffs one scan in several calls of one `extract`, as the web source diffs each page of a crawl, gives the same index to each call, and yields `{ type: 'STATE', stream, state }` with a `state` of its own. A source that diffs once yields the messages as they are.
+- **A large scan commits a `STATE` every 10,000 changes**, as for `diffSnapshot`. The `STATE` comes after the group that brings the changes to 10,000 or more, so a group of more records is in one `STATE`. Each `STATE` also puts the groups that a record moved out of, so the committed map states hold each key once.
 - **Deletions:** the policy judges each key that no group gave in this run, kept or read. With `ClosedWorld`, a vanished input deletes its rows, and a changed input deletes the rows that it does not give now. The groups must still come from a complete list: the source lists each input on each run, and it skips only the read.
 - **Fingerprints:** a fingerprint must change each time that the records of the group can change, also when the parse code of the source changes. A version constant in the fingerprint does this. A fingerprint that misses a change keeps old rows, and no error tells of it.
 - **Moves:** a row that moves to a different group is compared with its earlier fingerprint, wherever it was. Thus it loads only when it changed. The diff refuses a key that comes two times in one run, also from a kept group, and a group key that comes two times in one run.
@@ -561,13 +566,14 @@ yield *
   diffSnapshot(configuration, rows, states, {
     policy: new ClosedWorld(),
     rereads: (record) => String(record.date) >= nextStart,
+    state: { from: state, to: { date: nextStart } },
     signal,
   });
 ```
 
 - **What stays:** only the records that `rereads` accepts stay in the saved snapshot. This is the lookback window. Thus the snapshot holds no more than what the next read compares. A record that is not in the snapshot cannot vanish from that read, so its row stays and is never deleted.
 - **What is deleted:** a kept record that the next read does not give now. An example is a query that Google stopped to report for a day that the source reads again, or each row of a day that comes back empty.
-- **Who decides:** the source sets where its next read starts, from its own checkpoint. Thus `rereads` and that start come from the same value. When the source keeps fewer records than the next read covers, rows that the read stopped to give stay. When it keeps more, the diff deletes rows that the read did not ask for.
+- **Who decides:** the source sets where its next read starts, from its own checkpoint. Thus `rereads` and that start come from the same value. The source gives that start as the `to` of `state`, so a pass that stops before the last `STATE` reads again from the start before it. When the source keeps fewer records than the next read covers, rows that the read stopped to give stay. When it keeps more, the diff deletes rows that the read did not ask for.
 - **Precedent:** the Search Console source of Airbyte reads only final data, and it says that its ["syncs do not delete rows"](https://github.com/airbytehq/airbyte/blob/4bc984c55bafae1fdf1f09d9dcc62fbea0a98241/docs/integrations/sources/google-search-console.md#L246-L247). Fivetran syncs a rollback window of seven days again and does not find deletes. The [`delete-insert` of dlt](https://github.com/dlt-hub/dlt/blob/5084786a456038fab4b4e05f50492a718430d0a6/docs/website/docs/general-usage/merge-loading.md#L22-L29) with a merge key replaces at the destination each day that a load brings. A day that comes back empty brings no merge key, so it keeps its rows.
 
 ### Scans in parts
@@ -1555,7 +1561,7 @@ See [ADR 0034](./docs/adr/0034-a-composite-dataset-refreshes-its-members-in-orde
 
 ## Write a rule
 
-A computed dataset gives each input to its rule. A rule is a class that extends `Rule<Input, Columns>`, where `Columns` is the type of its `output`:
+A computed dataset gives each input to its rule. A rule is a class that extends `Rule<Input, Columns, Reads>`, where `Columns` is the type of its `output` and `Reads` the tuple of the columns that `read` looks at, such as `readonly ['id', 'text']`:
 
 | Member                    | Gives                                                                                                                               |
 | ------------------------- | ----------------------------------------------------------------------------------------------------------------------------------- |
@@ -1563,9 +1569,15 @@ A computed dataset gives each input to its rule. A rule is a class that extends 
 | `output`                  | the rule columns that the rule adds to each output, each with its kind and a description                                            |
 | `batch`                   | how many inputs one call of `compute` takes, for example the texts of one model call                                                |
 | `concurrency`             | how many calls of `compute`, and how many reads of `identity`, run at the same time, for example files that are parsed side by side |
+| `reads`                   | the columns of a loaded row that `read` looks at, so the destination selects only those                                             |
 | `read(row)`               | the key and the input of one loaded row, or `null` when the row has no input                                                        |
 | `identity(input)`         | the rule identity of the input, or `null` when the rule does not handle it                                                          |
+| `fingerprint()`           | a value that changes whenever `identity` could change for some input, so a refresh can skip while no input and no rule changed      |
 | `compute(inputs, signal)` | one output for each input, in order: `{ value }`, `{ empty: true }`, `{ error }` or `{ gone: true }`                                |
+
+`reads` is the tuple `Reads` itself, and `read` takes a `LoadedRow<Reads[number]>`, a row of the columns in `reads` alone. A `read` that looks at another column does not compile, and neither does a `reads` that lists fewer columns than `Reads`.
+
+Most rules make every output the same way, for example with one model and one prompt. Such a rule extends `UniformRule<Input, Columns, Reads>` and gives its one rule identity in `madeBy()`; the class gives `identity(input)` and `fingerprint()` from it. A rule whose identity depends on its input, such as `DocumentText`, extends `Rule` and gives both.
 
 The dataset makes an output again when its input or its rule identity changes. See [ADR 0005](./docs/adr/0005-an-output-is-made-again-when-its-rule-identity-changes.md). An output is a function of its input hash and its rule identity, so a key whose input and rule identity a stored `computed` or `empty` row of another key already has takes that row, and the rule makes each input once for all the keys that share it; a `failed` row is never reused. See [ADR 0039](./docs/adr/0039-a-stored-output-answers-every-key-of-its-input-hash-and-rule-identity.md). The recipe [Write a rule and a table rule, and compute a dataset with them](./docs/recipes/write-a-rule-for-a-computed-dataset.md) gives a full program.
 
@@ -1588,8 +1600,13 @@ const columns = {
   },
 } as const;
 
-class Chunks extends Rule<string, typeof columns> {
+class Chunks extends UniformRule<
+  string,
+  typeof columns,
+  readonly ['id', 'text']
+> {
   override readonly output = columns;
+  override readonly reads = ['id', 'text'] as const;
   // compute gives { value: { tokens: 12, vector: Vector.from(values) } }
 }
 ```
@@ -1611,7 +1628,7 @@ Two rules exist:
 
 ## Write a table rule
 
-A table rule gives one or more parts for one input, as a table function of SQL gives rows. For example, a rule cuts a long text into chunks that an embedding model can take. A table rule is a class that extends `TableRule<Input, Columns, Place>`. It has the members of a rule, and one more group of columns:
+A table rule gives one or more parts for one input, as a table function of SQL gives rows. For example, a rule cuts a long text into chunks that an embedding model can take. A table rule is a class that extends `TableRule<Input, Columns, Place, Reads>`, or `UniformTableRule` when one identity makes every part. It has the members of a rule, and one more group of columns:
 
 | Member                    | Gives                                                                                                |
 | ------------------------- | ---------------------------------------------------------------------------------------------------- |
@@ -1629,7 +1646,12 @@ const place = {
   start: { type: 'integer', description: 'Where the piece starts.' },
 } as const;
 
-class Lines extends TableRule<string, typeof content, typeof place> {
+class Lines extends UniformTableRule<
+  string,
+  typeof content,
+  typeof place,
+  readonly ['id', 'text']
+> {
   override readonly output = content;
   override readonly place = place;
   // compute gives { parts: [{ text: 'one', start: 0 }, { text: 'two', start: 4 }] }
@@ -1719,7 +1741,8 @@ A destination that numbers its commits gives positions, so a reader can read it 
 
 Each destination keeps its own `View` and `ComputedDataset`, and drives three rules of `@eltjs/elt` with its own storage:
 
-- `refreshComputed({ rule, inputs, prepare, status, trigger, signal })` brings the outputs of a computed dataset in step with its inputs. The destination gives `inputs`, or `null` while a relation that the dataset reads is gone, and `prepare(keys, reuse)`, which makes the table match its declaration, gives `reuse` every stored row, reads the rows of the keys that `reuse` gives with their values or parts, then removes each row whose key has no input, and gives those rows as `reused` with `storeAll`, `settle` and `counts`; `reusedRow` builds each of them from what the destination read. Each write is one commit. The rule decides what is due: an input whose hash or rule identity changed, or a failed row on the refresh after the passes, each input at most once for each pass. A due input whose input hash and rule identity a stored computed or empty row holds takes that row; the rule gets each other input hash and rule identity once. It runs `rule.concurrency` calls of `rule.batch` inputs. A call gives its rows to one writer and frees its place, so the next call computes while the rows commit. The writer runs one commit at a time, and each commit has the rows of every call that ended while the commit before it ran (group commit). A call waits only while the rows of `rule.concurrency` calls already wait for the next commit, and the refresh ends once every row is committed. See [ADR 0041](./docs/adr/0041-a-computed-refresh-frees-a-call-after-its-compute-and-one-writer-commits-the-rows-in-groups.md). It fails each output whose value does not fit its rule column, so a destination gets only values that fit: it keeps each kind in its own form. The kind of the rule sets the rows that `prepare` takes: an `OutputRow` with the values of a `Rule`, or a `TableOutputRow` of a `TableRule`, whose computed row has its parts, each with the values of its content and place columns. An empty or failed row has no values and no parts. The destination writes the output row and its parts in one commit.
+- `refreshComputed({ rule, inputs, prepare, status, trigger, signal, log })` brings the outputs of a computed dataset in step with its inputs. The destination gives `inputs`, or `null` while a relation that the dataset reads is gone, and `prepare(keys, reuse)`, which makes the table match its declaration, gives `reuse` every stored row, reads the rows of the keys that `reuse` gives with their values or parts, then removes each row whose key has no input, and gives those rows as `reused` with `storeAll`, `settle` and `counts`; `reusedRow` builds each of them from what the destination read. Each write is one commit. The rule decides what is due: an input whose hash or rule identity changed, or a failed row on the refresh after the passes, each input at most once for each pass. A due input whose input hash and rule identity a stored computed or empty row holds takes that row; the rule gets each other input hash and rule identity once. It runs `rule.concurrency` calls of `rule.batch` inputs. A call gives its rows to one writer and frees its place, so the next call computes while the rows commit. The writer runs one commit at a time, and each commit has the rows of every call that ended while the commit before it ran (group commit). A call waits only while the rows of `rule.concurrency` calls already wait for the next commit, and the refresh ends once every row is committed. See [ADR 0041](./docs/adr/0041-a-computed-refresh-frees-a-call-after-its-compute-and-one-writer-commits-the-rows-in-groups.md). It fails each output whose value does not fit its rule column, so a destination gets only values that fit: it keeps each kind in its own form. The kind of the rule sets the rows that `prepare` takes: an `OutputRow` with the values of a `Rule`, or a `TableOutputRow` of a `TableRule`, whose computed row has its parts, each with the values of its content and place columns. An empty or failed row has no values and no parts. The destination writes the output row and its parts in one commit.
+- `refreshComputed` also takes `log`, the `ChangeLog` of the inputs, or `null` while an input keeps no log of its changes, such as a view. With a log, a refresh that read the inputs and ended `current` commits a position `{ fingerprint, inputs, outputs }` to the destination's checkpoint store, in the consumer group of the dataset's name, the stream of its declaration and the partition `'0'`. The next refresh ends `current` at once, with no counts, while the fingerprint, the identity of each relation of the dataset, and the identity and epoch of each input are the same, no mark is before its `min_valid`, no input committed or replaced a row after its mark, and it is no refresh after the passes with a failed row. The destination gives only the facts of its storage: `store`, `inputs()`, `outputs()`, `marks()` (taken before the reads), `changedSince(marks)` and `failed()`. See [ADR 0046](./docs/adr/0046-a-computed-refresh-keeps-a-consumer-position-over-the-change-log-of-its-inputs.md).
 - `refreshView({ publish, missing, awaited, withdraw, status })` publishes a view, or lets it wait while the relation that the store's error names is one that a copy or an earlier derived dataset makes. While it waits, `withdraw` removes the view of its name that an earlier declaration made, as dbt drops a model's relation, so a view after it that reads it waits too. Any other error is the view's own failure.
 - `DerivedStatus` gives the states of a row of `derived_status`: `waiting`, `refreshing` with counts, `current` with `as_of`, and `failed`. A destination writes the values in its `write`, and takes settled inputs off `pending` inside its own commit.
 - `computedColumns` names the columns that each output row keeps beside the rule's own, with their descriptions.
@@ -2056,21 +2079,22 @@ function diffSnapshot<Data extends Record<string, unknown>>(
 function resumeGroupedSnapshot(
   configuration: CopyConfiguration,
   states: PartitionStates,
-): Promise<GroupedSnapshot>; // GroupedSnapshot of @zukhruf/snapshot-differential
+): Promise<GroupedSnapshotIndex>; // of @zukhruf/snapshot-differential; filled from the map states; empty in a full refresh
 function diffGroupedSnapshot<Data extends Record<string, unknown>>(
   configuration: CopyConfiguration,
   groups:
     | AsyncIterable<SnapshotGroup<Data> | KeptGroup | FailedGroup>
     | Iterable<SnapshotGroup<Data> | KeptGroup | FailedGroup>,
-  snapshot: GroupedSnapshot,
+  snapshot: GroupedSnapshotIndex,
   states: PartitionStates,
   options: SnapshotDiffOptions,
-): AsyncGenerator<RecordMessage | DeleteMessage | GroupedSnapshotState>;
-// GroupedSnapshotState: a StateMessage with state null and snapshot, the new
-// GroupedSnapshot; the changes of each STATE are in the map states.
+): AsyncGenerator<RecordMessage | DeleteMessage | StateMessage>;
+// Each StateMessage carries state.from, the last carries state.to, and with no
+// state each carries null; its changes are in the map states.
 type SnapshotDiffOptions = {
   readonly policy?: DeletionPolicy; // of @zukhruf/snapshot-differential
-  readonly continues?: boolean;
+  readonly continues?: boolean; // one part of a scan, one STATE; left out: a whole scan, a STATE every 10,000 changes
+  readonly state?: { readonly from: unknown; readonly to: unknown }; // the source's state: the committed one, and the one after the scan
   readonly signal: AbortSignal | undefined;
 };
 // KeptGroup: { key, kept: true }, and FailedGroup: { key, failed: true },
@@ -2368,7 +2392,11 @@ class EscalatedFailure extends Error {
 }
 
 // Rules
-abstract class Rule<Input, Columns extends RuleColumns> {
+abstract class Rule<
+  Input,
+  Columns extends RuleColumns,
+  Reads extends readonly string[],
+> {
   abstract readonly key: {
     readonly name: string;
     readonly description: string;
@@ -2376,21 +2404,33 @@ abstract class Rule<Input, Columns extends RuleColumns> {
   abstract readonly output: Columns;
   abstract readonly batch: number;
   abstract readonly concurrency: number;
+  abstract readonly reads: Reads;
   abstract read(
-    row: LoadedRow,
+    row: LoadedRow<Reads[number]>,
   ): { readonly key: string; readonly input: Input } | null;
   abstract identity(input: Input): Promise<string | null>;
+  abstract fingerprint(): Promise<string>;
   abstract compute(
     inputs: readonly Input[],
     signal?: AbortSignal,
   ): Promise<readonly RuleResult<RuleValues<Columns>>[]>;
 }
+abstract class UniformRule<Input, Columns, Reads> extends Rule<
+  Input,
+  Columns,
+  Reads
+> {
+  abstract madeBy(): Promise<string>;
+  identity(): Promise<string>; // madeBy()
+  fingerprint(): Promise<string>; // madeBy()
+}
 abstract class TableRule<
   Input,
   Columns extends RuleColumns,
   Place extends RuleColumns,
+  Reads extends readonly string[],
 > {
-  // key, output, batch, concurrency, read and identity as in Rule
+  // key, output, batch, concurrency, reads, read, identity and fingerprint as in Rule
   abstract readonly place: Place;
   abstract compute(
     inputs: readonly Input[],
@@ -2399,6 +2439,7 @@ abstract class TableRule<
     readonly TableRuleResult<RuleValues<Columns> & RuleValues<Place>>[]
   >;
 }
+// UniformTableRule: madeBy() as in UniformRule, for a TableRule.
 type RuleColumn =
   | { readonly type: 'text'; readonly description: string }
   | { readonly type: 'blob'; readonly description: string }
@@ -2420,13 +2461,20 @@ type TableRuleResult<Part> =
   | { readonly empty: true }
   | { readonly error: string }
   | { readonly gone: true };
-type LoadedRow = Readonly<Record<string, unknown>>;
-function rowText(row: LoadedRow, fields: readonly string[]): string | null;
-class DocumentText extends Rule<string, { content }> {
+type LoadedRow<Column extends string> = { readonly [Name in Column]?: unknown };
+function rowText<Field extends string>(
+  row: LoadedRow<Field>,
+  fields: readonly Field[],
+): string | null;
+class DocumentText<Column extends string> extends Rule<
+  string,
+  { content },
+  readonly [Column]
+> {
   constructor(options: {
     parser: () => DocumentParser;
     files: FileStorage;
-    column: string;
+    column: Column;
   });
 }
 
@@ -2438,7 +2486,7 @@ type NumberedStore = { readonly engine: string; readonly noun: string };
 // numbering, parsePosition, positionsAfter, readingExpiry, readingNumber and staleness.
 // refreshComputed, refreshView, computedColumns, partsView, reservedColumns,
 //   refuseTakenColumns and reusedRow, with OutputRow, TableOutputRow,
-//   PreparedOutputs and StoredOutput.
+//   PreparedOutputs, StoredOutput, and the ChangeLog port with InputLog.
 abstract class DerivedStatus {
   constructor(clock: PipelineClock);
   waiting(): Promise<void>;
@@ -2558,6 +2606,8 @@ One use case each, with a full program that you can run:
 - [ADR 0042](./docs/adr/0042-a-system-failure-of-the-sync-history-fails-the-pass-that-met-it-not-the-watch.md): a system failure of the sync history fails the pass that met it, not the watch.
 - [ADR 0043](./docs/adr/0043-a-transient-failure-is-retried-by-run-and-by-a-watch-and-a-system-failure-fails-at-once.md): a transient failure is retried by run() and by a watch, and a system failure fails at once.
 - [ADR 0044](./docs/adr/0044-a-pipeline-admits-each-pass-through-a-semaphore-that-its-host-gives.md): a pipeline admits each pass through a semaphore that its host gives.
+- [ADR 0045](./docs/adr/0045-a-snapshot-pass-keeps-its-snapshot-in-a-sqlite-index-and-a-whole-scan-commits-a-state-every-10000-changes.md): a snapshot pass keeps its snapshot in a SQLite index, and a whole scan commits a STATE every 10,000 changes.
+- [ADR 0046](./docs/adr/0046-a-computed-refresh-keeps-a-consumer-position-over-the-change-log-of-its-inputs.md): a computed refresh keeps a consumer position over the change log of its inputs.
 
 ## Development
 
@@ -2611,8 +2661,10 @@ src/core/
   derived-dataset.ts    DerivedDataset: the port of each kind
   composite-dataset.ts  CompositeDataset: many derived datasets of one declaration
   derived-refreshes.ts  the refreshes of a watch, one at a time
-  rule.ts               Rule, RuleResult, LoadedRow, RuleColumn, rowText
+  rule.ts               Rule, UniformRule, RuleResult, LoadedRow, RuleColumn, rowText
+  table-rule.ts         TableRule, UniformTableRule, TableRuleResult
   computed-refresh.ts   refreshComputed: what is due, and the pool of rule calls
+  computed-position.ts  the position of a computed refresh, and when it skips
   view-refresh.ts       refreshView: when a view waits
   derived-status.ts     DerivedStatus: the states of derived_status
   document-text.ts      DocumentText: the text of each stored file

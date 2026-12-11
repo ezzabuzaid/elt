@@ -1,4 +1,5 @@
 import sql from 'mssql';
+import type { Connection } from 'tedious';
 
 import {
   SqlServerLockTimeoutError,
@@ -55,6 +56,24 @@ function refused(error: unknown): boolean {
   );
 }
 
+// The login errors SQL Server raises while it fails over or is busy.
+const busyLoginErrors = new Set([4060, 10928, 10929, 40197, 40501, 40613]);
+
+// Marks a failed login as transient when the server raised one of those errors
+// on the way. tedious keeps only the last error of a login, and SQL Server
+// follows 4060 with 18456, which alone means a refused login. tedious also
+// leaves its own mark off the error of its last retry, so a database that stays
+// unavailable through its retries would read as refused.
+export function markBusyLogin(connection: Connection): void {
+  let busy = false;
+  connection.on('errorMessage', ({ number }) => {
+    busy ||= busyLoginErrors.has(number);
+  });
+  connection.once('connect', (error) => {
+    if (error !== undefined && busy) error.isTransient = true;
+  });
+}
+
 // The codes that mssql and tedious give a request whose connection failed
 // under it: a socket that failed or was reset, a request that timed out, a
 // connection that closed before the request completed (tedious's ECLOSE,
@@ -104,12 +123,13 @@ function asRow(row: unknown): unknown[] {
   return row;
 }
 
-// Runs the request. The signal cancels it: the driver sends SQL Server's
-// attention and settles once the server confirms it, so the connection is free
-// for the next statement, and run rejects with the signal's reason. A signal
-// that is already aborted sends nothing.
+// Runs the request, of mssql or on a connection of tedious. The signal cancels
+// it: the driver sends SQL Server's attention and settles once the server
+// confirms it, so the connection is free for the next statement, and run
+// rejects with the signal's reason. A signal that is already aborted sends
+// nothing.
 export async function cancellable<T>(
-  request: sql.Request,
+  request: Pick<sql.Request, 'cancel'>,
   location: string,
   signal: AbortSignal | undefined,
   run: () => Promise<T>,

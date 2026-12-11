@@ -71,12 +71,18 @@ const offsets = {
 // call. nudges adds to the value of a column of each piece, so a test can
 // give a value that is no integer. While handles is false, the rule handles
 // no note.
-class Pieces extends TableRule<Note, RuleColumns, RuleColumns> {
+class Pieces extends TableRule<
+  Note,
+  RuleColumns,
+  RuleColumns,
+  readonly ['id', 'text']
+> {
   readonly key = { name: 'id', description: 'Note id.' };
   readonly output: RuleColumns;
   readonly place: RuleColumns;
   readonly batch = 1;
   readonly concurrency = 1;
+  readonly reads = ['id', 'text'] as const;
   readonly nudges = new Map<'tokens' | 'start', number>();
   handles = true;
 
@@ -89,7 +95,7 @@ class Pieces extends TableRule<Note, RuleColumns, RuleColumns> {
     this.place = place;
   }
 
-  read(row: LoadedRow) {
+  read(row: LoadedRow<'id' | 'text'>) {
     return {
       key: String(row.id),
       input: { id: String(row.id), text: String(row.text) },
@@ -98,6 +104,10 @@ class Pieces extends TableRule<Note, RuleColumns, RuleColumns> {
 
   async identity() {
     return this.handles ? 'pieces-v1' : null;
+  }
+
+  async fingerprint() {
+    return String(await this.identity());
   }
 
   async compute(
@@ -727,7 +737,7 @@ test('a computed dataset with a table rule refuses a pipeline whose copy makes p
 class TextPieces extends Pieces {
   readonly calls: string[][] = [];
 
-  override read(row: LoadedRow) {
+  override read(row: LoadedRow<'id' | 'text'>) {
     return {
       key: String(row.id),
       input: { id: 'note', text: String(row.text) },

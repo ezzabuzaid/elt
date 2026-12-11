@@ -283,6 +283,8 @@ At each refresh, the computed dataset compares the inputs with the output rows. 
 - It keeps an output row when the rule stops handling its input.
 - The calls of the rule run side by side. Each hands its rows to the refresh's writer, which commits the rows of every call that ended during its previous commit in one transaction, so readers see the output rows land in groups. See [ADR 0003](./docs/adr/0003-each-rule-call-commits-as-it-settles.md) and [elt ADR 0041](../../elt/docs/adr/0041-a-computed-refresh-frees-a-call-after-its-compute-and-one-writer-commits-the-rows-in-groups.md).
 - When the declaration of the raw table changes, the refresh makes the table again. See [ADR 0004](./docs/adr/0004-a-changed-declaration-makes-the-table-again.md).
+- The refresh gives the rule only the columns in its `reads` that each relation has.
+- When `from` holds only tables, a refresh that ends `current` keeps its position in `zukhruf_checkpoints` of the dataset's file: the consumer group is the dataset's name, the stream is the SHA-256 of its declaration, and the partition is `'0'`. The position holds the rule's `fingerprint()`, the identity of each table, history and view of the dataset, and for each table of `from` its file, the epoch of that file, the newest commit of that file, taken before the read, and the identity of its raw table and history. The identity of a relation is the rowid of its row in `sqlite_schema`. The next refresh is `current` at once, with its counts as they were, when the fingerprint is the same, each of those relations has the same identity, each input's file has the same epoch and its mark is not before the file's `min_valid`, no input row has a `committed_in` after its mark, no history row of an input has a `replaced_in` after it, and the refresh is not the one after the passes while the dataset has `failed` rows. Otherwise it compares every input. A `View` in `from` keeps no log of its changes, so such a dataset compares every input at each refresh. See [ADR 0013](./docs/adr/0013-a-computed-refresh-keeps-its-position-and-skips-while-no-input-changed.md). The position, its claim and commit, and the skip rule are `refreshComputed`'s in @eltjs/elt ([elt ADR 0046](../../elt/docs/adr/0046-a-computed-refresh-keeps-a-consumer-position-over-the-change-log-of-its-inputs.md)); the destination gives it the change log of its inputs.
 
 A refresh is a load in `_elt_loads`, so a [reading](#commit-numbers-and-positions) shows the computed dataset as of a position, as it shows a table that a copy loads:
 
@@ -339,7 +341,7 @@ One use case each, with a full program that you can run:
 ## Decisions
 
 - [ADR 0001](./docs/adr/0001-a-view-names-no-inputs.md): a view names no inputs.
-- [ADR 0002](./docs/adr/0002-a-computed-dataset-keeps-one-output-row-for-each-key.md): a computed dataset keeps one output row for each key.
+- [ADR 0002](./docs/adr/0002-a-computed-dataset-keeps-one-output-row-for-each-key.md): a computed dataset keeps one output row for each key (its premise superseded by ADR 0013).
 - [ADR 0003](./docs/adr/0003-each-rule-call-commits-as-it-settles.md): each rule call commits as it settles.
 - [ADR 0004](./docs/adr/0004-a-changed-declaration-makes-the-table-again.md): a changed declaration makes the table again.
 - [ADR 0005](./docs/adr/0005-each-checkpointed-copy-has-its-own-lock.md): each checkpointed copy has its own lock (superseded by ADR 0011).
@@ -350,6 +352,7 @@ One use case each, with a full program that you can run:
 - [ADR 0010](./docs/adr/0010-the-raw-table-shares-the-file-with-its-reader-view.md): the raw table shares the file with its reader view.
 - [ADR 0011](./docs/adr/0011-the-checkpoints-are-kept-in-the-file-of-the-destination-on-the-connection-of-the-load.md): the checkpoints are kept in the file of the destination, on the connection of the load (superseded in part: the host applies the checkpoint tables, with `warehouse`, #2625, #6877).
 - [ADR 0012](./docs/adr/0012-the-host-applies-the-warehouse-declaration-that-the-destination-exports.md): the host applies the warehouse declaration that the destination exports.
+- [ADR 0013](./docs/adr/0013-a-computed-refresh-keeps-its-position-and-skips-while-no-input-changed.md): a computed refresh keeps its position, and skips while no input changed.
 
 ## Development
 

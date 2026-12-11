@@ -271,29 +271,30 @@ export function expiring(changedIn: string, by: 'type' | 'clear'): string {
 export const takenNumber = `currval(${literal(numbers)})::integer`;
 
 // The high-water mark of the numbering, or null when the database has none.
-// pg_locks is not read in a snapshot, so a reader takes the mark first and
-// its snapshot after: each commit at or below the mark has ended by then, so
-// the snapshot sees it.
 export async function settledMark(sql: postgres.Sql): Promise<number | null> {
   try {
-    return await sql.begin(async (transaction) => {
-      await transaction`SELECT pg_advisory_xact_lock(${transaction.unsafe(gate)})`;
-      const [mark] = await transaction<
-        { taken: number; held: number | null }[]
-      >`
-        SELECT CASE WHEN "is_called" THEN "last_value" ELSE 0 END::integer AS "taken",
-          (SELECT min("objid"::bigint)::integer FROM pg_locks
-            WHERE "locktype" = 'advisory' AND "objsubid" = 2
-              AND "database" = (SELECT "oid" FROM pg_database WHERE "datname" = current_database())
-              AND "classid" = (${transaction.unsafe(numberLock)}::bigint & 4294967295)::oid) AS "held"
-        FROM ${transaction.unsafe(numbers)}`;
-      if (mark === undefined) throw new Error('The sequence has no row');
-      return mark.held === null ? mark.taken : mark.held - 1;
-    });
+    return await sql.begin((transaction) => settledIn(transaction));
   } catch (error) {
     if (Object(error).code === '42P01') return null;
     throw error;
   }
+}
+
+// The high-water mark of the numbering, in the transaction sql runs in, which
+// takes no snapshot before it. pg_locks is not read in a snapshot, so a
+// reader takes the mark first and its snapshot after: each commit at or
+// below the mark has ended by then, so the snapshot sees it.
+export async function settledIn(sql: Queries): Promise<number> {
+  await sql`SELECT pg_advisory_xact_lock(${sql.unsafe(gate)})`;
+  const [mark] = await sql<{ taken: number; held: number | null }[]>`
+    SELECT CASE WHEN "is_called" THEN "last_value" ELSE 0 END::integer AS "taken",
+      (SELECT min("objid"::bigint)::integer FROM pg_locks
+        WHERE "locktype" = 'advisory' AND "objsubid" = 2
+          AND "database" = (SELECT "oid" FROM pg_database WHERE "datname" = current_database())
+          AND "classid" = (${sql.unsafe(numberLock)}::bigint & 4294967295)::oid) AS "held"
+    FROM ${sql.unsafe(numbers)}`;
+  if (mark === undefined) throw new Error('The sequence has no row');
+  return mark.held === null ? mark.taken : mark.held - 1;
 }
 
 // The numbering as the snapshot of the transaction sql runs in sees it, with

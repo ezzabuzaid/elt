@@ -225,6 +225,22 @@ const unit = (values: readonly number[]) => {
   return [...Float32Array.from(rounded, (value) => value / length)];
 };
 
+test('the fingerprint of an embedding is the identity of its vectors: another model or another number of dimensions changes it', async () => {
+  const rule = (modelId: string, dimensions: number) =>
+    new Embedding({
+      model: new LetterModel(modelId),
+      dimensions,
+      clock: globalThis,
+      key: 'id',
+      fields: ['title'],
+    });
+  const fingerprint = await rule('letters-1', 26).fingerprint();
+
+  assert.equal(fingerprint, await rule('letters-1', 26).identity());
+  assert.notEqual(await rule('letters-2', 26).fingerprint(), fingerprint);
+  assert.notEqual(await rule('letters-1', 13).fingerprint(), fingerprint);
+});
+
 test('each listing with text gets the unit vector of its title and description from the model, and a listing with no text gets none', async () => {
   await using scratch = await new TemporaryFiles().directory('embedding-');
   const model = new LetterModel('letters-1');

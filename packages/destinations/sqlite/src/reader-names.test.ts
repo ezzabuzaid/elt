@@ -19,6 +19,7 @@ import {
   type RuleValues,
   Source,
   Stream,
+  UniformRule,
 } from '@eltjs/elt';
 
 import {
@@ -90,19 +91,24 @@ const length = {
   length: { type: 'integer', description: 'Characters in the title.' },
 } as const;
 
-class TitleLength extends Rule<string, typeof length> {
+class TitleLength extends UniformRule<
+  string,
+  typeof length,
+  readonly ['id', 'title']
+> {
   override readonly key = { name: 'id', description: 'Note id.' };
   override readonly output = length;
   override readonly batch = 10;
   override readonly concurrency = 1;
+  override readonly reads = ['id', 'title'] as const;
 
-  override read(row: LoadedRow) {
+  override read(row: LoadedRow<'id' | 'title'>) {
     return typeof row.id === 'string' && typeof row.title === 'string'
       ? { key: row.id, input: row.title }
       : null;
   }
 
-  override async identity() {
+  override async madeBy() {
     return 'title-length-1';
   }
 

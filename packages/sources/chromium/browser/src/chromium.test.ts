@@ -782,6 +782,43 @@ const written = (
     ]),
   );
 
+test('a Chromium download loads the data its embedder wrote as bytes, NUL bytes included, and an empty one as null', async () => {
+  await using scratch = await new TemporaryFiles().directory('chromium-');
+  const { profile } = await browserFixture(scratch.path, chrome);
+  {
+    // Chromium writes a protobuf into this VARCHAR column, so SQLite holds
+    // text with NUL bytes in it: the bytes Arc, Dia and Chrome hold.
+    using database = open(join(profile('Default'), 'History'), {
+      journal: new RollbackJournal(),
+    });
+    database.exec(
+      `INSERT INTO downloads SELECT 2, 'PROTO', current_path, target_path, start_time, received_bytes, total_bytes, state,
+         danger_type, interrupt_reason, hash, end_time, opened, last_access_time, transient, referrer, site_url,
+         CAST(x'0a080a00120018002000' AS TEXT), tab_url, tab_referrer_url, http_method, by_ext_id, by_ext_name,
+         by_web_app_id, etag, last_modified, mime_type, original_mime_type FROM downloads WHERE id = 1`,
+    );
+  }
+  const chromium = await chromiumImport(
+    new ChromiumSource({ browser: chrome, home: scratch.path }),
+    join(scratch.path, 'import'),
+  );
+
+  await chromium.load();
+
+  assert.deepEqual(
+    chromium.read('SELECT id, embedderDownloadData FROM downloads ORDER BY id'),
+    [
+      { id: 1, embedderDownloadData: null },
+      {
+        id: 2,
+        embedderDownloadData: new Uint8Array([
+          0x0a, 0x08, 0x0a, 0x00, 0x12, 0x00, 0x18, 0x00, 0x20, 0x00,
+        ]),
+      },
+    ],
+  );
+});
+
 // keyword_search_terms declares no key, so its rowid is the only identity
 // History keeps (ADR 0022); Chromium's code, not a constraint, keeps
 // (keyword_id, url_id) unique.

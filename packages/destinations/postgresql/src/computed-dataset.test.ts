@@ -27,6 +27,7 @@ import {
   type RuleColumns,
   type RuleResult,
   type RuleValues,
+  UniformRule,
 } from '@eltjs/elt';
 
 import {
@@ -676,8 +677,13 @@ const measured = (dimensions: number) =>
 
 type Measured = ReturnType<typeof measured>;
 
-class Measure extends Rule<string, Measured> {
-  override readonly key = { name: 'ref', description: 'The file.' };
+// A rule that gives the answer set for each ref; each kind of measure
+// names the columns it reads and the key and ref it reads of them.
+abstract class Measuring<Reads extends readonly string[]> extends UniformRule<
+  string,
+  Measured,
+  Reads
+> {
   override readonly output: Measured;
   override readonly batch = 10;
   override readonly concurrency = 1;
@@ -688,13 +694,7 @@ class Measure extends Rule<string, Measured> {
     this.output = measured(dimensions);
   }
 
-  override read(row: LoadedRow) {
-    return typeof row.ref === 'string'
-      ? { key: row.ref, input: row.ref }
-      : null;
-  }
-
-  override async identity() {
+  override async madeBy() {
     return 'measure-1';
   }
 
@@ -702,6 +702,18 @@ class Measure extends Rule<string, Measured> {
     refs: readonly string[],
   ): Promise<readonly RuleResult<RuleValues<Measured>>[]> {
     return refs.map((ref) => ({ value: this.answers.get(ref) ?? {} }));
+  }
+}
+
+// A measure of each file, keyed by its ref.
+class Measure extends Measuring<readonly ['ref']> {
+  override readonly key = { name: 'ref', description: 'The file.' };
+  override readonly reads = ['ref'] as const;
+
+  override read(row: LoadedRow<'ref'>) {
+    return typeof row.ref === 'string'
+      ? { key: row.ref, input: row.ref }
+      : null;
   }
 }
 
@@ -719,7 +731,7 @@ function measuresPipeline(
   destination: PostgresDestination,
   url: string,
   host: FilesHost,
-  measure: Measure,
+  measure: Measuring<readonly string[]>,
   indexes: readonly PostgresIndex[] = [],
 ) {
   const target = destination.table('files');
@@ -1187,11 +1199,12 @@ void test.each(
 
 // A rule that only names its columns: the dataset checks them when it is
 // constructed, before any input reaches compute.
-class NamedColumns extends Rule<string, RuleColumns> {
+class NamedColumns extends Rule<string, RuleColumns, readonly []> {
   override readonly key = { name: 'ref', description: 'The input.' };
   override readonly output: RuleColumns;
   override readonly batch = 1;
   override readonly concurrency = 1;
+  override readonly reads = [] as const;
 
   constructor(output: readonly string[]) {
     super();
@@ -1206,6 +1219,10 @@ class NamedColumns extends Rule<string, RuleColumns> {
 
   override async identity() {
     return null;
+  }
+
+  override async fingerprint() {
+    return String(await this.identity());
   }
 
   override async compute() {
@@ -1253,11 +1270,12 @@ test('a rule output column that differs from the column of the history only in c
 
 // Measure keyed by the id of each row, whose input is the ref, so rows that
 // name one file share its size and vector; it records the refs of each call.
-class MeasureById extends Measure {
+class MeasureById extends Measuring<readonly ['id', 'ref']> {
   override readonly key = { name: 'id', description: 'The row.' };
+  override readonly reads = ['id', 'ref'] as const;
   readonly calls: string[][] = [];
 
-  override read(row: LoadedRow) {
+  override read(row: LoadedRow<'id' | 'ref'>) {
     return typeof row.id === 'string' && typeof row.ref === 'string'
       ? { key: row.id, input: row.ref }
       : null;
@@ -1349,21 +1367,22 @@ const kinds = {
 // A rule that gives the row of each id the result the test sets for its
 // ref, all the inputs of a refresh in one call, so they commit in one group,
 // and records the refs it computed. A ref with no result set is empty.
-class Kinds extends Rule<string, typeof kinds> {
+class Kinds extends UniformRule<string, typeof kinds, readonly ['id', 'ref']> {
   override readonly key = { name: 'id', description: 'The row.' };
   override readonly output = kinds;
   override readonly batch = 100;
   override readonly concurrency = 1;
+  override readonly reads = ['id', 'ref'] as const;
   readonly results = new Map<string, RuleResult<RuleValues<typeof kinds>>>();
   readonly computed: string[] = [];
 
-  override read(row: LoadedRow) {
+  override read(row: LoadedRow<'id' | 'ref'>) {
     return typeof row.id === 'string' && typeof row.ref === 'string'
       ? { key: row.id, input: row.ref }
       : null;
   }
 
-  override async identity() {
+  override async madeBy() {
     return 'kinds-1';
   }
 

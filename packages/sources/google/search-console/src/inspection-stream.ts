@@ -152,19 +152,15 @@ export abstract class InspectionStream extends SearchConsoleStream {
       ...gone,
       ...inspections.map(({ inspectionUrl }) => inspectionUrl),
     ]);
-    for await (const message of diffSnapshot(
+    yield* diffSnapshot(
       configuration,
       validateRecords(this.stream, rows, 'Search Console'),
       states,
       {
         policy: new Coverage(({ key }) => judged.has(key.inspectionUrl)),
-        signal,
-      },
-    ))
-      if ('type' in message && message.type === 'STATE')
-        yield {
-          ...message,
-          state: {
+        state: {
+          from: state,
+          to: {
             inspected: Object.fromEntries(
               [...next].sort(([left], [right]) => (left < right ? -1 : 1)),
             ),
@@ -173,8 +169,10 @@ export abstract class InspectionStream extends SearchConsoleStream {
                 ? new Date(quotaResetAt).toISOString()
                 : null,
           },
-        };
-      else yield message;
+        },
+        signal,
+      },
+    );
   }
 
   // The rows one inspection produces in this stream, numbered from 0.

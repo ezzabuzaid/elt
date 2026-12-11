@@ -13,9 +13,11 @@ import postgres from 'postgres';
 import {
   Connection,
   Copy,
+  CopyProgress,
   Pipeline,
   type PipelineClock,
   PipelineError,
+  passChannels,
 } from '@eltjs/elt';
 import {
   PostgresDestination,
@@ -3085,6 +3087,172 @@ test('rolling refresh inspects new URLs first, then the stalest, and skips fresh
     'https://example.com/a',
     'https://example.com/b',
   ]);
+});
+
+test('a first read of more query rows than one STATE commits that stops after its first STATE keeps its first day, so the next run loads every row', async () => {
+  // More rows than one STATE of a scan commits (10,000), on a settled day
+  // before the last settled one, where a resumed read starts.
+  const date = day(-3);
+  const rows = Array.from({ length: 12_000 }, (_, row) => ({
+    clicks: 1,
+    ctr: 1,
+    impressions: 1,
+    keys: [date, `query ${row}`],
+    position: 1,
+  }));
+  await using searchConsole = google({
+    // Google answers the rows of the days from the read's first day.
+    reply: ({ body }) => ({
+      metadata: { firstIncompleteDate: day(0) },
+      rows: date >= String(body.startDate) ? rows : [],
+    }),
+  });
+  await using database = await databases.database();
+  await using clients = new AsyncDisposableStack();
+  const sql = clients.adopt(
+    postgres(database.connectionString, {
+      max: 1,
+      onnotice: () => {},
+      connection: { search_path: MARTS },
+    }),
+    (sql) => sql.end(),
+  );
+  const destination = new PostgresDestination({
+    url: database.connectionString,
+  });
+  const source = new SearchConsoleSource({
+    requester: searchConsole.requester,
+    searchTypes: ['WEB'],
+    siteUrls: [SITE],
+  });
+  const copy = new Copy(
+    source.searchAnalyticsQueries,
+    destination.table('search_analytics'),
+    {
+      destinationSyncMode: 'append_dedup',
+      id: 'search-analytics',
+      syncMode: 'incremental',
+    },
+  );
+  const pipeline = new Pipeline({
+    clock: globalThis,
+    history: new PostgresSyncHistory({ url: database.connectionString }),
+    connections: [
+      new Connection({ name: 'test', source, destination, steps: [copy] }),
+    ],
+    admission: new SemaphoreSlim(1),
+  });
+  const controller = new AbortController();
+  const reason = new Error('Stop after the first STATE');
+  const stopAfterFirstState = (message: unknown) => {
+    if (
+      message instanceof CopyProgress &&
+      message.copy === copy &&
+      message.committed.count > 0
+    )
+      controller.abort(reason);
+  };
+  passChannels.progress.subscribe(stopAfterFirstState);
+  try {
+    await assert.rejects(
+      pipeline.run({ signal: controller.signal }),
+      (error) => error === reason,
+    );
+  } finally {
+    passChannels.progress.unsubscribe(stopAfterFirstState);
+  }
+
+  await pipeline.run();
+
+  const [loaded] =
+    await sql`SELECT count(DISTINCT query)::int AS queries FROM search_analytics`;
+  assert.deepEqual({ ...loaded }, { queries: rows.length });
+});
+
+test('an inspection read of more rows than one STATE commits that stops after its first STATE inspects its URLs again in the next run, so every row loads', async () => {
+  const pages = ['https://example.com/a', 'https://example.com/b'];
+  // Two inspections name more referring pages than one STATE of a scan
+  // commits (10,000), so the first STATE commits the rows of a and a part of
+  // those of b.
+  const referrers = 6_000;
+  await using searchConsole = google({
+    reply: property({
+      pages,
+      inspect: (url) => ({
+        verdict: 'PASS',
+        referringUrls: Array.from(
+          { length: referrers },
+          (_, referrer) => `${url}/referrer-${referrer}`,
+        ),
+      }),
+    }),
+  });
+  await using database = await databases.database();
+  await using clients = new AsyncDisposableStack();
+  const sql = clients.adopt(
+    postgres(database.connectionString, {
+      max: 1,
+      onnotice: () => {},
+      connection: { search_path: MARTS },
+    }),
+    (sql) => sql.end(),
+  );
+  const destination = new PostgresDestination({
+    url: database.connectionString,
+  });
+  // The host builds a source for every run.
+  const pass = () => {
+    const source = new SearchConsoleSource({
+      requester: searchConsole.requester,
+      inspectionConcurrency: 1,
+      searchTypes: ['WEB'],
+      siteUrls: [SITE],
+    });
+    const copy = new Copy(
+      source.urlInspectionReferrers,
+      destination.table('urlInspectionReferrers'),
+      {
+        id: 'urlInspectionReferrers',
+        syncMode: 'incremental',
+        destinationSyncMode: 'append_dedup',
+      },
+    );
+    const pipeline = new Pipeline({
+      clock: globalThis,
+      history: new PostgresSyncHistory({ url: database.connectionString }),
+      connections: [
+        new Connection({ name: 'test', source, destination, steps: [copy] }),
+      ],
+      admission: new SemaphoreSlim(1),
+    });
+    return { copy, pipeline };
+  };
+  const stopping = pass();
+  const controller = new AbortController();
+  const reason = new Error('Stop after the first STATE');
+  const stopAfterFirstState = (message: unknown) => {
+    if (
+      message instanceof CopyProgress &&
+      message.copy === stopping.copy &&
+      message.committed.count > 0
+    )
+      controller.abort(reason);
+  };
+  passChannels.progress.subscribe(stopAfterFirstState);
+  try {
+    await assert.rejects(
+      stopping.pipeline.run({ signal: controller.signal }),
+      (error) => error === reason,
+    );
+  } finally {
+    passChannels.progress.unsubscribe(stopAfterFirstState);
+  }
+
+  await pass().pipeline.run();
+
+  const [loaded] =
+    await sql`SELECT count(*)::int AS referrers FROM ${sql('urlInspectionReferrers')}`;
+  assert.deepEqual({ ...loaded }, { referrers: pages.length * referrers });
 });
 
 test('the daily quota stops inspection cleanly, and no inspection stream makes a call before the quota resets', async () => {

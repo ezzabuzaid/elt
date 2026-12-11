@@ -22,6 +22,7 @@ import {
   type RuleValues,
   Source,
   Stream,
+  UniformRule,
 } from '@eltjs/elt';
 import {
   type SqlServerConnection,
@@ -149,7 +150,13 @@ const measured = (dimensions: number) =>
 
 type Measured = ReturnType<typeof measured>;
 
-class Measure extends Rule<string, Measured> {
+// A rule that gives the answer set for each input, keyed by the id of each
+// record; each kind of measure names the columns it reads and its input.
+abstract class Measuring<Reads extends readonly string[]> extends UniformRule<
+  string,
+  Measured,
+  Reads
+> {
   override readonly key = { name: 'id', description: 'The record.' };
   override readonly output: Measured;
   override readonly batch = 10;
@@ -162,11 +169,7 @@ class Measure extends Rule<string, Measured> {
     this.output = measured(dimensions);
   }
 
-  override read(row: LoadedRow) {
-    return typeof row.id === 'string' ? { key: row.id, input: row.id } : null;
-  }
-
-  override async identity() {
+  override async madeBy() {
     return this.model;
   }
 
@@ -177,12 +180,21 @@ class Measure extends Rule<string, Measured> {
   }
 }
 
+// A measure of each record, whose input is its id.
+class Measure extends Measuring<readonly ['id']> {
+  override readonly reads = ['id'] as const;
+
+  override read(row: LoadedRow<'id'>) {
+    return typeof row.id === 'string' ? { key: row.id, input: row.id } : null;
+  }
+}
+
 // The pipeline of one copy of the records, with the dataset marts.measures
 // over it and the views that view gives over the dataset.
 function measuresPipeline(
   login: SqlServerLogin,
   source: Records,
-  measure: Measure,
+  measure: Measuring<readonly string[]>,
   views: (marts: SqlServerDestination) => View[] = () => [],
   indexes: readonly SqlServerIndex[] = [],
 ) {
@@ -894,11 +906,12 @@ test('a vector column of more than 1,998 dimensions is refused when the dataset 
 
 // A rule that only names its columns: the dataset checks them when it is
 // constructed, before any input reaches compute.
-class NamedColumns extends Rule<string, RuleColumns> {
+class NamedColumns extends Rule<string, RuleColumns, readonly []> {
   override readonly key = { name: 'ref', description: 'The input.' };
   override readonly output: RuleColumns;
   override readonly batch = 1;
   override readonly concurrency = 1;
+  override readonly reads = [] as const;
 
   constructor(output: readonly string[]) {
     super();
@@ -913,6 +926,10 @@ class NamedColumns extends Rule<string, RuleColumns> {
 
   override async identity() {
     return null;
+  }
+
+  override async fingerprint() {
+    return String(await this.identity());
   }
 
   override async compute() {
@@ -967,10 +984,11 @@ class TitledRecords extends Records {
 
 // Measure whose input is the title of each record, so records with one title
 // share its size, label and vector; it records the titles of each call.
-class MeasureByTitle extends Measure {
+class MeasureByTitle extends Measuring<readonly ['id', 'title']> {
+  override readonly reads = ['id', 'title'] as const;
   readonly calls: string[][] = [];
 
-  override read(row: LoadedRow) {
+  override read(row: LoadedRow<'id' | 'title'>) {
     return typeof row.id === 'string' && typeof row.title === 'string'
       ? { key: row.id, input: row.title }
       : null;
@@ -1052,19 +1070,24 @@ test(
 
 // A rule that fails every record while it handles them, and handles none
 // once handles is false, as a parser that stops handling a format.
-class Unhandled extends Rule<string, Measured> {
+class Unhandled extends Rule<string, Measured, readonly ['id']> {
   override readonly key = { name: 'id', description: 'The record.' };
   override readonly output = measured(3);
   override readonly batch = 1;
   override readonly concurrency = 1;
+  override readonly reads = ['id'] as const;
   handles = true;
 
-  override read(row: LoadedRow) {
+  override read(row: LoadedRow<'id'>) {
     return typeof row.id === 'string' ? { key: row.id, input: row.id } : null;
   }
 
   override async identity() {
     return this.handles ? 'unhandled-1' : null;
+  }
+
+  override async fingerprint() {
+    return String(await this.identity());
   }
 
   override async compute(

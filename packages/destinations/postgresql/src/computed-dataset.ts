@@ -1,6 +1,7 @@
 import { hash } from 'node:crypto';
 
 import { Lock } from '@zukhruf/async';
+import { PostgresCheckpointStore } from '@zukhruf/checkpoint/postgres';
 import postgres from 'postgres';
 
 import {
@@ -24,6 +25,8 @@ import {
 } from '@eltjs/elt';
 
 import { identifier, quote } from './identifier.ts';
+import { PostgresChangeLog } from './postgres-change-log.ts';
+import { checkpointSession } from './postgres-checkpoint-session.ts';
 import { TargetComments } from './postgres-comments.ts';
 import { rebindDependents } from './postgres-dependents.ts';
 import { PostgresDerivedStatus } from './postgres-derived-status.ts';
@@ -35,6 +38,7 @@ import { type PostgresIndex, TableIndexes } from './postgres-indexes.ts';
 import { PostgresLoad, type Transaction } from './postgres-load.ts';
 import { PostgresPartsTable } from './postgres-parts-table.ts';
 import { TargetReaderView } from './postgres-reader-view.ts';
+import { relations } from './postgres-relations.ts';
 import {
   ruleColumnType,
   ruleValue,
@@ -59,6 +63,18 @@ type DeclaredTable = Pick<
   PostgresPartsTable,
   'table' | 'declared' | 'statement' | 'history' | 'view'
 >;
+
+// A relation of from as a refresh reads it: a view before the dataset, which
+// keeps no log of its changes, or a table a copy loads, read through its
+// reader view, whose raw table and history are its log.
+type InputRelation = ViewInput | TableInput;
+type ViewInput = { readonly kind: 'view'; readonly reader: string };
+type TableInput = {
+  readonly kind: 'table';
+  readonly reader: string;
+  readonly raw: string;
+  readonly history: string;
+};
 
 // Data computed on write from what the pipeline's copies load into one
 // Postgres database: a rule makes one output row for each input, such as the
@@ -90,15 +106,23 @@ type DeclaredTable = Pick<
 // SQLSTATE 42501; both are of failure type config.
 // indexes declares the indexes of raw_<name>, which each refresh brings in
 // place, in the transaction that makes the tables (elt-sqlserver ADR 0013).
+// A refresh selects only the columns the rule reads. When from holds only
+// tables, it gives refreshComputed of elt the change log of its inputs (ADR
+// 0018), and keeps its position in the database's checkpoint store.
 export class ComputedDataset<Input> extends DerivedDataset<PostgresTable> {
   readonly name: string;
   // The database the dataset lives in.
   readonly into: PostgresDestination;
   readonly #from: readonly (PostgresTable | View)[];
   readonly #compute:
-    | { readonly rule: Rule<Input, RuleColumns> }
+    | { readonly rule: Rule<Input, RuleColumns, readonly string[]> }
     | {
-        readonly rule: TableRule<Input, RuleColumns, RuleColumns>;
+        readonly rule: TableRule<
+          Input,
+          RuleColumns,
+          RuleColumns,
+          readonly string[]
+        >;
         readonly parts: PostgresPartsTable;
       };
   readonly #table: string;
@@ -110,6 +134,10 @@ export class ComputedDataset<Input> extends DerivedDataset<PostgresTable> {
   // Whether a table of the dataset has a vector column, so a missing type
   // is the type vector of pgvector.
   readonly #vectors: boolean;
+  // The SHA-256 of what the dataset declares of its tables, their views and
+  // indexes: the stream of its position, so a changed declaration starts
+  // with none.
+  readonly #declaration: string;
 
   constructor({
     into,
@@ -124,7 +152,8 @@ export class ComputedDataset<Input> extends DerivedDataset<PostgresTable> {
     description: string;
     from: readonly (PostgresTable | View)[];
     compute:
-      Rule<Input, RuleColumns> | TableRule<Input, RuleColumns, RuleColumns>;
+      | Rule<Input, RuleColumns, readonly string[]>
+      | TableRule<Input, RuleColumns, RuleColumns, readonly string[]>;
     indexes?: readonly PostgresIndex[];
   }) {
     super();
@@ -183,7 +212,7 @@ export class ComputedDataset<Input> extends DerivedDataset<PostgresTable> {
         ? { ...compute.output, ...compute.place }
         : compute.output,
     ).some(({ type }) => type === 'vector');
-    const history = new TargetHistory(hash('sha256', table).slice(0, 40));
+    const history = new TargetHistory(table);
     this.#output = Object.freeze({
       table,
       declared,
@@ -209,6 +238,19 @@ export class ComputedDataset<Input> extends DerivedDataset<PostgresTable> {
         }),
       ),
     });
+    this.#declaration = hash(
+      'sha256',
+      JSON.stringify({
+        tables: this.#tables.map(({ statement }) => statement),
+        description,
+        key: compute.key,
+        columns:
+          compute instanceof TableRule
+            ? { ...compute.output, ...compute.place }
+            : compute.output,
+        indexes,
+      }),
+    );
     Object.freeze(this);
   }
 
@@ -282,14 +324,56 @@ export class ComputedDataset<Input> extends DerivedDataset<PostgresTable> {
       'computed',
       clock,
     );
+    const inputs = this.#inputRelations(connections);
+    const tables = inputs.filter(
+      (input): input is TableInput => input.kind === 'table',
+    );
+    // A view keeps no log of its changes, so it is read at every refresh.
+    const log =
+      tables.length < inputs.length
+        ? null
+        : new PostgresChangeLog({
+            dataset: this.name,
+            declaration: this.#declaration,
+            store: await PostgresCheckpointStore.open({
+              session: checkpointSession(load.sql, (work) =>
+                load.transaction(work),
+              ),
+              schema: warehouse,
+            }),
+            load,
+            tables,
+            outputs: this.#outputRelations,
+            output: this.#output.table,
+          });
+    await this.#compare(load, status, { inputs, log, trigger, signal });
+  }
+
+  // Refreshes the outputs, as the kind of the rule gives the rows that a
+  // refresh reuses: the values of a Rule's row, or the parts of a
+  // TableRule's.
+  async #compare(
+    load: PostgresLoad,
+    status: PostgresDerivedStatus,
+    {
+      inputs,
+      log,
+      trigger,
+      signal,
+    }: {
+      readonly inputs: readonly InputRelation[];
+      readonly log: PostgresChangeLog | null;
+      readonly trigger: RefreshTrigger;
+      readonly signal: AbortSignal | undefined;
+    },
+  ): Promise<void> {
     const refresh = {
-      inputs: () => this.#inputs(load.sql, connections),
+      inputs: () => this.#inputs(load.sql, inputs),
       status,
       trigger,
       signal,
+      log,
     };
-    // The kind of the rule gives the rows that a refresh reuses: the values
-    // of a Rule's row, or the parts of a TableRule's.
     const compute = this.#compute;
     if ('parts' in compute) {
       const { rule, parts } = compute;
@@ -310,6 +394,16 @@ export class ComputedDataset<Input> extends DerivedDataset<PostgresTable> {
             this.#reusedValues(sql, stored, ids),
           ),
       });
+  }
+
+  // The relations that the declaration makes: each table, its history and
+  // its view.
+  get #outputRelations(): string[] {
+    return this.#tables.flatMap(({ table, history, view }) => [
+      table,
+      history.qualifiedName,
+      view.qualifiedName,
+    ]);
   }
 
   // Brings the tables to their declaration, reads the rows of the keys that
@@ -561,7 +655,9 @@ export class ComputedDataset<Input> extends DerivedDataset<PostgresTable> {
       const [kept] = await sql.unsafe(`SELECT 1 FROM ${table} LIMIT 1`);
       if (kept === undefined) continue;
       const followed = await history.create(sql, table, commit);
-      await followed.keep(sql, await commit(), `FROM ${table} AS "_elt_old"`);
+      await Promise.all(
+        followed.keep(sql, await commit(), `FROM ${table} AS "_elt_old"`),
+      );
     }
     await rebindDependents(
       sql,
@@ -625,41 +721,64 @@ export class ComputedDataset<Input> extends DerivedDataset<PostgresTable> {
 
   // Each input by key, from the rows of each relation of from that exists
   // yet: what the copies loaded, through its reader view, or what a view
-  // before this dataset gives. A key read twice keeps its first
-  // input.
+  // before this dataset gives. A key read twice keeps
+  // its first input. Each relation gives only the columns the rule reads
+  // that it has, so a row reads as the whole row would.
   // null while a relation reads a table that is gone, such as one a person
   // dropped by hand: its copy loads it again, and the dataset waits with what
   // it made, as a view waits. Read as no rows, it would delete every output,
   // and the reload would pay the rule for each again.
   async #inputs(
     sql: Transaction,
-    connections: readonly Connection<PostgresTable>[],
+    from: readonly InputRelation[],
   ): Promise<Map<string, Input> | null> {
     const inputs = new Map<string, Input>();
-    for (const target of this.#from) {
-      const relation =
-        target instanceof View
-          ? inMarts(target.name)
-          : this.#loaded(connections, target);
-      if (relation === undefined) continue;
-      const [exists] = await sql.unsafe(
-        'SELECT to_regclass($1) IS NOT NULL AS "exists"',
-        [relation],
-      );
-      if (exists?.exists !== true) {
-        if (target instanceof View) continue;
+    const rule = this.#compute.rule;
+    const found = await relations(
+      sql,
+      from.map(({ reader }) => reader),
+    );
+    for (const relation of from) {
+      const reader = found.get(relation.reader);
+      if (reader === undefined || reader.oid === null) {
+        if (relation.kind === 'view') continue;
         return null;
       }
+      const selected = rule.reads
+        .filter((column) => reader.columns.includes(column))
+        .map(quote);
       for await (const rows of sql
-        .unsafe(`SELECT * FROM ${relation}`)
+        .unsafe(`SELECT ${selected.join(', ')} FROM ${relation.reader}`)
         .cursor(1000))
         for (const row of rows) {
-          const read = this.#compute.rule.read(row);
+          const read = rule.read(row);
           if (read !== null && !inputs.has(read.key))
             inputs.set(read.key, read.input);
         }
     }
     return inputs;
+  }
+
+  // The relations of from that a refresh reads: each view, and each table
+  // that a copy of the pipeline loads into a Postgres database.
+  #inputRelations(
+    connections: readonly Connection<PostgresTable>[],
+  ): InputRelation[] {
+    return this.#from.flatMap((target): InputRelation[] => {
+      if (target instanceof View)
+        return [{ kind: 'view', reader: inMarts(target.name) }];
+      const reader = this.#loaded(connections, target);
+      if (reader === undefined) return [];
+      const raw = inWarehouse(target.raw);
+      return [
+        {
+          kind: 'table',
+          reader,
+          raw,
+          history: new TargetHistory(raw).qualifiedName,
+        },
+      ];
+    });
   }
 
   // The reader view of a target a copy of the pipeline loads; undefined

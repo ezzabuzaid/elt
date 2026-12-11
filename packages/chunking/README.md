@@ -115,6 +115,7 @@ export abstract class TableRule<
   Input,
   Columns extends RuleColumns, // the content columns of each part: what it is
   Place extends RuleColumns, // the place columns of each part: where it is
+  Reads extends readonly string[], // the columns of a loaded row that read looks at
 > {
   abstract readonly key: {
     readonly name: string;
@@ -124,16 +125,30 @@ export abstract class TableRule<
   abstract readonly place: Place;
   abstract readonly batch: number;
   abstract readonly concurrency: number;
+  abstract readonly reads: Reads; // the only columns read looks at
   abstract read(
-    row: LoadedRow,
+    row: LoadedRow<Reads[number]>, // only the columns in reads
   ): { readonly key: string; readonly input: Input } | null;
   abstract identity(input: Input): Promise<string | null>;
+  abstract fingerprint(): Promise<string>; // changes whenever identity could
   abstract compute(
     inputs: readonly Input[],
     signal?: AbortSignal,
   ): Promise<
     readonly TableRuleResult<RuleValues<Columns> & RuleValues<Place>>[]
   >;
+}
+
+// A table rule whose one identity makes the parts of every input.
+export abstract class UniformTableRule<
+  Input,
+  Columns extends RuleColumns,
+  Place extends RuleColumns,
+  Reads extends readonly string[],
+> extends TableRule<Input, Columns, Place, Reads> {
+  abstract madeBy(): Promise<string>;
+  identity(): Promise<string>; // madeBy()
+  fingerprint(): Promise<string>; // madeBy()
 }
 
 // @eltjs/chunking
@@ -153,13 +168,21 @@ const place = {
   end: { type: 'integer', description: '…' },
 } as const;
 
-export class Chunking extends TableRule<string, typeof content, typeof place> {
+export class Chunking<
+  Key extends string,
+  const Fields extends readonly string[],
+> extends UniformTableRule<
+  string,
+  typeof content,
+  typeof place,
+  readonly [Key, ...Fields]
+> {
   constructor(options: {
     tokenizer: Tokenizer;
     maxTokens: number;
     overlapTokens: number;
-    key: string;
-    fields: readonly string[];
+    key: Key;
+    fields: Fields;
   });
 }
 ```
@@ -172,7 +195,9 @@ export class Chunking extends TableRule<string, typeof content, typeof place> {
 | ------------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `new Chunking({ … })`                      | Refuses a size that is not an integer, `maxTokens` below 1, `overlapTokens` below 0, and `overlapTokens` above half of `maxTokens`, with a `RangeError` that names the value                                                                                                                                                                                                                                                                                                                                                                              |
 | `read(row)`                                | Gives the key and the text of `fields`, joined with line breaks. `null` when the row has no key or no text                                                                                                                                                                                                                                                                                                                                                                                                                                                |
-| `identity(text)`                           | `@eltjs/chunking@<version> <tokenizer.name> <maxTokens>/<overlapTokens>`, the same for each input ([ADR 0005](./docs/adr/0005-the-rule-identity-of-a-chunk-is-the-package-version-the-tokenizer-and-the-two-sizes.md))                                                                                                                                                                                                                                                                                                                                    |
+| `reads`                                    | The key column and `fields`: the only columns `read` looks at                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
+| `madeBy()`, `identity(text)`               | `@eltjs/chunking@<version> <tokenizer.name> <maxTokens>/<overlapTokens>`, the same for each input ([ADR 0005](./docs/adr/0005-the-rule-identity-of-a-chunk-is-the-package-version-the-tokenizer-and-the-two-sizes.md))                                                                                                                                                                                                                                                                                                                                    |
+| `fingerprint()`                            | The rule identity, which is the same for each input                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
 | `compute(texts)`, a text that fits         | One part: the whole text, with its white space, from offset 0 to its length in code points                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
 | `compute(texts)`, a longer text            | Cuts at the largest boundary that fits: paragraph, line, sentence, word, grapheme ([ADR 0003](./docs/adr/0003-a-chunk-ends-at-the-largest-boundary-that-fits.md)). Each chunk keeps its white space, and the chunks tile the text: the first starts at 0, the last ends at the length of the text, and there is no gap. A run of white space that does not fit beside the text around it is a chunk of its own ([ADR 0007](./docs/adr/0007-the-chunks-of-a-text-tile-it.md)). Counts the text of each chunk, white space included, with `tokenizer.count` |
 | `compute(texts)`, overlap                  | Each chunk after the first starts with the last whole pieces of the chunk before it, up to `overlapTokens` tokens. Each chunk starts after the start of the chunk before it                                                                                                                                                                                                                                                                                                                                                                               |
@@ -265,7 +290,7 @@ No package does all six. The cut is the knowledge of this package. The count is 
 | Package or host                                    | What it takes                                                                                                         |
 | -------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------- |
 | datahub, `apps/semantic-layer/elt` (backlog #4740) | `Chunking` over `sharepoint_document_text`, then `Embedding` with `text-embedding-3-small`, kept in Azure SQL (#4736) |
-| `@eltjs/elt`                                       | gives `TableRule`, `TableRuleResult`, `LoadedRow` and `RuleColumn`, with its `integer` kind                           |
+| `@eltjs/elt`                                       | gives `UniformTableRule`, `TableRuleResult`, `LoadedRow` and `RuleColumn`, with its `integer` kind                    |
 | each destination                                   | keeps the parts of a `TableRule` (ADR 0026 of elt)                                                                    |
 | `gpt-tokenizer`                                    | taken by the host, not by this package, for a `Tokenizer` of OpenAI's vocabularies                                    |
 

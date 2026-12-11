@@ -8,6 +8,8 @@ export type DocumentFile = {
 
 // A source-side Strategy: one staged document becomes one content value.
 export abstract class DocumentParser {
+  // Names the whole parser, so it changes whenever identityFor could answer
+  // otherwise for some file: a composite names each of its formats.
   readonly identity: string;
 
   constructor(identity: string) {

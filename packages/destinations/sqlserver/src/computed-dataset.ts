@@ -1,6 +1,7 @@
 import { hash } from 'node:crypto';
 
 import { Lock } from '@zukhruf/async';
+import { SqlServerCheckpointStore } from '@zukhruf/checkpoint/sqlserver';
 
 import {
   type Connection,
@@ -23,6 +24,8 @@ import {
 } from '@eltjs/elt';
 import type { SqlServerConnection } from '@eltjs/sdk-microsoft-sql-server';
 
+import { SqlServerChangeLog } from './sql-server-change-log.ts';
+import { checkpointSession } from './sql-server-checkpoint-session.ts';
 import { refreshDependents } from './sql-server-dependents.ts';
 import { SqlServerDerivedStatus } from './sql-server-derived-status.ts';
 import { TargetDescriptions } from './sql-server-descriptions.ts';
@@ -39,6 +42,7 @@ import { SqlServerLoad } from './sql-server-load.ts';
 import { expireBefore } from './sql-server-numbering.ts';
 import { SqlServerPartsTable } from './sql-server-parts-table.ts';
 import { TargetReaderView } from './sql-server-reader-view.ts';
+import { relations } from './sql-server-relations.ts';
 import {
   type Declared,
   batchValue,
@@ -79,6 +83,18 @@ type Reused<Row> = (
   keys: readonly string[],
 ) => Promise<ReadonlyMap<string, Row>>;
 
+// A relation of from as a refresh reads it: a view before the dataset, which
+// keeps no log of its changes, or a table a copy loads, read through its
+// reader view, whose raw table and history are its log.
+type InputRelation = ViewInput | TableInput;
+type ViewInput = { readonly kind: 'view'; readonly reader: string };
+type TableInput = {
+  readonly kind: 'table';
+  readonly reader: string;
+  readonly raw: string;
+  readonly history: string;
+};
+
 // Data computed on write from what the pipeline's copies load into one SQL
 // Server database, as in elt-postgresql: a rule makes one output row for each
 // input, such as the vector of each passage. The pipeline refreshes it as its
@@ -99,21 +115,33 @@ type Reused<Row> = (
 // rule. A vector index has no reader on a table of _warehouse (ADR 0014), so
 // neither list takes one. Each refresh
 // makes or drops the difference in place, before it writes a row (ADR 0013).
+// A refresh selects only the columns the rule reads. When from holds only
+// tables, it gives refreshComputed of elt the change log of its inputs (ADR
+// 0021), and keeps its position in the database's checkpoint store.
 export class ComputedDataset<Input> extends DerivedDataset<SqlServerTable> {
   readonly name: string;
   // The database the dataset lives in.
   readonly into: SqlServerDestination;
   readonly #from: readonly (SqlServerTable | View)[];
   readonly #compute:
-    | { readonly rule: Rule<Input, RuleColumns> }
+    | { readonly rule: Rule<Input, RuleColumns, readonly string[]> }
     | {
-        readonly rule: TableRule<Input, RuleColumns, RuleColumns>;
+        readonly rule: TableRule<
+          Input,
+          RuleColumns,
+          RuleColumns,
+          readonly string[]
+        >;
         readonly parts: SqlServerPartsTable;
       };
   // The rule columns of an output row: none for a table rule, whose columns
   // are the parts'.
   readonly #ruleColumns: RuleColumns;
   readonly #output: DeclaredTable;
+  // The SHA-256 of what the dataset declares of its tables, their views and
+  // indexes: the stream of its position, so a changed declaration starts
+  // with none.
+  readonly #declaration: string;
 
   constructor({
     into,
@@ -130,9 +158,12 @@ export class ComputedDataset<Input> extends DerivedDataset<SqlServerTable> {
     from: readonly (SqlServerTable | View)[];
     indexes?: readonly SqlServerIndex[];
   } & (
-    | { compute: Rule<Input, RuleColumns>; partIndexes?: never }
     | {
-        compute: TableRule<Input, RuleColumns, RuleColumns>;
+        compute: Rule<Input, RuleColumns, readonly string[]>;
+        partIndexes?: never;
+      }
+    | {
+        compute: TableRule<Input, RuleColumns, RuleColumns, readonly string[]>;
         partIndexes?: readonly SqlServerIndex[];
       }
   )) {
@@ -183,7 +214,7 @@ export class ComputedDataset<Input> extends DerivedDataset<SqlServerTable> {
         ({ name, type, required }) =>
           `${quote(name)} ${type} ${required ? 'NOT NULL' : 'NULL'}`,
       );
-    const history = new TargetHistory(hash('sha256', table).slice(0, 40));
+    const history = new TargetHistory(table);
     this.#output = Object.freeze({
       table,
       declared,
@@ -212,6 +243,20 @@ export class ComputedDataset<Input> extends DerivedDataset<SqlServerTable> {
         }),
       ),
     });
+    this.#declaration = hash(
+      'sha256',
+      JSON.stringify({
+        tables: this.#tables.map(({ statement }) => statement),
+        description,
+        key: compute.key,
+        columns:
+          compute instanceof TableRule
+            ? { ...compute.output, ...compute.place }
+            : compute.output,
+        indexes,
+        partIndexes,
+      }),
+    );
     Object.freeze(this);
   }
 
@@ -283,14 +328,57 @@ export class ComputedDataset<Input> extends DerivedDataset<SqlServerTable> {
       'computed',
       clock,
     );
+    const { connection } = load;
+    const inputs = this.#inputRelations;
+    const tables = inputs.filter(
+      (input): input is TableInput => input.kind === 'table',
+    );
+    // A view keeps no log of its changes, so it is read at every refresh.
+    const log =
+      tables.length < inputs.length
+        ? null
+        : new SqlServerChangeLog({
+            dataset: this.name,
+            declaration: this.#declaration,
+            store: await SqlServerCheckpointStore.open({
+              session: checkpointSession(connection, (work) =>
+                load.transaction(work),
+              ),
+              schema: warehouse,
+            }),
+            connection,
+            tables,
+            outputs: this.#outputRelations,
+            output: this.#output.table,
+          });
+    await this.#compare(load, status, { inputs, log, trigger, signal });
+  }
+
+  // Refreshes the outputs, as the kind of the rule gives the rows that a
+  // refresh reuses: the values of a Rule's row, or the parts of a
+  // TableRule's.
+  async #compare(
+    load: SqlServerLoad,
+    status: SqlServerDerivedStatus,
+    {
+      inputs,
+      log,
+      trigger,
+      signal,
+    }: {
+      readonly inputs: readonly InputRelation[];
+      readonly log: SqlServerChangeLog | null;
+      readonly trigger: RefreshTrigger;
+      readonly signal: AbortSignal | undefined;
+    },
+  ): Promise<void> {
     const refresh = {
-      inputs: () => this.#inputs(load.connection),
+      inputs: () => this.#inputs(load.connection, inputs),
       status,
       trigger,
       signal,
+      log,
     };
-    // The kind of the rule gives the rows that a refresh reuses: the values
-    // of a Rule's row, or the parts of a TableRule's.
     const compute = this.#compute;
     if ('parts' in compute) {
       const { rule, parts } = compute;
@@ -323,6 +411,16 @@ export class ComputedDataset<Input> extends DerivedDataset<SqlServerTable> {
               this.#reusedValues(connection, stored, ids),
           ),
       });
+  }
+
+  // The relations that the declaration makes: each table, its history and
+  // its view.
+  get #outputRelations(): string[] {
+    return this.#tables.flatMap(({ table, history, view }) => [
+      table,
+      history.qualifiedName,
+      view.qualifiedName,
+    ]);
   }
 
   // Brings the tables to their declaration, reads the rows of the keys that
@@ -616,33 +714,67 @@ export class ComputedDataset<Input> extends DerivedDataset<SqlServerTable> {
   }
 
   // Each input by key, from the rows of each relation of from that exists
-  // yet: what a copy into the database loaded, which validate checked,
-  // through its reader view, or what a view before this dataset gives. A key read twice keeps its first input.
+  // yet: what a copy into the database loaded,
+  // which validate checked, through its reader view, or what a view before
+  // this dataset gives. A key read twice keeps its first input. Each
+  // relation gives only the columns the rule reads that it has, so a row
+  // reads as the whole row would.
   // null while the reader view of a copy is gone, such as one a person
   // dropped by hand: its copy makes it again, and the dataset waits with
   // what it made, as a view waits. Read as no rows, it would delete every
   // output, and the next refresh would pay the rule for each again.
   async #inputs(
     connection: SqlServerConnection,
+    from: readonly InputRelation[],
   ): Promise<Map<string, Input> | null> {
     const inputs = new Map<string, Input>();
-    for (const target of this.#from) {
-      const relation = inMarts(target.name);
-      const [exists] = await connection.query(
-        'SELECT IIF(OBJECT_ID(@relation) IS NULL, 0, 1) AS [exists]',
-        { relation },
-      );
-      if (exists?.exists !== 1) {
-        if (target instanceof View) continue;
+    const rule = this.#compute.rule;
+    const found = await relations(
+      connection,
+      from.map(({ reader }) => reader),
+    );
+    for (const relation of from) {
+      const reader = found.get(relation.reader);
+      if (reader === undefined || reader.identity === null) {
+        if (relation.kind === 'view') continue;
         return null;
       }
-      for (const row of await connection.query(`SELECT * FROM ${relation}`)) {
-        const read = this.#compute.rule.read(row);
+      const selected = rule.reads
+        .filter((column) => reader.columns.includes(column))
+        .map(quote);
+      // T-SQL selects at least one column; a relation with none of the
+      // rule's gives each of its rows as one with no column.
+      const rows =
+        selected.length === 0
+          ? (
+              await connection.query(`SELECT 1 AS [_] FROM ${relation.reader}`)
+            ).map(() => ({}))
+          : await connection.query(
+              `SELECT ${selected.join(', ')} FROM ${relation.reader}`,
+            );
+      for (const row of rows) {
+        const read = rule.read(row);
         if (read !== null && !inputs.has(read.key))
           inputs.set(read.key, read.input);
       }
     }
     return inputs;
+  }
+
+  // The relations of from that a refresh reads: each view, and each table
+  // that a copy loads into the database, which validate checked.
+  get #inputRelations(): InputRelation[] {
+    return this.#from.map((target): InputRelation => {
+      const reader = inMarts(target.name);
+      if (target instanceof View) return { kind: 'view', reader };
+      const raw = inWarehouse(target.raw);
+      return {
+        kind: 'table',
+        reader,
+        raw,
+        history: new TargetHistory(raw).qualifiedName,
+      };
+    });
   }
 
   // Whether a copy of the pipeline loads target into the database of the

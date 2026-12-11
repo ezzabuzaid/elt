@@ -1,4 +1,4 @@
-import { createHash } from 'node:crypto';
+import { createHash, hash } from 'node:crypto';
 
 import type { SqlServerConnection } from '@eltjs/sdk-microsoft-sql-server';
 
@@ -11,12 +11,14 @@ import { inWarehouse } from './sql-server-schemas.ts';
 // The rows of a target that commits replaced or removed, each with the
 // number of the commit that did, as in elt-postgresql. Each column has the
 // type of the target's column of the same name; the row number of the target
-// is not kept (ADR 0003).
+// is not kept (ADR 0003). Its name is the first 40 hex digits of the
+// SHA-256 of the target's qualified name, so whoever names a target names
+// its history.
 export class TargetHistory {
   readonly name: string;
 
-  constructor(key: string) {
-    this.name = `_elt_history_${key}`;
+  constructor(target: string) {
+    this.name = `_elt_history_${hash('sha256', target).slice(0, 40)}`;
   }
 
   get qualifiedName(): string {

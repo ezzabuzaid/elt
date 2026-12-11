@@ -1,5 +1,7 @@
 # A computed dataset keeps one output row for each key
 
+Status: premise superseded on 2026-12-10 (#7810) by [ADR 0013](./0013-a-computed-refresh-keeps-its-position-and-skips-while-no-input-changed.md). Since [ADR 0009](./0009-the-sqlite-file-numbers-its-commits-and-keeps-a-history-of-each-row.md) the file keeps a change log (`committed_in`, the histories with `replaced_in`, the numbered commits), so a refresh keeps its position in it and skips while no input changed. One output row for each key, and the full compare when the position does not hold, still stand.
+
 The outputs of a rule must stay in step with the loaded rows. Rows can be new, they can change, and a commit can remove them. The rule can also change. elt has no feed of what each commit added or removed. A refresh can read the committed rows, and the outputs that it kept. This is level-triggered work: the refresh compares two states, and it does not count on events.
 
 Thus a computed dataset keeps one output row for each key, in the table `raw_<name>`. A refresh reads the input of each loaded row of its `from` targets, and it compares the inputs with the output rows:

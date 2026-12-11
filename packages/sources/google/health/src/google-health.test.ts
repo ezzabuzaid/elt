@@ -8,7 +8,13 @@ import { Postgres } from '@zukhruf/testing/postgres';
 import { http } from 'msw';
 import postgres from 'postgres';
 
-import { Connection, Copy, Pipeline, PipelineError } from '@eltjs/elt';
+import {
+  Connection,
+  Copy,
+  Pipeline,
+  type PipelineClock,
+  PipelineError,
+} from '@eltjs/elt';
 import {
   PostgresDestination,
   PostgresSyncHistory,
@@ -198,10 +204,11 @@ function google(account: Account) {
 async function load(
   warehouse: Pick<Warehouse, 'history' | 'destination'>,
   source = new GoogleHealthSource({ requester: signedIn() }),
+  clock: PipelineClock = globalThis,
 ) {
   const { streams } = await source.discover();
   await new Pipeline({
-    clock: globalThis,
+    clock,
     history: warehouse.history,
     connections: [
       new Connection({
@@ -220,6 +227,23 @@ async function load(
     ],
     admission: new SemaphoreSlim(1),
   }).run();
+}
+
+// A clock that ends each wait at once and moves its time over the wait, so
+// the run's retries of a transient failure (ADR 0043), the SDK's back-offs and
+// its pacing under the quota of 300 calls a minute take no real time.
+function skippingWaits(): PipelineClock {
+  let skipped = 0;
+  return {
+    Date: { now: () => Date.now() + skipped },
+    performance: { now: () => performance.now() + skipped },
+    setTimeout: (callback: () => void, ms: number) =>
+      globalThis.setTimeout(() => {
+        skipped += ms;
+        callback();
+      }, 0),
+    clearTimeout: globalThis.clearTimeout,
+  };
 }
 
 async function rows(warehouse: Warehouse, table: string, order = '1') {
@@ -629,7 +653,7 @@ test('an account with no Google Health profile fails the run as a config failure
   assert.match(String(failures[0]?.error), /Google Health app/);
 });
 
-test('a rate limit that outlasts the retries fails the run as a system failure, though Google sends it as a 403', async () => {
+test('a rate limit that outlasts every retry fails the run as a transient failure, though Google sends it as a 403', async () => {
   await using database = await databases.database();
   const warehouse = {
     history: new PostgresSyncHistory({ url: database.connectionString }),
@@ -657,7 +681,11 @@ test('a rate limit that outlasts the retries fails the run as a system failure, 
       ),
   });
 
-  const error = await load(warehouse).then(
+  const error = await load(
+    warehouse,
+    new GoogleHealthSource({ requester: signedIn() }),
+    skippingWaits(),
+  ).then(
     () => assert.fail('Google refused every call'),
     (failure: unknown) => failure,
   );
@@ -668,7 +696,57 @@ test('a rate limit that outlasts the retries fails the run as a system failure, 
   assert.match(String(failures[0]?.error), /rate limited/);
   assert.deepEqual(
     [...new Set(failures.map(({ failureType }) => failureType))],
-    ['system'],
+    ['transient'],
+  );
+});
+
+test('a rate limit that outlasts the retries of one call heals on a retry of the run, and the run loads the rows', async () => {
+  await using database = await databases.database();
+  await using clients = new AsyncDisposableStack();
+  const warehouse = {
+    sql: clients.adopt(
+      postgres(database.connectionString, {
+        max: 1,
+        onnotice: () => {},
+        connection: { search_path: MARTS },
+      }),
+      (sql) => sql.end(),
+    ),
+    history: new PostgresSyncHistory({ url: database.connectionString }),
+    destination: new PostgresDestination({ url: database.connectionString }),
+  };
+  // The SDK sends a call five times in all, so the first five calls for the
+  // paired devices exhaust it, and only a retry of the run gets the answer.
+  let refused = 0;
+  await using _google = google({
+    profile,
+    devices: [{ deviceType: 'TRACKER', name: 'users/1/pairedDevices/1' }],
+    answer: ({ pathname }) => {
+      if (!pathname.endsWith('/pairedDevices') || refused === 5) return;
+      refused++;
+      return Response.json(
+        {
+          error: {
+            code: 429,
+            message: 'Quota exceeded or rate limited.',
+            status: 'RESOURCE_EXHAUSTED',
+          },
+        },
+        { headers: { 'retry-after': '0' }, status: 429 },
+      );
+    },
+  });
+
+  await load(
+    warehouse,
+    new GoogleHealthSource({ requester: signedIn() }),
+    skippingWaits(),
+  );
+
+  assert.equal(refused, 5);
+  assert.deepEqual(
+    (await rows(warehouse, 'pairedDevices')).map(({ name }) => name),
+    ['users/1/pairedDevices/1'],
   );
 });
 

@@ -503,8 +503,18 @@ export class WebSource extends Source<WebRead> {
     const { stream } = this.#entry(configuration.stream);
     if (this.#routes.has(configuration.stream.name)) {
       // The routes of a crawl that did not run in this read stay as they are.
+      // Each scan of the groups given goes on from the state that the scan
+      // before it committed.
+      let progress = routesState.nullable().parse(state);
       for await (const groups of scan.take(stream.name, inputUrl, signal) ?? [])
-        yield* routeRecords(configuration, states, inputUrl, groups, signal);
+        progress = yield* routeRecords(
+          configuration,
+          states,
+          inputUrl,
+          groups,
+          progress,
+          signal,
+        );
       return;
     }
     if (this.#crawls.has(configuration.stream.name)) {
@@ -548,7 +558,7 @@ export class WebSource extends Source<WebRead> {
     try {
       const previous = state === null ? null : saved.parse(state);
       // The snapshot of the pages the scan diffed, as the last STATE left it.
-      let diff = await resumeGroupedSnapshot(configuration, states);
+      await using diff = await resumeGroupedSnapshot(configuration, states);
       // A read without the routes stream keeps the outbox as it is, and adds
       // nothing. A read with it deletes the groups that the routes stream
       // committed, and numbers new groups after every group it knows, so a
@@ -626,7 +636,6 @@ export class WebSource extends Source<WebRead> {
           { continues: !last, signal, policy },
         ))
           if ('type' in message && message.type === 'STATE') {
-            diff = message.snapshot;
             yield {
               type: 'STATE',
               stream: message.stream,

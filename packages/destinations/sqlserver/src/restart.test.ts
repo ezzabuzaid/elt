@@ -16,6 +16,7 @@ import {
   type RuleValues,
   Source,
   Stream,
+  UniformRule,
 } from '@eltjs/elt';
 import {
   type SqlServerConnection,
@@ -113,17 +114,18 @@ const sized = {
   size: { type: 'integer', description: 'The size of the record.' },
 } as const;
 
-class Size extends Rule<string, typeof sized> {
+class Size extends UniformRule<string, typeof sized, readonly ['id']> {
   override readonly key = { name: 'id', description: 'The record.' };
   override readonly output = sized;
   override readonly batch = 10;
   override readonly concurrency = 1;
+  override readonly reads = ['id'] as const;
 
-  override read(row: LoadedRow) {
+  override read(row: LoadedRow<'id'>) {
     return typeof row.id === 'string' ? { key: row.id, input: row.id } : null;
   }
 
-  override async identity() {
+  override async madeBy() {
     return 'size-1';
   }
 

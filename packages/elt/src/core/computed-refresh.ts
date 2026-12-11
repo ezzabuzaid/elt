@@ -4,6 +4,7 @@ import { Cond, ErrGroup } from '@zukhruf/async';
 import { Vector } from '@zukhruf/vectors';
 
 import { errorMessage } from '../state/sync-history.ts';
+import { type ChangeLog, fromPosition } from './computed-position.ts';
 import type { RefreshTrigger } from './derived-dataset.ts';
 import type { DerivedStatus } from './derived-status.ts';
 import { EscalatedFailure } from './escalated-failure.ts';
@@ -39,7 +40,7 @@ export function partsView({
   readonly dataset: string;
   readonly description: string;
   readonly rule: Pick<
-    TableRule<unknown, RuleColumns, RuleColumns>,
+    TableRule<unknown, RuleColumns, RuleColumns, readonly string[]>,
     'key' | 'output' | 'place'
   >;
 }): {
@@ -76,7 +77,9 @@ export function partsView({
 // history. A destination compares a rule column with each name as its store
 // compares two names.
 export function reservedColumns<Input>(
-  rule: Rule<Input, RuleColumns> | TableRule<Input, RuleColumns, RuleColumns>,
+  rule:
+    | Rule<Input, RuleColumns, readonly string[]>
+    | TableRule<Input, RuleColumns, RuleColumns, readonly string[]>,
 ): readonly string[] {
   return [
     rule.key.name,
@@ -101,7 +104,8 @@ export function refuseTakenColumns<Input>({
 }: {
   readonly dataset: string;
   readonly rule:
-    Rule<Input, RuleColumns> | TableRule<Input, RuleColumns, RuleColumns>;
+    | Rule<Input, RuleColumns, readonly string[]>
+    | TableRule<Input, RuleColumns, RuleColumns, readonly string[]>;
   readonly reserved: readonly string[];
   readonly key: (name: string) => string;
 }): void {
@@ -228,13 +232,22 @@ type Refresh<Input, Compute, Row> = {
   readonly status: DerivedStatus;
   readonly trigger: RefreshTrigger;
   readonly signal: AbortSignal | undefined;
+  // The change log of the inputs, by which a refresh ends current at once
+  // while no input changed since the last refresh that ended current (ADR
+  // 0046); null while an input keeps no log of its changes, such as a view,
+  // so each refresh reads every input.
+  readonly log: ChangeLog | null;
 };
 
-type RuleRefresh<Input> = Refresh<Input, Rule<Input, RuleColumns>, OutputRow>;
+type RuleRefresh<Input> = Refresh<
+  Input,
+  Rule<Input, RuleColumns, readonly string[]>,
+  OutputRow
+>;
 
 type TableRuleRefresh<Input> = Refresh<
   Input,
-  TableRule<Input, RuleColumns, RuleColumns>,
+  TableRule<Input, RuleColumns, RuleColumns, readonly string[]>,
   TableOutputRow
 >;
 
@@ -250,7 +263,9 @@ type TableRuleRefresh<Input> = Refresh<
 // also one of inputs, is the dataset's own, which its status records. A
 // value that does not fit its column, such as a vector of other dimensions,
 // fails its row. The kind of the rule sets what a computed row holds: the
-// values of a Rule, or the parts of a TableRule.
+// values of a Rule, or the parts of a TableRule. With a change log, a
+// refresh keeps its position after it ends current, and the next one ends
+// current at once while no input changed since (ADR 0046).
 // An output is a function of its input hash and its rule identity, so a key
 // whose input a stored computed or empty row of another key already holds
 // takes that row, also when that key's input is gone or changes in the same
@@ -265,12 +280,22 @@ export async function refreshComputed<Input>(
 export async function refreshComputed<Input>(
   refresh: RuleRefresh<Input> | TableRuleRefresh<Input>,
 ): Promise<void> {
+  const { log } = refresh;
+  if (log === null) await compare(refresh);
+  else await fromPosition({ ...refresh, log }, () => compare(refresh));
+}
+
+// Compares the outputs with every input. Gives whether it read the inputs,
+// which it does not while a relation that the dataset reads is gone.
+async function compare<Input>(
+  refresh: RuleRefresh<Input> | TableRuleRefresh<Input>,
+): Promise<boolean> {
   const { status, signal } = refresh;
   try {
     const inputs = await refresh.inputs();
     if (inputs === null) {
       await status.waiting();
-      return;
+      return false;
     }
     if (ofTableRule(refresh)) {
       const { rule } = refresh;
@@ -287,6 +312,7 @@ export async function refreshComputed<Input>(
           : unmade(head, result),
       );
     }
+    return true;
   } catch (error) {
     // A stop is not the dataset's failure, and neither is an escalated
     // failure (ADR 0037).
@@ -638,7 +664,10 @@ function valuesRow(
 // The row of a TableRule's parts, or the failure of the input when a value of
 // a part does not fit its column.
 function partsRow(
-  rule: Pick<TableRule<unknown, RuleColumns, RuleColumns>, 'output' | 'place'>,
+  rule: Pick<
+    TableRule<unknown, RuleColumns, RuleColumns, readonly string[]>,
+    'output' | 'place'
+  >,
   head: OutputHead,
   parts: readonly [RuleValues<RuleColumns>, ...RuleValues<RuleColumns>[]],
 ): TableOutputRow {

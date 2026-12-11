@@ -42,7 +42,7 @@ export class SQLitePartsTable {
     dataset: string;
     description: string;
     rule: Pick<
-      TableRule<unknown, RuleColumns, RuleColumns>,
+      TableRule<unknown, RuleColumns, RuleColumns, readonly string[]>,
       'key' | 'output' | 'place'
     >;
   }) {
@@ -71,6 +71,12 @@ export class SQLitePartsTable {
   // The relations that a copy of the pipeline must not make.
   get names(): readonly string[] {
     return [this.#view.name, this.name];
+  }
+
+  // The relations that the declaration makes: the view, the table and its
+  // history.
+  get relations(): readonly string[] {
+    return [...this.names, this.#history.name];
   }
 
   get view(): SQLiteView {

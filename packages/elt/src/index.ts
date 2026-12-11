@@ -14,6 +14,7 @@ export {
   reservedColumns,
   reusedRow,
 } from './core/computed-refresh.ts';
+export type { ChangeLog, InputLog } from './core/computed-position.ts';
 export {
   CopyConfiguration,
   type DedupPolicy,
@@ -46,9 +47,14 @@ export {
   type RuleColumns,
   type RuleResult,
   type RuleValues,
+  UniformRule,
   rowText,
 } from './core/rule.ts';
-export { TableRule, type TableRuleResult } from './core/table-rule.ts';
+export {
+  TableRule,
+  type TableRuleResult,
+  UniformTableRule,
+} from './core/table-rule.ts';
 export {
   CopyProgress,
   PassFailed,
@@ -114,7 +120,6 @@ export {
   diffGroupedSnapshot,
   diffSnapshot,
   type FailedGroup,
-  type GroupedSnapshotState,
   type KeptGroup,
   resumeGroupedSnapshot,
   type SnapshotDiffOptions,

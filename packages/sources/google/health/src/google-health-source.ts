@@ -135,10 +135,11 @@ export class GoogleHealthSource extends Source<GoogleHealthScan> {
 
   // The SDK's own errors say whose failure they are, whatever answer of
   // Google caused them: only the user can fix an account without a Google
-  // Health profile, and a later run can pass a rate limit.
+  // Health profile, and a rate limit heals by itself after a wait, so the run
+  // tries it again (ADR 0043).
   override failureType(error: unknown): FailureType {
     if (error instanceof GoogleHealthAccountNotLinkedError) return 'config';
-    if (error instanceof GoogleHealthRateLimitError) return 'system';
+    if (error instanceof GoogleHealthRateLimitError) return 'transient';
     return googleFailureType(error);
   }
 

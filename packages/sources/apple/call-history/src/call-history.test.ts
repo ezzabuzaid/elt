@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { execFileSync, spawnSync } from 'node:child_process';
+import { execFile as execFileCallback, execFileSync } from 'node:child_process';
 import { chmod } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
@@ -7,6 +7,7 @@ import type { DatabaseSync, SQLInputValue } from 'node:sqlite';
 import { test } from 'node:test';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { pathToFileURL } from 'node:url';
+import { promisify } from 'node:util';
 
 import { createClock } from '@sinonjs/fake-timers';
 import { SemaphoreSlim } from '@zukhruf/async';
@@ -1106,9 +1107,24 @@ test('a Call History watch keeps every stream current while callhistoryd changes
 test('a Call History pass over a large store holds one call at a time, so it loads in a small heap', async () => {
   await using dir = await new TemporaryFiles().directory('elt-calls-large-');
   const path = join(dir.path, 'CallHistory.storedata');
-  {
-    using store = new ScratchCallHistory(path);
-    store.exec(`
+  // The file's tests run at the same time in one process, so the work that
+  // takes long runs in asynchronous children and the tests beside this one
+  // keep their event loop: one writes the 60,000 calls into the schema, one
+  // runs the pass. A child that fails rejects with what it wrote.
+  const execFile = promisify(execFileCallback);
+  new ScratchCallHistory(path)[Symbol.dispose]();
+  await execFile(
+    process.execPath,
+    [
+      '--input-type=module',
+      '-e',
+      "const { DatabaseSync } = await import('node:sqlite'); const store = new DatabaseSync(process.env.STORE); store.exec(process.env.CALLS); store.close();",
+    ],
+    {
+      env: {
+        ...process.env,
+        STORE: path,
+        CALLS: `
       WITH RECURSIVE call(n) AS (
         SELECT 1 UNION ALL SELECT n + 1 FROM call WHERE n < 60000
       )
@@ -1122,8 +1138,10 @@ test('a Call History pass over a large store holds one call at a time, so it loa
         FROM call;
       INSERT INTO Z_2REMOTEPARTICIPANTHANDLES (Z_2REMOTEPARTICIPANTCALLS, Z_4REMOTEPARTICIPANTHANDLES)
         SELECT Z_PK, Z_PK FROM ZCALLRECORD;
-    `);
-  }
+    `,
+      },
+    },
+  );
   // The import as a host runs it, in a process whose heap is far smaller
   // than the store: a pass that holds every call, or every record it keeps,
   // at once runs out of it. Each handle's normalized value carries 1 KB, kept
@@ -1160,7 +1178,8 @@ test('a Call History pass over a large store holds one call at a time, so it loa
     }).run();
   `;
 
-  const run = spawnSync(
+  // V8 names a heap limit it reached in the first lines it writes.
+  await execFile(
     process.execPath,
     ['--max-old-space-size=64', '--input-type=module', '-e', pass],
     {
@@ -1174,17 +1193,10 @@ test('a Call History pass over a large store holds one call at a time, so it loa
         STORE: path,
         OUT: dir.path,
       },
-      encoding: 'utf8',
       timeout: 120_000,
     },
   );
 
-  // V8 names a heap limit it reached in the first lines it writes.
-  assert.equal(
-    run.status,
-    0,
-    `${run.signal ?? ''} ${run.error?.message ?? ''}\n${run.stderr.slice(0, 1000)}`,
-  );
   assert.deepEqual(
     rows(
       join(dir.path, 'data.sqlite'),

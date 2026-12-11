@@ -386,16 +386,17 @@ test(
       [1],
     );
     const [failed, succeeded, ...others] = await database.admin.query(
-      'SELECT status, error FROM marts.sync_attempts ORDER BY attempt_id',
+      'SELECT status, error, failure_type FROM marts.sync_attempts ORDER BY attempt_id',
     );
     assert.deepEqual(others, []);
     assert.deepEqual(
-      [failed?.status, succeeded?.status],
-      ['failed', 'succeeded'],
+      [failed?.status, failed?.failure_type, succeeded?.status],
+      ['failed', 'transient', 'succeeded'],
     );
     assert.match(
       String(failed?.error),
       /notes: SQL Server .+ cannot be reached\./,
     );
+    assert.doesNotMatch(String(failed?.error), /208|#elt_stage_/);
   },
 );

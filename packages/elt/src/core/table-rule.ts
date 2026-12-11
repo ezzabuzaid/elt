@@ -14,11 +14,13 @@ export type TableRuleResult<Part> =
 // dataset keeps one output row for each key, as for a Rule, and one row for
 // each part beside it. A part gives the values of its content columns, what
 // the part is, and of its place columns, where the part is in its input, as
-// LlamaIndex keeps the offsets of a node beside its text.
+// LlamaIndex keeps the offsets of a node beside its text. Reads is the list
+// of the columns of a loaded row that read looks at, as for a Rule.
 export abstract class TableRule<
   Input,
   Columns extends RuleColumns,
   Place extends RuleColumns,
+  Reads extends readonly string[],
 > {
   // The output's key column: the input's own key, such as a file's ref.
   abstract readonly key: {
@@ -32,15 +34,22 @@ export abstract class TableRule<
   // As for a Rule: the inputs of one compute call, and the calls at once.
   abstract readonly batch: number;
   abstract readonly concurrency: number;
+  // As for a Rule: the only columns of a loaded row that read looks at.
+  abstract readonly reads: Reads;
 
   // The key and input of one loaded row, or null when the row has none.
   abstract read(
-    row: LoadedRow,
+    row: LoadedRow<Reads[number]>,
   ): { readonly key: string; readonly input: Input } | null;
 
   // What would make the parts of input. null means the rule does not handle
   // the input: an output made before stays, and a missing one is stored empty.
   abstract identity(input: Input): Promise<string | null>;
+
+  // As for a Rule: a value that changes whenever identity could change for
+  // some input; it only tells a refresh whether it may skip. A table rule
+  // whose identity does not depend on its input is a UniformTableRule.
+  abstract fingerprint(): Promise<string>;
 
   // One result for each input, in order.
   abstract compute(
@@ -49,4 +58,26 @@ export abstract class TableRule<
   ): Promise<
     readonly TableRuleResult<RuleValues<Columns> & RuleValues<Place>>[]
   >;
+}
+
+// As a UniformRule: a table rule that makes the parts of every input the same
+// way, such as with one tokenizer and one size, so one identity names every
+// output and is also its fingerprint.
+export abstract class UniformTableRule<
+  Input,
+  Columns extends RuleColumns,
+  Place extends RuleColumns,
+  Reads extends readonly string[],
+> extends TableRule<Input, Columns, Place, Reads> {
+  // What makes the parts of every input, such as the code that cuts and its
+  // sizes.
+  abstract madeBy(): Promise<string>;
+
+  override identity(): Promise<string> {
+    return this.madeBy();
+  }
+
+  override fingerprint(): Promise<string> {
+    return this.madeBy();
+  }
 }

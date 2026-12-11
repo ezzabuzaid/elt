@@ -49,7 +49,10 @@ const documentSchema = {
 
 // A pipeline that copies the documents and cuts the title and body of each
 // into the computed dataset chunks.
-function documentChunks(directory: string, chunking: () => Chunking) {
+function documentChunks(
+  directory: string,
+  chunking: () => Chunking<string, readonly string[]>,
+) {
   // The documents the test sets before each run, copied in full each pass.
   const host: { rows: readonly Document[] } = { rows: [] };
   const source = new IterableSource({
@@ -108,7 +111,10 @@ const sizes = (maxTokens: number, overlapTokens: number) =>
     fields: ['body'],
   });
 
-async function chunksOf(rule: Chunking, text: string) {
+async function chunksOf(
+  rule: Chunking<string, readonly string[]>,
+  text: string,
+) {
   const [result] = await rule.compute([text]);
   if (result === undefined || !('parts' in result))
     assert.fail(`the text gave no parts: ${JSON.stringify(result)}`);
@@ -224,6 +230,13 @@ test('the rule identity names the package version, the vocabulary and the two si
     }).identity(),
     `@eltjs/chunking@${manifest.version} o200k_base 512/0`,
   );
+});
+
+test('the fingerprint of a chunking is its identity, so another size changes it', async () => {
+  const fingerprint = await sizes(800, 400).fingerprint();
+
+  assert.equal(fingerprint, await sizes(800, 400).identity());
+  assert.notEqual(await sizes(800, 200).fingerprint(), fingerprint);
 });
 
 test('a text that fits is one chunk that keeps its white space, with its count of tokens and its offsets in code points', async () => {

@@ -35,7 +35,7 @@ Copy each stream with `syncMode: 'full_refresh'` and `destinationSyncMode: 'over
 
 Google Health refuses a token that also has the restricted scope of a different API. Thus the session must ask for these scopes only. `googleSession` gives each session a token with only its own scopes. See the access section of [Google Search Console](../search-console/README.md#access) for the OAuth client setup and how `googleSession` operates.
 
-Google refuses an account with no Google Health profile with `400 ACCOUNT_NOT_LINKED`. The source reports it as a `config` failure that tells the user to sign in to the Google Health app. A `401`, a `403` and a grant that Google revoked (`invalid_grant`) are `config` failures too. Each other failure is `system`.
+Google refuses an account with no Google Health profile with `400 ACCOUNT_NOT_LINKED`. The source reports it as a `config` failure that tells the user to sign in to the Google Health app. A `401`, a `403` and a grant that Google revoked (`invalid_grant`) are `config` failures too. A rate limit that outlasts the retries of a call is `transient`: the run tries it again. Each other failure is `system`.
 
 ## Streams
 

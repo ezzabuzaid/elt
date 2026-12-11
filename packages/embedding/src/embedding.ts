@@ -4,10 +4,10 @@ import { APICallError, type EmbeddingModel, embedMany } from 'ai';
 import {
   type LoadedRow,
   type PipelineClock,
-  Rule,
   type RuleColumn,
   type RuleResult,
   type RuleValues,
+  UniformRule,
   errorMessage,
   rowText,
 } from '@eltjs/elt';
@@ -26,9 +26,12 @@ const callLimitMs = 120_000;
 // embedding functions keep one beside each row. A vector is a unit vector of
 // float32 values, which @zukhruf/embeddings' VectorSearch reads (its ADR
 // 0005): cosine similarity is then a dot product.
-export class Embedding extends Rule<string, Columns> {
+export class Embedding<
+  Key extends string,
+  const Fields extends readonly string[],
+> extends UniformRule<string, Columns, readonly [Key, ...Fields]> {
   override readonly key: {
-    readonly name: string;
+    readonly name: Key;
     readonly description: string;
   };
   override readonly output: Columns;
@@ -37,9 +40,10 @@ export class Embedding extends Rule<string, Columns> {
   override readonly batch = 64;
   // One call at a time: a local model server answers one call at a time.
   override readonly concurrency = 1;
+  override readonly reads: readonly [Key, ...Fields];
   readonly #model: EmbeddingModel;
   readonly #clock: Pick<PipelineClock, 'setTimeout' | 'clearTimeout'>;
-  readonly #fields: readonly string[];
+  readonly #fields: readonly Fields[number][];
 
   // dimensions: how many values each vector of the model has, such as 1536
   // for text-embedding-3-small. key: the column that identifies a row, such
@@ -56,8 +60,8 @@ export class Embedding extends Rule<string, Columns> {
     model: EmbeddingModel;
     dimensions: number;
     clock: Pick<PipelineClock, 'setTimeout' | 'clearTimeout'>;
-    key: string;
-    fields: readonly string[];
+    key: Key;
+    fields: Fields;
   }) {
     super();
     this.#model = model;
@@ -74,11 +78,12 @@ export class Embedding extends Rule<string, Columns> {
       description: `The ${key} of the row the vector is made from.`,
     };
     this.#fields = Object.freeze([...fields]);
+    this.reads = [key, ...fields];
     Object.freeze(this);
   }
 
   override read(
-    row: LoadedRow,
+    row: LoadedRow<Key | Fields[number]>,
   ): { readonly key: string; readonly input: string } | null {
     const key = row[this.key.name];
     if (typeof key !== 'string' && typeof key !== 'number') return null;
@@ -89,7 +94,7 @@ export class Embedding extends Rule<string, Columns> {
   // The model and the dimensions make every vector, so they name them all:
   // one model can give vectors of several sizes, as OpenAI's
   // text-embedding-3 models do.
-  override async identity(): Promise<string> {
+  override async madeBy(): Promise<string> {
     const model =
       typeof this.#model === 'string'
         ? this.#model

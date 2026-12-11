@@ -18,6 +18,7 @@ import {
   Pipeline,
   Rule,
   type RuleResult,
+  UniformRule,
 } from '@eltjs/elt';
 
 import {
@@ -37,10 +38,6 @@ const databases = warehouseDatabases(
 // How long the warehouse refuses the dataset's connections: longer than the
 // first wait of a retry (5 to 10 s), as the outage of 2026-12-08 was.
 const outageMs = 15_000;
-
-// The shortest wait before a pipeline tries a failed dataset again: half of
-// the first delay of 10 s, by the equal jitter of its retries.
-const shortestRetryMs = 5_000;
 
 // Rows that each name a file.
 function filesSource() {
@@ -74,11 +71,12 @@ const size = {
 
 // The length of each file's name. Its first compute calls started, which
 // the test answers with the outage of the warehouse.
-class Measure extends Rule<string, typeof size> {
+class Measure extends UniformRule<string, typeof size, readonly ['ref']> {
   override readonly key = { name: 'ref', description: 'The file.' };
   override readonly output = size;
   override readonly batch = 10;
   override readonly concurrency = 1;
+  override readonly reads = ['ref'] as const;
   readonly #started: () => void;
   #computes = 0;
 
@@ -87,13 +85,13 @@ class Measure extends Rule<string, typeof size> {
     this.#started = started;
   }
 
-  override read(row: LoadedRow) {
+  override read(row: LoadedRow<'ref'>) {
     return typeof row.ref === 'string'
       ? { key: row.ref, input: row.ref }
       : null;
   }
 
-  override async identity() {
+  override async madeBy() {
     return 'measure-1';
   }
 
@@ -230,7 +228,9 @@ test(
 );
 
 // A pipeline that copies the files into the database of url, with one
-// derived dataset of into.
+// derived dataset of into. The pipeline waits on its clock before it tries a
+// failed dataset again, so a run that set no timer on it tried the dataset
+// once, however long the machine took.
 async function failingRun(
   url: string,
   derived: (
@@ -241,8 +241,17 @@ async function failingRun(
   const source = filesSource();
   const destination = new PostgresDestination({ url });
   const target = destination.table('files');
+  let timers = 0;
   const pipeline = new Pipeline({
-    clock: globalThis,
+    clock: {
+      setTimeout(callback: () => void, ms: number) {
+        timers++;
+        return globalThis.setTimeout(callback, ms);
+      },
+      clearTimeout: globalThis.clearTimeout,
+      performance,
+      Date,
+    },
     history: new PostgresSyncHistory({ url }),
     connections: [
       new Connection({
@@ -255,7 +264,6 @@ async function failingRun(
     derived: [derived(destination, target)],
     admission: new SemaphoreSlim(1),
   });
-  const start = performance.now();
   const error = await pipeline.run().then(
     () => assert.fail('the dataset reported no failure'),
     (error: unknown) => error,
@@ -264,7 +272,7 @@ async function failingRun(
   return {
     cause: error.cause,
     failureType: destination.failureType(error.cause),
-    tried: performance.now() - start < shortestRetryMs ? 'once' : 'again',
+    tried: timers === 0 ? 'once' : 'again',
   };
 }
 
@@ -280,7 +288,7 @@ test('a run whose dataset fails for a config or a system reason rejects at once,
         name: 'vectors',
         description: 'A vector of each file.',
         from: [files],
-        compute: new (class extends Rule<
+        compute: new (class extends UniformRule<
           string,
           {
             readonly vector: {
@@ -288,7 +296,8 @@ test('a run whose dataset fails for a config or a system reason rejects at once,
               readonly dimensions: 3;
               readonly description: string;
             };
-          }
+          },
+          readonly ['ref']
         > {
           override readonly key = { name: 'ref', description: 'The file.' };
           override readonly output = {
@@ -300,12 +309,13 @@ test('a run whose dataset fails for a config or a system reason rejects at once,
           } as const;
           override readonly batch = 10;
           override readonly concurrency = 1;
-          override read(row: LoadedRow) {
+          override readonly reads = ['ref'] as const;
+          override read(row: LoadedRow<'ref'>) {
             return typeof row.ref === 'string'
               ? { key: row.ref, input: row.ref }
               : null;
           }
-          override async identity() {
+          override async madeBy() {
             return 'vectors-1';
           }
           override async compute(refs: readonly string[]) {

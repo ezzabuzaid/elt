@@ -10,9 +10,10 @@ import {
 import { quote } from './identifier.ts';
 import type { EncodedValue, PostgresColumn } from './postgres-column.ts';
 import { PostgresColumns } from './postgres-columns.ts';
-import { type TargetHistory, version } from './postgres-history.ts';
+import { type FollowedHistory, version } from './postgres-history.ts';
 import type { Transaction } from './postgres-load.ts';
 import { inWarehouse } from './postgres-schemas.ts';
+import type { Statement } from './postgres-session.ts';
 import type { PostgresTable } from './postgres-table.ts';
 import { PostgresWriter, type Written, op, seq } from './postgres-writer.ts';
 
@@ -179,35 +180,35 @@ export class PostgresDeduplicatingWriter extends PostgresWriter {
   // rejecting out-of-order replay. The history keeps each row that a DELETE
   // removes or an accepted record replaces; a record with the stored row's
   // values leaves the row, its commit and its loaded_at as they are.
-  protected override async merge(
+  protected override merge(
     sql: Transaction,
     stage: string,
     written: Written,
     into: string,
-    history: TargetHistory | null,
-  ): Promise<void> {
+    history: FollowedHistory | null,
+  ): Statement[] {
     const keys = this.keys.map((column) => column.quotedName);
     const deletions = this.#deletions(stage);
-    await history?.keep(
-      sql,
-      written.committedIn,
-      into,
-      `FROM ${into} AS "_elt_old" WHERE EXISTS (SELECT 1 FROM (${deletions}) AS "deleted" WHERE ${this.#removes('"deleted"', '"_elt_old"')})`,
-    );
-    await sql.unsafe(
-      `DELETE FROM ${into} AS "_elt_target" USING (${deletions}) AS "deleted" WHERE ${this.#removes('"deleted"', '"_elt_target"')}`,
-    );
     const accepted = this.#accepted(stage);
-    await history?.keep(
-      sql,
-      written.committedIn,
-      into,
-      `FROM ${stage} AS "_elt_new" JOIN ${into} AS "_elt_old" ON ${this.#same('"_elt_new"', '"_elt_old"')} WHERE "_elt_new".${seq} IN (${accepted}) AND ${this.#replaces('"_elt_new"', '"_elt_old"')}`,
-    );
-    await sql.unsafe(
-      `INSERT INTO ${into} AS "_elt_target" (${this.written.join(', ')}) SELECT ${this.staged(written)} FROM ${stage} WHERE ${seq} IN (${accepted}) ORDER BY ${seq} ` +
-        `ON CONFLICT (${keys.join(', ')}) DO UPDATE SET ${this.written.map((field) => `${field} = excluded.${field}`).join(', ')} WHERE ${this.#replaces('excluded', '"_elt_target"')}`,
-    );
+    return [
+      ...(history?.keep(
+        sql,
+        written.committedIn,
+        `FROM ${into} AS "_elt_old" WHERE EXISTS (SELECT 1 FROM (${deletions}) AS "deleted" WHERE ${this.#removes('"deleted"', '"_elt_old"')})`,
+      ) ?? []),
+      sql.unsafe(
+        `DELETE FROM ${into} AS "_elt_target" USING (${deletions}) AS "deleted" WHERE ${this.#removes('"deleted"', '"_elt_target"')}`,
+      ),
+      ...(history?.keep(
+        sql,
+        written.committedIn,
+        `FROM ${stage} AS "_elt_new" JOIN ${into} AS "_elt_old" ON ${this.#same('"_elt_new"', '"_elt_old"')} WHERE "_elt_new".${seq} IN (${accepted}) AND ${this.#replaces('"_elt_new"', '"_elt_old"')}`,
+      ) ?? []),
+      sql.unsafe(
+        `INSERT INTO ${into} AS "_elt_target" (${this.written.join(', ')}) SELECT ${this.staged(written)} FROM ${stage} WHERE ${seq} IN (${accepted}) ORDER BY ${seq} ` +
+          `ON CONFLICT (${keys.join(', ')}) DO UPDATE SET ${this.written.map((field) => `${field} = excluded.${field}`).join(', ')} WHERE ${this.#replaces('excluded', '"_elt_target"')}`,
+      ),
+    ];
   }
 
   protected override encode(record: unknown): EncodedValue[] {

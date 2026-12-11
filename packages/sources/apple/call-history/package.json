@@ -13,13 +13,13 @@
     "@eltjs/elt": "*",
     "@eltjs/sdk-apple-call-history": "0.0.1",
     "@eltjs/source-apple-macos": "0.0.1",
-    "@zukhruf/snapshot-differential": "^0.8.404"
+    "@zukhruf/snapshot-differential": "^0.8.452"
   },
   "devDependencies": {
     "@eltjs/elt-sqlite": "*",
     "@sinonjs/fake-timers": "15.4.0",
-    "@zukhruf/fs": "^0.8.404",
-    "@zukhruf/sqlite-open": "^0.8.404",
-    "@zukhruf/testing": "^0.8.404"
+    "@zukhruf/fs": "^0.8.452",
+    "@zukhruf/sqlite-open": "^0.8.452",
+    "@zukhruf/testing": "^0.8.452"
   }
 }

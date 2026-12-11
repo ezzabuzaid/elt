@@ -11,11 +11,13 @@ import {
   Connection,
   Copy,
   IterableSource,
+  type LoadedRow,
   Pipeline,
   Rule,
   type RuleColumns,
   type RuleResult,
   type RuleValues,
+  UniformRule,
 } from '@eltjs/elt';
 
 import {
@@ -41,22 +43,23 @@ const notesSchema = {
 } as const;
 
 // The body of each note in capitals.
-class Shout extends Rule<Note, RuleColumns> {
+class Shout extends UniformRule<Note, RuleColumns, readonly ['id', 'body']> {
   readonly key = { name: 'id', description: 'Note id.' };
   readonly output: RuleColumns = {
     loud: { description: 'The body in capitals.', type: 'text' },
   };
   readonly batch = 10;
   readonly concurrency = 1;
+  readonly reads = ['id', 'body'] as const;
 
-  read(row: Readonly<Record<string, unknown>>) {
+  read(row: LoadedRow<'id' | 'body'>) {
     return {
       key: String(row.id),
       input: { id: String(row.id), body: String(row.body) },
     };
   }
 
-  async identity() {
+  async madeBy() {
     return 'shout-v1';
   }
 

@@ -2,8 +2,8 @@ import {
   type LoadedRow,
   type RuleColumns,
   type RuleValues,
-  TableRule,
   type TableRuleResult,
+  UniformTableRule,
   errorMessage,
   rowText,
 } from '@eltjs/elt';
@@ -82,9 +82,17 @@ type Unfit = { readonly grapheme: number; readonly tokens: number };
 // one vector for each chunk (ADR 0001). A chunk ends at the largest boundary
 // that fits, and starts with the last whole pieces of the chunk before it,
 // up to overlapTokens tokens.
-export class Chunking extends TableRule<string, typeof content, typeof place> {
+export class Chunking<
+  Key extends string,
+  const Fields extends readonly string[],
+> extends UniformTableRule<
+  string,
+  typeof content,
+  typeof place,
+  readonly [Key, ...Fields]
+> {
   override readonly key: {
-    readonly name: string;
+    readonly name: Key;
     readonly description: string;
   };
   override readonly output = content;
@@ -93,10 +101,11 @@ export class Chunking extends TableRule<string, typeof content, typeof place> {
   // batch keeps the commits few.
   override readonly batch = 32;
   override readonly concurrency = 1;
+  override readonly reads: readonly [Key, ...Fields];
   readonly #tokenizer: Tokenizer;
   readonly #maxTokens: number;
   readonly #overlapTokens: number;
-  readonly #fields: readonly string[];
+  readonly #fields: readonly Fields[number][];
 
   // tokenizer: the tokenizer of the embedding model. maxTokens: the most
   // tokens of a chunk. overlapTokens: the most tokens a chunk repeats of the
@@ -113,8 +122,8 @@ export class Chunking extends TableRule<string, typeof content, typeof place> {
     tokenizer: Tokenizer;
     maxTokens: number;
     overlapTokens: number;
-    key: string;
-    fields: readonly string[];
+    key: Key;
+    fields: Fields;
   }) {
     super();
     if (!Number.isInteger(maxTokens) || maxTokens < 1)
@@ -137,11 +146,12 @@ export class Chunking extends TableRule<string, typeof content, typeof place> {
       description: `The ${key} of the row the chunks are cut from.`,
     };
     this.#fields = Object.freeze([...fields]);
+    this.reads = [key, ...fields];
     Object.freeze(this);
   }
 
   override read(
-    row: LoadedRow,
+    row: LoadedRow<Key | Fields[number]>,
   ): { readonly key: string; readonly input: string } | null {
     const key = row[this.key.name];
     if (typeof key !== 'string' && typeof key !== 'number') return null;
@@ -151,7 +161,7 @@ export class Chunking extends TableRule<string, typeof content, typeof place> {
 
   // The code that cuts, the vocabulary and the sizes make every chunk, so
   // they name them all (ADR 0005).
-  override async identity(): Promise<string> {
+  override async madeBy(): Promise<string> {
     return `${manifest.name}@${manifest.version} ${this.#tokenizer.name} ${this.#maxTokens}/${this.#overlapTokens}`;
   }
 
