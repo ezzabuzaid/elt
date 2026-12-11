@@ -7,7 +7,6 @@
 ## The steps
 
 1. Open each host connection that writes the file with `open(path, { timeout: 30_000 })`, the 30 seconds that each connection of the destination waits.
-2. Give no `timeout: undefined`: an option that is there but undefined sets no wait at all.
 
 ## The program
 
