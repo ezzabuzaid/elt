@@ -3565,6 +3565,80 @@ test('a change signal that fails for a config reason is not read again in that w
   assert.deepEqual(lockedReads, [0]);
 });
 
+test('a change signal that fails for a transient reason and then for a config reason gives both failures, and is not read again in that watch', async (t) => {
+  class SessionLostError extends Error {}
+  class LoginRefusedError extends Error {}
+  class Refusing extends Signalled {
+    protected override readonly configErrors = [LoginRefusedError];
+
+    override failureType(error: unknown): FailureType {
+      return error instanceof SessionLostError
+        ? 'transient'
+        : super.failureType(error);
+    }
+  }
+  let refusing = false;
+  // The count of reads of right when left began to fail.
+  let refusedAt = Number.POSITIVE_INFINITY;
+  const failedReads: string[] = [];
+  const checkedOn = new Latch();
+  // The first read that fails meets a session that the server ended; the
+  // next one logs in again, and the server refuses the login.
+  const left = new Upstream(() => {
+    if (!refusing) return 0;
+    if (failedReads.length === 0) {
+      failedReads.push('session lost');
+      throw new SessionLostError('the server ended the session');
+    }
+    failedReads.push('login refused');
+    throw new LoginRefusedError('the server refused the login');
+  });
+  // Ten more checks after left began to fail.
+  const right = new Upstream(() => {
+    if (right.reads.length >= refusedAt + 10) checkedOn.open();
+    return 0;
+  });
+  const source = new Refusing((source) => [
+    { gauge: left, streams: [source.left], interval: 5, timeout: 5 },
+    { gauge: right, streams: [source.right], interval: 5, timeout: 5 },
+  ]);
+  const pipeline = new Pipeline({
+    clock: globalThis,
+    history: new MemoryHistory(),
+    connections: [leftAndRight('warehouse', source)],
+    admission: new SemaphoreSlim(1),
+  });
+  const published: FailureType[] = [];
+  const failed = (message: unknown) => {
+    if (message instanceof PassFailed && message.connection.source === source)
+      published.push(message.failureType);
+  };
+  passChannels.failure.subscribe(failed);
+  const controller = new AbortController();
+  // A wait that never ends fails the test at this deadline.
+  const deadline = t.signal;
+  const passes: string[][] = [];
+
+  try {
+    for await (const event of pipeline.watch({
+      signal: AbortSignal.any([controller.signal, deadline]),
+    })) {
+      if (event.kind !== 'pass') continue;
+      passes.push(event.outcomes.map(({ copy }) => copy.from.name));
+      refusing = true;
+      refusedAt = right.reads.length;
+      await untilAborted(checkedOn.wait(), deadline);
+      controller.abort();
+    }
+  } finally {
+    passChannels.failure.unsubscribe(failed);
+  }
+
+  assert.deepEqual(passes, [['left', 'right']]);
+  assert.deepEqual(published, ['transient', 'config']);
+  assert.deepEqual(failedReads, ['session lost', 'login refused']);
+});
+
 test('each interval has its own checks: a change signal with a long interval is not read at each check of one with a short interval', async (t) => {
   const quickChecks = new Latch();
   const quick = new Upstream(() => {
@@ -3996,6 +4070,73 @@ test('an upkeep that fails for a config reason runs no more in that watch, while
   }
 
   assert.deepEqual(runs, [0]);
+});
+
+test('an upkeep that fails for a transient reason and then for a config reason gives both failures, and runs no more in that watch', async (t) => {
+  class NotesBusyError extends Error {}
+  class LaunchDeniedError extends Error {}
+  class Denied extends Kept {
+    protected override readonly configErrors = [LaunchDeniedError];
+
+    override failureType(error: unknown): FailureType {
+      return error instanceof NotesBusyError
+        ? 'transient'
+        : super.failureType(error);
+    }
+  }
+  const runs: string[] = [];
+  const checked = new Latch();
+  const store = new Upstream(() => {
+    if (store.reads.length >= 10) checked.open();
+    return 0;
+  });
+  class Watched extends Denied {
+    override changeSignals(streams: readonly Stream[]): ChangeSignal[] {
+      return [{ gauge: store, streams, interval: 5, timeout: 5 }];
+    }
+  }
+  // The first run finds Notes busy; the next one is refused its launch.
+  const source = new Watched({
+    interval: 1,
+    run: async () => {
+      if (runs.length === 0) {
+        runs.push('busy');
+        throw new NotesBusyError('Notes is busy');
+      }
+      runs.push('denied');
+      throw new LaunchDeniedError('macOS refused to start Notes');
+    },
+  });
+  const pipeline = new Pipeline({
+    clock: globalThis,
+    history: new MemoryHistory(),
+    connections: [leftOnly('notes', source)],
+    admission: new SemaphoreSlim(1),
+  });
+  const published: FailureType[] = [];
+  const failed = (message: unknown) => {
+    if (message instanceof PassFailed && message.connection.source === source)
+      published.push(message.failureType);
+  };
+  passChannels.failure.subscribe(failed);
+  const controller = new AbortController();
+  // A wait that never ends fails the test at this deadline.
+  const deadline = t.signal;
+
+  try {
+    for await (const event of pipeline.watch({
+      signal: AbortSignal.any([controller.signal, deadline]),
+    })) {
+      if (event.kind !== 'pass') continue;
+      await untilAborted(checked.wait(), deadline);
+      controller.abort();
+    }
+  } finally {
+    passChannels.failure.unsubscribe(failed);
+  }
+
+  assert.deepEqual(runs, ['busy', 'denied']);
+  assert.deepEqual(published, ['transient', 'config']);
 });
 
 // The test's own timeout fails a watch that outlives its abort.

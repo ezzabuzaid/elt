@@ -1,5 +1,7 @@
 # A read with no rows for too long fails
 
+Amended on 2026-12-12 (#7826): `SqlServerConnectionClosedError` is a `transient` failure now, as elt-sqlserver types a session that ended (ADR 0043 of elt). `run()` then tries a read that got no row again on its back-off, up to 5 attempts, so a server that stays stalled holds a run for up to five reads of two hours each before the run rejects. A watch loads the table again as before. Where this ADR says `system` for that error, it is history.
+
 A read streams a whole table, so no limit on its total time fits every table. The driver's request timeout also stops at the first data. Thus a server or a network that stopped sending in the middle of a read held the pass for good: no error came, the sync history stayed at `running`, and the other tables of the connection waited. A probe on 2026-11-09 stopped forwarding bytes through a TCP proxy. After 360 seconds the pass had no error and no progress, and a stop did not end it after 60 seconds.
 
 Thus the read checks each hour that rows still arrive. A read that got no row from one check to the next fails with `SqlServerConnectionClosedError` of `@zukhruf/sql`, a `system` failure, so a watch loads the table again with its back-off. The signal of the read also ends it while the driver has no row to give.

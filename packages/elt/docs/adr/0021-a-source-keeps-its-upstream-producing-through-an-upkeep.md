@@ -1,5 +1,7 @@
 # A source keeps its upstream producing through an upkeep
 
+Changed in part on 2026-12-12 ([ADR 0043, amendment 2026-12-12](./0043-a-transient-failure-is-retried-by-run-and-by-a-watch-and-a-system-failure-fails-at-once.md)): a failed run is recorded one time for each failure type in a row, not one time for each run of failures. A `transient` failure followed by a `config` one is recorded and published two times, so the user sees the `config` failure that stopped the upkeep.
+
 [ADR 0020](./0020-a-source-gives-its-change-signals-and-a-failed-signal-fails-only-its-streams.md) took the watch loop out of each source: a source declares its change signals, and the pipeline reads them. One source did more in its loop than read gauges. Only Notes.app syncs iCloud notes on a Mac, and macOS closes a hidden Notes when it frees disk space. So the watch of the Notes source launched Notes hidden at its first check, and again at most each 30 seconds. The code said why: "Launching Notes is work between checks, not a read of the store" (elt `cf842f3b` moved it out of the read and into the loop). A change signal tells which streams changed; it has no place for an action.
 
 ## Decision

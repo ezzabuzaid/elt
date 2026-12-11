@@ -1,6 +1,7 @@
 import { type Gauge, Group } from '@zukhruf/async';
 import {
   SqlServerAuthenticationFailedError,
+  SqlServerConnectionClosedError,
   SqlServerPermissionDeniedError,
 } from '@zukhruf/sql/sqlserver';
 
@@ -8,6 +9,7 @@ import {
   Catalog,
   type CopyConfiguration,
   type ExtractionCoverage,
+  type FailureType,
   type Partition,
   type PartitionStates,
   type PipelineClock,
@@ -162,6 +164,17 @@ export class SqlServerSource extends Source<OpenRead> {
     SqlServerAuthenticationFailedError,
     SqlServerPermissionDeniedError,
   ];
+
+  // A session that the server or the network ended, a KILL included, is
+  // transient, as elt-sqlserver types it (ADR 0043 of elt): run() tries the
+  // read again on a new connection, as Debezium retries a communication
+  // error, and that try meets the cause, such as a login the server now
+  // refuses, which is config.
+  override failureType(error: unknown): FailureType {
+    return error instanceof SqlServerConnectionClosedError
+      ? 'transient'
+      : super.failureType(error);
+  }
 
   coverage(stream: Stream): ExtractionCoverage {
     return this.#reader(stream).coverage();

@@ -1158,7 +1158,7 @@ Retries:
 When a change signal fails:
 
 - A failed change signal fails only its streams. The other streams of the connection continue to load. A failed stream is not current as of the check.
-- The sync history records the failure one time, when the change signal starts to fail, as a failed pass of its streams with the failure type of the error.
+- The sync history records the failure as a failed pass of its streams with the failure type of the error, one time for each failure type in a row. A signal that fails `transient` at each check is recorded one time. A `transient` failure and then a `config` one, such as a lost session and then a refused login, are recorded two times, so the `config` failure always shows.
 - After a `system` failure, such as a connection that its upstream dropped, the next check reads the gauge again, as Prometheus scrapes a failed target again at its next interval. The first check that reads the gauge loads its streams again, also when the value did not change. Thus the sync history has a pass after the failed one, and a stream that failed for one check does not show as failed until its next change.
 - After a `config` failure, the watch reads that gauge no more, and its streams stay failed, because only the user can fix it. A new watch reads the gauge again.
 - An upkeep that fails is recorded in the same way, as a failed pass of the streams of the connection. After a `system` failure it runs again at its next interval. After a `config` failure it runs no more in this watch.

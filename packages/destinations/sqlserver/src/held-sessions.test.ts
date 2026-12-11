@@ -283,7 +283,7 @@ test(
 );
 
 test(
-  'a pass whose sessions without a lock the server ends while the stream waits loads the stream in that pass: its stage is a table of _warehouse, and the load borrows another connection',
+  'a run whose sessions without a lock the server ends while the stream waits loads the stream: its stage is a table of _warehouse, so an attempt that meets an ended session fails as transient with no error of its stage, and the retry loads it',
   { skip: emulation },
   async () => {
     await using database = await scratch();
@@ -306,13 +306,22 @@ test(
       results.map(({ count }) => count),
       [1],
     );
-    assert.deepEqual(
-      await database.admin.query(
-        'SELECT status, error, failure_type FROM marts.sync_attempts ORDER BY attempt_id',
-        {},
-      ),
-      [{ status: 'succeeded', error: null, failure_type: null }],
+    // SQL Server answers the KILL of an idle session before the client reads
+    // the end of its socket, so the first borrow after it can still get the
+    // ended session: the request is sent, and then it fails (#7826).
+    const attempts = await database.admin.query(
+      'SELECT status, error, failure_type FROM marts.sync_attempts ORDER BY attempt_id',
+      {},
     );
+    assert.deepEqual(attempts.at(-1), {
+      status: 'succeeded',
+      error: null,
+      failure_type: null,
+    });
+    for (const { status, error, failure_type } of attempts.slice(0, -1)) {
+      assert.deepEqual([status, failure_type], ['failed', 'transient']);
+      assert.doesNotMatch(String(error), /208|_elt_stage_/);
+    }
   },
 );
 

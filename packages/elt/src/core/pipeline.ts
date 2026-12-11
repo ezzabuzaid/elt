@@ -43,7 +43,7 @@ import {
 } from './pass-channels.ts';
 import { replicate } from './replication.ts';
 import { brokenSignals, watchSignals } from './signal-watch.ts';
-import type { Source } from './source.ts';
+import type { FailureType, Source } from './source.ts';
 import type { Stream } from './stream.ts';
 import type { Target as DestinationTarget } from './target.ts';
 import type { Upkeep } from './upkeep.ts';
@@ -441,8 +441,10 @@ export class Pipeline<Target extends DestinationTarget> {
       failure = { error: new TypeError(message) };
     };
     // Each stream whose change signal failed, from the check that saw it fail
-    // until a check reads it again: the history records it one time.
-    const failing = new Set<string>();
+    // until a check reads it again, with the failure type that the history
+    // recorded last: the history records it one time for each failure type
+    // in a row, so a transient failure does not hide the config one after it.
+    const failing = new Map<string, FailureType>();
     // When a check last found each stream unchanged, so each check that the
     // history records vouches for each stream as of its own last check.
     const unchangedAt = new Map<string, Date>();
@@ -452,17 +454,23 @@ export class Pipeline<Target extends DestinationTarget> {
     // of each gauge is the baseline for the next checks (ADR 0020).
     const told = new Set<string>();
     // Runs an upkeep when the watch starts and then each interval until the
-    // watch stops. A failure is recorded one time for each run of failures, as
-    // a failed pass of the streams that the watch keeps; after a config
-    // failure the upkeep runs no more in this watch, as a gauge does (ADR 0021).
+    // watch stops. A failure is recorded one time for each run of failures of
+    // one failure type, as a failed pass of the streams that the watch keeps,
+    // so a transient failure does not hide the config one after it; after a
+    // config failure the upkeep runs no more in this watch, as a gauge does
+    // (ADR 0021, ADR 0043).
     const keep = async ({ interval, run }: Upkeep) => {
-      for (let failed = false; !watching.aborted;) {
+      // The failure type of the run of failures that the history recorded
+      // last, until a run succeeds.
+      let recorded: FailureType | undefined;
+      while (!watching.aborted) {
         try {
           await run(watching);
-          failed = false;
+          recorded = undefined;
         } catch (error) {
           if (watching.aborted) return;
-          if (!failed) {
+          const failureType = connection.source.failureType(error);
+          if (failureType !== recorded) {
             try {
               await this.#recordWatched(
                 connection,
@@ -477,8 +485,8 @@ export class Pipeline<Target extends DestinationTarget> {
               return;
             }
           }
-          failed = true;
-          if (connection.source.failureType(error) === 'config') return;
+          recorded = failureType;
+          if (failureType === 'config') return;
         }
         await delay(interval, { clock: this.#clock, signal: watching }).catch(
           (error: unknown) => {
@@ -530,8 +538,11 @@ export class Pipeline<Target extends DestinationTarget> {
               told.add(name);
               if (outcome.state === 'failed') {
                 unchangedAt.delete(name);
-                if (failing.has(name)) continue;
-                failing.add(name);
+                const failureType = connection.source.failureType(
+                  outcome.error,
+                );
+                if (failing.get(name) === failureType) continue;
+                failing.set(name, failureType);
                 try {
                   await this.#recordWatched(
                     connection,
