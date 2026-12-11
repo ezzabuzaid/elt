@@ -15,15 +15,15 @@
     }
   },
   "dependencies": {
-    "@zukhruf/async": "^0.8.458",
-    "@zukhruf/fs": "^0.8.458",
+    "@zukhruf/async": "^0.8.461",
+    "@zukhruf/fs": "^0.8.461",
     "gaxios": "7.3.1",
     "google-auth-library": "^11.1.0",
     "p-memoize": "^8.0.0"
   },
   "devDependencies": {
-    "@zukhruf/net": "^0.8.458",
-    "@zukhruf/testing": "^0.8.458",
+    "@zukhruf/net": "^0.8.461",
+    "@zukhruf/testing": "^0.8.461",
     "msw": "^3.0.3"
   }
 }

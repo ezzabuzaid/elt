@@ -37,16 +37,16 @@
   },
   "dependencies": {
     "@types/mssql": "^12.3.2",
-    "@zukhruf/async": "^0.8.458",
-    "@zukhruf/sql": "^0.8.458",
+    "@zukhruf/async": "^0.8.461",
+    "@zukhruf/sql": "^0.8.461",
     "mssql": "^12.8.4",
     "tedious": "^20.4.4"
   },
   "devDependencies": {
     "@sinonjs/fake-timers": "15.4.0",
-    "@zukhruf/chaos": "^0.8.458",
-    "@zukhruf/net": "^0.8.458",
-    "@zukhruf/parameterized-test": "^0.8.458",
-    "@zukhruf/testing": "^0.8.458"
+    "@zukhruf/chaos": "^0.8.461",
+    "@zukhruf/net": "^0.8.461",
+    "@zukhruf/parameterized-test": "^0.8.461",
+    "@zukhruf/testing": "^0.8.461"
   }
 }
