@@ -6,12 +6,12 @@ An ELT source for the Contacts app. It reads the Core Data stores of Contacts in
 import { homedir } from 'node:os';
 
 import { SemaphoreSlim } from '@zukhruf/async';
+import { open } from '@zukhruf/sqlite-open';
 
 import { Connection, Copy, Pipeline } from '@eltjs/elt';
 import {
   SQLiteDestination,
   SQLiteSyncHistory,
-  openDestination,
   warehouse,
 } from '@eltjs/elt-sqlite';
 import {
@@ -28,7 +28,7 @@ const source = new AppleContactsSource({
 const destination = new SQLiteDestination({ path: './contacts.sqlite' });
 // The host applies the warehouse declaration before the first pass.
 {
-  using database = openDestination(destination.path);
+  using database = open(destination.path);
   warehouse.apply(database, { rows: 'keep' });
 }
 

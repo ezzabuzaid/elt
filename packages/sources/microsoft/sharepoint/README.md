@@ -9,6 +9,7 @@ import { mkdir } from 'node:fs/promises';
 import { join } from 'node:path';
 
 import { SemaphoreSlim } from '@zukhruf/async';
+import { open } from '@zukhruf/sqlite-open';
 
 import {
   Connection,
@@ -22,7 +23,6 @@ import {
   SQLiteColumns,
   SQLiteDestination,
   SQLiteSyncHistory,
-  openDestination,
   warehouse,
 } from '@eltjs/elt-sqlite';
 import { OfficeDocumentParser } from '@eltjs/parser-office/office-document-parser';
@@ -46,7 +46,7 @@ const destination = new SQLiteDestination({
 });
 // The host applies the warehouse declaration before the first pass.
 {
-  using database = openDestination(destination.path);
+  using database = open(destination.path);
   warehouse.apply(database, { rows: 'keep' });
 }
 const files = new LocalFiles({

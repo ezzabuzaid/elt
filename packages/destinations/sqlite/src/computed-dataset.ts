@@ -25,7 +25,7 @@ import {
   reusedRow,
 } from '@eltjs/elt';
 
-import { busyTimeout } from './open-destination.ts';
+import { busyTimeout } from './busy-timeout.ts';
 import { SQLiteChangeLog } from './sqlite-change-log.ts';
 import { SQLiteDerivedStatus } from './sqlite-derived-status.ts';
 import { SQLiteDestination } from './sqlite-destination.ts';

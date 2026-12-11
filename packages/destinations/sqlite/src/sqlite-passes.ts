@@ -10,7 +10,7 @@ import {
   recordedStreamStatus,
 } from '@eltjs/elt';
 
-import { busyTimeout } from './open-destination.ts';
+import { busyTimeout } from './busy-timeout.ts';
 import { syncHistory } from './sqlite-warehouse.ts';
 
 // The latest pass of a SQLite destination file and each stream's latest

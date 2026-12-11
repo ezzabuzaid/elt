@@ -7,6 +7,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 
 import { SemaphoreSlim } from '@zukhruf/async';
 import { TemporaryFiles } from '@zukhruf/fs';
+import { open as openFile } from '@zukhruf/sqlite-open';
 
 import {
   Catalog,
@@ -24,7 +25,6 @@ import {
   SQLiteDestination,
   SQLiteSyncHistory,
   warehouse as fileWarehouse,
-  openDestination,
 } from '@eltjs/elt-sqlite';
 
 import {
@@ -38,7 +38,7 @@ import {
 // The destination, with the warehouse declaration applied to its file, as a
 // host applies it before the first load.
 function withWarehouse(destination: SQLiteDestination): SQLiteDestination {
-  using database = openDestination(destination.path);
+  using database = openFile(destination.path);
   fileWarehouse.apply(database, { rows: 'keep' });
   return destination;
 }

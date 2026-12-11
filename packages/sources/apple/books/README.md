@@ -9,13 +9,13 @@ import { mkdir } from 'node:fs/promises';
 import { homedir } from 'node:os';
 
 import { SemaphoreSlim } from '@zukhruf/async';
+import { open } from '@zukhruf/sqlite-open';
 
 import { Connection, Copy, LocalFiles, Pipeline } from '@eltjs/elt';
 import {
   SQLiteColumns,
   SQLiteDestination,
   SQLiteSyncHistory,
-  openDestination,
   warehouse,
 } from '@eltjs/elt-sqlite';
 import { booksLocation } from '@eltjs/sdk-apple-books';
@@ -28,7 +28,7 @@ const source = new AppleBooksSource(booksLocation(homedir()));
 const destination = new SQLiteDestination({ path: './outputs/books.sqlite' });
 // The host applies the warehouse declaration before the first pass.
 {
-  using database = openDestination(destination.path);
+  using database = open(destination.path);
   warehouse.apply(database, { rows: 'keep' });
 }
 const files = new LocalFiles({ directory: './outputs/books-files' });

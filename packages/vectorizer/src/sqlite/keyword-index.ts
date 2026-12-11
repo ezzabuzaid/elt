@@ -1,5 +1,6 @@
 import type { DatabaseSync } from 'node:sqlite';
 
+import { open } from '@zukhruf/sqlite-open';
 import { transaction } from '@zukhruf/sqlite-transaction';
 
 import {
@@ -13,7 +14,6 @@ import {
   SQLiteDerivedStatus,
   SQLiteDestination,
   type SQLiteTable,
-  openDestination,
   quote,
 } from '@eltjs/elt-sqlite';
 
@@ -127,7 +127,7 @@ export class KeywordIndex extends DerivedDataset<SQLiteTable> {
     readonly clock: PipelineClock;
     readonly signal?: AbortSignal;
   }): Promise<void> {
-    using database = openDestination(this.#into.path);
+    using database = open(this.#into.path, { timeout: 30_000 });
     const status = new SQLiteDerivedStatus(
       database,
       this.name,

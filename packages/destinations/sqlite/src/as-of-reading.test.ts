@@ -7,6 +7,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 
 import { SemaphoreSlim } from '@zukhruf/async';
 import { TemporaryFiles } from '@zukhruf/fs';
+import { open } from '@zukhruf/sqlite-open';
 
 import {
   Catalog,
@@ -28,7 +29,6 @@ import {
   SQLiteSyncHistory,
   type SQLiteTable,
   View,
-  openDestination,
 } from './index.ts';
 import { storedRows } from './testing/stored-rows.ts';
 import { withWarehouse } from './testing/warehouse.ts';
@@ -1001,7 +1001,7 @@ test('an index and a trigger that a host made on the table stay after a reload t
   }).run();
   {
     // A host's own index and trigger: no operation of elt makes them.
-    using database = openDestination(destination.path);
+    using database = open(destination.path);
     database.exec('CREATE INDEX "notes_by_body" ON "raw_notes" ("body")');
     database.exec(
       'CREATE TRIGGER "notes_seen" AFTER INSERT ON "raw_notes" BEGIN SELECT 1; END',

@@ -19,10 +19,12 @@ The words in these documents have one meaning each. See the glossary in [CONTEXT
 The file of a destination holds objects whose shape no stream decides: the numbering of the commits, the tables of the writers, the reloads, the files and the histories, the [catalog](#the-catalog), the sync history with `_elt_derived_status` and its views, and the [checkpoint tables](#checkpoints). `warehouse` is their declaration, a `SqliteDeclaration` of `@zukhruf/schema-drift/sqlite`. The host applies it to the file before the first load, and again after each upgrade of elt-sqlite. The destination makes none of these objects ([ADR 0012](./docs/adr/0012-the-host-applies-the-warehouse-declaration-that-the-destination-exports.md)):
 
 ```ts
-import { openDestination, warehouse } from '@eltjs/elt-sqlite';
+import { open } from '@zukhruf/sqlite-open';
+
+import { warehouse } from '@eltjs/elt-sqlite';
 
 {
-  using database = openDestination(path);
+  using database = open(path);
   warehouse.apply(database, { rows: 'keep' });
 }
 ```
@@ -86,15 +88,17 @@ SQLite takes the `text().from(file).parse(parser)` and `text().from(file.store(s
 
 - The table is the reserved `_elt_files`, a `STRICT` rowid table: `"scope" TEXT`, the SHA-256 of the scope; `"name" TEXT`, the SHA-256 of the bytes and the short source extension; `"n" INTEGER`, the place of the chunk from 0; and `"bytes" BLOB`, at most 4 MiB. The key is `("scope", "name", "n")`. The table is in the warehouse declaration that the host applies; the storage checks it once, when it connects, and throws `SchemaDriftError` when it is missing or stale.
 - The ref is `<scope hash>/<name>`. The description of the ref column in the catalog begins with the `reference` of the storage: "Name of a copy of the source file bytes in table _elt_files of this database: the SHA-256 of its scope, a slash, and the SHA-256 of the bytes with a short source extension. Kept only while a row references it. Not the source file name, a URL or extracted text."
-- The storage holds one connection to the file from its first call to its dispose, opened with `openDestination` as each writer of the file is. A connect that fails is not kept, so the next call connects again.
+- The storage holds one connection to the file from its first call to its dispose, opened as each writer of the file is. A connect that fails is not kept, so the next call connects again.
 - A file of one chunk is one `INSERT … ON CONFLICT ("scope", "name", "n") DO NOTHING` under the name of its bytes. A longer file writes its chunks under a pending name, and one `UPDATE` renames them when the scope has no file of that name. Each statement commits on its own, before the rows that name the file commit. The reconcile keeps each file that a row of the target, of its history or of the hidden target of a reload names.
 - A ref that the table does not hold fails the row of a `DocumentText` with `Table _elt_files has no stored file <ref>. Reload the copy that stored it to store the file again.`
 
 ## Locks and commits
 
-- The SQLite file has a [persistent WAL](./CONTEXT.md). Each connection that writes the file opens it with `openDestination(path)`, which gives the journal `PersistentWriteAheadLog` of `@zukhruf/sqlite-open`. The last connection that writes the file and closes decides if the `-wal` and `-shm` files stay, so all of these connections use it. Use `openDestination` also in a host that opens the file to write.
+- The SQLite file has a [write-ahead log](./CONTEXT.md). Each connection of the destination that writes the file opens it with `open` of `@zukhruf/sqlite-open`, whose journal is `WriteAheadLog`, and waits up to 30 seconds for the commit of another connection.
+- A host opens the file with `open(path)`. An up-to-date `warehouse.apply` takes no write lock, and `open` waits 5 seconds by default. A host connection that writes while a load commits gives a longer timeout: [Write the file while a load writes it](./docs/recipes/write-the-file-while-a-load-writes-it.md).
 - Readers never wait for a commit, and a commit never waits for readers.
-- The `-wal` and `-shm` files stay after the last connection closes. Thus `sqlite3 -readonly` reads the file also from a folder that it cannot write, for example the folder of an agent in a sandbox.
+- SQLite deletes the `-wal` and `-shm` files when the last connection closes, and a reader makes them again. Thus a reader opens the file only from a folder that it can write. A reader that cannot write the folder fails with `SQLITE_READONLY_DIRECTORY` (1544, "attempt to write a readonly database").
+- The destination sets no file mode. The host makes the file, usually when it applies the warehouse, and decides its mode; SQLite gives the `-wal` and `-shm` files the mode of the file. The file holds the checkpoints of every copy beside its rows, so a host that wants it owner-only makes it with mode `0600` ([ADR 0014](./docs/adr/0014-each-connection-opens-the-file-with-a-plain-write-ahead-log.md)).
 - A connection that stops during a commit leaves only the committed rows. The next reader reads them at once, with no recovery step.
 - A connection waits up to 30 seconds for the commit of a different connection.
 - SQLite takes no lock other than its transactions. Loads into one file run side by side. The [checkpoints](#checkpoints) fence the older of two runs of one copy.
@@ -196,15 +200,16 @@ The view `catalog` lists each table, view and column of the SQLite file that rea
 A file that only takes views that the host publishes, and that no pipeline loads, needs only the catalog. Its host applies `catalog` alone, so the file holds no table of a load:
 
 ```ts
+import { open } from '@zukhruf/sqlite-open';
+
 import {
   catalog,
   installSQLiteCatalog,
-  openDestination,
   publishSQLiteViews,
 } from '@eltjs/elt-sqlite';
 
 {
-  using database = openDestination(path);
+  using database = open(path);
   catalog.apply(database, { rows: 'keep' });
   publishSQLiteViews(database, { views });
 }
@@ -317,7 +322,7 @@ A computed dataset whose rule is a `TableRule` keeps two tables. `raw_<name>` ha
 
 A package can declare its own kind of derived dataset for a SQLite file, for example the keyword index of [`@eltjs/vectorizer`](../../vectorizer/README.md). elt-sqlite gives it the parts that its own kinds use:
 
-- `openDestination(path)` opens the file to write, as each writer of the file does.
+- `open(path, { timeout: 30_000 })` of `@zukhruf/sqlite-open` opens the file to write, with a write-ahead log. The timeout lets the refresh wait for the commit of a load, as each writer of the destination waits 30 seconds.
 - `new SQLiteDerivedStatus(database, dataset, kind, clock)` writes the row of the dataset in `derived_status`. `kind` is `'view'` or `'computed'`. Call `refreshing(counts)`, `current(counts)`, `waiting()` or `failed(error)`, as `View` and `ComputedDataset` do.
 - `rawTable(name)` gives the name of the raw table of the relation `name` under the [naming rule](#names), for example `raw_docs_chunks_parts` for the parts of the computed dataset `docs_chunks`.
 - `quote(name)` quotes a name for SQL: in double quotes, with each double quote inside doubled.
@@ -337,6 +342,10 @@ One use case each, with a full program that you can run:
 
 - [Search the text of stored files with SQL](./docs/recipes/search-the-text-of-stored-files.md)
 - [Read the file as of a position](./docs/recipes/read-the-file-as-of-a-position.md)
+- [Let a reader that cannot write the folder read the file](./docs/recipes/let-a-reader-that-cannot-write-the-folder-read-the-file.md)
+- [Read the file while a load writes it or after it stopped](./docs/recipes/read-the-file-while-a-load-writes-it-or-after-it-stopped.md)
+- [Write the file while a load writes it](./docs/recipes/write-the-file-while-a-load-writes-it.md)
+- [Keep the file owner-only](./docs/recipes/keep-the-file-owner-only.md)
 
 ## Decisions
 
@@ -353,6 +362,7 @@ One use case each, with a full program that you can run:
 - [ADR 0011](./docs/adr/0011-the-checkpoints-are-kept-in-the-file-of-the-destination-on-the-connection-of-the-load.md): the checkpoints are kept in the file of the destination, on the connection of the load (superseded in part: the host applies the checkpoint tables, with `warehouse`, #2625, #6877).
 - [ADR 0012](./docs/adr/0012-the-host-applies-the-warehouse-declaration-that-the-destination-exports.md): the host applies the warehouse declaration that the destination exports.
 - [ADR 0013](./docs/adr/0013-a-computed-refresh-keeps-its-position-and-skips-while-no-input-changed.md): a computed refresh keeps its position, and skips while no input changed.
+- [ADR 0014](./docs/adr/0014-each-connection-opens-the-file-with-a-plain-write-ahead-log.md): each connection opens the file with a plain write-ahead log.
 
 ## Development
 
@@ -369,7 +379,7 @@ The files of the destination:
 ```
 src/
   sqlite-destination.ts      SQLiteDestination: tables and the load
-  open-destination.ts        openDestination: the open of each connection that writes the file
+  busy-timeout.ts            busyTimeout: how long a connection waits for the commit of another
   sqlite-writer.ts           the stage, the commit, evolve, reload and the difference of a table
   sqlite-loads.ts            SQLiteLoad: the loads and commit numbers of a file, its positions and its retention
   sqlite-history.ts          SQLiteHistory: the history of a table, and the rows that the retention deletes

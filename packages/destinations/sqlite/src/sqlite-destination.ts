@@ -4,6 +4,7 @@ import {
   SqliteCheckpointStore,
   type SqliteWrite,
 } from '@zukhruf/checkpoint/sqlite';
+import { open } from '@zukhruf/sqlite-open';
 import { transaction } from '@zukhruf/sqlite-transaction';
 
 import type {
@@ -15,7 +16,7 @@ import type {
 } from '@eltjs/elt';
 import { Destination, parsePosition, positionsAfter } from '@eltjs/elt';
 
-import { openDestination } from './open-destination.ts';
+import { busyTimeout } from './busy-timeout.ts';
 import { SQLiteAppendWriter } from './sqlite-append-writer.ts';
 import { type SQLiteReading, readAsOf, reader } from './sqlite-as-of.ts';
 import type { SQLiteColumn } from './sqlite-column.ts';
@@ -94,7 +95,7 @@ export class SQLiteDestination extends Destination<SQLiteTable, SqliteWrite> {
   override async checkpoints(): Promise<
     AsyncDisposable & { readonly store: SqliteCheckpointStore }
   > {
-    const database = openDestination(this.path);
+    const database = open(this.path, { timeout: busyTimeout });
     try {
       return {
         store: new SqliteCheckpointStore({ database }),

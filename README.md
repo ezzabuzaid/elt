@@ -66,11 +66,12 @@ A pipeline declares connections of copies; the smallest one copies Notes into SQ
 import { mkdir } from 'node:fs/promises';
 import { homedir } from 'node:os';
 
+import { open } from '@zukhruf/sqlite-open';
+
 import { Connection, Copy, Pipeline } from '@eltjs/elt';
 import {
   SQLiteDestination,
   SQLiteSyncHistory,
-  openDestination,
   warehouse,
 } from '@eltjs/elt-sqlite';
 import { noteStorePath } from '@eltjs/sdk-apple-notes';
@@ -84,7 +85,7 @@ const destination = new SQLiteDestination({
 });
 // The host applies the warehouse declaration before the first pass.
 {
-  using database = openDestination(destination.path);
+  using database = open(destination.path);
   warehouse.apply(database, { rows: 'keep' });
 }
 const history = new SQLiteSyncHistory();
@@ -127,11 +128,12 @@ Reminders reads through EventKit, so Reminders.app need not be open. Grant the p
 import { mkdir } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 
+import { open } from '@zukhruf/sqlite-open';
+
 import { Connection, Copy, Pipeline } from '@eltjs/elt';
 import {
   SQLiteDestination,
   SQLiteSyncHistory,
-  openDestination,
   warehouse,
 } from '@eltjs/elt-sqlite';
 import { RemindersStore } from '@eltjs/sdk-apple-eventkit';
@@ -152,7 +154,7 @@ const destination = new SQLiteDestination({
 });
 // The host applies the warehouse declaration before the first pass.
 {
-  using database = openDestination(destination.path);
+  using database = open(destination.path);
   warehouse.apply(database, { rows: 'keep' });
 }
 const history = new SQLiteSyncHistory();

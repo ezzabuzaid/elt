@@ -44,7 +44,6 @@ import { Connection, Copy, IterableSource, Pipeline } from '@eltjs/elt';
 import {
   SQLiteDestination,
   SQLiteSyncHistory,
-  openDestination,
   warehouse,
 } from '@eltjs/elt-sqlite';
 import { Vectorizer } from '@eltjs/vectorizer/sqlite';
@@ -125,7 +124,7 @@ const destination = new SQLiteDestination({
 });
 // The host applies the warehouse declaration before the first pass.
 {
-  using database = openDestination(destination.path);
+  using database = open(destination.path);
   warehouse.apply(database, { rows: 'keep' });
 }
 const table = destination.table('tasks');
@@ -267,7 +266,6 @@ import {
 import {
   SQLiteDestination,
   SQLiteSyncHistory,
-  openDestination,
   warehouse,
 } from '@eltjs/elt-sqlite';
 import { Vectorizer } from '@eltjs/vectorizer/sqlite';
@@ -382,7 +380,7 @@ const destination = new SQLiteDestination({
 });
 // The host applies the warehouse declaration before the first pass.
 {
-  using database = openDestination(destination.path);
+  using database = open(destination.path);
   warehouse.apply(database, { rows: 'keep' });
 }
 const notes = destination.table('notes', (c) => [

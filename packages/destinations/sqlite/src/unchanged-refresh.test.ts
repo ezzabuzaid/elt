@@ -21,7 +21,6 @@ import {
   ComputedDataset,
   SQLiteDestination,
   SQLiteSyncHistory,
-  openDestination,
 } from './index.ts';
 import { withWarehouse } from './testing/warehouse.ts';
 
@@ -158,7 +157,7 @@ function refsImport(directory: string, { notes }: { notes: boolean }) {
   };
   // Changes the file as a person does, outside every load.
   const change = (sql: string) => {
-    using database = openDestination(destination.path);
+    using database = open(destination.path);
     database.exec(sql);
   };
   return { host, rule, pipeline, refresh, read, change };

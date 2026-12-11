@@ -6,7 +6,7 @@ import { SemaphoreSlim } from '@zukhruf/async';
 import { TemporaryFiles } from '@zukhruf/fs';
 import { test } from '@zukhruf/parameterized-test';
 import { SchemaDriftError } from '@zukhruf/schema-drift';
-import { PersistentWriteAheadLog, open } from '@zukhruf/sqlite-open';
+import { open } from '@zukhruf/sqlite-open';
 
 import {
   Catalog,
@@ -32,7 +32,6 @@ import {
   View,
   catalog,
   installSQLiteCatalog,
-  openDestination,
   publishSQLiteViews,
   warehouse,
 } from './index.ts';
@@ -129,7 +128,7 @@ test('a pass into a file where the host applied nothing fails with SchemaDriftEr
   const refused = await refusal(notesPipeline(destination, ['a']).run());
   const made = objects(destination.path);
   {
-    using database = openDestination(destination.path);
+    using database = open(destination.path);
     warehouse.apply(database, { rows: 'keep' });
   }
   await notesPipeline(destination, ['a']).run();
@@ -191,7 +190,7 @@ const entries = [
   {
     entry: 'the derived status of a dataset',
     call: async (destination: SQLiteDestination) => {
-      using database = openDestination(destination.path);
+      using database = open(destination.path);
       return new SQLiteDerivedStatus(database, 'lengths', 'view', globalThis);
     },
   },
@@ -232,7 +231,7 @@ void test.each(
         path: join(scratch.path, 'data.sqlite'),
       });
       {
-        using database = openDestination(destination.path);
+        using database = open(destination.path);
         warehouse.apply(database, { rows: 'keep' });
         // An object that a person dropped by hand after the apply.
         database.exec(`DROP ${dropped.kind.toUpperCase()} "${dropped.name}"`);
@@ -258,7 +257,7 @@ test('a file whose _elt_epoch an older version made without expired_by makes a p
     path: join(scratch.path, 'data.sqlite'),
   });
   {
-    using database = openDestination(destination.path);
+    using database = open(destination.path);
     warehouse.apply(database, { rows: 'keep' });
   }
   await notesPipeline(destination, ['a']).run();
@@ -277,7 +276,7 @@ test('a file whose _elt_epoch an older version made without expired_by makes a p
     destination.load({ clock: globalThis, connection: 'notes' }),
   );
   {
-    using database = openDestination(destination.path);
+    using database = open(destination.path);
     warehouse.apply(database, { rows: 'keep' });
   }
   await notesPipeline(destination, ['a', 'b']).run();
@@ -303,7 +302,7 @@ test('a file where the host applied only the catalog takes a published view, lis
   await using scratch = await new TemporaryFiles().directory('elt-warehouse-');
   const path = join(scratch.path, 'settings.sqlite');
   {
-    using database = openDestination(path);
+    using database = open(path);
     catalog.apply(database, { rows: 'keep' });
     publishSQLiteViews(database, {
       views: [
@@ -369,20 +368,17 @@ test('a publication that changes nothing succeeds while another connection holds
   await using scratch = await new TemporaryFiles().directory('elt-warehouse-');
   const path = join(scratch.path, 'settings.sqlite');
   {
-    using database = openDestination(path);
+    using database = open(path);
     catalog.apply(database, { rows: 'keep' });
     publishSQLiteViews(database, { views: [answers] });
   }
   const before = storedFile(path);
 
   {
-    using holder = openDestination(path);
+    using holder = open(path);
     holder.exec('BEGIN EXCLUSIVE');
     // No wait for the lock: a publication that asks for it fails at once.
-    using database = open(path, {
-      journal: new PersistentWriteAheadLog(),
-      timeout: 0,
-    });
+    using database = open(path, { timeout: 0 });
     publishSQLiteViews(database, { views: [answers] });
   }
 
@@ -393,14 +389,14 @@ test('an install of the catalog that changes nothing succeeds while another conn
   await using scratch = await new TemporaryFiles().directory('elt-warehouse-');
   const path = join(scratch.path, 'settings.sqlite');
   {
-    using database = openDestination(path);
+    using database = open(path);
     catalog.apply(database, { rows: 'keep' });
   }
   installSQLiteCatalog({ path });
   const before = storedFile(path);
 
   {
-    using holder = openDestination(path);
+    using holder = open(path);
     holder.exec('BEGIN EXCLUSIVE');
     installSQLiteCatalog({ path });
   }
@@ -411,7 +407,7 @@ test('an install of the catalog that changes nothing succeeds while another conn
 test('a publication that changes only the descriptions of a view writes them to the catalog', async () => {
   await using scratch = await new TemporaryFiles().directory('elt-warehouse-');
   const path = join(scratch.path, 'settings.sqlite');
-  using database = openDestination(path);
+  using database = open(path);
   catalog.apply(database, { rows: 'keep' });
   publishSQLiteViews(database, { views: [answers] });
 

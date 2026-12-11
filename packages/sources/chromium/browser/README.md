@@ -8,12 +8,12 @@ The words in this README have one meaning each. See the glossary in [CONTEXT.md]
 import { homedir } from 'node:os';
 
 import { SemaphoreSlim } from '@zukhruf/async';
+import { open } from '@zukhruf/sqlite-open';
 
 import { Connection, Copy, Pipeline } from '@eltjs/elt';
 import {
   SQLiteDestination,
   SQLiteSyncHistory,
-  openDestination,
   warehouse,
 } from '@eltjs/elt-sqlite';
 import { dia } from '@eltjs/sdk-chromium-browser';
@@ -23,7 +23,7 @@ const source = new ChromiumSource({ browser: dia, home: homedir() });
 const destination = new SQLiteDestination({ path: './dia.sqlite' });
 // The host applies the warehouse declaration before the first pass.
 {
-  using database = openDestination(destination.path);
+  using database = open(destination.path);
   warehouse.apply(database, { rows: 'keep' });
 }
 const { streams } = await source.discover();

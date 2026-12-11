@@ -212,8 +212,8 @@ test('a pass killed in the middle of a commit leaves a file that the sqlite3 she
     [
       '--input-type=module',
       '-e',
-      `import { openDestination } from ${JSON.stringify(pathToFileURL(join(import.meta.dirname, 'index.ts')).href)};
-       const data = openDestination(process.env.DATABASE);
+      `import { open } from '@zukhruf/sqlite-open';
+       const data = open(process.env.DATABASE);
        data.exec('PRAGMA cache_size = 1; BEGIN IMMEDIATE');
        data.exec("WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 20000) INSERT INTO raw_notes (id, loaded_at, committed_in, _elt_row_hash) SELECT 'lost-' || i, loaded_at, committed_in, _elt_row_hash FROM n, raw_notes");
        process.kill(process.pid, 'SIGKILL');`,
@@ -543,7 +543,8 @@ test('a pass a killed process left running stays running, until a history that i
   const pass = `
     const { SemaphoreSlim } = await import('@zukhruf/async');
     import { Catalog, Connection, Copy, Gauge, Pipeline, Source, Stream } from '@eltjs/elt';
-    import { SQLiteDestination, SQLiteSyncHistory, warehouse, openDestination } from ${JSON.stringify(pathToFileURL(join(import.meta.dirname, 'index.ts')).href)};
+    import { open } from '@zukhruf/sqlite-open';
+    import { SQLiteDestination, SQLiteSyncHistory, warehouse } from ${JSON.stringify(pathToFileURL(join(import.meta.dirname, 'index.ts')).href)};
     class Hanging extends Source {
       identity = 'hanging';
       notes = new Stream({
@@ -564,7 +565,7 @@ test('a pass a killed process left running stays running, until a history that i
     }
     const source = new Hanging();
     const destination = new SQLiteDestination({ path: process.env.DATABASE });
-    { using database = openDestination(destination.path); warehouse.apply(database, { rows: 'keep' }); }
+    { using database = open(destination.path); warehouse.apply(database, { rows: 'keep' }); }
     await new Pipeline({ admission: new SemaphoreSlim(1), clock: globalThis,
       connections: [new Connection({ name: 'notes', source, destination, steps: [new Copy(source.notes, destination.table('notes'))] })],
       history: new SQLiteSyncHistory(),

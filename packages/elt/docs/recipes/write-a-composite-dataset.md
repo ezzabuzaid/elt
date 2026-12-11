@@ -22,6 +22,7 @@ import { DatabaseSync } from 'node:sqlite';
 
 import { SemaphoreSlim } from '@zukhruf/async';
 import { TemporaryFiles } from '@zukhruf/fs';
+import { open } from '@zukhruf/sqlite-open';
 
 import {
   CompositeDataset,
@@ -42,7 +43,6 @@ import {
   SQLiteSyncHistory,
   type SQLiteTable,
   View,
-  openDestination,
   warehouse,
 } from '@eltjs/elt-sqlite';
 
@@ -165,7 +165,7 @@ const path = join(folder.path, 'shop.sqlite');
 const sqlite = new SQLiteDestination({ path });
 // The host applies the warehouse declaration before the first pass.
 {
-  using database = openDestination(sqlite.path);
+  using database = open(sqlite.path);
   warehouse.apply(database, { rows: 'keep' });
 }
 

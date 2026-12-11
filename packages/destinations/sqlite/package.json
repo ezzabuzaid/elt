@@ -37,20 +37,20 @@
   },
   "dependencies": {
     "@eltjs/elt": "^0.12.0",
-    "@zukhruf/checkpoint": "^0.8.473",
-    "@zukhruf/schema-drift": "^0.8.473",
-    "@zukhruf/sqlite-open": "^0.8.473",
-    "@zukhruf/sqlite-transaction": "^0.8.473",
-    "@zukhruf/vectors": "^0.8.473"
+    "@zukhruf/checkpoint": "^0.8.476",
+    "@zukhruf/schema-drift": "^0.8.476",
+    "@zukhruf/sqlite-open": "^0.8.476",
+    "@zukhruf/sqlite-transaction": "^0.8.476",
+    "@zukhruf/vectors": "^0.8.476"
   },
   "devDependencies": {
     "@sinonjs/fake-timers": "15.4.0",
-    "@zukhruf/async": "^0.8.473",
-    "@zukhruf/fs": "^0.8.473",
-    "@zukhruf/net": "^0.8.473",
-    "@zukhruf/parameterized-test": "^0.8.473",
-    "@zukhruf/process": "^0.8.473",
-    "@zukhruf/snapshot-differential": "^0.8.473",
-    "@zukhruf/testing": "^0.8.473"
+    "@zukhruf/async": "^0.8.476",
+    "@zukhruf/fs": "^0.8.476",
+    "@zukhruf/net": "^0.8.476",
+    "@zukhruf/parameterized-test": "^0.8.476",
+    "@zukhruf/process": "^0.8.476",
+    "@zukhruf/snapshot-differential": "^0.8.476",
+    "@zukhruf/testing": "^0.8.476"
   }
 }

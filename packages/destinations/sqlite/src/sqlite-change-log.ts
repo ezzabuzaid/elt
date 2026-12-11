@@ -6,7 +6,7 @@ import { transaction } from '@zukhruf/sqlite-transaction';
 
 import type { ChangeLog, InputLog, InputMark, Numbering } from '@eltjs/elt';
 
-import { busyTimeout } from './open-destination.ts';
+import { busyTimeout } from './busy-timeout.ts';
 import { quote } from './sqlite-identifiers.ts';
 import { readNumbering } from './sqlite-loads.ts';
 

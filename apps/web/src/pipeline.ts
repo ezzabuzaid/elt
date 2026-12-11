@@ -1,12 +1,12 @@
 import { join } from 'node:path';
 
 import { SemaphoreSlim } from '@zukhruf/async';
+import { open } from '@zukhruf/sqlite-open';
 
 import { Connection, Copy, Pipeline } from '@eltjs/elt';
 import {
   SQLiteDestination,
   SQLiteSyncHistory,
-  openDestination,
   warehouse,
 } from '@eltjs/elt-sqlite';
 import {
@@ -32,7 +32,7 @@ const destination = new SQLiteDestination({ path: articlesPath });
 // file at start, before the first load; the history and the checkpoints are
 // progress, so their rows stay.
 {
-  using database = openDestination(articlesPath);
+  using database = open(articlesPath);
   warehouse.apply(database, { rows: 'keep' });
 }
 // Passes run only inside the 'sync' flight, so no other process runs one: a

@@ -12,18 +12,18 @@ The words in these documents have one meaning each. See the glossary in [CONTEXT
 npm install @eltjs/elt @eltjs/elt-sqlite @zukhruf/async
 ```
 
-A pipeline needs a destination package: `@eltjs/elt-sqlite`, `@eltjs/elt-postgresql` or `@eltjs/elt-sqlserver`. The smallest program loads one row that the host holds into one SQLite file, with one run of the pipeline. It needs only Node, `@eltjs/elt` and `@eltjs/elt-sqlite`.
+A pipeline needs a destination package: `@eltjs/elt-sqlite`, `@eltjs/elt-postgresql` or `@eltjs/elt-sqlserver`. The smallest program loads one row that the host holds into one SQLite file, with one run of the pipeline. It needs Node, `@eltjs/elt`, `@eltjs/elt-sqlite`, `@zukhruf/async` and `@zukhruf/sqlite-open`.
 
 ```ts
 import { DatabaseSync } from 'node:sqlite';
 
 import { SemaphoreSlim } from '@zukhruf/async';
+import { open } from '@zukhruf/sqlite-open';
 
 import { Connection, Copy, IterableSource, Pipeline } from '@eltjs/elt';
 import {
   SQLiteDestination,
   SQLiteSyncHistory,
-  openDestination,
   warehouse,
 } from '@eltjs/elt-sqlite';
 
@@ -49,7 +49,7 @@ const source = new IterableSource({
 const sqlite = new SQLiteDestination({ path: './tasks.sqlite' });
 // The host applies the warehouse declaration before the first pass.
 {
-  using database = openDestination(sqlite.path);
+  using database = open(sqlite.path);
   warehouse.apply(database, { rows: 'keep' });
 }
 const pipeline = new Pipeline({
@@ -103,12 +103,12 @@ This example copies two streams of Apple Notes into one SQLite file. The pipelin
 import { homedir } from 'node:os';
 
 import { SemaphoreSlim } from '@zukhruf/async';
+import { open } from '@zukhruf/sqlite-open';
 
 import { Connection, Copy, Pipeline } from '@eltjs/elt';
 import {
   SQLiteDestination,
   SQLiteSyncHistory,
-  openDestination,
   warehouse,
 } from '@eltjs/elt-sqlite';
 import { noteStorePath } from '@eltjs/sdk-apple-notes';
@@ -118,7 +118,7 @@ const notes = new AppleNotesSource({ path: noteStorePath(homedir()) });
 const sqlite = new SQLiteDestination({ path: './notes.sqlite' });
 // The host applies the warehouse declaration before the first pass.
 {
-  using database = openDestination(sqlite.path);
+  using database = open(sqlite.path);
   warehouse.apply(database, { rows: 'keep' });
 }
 const history = new SQLiteSyncHistory();
@@ -625,12 +625,12 @@ This example loads the tasks that a host holds into one SQLite file. It runs thr
 import { DatabaseSync } from 'node:sqlite';
 
 import { SemaphoreSlim } from '@zukhruf/async';
+import { open } from '@zukhruf/sqlite-open';
 
 import { Connection, Copy, IterableSource, Pipeline } from '@eltjs/elt';
 import {
   SQLiteDestination,
   SQLiteSyncHistory,
-  openDestination,
   warehouse,
 } from '@eltjs/elt-sqlite';
 
@@ -672,7 +672,7 @@ const source = new IterableSource({
 const sqlite = new SQLiteDestination({ path: './tasks.sqlite' });
 // The host applies the warehouse declaration before the first pass.
 {
-  using database = openDestination(sqlite.path);
+  using database = open(sqlite.path);
   warehouse.apply(database, { rows: 'keep' });
 }
 const pipeline = new Pipeline({
@@ -748,12 +748,12 @@ This example runs two passes over the change log of a host. The second pass give
 import { DatabaseSync } from 'node:sqlite';
 
 import { SemaphoreSlim } from '@zukhruf/async';
+import { open } from '@zukhruf/sqlite-open';
 
 import { Connection, Copy, IterableSource, Pipeline } from '@eltjs/elt';
 import {
   SQLiteDestination,
   SQLiteSyncHistory,
-  openDestination,
   warehouse,
 } from '@eltjs/elt-sqlite';
 
@@ -795,7 +795,7 @@ const source = new IterableSource({
 const sqlite = new SQLiteDestination({ path: './tasks.sqlite' });
 // The host applies the warehouse declaration before the first pass.
 {
-  using database = openDestination(sqlite.path);
+  using database = open(sqlite.path);
   warehouse.apply(database, { rows: 'keep' });
 }
 const pipeline = new Pipeline({
