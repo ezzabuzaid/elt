@@ -40,14 +40,15 @@
   "dependencies": {
     "@eltjs/elt": "^0.12.0",
     "@eltjs/sdk-microsoft-sql-server": "^0.12.0",
-    "@zukhruf/async": "^0.8.452",
-    "@zukhruf/checkpoint": "^0.8.452",
-    "@zukhruf/schema-drift": "^0.8.452",
-    "@zukhruf/vectors": "^0.8.452"
+    "@zukhruf/async": "^0.8.458",
+    "@zukhruf/checkpoint": "^0.8.458",
+    "@zukhruf/schema-drift": "^0.8.458",
+    "@zukhruf/sql": "^0.8.458",
+    "@zukhruf/vectors": "^0.8.458"
   },
   "devDependencies": {
     "@sinonjs/fake-timers": "15.4.0",
-    "@zukhruf/parameterized-test": "^0.8.452",
-    "@zukhruf/testing": "^0.8.452"
+    "@zukhruf/parameterized-test": "^0.8.458",
+    "@zukhruf/testing": "^0.8.458"
   }
 }

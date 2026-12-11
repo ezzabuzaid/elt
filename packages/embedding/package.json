@@ -38,15 +38,15 @@
   },
   "dependencies": {
     "@eltjs/elt": "^0.12.0",
-    "@zukhruf/vectors": "^0.8.452",
+    "@zukhruf/vectors": "^0.8.458",
     "ai": "^7.0.165"
   },
   "devDependencies": {
     "@ai-sdk/provider": "^4.0.37",
     "@eltjs/elt-sqlite": "^0.12.0",
-    "@zukhruf/fs": "^0.8.452",
-    "@zukhruf/parameterized-test": "^0.8.452",
-    "@zukhruf/sqlite-open": "^0.8.452",
-    "@zukhruf/testing": "^0.8.452"
+    "@zukhruf/fs": "^0.8.458",
+    "@zukhruf/parameterized-test": "^0.8.458",
+    "@zukhruf/sqlite-open": "^0.8.458",
+    "@zukhruf/testing": "^0.8.458"
   }
 }
