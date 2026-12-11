@@ -81,6 +81,9 @@ export class Vectorizer extends CompositeDataset<SQLiteTable> {
   // columns, that identify a source row. loading: what text of a row the
   // passages cut. metadata: the columns of the source row that each passage
   // gives beside its text; none when absent (Airbyte metadata_fields).
+  // keywords: the tokenize argument of the FTS5 table of the keyword index,
+  // such as 'porter unicode61', 'trigram' or 'unicode61 remove_diacritics
+  // 2', SQLite's own tokenizer, unicode61, when absent.
   constructor(
     options: Origin & {
       readonly name: string;
@@ -90,6 +93,7 @@ export class Vectorizer extends CompositeDataset<SQLiteTable> {
       readonly chunking: ChunkingOptions;
       readonly embedding: EmbeddingOptions;
       readonly metadata?: readonly string[];
+      readonly keywords?: { readonly tokenize: string };
     },
   ) {
     super();
@@ -179,6 +183,7 @@ export class Vectorizer extends CompositeDataset<SQLiteTable> {
       name: names.keywords,
       index: names.index,
       parts: rawParts,
+      keywords: options.keywords,
     });
     const join =
       typeof key === 'string'

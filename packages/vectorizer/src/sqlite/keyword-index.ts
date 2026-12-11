@@ -44,16 +44,22 @@ export class KeywordIndex extends DerivedDataset<SQLiteTable> {
 
   // name: the table of the passages' keywords. index: its FTS5 table. parts:
   // the raw parts table of the chunks, which keeps source, seq and text.
+  // keywords: the tokenize argument of the FTS5 table, such as 'porter
+  // unicode61' or 'trigram'; SQLite's own tokenizer, unicode61, when absent.
+  // It is part of the statement of the FTS5 table, so a changed tokenize
+  // makes the index again.
   constructor({
     into,
     name,
     index,
     parts,
+    keywords,
   }: {
     into: SQLiteDestination;
     name: string;
     index: string;
     parts: string;
+    keywords?: { readonly tokenize: string };
   }) {
     super();
     this.name = name;
@@ -64,6 +70,11 @@ export class KeywordIndex extends DerivedDataset<SQLiteTable> {
     const fts = quote(index);
     const removal = `INSERT INTO ${fts} (${fts}, "rowid", "text") VALUES ('delete', old."rowid", old."text");`;
     const addition = `INSERT INTO ${fts} ("rowid", "text") VALUES (new."rowid", new."text");`;
+    const literal = (text: string) => `'${text.replaceAll("'", "''")}'`;
+    const tokenize =
+      keywords === undefined
+        ? ''
+        : `, tokenize = ${literal(keywords.tokenize)}`;
     this.#objects = [
       {
         name,
@@ -71,7 +82,7 @@ export class KeywordIndex extends DerivedDataset<SQLiteTable> {
       },
       {
         name: index,
-        statement: `CREATE VIRTUAL TABLE ${fts} USING fts5("text", content = '${name.replaceAll("'", "''")}')`,
+        statement: `CREATE VIRTUAL TABLE ${fts} USING fts5("text", content = ${literal(name)}${tokenize})`,
       },
       {
         name: `${name}_ai`,

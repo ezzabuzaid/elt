@@ -224,6 +224,7 @@ fix-git:2 software-engineering 0.0159
 - `chunking` gives the sizes of [`@eltjs/chunking`](../chunking/README.md): the tokenizer of the embedding model, `maxTokens` and `overlapTokens`.
 - `embedding` gives the options of [`@eltjs/embedding`](../embedding/README.md) without `key` and `fields`: the AI SDK embedding model, its `dimensions` and the `clock` of its calls.
 - `metadata` lists the columns of the source row that each passage gives beside its text. With no `metadata`, a passage has none.
+- `keywords: { tokenize }` gives the [FTS5 tokenize argument](https://sqlite.org/fts5.html#tokenizers) of the keyword index, for example `'porter unicode61'`, which finds `variants` for the query `variant`, `'trigram'`, which finds a part of a word, or `'unicode61 remove_diacritics 2'`. With no `keywords`, the index has SQLite's own tokenizer, `unicode61`. A changed `tokenize` makes the index again on the next refresh (`src/sqlite.test.ts`).
 - `vectorizer.contract` gives the names that the store, the embedding retriever and the keyword index take: `{ passages, vectors, index }`.
 - The store's `metadata` reads the metadata of each passage from the other columns of its row. `(columns) => columns` keeps each metadata column, untyped; a zod schema's `parse` types them ([`@zukhruf/retrieval`](https://github.com/JanuaryLabs/zukhruf/tree/main/packages/retrieval#use-it)).
 - `AndMatch` finds only the passages that hold every word of the query. `OrMatch` finds the passages that hold any word, and `new CommonTermsMatch(index, { cutoffFrequency: 20_000 })` finds them while it leaves out the words that more than 20,000 passages hold; each ranks by bm25 (zukhruf retrieval ADRs 0018 and 0027).
@@ -875,7 +876,7 @@ A vectorizer named `docs` refreshes these members, in this order, where its sour
 - A vector that the model failed is not in `docs_passage_vectors`, so a vector search never gives its passage. A keyword search still gives it.
 - `docs_status` counts the work that failed: `failed_sources` the source rows whose passages failed, which no search finds, and `failed_vectors` the passages whose vectors failed, which a search by meaning misses. These are the `failed` counts of `docs_chunks` and of `docs_embeddings` in `derived_status`, and the refresh after the next pass tries each such row again. A failed row does not change `state`: `current` says that each relation finished its refresh, as it does in `derived_status`, and `failed` stays the state of a relation whose refresh failed. So a search by meaning finds every passage only when `state` is `current` and `pending_vectors` and `failed_vectors` are 0 (#5660), and with files also `pending_files` and `failed_files`.
 - With `loading: { file }`, `docs_status` also counts the stored files: `pending_files` the files that wait for their text, and `failed_files` the files whose text the parser failed, whose source rows no search finds. These are the `pending` and `failed` counts of `docs_text` in `derived_status`. They count files, not source rows, because rows can share a file. A failed file, as a failed row, does not change `state`, and the refresh after the next pass reads it again. With `loading: { columns }` the vectorizer reads no file, so both read 0: the view has the same columns for each kind of loading and each engine (#5685).
-- The keywords table, the FTS5 table and its three triggers are made together. When the stored text of one of them differs from its statement, the next refresh makes all of them again. See [ADR 0002](./docs/adr/0002-the-keyword-index-is-a-member-that-keeps-a-keywords-table-and-its-full-text-index-in-step.md).
+- The keywords table, the FTS5 table and its three triggers are made together. When the stored text of one of them differs from its statement, for example after a change of `keywords: { tokenize }`, the next refresh makes all of them again. See [ADR 0002](./docs/adr/0002-the-keyword-index-is-a-member-that-keeps-a-keywords-table-and-its-full-text-index-in-step.md).
 
 ## One passage for each row
 
@@ -964,6 +965,7 @@ class Vectorizer extends CompositeDataset<SQLiteTable> {
       readonly chunking: ChunkingOptions;
       readonly embedding: EmbeddingOptions;
       readonly metadata?: readonly string[]; // none when absent
+      readonly keywords?: { readonly tokenize: string }; // the FTS5 tokenize argument, SQLite's unicode61 when absent
     },
   );
   readonly name: string;
