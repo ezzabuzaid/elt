@@ -26,7 +26,6 @@ import {
 
 import { identifier, quote } from './identifier.ts';
 import { PostgresChangeLog } from './postgres-change-log.ts';
-import { checkpointSession } from './postgres-checkpoint-session.ts';
 import { TargetComments } from './postgres-comments.ts';
 import { rebindDependents } from './postgres-dependents.ts';
 import { PostgresDerivedStatus } from './postgres-derived-status.ts';
@@ -336,9 +335,7 @@ export class ComputedDataset<Input> extends DerivedDataset<PostgresTable> {
             dataset: this.name,
             declaration: this.#declaration,
             store: await PostgresCheckpointStore.open({
-              session: checkpointSession(load.sql, (work) =>
-                load.transaction(work),
-              ),
+              queryable: load.queryable,
               schema: warehouse,
             }),
             load,
@@ -727,36 +724,60 @@ export class ComputedDataset<Input> extends DerivedDataset<PostgresTable> {
   // null while a relation reads a table that is gone, such as one a person
   // dropped by hand: its copy loads it again, and the dataset waits with what
   // it made, as a view waits. Read as no rows, it would delete every output,
-  // and the reload would pay the rule for each again.
+  // and the reload would pay the rule for each again. The catalog gives the
+  // columns of each relation; the read itself tells that a relation is gone.
   async #inputs(
     sql: Transaction,
     from: readonly InputRelation[],
   ): Promise<Map<string, Input> | null> {
     const inputs = new Map<string, Input>();
-    const rule = this.#compute.rule;
     const found = await relations(
       sql,
       from.map(({ reader }) => reader),
     );
     for (const relation of from) {
       const reader = found.get(relation.reader);
-      if (reader === undefined || reader.oid === null) {
-        if (relation.kind === 'view') continue;
-        return null;
-      }
-      const selected = rule.reads
-        .filter((column) => reader.columns.includes(column))
-        .map(quote);
+      if (
+        reader !== undefined &&
+        reader.oid !== null &&
+        (await this.#read(sql, relation.reader, reader.columns, inputs))
+      )
+        continue;
+      if (relation.kind === 'view') continue;
+      return null;
+    }
+    return inputs;
+  }
+
+  // Adds the input of each row of reader to inputs, from the columns of
+  // reader that the rule reads. Gives false when reader is gone: a person
+  // dropped it after the catalog gave its columns, and the read fails with
+  // undefined_table (42P01).
+  async #read(
+    sql: Transaction,
+    reader: string,
+    columns: readonly string[],
+    inputs: Map<string, Input>,
+  ): Promise<boolean> {
+    const rule = this.#compute.rule;
+    const selected = rule.reads
+      .filter((column) => columns.includes(column))
+      .map(quote);
+    try {
       for await (const rows of sql
-        .unsafe(`SELECT ${selected.join(', ')} FROM ${relation.reader}`)
+        .unsafe(`SELECT ${selected.join(', ')} FROM ${reader}`)
         .cursor(1000))
         for (const row of rows) {
           const read = rule.read(row);
           if (read !== null && !inputs.has(read.key))
             inputs.set(read.key, read.input);
         }
+      return true;
+    } catch (error) {
+      if (error instanceof postgres.PostgresError && error.code === '42P01')
+        return false;
+      throw error;
     }
-    return inputs;
   }
 
   // The relations of from that a refresh reads: each view, and each table

@@ -4,7 +4,7 @@ import type { CheckpointStore } from '@zukhruf/checkpoint';
 import { open } from '@zukhruf/sqlite-open';
 import { transaction } from '@zukhruf/sqlite-transaction';
 
-import type { ChangeLog, InputLog, Numbering } from '@eltjs/elt';
+import type { ChangeLog, InputLog, InputMark, Numbering } from '@eltjs/elt';
 
 import { busyTimeout } from './open-destination.ts';
 import { quote } from './sqlite-identifiers.ts';
@@ -19,6 +19,9 @@ type LoggedTable = {
   readonly history: string;
 };
 
+// An input with the tables that log its changes, in their file.
+type SQLiteInput = InputLog & LoggedTable;
+
 // The change log of the inputs of a computed dataset (ADR 0013). Each file
 // numbers its own commits, and a table of from can be in another file than
 // the dataset, so each input has the epoch and the settled mark of its own
@@ -27,7 +30,7 @@ type LoggedTable = {
 // sqlite_schema; of an input, its file and the identity of its raw table and
 // of its history. One read transaction of an input's file answers each
 // question of it.
-export class SQLiteChangeLog implements ChangeLog {
+export class SQLiteChangeLog implements ChangeLog<SQLiteInput> {
   readonly dataset: string;
   readonly declaration: string;
   readonly store: CheckpointStore<unknown>;
@@ -65,8 +68,8 @@ export class SQLiteChangeLog implements ChangeLog {
     this.#output = output;
   }
 
-  async inputs(): Promise<readonly InputLog[] | null> {
-    const logs: InputLog[] = [];
+  async inputs(): Promise<readonly SQLiteInput[] | null> {
+    const logs: SQLiteInput[] = [];
     for (const { file, raw, history } of this.#tables) {
       const read = numbered(file, [raw, history]);
       if (read === null) return null;
@@ -75,6 +78,13 @@ export class SQLiteChangeLog implements ChangeLog {
         identity: JSON.stringify([file, tables[raw], tables[history]]),
         epoch: numbering.epoch,
         minValid: numbering.minValid,
+        file,
+        raw,
+        history,
+        mark: async () => {
+          const settled = numbered(file, []);
+          return settled === null ? null : settled.numbering.settled;
+        },
       });
     }
     return logs;
@@ -89,21 +99,10 @@ export class SQLiteChangeLog implements ChangeLog {
         );
   }
 
-  async marks(): Promise<readonly number[] | null> {
-    const marks: number[] = [];
-    for (const { file } of this.#tables) {
-      const read = numbered(file, []);
-      if (read === null) return null;
-      marks.push(read.numbering.settled);
-    }
-    return marks;
-  }
-
-  async changedSince(marks: readonly number[]): Promise<boolean> {
-    return this.#tables.some(({ file, raw, history }, index) => {
-      const mark = marks[index];
-      if (mark === undefined)
-        throw new TypeError(`The input ${raw} was given no mark`);
+  async changedSince(
+    marked: readonly InputMark<SQLiteInput>[],
+  ): Promise<boolean> {
+    return marked.some(({ input: { file, raw, history }, mark }) => {
       using database = open(file, { readOnly: true, timeout: busyTimeout });
       return (
         database

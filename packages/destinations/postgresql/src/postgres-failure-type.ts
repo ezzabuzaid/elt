@@ -1,4 +1,8 @@
 import { SchemaDriftError } from '@zukhruf/schema-drift';
+import {
+  PostgresConnectionClosedError,
+  PostgresError,
+} from '@zukhruf/sql/postgres';
 import postgres from 'postgres';
 
 import type { FailureType } from '@eltjs/elt';
@@ -58,8 +62,16 @@ const connectionCodes = new Set([
 // host has not applied (SchemaDriftError) and for an error of the server with
 // one of configCodes; transient for a connection that failed and for an error
 // of the server with one of transientCodes; system for every other error,
-// such as SQL that the server refuses.
+// such as SQL that the server refuses. The checkpoint store and the
+// warehouse declaration run on the port of @zukhruf/sql, which gives an error
+// of its own with the error of postgres.js as its cause (mapDriverError), so
+// that cause tells the failure.
 export function failureType(error: unknown): FailureType {
+  if (
+    error instanceof PostgresError ||
+    error instanceof PostgresConnectionClosedError
+  )
+    return failureType(error.cause);
   if (
     error instanceof PostgresSetupError ||
     error instanceof SchemaDriftError ||

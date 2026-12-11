@@ -17,17 +17,26 @@ import type { Numbering } from './position.ts';
 
 // An input of a computed dataset as the change log of its destination has it
 // now: the identity of the relations that log its changes, which a relation
-// dropped and made again does not keep, and the epoch and min_valid of the
-// numbering of its store.
+// dropped and made again does not keep, the epoch and min_valid of the
+// numbering of its store, and its settled mark.
 export type InputLog = Pick<Numbering, 'epoch' | 'minValid'> & {
   readonly identity: string;
+  // The settled mark of the input's store, taken before the reads: every
+  // commit up to it ended; null while the store has no numbering.
+  mark(): Promise<number | null>;
+};
+
+// An input of a change log with the mark that a position kept for it.
+export type InputMark<Input extends InputLog> = {
+  readonly input: Input;
+  readonly mark: number;
 };
 
 // The change log of the inputs of a computed dataset, as its destination
 // keeps it, and the store of the dataset's position in it (ADR 0046). Each
 // destination knows only these facts of its own storage; the position and
 // the rule that skips a refresh are elt's.
-export interface ChangeLog {
+export interface ChangeLog<Input extends InputLog> {
   // The name of the dataset: the consumer group of its position.
   readonly dataset: string;
   // The SHA-256 of what the dataset declares of its tables: the stream of its
@@ -37,16 +46,14 @@ export interface ChangeLog {
   readonly store: CheckpointStore<unknown>;
   // The log of each input, in the order of from; null while a relation of
   // one is gone or its store has no numbering yet.
-  inputs(): Promise<readonly InputLog[] | null>;
+  inputs(): Promise<readonly Input[] | null>;
   // The identity of each table, history and view of the dataset, by name;
   // null while one of them is gone.
   outputs(): Promise<Readonly<Record<string, string>> | null>;
-  // The settled mark of each input, in the order of from, taken before the
-  // reads: every commit up to it ended; null while a store has no numbering.
-  marks(): Promise<readonly number[] | null>;
-  // Whether an input committed a row or replaced one after its mark, each
-  // mark in the order of from.
-  changedSince(marks: readonly number[]): Promise<boolean>;
+  // Whether an input committed a row or replaced one after its mark. One call
+  // asks for every input, so each destination asks in as few round trips as
+  // its driver allows.
+  changedSince(marked: readonly InputMark<Input>[]): Promise<boolean>;
   // Whether an output row of the dataset failed.
   failed(): Promise<boolean>;
 }
@@ -121,7 +128,7 @@ function isIdentities(json: Json | undefined): json is Record<string, string> {
 // and the caller did not stop the refresh, the refresh keeps a new position,
 // with the marks taken before compare. A position that a later refresh
 // claimed stays that refresh's.
-export async function fromPosition(
+export async function fromPosition<Input extends InputLog>(
   {
     log,
     rule,
@@ -129,7 +136,7 @@ export async function fromPosition(
     trigger,
     signal,
   }: {
-    readonly log: ChangeLog;
+    readonly log: ChangeLog<Input>;
     readonly rule: { fingerprint(): Promise<string> };
     readonly status: DerivedStatus;
     readonly trigger: RefreshTrigger;
@@ -144,44 +151,24 @@ export async function fromPosition(
     log.outputs(),
   ]);
   const position = claimed.checkpoint?.position;
-  if (
-    position !== undefined &&
-    inputs !== null &&
-    position.fingerprint === fingerprint &&
-    isDeepStrictEqual(position.outputs, outputs) &&
-    position.inputs.length === inputs.length &&
-    position.inputs.every((kept, index) => {
-      const now = inputs[index];
-      return (
-        now !== undefined &&
-        kept.identity === now.identity &&
-        kept.epoch === now.epoch &&
-        kept.mark >= now.minValid
-      );
-    }) &&
-    !(await changed(log, position, trigger))
-  ) {
+  const kept =
+    position === undefined ||
+    inputs === null ||
+    position.fingerprint !== fingerprint ||
+    !isDeepStrictEqual(position.outputs, outputs)
+      ? null
+      : still(position.inputs, inputs);
+  if (kept !== null && !(await changed(log, kept, trigger))) {
     await status.current();
     return;
   }
-  const marks = await log.marks();
+  const marked = inputs === null ? null : await marks(inputs);
   if (!(await compare()) || signal?.aborted === true) return;
-  if (inputs === null || marks === null) return;
+  if (marked === null) return;
   const written = await log.outputs();
   if (written === null) return;
   try {
-    await claimed.commit({
-      fingerprint,
-      inputs: inputs.map(({ identity, epoch }, index) => {
-        const mark = marks[index];
-        if (mark === undefined)
-          throw new TypeError(
-            `Computed dataset ${log.dataset} has ${inputs.length} inputs and ${marks.length} marks`,
-          );
-        return { identity, epoch, mark };
-      }),
-      outputs: written,
-    });
+    await claimed.commit({ fingerprint, inputs: marked, outputs: written });
   } catch (error) {
     // A later refresh claimed the position, and keeps its own.
     if (!(error instanceof CheckpointFencedError)) throw error;
@@ -193,7 +180,7 @@ export async function fromPosition(
 // its inputs in full and keeps a new one: a reset is the reader's next step
 // for both (checkpoint ADR 0012), and a full read rebuilds what a position
 // only saves.
-async function claim(log: ChangeLog) {
+async function claim<Input extends InputLog>(log: ChangeLog<Input>) {
   const group = new ConsumerGroup(log.dataset, log.store);
   const key = { stream: log.declaration, partition: '0' };
   try {
@@ -209,16 +196,54 @@ async function claim(log: ChangeLog) {
   }
 }
 
+// Each input with the mark the position kept for it, while each input is
+// still where the position kept it: as many inputs, each with the same
+// identity and epoch, and its mark not before its min_valid; null otherwise.
+function still<Input extends InputLog>(
+  kept: readonly InputPosition[],
+  inputs: readonly Input[],
+): InputMark<Input>[] | null {
+  const marked: InputMark<Input>[] = [];
+  for (const [index, input] of inputs.entries()) {
+    const position = kept[index];
+    if (
+      position === undefined ||
+      position.identity !== input.identity ||
+      position.epoch !== input.epoch ||
+      position.mark < input.minValid
+    )
+      return null;
+    marked.push({ input, mark: position.mark });
+  }
+  return marked.length === kept.length ? marked : null;
+}
+
+// Each input with its settled mark, taken before compare reads it; null while
+// the store of one has no numbering. One mark at a time: the marks of a
+// destination can share one session, as each is a transaction of the one
+// connection of an elt-postgresql load.
+async function marks(
+  inputs: readonly InputLog[],
+): Promise<InputPosition[] | null> {
+  const marked: InputPosition[] = [];
+  for (const input of inputs) {
+    const mark = await input.mark();
+    if (mark === null) return null;
+    marked.push({ identity: input.identity, epoch: input.epoch, mark });
+  }
+  return marked;
+}
+
 // Whether an input committed or replaced a row after its mark, or a refresh
 // after the passes finds a failed row to try again. Both questions go out
 // without a wait for the other.
-async function changed(
-  log: ChangeLog,
-  position: ComputedPosition,
+async function changed<Input extends InputLog>(
+  log: ChangeLog<Input>,
+  marked: readonly InputMark<Input>[],
   trigger: RefreshTrigger,
 ): Promise<boolean> {
   const answers = await Promise.all([
-    log.changedSince(position.inputs.map(({ mark }) => mark)),
+    log.changedSince(marked),
     trigger.kind === 'pass' ? log.failed() : false,
   ]);
   return answers.includes(true);

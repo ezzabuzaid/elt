@@ -628,9 +628,9 @@ class PostgresSyncHistory extends SyncHistory<PostgresTable> {
 
 // The objects that the host applies before the first pass (Apply the warehouse).
 const warehouse: PostgresDeclaration; // of @zukhruf/schema-drift/postgres, ledger in _warehouse
-function postgresSession(sql: postgres.Sql): PostgresSession; // of @zukhruf/schema-drift and @zukhruf/checkpoint
+function postgresSession(sql: postgres.Sql): PostgresQueryable; // of @zukhruf/sql/postgres, a PostgresJsQueryable
 function grantReading(
-  session: PostgresSession,
+  queryable: PostgresQueryable,
   role: string, // a reader role: the numbering in _warehouse, and nothing else of it
   options?: { signal?: AbortSignal },
 ): Promise<void>;
@@ -739,7 +739,7 @@ src/
   postgres-dependents.ts          the views over a table, made again over its change
   postgres-privileges.ts          the privileges of a relation, kept across its change
   postgres-derived-status.ts      PostgresDerivedStatus: the status that each derived dataset keeps of itself
-  postgres-checkpoint-session.ts  the session of the checkpoints on a load's connection
+  postgres-checkpoint-session.ts  postgresSession, the port of @zukhruf/sql over a session
   postgres-sync-history.ts        PostgresSyncHistory and the catalog
   postgres-sync-history-schema.ts the tables and views of the history
   postgres-passes.ts              readPassStatus

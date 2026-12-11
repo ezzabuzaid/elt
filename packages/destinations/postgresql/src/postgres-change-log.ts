@@ -1,6 +1,6 @@
 import type { CheckpointStore } from '@zukhruf/checkpoint';
 
-import type { ChangeLog, InputLog } from '@eltjs/elt';
+import type { ChangeLog, InputLog, InputMark } from '@eltjs/elt';
 
 import type { PostgresLoad, Transaction } from './postgres-load.ts';
 import { epochs, settledIn } from './postgres-numbering.ts';
@@ -10,13 +10,16 @@ import { relations } from './postgres-relations.ts';
 // each row, and the history that names the commit that replaced each row.
 type LoggedTable = { readonly raw: string; readonly history: string };
 
+// An input with the tables that log its changes.
+type PostgresInput = InputLog & LoggedTable;
+
 // The change log of the inputs of a computed dataset in one Postgres
 // database (ADR 0018): the database numbers every commit, so each input has
 // its epoch and its settled mark; the identity of an input is the oid of its
 // raw table and of its history, and of a relation of the dataset its oid,
 // which a relation dropped and made again does not keep. Each statement goes
 // out without a wait for the one before.
-export class PostgresChangeLog implements ChangeLog {
+export class PostgresChangeLog implements ChangeLog<PostgresInput> {
   readonly dataset: string;
   readonly declaration: string;
   readonly store: CheckpointStore<unknown>;
@@ -53,7 +56,7 @@ export class PostgresChangeLog implements ChangeLog {
     this.#output = output;
   }
 
-  async inputs(): Promise<readonly InputLog[] | null> {
+  async inputs(): Promise<readonly PostgresInput[] | null> {
     const { sql } = this.#load;
     const [found, [epoch]] = await Promise.all([
       oids(
@@ -70,6 +73,9 @@ export class PostgresChangeLog implements ChangeLog {
       identity: JSON.stringify([found[raw], found[history]]),
       epoch: epoch.epoch,
       minValid: epoch.min_valid,
+      raw,
+      history,
+      mark: () => this.#load.transaction((sql) => settledIn(sql)),
     }));
   }
 
@@ -77,17 +83,11 @@ export class PostgresChangeLog implements ChangeLog {
     return oids(this.#load.sql, this.#outputs);
   }
 
-  async marks(): Promise<readonly number[]> {
-    const mark = await this.#load.transaction((sql) => settledIn(sql));
-    return this.#tables.map(() => mark);
-  }
-
-  async changedSince(marks: readonly number[]): Promise<boolean> {
+  async changedSince(
+    marked: readonly InputMark<PostgresInput>[],
+  ): Promise<boolean> {
     const answers = await Promise.all(
-      this.#tables.map(({ raw, history }, index) => {
-        const mark = marks[index];
-        if (mark === undefined)
-          throw new TypeError(`The input ${raw} was given no mark`);
+      marked.map(({ input: { raw, history }, mark }) => {
         const since = String(Math.trunc(mark));
         return this.#load.sql.unsafe<{ changed: boolean }[]>(
           `SELECT EXISTS (SELECT 1 FROM ${raw} WHERE "committed_in" > ${since}) OR EXISTS (SELECT 1 FROM ${history} WHERE "replaced_in" > ${since}) AS "changed"`,

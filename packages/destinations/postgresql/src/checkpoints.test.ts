@@ -100,105 +100,14 @@ class Notes extends Source {
   }
 }
 
-// A database of its own and a pipeline of one incremental copy of the notes
-// into it, which keeps the copy's checkpoint in _warehouse.
+// A database of its own, a client of it, and the pipeline of a connection id
+// with one incremental copy id of the notes into it, which keeps the copy's
+// checkpoint in _warehouse.
 async function notesDatabase() {
-  const database = await databases.database();
+  await using owned = new AsyncDisposableStack();
+  const database = owned.use(await databases.database());
   const url = database.connectionString;
-  const sql = postgres(url, { max: 1, onnotice: () => {} });
-  const destination = new PostgresDestination({ url });
-  const pipeline = (source: Notes) =>
-    new Pipeline({
-      clock: globalThis,
-      history: new PostgresSyncHistory({ url }),
-      connections: [
-        new Connection({
-          name: 'notes',
-          source,
-          destination,
-          steps: [
-            new Copy(notes, destination.table('notes'), {
-              id: 'notes',
-              syncMode: 'incremental',
-              destinationSyncMode: 'append',
-            }),
-          ],
-        }),
-      ],
-      admission: new SemaphoreSlim(1),
-    });
-  const loaded = async () =>
-    (await sql`SELECT id FROM marts.notes ORDER BY id`).map(({ id }) =>
-      String(id),
-    );
-  // The position that the copy's checkpoint committed, as JSON.
-  const position = async (): Promise<unknown> => {
-    const [row] =
-      await sql`SELECT position FROM _warehouse.zukhruf_checkpoints WHERE position IS NOT NULL`;
-    return row === undefined ? undefined : JSON.parse(String(row.position));
-  };
-  return {
-    pipeline,
-    loaded,
-    position,
-    async [Symbol.asyncDispose]() {
-      await sql.end();
-      await database[Symbol.asyncDispose]();
-    },
-  };
-}
-
-// What a run that rejects rejects with.
-const rejection = (running: Promise<unknown>) =>
-  running.then(
-    () => assert.fail('the run succeeded'),
-    (error: unknown) => error,
-  );
-
-test('a run that a newer run of its copy claimed commits nothing more: its next commit is fenced, it ends cancelled with CheckpointFencedError, and the newer run keeps its rows and its checkpoint', async () => {
-  await using database = await notesDatabase();
-  const { pipeline, loaded, position } = database;
-  const release = Promise.withResolvers<void>();
-  const held = Promise.withResolvers<void>();
-  const older = new Notes(notes, ['a', 'b']);
-  older.hold = {
-    at: 'b',
-    wait: async () => {
-      held.resolve();
-      await release.promise;
-    },
-  };
-  const olderRun = rejection(pipeline(older).run());
-  await held.promise;
-
-  const newer = new Notes(notes, ['a', 'b', 'c']);
-  await pipeline(newer).run();
-  release.resolve();
-  const error = await olderRun;
-
-  assert.ok(error instanceof PipelineError, String(error));
-  const [outcome] = error.results;
-  assert.equal(outcome?.cancelled, true);
-  assert.ok(
-    outcome?.failures[0]?.error instanceof CheckpointFencedError,
-    String(outcome?.failures[0]?.error),
-  );
-  assert.deepEqual(newer.resumed, [{ read: 1 }]);
-  // The older run's b never landed beside the newer run's.
-  assert.deepEqual(await loaded(), ['a', 'b', 'c']);
-  assert.deepEqual(Reflect.get(Object(await position()), 'state'), {
-    read: 3,
-  });
-});
-
-test('two connections whose copies load one table at once both prepare it, and only the first to commit writes it: the other fails its copy with TargetOwnedError at its commit, leaves no row and no checkpoint, and reads from the start once the table is free', async () => {
-  await using database = await databases.database();
-  const url = database.connectionString;
-  await using clients = new AsyncDisposableStack();
-  const sql = clients.adopt(
-    postgres(url, { max: 1, onnotice: () => {} }),
-    (sql) => sql.end(),
-  );
+  const sql = owned.use(postgres(url, { max: 1, onnotice: () => {} }));
   const destination = new PostgresDestination({ url });
   const pipeline = (id: string, source: Source) =>
     new Pipeline({
@@ -224,20 +133,75 @@ test('two connections whose copies load one table at once both prepare it, and o
     (await sql`SELECT id FROM marts.notes ORDER BY id`).map(({ id }) =>
       String(id),
     );
-  // A run of source waits after its note at, once its copy prepared the
-  // table and before it commits, until released.
-  const holding = (source: Notes, at: string) => {
-    const held = Promise.withResolvers<void>();
-    const release = Promise.withResolvers<void>();
-    source.hold = {
-      at,
-      wait: async () => {
-        held.resolve();
-        await release.promise;
-      },
-    };
-    return { held: held.promise, release: release.resolve };
+  // The position that the copy's checkpoint committed, as JSON.
+  const position = async (): Promise<unknown> => {
+    const [row] =
+      await sql`SELECT position FROM _warehouse.zukhruf_checkpoints WHERE position IS NOT NULL`;
+    return row === undefined ? undefined : JSON.parse(String(row.position));
   };
+  const disposal = owned.move();
+  return {
+    sql,
+    pipeline,
+    loaded,
+    position,
+    [Symbol.asyncDispose]: () => disposal.disposeAsync(),
+  };
+}
+
+// A run of source waits after its note at, once its copy prepared the table
+// and before it commits, until released.
+function holding(source: Notes, at: string) {
+  const held = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  source.hold = {
+    at,
+    wait: async () => {
+      held.resolve();
+      await release.promise;
+    },
+  };
+  return { held: held.promise, release: release.resolve };
+}
+
+// What a run that rejects rejects with.
+const rejection = (running: Promise<unknown>) =>
+  running.then(
+    () => assert.fail('the run succeeded'),
+    (error: unknown) => error,
+  );
+
+test('a run that a newer run of its copy claimed commits nothing more: its next commit is fenced, it ends cancelled with CheckpointFencedError, and the newer run keeps its rows and its checkpoint', async () => {
+  await using database = await notesDatabase();
+  const { pipeline, loaded, position } = database;
+  const older = new Notes(notes, ['a', 'b']);
+  const olderHeld = holding(older, 'b');
+  const olderRun = rejection(pipeline('notes', older).run());
+  await olderHeld.held;
+
+  const newer = new Notes(notes, ['a', 'b', 'c']);
+  await pipeline('notes', newer).run();
+  olderHeld.release();
+  const error = await olderRun;
+
+  assert.ok(error instanceof PipelineError, String(error));
+  const [outcome] = error.results;
+  assert.equal(outcome?.cancelled, true);
+  assert.ok(
+    outcome?.failures[0]?.error instanceof CheckpointFencedError,
+    String(outcome?.failures[0]?.error),
+  );
+  assert.deepEqual(newer.resumed, [{ read: 1 }]);
+  // The older run's b never landed beside the newer run's.
+  assert.deepEqual(await loaded(), ['a', 'b', 'c']);
+  assert.deepEqual(Reflect.get(Object(await position()), 'state'), {
+    read: 3,
+  });
+});
+
+test('two connections whose copies load one table at once both prepare it, and only the first to commit writes it: the other fails its copy with TargetOwnedError at its commit, leaves no row and no checkpoint, and reads from the start once the table is free', async () => {
+  await using database = await notesDatabase();
+  const { pipeline, loaded } = database;
   const first = new Notes(notes, ['a']);
   const second = new Notes(notes, ['b']);
   const firstHeld = holding(first, 'a');
@@ -296,9 +260,9 @@ test('a checkpoint state that holds U+0000, which JSONB would refuse, resumes as
     }
   }
   const source = new Nul(notes, []);
-  await database.pipeline(source).run();
+  await database.pipeline('notes', source).run();
 
-  await database.pipeline(source).run();
+  await database.pipeline('notes', source).run();
 
   assert.deepEqual(source.resumed, [null, state]);
   assert.deepEqual(
@@ -308,50 +272,15 @@ test('a checkpoint state that holds U+0000, which JSONB would refuse, resumes as
 });
 
 test('a commit whose claim of the target fails on the server fails its copy with the claim error, not with the 25P02 of the rows the commit stages after the claim', async () => {
-  await using database = await databases.database();
-  const url = database.connectionString;
-  await using clients = new AsyncDisposableStack();
-  const sql = clients.adopt(
-    postgres(url, { max: 1, onnotice: () => {} }),
-    (sql) => sql.end(),
-  );
-  const destination = new PostgresDestination({ url });
+  await using database = await notesDatabase();
   const source = new Notes(notes, ['a']);
-  const held = Promise.withResolvers<void>();
-  const release = Promise.withResolvers<void>();
-  source.hold = {
-    at: 'a',
-    wait: async () => {
-      held.resolve();
-      await release.promise;
-    },
-  };
-  const running = rejection(
-    new Pipeline({
-      clock: globalThis,
-      history: new PostgresSyncHistory({ url }),
-      connections: [
-        new Connection({
-          name: 'notes',
-          source,
-          destination,
-          steps: [
-            new Copy(notes, destination.table('notes'), {
-              id: 'notes',
-              syncMode: 'incremental',
-              destinationSyncMode: 'append',
-            }),
-          ],
-        }),
-      ],
-      admission: new SemaphoreSlim(1),
-    }).run(),
-  );
-  await held.promise;
+  const held = holding(source, 'a');
+  const running = rejection(database.pipeline('notes', source).run());
+  await held.held;
   // Prepare found no target. A table of another shape takes its name before
   // the commit, so the claim, which describes the target's columns, fails.
-  await sql`CREATE TABLE _warehouse.raw_notes ("other" text)`;
-  release.resolve();
+  await database.sql`CREATE TABLE _warehouse.raw_notes ("other" text)`;
+  held.release();
   const error = await running;
 
   assert.ok(error instanceof PipelineError, String(error));

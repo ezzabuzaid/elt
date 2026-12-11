@@ -486,6 +486,57 @@ test('a commit still in flight keeps every later commit of the database from bei
   assert.equal(retried?.count, 1);
 });
 
+test('a checkpoint commit that fails as it takes its number lets go of the gate, so a reader lists the positions while the load still runs', async () => {
+  await using database = await databases.database();
+  await using clients = new AsyncDisposableStack();
+  const url = database.connectionString;
+  const sql = client(url, clients);
+  await run(
+    url,
+    connector(url, 'a', [notes('a_notes')], {
+      a_notes: [note('a_notes', 'a1'), checkpoint('a_notes', 1)],
+    }).connection,
+  );
+  const before = await walkable(new PostgresDestination({ url }));
+  // The numbering is at its maximum, so the next commit fails at nextval,
+  // after it took the gate and before it lets go of it.
+  const [taken] = await sql<{ last: number }[]>`
+    SELECT last_value::integer AS "last" FROM _warehouse._elt_commit_numbers`;
+  await sql.unsafe(
+    `ALTER SEQUENCE _warehouse._elt_commit_numbers MINVALUE 0 MAXVALUE ${Number(taken?.last)}`,
+  );
+  // A reader that waits at most 2 s for a lock, as for a gate left held.
+  const impatient = new URL(url);
+  impatient.searchParams.set('lock_timeout', '2s');
+  const reader = new PostgresDestination({ url: impatient.href });
+  let listed: unknown;
+
+  const failed = await run(
+    url,
+    connector(url, 'a', [notes('a_notes')], {
+      a_notes: [
+        note('a_notes', 'a2'),
+        checkpoint('a_notes', 2),
+        async () => {
+          listed = await walkable(reader).catch(
+            (error: unknown) => Object(error).code,
+          );
+        },
+      ],
+    }).connection,
+  ).then(
+    () => assert.fail('the run resolved'),
+    (error: unknown) => error,
+  );
+
+  assert.ok(failed instanceof PipelineError, String(failed));
+  assert.deepEqual(
+    failed.errors.map((error) => Object(error).code),
+    ['2200H'],
+  );
+  assert.deepEqual(listed, before);
+});
+
 test('two connections that commit many times at once lose no commit: each listed position stays listed, with the same commits at or below it', async () => {
   await using database = await databases.database();
   await using clients = new AsyncDisposableStack();

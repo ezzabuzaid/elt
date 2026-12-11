@@ -16,10 +16,7 @@ import {
 
 import { PostgresAppendWriter } from './postgres-append-writer.ts';
 import { type PostgresReading, readAsOf } from './postgres-as-of.ts';
-import {
-  checkpointSession,
-  postgresSession,
-} from './postgres-checkpoint-session.ts';
+import { postgresSession } from './postgres-checkpoint-session.ts';
 import type { PostgresColumn } from './postgres-column.ts';
 import { PostgresColumns } from './postgres-columns.ts';
 import { PostgresDeduplicatingWriter } from './postgres-deduplicating-writer.ts';
@@ -103,7 +100,7 @@ export class PostgresDestination extends Destination<
     let checkpoints: PostgresCheckpointStore;
     try {
       checkpoints = await PostgresCheckpointStore.open({
-        session: checkpointSession(load.sql, (work) => load.transaction(work)),
+        queryable: load.queryable,
         schema: warehouse,
       });
     } catch (error) {
@@ -124,7 +121,7 @@ export class PostgresDestination extends Destination<
     const session = new PostgresSession(this.#url, 'elt-checkpoints');
     try {
       const store = await PostgresCheckpointStore.open({
-        session: postgresSession(session.sql),
+        queryable: postgresSession(session.sql),
         schema: warehouse,
       });
       return {

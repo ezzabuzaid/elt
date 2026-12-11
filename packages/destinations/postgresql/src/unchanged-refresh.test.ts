@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
 import { SemaphoreSlim } from '@zukhruf/async';
+import { waitFor } from '@zukhruf/testing/async';
 import { Postgres } from '@zukhruf/testing/postgres';
 import postgres from 'postgres';
 
@@ -324,4 +325,57 @@ test('a refresh whose stored position it cannot decode resets it and reads its i
     ],
     [{ version: 2 }],
   );
+});
+
+test('a refresh whose reader view a person drops after the refresh found its columns, and before it reads it, waits with what it made, as one that finds no reader view waits', async (t) => {
+  await using database = await databases.database();
+  const url = database.connectionString;
+  await using sql = postgres(url, { max: 2, onnotice: () => {} });
+  const refs = refsImport(url);
+  refs.host.items = [{ id: '1', ref: 'a' }];
+  await refs.pipeline.run();
+  // A new version makes the next refresh read its inputs.
+  refs.rule.version = 'refs-2';
+  const person = await sql.reserve();
+  try {
+    // The read of the reader view waits for this lock; the lookup of its
+    // columns in the catalog does not.
+    await person`BEGIN`;
+    await person`LOCK TABLE marts.items IN ACCESS EXCLUSIVE MODE`;
+    const refreshing = refs.refresh().then(
+      () => 'waited',
+      (error: unknown) => error,
+    );
+    await waitFor(
+      async () => {
+        const [read] = await sql`
+          SELECT count(*)::int AS n FROM pg_stat_activity
+          WHERE datname = current_database() AND wait_event_type = 'Lock'
+            AND query = 'SELECT "ref" FROM "marts"."items"'`;
+        assert.equal(read?.n, 1);
+      },
+      { signal: t.signal },
+    );
+    await person`DROP VIEW marts.items`;
+    await person`COMMIT`;
+
+    assert.deepEqual(
+      {
+        refresh: await refreshing,
+        outputs: [...(await sql.unsafe(outputs))],
+        status: [
+          ...(await sql`
+            SELECT state FROM marts.derived_status
+            WHERE dataset = 'marts.ref_text'`),
+        ],
+      },
+      {
+        refresh: 'waited',
+        outputs: [{ ref: 'a', rule: 'refs-1', text: 'a @ refs-1' }],
+        status: [{ state: 'waiting' }],
+      },
+    );
+  } finally {
+    person.release();
+  }
 });

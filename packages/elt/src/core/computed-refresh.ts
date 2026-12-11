@@ -4,7 +4,11 @@ import { Cond, ErrGroup } from '@zukhruf/async';
 import { Vector } from '@zukhruf/vectors';
 
 import { errorMessage } from '../state/sync-history.ts';
-import { type ChangeLog, fromPosition } from './computed-position.ts';
+import {
+  type ChangeLog,
+  type InputLog,
+  fromPosition,
+} from './computed-position.ts';
 import type { RefreshTrigger } from './derived-dataset.ts';
 import type { DerivedStatus } from './derived-status.ts';
 import { EscalatedFailure } from './escalated-failure.ts';
@@ -225,7 +229,7 @@ type PrepareOutputs<Row> = (
   reuse: (stored: ReadonlyMap<string, StoredOutput>) => ReadonlySet<string>,
 ) => Promise<PreparedOutputs<Row>>;
 
-type Refresh<Input, Compute, Row> = {
+type Refresh<Input, Compute, Row, Logged extends InputLog> = {
   readonly rule: Compute;
   readonly inputs: () => Promise<ReadonlyMap<string, Input> | null>;
   readonly prepare: PrepareOutputs<Row>;
@@ -236,19 +240,21 @@ type Refresh<Input, Compute, Row> = {
   // while no input changed since the last refresh that ended current (ADR
   // 0046); null while an input keeps no log of its changes, such as a view,
   // so each refresh reads every input.
-  readonly log: ChangeLog | null;
+  readonly log: ChangeLog<Logged> | null;
 };
 
-type RuleRefresh<Input> = Refresh<
+type RuleRefresh<Input, Logged extends InputLog> = Refresh<
   Input,
   Rule<Input, RuleColumns, readonly string[]>,
-  OutputRow
+  OutputRow,
+  Logged
 >;
 
-type TableRuleRefresh<Input> = Refresh<
+type TableRuleRefresh<Input, Logged extends InputLog> = Refresh<
   Input,
   TableRule<Input, RuleColumns, RuleColumns, readonly string[]>,
-  TableOutputRow
+  TableOutputRow,
+  Logged
 >;
 
 // Brings the outputs of a computed dataset in step with its inputs, as pgai's
@@ -271,14 +277,14 @@ type TableRuleRefresh<Input> = Refresh<
 // takes that row, also when that key's input is gone or changes in the same
 // refresh, and the rule makes each other input once for all its keys (ADR
 // 0039).
-export async function refreshComputed<Input>(
-  refresh: RuleRefresh<Input>,
+export async function refreshComputed<Input, Logged extends InputLog>(
+  refresh: RuleRefresh<Input, Logged>,
 ): Promise<void>;
-export async function refreshComputed<Input>(
-  refresh: TableRuleRefresh<Input>,
+export async function refreshComputed<Input, Logged extends InputLog>(
+  refresh: TableRuleRefresh<Input, Logged>,
 ): Promise<void>;
-export async function refreshComputed<Input>(
-  refresh: RuleRefresh<Input> | TableRuleRefresh<Input>,
+export async function refreshComputed<Input, Logged extends InputLog>(
+  refresh: RuleRefresh<Input, Logged> | TableRuleRefresh<Input, Logged>,
 ): Promise<void> {
   const { log } = refresh;
   if (log === null) await compare(refresh);
@@ -287,8 +293,8 @@ export async function refreshComputed<Input>(
 
 // Compares the outputs with every input. Gives whether it read the inputs,
 // which it does not while a relation that the dataset reads is gone.
-async function compare<Input>(
-  refresh: RuleRefresh<Input> | TableRuleRefresh<Input>,
+async function compare<Input, Logged extends InputLog>(
+  refresh: RuleRefresh<Input, Logged> | TableRuleRefresh<Input, Logged>,
 ): Promise<boolean> {
   const { status, signal } = refresh;
   try {
@@ -324,9 +330,9 @@ async function compare<Input>(
 
 // A TableRule is no Rule, so the kind of the rule gives the kind of the rows
 // that prepare takes.
-function ofTableRule<Input>(
-  refresh: RuleRefresh<Input> | TableRuleRefresh<Input>,
-): refresh is TableRuleRefresh<Input> {
+function ofTableRule<Input, Logged extends InputLog>(
+  refresh: RuleRefresh<Input, Logged> | TableRuleRefresh<Input, Logged>,
+): refresh is TableRuleRefresh<Input, Logged> {
   return refresh.rule instanceof TableRule;
 }
 

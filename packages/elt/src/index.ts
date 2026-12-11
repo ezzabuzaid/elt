@@ -14,7 +14,11 @@ export {
   reservedColumns,
   reusedRow,
 } from './core/computed-refresh.ts';
-export type { ChangeLog, InputLog } from './core/computed-position.ts';
+export type {
+  ChangeLog,
+  InputLog,
+  InputMark,
+} from './core/computed-position.ts';
 export {
   CopyConfiguration,
   type DedupPolicy,

@@ -1,3 +1,7 @@
+import {
+  PostgresJsQueryable,
+  type PostgresQueryable,
+} from '@zukhruf/sql/postgres';
 import type postgres from 'postgres';
 
 import type { PipelineClock } from '@eltjs/elt';
@@ -33,6 +37,12 @@ export class PostgresLoad implements AsyncDisposable {
   readonly #owner: LoadOwner;
   readonly #id: string;
   readonly sql: Transaction;
+  // The port of @zukhruf/sql on the load's connection, for the checkpoint
+  // stores of the load: each call and each transaction runs on the
+  // connection that holds the load's TEMP stages, so a stage's merge commits
+  // in the transaction of the checkpoint (ADR 0013). A transaction that fails
+  // lets go of the gate, as transaction does.
+  readonly queryable: PostgresQueryable;
   // When the load began, which each row it writes keeps in loaded_at.
   readonly loadedAt: string;
 
@@ -46,6 +56,19 @@ export class PostgresLoad implements AsyncDisposable {
   ) {
     this.#connection = connection;
     this.sql = sql;
+    const queryable = new PostgresJsQueryable(sql);
+    this.queryable = {
+      query: (text, parameters, options) =>
+        queryable.query(text, parameters, options),
+      transaction: async (work, options) => {
+        try {
+          await queryable.transaction(work, options);
+        } catch (error) {
+          await releaseGate(sql);
+          throw error;
+        }
+      },
+    };
     this.#clock = clock;
     this.#retention = retention;
     this.#owner = owner;

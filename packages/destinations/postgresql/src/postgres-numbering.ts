@@ -1,4 +1,4 @@
-import type { PostgresSession } from '@zukhruf/schema-drift/postgres';
+import type { PostgresQueryable } from '@zukhruf/sql/postgres';
 import type postgres from 'postgres';
 
 import { type NumberedStore, type Numbering, numbering } from '@eltjs/elt';
@@ -66,17 +66,17 @@ function owned(owner: LoadOwner): readonly ['connector' | 'dataset', string] {
 // the host's, so the host grants each one after it applies the warehouse
 // declaration, as it grants anything else of its own roles.
 export async function grantReading(
-  session: PostgresSession,
+  queryable: PostgresQueryable,
   role: string,
   options: { readonly signal?: AbortSignal } = {},
 ): Promise<void> {
   const grantee = quote(identifier(role, 'reader role'));
-  await session.query(
+  await queryable.query(
     `GRANT USAGE ON SCHEMA ${warehouse} TO ${grantee}`,
     [],
     options,
   );
-  await session.query(
+  await queryable.query(
     `GRANT SELECT ON ${epochs}, ${commits}, ${loads}, ${numbers} TO ${grantee}`,
     [],
     options,
