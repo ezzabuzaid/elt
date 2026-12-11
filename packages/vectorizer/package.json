@@ -53,10 +53,10 @@
     "@eltjs/chunking": "^0.12.0",
     "@eltjs/elt": "^0.12.0",
     "@eltjs/embedding": "^0.12.0",
-    "@zukhruf/async": "^0.8.475",
-    "@zukhruf/schema-drift": "^0.8.475",
-    "@zukhruf/sqlite-open": "^0.8.475",
-    "@zukhruf/sqlite-transaction": "^0.8.475",
+    "@zukhruf/async": "^0.8.476",
+    "@zukhruf/schema-drift": "^0.8.476",
+    "@zukhruf/sqlite-open": "^0.8.476",
+    "@zukhruf/sqlite-transaction": "^0.8.476",
     "ai": "^7.0.165"
   },
   "peerDependencies": {
@@ -84,12 +84,12 @@
     "@eltjs/elt-postgresql": "^0.12.0",
     "@eltjs/elt-sqlite": "^0.12.0",
     "@eltjs/elt-sqlserver": "^0.12.0",
-    "@zukhruf/fs": "^0.8.475",
-    "@zukhruf/parameterized-test": "^0.8.475",
-    "@zukhruf/retrieval": "^0.8.475",
-    "@zukhruf/sql": "^0.8.475",
-    "@zukhruf/testing": "^0.8.475",
-    "@zukhruf/vectors": "^0.8.475",
+    "@zukhruf/fs": "^0.8.476",
+    "@zukhruf/parameterized-test": "^0.8.476",
+    "@zukhruf/retrieval": "^0.8.476",
+    "@zukhruf/sql": "^0.8.476",
+    "@zukhruf/testing": "^0.8.476",
+    "@zukhruf/vectors": "^0.8.476",
     "gpt-tokenizer": "^4.1.2",
     "postgres": "^4.2.0"
   }
