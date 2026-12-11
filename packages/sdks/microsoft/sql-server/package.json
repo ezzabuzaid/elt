@@ -37,15 +37,15 @@
   },
   "dependencies": {
     "@types/mssql": "^12.3.0",
-    "@zukhruf/async": "^0.8.437",
+    "@zukhruf/async": "^0.8.452",
     "mssql": "^12.7.4",
     "tedious": "^20.4.4"
   },
   "devDependencies": {
     "@sinonjs/fake-timers": "15.4.0",
-    "@zukhruf/chaos": "^0.8.437",
-    "@zukhruf/net": "^0.8.437",
-    "@zukhruf/parameterized-test": "^0.8.437",
-    "@zukhruf/testing": "^0.8.437"
+    "@zukhruf/chaos": "^0.8.452",
+    "@zukhruf/net": "^0.8.452",
+    "@zukhruf/parameterized-test": "^0.8.452",
+    "@zukhruf/testing": "^0.8.452"
   }
 }

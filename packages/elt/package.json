@@ -38,14 +38,14 @@
     "access": "public"
   },
   "dependencies": {
-    "@zukhruf/async": "^0.8.437",
-    "@zukhruf/checkpoint": "^0.8.437",
-    "@zukhruf/fs": "^0.8.437",
-    "@zukhruf/snapshot-differential": "^0.8.437",
-    "@zukhruf/vectors": "^0.8.437"
+    "@zukhruf/async": "^0.8.452",
+    "@zukhruf/checkpoint": "^0.8.452",
+    "@zukhruf/fs": "^0.8.452",
+    "@zukhruf/snapshot-differential": "^0.8.452",
+    "@zukhruf/vectors": "^0.8.452"
   },
   "devDependencies": {
-    "@zukhruf/parameterized-test": "^0.8.437",
-    "@zukhruf/testing": "^0.8.437"
+    "@zukhruf/parameterized-test": "^0.8.452",
+    "@zukhruf/testing": "^0.8.452"
   }
 }
