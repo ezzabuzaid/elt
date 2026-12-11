@@ -106,6 +106,7 @@ function tasksPipeline({
   columns = ['title', 'body'],
   closedWorld = false,
   incremental = false,
+  keywords,
   after = () => [],
 }: {
   readonly directory: string;
@@ -119,6 +120,7 @@ function tasksPipeline({
   // An incremental copy with append_dedup, in place of a full refresh with
   // overwrite_dedup.
   readonly incremental?: boolean;
+  readonly keywords?: { readonly tokenize: string };
   readonly after?: (
     destination: SQLiteDestination,
   ) => readonly (View | Vectorizer)[];
@@ -148,6 +150,7 @@ function tasksPipeline({
     chunking,
     embedding: { model, dimensions: 26, clock: globalThis },
     metadata,
+    keywords,
   });
   const pipeline = new Pipeline({
     clock: globalThis,
@@ -467,6 +470,129 @@ test('a keyword search finds the passages that hold every word, and with OR the 
       .map(({ passage }) => passage.id)
       .toSorted(),
     ['b:0', 'c:0'],
+  );
+});
+
+test('a keyword index with the tokenize porter unicode61 finds the passage that holds variants for the query variant', async () => {
+  await using scratch = await new TemporaryFiles().directory('vectorizer-');
+  const model = new LetterModel();
+  const tasks = tasksPipeline({
+    directory: scratch.path,
+    rows: () => [task('a', 'merge the variants'), task('b', 'paint the fence')],
+    model,
+    keywords: { tokenize: 'porter unicode61' },
+  });
+
+  await tasks.pipeline.run();
+
+  integrityCheck(tasks.path);
+  using search = retrieval(tasks.path, tasks.vectorizer, model);
+  assert.deepEqual(
+    (await search.keywords().retrieve('variant')).passages.map(
+      ({ passage }) => passage.id,
+    ),
+    ['a:0'],
+  );
+});
+
+test('a keyword index with the tokenize unicode61 finds no passage that holds variants for the query variant', async () => {
+  await using scratch = await new TemporaryFiles().directory('vectorizer-');
+  const model = new LetterModel();
+  const tasks = tasksPipeline({
+    directory: scratch.path,
+    rows: () => [task('a', 'merge the variants'), task('b', 'paint the fence')],
+    model,
+    keywords: { tokenize: 'unicode61' },
+  });
+
+  await tasks.pipeline.run();
+
+  using search = retrieval(tasks.path, tasks.vectorizer, model);
+  assert.deepEqual(
+    (await search.keywords().retrieve('variant')).passages.map(
+      ({ passage }) => passage.id,
+    ),
+    [],
+  );
+});
+
+test('a keyword index with the tokenize trigram finds the passage that holds a part of a word', async () => {
+  await using scratch = await new TemporaryFiles().directory('vectorizer-');
+  const model = new LetterModel();
+  const tasks = tasksPipeline({
+    directory: scratch.path,
+    rows: () => [task('a', 'rebase git history'), task('b', 'paint the fence')],
+    model,
+    keywords: { tokenize: 'trigram' },
+  });
+
+  await tasks.pipeline.run();
+
+  integrityCheck(tasks.path);
+  using search = retrieval(tasks.path, tasks.vectorizer, model);
+  assert.deepEqual(
+    (await search.keywords().retrieve('ebas')).passages.map(
+      ({ passage }) => passage.id,
+    ),
+    ['a:0'],
+  );
+});
+
+test("a tokenize with a quote, unicode61 tokenchars '-', is one SQL text, and the index keeps a word with a hyphen whole, so the query follow finds only the passage that holds follow alone", async () => {
+  await using scratch = await new TemporaryFiles().directory('vectorizer-');
+  const model = new LetterModel();
+  const tasks = tasksPipeline({
+    directory: scratch.path,
+    rows: () => [task('a', 'follow the path'), task('b', 'fix the follow-up')],
+    model,
+    keywords: { tokenize: "unicode61 tokenchars '-'" },
+  });
+
+  await tasks.pipeline.run();
+
+  integrityCheck(tasks.path);
+  using search = retrieval(tasks.path, tasks.vectorizer, model);
+  assert.deepEqual(
+    (await search.keywords().retrieve('follow')).passages.map(
+      ({ passage }) => passage.id,
+    ),
+    ['a:0'],
+  );
+});
+
+test('a changed tokenize on a file that holds the keyword index makes the index again, and a keyword search reads the new tokenizer', async () => {
+  await using scratch = await new TemporaryFiles().directory('vectorizer-');
+  const model = new LetterModel();
+  const rows = () => [
+    task('a', 'merge the variants'),
+    task('b', 'paint the fence'),
+  ];
+  await tasksPipeline({ directory: scratch.path, rows, model }).pipeline.run();
+  const tasks = tasksPipeline({
+    directory: scratch.path,
+    rows,
+    model,
+    keywords: { tokenize: 'porter unicode61' },
+  });
+
+  await tasks.pipeline.run();
+
+  integrityCheck(tasks.path);
+  assert.match(
+    String(
+      rowsOf(
+        tasks.path,
+        `SELECT "sql" FROM "sqlite_schema" WHERE "name" = 'docs_passages_fts'`,
+      )[0]?.sql,
+    ),
+    /tokenize = 'porter unicode61'/,
+  );
+  using search = retrieval(tasks.path, tasks.vectorizer, model);
+  assert.deepEqual(
+    (await search.keywords().retrieve('variant')).passages.map(
+      ({ passage }) => passage.id,
+    ),
+    ['a:0'],
   );
 });
 
