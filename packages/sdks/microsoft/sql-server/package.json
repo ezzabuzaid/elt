@@ -36,9 +36,9 @@
     "access": "public"
   },
   "dependencies": {
-    "@types/mssql": "^12.3.0",
+    "@types/mssql": "^12.3.2",
     "@zukhruf/async": "^0.8.452",
-    "mssql": "^12.7.4",
+    "mssql": "^12.8.4",
     "tedious": "^20.4.4"
   },
   "devDependencies": {
