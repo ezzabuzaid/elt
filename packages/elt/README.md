@@ -1561,7 +1561,7 @@ See [ADR 0034](./docs/adr/0034-a-composite-dataset-refreshes-its-members-in-orde
 
 ## Write a rule
 
-A computed dataset gives each input to its rule. A rule is a class that extends `Rule<Input, Columns>`, where `Columns` is the type of its `output`:
+A computed dataset gives each input to its rule. A rule is a class that extends `Rule<Input, Columns, Reads>`, where `Columns` is the type of its `output` and `Reads` the tuple of the columns that `read` looks at, such as `readonly ['id', 'text']`:
 
 | Member                    | Gives                                                                                                                               |
 | ------------------------- | ----------------------------------------------------------------------------------------------------------------------------------- |
@@ -1569,9 +1569,15 @@ A computed dataset gives each input to its rule. A rule is a class that extends 
 | `output`                  | the rule columns that the rule adds to each output, each with its kind and a description                                            |
 | `batch`                   | how many inputs one call of `compute` takes, for example the texts of one model call                                                |
 | `concurrency`             | how many calls of `compute`, and how many reads of `identity`, run at the same time, for example files that are parsed side by side |
+| `reads`                   | the columns of a loaded row that `read` looks at, so the destination selects only those                                             |
 | `read(row)`               | the key and the input of one loaded row, or `null` when the row has no input                                                        |
 | `identity(input)`         | the rule identity of the input, or `null` when the rule does not handle it                                                          |
+| `fingerprint()`           | a value that changes whenever `identity` could change for some input, so a refresh can skip while no input and no rule changed      |
 | `compute(inputs, signal)` | one output for each input, in order: `{ value }`, `{ empty: true }`, `{ error }` or `{ gone: true }`                                |
+
+`reads` is the tuple `Reads` itself, and `read` takes a `LoadedRow<Reads[number]>`, a row of the columns in `reads` alone. A `read` that looks at another column does not compile, and neither does a `reads` that lists fewer columns than `Reads`.
+
+Most rules make every output the same way, for example with one model and one prompt. Such a rule extends `UniformRule<Input, Columns, Reads>` and gives its one rule identity in `madeBy()`; the class gives `identity(input)` and `fingerprint()` from it. A rule whose identity depends on its input, such as `DocumentText`, extends `Rule` and gives both.
 
 The dataset makes an output again when its input or its rule identity changes. See [ADR 0005](./docs/adr/0005-an-output-is-made-again-when-its-rule-identity-changes.md). An output is a function of its input hash and its rule identity, so a key whose input and rule identity a stored `computed` or `empty` row of another key already has takes that row, and the rule makes each input once for all the keys that share it; a `failed` row is never reused. See [ADR 0039](./docs/adr/0039-a-stored-output-answers-every-key-of-its-input-hash-and-rule-identity.md). The recipe [Write a rule and a table rule, and compute a dataset with them](./docs/recipes/write-a-rule-for-a-computed-dataset.md) gives a full program.
 
@@ -1594,8 +1600,13 @@ const columns = {
   },
 } as const;
 
-class Chunks extends Rule<string, typeof columns> {
+class Chunks extends UniformRule<
+  string,
+  typeof columns,
+  readonly ['id', 'text']
+> {
   override readonly output = columns;
+  override readonly reads = ['id', 'text'] as const;
   // compute gives { value: { tokens: 12, vector: Vector.from(values) } }
 }
 ```
@@ -1617,7 +1628,7 @@ Two rules exist:
 
 ## Write a table rule
 
-A table rule gives one or more parts for one input, as a table function of SQL gives rows. For example, a rule cuts a long text into chunks that an embedding model can take. A table rule is a class that extends `TableRule<Input, Columns, Place>`. It has the members of a rule, and one more group of columns:
+A table rule gives one or more parts for one input, as a table function of SQL gives rows. For example, a rule cuts a long text into chunks that an embedding model can take. A table rule is a class that extends `TableRule<Input, Columns, Place, Reads>`, or `UniformTableRule` when one identity makes every part. It has the members of a rule, and one more group of columns:
 
 | Member                    | Gives                                                                                                |
 | ------------------------- | ---------------------------------------------------------------------------------------------------- |
@@ -1635,7 +1646,12 @@ const place = {
   start: { type: 'integer', description: 'Where the piece starts.' },
 } as const;
 
-class Lines extends TableRule<string, typeof content, typeof place> {
+class Lines extends UniformTableRule<
+  string,
+  typeof content,
+  typeof place,
+  readonly ['id', 'text']
+> {
   override readonly output = content;
   override readonly place = place;
   // compute gives { parts: [{ text: 'one', start: 0 }, { text: 'two', start: 4 }] }
@@ -2376,7 +2392,11 @@ class EscalatedFailure extends Error {
 }
 
 // Rules
-abstract class Rule<Input, Columns extends RuleColumns> {
+abstract class Rule<
+  Input,
+  Columns extends RuleColumns,
+  Reads extends readonly string[],
+> {
   abstract readonly key: {
     readonly name: string;
     readonly description: string;
@@ -2384,21 +2404,33 @@ abstract class Rule<Input, Columns extends RuleColumns> {
   abstract readonly output: Columns;
   abstract readonly batch: number;
   abstract readonly concurrency: number;
+  abstract readonly reads: Reads;
   abstract read(
-    row: LoadedRow,
+    row: LoadedRow<Reads[number]>,
   ): { readonly key: string; readonly input: Input } | null;
   abstract identity(input: Input): Promise<string | null>;
+  abstract fingerprint(): Promise<string>;
   abstract compute(
     inputs: readonly Input[],
     signal?: AbortSignal,
   ): Promise<readonly RuleResult<RuleValues<Columns>>[]>;
 }
+abstract class UniformRule<Input, Columns, Reads> extends Rule<
+  Input,
+  Columns,
+  Reads
+> {
+  abstract madeBy(): Promise<string>;
+  identity(): Promise<string>; // madeBy()
+  fingerprint(): Promise<string>; // madeBy()
+}
 abstract class TableRule<
   Input,
   Columns extends RuleColumns,
   Place extends RuleColumns,
+  Reads extends readonly string[],
 > {
-  // key, output, batch, concurrency, read and identity as in Rule
+  // key, output, batch, concurrency, reads, read, identity and fingerprint as in Rule
   abstract readonly place: Place;
   abstract compute(
     inputs: readonly Input[],
@@ -2407,6 +2439,7 @@ abstract class TableRule<
     readonly TableRuleResult<RuleValues<Columns> & RuleValues<Place>>[]
   >;
 }
+// UniformTableRule: madeBy() as in UniformRule, for a TableRule.
 type RuleColumn =
   | { readonly type: 'text'; readonly description: string }
   | { readonly type: 'blob'; readonly description: string }
@@ -2428,13 +2461,20 @@ type TableRuleResult<Part> =
   | { readonly empty: true }
   | { readonly error: string }
   | { readonly gone: true };
-type LoadedRow = Readonly<Record<string, unknown>>;
-function rowText(row: LoadedRow, fields: readonly string[]): string | null;
-class DocumentText extends Rule<string, { content }> {
+type LoadedRow<Column extends string> = { readonly [Name in Column]?: unknown };
+function rowText<Field extends string>(
+  row: LoadedRow<Field>,
+  fields: readonly Field[],
+): string | null;
+class DocumentText<Column extends string> extends Rule<
+  string,
+  { content },
+  readonly [Column]
+> {
   constructor(options: {
     parser: () => DocumentParser;
     files: FileStorage;
-    column: string;
+    column: Column;
   });
 }
 
@@ -2621,7 +2661,8 @@ src/core/
   derived-dataset.ts    DerivedDataset: the port of each kind
   composite-dataset.ts  CompositeDataset: many derived datasets of one declaration
   derived-refreshes.ts  the refreshes of a watch, one at a time
-  rule.ts               Rule, RuleResult, LoadedRow, RuleColumn, rowText
+  rule.ts               Rule, UniformRule, RuleResult, LoadedRow, RuleColumn, rowText
+  table-rule.ts         TableRule, UniformTableRule, TableRuleResult
   computed-refresh.ts   refreshComputed: what is due, and the pool of rule calls
   computed-position.ts  the position of a computed refresh, and when it skips
   view-refresh.ts       refreshView: when a view waits

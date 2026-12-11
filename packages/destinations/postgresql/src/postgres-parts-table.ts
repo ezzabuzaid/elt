@@ -53,7 +53,7 @@ export class PostgresPartsTable {
     dataset: string;
     description: string;
     rule: Pick<
-      TableRule<unknown, RuleColumns, RuleColumns>,
+      TableRule<unknown, RuleColumns, RuleColumns, readonly string[]>,
       'key' | 'output' | 'place'
     >;
   }) {

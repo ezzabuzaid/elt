@@ -7,13 +7,7 @@ import { TemporaryFiles } from '@zukhruf/fs';
 import { open } from '@zukhruf/sqlite-open';
 import { countTokens } from 'gpt-tokenizer/encoding/cl100k_base';
 
-import {
-  Connection,
-  Copy,
-  IterableSource,
-  type LoadedRow,
-  Pipeline,
-} from '@eltjs/elt';
+import { Connection, Copy, IterableSource, Pipeline } from '@eltjs/elt';
 import {
   ComputedDataset,
   SQLiteDestination,
@@ -55,7 +49,10 @@ const documentSchema = {
 
 // A pipeline that copies the documents and cuts the title and body of each
 // into the computed dataset chunks.
-function documentChunks(directory: string, chunking: () => Chunking) {
+function documentChunks(
+  directory: string,
+  chunking: () => Chunking<string, readonly string[]>,
+) {
   // The documents the test sets before each run, copied in full each pass.
   const host: { rows: readonly Document[] } = { rows: [] };
   const source = new IterableSource({
@@ -114,7 +111,10 @@ const sizes = (maxTokens: number, overlapTokens: number) =>
     fields: ['body'],
   });
 
-async function chunksOf(rule: Chunking, text: string) {
+async function chunksOf(
+  rule: Chunking<string, readonly string[]>,
+  text: string,
+) {
   const [result] = await rule.compute([text]);
   if (result === undefined || !('parts' in result))
     assert.fail(`the text gave no parts: ${JSON.stringify(result)}`);
@@ -237,24 +237,6 @@ test('the fingerprint of a chunking is its identity, so another size changes it'
 
   assert.equal(fingerprint, await sizes(800, 400).identity());
   assert.notEqual(await sizes(800, 200).fingerprint(), fingerprint);
-});
-
-test('a chunking reads only its key and text columns: those columns alone give the key and input that the whole row gives', () => {
-  const rule = new Chunking({
-    tokenizer: cl100k,
-    maxTokens: 800,
-    overlapTokens: 0,
-    key: 'id',
-    fields: ['title', 'body'],
-  });
-  const row: LoadedRow = { id: 'd1', title: 'Notes', body: 'One.', pages: 3 };
-  const read = rule.read(row);
-
-  assert.notEqual(read, null);
-  assert.deepEqual(
-    rule.read(Object.fromEntries(rule.reads.map((name) => [name, row[name]]))),
-    read,
-  );
 });
 
 test('a text that fits is one chunk that keeps its white space, with its count of tokens and its offsets in code points', async () => {

@@ -21,6 +21,7 @@ import {
   Rule,
   Source,
   Stream,
+  UniformRule,
 } from '@eltjs/elt';
 
 import {
@@ -96,7 +97,7 @@ const loud = {
 // that refuses, holds an id until its latch in holding opens, and records
 // each id it is called with; a call whose signal aborted while it held
 // throws, as a model call that the stop ended.
-class Shout extends Rule<string, typeof loud> {
+class Shout extends UniformRule<string, typeof loud, readonly ['id']> {
   readonly failing = new Set<string>();
   readonly holding = new Map<string, Latch>();
   readonly calls: string[] = [];
@@ -106,16 +107,12 @@ class Shout extends Rule<string, typeof loud> {
   readonly concurrency = 1;
   readonly reads = ['id'] as const;
 
-  read(row: LoadedRow) {
+  read(row: LoadedRow<'id'>) {
     return { key: String(row.id), input: String(row.id) };
   }
 
-  async identity() {
+  async madeBy() {
     return 'shout-v1';
-  }
-
-  fingerprint() {
-    return this.identity();
   }
 
   async compute(inputs: readonly string[], signal?: AbortSignal) {

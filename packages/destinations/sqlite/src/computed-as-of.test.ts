@@ -11,12 +11,14 @@ import {
   Connection,
   Copy,
   IterableSource,
+  type LoadedRow,
   Pipeline,
   type PipelineClock,
   Rule,
   type RuleColumns,
   type RuleResult,
   type RuleValues,
+  UniformRule,
 } from '@eltjs/elt';
 
 import {
@@ -42,7 +44,7 @@ const notesSchema = {
 // Each note's text in capitals, one note a call; a note whose text starts
 // with "bad" fails, one whose text starts with "throw" fails the call, and a
 // call for a note in holding waits until the test releases it.
-class Shout extends Rule<Note, RuleColumns> {
+class Shout extends UniformRule<Note, RuleColumns, readonly ['id', 'text']> {
   readonly key = { name: 'id', description: 'Note id.' };
   readonly output: RuleColumns;
   readonly batch = 1;
@@ -59,19 +61,15 @@ class Shout extends Rule<Note, RuleColumns> {
     this.output = output;
   }
 
-  read(row: Readonly<Record<string, unknown>>) {
+  read(row: LoadedRow<'id' | 'text'>) {
     return {
       key: String(row.id),
       input: { id: String(row.id), text: String(row.text) },
     };
   }
 
-  async identity() {
+  async madeBy() {
     return 'shout-v1';
-  }
-
-  fingerprint() {
-    return this.identity();
   }
 
   async compute(
@@ -347,17 +345,16 @@ test('a refresh that a killed process left open hides every later position, unti
   // the second, after the first one's commit.
   const killedRun = `
     const { SemaphoreSlim } = await import('@zukhruf/async');
-    import { Connection, Copy, IterableSource, Pipeline, Rule } from '@eltjs/elt';
+    import { Connection, Copy, IterableSource, Pipeline, UniformRule } from '@eltjs/elt';
     import { ComputedDataset, SQLiteDestination, SQLiteSyncHistory, warehouse, openDestination } from ${JSON.stringify(pathToFileURL(join(import.meta.dirname, 'index.ts')).href)};
-    class Shout extends Rule {
+    class Shout extends UniformRule {
       key = { name: 'id', description: 'Note id.' };
       output = { loud: { description: 'The text in capitals.', type: 'text' } };
       batch = 1;
       concurrency = 1;
       read(row) { return { key: String(row.id), input: { id: String(row.id), text: String(row.text) } }; }
-      async identity() { return 'shout-v1'; }
+      async madeBy() { return 'shout-v1'; }
       reads = ['id', 'text'];
-      fingerprint() { return this.identity(); }
       async compute([{ id, text }]) {
         if (id === 'b') { process.stdout.write('committed\\n'); await new Promise(() => setInterval(() => {}, 1 << 30)); }
         return [{ value: { loud: text.toUpperCase() + ':loud' } }];

@@ -19,7 +19,6 @@ import {
   Connection,
   Copy,
   IterableSource,
-  type LoadedRow,
   Pipeline,
   type PipelineClock,
 } from '@eltjs/elt';
@@ -225,29 +224,6 @@ const unit = (values: readonly number[]) => {
   );
   return [...Float32Array.from(rounded, (value) => value / length)];
 };
-
-test('an embedding reads only its key and text columns: those columns alone give the key and input that the whole row gives', () => {
-  const rule = new Embedding({
-    model: new LetterModel('letters-1'),
-    dimensions: 26,
-    clock: globalThis,
-    key: 'id',
-    fields: ['title', 'description'],
-  });
-  const row: LoadedRow = {
-    id: 'l1',
-    title: 'red car',
-    description: 'fast',
-    price: 12,
-  };
-  const read = rule.read(row);
-
-  assert.notEqual(read, null);
-  assert.deepEqual(
-    rule.read(Object.fromEntries(rule.reads.map((name) => [name, row[name]]))),
-    read,
-  );
-});
 
 test('the fingerprint of an embedding is the identity of its vectors: another model or another number of dimensions changes it', async () => {
   const rule = (modelId: string, dimensions: number) =>

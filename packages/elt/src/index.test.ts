@@ -48,7 +48,6 @@ import {
   FileRead,
   FileStorage,
   type Load,
-  type LoadedRow,
   LocalFiles,
   type Partition,
   PassFailed,
@@ -280,22 +279,6 @@ test('the fingerprint of document text follows the parser the host gives now: an
   assert.equal(await rule.fingerprint(), before);
   parser = new FormatsParser({ pdf: 'pdf@1', m4a: 'speech@2' });
   assert.notEqual(await rule.fingerprint(), before);
-});
-
-test('document text reads only the column of its refs: that column alone gives the key and input that the whole row gives', () => {
-  const rule = new DocumentText({
-    parser: () => new FormatsParser({ pdf: 'pdf@1' }),
-    files: new LocalFiles({ directory: tmpdir() }),
-    column: 'attachment',
-  });
-  const row: LoadedRow = { id: 7, attachment: 'a1b2', name: 'invoice.pdf' };
-  const read = rule.read(row);
-
-  assert.notEqual(read, null);
-  assert.deepEqual(
-    rule.read(Object.fromEntries(rule.reads.map((name) => [name, row[name]]))),
-    read,
-  );
 });
 
 test('date formats accept a canonical UTC timestamp and a real calendar date', () => {

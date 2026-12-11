@@ -25,7 +25,11 @@ const columns = {
 // stored file's ref names its copy by the SHA-256 of its bytes, so the ref is
 // both the key and the input, and rows of different tables that hold one file
 // share its text.
-export class DocumentText extends Rule<string, typeof columns> {
+export class DocumentText<Column extends string> extends Rule<
+  string,
+  typeof columns,
+  readonly [Column]
+> {
   override readonly key = {
     name: 'ref',
     description:
@@ -36,7 +40,7 @@ export class DocumentText extends Rule<string, typeof columns> {
   // beyond the OCR workers waits in the host's pool.
   override readonly batch = 1;
   override readonly concurrency = availableParallelism();
-  override readonly reads: readonly [string];
+  override readonly reads: readonly [Column];
   readonly #parser: () => DocumentParser;
   readonly #files: FileStorage;
 
@@ -50,7 +54,7 @@ export class DocumentText extends Rule<string, typeof columns> {
   }: {
     parser: () => DocumentParser;
     files: FileStorage;
-    column: string;
+    column: Column;
   }) {
     super();
     this.#parser = parser;
@@ -60,7 +64,7 @@ export class DocumentText extends Rule<string, typeof columns> {
   }
 
   override read(
-    row: LoadedRow,
+    row: LoadedRow<Column>,
   ): { readonly key: string; readonly input: string } | null {
     const ref = row[this.reads[0]];
     return typeof ref === 'string' ? { key: ref, input: ref } : null;

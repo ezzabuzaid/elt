@@ -47,9 +47,14 @@ export {
   type RuleColumns,
   type RuleResult,
   type RuleValues,
+  UniformRule,
   rowText,
 } from './core/rule.ts';
-export { TableRule, type TableRuleResult } from './core/table-rule.ts';
+export {
+  TableRule,
+  type TableRuleResult,
+  UniformTableRule,
+} from './core/table-rule.ts';
 export {
   CopyProgress,
   PassFailed,

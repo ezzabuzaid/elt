@@ -45,7 +45,7 @@ export class SqlServerPartsTable {
   readonly names: readonly string[];
   readonly #key: string;
   readonly #rule: Pick<
-    TableRule<unknown, RuleColumns, RuleColumns>,
+    TableRule<unknown, RuleColumns, RuleColumns, readonly string[]>,
     'output' | 'place'
   >;
   // Every column of a part that readers see and the row hash counts, in
@@ -61,7 +61,7 @@ export class SqlServerPartsTable {
     dataset: string;
     description: string;
     rule: Pick<
-      TableRule<unknown, RuleColumns, RuleColumns>,
+      TableRule<unknown, RuleColumns, RuleColumns, readonly string[]>,
       'key' | 'output' | 'place'
     >;
     indexes: readonly SqlServerIndex[];

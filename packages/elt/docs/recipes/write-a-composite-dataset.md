@@ -32,9 +32,9 @@ import {
   IterableSource,
   type LoadedRow,
   Pipeline,
-  Rule,
   type RuleResult,
   type RuleValues,
+  UniformRule,
 } from '@eltjs/elt';
 import {
   ComputedDataset,
@@ -79,31 +79,34 @@ const label = {
   label: { type: 'text', description: 'What the customer paid.' },
 } as const;
 
+// The columns of customer_totals that Label reads.
+type Total = LoadedRow<'customer' | 'cents' | 'orders'>;
+
 // A rule that computes one line for each customer.
-class Label extends Rule<LoadedRow, typeof label> {
+class Label extends UniformRule<
+  Total,
+  typeof label,
+  readonly ['customer', 'cents', 'orders']
+> {
   override readonly key = { name: 'customer', description: 'The customer.' };
   override readonly output = label;
   override readonly batch = 10;
   override readonly concurrency = 1;
   // read passes the row on, and compute uses these columns of it.
-  override readonly reads = ['customer', 'cents', 'orders'];
+  override readonly reads = ['customer', 'cents', 'orders'] as const;
 
-  override read(row: LoadedRow) {
+  override read(row: Total) {
     return typeof row.customer === 'string'
       ? { key: row.customer, input: row }
       : null;
   }
 
-  override async identity() {
+  override async madeBy() {
     return 'label-1';
   }
 
-  override fingerprint() {
-    return this.identity();
-  }
-
   override async compute(
-    rows: readonly LoadedRow[],
+    rows: readonly Total[],
   ): Promise<readonly RuleResult<RuleValues<typeof label>>[]> {
     return rows.map((row) => ({
       value: {

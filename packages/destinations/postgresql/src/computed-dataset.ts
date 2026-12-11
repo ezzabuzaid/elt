@@ -115,9 +115,14 @@ export class ComputedDataset<Input> extends DerivedDataset<PostgresTable> {
   readonly into: PostgresDestination;
   readonly #from: readonly (PostgresTable | View)[];
   readonly #compute:
-    | { readonly rule: Rule<Input, RuleColumns> }
+    | { readonly rule: Rule<Input, RuleColumns, readonly string[]> }
     | {
-        readonly rule: TableRule<Input, RuleColumns, RuleColumns>;
+        readonly rule: TableRule<
+          Input,
+          RuleColumns,
+          RuleColumns,
+          readonly string[]
+        >;
         readonly parts: PostgresPartsTable;
       };
   readonly #table: string;
@@ -147,7 +152,8 @@ export class ComputedDataset<Input> extends DerivedDataset<PostgresTable> {
     description: string;
     from: readonly (PostgresTable | View)[];
     compute:
-      Rule<Input, RuleColumns> | TableRule<Input, RuleColumns, RuleColumns>;
+      | Rule<Input, RuleColumns, readonly string[]>
+      | TableRule<Input, RuleColumns, RuleColumns, readonly string[]>;
     indexes?: readonly PostgresIndex[];
   }) {
     super();

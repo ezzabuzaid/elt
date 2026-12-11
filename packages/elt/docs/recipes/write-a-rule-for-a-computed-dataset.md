@@ -2,13 +2,13 @@
 
 **Use case.** A host loads the texts that a bank sends. It wants the amount that each text charges, and the sentences of each text with where each one starts and ends, as tables that it can query with SQL. A rule gives one output for each text. A table rule gives one or more parts for each text. Without a computed dataset, the host must find by itself which texts changed, and which outputs to make again or to delete.
 
-**What you need.** `@eltjs/elt` for `Rule`, `TableRule` and `IterableSource`, and `@eltjs/elt-sqlite` for `ComputedDataset`. No server and no model: the destination is a SQLite file.
+**What you need.** `@eltjs/elt` for `UniformRule`, `UniformTableRule` and `IterableSource`, and `@eltjs/elt-sqlite` for `ComputedDataset`. No server and no model: the destination is a SQLite file.
 
 ## The steps
 
 1. Declare the rule columns of the rule in an object `as const`. Give each column its kind and a description.
-2. Write a class that extends `Rule<Input, Columns>`. Give it `key`, `output`, `batch`, `concurrency`, `reads`, `read(row)`, `identity(input)`, `fingerprint()` and `compute(inputs, signal)`. `reads` names the only columns that `read` looks at; `fingerprint()` changes whenever `identity` could change for some input.
-3. For parts, write a class that extends `TableRule<Input, Columns, Place>`. Give it the same members, and `place` for the place columns of each part.
+2. Write a class that extends `UniformRule<Input, Columns, Reads>`, where `Reads` is the tuple of the columns that `read` looks at, such as `readonly ['id', 'text']`, and `reads` is that list. Give it `key`, `output`, `batch`, `concurrency`, `reads`, `read(row)`, `madeBy()` and `compute(inputs, signal)`. `madeBy()` names what makes every output, and the class gives `identity(input)` and `fingerprint()` from it. A rule whose identity depends on its input extends `Rule` and gives `identity(input)` and `fingerprint()` itself.
+3. For parts, write a class that extends `UniformTableRule<Input, Columns, Place, Reads>`. Give it the same members, and `place` for the place columns of each part.
 4. Declare a `ComputedDataset` for each rule in `derived` of the pipeline. Give it the target of the copy in `from`, and the rule in `compute`.
 5. Run the pipeline. Query the view `<name>` for the output rows, and the view `<name>_parts` for the parts of a table rule.
 
@@ -29,11 +29,11 @@ import {
   IterableSource,
   type LoadedRow,
   Pipeline,
-  Rule,
   type RuleResult,
   type RuleValues,
-  TableRule,
   type TableRuleResult,
+  UniformRule,
+  UniformTableRule,
 } from '@eltjs/elt';
 import {
   ComputedDataset,
@@ -44,7 +44,7 @@ import {
 } from '@eltjs/elt-sqlite';
 
 // The input of both rules: the text of one loaded row.
-function readText(row: LoadedRow) {
+function readText(row: LoadedRow<'id' | 'text'>) {
   const { id, text } = row;
   return typeof id === 'string' && typeof text === 'string'
     ? { key: id, input: text }
@@ -58,24 +58,24 @@ const charge = {
 
 // The amount that each bank text charges. A text with no amount, such as a
 // one-time code, has no charge.
-class Charges extends Rule<string, typeof charge> {
+class Charges extends UniformRule<
+  string,
+  typeof charge,
+  readonly ['id', 'text']
+> {
   override readonly key = { name: 'id', description: 'The id of the text.' };
   override readonly output = charge;
   // Reading a text takes microseconds: one call takes many texts.
   override readonly batch = 100;
   override readonly concurrency = 1;
-  override readonly reads = ['id', 'text'];
+  override readonly reads = ['id', 'text'] as const;
 
-  override read(row: LoadedRow) {
+  override read(row: LoadedRow<'id' | 'text'>) {
     return readText(row);
   }
 
-  override async identity() {
+  override async madeBy() {
     return 'charges@1';
-  }
-
-  override fingerprint() {
-    return this.identity();
   }
 
   override async compute(
@@ -108,25 +108,26 @@ const place = {
 } as const;
 
 // The sentences of each bank text, with where each one starts and ends.
-class Sentences extends TableRule<string, typeof sentence, typeof place> {
+class Sentences extends UniformTableRule<
+  string,
+  typeof sentence,
+  typeof place,
+  readonly ['id', 'text']
+> {
   override readonly key = { name: 'id', description: 'The id of the text.' };
   override readonly output = sentence;
   override readonly place = place;
   override readonly batch = 100;
   override readonly concurrency = 1;
-  override readonly reads = ['id', 'text'];
+  override readonly reads = ['id', 'text'] as const;
   readonly #segmenter = new Intl.Segmenter('en', { granularity: 'sentence' });
 
-  override read(row: LoadedRow) {
+  override read(row: LoadedRow<'id' | 'text'>) {
     return readText(row);
   }
 
-  override async identity() {
+  override async madeBy() {
     return 'sentences@1';
-  }
-
-  override fingerprint() {
-    return this.identity();
   }
 
   override async compute(
@@ -366,8 +367,9 @@ Charges: 1 input(s)
 ## Things to know
 
 - **The host applies the warehouse declaration before the first pass.** `warehouse.apply(database, { rows: 'keep' })` of elt-sqlite makes the fixed tables and views of the file: the commit numbering, the sync history, the catalog and the checkpoint tables. A load, the sync history and the refresh of a view or computed dataset only check them, and throw `SchemaDriftError` when one is missing or stale ([elt-sqlite](../../../destinations/sqlite/README.md#checkpoints)).
+- **`read(row)` takes only the columns in `reads`.** Its row is a `LoadedRow<Reads[number]>`, typed by the list itself, so a `read` that looks at a column outside `reads` does not compile, and a `reads` that leaves out a column of `Reads` does not compile either. The destination selects only those columns.
 - **`read(row)` gives the key and the input of one loaded row, or `null`.** A row with no input, such as an attachment row with no stored file, has no output row. `key` names the key column of the output and describes it. The key is the input's own key, such as the `guid` of a bank text in the rule `BankCharges` of ipay, a host in context-compiler (`apps/ipay/src/rules/bank-charges.ts`).
-- **`identity(input)` names what makes the output.** When it changes, the dataset makes the output again ([ADR 0005](../adr/0005-an-output-is-made-again-when-its-rule-identity-changes.md)). The dataset also gives a stored output to every other key whose input and identity are the same, without a call, so the identity must name everything but the input that changes the output ([ADR 0039](../adr/0039-a-stored-output-answers-every-key-of-its-input-hash-and-rule-identity.md)). Name each thing that makes the output: `Chunking` names its package version, its tokenizer and its sizes (`packages/chunking/src/chunking.ts`). A rule that calls a model names the model, its instructions, the schema and the settings, as `InvoicePayments` of ipay does (`apps/ipay/src/rules/invoice-payments.ts`). `null` means that the rule does not handle the input: an output made before stays, and a missing one is stored `empty` with the rule identity `unsupported`.
+- **`madeBy()` of a `UniformRule` names what makes every output; `identity(input)` of a `Rule` names what makes the output of its input.** When it changes, the dataset makes the output again ([ADR 0005](../adr/0005-an-output-is-made-again-when-its-rule-identity-changes.md)). The dataset also gives a stored output to every other key whose input and identity are the same, without a call, so the identity must name everything but the input that changes the output ([ADR 0039](../adr/0039-a-stored-output-answers-every-key-of-its-input-hash-and-rule-identity.md)). Name each thing that makes the output: `Chunking` names its package version, its tokenizer and its sizes (`packages/chunking/src/chunking.ts`). A rule that calls a model names the model, its instructions, the schema and the settings, as `InvoicePayments` of ipay does (`apps/ipay/src/rules/invoice-payments.ts`). `null` means that the rule does not handle the input: an output made before stays, and a missing one is stored `empty` with the rule identity `unsupported`.
 - **`batch` and `concurrency` follow the cost of one input.** A rule whose work is synchronous takes many inputs in one call, with `concurrency` 1: `BankCharges` takes 500 and `Chunking` 32. A rule that makes one model call for each input takes `batch` 1 and runs calls side by side: `InvoicePayments`, `Evaluation` of websets and `ProgramOffers` of startup-credits take `concurrency` 4. A call hands its rows to the refresh's one writer and frees its place, so a slow call holds only its own place, and the writer commits the rows of several calls together ([ADR 0041](../adr/0041-a-computed-refresh-frees-a-call-after-its-compute-and-one-writer-commits-the-rows-in-groups.md)).
 - **`compute` gives one output for each input, in the order of the inputs.** An output is `{ value }`, `{ empty: true }`, `{ error }` or `{ gone: true }`. Give `{ gone: true }` when the input was gone before the rule read it, for example when a stop ended the refresh: no row is written. Give `signal` to each call that can wait, such as a model call.
 - **A table rule gives `{ parts }` with one or more parts.** A list of no parts does not compile, so an input with no parts is `{ empty: true }`. See [Write a table rule](../../README.md#write-a-table-rule).

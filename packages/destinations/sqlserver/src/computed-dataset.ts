@@ -124,9 +124,14 @@ export class ComputedDataset<Input> extends DerivedDataset<SqlServerTable> {
   readonly into: SqlServerDestination;
   readonly #from: readonly (SqlServerTable | View)[];
   readonly #compute:
-    | { readonly rule: Rule<Input, RuleColumns> }
+    | { readonly rule: Rule<Input, RuleColumns, readonly string[]> }
     | {
-        readonly rule: TableRule<Input, RuleColumns, RuleColumns>;
+        readonly rule: TableRule<
+          Input,
+          RuleColumns,
+          RuleColumns,
+          readonly string[]
+        >;
         readonly parts: SqlServerPartsTable;
       };
   // The rule columns of an output row: none for a table rule, whose columns
@@ -153,9 +158,12 @@ export class ComputedDataset<Input> extends DerivedDataset<SqlServerTable> {
     from: readonly (SqlServerTable | View)[];
     indexes?: readonly SqlServerIndex[];
   } & (
-    | { compute: Rule<Input, RuleColumns>; partIndexes?: never }
     | {
-        compute: TableRule<Input, RuleColumns, RuleColumns>;
+        compute: Rule<Input, RuleColumns, readonly string[]>;
+        partIndexes?: never;
+      }
+    | {
+        compute: TableRule<Input, RuleColumns, RuleColumns, readonly string[]>;
         partIndexes?: readonly SqlServerIndex[];
       }
   )) {

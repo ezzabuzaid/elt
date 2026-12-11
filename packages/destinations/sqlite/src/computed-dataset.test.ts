@@ -40,6 +40,7 @@ import {
   type RuleColumns,
   type RuleResult,
   type RuleValues,
+  UniformRule,
 } from '@eltjs/elt';
 
 import {
@@ -1299,7 +1300,7 @@ const answered = {
   answer: { type: 'text', description: 'What the model answered.' },
 } as const;
 
-class Model extends Rule<string, typeof answered> {
+class Model extends UniformRule<string, typeof answered, readonly ['ref']> {
   override readonly key = { name: 'ref', description: 'The file.' };
   override readonly output = answered;
   override readonly batch = 1;
@@ -1314,18 +1315,14 @@ class Model extends Rule<string, typeof answered> {
     this.concurrency = concurrency;
   }
 
-  override read(row: LoadedRow) {
+  override read(row: LoadedRow<'ref'>) {
     return typeof row.ref === 'string'
       ? { key: row.ref, input: row.ref }
       : null;
   }
 
-  override async identity() {
+  override async madeBy() {
     return 'model-1';
-  }
-
-  override fingerprint() {
-    return this.identity();
   }
 
   override async compute(inputs: readonly string[], signal?: AbortSignal) {
@@ -1343,7 +1340,10 @@ class Model extends Rule<string, typeof answered> {
 
 // The rows of Files, loaded into raw_files and read through files, and the
 // computed dataset answers, which model makes from each file a row names.
-function modelImport(directory: string, model: Rule<string, RuleColumns>) {
+function modelImport(
+  directory: string,
+  model: Rule<string, RuleColumns, readonly string[]>,
+) {
   const host = new FilesHost();
   const destination = withWarehouse(
     new SQLiteDestination({
@@ -1599,7 +1599,7 @@ test('a computed dataset whose input table a person dropped waits in derived_sta
 
 // A rule that only names its columns: the dataset checks them when it is
 // constructed, before any input reaches compute.
-class NamedColumns extends Rule<string, RuleColumns> {
+class NamedColumns extends Rule<string, RuleColumns, readonly []> {
   override readonly key = { name: 'ref', description: 'The input.' };
   override readonly output: RuleColumns;
   override readonly batch = 1;
@@ -1667,7 +1667,7 @@ const measured = {
   },
 } as const;
 
-class Measure extends Rule<string, typeof measured> {
+class Measure extends UniformRule<string, typeof measured, readonly ['ref']> {
   override readonly key = { name: 'ref', description: 'The file.' };
   override readonly output = measured;
   override readonly batch = 10;
@@ -1675,18 +1675,14 @@ class Measure extends Rule<string, typeof measured> {
   override readonly reads = ['ref'] as const;
   readonly answers = new Map<string, RuleValues<typeof measured>>();
 
-  override read(row: LoadedRow) {
+  override read(row: LoadedRow<'ref'>) {
     return typeof row.ref === 'string'
       ? { key: row.ref, input: row.ref }
       : null;
   }
 
-  override async identity() {
+  override async madeBy() {
     return 'measure-1';
-  }
-
-  override fingerprint() {
-    return this.identity();
   }
 
   override async compute(
@@ -1834,7 +1830,11 @@ test('the value of each rule column has the type of its kind, so a rule cannot g
 // records the texts of each call, fails each text of failing on its own, as
 // a model that refuses one input does, and finds nothing in each text of
 // blank. model is its identity.
-class Texts extends Rule<string, typeof answered> {
+class Texts extends UniformRule<
+  string,
+  typeof answered,
+  readonly ['id', 'ref']
+> {
   override readonly key = { name: 'id', description: 'The row.' };
   override readonly output = answered;
   override readonly batch = 8;
@@ -1846,18 +1846,14 @@ class Texts extends Rule<string, typeof answered> {
   readonly blank = new Set<string>();
   model = 'model-1';
 
-  override read(row: LoadedRow) {
+  override read(row: LoadedRow<'id' | 'ref'>) {
     return typeof row.id === 'string' && typeof row.ref === 'string'
       ? { key: row.id, input: row.ref }
       : null;
   }
 
-  override async identity() {
+  override async madeBy() {
     return this.model;
-  }
-
-  override fingerprint() {
-    return this.identity();
   }
 
   override async compute(
@@ -2015,7 +2011,7 @@ test('an output of another rule identity is not reused: a text that moves to a n
 
 // A rule that fails every input while it handles them, and handles none once
 // handles is false, as a parser that stops handling a format.
-class Unhandled extends Rule<string, typeof answered> {
+class Unhandled extends Rule<string, typeof answered, readonly ['ref']> {
   override readonly key = { name: 'ref', description: 'The file.' };
   override readonly output = answered;
   override readonly batch = 1;
@@ -2023,7 +2019,7 @@ class Unhandled extends Rule<string, typeof answered> {
   override readonly reads = ['ref'] as const;
   handles = true;
 
-  override read(row: LoadedRow) {
+  override read(row: LoadedRow<'ref'>) {
     return typeof row.ref === 'string'
       ? { key: row.ref, input: row.ref }
       : null;

@@ -87,9 +87,14 @@ export class ComputedDataset<Input> extends DerivedDataset<SQLiteTable> {
   readonly #description: string;
   readonly #from: readonly (SQLiteTable | View)[];
   readonly #compute:
-    | { readonly rule: Rule<Input, RuleColumns> }
+    | { readonly rule: Rule<Input, RuleColumns, readonly string[]> }
     | {
-        readonly rule: TableRule<Input, RuleColumns, RuleColumns>;
+        readonly rule: TableRule<
+          Input,
+          RuleColumns,
+          RuleColumns,
+          readonly string[]
+        >;
         readonly parts: SQLitePartsTable;
       };
   readonly #table: string;
@@ -121,7 +126,8 @@ export class ComputedDataset<Input> extends DerivedDataset<SQLiteTable> {
     description: string;
     from: readonly (SQLiteTable | View)[];
     compute:
-      Rule<Input, RuleColumns> | TableRule<Input, RuleColumns, RuleColumns>;
+      | Rule<Input, RuleColumns, readonly string[]>
+      | TableRule<Input, RuleColumns, RuleColumns, readonly string[]>;
   }) {
     super();
     this.name = name;

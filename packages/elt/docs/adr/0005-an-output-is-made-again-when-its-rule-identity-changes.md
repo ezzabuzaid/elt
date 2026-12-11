@@ -18,3 +18,9 @@ The rule identity is for each input, not for the whole rule. A parser reads many
 
 - A host that changes its speech model makes again only the text of audio files.
 - A new parser or a new model makes again each output whose input it handles.
+
+## Amendment 2026-12-10: a uniform rule gives one identity
+
+Most rules make the output of every input the same way: `Embedding` with one model, `Chunking` with one tokenizer and two sizes, a model call with one prompt. Their identity does not read the input, and their `fingerprint()` (#7810) is that same identity. Eleven rules in elt and context-compiler wrote `fingerprint() { return this.identity(); }` by hand.
+
+Thus a rule of this kind extends `UniformRule` (or `UniformTableRule` for parts) and gives its one identity in `madeBy()`. The class gives `identity(input)` and `fingerprint()` from it. A rule whose identity depends on its input, such as `DocumentText`, whose parser names the format of each file, extends `Rule` and gives both. The rule identity stays one for each input: a uniform rule gives the same one for every input.

@@ -24,6 +24,8 @@ import {
   Stream,
   TableRule,
   type TableRuleResult,
+  UniformRule,
+  UniformTableRule,
 } from '@eltjs/elt';
 
 import {
@@ -100,25 +102,25 @@ const length = {
   length: { type: 'integer', description: 'Characters in the title.' },
 } as const;
 
-class TitleLength extends Rule<string, typeof length> {
+class TitleLength extends UniformRule<
+  string,
+  typeof length,
+  readonly ['id', 'title']
+> {
   override readonly key = { name: 'id', description: 'Note id.' };
   override readonly output = length;
   override readonly batch = 10;
   override readonly concurrency = 1;
   override readonly reads = ['id', 'title'] as const;
 
-  override read(row: LoadedRow) {
+  override read(row: LoadedRow<'id' | 'title'>) {
     return typeof row.id === 'string' && typeof row.title === 'string'
       ? { key: row.id, input: row.title }
       : null;
   }
 
-  override async identity() {
+  override async madeBy() {
     return 'title-length-1';
-  }
-
-  override fingerprint() {
-    return this.identity();
   }
 
   override async compute(
@@ -137,7 +139,12 @@ const place = {
 
 // A table rule that keeps a part table beside its output rows; the tests
 // that use it are refused before any title is computed.
-class TitleWords extends TableRule<string, typeof word, typeof place> {
+class TitleWords extends UniformTableRule<
+  string,
+  typeof word,
+  typeof place,
+  readonly ['id', 'title']
+> {
   override readonly key = { name: 'id', description: 'Note id.' };
   override readonly output = word;
   override readonly place = place;
@@ -145,18 +152,14 @@ class TitleWords extends TableRule<string, typeof word, typeof place> {
   override readonly concurrency = 1;
   override readonly reads = ['id', 'title'] as const;
 
-  override read(row: LoadedRow) {
+  override read(row: LoadedRow<'id' | 'title'>) {
     return typeof row.id === 'string' && typeof row.title === 'string'
       ? { key: row.id, input: row.title }
       : null;
   }
 
-  override async identity() {
+  override async madeBy() {
     return 'title-words-1';
-  }
-
-  override fingerprint() {
-    return this.identity();
   }
 
   override async compute(

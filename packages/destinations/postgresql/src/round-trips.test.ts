@@ -22,6 +22,7 @@ import {
   Source,
   type SourceMessage,
   Stream,
+  UniformRule,
 } from '@eltjs/elt';
 
 import {
@@ -414,23 +415,19 @@ const lengths = {
 
 // A rule that makes the values of every input in one call, so a refresh
 // commits all its rows in one group.
-class Lengths extends Rule<string, typeof lengths> {
+class Lengths extends UniformRule<string, typeof lengths, readonly ['id']> {
   override readonly key = { name: 'id', description: 'The row.' };
   override readonly output = lengths;
   override readonly batch = 100;
   override readonly concurrency = 1;
   override readonly reads = ['id'] as const;
 
-  override read(row: LoadedRow) {
+  override read(row: LoadedRow<'id'>) {
     return typeof row.id === 'string' ? { key: row.id, input: row.id } : null;
   }
 
-  override async identity() {
+  override async madeBy() {
     return 'lengths-1';
-  }
-
-  override fingerprint() {
-    return this.identity();
   }
 
   override async compute(
@@ -506,25 +503,21 @@ test('a refresh whose group commit writes 40 computed rows runs as many statemen
 });
 
 // A rule over the ref of each row, which reads no other column.
-class RefLengths extends Rule<string, typeof lengths> {
+class RefLengths extends UniformRule<string, typeof lengths, readonly ['ref']> {
   override readonly key = { name: 'ref', description: 'The ref.' };
   override readonly output = lengths;
   override readonly batch = 100;
   override readonly concurrency = 1;
-  override readonly reads = ['ref'];
+  override readonly reads = ['ref'] as const;
 
-  override read(row: LoadedRow) {
+  override read(row: LoadedRow<'ref'>) {
     return typeof row.ref === 'string'
       ? { key: row.ref, input: row.ref }
       : null;
   }
 
-  override async identity() {
+  override async madeBy() {
     return 'ref-lengths-1';
-  }
-
-  override fingerprint() {
-    return this.identity();
   }
 
   override async compute(

@@ -18,6 +18,7 @@ import {
   type RuleValues,
   TableRule,
   type TableRuleResult,
+  UniformRule,
 } from '@eltjs/elt';
 
 import {
@@ -70,7 +71,12 @@ const offsets = {
 // call. nudges adds to the value of a column of each piece, so a test can
 // give a value that is no integer. While handles is false, the rule handles
 // no note.
-class Pieces extends TableRule<Note, RuleColumns, RuleColumns> {
+class Pieces extends TableRule<
+  Note,
+  RuleColumns,
+  RuleColumns,
+  readonly ['id', 'text']
+> {
   readonly key = { name: 'id', description: 'Note id.' };
   readonly output: RuleColumns;
   readonly place: RuleColumns;
@@ -89,7 +95,7 @@ class Pieces extends TableRule<Note, RuleColumns, RuleColumns> {
     this.place = place;
   }
 
-  read(row: LoadedRow) {
+  read(row: LoadedRow<'id' | 'text'>) {
     return {
       key: String(row.id),
       input: { id: String(row.id), text: String(row.text) },
@@ -131,7 +137,7 @@ class Pieces extends TableRule<Note, RuleColumns, RuleColumns> {
 }
 
 // Each note's text in capitals, one output row a note and no parts.
-class Upper extends Rule<Note, RuleColumns> {
+class Upper extends UniformRule<Note, RuleColumns, readonly ['id', 'text']> {
   readonly key = { name: 'id', description: 'Note id.' };
   readonly output: RuleColumns = {
     loud: { description: 'The text in capitals.', type: 'text' },
@@ -140,19 +146,15 @@ class Upper extends Rule<Note, RuleColumns> {
   readonly concurrency = 1;
   readonly reads = ['id', 'text'] as const;
 
-  read(row: LoadedRow) {
+  read(row: LoadedRow<'id' | 'text'>) {
     return {
       key: String(row.id),
       input: { id: String(row.id), text: String(row.text) },
     };
   }
 
-  async identity() {
+  async madeBy() {
     return 'upper-v1';
-  }
-
-  fingerprint() {
-    return this.identity();
   }
 
   async compute(
@@ -168,7 +170,8 @@ function pieces(directory: string, rule = new Pieces()) {
 
 function notesPipeline<
   Compute extends
-    Rule<Note, RuleColumns> | TableRule<Note, RuleColumns, RuleColumns>,
+    | Rule<Note, RuleColumns, readonly string[]>
+    | TableRule<Note, RuleColumns, RuleColumns, readonly string[]>,
 >(directory: string, rule: Compute) {
   const { host, source } = notesSource();
   const destination = withWarehouse(
@@ -719,7 +722,7 @@ test('a table rule gives one part or more for an input: a list of no parts does 
 class TextPieces extends Pieces {
   readonly calls: string[][] = [];
 
-  override read(row: LoadedRow) {
+  override read(row: LoadedRow<'id' | 'text'>) {
     return {
       key: String(row.id),
       input: { id: 'note', text: String(row.text) },

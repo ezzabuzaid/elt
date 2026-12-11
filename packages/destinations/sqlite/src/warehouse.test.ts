@@ -14,12 +14,14 @@ import {
   Copy,
   FileContent,
   IterableSource,
+  type LoadedRow,
   Pipeline,
   Rule,
   type RuleColumns,
   Source,
   type SourceMessage,
   Stream,
+  UniformRule,
 } from '@eltjs/elt';
 
 import {
@@ -440,7 +442,7 @@ test('a publication that changes only the descriptions of a view writes them to 
 });
 
 // Each note's text in capitals.
-class Shout extends Rule<string, RuleColumns> {
+class Shout extends UniformRule<string, RuleColumns, readonly ['id', 'text']> {
   readonly key = { name: 'id', description: 'Note id.' };
   readonly output = {
     loud: { description: 'The text in capitals.', type: 'text' },
@@ -449,16 +451,12 @@ class Shout extends Rule<string, RuleColumns> {
   readonly concurrency = 1;
   readonly reads = ['id', 'text'] as const;
 
-  read(row: Readonly<Record<string, unknown>>) {
+  read(row: LoadedRow<'id' | 'text'>) {
     return { key: String(row.id), input: String(row.text) };
   }
 
-  async identity() {
+  async madeBy() {
     return 'shout-v1';
-  }
-
-  fingerprint() {
-    return this.identity();
   }
 
   async compute(inputs: readonly string[]) {

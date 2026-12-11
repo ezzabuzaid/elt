@@ -40,7 +40,7 @@ export function partsView({
   readonly dataset: string;
   readonly description: string;
   readonly rule: Pick<
-    TableRule<unknown, RuleColumns, RuleColumns>,
+    TableRule<unknown, RuleColumns, RuleColumns, readonly string[]>,
     'key' | 'output' | 'place'
   >;
 }): {
@@ -77,7 +77,9 @@ export function partsView({
 // history. A destination compares a rule column with each name as its store
 // compares two names.
 export function reservedColumns<Input>(
-  rule: Rule<Input, RuleColumns> | TableRule<Input, RuleColumns, RuleColumns>,
+  rule:
+    | Rule<Input, RuleColumns, readonly string[]>
+    | TableRule<Input, RuleColumns, RuleColumns, readonly string[]>,
 ): readonly string[] {
   return [
     rule.key.name,
@@ -102,7 +104,8 @@ export function refuseTakenColumns<Input>({
 }: {
   readonly dataset: string;
   readonly rule:
-    Rule<Input, RuleColumns> | TableRule<Input, RuleColumns, RuleColumns>;
+    | Rule<Input, RuleColumns, readonly string[]>
+    | TableRule<Input, RuleColumns, RuleColumns, readonly string[]>;
   readonly reserved: readonly string[];
   readonly key: (name: string) => string;
 }): void {
@@ -236,11 +239,15 @@ type Refresh<Input, Compute, Row> = {
   readonly log: ChangeLog | null;
 };
 
-type RuleRefresh<Input> = Refresh<Input, Rule<Input, RuleColumns>, OutputRow>;
+type RuleRefresh<Input> = Refresh<
+  Input,
+  Rule<Input, RuleColumns, readonly string[]>,
+  OutputRow
+>;
 
 type TableRuleRefresh<Input> = Refresh<
   Input,
-  TableRule<Input, RuleColumns, RuleColumns>,
+  TableRule<Input, RuleColumns, RuleColumns, readonly string[]>,
   TableOutputRow
 >;
 
@@ -657,7 +664,10 @@ function valuesRow(
 // The row of a TableRule's parts, or the failure of the input when a value of
 // a part does not fit its column.
 function partsRow(
-  rule: Pick<TableRule<unknown, RuleColumns, RuleColumns>, 'output' | 'place'>,
+  rule: Pick<
+    TableRule<unknown, RuleColumns, RuleColumns, readonly string[]>,
+    'output' | 'place'
+  >,
   head: OutputHead,
   parts: readonly [RuleValues<RuleColumns>, ...RuleValues<RuleColumns>[]],
 ): TableOutputRow {

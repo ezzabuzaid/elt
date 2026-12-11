@@ -18,6 +18,7 @@ import {
   Pipeline,
   Rule,
   type RuleResult,
+  UniformRule,
 } from '@eltjs/elt';
 
 import {
@@ -70,7 +71,7 @@ const size = {
 
 // The length of each file's name. Its first compute calls started, which
 // the test answers with the outage of the warehouse.
-class Measure extends Rule<string, typeof size> {
+class Measure extends UniformRule<string, typeof size, readonly ['ref']> {
   override readonly key = { name: 'ref', description: 'The file.' };
   override readonly output = size;
   override readonly batch = 10;
@@ -84,18 +85,14 @@ class Measure extends Rule<string, typeof size> {
     this.#started = started;
   }
 
-  override read(row: LoadedRow) {
+  override read(row: LoadedRow<'ref'>) {
     return typeof row.ref === 'string'
       ? { key: row.ref, input: row.ref }
       : null;
   }
 
-  override async identity() {
+  override async madeBy() {
     return 'measure-1';
-  }
-
-  override fingerprint() {
-    return this.identity();
   }
 
   override async compute(
@@ -291,7 +288,7 @@ test('a run whose dataset fails for a config or a system reason rejects at once,
         name: 'vectors',
         description: 'A vector of each file.',
         from: [files],
-        compute: new (class extends Rule<
+        compute: new (class extends UniformRule<
           string,
           {
             readonly vector: {
@@ -299,7 +296,8 @@ test('a run whose dataset fails for a config or a system reason rejects at once,
               readonly dimensions: 3;
               readonly description: string;
             };
-          }
+          },
+          readonly ['ref']
         > {
           override readonly key = { name: 'ref', description: 'The file.' };
           override readonly output = {
@@ -312,17 +310,13 @@ test('a run whose dataset fails for a config or a system reason rejects at once,
           override readonly batch = 10;
           override readonly concurrency = 1;
           override readonly reads = ['ref'] as const;
-          override read(row: LoadedRow) {
+          override read(row: LoadedRow<'ref'>) {
             return typeof row.ref === 'string'
               ? { key: row.ref, input: row.ref }
               : null;
           }
-          override async identity() {
+          override async madeBy() {
             return 'vectors-1';
-          }
-
-          override fingerprint() {
-            return this.identity();
           }
           override async compute(refs: readonly string[]) {
             return refs.map(() => ({ value: {} }));

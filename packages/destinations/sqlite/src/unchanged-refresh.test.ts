@@ -33,18 +33,18 @@ const written = {
 // reads and counts each identity it gives; its version is its identity and
 // its fingerprint, and a test changes it as a new model would. It refuses
 // each ref in failing.
-class Refs extends Rule<string, typeof written> {
+class Refs extends Rule<string, typeof written, readonly ['ref']> {
   override readonly key = { name: 'ref', description: 'The ref.' };
   override readonly output = written;
   override readonly batch = 100;
   override readonly concurrency = 1;
-  override readonly reads = ['ref'];
+  override readonly reads = ['ref'] as const;
   readonly failing = new Set<string>();
   version = 'refs-1';
   rows: string[][] = [];
   identities = 0;
 
-  override read(row: LoadedRow) {
+  override read(row: LoadedRow<'ref'>) {
     this.rows.push(Object.keys(row));
     return typeof row.ref === 'string'
       ? { key: row.ref, input: row.ref }

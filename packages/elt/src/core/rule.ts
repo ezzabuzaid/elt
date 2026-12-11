@@ -1,14 +1,18 @@
 import type { Vector } from '@zukhruf/vectors';
 
-// One row a copy loaded, as its destination reads it back, by column.
-export type LoadedRow = Readonly<Record<string, unknown>>;
+// One row a copy loaded, as its destination reads it back: the columns a
+// rule reads, each that its relation has. A relation without a column, such
+// as a view that gives only some of them, gives its rows without it.
+export type LoadedRow<Column extends string> = {
+  readonly [Name in Column]?: unknown;
+};
 
 // The text of fields of a loaded row, joined with line breaks, as a rule
 // reads its input; a field with no text is left out, and a row with none has
 // no text (null).
-export function rowText(
-  row: LoadedRow,
-  fields: readonly string[],
+export function rowText<Field extends string>(
+  row: LoadedRow<Field>,
+  fields: readonly Field[],
 ): string | null {
   const text = fields
     .map((field) => row[field])
@@ -61,7 +65,12 @@ export type RuleValues<Columns extends RuleColumns> = {
 // file's text or a listing's vector (a Strategy). Its identity names what made
 // an output, the parser's format or the model, so an output made otherwise
 // is made again, as pgai's vectorizer re-embeds rows after a model change.
-export abstract class Rule<Input, Columns extends RuleColumns> {
+// Reads is the list of the columns of a loaded row that read looks at.
+export abstract class Rule<
+  Input,
+  Columns extends RuleColumns,
+  Reads extends readonly string[],
+> {
   // The output's key column: the input's own key, such as a file's ref.
   abstract readonly key: {
     readonly name: string;
@@ -80,15 +89,15 @@ export abstract class Rule<Input, Columns extends RuleColumns> {
   abstract readonly concurrency: number;
   // The columns of a loaded row that read looks at, so a destination can
   // select only those (projection pushdown, as Spark's
-  // SupportsPushDownRequiredColumns.pruneColumns). read looks at no other
-  // column: over a row of these columns alone it gives what it gives over
-  // the whole row.
-  abstract readonly reads: readonly string[];
+  // SupportsPushDownRequiredColumns.pruneColumns). read is given a row of
+  // these columns alone, typed by this list itself, so a read that looks at
+  // a column the list does not name does not compile.
+  abstract readonly reads: Reads;
 
   // The key and input of one loaded row, or null when the row has none, such
   // as an attachment row with no stored file.
   abstract read(
-    row: LoadedRow,
+    row: LoadedRow<Reads[number]>,
   ): { readonly key: string; readonly input: Input } | null;
 
   // What would make the output of input. null means the rule does not handle
@@ -97,7 +106,7 @@ export abstract class Rule<Input, Columns extends RuleColumns> {
 
   // A value that changes whenever identity could change for some input, such
   // as after a new parser, model or prompt, made from what identity reads. A
-  // rule whose identity does not depend on its input gives that identity. It
+  // rule whose identity does not depend on its input is a UniformRule. It
   // only tells a refresh whether it may skip: each output is still made again
   // by the identity of its own input, so a new speech model remakes only the
   // audio files, and this is not the one identity of the whole rule that ADR
@@ -109,4 +118,26 @@ export abstract class Rule<Input, Columns extends RuleColumns> {
     inputs: readonly Input[],
     signal?: AbortSignal,
   ): Promise<readonly RuleResult<RuleValues<Columns>>[]>;
+}
+
+// A rule that makes the output of every input the same way, such as with one
+// embedding model or one prompt: one identity names every output, and it is
+// also the rule's fingerprint. A rule whose identity depends on its input,
+// such as DocumentText, whose parser picks a format by the file, is a Rule.
+export abstract class UniformRule<
+  Input,
+  Columns extends RuleColumns,
+  Reads extends readonly string[],
+> extends Rule<Input, Columns, Reads> {
+  // What makes the output of every input, such as the model and its
+  // settings.
+  abstract madeBy(): Promise<string>;
+
+  override identity(): Promise<string> {
+    return this.madeBy();
+  }
+
+  override fingerprint(): Promise<string> {
+    return this.madeBy();
+  }
 }

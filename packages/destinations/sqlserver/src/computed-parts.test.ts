@@ -14,6 +14,7 @@ import {
   type RuleValues,
   TableRule,
   type TableRuleResult,
+  UniformTableRule,
 } from '@eltjs/elt';
 import { SqlServerDatabase } from '@eltjs/sdk-microsoft-sql-server';
 
@@ -108,7 +109,12 @@ const offsets = {
 // The pieces of a note's text between bars, each with its length and its
 // offsets: a note with no text is empty, and one whose text starts with
 // "bad" fails.
-class Pieces extends TableRule<Note, RuleColumns, RuleColumns> {
+class Pieces extends UniformTableRule<
+  Note,
+  RuleColumns,
+  RuleColumns,
+  readonly ['id', 'text']
+> {
   readonly key = { name: 'id', description: 'Note id.' };
   readonly output: RuleColumns;
   readonly place: RuleColumns;
@@ -125,19 +131,15 @@ class Pieces extends TableRule<Note, RuleColumns, RuleColumns> {
     this.place = place;
   }
 
-  read(row: LoadedRow) {
+  read(row: LoadedRow<'id' | 'text'>) {
     return {
       key: String(row.id),
       input: { id: String(row.id), text: String(row.text) },
     };
   }
 
-  async identity() {
+  async madeBy() {
     return 'pieces-v1';
-  }
-
-  fingerprint() {
-    return this.identity();
   }
 
   async compute(
@@ -716,7 +718,7 @@ void test.each(
 class TextPieces extends Pieces {
   readonly calls: string[][] = [];
 
-  override read(row: LoadedRow) {
+  override read(row: LoadedRow<'id' | 'text'>) {
     return {
       key: String(row.id),
       input: { id: 'note', text: String(row.text) },
