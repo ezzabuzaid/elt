@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
 import { mkdir, open, readFile, symlink, writeFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
-import { basename, join } from 'node:path';
+import { basename, dirname, join } from 'node:path';
 import { type TestContext, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
@@ -345,4 +345,39 @@ test('discovery lists the whisper.cpp models Spotlight indexes outside the Huggi
   ).map(({ id }) => id);
 
   for (const id of indexed) assert.ok(listed.includes(id), id);
+});
+
+test('discovery lists the models an app keeps in its own models folder or in ~/Models, which Spotlight may not index', async () => {
+  await using directory = await new TemporaryFiles().directory(
+    'speech-models-',
+  );
+  const hub = join(directory.path, 'hub');
+  const home = join(directory.path, 'home');
+  await mkdir(hub);
+  const write = async (path: string, bytes: Buffer) => {
+    await mkdir(dirname(path), { recursive: true });
+    await writeFile(path, bytes);
+  };
+  const whisper = Buffer.from('lmgg\u0000\u0001');
+  const hex = join(
+    home,
+    'Library/Application Support/hex/models/ggml-large-v3-turbo.bin',
+  );
+  const handy = join(home, 'Models/handy/ggml-base.bin');
+  await write(hex, whisper);
+  await write(handy, whisper);
+  await write(
+    join(home, 'Library/Application Support/hex/models/weights/weight.bin'),
+    Buffer.from('not a model'),
+  );
+
+  const listed = await new SpeechModels({ hub, home }).list();
+
+  assert.deepEqual(
+    listed.map(({ id, configuration }) => ({ id, path: configuration.path })),
+    [
+      { id: 'ggml-base.bin', path: handy },
+      { id: 'ggml-large-v3-turbo.bin', path: hex },
+    ],
+  );
 });

@@ -19,7 +19,7 @@ const models = await new SpeechModels({
 You give the SDK two folders. It does not find them itself.
 
 - `hub`: the Hugging Face cache, usually `~/.cache/huggingface/hub`, where `hf`, Handy and other tools download.
-- `home`: the home folder. The SDK lists each `.gguf` or `.bin` file that Spotlight finds in it. Spotlight does not index `~/.cache`.
+- `home`: the home folder. The SDK lists each `.gguf` or `.bin` file in an app's `Library/Application Support/<app>/models` folder, such as Hex's, and in `~/Models`, without Spotlight. It also lists each such file that Spotlight finds anywhere else in the home folder. Spotlight does not index `~/.cache`, and a Mac can turn its indexing off (`mdutil -s /` says `Indexing disabled`).
 
 ## What counts as a speech model
 
