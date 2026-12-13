@@ -209,7 +209,7 @@ A run holds one connection to the database and takes no lock. Loads into one dat
 - As in the Postgres destination of Airbyte, no transaction stays open between commits. Thus the read of the source holds no locks on the targets and keeps nothing from vacuum, however many tables a run loads. See [ADR 0002](./docs/adr/0002-no-transaction-stays-open-between-commits.md).
 - The prepare of a stream only checks the stored table and makes its stage. Thus a run that fails before the first commit of a stream leaves nothing of that stream.
 - Each stream stages its operations in a `TEMP` table that only its session sees, and commits them at its own checkpoints. Each commit is one short transaction.
-- The load holds its connection as a reserved connection of postgres.js (`sql.reserve()`), from its start until it is disposed. postgres.js does not replace a reserved connection. Thus, when the session ends, for example because Postgres restarted, each statement after it fails with `57P01` or `CONNECTION_CLOSED`, which are `system`, and no statement runs on a new session without the stages. A watch then loads the failed streams again from their committed checkpoints. See [ADR 0016](./docs/adr/0016-a-pass-holds-one-reserved-connection-so-a-lost-session-fails-the-pass.md).
+- The load holds its connection as a reserved connection of postgres.js (`sql.reserve()`), from its start until it is disposed. postgres.js does not replace a reserved connection. Thus, when the session ends, for example because Postgres restarted, each statement after it fails with `57P01` or `CONNECTION_CLOSED`, which are `transient`, and no statement runs on a new session without the stages. `run()` and a watch then load the failed streams again from their committed checkpoints ([elt ADR 0043](../../elt/docs/adr/0043-a-transient-failure-is-retried-by-run-and-by-a-watch-and-a-system-failure-fails-at-once.md)). See [ADR 0016](./docs/adr/0016-a-pass-holds-one-reserved-connection-so-a-lost-session-fails-the-pass.md).
 
 Each commit:
 
@@ -370,7 +370,7 @@ const text = new ComputedDataset({
 
 A computed dataset keeps one output row for each key, in the table `_warehouse.raw_<name>`, beside its history. Readers query the view `marts.<name>`. A computed dataset that has the name of a reader view of a copy is refused before the pipeline reads. Its columns are the same as in [elt-sqlite](../sqlite/README.md#declare-a-computed-dataset): the key, `input_hash`, `rule`, `status` (`computed`, `empty` or `failed`), `error`, and the columns of the rule. A `text` column of a rule is `TEXT`, a `blob` column is `BYTEA`, and an `integer` column is `BIGINT`. A `vector` column is a `vector(n)` of [pgvector](https://github.com/pgvector/pgvector), with the dimensions of the column (see [Store vectors](#store-vectors)). The driver `postgres` gives a `BIGINT` as a string by default.
 
-At each refresh, the computed dataset compares the inputs with the output rows:
+At each refresh, the computed dataset compares the inputs with the output rows, except when the position that it keeps holds (see below):
 
 - It computes each key that is new, or whose input or rule identity changed. A key that is due takes the stored `computed` or `empty` output of another key with the same input hash and rule identity, and the rule runs once for the keys that share them (elt [ADR 0039](../../elt/docs/adr/0039-a-stored-output-answers-every-key-of-its-input-hash-and-rule-identity.md)). The refresh after the passes also computes each key whose status is `failed`, once for each pass.
 - It deletes each output row whose key no input has any more.
@@ -468,7 +468,7 @@ A package can declare its own kind of derived dataset for a Postgres database, f
 - A run declares each stream that a connection selected. A watch pass reads only the streams whose change signals changed, so an attempt vouches only for its own `extraction_coverage` rows.
 - A connection that is not valid or that stopped, a failed change signal and a failed upkeep each record a failed attempt with no outcomes.
 - Each attempt has a session of its own until its pass ends, and that session holds a lock on the attempt. A pass whose process stopped, for example a container restart, stays `running` until the next attempt of its connection begins. That attempt records it as `failed`, because no session holds its lock. The pipeline records a failed change signal while a pass of the same connection runs, and the running pass stays `running`. No host option is necessary, because Postgres knows which sessions are alive. See [ADR 0009](./docs/adr/0009-a-running-attempt-holds-a-lock-of-its-session.md).
-- That session is a reserved connection of postgres.js, which postgres.js does not replace. When the session ends while the pass runs, the record of the outcome fails with `57P01` or `CONNECTION_CLOSED`, which are `system`, and the next attempt of the connection records the pass as `failed`. See [ADR 0016](./docs/adr/0016-a-pass-holds-one-reserved-connection-so-a-lost-session-fails-the-pass.md).
+- That session is a reserved connection of postgres.js, which postgres.js does not replace. When the session ends while the pass runs, the record of the outcome fails with `57P01` or `CONNECTION_CLOSED`, which are `transient`, and the next attempt of the connection records the pass as `failed`. `run()` and a watch make that next attempt ([elt ADR 0043](../../elt/docs/adr/0043-a-transient-failure-is-retried-by-run-and-by-a-watch-and-a-system-failure-fails-at-once.md)). See [ADR 0016](./docs/adr/0016-a-pass-holds-one-reserved-connection-so-a-lost-session-fails-the-pass.md).
 - `readPassStatus(url)` gives the latest pass of the database and the latest outcome of each stream, as `readPassStatus(path)` of elt-sqlite gives them for a file. The latest passes of the connections show as one pass. It is `running` when one connection runs. Else it is `cancelled` when one pass stopped, `succeeded` when all passes succeeded, `failed` when all passes failed, and `partial` in all other cases. It starts with the first pass and completes with the last. Its error has the error of each pass that did not succeed, one on each line. Its failure type is `config` when one pass has a `config` failure. Its last success and its `current_as_of` are the earliest of the passes, or null when one pass has no value. Each stream has the error of its latest attempt when its copy failed or was partial in that attempt: the error of each failure, one on each line. Times are ISO text. A database with no sync history gives no pass and no streams. It reads `marts`, so a reader role that may read `marts` can call it with its own URL.
 
 The relations in `marts`:
@@ -608,7 +608,8 @@ class ComputedDataset<Input> {
     description: string;
     from: readonly (PostgresTable | View)[];
     compute:
-      Rule<Input, RuleColumns> | TableRule<Input, RuleColumns, RuleColumns>;
+      | Rule<Input, RuleColumns, readonly string[]>
+      | TableRule<Input, RuleColumns, RuleColumns, readonly string[]>;
     indexes?: readonly PostgresIndex[]; // of _warehouse.raw_<name>
   });
 }
@@ -683,8 +684,8 @@ function inWarehouse(name: string): string; // "_warehouse"."<name>"
 - [ADR 0005](./docs/adr/0005-the-history-install-publishes-the-catalog.md): the history install publishes the catalog (superseded by ADR 0014).
 - [ADR 0006](./docs/adr/0006-a-change-of-a-table-makes-the-views-over-it-again.md): a change of a table makes the views over it again.
 - [ADR 0007](./docs/adr/0007-readers-are-named-on-the-sync-history.md): readers are named on the sync history (superseded by ADR 0014).
-- [ADR 0008](./docs/adr/0008-derived-datasets-follow-elt-sqlite.md): derived datasets follow elt-sqlite.
-- [ADR 0009](./docs/adr/0009-a-running-attempt-holds-a-lock-of-its-session.md): a running attempt holds a lock of its session.
+- [ADR 0008](./docs/adr/0008-derived-datasets-follow-elt-sqlite.md): derived datasets follow elt-sqlite (superseded in part by elt ADR 0041).
+- [ADR 0009](./docs/adr/0009-a-running-attempt-holds-a-lock-of-its-session.md): a running attempt holds a lock of its session (superseded in part by ADR 0016).
 - [ADR 0010](./docs/adr/0010-readers-look-in-marts-and-elt-keeps-its-tables-in-warehouse.md): readers look in `marts`, and elt keeps its tables in `_warehouse`.
 - [ADR 0011](./docs/adr/0011-a-vector-column-is-a-pgvector-vector-with-declared-indexes.md): a vector column is a `vector(n)` of pgvector, with declared indexes (its amendment of 2026-11-25 superseded by the removal of `part_hash`, #6866).
 - [ADR 0012](./docs/adr/0012-elt-postgresql-drops-in-where-elt-sqlite-was.md): elt-postgresql drops in where elt-sqlite was.

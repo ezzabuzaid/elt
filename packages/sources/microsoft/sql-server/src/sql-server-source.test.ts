@@ -217,7 +217,8 @@ function watcher(t: TestContext, source: SqlServerSource, url: string) {
 }
 
 // The change signals of a source that failed, as the pipeline publishes
-// each: one for each stream whose signal starts to fail.
+// each: one for each stream whose signal starts to fail, and one more each
+// time its failure type changes while it fails.
 function signalFailures(source: SqlServerSource) {
   const failures: PassFailed[] = [];
   const failed = (message: unknown) => {
@@ -927,6 +928,91 @@ test('a login the server refuses after discovery fails the copy as config, for t
   );
   assert.deepEqual(failureTypes(error), ['config']);
 });
+
+test(
+  'a read whose session the server kills fails its attempt as transient, and the run tries the copy again and loads its rows',
+  { timeout: 120_000 },
+  async (t) => {
+    await using server = await sqlServer.database();
+    await using warehouse = await postgresServer.database();
+    await using clients = new AsyncDisposableStack();
+    const admin = clients.use(
+      new SqlServerDataSource({ connectionString: server.connectionString }),
+    );
+    const warehouseSql = clients.adopt(
+      postgres(warehouse.connectionString, { max: 1, onnotice: () => {} }),
+      (client) => client.end(),
+    );
+    await admin.query(
+      'CREATE TABLE dbo.items (id int PRIMARY KEY); INSERT dbo.items VALUES (1);',
+      {},
+    );
+    await using reader = await readOnlyLogin(server, admin, '');
+    const source = await SqlServerSource.discover(
+      new SqlServerDatabase(reader.connectionString),
+    );
+    const destination = new PostgresDestination({
+      url: warehouse.connectionString,
+    });
+    const pipeline = new Pipeline({
+      clock: globalThis,
+      history: new PostgresSyncHistory({ url: warehouse.connectionString }),
+      connections: [
+        new Connection({
+          name: 'sql-server',
+          source,
+          destination,
+          steps: sqlServerCopies(source, (stream) =>
+            destination.table(stream.replace('.', '_')),
+          ),
+        }),
+      ],
+      admission: new SemaphoreSlim(1),
+    });
+
+    // The TRUNCATE holds a schema lock on the table until its commit, which
+    // the read waits for under any isolation level; the INSERT puts the row
+    // back, so the commit leaves the table as it was.
+    const blocker = await holding(
+      admin,
+      'TRUNCATE TABLE dbo.items; INSERT dbo.items VALUES (1);',
+    );
+    const running = pipeline.run();
+    try {
+      const read = await waitFor(
+        async () => {
+          const [blocked] = await admin.query(
+            'SELECT session_id AS [spid] FROM sys.dm_exec_requests WHERE blocking_session_id <> 0 AND database_id = DB_ID()',
+            {},
+          );
+          assert.ok(blocked !== undefined);
+          return Number(blocked.spid);
+        },
+        { signal: t.signal },
+      );
+      await admin.query(`KILL ${read}`, {});
+    } finally {
+      await blocker[Symbol.asyncDispose]();
+    }
+    const results = await running;
+
+    assert.deepEqual(
+      results.map(({ count }) => count),
+      [1],
+    );
+    const [failed, succeeded, ...others] =
+      await warehouseSql`SELECT status, failure_type, error FROM marts.sync_attempts ORDER BY attempt_id`;
+    assert.deepEqual(others, []);
+    assert.deepEqual(
+      [failed?.status, failed?.failure_type, succeeded?.status],
+      ['failed', 'transient', 'succeeded'],
+    );
+    assert.match(
+      String(failed?.error),
+      /Cannot continue the execution because the session is in the kill state\./,
+    );
+  },
+);
 
 test('a tracked table the login cannot track falls back to its rowversion or to a snapshot, says which grant would help, and a read refused later fails only its own table and deletes none of its rows', async () => {
   await using server = await sqlServer.database();
@@ -2371,7 +2457,7 @@ const largeTableRows = 4000;
 const hourMs = 3_600_000;
 
 test(
-  'a read whose server stops sending fails as a system failure, and the next run loads every row',
+  'a read whose server stops sending fails as a transient failure, which the run tries again on its back-off, and the next run loads every row',
   { timeout: 120_000 },
   async (t) => {
     await using server = await sqlServer.database();
@@ -2429,7 +2515,7 @@ test(
       [
         [
           true,
-          'system',
+          'transient',
           'SqlServerConnectionClosedError: The server sent no row for over 3600000 ms',
         ],
       ],
@@ -2571,10 +2657,20 @@ test(
       await waitFor(() => assert.ok(signals.failures.length > 0), {
         signal: t.signal,
       });
-      const failures = signals.failures.map(({ error, failureType }) => [
-        error instanceof SqlServerAuthenticationFailedError,
-        failureType,
-      ]);
+      // The server can answer the KILL before the client reads the end of a
+      // killed session, so the first check can meet that session and fail
+      // transient; the next check logs in again and is refused (ADR 0043,
+      // amendment 2026-12-12). After a refused login the check reads nothing.
+      await watch.check();
+      await waitFor(
+        () =>
+          assert.ok(
+            signals.failures.some(
+              ({ failureType }) => failureType === 'config',
+            ),
+          ),
+        { signal: t.signal },
+      );
       const failedLogins = async () =>
         (
           await admin.query(
@@ -2586,8 +2682,16 @@ test(
       for (let check = 0; check < 3; check += 1) await watch.check();
       // A login that a check tried would be refused in milliseconds.
       await sleep(2000);
+      const failures = signals.failures.map(({ error, failureType }) => [
+        error instanceof SqlServerAuthenticationFailedError,
+        failureType,
+      ]);
 
-      assert.deepEqual(failures, [[true, 'config']]);
+      assert.deepEqual(failures.at(-1), [true, 'config']);
+      assert.deepEqual(
+        failures.filter(([, failureType]) => failureType !== 'transient'),
+        [[true, 'config']],
+      );
       assert.ok(refused > 0);
       assert.equal(await failedLogins(), refused);
     } finally {

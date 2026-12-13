@@ -1,5 +1,7 @@
 # The host limits discovery through its signal
 
+Superseded in part on 2026-12-11 (#7826) for the check of a connection before the pool lends it. `SqlServerDataSource` of `@zukhruf/sql` checks only the socket of a connection (`validateConnection: 'socket'`) and sets no limit on a wait for a connection, so the signal ends that wait ([ADR 0003 of the SDK](../../../../../sdks/microsoft/sql-server/docs/adr/0003-the-sdk-reads-through-sql-server-data-source-of-zukhruf-sql.md)).
+
 `SqlServerSource.discover` took no signal. A server that stopped sending during discovery held it for good: the driver's request timeout is 0, and it stops at the first data. An open `TRUNCATE` or `ALTER` of any table in another session also blocks the metadata queries of discovery until it commits. A probe on 2026-11-09 stopped forwarding bytes through a TCP proxy after the login, and the queries of discovery were still pending after 330 seconds (backlog #4206). A host discovers when it starts, so a host process that hangs in discovery never starts its watch.
 
 Thus `discover` takes `{ signal }`. When the signal aborts, each query of discovery sends SQL Server an attention, as a check of a watch does (`cancellable` of the SDK), the session closes, and `discover` fails with the reason of the signal. When the server sends nothing, the driver has 5 seconds to cancel a query, and then it closes the connection. The host sets the limit, for example `AbortSignal.any([stop, AbortSignal.timeout(ms)])`, and decides what to do next, such as try again after a back-off.

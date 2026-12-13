@@ -45,7 +45,7 @@ _Avoid_: Checksum, `CHECKSUM()` (a 32-bit hash of SQL Server), version
 _Avoid_: Surrogate key (the key hash is derived from the key, not made by the store), `HASHBYTES`
 
 **Stage**:
-The `#` table of the connection of a load, where one stream keeps its operations until its next commit, in the order of the source: each record, and each deletion of a key (`_elt_op`). Only that connection sees it.
+The table `_warehouse._elt_stage_<load>_<target hash>`, where one stream of a load keeps its operations until its next commit, in the order of the source: each record, and each deletion of a key (`_elt_op`). The rows of a commit that belong to the partitions that a reload reloads go to `_warehouse._elt_reload_stage_<load>_<target hash>`. The id of the load keeps the stages of two loads of one target apart, and each connection of the data source of the load sees them (ADR 0022).
 _Avoid_: Buffer, staging table, table variable
 
 **Reduced stage**:

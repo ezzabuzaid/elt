@@ -7,9 +7,10 @@ import { SpeechModel } from './speech-model.ts';
 
 const execute = promisify(execFile);
 
-// Hugging Face's cache holds what hf, Handy and other tools download.
-// Spotlight finds models anywhere else in the home folder, such as an app's
-// Application Support folder, but it does not index ~/.cache.
+// Hugging Face's cache holds what hf, Handy and other tools download. An
+// app such as Hex keeps its models in Application Support/<app>/models, and a
+// person in ~/Models. Spotlight finds models anywhere else in the home folder,
+// but it does not index ~/.cache, and a Mac can turn its indexing off.
 export interface SpeechModelFolders {
   readonly hub: string;
   readonly home: string;
@@ -26,7 +27,11 @@ export class SpeechModels {
 
   // One model per file name, the copy in Hugging Face's cache first.
   async list(): Promise<SpeechModel[]> {
-    const paths = [...(await this.#cached()), ...(await this.#indexed())];
+    const paths = [
+      ...(await this.#cached()),
+      ...(await this.#kept()),
+      ...(await this.#indexed()),
+    ];
     const models = new Map<string, SpeechModel>();
     for (const model of await Promise.all(paths.map(read)))
       if (model !== undefined && !models.has(model.id))
@@ -48,6 +53,21 @@ export class SpeechModels {
       }),
     );
     return paths.sort().map((path) => join(this.#folders.hub, path));
+  }
+
+  // The folders apps keep their models in, read without Spotlight. Sorted, so
+  // the same copy wins each time.
+  async #kept(): Promise<string[]> {
+    const paths = await Array.fromAsync(
+      glob(
+        [
+          'Library/Application Support/*/models/**/*.{gguf,bin}',
+          'Models/**/*.{gguf,bin}',
+        ],
+        { cwd: this.#folders.home },
+      ),
+    );
+    return paths.sort().map((path) => join(this.#folders.home, path));
   }
 
   async #indexed(): Promise<string[]> {
