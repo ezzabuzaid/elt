@@ -15,8 +15,10 @@ import { ContainerFormat } from './document-formats/container-format.ts';
 import type { DocumentFormat } from './document-formats/document-format.ts';
 import { FileHead } from './document-formats/file-head.ts';
 import { PdfFormat } from './document-formats/pdf-format.ts';
+import { PlainTextFormat } from './document-formats/plain-text-format.ts';
 import { TextFormat } from './document-formats/text-format.ts';
 import { VCardFormat } from './document-formats/vcard-format.ts';
+import { XmlFormat } from './document-formats/xml-format.ts';
 
 // Containers inside containers deeper than this fail the file, as Apache
 // Tika limits the depth of embedded documents.
@@ -31,13 +33,17 @@ export class MacOSDocumentParser extends DocumentParser {
 
   constructor(additionalFormats: readonly DocumentFormat[] = []) {
     // TextFormat comes before ArchiveFormat, so a Word document, a zip too,
-    // keeps textutil's reading.
+    // keeps textutil's reading. PlainTextFormat knows text by its content
+    // alone, so it comes last, after every format that a file's extension or
+    // magic number names.
     const formats = [
       new PdfFormat(),
       new TextFormat(),
       new VCardFormat(),
+      new XmlFormat(),
       new ArchiveFormat(),
       ...additionalFormats,
+      new PlainTextFormat(),
     ];
     super(
       JSON.stringify([

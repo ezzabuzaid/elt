@@ -58,10 +58,12 @@
     "@zukhruf/process": "^0.8.490",
     "ai": "^7.0.165",
     "file-type": "22.2.0",
+    "sax": "^1.6.1",
     "zod": "^4.3.6"
   },
   "devDependencies": {
     "@sinonjs/fake-timers": "15.4.0",
+    "@types/sax": "^1.2.7",
     "@zukhruf/parameterized-test": "^0.8.490",
     "@zukhruf/testing": "^0.8.490"
   }

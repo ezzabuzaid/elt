@@ -31,7 +31,7 @@ test('identityFor names the format of a stored file by the extension of its name
     pdf: await parser.identityFor(stored('GroupPhotoImage', '%PDF-1.7\n')),
     rtf: await parser.identityFor(stored('pluginPayload', '{\\rtf1 hello}')),
     text: await parser.identityFor(stored('note.TXT', 'plain words')),
-    unknown: await parser.identityFor(stored('payload', 'plain words')),
+    unknown: await parser.identityFor(stored('payload', 'bytes\u0000\u0001')),
   };
 
   assert.deepEqual(identities, {
