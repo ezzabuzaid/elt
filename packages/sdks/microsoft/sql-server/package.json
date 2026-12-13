@@ -35,10 +35,10 @@
     "access": "public"
   },
   "dependencies": {
-    "@zukhruf/sql": "^0.8.490"
+    "@zukhruf/sql": "^0.8.494"
   },
   "devDependencies": {
-    "@zukhruf/parameterized-test": "^0.8.490",
-    "@zukhruf/testing": "^0.8.490"
+    "@zukhruf/parameterized-test": "^0.8.494",
+    "@zukhruf/testing": "^0.8.494"
   }
 }
