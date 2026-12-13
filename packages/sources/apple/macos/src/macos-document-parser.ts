@@ -30,12 +30,11 @@ type Part = { readonly path: string; readonly text: string };
 
 export class MacOSDocumentParser extends DocumentParser {
   readonly #formats: readonly (DocumentFormat | ContainerFormat)[];
+  // Text known by its content alone, as libmagic and Apache Tika fall back to
+  // text/plain: asked only when no format claims a file.
+  readonly #fallback = new PlainTextFormat();
 
   constructor(additionalFormats: readonly DocumentFormat[] = []) {
-    // TextFormat comes before ArchiveFormat, so a Word document, a zip too,
-    // keeps textutil's reading. PlainTextFormat knows text by its content
-    // alone, so it comes last, after every format that a file's extension or
-    // magic number names.
     const formats = [
       new PdfFormat(),
       new TextFormat(),
@@ -43,12 +42,12 @@ export class MacOSDocumentParser extends DocumentParser {
       new XmlFormat(),
       new ArchiveFormat(),
       ...additionalFormats,
-      new PlainTextFormat(),
     ];
     super(
       JSON.stringify([
         'macos-document',
         ...formats.map(({ identity }) => identity),
+        new PlainTextFormat().identity,
       ]),
     );
     this.#formats = formats;
@@ -136,9 +135,13 @@ export class MacOSDocumentParser extends DocumentParser {
     name: string,
     head: FileHead,
   ): Promise<DocumentFormat | ContainerFormat | undefined> {
+    // The name first, then the content, so no order of the formats decides:
+    // a Word document is a zip, but its extension names TextFormat.
     const extension = extname(name).slice(1).toLowerCase();
+    const named = this.#formats.find((format) => format.names(extension));
+    if (named !== undefined) return named;
     for (const format of this.#formats)
-      if (await format.supports(extension, head)) return format;
-    return undefined;
+      if (await format.recognizes(head)) return format;
+    return (await this.#fallback.recognizes(head)) ? this.#fallback : undefined;
   }
 }
