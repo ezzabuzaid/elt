@@ -1,5 +1,7 @@
-import { extname } from 'node:path';
+import { readdir } from 'node:fs/promises';
+import { basename, extname, join, relative } from 'node:path';
 
+import { TemporaryFiles } from '@zukhruf/fs';
 import { DeprecatedRevisionError } from '@zukhruf/pool';
 
 import {
@@ -8,20 +10,33 @@ import {
   EscalatedFailure,
 } from '@eltjs/elt';
 
+import { ArchiveFormat } from './document-formats/archive-format.ts';
+import { ContainerFormat } from './document-formats/container-format.ts';
 import type { DocumentFormat } from './document-formats/document-format.ts';
 import { FileHead } from './document-formats/file-head.ts';
 import { PdfFormat } from './document-formats/pdf-format.ts';
 import { TextFormat } from './document-formats/text-format.ts';
 import { VCardFormat } from './document-formats/vcard-format.ts';
 
+// Containers inside containers deeper than this fail the file, as Apache
+// Tika limits the depth of embedded documents.
+const deepest = 8;
+
+// The text of one file in a parsed file: path is where it sits inside the
+// parsed file, empty for the parsed file itself.
+type Part = { readonly path: string; readonly text: string };
+
 export class MacOSDocumentParser extends DocumentParser {
-  readonly #formats: readonly DocumentFormat[];
+  readonly #formats: readonly (DocumentFormat | ContainerFormat)[];
 
   constructor(additionalFormats: readonly DocumentFormat[] = []) {
+    // TextFormat comes before ArchiveFormat, so a Word document, a zip too,
+    // keeps textutil's reading.
     const formats = [
       new PdfFormat(),
       new TextFormat(),
       new VCardFormat(),
+      new ArchiveFormat(),
       ...additionalFormats,
     ];
     super(
@@ -35,20 +50,22 @@ export class MacOSDocumentParser extends DocumentParser {
   }
 
   // Hosts supply ImageFormat with their OCR pool and AudioFormat with their
-  // speech model. Unrecognized files, locked PDFs and files without
-  // recognizable text return null. Unreadable files throw. A pool whose store
-  // holds a newer revision of its kind is deprecated, and the host must start
-  // again on the newer code (pool ADR 0022), so its error escalates: no row
-  // of the file fails (elt ADR 0037).
+  // speech model. A container's text is the text of each file it holds, under
+  // its path in the container. Unrecognized files, locked PDFs and files
+  // without recognizable text return null. Unreadable files throw. A pool
+  // whose store holds a newer revision of its kind is deprecated, and the
+  // host must start again on the newer code (pool ADR 0022), so its error
+  // escalates: no row of the file fails (elt ADR 0037).
   override async parse(
     path: string,
     signal?: AbortSignal,
   ): Promise<string | null> {
-    signal?.throwIfAborted();
-    const format = await this.#format(path, await FileHead.read(path));
-    signal?.throwIfAborted();
     try {
-      return format === undefined ? null : await format.text(path, signal);
+      const parts = await this.#parts(path, basename(path), 0, signal);
+      if (parts.length === 0) return null;
+      const [only] = parts;
+      if (parts.length === 1 && only?.path === '') return only.text;
+      return parts.map(({ path, text }) => `${path}\n${text}`).join('\n\n');
     } catch (error) {
       if (error instanceof DeprecatedRevisionError)
         throw new EscalatedFailure(error);
@@ -56,15 +73,63 @@ export class MacOSDocumentParser extends DocumentParser {
     }
   }
 
+  // A container's text depends on every format that reads the files it
+  // holds, so it is named by the whole parser.
   override async identityFor(file: DocumentFile): Promise<string | null> {
     const head = new FileHead(await file.head(FileHead.length));
-    return (await this.#format(file.name, head))?.identity ?? null;
+    const format = await this.#format(file.name, head);
+    if (format === undefined) return null;
+    return format instanceof ContainerFormat ? this.identity : format.identity;
+  }
+
+  // name: the file the caller asked for, which a failure names.
+  async #parts(
+    path: string,
+    name: string,
+    depth: number,
+    signal?: AbortSignal,
+  ): Promise<Part[]> {
+    signal?.throwIfAborted();
+    const format = await this.#format(path, await FileHead.read(path));
+    signal?.throwIfAborted();
+    if (format === undefined) return [];
+    if (!(format instanceof ContainerFormat)) {
+      const text = await format.text(path, signal);
+      return text === null ? [] : [{ path: '', text }];
+    }
+    if (depth === deepest)
+      throw new Error(
+        `${name} holds archives nested more than ${deepest} deep.`,
+      );
+    await using folder = await new TemporaryFiles().directory('macos-parts-');
+    await format.unpack(path, folder.path, signal);
+    // Only regular files: a symbolic link in the container could name a file
+    // outside it.
+    const held = (
+      await readdir(folder.path, {
+        recursive: true,
+        withFileTypes: true,
+      })
+    )
+      .filter((entry) => entry.isFile())
+      .map((entry) => join(entry.parentPath, entry.name))
+      .sort();
+    const parts: Part[] = [];
+    for (const file of held) {
+      const inside = relative(folder.path, file);
+      for (const part of await this.#parts(file, name, depth + 1, signal))
+        parts.push({
+          path: part.path === '' ? inside : join(inside, part.path),
+          text: part.text,
+        });
+    }
+    return parts;
   }
 
   async #format(
     name: string,
     head: FileHead,
-  ): Promise<DocumentFormat | undefined> {
+  ): Promise<DocumentFormat | ContainerFormat | undefined> {
     const extension = extname(name).slice(1).toLowerCase();
     for (const format of this.#formats)
       if (await format.supports(extension, head)) return format;

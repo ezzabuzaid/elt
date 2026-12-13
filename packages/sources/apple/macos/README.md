@@ -52,20 +52,20 @@ Give the parser to a `DocumentText` rule to read the text of the files that a pi
 
 ## Exports
 
-| Subpath                        | Export                                   | Use                                                                                                                                          |
-| ------------------------------ | ---------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------- |
-| `./macos-document-parser`      | `MacOSDocumentParser`                    | A `DocumentParser`. It reads PDFs with PDFKit, text documents with `textutil` (TXT, Markdown, RTF, HTML, DOC, DOCX, ODT, WordML) and vCards. |
-| `./image-format`               | `ImageFormat`                            | A format that reads text in images through a `Pool` of `visionKind`.                                                                         |
-| `./vision-kind`                | `visionKind`, `VisionRead`, `VisionText` | The kind of a Vision read for `@zukhruf/pool`: an absolute path goes in, and its text comes out.                                             |
-| `./audio-format`               | `AudioFormat`                            | A format that transcribes audio with an AI SDK transcription model that the caller gives.                                                    |
-| `./document-format`            | `DocumentFormat`                         | The base class of a format. Extend it to add a format to `MacOSDocumentParser`.                                                              |
-| `./file-head`                  | `FileHead`                               | The first `FileHead.length` bytes of a file, which a format uses to identify the file: `FileHead.read(path)`, or `new FileHead(bytes)`.      |
-| `./vision`                     | `VisionWorker`                           | One native Vision process. `VisionWorker.memory` is the memory to size a pool by.                                                            |
-| `./vision-worker`              | the compiled helper                      | The native Vision binary. The `helper` target builds it from `src/helper/main.swift`.                                                        |
-| `./import-scope`               | `ImportScope`, `selected`, `withinDates` | The scope of an import: `accountIds`, `collectionIds`, `startAt` (inclusive) and `endAt` (exclusive). An absent key means all.               |
-| `./local-apple-store-coverage` | `localAppleStoreCoverage`                | The extraction coverage of a source that reads its full local store.                                                                         |
-| `./eventkit-fields`            | `eventKitFields`                         | JSON Schema primitives that several Apple sources share.                                                                                     |
-| `./osa`                        | `OSA`, and a default instance            | Runs a JavaScript for Automation script through `/usr/bin/osascript`.                                                                        |
+| Subpath                        | Export                                   | Use                                                                                                                                                                    |
+| ------------------------------ | ---------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `./macos-document-parser`      | `MacOSDocumentParser`                    | A `DocumentParser`. It reads PDFs with PDFKit, text documents with `textutil` (TXT, Markdown, RTF, HTML, DOC, DOCX, ODT, WordML), vCards, and each file in an archive. |
+| `./image-format`               | `ImageFormat`                            | A format that reads text in images through a `Pool` of `visionKind`.                                                                                                   |
+| `./vision-kind`                | `visionKind`, `VisionRead`, `VisionText` | The kind of a Vision read for `@zukhruf/pool`: an absolute path goes in, and its text comes out.                                                                       |
+| `./audio-format`               | `AudioFormat`                            | A format that transcribes audio with an AI SDK transcription model that the caller gives.                                                                              |
+| `./document-format`            | `DocumentFormat`                         | The base class of a format. Extend it to add a format to `MacOSDocumentParser`.                                                                                        |
+| `./file-head`                  | `FileHead`                               | The first `FileHead.length` bytes of a file, which a format uses to identify the file: `FileHead.read(path)`, or `new FileHead(bytes)`.                                |
+| `./vision`                     | `VisionWorker`                           | One native Vision process. `VisionWorker.memory` is the memory to size a pool by.                                                                                      |
+| `./vision-worker`              | the compiled helper                      | The native Vision binary. The `helper` target builds it from `src/helper/main.swift`.                                                                                  |
+| `./import-scope`               | `ImportScope`, `selected`, `withinDates` | The scope of an import: `accountIds`, `collectionIds`, `startAt` (inclusive) and `endAt` (exclusive). An absent key means all.                                         |
+| `./local-apple-store-coverage` | `localAppleStoreCoverage`                | The extraction coverage of a source that reads its full local store.                                                                                                   |
+| `./eventkit-fields`            | `eventKitFields`                         | JSON Schema primitives that several Apple sources share.                                                                                                               |
+| `./osa`                        | `OSA`, and a default instance            | Runs a JavaScript for Automation script through `/usr/bin/osascript`.                                                                                                  |
 
 ## Parsing
 
@@ -74,6 +74,7 @@ Give the parser to a `DocumentText` rule to read the text of the files that a pi
 - PDFs with a text layer, through native PDFKit.
 - TXT, Markdown, RTF, HTML, DOC, DOCX, ODT and WordML, through native `textutil`. Text and Markdown keep their content. The other formats lose their rich formats when they become plain text. An HTML conversion does not load external resources.
 - vCards, also the `.loc.vcf` locations of Messages, which load as their text.
+- Archives that macOS's `/usr/bin/tar` (libarchive) unpacks: zip and the formats built on it (a Wallet `.pkpass`, `.xlsx`, `.pptx`, `.epub`), tar and 7z. The parser reads each regular file in the archive as it reads any file, an archive in it too, as Apache Tika hands embedded documents back to its parser. The text is each file's text under its path in the archive, `path\ntext`, with an empty line between files; a file with no text is left out, and an archive with none parses to null. A symbolic link in an archive is not read. Archives nested more than 8 deep, or an archive that declares more than 2 GiB unpacked, fail the file with an error that names the limit. A DOCX stays with `textutil`. An archive's identity is the whole parser's, so a change of any format reads archives again.
 
 `new MacOSDocumentParser([...formats])` adds `DocumentFormat` instances, and keeps the built-in formats:
 
