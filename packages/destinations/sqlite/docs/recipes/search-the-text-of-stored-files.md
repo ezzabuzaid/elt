@@ -2,7 +2,7 @@
 
 **Use case.** A user keeps documents in a folder: invoices, a lease, scans. The user wants to find a document by its words, with SQL, for example each document that says "invoice". The copy must store each file, and it must not wait while each file is parsed. A file that the parser cannot read must not fail the run.
 
-**What you need.** A source whose stream gives files, a `LocalFiles` that keeps the stored files, and a `DocumentParser`. On a Mac, `MacOSDocumentParser` of `@eltjs/source-apple-macos` reads text, HTML, Word, PDF and vCard files.
+**What you need.** A source whose stream gives files, a `LocalFiles` that keeps the stored files, and a `DocumentParser`. On a Mac, `MacOSDocumentParser` of `@eltjs/source-apple-macos` reads text, HTML, Word, PDF, vCard and XML files, any other UTF-8 text, and the files inside an archive.
 
 ## The steps
 
