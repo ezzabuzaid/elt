@@ -141,3 +141,157 @@ test('audio macOS cannot decode or that holds no speech never reaches the model,
   assert.equal(await parser.parse(amr), 'hello');
   assert.equal(calls, 2);
 });
+
+// An ISO base media box: its size, its type and its content.
+const box = (type: string, ...content: Buffer[]): Buffer => {
+  const body = Buffer.concat(content);
+  const head = Buffer.alloc(8);
+  head.writeUInt32BE(8 + body.length);
+  head.write(type, 4, 'latin1');
+  return Buffer.concat([head, body]);
+};
+// A full box: a box whose content starts with a version and flags.
+const fullBox = (type: string, ...content: Buffer[]): Buffer =>
+  box(type, Buffer.alloc(4), ...content);
+const word = (value: number): Buffer => {
+  const bytes = Buffer.alloc(4);
+  bytes.writeUInt32BE(value);
+  return bytes;
+};
+const unity = Buffer.concat(
+  [0x10000, 0, 0, 0, 0x10000, 0, 0, 0, 0x40000000].map(word),
+);
+
+// A movie with one video track and no audio track, as WhatsApp sends a GIF.
+// macOS ships no tool that writes a video track, and a recorded clip would
+// hold personal media, so the test writes the boxes of ISO/IEC 14496-12: one
+// Photo-JPEG track without samples, which AVFoundation reads.
+const silentMovie = (brand: string): Buffer =>
+  Buffer.concat([
+    box('ftyp', Buffer.from(brand), word(0), Buffer.from(brand)),
+    box(
+      'moov',
+      fullBox(
+        'mvhd',
+        Buffer.alloc(8),
+        word(600),
+        word(0),
+        word(0x10000),
+        Buffer.from([1, 0]),
+        Buffer.alloc(10),
+        unity,
+        Buffer.alloc(24),
+        word(2),
+      ),
+      box(
+        'trak',
+        fullBox(
+          'tkhd',
+          Buffer.alloc(8),
+          word(1),
+          Buffer.alloc(4),
+          word(0),
+          Buffer.alloc(16),
+          unity,
+          word(16 << 16),
+          word(16 << 16),
+        ),
+        box(
+          'mdia',
+          fullBox(
+            'mdhd',
+            Buffer.alloc(8),
+            word(600),
+            word(0),
+            Buffer.from([0x55, 0xc4, 0, 0]),
+          ),
+          fullBox(
+            'hdlr',
+            Buffer.alloc(4),
+            Buffer.from('vide'),
+            Buffer.alloc(13),
+          ),
+          box(
+            'minf',
+            fullBox('vmhd', Buffer.alloc(8)),
+            box('dinf', fullBox('dref', word(1), box('url ', word(1)))),
+            box(
+              'stbl',
+              fullBox(
+                'stsd',
+                word(1),
+                box(
+                  'jpeg',
+                  Buffer.from([0, 0, 0, 0, 0, 0, 0, 1]),
+                  Buffer.alloc(16),
+                  Buffer.from([0, 16, 0, 16]),
+                  word(0x480000),
+                  word(0x480000),
+                  word(0),
+                  Buffer.from([0, 1]),
+                  Buffer.alloc(32),
+                  Buffer.from([0, 24, 0xff, 0xff]),
+                ),
+              ),
+              fullBox('stts', word(0)),
+              fullBox('stsc', word(0)),
+              fullBox('stsz', word(0), word(0)),
+              fullBox('stco', word(0)),
+            ),
+          ),
+        ),
+      ),
+    ),
+  ]);
+
+test('a movie with an audio track is transcribed, a movie with none is null without the model, and a movie AVFoundation cannot load fails', async () => {
+  await using directory = await new TemporaryFiles().directory('audio-format-');
+  const spoken = join(directory.path, 'spoken.aiff');
+  const video = join(directory.path, 'clip.mp4');
+  const gif = join(directory.path, 'GIF.mp4');
+  const movie = join(directory.path, 'Movie');
+  const clip = join(directory.path, 'clip.m4v');
+  const broken = join(directory.path, 'broken.mov');
+  await promisify(execFile)('say', ['-o', spoken, 'hello']);
+  await promisify(execFile)('afconvert', [
+    ...['-f', 'mp4f', '-d', 'aac'],
+    ...[spoken, video],
+  ]);
+  await writeFile(gif, silentMovie('isom'));
+  await writeFile(movie, silentMovie('qt  '));
+  await writeFile(clip, silentMovie('M4V '));
+  await writeFile(
+    broken,
+    Buffer.concat([
+      box('ftyp', Buffer.from('qt  '), word(0), Buffer.from('qt  ')),
+      Buffer.from('garbage'),
+    ]),
+  );
+  const transcribed: Buffer[] = [];
+  const model = new MockTranscriptionModelV4({
+    doGenerate: async (options) => {
+      transcribed.push(Buffer.from(options.audio));
+      return {
+        text: 'hello',
+        segments: [],
+        language: undefined,
+        durationInSeconds: undefined,
+        warnings: [],
+        response: { timestamp: new Date(), modelId: 'test' },
+      };
+    },
+  });
+  const parser = new MacOSDocumentParser([new AudioFormat(model)]);
+
+  assert.equal(await parser.parse(video), 'hello');
+  assert.deepEqual(transcribed, [await readFile(video)]);
+  assert.equal(await parser.parse(gif), null);
+  assert.equal(await parser.parse(movie), null);
+  assert.equal(await parser.parse(clip), null);
+  await assert.rejects(parser.parse(broken), /avmediainfo/);
+  assert.equal(transcribed.length, 1);
+  assert.equal(
+    await parser.identityFor(stored(movie)),
+    new AudioFormat(model).identity,
+  );
+});
