@@ -189,6 +189,6 @@ The host offers the native workers through `@zukhruf/pool`. For each kind of wor
 
 ## Limitations
 
-- The parser runs only on macOS. It uses PDFKit, `textutil`, `osascript` and Vision.
+- The parser runs only on macOS. It uses PDFKit, `textutil`, `osascript`, Vision and `/usr/bin/tar`.
 - Images narrower or shorter than three pixels parse to null.
 - A Vision read stops after 120 seconds. PDF text goes through `osascript`, with a 64 MiB output limit and a 120-second timeout. Text conversion has the default `execFile` output limit of 1 MiB and no timeout.
