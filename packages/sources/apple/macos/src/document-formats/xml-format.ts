@@ -29,7 +29,7 @@ export class XmlFormat extends DocumentFormat {
 // The encoding as XML 1.0 Appendix F detects it: a UTF-16 byte order mark,
 // else the encoding that the XML declaration names, else UTF-8. Bytes that
 // are not valid in that encoding fail the file.
-function decode(bytes: Uint8Array): string {
+export function decode(bytes: Uint8Array): string {
   if (bytes[0] === 0xff && bytes[1] === 0xfe)
     return new TextDecoder('utf-16le', { fatal: true }).decode(bytes);
   if (bytes[0] === 0xfe && bytes[1] === 0xff)

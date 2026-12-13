@@ -1,7 +1,7 @@
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 
-import { ContainerFormat } from './container-format.ts';
+import { ContainerFormat, type PartReader } from './container-format.ts';
 import type { FileHead } from './file-head.ts';
 
 const execute = promisify(execFile);
@@ -11,21 +11,12 @@ const execute = promisify(execFile);
 const largest = 2 * 1024 ** 3;
 
 // The archives that libarchive, macOS's /usr/bin/tar, unpacks: zip and the
-// formats built on it, such as a Wallet pass, an Office file or an EPUB
-// book, tar, and 7z. bsdtar refuses an entry with an absolute path or `..`, so
-// nothing lands outside the folder.
+// formats built on it, such as an EPUB book, tar, and 7z. Every regular file
+// in one is content. A zip whose format names its content parts, such as an
+// Office file or a Wallet pass, is a PackageFormat.
 export class ArchiveFormat extends ContainerFormat {
   readonly identity = 'archive-v1';
-  protected override readonly extensions = [
-    'zip',
-    'pkpass',
-    'xlsx',
-    'pptx',
-    'epub',
-    'tar',
-    'tgz',
-    '7z',
-  ];
+  protected override readonly extensions = ['zip', 'epub', 'tar', 'tgz', '7z'];
 
   protected override hasSignature(head: FileHead): boolean {
     return (
@@ -35,18 +26,32 @@ export class ArchiveFormat extends ContainerFormat {
     );
   }
 
-  override async unpack(
+  override unpack(
     path: string,
     folder: string,
     signal?: AbortSignal,
   ): Promise<void> {
-    const size = await unpackedSize(path, signal);
-    if (size > largest)
-      throw new Error(
-        `The archive unpacks to ${size} bytes, more than the ${largest} it may.`,
-      );
-    await execute('/usr/bin/tar', ['-x', '-f', path, '-C', folder], { signal });
+    return unpackArchive(path, folder, signal);
   }
+
+  override reader(): PartReader {
+    return 'found';
+  }
+}
+
+// Writes the files of the archive at path into folder. bsdtar refuses an
+// entry with an absolute path or `..`, so nothing lands outside the folder.
+export async function unpackArchive(
+  path: string,
+  folder: string,
+  signal?: AbortSignal,
+): Promise<void> {
+  const size = await unpackedSize(path, signal);
+  if (size > largest)
+    throw new Error(
+      `The archive unpacks to ${size} bytes, more than the ${largest} it may.`,
+    );
+  await execute('/usr/bin/tar', ['-x', '-f', path, '-C', folder], { signal });
 }
 
 // The size of the entries, as the archive declares them: the fifth column of

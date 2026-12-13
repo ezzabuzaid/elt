@@ -37,7 +37,7 @@ test('an archive is read as the text of each file in it, an archive in it too, e
   await writeFile(join(outer, 'blob.bin'), new Uint8Array([0, 1, 2, 3]));
   await execute('/bin/cp', [join(scratch.path, 'inner.zip'), outer]);
   await archive(
-    join(scratch.path, 'pass.pkpass'),
+    join(scratch.path, 'outer.zip'),
     outer,
     'docs',
     'blob.bin',
@@ -45,7 +45,7 @@ test('an archive is read as the text of each file in it, an archive in it too, e
   );
 
   const text = await new MacOSDocumentParser().parse(
-    join(scratch.path, 'pass.pkpass'),
+    join(scratch.path, 'outer.zip'),
   );
 
   assert.equal(
