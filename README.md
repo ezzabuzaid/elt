@@ -524,11 +524,11 @@ Each package owns its docs: a README, a glossary in `CONTEXT.md`, its decisions 
 
 ## Release
 
-Releases need no command. The packages that Nx tags `npm:public`, because their package.json is not private, are released together, as their conventional commits on `main` ask: a `feat`, `fix`, `perf` or `refactor` bumps the patch version while the major version is 0, a breaking change bumps the minor version, and `build`, `chore`, `docs`, `test` and `ci` release nothing.
+Releases need no command. The packages that Nx tags `npm:public`, because their package.json is not private, are released together, as their conventional commits on `main` ask: a `feat`, `fix`, `perf` or `refactor` bumps the patch version while the major version is 0, and `build`, `chore`, `docs`, `test` and `ci` release nothing. The commit-msg hook refuses a breaking change (`!` or a `BREAKING CHANGE:` footer), because each push releases and a breaking change would publish a new minor version (zukhruf's `@zukhruf/nx` ADR 0033).
 
 Each push to `main` starts `.github/workflows/release.yml`, which does not wait for CI: CI runs beside it and only reports, as in zukhruf. zukhruf's `nx-release-version` action versions the packages in the checkout of the runner only, with no commit, no tag and no push; zukhruf's `release-tag` action makes the tag `release/<version>` on the pushed commit through the GitHub API; and zukhruf's `nx-release-publish` action publishes to npm and publishes once more the packages that a failed publish (a Rekor 409) left behind. Nothing reaches npm without its tag, a version already on npm is skipped, and `main` gets no release commit: the versions in its `package.json` files stay at 0.12.0, the last release that committed them.
 
-Below 1.0, Nx moves each bump down one step: a `feat` releases a patch, and a breaking change (`!` or a `BREAKING CHANGE:` footer) releases a minor. A `^0.x.y` range takes every patch, so mark a change to a public signature as breaking. Nx gives a commit to the projects whose files it changes, so an empty commit releases nothing. To release a version that the commits do not ask for, run `npx nx release version <version>` with the exact version: it commits, tags and pushes, and the workflow publishes.
+Below 1.0, Nx moves each bump down one step, so a `feat` releases a patch. Nx gives a commit to the projects whose files it changes, so an empty commit releases nothing. The release policy is `@zukhruf/nx/release.json`, which `nx.json` extends; its `version.git` is off, so `npx nx release version` writes versions into the checkout only and the release workflow alone tags and publishes.
 
 To see what the next release would be:
 
