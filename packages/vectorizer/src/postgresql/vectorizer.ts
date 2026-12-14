@@ -41,10 +41,11 @@ type Origin =
   | { readonly from: View };
 
 // The relations of the contract, in the option shapes of the Postgres store,
-// retriever and keyword index of @zukhruf/retrieval: PostgresPassageStore({
-// session, schema, passages }), PgvectorEmbeddingRetriever({ store, vectors,
-// model }) and PostgresKeywordIndex({ store, ...index }), which the matching
-// of PgvectorKeywordRetriever is bound to.
+// passage vectors and keyword index of @zukhruf/retrieval:
+// PostgresPassageStore({ queryable, schema, passages }),
+// PostgresPassageVectors({ store, table: vectors }), which the search of
+// PgvectorEmbeddingRetriever reads, and PostgresKeywordIndex({ store,
+// ...index }), which the matching of PgvectorKeywordRetriever is bound to.
 export type PostgresContract = {
   readonly schema: string;
   readonly passages: string;

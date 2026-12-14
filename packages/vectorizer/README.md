@@ -33,8 +33,10 @@ import {
   AndMatch,
   SqliteBM25Retriever,
   SqliteEmbeddingRetriever,
+  SqliteExactSearch,
   SqliteKeywordIndex,
   SqlitePassageStore,
+  SqlitePassageVectors,
 } from '@zukhruf/retrieval/sqlite';
 import { open } from '@zukhruf/sqlite-open';
 import { install } from '@zukhruf/vectors/sqlite';
@@ -172,9 +174,10 @@ const store = new SqlitePassageStore({
   metadata: (columns) => columns,
 });
 const meaning = new SqliteEmbeddingRetriever({
-  store,
-  vectors: vectorizer.contract.vectors,
   model,
+  search: new SqliteExactSearch(
+    new SqlitePassageVectors({ store, table: vectorizer.contract.vectors }),
+  ),
 });
 const words = new SqliteBM25Retriever({
   matching: new AndMatch(
@@ -207,7 +210,7 @@ fix-git:2 software-engineering 0.0159
 "Deploy two git branches\nSet up a git server where a push to main or dev deploys that branch to its own web folder."
 {
   state: 'current',
-  as_of: '2026-12-02T14:11:56.633Z',
+  as_of: '2026-12-14T10:32:46.322Z',
   pending_sources: 0,
   pending_vectors: 0,
   failed_sources: 0,
