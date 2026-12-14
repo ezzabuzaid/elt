@@ -46,6 +46,7 @@ import {
 import { inMarts, inWarehouse, marts, warehouse } from './postgres-schemas.ts';
 import { PostgresSetupError } from './postgres-setup-error.ts';
 import type { PostgresTable } from './postgres-table.ts';
+import { storedText } from './postgres-text.ts';
 import { View, made } from './view.ts';
 
 // A table of the dataset as its declaration makes it, with its history and
@@ -487,7 +488,7 @@ export class ComputedDataset<Input> extends DerivedDataset<PostgresTable> {
           output.inputHash,
           output.rule,
           output.status,
-          output.error,
+          output.error === null ? null : storedText(output.error),
           ...Object.keys(this.#ruleColumns).map((column) =>
             ruleValue('values' in output ? output.values[column] : undefined),
           ),

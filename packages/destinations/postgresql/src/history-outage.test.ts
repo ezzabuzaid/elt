@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { test } from 'node:test';
 
 import { SemaphoreSlim } from '@zukhruf/async';
-import { type Link, Proxy, Timeout, type Toxic } from '@zukhruf/chaos';
+import { Proxy, Timeout, type Toxic, type ToxicStub } from '@zukhruf/chaos';
 import { Server, TcpEndpoint } from '@zukhruf/net';
 import { Postgres } from '@zukhruf/testing/postgres';
 import postgres from 'postgres';
@@ -103,7 +103,10 @@ class Dark implements Toxic {
     this.#gaveUp = gaveUp;
   }
 
-  async pipe(chunks: AsyncIterable<Buffer>, { signal }: Link): Promise<void> {
+  async pipe(
+    chunks: AsyncIterable<Buffer>,
+    { signal }: ToxicStub,
+  ): Promise<void> {
     try {
       await Array.fromAsync(chunks);
     } finally {

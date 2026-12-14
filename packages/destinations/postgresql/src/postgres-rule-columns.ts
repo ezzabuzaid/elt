@@ -3,6 +3,8 @@ import { fromSql, toSql } from 'pgvector';
 
 import type { RuleColumn, RuleColumns, RuleValues } from '@eltjs/elt';
 
+import { storedText } from './postgres-text.ts';
+
 // The Postgres type of a rule column: a vector is the vector type of
 // pgvector, with the dimensions of its column.
 export function ruleColumnType(column: RuleColumn): string {
@@ -27,6 +29,7 @@ export function ruleValue(
 ): string | number | Buffer | null {
   if (value instanceof Vector) return toSql(Array.from(value.values));
   if (value instanceof Uint8Array) return Buffer.from(value);
+  if (typeof value === 'string') return storedText(value);
   return value ?? null;
 }
 
