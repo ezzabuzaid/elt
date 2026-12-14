@@ -17,7 +17,6 @@ import {
   Fixed,
   LeaderFirst,
   NoEviction,
-  Parallel,
   Pool,
   PoolWorkers,
 } from '@zukhruf/pool';
