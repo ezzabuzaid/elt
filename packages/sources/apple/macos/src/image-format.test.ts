@@ -17,7 +17,6 @@ import {
   Fixed,
   LeaderFirst,
   NoEviction,
-  Parallel,
   Pool,
   PoolWorkers,
 } from '@zukhruf/pool';
@@ -679,12 +678,11 @@ test(
   },
 );
 
-// The two tests below run a stand-in that speaks the helper's protocol in place
-// of the helper. A ready helper kept its Vision slot through 90 s of idling and
-// through reads while 15 other helpers held the rest, so no other process can
-// make a real read find Vision full. A real warm-up finds Vision full only when
-// other helpers hold every slot, and that fails the Vision jobs of every other
-// program of the Mac for as long as the test runs.
+// The test below runs a stand-in that speaks the helper's protocol in place of
+// the helper. A real warm-up finds Vision full only when other helpers hold
+// every slot, and that fails the Vision jobs of every other program of the Mac
+// for as long as the test runs. A read refused after the helper lost its place
+// (#8226) is tested the same way, in vision.test.ts.
 test('a warm-up that finds Vision full waits and is tried again on a new worker, which reads the text', async () => {
   await using directory = await new TemporaryFiles().directory(
     'vision-full-warm-up-',
@@ -724,40 +722,4 @@ while read -r request; do echo '{"text":"Meet tomorrow"}'; done
     'Meet tomorrow',
   );
   assert.equal((await readFile(starts, 'utf8')).split('\n').length - 1, 3);
-});
-
-test('a read that the helper finds Vision full for waits and runs again on the same worker', async () => {
-  await using directory = await new TemporaryFiles().directory(
-    'vision-unavailable-',
-  );
-  // Its first two reads find Vision full, its next one reads the text.
-  const stub = join(directory.path, 'vision-worker');
-  await writeFile(
-    stub,
-    `#!/bin/sh
-echo '{"ready":true}'
-for attempt in 1 2; do
-  read -r request
-  echo '{"unavailable":"Cannot read image: Vision failed: TextRecognition.CRImageReaderError 1"}'
-done
-while read -r request; do echo '{"text":"Meet tomorrow"}'; done
-`,
-  );
-  await chmod(stub, 0o755);
-  const store = join(directory.path, 'store.sqlite');
-  await using _workers = new PoolWorkers({
-    kind: visionKind,
-    store,
-    clock: globalThis,
-    size: new Fixed(1),
-    startup: new Parallel(),
-    eviction: new NoEviction(),
-    create: () =>
-      new VisionWorker(stub, { env: process.env, clock: globalThis }),
-  });
-  await using pool = new Pool({ kind: visionKind, store, clock: globalThis });
-  assert.equal(
-    await new ImageFormat(pool).text(join(directory.path, 'note.png')),
-    'Meet tomorrow',
-  );
 });
