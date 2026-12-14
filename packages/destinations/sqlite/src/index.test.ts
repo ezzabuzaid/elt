@@ -204,7 +204,30 @@ test('the public ELT API copies source records into SQLite', async () => {
   assert.deepEqual({ ...row }, { id: 'record-1', name: 'Test record' });
 });
 
-test('the macOS sqlite3 shell reads the catalog of a loaded file: every described view and column', async (t) => {
+// A reader such as the sqlite3 shell agents read with, in another process:
+// read-only, and with an untrusted schema, as the shell keeps it, which
+// refuses virtual tables inside a view. It reads through node:sqlite, as macOS
+// /usr/bin/sqlite3 3.54.0 cannot open read-only a write-ahead log file whose
+// -shm is gone (#8222).
+function shell(database: string, sql: string, signal: AbortSignal) {
+  return new Command(
+    process.execPath,
+    [
+      '--input-type=module',
+      '-e',
+      `import { DatabaseSync } from 'node:sqlite';
+      const [, path, sql] = process.argv;
+      const database = new DatabaseSync(path, { readOnly: true });
+      database.exec('PRAGMA trusted_schema = OFF');
+      process.stdout.write(JSON.stringify(database.prepare(sql).all()));`,
+      database,
+      sql,
+    ],
+    { env: process.env, clock: globalThis },
+  ).run({ signal });
+}
+
+test('a reader with an untrusted schema, as the sqlite3 shell keeps it, reads the catalog of a loaded file: every described view and column', async (t) => {
   class DescribedSource extends LiveSource {
     override coverage() {
       return { description: 'test', selection: {} };
@@ -266,17 +289,11 @@ test('the macOS sqlite3 shell reads the catalog of a loaded file: every describe
     admission: new SemaphoreSlim(1),
   }).run();
 
-  // The shell readers use; it refuses virtual tables inside a view.
-  const { stdout, stderr } = await new Command(
-    '/usr/bin/sqlite3',
-    [
-      '-readonly',
-      '-json',
-      destination.path,
-      "SELECT kind, name, data_type, description FROM catalog WHERE name LIKE 'records%' OR name = 'stream_status.status' ORDER BY name",
-    ],
-    { env: process.env, clock: globalThis },
-  ).run({ signal: t.signal });
+  const { stdout, stderr } = await shell(
+    destination.path,
+    "SELECT kind, name, data_type, description FROM catalog WHERE name LIKE 'records%' OR name = 'stream_status.status' ORDER BY name",
+    t.signal,
+  );
   assert.equal(stderr, '');
   const rows = JSON.parse(stdout);
   assert.deepEqual(
@@ -437,16 +454,11 @@ test('every name is sanitized as Airbyte does, around the names SQLite takes as 
     assert.deepEqual(ids(`dbo_a_b_${sha8('dbo.a b')}`), ['spaced']);
     assert.deepEqual(ids(`dbo_a_b_${sha8('dbo.a_b')}`), ['underscored']);
   }
-  const { stdout, stderr } = await new Command(
-    '/usr/bin/sqlite3',
-    [
-      '-readonly',
-      '-json',
-      destination.path,
-      "SELECT name, data_type, description FROM catalog WHERE kind = 'column' AND name LIKE 'odd.%'",
-    ],
-    { env: process.env, clock: globalThis },
-  ).run({ signal: t.signal });
+  const { stdout, stderr } = await shell(
+    destination.path,
+    "SELECT name, data_type, description FROM catalog WHERE kind = 'column' AND name LIKE 'odd.%'",
+    t.signal,
+  );
   assert.equal(stderr, '');
   const described = new Map(
     JSON.parse(stdout).map(

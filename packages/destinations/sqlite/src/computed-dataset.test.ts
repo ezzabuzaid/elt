@@ -209,12 +209,26 @@ async function filesImport(directory: string) {
   };
 }
 
-// The sqlite3 shell agents read with. For no rows, sqlite3 -json prints
-// nothing, not [].
+// A reader such as the sqlite3 shell agents read with, in another process:
+// read-only, and with an untrusted schema, as the shell keeps it. It reads
+// through node:sqlite, as macOS /usr/bin/sqlite3 3.54.0 cannot open read-only
+// a write-ahead log file whose -shm is gone (#8222). A read that fails, such
+// as of a table no pass made yet, prints nothing and reads as no rows, as it
+// did with the shell.
 async function shell(database: string, sql: string, signal: AbortSignal) {
   const { stdout, stderr } = await new Command(
-    '/usr/bin/sqlite3',
-    ['-readonly', '-json', database, sql],
+    process.execPath,
+    [
+      '--input-type=module',
+      '-e',
+      `import { DatabaseSync } from 'node:sqlite';
+      const [, path, sql] = process.argv;
+      const database = new DatabaseSync(path, { readOnly: true });
+      database.exec('PRAGMA trusted_schema = OFF');
+      process.stdout.write(JSON.stringify(database.prepare(sql).all()));`,
+      database,
+      sql,
+    ],
     { env: process.env, clock: globalThis },
   ).run({ signal });
   return { rows: stdout === '' ? [] : JSON.parse(stdout), stderr };

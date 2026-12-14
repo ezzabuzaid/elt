@@ -61,11 +61,24 @@ abstract class LiveSource<
   }
 }
 
-// The sqlite3 shell agents read with, which refuses writes.
+// A reader such as the sqlite3 shell agents read with, in another process:
+// read-only, and with an untrusted schema, as the shell keeps it. It reads
+// through node:sqlite, as macOS /usr/bin/sqlite3 3.54.0 cannot open read-only
+// a write-ahead log file whose -shm is gone (#8222).
 async function shell(database: string, sql: string, signal: AbortSignal) {
   const { stdout, stderr } = await new Command(
-    '/usr/bin/sqlite3',
-    ['-readonly', '-json', database, sql],
+    process.execPath,
+    [
+      '--input-type=module',
+      '-e',
+      `import { DatabaseSync } from 'node:sqlite';
+      const [, path, sql] = process.argv;
+      const database = new DatabaseSync(path, { readOnly: true });
+      database.exec('PRAGMA trusted_schema = OFF');
+      process.stdout.write(JSON.stringify(database.prepare(sql).all()));`,
+      database,
+      sql,
+    ],
     { env: process.env, clock: globalThis },
   ).run({ signal });
   return { rows: JSON.parse(stdout), stderr };
@@ -163,7 +176,7 @@ test('a pass and each of its streams read running while it runs and cancelled on
   );
 });
 
-test('a pass killed in the middle of a commit leaves a file that the sqlite3 shell and readPassStatus read at once, with only the committed rows', async (t) => {
+test('a pass killed in the middle of a commit leaves a file that a reader in another process and readPassStatus read at once, with only the committed rows', async (t) => {
   await using scratch = await new TemporaryFiles().directory('elt-passes-');
   class Notes extends LiveSource {
     override coverage() {

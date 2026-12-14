@@ -134,10 +134,24 @@ async function parsedImport(
       ],
       admission: new SemaphoreSlim(1),
     }),
+    // A reader such as the sqlite3 shell agents read with, in another
+    // process: read-only, and with an untrusted schema, as the shell keeps
+    // it. It reads through node:sqlite, as macOS /usr/bin/sqlite3 3.54.0
+    // cannot open read-only a write-ahead log file whose -shm is gone (#8222).
     read: async (sql: string, signal: AbortSignal) => {
       const { stdout } = await new Command(
-        '/usr/bin/sqlite3',
-        ['-readonly', '-json', destination.path, sql],
+        process.execPath,
+        [
+          '--input-type=module',
+          '-e',
+          `import { DatabaseSync } from 'node:sqlite';
+          const [, path, sql] = process.argv;
+          const database = new DatabaseSync(path, { readOnly: true });
+          database.exec('PRAGMA trusted_schema = OFF');
+          process.stdout.write(JSON.stringify(database.prepare(sql).all()));`,
+          destination.path,
+          sql,
+        ],
         { env: process.env, clock: globalThis },
       ).run({ signal });
       return JSON.parse(stdout);
