@@ -1,6 +1,6 @@
 # @eltjs/elt-sqlite
 
-The SQLite destination of elt. It keeps the stream of each copy in one SQLite file: a reader view, which the host names, over a raw table, and a catalog that describes each view and column. A reader queries the file with SQL, for example with `sqlite3 -readonly`. The SQLite destination also has two kinds of derived dataset: a `View`, which SQLite computes on each read, and a `ComputedDataset`, which a rule computes on write. A dbt model has the same two kinds: it is materialized as a view or as a table.
+The SQLite destination of elt. It keeps the stream of each copy in one SQLite file: a reader view, which the host names, over a raw table, and a catalog that describes each view and column. A reader queries the file with SQL, for example with `node:sqlite` and `readOnly: true`, or with `sqlite3 -readonly` of a current SQLite, such as Homebrew's. The `sqlite3` that macOS ships (3.54.0) cannot open the file after the last writer closed it. The SQLite destination also has two kinds of derived dataset: a `View`, which SQLite computes on each read, and a `ComputedDataset`, which a rule computes on write. A dbt model has the same two kinds: it is materialized as a view or as a table.
 
 This README tells how the SQLite destination keeps columns, commits, checkpoints and the sync history, and how it keeps derived datasets. The pipeline itself is in [elt](../../elt/README.md).
 
@@ -98,6 +98,7 @@ SQLite takes the `text().from(file).parse(parser)` and `text().from(file.store(s
 - A host opens the file with `open(path)`. An up-to-date `warehouse.apply` takes no write lock, and `open` waits 5 seconds by default. A host connection that writes while a load commits gives a longer timeout: [Write the file while a load writes it](./docs/recipes/write-the-file-while-a-load-writes-it.md).
 - Readers never wait for a commit, and a commit never waits for readers.
 - SQLite deletes the `-wal` and `-shm` files when the last connection closes, and a reader makes them again. Thus a reader opens the file only from a folder that it can write. A reader that cannot write the folder fails with `SQLITE_READONLY_DIRECTORY` (1544, "attempt to write a readonly database").
+- The `sqlite3` that macOS ships in `/usr/bin` (3.54.0) cannot open the file with `-readonly` after the last writer closed it, even from a folder that it can write. It fails with "unable to open database file (14)". While a connection is open, it reads. Use `node:sqlite` with `readOnly: true`, or a current `sqlite3`, such as Homebrew's 3.54.1.
 - The destination sets no file mode. The host makes the file, usually when it applies the warehouse, and decides its mode; SQLite gives the `-wal` and `-shm` files the mode of the file. The file holds the checkpoints of every copy beside its rows, so a host that wants it owner-only makes it with mode `0600` ([ADR 0014](./docs/adr/0014-each-connection-opens-the-file-with-a-plain-write-ahead-log.md)).
 - A connection that stops during a commit leaves only the committed rows. The next reader reads them at once, with no recovery step.
 - A connection waits up to 30 seconds for the commit of a different connection.

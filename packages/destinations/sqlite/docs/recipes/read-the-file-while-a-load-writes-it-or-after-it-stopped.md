@@ -2,13 +2,13 @@
 
 **Use case.** An agent reads the SQLite file while a pass writes it, or right after a pass was killed in the middle of a commit. The destination opens the file with a write-ahead log (WAL): a commit goes to the `-wal` file, and readers read the last commit. With a rollback journal, SQLite copies each page to a `-journal` file before it changes the page: a large commit locks readers out, and a killed commit leaves a hot journal that only a connection that can write may roll back. A host that opens the file with `RollbackJournal` of `@zukhruf/sqlite-open` changes the journal of the file for every connection.
 
-**What you need.** A `SQLiteDestination`, `open` of `@zukhruf/sqlite-open`, and `sqlite3`, which stands in for a large commit.
+**What you need.** A `SQLiteDestination`, `open` of `@zukhruf/sqlite-open`, and a current `sqlite3`, such as Homebrew's 3.54.1. It stands in for a large commit.
 
 ## The steps
 
 1. Open the file with `open(path)` to apply the warehouse. Its journal is `WriteAheadLog`, the default of `open`, the same as the destination's.
 2. Do not open the file with `RollbackJournal`.
-3. Read with `sqlite3 -readonly`, or with `open(path, { readOnly: true })`. The reader needs no step after a killed pass.
+3. Read with `open(path, { readOnly: true })`, or with `sqlite3 -readonly` of a current SQLite. The reader needs no step after a killed pass.
 
 ## The program
 
@@ -158,13 +158,13 @@ for (const journal of ['write-ahead log', 'rollback journal']) {
 }
 ```
 
-Run it from the workspace root with Node.js 26, with `sqlite3` on the `PATH`:
+Run it from the workspace root with Node.js 26, with a current `sqlite3` first on the `PATH`. On macOS, put Homebrew's first:
 
 ```sh
-node read-while-a-load-writes.ts
+PATH="/opt/homebrew/opt/sqlite/bin:$PATH" node read-while-a-load-writes.ts
 ```
 
-Output on Linux:
+Output on Linux with `sqlite3` 3.53.3, and on macOS with Homebrew's `sqlite3` 3.54.1:
 
 ```
 write-ahead log, while it writes: 2 prices
@@ -179,4 +179,5 @@ With the write-ahead log, the reader reads the two prices during the commit and 
 
 ## Things to know
 
+- **The `sqlite3` that macOS ships (3.54.0) gives other output.** It reads the two prices in all four lines, so the rollback journal shows no lock. After the last writer closes, it cannot open a WAL file with `-readonly`: "unable to open database file (14)".
 - **A reader that cannot write the folder has one more case.** After the last writer closes, it cannot open a WAL file: [Let a reader that cannot write the folder read the file](./let-a-reader-that-cannot-write-the-folder-read-the-file.md).

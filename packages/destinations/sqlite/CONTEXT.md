@@ -1,6 +1,6 @@
 # elt-sqlite
 
-A host wants the data that elt copies in one SQLite file, which a reader can query with `sqlite3 -readonly`. The SQLite destination keeps the stream of each copy as a raw table, a reader view over it, and a catalog that describes each view and column. It also has the two kinds of derived dataset: `View` and `ComputedDataset`. The words that all of elt uses, for example pass, refresh, rule and key, are in the glossary of [elt](../../elt/CONTEXT.md).
+A host wants the data that elt copies in one SQLite file, which a reader can query with `node:sqlite` and `readOnly: true`, or with `sqlite3 -readonly` of a current SQLite, such as Homebrew's. The `sqlite3` that macOS ships (3.54.0) cannot open the file after the last writer closed it. The SQLite destination keeps the stream of each copy as a raw table, a reader view over it, and a catalog that describes each view and column. It also has the two kinds of derived dataset: `View` and `ComputedDataset`. The words that all of elt uses, for example pass, refresh, rule and key, are in the glossary of [elt](../../elt/CONTEXT.md).
 
 ## Language
 
