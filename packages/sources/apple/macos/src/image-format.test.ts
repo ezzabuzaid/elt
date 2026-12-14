@@ -725,39 +725,3 @@ while read -r request; do echo '{"text":"Meet tomorrow"}'; done
   );
   assert.equal((await readFile(starts, 'utf8')).split('\n').length - 1, 3);
 });
-
-test('a read that the helper finds Vision full for waits and runs again on the same worker', async () => {
-  await using directory = await new TemporaryFiles().directory(
-    'vision-unavailable-',
-  );
-  // Its first two reads find Vision full, its next one reads the text.
-  const stub = join(directory.path, 'vision-worker');
-  await writeFile(
-    stub,
-    `#!/bin/sh
-echo '{"ready":true}'
-for attempt in 1 2; do
-  read -r request
-  echo '{"unavailable":"Cannot read image: Vision failed: TextRecognition.CRImageReaderError 1"}'
-done
-while read -r request; do echo '{"text":"Meet tomorrow"}'; done
-`,
-  );
-  await chmod(stub, 0o755);
-  const store = join(directory.path, 'store.sqlite');
-  await using _workers = new PoolWorkers({
-    kind: visionKind,
-    store,
-    clock: globalThis,
-    size: new Fixed(1),
-    startup: new Parallel(),
-    eviction: new NoEviction(),
-    create: () =>
-      new VisionWorker(stub, { env: process.env, clock: globalThis }),
-  });
-  await using pool = new Pool({ kind: visionKind, store, clock: globalThis });
-  assert.equal(
-    await new ImageFormat(pool).text(join(directory.path, 'note.png')),
-    'Meet tomorrow',
-  );
-});

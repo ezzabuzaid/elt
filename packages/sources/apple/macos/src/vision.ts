@@ -13,11 +13,18 @@ import type { VisionRead, VisionText } from './vision-kind.ts';
 const response = z.union([
   z.object({ text: z.string().nullable() }),
   z.object({ error: z.string() }),
-  z.object({ unavailable: z.string() }),
 ]);
 
-// The helper's exit code when Vision is full: EX_TEMPFAIL of sysexits.h.
-const visionFull = 75;
+// The helper's exit code when Vision refuses it a place: EX_TEMPFAIL of
+// sysexits.h.
+const refused = 75;
+
+// A helper that ends refused is a worker the pool can replace, not a failure.
+function refusalToUnavailable(error: unknown): unknown {
+  if (error instanceof ProcessEndedError && error.end.exitCode === refused)
+    return new WorkerUnavailableError(error.message, { cause: error });
+  return error;
+}
 
 // One native Vision process, which keeps its models loaded and answers each
 // request with one line. Vision compiles its models once per helper binary and
@@ -59,28 +66,25 @@ export class VisionWorker implements Worker<VisionRead, VisionText> {
       const helper = await this.#helper.wait();
       z.object({ ready: z.literal(true) }).parse(await helper.receive());
     } catch (error) {
-      if (
-        error instanceof ProcessEndedError &&
-        error.end.exitCode === visionFull
-      )
-        throw new WorkerUnavailableError(error.message, { cause: error });
-      throw error;
+      throw refusalToUnavailable(error);
     } finally {
       this.#clock.clearTimeout(deadline);
     }
   }
 
   // A pool lends only a ready worker, so the deadline times recognition, not
-  // model compilation, which can take longer.
+  // model compilation, which can take longer. A helper that lost its place in
+  // Vision ends as a refused warm-up does, and the pool waits and runs the
+  // read again on a new worker (#8226).
   async run({ path }: VisionRead): Promise<VisionText> {
     const deadline = this.#clock.setTimeout(() => this.kill(), 120_000);
     try {
       const helper = await this.#helper.wait();
       const result = response.parse(await helper.request({ path }));
       if ('error' in result) throw new Error(result.error);
-      if ('unavailable' in result)
-        throw new WorkerUnavailableError(result.unavailable);
       return { text: result.text };
+    } catch (error) {
+      throw refusalToUnavailable(error);
     } finally {
       this.#clock.clearTimeout(deadline);
     }
