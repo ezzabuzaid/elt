@@ -514,6 +514,13 @@ export class ComputedDataset<Input> extends DerivedDataset<SqlServerTable> {
             )
           ).map(({ status, n }) => [String(status), Number(n)]),
         ),
+      // Each column of the table holds every value of its kind that a rule
+      // gives: a key and a text of any characters in NVARCHAR(MAX), the
+      // safe integers of the rule in BIGINT, and a vector of its dimensions,
+      // whose float32 values Vector checks. So a failed write is not the
+      // fault of one row's value, short of a value past the 2 GB of a MAX
+      // type.
+      refused: () => null,
     };
   }
 

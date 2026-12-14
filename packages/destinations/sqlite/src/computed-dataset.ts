@@ -552,6 +552,11 @@ export class ComputedDataset<Input> extends DerivedDataset<SQLiteTable> {
             .all()
             .map(({ status, n }) => [String(status), Number(n)]),
         ),
+      // A column of the STRICT table holds every value of its kind that a
+      // rule gives, a NUL character in a key or a text too, so a failed
+      // write is not the fault of one row's value, short of a value past
+      // the length limit of SQLite, 1e9 bytes (SQLITE_TOOBIG).
+      refused: () => null,
     };
   }
 

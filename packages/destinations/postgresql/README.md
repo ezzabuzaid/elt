@@ -387,6 +387,7 @@ A refresh is a load in `_warehouse._elt_loads`, under the name of its dataset, s
 - The raw table has `committed_in` and `_elt_row_hash` after the columns of the rule. The view `<name>` does not show them, and it reads as of the position of its reading, as a reader view does. A computed dataset has no `loaded_at`.
 - A rule column cannot have the name of the key, of an engine column, of `committed_in`, `_elt_row_hash` or `replaced_in`. The constructor refuses such a rule with a `TypeError` that names the column and the dataset.
 - When the rule makes a row again with the same values, for example a `failed` row that fails again with the same error, the row stays as it is, with its commit.
+- When Postgres refuses a value of one output (SQLSTATE class 22, a data exception such as a NUL in a key, or 54000, such as an index row that is too large), the refresh writes the rows of that batch one at a time. Only the refused row fails, with Postgres's message and detail as its `error`, and the dataset stays `current`. The key of that row is stored without NUL. Any other error fails the refresh (`src/refused-output.test.ts`).
 - Before a commit changes or deletes an output row, it copies the row into the history of the raw table.
 
 ### The parts table

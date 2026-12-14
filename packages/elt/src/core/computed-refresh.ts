@@ -22,7 +22,7 @@ export const computedColumns = {
     'SHA-256 of the input the row was made from; the row is made again when its input changes.',
   rule: 'What made the row, such as the parser of its format or the model; the row is made again when that changes. unsupported: the rule does not handle the input.',
   status:
-    'computed: the rule made the row. empty: the rule found nothing to keep, such as a photo without words. failed: the rule failed, error says why, and the refresh after the passes tries again, at most once for each pass.',
+    'computed: the rule made the row. empty: the rule found nothing to keep, such as a photo without words. failed: the rule failed, or the store refused a value of the row, error says why, and the refresh after the passes tries again, at most once for each pass.',
   error: 'Why the rule failed. NULL unless status is failed.',
 };
 
@@ -218,6 +218,11 @@ export type PreparedOutputs<Row> = {
   settle(rows: readonly Row[], settled: number): Promise<void>;
   // How many output rows have each status that some row has.
   counts(): Promise<ReadonlyMap<string, number>>;
+  // Why the store refused a value of the rows that a failed write held, as
+  // its error says, when the failure is one that a row's value can cause,
+  // such as a data exception of Postgres; null for each other failure, such
+  // as a lost connection, which fails the refresh.
+  refused(error: unknown): string | null;
 };
 
 // Brings the output table to its declaration, reads the stored rows that the
@@ -268,7 +273,8 @@ type TableRuleRefresh<Input, Logged extends InputLog> = Refresh<
 // the dataset waits with what it made, as a view waits. Each other failure,
 // also one of inputs, is the dataset's own, which its status records. A
 // value that does not fit its column, such as a vector of other dimensions,
-// fails its row. The kind of the rule sets what a computed row holds: the
+// fails its row, and so does a value that the store refuses, such as a NUL
+// in a key of Postgres. The kind of the rule sets what a computed row holds: the
 // values of a Rule, or the parts of a TableRule. With a change log, a
 // refresh keeps its position after it ends current, and the next one ends
 // current at once while no input changed since (ADR 0046).
@@ -372,7 +378,7 @@ async function update<Input, Result, Row extends OutputHead>(
     readonly signal: AbortSignal | undefined;
   },
   inputs: ReadonlyMap<string, Input>,
-  made: (head: OutputHead, result: Result) => Row,
+  made: (head: OutputHead, result: Result | { readonly error: string }) => Row,
 ): Promise<void> {
   // The identity of each input, in the order of the inputs. The rule reads
   // rule.concurrency of them at a time, as it computes, so a rule that reads
@@ -454,7 +460,13 @@ async function update<Input, Result, Row extends OutputHead>(
   // a refresh waits for one commit, not one for each row. A stop before it
   // writes none of them, and the next refresh writes them.
   if (signal?.aborted) return;
-  await outputs.storeAll(unsupported);
+  await isolated({
+    rows: unsupported,
+    settled: unsupported.length,
+    write: (rows) => outputs.storeAll(rows),
+    refused: (error) => outputs.refused(error),
+    failed: (head, error) => unmade(head, { error }),
+  });
   await status.refreshing({
     ...counts(await outputs.counts(), inputs),
     pending: due.length,
@@ -477,10 +489,20 @@ async function update<Input, Result, Row extends OutputHead>(
       else group.push(entry);
     }
   }
+  // A write that the store refuses for a value of one row writes the rows
+  // one at a time, so only that row fails.
+  const settle = (rows: readonly Row[], settled: number) =>
+    isolated({
+      rows,
+      settled,
+      write: (taken, settles) => outputs.settle(taken, settles),
+      refused: (error) => outputs.refused(error),
+      failed: (head, error) => made(head, { error }),
+    });
   for (let next = 0; next < reused.length; next += rule.batch) {
     if (signal?.aborted) return;
     const rows = reused.slice(next, next + rule.batch);
-    await outputs.settle(rows, rows.length);
+    await settle(rows, rows.length);
   }
   const work = [...groups.values()];
   // A group of calls, each taking the next batch once a place frees, so a
@@ -492,10 +514,7 @@ async function update<Input, Result, Row extends OutputHead>(
   // call or of a commit beside it does not hide it (ADR 0037).
   // The group does not take the caller's signal, as its stop is no failure:
   // the refresh reads the signal after the group.
-  const writer = new GroupCommit<Row>({
-    settle: (rows, settled) => outputs.settle(rows, settled),
-    queue: rule.concurrency,
-  });
+  const writer = new GroupCommit<Row>({ settle, queue: rule.concurrency });
   const failures: unknown[] = [];
   await ErrGroup.run(
     { limit: rule.concurrency, signal: undefined },
@@ -549,6 +568,50 @@ async function update<Input, Result, Row extends OutputHead>(
     ...counts(await outputs.counts(), inputs),
     pending: 0,
   });
+}
+
+// Writes rows, and settles settled inputs with them. When the store refused a
+// value of one of them, as refused tells from the failure of the write, it
+// writes them one at a time, as the JDBC sink of Kafka Connect retries a
+// failed batch one record at a time, and a row that the store refuses is
+// stored failed, with the store's error: one row that the store cannot hold
+// fails alone, not every row beside it (poison-message isolation). Each row
+// settles one input, and the last one also the inputs that gave no row. Each
+// other failure, also one of the write of a failed row, is the refresh's.
+async function isolated<Row extends OutputHead>({
+  rows,
+  settled,
+  write,
+  refused,
+  failed,
+}: {
+  readonly rows: readonly Row[];
+  readonly settled: number;
+  readonly write: (rows: readonly Row[], settled: number) => Promise<void>;
+  readonly refused: (error: unknown) => string | null;
+  readonly failed: (head: OutputHead, error: string) => Row;
+}): Promise<void> {
+  try {
+    await write(rows, settled);
+    return;
+  } catch (error) {
+    const why = refused(error);
+    const [row, ...others] = rows;
+    if (why === null || row === undefined) throw error;
+    if (others.length === 0) {
+      const { key, inputHash, rule } = row;
+      await write([failed({ key, inputHash, rule }, why)], settled);
+      return;
+    }
+  }
+  for (const [index, row] of rows.entries())
+    await isolated({
+      rows: [row],
+      settled: index === rows.length - 1 ? settled - index : 1,
+      write,
+      refused,
+      failed,
+    });
 }
 
 // The rows of one call, and how many inputs they settle.
