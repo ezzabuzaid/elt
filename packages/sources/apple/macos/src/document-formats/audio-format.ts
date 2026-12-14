@@ -1,16 +1,12 @@
-import { execFile } from 'node:child_process';
-import { readFile, symlink } from 'node:fs/promises';
-import { join, resolve } from 'node:path';
-import { promisify } from 'node:util';
+import { readFile } from 'node:fs/promises';
 
-import { TemporaryFiles } from '@zukhruf/fs';
 import { type TranscriptionModel, transcribe } from 'ai';
 import { fileTypeFromBuffer } from 'file-type';
+import { TrackType, parseBuffer } from 'music-metadata';
 
 import { DocumentFormat } from './document-format.ts';
 import type { FileHead } from './file-head.ts';
 
-const execute = promisify(execFile);
 // The movie containers among the extensions. Their speech is in an audio
 // track, which a movie may lack: WhatsApp sends a GIF as an MP4 with only a
 // video track.
@@ -58,7 +54,7 @@ export class AudioFormat extends DocumentFormat {
     if (
       type !== undefined &&
       movies.includes(type.ext) &&
-      !(await AudioFormat.#hasSoundTrack(path, type.ext, signal))
+      !(await AudioFormat.#hasSoundTrack(audio, type.mime))
     ) {
       return null;
     }
@@ -73,24 +69,22 @@ export class AudioFormat extends DocumentFormat {
     return result.text.trim() || null;
   }
 
-  // AVFoundation's own list of the movie's tracks names each by its media
-  // type, the ISO/QuickTime handler code: 'soun' for audio, 'vide' for video.
-  // macOS's decoder fails a movie with no audio track with the same error,
-  // 'dta?', as any data it cannot read, so the tracks tell them apart. A
-  // movie that AVFoundation cannot load fails the file. AVFoundation knows a
-  // movie by its extension, so it reads a link named after the file's type:
-  // a stored file may have no extension, or a wrong one.
+  // The movie's own list of tracks, from its ISO/QuickTime boxes, names each
+  // by its handler: 'soun' for audio, 'vide' for video. macOS's decoder fails
+  // a movie with no audio track with the same error, 'dta?', as any data it
+  // cannot read, so the tracks tell them apart. A stored file may have no
+  // extension, or a wrong one, so the parser gets the detected type. A movie
+  // without any track that the parser can read fails the file.
   static async #hasSoundTrack(
-    path: string,
-    extension: string,
-    signal?: AbortSignal,
+    movie: Uint8Array,
+    mimeType: string,
   ): Promise<boolean> {
-    await using temporary = await new TemporaryFiles().directory('movie-');
-    const movie = join(temporary.path, `movie.${extension}`);
-    await symlink(resolve(path), movie);
-    const { stdout } = await execute('/usr/bin/avmediainfo', [movie], {
-      signal,
-    });
-    return /^Track \d+: .* 'soun'$/m.test(stdout);
+    const { format, quality } = await parseBuffer(movie, { mimeType });
+    if (format.trackInfo.length === 0) {
+      throw new Error(
+        `The movie has no track that music-metadata can read: ${quality.warnings.map(({ message }) => message).join('; ')}`,
+      );
+    }
+    return format.trackInfo.some(({ type }) => type === TrackType.audio);
   }
 }

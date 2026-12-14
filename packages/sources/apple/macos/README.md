@@ -87,7 +87,7 @@ Give the parser to a `DocumentText` rule to read the text of the files that a pi
 
 - `ImageFormat(ocr)` reads images (JPEG, PNG, GIF, HEIC/HEIF, TIFF, BMP, ICO, WebP) through the accurate text recognition of Vision, one line for each observation. ImageIO checks the dimensions first. An image narrower or shorter than three pixels returns null, because Vision crashes on such inputs or refuses them. Without `ImageFormat`, images parse to null.
 - `AudioFormat(model)` transcribes audio with `transcribe()` of the Vercel AI SDK and a transcription model that the caller owns. It owns no credentials and no model lifetime. Without `AudioFormat`, audio parses to null.
-  - It reads the speech of a video too: MP4, MOV and M4V, the movie containers that macOS's decoder opens. A movie without an audio track, such as a GIF that WhatsApp sends as an MP4, parses to null and does not reach the model. The format asks AVFoundation for the movie's tracks (`/usr/bin/avmediainfo`), because the decoder fails such a movie with the same error as data it cannot read. A movie that AVFoundation cannot load fails the file.
+  - It reads the speech of a video too: MP4, MOV and M4V, the movie containers that macOS's decoder opens. A movie without an audio track, such as a GIF that WhatsApp sends as an MP4, parses to null and does not reach the model. The format reads the movie's tracks from its ISO/QuickTime boxes with [music-metadata](https://github.com/Borewit/music-metadata), because the decoder fails such a movie with the same error as data it cannot read. A movie without a track that music-metadata can read fails the file.
 
 Rules:
 

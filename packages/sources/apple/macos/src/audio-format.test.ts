@@ -165,7 +165,7 @@ const unity = Buffer.concat(
 // A movie with one video track and no audio track, as WhatsApp sends a GIF.
 // macOS ships no tool that writes a video track, and a recorded clip would
 // hold personal media, so the test writes the boxes of ISO/IEC 14496-12: one
-// Photo-JPEG track without samples, which AVFoundation reads.
+// Photo-JPEG track without samples.
 const silentMovie = (brand: string): Buffer =>
   Buffer.concat([
     box('ftyp', Buffer.from(brand), word(0), Buffer.from(brand)),
@@ -244,10 +244,11 @@ const silentMovie = (brand: string): Buffer =>
     ),
   ]);
 
-test('a movie with an audio track is transcribed, a movie with none is null without the model, and a movie AVFoundation cannot load fails', async () => {
+test('a movie with an audio track is transcribed, also without an extension, a movie with none is null without the model, and a movie without a readable track fails', async () => {
   await using directory = await new TemporaryFiles().directory('audio-format-');
   const spoken = join(directory.path, 'spoken.aiff');
   const video = join(directory.path, 'clip.mp4');
+  const recording = join(directory.path, 'Recording');
   const gif = join(directory.path, 'GIF.mp4');
   const movie = join(directory.path, 'Movie');
   const clip = join(directory.path, 'clip.m4v');
@@ -257,6 +258,7 @@ test('a movie with an audio track is transcribed, a movie with none is null with
     ...['-f', 'mp4f', '-d', 'aac'],
     ...[spoken, video],
   ]);
+  await writeFile(recording, await readFile(video));
   await writeFile(gif, silentMovie('isom'));
   await writeFile(movie, silentMovie('qt  '));
   await writeFile(clip, silentMovie('M4V '));
@@ -284,12 +286,16 @@ test('a movie with an audio track is transcribed, a movie with none is null with
   const parser = new MacOSDocumentParser([new AudioFormat(model)]);
 
   assert.equal(await parser.parse(video), 'hello');
-  assert.deepEqual(transcribed, [await readFile(video)]);
+  assert.equal(await parser.parse(recording), 'hello');
+  assert.deepEqual(transcribed, [
+    await readFile(video),
+    await readFile(recording),
+  ]);
   assert.equal(await parser.parse(gif), null);
   assert.equal(await parser.parse(movie), null);
   assert.equal(await parser.parse(clip), null);
-  await assert.rejects(parser.parse(broken), /avmediainfo/);
-  assert.equal(transcribed.length, 1);
+  await assert.rejects(parser.parse(broken), /no track/);
+  assert.equal(transcribed.length, 2);
   assert.equal(
     await parser.identityFor(stored(movie)),
     new AudioFormat(model).identity,
