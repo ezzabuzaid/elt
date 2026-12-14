@@ -679,12 +679,11 @@ test(
   },
 );
 
-// The two tests below run a stand-in that speaks the helper's protocol in place
-// of the helper. A ready helper kept its Vision slot through 90 s of idling and
-// through reads while 15 other helpers held the rest, so no other process can
-// make a real read find Vision full. A real warm-up finds Vision full only when
-// other helpers hold every slot, and that fails the Vision jobs of every other
-// program of the Mac for as long as the test runs.
+// The test below runs a stand-in that speaks the helper's protocol in place of
+// the helper. A real warm-up finds Vision full only when other helpers hold
+// every slot, and that fails the Vision jobs of every other program of the Mac
+// for as long as the test runs. A read refused after the helper lost its place
+// (#8226) is tested the same way, in vision.test.ts.
 test('a warm-up that finds Vision full waits and is tried again on a new worker, which reads the text', async () => {
   await using directory = await new TemporaryFiles().directory(
     'vision-full-warm-up-',
