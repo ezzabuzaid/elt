@@ -44,7 +44,7 @@ type Origin =
 
 // The relations of the contract, in the option shapes of the SQL Server
 // store, vectors and keyword index of @zukhruf/retrieval:
-// SqlServerPassageStore({ session, schema, passages }),
+// SqlServerPassageStore({ queryable, schema, passages }),
 // SqlServerPassageVectors({ store, table: vectors }), which the search of
 // SqlServerEmbeddingRetriever reads, and SqlServerKeywordIndex({ store,
 // ...index }), which the matching of SqlServerKeywordRetriever is bound to.
