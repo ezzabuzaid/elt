@@ -289,7 +289,7 @@ The input hash and the rule identity of an output. An output is a function of it
 _Avoid_: Cache key, fingerprint
 
 **Rule failure**:
-A rule that failed on one input. The output records why, and the load continues.
+A rule that failed on one input, or a value of one output that the store refuses, for example a NUL in a key of Postgres. The output records why, and the load continues.
 _Avoid_: Dataset failure, dead letter, error row
 
 **Table rule**:
