@@ -287,12 +287,12 @@ No package does all six. The cut is the knowledge of this package. The count is 
 
 ## Who uses what
 
-| Package or host                                    | What it takes                                                                                                         |
-| -------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------- |
-| datahub, `apps/semantic-layer/elt` (backlog #4740) | `Chunking` over `sharepoint_document_text`, then `Embedding` with `text-embedding-3-small`, kept in Azure SQL (#4736) |
-| `@eltjs/elt`                                       | gives `UniformTableRule`, `TableRuleResult`, `LoadedRow` and `RuleColumn`, with its `integer` kind                    |
-| each destination                                   | keeps the parts of a `TableRule` (ADR 0026 of elt)                                                                    |
-| `gpt-tokenizer`                                    | taken by the host, not by this package, for a `Tokenizer` of OpenAI's vocabularies                                    |
+| Package or host                                        | What it takes                                                                                                                                                                     |
+| ------------------------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| datahub, `packages/semantic-layer/elt` (backlog #4740) | the 256/64 cl100k chunks of its `sharepoint_document` Vectorizer of `@eltjs/vectorizer` (datahub e40e4377), and `Chunking` itself in its chunk-size eval (`eval/proposal-chunks`) |
+| `@eltjs/elt`                                           | gives `UniformTableRule`, `TableRuleResult`, `LoadedRow` and `RuleColumn`, with its `integer` kind                                                                                |
+| each destination                                       | keeps the parts of a `TableRule` (ADR 0026 of elt)                                                                                                                                |
+| `gpt-tokenizer`                                        | taken by the host, not by this package, for a `Tokenizer` of OpenAI's vocabularies                                                                                                |
 
 ## Who owns each job
 
