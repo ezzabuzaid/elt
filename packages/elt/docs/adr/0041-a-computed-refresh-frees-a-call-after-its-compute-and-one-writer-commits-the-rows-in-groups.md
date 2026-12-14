@@ -1,5 +1,7 @@
 # A computed refresh frees a call after its compute, and one writer commits the rows in groups
 
+Updated 2026-12-14 (ea0f5197, #8206): decision 5 and the consequence of a failed commit no longer hold for a value that the store refuses. `PreparedOutputs` has `refused(error)`. It gives the store's reason when a value of a row can cause the error, and `null` for each other error. When it gives a reason, the refresh writes the rows of that commit one at a time. A row that the store still refuses is stored `failed`, with the store's error, as a rule failure (ADR 0004). The other rows are written, and the dataset stays `current` (poison-message isolation). Postgres names SQLSTATE class 22 and 54000. elt-sqlite and elt-sqlserver give `null`. Each other failure of a commit still fails the refresh.
+
 Status: Accepted 2026-12-08 (backlog #7681).
 
 Updated 2026-12-09 (#7681 M3, approved by Ezz): the rows of the inputs that the rule does not handle go before the calls start, in one commit through `outputs.storeAll`, not in one commit for each row. In Postgres, one `INSERT … SELECT … FROM jsonb_to_recordset` writes them all. A stop before that commit writes none of them, and the next refresh writes them.

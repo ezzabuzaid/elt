@@ -151,6 +151,7 @@ Inferred columns follow the stream schema. The [string formats](../../elt/README
 
 - Postgres keeps time to the microsecond. A time with more fraction digits, such as the `datetime2(7)` of SQL Server, stays exact text. It sorts in time order, because each value of the column has the same width. Cast it (`::timestamp`) for date arithmetic, which rounds.
 - A `TIMESTAMPTZ` keeps the instant. It does not keep the offset that the value had.
+- Postgres `TEXT` and `jsonb` hold no NUL character (U+0000). The destination removes each NUL from a string that it writes, in a stream column, in the keys and strings of a `jsonb` object, and in the values and errors of a computed dataset, as the Postgres destination of Airbyte does. `'a\0b'` loads as `'ab'`, so two keys that differ only by a NUL become one key (`src/nul-characters.test.ts`).
 - Arrays keep the order of their elements, and load a JSON `null` as SQL `NULL`. Readers use `= ANY(...)`, `unnest()` and `cardinality()`. `marts.catalog` shows the type of the element.
 - ISO dates count years astronomically, and Postgres does not. Thus the year `0000` loads as `0001 BC`, which is the same day. Each other year is written as it is given.
 - Explicit columns are `columns.text`, `integer`, `real`, `boolean`, `date`, `timestamp` and `blob(field)`, with `.notNull()` and `.primaryKey()`. `columns.int64(field)` is a `BIGINT` that loads decimal text exactly, and `columns.localTimestamp(field, precision)` is a `TIMESTAMP` for SQL Server's `datetime2`, by the rows of the table above: a precision past 6 loads as text.
@@ -386,6 +387,7 @@ A refresh is a load in `_warehouse._elt_loads`, under the name of its dataset, s
 - The raw table has `committed_in` and `_elt_row_hash` after the columns of the rule. The view `<name>` does not show them, and it reads as of the position of its reading, as a reader view does. A computed dataset has no `loaded_at`.
 - A rule column cannot have the name of the key, of an engine column, of `committed_in`, `_elt_row_hash` or `replaced_in`. The constructor refuses such a rule with a `TypeError` that names the column and the dataset.
 - When the rule makes a row again with the same values, for example a `failed` row that fails again with the same error, the row stays as it is, with its commit.
+- When Postgres refuses a value of one output (SQLSTATE class 22, a data exception such as a NUL in a key, or 54000, such as an index row that is too large), the refresh writes the rows of that batch one at a time. Only the refused row fails, with Postgres's message and detail as its `error`, and the dataset stays `current`. The key of that row is stored without NUL. Any other error fails the refresh (`src/refused-output.test.ts`).
 - Before a commit changes or deletes an output row, it copies the row into the history of the raw table.
 
 ### The parts table
@@ -521,6 +523,7 @@ Each error class that a caller handles differently:
 How each failure acts:
 
 - **A rule failure** gives an output row with the status `failed` and the reason in `error`. The run continues, and the refresh after the next pass tries the input again.
+- **A value that Postgres refuses** (SQLSTATE class 22 or 54000) is a rule failure of its row only. The refresh writes the rows of that batch one at a time. The refused row is `failed`, with Postgres's message and detail in `error`, and the dataset stays `current`.
 - **A dataset failure**, for example a query that Postgres refuses, fails only its dataset: its row of `marts.derived_status` has the state `failed` and the error, the other datasets still refresh, and the refresh after the next pass tries it again. A watch yields it as a `DatasetFailure`, and a run rejects with the `DerivedDatasetError` of the failed dataset, or a `DerivedDatasetsError` when more than one failed. See [elt ADR 0031](../../elt/docs/adr/0031-a-dataset-failure-fails-only-its-dataset-and-a-watch-gives-it-beside-its-passes.md).
 - **A table that is gone**, for example one that a person dropped by hand, is no failure. A computed dataset that reads it waits and keeps its output rows. When the copy loads the table again, the dataset asks the rule only for inputs that changed.
 - **A copy that failed** keeps its last committed rows. The derived datasets read those rows.
@@ -735,6 +738,7 @@ src/
   computed-dataset.ts             ComputedDataset
   postgres-parts-table.ts         the parts table of a computed dataset with a TableRule
   postgres-rule-columns.ts        the type and the value of a rule column, a vector included
+  postgres-text.ts                storedText: a string without NUL, which Postgres text and jsonb cannot hold
   postgres-indexes.ts             hnsw, PostgresIndex, and the declared indexes of a table
   postgres-views.ts               the publication of views, for View and the sync history
   postgres-dependents.ts          the views over a table, made again over its change

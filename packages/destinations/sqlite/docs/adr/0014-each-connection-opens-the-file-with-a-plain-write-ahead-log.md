@@ -1,5 +1,7 @@
 # Each connection opens the file with a plain write-ahead log
 
+Status on 2026-12-14 (#8222): the decision stands. The first consequence is true on Linux and for a current `sqlite3`, such as Homebrew's 3.54.1 on macOS, which fails with (8). The `sqlite3` that macOS ships in `/usr/bin` (3.54.0) fails with "unable to open database file (14)" after the last writer closes, even in a folder that it can write. `node:sqlite` with `readOnly: true` and Homebrew's `sqlite3` read the file there. While a connection is open, the `-shm` file exists, and both `sqlite3` read.
+
 Status: Accepted 2026-12-12.
 
 Decision-makers: Ezz decided on 2026-12-11 to remove `openDestination` and the persistent write-ahead log, and on 2026-12-12 that the host decides the mode of the file.

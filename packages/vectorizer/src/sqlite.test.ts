@@ -19,9 +19,11 @@ import {
   OrMatch,
   SqliteBM25Retriever,
   SqliteEmbeddingRetriever,
+  SqliteExactSearch,
   SqliteKeywordIndex,
   type SqliteMatch,
   SqlitePassageStore,
+  SqlitePassageVectors,
 } from '@zukhruf/retrieval/sqlite';
 import { open } from '@zukhruf/sqlite-open';
 import { waitFor } from '@zukhruf/testing/async';
@@ -197,9 +199,10 @@ function retrieval(path: string, vectorizer: Vectorizer, model: LetterModel) {
     database,
     store,
     embedding: new SqliteEmbeddingRetriever({
-      store,
-      vectors: vectorizer.contract.vectors,
       model,
+      search: new SqliteExactSearch(
+        new SqlitePassageVectors({ store, table: vectorizer.contract.vectors }),
+      ),
     }),
     keywords: (
       Match: new (

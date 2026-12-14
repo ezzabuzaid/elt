@@ -29,7 +29,9 @@ import { SemaphoreSlim } from '@zukhruf/async';
 import { TemporaryFiles } from '@zukhruf/fs';
 import {
   SqliteEmbeddingRetriever,
+  SqliteExactSearch,
   SqlitePassageStore,
+  SqlitePassageVectors,
 } from '@zukhruf/retrieval/sqlite';
 import { open } from '@zukhruf/sqlite-open';
 import { install } from '@zukhruf/vectors/sqlite';
@@ -170,9 +172,10 @@ async function found(vectorizer: Vectorizer, model: LetterModel) {
     metadata: (columns) => columns,
   });
   const retriever = new SqliteEmbeddingRetriever({
-    store,
-    vectors: vectorizer.contract.vectors,
     model,
+    search: new SqliteExactSearch(
+      new SqlitePassageVectors({ store, table: vectorizer.contract.vectors }),
+    ),
   });
   const { passages } = await retriever.retrieve('task number', { topK: 70 });
   return passages.length;

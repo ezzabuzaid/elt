@@ -33,8 +33,10 @@ import {
   AndMatch,
   SqliteBM25Retriever,
   SqliteEmbeddingRetriever,
+  SqliteExactSearch,
   SqliteKeywordIndex,
   SqlitePassageStore,
+  SqlitePassageVectors,
 } from '@zukhruf/retrieval/sqlite';
 import { open } from '@zukhruf/sqlite-open';
 import { install } from '@zukhruf/vectors/sqlite';
@@ -172,9 +174,10 @@ const store = new SqlitePassageStore({
   metadata: (columns) => columns,
 });
 const meaning = new SqliteEmbeddingRetriever({
-  store,
-  vectors: vectorizer.contract.vectors,
   model,
+  search: new SqliteExactSearch(
+    new SqlitePassageVectors({ store, table: vectorizer.contract.vectors }),
+  ),
 });
 const words = new SqliteBM25Retriever({
   matching: new AndMatch(
@@ -207,7 +210,7 @@ fix-git:2 software-engineering 0.0159
 "Deploy two git branches\nSet up a git server where a push to main or dev deploys that branch to its own web folder."
 {
   state: 'current',
-  as_of: '2026-12-02T14:11:56.633Z',
+  as_of: '2026-12-14T10:32:46.322Z',
   pending_sources: 0,
   pending_vectors: 0,
   failed_sources: 0,
@@ -224,7 +227,7 @@ fix-git:2 software-engineering 0.0159
 - `embedding` gives the options of [`@eltjs/embedding`](../embedding/README.md) without `key` and `fields`: the AI SDK embedding model, its `dimensions` and the `clock` of its calls.
 - `metadata` lists the columns of the source row that each passage gives beside its text. With no `metadata`, a passage has none.
 - `keywords: { tokenize }` gives the [FTS5 tokenize argument](https://sqlite.org/fts5.html#tokenizers) of the keyword index, for example `'porter unicode61'`, which finds `variants` for the query `variant`, `'trigram'`, which finds a part of a word, or `'unicode61 remove_diacritics 2'`. With no `keywords`, the index has SQLite's own tokenizer, `unicode61`. A changed `tokenize` makes the index again on the next refresh (`src/sqlite.test.ts`).
-- `vectorizer.contract` gives the names that the store, the embedding retriever and the keyword index take: `{ passages, vectors, index }`.
+- `vectorizer.contract` gives the names of the relations: `passages` for the store, `vectors` for the `table` of `SqlitePassageVectors`, which the search of the embedding retriever reads, and `index` for the keyword index.
 - The store's `metadata` reads the metadata of each passage from the other columns of its row. `(columns) => columns` keeps each metadata column, untyped; a zod schema's `parse` types them ([`@zukhruf/retrieval`](https://github.com/JanuaryLabs/zukhruf/tree/main/packages/retrieval#use-it)).
 - `AndMatch` finds only the passages that hold every word of the query. `OrMatch` finds the passages that hold any word, and `new CommonTermsMatch(index, { cutoffFrequency: 20_000 })` finds them while it leaves out the words that more than 20,000 passages hold; each ranks by bm25 (zukhruf retrieval ADRs 0018 and 0027).
 

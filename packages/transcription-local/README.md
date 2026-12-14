@@ -47,7 +47,7 @@ const { text } = await transcribe({
 
 ## How it transcribes
 
-- The model converts the input with `afconvert` of macOS to 16 kHz mono 32-bit float samples. Thus a Mac needs nothing installed.
+- The model converts the input with `afconvert` of macOS to 16 kHz mono 32-bit float samples. Thus a Mac needs nothing installed. It reads the audio track of a movie (MP4, MOV, M4V) directly. Input without an audio track, such as a movie with only video, fails the call; `AudioFormat` does not send such a movie.
 - It then sends the file to the pool of its model's kind. An engine keeps the weights loaded across calls, and transcribes one file at a time. Each model is a kind of its own, `transcriptionKind(configuration)`, so the programs on the Mac that chose the same model share its engine. The host builds the pool and its workers, and disposes them.
 - `TranscriptionWorker.check(helper, { env })` checks that the engine runs on this Mac, and loads no weights.
 - Cohere decodes at most 512 tokens in one run. Thus audio longer than 40 s is cut at pauses that Silero VAD finds, into pieces of about 30 s, and the engine decodes each piece by itself. The Silero model is part of the worker.

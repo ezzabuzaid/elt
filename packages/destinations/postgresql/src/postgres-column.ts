@@ -8,6 +8,7 @@ import {
 } from '@eltjs/elt';
 
 import { quote } from './identifier.ts';
+import { storedText } from './postgres-text.ts';
 
 const storageTypes = {
   text: 'TEXT',
@@ -302,18 +303,22 @@ export class PostgresColumn {
     value: unknown,
   ): string | number | boolean | EncodedObject | undefined {
     if (this.kind !== 'object') return this.#scalar(value);
-    // jsonb holds no NUL character, as text holds none.
     return value !== null &&
       typeof value === 'object' &&
       !Array.isArray(value) &&
       Object.values(value).every(
         (field) =>
           field === null ||
-          (typeof field === 'string' && !field.includes('\0')) ||
+          typeof field === 'string' ||
           typeof field === 'boolean' ||
           (typeof field === 'number' && Number.isFinite(field)),
       )
-      ? Object.fromEntries(Object.entries(value))
+      ? Object.fromEntries(
+          Object.entries(value).map(([key, field]) => [
+            storedText(key),
+            typeof field === 'string' ? storedText(field) : field,
+          ]),
+        )
       : undefined;
   }
 
@@ -335,7 +340,7 @@ export class PostgresColumn {
     }
     switch (type) {
       case 'text':
-        if (typeof value === 'string' && !value.includes('\0')) return value;
+        if (typeof value === 'string') return storedText(value);
         break;
       case 'boolean':
         if (typeof value === 'boolean') return value;

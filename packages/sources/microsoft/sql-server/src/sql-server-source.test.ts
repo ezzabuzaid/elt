@@ -15,6 +15,7 @@ import {
   SqlServerConnectionClosedError,
   SqlServerDataSource,
   SqlServerDatabaseNotReachableError,
+  SqlServerError,
   SqlServerPermissionDeniedError,
 } from '@zukhruf/sql/sqlserver';
 import { waitFor } from '@zukhruf/testing/async';
@@ -250,6 +251,18 @@ async function holding(dataSource: SqlServerDataSource, text: string) {
       await transaction;
     },
   };
+}
+
+// Ends a session that a SELECT found. The session can end on its own after
+// that SELECT, and KILL then answers 6106, "Process ID n is not an active
+// process ID": the session is gone, as the KILL wanted.
+async function kill(admin: SqlServerDataSource, session: number) {
+  try {
+    await admin.query(`KILL ${session}`, {});
+  } catch (error) {
+    if (!(error instanceof SqlServerError && error.number === 6106))
+      throw error;
+  }
 }
 
 // The sessions SQL Server has open for a login.
@@ -990,7 +1003,7 @@ test(
         },
         { signal: t.signal },
       );
-      await admin.query(`KILL ${read}`, {});
+      await kill(admin, read);
     } finally {
       await blocker[Symbol.asyncDispose]();
     }
@@ -2652,7 +2665,7 @@ test(
         `SELECT session_id AS id FROM sys.dm_exec_sessions WHERE QUOTENAME(login_name) = '${reader.user}'`,
         {},
       );
-      for (const { id } of sessions) await admin.query(`KILL ${id}`, {});
+      for (const { id } of sessions) await kill(admin, Number(id));
       await watch.check();
       await waitFor(() => assert.ok(signals.failures.length > 0), {
         signal: t.signal,

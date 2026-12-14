@@ -46,6 +46,7 @@ import {
 import { inMarts, inWarehouse, marts, warehouse } from './postgres-schemas.ts';
 import { PostgresSetupError } from './postgres-setup-error.ts';
 import type { PostgresTable } from './postgres-table.ts';
+import { storedText } from './postgres-text.ts';
 import { View, made } from './view.ts';
 
 // A table of the dataset as its declaration makes it, with its history and
@@ -438,7 +439,13 @@ export class ComputedDataset<Input> extends DerivedDataset<PostgresTable> {
           status: row.status,
         });
       const taken = await reused(sql, rows, [...reuse(rows)]);
-      const gone = [...rows.keys()].filter((id) => !keys.has(id));
+      // A failed row has the key of its input as rowKey stores it.
+      const failed = new Set([...keys].map(storedText));
+      const gone = [...rows]
+        .filter(
+          ([id, row]) => !(row.status === 'failed' ? failed : keys).has(id),
+        )
+        .map(([id]) => id);
       if (gone.length > 0) {
         await history.remove(
           sql,
@@ -483,11 +490,11 @@ export class ComputedDataset<Input> extends DerivedDataset<PostgresTable> {
     ) => {
       const rows = outputs.map((output) => {
         const row = [
-          output.key,
+          rowKey(output),
           output.inputHash,
           output.rule,
           output.status,
-          output.error,
+          output.error === null ? null : storedText(output.error),
           ...Object.keys(this.#ruleColumns).map((column) =>
             ruleValue('values' in output ? output.values[column] : undefined),
           ),
@@ -496,7 +503,7 @@ export class ComputedDataset<Input> extends DerivedDataset<PostgresTable> {
         const values = [...row, version];
         return {
           // The key as Postgres reads it back, which the stored rows give.
-          key: output.key.toWellFormed(),
+          key: rowKey(output).toWellFormed(),
           version,
           record: Object.fromEntries(
             recorded.map(({ name }, index) => [
@@ -560,7 +567,7 @@ export class ComputedDataset<Input> extends DerivedDataset<PostgresTable> {
       const bare = new Set(
         outputs
           .filter((output) => !('parts' in output))
-          .map((output) => output.key.toWellFormed()),
+          .map((output) => rowKey(output).toWellFormed()),
       );
       const lost = keys('parted').filter((id) => bare.has(id));
       if (lost.length > 0) await parts.remove(sql, await commit(), lost);
@@ -587,6 +594,7 @@ export class ComputedDataset<Input> extends DerivedDataset<PostgresTable> {
             )
           ).map(({ status, n }) => [status, n]),
         ),
+      refused: refusedValue,
     };
   }
 
@@ -838,6 +846,27 @@ function jsonValue(
   if (value === null || typeof value === 'number') return value;
   if (typeof value === 'string') return value.toWellFormed();
   return `\\x${value.toHex()}`;
+}
+
+// The key of a row as a write stores it. A failed row's key holds no NUL, so
+// the row that says why Postgres refused a value of its row, such as a NUL in
+// its key, can be stored.
+function rowKey(output: OutputRow | TableOutputRow): string {
+  return output.status === 'failed' ? storedText(output.key) : output.key;
+}
+
+// Why Postgres refused a value of the rows that a failed write held: a data
+// exception (class 22), such as 22P05 for a NUL in a key, or a limit that a
+// value passes (54000), such as an index row too large.
+function refusedValue(error: unknown): string | null {
+  if (
+    !(error instanceof postgres.PostgresError) ||
+    !(error.code.startsWith('22') || error.code === '54000')
+  )
+    return null;
+  return error.detail === undefined
+    ? error.message
+    : `${error.message}: ${error.detail}`;
 }
 
 // The stored row of each of keys of a TableRule, with its parts, as a

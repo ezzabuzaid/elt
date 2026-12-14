@@ -10,7 +10,15 @@ export abstract class FileFormat {
   // Messages' GroupPhotoImage or pluginPayloadAttachment.
   protected abstract hasSignature(head: FileHead): boolean | Promise<boolean>;
 
-  supports(extension: string, head: FileHead): boolean | Promise<boolean> {
-    return this.extensions.includes(extension) || this.hasSignature(head);
+  // Whether the extension of a file's name names this format. No two formats
+  // name one extension.
+  names(extension: string): boolean {
+    return this.extensions.includes(extension);
+  }
+
+  // Whether a file's leading bytes hold this format's magic number, asked only
+  // when no format names the file's extension.
+  recognizes(head: FileHead): boolean | Promise<boolean> {
+    return this.hasSignature(head);
   }
 }

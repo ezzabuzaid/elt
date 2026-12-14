@@ -32,8 +32,10 @@ import {
   AndMatch,
   SqliteBM25Retriever,
   SqliteEmbeddingRetriever,
+  SqliteExactSearch,
   SqliteKeywordIndex,
   SqlitePassageStore,
+  SqlitePassageVectors,
 } from '@zukhruf/retrieval/sqlite';
 import { open } from '@zukhruf/sqlite-open';
 import { install } from '@zukhruf/vectors/sqlite';
@@ -174,9 +176,13 @@ async function search(query: string) {
     retrievers: {
       meaning: {
         retriever: new SqliteEmbeddingRetriever({
-          store,
-          vectors: vectorizer.contract.vectors,
           model,
+          search: new SqliteExactSearch(
+            new SqlitePassageVectors({
+              store,
+              table: vectorizer.contract.vectors,
+            }),
+          ),
         }),
       },
       words: {
@@ -238,7 +244,7 @@ second run, embedded [
    item-2:0 open 0.0161
 {
   state: 'current',
-  as_of: '2026-12-02T14:11:56.823Z',
+  as_of: '2026-12-14T10:32:46.695Z',
   pending_sources: 0,
   pending_vectors: 0,
   failed_sources: 0,

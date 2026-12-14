@@ -41,7 +41,7 @@ The member that keeps a table of the id, source, seq and text of each passage, a
 _Avoid_: Search index, BM25 index (BM25 is how a search ranks), inverted index
 
 **Contract**:
-The value that tells the retrievers of `@zukhruf/retrieval` which relations to read, in the shape of their options. On SQLite it is `{ passages, vectors, index }`, three names. On Postgres and SQL Server it also has `schema`, which is `marts`, and `index` is an object: `{ column, configuration }` on Postgres (`PostgresContract`), `{ table }` on SQL Server (`SqlServerContract`).
+The value that tells the store, the passage vectors and the keyword index of `@zukhruf/retrieval` which relations to read, in the shape of their options. On SQLite it is `{ passages, vectors, index }`, three names. On Postgres and SQL Server it also has `schema`, which is `marts`, and `index` is an object: `{ column, configuration }` on Postgres (`PostgresContract`), `{ table }` on SQL Server (`SqlServerContract`).
 _Avoid_: Schema, config
 
 **Status view**:

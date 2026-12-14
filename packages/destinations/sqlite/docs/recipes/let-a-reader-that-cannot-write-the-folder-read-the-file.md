@@ -1,8 +1,8 @@
 # Recipe: Let a reader that cannot write the folder read the file
 
-**Use case.** An agent reads the SQLite file with `sqlite3 -readonly` from a sandbox that cannot write the folder of the file, such as the read-only sandbox of Codex. The file has a write-ahead log (WAL): commits go to the `-wal` file, and the `-shm` file indexes them. Each connection of the destination opens the file with a plain WAL, so SQLite deletes `-wal` and `-shm` when the last connection closes. The next reader must make `-shm` again, and a reader that cannot write the folder fails. On Linux the error is "attempt to write a readonly database (8)"; on macOS it is "unable to open database file (14)".
+**Use case.** An agent reads the SQLite file with `sqlite3 -readonly` from a sandbox that cannot write the folder of the file, such as the read-only sandbox of Codex. The file has a write-ahead log (WAL): commits go to the `-wal` file, and the `-shm` file indexes them. Each connection of the destination opens the file with a plain WAL, so SQLite deletes `-wal` and `-shm` when the last connection closes. The next reader must make `-shm` again, and a reader that cannot write the folder fails. The error is "attempt to write a readonly database (8)".
 
-**What you need.** A `SQLiteDestination`, `open` and `PersistentWriteAheadLog` of `@zukhruf/sqlite-open`, and `sqlite3`.
+**What you need.** A `SQLiteDestination`, `open` and `PersistentWriteAheadLog` of `@zukhruf/sqlite-open`, and a current `sqlite3`, such as Homebrew's 3.54.1.
 
 ## The steps
 
@@ -165,13 +165,13 @@ await using scratch = await new TemporaryFiles().directory('elt-sandbox-');
 }
 ```
 
-Run it from the workspace root with Node.js 26, with `sqlite3` on the `PATH`:
+Run it from the workspace root with Node.js 26, with a current `sqlite3` first on the `PATH`. On macOS, put Homebrew's first:
 
 ```sh
-node read-from-a-sandbox.ts
+PATH="/opt/homebrew/opt/sqlite/bin:$PATH" node read-from-a-sandbox.ts
 ```
 
-Output on Linux:
+Output on Linux with `sqlite3` 3.53.3, and on macOS with Homebrew's `sqlite3` 3.54.1:
 
 ```
 plain: Parse error in 3rd command line argument: attempt to write a readonly database (8)
@@ -185,6 +185,7 @@ Persistence is a setting of one connection (`SQLITE_FCNTL_PERSIST_WAL`), not of 
 ## Things to know
 
 - **Keep the host connection open for the whole run.** When a pass of the destination closes last, the files go, and the next reader fails until a writer runs again.
+- **The `sqlite3` that macOS ships (3.54.0) fails on a plain WAL in any folder.** After the last writer closes, `-readonly` gives "unable to open database file (14)", even in a folder that it can write. It reads the file of the persistent pass. `node:sqlite` with `readOnly: true` reads a plain WAL in a folder that it can write.
 - **A reader during a pass needs nothing.** While any connection is open, `-wal` and `-shm` exist, and the reader reads.
 - **A persistent `-wal` keeps its largest size.** SQLite empties it at a checkpoint, but it does not make the file smaller.
 - **The destination keeps a plain WAL** ([ADR 0014](../adr/0014-each-connection-opens-the-file-with-a-plain-write-ahead-log.md)).
