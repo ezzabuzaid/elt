@@ -186,9 +186,10 @@ function tasksPipeline({
 }
 
 // The retrievers of @zukhruf/retrieval over the contract, on a read-only
-// connection that can compute vec_distance_cosine.
+// connection that can compute vec_distance_cosine and that allows extensions,
+// so SqliteKeywordIndex can load its native scoring (zukhruf #7499).
 function retrieval(path: string, vectorizer: Vectorizer, model: LetterModel) {
-  const database = open(path, { readOnly: true });
+  const database = open(path, { readOnly: true, allowExtension: true });
   install(database);
   const store = new SqlitePassageStore({
     database,
