@@ -1,9 +1,9 @@
-import type { PostgresQueryable } from '@zukhruf/sql/postgres';
+import { type PostgresQueryable, quoteIdentifier } from '@zukhruf/sql/postgres';
 import type postgres from 'postgres';
 
 import { type NumberedStore, type Numbering, numbering } from '@eltjs/elt';
 
-import { identifier, literal, quote } from './identifier.ts';
+import { identifier, literal } from './identifier.ts';
 import { warehouse } from './postgres-schemas.ts';
 
 // A session, a transaction of one, or a connection reserved from one.
@@ -70,7 +70,7 @@ export async function grantReading(
   role: string,
   options: { readonly signal?: AbortSignal } = {},
 ): Promise<void> {
-  const grantee = quote(identifier(role, 'reader role'));
+  const grantee = quoteIdentifier(identifier(role, 'reader role'));
   await queryable.query(
     `GRANT USAGE ON SCHEMA ${warehouse} TO ${grantee}`,
     [],

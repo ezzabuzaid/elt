@@ -1,4 +1,5 @@
-import { quote } from './identifier.ts';
+import { quoteIdentifier } from '@zukhruf/sql/postgres';
+
 import type { TargetComments } from './postgres-comments.ts';
 import type { Transaction } from './postgres-load.ts';
 import { inMarts, marts } from './postgres-schemas.ts';
@@ -100,7 +101,7 @@ export class TargetReaderView {
   // this load's own.
   described({ exists, comments }: ViewReading): string {
     if (exists) return comments;
-    const columns = this.#columns.map(quote).join(', ');
+    const columns = this.#columns.map(quoteIdentifier).join(', ');
     return `CREATE VIEW ${this.qualifiedName} AS SELECT ${columns} FROM ${this.#target} WHERE "committed_in" <= ${position} UNION ALL SELECT ${columns} FROM ${this.#history} AS "_elt_old" WHERE "_elt_old"."committed_in" <= ${position} AND "_elt_old"."replaced_in" > ${position};${comments}`;
   }
 

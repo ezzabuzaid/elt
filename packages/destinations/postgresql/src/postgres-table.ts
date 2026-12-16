@@ -1,3 +1,5 @@
+import { quoteIdentifier } from '@zukhruf/sql/postgres';
+
 import {
   type Stream,
   Target,
@@ -5,7 +7,6 @@ import {
   targetFileReads,
 } from '@eltjs/elt';
 
-import { quote } from './identifier.ts';
 import { PostgresColumn } from './postgres-column.ts';
 import { PostgresColumns } from './postgres-columns.ts';
 import { identifiers, rawTable } from './postgres-identifiers.ts';
@@ -53,6 +54,6 @@ export class PostgresTable extends Target {
   }
 
   get quotedRaw(): string {
-    return quote(this.raw);
+    return quoteIdentifier(this.raw);
   }
 }

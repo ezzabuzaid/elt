@@ -1,6 +1,8 @@
 import { createHash, hash } from 'node:crypto';
 
-import { literal, quote } from './identifier.ts';
+import { quoteIdentifier } from '@zukhruf/sql/postgres';
+
+import { literal } from './identifier.ts';
 import type { EncodedValue } from './postgres-column.ts';
 import { type StoredColumn, storedColumns } from './postgres-fit.ts';
 import { epochs, expiring } from './postgres-numbering.ts';
@@ -114,8 +116,8 @@ export class TargetHistory {
 
   #creating(columns: readonly StoredColumn[]): string[] {
     return [
-      `CREATE TABLE IF NOT EXISTS ${this.qualifiedName} (${[...columns.map(({ name, type }) => `${quote(name)} ${type}`), '"replaced_in" INTEGER NOT NULL'].join(', ')})`,
-      `CREATE INDEX IF NOT EXISTS ${quote(`${this.name}_replaced`)} ON ${this.qualifiedName} ("replaced_in")`,
+      `CREATE TABLE IF NOT EXISTS ${this.qualifiedName} (${[...columns.map(({ name, type }) => `${quoteIdentifier(name)} ${type}`), '"replaced_in" INTEGER NOT NULL'].join(', ')})`,
+      `CREATE INDEX IF NOT EXISTS ${quoteIdentifier(`${this.name}_replaced`)} ON ${this.qualifiedName} ("replaced_in")`,
     ];
   }
 
@@ -168,7 +170,7 @@ export class TargetHistory {
   ): string[] {
     const kept = new Map(history.map(({ name, type }) => [name, type]));
     return columns.flatMap(({ name, type }) => {
-      const column = quote(name);
+      const column = quoteIdentifier(name);
       const had = kept.get(name);
       if (had === undefined)
         return [
@@ -258,7 +260,7 @@ export class FollowedHistory {
   ) {
     this.#history = history;
     this.#target = target;
-    this.#columns = columns.map(({ name }) => quote(name));
+    this.#columns = columns.map(({ name }) => quoteIdentifier(name));
     this.#rewritten = rewritten;
   }
 

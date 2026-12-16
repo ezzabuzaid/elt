@@ -102,9 +102,11 @@ const tasksSchema = {
 } as const;
 
 // A pipeline that copies the rows that the host holds into one Postgres
-// database, and a vectorizer named docs over them, one passage for each row.
+// database, and a vectorizer, named docs unless the test names it, over them,
+// one passage for each row.
 function rowsPipeline<Schema extends StreamSchema>({
   url,
+  name = 'docs',
   stream,
   key,
   columns,
@@ -116,6 +118,7 @@ function rowsPipeline<Schema extends StreamSchema>({
   chunking = 'none',
 }: {
   readonly url: string;
+  readonly name?: string;
   readonly stream: SnapshotStreamDeclaration<Schema>;
   readonly key: string | readonly [string, string, ...string[]];
   readonly columns: readonly [string, ...string[]];
@@ -137,7 +140,7 @@ function rowsPipeline<Schema extends StreamSchema>({
   const vectorizer = new Vectorizer({
     into: destination,
     from: target,
-    name: 'docs',
+    name,
     description: 'The rows.',
     key,
     loading: { columns },
@@ -188,6 +191,7 @@ function tasksPipeline({
   ...options
 }: {
   readonly url: string;
+  readonly name?: string;
   readonly rows: () => readonly Task[];
   readonly closedWorld?: boolean;
   readonly model?: LetterModel;
@@ -592,6 +596,31 @@ test('the vectors have an HNSW index with vector_cosine_ops when the vectorizer 
     [
       'CREATE INDEX ix_elt_<hash> ON _warehouse.raw_docs_embeddings USING hnsw (vector vector_cosine_ops)',
     ],
+  );
+});
+
+test('the keywords of a vectorizer with the longest name its views allow have a GIN index whose name fits in the 63 bytes of a Postgres name', async () => {
+  await using database = await databases.database();
+  const url = database.connectionString;
+  // 47 bytes, the most that the view <name>_passage_vectors leaves: the
+  // table raw_<name>_keywords is 60 bytes, so <table>_gin would be 64.
+  const name = 'the_tickets_of_the_support_desk_in_any_language';
+  const tasks = tasksPipeline({
+    url,
+    name,
+    rows: () => [task('a', 'near search')],
+  });
+
+  await tasks.pipeline.run();
+
+  assert.deepEqual(
+    (
+      await rowsOf(
+        url,
+        `SELECT octet_length(c.relname) AS "bytes" FROM pg_index i JOIN pg_class c ON c.oid = i.indexrelid JOIN pg_am a ON a.oid = c.relam WHERE i.indrelid = '_warehouse.raw_${name}_keywords'::regclass AND a.amname = 'gin'`,
+      )
+    ).map(({ bytes }) => Number(bytes) <= 63),
+    [true],
   );
 });
 

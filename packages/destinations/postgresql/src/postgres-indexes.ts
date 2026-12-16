@@ -1,8 +1,9 @@
 import { hash } from 'node:crypto';
 
+import { quoteIdentifier } from '@zukhruf/sql/postgres';
+
 import type { DatasetIndex, VectorMetric } from '@eltjs/elt';
 
-import { quote } from './identifier.ts';
 import type { Transaction } from './postgres-load.ts';
 import { warehouse } from './postgres-schemas.ts';
 
@@ -87,10 +88,12 @@ export class TableIndexes {
               : [`ef_construction = ${efConstruction}`]),
           ];
           return named(
-            `ON ${table} USING hnsw (${quote(name)} ${operatorClasses[index.metric]})${options.length === 0 ? '' : ` WITH (${options.join(', ')})`}`,
+            `ON ${table} USING hnsw (${quoteIdentifier(name)} ${operatorClasses[index.metric]})${options.length === 0 ? '' : ` WITH (${options.join(', ')})`}`,
           );
         }
-        const keys = index.columns.map((key) => quote(column(key).name));
+        const keys = index.columns.map((key) =>
+          quoteIdentifier(column(key).name),
+        );
         return named(`ON ${table} USING btree (${keys.join(', ')})`);
       }),
     );
@@ -111,7 +114,9 @@ export class TableIndexes {
     );
     for (const name of stored)
       if (!this.#declared.has(name))
-        await sql.unsafe(`DROP INDEX ${quote(warehouse)}.${quote(name)}`);
+        await sql.unsafe(
+          `DROP INDEX ${quoteIdentifier(warehouse)}.${quoteIdentifier(name)}`,
+        );
     for (const [name, statement] of this.#declared)
       if (!stored.has(name)) await sql.unsafe(statement);
   }
@@ -123,5 +128,5 @@ export class TableIndexes {
 // option, so each change of the declaration is another name.
 function named(definition: string): [string, string] {
   const name = `${managed}${hash('sha256', definition).slice(0, 16)}`;
-  return [name, `CREATE INDEX ${quote(name)} ${definition}`];
+  return [name, `CREATE INDEX ${quoteIdentifier(name)} ${definition}`];
 }

@@ -93,3 +93,61 @@ test('a role that the host grants reading reads the positions of the database, a
     [{ id: 'n1' }],
   );
 });
+
+test('a role whose name holds a double quote and a space reads the positions once the host grants it reading', async () => {
+  await using database = await databases.database();
+  await using clients = new AsyncDisposableStack();
+  const url = database.connectionString;
+  const sql = clients.adopt(
+    postgres(url, { max: 1, onnotice: () => {} }),
+    (client) => client.end(),
+  );
+  // Roles belong to the whole server, which other tests share.
+  const role = `reader "${randomUUID().replaceAll('-', '')}"`;
+  const quoted = `"${role.replaceAll('"', '""')}"`;
+  const password = randomUUID();
+  await sql.unsafe(`CREATE ROLE ${quoted} LOGIN PASSWORD '${password}'`);
+  clients.defer(async () => {
+    await sql.unsafe(`DROP OWNED BY ${quoted}; DROP ROLE ${quoted}`);
+  });
+  const reader = new URL(url);
+  reader.username = role;
+  reader.password = password;
+  const source = new IterableSource({
+    identity: 'notes',
+    streams: {
+      notes: {
+        description: 'One note.',
+        jsonSchema: {
+          type: 'object',
+          description: 'A note.',
+          properties: { id: { type: 'string', description: 'Note id.' } },
+          required: ['id'],
+        },
+        primaryKey: ['id'],
+        snapshot: () => [{ id: 'n1' }],
+      },
+    },
+  });
+  const destination = new PostgresDestination({ url });
+  await new Pipeline({
+    clock: globalThis,
+    history: new PostgresSyncHistory({ url }),
+    connections: [
+      new Connection({
+        name: 'notes',
+        source,
+        destination,
+        steps: [new Copy(source.streams.notes, destination.table('notes'))],
+      }),
+    ],
+    admission: new SemaphoreSlim(1),
+  }).run();
+
+  await grantReading(postgresSession(sql), role);
+  const positions = await new PostgresDestination({
+    url: reader.href,
+  }).positions();
+
+  assert.ok(Array.isArray(positions) && positions.length > 0);
+});

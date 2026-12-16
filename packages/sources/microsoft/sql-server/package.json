@@ -43,9 +43,11 @@
   "dependencies": {
     "@eltjs/elt": "^0.12.0",
     "@eltjs/sdk-microsoft-sql-server": "^0.12.0",
+    "@types/mssql": "^12.3.2",
     "@zukhruf/async": "^0.8.578",
     "@zukhruf/snapshot-differential": "^0.8.578",
-    "@zukhruf/sql": "^0.8.578"
+    "@zukhruf/sql": "^0.8.578",
+    "mssql": "^12.8.5"
   },
   "devDependencies": {
     "@eltjs/elt-postgresql": "^0.12.0",

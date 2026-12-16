@@ -455,7 +455,6 @@ A package can declare its own kind of derived dataset for a Postgres database, f
 
 - `new PostgresDerivedStatus(sql, dataset, kind, clock)` writes the row of the dataset in `_warehouse.derived_status`, on a postgres.js session outside a transaction. `dataset` is the relation that the dataset makes, schema-qualified, and `kind` is `'view'` or `'computed'`. Call `refreshing(counts)`, `current(counts)`, `waiting()` or `failed(error)`, as `View` and `ComputedDataset` do.
 - `rawTable(name)` gives the name of the table in `_warehouse` of the relation `name` under the naming rule, for example `raw_docs_chunks_parts` for the parts of the computed dataset `docs_chunks`.
-- `quote(name)` quotes a name for SQL: in double quotes, with each double quote inside doubled.
 - `marts` and `warehouse` are the names of the two schemas (`'marts'` and `'_warehouse'`). `inMarts(name)` and `inWarehouse(name)` give the quoted, schema-qualified name of a relation in each, for example `"_warehouse"."raw_docs_keywords"`.
 
 ## Sync history
@@ -664,7 +663,6 @@ class PostgresDerivedStatus extends DerivedStatus {
   // of DerivedStatus: waiting(), refreshing(counts), current(counts?), failed(error)
 }
 function rawTable(name: string): string; // raw_<name>, under the naming rule
-function quote(name: string): string; // "name", each " doubled
 const marts = 'marts';
 const warehouseSchema = '_warehouse';
 function inMarts(name: string): string; // "marts"."<name>"
@@ -719,7 +717,7 @@ src/
   postgres-columns.ts             PostgresColumns: the explicit columns, and the columns of a stream schema
   postgres-column.ts              PostgresColumn: the type of each column, and the encode of its value
   postgres-identifiers.ts         the naming rule of Postgres, and rawTable
-  identifier.ts                   quote, and the refusal of a name that Postgres cannot hold
+  identifier.ts                   the refusal of a name that Postgres cannot hold, and literal
   postgres-schemas.ts             marts and _warehouse, inMarts and inWarehouse
   postgres-session.ts             one session, the URL check, and the lock and make of a schema
   postgres-load.ts                the one connection of a run, and its record in the numbering

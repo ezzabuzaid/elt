@@ -1,5 +1,7 @@
 import { hash } from 'node:crypto';
 
+import { quoteIdentifier } from '@zukhruf/sql/postgres';
+
 import {
   type CopyConfiguration,
   type Deduplication,
@@ -7,7 +9,6 @@ import {
   deduplicationColumns,
 } from '@eltjs/elt';
 
-import { quote } from './identifier.ts';
 import type { EncodedValue, PostgresColumn } from './postgres-column.ts';
 import { PostgresColumns } from './postgres-columns.ts';
 import { type FollowedHistory, version } from './postgres-history.ts';
@@ -88,7 +89,7 @@ export class PostgresDeduplicatingWriter extends PostgresWriter {
   }
 
   get #indexSQL(): string {
-    return `CREATE UNIQUE INDEX IF NOT EXISTS ${quote(this.dedupIndex)} ON ${this.qualifiedName} (${this.keys.map((column) => column.quotedName).join(', ')})`;
+    return `CREATE UNIQUE INDEX IF NOT EXISTS ${quoteIdentifier(this.dedupIndex)} ON ${this.qualifiedName} (${this.keys.map((column) => column.quotedName).join(', ')})`;
   }
 
   // A rebuilt target's key index, created while it is empty and renamed with
@@ -102,13 +103,13 @@ export class PostgresDeduplicatingWriter extends PostgresWriter {
     into: string,
   ): Promise<void> {
     await sql.unsafe(
-      `CREATE UNIQUE INDEX ${quote(this.#provisionalIndex)} ON ${into} (${this.keys.map((column) => column.quotedName).join(', ')})`,
+      `CREATE UNIQUE INDEX ${quoteIdentifier(this.#provisionalIndex)} ON ${into} (${this.keys.map((column) => column.quotedName).join(', ')})`,
     );
   }
 
   protected override async adopt(sql: Transaction): Promise<void> {
     await sql.unsafe(
-      `ALTER INDEX ${inWarehouse(this.#provisionalIndex)} RENAME TO ${quote(this.dedupIndex)}`,
+      `ALTER INDEX ${inWarehouse(this.#provisionalIndex)} RENAME TO ${quoteIdentifier(this.dedupIndex)}`,
     );
   }
 

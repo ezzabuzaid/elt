@@ -1,7 +1,8 @@
 import { PostgresCheckpointStore } from '@zukhruf/checkpoint/postgres';
 import { PostgresDeclaration } from '@zukhruf/schema-drift/postgres';
+import { quoteIdentifier } from '@zukhruf/sql/postgres';
 
-import { literal, quote } from './identifier.ts';
+import { literal } from './identifier.ts';
 import { derivedStatus } from './postgres-derived-status.ts';
 import { commits, epochs, loads, numbers } from './postgres-numbering.ts';
 import {
@@ -35,7 +36,7 @@ const warehouseViews = [...syncHistoryViews, catalog].flatMap(
     `COMMENT ON VIEW ${inMarts(name)} IS ${literal(description)}`,
     ...Object.entries(columns).map(
       ([column, text]) =>
-        `COMMENT ON COLUMN ${inMarts(name)}.${quote(column)} IS ${literal(text)}`,
+        `COMMENT ON COLUMN ${inMarts(name)}.${quoteIdentifier(column)} IS ${literal(text)}`,
     ),
   ],
 );

@@ -1,4 +1,5 @@
-import { quote } from './identifier.ts';
+import { quoteIdentifier } from '@zukhruf/sql/postgres';
+
 import type { Queries } from './postgres-session.ts';
 
 // One privilege a role holds on a relation, or on one column of it.
@@ -63,8 +64,8 @@ function statement(
   { column, grantee, privilege, grantable }: Grant,
   relation: string,
 ): string {
-  const on = column === null ? '' : ` (${quote(column)})`;
-  const role = grantee === 'PUBLIC' ? 'PUBLIC' : quote(grantee);
+  const on = column === null ? '' : ` (${quoteIdentifier(column)})`;
+  const role = grantee === 'PUBLIC' ? 'PUBLIC' : quoteIdentifier(grantee);
   return verb === 'GRANT'
     ? `GRANT ${privilege}${on} ON ${relation} TO ${role}${grantable ? ' WITH GRANT OPTION' : ''}`
     : `REVOKE ${privilege}${on} ON ${relation} FROM ${role} CASCADE`;

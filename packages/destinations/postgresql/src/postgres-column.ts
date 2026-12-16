@@ -1,3 +1,5 @@
+import { quoteIdentifier } from '@zukhruf/sql/postgres';
+
 import {
   type DeclaredFormat,
   type DocumentParser,
@@ -7,7 +9,6 @@ import {
   isTimestamp,
 } from '@eltjs/elt';
 
-import { quote } from './identifier.ts';
 import { storedText } from './postgres-text.ts';
 
 const storageTypes = {
@@ -216,7 +217,7 @@ export class PostgresColumn {
   }
 
   get quotedName(): string {
-    return quote(this.name);
+    return quoteIdentifier(this.name);
   }
 
   // A time finer than microseconds keeps its exact text, which sorts in time
