@@ -50,18 +50,6 @@ export default defineConfig(
     extends: ['modern-node/recommended'],
   },
   {
-    // These published packages declare engines.node >=24, and Node 24 has no
-    // Uint8Array.prototype.toHex.
-    files: [
-      'packages/elt/**',
-      'packages/destinations/sqlite/**',
-      'packages/embedding/**',
-      'packages/sdks/microsoft/sql-server/**',
-      'packages/sources/microsoft/sql-server/**',
-    ],
-    rules: { 'unicorn/prefer-uint8array-hex': 'off' },
-  },
-  {
     files: ['**/*.ts', '**/*.js'],
     rules: {
       '@nx/enforce-module-boundaries': [
