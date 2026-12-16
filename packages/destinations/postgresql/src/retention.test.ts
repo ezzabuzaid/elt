@@ -190,7 +190,7 @@ async function asOf(
   const reading = await destination.reading(position);
   if ('expired' in reading) assert.fail(reading.expired);
   await using _reading = reading;
-  return (await reading.sql.unsafe(query)).map((row) => ({ ...row }));
+  return (await reading.sql.unsafe(query)).map((row) => Object.assign({}, row));
 }
 
 // Why a reading of a position is expired; fails when it is not.

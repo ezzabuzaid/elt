@@ -5526,7 +5526,7 @@ class CheckedSource extends Source {
     },
     supportedSyncModes: ['full_refresh'],
   });
-  readonly b = new Stream({ ...this.a, name: 'b' });
+  readonly b = new Stream(Object.assign({}, this.a, { name: 'b' }));
   protected readonly catalog = new Catalog([this.a, this.b]);
 
   override coverage() {

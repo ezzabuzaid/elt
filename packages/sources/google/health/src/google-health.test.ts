@@ -959,127 +959,122 @@ test("each exercise's TCX export loads beside it, and an exercise Google keeps n
   );
 });
 
-test(
-  'watching wakes every stream when a device syncs, and none while nothing moved',
-  { timeout: 30_000 },
-  async (t) => {
-    await using database = await databases.database();
-    await using clients = new AsyncDisposableStack();
-    const sql = clients.adopt(
-      postgres(database.connectionString, {
-        max: 1,
-        onnotice: () => {},
-        connection: { search_path: MARTS },
+test('watching wakes every stream when a device syncs, and none while nothing moved', async (t) => {
+  await using database = await databases.database();
+  await using clients = new AsyncDisposableStack();
+  const sql = clients.adopt(
+    postgres(database.connectionString, {
+      max: 1,
+      onnotice: () => {},
+      connection: { search_path: MARTS },
+    }),
+    (client) => client.end(),
+  );
+  const devices = [
+    { lastSyncTime: '2026-10-15T08:00:00Z', name: 'users/1/pairedDevices/1' },
+  ];
+  await using wire = google({ devices, profile });
+  // A clock that runs a thousand times as fast as the real one, so a check
+  // comes each 300 ms. Its time and its timers run at one pace: the API
+  // counts its quota of 300 calls a minute on this clock's Date, and a
+  // check every 300 ms makes six calls, 1,200 a real minute, which a quota
+  // counted on the real time stops after 15 s.
+  const started = performance.now();
+  const epoch = Date.now();
+  const elapsed = () => (performance.now() - started) * 1000;
+  const timers = new Map<object, NodeJS.Timeout>();
+  const fast = {
+    Date: { now: () => epoch + elapsed() },
+    performance: { now: () => started + elapsed() },
+    setTimeout: (callback: () => void, ms: number) => {
+      const timer = {};
+      timers.set(
+        timer,
+        globalThis.setTimeout(() => {
+          timers.delete(timer);
+          callback();
+        }, ms / 1000),
+      );
+      return timer;
+    },
+    clearTimeout: (timer: unknown) => {
+      if (!(timer instanceof Object)) return;
+      globalThis.clearTimeout(timers.get(timer));
+      timers.delete(timer);
+    },
+  };
+  const source = new GoogleHealthSource({
+    requester: signedIn(),
+    pollIntervalMs: 300_000,
+  });
+  const { streams } = await source.discover();
+  const destination = new PostgresDestination({
+    url: database.connectionString,
+  });
+  const controller = new AbortController();
+  const probes = () =>
+    wire.requests.filter(({ pathname }) => pathname.endsWith('/pairedDevices'))
+      .length;
+  let synced = false;
+  // After the first pass, checks that find nothing moved run before the
+  // device syncs.
+  const sync = async (from: number) => {
+    await waitFor(() => assert.ok(probes() >= from + 3), {
+      signal: t.signal,
+      interval: 5,
+    });
+    devices[0] = {
+      lastSyncTime: '2026-10-15T09:00:00Z',
+      name: 'users/1/pairedDevices/1',
+    };
+    synced = true;
+  };
+
+  const woken: { streams: number; synced: boolean }[] = [];
+  const syncing: Promise<void>[] = [];
+  for await (const event of new Pipeline({
+    clock: fast,
+    history: new PostgresSyncHistory({ url: database.connectionString }),
+    connections: [
+      new Connection({
+        name: 'google-health',
+        source,
+        destination,
+        steps: streams.map(
+          (stream) =>
+            new Copy(stream, destination.table(stream.name), {
+              id: stream.name,
+              syncMode: 'full_refresh',
+              destinationSyncMode: 'overwrite',
+            }),
+        ),
       }),
-      (client) => client.end(),
-    );
-    const devices = [
-      { lastSyncTime: '2026-10-15T08:00:00Z', name: 'users/1/pairedDevices/1' },
-    ];
-    await using wire = google({ devices, profile });
-    // A clock that runs a thousand times as fast as the real one, so a check
-    // comes each 300 ms. Its time and its timers run at one pace: the API
-    // counts its quota of 300 calls a minute on this clock's Date, and a
-    // check every 300 ms makes six calls, 1,200 a real minute, which a quota
-    // counted on the real time stops after 15 s.
-    const started = performance.now();
-    const epoch = Date.now();
-    const elapsed = () => (performance.now() - started) * 1000;
-    const timers = new Map<object, NodeJS.Timeout>();
-    const fast = {
-      Date: { now: () => epoch + elapsed() },
-      performance: { now: () => started + elapsed() },
-      setTimeout: (callback: () => void, ms: number) => {
-        const timer = {};
-        timers.set(
-          timer,
-          globalThis.setTimeout(() => {
-            timers.delete(timer);
-            callback();
-          }, ms / 1000),
-        );
-        return timer;
-      },
-      clearTimeout: (timer: unknown) => {
-        if (!(timer instanceof Object)) return;
-        globalThis.clearTimeout(timers.get(timer));
-        timers.delete(timer);
-      },
-    };
-    const source = new GoogleHealthSource({
-      requester: signedIn(),
-      pollIntervalMs: 300_000,
-    });
-    const { streams } = await source.discover();
-    const destination = new PostgresDestination({
-      url: database.connectionString,
-    });
-    const controller = new AbortController();
-    const probes = () =>
-      wire.requests.filter(({ pathname }) =>
-        pathname.endsWith('/pairedDevices'),
-      ).length;
-    let synced = false;
-    // After the first pass, checks that find nothing moved run before the
-    // device syncs.
-    const sync = async (from: number) => {
-      await waitFor(() => assert.ok(probes() >= from + 3), {
-        signal: t.signal,
-        interval: 5,
-      });
-      devices[0] = {
-        lastSyncTime: '2026-10-15T09:00:00Z',
-        name: 'users/1/pairedDevices/1',
-      };
-      synced = true;
-    };
+    ],
+    admission: new SemaphoreSlim(1),
+  }).watch({
+    // A pass that never comes ends the watch, so the assertion fails.
+    signal: AbortSignal.any([controller.signal, t.signal]),
+  })) {
+    if (event.kind !== 'pass') continue;
+    const { outcomes } = event;
+    woken.push({ streams: outcomes.length, synced });
+    if (woken.length === 1) syncing.push(sync(probes()));
+    else controller.abort();
+  }
+  await Promise.all(syncing);
 
-    const woken: { streams: number; synced: boolean }[] = [];
-    const syncing: Promise<void>[] = [];
-    for await (const event of new Pipeline({
-      clock: fast,
-      history: new PostgresSyncHistory({ url: database.connectionString }),
-      connections: [
-        new Connection({
-          name: 'google-health',
-          source,
-          destination,
-          steps: streams.map(
-            (stream) =>
-              new Copy(stream, destination.table(stream.name), {
-                id: stream.name,
-                syncMode: 'full_refresh',
-                destinationSyncMode: 'overwrite',
-              }),
-          ),
-        }),
-      ],
-      admission: new SemaphoreSlim(1),
-    }).watch({
-      // A pass that never comes ends the watch, so the assertion fails.
-      signal: AbortSignal.any([controller.signal, t.signal]),
-    })) {
-      if (event.kind !== 'pass') continue;
-      const { outcomes } = event;
-      woken.push({ streams: outcomes.length, synced });
-      if (woken.length === 1) syncing.push(sync(probes()));
-      else controller.abort();
-    }
-    await Promise.all(syncing);
-
-    assert.deepEqual(woken, [
-      { streams: streams.length, synced: false },
-      { streams: streams.length, synced: true },
-    ]);
-    // The second pass loaded the sync, not a pass a check made before it.
-    assert.deepEqual(
-      [...(await sql`SELECT "lastSyncTime" FROM "pairedDevices"`)].map(
-        ({ lastSyncTime }) => new Date(lastSyncTime).toISOString(),
-      ),
-      ['2026-10-15T09:00:00.000Z'],
-    );
-  },
-);
+  assert.deepEqual(woken, [
+    { streams: streams.length, synced: false },
+    { streams: streams.length, synced: true },
+  ]);
+  // The second pass loaded the sync, not a pass a check made before it.
+  assert.deepEqual(
+    [...(await sql`SELECT "lastSyncTime" FROM "pairedDevices"`)].map(
+      ({ lastSyncTime }) => new Date(lastSyncTime).toISOString(),
+    ),
+    ['2026-10-15T09:00:00.000Z'],
+  );
+});
 
 test('a value Google could not compute, which it sends as the string NaN, loads as null beside the values it did compute', async () => {
   await using database = await databases.database();

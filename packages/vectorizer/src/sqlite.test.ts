@@ -425,7 +425,7 @@ test('a vector search through the contract gives the passage with its id, source
     source: 'a',
     seq: 0,
     start: 0,
-    end: [...'red car\ndrives fast'].length,
+    end: Array.from('red car\ndrives fast').length,
     text: 'red car\ndrives fast',
     metadata: { category: 'cars' },
   });
@@ -789,7 +789,7 @@ test('the context window of a passage of a source cut into many chunks gives the
   );
   assert.equal(widened?.passage.text, text);
   assert.equal(widened?.passage.start, 0);
-  assert.equal(widened?.passage.end, [...text].length);
+  assert.equal(widened?.passage.end, Array.from(text).length);
 });
 
 test('with no chunking each row is one passage whose end counts code points', async () => {

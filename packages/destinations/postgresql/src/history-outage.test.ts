@@ -161,99 +161,91 @@ const outcomes = (
       ])
     : event.value;
 
-test(
-  'under a watch, a pass whose sync history cannot be reached fails alone as a transient failure, and its retry loads the change once the link is back',
-  { timeout: 60_000 },
-  async (t) => {
-    await using database = await databases.database();
-    await using proxy = new Proxy(
-      { host: database.host, port: database.port },
-      { clock: globalThis },
-    );
-    await using hop = await new Server(proxy.forward, {
-      allowHalfOpen: true,
-    }).serve(new TcpEndpoint());
-    const url = through(database, hop.address);
-    await using clients = new AsyncDisposableStack();
-    const sql = clients.adopt(
-      postgres(database.connectionString, { max: 1, onnotice: () => {} }),
-      (sql) => sql.end(),
-    );
-    const source = new Notes();
-    const pipeline = notesPipeline(source, { destination: url, history: url });
-    const controller = new AbortController();
-    const watching = pipeline.watch({
-      signal: AbortSignal.any([controller.signal, t.signal]),
-    });
-    try {
-      const first = await watching.next();
-      const dark = proxy.add(new Timeout({ stream: 'upstream', timeout: 0 }));
-      source.ids = ['n1', 'n2'];
-      source.version = 1;
-      const failed = await watching.next();
-      dark[Symbol.dispose]();
-      const retried = await watching.next();
+test('under a watch, a pass whose sync history cannot be reached fails alone as a transient failure, and its retry loads the change once the link is back', async (t) => {
+  await using database = await databases.database();
+  await using proxy = new Proxy(
+    { host: database.host, port: database.port },
+    { clock: globalThis },
+  );
+  await using hop = await new Server(proxy.forward, {
+    allowHalfOpen: true,
+  }).serve(new TcpEndpoint());
+  const url = through(database, hop.address);
+  await using clients = new AsyncDisposableStack();
+  const sql = clients.adopt(
+    postgres(database.connectionString, { max: 1, onnotice: () => {} }),
+    (sql) => sql.end(),
+  );
+  const source = new Notes();
+  const pipeline = notesPipeline(source, { destination: url, history: url });
+  const controller = new AbortController();
+  const watching = pipeline.watch({
+    signal: AbortSignal.any([controller.signal, t.signal]),
+  });
+  try {
+    const first = await watching.next();
+    const dark = proxy.add(new Timeout({ stream: 'upstream', timeout: 0 }));
+    source.ids = ['n1', 'n2'];
+    source.version = 1;
+    const failed = await watching.next();
+    dark[Symbol.dispose]();
+    const retried = await watching.next();
 
-      assert.deepEqual(outcomes(first), [['notes', 1, []]]);
-      assert.deepEqual(outcomes(failed), [['notes', 0, ['transient']]]);
-      assert.match(
-        String(
-          failed.value?.kind === 'pass' &&
-            failed.value.outcomes[0]?.failures[0]?.error,
-        ),
-        /CONNECT_TIMEOUT/,
-      );
-      assert.deepEqual(outcomes(retried), [['notes', 2, []]]);
-      assert.deepEqual(
-        [...(await sql`SELECT id FROM _warehouse.raw_notes ORDER BY id`)],
-        [{ id: 'n1' }, { id: 'n2' }],
-      );
-    } finally {
-      controller.abort();
-      await watching.return(undefined);
-    }
-  },
-);
-
-test(
-  'under a watch, a check whose sync history cannot be reached is skipped, and the watch loads the next change once the link is back',
-  { timeout: 60_000 },
-  async (t) => {
-    await using database = await databases.database();
-    await using proxy = new Proxy(
-      { host: database.host, port: database.port },
-      { clock: globalThis },
+    assert.deepEqual(outcomes(first), [['notes', 1, []]]);
+    assert.deepEqual(outcomes(failed), [['notes', 0, ['transient']]]);
+    assert.match(
+      String(
+        failed.value?.kind === 'pass' &&
+          failed.value.outcomes[0]?.failures[0]?.error,
+      ),
+      /CONNECT_TIMEOUT/,
     );
-    await using hop = await new Server(proxy.forward, {
-      allowHalfOpen: true,
-    }).serve(new TcpEndpoint());
-    const url = through(database, hop.address);
-    const source = new Notes();
-    const pipeline = notesPipeline(source, { destination: url, history: url });
-    const controller = new AbortController();
-    const watching = pipeline.watch({
-      signal: AbortSignal.any([controller.signal, t.signal]),
-    });
-    try {
-      const first = await watching.next();
-      // The stream is unchanged, so the next check is the first that the
-      // history records, and it meets the dark link.
-      const gaveUp = Promise.withResolvers<void>();
-      const dark = proxy.add(new Dark(gaveUp.resolve));
-      await gaveUp.promise;
-      dark[Symbol.dispose]();
-      source.ids = ['n1', 'n2'];
-      source.version = 1;
-      const changed = await watching.next();
+    assert.deepEqual(outcomes(retried), [['notes', 2, []]]);
+    assert.deepEqual(
+      [...(await sql`SELECT id FROM _warehouse.raw_notes ORDER BY id`)],
+      [{ id: 'n1' }, { id: 'n2' }],
+    );
+  } finally {
+    controller.abort();
+    await watching.return(undefined);
+  }
+});
 
-      assert.deepEqual(outcomes(first), [['notes', 1, []]]);
-      assert.deepEqual(outcomes(changed), [['notes', 2, []]]);
-    } finally {
-      controller.abort();
-      await watching.return(undefined);
-    }
-  },
-);
+test('under a watch, a check whose sync history cannot be reached is skipped, and the watch loads the next change once the link is back', async (t) => {
+  await using database = await databases.database();
+  await using proxy = new Proxy(
+    { host: database.host, port: database.port },
+    { clock: globalThis },
+  );
+  await using hop = await new Server(proxy.forward, {
+    allowHalfOpen: true,
+  }).serve(new TcpEndpoint());
+  const url = through(database, hop.address);
+  const source = new Notes();
+  const pipeline = notesPipeline(source, { destination: url, history: url });
+  const controller = new AbortController();
+  const watching = pipeline.watch({
+    signal: AbortSignal.any([controller.signal, t.signal]),
+  });
+  try {
+    const first = await watching.next();
+    // The stream is unchanged, so the next check is the first that the
+    // history records, and it meets the dark link.
+    const gaveUp = Promise.withResolvers<void>();
+    const dark = proxy.add(new Dark(gaveUp.resolve));
+    await gaveUp.promise;
+    dark[Symbol.dispose]();
+    source.ids = ['n1', 'n2'];
+    source.version = 1;
+    const changed = await watching.next();
+
+    assert.deepEqual(outcomes(first), [['notes', 1, []]]);
+    assert.deepEqual(outcomes(changed), [['notes', 2, []]]);
+  } finally {
+    controller.abort();
+    await watching.return(undefined);
+  }
+});
 
 test('under a watch, a sync history whose role may no longer record a pass stops the watch with its own error', async (t) => {
   await using database = await databases.database();

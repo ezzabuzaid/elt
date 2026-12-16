@@ -319,7 +319,7 @@ test('a vector search through the contract gives the passage with its id, source
     source: 'a',
     seq: 0,
     start: 0,
-    end: [...'red car\ndrives fast'].length,
+    end: Array.from('red car\ndrives fast').length,
     text: 'red car\ndrives fast',
     metadata: { category: 'cars' },
   });
@@ -329,7 +329,7 @@ test('a vector search through the contract gives the passage with its id, source
         url,
         `SELECT "dataset", "kind", "state" FROM _warehouse.derived_status WHERE "dataset" LIKE '%docs%' ORDER BY "dataset" COLLATE "C"`,
       )
-    ).map((row) => ({ ...row })),
+    ).map((row) => Object.assign({}, row)),
     [
       {
         dataset: '_warehouse.raw_docs_keywords',
@@ -354,7 +354,7 @@ test('a vector search through the contract gives the passage with its id, source
         url,
         'SELECT "state", "as_of" IS NOT NULL AS "as_of", "pending_sources"::int AS "pending_sources", "pending_vectors"::int AS "pending_vectors" FROM marts.docs_status',
       )
-    ).map((row) => ({ ...row })),
+    ).map((row) => Object.assign({}, row)),
     [{ state: 'current', as_of: true, pending_sources: 0, pending_vectors: 0 }],
   );
 });
@@ -497,7 +497,7 @@ test('while another model embeds the passages again, a search with the model of 
           url,
           'SELECT "state", "pending_vectors"::int AS "pending_vectors" FROM marts.docs_status',
         )
-      ).map((row) => ({ ...row })),
+      ).map((row) => Object.assign({}, row)),
       [{ state: 'refreshing', pending_vectors: 936 }],
     );
     // A planner that knows how few vectors the new model has reads them in
@@ -694,7 +694,7 @@ test('passages that share a text each have a vector under their own id, and the 
         url,
         'SELECT "id", "model" FROM marts.docs_passage_vectors ORDER BY "id"',
       )
-    ).map((row) => ({ ...row })),
+    ).map((row) => Object.assign({}, row)),
     ['a:0', 'b:0', 'c:0'].map((id) => ({
       id,
       model: 'test/letters (26 dimensions)',
@@ -757,7 +757,7 @@ test('a key of one integer column gives its plain value as the source, and joins
         url,
         'SELECT "id", "source", "owner" FROM marts.docs_passages ORDER BY "id"',
       )
-    ).map((row) => ({ ...row })),
+    ).map((row) => Object.assign({}, row)),
     [
       { id: '12:0', source: '12', owner: 'bob' },
       { id: '7:0', source: '7', owner: 'ann' },
@@ -803,7 +803,7 @@ test('a key of two columns gives the JSON array of their values as the source, a
         url,
         'SELECT "id", "source", "owner" FROM marts.docs_passages ORDER BY "id"',
       )
-    ).map((row) => ({ ...row })),
+    ).map((row) => Object.assign({}, row)),
     [
       { id: '["s1","7"]:0', source: '["s1","7"]', owner: 'ann' },
       { id: '["s2","7"]:0', source: '["s2","7"]', owner: 'bob' },
@@ -966,7 +966,7 @@ test('with no chunking each row is one passage whose end counts code points', as
         url,
         'SELECT "id", "seq", "start"::int AS "start", "end"::int AS "end", "text" FROM marts.docs_passages',
       )
-    ).map((row) => ({ ...row })),
+    ).map((row) => Object.assign({}, row)),
     [{ id: 'a:0', seq: 0, start: 0, end: 11, text: 'apple 🍎\npie' }],
   );
 });
@@ -1007,7 +1007,7 @@ test('the context window of a passage of a source cut into many chunks gives the
       start: widened?.passage.start,
       end: widened?.passage.end,
     },
-    { text, start: 0, end: [...text].length },
+    { text, start: 0, end: Array.from(text).length },
   );
 });
 

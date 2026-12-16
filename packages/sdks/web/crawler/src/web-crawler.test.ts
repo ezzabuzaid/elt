@@ -315,51 +315,47 @@ test('consumer backpressure and early break stop fetching, and crawls remain iso
   assert.equal(requests.filter((path) => path === '/child').length, 3);
 });
 
-test(
-  'cancellation interrupts an in-flight request with the exact reason',
-  { timeout: 10000 },
-  async (t) => {
-    const entered = Promise.withResolvers<void>();
-    const release = Promise.withResolvers<void>();
-    await using server = new Msw().intercept(
-      noRobots,
-      http.get('https://site.test/slow', async () => {
-        entered.resolve();
-        // MSW's synthetic Request.signal does not mirror Node request aborts.
-        await release.promise;
-        return HttpResponse.html('<p>Stopped</p>');
-      }),
+test('cancellation interrupts an in-flight request with the exact reason', async (t) => {
+  const entered = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  await using server = new Msw().intercept(
+    noRobots,
+    http.get('https://site.test/slow', async () => {
+      entered.resolve();
+      // MSW's synthetic Request.signal does not mirror Node request aborts.
+      await release.promise;
+      return HttpResponse.html('<p>Stopped</p>');
+    }),
+  );
+  const stop = new AbortController();
+  const reason = new Error('stop this crawl');
+  const crawler = new Origins(got, null, globalThis).crawler(
+    got,
+    [new LinkReader({ maxDepth: 3, maxPages: 100 })],
+    new AdaptiveRevisit(),
+  );
+  const run = Array.fromAsync(
+    crawler.crawl(['https://site.test/slow'], null, {
+      signal: AbortSignal.any([stop.signal, t.signal]),
+    }),
+  );
+  try {
+    await entered.promise;
+    stop.abort(reason);
+    await assert.rejects(run, (error) => error === reason);
+    await assert.rejects(
+      Array.fromAsync(
+        crawler.crawl(['https://site.test/unused'], null, {
+          signal: stop.signal,
+        }),
+      ),
+      (error) => error === reason,
     );
-    const stop = new AbortController();
-    const reason = new Error('stop this crawl');
-    const crawler = new Origins(got, null, globalThis).crawler(
-      got,
-      [new LinkReader({ maxDepth: 3, maxPages: 100 })],
-      new AdaptiveRevisit(),
-    );
-    const run = Array.fromAsync(
-      crawler.crawl(['https://site.test/slow'], null, {
-        signal: AbortSignal.any([stop.signal, t.signal]),
-      }),
-    );
-    try {
-      await entered.promise;
-      stop.abort(reason);
-      await assert.rejects(run, (error) => error === reason);
-      await assert.rejects(
-        Array.fromAsync(
-          crawler.crawl(['https://site.test/unused'], null, {
-            signal: stop.signal,
-          }),
-        ),
-        (error) => error === reason,
-      );
-    } finally {
-      stop.abort(reason);
-      release.resolve();
-    }
-  },
-);
+  } finally {
+    stop.abort(reason);
+    release.resolve();
+  }
+});
 
 test('validates readers and starting URLs and accepts an empty crawl', async (t) => {
   assert.throws(

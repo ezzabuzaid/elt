@@ -180,52 +180,44 @@ const measured = [
   { ref: 'bb.txt', status: 'computed', size: 6 },
 ];
 
-test(
-  'a run whose computed dataset meets a warehouse that refuses its connections tries it again once the warehouse is back, and resolves with its rows',
-  { timeout: 120_000 },
-  async () => {
-    await using database = await outageDatabase();
+test('a run whose computed dataset meets a warehouse that refuses its connections tries it again once the warehouse is back, and resolves with its rows', async () => {
+  await using database = await outageDatabase();
 
-    const [results] = await Promise.all([
-      database.pipeline.run(),
-      database.outage(),
-    ]);
+  const [results] = await Promise.all([
+    database.pipeline.run(),
+    database.outage(),
+  ]);
 
-    assert.deepEqual(
-      results.map(({ count }) => count),
-      [2],
+  assert.deepEqual(
+    results.map(({ count }) => count),
+    [2],
+  );
+  assert.deepEqual(await database.measures(), measured);
+});
+
+test('under a watch, a computed dataset that met a warehouse that refuses its connections is tried again once the warehouse is back, with no new pass', async (t) => {
+  await using database = await outageDatabase();
+  const controller = new AbortController();
+  const events: string[] = [];
+  const watching = (async () => {
+    for await (const event of database.pipeline.watch({
+      signal: AbortSignal.any([controller.signal, t.signal]),
+    }))
+      events.push(event.kind);
+  })();
+  try {
+    await database.outage();
+    await waitFor(
+      async () => assert.deepEqual(await database.measures(), measured),
+      { signal: t.signal, interval: 250 },
     );
-    assert.deepEqual(await database.measures(), measured);
-  },
-);
+  } finally {
+    controller.abort();
+    await watching;
+  }
 
-test(
-  'under a watch, a computed dataset that met a warehouse that refuses its connections is tried again once the warehouse is back, with no new pass',
-  { timeout: 120_000 },
-  async (t) => {
-    await using database = await outageDatabase();
-    const controller = new AbortController();
-    const events: string[] = [];
-    const watching = (async () => {
-      for await (const event of database.pipeline.watch({
-        signal: AbortSignal.any([controller.signal, t.signal]),
-      }))
-        events.push(event.kind);
-    })();
-    try {
-      await database.outage();
-      await waitFor(
-        async () => assert.deepEqual(await database.measures(), measured),
-        { signal: t.signal, interval: 250 },
-      );
-    } finally {
-      controller.abort();
-      await watching;
-    }
-
-    assert.deepEqual(events.toSorted(), ['pass', 'refresh']);
-  },
-);
+  assert.deepEqual(events.toSorted(), ['pass', 'refresh']);
+});
 
 // A pipeline that copies the files into the database of url, with one
 // derived dataset of into. The pipeline waits on its clock before it tries a

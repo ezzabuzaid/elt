@@ -66,7 +66,7 @@ function refusal(
   status: number,
   reason: string,
   message: string,
-  headers?: HeadersInit,
+  headers?: Record<string, string>,
 ) {
   return HttpResponse.json(
     {
