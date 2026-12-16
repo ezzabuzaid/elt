@@ -2,7 +2,7 @@
 
 **Use case.** A host loads notes, and a reader wants one row for each word of the notes, with the number of notes that have the word. A `View` cannot do this, because SQL alone cannot split a text into words. A `ComputedDataset` cannot do it either, because it keeps one output for each key: one row for each note, not one row for each word that many notes share. Without its own kind of derived dataset, the host counts the words after each run, and a reader sees counts that are not in step with the loaded notes.
 
-**What you need.** `DerivedDataset` of `@eltjs/elt`, and the parts that elt-sqlite gives a kind in another package: `SQLiteDerivedStatus` and `quote`. `open` of `@zukhruf/sqlite-open` opens the file. See [Write a kind of derived dataset in another package](../../../destinations/sqlite/README.md#write-a-kind-of-derived-dataset-in-another-package) in elt-sqlite. `transaction` of `@zukhruf/sqlite-transaction` opens the transaction of the refresh.
+**What you need.** `DerivedDataset` of `@eltjs/elt`, and the part that elt-sqlite gives a kind in another package, `SQLiteDerivedStatus`, and `quoteIdentifier` of `@zukhruf/sql/sqlite` for its names. `open` of `@zukhruf/sqlite-open` opens the file. See [Write a kind of derived dataset in another package](../../../destinations/sqlite/README.md#write-a-kind-of-derived-dataset-in-another-package) in elt-sqlite. `transaction` of `@zukhruf/sqlite-transaction` opens the transaction of the refresh.
 
 ## The steps
 
@@ -24,6 +24,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 import { SemaphoreSlim } from '@zukhruf/async';
+import { quoteIdentifier } from '@zukhruf/sql/sqlite';
 import { open } from '@zukhruf/sqlite-open';
 import { transaction } from '@zukhruf/sqlite-transaction';
 
@@ -41,7 +42,6 @@ import {
   SQLiteDestination,
   SQLiteSyncHistory,
   type SQLiteTable,
-  quote,
   warehouse,
 } from '@eltjs/elt-sqlite';
 
@@ -98,7 +98,7 @@ class WordCounts extends DerivedDataset<SQLiteTable> {
       'computed',
       clock,
     );
-    const table = quote(this.name);
+    const table = quoteIdentifier(this.name);
     let counts: { readonly inputs: number; readonly computed: number };
     try {
       counts = transaction(
@@ -108,7 +108,7 @@ class WordCounts extends DerivedDataset<SQLiteTable> {
             `CREATE TABLE IF NOT EXISTS ${table} ("word" TEXT PRIMARY KEY, "notes" INTEGER NOT NULL) STRICT`,
           );
           const notes = database
-            .prepare(`SELECT "text" FROM ${quote(this.#from.name)}`)
+            .prepare(`SELECT "text" FROM ${quoteIdentifier(this.#from.name)}`)
             .all();
           const words = new Map<string, number>();
           for (const { text } of notes)
