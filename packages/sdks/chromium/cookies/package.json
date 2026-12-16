@@ -8,9 +8,9 @@
       "types": "./dist/index.d.ts",
       "default": "./dist/index.js"
     },
-    "./test": {
-      "types": "./dist/test/scratch-mac.d.ts",
-      "default": "./dist/test/scratch-mac.js"
+    "./testing": {
+      "types": "./dist/testing/scratch-mac.d.ts",
+      "default": "./dist/testing/scratch-mac.js"
     }
   },
   "dependencies": {

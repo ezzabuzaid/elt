@@ -27,7 +27,7 @@ import {
   warehouse,
 } from '@eltjs/elt-sqlite';
 import { BrowserSessionNotFoundError } from '@eltjs/sdk-chromium-cookies';
-import { ScratchMac } from '@eltjs/sdk-chromium-cookies/test';
+import { ScratchMac } from '@eltjs/sdk-chromium-cookies/testing';
 
 import { InstagramWebSource } from './instagram-web-source.ts';
 
