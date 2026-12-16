@@ -445,7 +445,7 @@ class ChangesMember extends Member {
   }
 
   override async *extract(
-    configuration: CopyConfiguration,
+    _configuration: CopyConfiguration,
     state: unknown,
     signal: AbortSignal | undefined,
   ): AsyncIterable<SourceMessage> {

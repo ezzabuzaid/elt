@@ -1,7 +1,5 @@
 import postgres from 'postgres';
 
-import { quote } from './identifier.ts';
-
 // A session, or a transaction of one, for work that runs only statements.
 export type Queries = Pick<postgres.Sql, 'unsafe'>;
 

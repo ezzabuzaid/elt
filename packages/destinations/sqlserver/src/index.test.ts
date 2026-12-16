@@ -1,18 +1,12 @@
 import assert from 'node:assert/strict';
-import { spawn } from 'node:child_process';
-import { randomUUID } from 'node:crypto';
-import { once } from 'node:events';
-import { join } from 'node:path';
 import { test } from 'node:test';
 import { setTimeout } from 'node:timers/promises';
-import { pathToFileURL } from 'node:url';
 import { inspect } from 'node:util';
 
 import { SemaphoreSlim } from '@zukhruf/async';
 import { CheckpointFencedError } from '@zukhruf/checkpoint';
 import { SchemaDriftError } from '@zukhruf/schema-drift';
 import type { SqlServerQueryable } from '@zukhruf/sql/sqlserver';
-import { waitFor } from '@zukhruf/testing/async';
 import { SqlServer } from '@zukhruf/testing/sqlserver';
 
 import {
@@ -352,7 +346,7 @@ test(
 function notesConnection(
   name: string,
   destination: SqlServerDestination,
-  login: SqlServerLogin,
+  _login: SqlServerLogin,
 ) {
   const source = new Notes();
   source.upstream = [{ n: 1, text: `the note of ${name}` }];
@@ -1303,7 +1297,6 @@ test('the destination refuses, with no connection, a declaration that it cannot 
       password: 'never-sent',
     },
   });
-  const notes = new Notes();
   const declared = (description: string) =>
     new Stream({
       name: 'notes',
@@ -1444,12 +1437,12 @@ test(
         destination: new SqlServerDestination({ login: database.login }),
         steps: [],
       });
-    await using stoppedNotes = await history.begin(
+    await using _stoppedNotes = await history.begin(
       connection('notes'),
       [],
       new Date(),
     );
-    await using stoppedOther = await history.begin(
+    await using _stoppedOther = await history.begin(
       connection('other'),
       [],
       new Date(),
@@ -1460,7 +1453,7 @@ test(
     );
     for (const { id } of holders)
       await database.admin.query(`KILL ${Number(id)}`, {});
-    await using running = await history.begin(
+    await using _running = await history.begin(
       connection('notes'),
       [],
       new Date(),

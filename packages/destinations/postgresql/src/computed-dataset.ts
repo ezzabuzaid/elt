@@ -2,6 +2,7 @@ import { hash } from 'node:crypto';
 
 import { Lock } from '@zukhruf/async';
 import { PostgresCheckpointStore } from '@zukhruf/checkpoint/postgres';
+import { quoteIdentifier } from '@zukhruf/sql/postgres';
 import postgres from 'postgres';
 
 import {
@@ -24,7 +25,7 @@ import {
   reusedRow,
 } from '@eltjs/elt';
 
-import { identifier, quote } from './identifier.ts';
+import { identifier } from './identifier.ts';
 import { PostgresChangeLog } from './postgres-change-log.ts';
 import { TargetComments } from './postgres-comments.ts';
 import { rebindDependents } from './postgres-dependents.ts';
@@ -218,7 +219,8 @@ export class ComputedDataset<Input> extends DerivedDataset<PostgresTable> {
       declared,
       statement: `CREATE TABLE ${table} (${declared
         .map(
-          ({ name, type, constraint }) => `${quote(name)} ${type}${constraint}`,
+          ({ name, type, constraint }) =>
+            `${quoteIdentifier(name)} ${type}${constraint}`,
         )
         .join(', ')}, CHECK ("status" IN ('computed', 'empty', 'failed')))`,
       history,
@@ -418,7 +420,7 @@ export class ComputedDataset<Input> extends DerivedDataset<PostgresTable> {
     signal: AbortSignal | undefined,
     reused: Reused<Row>,
   ): Promise<PreparedOutputs<Row>> {
-    const key = quote(this.#compute.rule.key.name);
+    const key = quoteIdentifier(this.#compute.rule.key.name);
     const parts = 'parts' in this.#compute ? this.#compute.parts : undefined;
     const { table, history } = this.#output;
     const commits = (sql: Transaction) => {
@@ -459,7 +461,9 @@ export class ComputedDataset<Input> extends DerivedDataset<PostgresTable> {
       for (const declared of this.#tables) await declared.history.expire(sql);
       return taken;
     });
-    const written = this.#output.declared.map(({ name }) => quote(name));
+    const written = this.#output.declared.map(({ name }) =>
+      quoteIdentifier(name),
+    );
     const hashed = this.#columns.map((name) => ({ name }));
     // Every column of a row but its commit, in the order of the row a write
     // hashes, each with its declared type, so jsonb_to_recordset reads each
@@ -468,7 +472,7 @@ export class ComputedDataset<Input> extends DerivedDataset<PostgresTable> {
       ({ name }) => name !== 'committed_in',
     );
     const recordset = `jsonb_to_recordset($1::text::jsonb) AS "_elt_new"(${recorded
-      .map(({ name, type }) => `${quote(name)} ${type}`)
+      .map(({ name, type }) => `${quoteIdentifier(name)} ${type}`)
       .join(', ')})`;
     const hasParts =
       parts === undefined
@@ -541,7 +545,7 @@ export class ComputedDataset<Input> extends DerivedDataset<PostgresTable> {
         const selected = this.#output.declared.map(({ name }) =>
           name === 'committed_in'
             ? String(Math.trunc(number))
-            : `"_elt_new".${quote(name)}`,
+            : `"_elt_new".${quoteIdentifier(name)}`,
         );
         await sql.unsafe(
           `INSERT INTO ${table} (${written.join(', ')}) SELECT ${selected.join(', ')} FROM ${recordset} ON CONFLICT (${key}) DO UPDATE SET ${written
@@ -609,7 +613,7 @@ export class ComputedDataset<Input> extends DerivedDataset<PostgresTable> {
     if (keys.length === 0) return reused;
     const name = this.#compute.rule.key.name;
     for (const values of await sql.unsafe<Record<string, unknown>[]>(
-      `SELECT * FROM ${this.#output.table} WHERE ${quote(name)} IN (SELECT jsonb_array_elements_text($1::text::jsonb))`,
+      `SELECT * FROM ${this.#output.table} WHERE ${quoteIdentifier(name)} IN (SELECT jsonb_array_elements_text($1::text::jsonb))`,
       [JSON.stringify(keys)],
     )) {
       const id = String(values[name]);
@@ -770,7 +774,7 @@ export class ComputedDataset<Input> extends DerivedDataset<PostgresTable> {
     const rule = this.#compute.rule;
     const selected = rule.reads
       .filter((column) => columns.includes(column))
-      .map(quote);
+      .map(quoteIdentifier);
     try {
       for await (const rows of sql
         .unsafe(`SELECT ${selected.join(', ')} FROM ${reader}`)

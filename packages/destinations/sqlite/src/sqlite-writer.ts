@@ -2,6 +2,7 @@ import { hash, randomUUID } from 'node:crypto';
 import type { DatabaseSync, SQLInputValue } from 'node:sqlite';
 
 import type { SqliteWrite } from '@zukhruf/checkpoint/sqlite';
+import { quoteIdentifier } from '@zukhruf/sql/sqlite';
 import { open } from '@zukhruf/sqlite-open';
 import { transaction } from '@zukhruf/sqlite-transaction';
 
@@ -33,7 +34,7 @@ import type { SQLiteColumn } from './sqlite-column.ts';
 import { describe } from './sqlite-descriptions.ts';
 import type { SQLiteDestination } from './sqlite-destination.ts';
 import { SQLiteHistory, rowHash } from './sqlite-history.ts';
-import { identifiers, quote } from './sqlite-identifiers.ts';
+import { identifiers } from './sqlite-identifiers.ts';
 import { SQLiteLoad, expire } from './sqlite-loads.ts';
 import { SQLiteReaderView } from './sqlite-reader-view.ts';
 import type { SQLiteTable } from './sqlite-table.ts';
@@ -111,7 +112,8 @@ export abstract class SQLiteWriter extends Writer {
         String.raw`SELECT "name" FROM sqlite_schema WHERE "type" = 'index' AND "tbl_name" = ? AND "name" LIKE '\_elt\_dedup\_%' ESCAPE '\'`,
       )
       .all(this.table.raw))
-      if (name !== kept) database.exec(`DROP INDEX ${quote(String(name))}`);
+      if (name !== kept)
+        database.exec(`DROP INDEX ${quoteIdentifier(String(name))}`);
   }
 
   // Refuses, before anything is read, stored rows the load cannot keep.
@@ -339,7 +341,9 @@ export abstract class SQLiteWriter extends Writer {
         database.exec(`DELETE FROM ${this.table.quotedRaw}`);
         expire(database, cleared, 'clear');
         // Clearing a copy also abandons the reload it left open.
-        database.exec(`DROP TABLE IF EXISTS ${quote(this.#hiddenName)}`);
+        database.exec(
+          `DROP TABLE IF EXISTS ${quoteIdentifier(this.#hiddenName)}`,
+        );
         this.#reloaded(database);
       }
       database
@@ -483,7 +487,8 @@ export abstract class SQLiteWriter extends Writer {
       .prepare('SELECT "sql" FROM sqlite_schema WHERE lower("name") = lower(?)')
       .get(name);
     if (stored === undefined) return 'missing';
-    return stored.sql === `CREATE TABLE ${this.table.definition(quote(name))}`
+    return stored.sql ===
+      `CREATE TABLE ${this.table.definition(quoteIdentifier(name))}`
       ? 'fits'
       : 'stale';
   }
@@ -506,7 +511,7 @@ export abstract class SQLiteWriter extends Writer {
       .map(({ name }) => String(name))
       .filter((view) => {
         try {
-          database.prepare(`SELECT * FROM ${quote(view)} WHERE 0`);
+          database.prepare(`SELECT * FROM ${quoteIdentifier(view)} WHERE 0`);
           return true;
         } catch {
           // The view was broken before the rebuild.
@@ -520,7 +525,7 @@ export abstract class SQLiteWriter extends Writer {
     database.exec('PRAGMA legacy_alter_table = ON');
     try {
       database.exec(
-        `ALTER TABLE ${this.table.quotedRaw} RENAME TO ${quote(old)}`,
+        `ALTER TABLE ${this.table.quotedRaw} RENAME TO ${quoteIdentifier(old)}`,
       );
     } finally {
       database.exec(`PRAGMA legacy_alter_table = ${legacy}`);
@@ -540,15 +545,15 @@ export abstract class SQLiteWriter extends Writer {
       rowid,
       ...columns(old)
         .filter((name) => kept.has(name.toLowerCase()))
-        .map(quote),
+        .map(quoteIdentifier),
     ].join(', ');
     database.exec(
-      `INSERT INTO ${this.table.quotedRaw} (${shared}) SELECT ${shared} FROM ${quote(old)}`,
+      `INSERT INTO ${this.table.quotedRaw} (${shared}) SELECT ${shared} FROM ${quoteIdentifier(old)}`,
     );
-    database.exec(`DROP TABLE ${quote(old)}`);
+    database.exec(`DROP TABLE ${quoteIdentifier(old)}`);
     for (const view of views)
       try {
-        database.prepare(`SELECT * FROM ${quote(view)} WHERE 0`);
+        database.prepare(`SELECT * FROM ${quoteIdentifier(view)} WHERE 0`);
       } catch (error) {
         throw new Error(`The rebuild breaks the view ${view}.`, {
           cause: error,
@@ -578,7 +583,7 @@ export abstract class SQLiteWriter extends Writer {
       )
       .map(
         (table) =>
-          `SELECT ${column.quotedName} AS "value" FROM ${quote(table)} WHERE ${column.quotedName} IS NOT NULL`,
+          `SELECT ${column.quotedName} AS "value" FROM ${quoteIdentifier(table)} WHERE ${column.quotedName} IS NOT NULL`,
       );
     // With no such table yet, no row refers to a file: a query of no rows.
     return selects.length === 0
@@ -609,7 +614,7 @@ export abstract class SQLiteWriter extends Writer {
         ({ name, type }) =>
           declared.get(identifiers.key(String(name))) !== String(type),
       )
-      .map(({ name }) => `${quote(String(name))} IS NOT NULL`);
+      .map(({ name }) => `${quoteIdentifier(String(name))} IS NOT NULL`);
     if (changed.length === 0) return undefined;
     const rows = changed.join(' OR ');
     const committedIn = load.commit();
@@ -686,7 +691,7 @@ export abstract class SQLiteWriter extends Writer {
     partitions: readonly Partition[],
     committedIn: number,
   ): void {
-    const scoped = quote(`_elt_reloaded_${this.hash}`);
+    const scoped = quoteIdentifier(`_elt_reloaded_${this.hash}`);
     const [within, values] = this.#within(partitions);
     database.exec(`DROP TABLE IF EXISTS temp.${scoped}`);
     database
@@ -727,12 +732,12 @@ export abstract class SQLiteWriter extends Writer {
     { writer, reloading }: { writer: string; reloading: boolean },
   ): Stage<SqliteWrite> {
     const { database, loadedAt } = load;
-    const name = quote(`_elt_stage_${this.hash}`);
+    const name = quoteIdentifier(`_elt_stage_${this.hash}`);
     const stage = `temp.${name}`;
     // The rows of a commit that belong to the partitions a reload reloads.
-    const reloadName = quote(`_elt_reload_stage_${this.hash}`);
+    const reloadName = quoteIdentifier(`_elt_reload_stage_${this.hash}`);
     const reloadStage = `temp.${reloadName}`;
-    const hidden = quote(this.#hiddenName);
+    const hidden = quoteIdentifier(this.#hiddenName);
     const staging = (table: string) =>
       `CREATE TEMP TABLE ${table} (${seq} INTEGER PRIMARY KEY, ${op} TEXT NOT NULL, ${this.table.columns.map((column) => `${column.quotedName} ${column.storageType}`).join(', ')}, ${version} TEXT)`;
     let mode: ReloadMode;

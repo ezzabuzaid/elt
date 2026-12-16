@@ -1,3 +1,5 @@
+import { quoteIdentifier } from '@zukhruf/sql/postgres';
+
 import {
   type RuleColumns,
   type RuleValues,
@@ -5,7 +7,7 @@ import {
   partsView,
 } from '@eltjs/elt';
 
-import { identifier, quote } from './identifier.ts';
+import { identifier } from './identifier.ts';
 import { TargetComments } from './postgres-comments.ts';
 import { TargetHistory, rowHash } from './postgres-history.ts';
 import { rawTable } from './postgres-identifiers.ts';
@@ -62,7 +64,7 @@ export class PostgresPartsTable {
     const name = rawTable(view);
     this.names = Object.freeze([`${marts}.${view}`, `${warehouse}.${name}`]);
     this.table = inWarehouse(name);
-    this.#key = quote(rule.key.name);
+    this.#key = quoteIdentifier(rule.key.name);
     this.#name = rule.key.name;
     const ruleColumns = { ...rule.output, ...rule.place };
     this.#ruleColumns = ruleColumns;
@@ -82,7 +84,8 @@ export class PostgresPartsTable {
     );
     this.statement = `CREATE TABLE ${this.table} (${[
       ...this.declared.map(
-        ({ name, type, constraint }) => `${quote(name)} ${type}${constraint}`,
+        ({ name, type, constraint }) =>
+          `${quoteIdentifier(name)} ${type}${constraint}`,
       ),
       `PRIMARY KEY (${this.#key}, "seq")`,
     ].join(', ')})`;
@@ -140,7 +143,7 @@ export class PostgresPartsTable {
         )
       ).map(({ seq, hash }) => [seq, hash]),
     );
-    const written = this.declared.map(({ name }) => quote(name));
+    const written = this.declared.map(({ name }) => quoteIdentifier(name));
     const ruleColumns = this.#columns.slice(2);
     const hashed = this.#columns.map((name) => ({ name }));
     for (const [seq, part] of parts.entries()) {

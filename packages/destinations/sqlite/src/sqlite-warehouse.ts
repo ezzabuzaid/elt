@@ -1,9 +1,9 @@
 import { SqliteCheckpointStore } from '@zukhruf/checkpoint/sqlite';
 import { SqliteDeclaration } from '@zukhruf/schema-drift/sqlite';
+import { quoteIdentifier } from '@zukhruf/sql/sqlite';
 
 import { readerCatalog, syncHistoryRelations } from '@eltjs/elt';
 
-import { quote } from './sqlite-identifiers.ts';
 import type { SQLiteView } from './sqlite-views.ts';
 
 // The objects of a destination's file whose shape no stream decides. This
@@ -12,7 +12,7 @@ import type { SQLiteView } from './sqlite-views.ts';
 // It imports no module that checks the declaration.
 
 export function viewDefinition(view: SQLiteView): string {
-  return `CREATE VIEW ${quote(view.name)} AS ${view.query}`;
+  return `CREATE VIEW ${quoteIdentifier(view.name)} AS ${view.query}`;
 }
 
 // How the file numbers its commits. The epoch names the numbering: the first
@@ -209,7 +209,7 @@ export const warehouse = new SqliteDeclaration(
     `CREATE TABLE ${writersTable} ("target" TEXT PRIMARY KEY, "writer" TEXT NOT NULL) STRICT`,
     `CREATE TABLE ${reloadsTable} ("target" TEXT PRIMARY KEY, "partitions" TEXT NOT NULL) STRICT`,
     `CREATE TABLE ${filesTable} ("scope" TEXT NOT NULL, "name" TEXT NOT NULL, "n" INTEGER NOT NULL, "bytes" BLOB NOT NULL, PRIMARY KEY ("scope", "name", "n")) STRICT`,
-    `CREATE TABLE ${quote(histories)} ("target" TEXT PRIMARY KEY, "history" TEXT NOT NULL) STRICT`,
+    `CREATE TABLE ${quoteIdentifier(histories)} ("target" TEXT PRIMARY KEY, "history" TEXT NOT NULL) STRICT`,
     ...catalog.statements,
     ...syncHistory.statements,
     ...SqliteCheckpointStore.declaration.statements,

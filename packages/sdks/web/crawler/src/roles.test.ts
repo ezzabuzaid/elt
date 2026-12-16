@@ -89,7 +89,7 @@ function blogCrawler() {
 
 test('a starting page that its sitemap lists as a page is handed back once, with the sitemap provenance', async (t) => {
   const requests: string[] = [];
-  await using server = mockWeb(
+  await using _server = mockWeb(
     http.get('https://site.test/*', ({ request }) => {
       const path = pathOf(request.url);
       requests.push(path);
@@ -126,7 +126,7 @@ test('a starting page that its sitemap lists as a page is handed back once, with
 
 test('a feed item that is also an archive is read as a list, and handed back as a page once', async (t) => {
   const requests: string[] = [];
-  await using server = mockWeb(blog(requests));
+  await using _server = mockWeb(blog(requests));
 
   const handed = await pages(
     blogCrawler().crawl(['https://site.test/'], null, {
@@ -147,7 +147,7 @@ test('a feed item that is also an archive is read as a list, and handed back as 
 
 test('a run that continues a crawl hands back again a page that it reads for another role, as each run hands back each page once', async (t) => {
   const requests: string[] = [];
-  await using server = mockWeb(blog(requests));
+  await using _server = mockWeb(blog(requests));
   const crawler = blogCrawler();
   const signal = t.signal;
   const first = crawler.crawl(['https://site.test/'], null, { signal });
@@ -174,7 +174,7 @@ test('a run that continues a crawl hands back again a page that it reads for ano
 
 test('a URL downloaded again for a role it adds is not admitted again, so it spends no reader budget twice', async (t) => {
   const requests: string[] = [];
-  await using server = mockWeb(
+  await using _server = mockWeb(
     http.get('https://site.test/*', ({ request }) => {
       const path = pathOf(request.url);
       requests.push(path);

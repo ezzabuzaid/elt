@@ -27,7 +27,7 @@ import {
   day,
   hour,
 } from './index.ts';
-import { InstantClock } from './instant-clock.ts';
+import { InstantClock } from './testing/instant-clock.ts';
 
 // The real timers and a wall time of the test's own, which the test moves.
 // The tests of one file run at the same time, so none mocks the global Date.
@@ -113,7 +113,7 @@ const request: CrawlRequest = {
 test('a page that is not due is not requested and comes out as deferred after the pages, and it is requested again once due', async (t) => {
   const clock = wallClock();
   const requests: string[] = [];
-  await using server = mockWeb(
+  await using _server = mockWeb(
     http.get('https://site.test/*', ({ request }) => {
       requests.push(pathOf(request.url));
       return pathOf(request.url) === '/'
@@ -150,7 +150,7 @@ test('a page that is not due is not requested and comes out as deferred after th
 
 test('a caller that keeps no memento gets every page on every crawl', async (t) => {
   const requests: string[] = [];
-  await using server = mockWeb(
+  await using _server = mockWeb(
     http.get('https://site.test/*', ({ request }) => {
       requests.push(pathOf(request.url));
       return HttpResponse.html('<a href="/a">A</a>');
@@ -172,7 +172,7 @@ test('a caller that keeps no memento gets every page on every crawl', async (t) 
 test('a page whose body changed is handed back as modified', async (t) => {
   const clock = wallClock();
   let body = '<p>First</p>';
-  await using server = mockWeb(
+  await using _server = mockWeb(
     http.get('https://site.test/*', ({ request }) =>
       pathOf(request.url) === '/'
         ? HttpResponse.html('<a href="/a">A</a>')
@@ -196,7 +196,7 @@ test('a page whose body changed is handed back as modified', async (t) => {
 
 test('a visit is timed at the start of its crawl, so a page due one interval later is due in the crawl that starts then', async (t) => {
   const clock = wallClock();
-  await using server = mockWeb(
+  await using _server = mockWeb(
     http.get('https://site.test/*', ({ request }) => {
       if (pathOf(request.url) === '/')
         return HttpResponse.html('<a href="/a">A</a>');
@@ -224,7 +224,7 @@ test('a failed page is due again two hours later even when nothing lists it, and
   let listed = true;
   let broken = true;
   const requests: string[] = [];
-  await using server = mockWeb(
+  await using _server = mockWeb(
     http.get('https://site.test/*', ({ request }) => {
       requests.push(pathOf(request.url));
       if (pathOf(request.url) === '/')
@@ -266,7 +266,7 @@ test('a gone page waits a day, is not deferred meanwhile, and is handed back onc
   const clock = wallClock();
   let gone = true;
   const requests: string[] = [];
-  await using server = mockWeb(
+  await using _server = mockWeb(
     http.get('https://site.test/*', ({ request }) => {
       requests.push(pathOf(request.url));
       if (pathOf(request.url) === '/')
@@ -305,7 +305,7 @@ test('a gone page waits a day, is not deferred meanwhile, and is handed back onc
 test('a page that fails three visits in a row is gone: it waits a day, then half again as long at each gone visit, and a visit that succeeds starts the count again', async (t) => {
   const clock = wallClock();
   let broken = true;
-  await using server = mockWeb(
+  await using _server = mockWeb(
     http.get('https://site.test/*', ({ request }) => {
       if (pathOf(request.url) === '/')
         return HttpResponse.html('<a href="/a">A</a>');
@@ -344,7 +344,7 @@ test('a page that fails three visits in a row is gone: it waits a day, then half
 
 test('a gone page waits half again as long at each gone visit, up to ninety days', async (t) => {
   const clock = wallClock();
-  await using server = mockWeb(
+  await using _server = mockWeb(
     http.get('https://site.test/*', ({ request }) =>
       pathOf(request.url) === '/'
         ? HttpResponse.html('<a href="/a">A</a>')
@@ -383,7 +383,7 @@ test('a gone page waits half again as long at each gone visit, up to ninety days
 test('a page that failed keeps the body digest of its last download, so the download after the failure compares with it', async (t) => {
   const clock = wallClock();
   let broken = false;
-  await using server = mockWeb(
+  await using _server = mockWeb(
     http.get('https://site.test/*', ({ request }) => {
       if (pathOf(request.url) === '/')
         return HttpResponse.html('<a href="/a">A</a>');
@@ -417,7 +417,7 @@ test('a page that failed keeps the body digest of its last download, so the down
 test('a page that answers 304 is unmodified: no failure, it is deferred, it is due by its policy, and its next download compares with the body before', async (t) => {
   const clock = wallClock();
   let status = 200;
-  await using server = mockWeb(
+  await using _server = mockWeb(
     http.get('https://site.test/*', ({ request }) => {
       if (pathOf(request.url) === '/')
         return HttpResponse.html('<a href="/a">A</a>');
@@ -459,7 +459,7 @@ test('a listing that gives a page another lastModified makes it due at once, and
   const now = Date.parse('2026-11-01T00:00:00Z');
   const clock = wallClock(now);
   let lastModified = '2026-10-01';
-  await using server = mockWeb(
+  await using _server = mockWeb(
     http.get('https://site.test/*', ({ request }) =>
       pathOf(request.url) === '/sitemap.xml'
         ? HttpResponse.xml(
@@ -498,7 +498,7 @@ test('a known page that is due and that no listing names goes after the pages th
   const clock = wallClock();
   let items = ['/a'];
   const requests: string[] = [];
-  await using server = mockWeb(
+  await using _server = mockWeb(
     http.get('https://site.test/*', ({ request }) => {
       requests.push(pathOf(request.url));
       return pathOf(request.url) === '/feed.json'
@@ -537,7 +537,7 @@ test('a known page that is due and that no listing names goes after the pages th
 
 test('fail makes a handed-back page due as a failed one: it is not deferred, and its next download has no body to compare', async (t) => {
   const clock = wallClock();
-  await using server = mockWeb(
+  await using _server = mockWeb(
     http.get('https://site.test/*', ({ request }) =>
       pathOf(request.url) === '/'
         ? HttpResponse.html('<a href="/a">A</a>')
@@ -577,7 +577,7 @@ test('fail makes a handed-back page due as a failed one: it is not deferred, and
 test('a linked page that is not due spends no LinkReader budget, so the budget reaches a page the last crawl could not', async (t) => {
   const clock = wallClock();
   const requests: string[] = [];
-  await using server = mockWeb(
+  await using _server = mockWeb(
     http.get('https://site.test/*', ({ request }) => {
       requests.push(pathOf(request.url));
       return pathOf(request.url) === '/'
@@ -613,7 +613,7 @@ test('a linked page that is not due spends no LinkReader budget, so the budget r
 test('AlwaysRevisit makes every visited URL due in the next crawl, failed and gone ones too', async (t) => {
   const clock = wallClock();
   const requests: string[] = [];
-  await using server = mockWeb(
+  await using _server = mockWeb(
     http.get('https://site.test/*', ({ request }) => {
       const path = pathOf(request.url);
       requests.push(path);
@@ -756,7 +756,7 @@ test('CompositeRevisit routes a URL to the first matching policy or the fallback
 
 test('nextDue gives when the next crawl has a known URL due, starting URLs included, and null before any visit', async (t) => {
   const clock = wallClock();
-  await using server = mockWeb(
+  await using _server = mockWeb(
     http.get('https://site.test/*', ({ request }) =>
       pathOf(request.url) === '/'
         ? HttpResponse.html('<a href="/a">A</a>')
@@ -782,7 +782,7 @@ test('nextDue gives when the next crawl has a known URL due, starting URLs inclu
 test('a feed is due again within half the time its items cover, whatever the policy, so it rolls no item off unseen', async (t) => {
   const clock = wallClock();
   let dated = true;
-  await using server = mockWeb(
+  await using _server = mockWeb(
     http.get('https://site.test/*', ({ request }) =>
       pathOf(request.url) === '/feed.xml'
         ? HttpResponse.xml(
@@ -881,7 +881,7 @@ test('OnceRevisit never makes a page that loaded due again, and asks a failed or
 test('under an include that selects more pages, a known page that LinkReader read for its links is requested at once and handed back, not deferred (#3541)', async (t) => {
   const clock = wallClock();
   const requests: string[] = [];
-  await using server = mockWeb(
+  await using _server = mockWeb(
     http.get('https://site.test/*', ({ request }) => {
       requests.push(pathOf(request.url));
       return pathOf(request.url) === '/'
@@ -925,7 +925,7 @@ test('under an include that selects more pages, a known page that LinkReader rea
 
 test('under expand patterns that keep more, the page on another website that a list hands back is read again at once, and the page it links that the new pattern keeps is handed back (#3541)', async (t) => {
   const clock = wallClock();
-  await using server = mockWeb(
+  await using _server = mockWeb(
     http.get('https://list.test/programs', () =>
       HttpResponse.html(
         '<main><a href="https://company.test/">Company</a></main>',
@@ -978,7 +978,7 @@ test('under expand patterns that keep more, the page on another website that a l
 test('a saved crawl whose memento records no scope, as one saved before the crawl kept its scope, reads its listings once, then as its revisit policy says (#3541)', async (t) => {
   const clock = wallClock();
   const requests: string[] = [];
-  await using server = mockWeb(
+  await using _server = mockWeb(
     http.get('https://site.test/*', ({ request }) => {
       requests.push(pathOf(request.url));
       return pathOf(request.url) === '/sitemap.xml'
@@ -1022,7 +1022,7 @@ test('a saved crawl whose memento records no scope, as one saved before the craw
 test('a run under a new include that stops early leaves the listings it did not read due, so the next run reads them, also one that no listing names any more (#3541)', async (t) => {
   const clock = wallClock();
   let sitemaps = ['/s1.xml', '/s2.xml'];
-  await using server = mockWeb(
+  await using _server = mockWeb(
     http.get('https://site.test/*', ({ request }) => {
       const path = pathOf(request.url);
       if (path === '/sitemap.xml')
@@ -1086,7 +1086,7 @@ test('under an include that selects more pages, a page of a JSON list that the c
       },
     });
   const requests: string[] = [];
-  await using server = mockWeb(
+  await using _server = mockWeb(
     http.get(
       'https://shop.test/products',
       ({ request }) => (

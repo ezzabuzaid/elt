@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
 
+import { quoteIdentifier } from '@zukhruf/sql/sqlite';
 import { open } from '@zukhruf/sqlite-open';
 import { transaction } from '@zukhruf/sqlite-transaction';
 
@@ -13,7 +14,6 @@ import {
 
 import { busyTimeout } from './busy-timeout.ts';
 import { expireHistory } from './sqlite-history.ts';
-import { quote } from './sqlite-identifiers.ts';
 import {
   commits,
   epochs,
@@ -258,7 +258,7 @@ export function readNumbering(
 ): Numbering | null {
   if (schema === 'main' && numberingTables.drift(database).drift !== 'fits')
     return null;
-  const file = quote(schema);
+  const file = quoteIdentifier(schema);
   let row;
   try {
     row = database

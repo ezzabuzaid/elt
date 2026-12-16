@@ -308,7 +308,6 @@ export class ComputedDataset<Input> extends DerivedDataset<SqlServerTable> {
   }
 
   override async refresh({
-    connections,
     clock,
     signal,
     trigger,

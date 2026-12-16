@@ -1,9 +1,11 @@
+import { quoteIdentifier } from '@zukhruf/sql/sqlite';
+
 import type { Stream } from '@eltjs/elt';
 import { Target, requireDescribed, targetFileReads } from '@eltjs/elt';
 
 import { SQLiteColumn, canonical } from './sqlite-column.ts';
 import { SQLiteColumns } from './sqlite-columns.ts';
-import { identifiers, quote, rawTable } from './sqlite-identifiers.ts';
+import { identifiers, rawTable } from './sqlite-identifiers.ts';
 
 // A reusable target definition. Empty columns mean infer from the Copy's
 // stream. The host names only the reader view; the destination keeps the rows
@@ -54,7 +56,7 @@ export class SQLiteTable extends Target {
   }
 
   get quotedRaw(): string {
-    return quote(this.raw);
+    return quoteIdentifier(this.raw);
   }
 
   get createTableSQL(): string {

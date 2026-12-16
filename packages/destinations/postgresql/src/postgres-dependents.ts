@@ -1,6 +1,7 @@
+import { quoteIdentifier } from '@zukhruf/sql/postgres';
+
 import { errorMessage } from '@eltjs/elt';
 
-import { quote } from './identifier.ts';
 import { Privileges } from './postgres-privileges.ts';
 import type { Queries } from './postgres-session.ts';
 
@@ -133,7 +134,7 @@ async function make(sql: Queries, view: SavedView): Promise<void> {
   );
   if (view.owner !== me)
     await sql.unsafe(
-      `ALTER ${view.kind} ${view.relation} OWNER TO ${quote(view.owner)}`,
+      `ALTER ${view.kind} ${view.relation} OWNER TO ${quoteIdentifier(view.owner)}`,
     );
   // COMMENT cannot bind values; Postgres quotes the text itself.
   const comments = await sql.unsafe<{ statement: string }[]>(

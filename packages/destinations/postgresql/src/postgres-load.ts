@@ -159,7 +159,7 @@ export class PostgresLoad implements AsyncDisposable {
 
   // Releases the connection, then ends the session.
   async [Symbol.asyncDispose](): Promise<void> {
-    await using connection = this.#connection;
+    await using _connection = this.#connection;
     await closeLoad(this.sql, this.#id, new Date(this.#clock.Date.now()));
   }
 }

@@ -1,13 +1,13 @@
 import type { DatabaseSync } from 'node:sqlite';
 
 import type { CheckpointStore } from '@zukhruf/checkpoint';
+import { quoteIdentifier } from '@zukhruf/sql/sqlite';
 import { open } from '@zukhruf/sqlite-open';
 import { transaction } from '@zukhruf/sqlite-transaction';
 
 import type { ChangeLog, InputLog, InputMark, Numbering } from '@eltjs/elt';
 
 import { busyTimeout } from './busy-timeout.ts';
-import { quote } from './sqlite-identifiers.ts';
 import { readNumbering } from './sqlite-loads.ts';
 
 // A table of from as its log keeps it, in the file that holds it: the raw
@@ -107,7 +107,7 @@ export class SQLiteChangeLog implements ChangeLog<SQLiteInput> {
       return (
         database
           .prepare(
-            `SELECT EXISTS (SELECT 1 FROM ${quote(raw)} WHERE "committed_in" > ?) OR EXISTS (SELECT 1 FROM ${quote(history)} WHERE "replaced_in" > ?) AS "changed"`,
+            `SELECT EXISTS (SELECT 1 FROM ${quoteIdentifier(raw)} WHERE "committed_in" > ?) OR EXISTS (SELECT 1 FROM ${quoteIdentifier(history)} WHERE "replaced_in" > ?) AS "changed"`,
           )
           .get(mark, mark)?.changed !== 0
       );
@@ -118,7 +118,7 @@ export class SQLiteChangeLog implements ChangeLog<SQLiteInput> {
     return (
       this.#database
         .prepare(
-          `SELECT EXISTS (SELECT 1 FROM ${quote(this.#output)} WHERE "status" = 'failed') AS "failed"`,
+          `SELECT EXISTS (SELECT 1 FROM ${quoteIdentifier(this.#output)} WHERE "status" = 'failed') AS "failed"`,
         )
         .get()?.failed !== 0
     );

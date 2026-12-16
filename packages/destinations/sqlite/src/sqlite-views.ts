@@ -1,5 +1,6 @@
 import type { DatabaseSync } from 'node:sqlite';
 
+import { quoteIdentifier } from '@zukhruf/sql/sqlite';
 import { open } from '@zukhruf/sqlite-open';
 import { transaction } from '@zukhruf/sqlite-transaction';
 
@@ -7,7 +8,6 @@ import type { ReaderRelation } from '@eltjs/elt';
 
 import { isReserved } from './reserved.ts';
 import { describeViews } from './sqlite-descriptions.ts';
-import { quote } from './sqlite-identifiers.ts';
 import {
   catalogView,
   syncHistoryViews,
@@ -114,7 +114,7 @@ export function publishSQLiteViews(
         if (stored?.sql === made) continue;
         if (stored !== undefined)
           database.exec(
-            `DROP ${String(stored.type).toUpperCase()} ${quote(String(stored.name))}`,
+            `DROP ${String(stored.type).toUpperCase()} ${quoteIdentifier(String(stored.name))}`,
           );
         database.exec(made);
       }
@@ -128,7 +128,7 @@ export function publishSQLiteViews(
           columns.some((name) => !Object.hasOwn(view.columns, name))
         )
           throw new TypeError(
-            `View ${quote(view.name)} must describe exactly its output columns: ${columns.join(', ')}`,
+            `View ${quoteIdentifier(view.name)} must describe exactly its output columns: ${columns.join(', ')}`,
           );
       }
       describeViews(database, views);
@@ -142,5 +142,5 @@ export function publishSQLiteViews(
 // view over it reads no such table until it is made again, as SQLite
 // resolves the names of a view when it is read.
 export function withdrawSQLiteView(database: DatabaseSync, name: string): void {
-  database.exec(`DROP VIEW IF EXISTS ${quote(name)}`);
+  database.exec(`DROP VIEW IF EXISTS ${quoteIdentifier(name)}`);
 }

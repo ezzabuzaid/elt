@@ -1,5 +1,6 @@
 import { type DatabaseSync, type SQLInputValue, constants } from 'node:sqlite';
 
+import { quoteIdentifier } from '@zukhruf/sql/sqlite';
 import {
   SQLITE_ERROR,
   UnavailableError,
@@ -19,7 +20,6 @@ import { busyTimeout } from './busy-timeout.ts';
 import {
   identifiers,
   internalColumns,
-  quote,
   rawTable,
 } from './sqlite-identifiers.ts';
 import { committedAt, readNumbering, sqliteFile } from './sqlite-loads.ts';
@@ -132,7 +132,7 @@ function shadow(database: DatabaseSync, number: number, past: boolean): void {
   const targets = versioned(database, 'main');
   for (const version of targets)
     database.exec(
-      `CREATE TEMP VIEW ${quote(version.target)} AS ${selectAsOf(database, version, number, 'main')}`,
+      `CREATE TEMP VIEW ${quoteIdentifier(version.target)} AS ${selectAsOf(database, version, number, 'main')}`,
     );
   // At the newest commit, the views and the sync history read the file as
   // it is.
@@ -176,7 +176,9 @@ export function asOfSelect(
     (version) => identifiers.key(version.target) === raw,
   );
   if (version === undefined)
-    throw new TypeError(`${quote(name)} is not a target of ${schema}`);
+    throw new TypeError(
+      `${quoteIdentifier(name)} is not a target of ${schema}`,
+    );
   return selectAsOf(database, version, asked.number, schema);
 }
 
@@ -210,30 +212,32 @@ export function selectAsOf(
   schema: string,
   guard?: Position,
 ): string {
-  const columns = columnsOf(database, quote(target), schema).filter(
+  const columns = columnsOf(database, quoteIdentifier(target), schema).filter(
     (column) => !internalColumns.includes(identifiers.key(column)),
   );
   const kept = new Set(
-    columnsOf(database, quote(history), schema).map((column) =>
+    columnsOf(database, quoteIdentifier(history), schema).map((column) =>
       identifiers.key(column),
     ),
   );
-  const current = columns.map((column) => `"r".${quote(column)}`).join(', ');
+  const current = columns
+    .map((column) => `"r".${quoteIdentifier(column)}`)
+    .join(', ');
   const replaced = columns
     .map((column) =>
       kept.has(identifiers.key(column))
-        ? `"r".${quote(column)}`
-        : `NULL AS ${quote(column)}`,
+        ? `"r".${quoteIdentifier(column)}`
+        : `NULL AS ${quoteIdentifier(column)}`,
     )
     .join(', ');
-  const file = quote(schema);
+  const file = quoteIdentifier(schema);
   // The guard is the outer loop of a CROSS JOIN, which SQLite keeps in
   // place, so it runs once and also when the target holds no row.
   const from =
     guard === undefined
-      ? (table: string) => `FROM ${file}.${quote(table)} AS "r" WHERE`
+      ? (table: string) => `FROM ${file}.${quoteIdentifier(table)} AS "r" WHERE`
       : (table: string) =>
-          `FROM ${file}."_elt_epoch" AS "e" CROSS JOIN ${file}.${quote(table)} AS "r" WHERE "_elt_readable"(${literal(schema)}, ${literal(`${guard.epoch}:${guard.number}`)}, "e"."epoch", "e"."min_valid", "e"."expired_by") AND`;
+          `FROM ${file}."_elt_epoch" AS "e" CROSS JOIN ${file}.${quoteIdentifier(table)} AS "r" WHERE "_elt_readable"(${literal(schema)}, ${literal(`${guard.epoch}:${guard.number}`)}, "e"."epoch", "e"."min_valid", "e"."expired_by") AND`;
   return `SELECT ${current} ${from(target)} "r"."committed_in" <= ${number} UNION ALL SELECT ${replaced} ${from(history)} "r"."committed_in" <= ${number} AND "r"."replaced_in" > ${number}`;
 }
 
@@ -255,11 +259,11 @@ export function syncHistoryViews(
   name: (table: string) => string,
 ): string[] {
   return syncHistoryTables.flatMap((table) => {
-    const columns = columnsOf(database, quote(table), schema);
+    const columns = columnsOf(database, quoteIdentifier(table), schema);
     return columns.length === 0
       ? []
       : [
-          `CREATE TEMP VIEW ${quote(name(table))} AS SELECT ${columns.map((column) => `NULL AS ${quote(column)}`).join(', ')} WHERE "_elt_unversioned"('The sync history cannot be read as of a position: it keeps no row versions')`,
+          `CREATE TEMP VIEW ${quoteIdentifier(name(table))} AS SELECT ${columns.map((column) => `NULL AS ${quoteIdentifier(column)}`).join(', ')} WHERE "_elt_unversioned"('The sync history cannot be read as of a position: it keeps no row versions')`,
         ];
   });
 }
@@ -270,7 +274,7 @@ export function storedViews(
 ): { readonly name: string; readonly sql: string }[] {
   return database
     .prepare(
-      String.raw`SELECT "name", "sql" FROM ${quote(schema)}.sqlite_schema WHERE "type" = 'view' AND "name" NOT LIKE 'sqlite\_%' ESCAPE '\'`,
+      String.raw`SELECT "name", "sql" FROM ${quoteIdentifier(schema)}.sqlite_schema WHERE "type" = 'view' AND "name" NOT LIKE 'sqlite\_%' ESCAPE '\'`,
     )
     .all()
     .map(({ name, sql }) => ({ name: String(name), sql: String(sql) }));
@@ -303,14 +307,14 @@ function refuseQualified(
   try {
     for (const view of views) {
       try {
-        database.prepare(`SELECT * FROM temp.${quote(view)}`);
+        database.prepare(`SELECT * FROM temp.${quoteIdentifier(view)}`);
       } catch (error) {
         // A view that fails to prepare fails when it is read, too.
         if (sqliteResultCode(error)?.code !== SQLITE_ERROR) throw error;
       }
       if (found !== undefined)
         throw new TypeError(
-          `View ${quote(view)} reads ${quote(found)} through main, which shows it as it is now, not as of a position; name the relations without main.`,
+          `View ${quoteIdentifier(view)} reads ${quoteIdentifier(found)} through main, which shows it as it is now, not as of a position; name the relations without main.`,
         );
     }
   } finally {
@@ -320,7 +324,7 @@ function refuseQualified(
 
 // Each target with its history, as the file attached as schema records them.
 export function versioned(database: DatabaseSync, schema: string): Versioned[] {
-  const file = quote(schema);
+  const file = quoteIdentifier(schema);
   if (
     database
       .prepare(
@@ -331,7 +335,7 @@ export function versioned(database: DatabaseSync, schema: string): Versioned[] {
     return [];
   return database
     .prepare(
-      `SELECT t."name" AS "target", h."history" FROM ${file}.${quote(histories)} AS h JOIN ${file}.sqlite_schema AS t ON t."type" = 'table' AND lower(t."name") = h."target" JOIN ${file}.sqlite_schema AS k ON k."type" = 'table' AND k."name" = h."history"`,
+      `SELECT t."name" AS "target", h."history" FROM ${file}.${quoteIdentifier(histories)} AS h JOIN ${file}.sqlite_schema AS t ON t."type" = 'table' AND lower(t."name") = h."target" JOIN ${file}.sqlite_schema AS k ON k."type" = 'table' AND k."name" = h."history"`,
     )
     .all()
     .map(({ target, history }) => ({
@@ -347,7 +351,7 @@ export function columnsOf(
   schema = 'main',
 ): string[] {
   return database
-    .prepare(`PRAGMA ${quote(schema)}.table_info(${table})`)
+    .prepare(`PRAGMA ${quoteIdentifier(schema)}.table_info(${table})`)
     .all()
     .map(({ name }) => String(name));
 }

@@ -212,8 +212,8 @@ export class SearchConsoleSource extends Source<SearchConsoleScan> {
   // Each read shares its calls to Google through one scan, and asks again.
   protected override async open(
     streams: readonly Stream[],
-    signal: AbortSignal | undefined,
-    states: { get(stream: string): unknown },
+    _signal: AbortSignal | undefined,
+    _states: { get(stream: string): unknown },
     clock: PipelineClock,
   ): Promise<SearchConsoleScan> {
     // An inspection stream is due again at the next poll until its

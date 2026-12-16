@@ -455,7 +455,6 @@ A package can declare its own kind of derived dataset for a Postgres database, f
 
 - `new PostgresDerivedStatus(sql, dataset, kind, clock)` writes the row of the dataset in `_warehouse.derived_status`, on a postgres.js session outside a transaction. `dataset` is the relation that the dataset makes, schema-qualified, and `kind` is `'view'` or `'computed'`. Call `refreshing(counts)`, `current(counts)`, `waiting()` or `failed(error)`, as `View` and `ComputedDataset` do.
 - `rawTable(name)` gives the name of the table in `_warehouse` of the relation `name` under the naming rule, for example `raw_docs_chunks_parts` for the parts of the computed dataset `docs_chunks`.
-- `quote(name)` quotes a name for SQL: in double quotes, with each double quote inside doubled.
 - `marts` and `warehouse` are the names of the two schemas (`'marts'` and `'_warehouse'`). `inMarts(name)` and `inWarehouse(name)` give the quoted, schema-qualified name of a relation in each, for example `"_warehouse"."raw_docs_keywords"`.
 
 ## Sync history
@@ -535,7 +534,7 @@ How each failure acts:
 | ---------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------- |
 | `apps/google`                                                                                                                                        | loads Search Console and Google Health into the warehouse with `PostgresDestination` and `PostgresSyncHistory` (`apps/google/src/main.ts:44`)                                                                                                                                                                                                                                                           | commits 2e420801 and ad616615            |
 | `apps/proactive`                                                                                                                                     | loads each connection, such as Slack, into the warehouse with `PostgresDestination` (`apps/proactive/src/connections/slack.ts:17`), and reads the warehouse as `agent_reader` through `positions()` and `reading()` of a second `PostgresDestination`, for the automations of eca (`apps/proactive/src/main.ts:38`)                                                                                     | commit 68c5fd13; #4253 (commit 5f4781c3) |
-| `@eltjs/vectorizer`, subpath `/postgresql`                                                                                                           | declares its datasets with `ComputedDataset`, `View` and `hnsw` (`packages/vectorizer/src/postgresql/vectorizer.ts`), and its keyword index as a kind of derived dataset of its own, with `PostgresDerivedStatus`, `rawTable`, `inWarehouse` and `quote` (`packages/vectorizer/src/postgresql/keyword-index.ts:12`)                                                                                     | #5401, #5608 (commit f845aef6)           |
+| `@eltjs/vectorizer`, subpath `/postgresql`                                                                                                           | declares its datasets with `ComputedDataset`, `View` and `hnsw` (`packages/vectorizer/src/postgresql/vectorizer.ts`), and its keyword index as a kind of derived dataset of its own, with `PostgresDerivedStatus`, `rawTable` and `inWarehouse` (`packages/vectorizer/src/postgresql/keyword-index.ts:13`); it quotes names with `quoteIdentifier` of `@zukhruf/sql/postgres`                           | #5401, #5608 (commit f845aef6)           |
 | Context Compiler (`packages/connectors/connector`, `apps/cli` and `apps/ipay` of [context-compiler](https://github.com/ezzabuzaid/context-compiler)) | each connector loads into the one warehouse with `PostgresDestination` and `PostgresSyncHistory` (`packages/connectors/connector/src/connector.ts`); the CLI applies the warehouse declaration and `grantReading(…, 'agent_reader')` at start (`apps/cli/src/main.ts:81`); ipay's `ImportsSource` reads marts as `agent_reader` through `PostgresReading` (`apps/ipay/src/source/imports-source.ts:43`) | context-compiler commit 1e5cf76 (#7423)  |
 
 ## API
@@ -664,7 +663,6 @@ class PostgresDerivedStatus extends DerivedStatus {
   // of DerivedStatus: waiting(), refreshing(counts), current(counts?), failed(error)
 }
 function rawTable(name: string): string; // raw_<name>, under the naming rule
-function quote(name: string): string; // "name", each " doubled
 const marts = 'marts';
 const warehouseSchema = '_warehouse';
 function inMarts(name: string): string; // "marts"."<name>"
@@ -719,7 +717,7 @@ src/
   postgres-columns.ts             PostgresColumns: the explicit columns, and the columns of a stream schema
   postgres-column.ts              PostgresColumn: the type of each column, and the encode of its value
   postgres-identifiers.ts         the naming rule of Postgres, and rawTable
-  identifier.ts                   quote, and the refusal of a name that Postgres cannot hold
+  identifier.ts                   the refusal of a name that Postgres cannot hold, and literal
   postgres-schemas.ts             marts and _warehouse, inMarts and inWarehouse
   postgres-session.ts             one session, the URL check, and the lock and make of a schema
   postgres-load.ts                the one connection of a run, and its record in the numbering

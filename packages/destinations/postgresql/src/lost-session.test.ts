@@ -264,42 +264,38 @@ test('a run whose sync history loses the session of its pass retries the pass, a
   assert.deepEqual(await database.loaded(), everyRecord);
 });
 
-test(
-  'under a watch, a pass whose load loses its session fails every copy as transient with the lost connection, and the next pass loads every stream',
-  { timeout: 60_000 },
-  async (t) => {
-    await using database = await recordsDatabase();
-    const ended = Promise.withResolvers<number>();
-    const source = new Records(async (read) => {
-      if (read === 2) ended.resolve(await database.terminate('elt'));
-    });
-    const controller = new AbortController();
-    const watching = database
-      .pipeline(source)
-      .watch({ signal: AbortSignal.any([controller.signal, t.signal]) });
-    try {
-      const first = await watching.next();
-      source.version = 1;
-      const lost = await watching.next();
-      const healed = await watching.next();
+test('under a watch, a pass whose load loses its session fails every copy as transient with the lost connection, and the next pass loads every stream', async (t) => {
+  await using database = await recordsDatabase();
+  const ended = Promise.withResolvers<number>();
+  const source = new Records(async (read) => {
+    if (read === 2) ended.resolve(await database.terminate('elt'));
+  });
+  const controller = new AbortController();
+  const watching = database
+    .pipeline(source)
+    .watch({ signal: AbortSignal.any([controller.signal, t.signal]) });
+  try {
+    const first = await watching.next();
+    source.version = 1;
+    const lost = await watching.next();
+    const healed = await watching.next();
 
-      assert.equal(await ended.promise, 1);
-      assert.equal(first.value?.kind, 'pass');
-      assert.ok(lost.value?.kind === 'pass', String(lost.value?.kind));
-      assert.ok(
-        lostConnection(lost.value.outcomes),
-        failures(lost.value.outcomes).join(' '),
-      );
-      assert.ok(healed.value?.kind === 'pass', String(healed.value?.kind));
-      assert.deepEqual(failures(healed.value.outcomes), [
-        ['alpha', []],
-        ['beta', []],
-        ['gamma', []],
-      ]);
-      assert.deepEqual(await database.loaded(), everyRecord);
-    } finally {
-      controller.abort();
-      await watching.return(undefined);
-    }
-  },
-);
+    assert.equal(await ended.promise, 1);
+    assert.equal(first.value?.kind, 'pass');
+    assert.ok(lost.value?.kind === 'pass', String(lost.value?.kind));
+    assert.ok(
+      lostConnection(lost.value.outcomes),
+      failures(lost.value.outcomes).join(' '),
+    );
+    assert.ok(healed.value?.kind === 'pass', String(healed.value?.kind));
+    assert.deepEqual(failures(healed.value.outcomes), [
+      ['alpha', []],
+      ['beta', []],
+      ['gamma', []],
+    ]);
+    assert.deepEqual(await database.loaded(), everyRecord);
+  } finally {
+    controller.abort();
+    await watching.return(undefined);
+  }
+});

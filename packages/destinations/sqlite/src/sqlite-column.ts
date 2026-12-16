@@ -1,9 +1,9 @@
 import type { SQLInputValue } from 'node:sqlite';
 
+import { quoteIdentifier } from '@zukhruf/sql/sqlite';
+
 import type { DeclaredFormat, DocumentParser, FileReference } from '@eltjs/elt';
 import { FileRead, isCalendarDate, isTimestamp } from '@eltjs/elt';
-
-import { quote } from './sqlite-identifiers.ts';
 
 // STRICT tables accept only these types, so dates and times are their
 // canonical ISO text, which sorts in time order, and exact decimals are text.
@@ -215,7 +215,7 @@ export class SQLiteColumn {
   }
 
   get quotedName(): string {
-    return quote(this.name);
+    return quoteIdentifier(this.name);
   }
 
   get storageType(): string {

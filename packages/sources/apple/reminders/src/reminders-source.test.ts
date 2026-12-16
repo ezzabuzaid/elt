@@ -6,7 +6,6 @@ import { symlink, writeFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
 import type { DatabaseSync } from 'node:sqlite';
-import { setTimeout as sleep } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 
@@ -56,7 +55,7 @@ import {
   type HelperRead,
   type HelperRequest,
   StubEventKitHelper,
-} from '@eltjs/sdk-apple-eventkit/test';
+} from '@eltjs/sdk-apple-eventkit/testing';
 
 import { AppleRemindersSource } from './apple-reminders-source.ts';
 
@@ -607,253 +606,240 @@ function failureTypes(error: {
   ];
 }
 
-test(
-  'Reminders extracts every stream of a list on this Mac into SQLite',
-  { timeout: 120_000 },
-  async (t) => {
-    if (process.platform !== 'darwin') return t.skip('EventKit requires macOS');
-    await using list = await ScratchList.create();
-    if (list === null) return t.skip('no account accepts a new list');
-    await list.add(
-      { title: 'undated' },
-      { title: 'date-only', due: { year: 2025, month: 1, day: 3 } },
-      {
-        title: 'timed',
-        notes: 'Live notes',
-        url: 'https://example.com/reminder',
-        priority: 1,
-        due: {
-          year: 2025,
-          month: 1,
-          day: 2,
-          hour: 8,
-          minute: 45,
-          second: 0,
-          timeZone: 'Asia/Amman',
-        },
-        absoluteAlarm: '2025-01-02T05:45:00.000Z',
-        locationAlarm: {
-          title: 'Live place',
-          latitude: 31.95,
-          longitude: 35.93,
-          radius: 100,
-          proximity: 1,
-        },
-        rule: {
-          frequency: 3,
-          interval: 2,
-          count: 5,
-          daysOfTheWeek: [{ day: 2, weekNumber: -1 }],
-          daysOfTheMonth: [-1],
-          monthsOfTheYear: [9],
-          weeksOfTheYear: [1],
-          daysOfTheYear: [42],
-          setPositions: [-1],
-        },
-      },
-      {
-        title: 'floating',
-        start: { year: 2025, month: 1, day: 3, hour: 9, minute: 15 },
-      },
-      {
-        title: 'completed',
-        priority: 5,
-        completed: true,
-        due: { year: 2025, month: 1, day: 3 },
-      },
-    );
-    const source = liveSource(list);
-    const streams = (await source.discover()).streams;
-
-    const records = await readRows(source, streams);
-
-    const reminders = records(source.reminders);
-    const dateComponents = records(source.dateComponents);
-    const alarms = records(source.alarms);
-    const recurrenceRuleValues = records(source.recurrenceRuleValues);
-    const [listRow] = records(source.lists);
-    assert.equal(listRow?.id, list.id);
-    assert.deepEqual(
-      records(source.accounts).map(({ id }) => id),
-      [listRow?.accountId],
-    );
-    const reminderRow = (name: string) => {
-      const row = reminders.find((found) => found.name === name);
-      assert.ok(row, name);
-      return row;
-    };
-    assert.equal(reminders.length, 5);
-    const timed = reminderRow('timed');
-    assert.ok(typeof timed.externalId === 'string');
-    assert.match(String(timed.createdAt), /^\d{4}-\d\d-\d\dT.*Z$/);
-    assert.match(String(timed.modifiedAt), /^\d{4}-\d\d-\d\dT.*Z$/);
-    assert.deepEqual(
-      {
-        listId: timed.listId,
-        body: timed.body,
-        location: timed.location,
-        url: timed.url,
-        timeZone: timed.timeZone,
-        completed: timed.completed,
-        completedAt: timed.completedAt,
-        priority: timed.priority,
-      },
-      {
-        listId: list.id,
-        body: 'Live notes',
-        // EventKit keeps no location on a reminder; places live on alarms.
-        location: null,
-        url: 'https://example.com/reminder',
+test('Reminders extracts every stream of a list on this Mac into SQLite', async (t) => {
+  if (process.platform !== 'darwin') return t.skip('EventKit requires macOS');
+  await using list = await ScratchList.create();
+  if (list === null) return t.skip('no account accepts a new list');
+  await list.add(
+    { title: 'undated' },
+    { title: 'date-only', due: { year: 2025, month: 1, day: 3 } },
+    {
+      title: 'timed',
+      notes: 'Live notes',
+      url: 'https://example.com/reminder',
+      priority: 1,
+      due: {
+        year: 2025,
+        month: 1,
+        day: 2,
+        hour: 8,
+        minute: 45,
+        second: 0,
         timeZone: 'Asia/Amman',
-        completed: false,
-        completedAt: null,
-        priority: 1,
       },
-    );
-    const completed = reminderRow('completed');
-    assert.equal(completed.completed, true);
-    assert.match(String(completed.completedAt), /^\d{4}-\d\d-\d\dT.*Z$/);
-    assert.equal(completed.priority, 5);
-    assert.ok(
-      reminders.every((row) => !('flagged' in row) && !('containerId' in row)),
-    );
-    const components = (name: string, kind: 'start' | 'due') =>
-      dateComponents.find(
-        (row) => row.reminderId === reminderRow(name).id && row.kind === kind,
-      );
-    assert.deepEqual(
-      [
-        components('date-only', 'due')?.day,
-        components('date-only', 'due')?.hour,
-        components('date-only', 'due')?.timeZone,
-      ],
-      [3, null, null],
-    );
-    assert.deepEqual(components('timed', 'due'), {
-      id: JSON.stringify([timed.id, 'due']),
-      reminderId: timed.id,
-      kind: 'due',
-      calendarIdentifier: 'gregorian',
-      timeZone: 'Asia/Amman',
-      era: 1,
-      year: 2025,
-      month: 1,
-      day: 2,
-      hour: 8,
-      minute: 45,
-      second: 0,
-      nanosecond: null,
-      weekday: null,
-      weekdayOrdinal: null,
-      quarter: null,
-      weekOfMonth: null,
-      weekOfYear: null,
-      yearForWeekOfYear: null,
-      dayOfYear: null,
-      leapMonth: false,
-      repeatedDay: false,
-    });
-    assert.deepEqual(
-      [
-        components('floating', 'start')?.hour,
-        components('floating', 'start')?.minute,
-        components('floating', 'start')?.timeZone,
-        components('floating', 'due'),
-      ],
-      [9, 15, null, undefined],
-    );
-    assert.equal(
-      dateComponents.some(
-        (row) => row.reminderId === reminderRow('undated').id,
-      ),
-      false,
-    );
-    const located = alarms.find((row) => row.proximity === 1);
-    assert.deepEqual(
-      [
-        located?.reminderId,
-        located?.locationTitle,
-        located?.latitude,
-        located?.longitude,
-        located?.radius,
-      ],
-      [timed.id, 'Live place', 31.95, 35.93, 100],
-    );
-    assert.equal(
-      alarms.find((row) => row.absoluteAt !== null)?.absoluteAt,
-      '2025-01-02T05:45:00.000Z',
-    );
-    const [rule] = records(source.recurrenceRules);
-    assert.deepEqual(
-      [
-        rule?.reminderId,
-        rule?.frequency,
-        rule?.interval,
-        rule?.occurrenceCount,
-      ],
-      [timed.id, 3, 2, 5],
-    );
-    assert.equal(
-      recurrenceRuleValues.find((row) => row.component === 'daysOfTheWeek')
-        ?.weekNumber,
-      -1,
-    );
-    assert.deepEqual(
-      new Set(recurrenceRuleValues.map((row) => row.component)),
-      new Set([
-        'daysOfTheWeek',
-        'daysOfTheMonth',
-        'daysOfTheYear',
-        'weeksOfTheYear',
-        'monthsOfTheYear',
-        'setPositions',
-      ]),
-    );
+      absoluteAlarm: '2025-01-02T05:45:00.000Z',
+      locationAlarm: {
+        title: 'Live place',
+        latitude: 31.95,
+        longitude: 35.93,
+        radius: 100,
+        proximity: 1,
+      },
+      rule: {
+        frequency: 3,
+        interval: 2,
+        count: 5,
+        daysOfTheWeek: [{ day: 2, weekNumber: -1 }],
+        daysOfTheMonth: [-1],
+        monthsOfTheYear: [9],
+        weeksOfTheYear: [1],
+        daysOfTheYear: [42],
+        setPositions: [-1],
+      },
+    },
+    {
+      title: 'floating',
+      start: { year: 2025, month: 1, day: 3, hour: 9, minute: 15 },
+    },
+    {
+      title: 'completed',
+      priority: 5,
+      completed: true,
+      due: { year: 2025, month: 1, day: 3 },
+    },
+  );
+  const source = liveSource(list);
+  const streams = (await source.discover()).streams;
 
-    await using scratch = await new TemporaryFiles().directory(
-      'elt-reminders-',
+  const records = await readRows(source, streams);
+
+  const reminders = records(source.reminders);
+  const dateComponents = records(source.dateComponents);
+  const alarms = records(source.alarms);
+  const recurrenceRuleValues = records(source.recurrenceRuleValues);
+  const [listRow] = records(source.lists);
+  assert.equal(listRow?.id, list.id);
+  assert.deepEqual(
+    records(source.accounts).map(({ id }) => id),
+    [listRow?.accountId],
+  );
+  const reminderRow = (name: string) => {
+    const row = reminders.find((found) => found.name === name);
+    assert.ok(row, name);
+    return row;
+  };
+  assert.equal(reminders.length, 5);
+  const timed = reminderRow('timed');
+  assert.ok(typeof timed.externalId === 'string');
+  assert.match(String(timed.createdAt), /^\d{4}-\d\d-\d\dT.*Z$/);
+  assert.match(String(timed.modifiedAt), /^\d{4}-\d\d-\d\dT.*Z$/);
+  assert.deepEqual(
+    {
+      listId: timed.listId,
+      body: timed.body,
+      location: timed.location,
+      url: timed.url,
+      timeZone: timed.timeZone,
+      completed: timed.completed,
+      completedAt: timed.completedAt,
+      priority: timed.priority,
+    },
+    {
+      listId: list.id,
+      body: 'Live notes',
+      // EventKit keeps no location on a reminder; places live on alarms.
+      location: null,
+      url: 'https://example.com/reminder',
+      timeZone: 'Asia/Amman',
+      completed: false,
+      completedAt: null,
+      priority: 1,
+    },
+  );
+  const completed = reminderRow('completed');
+  assert.equal(completed.completed, true);
+  assert.match(String(completed.completedAt), /^\d{4}-\d\d-\d\dT.*Z$/);
+  assert.equal(completed.priority, 5);
+  assert.ok(
+    reminders.every((row) => !('flagged' in row) && !('containerId' in row)),
+  );
+  const components = (name: string, kind: 'start' | 'due') =>
+    dateComponents.find(
+      (row) => row.reminderId === reminderRow(name).id && row.kind === kind,
     );
-    const sqlite = withWarehouse(
-      new SQLiteDestination({
-        path: join(scratch.path, 'reminders.sqlite'),
+  assert.deepEqual(
+    [
+      components('date-only', 'due')?.day,
+      components('date-only', 'due')?.hour,
+      components('date-only', 'due')?.timeZone,
+    ],
+    [3, null, null],
+  );
+  assert.deepEqual(components('timed', 'due'), {
+    id: JSON.stringify([timed.id, 'due']),
+    reminderId: timed.id,
+    kind: 'due',
+    calendarIdentifier: 'gregorian',
+    timeZone: 'Asia/Amman',
+    era: 1,
+    year: 2025,
+    month: 1,
+    day: 2,
+    hour: 8,
+    minute: 45,
+    second: 0,
+    nanosecond: null,
+    weekday: null,
+    weekdayOrdinal: null,
+    quarter: null,
+    weekOfMonth: null,
+    weekOfYear: null,
+    yearForWeekOfYear: null,
+    dayOfYear: null,
+    leapMonth: false,
+    repeatedDay: false,
+  });
+  assert.deepEqual(
+    [
+      components('floating', 'start')?.hour,
+      components('floating', 'start')?.minute,
+      components('floating', 'start')?.timeZone,
+      components('floating', 'due'),
+    ],
+    [9, 15, null, undefined],
+  );
+  assert.equal(
+    dateComponents.some((row) => row.reminderId === reminderRow('undated').id),
+    false,
+  );
+  const located = alarms.find((row) => row.proximity === 1);
+  assert.deepEqual(
+    [
+      located?.reminderId,
+      located?.locationTitle,
+      located?.latitude,
+      located?.longitude,
+      located?.radius,
+    ],
+    [timed.id, 'Live place', 31.95, 35.93, 100],
+  );
+  assert.equal(
+    alarms.find((row) => row.absoluteAt !== null)?.absoluteAt,
+    '2025-01-02T05:45:00.000Z',
+  );
+  const [rule] = records(source.recurrenceRules);
+  assert.deepEqual(
+    [rule?.reminderId, rule?.frequency, rule?.interval, rule?.occurrenceCount],
+    [timed.id, 3, 2, 5],
+  );
+  assert.equal(
+    recurrenceRuleValues.find((row) => row.component === 'daysOfTheWeek')
+      ?.weekNumber,
+    -1,
+  );
+  assert.deepEqual(
+    new Set(recurrenceRuleValues.map((row) => row.component)),
+    new Set([
+      'daysOfTheWeek',
+      'daysOfTheMonth',
+      'daysOfTheYear',
+      'weeksOfTheYear',
+      'monthsOfTheYear',
+      'setPositions',
+    ]),
+  );
+
+  await using scratch = await new TemporaryFiles().directory('elt-reminders-');
+  const sqlite = withWarehouse(
+    new SQLiteDestination({
+      path: join(scratch.path, 'reminders.sqlite'),
+    }),
+  );
+  await new Pipeline({
+    clock: globalThis,
+    history: new SQLiteSyncHistory(),
+    connections: [
+      new Connection({
+        name: 'test',
+        source,
+        destination: sqlite,
+        steps: streams.map(
+          (stream) => new Copy(stream, sqlite.table(stream.name)),
+        ),
       }),
-    );
-    await new Pipeline({
-      clock: globalThis,
-      history: new SQLiteSyncHistory(),
-      connections: [
-        new Connection({
-          name: 'test',
-          source,
-          destination: sqlite,
-          steps: streams.map(
-            (stream) => new Copy(stream, sqlite.table(stream.name)),
-          ),
-        }),
-      ],
-      admission: new SemaphoreSlim(1),
-    }).run();
-    using database = open(sqlite.path, { readOnly: true });
-    for (const stream of streams) {
-      const rows = records(stream);
-      // Attendees need participants, which only the stub test can give.
-      if (stream !== source.attendees) assert.ok(rows.length > 0, stream.name);
-      assert.equal(
-        database.prepare(`SELECT count(*) AS count FROM "${stream.name}"`).get()
-          ?.count,
-        rows.length,
-      );
-    }
+    ],
+    admission: new SemaphoreSlim(1),
+  }).run();
+  using database = open(sqlite.path, { readOnly: true });
+  for (const stream of streams) {
+    const rows = records(stream);
+    // Attendees need participants, which only the stub test can give.
+    if (stream !== source.attendees) assert.ok(rows.length > 0, stream.name);
     assert.equal(
-      database
-        .prepare(
-          'SELECT count(*) AS count FROM reminders r JOIN lists l ON l.id = r.listId JOIN accounts a ON a.id = l.accountId',
-        )
-        .get()?.count,
-      5,
+      database.prepare(`SELECT count(*) AS count FROM "${stream.name}"`).get()
+        ?.count,
+      rows.length,
     );
-  },
-);
+  }
+  assert.equal(
+    database
+      .prepare(
+        'SELECT count(*) AS count FROM reminders r JOIN lists l ON l.id = r.listId JOIN accounts a ON a.id = l.accountId',
+      )
+      .get()?.count,
+    5,
+  );
+});
 
 test('Reminders lists its accounts and lists without reading reminders, while every reminder read changes', async () => {
   await using stub = await StubEventKitHelper.create();
@@ -999,63 +985,59 @@ test('Reminders extracts the attendees EventKit returns, which a test cannot cre
   ]);
 });
 
-test(
-  'Reminders keeps the start and due component sets of a reminder on this Mac apart',
-  { timeout: 120_000 },
-  async (t) => {
-    if (process.platform !== 'darwin') return t.skip('EventKit requires macOS');
-    await using list = await ScratchList.create();
-    if (list === null) return t.skip('no account accepts a new list');
-    const [id] = await list.add({
-      title: 'both',
-      start: { year: 2025, month: 1, day: 1 },
-      due: { year: 2025, month: 1, day: 2, hour: 8, minute: 45, second: 0 },
-    });
-    const source = liveSource(list);
+test('Reminders keeps the start and due component sets of a reminder on this Mac apart', async (t) => {
+  if (process.platform !== 'darwin') return t.skip('EventKit requires macOS');
+  await using list = await ScratchList.create();
+  if (list === null) return t.skip('no account accepts a new list');
+  const [id] = await list.add({
+    title: 'both',
+    start: { year: 2025, month: 1, day: 1 },
+    due: { year: 2025, month: 1, day: 2, hour: 8, minute: 45, second: 0 },
+  });
+  const source = liveSource(list);
 
-    const components = (await readRows(source, [source.dateComponents]))(
-      source.dateComponents,
-    );
+  const components = (await readRows(source, [source.dateComponents]))(
+    source.dateComponents,
+  );
 
-    assert.deepEqual(
-      components.map(
-        ({ id, reminderId, kind, year, month, day, hour, minute }) => ({
-          id,
-          reminderId,
-          kind,
-          year,
-          month,
-          day,
-          hour,
-          minute,
-        }),
-      ),
-      [
-        {
-          id: JSON.stringify([id, 'start']),
-          reminderId: id,
-          kind: 'start',
-          year: 2025,
-          month: 1,
-          day: 1,
-          // EventKit stores a start without a time at midnight.
-          hour: 0,
-          minute: 0,
-        },
-        {
-          id: JSON.stringify([id, 'due']),
-          reminderId: id,
-          kind: 'due',
-          year: 2025,
-          month: 1,
-          day: 2,
-          hour: 8,
-          minute: 45,
-        },
-      ],
-    );
-  },
-);
+  assert.deepEqual(
+    components.map(
+      ({ id, reminderId, kind, year, month, day, hour, minute }) => ({
+        id,
+        reminderId,
+        kind,
+        year,
+        month,
+        day,
+        hour,
+        minute,
+      }),
+    ),
+    [
+      {
+        id: JSON.stringify([id, 'start']),
+        reminderId: id,
+        kind: 'start',
+        year: 2025,
+        month: 1,
+        day: 1,
+        // EventKit stores a start without a time at midnight.
+        hour: 0,
+        minute: 0,
+      },
+      {
+        id: JSON.stringify([id, 'due']),
+        reminderId: id,
+        kind: 'due',
+        year: 2025,
+        month: 1,
+        day: 2,
+        hour: 8,
+        minute: 45,
+      },
+    ],
+  );
+});
 
 test('Reminders keeps a leap-month start and a due without a calendar, which EventKit does not write', async () => {
   await using stub = await StubEventKitHelper.create();
@@ -1301,261 +1283,159 @@ test('Reminders rejects malformed records and preserves its target on access or 
   assert.deepEqual(loaded(), []);
 });
 
-test(
-  'Reminders snapshot incremental writes only changed reminders of a list on this Mac and deletes removed ones',
-  { timeout: 180_000 },
-  async (t) => {
-    if (process.platform !== 'darwin') return t.skip('EventKit requires macOS');
-    await using list = await ScratchList.create();
-    if (list === null) return t.skip('no account accepts a new list');
-    const [milk, ann] = await list.add(
-      { title: 'Buy milk' },
-      { title: 'Call Ann' },
-    );
-    assert.ok(milk && ann);
-    const source = liveSource(list);
-    await using scratch = await new TemporaryFiles().directory('elt-rem-');
-    const sqlite = withWarehouse(
-      new SQLiteDestination({
-        path: join(scratch.path, 'r.sqlite'),
+test('Reminders snapshot incremental writes only changed reminders of a list on this Mac and deletes removed ones', async (t) => {
+  if (process.platform !== 'darwin') return t.skip('EventKit requires macOS');
+  await using list = await ScratchList.create();
+  if (list === null) return t.skip('no account accepts a new list');
+  const [milk, ann] = await list.add(
+    { title: 'Buy milk' },
+    { title: 'Call Ann' },
+  );
+  assert.ok(milk && ann);
+  const source = liveSource(list);
+  await using scratch = await new TemporaryFiles().directory('elt-rem-');
+  const sqlite = withWarehouse(
+    new SQLiteDestination({
+      path: join(scratch.path, 'r.sqlite'),
+    }),
+  );
+  const copy = new Copy(source.reminders, sqlite.table('reminders'), {
+    id: 'reminders',
+    syncMode: 'incremental',
+    destinationSyncMode: 'append_dedup',
+  });
+  const pipeline = new Pipeline({
+    clock: globalThis,
+    history: new SQLiteSyncHistory(),
+    connections: [
+      new Connection({
+        name: 'test',
+        source,
+        destination: sqlite,
+        steps: [copy],
       }),
-    );
-    const copy = new Copy(source.reminders, sqlite.table('reminders'), {
-      id: 'reminders',
-      syncMode: 'incremental',
-      destinationSyncMode: 'append_dedup',
-    });
-    const pipeline = new Pipeline({
-      clock: globalThis,
-      history: new SQLiteSyncHistory(),
-      connections: [
-        new Connection({
-          name: 'test',
-          source,
-          destination: sqlite,
-          steps: [copy],
-        }),
-      ],
-      admission: new SemaphoreSlim(1),
-    });
+    ],
+    admission: new SemaphoreSlim(1),
+  });
 
-    assert.deepEqual(await pipeline.run(), [{ copy, count: 2, deleted: 0 }]);
-    await list.rename(milk, 'Buy oat milk');
-    await list.remove(ann);
-    await list.add({ title: 'Book flight' });
-    assert.deepEqual(await pipeline.run(), [{ copy, count: 2, deleted: 1 }]);
-    assert.deepEqual(await pipeline.run(), [{ copy, count: 0, deleted: 0 }]);
+  assert.deepEqual(await pipeline.run(), [{ copy, count: 2, deleted: 0 }]);
+  await list.rename(milk, 'Buy oat milk');
+  await list.remove(ann);
+  await list.add({ title: 'Book flight' });
+  assert.deepEqual(await pipeline.run(), [{ copy, count: 2, deleted: 1 }]);
+  assert.deepEqual(await pipeline.run(), [{ copy, count: 0, deleted: 0 }]);
 
-    using database = open(sqlite.path, { readOnly: true });
-    assert.deepEqual(
-      database
-        .prepare('SELECT name FROM reminders ORDER BY name')
-        .all()
-        .map(({ name }) => name),
-      ['Book flight', 'Buy oat milk'],
-    );
-  },
-);
+  using database = open(sqlite.path, { readOnly: true });
+  assert.deepEqual(
+    database
+      .prepare('SELECT name FROM reminders ORDER BY name')
+      .all()
+      .map(({ name }) => name),
+    ['Book flight', 'Buy oat milk'],
+  );
+});
 
-test(
-  'Reminders reads a list on this Mac as documented views that keep date components as components',
-  { timeout: 120_000 },
-  async (t) => {
-    if (process.platform !== 'darwin') return t.skip('EventKit requires macOS');
-    await using list = await ScratchList.create();
-    if (list === null) return t.skip('no account accepts a new list');
-    await list.add(
-      { title: 'due-date-only', due: { year: 2025, month: 1, day: 3 } },
-      { title: 'undated', completed: true },
-    );
-    await using scratch = await new TemporaryFiles().directory('rem-marts-');
-    const reminders = await appleImport(
-      liveSource(list),
-      join(scratch.path, 'import'),
-    );
+test('Reminders reads a list on this Mac as documented views that keep date components as components', async (t) => {
+  if (process.platform !== 'darwin') return t.skip('EventKit requires macOS');
+  await using list = await ScratchList.create();
+  if (list === null) return t.skip('no account accepts a new list');
+  await list.add(
+    { title: 'due-date-only', due: { year: 2025, month: 1, day: 3 } },
+    { title: 'undated', completed: true },
+  );
+  await using scratch = await new TemporaryFiles().directory('rem-marts-');
+  const reminders = await appleImport(
+    liveSource(list),
+    join(scratch.path, 'import'),
+  );
 
-    await reminders.load();
+  await reminders.load();
 
-    assert.equal(reminders.views().length, 8);
-    // EventKit also writes a start at midnight for a due date without a time;
-    // the due set is the one asserted here.
-    assert.deepEqual(
-      reminders
-        .read(
-          `
+  assert.equal(reminders.views().length, 8);
+  // EventKit also writes a start at midnight for a due date without a time;
+  // the due set is the one asserted here.
+  assert.deepEqual(
+    reminders
+      .read(
+        `
         SELECT r.name, r.completed, d.kind, d.year, d.month, d.day, d.hour
         FROM reminders r
         LEFT JOIN date_components d ON d."reminderId" = r.id AND d.kind = 'due'
         JOIN lists l ON l.id = r."listId"
         ORDER BY r.name`,
-        )
-        .map((found) => ({ ...found })),
-      [
-        {
-          name: 'due-date-only',
-          completed: 0,
-          kind: 'due',
-          year: 2025,
-          month: 1,
-          day: 3,
-          hour: null,
-        },
-        {
-          name: 'undated',
-          completed: 1,
-          kind: null,
-          year: null,
-          month: null,
-          day: null,
-          hour: null,
-        },
-      ],
-    );
-  },
-);
+      )
+      .map((found) => ({ ...found })),
+    [
+      {
+        name: 'due-date-only',
+        completed: 0,
+        kind: 'due',
+        year: 2025,
+        month: 1,
+        day: 3,
+        hour: null,
+      },
+      {
+        name: 'undated',
+        completed: 1,
+        kind: null,
+        year: null,
+        month: null,
+        day: null,
+        hour: null,
+      },
+    ],
+  );
+});
 
-test(
-  'Reminders scope keeps only the chosen list of this Mac and its account',
-  { timeout: 120_000 },
-  async (t) => {
-    if (process.platform !== 'darwin') return t.skip('EventKit requires macOS');
-    await using list = await ScratchList.create();
-    if (list === null) return t.skip('no account accepts a new list');
-    const scoped = liveSource(list);
-    const missing = new AppleRemindersSource({
-      store: new RemindersStore(helper, { env: process.env }),
-      scope: { collectionIds: [`missing-${randomUUID()}`] },
-    });
+test('Reminders scope keeps only the chosen list of this Mac and its account', async (t) => {
+  if (process.platform !== 'darwin') return t.skip('EventKit requires macOS');
+  await using list = await ScratchList.create();
+  if (list === null) return t.skip('no account accepts a new list');
+  const scoped = liveSource(list);
+  const missing = new AppleRemindersSource({
+    store: new RemindersStore(helper, { env: process.env }),
+    scope: { collectionIds: [`missing-${randomUUID()}`] },
+  });
 
-    const rows = await readRows(scoped, [scoped.accounts, scoped.lists]);
-    const none = await readRows(missing, [missing.accounts, missing.lists]);
+  const rows = await readRows(scoped, [scoped.accounts, scoped.lists]);
+  const none = await readRows(missing, [missing.accounts, missing.lists]);
 
-    const [listRow] = rows(scoped.lists);
-    assert.deepEqual(
-      rows(scoped.lists).map(({ id }) => id),
-      [list.id],
-    );
-    assert.deepEqual(
-      rows(scoped.accounts).map(({ id }) => id),
-      [listRow?.accountId],
-    );
-    assert.deepEqual([none(missing.accounts), none(missing.lists)], [[], []]);
-  },
-);
+  const [listRow] = rows(scoped.lists);
+  assert.deepEqual(
+    rows(scoped.lists).map(({ id }) => id),
+    [list.id],
+  );
+  assert.deepEqual(
+    rows(scoped.accounts).map(({ id }) => id),
+    [listRow?.accountId],
+  );
+  assert.deepEqual([none(missing.accounts), none(missing.lists)], [[], []]);
+});
 
-test(
-  'Reminders watch confirms its subscription through the native helper and stops it on abort or return',
-  { timeout: 120_000 },
-  async (t) => {
-    if (process.platform !== 'darwin') return t.skip('EventKit requires macOS');
-    // Asked before the watch: without access the watch only records its
-    // failed change signal in the sync history, so it has no failure to show.
-    if (!(await readable('reminders'))) return t.skip('no Reminders access');
-    // The watch reads every list, so no other test may write the shared one
-    // meanwhile. Null leaves nothing to hold: no test can write then.
-    await using _list = await ScratchList.create();
-    await using dir = await new TemporaryFiles().directory('reminders-watch-');
-    // The helper under a path of this test's own, so pgrep finds this
-    // watch's helper and not one that another test of this process runs.
-    const own = join(dir.path, 'eventkit-helper');
-    await symlink(helper, own);
-    const store = new RemindersStore(own, { env: process.env });
-    const source = new AppleRemindersSource({ store });
-    const destination = withWarehouse(
-      new SQLiteDestination({
-        path: join(dir.path, 'out.sqlite'),
-      }),
-    );
-    const copy = new Copy(source.reminders, destination.table('reminders'));
-    const watch = (signal: AbortSignal) =>
-      new Pipeline({
-        clock: globalThis,
-        history: new SQLiteSyncHistory(),
-        connections: [
-          new Connection({
-            name: 'test',
-            source,
-            destination,
-            steps: [copy],
-          }),
-        ],
-        admission: new SemaphoreSlim(1),
-      }).watch({ signal });
-    const helperRunning = () =>
-      execFile('pgrep', [
-        '-P',
-        String(process.pid),
-        '-f',
-        `${own} watch reminders`,
-      ]);
-    const controller = new AbortController();
-    const watching = watch(controller.signal);
-    // A consumer that stops iterating also stops the helper.
-    const stopped = watch(new AbortController().signal);
-    try {
-      const subscribed = await watching.next();
-      assert.ok(!subscribed.done);
-      assert.equal(subscribed.value.kind, 'pass');
-      assert.deepEqual(
-        subscribed.value.outcomes.map(({ copy }) => copy.from.name),
-        ['reminders'],
-      );
-      await helperRunning();
-      const pending = watching.next();
-      controller.abort();
-      // A change that came just before the abort can still end in one pass,
-      // and the step after it must be the end of the watch.
-      const afterAbort = await pending;
-      assert.deepEqual(afterAbort.done ? afterAbort : await watching.next(), {
-        value: undefined,
-        done: true,
-      });
-      await assert.rejects(helperRunning(), { code: 1 });
-
-      const started = await stopped.next();
-      assert.ok(!started.done);
-      assert.equal(started.value.kind, 'pass');
-      assert.deepEqual(
-        started.value.outcomes.map(({ copy }) => copy.from.name),
-        ['reminders'],
-      );
-      await helperRunning();
-      assert.deepEqual(await stopped.return(undefined), {
-        value: undefined,
-        done: true,
-      });
-      await assert.rejects(helperRunning(), { code: 1 });
-    } finally {
-      controller.abort();
-      await watching.return(undefined);
-      await stopped.return(undefined);
-    }
-  },
-);
-
-test(
-  'a Reminders watch whose helper is slow to start records no failed pass, through the native helper',
-  { timeout: 120_000 },
-  async (t) => {
-    if (process.platform !== 'darwin') return t.skip('EventKit requires macOS');
-    if (!(await readable('reminders'))) return t.skip('no Reminders access');
-    const store = new RemindersStore(helper, { env: process.env });
-    await using dir = await new TemporaryFiles().directory('reminders-slow-');
-    // The real helper, started 2 s late: a test cannot make the Mac slow on
-    // demand, and 8 helpers that started at one time under load took up to
-    // 1.3 s to subscribe (measured on 2026-11-07).
-    const slow = join(dir.path, 'eventkit-helper');
-    await writeFile(
-      slow,
-      `#!/bin/sh\n[ "$1" = watch ] && sleep 2\nexec '${helper}' "$@"\n`,
-      { mode: 0o755 },
-    );
-    const source = new AppleRemindersSource({
-      store: new RemindersStore(slow, { env: process.env }),
-    });
-    const data = join(dir.path, 'out.sqlite');
-    const destination = withWarehouse(new SQLiteDestination({ path: data }));
-    const watching = new Pipeline({
+test('Reminders watch confirms its subscription through the native helper and stops it on abort or return', async (t) => {
+  if (process.platform !== 'darwin') return t.skip('EventKit requires macOS');
+  // Asked before the watch: without access the watch only records its
+  // failed change signal in the sync history, so it has no failure to show.
+  if (!(await readable('reminders'))) return t.skip('no Reminders access');
+  // The watch reads every list, so no other test may write the shared one
+  // meanwhile. Null leaves nothing to hold: no test can write then.
+  await using _list = await ScratchList.create();
+  await using dir = await new TemporaryFiles().directory('reminders-watch-');
+  // The helper under a path of this test's own, so pgrep finds this
+  // watch's helper and not one that another test of this process runs.
+  const own = join(dir.path, 'eventkit-helper');
+  await symlink(helper, own);
+  const store = new RemindersStore(own, { env: process.env });
+  const source = new AppleRemindersSource({ store });
+  const destination = withWarehouse(
+    new SQLiteDestination({
+      path: join(dir.path, 'out.sqlite'),
+    }),
+  );
+  const copy = new Copy(source.reminders, destination.table('reminders'));
+  const watch = (signal: AbortSignal) =>
+    new Pipeline({
       clock: globalThis,
       history: new SQLiteSyncHistory(),
       connections: [
@@ -1563,27 +1443,108 @@ test(
           name: 'test',
           source,
           destination,
-          steps: [new Copy(source.lists, destination.table('lists'))],
+          steps: [copy],
         }),
       ],
       admission: new SemaphoreSlim(1),
-    }).watch({ signal: t.signal });
-    try {
-      await watching.next();
+    }).watch({ signal });
+  const helperRunning = () =>
+    execFile('pgrep', [
+      '-P',
+      String(process.pid),
+      '-f',
+      `${own} watch reminders`,
+    ]);
+  const controller = new AbortController();
+  const watching = watch(controller.signal);
+  // A consumer that stops iterating also stops the helper.
+  const stopped = watch(new AbortController().signal);
+  try {
+    const subscribed = await watching.next();
+    assert.ok(!subscribed.done);
+    assert.equal(subscribed.value.kind, 'pass');
+    assert.deepEqual(
+      subscribed.value.outcomes.map(({ copy }) => copy.from.name),
+      ['reminders'],
+    );
+    await helperRunning();
+    const pending = watching.next();
+    controller.abort();
+    // A change that came just before the abort can still end in one pass,
+    // and the step after it must be the end of the watch.
+    const afterAbort = await pending;
+    assert.deepEqual(afterAbort.done ? afterAbort : await watching.next(), {
+      value: undefined,
+      done: true,
+    });
+    await assert.rejects(helperRunning(), { code: 1 });
 
-      using out = open(data, { readOnly: true });
-      assert.deepEqual(
-        out
-          .prepare('SELECT status FROM sync_attempts ORDER BY attempt_id')
-          .all()
-          .map(({ status }) => status),
-        ['succeeded'],
-      );
-    } finally {
-      await watching.return(undefined);
-    }
-  },
-);
+    const started = await stopped.next();
+    assert.ok(!started.done);
+    assert.equal(started.value.kind, 'pass');
+    assert.deepEqual(
+      started.value.outcomes.map(({ copy }) => copy.from.name),
+      ['reminders'],
+    );
+    await helperRunning();
+    assert.deepEqual(await stopped.return(undefined), {
+      value: undefined,
+      done: true,
+    });
+    await assert.rejects(helperRunning(), { code: 1 });
+  } finally {
+    controller.abort();
+    await watching.return(undefined);
+    await stopped.return(undefined);
+  }
+});
+
+test('a Reminders watch whose helper is slow to start records no failed pass, through the native helper', async (t) => {
+  if (process.platform !== 'darwin') return t.skip('EventKit requires macOS');
+  if (!(await readable('reminders'))) return t.skip('no Reminders access');
+  await using dir = await new TemporaryFiles().directory('reminders-slow-');
+  // The real helper, started 2 s late: a test cannot make the Mac slow on
+  // demand, and 8 helpers that started at one time under load took up to
+  // 1.3 s to subscribe (measured on 2026-11-07).
+  const slow = join(dir.path, 'eventkit-helper');
+  await writeFile(
+    slow,
+    `#!/bin/sh\n[ "$1" = watch ] && sleep 2\nexec '${helper}' "$@"\n`,
+    { mode: 0o755 },
+  );
+  const source = new AppleRemindersSource({
+    store: new RemindersStore(slow, { env: process.env }),
+  });
+  const data = join(dir.path, 'out.sqlite');
+  const destination = withWarehouse(new SQLiteDestination({ path: data }));
+  const watching = new Pipeline({
+    clock: globalThis,
+    history: new SQLiteSyncHistory(),
+    connections: [
+      new Connection({
+        name: 'test',
+        source,
+        destination,
+        steps: [new Copy(source.lists, destination.table('lists'))],
+      }),
+    ],
+    admission: new SemaphoreSlim(1),
+  }).watch({ signal: t.signal });
+  try {
+    await watching.next();
+
+    using out = open(data, { readOnly: true });
+    assert.deepEqual(
+      out
+        .prepare('SELECT status FROM sync_attempts ORDER BY attempt_id')
+        .all()
+        .map(({ status }) => status),
+      ['succeeded'],
+    );
+  } finally {
+    await watching.return(undefined);
+  }
+});
 
 test(
   'Reminders reads this Mac’s reminders store into SQLite through the native helper',
@@ -1637,66 +1598,60 @@ test(
   },
 );
 
-test(
-  'a Reminders watch keeps every stream current while EventKit reports no change',
-  { timeout: 120_000 },
-  async (t) => {
-    if (process.platform !== 'darwin') return t.skip('EventKit requires macOS');
-    await using list = await ScratchList.create();
-    if (list === null) return t.skip('no account accepts a new list');
-    await using dir = await new TemporaryFiles().directory(
-      'reminders-current-',
+test('a Reminders watch keeps every stream current while EventKit reports no change', async (t) => {
+  if (process.platform !== 'darwin') return t.skip('EventKit requires macOS');
+  await using list = await ScratchList.create();
+  if (list === null) return t.skip('no account accepts a new list');
+  await using dir = await new TemporaryFiles().directory('reminders-current-');
+  const source = liveSource(list);
+  const data = join(dir.path, 'out.sqlite');
+  const destination = withWarehouse(new SQLiteDestination({ path: data }));
+  const history = new SQLiteSyncHistory();
+  const { streams } = await source.discover();
+  const watching = new Pipeline({
+    clock: globalThis,
+    history,
+    connections: [
+      new Connection({
+        name: 'test',
+        source,
+        destination,
+        steps: streams.map(
+          (stream) => new Copy(stream, destination.table(stream.name)),
+        ),
+      }),
+    ],
+    admission: new SemaphoreSlim(1),
+  }).watch({ signal: t.signal });
+  try {
+    await watching.next();
+    using out = open(data, { readOnly: true });
+    const status = out.prepare(
+      'SELECT stream, status, current_as_of FROM stream_status',
     );
-    const source = liveSource(list);
-    const data = join(dir.path, 'out.sqlite');
-    const destination = withWarehouse(new SQLiteDestination({ path: data }));
-    const history = new SQLiteSyncHistory();
-    const { streams } = await source.discover();
-    const watching = new Pipeline({
-      clock: globalThis,
-      history,
-      connections: [
-        new Connection({
-          name: 'test',
-          source,
-          destination,
-          steps: streams.map(
-            (stream) => new Copy(stream, destination.table(stream.name)),
+    const [pass] = out
+      .prepare('SELECT started_at FROM sync_attempts ORDER BY attempt_id')
+      .all();
+    // EventKit notifies of a change anywhere in the store, so a pass for
+    // another calendar may run meanwhile; this asserts only that the
+    // streams become current with no change of their own.
+    await waitFor(
+      () => {
+        const rows = status.all();
+        assert.ok(
+          !rows.some(
+            ({ current_as_of }) =>
+              String(current_as_of) <= String(pass?.started_at),
           ),
-        }),
-      ],
-      admission: new SemaphoreSlim(1),
-    }).watch({ signal: t.signal });
-    try {
-      await watching.next();
-      using out = open(data, { readOnly: true });
-      const status = out.prepare(
-        'SELECT stream, status, current_as_of FROM stream_status',
-      );
-      const [pass] = out
-        .prepare('SELECT started_at FROM sync_attempts ORDER BY attempt_id')
-        .all();
-      // EventKit notifies of a change anywhere in the store, so a pass for
-      // another calendar may run meanwhile; this asserts only that the
-      // streams become current with no change of their own.
-      await waitFor(
-        () => {
-          const rows = status.all();
-          assert.ok(
-            !rows.some(
-              ({ current_as_of }) =>
-                String(current_as_of) <= String(pass?.started_at),
-            ),
-            `not current: ${JSON.stringify(rows)}`,
-          );
-        },
-        { signal: t.signal, interval: 100 },
-      );
+          `not current: ${JSON.stringify(rows)}`,
+        );
+      },
+      { signal: t.signal, interval: 100 },
+    );
 
-      for (const row of status.all())
-        assert.equal(row.status, 'succeeded', String(row.stream));
-    } finally {
-      await watching.return(undefined);
-    }
-  },
-);
+    for (const row of status.all())
+      assert.equal(row.status, 'succeeded', String(row.stream));
+  } finally {
+    await watching.return(undefined);
+  }
+});

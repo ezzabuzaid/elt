@@ -295,7 +295,7 @@ test(
           source: 'a',
           seq: 0,
           start: 0,
-          end: [...text].length,
+          end: Array.from(text).length,
           text,
           metadata: { category: 'ops' },
         },

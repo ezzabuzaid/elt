@@ -61,7 +61,7 @@ export class LinkReader extends Reader<never, State> {
 
   read(
     { response, type, request, wanted }: Visit<never>,
-    state: State,
+    _state: State,
   ): readonly Finding<never>[] | null {
     if (response.statusCode !== 200) return [];
     const markdown = type === 'text/markdown';

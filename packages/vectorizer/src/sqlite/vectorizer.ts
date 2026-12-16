@@ -1,3 +1,5 @@
+import { quoteIdentifier } from '@zukhruf/sql/sqlite';
+
 import {
   CompositeDataset,
   type Connection,
@@ -9,7 +11,6 @@ import {
   SQLiteDestination,
   SQLiteTable,
   View,
-  quote,
   rawTable,
 } from '@eltjs/elt-sqlite';
 import { Embedding } from '@eltjs/embedding';
@@ -116,8 +117,8 @@ export class Vectorizer extends CompositeDataset<SQLiteTable> {
     const columns = keyColumns(key);
     const source =
       options.from instanceof SQLiteTable
-        ? quote(options.from.raw)
-        : quote(options.from.name);
+        ? quoteIdentifier(options.from.raw)
+        : quoteIdentifier(options.from.name);
     const keyDescriptions = Object.fromEntries(
       columns.map((column) => [
         column,
@@ -137,8 +138,8 @@ export class Vectorizer extends CompositeDataset<SQLiteTable> {
       index: `${name}_passages_fts`,
     };
     const rawParts = rawTable(`${names.chunks}_parts`);
-    const parts = quote(rawParts);
-    const embeddingsTable = quote(rawTable(names.embeddings));
+    const parts = quoteIdentifier(rawParts);
+    const embeddingsTable = quoteIdentifier(rawTable(names.embeddings));
 
     // The text of a stored file is the input of the chunks through a view
     // keyed by the source key, since rows can share a file (elt ADR 0027).
@@ -164,7 +165,7 @@ export class Vectorizer extends CompositeDataset<SQLiteTable> {
           ...keyDescriptions,
           content: 'The text the parser extracted from the file.',
         },
-        sql: `SELECT ${columns.map((column) => `s.${quote(column)}`).join(', ')}, t."content" FROM ${source} AS s JOIN ${quote(names.text)} AS t ON t."ref" = s.${quote(loading.file)} WHERE t."status" = 'computed'`,
+        sql: `SELECT ${columns.map((column) => `s.${quoteIdentifier(column)}`).join(', ')}, t."content" FROM ${source} AS s JOIN ${quoteIdentifier(names.text)} AS t ON t."ref" = s.${quoteIdentifier(loading.file)} WHERE t."status" = 'computed'`,
       });
       files = [text, input];
     }
@@ -188,11 +189,11 @@ export class Vectorizer extends CompositeDataset<SQLiteTable> {
     });
     const join =
       typeof key === 'string'
-        ? `s.${quote(key)} = p."source"`
+        ? `s.${quoteIdentifier(key)} = p."source"`
         : columns
             .map(
               (column, index) =>
-                `s.${quote(column)} = json_extract(p."source", '$[${index}]')`,
+                `s.${quoteIdentifier(column)} = json_extract(p."source", '$[${index}]')`,
             )
             .join(' AND ');
     const passages = new View({
@@ -217,10 +218,13 @@ export class Vectorizer extends CompositeDataset<SQLiteTable> {
         ),
       },
       sql: `SELECT k."rowid" AS "rowid", k."id", p."source", p."seq", p."start", p."end", p."text"${metadata
-        .map((column) => `, s.${quote(column)} AS ${quote(column)}`)
+        .map(
+          (column) =>
+            `, s.${quoteIdentifier(column)} AS ${quoteIdentifier(column)}`,
+        )
         .join(
           '',
-        )} FROM ${quote(names.keywords)} AS k JOIN ${parts} AS p ON p."source" = k."source" AND p."seq" = k."seq" JOIN ${source} AS s ON ${join}`,
+        )} FROM ${quoteIdentifier(names.keywords)} AS k JOIN ${parts} AS p ON p."source" = k."source" AND p."seq" = k."seq" JOIN ${source} AS s ON ${join}`,
     });
     // The text of each passage by its id, the id of the keyword index. The
     // embeddings are keyed by passage id, and a refresh takes the stored

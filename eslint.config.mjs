@@ -34,19 +34,6 @@ export default defineConfig(
     // Every package is agnostic of its host: it reads no process.env and
     // writes no console.
     settings: { island: { libraries: ['packages/**/*.ts'] } },
-    rules: {
-      'manifest/dependency-checks': [
-        'error',
-        // apps/web's Vite config builds the frontend; it never ships.
-        { ignoredFiles: ['{projectRoot}/frontend/vite.config.mts'] },
-      ],
-    },
-  },
-  {
-    // A test folder is not shipped, and makes the tables it reads as a host
-    // does (@zukhruf/eslint ADR 0016).
-    files: ['**/test/**'],
-    rules: { 'island/no-runtime-ddl': 'off' },
   },
   {
     // Code that runs in a browser stays out: MDN marks Error.isError "Limited
@@ -55,18 +42,6 @@ export default defineConfig(
     ignores: ['apps/web/frontend/src/**', 'apps/web/src/contract.ts'],
     plugins: { 'modern-node': modernNode },
     extends: ['modern-node/recommended'],
-  },
-  {
-    // These published packages declare engines.node >=24, and Node 24 has no
-    // Uint8Array.prototype.toHex.
-    files: [
-      'packages/elt/**',
-      'packages/destinations/sqlite/**',
-      'packages/embedding/**',
-      'packages/sdks/microsoft/sql-server/**',
-      'packages/sources/microsoft/sql-server/**',
-    ],
-    rules: { 'unicorn/prefer-uint8array-hex': 'off' },
   },
   {
     files: ['**/*.ts', '**/*.js'],
@@ -120,7 +95,7 @@ export default defineConfig(
     // A stream's key is an identity its upstream enforces, and no source or SDK
     // dedupes rows: the scan fails on a repeat (packages/elt ADR 0022).
     files: ['packages/sdks/**/*.ts', 'packages/sources/**/*.ts'],
-    ignores: ['**/*.test.ts', '**/src/test/**'],
+    ignores: ['**/*.test.ts'],
     rules: {
       'no-restricted-syntax': [
         'error',

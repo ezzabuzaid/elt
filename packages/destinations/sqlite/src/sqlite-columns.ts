@@ -5,7 +5,7 @@ import {
   schemaColumns,
 } from '@eltjs/elt';
 
-import { SQLiteColumn, type SQLiteColumnType } from './sqlite-column.ts';
+import { SQLiteColumn } from './sqlite-column.ts';
 
 // SQLite column declarations are independent of a source or connection.
 export class SQLiteColumns {

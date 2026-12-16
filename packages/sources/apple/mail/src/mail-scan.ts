@@ -1,5 +1,4 @@
 import { hash } from 'node:crypto';
-import { join } from 'node:path';
 
 import { TemporaryFiles } from '@zukhruf/fs';
 

@@ -106,7 +106,7 @@ export class Automations {
     const group = new ConsumerGroup(
       'proactive',
       await PostgresCheckpointStore.open({
-        session: postgresSession(this.#cursors),
+        queryable: postgresSession(this.#cursors),
         schema: 'proactive',
         signal,
       }),

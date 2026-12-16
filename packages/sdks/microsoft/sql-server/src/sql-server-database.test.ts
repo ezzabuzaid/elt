@@ -365,72 +365,68 @@ test('a Change Tracking version the history no longer covers, after a truncate o
   );
 });
 
-test(
-  'stopping a read or a change set partway frees its connection for later reads and for closing',
-  { timeout: 120_000 },
-  async () => {
-    await using scratch = await sqlServer.database();
-    await using clients = new AsyncDisposableStack();
-    {
-      await using configuration = new AsyncDisposableStack();
-      const master = configuration.use(
-        new SqlServerDataSource({
-          connectionString: scratch.connectionString.replace(
-            `Database=${scratch.database}`,
-            'Database=master',
-          ),
-        }),
-      );
-      await master.query(
-        `ALTER DATABASE [${scratch.database}] SET ALLOW_SNAPSHOT_ISOLATION ON;`,
-        {},
-      );
-    }
-    const admin = clients.use(
-      new SqlServerDataSource({ connectionString: scratch.connectionString }),
+test('stopping a read or a change set partway frees its connection for later reads and for closing', async () => {
+  await using scratch = await sqlServer.database();
+  await using clients = new AsyncDisposableStack();
+  {
+    await using configuration = new AsyncDisposableStack();
+    const master = configuration.use(
+      new SqlServerDataSource({
+        connectionString: scratch.connectionString.replace(
+          `Database=${scratch.database}`,
+          'Database=master',
+        ),
+      }),
     );
-    await admin.query(
-      `
+    await master.query(
+      `ALTER DATABASE [${scratch.database}] SET ALLOW_SNAPSHOT_ISOLATION ON;`,
+      {},
+    );
+  }
+  const admin = clients.use(
+    new SqlServerDataSource({ connectionString: scratch.connectionString }),
+  );
+  await admin.query(
+    `
     ALTER DATABASE CURRENT SET CHANGE_TRACKING = ON;
     CREATE TABLE dbo.numbers (id int PRIMARY KEY);
     ALTER TABLE dbo.numbers ENABLE CHANGE_TRACKING;
     INSERT dbo.numbers VALUES (0);
     INSERT dbo.numbers SELECT TOP (20000) ROW_NUMBER() OVER (ORDER BY (SELECT NULL)) FROM sys.all_objects AS a CROSS JOIN sys.all_objects AS b;`,
-      {},
-    );
-    await using reader = await readOnlyLogin(
-      scratch,
-      admin,
-      'GRANT VIEW CHANGE TRACKING ON dbo.numbers TO {user};',
-    );
-    await using session = await new SqlServerDatabase(reader.login).open();
-    const numbers = table(await session.tables(), 'dbo.numbers');
+    {},
+  );
+  await using reader = await readOnlyLogin(
+    scratch,
+    admin,
+    'GRANT VIEW CHANGE TRACKING ON dbo.numbers TO {user};',
+  );
+  await using session = await new SqlServerDatabase(reader.login).open();
+  const numbers = table(await session.tables(), 'dbo.numbers');
 
-    // More abandoned reads, and abandoned snapshots, than the session holds
-    // connections.
-    for (let read = 0; read < 6; read += 1) {
-      const rows = session.rows(numbers, reading);
-      await rows.next();
-      await rows.return(undefined);
-      // From the first insert, before the 20000 inserts, so the set is still
-      // streaming. Version 0, where the tracking began, has expired.
-      await using set = await session.changes(
-        numbers,
-        {
-          ...(await session.changeTrackingPosition(numbers)),
-          version: '1',
-        },
-        reading,
-      );
-      await set[Symbol.asyncIterator]().next();
-    }
-
-    assert.deepEqual(
-      await keys(session.page(numbers, ['19998'], 10, reading)),
-      [['19999'], ['20000']],
+  // More abandoned reads, and abandoned snapshots, than the session holds
+  // connections.
+  for (let read = 0; read < 6; read += 1) {
+    const rows = session.rows(numbers, reading);
+    await rows.next();
+    await rows.return(undefined);
+    // From the first insert, before the 20000 inserts, so the set is still
+    // streaming. Version 0, where the tracking began, has expired.
+    await using set = await session.changes(
+      numbers,
+      {
+        ...(await session.changeTrackingPosition(numbers)),
+        version: '1',
+      },
+      reading,
     );
-  },
-);
+    await set[Symbol.asyncIterator]().next();
+  }
+
+  assert.deepEqual(await keys(session.page(numbers, ['19998'], 10, reading)), [
+    ['19999'],
+    ['20000'],
+  ]);
+});
 
 void test.each([false, true], (snapshot) =>
   test(`changes report each changed key once, as its row now or as a deletion${snapshot ? ', from one snapshot' : ''}`, async () => {

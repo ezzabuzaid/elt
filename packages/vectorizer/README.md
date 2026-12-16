@@ -166,7 +166,10 @@ await new Pipeline({
   admission: new SemaphoreSlim(1),
 }).run();
 
-using database = open(destination.path, { readOnly: true });
+using database = open(destination.path, {
+  readOnly: true,
+  allowExtension: true,
+});
 install(database);
 const store = new SqlitePassageStore({
   database,
@@ -416,7 +419,10 @@ await new Pipeline({
   admission: new SemaphoreSlim(1),
 }).run();
 
-using database = open(destination.path, { readOnly: true });
+using database = open(destination.path, {
+  readOnly: true,
+  allowExtension: true,
+});
 const store = new SqlitePassageStore({
   database,
   passages: vectorizer.contract.passages,

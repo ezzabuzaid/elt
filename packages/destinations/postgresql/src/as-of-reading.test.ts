@@ -1,11 +1,8 @@
 import assert from 'node:assert/strict';
-import { writeFile } from 'node:fs/promises';
-import { join } from 'node:path';
 import { test } from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
 
 import { SemaphoreSlim } from '@zukhruf/async';
-import { TemporaryFiles } from '@zukhruf/fs';
 import { Postgres } from '@zukhruf/testing/postgres';
 import postgres from 'postgres';
 
@@ -19,7 +16,6 @@ import {
   Gauge,
   type Partition,
   Pipeline,
-  PipelineError,
   Source,
   type SourceMessage,
   Stream,
@@ -243,7 +239,7 @@ async function replaced(sql: postgres.Sql, history?: string) {
   assert.equal(names.length, 1, 'the database has one history');
   return (
     await sql.unsafe(`SELECT * FROM _warehouse."${names[0]}" ORDER BY 1`)
-  ).map((row) => ({ ...row }));
+  ).map((row) => Object.assign({}, row));
 }
 
 // The rows a query reads as of a position, or as of the newest one.
@@ -255,7 +251,7 @@ async function asOf(
   const reading = await destination.reading(position);
   if ('expired' in reading) assert.fail(reading.expired);
   await using _reading = reading;
-  return (await reading.sql.unsafe(query)).map((row) => ({ ...row }));
+  return (await reading.sql.unsafe(query)).map((row) => Object.assign({}, row));
 }
 
 test('a reading of a commit inside a pass is refused, as it would show half of that pass, and the commit that ends the pass reads', async () => {

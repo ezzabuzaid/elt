@@ -213,7 +213,7 @@ export class OnePart extends UniformTableRule<
       const text = textOf(input);
       return fitIds(
         input,
-        { parts: [{ text, start: 0, end: [...text].length }] },
+        { parts: [{ text, start: 0, end: Array.from(text).length }] },
         this.#maxIdLength,
       );
     });

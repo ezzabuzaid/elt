@@ -4,7 +4,6 @@ import { mkdirSync, readFileSync } from 'node:fs';
 import { chmod, readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { test } from 'node:test';
-import { setTimeout as sleep } from 'node:timers/promises';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
 import { createClock } from '@sinonjs/fake-timers';
@@ -1228,84 +1227,80 @@ test('property lists decode as Foundation wrote them', async () => {
   );
 });
 
-test(
-  'a Messages watch loads each commit Messages makes while it keeps chat.db open',
-  { timeout: 30_000 },
-  async (t) => {
-    const clock = createClock();
-    await using scratch = await new TemporaryFiles().directory('elt-messages-');
-    const path = await chatFixture(scratch.path);
-    const source = new AppleMessagesSource({ path, home: scratch.path });
-    const destination = withWarehouse(
-      new SQLiteDestination({
-        path: join(scratch.path, 'out.sqlite'),
+test('a Messages watch loads each commit Messages makes while it keeps chat.db open', async (t) => {
+  const clock = createClock();
+  await using scratch = await new TemporaryFiles().directory('elt-messages-');
+  const path = await chatFixture(scratch.path);
+  const source = new AppleMessagesSource({ path, home: scratch.path });
+  const destination = withWarehouse(
+    new SQLiteDestination({
+      path: join(scratch.path, 'out.sqlite'),
+    }),
+  );
+  const pipeline = new Pipeline({
+    clock,
+    history: new SQLiteSyncHistory(),
+    connections: [
+      new Connection({
+        name: 'test',
+        source,
+        destination,
+        steps: [
+          new Copy(source.messages, destination.table('messages'), {
+            id: 'messages',
+            syncMode: 'incremental',
+            destinationSyncMode: 'append_dedup',
+          }),
+        ],
       }),
-    );
-    const pipeline = new Pipeline({
-      clock,
-      history: new SQLiteSyncHistory(),
-      connections: [
-        new Connection({
-          name: 'test',
-          source,
-          destination,
-          steps: [
-            new Copy(source.messages, destination.table('messages'), {
-              id: 'messages',
-              syncMode: 'incremental',
-              destinationSyncMode: 'append_dedup',
-            }),
-          ],
-        }),
-      ],
-      admission: new SemaphoreSlim(1),
-    });
-    // Messages holds its connection, and so its WAL, open the whole time.
-    using messages = open(path);
-    const controller = new AbortController();
-    const batches: number[] = [];
+    ],
+    admission: new SemaphoreSlim(1),
+  });
+  // Messages holds its connection, and so its WAL, open the whole time.
+  using messages = open(path);
+  const controller = new AbortController();
+  const batches: number[] = [];
 
-    const passes = pipeline.watch({
-      // A batch that never comes ends the watch, so the assertion fails.
-      signal: AbortSignal.any([controller.signal, t.signal]),
+  const passes = pipeline.watch({
+    // A batch that never comes ends the watch, so the assertion fails.
+    signal: AbortSignal.any([controller.signal, t.signal]),
+  });
+  for (let next = passes.next(); ;) {
+    const pass = await next;
+    if (pass.done) break;
+    assert.equal(pass.value.kind, 'pass');
+    const { outcomes } = pass.value;
+    batches.push(outcomes[0]?.count ?? -1);
+    // Pull the next pass before the clock moves, so a spurious pass shows.
+    next = passes.next();
+    // After the stop, the watch ends: a pass it still gave is counted above.
+    if (controller.signal.aborted) continue;
+    // The poll is due once the watch waits for it.
+    await waitFor(() => assert.ok(clock.countTimers() > 0), {
+      signal: t.signal,
+      interval: 1,
     });
-    for (let next = passes.next(); ;) {
-      const pass = await next;
-      if (pass.done) break;
-      assert.equal(pass.value.kind, 'pass');
-      const { outcomes } = pass.value;
-      batches.push(outcomes[0]?.count ?? -1);
-      // Pull the next pass before the clock moves, so a spurious pass shows.
-      next = passes.next();
-      // After the stop, the watch ends: a pass it still gave is counted above.
-      if (controller.signal.aborted) continue;
-      // The poll is due once the watch waits for it.
+    if (batches.length === 1) {
+      messages.exec(
+        "INSERT INTO message (guid, text) VALUES ('m-new', 'arrived')",
+      );
+      // The next one-second poll sees it.
+      await clock.tickAsync(1000);
+    }
+    // Past the next one-second poll, so a spurious batch would show.
+    else {
+      await clock.tickAsync(1500);
+      // The window's poll was read: the watch waits for the next one.
       await waitFor(() => assert.ok(clock.countTimers() > 0), {
         signal: t.signal,
         interval: 1,
       });
-      if (batches.length === 1) {
-        messages.exec(
-          "INSERT INTO message (guid, text) VALUES ('m-new', 'arrived')",
-        );
-        // The next one-second poll sees it.
-        await clock.tickAsync(1000);
-      }
-      // Past the next one-second poll, so a spurious batch would show.
-      else {
-        await clock.tickAsync(1500);
-        // The window's poll was read: the watch waits for the next one.
-        await waitFor(() => assert.ok(clock.countTimers() > 0), {
-          signal: t.signal,
-          interval: 1,
-        });
-        controller.abort();
-      }
+      controller.abort();
     }
+  }
 
-    assert.deepEqual(batches, [6, 1]);
-  },
-);
+  assert.deepEqual(batches, [6, 1]);
+});
 
 test('Messages reads as documented views joined on both handle keys and counted at message grain', async () => {
   await using scratch = await new TemporaryFiles().directory('messages-marts-');

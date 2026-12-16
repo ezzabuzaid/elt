@@ -5,7 +5,6 @@ import { chmod, mkdir, readFile, readdir } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
 import type { DatabaseSync } from 'node:sqlite';
-import { setTimeout as sleep } from 'node:timers/promises';
 
 import { createClock } from '@sinonjs/fake-timers';
 import { SemaphoreSlim } from '@zukhruf/async';
@@ -469,7 +468,7 @@ void test.each(
   [
     {
       name: 'its bundle is gone while its row stays',
-      breakage: (wallet: ScratchWallet, bundle: string) =>
+      breakage: (_wallet: ScratchWallet, bundle: string) =>
         rmSync(bundle, { recursive: true }),
     },
     {

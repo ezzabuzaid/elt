@@ -321,7 +321,7 @@ test('a full refresh of a grouped snapshot stream reads every group, also one wh
     }
     protected override async *extract(
       configuration: CopyConfiguration,
-      state: unknown,
+      _state: unknown,
       _partition: null,
       _context: AsyncDisposable,
       _signal: AbortSignal | undefined,

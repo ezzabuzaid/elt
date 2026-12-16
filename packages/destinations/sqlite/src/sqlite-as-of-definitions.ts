@@ -1,5 +1,6 @@
 import type { DatabaseSync } from 'node:sqlite';
 
+import { quoteIdentifier } from '@zukhruf/sql/sqlite';
 import { open } from '@zukhruf/sqlite-open';
 
 import {
@@ -12,7 +13,6 @@ import {
   syncHistoryViews,
   versioned,
 } from './sqlite-as-of.ts';
-import { quote } from './sqlite-identifiers.ts';
 
 /**
  * The `CREATE TEMP VIEW` statements that show the file attached as `schema`
@@ -50,19 +50,19 @@ export function asOfDefinitions(
     ]
       .map((name): [string, string[]] => [
         name,
-        columnsOf(database, quote(name), schema),
+        columnsOf(database, quoteIdentifier(name), schema),
       ])
       .filter(([, names]) => names.length > 0),
   );
   return [
     ...targets.map(
       (version) =>
-        `CREATE TEMP VIEW ${quote(named(version.target))} AS ${selectAsOf(database, version, asked.number, schema, asked)}`,
+        `CREATE TEMP VIEW ${quoteIdentifier(named(version.target))} AS ${selectAsOf(database, version, asked.number, schema, asked)}`,
     ),
     ...syncHistoryViews(database, schema, named),
     ...views.map(
       (view) =>
-        `CREATE TEMP VIEW ${quote(named(view.name))} AS ${mapped(view, columns, named)}`,
+        `CREATE TEMP VIEW ${quoteIdentifier(named(view.name))} AS ${mapped(view, columns, named)}`,
     ),
   ];
 }
@@ -82,29 +82,29 @@ function mapped(
   const others = [...columns].filter(([relation]) => relation !== name);
   for (const [relation, names] of others)
     scratch.exec(
-      `CREATE TABLE ${quote(relation)} (${names.map(quote).join(', ')})`,
+      `CREATE TABLE ${quoteIdentifier(relation)} (${names.map(quoteIdentifier).join(', ')})`,
     );
   scratch.exec(sql);
   try {
-    scratch.prepare(`SELECT * FROM ${quote(name)}`);
+    scratch.prepare(`SELECT * FROM ${quoteIdentifier(name)}`);
   } catch (error) {
     if (Error.isError(error) && /no such table: /.test(error.message))
-      return `SELECT NULL WHERE "_elt_unversioned"(${literal(`View ${quote(name)} cannot be read as of a position: it reads a table that keeps no row versions (${error.message})`)})`;
+      return `SELECT NULL WHERE "_elt_unversioned"(${literal(`View ${quoteIdentifier(name)} cannot be read as of a position: it reads a table that keeps no row versions (${error.message})`)})`;
     throw error;
   }
   for (const [relation] of others)
     scratch.exec(
-      `ALTER TABLE ${quote(relation)} RENAME TO ${quote(named(relation))}`,
+      `ALTER TABLE ${quoteIdentifier(relation)} RENAME TO ${quoteIdentifier(named(relation))}`,
     );
   const renamed = String(
     scratch
       .prepare(`SELECT "sql" FROM sqlite_schema WHERE "name" = ?`)
       .get(name)?.sql,
   );
-  const head = `CREATE VIEW ${quote(name)} AS `;
+  const head = `CREATE VIEW ${quoteIdentifier(name)} AS `;
   if (!renamed.startsWith(head))
     throw new TypeError(
-      `View ${quote(name)} is not one that elt made: it does not begin with ${head}`,
+      `View ${quoteIdentifier(name)} is not one that elt made: it does not begin with ${head}`,
     );
   return renamed.slice(head.length);
 }

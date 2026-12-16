@@ -1,10 +1,7 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
-import { writeFile } from 'node:fs/promises';
-import { join } from 'node:path';
 
 import { SemaphoreSlim } from '@zukhruf/async';
-import { TemporaryFiles } from '@zukhruf/fs';
 import { test } from '@zukhruf/parameterized-test';
 import { Postgres } from '@zukhruf/testing/postgres';
 import postgres from 'postgres';
@@ -16,13 +13,11 @@ import {
   type CopyConfiguration,
   type LoadedRow,
   Pipeline,
-  Rule,
   type RuleResult,
   type RuleValues,
   Source,
   type SourceMessage,
   Stream,
-  TableRule,
   type TableRuleResult,
   UniformRule,
   UniformTableRule,

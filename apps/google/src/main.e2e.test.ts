@@ -30,13 +30,14 @@ test('without an OAuth client the app names the variables to set and exits 1', (
 // root .env, which Nx loads, and loads the local warehouse. Without the
 // warehouse or a grant the test skips and names the command that gives it.
 // A whole Google Health history takes about five minutes, more than the test
-// target's 240 s default, so the test has the same timeout as the run.
+// target's 300 s limit, so the test has the same timeout as the run, written
+// as a literal so zukhruf/no-short-test-timeout can prove it is above the limit.
 // spawnSync's timeout ends a run that hangs; node:test's own timeout cannot
 // fire while spawnSync blocks, and cancels the test once spawnSync returns.
 const timeout = 900_000;
 test(
   'one pass loads every stream behind its marts reader view and records a succeeded sync',
-  { timeout },
+  { timeout: 900_000 },
   async (t) => {
     const warehouse = postgres(
       'postgres://warehouse:warehouse@127.0.0.1:55432/warehouse',

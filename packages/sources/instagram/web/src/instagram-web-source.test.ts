@@ -1,7 +1,6 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { chmod, readFile, rm } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 import { SemaphoreSlim } from '@zukhruf/async';
@@ -28,7 +27,7 @@ import {
   warehouse,
 } from '@eltjs/elt-sqlite';
 import { BrowserSessionNotFoundError } from '@eltjs/sdk-chromium-cookies';
-import { ScratchMac } from '@eltjs/sdk-chromium-cookies/test';
+import { ScratchMac } from '@eltjs/sdk-chromium-cookies/testing';
 
 import { InstagramWebSource } from './instagram-web-source.ts';
 
@@ -1049,7 +1048,7 @@ void test.each(['profiles', 'posts', 'media'], (table) =>
       username: 'propertyplus.jo',
       posts: posts(3, 1000),
     };
-    await using wire = instagram({
+    await using _wire = instagram({
       profiles: [hive(posts(3)), other],
       following: [
         { pk: '44555906095', username: 'hivefitnationgym' },
@@ -1182,40 +1181,36 @@ test('a second run with no change upstream writes nothing and downloads no image
   assert.deepEqual(wire.downloads, []);
 });
 
-test(
-  'a page cursor Instagram gives twice fails the profile’s read instead of reading the same pages forever',
-  { timeout: 30_000 },
-  async () => {
-    await using mac = await signedInMac();
-    await using dir = await new TemporaryFiles().directory('instagram-load-');
-    // Newer posts with smaller ids than the page above them, which Instagram
-    // never sends: the page after the first one starts at the top again.
-    const profile = hive(
-      Array.from({ length: 40 }, (_, index) => ({
-        pk: String(8_000_000 + index),
-        takenAt: day - index * 3600,
-      })),
-    );
-    await using _wire = instagram({ profiles: [profile], following: [] });
-    const run = await pipeline(
-      await InstagramWebSource.connect(
-        {
-          home: mac.path,
-          profileIds: ['44555906095'],
-        },
-        globalThis,
-      ),
-      dir.path,
-    );
+test('a page cursor Instagram gives twice fails the profile’s read instead of reading the same pages forever', async () => {
+  await using mac = await signedInMac();
+  await using dir = await new TemporaryFiles().directory('instagram-load-');
+  // Newer posts with smaller ids than the page above them, which Instagram
+  // never sends: the page after the first one starts at the top again.
+  const profile = hive(
+    Array.from({ length: 40 }, (_, index) => ({
+      pk: String(8_000_000 + index),
+      takenAt: day - index * 3600,
+    })),
+  );
+  await using _wire = instagram({ profiles: [profile], following: [] });
+  const run = await pipeline(
+    await InstagramWebSource.connect(
+      {
+        home: mac.path,
+        profileIds: ['44555906095'],
+      },
+      globalThis,
+    ),
+    dir.path,
+  );
 
-    const failed = await failedRun(run.run());
+  const failed = await failedRun(run.run());
 
-    assert.match(
-      String(failed.posts?.[0]?.error),
-      /gave the posts page cursor \d+ twice in one read/,
-    );
-  },
-);
+  assert.match(
+    String(failed.posts?.[0]?.error),
+    /gave the posts page cursor \d+ twice in one read/,
+  );
+});
 
 // Each stored file of a table, by key, as text.
 async function storedFiles(directory: string, sql: string) {
@@ -2272,47 +2267,43 @@ test('a Cookies file that is missing or that the process may not read fails ever
   assert.ok(missing.posts?.[0]?.error instanceof BrowserSessionNotFoundError);
 });
 
-test(
-  'a watch wakes every selected stream at once, then waits instead of asking Instagram again',
-  { timeout: 30_000 },
-  async () => {
-    await using mac = await signedInMac();
-    await using dir = await new TemporaryFiles().directory('instagram-load-');
-    await using wire = instagram({ profiles: [hive([])], following: [] });
-    const source = await InstagramWebSource.connect(
-      {
-        home: mac.path,
-        profileIds: ['44555906095'],
-      },
-      globalThis,
-    );
-    const { streams } = await source.discover();
-    const watching = new AbortController();
-    const watch = (await pipeline(source, dir.path)).watch({
-      signal: watching.signal,
-    });
-    try {
-      const first = await watch.next();
-      wire.calls.length = 0;
-      const again = await Promise.race([
-        watch.next().then(() => true),
-        new Promise((resolve) => setTimeout(() => resolve(false), 300)),
-      ]);
+test('a watch wakes every selected stream at once, then waits instead of asking Instagram again', async () => {
+  await using mac = await signedInMac();
+  await using dir = await new TemporaryFiles().directory('instagram-load-');
+  await using wire = instagram({ profiles: [hive([])], following: [] });
+  const source = await InstagramWebSource.connect(
+    {
+      home: mac.path,
+      profileIds: ['44555906095'],
+    },
+    globalThis,
+  );
+  const { streams } = await source.discover();
+  const watching = new AbortController();
+  const watch = (await pipeline(source, dir.path)).watch({
+    signal: watching.signal,
+  });
+  try {
+    const first = await watch.next();
+    wire.calls.length = 0;
+    const again = await Promise.race([
+      watch.next().then(() => true),
+      new Promise((resolve) => setTimeout(() => resolve(false), 300)),
+    ]);
 
-      assert.ok(!first.done);
-      assert.equal(first.value.kind, 'pass');
-      assert.deepEqual(
-        first.value.outcomes.map(({ copy }) => copy.from.name),
-        streams.map(({ name }) => name),
-      );
-      assert.equal(again, false);
-      assert.deepEqual(wire.calls, []);
-    } finally {
-      watching.abort();
-      await watch.return(undefined);
-    }
-  },
-);
+    assert.ok(!first.done);
+    assert.equal(first.value.kind, 'pass');
+    assert.deepEqual(
+      first.value.outcomes.map(({ copy }) => copy.from.name),
+      streams.map(({ name }) => name),
+    );
+    assert.equal(again, false);
+    assert.deepEqual(wire.calls, []);
+  } finally {
+    watching.abort();
+    await watch.return(undefined);
+  }
+});
 
 test('a comment that Instagram lists twice fails the comments stream with twice in one scan, as no source drops a repeat (ADR 0022)', async () => {
   await using mac = await signedInMac();

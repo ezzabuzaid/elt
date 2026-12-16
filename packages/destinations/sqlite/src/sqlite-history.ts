@@ -1,7 +1,9 @@
 import { createHash, hash } from 'node:crypto';
 import type { DatabaseSync, SQLInputValue } from 'node:sqlite';
 
-import { identifiers, quote } from './sqlite-identifiers.ts';
+import { quoteIdentifier } from '@zukhruf/sql/sqlite';
+
+import { identifiers } from './sqlite-identifiers.ts';
 import type { SQLiteTable } from './sqlite-table.ts';
 import { histories } from './sqlite-warehouse.ts';
 
@@ -25,14 +27,14 @@ export class SQLiteHistory {
   // target's columns from the start.
   create(database: DatabaseSync, written: readonly string[]): void {
     database.exec(
-      `CREATE TABLE IF NOT EXISTS ${quote(this.name)} ("replaced_in" INTEGER NOT NULL, ${written.join(', ')})`,
+      `CREATE TABLE IF NOT EXISTS ${quoteIdentifier(this.name)} ("replaced_in" INTEGER NOT NULL, ${written.join(', ')})`,
     );
     database.exec(
-      `CREATE INDEX IF NOT EXISTS ${quote(`${this.name}_replaced_in`)} ON ${quote(this.name)} ("replaced_in")`,
+      `CREATE INDEX IF NOT EXISTS ${quoteIdentifier(`${this.name}_replaced_in`)} ON ${quoteIdentifier(this.name)} ("replaced_in")`,
     );
     database
       .prepare(
-        `INSERT INTO ${quote(histories)} ("target", "history") VALUES (?, ?) ON CONFLICT ("target") DO UPDATE SET "history" = excluded."history"`,
+        `INSERT INTO ${quoteIdentifier(histories)} ("target", "history") VALUES (?, ?) ON CONFLICT ("target") DO UPDATE SET "history" = excluded."history"`,
       )
       .run(this.#table.location, this.name);
   }
@@ -53,11 +55,11 @@ export class SQLiteHistory {
     for (const column of columns)
       if (!kept.has(identifiers.key(column)))
         database.exec(
-          `ALTER TABLE ${quote(this.name)} ADD COLUMN ${quote(column)}`,
+          `ALTER TABLE ${quoteIdentifier(this.name)} ADD COLUMN ${quoteIdentifier(column)}`,
         );
     database
       .prepare(
-        `INSERT INTO ${quote(this.name)} (${columns.map(quote).join(', ')}, "replaced_in") SELECT ${columns.map((column) => `"_elt_old".${quote(column)}`).join(', ')}, ? ${rows}`,
+        `INSERT INTO ${quoteIdentifier(this.name)} (${columns.map(quoteIdentifier).join(', ')}, "replaced_in") SELECT ${columns.map((column) => `"_elt_old".${quoteIdentifier(column)}`).join(', ')}, ? ${rows}`,
       )
       .run(replacedIn, ...params);
   }
@@ -73,20 +75,22 @@ export function expireHistory(database: DatabaseSync, through: number): void {
       )
       .get(name) !== undefined;
   const kept = database
-    .prepare(`SELECT "history" FROM ${quote(histories)}`)
+    .prepare(`SELECT "history" FROM ${quoteIdentifier(histories)}`)
     .all()
     .map((row) => String(row.history));
   for (const history of kept) {
     if (!exists(history)) continue;
     database
-      .prepare(`DELETE FROM ${quote(history)} WHERE "replaced_in" <= ?`)
+      .prepare(
+        `DELETE FROM ${quoteIdentifier(history)} WHERE "replaced_in" <= ?`,
+      )
       .run(through);
   }
 }
 
 function names(database: DatabaseSync, table: string): string[] {
   return database
-    .prepare(`PRAGMA main.table_info(${quote(table)})`)
+    .prepare(`PRAGMA main.table_info(${quoteIdentifier(table)})`)
     .all()
     .map(({ name }) => String(name));
 }

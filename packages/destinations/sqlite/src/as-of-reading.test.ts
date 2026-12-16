@@ -1,5 +1,4 @@
 import assert from 'node:assert/strict';
-import { hash } from 'node:crypto';
 import { readFile, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { test } from 'node:test';
@@ -1080,16 +1079,17 @@ test('a column that a later pass adds reads NULL as of the position before it, i
   await using scratch = await new TemporaryFiles().directory('elt-as-of-');
   const { destination, connection } = notesFile(scratch.path);
   const base = notes('notes');
-  const wider = new Stream({
-    ...base,
-    jsonSchema: {
-      ...base.jsonSchema,
-      properties: {
-        ...base.jsonSchema.properties,
-        extra: { type: ['string', 'null'], description: 'Added later.' },
+  const wider = new Stream(
+    Object.assign({}, base, {
+      jsonSchema: {
+        ...base.jsonSchema,
+        properties: {
+          ...base.jsonSchema.properties,
+          extra: { type: ['string', 'null'], description: 'Added later.' },
+        },
       },
-    },
-  });
+    }),
+  );
   await connection({
     notes: [
       note('notes', 'n1', 1),
@@ -1130,16 +1130,17 @@ test('a column that an overwrite adds while it replaces the table reads NULL as 
   await using scratch = await new TemporaryFiles().directory('elt-as-of-');
   const { destination, connection } = notesFile(scratch.path);
   const base = notes('notes');
-  const wider = new Stream({
-    ...base,
-    jsonSchema: {
-      ...base.jsonSchema,
-      properties: {
-        ...base.jsonSchema.properties,
-        extra: { type: ['string', 'null'], description: 'Added later.' },
+  const wider = new Stream(
+    Object.assign({}, base, {
+      jsonSchema: {
+        ...base.jsonSchema,
+        properties: {
+          ...base.jsonSchema.properties,
+          extra: { type: ['string', 'null'], description: 'Added later.' },
+        },
       },
-    },
-  });
+    }),
+  );
   await connection(
     { notes: [note('notes', 'n1', 1), note('notes', 'n2', 1)] },
     new Copy(base, destination.table('notes')),

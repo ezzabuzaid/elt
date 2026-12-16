@@ -16,7 +16,7 @@ import {
   type SavedCrawl,
   applySnapshot,
 } from './index.ts';
-import { InstantClock } from './instant-clock.ts';
+import { InstantClock } from './testing/instant-clock.ts';
 
 // The real timers and a wall time of the test's own, which the test moves.
 // The tests of one file run at the same time, so none mocks the global Date.
@@ -132,7 +132,7 @@ const pages = {
 void test.each([1, 2, 3, 4, 5, 6, 7], (stop) =>
   test(`a crawl stopped after entry ${stop} and resumed from what its host kept hands out the rest, and ends with the pages, the due time and the failures of a crawl that was not stopped`, async (t) => {
     const clock = wallClock();
-    await using server = site(pages);
+    await using _server = site(pages);
     const options: CrawlOptions = { signal: t.signal };
     const whole = crawler(clock.Date).crawl([start], null, options);
     const uninterrupted = await crawled(whole, null);
@@ -166,7 +166,7 @@ void test.each([1, 2, 3, 4, 5, 6, 7], (stop) =>
 );
 
 test('a snapshot puts only the URLs whose records changed since the last one: the page handed out before, now visited, and what this page found, not the pages before it or a known page found again', async (t) => {
-  await using server = site({
+  await using _server = site({
     '/': ['/p1'],
     '/p1': ['/p2'],
     '/p2': ['/p3', '/p1'],
@@ -188,7 +188,7 @@ test('a snapshot puts only the URLs whose records changed since the last one: th
 });
 
 test('a second snapshot with no step of the crawl between them puts and removes nothing', async (t) => {
-  await using server = site(pages);
+  await using _server = site(pages);
   const crawl = crawler(Date).crawl([start], null, { signal: t.signal });
   const snapshots: CrawlSnapshot[] = [];
 
@@ -204,7 +204,7 @@ test('a second snapshot with no step of the crawl between them puts and removes 
 });
 
 test('a crawl is complete only once it requested every URL it had, and asking keeps the changes for the next snapshot', async (t) => {
-  await using server = site(pages);
+  await using _server = site(pages);
   const crawl = crawler(Date).crawl([start], null, { signal: t.signal });
   const running: boolean[] = [];
 
@@ -226,7 +226,7 @@ test('a crawl is complete only once it requested every URL it had, and asking ke
 
 test('a crawl whose origin blocks it, leaving URLs held back, is not complete', async (t) => {
   const clock = wallClock();
-  await using server = new Msw().intercept(
+  await using _server = new Msw().intercept(
     http.get(
       'https://site.test/robots.txt',
       () => new HttpResponse(null, { status: 404 }),
@@ -249,7 +249,7 @@ test('a crawl whose origin blocks it, leaving URLs held back, is not complete', 
 });
 
 test('an abandoned crawl is not complete', async (t) => {
-  await using server = site(pages);
+  await using _server = site(pages);
   const crawl = crawler(Date).crawl([start], null, { signal: t.signal });
   for await (const _ of crawl) break;
 
@@ -259,7 +259,7 @@ test('an abandoned crawl is not complete', async (t) => {
 });
 
 test('a URL found but never visited that robots.txt disallows leaves what the host keeps', async (t) => {
-  await using server = site(
+  await using _server = site(
     { '/': ['/private', '/a'], '/a': [] },
     'User-agent: *\nDisallow: /private\n',
   );
@@ -277,7 +277,7 @@ test('a URL found but never visited that robots.txt disallows leaves what the ho
 });
 
 test('a URL found but never visited that no reader admits, as past a budget, leaves what the host keeps', async (t) => {
-  await using server = site({ '/': ['/x', '/y'], '/x': [], '/y': [] });
+  await using _server = site({ '/': ['/x', '/y'], '/x': [], '/y': [] });
   const crawl = new Origins(noRetries, null, new InstantClock(Date))
     .crawler(
       noRetries,
@@ -303,7 +303,7 @@ test('a URL found but never visited that no reader admits, as past a budget, lea
 void test.each(['its own turn', 'a later turn'], (turn) =>
   test(`a page that the host fails in ${turn} is a failure of the crawl resumed from what the host kept`, async (t) => {
     const clock = wallClock();
-    await using server = site({
+    await using _server = site({
       '/': ['/a', '/b', '/c'],
       '/a': [],
       '/b': [],
@@ -332,7 +332,7 @@ void test.each(['its own turn', 'a later turn'], (turn) =>
 
 test("a crawl resumed from URL records that its host's store gives back in the order of their keys requests an origin's URLs in the order found, also those found after an earlier resume", async (t) => {
   const clock = wallClock();
-  await using server = site({
+  await using _server = site({
     '/': ['/c', '/a', '/b'],
     '/c': ['/z'],
     '/a': [],

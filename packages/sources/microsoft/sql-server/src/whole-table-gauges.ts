@@ -38,9 +38,11 @@ export class WholeTableGauges {
     } catch (error) {
       // The login may not read the state of the server or database: 297, or
       // first 300 on SQL Server 2022 and later, which name VIEW SERVER
-      // PERFORMANCE STATE before 297.
+      // PERFORMANCE STATE before 297, and 262 on Azure SQL Database, which
+      // names VIEW DATABASE PERFORMANCE STATE.
       if (!(
-        error instanceof SqlServerError && [297, 300].includes(error.number)
+        error instanceof SqlServerError &&
+        [262, 297, 300].includes(error.number)
       ))
         throw error;
       return new WholeTableGauges(

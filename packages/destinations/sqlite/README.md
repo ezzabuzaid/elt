@@ -326,7 +326,7 @@ A package can declare its own kind of derived dataset for a SQLite file, for exa
 - `open(path, { timeout: 30_000 })` of `@zukhruf/sqlite-open` opens the file to write, with a write-ahead log. The timeout lets the refresh wait for the commit of a load, as each writer of the destination waits 30 seconds.
 - `new SQLiteDerivedStatus(database, dataset, kind, clock)` writes the row of the dataset in `derived_status`. `kind` is `'view'` or `'computed'`. Call `refreshing(counts)`, `current(counts)`, `waiting()` or `failed(error)`, as `View` and `ComputedDataset` do.
 - `rawTable(name)` gives the name of the raw table of the relation `name` under the [naming rule](#names), for example `raw_docs_chunks_parts` for the parts of the computed dataset `docs_chunks`.
-- `quote(name)` quotes a name for SQL: in double quotes, with each double quote inside doubled.
+- `quoteIdentifier(name)` of `@zukhruf/sql/sqlite` quotes a name for SQL, as elt-sqlite quotes its own: in double quotes, with each double quote inside doubled. A name that holds a NUL throws a `RangeError`, as SQLite ends the SQL text at a NUL.
 - `sqliteFailureType(error)` gives the [failure type](../../elt/README.md#failure-types) of an error of a SQLite file as elt-sqlite gives it. A dataset that writes its own SQLite file classifies its errors with it.
 
 ## When something fails

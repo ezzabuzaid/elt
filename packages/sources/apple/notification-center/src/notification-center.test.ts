@@ -4,7 +4,6 @@ import { chmod } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import type { DatabaseSync, SQLInputValue } from 'node:sqlite';
-import { setTimeout as sleep } from 'node:timers/promises';
 import { pathToFileURL } from 'node:url';
 
 import { createClock } from '@sinonjs/fake-timers';
@@ -1014,76 +1013,72 @@ test('a store missing a column this reader reads fails every stream by name and 
   assert.equal(rows(out, 'SELECT count(*) AS n FROM apps')[0]?.n, 3);
 });
 
-test(
-  'a Notification Center watch loads each commit while usernoted keeps its store open',
-  { timeout: 30_000 },
-  async (t) => {
-    const clock = createClock();
-    await using dir = await new TemporaryFiles().directory('elt-notes-center-');
-    const path = join(dir.path, 'db');
-    notificationCenterFixture(path);
-    const run = await pipeline(
-      new AppleNotificationCenterSource({ path }),
-      dir.path,
-      clock,
-    );
-    // usernoted holds its connection, and so its WAL, open the whole time.
-    using usernoted = new ScratchNotificationCenter(path, { existing: true });
-    const controller = new AbortController();
-    const batches: Record<string, { count: number; deleted: number }>[] = [];
+test('a Notification Center watch loads each commit while usernoted keeps its store open', async (t) => {
+  const clock = createClock();
+  await using dir = await new TemporaryFiles().directory('elt-notes-center-');
+  const path = join(dir.path, 'db');
+  notificationCenterFixture(path);
+  const run = await pipeline(
+    new AppleNotificationCenterSource({ path }),
+    dir.path,
+    clock,
+  );
+  // usernoted holds its connection, and so its WAL, open the whole time.
+  using usernoted = new ScratchNotificationCenter(path, { existing: true });
+  const controller = new AbortController();
+  const batches: Record<string, { count: number; deleted: number }>[] = [];
 
-    const passes = run.watch({
-      // A batch that never comes ends the watch, so the assertion fails.
-      signal: AbortSignal.any([controller.signal, t.signal]),
+  const passes = run.watch({
+    // A batch that never comes ends the watch, so the assertion fails.
+    signal: AbortSignal.any([controller.signal, t.signal]),
+  });
+  for (let next = passes.next(); ;) {
+    const pass = await next;
+    if (pass.done) break;
+    assert.equal(pass.value.kind, 'pass');
+    const { outcomes } = pass.value;
+    batches.push(counts(outcomes));
+    // Pull the next pass before the clock moves, so a spurious pass shows.
+    next = passes.next();
+    // After the stop, the watch ends: a pass it still gave is counted above.
+    if (controller.signal.aborted) continue;
+    // The poll is due once the watch waits for it.
+    await waitFor(() => assert.ok(clock.countTimers() > 0), {
+      signal: t.signal,
+      interval: 1,
     });
-    for (let next = passes.next(); ;) {
-      const pass = await next;
-      if (pass.done) break;
-      assert.equal(pass.value.kind, 'pass');
-      const { outcomes } = pass.value;
-      batches.push(counts(outcomes));
-      // Pull the next pass before the clock moves, so a spurious pass shows.
-      next = passes.next();
-      // After the stop, the watch ends: a pass it still gave is counted above.
-      if (controller.signal.aborted) continue;
-      // The poll is due once the watch waits for it.
+    if (batches.length === 1) {
+      deliver(usernoted, {
+        ...scriptEditorDelivery,
+        recId: 4,
+        uuid: '4E000000-0000-4000-8000-000000000004',
+        delivered: appleTime('2026-10-07T14:00:00.000Z'),
+      });
+      // The next one-second poll sees it.
+      await clock.tickAsync(1000);
+    }
+    // Past the next one-second poll, so a spurious batch would show.
+    else {
+      await clock.tickAsync(1500);
+      // The window's poll was read: the watch waits for the next one.
       await waitFor(() => assert.ok(clock.countTimers() > 0), {
         signal: t.signal,
         interval: 1,
       });
-      if (batches.length === 1) {
-        deliver(usernoted, {
-          ...scriptEditorDelivery,
-          recId: 4,
-          uuid: '4E000000-0000-4000-8000-000000000004',
-          delivered: appleTime('2026-10-07T14:00:00.000Z'),
-        });
-        // The next one-second poll sees it.
-        await clock.tickAsync(1000);
-      }
-      // Past the next one-second poll, so a spurious batch would show.
-      else {
-        await clock.tickAsync(1500);
-        // The window's poll was read: the watch waits for the next one.
-        await waitFor(() => assert.ok(clock.countTimers() > 0), {
-          signal: t.signal,
-          interval: 1,
-        });
-        controller.abort();
-      }
+      controller.abort();
     }
+  }
 
-    assert.deepEqual(batches, [
-      {
-        notifications: { count: 3, deleted: 0 },
-        apps: { count: 3, deleted: 0 },
-        categories: { count: 2, deleted: 0 },
-        categoryActions: { count: 2, deleted: 0 },
-      },
-      { ...unchanged, notifications: { count: 1, deleted: 0 } },
-    ]);
-  },
-);
+  assert.deepEqual(batches, [
+    {
+      notifications: { count: 3, deleted: 0 },
+      apps: { count: 3, deleted: 0 },
+      categories: { count: 2, deleted: 0 },
+      categoryActions: { count: 2, deleted: 0 },
+    },
+    { ...unchanged, notifications: { count: 1, deleted: 0 } },
+  ]);
+});
 
 test('this Mac’s Notification Center loads every notification and app it holds, UUIDs as Biome writes them', async (t) => {
   if (process.platform !== 'darwin')

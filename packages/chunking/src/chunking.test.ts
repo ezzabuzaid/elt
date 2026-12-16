@@ -127,7 +127,7 @@ function graphemeEdges(text: string): Set<number> {
   for (const { segment } of new Intl.Segmenter('und', {
     granularity: 'grapheme',
   }).segment(text)) {
-    point += [...segment].length;
+    point += Array.from(segment).length;
     edges.add(point);
   }
   return edges;
@@ -143,7 +143,7 @@ function mergedByOffsets(parts: Awaited<ReturnType<typeof chunksOf>>): string {
     (a, b) => (a.start ?? 0) - (b.start ?? 0),
   )) {
     const start = part.start ?? assert.fail('a part with no start');
-    const points = [...(part.text ?? '')];
+    const points = Array.from(part.text ?? '');
     assert.equal(part.end, start + points.length);
     assert.ok(
       start <= merged.length,
@@ -290,7 +290,7 @@ test('the parts of a text, merged by their offsets in code points, give back the
     const parts = await chunksOf(sizes(20, 6), text);
 
     assert.ok(parts.length > 1, `${kind}: ${parts.length} parts`);
-    const points = [...text];
+    const points = Array.from(text);
     for (const { text: part, start, end } of parts)
       assert.equal(points.slice(start, end).join(''), part, kind);
     assert.equal(mergedByOffsets(parts), text, kind);
@@ -342,7 +342,7 @@ test('the first part starts at offset 0 and the last part ends at the length of 
   // more than in code points.
   assert.ok(parts.at(-1)?.text?.includes('😀'), 'the sizes are as needed');
   assert.equal(parts[0]?.start, 0);
-  assert.equal(parts.at(-1)?.end, [...text].length);
+  assert.equal(parts.at(-1)?.end, Array.from(text).length);
 });
 
 test('a run of white space that does not fit beside the text around it is a part of its own, so the parts leave no gap', async () => {
@@ -529,7 +529,7 @@ test('the overlap keeps a piece only when it fits with the next piece and the wh
 test('in a long text in several scripts, no chunk counts more than maxTokens, a cut is never inside a grapheme, the offsets slice the text by code points, the overlap counts at most overlapTokens, each chunk starts after the one before and at most at its end, and the same text gives the same chunks', async () => {
   const maxTokens = 40;
   const overlapTokens = 20;
-  const points = [...longText];
+  const points = Array.from(longText);
   const edges = graphemeEdges(longText);
 
   const chunks = await chunksOf(sizes(maxTokens, overlapTokens), longText);
@@ -696,9 +696,9 @@ test('an edit near the start of a long document gives the first chunk a new text
       end: Number(end) + moved,
     })),
   );
-  const input = [...`Summary\n${longText}`];
+  const points = Array.from(`Summary\n${longText}`);
   for (const { text, start, end } of after)
-    assert.equal(input.slice(Number(start), Number(end)).join(''), text);
+    assert.equal(points.slice(Number(start), Number(end)).join(''), text);
   assert.deepEqual(rows('SELECT rule, status FROM chunks'), [
     {
       rule: `@eltjs/chunking@${manifest.version} cl100k_base 40/20`,

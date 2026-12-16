@@ -1,8 +1,9 @@
+import { quoteIdentifier } from '@zukhruf/sql/postgres';
 import postgres from 'postgres';
 
 import type { ReaderRelation } from '@eltjs/elt';
 
-import { identifier, quote } from './identifier.ts';
+import { identifier } from './identifier.ts';
 import { rebindDependents } from './postgres-dependents.ts';
 import { inMarts, marts } from './postgres-schemas.ts';
 import { lockSchema } from './postgres-session.ts';
@@ -52,10 +53,12 @@ export async function publishPostgresViews(
   // catches the error and continues its transaction.
   await sql.savepoint(async (transaction) => {
     await lockSchema(transaction, marts);
-    await transaction.unsafe(`CREATE SCHEMA IF NOT EXISTS ${quote(marts)}`);
+    await transaction.unsafe(
+      `CREATE SCHEMA IF NOT EXISTS ${quoteIdentifier(marts)}`,
+    );
     const [{ path } = { path: '' }] = await transaction<{ path: string }[]>`
       SELECT current_setting('search_path') AS path`;
-    await transaction`SELECT set_config('search_path', ${quote(marts)}, true)`;
+    await transaction`SELECT set_config('search_path', ${quoteIdentifier(marts)}, true)`;
     const changed: PostgresView[] = [];
     for (const view of views)
       if (!(await stored(transaction, view))) changed.push(view);

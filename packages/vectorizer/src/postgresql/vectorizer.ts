@@ -1,3 +1,5 @@
+import { quoteIdentifier } from '@zukhruf/sql/postgres';
+
 import {
   CompositeDataset,
   type Connection,
@@ -15,7 +17,6 @@ import {
   inMarts,
   inWarehouse,
   marts,
-  quote,
   rawTable,
 } from '@eltjs/elt-postgresql';
 import { Embedding } from '@eltjs/embedding';
@@ -180,7 +181,7 @@ export class Vectorizer extends CompositeDataset<PostgresTable> {
           ...keyDescriptions,
           content: 'The text the parser extracted from the file.',
         },
-        sql: `SELECT ${columns.map((column) => `s.${quote(column)}`).join(', ')}, t."content" FROM ${source} AS s JOIN ${inWarehouse(rawTable(names.text))} AS t ON t."ref" = s.${quote(loading.file)} WHERE t."status" = 'computed'`,
+        sql: `SELECT ${columns.map((column) => `s.${quoteIdentifier(column)}`).join(', ')}, t."content" FROM ${source} AS s JOIN ${inWarehouse(rawTable(names.text))} AS t ON t."ref" = s.${quoteIdentifier(loading.file)} WHERE t."status" = 'computed'`,
       });
       files = [text, input];
     }
@@ -205,14 +206,14 @@ export class Vectorizer extends CompositeDataset<PostgresTable> {
     // column: jsonb_populate_record reads it into the row type of the source,
     // so the join compares in that type and looks the row up by its key.
     const keyOf = (column: string, value: string) =>
-      `(jsonb_populate_record(NULL::${source}, jsonb_build_object(${literal(column)}, ${value}))).${quote(column)}`;
+      `(jsonb_populate_record(NULL::${source}, jsonb_build_object(${literal(column)}, ${value}))).${quoteIdentifier(column)}`;
     const join =
       typeof key === 'string'
-        ? `s.${quote(key)} = ${keyOf(key, 'p."source"')}`
+        ? `s.${quoteIdentifier(key)} = ${keyOf(key, 'p."source"')}`
         : columns
             .map(
               (column, index) =>
-                `s.${quote(column)} = ${keyOf(column, `p."source"::jsonb -> ${index}`)}`,
+                `s.${quoteIdentifier(column)} = ${keyOf(column, `p."source"::jsonb -> ${index}`)}`,
             )
             .join(' AND ');
     const passages = new View({
@@ -237,7 +238,10 @@ export class Vectorizer extends CompositeDataset<PostgresTable> {
         ),
       },
       sql: `SELECT k."id", p."source", p."seq", p."start", p."end", p."text", k."keywords"${metadata
-        .map((column) => `, s.${quote(column)} AS ${quote(column)}`)
+        .map(
+          (column) =>
+            `, s.${quoteIdentifier(column)} AS ${quoteIdentifier(column)}`,
+        )
         .join(
           '',
         )} FROM ${inWarehouse(rawTable(names.keywords))} AS k JOIN ${parts} AS p ON p."source" = k."source" AND p."seq" = k."seq" JOIN ${source} AS s ON ${join}`,

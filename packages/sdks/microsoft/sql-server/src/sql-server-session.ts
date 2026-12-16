@@ -250,7 +250,8 @@ export class SqlServerSession implements AsyncDisposable {
   // so the value of each table is then empty. A login needs VIEW SERVER
   // STATE to read them (VIEW DATABASE STATE on Azure SQL Database); without
   // it the query fails with SqlServerError 297, or 300 on SQL Server 2022 and
-  // later, which names VIEW SERVER PERFORMANCE STATE first.
+  // later, which names VIEW SERVER PERFORMANCE STATE first, or 262 on Azure
+  // SQL Database, which names VIEW DATABASE PERFORMANCE STATE.
   lastWrites(options?: GaugeQuery): Promise<ReadonlyMap<string, string>> {
     return this.#gauge(lastWritesQuery, 'last write', options);
   }

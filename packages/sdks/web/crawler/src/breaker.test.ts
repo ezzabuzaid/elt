@@ -159,7 +159,7 @@ test('a crawl resumed before its block ends requests nothing there, and one resu
   const clock = wallClock();
   const requests: string[] = [];
   let blocking = true;
-  await using server = new Msw().intercept(
+  await using _server = new Msw().intercept(
     http.get('https://site.test/b', ({ request }) => {
       if (!blocking) return undefined;
       requests.push(where(request.url));
@@ -209,7 +209,7 @@ test('a crawl resumed before its block ends requests nothing there, and one resu
 test('three 403s in a row without Retry-After block their origin for an hour', async (t) => {
   const clock = wallClock();
   const requests: string[] = [];
-  await using server = new Msw().intercept(
+  await using _server = new Msw().intercept(
     http.get('https://site.test/*', ({ request }) => {
       const { pathname } = new URL(request.url);
       requests.push(pathname);
@@ -243,7 +243,7 @@ test('three 403s in a row without Retry-After block their origin for an hour', a
 test('a single 403 is a failure of its page, not a block, so the rest of its origin still downloads', async (t) => {
   const clock = wallClock();
   const requests: string[] = [];
-  await using server = new Msw().intercept(
+  await using _server = new Msw().intercept(
     sites(requests, { path: 'site.test/a', status: 403 }),
   );
 
@@ -271,7 +271,7 @@ test('a single 403 is a failure of its page, not a block, so the rest of its ori
 test('a 429 with an HTTP-date Retry-After blocks its origin until that date', async (t) => {
   const clock = wallClock();
   const requests: string[] = [];
-  await using server = new Msw().intercept(
+  await using _server = new Msw().intercept(
     sites(requests, {
       path: 'site.test/a',
       status: 429,
@@ -371,7 +371,7 @@ test('a block reached through a redirect stops requests to the origin that answe
 test('a tolerated 404 opens no breaker, so the rest of its origin still downloads', async (t) => {
   const clock = wallClock();
   const requests: string[] = [];
-  await using server = new Msw().intercept(
+  await using _server = new Msw().intercept(
     http.get('https://site.test/*', ({ request }) => {
       requests.push(where(request.url));
       const { pathname } = new URL(request.url);

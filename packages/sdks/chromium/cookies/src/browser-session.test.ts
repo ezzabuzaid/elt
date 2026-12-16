@@ -11,7 +11,7 @@ import {
   CookieDecryptionError,
   SafeStorageUnavailableError,
 } from './index.ts';
-import { type ScratchCookie, ScratchMac } from './test/scratch-mac.ts';
+import { type ScratchCookie, ScratchMac } from './testing/scratch-mac.ts';
 
 type Cookie = ScratchCookie;
 

@@ -1,5 +1,6 @@
 import { hash } from 'node:crypto';
 
+import { quoteIdentifier } from '@zukhruf/sql/postgres';
 import postgres from 'postgres';
 
 import {
@@ -15,7 +16,6 @@ import {
   type PostgresTable,
   inWarehouse,
   postgresSession,
-  quote,
   rawTable,
   warehouse,
   warehouseSchema,
@@ -73,7 +73,7 @@ export class KeywordIndex extends DerivedDataset<PostgresTable> {
     const table = inWarehouse(raw);
     this.#declaration = Object.freeze([
       `CREATE TABLE ${table} ("id" text COLLATE "C" PRIMARY KEY, "source" text NOT NULL, "seq" integer NOT NULL, "text" text NOT NULL, "keywords" tsvector GENERATED ALWAYS AS (to_tsvector('${configuration.replaceAll("'", "''")}'::regconfig, "text")) STORED, UNIQUE ("source", "seq"))`,
-      `CREATE INDEX ${quote(`${raw}_gin`)} ON ${table} USING gin ("keywords")`,
+      `CREATE INDEX ${quoteIdentifier(rawTable(`${name}_gin`))} ON ${table} USING gin ("keywords")`,
     ]);
     this.#declared = hash('sha256', this.#declaration.join(';\n'));
     Object.freeze(this);

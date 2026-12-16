@@ -167,8 +167,8 @@ export class WhatsAppDesktopSource extends Source<WhatsAppScan> {
   // The run starts now on the clock of the pipeline.
   protected override async open(
     streams: readonly Stream[],
-    signal: AbortSignal | undefined,
-    states: { get(stream: string): unknown },
+    _signal: AbortSignal | undefined,
+    _states: { get(stream: string): unknown },
     clock: PipelineClock,
   ): Promise<WhatsAppScan> {
     return WhatsAppScan.open(

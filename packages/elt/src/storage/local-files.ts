@@ -2,6 +2,8 @@ import { createHash, hash, randomUUID } from 'node:crypto';
 import { link, lstat, mkdir, open, readdir, rm } from 'node:fs/promises';
 import { dirname, join, resolve } from 'node:path';
 
+import { syncDirectory } from '@zukhruf/fs';
+
 import type { FileContent } from '../core/file-content.ts';
 import { fileExtension } from '../core/file-extension.ts';
 import { FileStorage, StoredFileMissingError } from '../core/file-storage.ts';
@@ -11,11 +13,6 @@ import type { FailureType } from '../core/source.ts';
 // not write (EACCES, EPERM), or one on a file system that is read-only
 // (EROFS).
 const configCodes = new Set(['EACCES', 'EPERM', 'EROFS']);
-
-async function syncDirectory(path: string): Promise<void> {
-  await using directory = await open(path, 'r');
-  await directory.sync();
-}
 
 export class LocalFiles extends FileStorage {
   readonly directory: string;

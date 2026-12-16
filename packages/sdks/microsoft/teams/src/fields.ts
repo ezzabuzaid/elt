@@ -207,7 +207,7 @@ export class Fields {
     } catch (error) {
       // Teams writes its JSON without whitespace, yet keeps some link
       // previews' line breaks raw inside their text, where JSON escapes them.
-      const escaped = [...value]
+      const escaped = Array.from(value)
         .map((character) =>
           character < ' '
             ? `\\u${character.charCodeAt(0).toString(16).padStart(4, '0')}`

@@ -738,320 +738,300 @@ test('failed articles do not block later articles or later refreshes', async () 
   );
 });
 
-test(
-  'failed URLs survive feed rollover and cancellation during a later retry',
-  { timeout: 60_000 },
-  async () => {
-    await using cache = await new TemporaryFiles().directory('web-cache-');
-    let phase = 0;
-    const requests: string[] = [];
-    await using upstream = await new HttpServer((request, response) => {
-      // The site has no robots.txt.
-      if (request.url === '/robots.txt') {
-        response.writeHead(404).end();
-        return;
-      }
-      const url = new URL(request.url ?? '/', `http://${request.headers.host}`);
-      requests.push(url.pathname);
-      if (url.pathname === '/feed.json') {
-        response.setHeader('content-type', 'application/feed+json');
-        response.end(
-          JSON.stringify({
-            version: 'https://jsonfeed.org/version/1.1',
-            title: 'Observations',
-            items: (phase === 0
-              ? ['a', 'b', 'c', 'd']
-              : phase === 1
-                ? []
-                : ['c', 'd', 'e']
-            ).map((name) => ({ id: name, url: `${url.origin}/${name}` })),
-          }),
-        );
-      } else if (phase === 0 && url.pathname === '/a') {
-        // A 404 would be a gone page, which is no failure.
-        response.writeHead(503).end();
-      } else if (phase === 0 && url.pathname === '/b') {
-        response
-          .writeHead(200, { 'content-type': 'application/json' })
-          .end('{}');
-      } else if (phase === 1 && url.pathname === '/b') {
-        response.writeHead(200, { 'content-type': 'text/html' });
-        response.write('<article><p>A retry that has not finished');
-      } else {
-        response.setHeader('content-type', 'text/html');
-        response.end(
-          `<article><p>Published research for ${url.pathname} survives failures elsewhere in the feed.</p></article>`,
-        );
-      }
-    }).serve(new TcpEndpoint());
-    await using database = await new Sqlite().database();
-    const options = {
+test('failed URLs survive feed rollover and cancellation during a later retry', async () => {
+  await using cache = await new TemporaryFiles().directory('web-cache-');
+  let phase = 0;
+  const requests: string[] = [];
+  await using upstream = await new HttpServer((request, response) => {
+    // The site has no robots.txt.
+    if (request.url === '/robots.txt') {
+      response.writeHead(404).end();
+      return;
+    }
+    const url = new URL(request.url ?? '/', `http://${request.headers.host}`);
+    requests.push(url.pathname);
+    if (url.pathname === '/feed.json') {
+      response.setHeader('content-type', 'application/feed+json');
+      response.end(
+        JSON.stringify({
+          version: 'https://jsonfeed.org/version/1.1',
+          title: 'Observations',
+          items: (phase === 0
+            ? ['a', 'b', 'c', 'd']
+            : phase === 1
+              ? []
+              : ['c', 'd', 'e']
+          ).map((name) => ({ id: name, url: `${url.origin}/${name}` })),
+        }),
+      );
+    } else if (phase === 0 && url.pathname === '/a') {
+      // A 404 would be a gone page, which is no failure.
+      response.writeHead(503).end();
+    } else if (phase === 0 && url.pathname === '/b') {
+      response.writeHead(200, { 'content-type': 'application/json' }).end('{}');
+    } else if (phase === 1 && url.pathname === '/b') {
+      response.writeHead(200, { 'content-type': 'text/html' });
+      response.write('<article><p>A retry that has not finished');
+    } else {
+      response.setHeader('content-type', 'text/html');
+      response.end(
+        `<article><p>Published research for ${url.pathname} survives failures elsewhere in the feed.</p></article>`,
+      );
+    }
+  }).serve(new TcpEndpoint());
+  await using database = await new Sqlite().database();
+  const options = {
+    cachePath: join(cache.path, 'web-http.sqlite'),
+    userAgent: 'elt-test/1.0',
+    streams: [{ stream: articles(), inputs: [`${upstream.origin}/feed.json`] }],
+  };
+  const first = await pipeline(new WebSource(options), database.path);
+  await assert.rejects(first.run(), (error) => {
+    assert(error instanceof PipelineError);
+    assert.equal(error.results[0]?.count, 2);
+    const failure = error.results[0]?.failures[0];
+    assert.deepEqual(failure?.partition, {
+      inputUrl: options.streams[0]?.inputs[0],
+    });
+    assert(failure?.error instanceof AggregateError);
+    // The download of /a fails in the crawler; /b downloads but holds no article.
+    const [download, extraction, ...rest] = failure.error.errors;
+    assert.deepEqual(rest, []);
+    assert(download instanceof CrawlError);
+    assert(Error.isError(download.cause));
+    assert.equal(download.url, `${upstream.origin}/a`);
+    assert(extraction instanceof ArticleError);
+    assert(Error.isError(extraction.cause));
+    assert.equal(extraction.url, `${upstream.origin}/b`);
+    return true;
+  });
+
+  phase = 1;
+  requests.length = 0;
+  const retry = await pipeline(new WebSource(options), database.path);
+  const controller = new AbortController();
+  const reason = new Error('Stop after the first recovered article');
+  const stopAfterOne = (message: unknown) => {
+    if (
+      message instanceof CopyProgress &&
+      message.connection === retry.connections[0] &&
+      message.committed.count === 1
+    )
+      controller.abort(reason);
+  };
+  passChannels.progress.subscribe(stopAfterOne);
+  try {
+    await assert.rejects(
+      retry.run({ signal: controller.signal }),
+      (error) => error === reason,
+    );
+  } finally {
+    controller.abort(reason);
+    passChannels.progress.unsubscribe(stopAfterOne);
+  }
+  assert(
+    requests.includes('/a'),
+    'retry must retain a URL missing from the current feed',
+  );
+  assert(!requests.includes('/c') && !requests.includes('/d'));
+
+  phase = 2;
+  requests.length = 0;
+  const resumed = await pipeline(new WebSource(options), database.path);
+  // The interrupted crawl resumes: /a, handed out last, downloads once more
+  // unchanged, then the known pages that the feed no longer names, unchanged too.
+  // The feed is due, so the run reads it again and finds /e.
+  assert.equal((await resumed.run())[0]?.count, 2);
+  assert.deepEqual(requests, ['/feed.json', '/a', '/b', '/c', '/d', '/e']);
+  requests.length = 0;
+  // The crawl finished, so the next run reads the feed again and finds nothing new.
+  assert.equal((await resumed.run())[0]?.count, 0);
+  assert.deepEqual(requests, ['/feed.json', '/c', '/d', '/e', '/a', '/b']);
+  assert.deepEqual(
+    database.connection
+      .prepare('SELECT pageUrl FROM articles ORDER BY pageUrl')
+      .all()
+      .map((row) => row.pageUrl),
+    ['a', 'b', 'c', 'd', 'e'].map((name) => `${upstream.origin}/${name}`),
+  );
+  assert.equal(
+    database.connection
+      .prepare('SELECT listingUrl FROM articles WHERE pageUrl = ?')
+      .get(`${upstream.origin}/b`)?.listingUrl,
+    options.streams[0]?.inputs[0],
+  );
+});
+
+test('listing, redirect and page requests to one origin start one second apart', async () => {
+  const time = clock(0);
+  await using cache = await new TemporaryFiles().directory('web-cache-');
+  const requests: { path: string; at: number }[] = [];
+  await using upstream = await new HttpServer((request, response) => {
+    // The site has no robots.txt.
+    if (request.url === '/robots.txt') {
+      response.writeHead(404).end();
+      return;
+    }
+    const url = new URL(request.url ?? '/', `http://${request.headers.host}`);
+    requests.push({ path: url.pathname, at: time.performance.now() });
+    if (url.pathname === '/feed.xml') {
+      response.setHeader('content-type', 'application/rss+xml');
+      response.end(
+        `<rss><channel>${['a', 'b', 'c'].map((name) => `<item><link>${url.origin}/${name}</link></item>`).join('')}</channel></rss>`,
+      );
+    } else if (url.pathname === '/a') {
+      response.writeHead(302, { location: '/article' }).end();
+    } else {
+      response.setHeader('content-type', 'text/html');
+      response.end(
+        `<article><p>Published observations from ${url.pathname} remain complete after download.</p></article>`,
+      );
+    }
+  }).serve(new TcpEndpoint());
+  await using database = await new Sqlite().database();
+  const ingestion = await pipeline(
+    new WebSource({
       cachePath: join(cache.path, 'web-http.sqlite'),
       userAgent: 'elt-test/1.0',
       streams: [
-        { stream: articles(), inputs: [`${upstream.origin}/feed.json`] },
+        { stream: articles(), inputs: [`${upstream.origin}/feed.xml`] },
       ],
-    };
-    const first = await pipeline(new WebSource(options), database.path);
-    await assert.rejects(first.run(), (error) => {
-      assert(error instanceof PipelineError);
-      assert.equal(error.results[0]?.count, 2);
-      const failure = error.results[0]?.failures[0];
-      assert.deepEqual(failure?.partition, {
-        inputUrl: options.streams[0]?.inputs[0],
-      });
-      assert(failure?.error instanceof AggregateError);
-      // The download of /a fails in the crawler; /b downloads but holds no article.
-      const [download, extraction, ...rest] = failure.error.errors;
-      assert.deepEqual(rest, []);
-      assert(download instanceof CrawlError);
-      assert(Error.isError(download.cause));
-      assert.equal(download.url, `${upstream.origin}/a`);
-      assert(extraction instanceof ArticleError);
-      assert(Error.isError(extraction.cause));
-      assert.equal(extraction.url, `${upstream.origin}/b`);
-      return true;
-    });
-
-    phase = 1;
-    requests.length = 0;
-    const retry = await pipeline(new WebSource(options), database.path);
-    const controller = new AbortController();
-    const reason = new Error('Stop after the first recovered article');
-    const stopAfterOne = (message: unknown) => {
-      if (
-        message instanceof CopyProgress &&
-        message.connection === retry.connections[0] &&
-        message.committed.count === 1
-      )
-        controller.abort(reason);
-    };
-    passChannels.progress.subscribe(stopAfterOne);
-    try {
-      await assert.rejects(
-        retry.run({ signal: controller.signal }),
-        (error) => error === reason,
-      );
-    } finally {
-      controller.abort(reason);
-      passChannels.progress.unsubscribe(stopAfterOne);
-    }
-    assert(
-      requests.includes('/a'),
-      'retry must retain a URL missing from the current feed',
-    );
-    assert(!requests.includes('/c') && !requests.includes('/d'));
-
-    phase = 2;
-    requests.length = 0;
-    const resumed = await pipeline(new WebSource(options), database.path);
-    // The interrupted crawl resumes: /a, handed out last, downloads once more
-    // unchanged, then the known pages that the feed no longer names, unchanged too.
-    // The feed is due, so the run reads it again and finds /e.
-    assert.equal((await resumed.run())[0]?.count, 2);
-    assert.deepEqual(requests, ['/feed.json', '/a', '/b', '/c', '/d', '/e']);
-    requests.length = 0;
-    // The crawl finished, so the next run reads the feed again and finds nothing new.
-    assert.equal((await resumed.run())[0]?.count, 0);
-    assert.deepEqual(requests, ['/feed.json', '/c', '/d', '/e', '/a', '/b']);
-    assert.deepEqual(
-      database.connection
-        .prepare('SELECT pageUrl FROM articles ORDER BY pageUrl')
-        .all()
-        .map((row) => row.pageUrl),
-      ['a', 'b', 'c', 'd', 'e'].map((name) => `${upstream.origin}/${name}`),
-    );
+    }),
+    database.path,
+    time,
+  );
+  const running = ingestion.run();
+  await ran(running, time);
+  assert.equal((await running)[0]?.count, 3);
+  // The redirect of /a is a request of its own, after the pages that the feed names.
+  assert.deepEqual(
+    requests.map(({ path }) => path),
+    ['/feed.xml', '/a', '/b', '/c', '/article'],
+  );
+  for (let index = 1; index < requests.length; index++) {
+    const before = requests[index - 1];
+    const after = requests[index];
+    assert(before && after);
     assert.equal(
-      database.connection
-        .prepare('SELECT listingUrl FROM articles WHERE pageUrl = ?')
-        .get(`${upstream.origin}/b`)?.listingUrl,
-      options.streams[0]?.inputs[0],
+      after.at - before.at,
+      1000,
+      `${after.path} started ${after.at - before.at} ms after ${before.path}`,
     );
-  },
-);
+  }
+});
 
-test(
-  'listing, redirect and page requests to one origin start one second apart',
-  { timeout: 30_000 },
-  async () => {
-    const time = clock(0);
-    await using cache = await new TemporaryFiles().directory('web-cache-');
-    const requests: { path: string; at: number }[] = [];
-    await using upstream = await new HttpServer((request, response) => {
-      // The site has no robots.txt.
-      if (request.url === '/robots.txt') {
-        response.writeHead(404).end();
-        return;
+test('cancellation stops a streaming download and queued requests after an article failure', async () => {
+  await using cache = await new TemporaryFiles().directory('web-cache-');
+  const streaming = Promise.withResolvers<void>();
+  const closed = Promise.withResolvers<void>();
+  const requests: string[] = [];
+  await using upstream = await new HttpServer((request, response) => {
+    // The site has no robots.txt.
+    if (request.url === '/robots.txt') {
+      response.writeHead(404).end();
+      return;
+    }
+    const url = new URL(request.url ?? '/', `http://${request.headers.host}`);
+    requests.push(url.pathname);
+    if (url.pathname === '/feed.xml') {
+      response.setHeader('content-type', 'application/rss+xml');
+      response.end(
+        `<rss><channel>${['a', 'b', 'c', 'd', 'e'].map((name) => `<item><link>${url.origin}/${name}</link></item>`).join('')}</channel></rss>`,
+      );
+    } else if (url.pathname === '/a') {
+      response.writeHead(404).end();
+    } else if (url.pathname === '/b') {
+      response.once('close', () => closed.resolve());
+      response.writeHead(200, { 'content-type': 'text/html' });
+      response.write('<article><p>A download that has not finished');
+      streaming.resolve();
+    } else response.writeHead(500).end('This request should never start');
+  }).serve(new TcpEndpoint());
+  await using database = await new Sqlite().database();
+  const ingestion = await pipeline(
+    new WebSource({
+      cachePath: join(cache.path, 'web-http.sqlite'),
+      userAgent: 'elt-test/1.0',
+      streams: [
+        { stream: articles(), inputs: [`${upstream.origin}/feed.xml`] },
+      ],
+    }),
+    database.path,
+  );
+  const controller = new AbortController();
+  const reason = new Error('Stop this pass');
+  const stopped = assert.rejects(
+    ingestion.run({ signal: controller.signal }),
+    (error) => error === reason,
+  );
+  try {
+    await streaming.promise;
+    controller.abort(reason);
+    await stopped;
+    await closed.promise;
+    assert.deepEqual(requests, ['/feed.xml', '/a', '/b']);
+  } finally {
+    controller.abort(reason);
+    await stopped;
+  }
+});
+
+test('a slow article holds back later downloads instead of prefetching the feed', async () => {
+  await using cache = await new TemporaryFiles().directory('web-cache-');
+  const release = Promise.withResolvers<void>();
+  const entered = Promise.withResolvers<void>();
+  const requests: string[] = [];
+  await using upstream = await new HttpServer(async (request, response) => {
+    // The site has no robots.txt.
+    if (request.url === '/robots.txt') {
+      response.writeHead(404).end();
+      return;
+    }
+    const url = new URL(request.url ?? '/', `http://${request.headers.host}`);
+    if (url.pathname === '/feed.xml') {
+      response.setHeader('content-type', 'application/rss+xml');
+      response.end(
+        `<rss><channel>${['a', 'b', 'c', 'd', 'e', 'f'].map((name) => `<item><link>${url.origin}/${name}</link></item>`).join('')}</channel></rss>`,
+      );
+    } else {
+      requests.push(url.pathname);
+      if (url.pathname === '/a') {
+        entered.resolve();
+        await release.promise;
       }
-      const url = new URL(request.url ?? '/', `http://${request.headers.host}`);
-      requests.push({ path: url.pathname, at: time.performance.now() });
-      if (url.pathname === '/feed.xml') {
-        response.setHeader('content-type', 'application/rss+xml');
-        response.end(
-          `<rss><channel>${['a', 'b', 'c'].map((name) => `<item><link>${url.origin}/${name}</link></item>`).join('')}</channel></rss>`,
-        );
-      } else if (url.pathname === '/a') {
-        response.writeHead(302, { location: '/article' }).end();
-      } else {
-        response.setHeader('content-type', 'text/html');
-        response.end(
-          `<article><p>Published observations from ${url.pathname} remain complete after download.</p></article>`,
-        );
-      }
-    }).serve(new TcpEndpoint());
-    await using database = await new Sqlite().database();
-    const ingestion = await pipeline(
-      new WebSource({
-        cachePath: join(cache.path, 'web-http.sqlite'),
-        userAgent: 'elt-test/1.0',
-        streams: [
-          { stream: articles(), inputs: [`${upstream.origin}/feed.xml`] },
-        ],
-      }),
-      database.path,
-      time,
-    );
-    const running = ingestion.run();
-    await ran(running, time);
-    assert.equal((await running)[0]?.count, 3);
-    // The redirect of /a is a request of its own, after the pages that the feed names.
-    assert.deepEqual(
-      requests.map(({ path }) => path),
-      ['/feed.xml', '/a', '/b', '/c', '/article'],
-    );
-    for (let index = 1; index < requests.length; index++) {
-      const before = requests[index - 1];
-      const after = requests[index];
-      assert(before && after);
-      assert.equal(
-        after.at - before.at,
-        1000,
-        `${after.path} started ${after.at - before.at} ms after ${before.path}`,
+      response.setHeader('content-type', 'text/html');
+      response.end(
+        `<article><p>Published observations from ${url.pathname} are retained in their complete form.</p></article>`,
       );
     }
-  },
-);
-
-test(
-  'cancellation stops a streaming download and queued requests after an article failure',
-  { timeout: 10_000 },
-  async () => {
-    await using cache = await new TemporaryFiles().directory('web-cache-');
-    const streaming = Promise.withResolvers<void>();
-    const closed = Promise.withResolvers<void>();
-    const requests: string[] = [];
-    await using upstream = await new HttpServer((request, response) => {
-      // The site has no robots.txt.
-      if (request.url === '/robots.txt') {
-        response.writeHead(404).end();
-        return;
-      }
-      const url = new URL(request.url ?? '/', `http://${request.headers.host}`);
-      requests.push(url.pathname);
-      if (url.pathname === '/feed.xml') {
-        response.setHeader('content-type', 'application/rss+xml');
-        response.end(
-          `<rss><channel>${['a', 'b', 'c', 'd', 'e'].map((name) => `<item><link>${url.origin}/${name}</link></item>`).join('')}</channel></rss>`,
-        );
-      } else if (url.pathname === '/a') {
-        response.writeHead(404).end();
-      } else if (url.pathname === '/b') {
-        response.once('close', () => closed.resolve());
-        response.writeHead(200, { 'content-type': 'text/html' });
-        response.write('<article><p>A download that has not finished');
-        streaming.resolve();
-      } else response.writeHead(500).end('This request should never start');
-    }).serve(new TcpEndpoint());
-    await using database = await new Sqlite().database();
-    const ingestion = await pipeline(
-      new WebSource({
-        cachePath: join(cache.path, 'web-http.sqlite'),
-        userAgent: 'elt-test/1.0',
-        streams: [
-          { stream: articles(), inputs: [`${upstream.origin}/feed.xml`] },
-        ],
-      }),
-      database.path,
-    );
-    const controller = new AbortController();
-    const reason = new Error('Stop this pass');
-    const stopped = assert.rejects(
-      ingestion.run({ signal: controller.signal }),
-      (error) => error === reason,
-    );
-    try {
-      await streaming.promise;
-      controller.abort(reason);
-      await stopped;
-      await closed.promise;
-      assert.deepEqual(requests, ['/feed.xml', '/a', '/b']);
-    } finally {
-      controller.abort(reason);
-      await stopped;
-    }
-  },
-);
-
-test(
-  'a slow article holds back later downloads instead of prefetching the feed',
-  { timeout: 15_000 },
-  async () => {
-    await using cache = await new TemporaryFiles().directory('web-cache-');
-    const release = Promise.withResolvers<void>();
-    const entered = Promise.withResolvers<void>();
-    const requests: string[] = [];
-    await using upstream = await new HttpServer(async (request, response) => {
-      // The site has no robots.txt.
-      if (request.url === '/robots.txt') {
-        response.writeHead(404).end();
-        return;
-      }
-      const url = new URL(request.url ?? '/', `http://${request.headers.host}`);
-      if (url.pathname === '/feed.xml') {
-        response.setHeader('content-type', 'application/rss+xml');
-        response.end(
-          `<rss><channel>${['a', 'b', 'c', 'd', 'e', 'f'].map((name) => `<item><link>${url.origin}/${name}</link></item>`).join('')}</channel></rss>`,
-        );
-      } else {
-        requests.push(url.pathname);
-        if (url.pathname === '/a') {
-          entered.resolve();
-          await release.promise;
-        }
-        response.setHeader('content-type', 'text/html');
-        response.end(
-          `<article><p>Published observations from ${url.pathname} are retained in their complete form.</p></article>`,
-        );
-      }
-    }).serve(new TcpEndpoint());
-    await using database = await new Sqlite().database();
-    const ingestion = await pipeline(
-      new WebSource({
-        cachePath: join(cache.path, 'web-http.sqlite'),
-        userAgent: 'elt-test/1.0',
-        streams: [
-          { stream: articles(), inputs: [`${upstream.origin}/feed.xml`] },
-        ],
-      }),
-      database.path,
-    );
-    const controller = new AbortController();
-    const running = ingestion.run({ signal: controller.signal });
-    try {
-      await entered.promise;
-      // A full rate-limit window lets a prefetching producer expose extra downloads.
-      await setTimeout(1100);
-      assert.deepEqual(requests, ['/a']);
-      release.resolve();
-      assert.equal((await running)[0]?.count, 6);
-      assert.deepEqual(requests, ['/a', '/b', '/c', '/d', '/e', '/f']);
-    } finally {
-      release.resolve();
-      controller.abort();
-      await running.catch(() => undefined);
-    }
-  },
-);
+  }).serve(new TcpEndpoint());
+  await using database = await new Sqlite().database();
+  const ingestion = await pipeline(
+    new WebSource({
+      cachePath: join(cache.path, 'web-http.sqlite'),
+      userAgent: 'elt-test/1.0',
+      streams: [
+        { stream: articles(), inputs: [`${upstream.origin}/feed.xml`] },
+      ],
+    }),
+    database.path,
+  );
+  const controller = new AbortController();
+  const running = ingestion.run({ signal: controller.signal });
+  try {
+    await entered.promise;
+    // A full rate-limit window lets a prefetching producer expose extra downloads.
+    await setTimeout(1100);
+    assert.deepEqual(requests, ['/a']);
+    release.resolve();
+    assert.equal((await running)[0]?.count, 6);
+    assert.deepEqual(requests, ['/a', '/b', '/c', '/d', '/e', '/f']);
+  } finally {
+    release.resolve();
+    controller.abort();
+    await running.catch(() => undefined);
+  }
+});
 
 test('a completed scan retains successful articles and retries failures on the next refresh', async () => {
   await using cache = await new TemporaryFiles().directory('web-cache-');
@@ -1121,84 +1101,78 @@ test('a completed scan retains successful articles and retries failures on the n
   assert(requests.includes('/b'));
 });
 
-test(
-  'cancelling an active download preserves committed progress for a new pipeline',
-  { timeout: 10_000 },
-  async () => {
-    await using cache = await new TemporaryFiles().directory('web-cache-');
-    const downloading = Promise.withResolvers<void>();
-    const closed = Promise.withResolvers<void>();
-    let blocking = true;
-    const requests: string[] = [];
-    await using upstream = await new HttpServer((request, response) => {
-      // The site has no robots.txt.
-      if (request.url === '/robots.txt') {
-        response.writeHead(404).end();
-        return;
-      }
-      const url = new URL(request.url ?? '/', `http://${request.headers.host}`);
-      requests.push(url.pathname);
-      if (url.pathname === '/feed.xml') {
-        response.setHeader('content-type', 'application/rss+xml');
-        response.end(
-          `<rss><channel><title>Research</title><item><link>${url.origin}/a</link></item><item><link>${url.origin}/b</link></item></channel></rss>`,
-        );
-      } else if (url.pathname === '/b' && blocking) {
-        response.writeHead(200, { 'content-type': 'text/html' });
-        response.write('<article><p>An incomplete download');
-        response.on('close', () => closed.resolve());
-        downloading.resolve();
-      } else if (url.pathname === '/a' || url.pathname === '/b') {
-        response.setHeader('content-type', 'text/html');
-        response.end(
-          `<article><p>Completed research article ${url.pathname} with its original findings.</p></article>`,
-        );
-      } else response.writeHead(404).end();
-    }).serve(new TcpEndpoint());
-    await using database = await new Sqlite().database();
-    const options = {
-      cachePath: join(cache.path, 'web-http.sqlite'),
-      userAgent: 'elt-test/1.0',
-      streams: [
-        { stream: articles(), inputs: [`${upstream.origin}/feed.xml`] },
-      ],
-    };
-    const first = await pipeline(new WebSource(options), database.path);
-    const controller = new AbortController();
-    const reason = new Error('User stopped ingestion');
-    const stopped = assert.rejects(
-      first.run({ signal: controller.signal }),
-      (error) => error === reason,
-    );
-    try {
-      await downloading.promise;
-      controller.abort(reason);
-      await stopped;
-      await closed.promise;
-      assert.equal(
-        database.connection
-          .prepare('SELECT count(*) AS count FROM articles')
-          .get()?.count,
-        1,
-      );
-      blocking = false;
-      requests.length = 0;
-      const resumed = await pipeline(new WebSource(options), database.path);
-      // The crawl resumes and reads the due feed again; /a, handed out last, downloads once more and writes nothing.
-      assert.equal((await resumed.run())[0]?.count, 1);
-      assert.equal(
-        database.connection
-          .prepare('SELECT count(*) AS count FROM articles')
-          .get()?.count,
-        2,
-      );
-      assert.deepEqual(requests, ['/feed.xml', '/a', '/b']);
-    } finally {
-      controller.abort(reason);
-      await stopped;
+test('cancelling an active download preserves committed progress for a new pipeline', async () => {
+  await using cache = await new TemporaryFiles().directory('web-cache-');
+  const downloading = Promise.withResolvers<void>();
+  const closed = Promise.withResolvers<void>();
+  let blocking = true;
+  const requests: string[] = [];
+  await using upstream = await new HttpServer((request, response) => {
+    // The site has no robots.txt.
+    if (request.url === '/robots.txt') {
+      response.writeHead(404).end();
+      return;
     }
-  },
-);
+    const url = new URL(request.url ?? '/', `http://${request.headers.host}`);
+    requests.push(url.pathname);
+    if (url.pathname === '/feed.xml') {
+      response.setHeader('content-type', 'application/rss+xml');
+      response.end(
+        `<rss><channel><title>Research</title><item><link>${url.origin}/a</link></item><item><link>${url.origin}/b</link></item></channel></rss>`,
+      );
+    } else if (url.pathname === '/b' && blocking) {
+      response.writeHead(200, { 'content-type': 'text/html' });
+      response.write('<article><p>An incomplete download');
+      response.on('close', () => closed.resolve());
+      downloading.resolve();
+    } else if (url.pathname === '/a' || url.pathname === '/b') {
+      response.setHeader('content-type', 'text/html');
+      response.end(
+        `<article><p>Completed research article ${url.pathname} with its original findings.</p></article>`,
+      );
+    } else response.writeHead(404).end();
+  }).serve(new TcpEndpoint());
+  await using database = await new Sqlite().database();
+  const options = {
+    cachePath: join(cache.path, 'web-http.sqlite'),
+    userAgent: 'elt-test/1.0',
+    streams: [{ stream: articles(), inputs: [`${upstream.origin}/feed.xml`] }],
+  };
+  const first = await pipeline(new WebSource(options), database.path);
+  const controller = new AbortController();
+  const reason = new Error('User stopped ingestion');
+  const stopped = assert.rejects(
+    first.run({ signal: controller.signal }),
+    (error) => error === reason,
+  );
+  try {
+    await downloading.promise;
+    controller.abort(reason);
+    await stopped;
+    await closed.promise;
+    assert.equal(
+      database.connection
+        .prepare('SELECT count(*) AS count FROM articles')
+        .get()?.count,
+      1,
+    );
+    blocking = false;
+    requests.length = 0;
+    const resumed = await pipeline(new WebSource(options), database.path);
+    // The crawl resumes and reads the due feed again; /a, handed out last, downloads once more and writes nothing.
+    assert.equal((await resumed.run())[0]?.count, 1);
+    assert.equal(
+      database.connection
+        .prepare('SELECT count(*) AS count FROM articles')
+        .get()?.count,
+      2,
+    );
+    assert.deepEqual(requests, ['/feed.xml', '/a', '/b']);
+  } finally {
+    controller.abort(reason);
+    await stopped;
+  }
+});
 
 test('chosen websites and feeds persist article metadata, make unchanged reruns empty, and replace changed articles', async () => {
   await using cache = await new TemporaryFiles().directory('web-cache-');
@@ -1495,433 +1469,412 @@ test('a failed full refresh tries later articles and preserves the last complete
   );
 });
 
-test(
-  'a watch checks again only when a known URL is due, so by default it does not crawl again soon after a crawl',
-  { timeout: 10_000 },
-  async () => {
-    const time = clock(Date.now());
-    await using cache = await new TemporaryFiles().directory('web-cache-');
-    const requests: string[] = [];
-    await using upstream = await new HttpServer((request, response) => {
-      // The site has no robots.txt.
-      if (request.url === '/robots.txt') {
-        response.writeHead(404).end();
-        return;
-      }
-      const url = new URL(request.url ?? '/', `http://${request.headers.host}`);
-      requests.push(url.pathname);
-      if (url.pathname === '/feed.xml') {
-        response.setHeader('content-type', 'application/rss+xml');
-        response.end(
-          `<rss><channel><item><link>${url.origin}/article</link></item></channel></rss>`,
-        );
-      } else {
-        response.setHeader('content-type', 'text/html');
-        response.end(
-          '<article><p>An observation with enough readable content to keep the article.</p></article>',
-        );
-      }
-    }).serve(new TcpEndpoint());
-    await using database = await new Sqlite().database();
-    const ingestion = await pipeline(
-      new WebSource({
-        cachePath: join(cache.path, 'web-http.sqlite'),
-        userAgent: 'elt-test/1.0',
-        streams: [
-          {
-            stream: new WebStream({
-              name: 'articles',
-              primaryKey: ['pageUrl'],
-              readers: [new ListingReader()],
-              extractor: new ArticleExtractor(),
-            }),
-            inputs: [`${upstream.origin}/feed.xml`],
-          },
-        ],
-      }),
-      database.path,
-      time,
-    );
-    const controller = new AbortController();
-    const watch = ingestion.watch({ signal: controller.signal });
-    try {
-      const pass = watch.next();
-      await ran(pass, time);
-      assert.equal((await pass).done, false);
-      const first = requests.splice(0);
-      // AdaptiveRevisit makes the feed and the article due a day later, so
-      // the checks of the next ten seconds start no crawl.
-      const checked = time.fake.now + 10_000;
-      const next = watch.next();
-      while (time.fake.now < checked && !(await settled(next)))
-        time.fake.next();
-
-      assert.deepEqual(first, ['/feed.xml', '/article']);
-      assert.deepEqual(requests, []);
-    } finally {
-      controller.abort();
-      await watch.return(undefined);
+test('a watch checks again only when a known URL is due, so by default it does not crawl again soon after a crawl', async () => {
+  const time = clock(Date.now());
+  await using cache = await new TemporaryFiles().directory('web-cache-');
+  const requests: string[] = [];
+  await using upstream = await new HttpServer((request, response) => {
+    // The site has no robots.txt.
+    if (request.url === '/robots.txt') {
+      response.writeHead(404).end();
+      return;
     }
-  },
-);
-
-test(
-  'pipeline watching refreshes edited articles and stops when cancelled',
-  { timeout: 10_000 },
-  async () => {
-    const time = clock(Date.now());
-    await using cache = await new TemporaryFiles().directory('web-cache-');
-    let body =
-      'Original observation with enough readable content to keep the article.';
-    await using upstream = await new HttpServer((request, response) => {
-      const url = new URL(request.url ?? '/', `http://${request.headers.host}`);
-      if (url.pathname === '/feed.xml') {
-        response.setHeader('content-type', 'application/rss+xml');
-        response.end(
-          `<rss><channel><title>Observations</title><item><link>${url.origin}/article</link></item></channel></rss>`,
-        );
-      } else if (url.pathname === '/article') {
-        response.setHeader('content-type', 'text/html');
-        response.end(`<article><p>${body}</p></article>`);
-      } else response.writeHead(404).end();
-    }).serve(new TcpEndpoint());
-    await using database = await new Sqlite().database();
-    const ingestion = await pipeline(
-      new WebSource({
-        cachePath: join(cache.path, 'web-http.sqlite'),
-        userAgent: 'elt-test/1.0',
-        streams: [
-          {
-            stream: new WebStream({
-              name: 'articles',
-              primaryKey: ['pageUrl'],
-              readers: [new ListingReader()],
-              // What a poll interval was: one interval for every URL.
-              revisit: new FixedRevisit({ every: 100 }),
-              extractor: new ArticleExtractor(),
-            }),
-            inputs: [`${upstream.origin}/feed.xml`],
-          },
-        ],
-      }),
-      database.path,
-      time,
-    );
-    const controller = new AbortController();
-    const watch = ingestion.watch({ signal: controller.signal });
-    // The watch's checks and the origin's delays run on the test's clock.
-    const passed = async () => {
-      const pass = watch.next();
-      await ran(pass, time);
-      return pass;
-    };
-    try {
-      assert.equal((await passed()).done, false);
-      assert.equal(
-        database.connection.prepare('SELECT textContent FROM articles').get()
-          ?.textContent,
-        'Original observation with enough readable content to keep the article.',
+    const url = new URL(request.url ?? '/', `http://${request.headers.host}`);
+    requests.push(url.pathname);
+    if (url.pathname === '/feed.xml') {
+      response.setHeader('content-type', 'application/rss+xml');
+      response.end(
+        `<rss><channel><item><link>${url.origin}/article</link></item></channel></rss>`,
       );
-      body =
-        'Updated observation now includes a newly verified and published finding.';
-      assert.equal((await passed()).done, false);
-      assert.equal(
-        database.connection.prepare('SELECT textContent FROM articles').get()
-          ?.textContent,
-        'Updated observation now includes a newly verified and published finding.',
+    } else {
+      response.setHeader('content-type', 'text/html');
+      response.end(
+        '<article><p>An observation with enough readable content to keep the article.</p></article>',
       );
-      controller.abort();
-      assert.equal((await watch.next()).done, true);
-    } finally {
-      controller.abort();
-      await watch.return(undefined);
     }
-  },
-);
-
-test(
-  'a watched web stream with two inputs gets one pass for each due time, also when a check falls between the ends of its two crawls',
-  { timeout: 10_000 },
-  async () => {
-    // The test moves the time at each visit, so the due times are known.
-    const time = shiftedClock();
-    // A clock on which each wait takes a thousandth of its time, so a check
-    // comes about each millisecond, also while a pass runs.
-    const timers = new Map<object, NodeJS.Timeout>();
-    const fast = {
-      Date: time.Date,
-      performance: globalThis.performance,
-      setTimeout: (callback: () => void, ms: number) => {
-        const timer = {};
-        timers.set(
-          timer,
-          globalThis.setTimeout(() => {
-            timers.delete(timer);
-            callback();
-          }, ms / 1000),
-        );
-        return timer;
-      },
-      clearTimeout: (timer: unknown) => {
-        if (!(timer instanceof Object)) return;
-        globalThis.clearTimeout(timers.get(timer));
-        timers.delete(timer);
-      },
-    };
-    await using cache = await new TemporaryFiles().directory('web-cache-');
-    const requests: string[] = [];
-    // The first crawl of b starts 2 s after the crawl of a, so b is due 2 s
-    // later.
-    let visit = async (path: string) => {
-      if (path === '/a/post') time.later(2_000);
-    };
-    await using upstream = await new HttpServer(async (request, response) => {
-      // The site asks for 10 ms between requests, where the default is a
-      // second on the clock of the process.
-      if (request.url === '/robots.txt') {
-        response.end('User-agent: *\nCrawl-delay: 0.01\n');
-        return;
-      }
-      const url = new URL(request.url ?? '/', `http://${request.headers.host}`);
-      requests.push(url.pathname);
-      await visit(url.pathname);
-      if (url.pathname.endsWith('/feed.xml'))
-        response
-          .writeHead(200, { 'content-type': 'application/rss+xml' })
-          .end(
-            `<rss><channel><item><link>${url.href.replace('feed.xml', 'post')}</link></item></channel></rss>`,
-          );
-      else
-        response
-          .writeHead(200, { 'content-type': 'text/html' })
-          .end(`<article><p>${observation}</p></article>`);
-    }).serve(new TcpEndpoint());
-    await using database = await new Sqlite().database();
-    const source = new WebSource({
-      cachePath: join(cache.path, 'web-http.sqlite'),
-      userAgent: 'elt-test/1.0',
-      streams: [
-        {
-          stream: feedStream('feeds', new FixedRevisit({ every: 10_000 })),
-          inputs: [
-            `${upstream.origin}/a/feed.xml`,
-            `${upstream.origin}/b/feed.xml`,
-          ],
-        },
-      ],
-    });
-    const destination = withWarehouse(
-      new SQLiteDestination({ path: database.path }),
-    );
-    const controller = new AbortController();
-    const watch = new Pipeline({
-      clock: fast,
-      history: new SQLiteSyncHistory(),
-      connections: [
-        new Connection({
-          name: 'web',
-          source,
-          destination,
-          steps: (await source.discover()).streams.map(
-            (stream) =>
-              new Copy(stream, destination.table(stream.name), {
-                id: `web:${stream.name}`,
-                syncMode: 'incremental',
-                destinationSyncMode: 'append_dedup',
-              }),
-          ),
-        }),
-      ],
-      admission: new SemaphoreSlim(1),
-    }).watch({ signal: controller.signal });
-    try {
-      assert.equal((await watch.next()).done, false);
-      // a is due at 10 s and b at 12 s; a check at 13 s finds both due.
-      time.later(11_000);
-      // The feed of b answers 100 ms later, so many checks come after the
-      // crawl of a ended and before the crawl of b ends.
-      visit = async (path) => {
-        if (path === '/b/feed.xml') await setTimeout(100);
-      };
-      requests.splice(0);
-      assert.equal((await watch.next()).done, false);
-      assert.deepEqual(requests, [
-        '/a/feed.xml',
-        '/a/post',
-        '/b/feed.xml',
-        '/b/post',
-      ]);
-      requests.splice(0);
-      visit = async () => {};
-
-      // Both feeds are due at 23 s, so no pass comes at 13 s.
-      const next = watch.next();
-      const early = await Promise.race([
-        next.then(() => 'a pass'),
-        setTimeout(300, 'no pass'),
-      ]);
-      time.later(11_000);
-      await next;
-
-      assert.equal(early, 'no pass');
-      assert.deepEqual(requests, [
-        '/a/feed.xml',
-        '/a/post',
-        '/b/feed.xml',
-        '/b/post',
-      ]);
-    } finally {
-      controller.abort();
-      await watch.return(undefined);
-    }
-  },
-);
-
-test(
-  "a watched full refresh crawls again when its stream's revisit policy makes it due, not at each check",
-  { timeout: 20_000 },
-  async () => {
-    // The test moves the time, so the due time is known.
-    const time = shiftedClock();
-    await using cache = await new TemporaryFiles().directory('web-cache-');
-    const requests: string[] = [];
-    await using upstream = await new HttpServer((request, response) => {
-      // The site has no robots.txt.
-      if (request.url === '/robots.txt') {
-        response.writeHead(404).end();
-        return;
-      }
-      const url = new URL(request.url ?? '/', `http://${request.headers.host}`);
-      requests.push(url.pathname);
-      if (url.pathname === '/feed.xml')
-        response
-          .writeHead(200, { 'content-type': 'application/rss+xml' })
-          .end(
-            `<rss><channel><item><link>${url.origin}/post</link></item></channel></rss>`,
-          );
-      else
-        response
-          .writeHead(200, { 'content-type': 'text/html' })
-          .end(`<article><p>${observation}</p></article>`);
-    }).serve(new TcpEndpoint());
-    await using database = await new Sqlite().database();
-    const source = new WebSource({
+  }).serve(new TcpEndpoint());
+  await using database = await new Sqlite().database();
+  const ingestion = await pipeline(
+    new WebSource({
       cachePath: join(cache.path, 'web-http.sqlite'),
       userAgent: 'elt-test/1.0',
       streams: [
         {
           stream: new WebStream({
-            name: 'feeds',
+            name: 'articles',
             primaryKey: ['pageUrl'],
             readers: [new ListingReader()],
-            // The feed is due 10 s after each visit, and the post never again.
-            revisit: new CompositeRevisit(
-              [[new URLPattern({ pathname: '/post' }), new OnceRevisit()]],
-              new FixedRevisit({ every: 10_000 }),
-            ),
             extractor: new ArticleExtractor(),
           }),
           inputs: [`${upstream.origin}/feed.xml`],
         },
       ],
-    });
-    const destination = withWarehouse(
-      new SQLiteDestination({ path: database.path }),
-    );
-    const controller = new AbortController();
-    const watch = new Pipeline({
-      clock: time,
-      history: new SQLiteSyncHistory(),
-      connections: [
-        new Connection({
-          name: 'web',
-          source,
-          destination,
-          // A full refresh: the routes, crawls and failures streams read only
-          // incrementally.
-          steps: [
-            new Copy(
-              (await source.discover()).get('feeds'),
-              destination.table('feeds'),
-            ),
-          ],
-        }),
+    }),
+    database.path,
+    time,
+  );
+  const controller = new AbortController();
+  const watch = ingestion.watch({ signal: controller.signal });
+  try {
+    const pass = watch.next();
+    await ran(pass, time);
+    assert.equal((await pass).done, false);
+    const first = requests.splice(0);
+    // AdaptiveRevisit makes the feed and the article due a day later, so
+    // the checks of the next ten seconds start no crawl.
+    const checked = time.fake.now + 10_000;
+    const next = watch.next();
+    while (time.fake.now < checked && !(await settled(next))) time.fake.next();
+
+    assert.deepEqual(first, ['/feed.xml', '/article']);
+    assert.deepEqual(requests, []);
+  } finally {
+    controller.abort();
+    await watch.return(undefined);
+  }
+});
+
+test('pipeline watching refreshes edited articles and stops when cancelled', async () => {
+  const time = clock(Date.now());
+  await using cache = await new TemporaryFiles().directory('web-cache-');
+  let body =
+    'Original observation with enough readable content to keep the article.';
+  await using upstream = await new HttpServer((request, response) => {
+    const url = new URL(request.url ?? '/', `http://${request.headers.host}`);
+    if (url.pathname === '/feed.xml') {
+      response.setHeader('content-type', 'application/rss+xml');
+      response.end(
+        `<rss><channel><title>Observations</title><item><link>${url.origin}/article</link></item></channel></rss>`,
+      );
+    } else if (url.pathname === '/article') {
+      response.setHeader('content-type', 'text/html');
+      response.end(`<article><p>${body}</p></article>`);
+    } else response.writeHead(404).end();
+  }).serve(new TcpEndpoint());
+  await using database = await new Sqlite().database();
+  const ingestion = await pipeline(
+    new WebSource({
+      cachePath: join(cache.path, 'web-http.sqlite'),
+      userAgent: 'elt-test/1.0',
+      streams: [
+        {
+          stream: new WebStream({
+            name: 'articles',
+            primaryKey: ['pageUrl'],
+            readers: [new ListingReader()],
+            // What a poll interval was: one interval for every URL.
+            revisit: new FixedRevisit({ every: 100 }),
+            extractor: new ArticleExtractor(),
+          }),
+          inputs: [`${upstream.origin}/feed.xml`],
+        },
       ],
-      admission: new SemaphoreSlim(1),
-    }).watch({ signal: controller.signal });
-    try {
-      assert.equal((await watch.next()).done, false);
-      requests.splice(0);
+    }),
+    database.path,
+    time,
+  );
+  const controller = new AbortController();
+  const watch = ingestion.watch({ signal: controller.signal });
+  // The watch's checks and the origin's delays run on the test's clock.
+  const passed = async () => {
+    const pass = watch.next();
+    await ran(pass, time);
+    return pass;
+  };
+  try {
+    assert.equal((await passed()).done, false);
+    assert.equal(
+      database.connection.prepare('SELECT textContent FROM articles').get()
+        ?.textContent,
+      'Original observation with enough readable content to keep the article.',
+    );
+    body =
+      'Updated observation now includes a newly verified and published finding.';
+    assert.equal((await passed()).done, false);
+    assert.equal(
+      database.connection.prepare('SELECT textContent FROM articles').get()
+        ?.textContent,
+      'Updated observation now includes a newly verified and published finding.',
+    );
+    controller.abort();
+    assert.equal((await watch.next()).done, true);
+  } finally {
+    controller.abort();
+    await watch.return(undefined);
+  }
+});
 
-      // The checks come each second; the feed is due 10 s after the crawl.
-      const next = watch.next();
-      const early = await Promise.race([
-        next.then(() => 'a pass'),
-        setTimeout(2_500, 'no pass'),
-      ]);
-      time.later(11_000);
-      await next;
-
-      assert.equal(early, 'no pass');
-      // A full refresh must see every page, so it requests the post too.
-      assert.deepEqual(requests, ['/feed.xml', '/post']);
-    } finally {
-      controller.abort();
-      await watch.return(undefined);
+test('a watched web stream with two inputs gets one pass for each due time, also when a check falls between the ends of its two crawls', async () => {
+  // The test moves the time at each visit, so the due times are known.
+  const time = shiftedClock();
+  // A clock on which each wait takes a thousandth of its time, so a check
+  // comes about each millisecond, also while a pass runs.
+  const timers = new Map<object, NodeJS.Timeout>();
+  const fast = {
+    Date: time.Date,
+    performance: globalThis.performance,
+    setTimeout: (callback: () => void, ms: number) => {
+      const timer = {};
+      timers.set(
+        timer,
+        globalThis.setTimeout(() => {
+          timers.delete(timer);
+          callback();
+        }, ms / 1000),
+      );
+      return timer;
+    },
+    clearTimeout: (timer: unknown) => {
+      if (!(timer instanceof Object)) return;
+      globalThis.clearTimeout(timers.get(timer));
+      timers.delete(timer);
+    },
+  };
+  await using cache = await new TemporaryFiles().directory('web-cache-');
+  const requests: string[] = [];
+  // The first crawl of b starts 2 s after the crawl of a, so b is due 2 s
+  // later.
+  let visit = async (path: string) => {
+    if (path === '/a/post') time.later(2_000);
+  };
+  await using upstream = await new HttpServer(async (request, response) => {
+    // The site asks for 10 ms between requests, where the default is a
+    // second on the clock of the process.
+    if (request.url === '/robots.txt') {
+      response.end('User-agent: *\nCrawl-delay: 0.01\n');
+      return;
     }
-  },
-);
-
-test(
-  'a watched stream whose pages AlwaysRevisit makes due in every crawl has no due time of its own, so the watch does not crawl it again at each check',
-  { timeout: 20_000 },
-  async () => {
-    await using cache = await new TemporaryFiles().directory('web-cache-');
-    const requests: string[] = [];
-    await using upstream = await twoBlogs(requests, () => observation);
-    await using database = await new Sqlite().database();
-    const ingestion = await pipeline(
-      new WebSource({
-        cachePath: join(cache.path, 'web-http.sqlite'),
-        userAgent: 'elt-test/1.0',
-        streams: [
-          {
-            stream: new WebStream({
-              name: 'news',
-              primaryKey: ['pageUrl'],
-              readers: [new ListingReader()],
-              revisit: new AlwaysRevisit(),
-              extractor: new ArticleExtractor(),
+    const url = new URL(request.url ?? '/', `http://${request.headers.host}`);
+    requests.push(url.pathname);
+    await visit(url.pathname);
+    if (url.pathname.endsWith('/feed.xml'))
+      response
+        .writeHead(200, { 'content-type': 'application/rss+xml' })
+        .end(
+          `<rss><channel><item><link>${url.href.replace('feed.xml', 'post')}</link></item></channel></rss>`,
+        );
+    else
+      response
+        .writeHead(200, { 'content-type': 'text/html' })
+        .end(`<article><p>${observation}</p></article>`);
+  }).serve(new TcpEndpoint());
+  await using database = await new Sqlite().database();
+  const source = new WebSource({
+    cachePath: join(cache.path, 'web-http.sqlite'),
+    userAgent: 'elt-test/1.0',
+    streams: [
+      {
+        stream: feedStream('feeds', new FixedRevisit({ every: 10_000 })),
+        inputs: [
+          `${upstream.origin}/a/feed.xml`,
+          `${upstream.origin}/b/feed.xml`,
+        ],
+      },
+    ],
+  });
+  const destination = withWarehouse(
+    new SQLiteDestination({ path: database.path }),
+  );
+  const controller = new AbortController();
+  const watch = new Pipeline({
+    clock: fast,
+    history: new SQLiteSyncHistory(),
+    connections: [
+      new Connection({
+        name: 'web',
+        source,
+        destination,
+        steps: (await source.discover()).streams.map(
+          (stream) =>
+            new Copy(stream, destination.table(stream.name), {
+              id: `web:${stream.name}`,
+              syncMode: 'incremental',
+              destinationSyncMode: 'append_dedup',
             }),
-            inputs: [`${upstream.origin}/news/feed.xml`],
-          },
+        ),
+      }),
+    ],
+    admission: new SemaphoreSlim(1),
+  }).watch({ signal: controller.signal });
+  try {
+    assert.equal((await watch.next()).done, false);
+    // a is due at 10 s and b at 12 s; a check at 13 s finds both due.
+    time.later(11_000);
+    // The feed of b answers 100 ms later, so many checks come after the
+    // crawl of a ended and before the crawl of b ends.
+    visit = async (path) => {
+      if (path === '/b/feed.xml') await setTimeout(100);
+    };
+    requests.splice(0);
+    assert.equal((await watch.next()).done, false);
+    assert.deepEqual(requests, [
+      '/a/feed.xml',
+      '/a/post',
+      '/b/feed.xml',
+      '/b/post',
+    ]);
+    requests.splice(0);
+    visit = async () => {};
+
+    // Both feeds are due at 23 s, so no pass comes at 13 s.
+    const next = watch.next();
+    const early = await Promise.race([
+      next.then(() => 'a pass'),
+      setTimeout(300, 'no pass'),
+    ]);
+    time.later(11_000);
+    await next;
+
+    assert.equal(early, 'no pass');
+    assert.deepEqual(requests, [
+      '/a/feed.xml',
+      '/a/post',
+      '/b/feed.xml',
+      '/b/post',
+    ]);
+  } finally {
+    controller.abort();
+    await watch.return(undefined);
+  }
+});
+
+test("a watched full refresh crawls again when its stream's revisit policy makes it due, not at each check", async () => {
+  // The test moves the time, so the due time is known.
+  const time = shiftedClock();
+  await using cache = await new TemporaryFiles().directory('web-cache-');
+  const requests: string[] = [];
+  await using upstream = await new HttpServer((request, response) => {
+    // The site has no robots.txt.
+    if (request.url === '/robots.txt') {
+      response.writeHead(404).end();
+      return;
+    }
+    const url = new URL(request.url ?? '/', `http://${request.headers.host}`);
+    requests.push(url.pathname);
+    if (url.pathname === '/feed.xml')
+      response
+        .writeHead(200, { 'content-type': 'application/rss+xml' })
+        .end(
+          `<rss><channel><item><link>${url.origin}/post</link></item></channel></rss>`,
+        );
+    else
+      response
+        .writeHead(200, { 'content-type': 'text/html' })
+        .end(`<article><p>${observation}</p></article>`);
+  }).serve(new TcpEndpoint());
+  await using database = await new Sqlite().database();
+  const source = new WebSource({
+    cachePath: join(cache.path, 'web-http.sqlite'),
+    userAgent: 'elt-test/1.0',
+    streams: [
+      {
+        stream: new WebStream({
+          name: 'feeds',
+          primaryKey: ['pageUrl'],
+          readers: [new ListingReader()],
+          // The feed is due 10 s after each visit, and the post never again.
+          revisit: new CompositeRevisit(
+            [[new URLPattern({ pathname: '/post' }), new OnceRevisit()]],
+            new FixedRevisit({ every: 10_000 }),
+          ),
+          extractor: new ArticleExtractor(),
+        }),
+        inputs: [`${upstream.origin}/feed.xml`],
+      },
+    ],
+  });
+  const destination = withWarehouse(
+    new SQLiteDestination({ path: database.path }),
+  );
+  const controller = new AbortController();
+  const watch = new Pipeline({
+    clock: time,
+    history: new SQLiteSyncHistory(),
+    connections: [
+      new Connection({
+        name: 'web',
+        source,
+        destination,
+        // A full refresh: the routes, crawls and failures streams read only
+        // incrementally.
+        steps: [
+          new Copy(
+            (await source.discover()).get('feeds'),
+            destination.table('feeds'),
+          ),
         ],
       }),
-      database.path,
-    );
-    const controller = new AbortController();
-    const watch = ingestion.watch({ signal: controller.signal });
-    try {
-      assert.equal((await watch.next()).done, false);
-      requests.splice(0);
+    ],
+    admission: new SemaphoreSlim(1),
+  }).watch({ signal: controller.signal });
+  try {
+    assert.equal((await watch.next()).done, false);
+    requests.splice(0);
 
-      // The checks come each second.
-      const next = watch.next();
-      const again = await Promise.race([
-        next.then(() => 'a pass'),
-        setTimeout(2_500, 'no pass'),
-      ]);
-      controller.abort();
-      await next;
+    // The checks come each second; the feed is due 10 s after the crawl.
+    const next = watch.next();
+    const early = await Promise.race([
+      next.then(() => 'a pass'),
+      setTimeout(2_500, 'no pass'),
+    ]);
+    time.later(11_000);
+    await next;
 
-      assert.equal(again, 'no pass');
-      assert.deepEqual(requests, []);
-    } finally {
-      controller.abort();
-      await watch.return(undefined);
-    }
-  },
-);
+    assert.equal(early, 'no pass');
+    // A full refresh must see every page, so it requests the post too.
+    assert.deepEqual(requests, ['/feed.xml', '/post']);
+  } finally {
+    controller.abort();
+    await watch.return(undefined);
+  }
+});
+
+test('a watched stream whose pages AlwaysRevisit makes due in every crawl has no due time of its own, so the watch does not crawl it again at each check', async () => {
+  await using cache = await new TemporaryFiles().directory('web-cache-');
+  const requests: string[] = [];
+  await using upstream = await twoBlogs(requests, () => observation);
+  await using database = await new Sqlite().database();
+  const ingestion = await pipeline(
+    new WebSource({
+      cachePath: join(cache.path, 'web-http.sqlite'),
+      userAgent: 'elt-test/1.0',
+      streams: [
+        {
+          stream: new WebStream({
+            name: 'news',
+            primaryKey: ['pageUrl'],
+            readers: [new ListingReader()],
+            revisit: new AlwaysRevisit(),
+            extractor: new ArticleExtractor(),
+          }),
+          inputs: [`${upstream.origin}/news/feed.xml`],
+        },
+      ],
+    }),
+    database.path,
+  );
+  const controller = new AbortController();
+  const watch = ingestion.watch({ signal: controller.signal });
+  try {
+    assert.equal((await watch.next()).done, false);
+    requests.splice(0);
+
+    // The checks come each second.
+    const next = watch.next();
+    const again = await Promise.race([
+      next.then(() => 'a pass'),
+      setTimeout(2_500, 'no pass'),
+    ]);
+    controller.abort();
+    await next;
+
+    assert.equal(again, 'no pass');
+    assert.deepEqual(requests, []);
+  } finally {
+    controller.abort();
+    await watch.return(undefined);
+  }
+});
 
 // A host's policy whose failed URLs wait the given time, where the crawler's
 // default waits two hours.
@@ -1967,159 +1920,151 @@ class BodyExtractor extends RecordExtractor {
   }
 }
 
-test(
-  'a watched input whose read failed for a reason that is not a page, such as a record that the schema rejects, is read again when its starting URL is due as a failed one',
-  { timeout: 20_000 },
-  async (t) => {
-    await using cache = await new TemporaryFiles().directory('web-cache-');
-    let body = 'broken';
-    await using upstream = await new HttpServer((request, response) => {
-      const url = new URL(request.url ?? '/', `http://${request.headers.host}`);
-      if (url.pathname === '/feed.xml')
-        response
-          .writeHead(200, { 'content-type': 'application/rss+xml' })
-          .end(
-            `<rss><channel><item><link>${url.origin}/page</link></item></channel></rss>`,
-          );
-      else if (url.pathname === '/page')
-        response.writeHead(200, { 'content-type': 'text/html' }).end(body);
-      else response.writeHead(404).end();
-    }).serve(new TcpEndpoint());
-    await using database = await new Sqlite().database();
-    const clock = createClock(0);
-    const ingestion = await pipeline(
-      new WebSource({
-        cachePath: join(cache.path, 'web-http.sqlite'),
-        userAgent: 'elt-test/1.0',
-        streams: [
-          {
-            stream: new WebStream({
-              name: 'pages',
-              primaryKey: ['id'],
-              readers: [new ListingReader()],
-              revisit: new FailedWait({ every: day, retryAfter: 100 }),
-              extractor: new BodyExtractor(),
-            }),
-            inputs: [`${upstream.origin}/feed.xml`],
-          },
-        ],
-      }),
-      database.path,
-      clock,
-    );
-    const controller = new AbortController();
-    const watch = ingestion.watch({ signal: controller.signal });
-    // The watch runs on the fake clock: time moves in steps of 100 ms until
-    // its next pass comes, so the clock tells how long it waited.
-    const passed = <T>(pending: Promise<T>) =>
-      waitFor(
-        async () => {
-          await clock.tickAsync(100);
-          return Promise.race([
-            pending,
-            Promise.reject(
-              new assert.AssertionError({ message: 'The watch ran no pass' }),
-            ),
-          ]);
+test('a watched input whose read failed for a reason that is not a page, such as a record that the schema rejects, is read again when its starting URL is due as a failed one', async (t) => {
+  await using cache = await new TemporaryFiles().directory('web-cache-');
+  let body = 'broken';
+  await using upstream = await new HttpServer((request, response) => {
+    const url = new URL(request.url ?? '/', `http://${request.headers.host}`);
+    if (url.pathname === '/feed.xml')
+      response
+        .writeHead(200, { 'content-type': 'application/rss+xml' })
+        .end(
+          `<rss><channel><item><link>${url.origin}/page</link></item></channel></rss>`,
+        );
+    else if (url.pathname === '/page')
+      response.writeHead(200, { 'content-type': 'text/html' }).end(body);
+    else response.writeHead(404).end();
+  }).serve(new TcpEndpoint());
+  await using database = await new Sqlite().database();
+  const clock = createClock(0);
+  const ingestion = await pipeline(
+    new WebSource({
+      cachePath: join(cache.path, 'web-http.sqlite'),
+      userAgent: 'elt-test/1.0',
+      streams: [
+        {
+          stream: new WebStream({
+            name: 'pages',
+            primaryKey: ['id'],
+            readers: [new ListingReader()],
+            revisit: new FailedWait({ every: day, retryAfter: 100 }),
+            extractor: new BodyExtractor(),
+          }),
+          inputs: [`${upstream.origin}/feed.xml`],
         },
-        { signal: t.signal, interval: 10 },
-      );
-    try {
-      const failed = await passed(watch.next());
-      const failedAt = clock.now;
-      assert.ok(
-        !failed.done &&
-          failed.value.kind === 'pass' &&
-          failed.value.outcomes.some(({ failures }) => failures.length > 0),
-      );
-      body = 'fixed';
-      // The watch tries a failed copy again 10 s later on its own, so a pass
-      // before then comes from the source.
-      const next = await passed(watch.next());
-
-      assert.equal(next.done, false);
-      assert.ok(
-        clock.now - failedAt < 5_000,
-        `read again after ${clock.now - failedAt} ms of the clock`,
-      );
-      assert.deepEqual(
-        database.connection
-          .prepare('SELECT id, heading FROM pages')
-          .all()
-          .map((row) => ({ ...row })),
-        [{ id: '/page', heading: 'fixed' }],
-      );
-    } finally {
-      controller.abort();
-      await watch.return(undefined);
-    }
-  },
-);
-
-test(
-  'a watched input whose read keeps failing is not read again before its starting URL is due as a failed one, so the watch does not retry it at once',
-  { timeout: 20_000 },
-  async () => {
-    await using cache = await new TemporaryFiles().directory('web-cache-');
-    const requests: string[] = [];
-    await using upstream = await new HttpServer((request, response) => {
-      const url = new URL(request.url ?? '/', `http://${request.headers.host}`);
-      requests.push(url.pathname);
-      if (url.pathname === '/feed.xml')
-        response
-          .writeHead(200, { 'content-type': 'application/rss+xml' })
-          .end(
-            `<rss><channel><item><link>${url.origin}/page</link></item></channel></rss>`,
-          );
-      else if (url.pathname === '/page')
-        response.writeHead(200, { 'content-type': 'text/html' }).end('broken');
-      else response.writeHead(404).end();
-    }).serve(new TcpEndpoint());
-    await using database = await new Sqlite().database();
-    const ingestion = await pipeline(
-      new WebSource({
-        cachePath: join(cache.path, 'web-http.sqlite'),
-        userAgent: 'elt-test/1.0',
-        streams: [
-          {
-            stream: new WebStream({
-              name: 'pages',
-              primaryKey: ['id'],
-              readers: [new ListingReader()],
-              revisit: new FailedWait({ every: day, retryAfter: 8_000 }),
-              extractor: new BodyExtractor(),
-            }),
-            inputs: [`${upstream.origin}/feed.xml`],
-          },
-        ],
-      }),
-      database.path,
+      ],
+    }),
+    database.path,
+    clock,
+  );
+  const controller = new AbortController();
+  const watch = ingestion.watch({ signal: controller.signal });
+  // The watch runs on the fake clock: time moves in steps of 100 ms until
+  // its next pass comes, so the clock tells how long it waited.
+  const passed = <T>(pending: Promise<T>) =>
+    waitFor(
+      async () => {
+        await clock.tickAsync(100);
+        return Promise.race([
+          pending,
+          Promise.reject(
+            new assert.AssertionError({ message: 'The watch ran no pass' }),
+          ),
+        ]);
+      },
+      { signal: t.signal, interval: 10 },
     );
-    const controller = new AbortController();
-    const watch = ingestion.watch({ signal: controller.signal });
-    try {
-      const failed = await watch.next();
-      assert.ok(
-        !failed.done &&
-          failed.value.kind === 'pass' &&
-          failed.value.outcomes.some(({ failures }) => failures.length > 0),
-      );
-      requests.splice(0);
-      // A read again at once would request the feed within the origin's
-      // one-second delay; the starting URL is due 8 s after the read began,
-      // and the watch's own retry comes 5 to 10 s after the failure.
-      const next = watch.next();
-      await setTimeout(4_000);
+  try {
+    const failed = await passed(watch.next());
+    const failedAt = clock.now;
+    assert.ok(
+      !failed.done &&
+        failed.value.kind === 'pass' &&
+        failed.value.outcomes.some(({ failures }) => failures.length > 0),
+    );
+    body = 'fixed';
+    // The watch tries a failed copy again 10 s later on its own, so a pass
+    // before then comes from the source.
+    const next = await passed(watch.next());
 
-      assert.deepEqual(requests, []);
-      controller.abort();
-      await next;
-    } finally {
-      controller.abort();
-      await watch.return(undefined);
-    }
-  },
-);
+    assert.equal(next.done, false);
+    assert.ok(
+      clock.now - failedAt < 5_000,
+      `read again after ${clock.now - failedAt} ms of the clock`,
+    );
+    assert.deepEqual(
+      database.connection
+        .prepare('SELECT id, heading FROM pages')
+        .all()
+        .map((row) => ({ ...row })),
+      [{ id: '/page', heading: 'fixed' }],
+    );
+  } finally {
+    controller.abort();
+    await watch.return(undefined);
+  }
+});
+
+test('a watched input whose read keeps failing is not read again before its starting URL is due as a failed one, so the watch does not retry it at once', async () => {
+  await using cache = await new TemporaryFiles().directory('web-cache-');
+  const requests: string[] = [];
+  await using upstream = await new HttpServer((request, response) => {
+    const url = new URL(request.url ?? '/', `http://${request.headers.host}`);
+    requests.push(url.pathname);
+    if (url.pathname === '/feed.xml')
+      response
+        .writeHead(200, { 'content-type': 'application/rss+xml' })
+        .end(
+          `<rss><channel><item><link>${url.origin}/page</link></item></channel></rss>`,
+        );
+    else if (url.pathname === '/page')
+      response.writeHead(200, { 'content-type': 'text/html' }).end('broken');
+    else response.writeHead(404).end();
+  }).serve(new TcpEndpoint());
+  await using database = await new Sqlite().database();
+  const ingestion = await pipeline(
+    new WebSource({
+      cachePath: join(cache.path, 'web-http.sqlite'),
+      userAgent: 'elt-test/1.0',
+      streams: [
+        {
+          stream: new WebStream({
+            name: 'pages',
+            primaryKey: ['id'],
+            readers: [new ListingReader()],
+            revisit: new FailedWait({ every: day, retryAfter: 8_000 }),
+            extractor: new BodyExtractor(),
+          }),
+          inputs: [`${upstream.origin}/feed.xml`],
+        },
+      ],
+    }),
+    database.path,
+  );
+  const controller = new AbortController();
+  const watch = ingestion.watch({ signal: controller.signal });
+  try {
+    const failed = await watch.next();
+    assert.ok(
+      !failed.done &&
+        failed.value.kind === 'pass' &&
+        failed.value.outcomes.some(({ failures }) => failures.length > 0),
+    );
+    requests.splice(0);
+    // A read again at once would request the feed within the origin's
+    // one-second delay; the starting URL is due 8 s after the read began,
+    // and the watch's own retry comes 5 to 10 s after the failure.
+    const next = watch.next();
+    await setTimeout(4_000);
+
+    assert.deepEqual(requests, []);
+    controller.abort();
+    await next;
+  } finally {
+    controller.abort();
+    await watch.return(undefined);
+  }
+});
 
 // A BodyExtractor whose first run does not open, as one whose model is not
 // there yet.
@@ -2132,106 +2077,102 @@ class OpensOnSecondTry extends BodyExtractor {
   }
 }
 
-test(
-  'a watched input whose read failed before its crawl began, such as an extractor that did not open, is read again when its starting URL is due as a failed one',
-  { timeout: 20_000 },
-  async (t) => {
-    // The watch runs on a fake clock, so the due time is known.
-    const clock = createClock(Date.now());
-    // When the source asked for its starting URL, by the fake clock: the
-    // clock keeps moving while the pass reads, so the end of a pass is later.
-    const feedAsked: number[] = [];
-    await using cache = await new TemporaryFiles().directory('web-cache-');
-    await using upstream = await new HttpServer((request, response) => {
-      const url = new URL(request.url ?? '/', `http://${request.headers.host}`);
-      if (url.pathname === '/feed.xml') feedAsked.push(clock.now);
-      if (url.pathname === '/feed.xml')
-        response
-          .writeHead(200, { 'content-type': 'application/rss+xml' })
-          .end(
-            `<rss><channel><item><link>${url.origin}/page</link></item></channel></rss>`,
-          );
-      else if (url.pathname === '/page')
-        response.writeHead(200, { 'content-type': 'text/html' }).end('fixed');
-      else response.writeHead(404).end();
-    }).serve(new TcpEndpoint());
-    await using database = await new Sqlite().database();
-    const ingestion = await pipeline(
-      new WebSource({
-        cachePath: join(cache.path, 'web-http.sqlite'),
-        userAgent: 'elt-test/1.0',
-        streams: [
-          {
-            stream: new WebStream({
-              name: 'pages',
-              primaryKey: ['id'],
-              readers: [new ListingReader()],
-              revisit: new FailedWait({ every: day, retryAfter: 2_000 }),
-              extractor: new OpensOnSecondTry(),
-            }),
-            inputs: [`${upstream.origin}/feed.xml`],
-          },
-        ],
-      }),
-      database.path,
-      clock,
-    );
-    const controller = new AbortController();
-    const watch = ingestion.watch({ signal: controller.signal });
-    // Time moves in steps of 100 ms until the next pass comes, so the clock
-    // tells when the watch read the input again.
-    const passed = <T>(pending: Promise<T>) =>
-      waitFor(
-        async () => {
-          await clock.tickAsync(100);
-          return Promise.race([
-            pending,
-            Promise.reject(
-              new assert.AssertionError({ message: 'The watch ran no pass' }),
-            ),
-          ]);
+test('a watched input whose read failed before its crawl began, such as an extractor that did not open, is read again when its starting URL is due as a failed one', async (t) => {
+  // The watch runs on a fake clock, so the due time is known.
+  const clock = createClock(Date.now());
+  // When the source asked for its starting URL, by the fake clock: the
+  // clock keeps moving while the pass reads, so the end of a pass is later.
+  const feedAsked: number[] = [];
+  await using cache = await new TemporaryFiles().directory('web-cache-');
+  await using upstream = await new HttpServer((request, response) => {
+    const url = new URL(request.url ?? '/', `http://${request.headers.host}`);
+    if (url.pathname === '/feed.xml') feedAsked.push(clock.now);
+    if (url.pathname === '/feed.xml')
+      response
+        .writeHead(200, { 'content-type': 'application/rss+xml' })
+        .end(
+          `<rss><channel><item><link>${url.origin}/page</link></item></channel></rss>`,
+        );
+    else if (url.pathname === '/page')
+      response.writeHead(200, { 'content-type': 'text/html' }).end('fixed');
+    else response.writeHead(404).end();
+  }).serve(new TcpEndpoint());
+  await using database = await new Sqlite().database();
+  const ingestion = await pipeline(
+    new WebSource({
+      cachePath: join(cache.path, 'web-http.sqlite'),
+      userAgent: 'elt-test/1.0',
+      streams: [
+        {
+          stream: new WebStream({
+            name: 'pages',
+            primaryKey: ['id'],
+            readers: [new ListingReader()],
+            revisit: new FailedWait({ every: day, retryAfter: 2_000 }),
+            extractor: new OpensOnSecondTry(),
+          }),
+          inputs: [`${upstream.origin}/feed.xml`],
         },
-        { signal: t.signal, interval: 10 },
-      );
-    try {
-      const failed = await passed(watch.next());
-      const failedAt = clock.now;
-      assert.ok(
-        !failed.done &&
-          failed.value.kind === 'pass' &&
-          failed.value.outcomes.some(({ failures }) => failures.length > 0),
-      );
+      ],
+    }),
+    database.path,
+    clock,
+  );
+  const controller = new AbortController();
+  const watch = ingestion.watch({ signal: controller.signal });
+  // Time moves in steps of 100 ms until the next pass comes, so the clock
+  // tells when the watch read the input again.
+  const passed = <T>(pending: Promise<T>) =>
+    waitFor(
+      async () => {
+        await clock.tickAsync(100);
+        return Promise.race([
+          pending,
+          Promise.reject(
+            new assert.AssertionError({ message: 'The watch ran no pass' }),
+          ),
+        ]);
+      },
+      { signal: t.signal, interval: 10 },
+    );
+  try {
+    const failed = await passed(watch.next());
+    const failedAt = clock.now;
+    assert.ok(
+      !failed.done &&
+        failed.value.kind === 'pass' &&
+        failed.value.outcomes.some(({ failures }) => failures.length > 0),
+    );
 
-      // The starting URL is due 2 s after the failure, and the watch's own
-      // retry comes 5 to 10 s after it, so a pass before 5 s comes from the
-      // source.
-      const next = watch.next();
-      await clock.tickAsync(1_000);
-      const early = await Promise.race([
-        next.then(() => 'a pass'),
-        setTimeout(1_000, 'no pass'),
-      ]);
-      const due = await passed(next);
-      const readAfter =
-        (feedAsked.find((at) => at > failedAt) ?? clock.now) - failedAt;
+    // The starting URL is due 2 s after the failure, and the watch's own
+    // retry comes 5 to 10 s after it, so a pass before 5 s comes from the
+    // source.
+    const next = watch.next();
+    await clock.tickAsync(1_000);
+    const early = await Promise.race([
+      next.then(() => 'a pass'),
+      setTimeout(1_000, 'no pass'),
+    ]);
+    const due = await passed(next);
+    const readAfter =
+      (feedAsked.find((at) => at > failedAt) ?? clock.now) - failedAt;
 
-      assert.equal(early, 'no pass');
-      assert.equal(due.done, false);
-      assert.ok(readAfter >= 2_000, `read again after ${readAfter} ms`);
-      assert.ok(readAfter < 5_000, `read again after ${readAfter} ms`);
-      assert.deepEqual(
-        database.connection
-          .prepare('SELECT id, heading FROM pages')
-          .all()
-          .map((row) => ({ ...row })),
-        [{ id: '/page', heading: 'fixed' }],
-      );
-    } finally {
-      controller.abort();
-      await watch.return(undefined);
-    }
-  },
-);
+    assert.equal(early, 'no pass');
+    assert.equal(due.done, false);
+    assert.ok(readAfter >= 2_000, `read again after ${readAfter} ms`);
+    assert.ok(readAfter < 5_000, `read again after ${readAfter} ms`);
+    assert.deepEqual(
+      database.connection
+        .prepare('SELECT id, heading FROM pages')
+        .all()
+        .map((row) => ({ ...row })),
+      [{ id: '/page', heading: 'fixed' }],
+    );
+  } finally {
+    controller.abort();
+    await watch.return(undefined);
+  }
+});
 
 test("an article's row keeps the language copies that the page declares, as localizedVersions, and those that its listing declares, as listedVersions, which a listing that declares other copies rewrites while the page stays the same", async () => {
   await using cache = await new TemporaryFiles().directory('web-cache-');
@@ -3266,72 +3207,67 @@ test("the sync history names each web stream's own inputs as its coverage", asyn
   );
 });
 
-test(
-  'a watch over two web streams reads again the stream whose page is due, and only it',
-  { timeout: 10_000 },
-  async () => {
-    await using cache = await new TemporaryFiles().directory('web-cache-');
-    const requests: string[] = [];
-    let post = observation;
-    await using upstream = await twoBlogs(requests, () => post);
-    await using database = await new Sqlite().database();
-    const ingestion = await pipeline(
-      new WebSource({
-        cachePath: join(cache.path, 'web-http.sqlite'),
-        userAgent: 'elt-test/1.0',
-        streams: [
-          {
-            // Due again 100 ms after each visit.
-            stream: feedStream('news', new FixedRevisit({ every: 100 })),
-            inputs: [`${upstream.origin}/news/feed.xml`],
-          },
-          {
-            // AdaptiveRevisit: due a day after the first visit.
-            stream: feedStream('blog'),
-            inputs: [`${upstream.origin}/blog/feed.xml`],
-          },
-        ],
-      }),
-      database.path,
+test('a watch over two web streams reads again the stream whose page is due, and only it', async () => {
+  await using cache = await new TemporaryFiles().directory('web-cache-');
+  const requests: string[] = [];
+  let post = observation;
+  await using upstream = await twoBlogs(requests, () => post);
+  await using database = await new Sqlite().database();
+  const ingestion = await pipeline(
+    new WebSource({
+      cachePath: join(cache.path, 'web-http.sqlite'),
+      userAgent: 'elt-test/1.0',
+      streams: [
+        {
+          // Due again 100 ms after each visit.
+          stream: feedStream('news', new FixedRevisit({ every: 100 })),
+          inputs: [`${upstream.origin}/news/feed.xml`],
+        },
+        {
+          // AdaptiveRevisit: due a day after the first visit.
+          stream: feedStream('blog'),
+          inputs: [`${upstream.origin}/blog/feed.xml`],
+        },
+      ],
+    }),
+    database.path,
+  );
+  const controller = new AbortController();
+  const watch = ingestion.watch({ signal: controller.signal });
+  try {
+    assert.equal((await watch.next()).done, false);
+    requests.splice(0);
+    post = 'An updated observation that now includes a newly verified finding.';
+
+    const again = await watch.next();
+
+    assert.ok(!again.done);
+    assert.equal(again.value.kind, 'pass');
+    assert.deepEqual(
+      again.value.outcomes
+        .map(({ copy }) => copy.from.name)
+        .filter((name) => name.startsWith('blog')),
+      [],
     );
-    const controller = new AbortController();
-    const watch = ingestion.watch({ signal: controller.signal });
-    try {
-      assert.equal((await watch.next()).done, false);
-      requests.splice(0);
-      post =
-        'An updated observation that now includes a newly verified finding.';
-
-      const again = await watch.next();
-
-      assert.ok(!again.done);
-      assert.equal(again.value.kind, 'pass');
-      assert.deepEqual(
-        again.value.outcomes
-          .map(({ copy }) => copy.from.name)
-          .filter((name) => name.startsWith('blog')),
-        [],
-      );
-      assert.equal(
-        database.connection.prepare('SELECT textContent FROM news').get()
-          ?.textContent,
-        post,
-      );
-      assert.equal(
-        database.connection.prepare('SELECT textContent FROM blog').get()
-          ?.textContent,
-        observation,
-      );
-      assert.deepEqual(
-        requests.filter((path) => path.startsWith('/blog/')),
-        [],
-      );
-    } finally {
-      controller.abort();
-      await watch.return(undefined);
-    }
-  },
-);
+    assert.equal(
+      database.connection.prepare('SELECT textContent FROM news').get()
+        ?.textContent,
+      post,
+    );
+    assert.equal(
+      database.connection.prepare('SELECT textContent FROM blog').get()
+        ?.textContent,
+      observation,
+    );
+    assert.deepEqual(
+      requests.filter((path) => path.startsWith('/blog/')),
+      [],
+    );
+  } finally {
+    controller.abort();
+    await watch.return(undefined);
+  }
+});
 
 test('an input is a URL in the form that the URL standard gives it, so one website is one input however the host spells it, in a list as in webInput', async () => {
   const spellings = [
@@ -3424,67 +3360,63 @@ test('an input that is not an http or https URL is refused as the user’s to fi
     });
 });
 
-test(
-  'a web stream whose host gives no inputs yet reads nothing, and a watch crawls the input that its host adds while it watches, with no new source',
-  { timeout: 15_000 },
-  async () => {
-    await using cache = await new TemporaryFiles().directory('web-cache-');
-    const requests: string[] = [];
-    await using upstream = await new HttpServer((request, response) => {
-      // The site has no robots.txt.
-      if (request.url === '/robots.txt') {
-        response.writeHead(404).end();
-        return;
-      }
-      const url = new URL(request.url ?? '/', `http://${request.headers.host}`);
-      requests.push(url.pathname);
-      if (url.pathname === '/feed.xml') {
-        response.setHeader('content-type', 'application/rss+xml');
-        response.end(
-          `<rss><channel><item><link>${url.origin}/article</link></item></channel></rss>`,
-        );
-      } else {
-        response.setHeader('content-type', 'text/html');
-        response.end(`<article><p>${observation}</p></article>`);
-      }
-    }).serve(new TcpEndpoint());
-    await using database = await new Sqlite().database();
-    // The host's own list, which it changes while the source watches.
-    const inputs = new Set<WebInput>();
-    const ingestion = await pipeline(
-      new WebSource({
-        cachePath: join(cache.path, 'web-http.sqlite'),
-        userAgent: 'elt-test/1.0',
-        streams: [{ stream: feedStream('articles'), inputs: () => inputs }],
-      }),
-      database.path,
-    );
-    const controller = new AbortController();
-    const watch = ingestion.watch({ signal: controller.signal });
-    try {
-      assert.equal((await watch.next()).done, false);
-      const empty = requests.splice(0);
-      inputs.add(webInput(`${upstream.origin}/feed.xml`));
-      assert.equal((await watch.next()).done, false);
-      const rows = database.connection
-        .prepare('SELECT inputUrl, articleUrl FROM articles')
-        .all()
-        .map((row) => ({ ...row }));
-
-      assert.deepEqual(empty, []);
-      assert.deepEqual(requests, ['/feed.xml', '/article']);
-      assert.deepEqual(rows, [
-        {
-          inputUrl: `${upstream.origin}/feed.xml`,
-          articleUrl: `${upstream.origin}/article`,
-        },
-      ]);
-    } finally {
-      controller.abort();
-      await watch.return(undefined);
+test('a web stream whose host gives no inputs yet reads nothing, and a watch crawls the input that its host adds while it watches, with no new source', async () => {
+  await using cache = await new TemporaryFiles().directory('web-cache-');
+  const requests: string[] = [];
+  await using upstream = await new HttpServer((request, response) => {
+    // The site has no robots.txt.
+    if (request.url === '/robots.txt') {
+      response.writeHead(404).end();
+      return;
     }
-  },
-);
+    const url = new URL(request.url ?? '/', `http://${request.headers.host}`);
+    requests.push(url.pathname);
+    if (url.pathname === '/feed.xml') {
+      response.setHeader('content-type', 'application/rss+xml');
+      response.end(
+        `<rss><channel><item><link>${url.origin}/article</link></item></channel></rss>`,
+      );
+    } else {
+      response.setHeader('content-type', 'text/html');
+      response.end(`<article><p>${observation}</p></article>`);
+    }
+  }).serve(new TcpEndpoint());
+  await using database = await new Sqlite().database();
+  // The host's own list, which it changes while the source watches.
+  const inputs = new Set<WebInput>();
+  const ingestion = await pipeline(
+    new WebSource({
+      cachePath: join(cache.path, 'web-http.sqlite'),
+      userAgent: 'elt-test/1.0',
+      streams: [{ stream: feedStream('articles'), inputs: () => inputs }],
+    }),
+    database.path,
+  );
+  const controller = new AbortController();
+  const watch = ingestion.watch({ signal: controller.signal });
+  try {
+    assert.equal((await watch.next()).done, false);
+    const empty = requests.splice(0);
+    inputs.add(webInput(`${upstream.origin}/feed.xml`));
+    assert.equal((await watch.next()).done, false);
+    const rows = database.connection
+      .prepare('SELECT inputUrl, articleUrl FROM articles')
+      .all()
+      .map((row) => ({ ...row }));
+
+    assert.deepEqual(empty, []);
+    assert.deepEqual(requests, ['/feed.xml', '/article']);
+    assert.deepEqual(rows, [
+      {
+        inputUrl: `${upstream.origin}/feed.xml`,
+        articleUrl: `${upstream.origin}/article`,
+      },
+    ]);
+  } finally {
+    controller.abort();
+    await watch.return(undefined);
+  }
+});
 
 test("a host's client is shared: an article read through it and a crawl of its origin ask the origin's robots.txt once, and the crawl leaves the client open", async (t) => {
   await using cache = await new TemporaryFiles().directory('web-cache-');

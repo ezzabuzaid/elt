@@ -2,6 +2,7 @@ import { hash } from 'node:crypto';
 import type { SQLOutputValue, StatementSync } from 'node:sqlite';
 
 import { SqliteCheckpointStore } from '@zukhruf/checkpoint/sqlite';
+import { quoteIdentifier } from '@zukhruf/sql/sqlite';
 import { open } from '@zukhruf/sqlite-open';
 import { transaction } from '@zukhruf/sqlite-transaction';
 
@@ -30,7 +31,7 @@ import { SQLiteChangeLog } from './sqlite-change-log.ts';
 import { SQLiteDerivedStatus } from './sqlite-derived-status.ts';
 import { SQLiteDestination } from './sqlite-destination.ts';
 import { SQLiteHistory, rowHash } from './sqlite-history.ts';
-import { identifiers, quote, rawTable } from './sqlite-identifiers.ts';
+import { identifiers, rawTable } from './sqlite-identifiers.ts';
 import { SQLiteLoad } from './sqlite-loads.ts';
 import { SQLitePartsTable } from './sqlite-parts-table.ts';
 import {
@@ -165,13 +166,14 @@ export class ComputedDataset<Input> extends DerivedDataset<SQLiteTable> {
       ...Object.keys(this.#ruleColumns),
     ]);
     const ruleColumns = Object.entries(this.#ruleColumns).map(
-      ([column, { type }]) => `${quote(column)} ${ruleColumnTypes[type]}`,
+      ([column, { type }]) =>
+        `${quoteIdentifier(column)} ${ruleColumnTypes[type]}`,
     );
     this.#tables = [
       {
         name: this.#table,
-        statement: `CREATE TABLE ${quote(this.#table)} (${[
-          `${quote(compute.key.name)} TEXT PRIMARY KEY`,
+        statement: `CREATE TABLE ${quoteIdentifier(this.#table)} (${[
+          `${quoteIdentifier(compute.key.name)} TEXT PRIMARY KEY`,
           '"input_hash" TEXT NOT NULL',
           '"rule" TEXT NOT NULL',
           `"status" TEXT NOT NULL CHECK ("status" IN ('computed', 'empty', 'failed'))`,
@@ -352,14 +354,14 @@ export class ComputedDataset<Input> extends DerivedDataset<SQLiteTable> {
     const { rule } = this.#compute;
     const key = rule.key.name;
     const parts = 'parts' in this.#compute ? this.#compute.parts : undefined;
-    const table = quote(this.#table);
-    const byKey = `FROM ${table} AS "_elt_old" WHERE "_elt_old".${quote(key)} = ?`;
+    const table = quoteIdentifier(this.#table);
+    const byKey = `FROM ${table} AS "_elt_old" WHERE "_elt_old".${quoteIdentifier(key)} = ?`;
     const commits = () => {
       let number: number | undefined;
       return () => (number ??= load.commit());
     };
     const written = [...this.#columns, 'committed_in', '_elt_row_hash'].map(
-      quote,
+      quoteIdentifier,
     );
     const kept = transaction(
       database,
@@ -383,7 +385,7 @@ export class ComputedDataset<Input> extends DerivedDataset<SQLiteTable> {
           .all())
           if (names.has(String(tbl_name).toLowerCase()))
             database.exec(
-              `DROP ${String(type).toUpperCase()} ${quote(String(name))}`,
+              `DROP ${String(type).toUpperCase()} ${quoteIdentifier(String(name))}`,
             );
         // A new declaration replaces the tables, and the history keeps the
         // rows it drops.
@@ -409,7 +411,7 @@ export class ComputedDataset<Input> extends DerivedDataset<SQLiteTable> {
             const found = stored(name);
             if (found !== undefined)
               database.exec(
-                `DROP ${String(found.type).toUpperCase()} ${quote(String(found.name))}`,
+                `DROP ${String(found.type).toUpperCase()} ${quoteIdentifier(String(found.name))}`,
               );
           }
         }
@@ -417,7 +419,7 @@ export class ComputedDataset<Input> extends DerivedDataset<SQLiteTable> {
         // parts it had, named as partsView of @eltjs/elt names their view.
         if (parts === undefined)
           database.exec(
-            `DROP TABLE IF EXISTS ${quote(rawTable(`${this.name}_parts`))}`,
+            `DROP TABLE IF EXISTS ${quoteIdentifier(rawTable(`${this.name}_parts`))}`,
           );
         for (const { name, statement } of this.#tables)
           if (stored(name) === undefined) database.exec(statement);
@@ -437,7 +439,7 @@ export class ComputedDataset<Input> extends DerivedDataset<SQLiteTable> {
                   ),
                 ),
               },
-              query: `SELECT ${this.#columns.map(quote).join(', ')} FROM ${table}`,
+              query: `SELECT ${this.#columns.map(quoteIdentifier).join(', ')} FROM ${table}`,
             },
             ...(parts === undefined ? [] : [parts.view]),
           ],
@@ -445,7 +447,7 @@ export class ComputedDataset<Input> extends DerivedDataset<SQLiteTable> {
         const rows = new Map<string, StoredOutput>();
         for (const row of database
           .prepare(
-            `SELECT ${quote(key)} AS "key", "input_hash", "rule", "status" FROM ${table}`,
+            `SELECT ${quoteIdentifier(key)} AS "key", "input_hash", "rule", "status" FROM ${table}`,
           )
           .all())
           rows.set(String(row.key), {
@@ -463,7 +465,7 @@ export class ComputedDataset<Input> extends DerivedDataset<SQLiteTable> {
           if (output !== null) taken.set(id, output);
         }
         const remove = database.prepare(
-          `DELETE FROM ${table} WHERE ${quote(key)} = ?`,
+          `DELETE FROM ${table} WHERE ${quoteIdentifier(key)} = ?`,
         );
         for (const id of rows.keys())
           if (!keys.has(id)) {
@@ -476,10 +478,10 @@ export class ComputedDataset<Input> extends DerivedDataset<SQLiteTable> {
       { mode: 'immediate' },
     );
     const version = database.prepare(
-      `SELECT "_elt_row_hash" AS "hash" FROM ${table} WHERE ${quote(key)} = ?`,
+      `SELECT "_elt_row_hash" AS "hash" FROM ${table} WHERE ${quoteIdentifier(key)} = ?`,
     );
     const write = database.prepare(
-      `INSERT INTO ${table} (${written.join(', ')}) VALUES (${written.map(() => '?').join(', ')}) ON CONFLICT (${quote(key)}) DO UPDATE SET ${written
+      `INSERT INTO ${table} (${written.join(', ')}) VALUES (${written.map(() => '?').join(', ')}) ON CONFLICT (${quoteIdentifier(key)}) DO UPDATE SET ${written
         .slice(1)
         .map((column) => `${column} = excluded.${column}`)
         .join(', ')}`,
@@ -588,7 +590,7 @@ export class ComputedDataset<Input> extends DerivedDataset<SQLiteTable> {
               .get(relation.name) === undefined
           )
             return [];
-          const from = quote(relation.name);
+          const from = quoteIdentifier(relation.name);
           let all: StatementSync;
           try {
             all = database.prepare(`SELECT * FROM ${from}`);
@@ -603,7 +605,7 @@ export class ComputedDataset<Input> extends DerivedDataset<SQLiteTable> {
           const columns = all.columns().map(({ name }) => name);
           const selected = rule.reads
             .filter((column) => columns.includes(column))
-            .map(quote);
+            .map(quoteIdentifier);
           // SQLite selects at least one column; a relation with none of the
           // rule's gives each of its rows as one with no column.
           const rows: Record<string, SQLOutputValue>[] =

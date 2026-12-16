@@ -2,6 +2,7 @@ import { hash } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 
 import type { PostgresWrite } from '@zukhruf/checkpoint/postgres';
+import { quoteIdentifier } from '@zukhruf/sql/postgres';
 
 import {
   type Clearing,
@@ -22,7 +23,6 @@ import {
   wholeStream,
 } from '@eltjs/elt';
 
-import { quote } from './identifier.ts';
 import { postgresSession } from './postgres-checkpoint-session.ts';
 import type { EncodedValue, PostgresColumn } from './postgres-column.ts';
 import { TargetComments } from './postgres-comments.ts';
@@ -542,7 +542,7 @@ export abstract class PostgresWriter extends Writer {
     partitions: readonly Partition[],
     committedIn: number,
   ): Promise<void> {
-    const scoped = quote(`_elt_reloaded_${this.#hash}`);
+    const scoped = quoteIdentifier(`_elt_reloaded_${this.#hash}`);
     const [within, values] = this.#within(partitions);
     await sql.unsafe(`DROP TABLE IF EXISTS pg_temp.${scoped}`);
     await sql.unsafe(
@@ -642,7 +642,7 @@ export abstract class PostgresWriter extends Writer {
         ({ name, type }) =>
           !kept.has(name) && (!declared.has(name) || types.get(name) !== type),
       )
-      .map(({ name }) => `${quote(name)} IS NOT NULL`)
+      .map(({ name }) => `${quoteIdentifier(name)} IS NOT NULL`)
       .join(' OR ');
     await rebindDependents(sql, this.#readable, async () => {
       await this.#view.drop(sql);
@@ -663,7 +663,7 @@ export abstract class PostgresWriter extends Writer {
         const [constraint] = storedKey;
         if (rekeyed && constraint !== undefined)
           await sql.unsafe(
-            `ALTER TABLE ${this.qualifiedName} DROP CONSTRAINT ${quote(constraint.conname)}`,
+            `ALTER TABLE ${this.qualifiedName} DROP CONSTRAINT ${quoteIdentifier(constraint.conname)}`,
           );
         for (const column of this.table.columns) {
           kept.add(column.name);
@@ -689,7 +689,7 @@ export abstract class PostgresWriter extends Writer {
         for (const name of stored.keys())
           if (!kept.has(name))
             await sql.unsafe(
-              `ALTER TABLE ${this.qualifiedName} DROP COLUMN ${quote(name)}`,
+              `ALTER TABLE ${this.qualifiedName} DROP COLUMN ${quoteIdentifier(name)}`,
             );
         if (rekeyed && key.length > 0)
           await sql.unsafe(
@@ -806,9 +806,9 @@ export abstract class PostgresWriter extends Writer {
     { writer, reloading }: { writer: string; reloading: boolean },
   ): Promise<Stage<PostgresWrite>> {
     const { sql } = load;
-    const stage = quote(`_elt_stage_${this.#hash}`);
+    const stage = quoteIdentifier(`_elt_stage_${this.#hash}`);
     // The rows of a commit that belong to the partitions a reload reloads.
-    const reloadStage = quote(`_elt_reload_stage_${this.#hash}`);
+    const reloadStage = quoteIdentifier(`_elt_reload_stage_${this.#hash}`);
     const staging = (table: string) =>
       `CREATE TEMP TABLE ${table} (${seq} BIGINT PRIMARY KEY, ${op} TEXT NOT NULL, ${this.table.columns.map((column) => `${column.quotedName} ${column.storageType}`).join(', ')}, ${version} TEXT)`;
     // What an open reload reloads; the whole stream until a RESET of a

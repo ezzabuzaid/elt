@@ -18,7 +18,6 @@ import {
   Gauge,
   type LoadedRow,
   Pipeline,
-  Rule,
   Source,
   Stream,
   UniformRule,
@@ -574,148 +573,144 @@ test('a target dropped by hand does not stop a watch: its dataset waits with its
   }
 });
 
-test(
-  'under a watch, a view that SQLite refuses is yielded once and fails only itself: the views before and after it refresh, the passes go on, and once its table exists the refresh after the next pass makes it current',
-  { timeout: 30_000 },
-  async (t) => {
-    await using scratch = await new TemporaryFiles().directory('elt-derived-');
-    const path = join(scratch.path, 'data.sqlite');
-    const destination = withWarehouse(new SQLiteDestination({ path }));
-    const records = new Rows('records', ['r1']);
-    const view = (name: string, sql: string) =>
-      new View({
-        into: destination,
-        name,
-        description: `The view ${name}.`,
-        columns: { n: 'A number.' },
-        sql,
-      });
-    const pipeline = new Pipeline({
-      clock: globalThis,
-      history: new SQLiteSyncHistory(),
-      connections: [
-        new Connection({
-          name: 'records',
-          source: records,
-          destination,
-          steps: [new Copy(records.table, destination.table('records'))],
-        }),
-      ],
-      derived: [
-        view('before_count', 'SELECT count(*) AS n FROM records'),
-        // No copy makes extras: SQLite refuses the view until a person does.
-        view('broken', 'SELECT count(*) AS n FROM extras'),
-        view('reads_broken', 'SELECT n FROM broken'),
-        view('after_count', 'SELECT count(*) AS n FROM records'),
-      ],
-      admission: new SemaphoreSlim(1),
+test('under a watch, a view that SQLite refuses is yielded once and fails only itself: the views before and after it refresh, the passes go on, and once its table exists the refresh after the next pass makes it current', async (t) => {
+  await using scratch = await new TemporaryFiles().directory('elt-derived-');
+  const path = join(scratch.path, 'data.sqlite');
+  const destination = withWarehouse(new SQLiteDestination({ path }));
+  const records = new Rows('records', ['r1']);
+  const view = (name: string, sql: string) =>
+    new View({
+      into: destination,
+      name,
+      description: `The view ${name}.`,
+      columns: { n: 'A number.' },
+      sql,
     });
-    const read = (sql: string) => {
-      using database = open(path, { readOnly: true });
-      return database.prepare(sql).all();
-    };
-    const statuses = () =>
-      read(
-        'SELECT dataset, state, error FROM derived_status ORDER BY dataset',
-      ).map(({ dataset, state, error }) => [dataset, state, error]);
-    const counts = () =>
-      read(
-        'SELECT (SELECT n FROM before_count) AS before, (SELECT n FROM after_count) AS after',
-      ).map(({ before, after }) => [before, after]);
-    const controller = new AbortController();
-    const events: unknown[] = [];
-    const watching = (async () => {
-      for await (const event of pipeline.watch({ signal: controller.signal }))
-        events.push(
-          event.kind === 'pass'
-            ? 'pass'
-            : {
-                dataset: event.dataset,
-                error: Error.isError(event.error)
-                  ? event.error.message
-                  : event.error,
-              },
-        );
-    })();
-    try {
-      const refused = { dataset: 'broken', error: 'no such table: extras' };
+  const pipeline = new Pipeline({
+    clock: globalThis,
+    history: new SQLiteSyncHistory(),
+    connections: [
+      new Connection({
+        name: 'records',
+        source: records,
+        destination,
+        steps: [new Copy(records.table, destination.table('records'))],
+      }),
+    ],
+    derived: [
+      view('before_count', 'SELECT count(*) AS n FROM records'),
+      // No copy makes extras: SQLite refuses the view until a person does.
+      view('broken', 'SELECT count(*) AS n FROM extras'),
+      view('reads_broken', 'SELECT n FROM broken'),
+      view('after_count', 'SELECT count(*) AS n FROM records'),
+    ],
+    admission: new SemaphoreSlim(1),
+  });
+  const read = (sql: string) => {
+    using database = open(path, { readOnly: true });
+    return database.prepare(sql).all();
+  };
+  const statuses = () =>
+    read(
+      'SELECT dataset, state, error FROM derived_status ORDER BY dataset',
+    ).map(({ dataset, state, error }) => [dataset, state, error]);
+  const counts = () =>
+    read(
+      'SELECT (SELECT n FROM before_count) AS before, (SELECT n FROM after_count) AS after',
+    ).map(({ before, after }) => [before, after]);
+  const controller = new AbortController();
+  const events: unknown[] = [];
+  const watching = (async () => {
+    for await (const event of pipeline.watch({ signal: controller.signal }))
+      events.push(
+        event.kind === 'pass'
+          ? 'pass'
+          : {
+              dataset: event.dataset,
+              error: Error.isError(event.error)
+                ? event.error.message
+                : event.error,
+            },
+      );
+  })();
+  try {
+    const refused = { dataset: 'broken', error: 'no such table: extras' };
+    await waitFor(
+      () => {
+        assert.deepEqual(statuses(), [
+          ['after_count', 'current', null],
+          ['before_count', 'current', null],
+          ['broken', 'failed', 'no such table: extras'],
+          ['reads_broken', 'waiting', null],
+        ]);
+        assert.deepEqual(events.toSorted(), ['pass', refused].toSorted());
+      },
+      { signal: t.signal, interval: 10 },
+    );
+    // Two more passes, each with a refresh that tries broken again.
+    for (const rows of [
+      ['r1', 'r2'],
+      ['r1', 'r2', 'r3'],
+    ]) {
+      const passes = events.filter((event) => event === 'pass').length;
+      records.rows = rows;
+      records.dial.turns += 1;
       await waitFor(
         () => {
-          assert.deepEqual(statuses(), [
-            ['after_count', 'current', null],
-            ['before_count', 'current', null],
-            ['broken', 'failed', 'no such table: extras'],
-            ['reads_broken', 'waiting', null],
-          ]);
-          assert.deepEqual(events.toSorted(), ['pass', refused].toSorted());
+          assert.equal(
+            events.filter((event) => event === 'pass').length,
+            passes + 1,
+          );
+          assert.deepEqual(counts(), [[rows.length, rows.length]]);
         },
         { signal: t.signal, interval: 10 },
       );
-      // Two more passes, each with a refresh that tries broken again.
-      for (const rows of [
-        ['r1', 'r2'],
-        ['r1', 'r2', 'r3'],
-      ]) {
-        const passes = events.filter((event) => event === 'pass').length;
-        records.rows = rows;
-        records.dial.turns += 1;
-        await waitFor(
-          () => {
-            assert.equal(
-              events.filter((event) => event === 'pass').length,
-              passes + 1,
-            );
-            assert.deepEqual(counts(), [[rows.length, rows.length]]);
-          },
-          { signal: t.signal, interval: 10 },
-        );
-      }
-      const failing = statuses();
-      {
-        // A person's hand: the fix of what SQLite refused.
-        using database = open(path);
-        database.exec('CREATE TABLE extras (id TEXT)');
-      }
-      records.dial.turns += 1;
-      await waitFor(
-        () =>
-          assert.deepEqual(statuses(), [
-            ['after_count', 'current', null],
-            ['before_count', 'current', null],
-            ['broken', 'current', null],
-            ['reads_broken', 'current', null],
-          ]),
-        { signal: t.signal, interval: 10 },
-      );
-
-      assert.deepEqual(failing, [
-        ['after_count', 'current', null],
-        ['before_count', 'current', null],
-        ['broken', 'failed', 'no such table: extras'],
-        ['reads_broken', 'waiting', null],
-      ]);
-      assert.deepEqual(
-        read('SELECT n FROM reads_broken').map(({ n }) => n),
-        [0],
-      );
-      assert.deepEqual(
-        events.filter((event) => event !== 'pass'),
-        [refused],
-      );
-      assert.equal(events.filter((event) => event === 'pass').length, 4);
-      // No sync history records a dataset failure, so no pass is blamed.
-      assert.deepEqual(
-        read('SELECT DISTINCT status, error FROM sync_attempts').map(
-          ({ status, error }) => [status, error],
-        ),
-        [['succeeded', null]],
-      );
-    } finally {
-      controller.abort();
-      await watching;
     }
-  },
-);
+    const failing = statuses();
+    {
+      // A person's hand: the fix of what SQLite refused.
+      using database = open(path);
+      database.exec('CREATE TABLE extras (id TEXT)');
+    }
+    records.dial.turns += 1;
+    await waitFor(
+      () =>
+        assert.deepEqual(statuses(), [
+          ['after_count', 'current', null],
+          ['before_count', 'current', null],
+          ['broken', 'current', null],
+          ['reads_broken', 'current', null],
+        ]),
+      { signal: t.signal, interval: 10 },
+    );
+
+    assert.deepEqual(failing, [
+      ['after_count', 'current', null],
+      ['before_count', 'current', null],
+      ['broken', 'failed', 'no such table: extras'],
+      ['reads_broken', 'waiting', null],
+    ]);
+    assert.deepEqual(
+      read('SELECT n FROM reads_broken').map(({ n }) => n),
+      [0],
+    );
+    assert.deepEqual(
+      events.filter((event) => event !== 'pass'),
+      [refused],
+    );
+    assert.equal(events.filter((event) => event === 'pass').length, 4);
+    // No sync history records a dataset failure, so no pass is blamed.
+    assert.deepEqual(
+      read('SELECT DISTINCT status, error FROM sync_attempts').map(
+        ({ status, error }) => [status, error],
+      ),
+      [['succeeded', null]],
+    );
+  } finally {
+    controller.abort();
+    await watching;
+  }
+});
 
 // A process of a host: it reloads one table of 1000 rows into a file, each row
 // marked with its load. With DIE set it says so in the middle of the rows and
@@ -772,68 +767,64 @@ const loadingProcess = `
   }).run();
 `;
 
-test(
-  'a process killed in the middle of a reload leaves readers the whole table of the load before, and the next process on the same file replaces it and records the dead pass as failed',
-  { timeout: 120_000 },
-  async () => {
-    await using scratch = await new TemporaryFiles().directory('elt-killed-');
-    const data = join(scratch.path, 'data.sqlite');
-    const load = (extra: Record<string, string>) =>
-      new Command(
-        process.execPath,
-        ['--input-type=module', '-e', loadingProcess],
-        {
-          env: {
-            ...process.env,
-            ELT_SQLITE: import.meta.resolve('./index.ts'),
-            DATA: data,
-            ...extra,
-          },
-          clock: globalThis,
+test('a process killed in the middle of a reload leaves readers the whole table of the load before, and the next process on the same file replaces it and records the dead pass as failed', async () => {
+  await using scratch = await new TemporaryFiles().directory('elt-killed-');
+  const data = join(scratch.path, 'data.sqlite');
+  const load = (extra: Record<string, string>) =>
+    new Command(
+      process.execPath,
+      ['--input-type=module', '-e', loadingProcess],
+      {
+        env: {
+          ...process.env,
+          ELT_SQLITE: import.meta.resolve('./index.ts'),
+          DATA: data,
+          ...extra,
         },
-      );
-    const seen = () => {
-      using database = open(data, { readOnly: true });
-      return {
-        integrity: database.prepare('PRAGMA integrity_check').get()
-          ?.integrity_check,
-        loads: database
-          .prepare(
-            'SELECT load, COUNT(*) AS bookings, COUNT(DISTINCT id) AS ids FROM bookings GROUP BY load',
-          )
-          .all()
-          .map((row) => ({ ...row })),
-        errors: database
-          .prepare('SELECT error FROM sync_attempts ORDER BY attempt_id')
-          .all()
-          .map(({ error }) => error),
-      };
+        clock: globalThis,
+      },
+    );
+  const seen = () => {
+    using database = open(data, { readOnly: true });
+    return {
+      integrity: database.prepare('PRAGMA integrity_check').get()
+        ?.integrity_check,
+      loads: database
+        .prepare(
+          'SELECT load, COUNT(*) AS bookings, COUNT(DISTINCT id) AS ids FROM bookings GROUP BY load',
+        )
+        .all()
+        .map((row) => ({ ...row })),
+      errors: database
+        .prepare('SELECT error FROM sync_attempts ORDER BY attempt_id')
+        .all()
+        .map(({ error }) => error),
     };
-    assert.equal((await load({ LOAD: 'first' }).run()).exitCode, 0);
+  };
+  assert.equal((await load({ LOAD: 'first' }).run()).exitCode, 0);
 
-    const killed = await load({ LOAD: 'killed', DIE: '1' }).start({
-      stdin: 'ignore',
-      stderr: 'inherit',
-      ready: { line: 'loading' },
-    });
-    killed.signal('SIGKILL');
-    await killed.ended;
-    const afterKill = seen();
-    assert.equal((await load({ LOAD: 'next' }).run()).exitCode, 0);
-    const afterNext = seen();
+  const killed = await load({ LOAD: 'killed', DIE: '1' }).start({
+    stdin: 'ignore',
+    stderr: 'inherit',
+    ready: { line: 'loading' },
+  });
+  killed.signal('SIGKILL');
+  await killed.ended;
+  const afterKill = seen();
+  assert.equal((await load({ LOAD: 'next' }).run()).exitCode, 0);
+  const afterNext = seen();
 
-    assert.deepEqual(afterKill.integrity, 'ok');
-    assert.deepEqual(afterKill.loads, [
-      { load: 'first', bookings: 1000, ids: 1000 },
-    ]);
-    assert.deepEqual(afterNext.integrity, 'ok');
-    assert.deepEqual(afterNext.loads, [
-      { load: 'next', bookings: 1000, ids: 1000 },
-    ]);
-    assert.deepEqual(afterNext.errors, [
-      null,
-      'The process running this pass ended before the pass did',
-      null,
-    ]);
-  },
-);
+  assert.deepEqual(afterKill.integrity, 'ok');
+  assert.deepEqual(afterKill.loads, [
+    { load: 'first', bookings: 1000, ids: 1000 },
+  ]);
+  assert.deepEqual(afterNext.integrity, 'ok');
+  assert.deepEqual(afterNext.loads, [
+    { load: 'next', bookings: 1000, ids: 1000 },
+  ]);
+  assert.deepEqual(afterNext.errors, [
+    null,
+    'The process running this pass ended before the pass did',
+    null,
+  ]);
+});

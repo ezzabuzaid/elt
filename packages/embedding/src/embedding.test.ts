@@ -15,13 +15,7 @@ import { Vector } from '@zukhruf/vectors';
 import { fromSql } from '@zukhruf/vectors/sqlite';
 import { APICallError } from 'ai';
 
-import {
-  Connection,
-  Copy,
-  IterableSource,
-  Pipeline,
-  type PipelineClock,
-} from '@eltjs/elt';
+import { Connection, Copy, IterableSource, Pipeline } from '@eltjs/elt';
 import {
   ComputedDataset,
   SQLiteDestination,
@@ -95,7 +89,7 @@ const letters = (text: string) =>
   Array.from(
     { length: 26 },
     (_, index) =>
-      [...text.toLowerCase()].filter(
+      Array.from(text.toLowerCase()).filter(
         (letter) => letter.charCodeAt(0) - 97 === index,
       ).length,
   );
@@ -516,82 +510,69 @@ void test.each(
     }),
 );
 
-test(
-  'a call the model never answers fails its rows at the limit, and the next batch still runs',
-  { timeout: 30_000 },
-  async (t) => {
-    await using scratch = await new TemporaryFiles().directory('embedding-');
-    const model = new LetterModel('letters-1');
-    const clock = new HandClock();
-    const listings = listingsImport(scratch.path, () => model, clock);
-    // 64 rows are one batch, so the 65th goes in the next call.
-    listings.host.rows = [
-      'hung car',
-      ...Array.from(
-        { length: 64 },
-        (_, index) => `car ${'a'.repeat(index + 1)}`,
-      ),
-    ].map((title, index) => ({
-      id: String(index).padStart(3, '0'),
-      title,
-      description: null,
-    }));
-    model.hangs = (values) => values.includes('hung car');
+test('a call the model never answers fails its rows at the limit, and the next batch still runs', async (t) => {
+  await using scratch = await new TemporaryFiles().directory('embedding-');
+  const model = new LetterModel('letters-1');
+  const clock = new HandClock();
+  const listings = listingsImport(scratch.path, () => model, clock);
+  // 64 rows are one batch, so the 65th goes in the next call.
+  listings.host.rows = [
+    'hung car',
+    ...Array.from({ length: 64 }, (_, index) => `car ${'a'.repeat(index + 1)}`),
+  ].map((title, index) => ({
+    id: String(index).padStart(3, '0'),
+    title,
+    description: null,
+  }));
+  model.hangs = (values) => values.includes('hung car');
 
-    const run = listings.run();
-    await waitFor(() => assert.equal(clock.timers.size, 1), {
-      signal: t.signal,
-    });
-    const ms = [...clock.timers.values()].map((timer) => timer.ms);
-    clock.fire();
-    await waitFor(() => assert.equal(clock.timers.size, 0), {
-      signal: t.signal,
-    });
-    await run;
+  const run = listings.run();
+  await waitFor(() => assert.equal(clock.timers.size, 1), {
+    signal: t.signal,
+  });
+  const ms = [...clock.timers.values()].map((timer) => timer.ms);
+  clock.fire();
+  await waitFor(() => assert.equal(clock.timers.size, 0), {
+    signal: t.signal,
+  });
+  await run;
 
-    const rows = listings.vectors();
-    assert.deepEqual(ms, [120_000]);
-    assert.deepEqual(
-      new Set(
-        rows.slice(0, 64).map(({ status, error }) => `${status}: ${error}`),
-      ),
-      new Set(['failed: The model did not answer within 120 s.']),
-    );
-    assert.equal(rows[64]?.status, 'computed');
-    assert.equal(clock.timers.size, 0);
-  },
-);
+  const rows = listings.vectors();
+  assert.deepEqual(ms, [120_000]);
+  assert.deepEqual(
+    new Set(
+      rows.slice(0, 64).map(({ status, error }) => `${status}: ${error}`),
+    ),
+    new Set(['failed: The model did not answer within 120 s.']),
+  );
+  assert.equal(rows[64]?.status, 'computed');
+  assert.equal(clock.timers.size, 0);
+});
 
-test(
-  'a stop during a call the model never answers fails no row, and the next run computes them',
-  { timeout: 30_000 },
-  async (t) => {
-    await using scratch = await new TemporaryFiles().directory('embedding-');
-    const model = new LetterModel('letters-1');
-    const clock = new HandClock();
-    const listings = listingsImport(scratch.path, () => model, clock);
-    listings.host.rows = [{ id: '1', title: 'red car', description: null }];
-    model.hangs = () => true;
-    const controller = new AbortController();
+test('a stop during a call the model never answers fails no row, and the next run computes them', async (t) => {
+  await using scratch = await new TemporaryFiles().directory('embedding-');
+  const model = new LetterModel('letters-1');
+  const clock = new HandClock();
+  const listings = listingsImport(scratch.path, () => model, clock);
+  listings.host.rows = [{ id: '1', title: 'red car', description: null }];
+  model.hangs = () => true;
+  const controller = new AbortController();
 
-    const run = listings.run({ signal: controller.signal });
-    await waitFor(() => assert.equal(clock.timers.size, 1), {
-      signal: t.signal,
-    });
-    controller.abort();
-    await run.catch(() => {});
-    const stopped = clock.timers.size;
-    const failed = listings
-      .vectors()
-      .filter(({ status }) => status === 'failed');
-    model.hangs = () => false;
-    await listings.run();
+  const run = listings.run({ signal: controller.signal });
+  await waitFor(() => assert.equal(clock.timers.size, 1), {
+    signal: t.signal,
+  });
+  controller.abort();
+  await run.catch(() => {});
+  const stopped = clock.timers.size;
+  const failed = listings.vectors().filter(({ status }) => status === 'failed');
+  model.hangs = () => false;
+  await listings.run();
 
-    assert.equal(stopped, 0);
-    assert.deepEqual(failed, []);
-    assert.deepEqual(
-      listings.vectors().map(({ status }) => status),
-      ['computed'],
-    );
-  },
-);
+  assert.equal(stopped, 0);
+  assert.deepEqual(failed, []);
+  assert.deepEqual(
+    listings.vectors().map(({ status }) => status),
+    ['computed'],
+  );
+});

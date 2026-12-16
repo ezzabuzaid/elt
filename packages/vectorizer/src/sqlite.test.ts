@@ -186,9 +186,10 @@ function tasksPipeline({
 }
 
 // The retrievers of @zukhruf/retrieval over the contract, on a read-only
-// connection that can compute vec_distance_cosine.
+// connection that can compute vec_distance_cosine and that allows extensions,
+// so SqliteKeywordIndex can load its native scoring (zukhruf #7499).
 function retrieval(path: string, vectorizer: Vectorizer, model: LetterModel) {
-  const database = open(path, { readOnly: true });
+  const database = open(path, { readOnly: true, allowExtension: true });
   install(database);
   const store = new SqlitePassageStore({
     database,
@@ -424,7 +425,7 @@ test('a vector search through the contract gives the passage with its id, source
     source: 'a',
     seq: 0,
     start: 0,
-    end: [...'red car\ndrives fast'].length,
+    end: Array.from('red car\ndrives fast').length,
     text: 'red car\ndrives fast',
     metadata: { category: 'cars' },
   });
@@ -788,7 +789,7 @@ test('the context window of a passage of a source cut into many chunks gives the
   );
   assert.equal(widened?.passage.text, text);
   assert.equal(widened?.passage.start, 0);
-  assert.equal(widened?.passage.end, [...text].length);
+  assert.equal(widened?.passage.end, Array.from(text).length);
 });
 
 test('with no chunking each row is one passage whose end counts code points', async () => {

@@ -14,7 +14,7 @@ import {
   PaginationReader,
   applySnapshot,
 } from './index.ts';
-import { InstantClock } from './instant-clock.ts';
+import { InstantClock } from './testing/instant-clock.ts';
 
 // The real timers and a wall time of the test's own, which the test moves.
 // The tests of one file run at the same time, so none mocks the global Date.
@@ -82,7 +82,7 @@ async function crawled(crawl: Crawl) {
 const starts = ['https://site.test/sitemap.xml'];
 test('a URL that robots.txt disallows is not requested, and the other pages are handed back', async (t) => {
   const requests: string[] = [];
-  await using server = new Msw().intercept(
+  await using _server = new Msw().intercept(
     site(requests, () =>
       HttpResponse.text('User-agent: *\nDisallow: /private/\n'),
     ),
@@ -101,7 +101,7 @@ test('a URL that robots.txt disallows is not requested, and the other pages are 
 
 test("one download of a starting page's robots.txt gives both its rules and its sitemaps", async (t) => {
   const requests: string[] = [];
-  await using server = new Msw().intercept(
+  await using _server = new Msw().intercept(
     site(requests, () =>
       HttpResponse.text(
         'User-agent: *\nDisallow: /private/\nSitemap: https://site.test/sitemap.xml\n',
@@ -128,7 +128,7 @@ test("one download of a starting page's robots.txt gives both its rules and its 
 
 test('a read whose rules an earlier read left downloads robots.txt once for its sitemaps', async (t) => {
   const requests: string[] = [];
-  await using server = new Msw().intercept(
+  await using _server = new Msw().intercept(
     site(requests, () =>
       HttpResponse.text(
         'User-agent: *\nDisallow: /private/\nSitemap: https://site.test/sitemap.xml\n',
@@ -162,7 +162,7 @@ test('a read whose rules an earlier read left downloads robots.txt once for its 
 
 test('two crawls of one read on one website read its one robots.txt download', async (t) => {
   const requests: string[] = [];
-  await using server = new Msw().intercept(
+  await using _server = new Msw().intercept(
     site(requests, () =>
       HttpResponse.text(
         'User-agent: *\nDisallow: /private/\nSitemap: https://site.test/sitemap.xml\n',
@@ -201,7 +201,7 @@ test('rules for another user agent do not apply, and rules for the client user a
       'User-agent: OtherBot\nDisallow: /a\n\nUser-agent: ExampleBot\nDisallow: /c\n',
     );
   const requests: string[] = [];
-  await using server = new Msw().intercept(site(requests, robots));
+  await using _server = new Msw().intercept(site(requests, robots));
 
   const result = await crawled(
     crawler(globalThis, { 'user-agent': 'ExampleBot/1.0' }).crawl(
@@ -219,7 +219,7 @@ test('rules for another user agent do not apply, and rules for the client user a
 
 test('a robots.txt that answers 404 allows every URL', async (t) => {
   const requests: string[] = [];
-  await using server = new Msw().intercept(
+  await using _server = new Msw().intercept(
     site(requests, () => new HttpResponse(null, { status: 404 })),
   );
 
@@ -234,7 +234,7 @@ test('a robots.txt that answers 404 allows every URL', async (t) => {
 test('a robots.txt that answers 503 holds its origin until Retry-After, and the crawl ends unfinished', async (t) => {
   const clock = wallClock();
   const requests: string[] = [];
-  await using server = new Msw().intercept(
+  await using _server = new Msw().intercept(
     site(
       requests,
       () =>
@@ -260,7 +260,7 @@ test('a robots.txt that answers 503 holds its origin until Retry-After, and the 
 
 test('a link that robots.txt disallows spends no LinkReader budget', async (t) => {
   const requests: string[] = [];
-  await using server = new Msw().intercept(
+  await using _server = new Msw().intercept(
     http.get('https://site.test/*', ({ request }) => {
       const { pathname } = new URL(request.url);
       requests.push(pathname);
@@ -293,7 +293,7 @@ test('a link that robots.txt disallows spends no LinkReader budget', async (t) =
 
 test('a start that redirects to another origin spends no LinkReader budget on a link that robots.txt there disallows', async (t) => {
   const requests: string[] = [];
-  await using server = new Msw().intercept(
+  await using _server = new Msw().intercept(
     http.get('https://a.test/*', ({ request }) => {
       const { pathname } = new URL(request.url);
       requests.push(`a.test${pathname}`);
@@ -336,7 +336,7 @@ test('a start that redirects to another origin spends no LinkReader budget on a 
 });
 
 test('a link that the crawl does not select is dropped, not held, on a website whose robots.txt answers 503', async (t) => {
-  await using server = new Msw().intercept(
+  await using _server = new Msw().intercept(
     http.get('https://list.test/*', ({ request }) => {
       const { pathname } = new URL(request.url);
       if (pathname === '/robots.txt')
@@ -379,7 +379,7 @@ test('a link that the crawl does not select is dropped, not held, on a website w
 
 test('a link that the crawl does not select asks its website nothing, so a website whose robots.txt answers 503 fails nothing', async (t) => {
   const flaky: string[] = [];
-  await using server = new Msw().intercept(
+  await using _server = new Msw().intercept(
     http.get('https://list.test/*', ({ request }) => {
       const { pathname } = new URL(request.url);
       if (pathname === '/robots.txt')
@@ -418,7 +418,7 @@ test('a link that the crawl does not select asks its website nothing, so a websi
 test('a robots.txt that answers 429 holds its origin as a 5xx does, not allowing everything as other 4xx answers do', async (t) => {
   const clock = wallClock();
   const requests: string[] = [];
-  await using server = new Msw().intercept(
+  await using _server = new Msw().intercept(
     site(
       requests,
       () =>
@@ -444,7 +444,7 @@ test('Crawl-delay spaces the requests to its origin', async (t) => {
   // of 3 seconds differs from the one second an origin without one gets.
   const clock = new InstantClock(Date);
   const started: Record<string, number> = {};
-  await using server = new Msw().intercept(
+  await using _server = new Msw().intercept(
     http.get('https://site.test/*', ({ request }) => {
       const { pathname } = new URL(request.url);
       started[pathname] = clock.performance.now();

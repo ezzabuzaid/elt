@@ -35,10 +35,12 @@
     "access": "public"
   },
   "dependencies": {
-    "@zukhruf/sql": "^0.8.508"
+    "@types/mssql": "^12.3.2",
+    "@zukhruf/sql": "^0.8.598",
+    "mssql": "^12.8.5"
   },
   "devDependencies": {
-    "@zukhruf/parameterized-test": "^0.8.508",
-    "@zukhruf/testing": "^0.8.508"
+    "@zukhruf/parameterized-test": "^0.8.598",
+    "@zukhruf/testing": "^0.8.598"
   }
 }

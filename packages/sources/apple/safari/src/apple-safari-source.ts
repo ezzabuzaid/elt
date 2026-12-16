@@ -149,8 +149,8 @@ export class AppleSafariSource extends Source<SafariScan> {
   // The run starts now on the clock of the pipeline.
   protected override open(
     streams: readonly Stream[],
-    signal: AbortSignal | undefined,
-    states: { get(stream: string): unknown },
+    _signal: AbortSignal | undefined,
+    _states: { get(stream: string): unknown },
     clock: PipelineClock,
   ): Promise<SafariScan> {
     return SafariScan.open(

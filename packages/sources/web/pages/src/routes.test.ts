@@ -47,7 +47,7 @@ import {
   type RevisitPolicy,
   day,
 } from '@eltjs/sdk-web-crawler';
-import { InstantClock } from '@eltjs/sdk-web-crawler/test';
+import { InstantClock } from '@eltjs/sdk-web-crawler/testing';
 
 import { RecordExtractor } from './record-extractor.ts';
 import { withWarehouse } from './testing/warehouse.ts';

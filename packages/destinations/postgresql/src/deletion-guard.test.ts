@@ -161,7 +161,7 @@ async function loaded(sql: postgres.Sql, version = 'version::int') {
     await sql.unsafe(
       `SELECT id, ${version} AS version, body FROM marts.notes ORDER BY id COLLATE "C"`,
     )
-  ).map((row) => ({ ...row }));
+  ).map((row) => Object.assign({}, row));
 }
 
 // What each copy of a run read and deleted.
@@ -188,7 +188,7 @@ async function replaced(sql: postgres.Sql) {
     await sql.unsafe(
       `SELECT id, version::int AS version, body FROM _warehouse."${names[0]?.name}" ORDER BY id COLLATE "C", version`,
     )
-  ).map((row) => ({ ...row }));
+  ).map((row) => Object.assign({}, row));
 }
 
 // The rows a query reads as of a position.
@@ -200,7 +200,7 @@ async function asOf(
   const reading = await destination.reading(position);
   if ('expired' in reading) assert.fail(reading.expired);
   await using _reading = reading;
-  return (await reading.sql.unsafe(query)).map((row) => ({ ...row }));
+  return (await reading.sql.unsafe(query)).map((row) => Object.assign({}, row));
 }
 
 // The commit that wrote each stored note. The commit is internal, so only

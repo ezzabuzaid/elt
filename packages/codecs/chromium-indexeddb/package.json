@@ -8,14 +8,14 @@
       "types": "./dist/index.d.ts",
       "default": "./dist/index.js"
     },
-    "./test": {
-      "types": "./dist/indexeddb-writer.d.ts",
-      "default": "./dist/indexeddb-writer.js"
+    "./testing": {
+      "types": "./dist/testing/indexeddb-writer.d.ts",
+      "default": "./dist/testing/indexeddb-writer.js"
     }
   },
   "devDependencies": {
     "@types/snappyjs": "0.7.1",
-    "@zukhruf/fs": "^0.8.508"
+    "@zukhruf/fs": "^0.8.598"
   },
   "dependencies": {
     "@eltjs/codec-leveldb": "0.0.1",
