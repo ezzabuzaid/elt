@@ -142,9 +142,9 @@ export class InstagramWebSource extends Source<InstagramRun> {
 
   // The run opens now on the clock of the pipeline.
   protected override open(
-    streams: readonly Stream[],
-    signal: AbortSignal | undefined,
-    states: { get(stream: string): unknown },
+    _streams: readonly Stream[],
+    _signal: AbortSignal | undefined,
+    _states: { get(stream: string): unknown },
     clock: PipelineClock,
   ): Promise<InstagramRun> {
     return InstagramRun.open(this.#home, new Date(clock.Date.now()));

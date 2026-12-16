@@ -165,7 +165,7 @@ export class WebClient implements AsyncDisposable {
   }
 
   async [Symbol.asyncDispose]() {
-    await using resources = this.#resources;
+    await using _resources = this.#resources;
     await this.save();
   }
 }

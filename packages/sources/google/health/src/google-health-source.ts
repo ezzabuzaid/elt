@@ -101,9 +101,9 @@ export class GoogleHealthSource extends Source<GoogleHealthScan> {
 
   // Each read shares its fetches through one scan, and asks again.
   protected override async open(
-    streams: readonly Stream[],
-    signal: AbortSignal | undefined,
-    states: { get(stream: string): unknown },
+    _streams: readonly Stream[],
+    _signal: AbortSignal | undefined,
+    _states: { get(stream: string): unknown },
     clock: PipelineClock,
   ): Promise<GoogleHealthScan> {
     return new GoogleHealthScan(this.#api, clock);
