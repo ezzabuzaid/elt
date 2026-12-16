@@ -33,6 +33,6 @@ export class BytesCodec extends SqlServerCodec<string> {
   }
 
   override position(value: string): string {
-    return `0x${Buffer.from(value, 'base64').toString('hex')}`;
+    return `0x${Buffer.from(value, 'base64').toHex()}`;
   }
 }
