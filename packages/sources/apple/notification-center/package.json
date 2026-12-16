@@ -14,14 +14,14 @@
     "@eltjs/elt": "*",
     "@eltjs/sdk-apple-notification-center": "0.0.1",
     "@eltjs/source-apple-macos": "0.0.1",
-    "@zukhruf/snapshot-differential": "^0.8.568"
+    "@zukhruf/snapshot-differential": "^0.8.571"
   },
   "devDependencies": {
     "@eltjs/elt-sqlite": "*",
     "@sinonjs/fake-timers": "15.4.0",
-    "@zukhruf/fs": "^0.8.568",
-    "@zukhruf/parameterized-test": "^0.8.568",
-    "@zukhruf/sqlite-open": "^0.8.568",
-    "@zukhruf/testing": "^0.8.568"
+    "@zukhruf/fs": "^0.8.571",
+    "@zukhruf/parameterized-test": "^0.8.571",
+    "@zukhruf/sqlite-open": "^0.8.571",
+    "@zukhruf/testing": "^0.8.571"
   }
 }
