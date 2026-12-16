@@ -1,5 +1,7 @@
 import type { DatabaseSync } from 'node:sqlite';
 
+import { quoteIdentifier } from '@zukhruf/sql/sqlite';
+
 import {
   type RuleColumns,
   type RuleValues,
@@ -8,7 +10,7 @@ import {
 } from '@eltjs/elt';
 
 import { SQLiteHistory, rowHash } from './sqlite-history.ts';
-import { identifiers, quote, rawTable } from './sqlite-identifiers.ts';
+import { identifiers, rawTable } from './sqlite-identifiers.ts';
 import {
   ruleColumnTypes,
   ruleValue,
@@ -56,15 +58,16 @@ export class SQLitePartsTable {
     const ruleColumns = { ...rule.output, ...rule.place };
     this.#ruleColumns = ruleColumns;
     this.#columns = Object.freeze(this.#view.columns.map(({ name }) => name));
-    this.statement = `CREATE TABLE ${quote(this.name)} (${[
-      `${quote(rule.key.name)} TEXT NOT NULL`,
+    this.statement = `CREATE TABLE ${quoteIdentifier(this.name)} (${[
+      `${quoteIdentifier(rule.key.name)} TEXT NOT NULL`,
       '"seq" INTEGER NOT NULL',
       ...Object.entries(ruleColumns).map(
-        ([column, { type }]) => `${quote(column)} ${ruleColumnTypes[type]}`,
+        ([column, { type }]) =>
+          `${quoteIdentifier(column)} ${ruleColumnTypes[type]}`,
       ),
       '"committed_in" INTEGER NOT NULL',
       '"_elt_row_hash" TEXT NOT NULL',
-      `PRIMARY KEY (${quote(rule.key.name)}, "seq")`,
+      `PRIMARY KEY (${quoteIdentifier(rule.key.name)}, "seq")`,
     ].join(', ')}) STRICT`;
   }
 
@@ -86,7 +89,7 @@ export class SQLitePartsTable {
       columns: Object.fromEntries(
         this.#view.columns.map(({ name, description }) => [name, description]),
       ),
-      query: `SELECT ${this.#columns.map(quote).join(', ')} FROM ${quote(this.name)}`,
+      query: `SELECT ${this.#columns.map(quoteIdentifier).join(', ')} FROM ${quoteIdentifier(this.name)}`,
     };
   }
 
@@ -99,15 +102,16 @@ export class SQLitePartsTable {
   // its rows.
   keepAll(database: DatabaseSync, commit: () => number): void {
     if (
-      database.prepare(`SELECT 1 FROM ${quote(this.name)} LIMIT 1`).get() ===
-      undefined
+      database
+        .prepare(`SELECT 1 FROM ${quoteIdentifier(this.name)} LIMIT 1`)
+        .get() === undefined
     )
       return;
     this.create(database);
     this.#history.keep(
       database,
       commit(),
-      `FROM ${quote(this.name)} AS "_elt_old"`,
+      `FROM ${quoteIdentifier(this.name)} AS "_elt_old"`,
     );
   }
 
@@ -115,7 +119,7 @@ export class SQLitePartsTable {
   read(database: DatabaseSync, key: string): RuleValues<RuleColumns>[] {
     return database
       .prepare(
-        `SELECT * FROM ${quote(this.name)} WHERE ${quote(this.#key)} = ? ORDER BY "seq"`,
+        `SELECT * FROM ${quoteIdentifier(this.name)} WHERE ${quoteIdentifier(this.#key)} = ? ORDER BY "seq"`,
       )
       .all(key)
       .map((row) => storedRuleValues(this.#ruleColumns, row));
@@ -132,8 +136,8 @@ export class SQLitePartsTable {
     key: string,
     parts: readonly RuleValues<RuleColumns>[],
   ): void {
-    const table = quote(this.name);
-    const keyColumn = quote(this.#key);
+    const table = quoteIdentifier(this.name);
+    const keyColumn = quoteIdentifier(this.#key);
     const stored = new Map(
       database
         .prepare(
@@ -186,6 +190,8 @@ export class SQLitePartsTable {
 
   // The quoted columns that each row holds.
   get #written(): string[] {
-    return [...this.#columns, 'committed_in', '_elt_row_hash'].map(quote);
+    return [...this.#columns, 'committed_in', '_elt_row_hash'].map(
+      quoteIdentifier,
+    );
   }
 }

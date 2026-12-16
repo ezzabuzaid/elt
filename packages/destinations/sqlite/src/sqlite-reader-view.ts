@@ -1,7 +1,9 @@
 import type { DatabaseSync } from 'node:sqlite';
 
+import { quoteIdentifier } from '@zukhruf/sql/sqlite';
+
 import { type ColumnDescription, describe } from './sqlite-descriptions.ts';
-import { identifiers, quote } from './sqlite-identifiers.ts';
+import { identifiers } from './sqlite-identifiers.ts';
 import type { SQLiteTable } from './sqlite-table.ts';
 
 // The view readers see a target through: exactly the stream's columns and
@@ -16,7 +18,7 @@ export class SQLiteReaderView {
   constructor(table: SQLiteTable, shown: readonly string[]) {
     this.#name = table.name;
     this.#raw = table.quotedRaw;
-    this.#definition = `CREATE VIEW ${quote(table.name)} AS SELECT ${shown.join(', ')} FROM ${this.#raw}`;
+    this.#definition = `CREATE VIEW ${quoteIdentifier(table.name)} AS SELECT ${shown.join(', ')} FROM ${this.#raw}`;
     Object.freeze(this);
   }
 
@@ -36,12 +38,14 @@ export class SQLiteReaderView {
     const sql = identifiers.key(String(existing.sql));
     const ours = stale
       ? sql.startsWith(
-          identifiers.key(`CREATE VIEW ${quote(this.#name)} AS SELECT `),
+          identifiers.key(
+            `CREATE VIEW ${quoteIdentifier(this.#name)} AS SELECT `,
+          ),
         ) && sql.endsWith(identifiers.key(` FROM ${this.#raw}`))
       : sql === identifiers.key(this.#definition);
     if (existing.type !== 'view' || !ours)
       throw new TypeError(
-        `${quote(this.#name)} is not a view of exactly ${this.#raw}; drop it or delete the database`,
+        `${quoteIdentifier(this.#name)} is not a view of exactly ${this.#raw}; drop it or delete the database`,
       );
   }
 
@@ -59,7 +63,7 @@ export class SQLiteReaderView {
   }
 
   drop(database: DatabaseSync): void {
-    database.exec(`DROP VIEW IF EXISTS ${quote(this.#name)}`);
+    database.exec(`DROP VIEW IF EXISTS ${quoteIdentifier(this.#name)}`);
   }
 
   describe(

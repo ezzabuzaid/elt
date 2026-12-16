@@ -1,5 +1,6 @@
 import type { DatabaseSync } from 'node:sqlite';
 
+import { quoteIdentifier } from '@zukhruf/sql/sqlite';
 import { open } from '@zukhruf/sqlite-open';
 import { transaction } from '@zukhruf/sqlite-transaction';
 
@@ -14,7 +15,6 @@ import {
   SQLiteDerivedStatus,
   SQLiteDestination,
   type SQLiteTable,
-  quote,
 } from '@eltjs/elt-sqlite';
 
 import { copiesInto } from '../copies.ts';
@@ -66,8 +66,8 @@ export class KeywordIndex extends DerivedDataset<SQLiteTable> {
     this.index = index;
     this.#into = into;
     this.#parts = parts;
-    const table = quote(name);
-    const fts = quote(index);
+    const table = quoteIdentifier(name);
+    const fts = quoteIdentifier(index);
     const removal = `INSERT INTO ${fts} (${fts}, "rowid", "text") VALUES ('delete', old."rowid", old."text");`;
     const addition = `INSERT INTO ${fts} ("rowid", "text") VALUES (new."rowid", new."text");`;
     const literal = (text: string) => `'${text.replaceAll("'", "''")}'`;
@@ -86,15 +86,15 @@ export class KeywordIndex extends DerivedDataset<SQLiteTable> {
       },
       {
         name: `${name}_ai`,
-        statement: `CREATE TRIGGER ${quote(`${name}_ai`)} AFTER INSERT ON ${table} BEGIN ${addition} END`,
+        statement: `CREATE TRIGGER ${quoteIdentifier(`${name}_ai`)} AFTER INSERT ON ${table} BEGIN ${addition} END`,
       },
       {
         name: `${name}_ad`,
-        statement: `CREATE TRIGGER ${quote(`${name}_ad`)} AFTER DELETE ON ${table} BEGIN ${removal} END`,
+        statement: `CREATE TRIGGER ${quoteIdentifier(`${name}_ad`)} AFTER DELETE ON ${table} BEGIN ${removal} END`,
       },
       {
         name: `${name}_au`,
-        statement: `CREATE TRIGGER ${quote(`${name}_au`)} AFTER UPDATE ON ${table} BEGIN ${removal} ${addition} END`,
+        statement: `CREATE TRIGGER ${quoteIdentifier(`${name}_au`)} AFTER UPDATE ON ${table} BEGIN ${removal} ${addition} END`,
       },
     ];
     Object.freeze(this);
@@ -134,8 +134,8 @@ export class KeywordIndex extends DerivedDataset<SQLiteTable> {
       'computed',
       clock,
     );
-    const table = quote(this.name);
-    const parts = quote(this.#parts);
+    const table = quoteIdentifier(this.name);
+    const parts = quoteIdentifier(this.#parts);
     let counts: { readonly inputs: number; readonly computed: number };
     try {
       counts = transaction(
@@ -205,7 +205,7 @@ export class KeywordIndex extends DerivedDataset<SQLiteTable> {
         !declared.has(String(name).toLowerCase())
       )
         database.exec(
-          `DROP ${String(type).toUpperCase()} ${quote(String(name))}`,
+          `DROP ${String(type).toUpperCase()} ${quoteIdentifier(String(name))}`,
         );
     if (
       this.#objects.some(({ name, statement }) => {
@@ -217,7 +217,7 @@ export class KeywordIndex extends DerivedDataset<SQLiteTable> {
         const found = stored(name);
         if (found !== undefined)
           database.exec(
-            `DROP ${String(found.type).toUpperCase()} ${quote(String(found.name))}`,
+            `DROP ${String(found.type).toUpperCase()} ${quoteIdentifier(String(found.name))}`,
           );
       }
     for (const { name, statement } of this.#objects)

@@ -1670,6 +1670,20 @@ void test.each(
     }),
 );
 
+test('a rule output column whose name holds a NUL is refused with a RangeError when the dataset is constructed, as SQLite would end its SQL at the NUL', () => {
+  assert.throws(
+    () =>
+      new ComputedDataset({
+        into: new SQLiteDestination({ path: ':memory:' }),
+        name: 'file_text',
+        description: 'The text of each file a row names.',
+        from: [],
+        compute: new NamedColumns(['content', 'page\0count']),
+      }),
+    RangeError,
+  );
+});
+
 // A size and a vector of 3 dimensions for each file, as a model that measures
 // files gives them; the test sets the answer for each ref.
 const measured = {
