@@ -10,3 +10,4 @@ package-lock.json
 /videos
 # Written by VS Code
 .vscode/sessions.json
+**/etc/*.api.md

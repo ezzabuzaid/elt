@@ -23,7 +23,8 @@
     },
     "@zukhruf/nx/lint",
     "@zukhruf/nx/test",
-    "@zukhruf/nx/format"
+    "@zukhruf/nx/format",
+    "@zukhruf/nx/api-report"
   ],
   "targetDefaults": {
     "typecheck": {
