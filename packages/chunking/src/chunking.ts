@@ -182,7 +182,7 @@ export class Chunking<
     const pieces = this.#split(text, 0, text.length, 0);
     if ('grapheme' in pieces)
       return {
-        error: `The grapheme at offset ${[...text.slice(0, pieces.grapheme)].length} counts ${pieces.tokens} tokens, more than maxTokens ${this.#maxTokens}.`,
+        error: `The grapheme at offset ${Array.from(text.slice(0, pieces.grapheme)).length} counts ${pieces.tokens} tokens, more than maxTokens ${this.#maxTokens}.`,
       };
     const [first, ...rest] = this.#pack(text, pieces);
     return first === undefined ? { empty: true } : { parts: [first, ...rest] };
@@ -269,7 +269,7 @@ export class Chunking<
       text: slice,
       tokens: this.#tokenizer.count(slice),
       start: point,
-      end: point + [...slice].length,
+      end: point + Array.from(slice).length,
     };
   }
 
@@ -290,7 +290,7 @@ class Offsets {
   }
 
   at(unit: number): number {
-    this.#point += [...this.#text.slice(this.#unit, unit)].length;
+    this.#point += Array.from(this.#text.slice(this.#unit, unit)).length;
     this.#unit = unit;
     return this.#point;
   }

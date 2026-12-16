@@ -45,7 +45,7 @@ const letters = (text: string) =>
   Array.from(
     { length: 26 },
     (_, index) =>
-      [...text.toLowerCase()].filter(
+      Array.from(text.toLowerCase()).filter(
         (letter) => letter.charCodeAt(0) - 97 === index,
       ).length,
   );
