@@ -34,13 +34,6 @@ export default defineConfig(
     // Every package is agnostic of its host: it reads no process.env and
     // writes no console.
     settings: { island: { libraries: ['packages/**/*.ts'] } },
-    rules: {
-      'manifest/dependency-checks': [
-        'error',
-        // apps/web's Vite config builds the frontend; it never ships.
-        { ignoredFiles: ['{projectRoot}/frontend/vite.config.mts'] },
-      ],
-    },
   },
   {
     // A test folder is not shipped, and makes the tables it reads as a host
