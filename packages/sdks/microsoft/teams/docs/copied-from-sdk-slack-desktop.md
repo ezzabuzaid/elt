@@ -41,4 +41,4 @@ The format error, `TeamsFormatError`, with a message that names Microsoft Teams.
 
 ## Not a copy
 
-The test writer of a Chromium IndexedDB was in three places (the Slack source test, the CLI test, and these tests). It moved to `IndexedDBWriter` in `@eltjs/codec-chromium-indexeddb/test`, and every place uses it.
+The test writer of a Chromium IndexedDB was in three places (the Slack source test, the CLI test, and these tests). It moved to `IndexedDBWriter` in `@eltjs/codec-chromium-indexeddb/testing`, and every place uses it.

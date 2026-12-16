@@ -8,9 +8,9 @@
       "types": "./dist/index.d.ts",
       "default": "./dist/index.js"
     },
-    "./test": {
-      "types": "./dist/instant-clock.d.ts",
-      "default": "./dist/instant-clock.js"
+    "./testing": {
+      "types": "./dist/testing/instant-clock.d.ts",
+      "default": "./dist/testing/instant-clock.js"
     }
   },
   "dependencies": {

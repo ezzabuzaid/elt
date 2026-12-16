@@ -47,7 +47,7 @@ import {
   ListingReader,
   crawlChannels,
 } from '@eltjs/sdk-web-crawler';
-import { InstantClock } from '@eltjs/sdk-web-crawler/test';
+import { InstantClock } from '@eltjs/sdk-web-crawler/testing';
 import { ArticleExtractor } from '@eltjs/source-web-pages/article-extractor';
 import {
   PageExtracted,

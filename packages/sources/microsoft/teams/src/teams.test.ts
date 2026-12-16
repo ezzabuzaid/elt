@@ -15,7 +15,7 @@ import {
   BlinkHostObject,
   type IndexedDBWrite,
   IndexedDBWriter,
-} from '@eltjs/codec-chromium-indexeddb/test';
+} from '@eltjs/codec-chromium-indexeddb/testing';
 import {
   Connection,
   Copy,

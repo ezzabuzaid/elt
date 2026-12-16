@@ -10,13 +10,13 @@ import { join } from 'node:path';
 
 import { TemporaryFiles } from '@zukhruf/fs';
 
-import type { EventKitDocument, HelperRequest } from './documents.ts';
+import type { EventKitDocument, HelperRequest } from '../documents.ts';
 
 export type {
   EventKitDocument,
   HelperCalendarDocument,
   HelperRequest,
-} from './documents.ts';
+} from '../documents.ts';
 
 // One run of `eventkit read`: the documents it writes, then, with stderr, the
 // failure it exits 1 with.

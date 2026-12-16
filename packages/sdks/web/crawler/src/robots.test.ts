@@ -14,7 +14,7 @@ import {
   PaginationReader,
   applySnapshot,
 } from './index.ts';
-import { InstantClock } from './instant-clock.ts';
+import { InstantClock } from './testing/instant-clock.ts';
 
 // The real timers and a wall time of the test's own, which the test moves.
 // The tests of one file run at the same time, so none mocks the global Date.

@@ -61,7 +61,7 @@ import {
   type HelperRead,
   type HelperRequest,
   StubEventKitHelper,
-} from '@eltjs/sdk-apple-eventkit/test';
+} from '@eltjs/sdk-apple-eventkit/testing';
 
 import {
   AppleCalendarSource,

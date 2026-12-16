@@ -5,7 +5,10 @@ import { test } from 'node:test';
 import { TemporaryFiles } from '@zukhruf/fs';
 
 import { IndexedDBFormatError, readIndexedDB } from './index.ts';
-import { BlinkHostObject, IndexedDBWriter } from './indexeddb-writer.ts';
+import {
+  BlinkHostObject,
+  IndexedDBWriter,
+} from './testing/indexeddb-writer.ts';
 
 test('a Blob in a record reads back with its bytes and type', async () => {
   await using scratch = await new TemporaryFiles().directory('codec-idb-');

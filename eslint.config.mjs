@@ -95,7 +95,7 @@ export default defineConfig(
     // A stream's key is an identity its upstream enforces, and no source or SDK
     // dedupes rows: the scan fails on a repeat (packages/elt ADR 0022).
     files: ['packages/sdks/**/*.ts', 'packages/sources/**/*.ts'],
-    ignores: ['**/*.test.ts', '**/src/test/**'],
+    ignores: ['**/*.test.ts'],
     rules: {
       'no-restricted-syntax': [
         'error',

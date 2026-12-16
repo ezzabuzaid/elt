@@ -201,10 +201,10 @@ Crawlee's `RequestQueue` is not used: it cannot list pending requests without ta
 
 ## Testing
 
-`@eltjs/sdk-web-crawler/test` exports `InstantClock`, a clock whose waits take no real time, for a test of many requests: each wait moves `performance.now()` by its length and ends in the next turn of the event loop, so the delays of the origins pass on their own while a mocked server answers. `@sinonjs/fake-timers` moves only when the test ticks it. `new InstantClock(wall)` takes the wall time from `wall`, any `{ now(): number }`. The test runner of `@zukhruf/nx` runs the tests of a file at the same time, so a test that moves the wall time gives a wall of its own and does not mock the process's `Date`.
+`@eltjs/sdk-web-crawler/testing` exports `InstantClock`, a clock whose waits take no real time, for a test of many requests: each wait moves `performance.now()` by its length and ends in the next turn of the event loop, so the delays of the origins pass on their own while a mocked server answers. `@sinonjs/fake-timers` moves only when the test ticks it. `new InstantClock(wall)` takes the wall time from `wall`, any `{ now(): number }`. The test runner of `@zukhruf/nx` runs the tests of a file at the same time, so a test that moves the wall time gives a wall of its own and does not mock the process's `Date`.
 
 ```ts
-import { InstantClock } from '@eltjs/sdk-web-crawler/test';
+import { InstantClock } from '@eltjs/sdk-web-crawler/testing';
 
 let time = 0;
 const origins = new Origins(http, null, new InstantClock({ now: () => time }));

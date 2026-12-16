@@ -8,9 +8,9 @@
       "types": "./dist/index.d.ts",
       "default": "./dist/index.js"
     },
-    "./test": {
-      "types": "./dist/indexeddb-writer.d.ts",
-      "default": "./dist/indexeddb-writer.js"
+    "./testing": {
+      "types": "./dist/testing/indexeddb-writer.d.ts",
+      "default": "./dist/testing/indexeddb-writer.js"
     }
   },
   "devDependencies": {

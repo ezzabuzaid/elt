@@ -1,4 +1,4 @@
-import type { CrawlClock } from './origin-records.ts';
+import type { CrawlClock } from '../origin-records.ts';
 
 /**
  * A clock whose waits take no real time, for a test of many requests. Each

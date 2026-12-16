@@ -31,7 +31,7 @@ import {
   type HelperCalendarDocument,
   type HelperRequest,
   StubEventKitHelper,
-} from './stub-eventkit-helper.ts';
+} from './testing/stub-eventkit-helper.ts';
 
 const execFile = promisify(execFileCallback);
 
