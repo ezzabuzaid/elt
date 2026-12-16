@@ -7,7 +7,6 @@ import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { createInterface } from 'node:readline';
 import type { DatabaseSync } from 'node:sqlite';
-import { setTimeout as sleep } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 
@@ -828,150 +827,133 @@ test('attendees come back in content order and alarms in firing order, whatever 
   );
 });
 
-test(
-  'CalendarStore lists an occurrence that spans two of its read windows once',
-  { timeout: 120_000 },
-  async (t) => {
-    if (process.platform !== 'darwin') return t.skip('EventKit requires macOS');
-    // The helper reads a year at a time from startAt, so this event crosses
-    // from the first window into the second.
-    await using calendar = await ScratchEventKit.unless(
-      ScratchEventKit.events([
-        {
-          title: 'New year',
-          start: '2025-12-31T23:00:00.000Z',
-          end: '2026-01-01T01:00:00.000Z',
-          weekly: 1,
-          alarmOffset: -600,
-        },
-      ]),
-    );
-    if (calendar === null) return t.skip('no account accepts a new calendar');
-
-    const { occurrences } = await new CalendarStore(helper, {
-      env: process.env,
-    }).read(
+test('CalendarStore lists an occurrence that spans two of its read windows once', async (t) => {
+  if (process.platform !== 'darwin') return t.skip('EventKit requires macOS');
+  // The helper reads a year at a time from startAt, so this event crosses
+  // from the first window into the second.
+  await using calendar = await ScratchEventKit.unless(
+    ScratchEventKit.events([
       {
-        startAt: '2025-01-01T00:00:00.000Z',
-        endAt: '2026-06-01T00:00:00.000Z',
-        ics: false,
-        calendarIds: [calendar.id],
+        title: 'New year',
+        start: '2025-12-31T23:00:00.000Z',
+        end: '2026-01-01T01:00:00.000Z',
+        weekly: 1,
+        alarmOffset: -600,
       },
-      undefined,
-    );
+    ]),
+  );
+  if (calendar === null) return t.skip('no account accepts a new calendar');
 
-    assert.deepEqual(
-      occurrences.map(({ name }) => name),
-      ['New year'],
-    );
-  },
-);
+  const { occurrences } = await new CalendarStore(helper, {
+    env: process.env,
+  }).read(
+    {
+      startAt: '2025-01-01T00:00:00.000Z',
+      endAt: '2026-06-01T00:00:00.000Z',
+      ics: false,
+      calendarIds: [calendar.id],
+    },
+    undefined,
+  );
 
-test(
-  'CalendarStore reads the occurrences of a calendar on this Mac with their alarms and rules',
-  { timeout: 120_000 },
-  async (t) => {
-    if (process.platform !== 'darwin') return t.skip('EventKit requires macOS');
-    await using calendar = await ScratchEventKit.unless(
-      ScratchEventKit.events([
-        {
-          title: 'Store standup',
-          start: '2025-01-02T06:00:00.000Z',
-          end: '2025-01-02T07:00:00.000Z',
-          weekly: 3,
-          alarmOffset: -600,
-        },
-      ]),
-    );
-    if (calendar === null) return t.skip('no account accepts a new calendar');
+  assert.deepEqual(
+    occurrences.map(({ name }) => name),
+    ['New year'],
+  );
+});
 
-    const { accounts, calendars, occurrences } = await new CalendarStore(
-      helper,
-      { env: process.env },
-    ).read({ ...january, ics: false, calendarIds: [calendar.id] }, undefined);
-
-    assert.deepEqual(
-      calendars.map(({ id }) => id),
-      [calendar.id],
-    );
-    assert.deepEqual(
-      accounts.map(({ id }) => id),
-      [calendars[0]?.accountId],
-    );
-    assert.deepEqual(
-      occurrences.map(({ name, startMs, alarms, recurrenceRules }) => [
-        name,
-        new Date(startMs).toISOString(),
-        alarms.map(({ relativeOffset }) => relativeOffset),
-        recurrenceRules.length,
-      ]),
-      [
-        ['Store standup', '2025-01-02T06:00:00.000Z', [-600], 1],
-        ['Store standup', '2025-01-09T06:00:00.000Z', [-600], 1],
-        ['Store standup', '2025-01-16T06:00:00.000Z', [-600], 1],
-      ],
-    );
-  },
-);
-
-test(
-  'RemindersStore reads the reminders of a list on this Mac with their due dates',
-  { timeout: 120_000 },
-  async (t) => {
-    if (process.platform !== 'darwin') return t.skip('EventKit requires macOS');
-    await using list = await ScratchEventKit.unless(
-      ScratchEventKit.reminders([
-        { title: 'Store reminder', due: { year: 2025, month: 1, day: 3 } },
-      ]),
-    );
-    if (list === null) return t.skip('no account accepts a new list');
-
-    const { calendars, reminders } = await new RemindersStore(helper, {
-      env: process.env,
-    }).read(
+test('CalendarStore reads the occurrences of a calendar on this Mac with their alarms and rules', async (t) => {
+  if (process.platform !== 'darwin') return t.skip('EventKit requires macOS');
+  await using calendar = await ScratchEventKit.unless(
+    ScratchEventKit.events([
       {
-        calendarIds: [list.id],
+        title: 'Store standup',
+        start: '2025-01-02T06:00:00.000Z',
+        end: '2025-01-02T07:00:00.000Z',
+        weekly: 3,
+        alarmOffset: -600,
       },
+    ]),
+  );
+  if (calendar === null) return t.skip('no account accepts a new calendar');
+
+  const { accounts, calendars, occurrences } = await new CalendarStore(helper, {
+    env: process.env,
+  }).read({ ...january, ics: false, calendarIds: [calendar.id] }, undefined);
+
+  assert.deepEqual(
+    calendars.map(({ id }) => id),
+    [calendar.id],
+  );
+  assert.deepEqual(
+    accounts.map(({ id }) => id),
+    [calendars[0]?.accountId],
+  );
+  assert.deepEqual(
+    occurrences.map(({ name, startMs, alarms, recurrenceRules }) => [
+      name,
+      new Date(startMs).toISOString(),
+      alarms.map(({ relativeOffset }) => relativeOffset),
+      recurrenceRules.length,
+    ]),
+    [
+      ['Store standup', '2025-01-02T06:00:00.000Z', [-600], 1],
+      ['Store standup', '2025-01-09T06:00:00.000Z', [-600], 1],
+      ['Store standup', '2025-01-16T06:00:00.000Z', [-600], 1],
+    ],
+  );
+});
+
+test('RemindersStore reads the reminders of a list on this Mac with their due dates', async (t) => {
+  if (process.platform !== 'darwin') return t.skip('EventKit requires macOS');
+  await using list = await ScratchEventKit.unless(
+    ScratchEventKit.reminders([
+      { title: 'Store reminder', due: { year: 2025, month: 1, day: 3 } },
+    ]),
+  );
+  if (list === null) return t.skip('no account accepts a new list');
+
+  const { calendars, reminders } = await new RemindersStore(helper, {
+    env: process.env,
+  }).read(
+    {
+      calendarIds: [list.id],
+    },
+    undefined,
+  );
+
+  assert.deepEqual(
+    calendars.map(({ id }) => id),
+    [list.id],
+  );
+  assert.deepEqual(
+    reminders.map(({ name, listId, due }) => [
+      name,
+      listId,
+      due?.year,
+      due?.month,
+      due?.day,
+    ]),
+    [['Store reminder', list.id, 2025, 1, 3]],
+  );
+});
+
+test('a read of a list that changes all through it gives up, through the real helper', async (t) => {
+  if (process.platform !== 'darwin') return t.skip('EventKit requires macOS');
+  await using list = await ScratchEventKit.unless(
+    ScratchEventKit.reminders([]),
+  );
+  if (list === null) return t.skip('no account accepts a new list');
+  await using _changing = await list.changing();
+
+  await assert.rejects(
+    new RemindersStore(helper, { env: process.env }).read(
+      { calendarIds: [list.id] },
       undefined,
-    );
-
-    assert.deepEqual(
-      calendars.map(({ id }) => id),
-      [list.id],
-    );
-    assert.deepEqual(
-      reminders.map(({ name, listId, due }) => [
-        name,
-        listId,
-        due?.year,
-        due?.month,
-        due?.day,
-      ]),
-      [['Store reminder', list.id, 2025, 1, 3]],
-    );
-  },
-);
-
-test(
-  'a read of a list that changes all through it gives up, through the real helper',
-  { timeout: 120_000 },
-  async (t) => {
-    if (process.platform !== 'darwin') return t.skip('EventKit requires macOS');
-    await using list = await ScratchEventKit.unless(
-      ScratchEventKit.reminders([]),
-    );
-    if (list === null) return t.skip('no account accepts a new list');
-    await using _changing = await list.changing();
-
-    await assert.rejects(
-      new RemindersStore(helper, { env: process.env }).read(
-        { calendarIds: [list.id] },
-        undefined,
-      ),
-      EventKitChangingError,
-    );
-  },
-);
+    ),
+    EventKitChangingError,
+  );
+});
 
 // Each check of a watch over the changes of a store, one each second. A check
 // ends within the longest read of the changes, as in a pipeline's watch, so a
@@ -1012,61 +994,48 @@ test('a quiet watch reports a check that found the store unchanged each second, 
   await assert.rejects(running(), { code: 1 });
 });
 
-test(
-  'a consumer that disposes the changes of a store stops the helper process',
-  { timeout: 10_000 },
-  async () => {
-    await using stub = await StubEventKitHelper.create();
-    stub.watch({ lines: ['changed'], then: 'wait' });
-    await using changes = new CalendarStore(stub.path, {
-      env: process.env,
-    }).changes();
-    const controller = new AbortController();
-    const checks = checksOf(changes, controller.signal);
-    const running = () =>
-      execFile('pgrep', [
-        '-P',
-        String(process.pid),
-        '-f',
-        `${stub.path} watch`,
-      ]);
+test('a consumer that disposes the changes of a store stops the helper process', async () => {
+  await using stub = await StubEventKitHelper.create();
+  stub.watch({ lines: ['changed'], then: 'wait' });
+  await using changes = new CalendarStore(stub.path, {
+    env: process.env,
+  }).changes();
+  const controller = new AbortController();
+  const checks = checksOf(changes, controller.signal);
+  const running = () =>
+    execFile('pgrep', ['-P', String(process.pid), '-f', `${stub.path} watch`]);
 
-    try {
-      await checks.next();
-      assert.deepEqual((await checks.next()).value?.get(changes), {
-        state: 'unchanged',
-      });
-      await running();
-      await changes[Symbol.asyncDispose]();
+  try {
+    await checks.next();
+    assert.deepEqual((await checks.next()).value?.get(changes), {
+      state: 'unchanged',
+    });
+    await running();
+    await changes[Symbol.asyncDispose]();
 
-      await assert.rejects(running(), { code: 1 });
-    } finally {
-      controller.abort();
-      await checks.return(undefined);
-    }
-  },
-);
-
-test(
-  'a check after the helper stopped fails, and the next check starts a new helper and finds a change',
-  { timeout: 10_000 },
-  async () => {
-    await using stub = await StubEventKitHelper.create();
-    stub.watch({ lines: ['changed'], then: 'exit' });
-    const controller = new AbortController();
-    await using changes = new RemindersStore(stub.path, {
-      env: process.env,
-    }).changes();
-    const checks = checksOf(changes, controller.signal);
-
-    const states = [];
-    for (let check = 0; check < 3; check++)
-      states.push((await checks.next()).value?.get(changes)?.state);
+    await assert.rejects(running(), { code: 1 });
+  } finally {
     controller.abort();
+    await checks.return(undefined);
+  }
+});
 
-    assert.deepEqual(states, ['changed', 'failed', 'changed']);
-  },
-);
+test('a check after the helper stopped fails, and the next check starts a new helper and finds a change', async () => {
+  await using stub = await StubEventKitHelper.create();
+  stub.watch({ lines: ['changed'], then: 'exit' });
+  const controller = new AbortController();
+  await using changes = new RemindersStore(stub.path, {
+    env: process.env,
+  }).changes();
+  const checks = checksOf(changes, controller.signal);
+
+  const states = [];
+  for (let check = 0; check < 3; check++)
+    states.push((await checks.next()).value?.get(changes)?.state);
+  controller.abort();
+
+  assert.deepEqual(states, ['changed', 'failed', 'changed']);
+});
 
 test('no check says the store held still before the helper confirms its subscription', async () => {
   await using stub = await StubEventKitHelper.create();

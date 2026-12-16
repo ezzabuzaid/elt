@@ -5,7 +5,6 @@ import { homedir } from 'node:os';
 import { join } from 'node:path';
 import type { DatabaseSync, SQLInputValue } from 'node:sqlite';
 import { test } from 'node:test';
-import { setTimeout as sleep } from 'node:timers/promises';
 import { pathToFileURL } from 'node:url';
 import { promisify } from 'node:util';
 
@@ -878,83 +877,77 @@ test('a store missing a column this reader reads fails every stream by name and 
   );
 });
 
-test(
-  'a Call History watch loads each commit while callhistoryd keeps its store open',
-  { timeout: 30_000 },
-  async (t) => {
-    await using dir = await new TemporaryFiles().directory('elt-calls-');
-    const path = join(dir.path, 'CallHistory.storedata');
-    callHistoryFixture(path);
-    const clock = createClock();
-    const run = await pipeline(
-      new AppleCallHistorySource({ path }),
-      dir.path,
-      clock,
-    );
-    // callhistoryd holds its connection, and so its WAL, open the whole time.
-    using callhistoryd = open(path);
-    const controller = new AbortController();
-    const passes = run.watch({
-      // A batch that never comes ends the watch, so the assertion fails.
-      signal: AbortSignal.any([controller.signal, t.signal]),
-    });
+test('a Call History watch loads each commit while callhistoryd keeps its store open', async (t) => {
+  await using dir = await new TemporaryFiles().directory('elt-calls-');
+  const path = join(dir.path, 'CallHistory.storedata');
+  callHistoryFixture(path);
+  const clock = createClock();
+  const run = await pipeline(
+    new AppleCallHistorySource({ path }),
+    dir.path,
+    clock,
+  );
+  // callhistoryd holds its connection, and so its WAL, open the whole time.
+  using callhistoryd = open(path);
+  const controller = new AbortController();
+  const passes = run.watch({
+    // A batch that never comes ends the watch, so the assertion fails.
+    signal: AbortSignal.any([controller.signal, t.signal]),
+  });
 
-    // The first check loads the store.
-    const first = await passes.next();
-    callhistoryd.exec(`
+  // The first check loads the store.
+  const first = await passes.next();
+  callhistoryd.exec(`
     INSERT INTO ZHANDLE (Z_PK, Z_ENT, ZTYPE, ZVALUE) VALUES (7, 4, 2, '+15550100200');
     INSERT INTO ZCALLRECORD (Z_PK, Z_ENT, ZUNIQUE_ID, ZDATE, ZCALLTYPE) VALUES (5, 2, 'CALL-NEW', ${coreData('2026-10-06T09:00:00.000Z')}, 1);
     INSERT INTO Z_2REMOTEPARTICIPANTHANDLES VALUES (5, 7);
   `);
-    // The next one-second poll sees the commit.
-    const loading = passes.next();
-    // The poll is due once the watch waits for it.
-    await waitFor(() => assert.ok(clock.countTimers() > 0), {
-      signal: t.signal,
-      interval: 1,
-    });
-    await clock.tickAsync(1000);
-    const second = await loading;
-    assert.equal(second.done, false, 'the poll after the commit loads it');
-    // Past the poll after it, nothing changed: no pass comes before the stop.
-    const after = passes.next();
-    await waitFor(() => assert.ok(clock.countTimers() > 0), {
-      signal: t.signal,
-      interval: 1,
-    });
-    await clock.tickAsync(1500);
-    // The window's poll was read: the watch waits for the next one.
-    await waitFor(() => assert.ok(clock.countTimers() > 0), {
-      signal: t.signal,
-      interval: 1,
-    });
-    controller.abort();
+  // The next one-second poll sees the commit.
+  const loading = passes.next();
+  // The poll is due once the watch waits for it.
+  await waitFor(() => assert.ok(clock.countTimers() > 0), {
+    signal: t.signal,
+    interval: 1,
+  });
+  await clock.tickAsync(1000);
+  const second = await loading;
+  assert.equal(second.done, false, 'the poll after the commit loads it');
+  // Past the poll after it, nothing changed: no pass comes before the stop.
+  const after = passes.next();
+  await waitFor(() => assert.ok(clock.countTimers() > 0), {
+    signal: t.signal,
+    interval: 1,
+  });
+  await clock.tickAsync(1500);
+  // The window's poll was read: the watch waits for the next one.
+  await waitFor(() => assert.ok(clock.countTimers() > 0), {
+    signal: t.signal,
+    interval: 1,
+  });
+  controller.abort();
 
-    assert.deepEqual(
-      [first, second].map(
-        (pass) =>
-          pass.done ||
-          pass.value.kind !== 'pass' ||
-          counts(pass.value.outcomes),
-      ),
-      [
-        {
-          calls: { count: 5, deleted: 0 },
-          callParticipants: { count: 4, deleted: 0 },
-          callTimers: { count: 1, deleted: 0 },
-          emergencyMediaItems: { count: 2, deleted: 0 },
-          saintDavidsCounts: { count: 2, deleted: 0 },
-        },
-        {
-          ...unchanged,
-          calls: { count: 1, deleted: 0 },
-          callParticipants: { count: 1, deleted: 0 },
-        },
-      ],
-    );
-    assert.deepEqual(await after, { done: true, value: undefined });
-  },
-);
+  assert.deepEqual(
+    [first, second].map(
+      (pass) =>
+        pass.done || pass.value.kind !== 'pass' || counts(pass.value.outcomes),
+    ),
+    [
+      {
+        calls: { count: 5, deleted: 0 },
+        callParticipants: { count: 4, deleted: 0 },
+        callTimers: { count: 1, deleted: 0 },
+        emergencyMediaItems: { count: 2, deleted: 0 },
+        saintDavidsCounts: { count: 2, deleted: 0 },
+      },
+      {
+        ...unchanged,
+        calls: { count: 1, deleted: 0 },
+        callParticipants: { count: 1, deleted: 0 },
+      },
+    ],
+  );
+  assert.deepEqual(await after, { done: true, value: undefined });
+});
 
 test('this Mac’s call history loads every stream, one row per stored record', async (t) => {
   if (process.platform !== 'darwin')

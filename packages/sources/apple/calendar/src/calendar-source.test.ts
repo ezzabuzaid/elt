@@ -7,7 +7,6 @@ import { homedir } from 'node:os';
 import { basename, dirname, join } from 'node:path';
 import type { DatabaseSync } from 'node:sqlite';
 import { Readable } from 'node:stream';
-import { setTimeout as sleep } from 'node:timers/promises';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { promisify } from 'node:util';
 
@@ -703,170 +702,166 @@ function failureTypes(error: {
   ];
 }
 
-test(
-  'Calendar extracts every scalar stream of a calendar on this Mac into SQLite',
-  { timeout: 120_000 },
-  async (t) => {
-    if (process.platform !== 'darwin') return t.skip('EventKit requires macOS');
-    await using calendar = await ScratchCalendar.create();
-    if (calendar === null) return t.skip('no account accepts a new calendar');
-    // The last day of each month: January holds one occurrence.
-    const [itemId] = await calendar.add({
-      title: 'Live standup',
-      start: '2025-01-31T06:00:00.000Z',
-      end: '2025-01-31T07:00:00.000Z',
-      timeZone: 'Asia/Amman',
-      notes: 'Live notes',
-      location: 'Live room',
-      url: 'https://example.com/standup',
-      alarms: [-600, -1800, -3600],
-      rule: { frequency: 2, count: 3, daysOfTheMonth: [-1] },
-    });
-    assert.ok(itemId);
-    const source = liveSource(calendar);
-    await using scratch = await new TemporaryFiles().directory('elt-calendar-');
-    const sqlite = withWarehouse(
-      new SQLiteDestination({
-        path: join(scratch.path, 'calendar.sqlite'),
+test('Calendar extracts every scalar stream of a calendar on this Mac into SQLite', async (t) => {
+  if (process.platform !== 'darwin') return t.skip('EventKit requires macOS');
+  await using calendar = await ScratchCalendar.create();
+  if (calendar === null) return t.skip('no account accepts a new calendar');
+  // The last day of each month: January holds one occurrence.
+  const [itemId] = await calendar.add({
+    title: 'Live standup',
+    start: '2025-01-31T06:00:00.000Z',
+    end: '2025-01-31T07:00:00.000Z',
+    timeZone: 'Asia/Amman',
+    notes: 'Live notes',
+    location: 'Live room',
+    url: 'https://example.com/standup',
+    alarms: [-600, -1800, -3600],
+    rule: { frequency: 2, count: 3, daysOfTheMonth: [-1] },
+  });
+  assert.ok(itemId);
+  const source = liveSource(calendar);
+  await using scratch = await new TemporaryFiles().directory('elt-calendar-');
+  const sqlite = withWarehouse(
+    new SQLiteDestination({
+      path: join(scratch.path, 'calendar.sqlite'),
+    }),
+  );
+  const streams = [
+    source.accounts,
+    source.calendars,
+    source.events,
+    source.attendees,
+    source.alarms,
+    source.recurrenceRules,
+    source.recurrenceRuleValues,
+  ];
+  const result = await new Pipeline({
+    clock: globalThis,
+    history: new SQLiteSyncHistory(),
+    connections: [
+      new Connection({
+        name: 'test',
+        source,
+        destination: sqlite,
+        steps: streams.map(
+          (stream) => new Copy(stream, sqlite.table(stream.name)),
+        ),
       }),
-    );
-    const streams = [
-      source.accounts,
-      source.calendars,
-      source.events,
-      source.attendees,
-      source.alarms,
-      source.recurrenceRules,
-      source.recurrenceRuleValues,
-    ];
-    const result = await new Pipeline({
-      clock: globalThis,
-      history: new SQLiteSyncHistory(),
-      connections: [
-        new Connection({
-          name: 'test',
-          source,
-          destination: sqlite,
-          steps: streams.map(
-            (stream) => new Copy(stream, sqlite.table(stream.name)),
-          ),
-        }),
-      ],
-      admission: new SemaphoreSlim(1),
-    }).run();
+    ],
+    admission: new SemaphoreSlim(1),
+  }).run();
 
-    // EventKit cannot create attendees; the next test loads them.
-    assert.deepEqual(
-      result.map(({ count }) => count),
-      [1, 1, 1, 0, 3, 1, 1],
-    );
-    const id = liveEventId(calendar, itemId, '2025-01-31T06:00:00.000Z');
-    const ruleId = JSON.stringify([id, 'recurrenceRule', 0]);
-    using database = open(sqlite.path, { readOnly: true });
-    // Every column the stream documents.
-    const table = (stream: Stream) => {
-      const columns = Object.keys(Object(stream.jsonSchema.properties));
-      return database
-        .prepare(
-          `SELECT ${columns.map((column) => `"${column}"`).join(', ')} FROM "raw_${stream.name}" ORDER BY rowid`,
-        )
-        .all()
-        .map((row) => ({ ...row }));
-    };
-    const [account] = table(source.accounts);
-    const [calendarRow] = table(source.calendars);
-    const [event] = table(source.events);
-    assert.ok(account && calendarRow && event);
-    // Type, color and availability belong to whichever account took the
-    // calendar; these values hold for every one.
-    assert.deepEqual(calendarRow, {
-      ...calendarRow,
-      id: calendar.id,
-      accountId: account.id,
-      name: calendar.title,
-      writable: 1,
-      subscribed: 0,
-      immutable: 0,
-      // Calendar.app's description is private API: nothing set one.
-      description: '',
-    });
-    assert.deepEqual(event, {
-      ...event,
-      id,
+  // EventKit cannot create attendees; the next test loads them.
+  assert.deepEqual(
+    result.map(({ count }) => count),
+    [1, 1, 1, 0, 3, 1, 1],
+  );
+  const id = liveEventId(calendar, itemId, '2025-01-31T06:00:00.000Z');
+  const ruleId = JSON.stringify([id, 'recurrenceRule', 0]);
+  using database = open(sqlite.path, { readOnly: true });
+  // Every column the stream documents.
+  const table = (stream: Stream) => {
+    const columns = Object.keys(Object(stream.jsonSchema.properties));
+    return database
+      .prepare(
+        `SELECT ${columns.map((column) => `"${column}"`).join(', ')} FROM "raw_${stream.name}" ORDER BY rowid`,
+      )
+      .all()
+      .map((row) => ({ ...row }));
+  };
+  const [account] = table(source.accounts);
+  const [calendarRow] = table(source.calendars);
+  const [event] = table(source.events);
+  assert.ok(account && calendarRow && event);
+  // Type, color and availability belong to whichever account took the
+  // calendar; these values hold for every one.
+  assert.deepEqual(calendarRow, {
+    ...calendarRow,
+    id: calendar.id,
+    accountId: account.id,
+    name: calendar.title,
+    writable: 1,
+    subscribed: 0,
+    immutable: 0,
+    // Calendar.app's description is private API: nothing set one.
+    description: '',
+  });
+  assert.deepEqual(event, {
+    ...event,
+    id,
+    eventId: id,
+    calendarId: calendar.id,
+    calendarItemId: itemId,
+    name: 'Live standup',
+    body: 'Live notes',
+    location: 'Live room',
+    url: 'https://example.com/standup',
+    startAt: '2025-01-31T06:00:00.000Z',
+    endAt: '2025-01-31T07:00:00.000Z',
+    allDay: 0,
+    startDate: null,
+    endDate: null,
+    timeZone: 'Asia/Amman',
+    occurrenceAt: '2025-01-31T06:00:00.000Z',
+    occurrenceDate: null,
+    detached: 0,
+    birthdayContactId: null,
+    locationTitle: 'Live room',
+    latitude: null,
+    longitude: null,
+    radius: 0,
+  });
+  for (const field of [
+    'externalId',
+    'nativeEventId',
+    'createdAt',
+    'modifiedAt',
+  ])
+    assert.equal(typeof Reflect.get(event, field), 'string', field);
+  // Alarms are numbered in firing order.
+  assert.deepEqual(
+    table(source.alarms),
+    [-3600, -1800, -600].map((relativeOffset, position) => ({
+      id: JSON.stringify([id, position]),
       eventId: id,
-      calendarId: calendar.id,
-      calendarItemId: itemId,
-      name: 'Live standup',
-      body: 'Live notes',
-      location: 'Live room',
-      url: 'https://example.com/standup',
-      startAt: '2025-01-31T06:00:00.000Z',
-      endAt: '2025-01-31T07:00:00.000Z',
-      allDay: 0,
-      startDate: null,
-      endDate: null,
-      timeZone: 'Asia/Amman',
-      occurrenceAt: '2025-01-31T06:00:00.000Z',
-      occurrenceDate: null,
-      detached: 0,
-      birthdayContactId: null,
-      locationTitle: 'Live room',
+      position,
+      type: 0,
+      relativeOffset,
+      absoluteAt: null,
+      emailAddress: null,
+      soundName: null,
+      proximity: 0,
+      locationTitle: null,
       latitude: null,
       longitude: null,
-      radius: 0,
-    });
-    for (const field of [
-      'externalId',
-      'nativeEventId',
-      'createdAt',
-      'modifiedAt',
-    ])
-      assert.equal(typeof Reflect.get(event, field), 'string', field);
-    // Alarms are numbered in firing order.
-    assert.deepEqual(
-      table(source.alarms),
-      [-3600, -1800, -600].map((relativeOffset, position) => ({
-        id: JSON.stringify([id, position]),
-        eventId: id,
-        position,
-        type: 0,
-        relativeOffset,
-        absoluteAt: null,
-        emailAddress: null,
-        soundName: null,
-        proximity: 0,
-        locationTitle: null,
-        latitude: null,
-        longitude: null,
-        radius: null,
-      })),
-    );
-    assert.deepEqual(table(source.recurrenceRules), [
-      {
-        id: ruleId,
-        eventId: id,
-        position: 0,
-        calendarIdentifier: 'gregorian',
-        frequency: 2,
-        interval: 1,
-        firstDayOfWeek: 2,
-        endAt: null,
-        occurrenceCount: 3,
-      },
-    ]);
-    assert.deepEqual(table(source.recurrenceRuleValues), [
-      {
-        id: JSON.stringify([ruleId, 'daysOfTheMonth', 0]),
-        eventId: id,
-        ruleId,
-        component: 'daysOfTheMonth',
-        position: 0,
-        value: -1,
-        weekNumber: null,
-      },
-    ]);
-  },
-);
+      radius: null,
+    })),
+  );
+  assert.deepEqual(table(source.recurrenceRules), [
+    {
+      id: ruleId,
+      eventId: id,
+      position: 0,
+      calendarIdentifier: 'gregorian',
+      frequency: 2,
+      interval: 1,
+      firstDayOfWeek: 2,
+      endAt: null,
+      occurrenceCount: 3,
+    },
+  ]);
+  assert.deepEqual(table(source.recurrenceRuleValues), [
+    {
+      id: JSON.stringify([ruleId, 'daysOfTheMonth', 0]),
+      eventId: id,
+      ruleId,
+      component: 'daysOfTheMonth',
+      position: 0,
+      value: -1,
+      weekNumber: null,
+    },
+  ]);
+});
 
 // An EventKit helper that begins a read and never ends it, as a long read of
 // a large store does until the store stops it: EventKit cannot be made to
@@ -1238,78 +1233,74 @@ test('Calendar rejects malformed records and preserves prior rows on native fail
   assert.deepEqual(loaded(), previous);
 });
 
-test(
-  'Calendar snapshot incremental reconciles renamed, moved, added and removed events of a calendar on this Mac',
-  { timeout: 180_000 },
-  async (t) => {
-    if (process.platform !== 'darwin') return t.skip('EventKit requires macOS');
-    await using calendar = await ScratchCalendar.create();
-    if (calendar === null) return t.skip('no account accepts a new calendar');
-    const [standup, review] = await calendar.add(
-      {
-        title: 'Standup',
-        start: '2025-01-06T06:00:00.000Z',
-        end: '2025-01-06T07:00:00.000Z',
-      },
-      {
-        title: 'Review',
-        start: '2025-01-07T06:00:00.000Z',
-        end: '2025-01-07T07:00:00.000Z',
-      },
-    );
-    assert.ok(standup && review);
-    const source = liveSource(calendar);
-    await using scratch = await new TemporaryFiles().directory('elt-cal-');
-    const sqlite = withWarehouse(
-      new SQLiteDestination({
-        path: join(scratch.path, 'calendar.sqlite'),
+test('Calendar snapshot incremental reconciles renamed, moved, added and removed events of a calendar on this Mac', async (t) => {
+  if (process.platform !== 'darwin') return t.skip('EventKit requires macOS');
+  await using calendar = await ScratchCalendar.create();
+  if (calendar === null) return t.skip('no account accepts a new calendar');
+  const [standup, review] = await calendar.add(
+    {
+      title: 'Standup',
+      start: '2025-01-06T06:00:00.000Z',
+      end: '2025-01-06T07:00:00.000Z',
+    },
+    {
+      title: 'Review',
+      start: '2025-01-07T06:00:00.000Z',
+      end: '2025-01-07T07:00:00.000Z',
+    },
+  );
+  assert.ok(standup && review);
+  const source = liveSource(calendar);
+  await using scratch = await new TemporaryFiles().directory('elt-cal-');
+  const sqlite = withWarehouse(
+    new SQLiteDestination({
+      path: join(scratch.path, 'calendar.sqlite'),
+    }),
+  );
+  const pipeline = new Pipeline({
+    clock: globalThis,
+    history: new SQLiteSyncHistory(),
+    connections: [
+      new Connection({
+        name: 'test',
+        source,
+        destination: sqlite,
+        steps: [
+          new Copy(source.events, sqlite.table('events'), {
+            id: 'events',
+            syncMode: 'incremental',
+            destinationSyncMode: 'append_dedup',
+          }),
+        ],
       }),
-    );
-    const pipeline = new Pipeline({
-      clock: globalThis,
-      history: new SQLiteSyncHistory(),
-      connections: [
-        new Connection({
-          name: 'test',
-          source,
-          destination: sqlite,
-          steps: [
-            new Copy(source.events, sqlite.table('events'), {
-              id: 'events',
-              syncMode: 'incremental',
-              destinationSyncMode: 'append_dedup',
-            }),
-          ],
-        }),
-      ],
-      admission: new SemaphoreSlim(1),
-    });
-    const run = async () =>
-      (await pipeline.run()).map(({ count, deleted }) => ({ count, deleted }));
-    const loaded = () =>
-      storedRows(sqlite.path, 'SELECT id, name FROM events ORDER BY name');
+    ],
+    admission: new SemaphoreSlim(1),
+  });
+  const run = async () =>
+    (await pipeline.run()).map(({ count, deleted }) => ({ count, deleted }));
+  const loaded = () =>
+    storedRows(sqlite.path, 'SELECT id, name FROM events ORDER BY name');
 
-    assert.deepEqual(await run(), [{ count: 2, deleted: 0 }]);
-    // Standup is renamed, Review moves out of the window, Planning is new.
-    await calendar.edit(standup, { title: 'Daily' });
-    await calendar.edit(review, {
-      start: '2025-02-03T06:00:00.000Z',
-      end: '2025-02-03T07:00:00.000Z',
-    });
-    const [planning] = await calendar.add({
-      title: 'Planning',
-      start: '2025-01-08T06:00:00.000Z',
-      end: '2025-01-08T07:00:00.000Z',
-    });
-    assert.ok(planning);
-    assert.deepEqual(await run(), [{ count: 2, deleted: 1 }]);
-    assert.deepEqual(loaded(), [
-      { id: liveEventId(calendar, standup), name: 'Daily' },
-      { id: liveEventId(calendar, planning), name: 'Planning' },
-    ]);
-    assert.deepEqual(await run(), [{ count: 0, deleted: 0 }]);
-  },
-);
+  assert.deepEqual(await run(), [{ count: 2, deleted: 0 }]);
+  // Standup is renamed, Review moves out of the window, Planning is new.
+  await calendar.edit(standup, { title: 'Daily' });
+  await calendar.edit(review, {
+    start: '2025-02-03T06:00:00.000Z',
+    end: '2025-02-03T07:00:00.000Z',
+  });
+  const [planning] = await calendar.add({
+    title: 'Planning',
+    start: '2025-01-08T06:00:00.000Z',
+    end: '2025-01-08T07:00:00.000Z',
+  });
+  assert.ok(planning);
+  assert.deepEqual(await run(), [{ count: 2, deleted: 1 }]);
+  assert.deepEqual(loaded(), [
+    { id: liveEventId(calendar, standup), name: 'Daily' },
+    { id: liveEventId(calendar, planning), name: 'Planning' },
+  ]);
+  assert.deepEqual(await run(), [{ count: 0, deleted: 0 }]);
+});
 
 test('Calendar snapshot incremental reconciles attendees who join and leave, which a test cannot create', async () => {
   await using stub = await StubEventKitHelper.create();
@@ -1380,144 +1371,132 @@ test('Calendar snapshot incremental reconciles attendees who join and leave, whi
   assert.deepEqual(await run(), [{ count: 0, deleted: 0 }]);
 });
 
-test(
-  'Calendar loads an occurrence of a calendar on this Mac that spans two of the helper read windows once',
-  { timeout: 120_000 },
-  async (t) => {
-    if (process.platform !== 'darwin') return t.skip('EventKit requires macOS');
-    await using calendar = await ScratchCalendar.create();
-    if (calendar === null) return t.skip('no account accepts a new calendar');
-    const window = {
-      startAt: '2024-01-01T00:00:00.000Z',
-      endAt: '2026-01-01T00:00:00.000Z',
-    };
-    // The helper reads one-year windows, here split at 2024-12-31T00:00Z:
-    // "Spanning" overlaps both, "Late" only the second.
-    const [spanning, late] = await calendar.add(
-      {
-        title: 'Spanning',
-        start: '2024-12-30T23:00:00.000Z',
-        end: '2024-12-31T01:00:00.000Z',
-      },
-      {
-        title: 'Late',
-        start: '2025-06-02T06:00:00.000Z',
-        end: '2025-06-02T07:00:00.000Z',
-      },
-    );
-    assert.ok(spanning && late);
-    const source = liveSource(calendar, window);
-    await using scratch = await new TemporaryFiles().directory('elt-cal-');
-    const sqlite = withWarehouse(
-      new SQLiteDestination({
-        path: join(scratch.path, 'calendar.sqlite'),
+test('Calendar loads an occurrence of a calendar on this Mac that spans two of the helper read windows once', async (t) => {
+  if (process.platform !== 'darwin') return t.skip('EventKit requires macOS');
+  await using calendar = await ScratchCalendar.create();
+  if (calendar === null) return t.skip('no account accepts a new calendar');
+  const window = {
+    startAt: '2024-01-01T00:00:00.000Z',
+    endAt: '2026-01-01T00:00:00.000Z',
+  };
+  // The helper reads one-year windows, here split at 2024-12-31T00:00Z:
+  // "Spanning" overlaps both, "Late" only the second.
+  const [spanning, late] = await calendar.add(
+    {
+      title: 'Spanning',
+      start: '2024-12-30T23:00:00.000Z',
+      end: '2024-12-31T01:00:00.000Z',
+    },
+    {
+      title: 'Late',
+      start: '2025-06-02T06:00:00.000Z',
+      end: '2025-06-02T07:00:00.000Z',
+    },
+  );
+  assert.ok(spanning && late);
+  const source = liveSource(calendar, window);
+  await using scratch = await new TemporaryFiles().directory('elt-cal-');
+  const sqlite = withWarehouse(
+    new SQLiteDestination({
+      path: join(scratch.path, 'calendar.sqlite'),
+    }),
+  );
+  const copy = new Copy(source.events, sqlite.table('events'), {
+    id: 'events',
+    syncMode: 'incremental',
+    destinationSyncMode: 'append_dedup',
+  });
+  const pipeline = new Pipeline({
+    clock: globalThis,
+    history: new SQLiteSyncHistory(),
+    connections: [
+      new Connection({
+        name: 'test',
+        source,
+        destination: sqlite,
+        steps: [copy],
       }),
+    ],
+    admission: new SemaphoreSlim(1),
+  });
+
+  assert.deepEqual(await pipeline.run(), [{ copy, count: 2, deleted: 0 }]);
+  assert.deepEqual(await pipeline.run(), [{ copy, count: 0, deleted: 0 }]);
+  using database = open(sqlite.path, { readOnly: true });
+  assert.deepEqual(
+    database
+      .prepare('SELECT id, name FROM events ORDER BY name')
+      .all()
+      .map((row) => ({ ...row })),
+    [
+      { id: liveEventId(calendar, late), name: 'Late' },
+      { id: liveEventId(calendar, spanning), name: 'Spanning' },
+    ],
+  );
+});
+
+test('Calendar links alarms, recurrence rules and rule values to their occurrence', async (t) => {
+  if (process.platform !== 'darwin') return t.skip('EventKit requires macOS');
+  await using calendar = await ScratchCalendar.create();
+  if (calendar === null) return t.skip('no account accepts a new calendar');
+  await calendar.add({
+    title: 'Month end',
+    start: '2025-01-31T06:00:00.000Z',
+    end: '2025-01-31T07:00:00.000Z',
+    alarms: [-600],
+    rule: { frequency: 2, count: 3, daysOfTheMonth: [-1] },
+  });
+  const source = liveSource(calendar, {
+    startAt: '2025-01-31T00:00:00.000Z',
+    endAt: '2025-02-01T00:00:00.000Z',
+  });
+
+  const rows = await readRows(source, [
+    source.events,
+    source.alarms,
+    source.recurrenceRules,
+    source.recurrenceRuleValues,
+  ]);
+
+  const [event] = rows(source.events);
+  const [alarm] = rows(source.alarms);
+  const [rule] = rows(source.recurrenceRules);
+  const [value] = rows(source.recurrenceRuleValues);
+  assert.ok(event);
+  assert.equal(alarm?.eventId, event.id);
+  assert.equal(alarm?.relativeOffset, -600);
+  assert.equal(rule?.eventId, event.id);
+  assert.equal(rule?.occurrenceCount, 3);
+  assert.equal(value?.component, 'daysOfTheMonth');
+  assert.equal(value?.value, -1);
+  assert.equal(value?.ruleId, rule?.id);
+});
+
+test('Calendar numbers alarms in firing order in every helper process, whatever order EventKit returns them in', async (t) => {
+  if (process.platform !== 'darwin') return t.skip('EventKit requires macOS');
+  await using calendar = await ScratchCalendar.create();
+  if (calendar === null) return t.skip('no account accepts a new calendar');
+  await calendar.add({
+    title: 'Alarmed',
+    start: '2025-01-10T06:00:00.000Z',
+    end: '2025-01-10T07:00:00.000Z',
+    alarms: [-600, -1800, -3600, -7200],
+  });
+  const source = liveSource(calendar);
+  const read = async () =>
+    (await readRows(source, [source.alarms]))(source.alarms).map(
+      ({ id, relativeOffset }) => [id, relativeOffset],
     );
-    const copy = new Copy(source.events, sqlite.table('events'), {
-      id: 'events',
-      syncMode: 'incremental',
-      destinationSyncMode: 'append_dedup',
-    });
-    const pipeline = new Pipeline({
-      clock: globalThis,
-      history: new SQLiteSyncHistory(),
-      connections: [
-        new Connection({
-          name: 'test',
-          source,
-          destination: sqlite,
-          steps: [copy],
-        }),
-      ],
-      admission: new SemaphoreSlim(1),
-    });
 
-    assert.deepEqual(await pipeline.run(), [{ copy, count: 2, deleted: 0 }]);
-    assert.deepEqual(await pipeline.run(), [{ copy, count: 0, deleted: 0 }]);
-    using database = open(sqlite.path, { readOnly: true });
-    assert.deepEqual(
-      database
-        .prepare('SELECT id, name FROM events ORDER BY name')
-        .all()
-        .map((row) => ({ ...row })),
-      [
-        { id: liveEventId(calendar, late), name: 'Late' },
-        { id: liveEventId(calendar, spanning), name: 'Spanning' },
-      ],
-    );
-  },
-);
+  const reads = [await read(), await read(), await read()];
 
-test(
-  'Calendar links alarms, recurrence rules and rule values to their occurrence',
-  { timeout: 120_000 },
-  async (t) => {
-    if (process.platform !== 'darwin') return t.skip('EventKit requires macOS');
-    await using calendar = await ScratchCalendar.create();
-    if (calendar === null) return t.skip('no account accepts a new calendar');
-    await calendar.add({
-      title: 'Month end',
-      start: '2025-01-31T06:00:00.000Z',
-      end: '2025-01-31T07:00:00.000Z',
-      alarms: [-600],
-      rule: { frequency: 2, count: 3, daysOfTheMonth: [-1] },
-    });
-    const source = liveSource(calendar, {
-      startAt: '2025-01-31T00:00:00.000Z',
-      endAt: '2025-02-01T00:00:00.000Z',
-    });
-
-    const rows = await readRows(source, [
-      source.events,
-      source.alarms,
-      source.recurrenceRules,
-      source.recurrenceRuleValues,
-    ]);
-
-    const [event] = rows(source.events);
-    const [alarm] = rows(source.alarms);
-    const [rule] = rows(source.recurrenceRules);
-    const [value] = rows(source.recurrenceRuleValues);
-    assert.ok(event);
-    assert.equal(alarm?.eventId, event.id);
-    assert.equal(alarm?.relativeOffset, -600);
-    assert.equal(rule?.eventId, event.id);
-    assert.equal(rule?.occurrenceCount, 3);
-    assert.equal(value?.component, 'daysOfTheMonth');
-    assert.equal(value?.value, -1);
-    assert.equal(value?.ruleId, rule?.id);
-  },
-);
-
-test(
-  'Calendar numbers alarms in firing order in every helper process, whatever order EventKit returns them in',
-  { timeout: 120_000 },
-  async (t) => {
-    if (process.platform !== 'darwin') return t.skip('EventKit requires macOS');
-    await using calendar = await ScratchCalendar.create();
-    if (calendar === null) return t.skip('no account accepts a new calendar');
-    await calendar.add({
-      title: 'Alarmed',
-      start: '2025-01-10T06:00:00.000Z',
-      end: '2025-01-10T07:00:00.000Z',
-      alarms: [-600, -1800, -3600, -7200],
-    });
-    const source = liveSource(calendar);
-    const read = async () =>
-      (await readRows(source, [source.alarms]))(source.alarms).map(
-        ({ id, relativeOffset }) => [id, relativeOffset],
-      );
-
-    const reads = [await read(), await read(), await read()];
-
-    assert.deepEqual(reads[1], reads[0]);
-    assert.deepEqual(reads[2], reads[0]);
-    assert.deepEqual(
-      reads[0]?.map(([, offset]) => offset),
-      [-7200, -3600, -1800, -600],
-    );
-  },
-);
+  assert.deepEqual(reads[1], reads[0]);
+  assert.deepEqual(reads[2], reads[0]);
+  assert.deepEqual(
+    reads[0]?.map(([, offset]) => offset),
+    [-7200, -3600, -1800, -600],
+  );
+});
 
 test('Calendar numbers attendees the same when EventKit reorders them or one replies, which a test cannot create', async () => {
   await using stub = await StubEventKitHelper.create();
@@ -1571,7 +1550,6 @@ test(
   'Calendar occurrence keys survive rescheduling',
   // EventKit gives a moved (detached) occurrence its own
   // calendarItemIdentifier; its key still names the series' item.
-  { timeout: 120_000 },
   async (t) => {
     if (process.platform !== 'darwin') return t.skip('EventKit requires macOS');
     await using calendar = await ScratchCalendar.create();
@@ -1647,45 +1625,41 @@ test(
   },
 );
 
-test(
-  'Calendar keeps the local dates of an all-day series read in a time zone ahead of UTC',
-  { timeout: 120_000 },
-  async (t) => {
-    if (process.platform !== 'darwin') return t.skip('EventKit requires macOS');
-    await using calendar = await ScratchCalendar.create();
-    if (calendar === null) return t.skip('no account accepts a new calendar');
-    // An all-day series on Amman days (UTC+3): a day starts at 21:00Z the
-    // day before.
-    await calendar.add({
-      title: 'Holiday',
-      allDay: true,
-      start: '2024-12-31T21:00:00.000Z',
-      end: '2025-01-01T20:59:59.000Z',
-      rule: { frequency: 1, count: 3 },
-    });
-    const source = new AppleCalendarSource({
-      store: new CalendarStore(helper, {
-        env: { ...process.env, TZ: 'Asia/Amman' },
-      }),
-      ...january,
-      scope: { collectionIds: [calendar.id] },
-    });
-    const rows = (await readRows(source, [source.events]))(source.events);
+test('Calendar keeps the local dates of an all-day series read in a time zone ahead of UTC', async (t) => {
+  if (process.platform !== 'darwin') return t.skip('EventKit requires macOS');
+  await using calendar = await ScratchCalendar.create();
+  if (calendar === null) return t.skip('no account accepts a new calendar');
+  // An all-day series on Amman days (UTC+3): a day starts at 21:00Z the
+  // day before.
+  await calendar.add({
+    title: 'Holiday',
+    allDay: true,
+    start: '2024-12-31T21:00:00.000Z',
+    end: '2025-01-01T20:59:59.000Z',
+    rule: { frequency: 1, count: 3 },
+  });
+  const source = new AppleCalendarSource({
+    store: new CalendarStore(helper, {
+      env: { ...process.env, TZ: 'Asia/Amman' },
+    }),
+    ...january,
+    scope: { collectionIds: [calendar.id] },
+  });
+  const rows = (await readRows(source, [source.events]))(source.events);
 
-    const day = rows.find(({ startDate }) => startDate === '2025-01-01');
-    assert.ok(day);
-    assert.equal(day.endDate, '2025-01-01');
-    assert.equal(day.startAt, '2024-12-31T21:00:00.000Z');
-    assert.equal(day.occurrenceAt, '2024-12-31T21:00:00.000Z');
-    assert.equal(day.occurrenceDate, '2025-01-01');
-    assert.equal(JSON.parse(String(day.id)).at(-1), '2024-12-31T21:00:00.000Z');
-    // EventKit has no time zone or place for a floating all-day event.
-    assert.deepEqual(
-      [day.timeZone, day.locationTitle, day.radius],
-      [null, null, null],
-    );
-  },
-);
+  const day = rows.find(({ startDate }) => startDate === '2025-01-01');
+  assert.ok(day);
+  assert.equal(day.endDate, '2025-01-01');
+  assert.equal(day.startAt, '2024-12-31T21:00:00.000Z');
+  assert.equal(day.occurrenceAt, '2024-12-31T21:00:00.000Z');
+  assert.equal(day.occurrenceDate, '2025-01-01');
+  assert.equal(JSON.parse(String(day.id)).at(-1), '2024-12-31T21:00:00.000Z');
+  // EventKit has no time zone or place for a floating all-day event.
+  assert.deepEqual(
+    [day.timeZone, day.locationTitle, day.radius],
+    [null, null, null],
+  );
+});
 
 test('Calendar loads both copies of an all-day occurrence that EventKit expands twice in its day, each keyed by its occurrence instant, with their alarms and rules', async () => {
   await using stub = await StubEventKitHelper.create();
@@ -2026,103 +2000,99 @@ test('an unchanged Calendar item writes nothing when the export lists its except
   );
 });
 
-test(
-  'Calendar ICS streams load a series with a moved and a deleted occurrence, and link a single event, from a calendar on this Mac',
-  { timeout: 120_000 },
-  async (t) => {
-    if (process.platform !== 'darwin') return t.skip('EventKit requires macOS');
-    await using calendar = await ScratchCalendar.create();
-    if (calendar === null) return t.skip('no account accepts a new calendar');
-    const [series, single] = await calendar.add(
-      {
-        title: 'Series',
-        start: '2025-01-01T06:00:00.000Z',
-        end: '2025-01-01T07:00:00.000Z',
-        timeZone: 'Asia/Amman',
-        rule: { frequency: 1, count: 4 },
-      },
-      {
-        title: 'Single',
-        start: '2025-01-20T06:00:00.000Z',
-        end: '2025-01-20T07:00:00.000Z',
-        timeZone: 'Asia/Amman',
-      },
-    );
-    assert.ok(series && single);
-    await calendar.detach(
-      series,
-      '2025-01-08T06:00:00.000Z',
-      '2025-01-08T09:00:00.000Z',
-      '2025-01-08T10:00:00.000Z',
-    );
-    // A deleted middle occurrence; deleting the last one shortens COUNT instead.
-    await calendar.skip(series, '2025-01-15T06:00:00.000Z');
-    const source = liveSource(calendar);
-    await using scratch = await new TemporaryFiles().directory('elt-ics-');
-    const sqlite = withWarehouse(
-      new SQLiteDestination({
-        path: join(scratch.path, 'ics.sqlite'),
+test('Calendar ICS streams load a series with a moved and a deleted occurrence, and link a single event, from a calendar on this Mac', async (t) => {
+  if (process.platform !== 'darwin') return t.skip('EventKit requires macOS');
+  await using calendar = await ScratchCalendar.create();
+  if (calendar === null) return t.skip('no account accepts a new calendar');
+  const [series, single] = await calendar.add(
+    {
+      title: 'Series',
+      start: '2025-01-01T06:00:00.000Z',
+      end: '2025-01-01T07:00:00.000Z',
+      timeZone: 'Asia/Amman',
+      rule: { frequency: 1, count: 4 },
+    },
+    {
+      title: 'Single',
+      start: '2025-01-20T06:00:00.000Z',
+      end: '2025-01-20T07:00:00.000Z',
+      timeZone: 'Asia/Amman',
+    },
+  );
+  assert.ok(series && single);
+  await calendar.detach(
+    series,
+    '2025-01-08T06:00:00.000Z',
+    '2025-01-08T09:00:00.000Z',
+    '2025-01-08T10:00:00.000Z',
+  );
+  // A deleted middle occurrence; deleting the last one shortens COUNT instead.
+  await calendar.skip(series, '2025-01-15T06:00:00.000Z');
+  const source = liveSource(calendar);
+  await using scratch = await new TemporaryFiles().directory('elt-ics-');
+  const sqlite = withWarehouse(
+    new SQLiteDestination({
+      path: join(scratch.path, 'ics.sqlite'),
+    }),
+  );
+  const streams = [
+    source.icsComponents,
+    source.icsProperties,
+    source.icsParameters,
+  ];
+
+  await new Pipeline({
+    clock: globalThis,
+    history: new SQLiteSyncHistory(),
+    connections: [
+      new Connection({
+        name: 'test',
+        source,
+        destination: sqlite,
+        steps: streams.map(
+          (stream) => new Copy(stream, sqlite.table(stream.name)),
+        ),
       }),
-    );
-    const streams = [
-      source.icsComponents,
-      source.icsProperties,
-      source.icsParameters,
-    ];
+    ],
+    admission: new SemaphoreSlim(1),
+  }).run();
 
-    await new Pipeline({
-      clock: globalThis,
-      history: new SQLiteSyncHistory(),
-      connections: [
-        new Connection({
-          name: 'test',
-          source,
-          destination: sqlite,
-          steps: streams.map(
-            (stream) => new Copy(stream, sqlite.table(stream.name)),
-          ),
-        }),
-      ],
-      admission: new SemaphoreSlim(1),
-    }).run();
-
-    using database = open(sqlite.path, { readOnly: true });
-    const events = (itemId: string) =>
-      database
-        .prepare(
-          "SELECT recurrenceId, recurrenceIdTimeZone, eventId FROM icsComponents WHERE calendarItemId = ? AND name = 'VEVENT' ORDER BY recurrenceId",
-        )
-        .all(itemId)
-        .map((row) => ({ ...row }));
-    // Only a nonrecurring item's VEVENT names its occurrence; the moved
-    // occurrence is its own VEVENT, keyed by the time it replaces.
-    assert.deepEqual(events(single), [
-      {
-        recurrenceId: null,
-        recurrenceIdTimeZone: null,
-        eventId: liveEventId(calendar, single),
-      },
-    ]);
-    assert.deepEqual(events(series), [
-      { recurrenceId: null, recurrenceIdTimeZone: null, eventId: null },
-      {
-        recurrenceId: '20250108T090000',
-        recurrenceIdTimeZone: 'Asia/Amman',
-        eventId: null,
-      },
-    ]);
-    const value = (name: string) =>
-      database
-        .prepare(
-          'SELECT value FROM icsProperties WHERE calendarItemId = ? AND name = ?',
-        )
-        .get(series, name)?.value;
-    assert.match(String(value('RRULE')), /FREQ=WEEKLY/);
-    assert.equal(value('EXDATE'), '20250115T090000');
-    // DTSTAMP is the export time, not event data.
-    assert.equal(value('DTSTAMP'), undefined);
-  },
-);
+  using database = open(sqlite.path, { readOnly: true });
+  const events = (itemId: string) =>
+    database
+      .prepare(
+        "SELECT recurrenceId, recurrenceIdTimeZone, eventId FROM icsComponents WHERE calendarItemId = ? AND name = 'VEVENT' ORDER BY recurrenceId",
+      )
+      .all(itemId)
+      .map((row) => ({ ...row }));
+  // Only a nonrecurring item's VEVENT names its occurrence; the moved
+  // occurrence is its own VEVENT, keyed by the time it replaces.
+  assert.deepEqual(events(single), [
+    {
+      recurrenceId: null,
+      recurrenceIdTimeZone: null,
+      eventId: liveEventId(calendar, single),
+    },
+  ]);
+  assert.deepEqual(events(series), [
+    { recurrenceId: null, recurrenceIdTimeZone: null, eventId: null },
+    {
+      recurrenceId: '20250108T090000',
+      recurrenceIdTimeZone: 'Asia/Amman',
+      eventId: null,
+    },
+  ]);
+  const value = (name: string) =>
+    database
+      .prepare(
+        'SELECT value FROM icsProperties WHERE calendarItemId = ? AND name = ?',
+      )
+      .get(series, name)?.value;
+  assert.match(String(value('RRULE')), /FREQ=WEEKLY/);
+  assert.equal(value('EXDATE'), '20250115T090000');
+  // DTSTAMP is the export time, not event data.
+  assert.equal(value('DTSTAMP'), undefined);
+});
 
 test('Calendar ICS streams keep attachments and vendor properties, which a test cannot create', async () => {
   await using stub = await StubEventKitHelper.create();
@@ -3076,77 +3046,73 @@ test('a Drive shortcut downloads its target, and a link-shared file sends its re
   );
 });
 
-test(
-  'Calendar reads as documented views where occurrences keep their own identity and series rows do not multiply them',
-  { timeout: 120_000 },
-  async (t) => {
-    if (process.platform !== 'darwin') return t.skip('EventKit requires macOS');
-    await using calendar = await ScratchCalendar.create();
-    if (calendar === null) return t.skip('no account accepts a new calendar');
-    const [series] = await calendar.add({
-      title: 'Series',
-      start: '2025-01-01T09:00:00.000Z',
-      end: '2025-01-01T10:00:00.000Z',
-      rule: { frequency: 1, count: 3 },
-    });
-    assert.ok(series);
-    // A moved occurrence gives the series' export a second VEVENT.
-    await calendar.detach(
-      series,
-      '2025-01-15T09:00:00.000Z',
-      '2025-01-15T11:00:00.000Z',
-      '2025-01-15T12:00:00.000Z',
-    );
-    await using scratch = await new TemporaryFiles().directory('cal-marts-');
-    // The warehouse loads every stream, ICS included, from one read.
-    const imported = await appleImport(
-      liveSource(calendar),
-      join(scratch.path, 'import'),
-    );
-    await imported.load();
+test('Calendar reads as documented views where occurrences keep their own identity and series rows do not multiply them', async (t) => {
+  if (process.platform !== 'darwin') return t.skip('EventKit requires macOS');
+  await using calendar = await ScratchCalendar.create();
+  if (calendar === null) return t.skip('no account accepts a new calendar');
+  const [series] = await calendar.add({
+    title: 'Series',
+    start: '2025-01-01T09:00:00.000Z',
+    end: '2025-01-01T10:00:00.000Z',
+    rule: { frequency: 1, count: 3 },
+  });
+  assert.ok(series);
+  // A moved occurrence gives the series' export a second VEVENT.
+  await calendar.detach(
+    series,
+    '2025-01-15T09:00:00.000Z',
+    '2025-01-15T11:00:00.000Z',
+    '2025-01-15T12:00:00.000Z',
+  );
+  await using scratch = await new TemporaryFiles().directory('cal-marts-');
+  // The warehouse loads every stream, ICS included, from one read.
+  const imported = await appleImport(
+    liveSource(calendar),
+    join(scratch.path, 'import'),
+  );
+  await imported.load();
 
-    // One documented view per stream, named after the stream.
-    assert.deepEqual(imported.views(), [
-      'accounts',
-      'alarms',
-      'attendees',
-      'calendars',
-      'events',
-      'ics_attachments',
-      'ics_components',
-      'ics_parameters',
-      'ics_properties',
-      'recurrence_rule_values',
-      'recurrence_rules',
-    ]);
-    // Each occurrence is keyed by the time it replaces, the moved one too.
-    assert.deepEqual(
-      imported
-        .read('SELECT "eventId" FROM events ORDER BY "occurrenceAt"')
-        .map(({ eventId }) => JSON.parse(String(eventId)).at(-1)),
-      [
-        '2025-01-01T09:00:00.000Z',
-        '2025-01-08T09:00:00.000Z',
-        '2025-01-15T09:00:00.000Z',
-      ],
-    );
-    // Series components relate at (calendarId, calendarItemId): joining them
-    // row by row would repeat each occurrence, so aggregate them first.
-    assert.deepEqual(
-      imported
-        .read(
-          `
+  // One documented view per stream, named after the stream.
+  assert.deepEqual(imported.views(), [
+    'accounts',
+    'alarms',
+    'attendees',
+    'calendars',
+    'events',
+    'ics_attachments',
+    'ics_components',
+    'ics_parameters',
+    'ics_properties',
+    'recurrence_rule_values',
+    'recurrence_rules',
+  ]);
+  // Each occurrence is keyed by the time it replaces, the moved one too.
+  assert.deepEqual(
+    imported
+      .read('SELECT "eventId" FROM events ORDER BY "occurrenceAt"')
+      .map(({ eventId }) => JSON.parse(String(eventId)).at(-1)),
+    [
+      '2025-01-01T09:00:00.000Z',
+      '2025-01-08T09:00:00.000Z',
+      '2025-01-15T09:00:00.000Z',
+    ],
+  );
+  // Series components relate at (calendarId, calendarItemId): joining them
+  // row by row would repeat each occurrence, so aggregate them first.
+  assert.deepEqual(
+    imported
+      .read(
+        `
         SELECT count(*) AS occurrences, sum(c.components) AS components
         FROM events e JOIN (
           SELECT "calendarId", "calendarItemId", count(*) AS components
           FROM ics_components WHERE name = 'VEVENT' AND "eventId" IS NULL
           GROUP BY 1, 2) c USING ("calendarId", "calendarItemId")`,
-        )
-        .map((found) => ({ ...found })),
-      [{ occurrences: 3, components: 6 }],
-    );
-  },
-);
+      )
+      .map((found) => ({ ...found })),
+    [{ occurrences: 3, components: 6 }],
+  );
+});
 
 test('Calendar views join each occurrence to its own attendees, which a test cannot create', async () => {
   await using stub = await StubEventKitHelper.create();
@@ -3197,153 +3163,55 @@ test('Calendar views join each occurrence to its own attendees, which a test can
   );
 });
 
-test(
-  'Calendar scope keeps only the chosen calendar of this Mac and its account',
-  { timeout: 120_000 },
-  async (t) => {
-    if (process.platform !== 'darwin') return t.skip('EventKit requires macOS');
-    await using calendar = await ScratchCalendar.create();
-    if (calendar === null) return t.skip('no account accepts a new calendar');
-    const scoped = liveSource(calendar);
-    const missing = new AppleCalendarSource({
-      store: new CalendarStore(helper, { env: process.env }),
-      ...january,
-      scope: { collectionIds: [`missing-${randomUUID()}`] },
-    });
+test('Calendar scope keeps only the chosen calendar of this Mac and its account', async (t) => {
+  if (process.platform !== 'darwin') return t.skip('EventKit requires macOS');
+  await using calendar = await ScratchCalendar.create();
+  if (calendar === null) return t.skip('no account accepts a new calendar');
+  const scoped = liveSource(calendar);
+  const missing = new AppleCalendarSource({
+    store: new CalendarStore(helper, { env: process.env }),
+    ...january,
+    scope: { collectionIds: [`missing-${randomUUID()}`] },
+  });
 
-    const rows = await readRows(scoped, [scoped.accounts, scoped.calendars]);
-    const none = await readRows(missing, [missing.accounts, missing.calendars]);
+  const rows = await readRows(scoped, [scoped.accounts, scoped.calendars]);
+  const none = await readRows(missing, [missing.accounts, missing.calendars]);
 
-    const [calendarRow] = rows(scoped.calendars);
-    assert.deepEqual(
-      rows(scoped.calendars).map(({ id }) => id),
-      [calendar.id],
-    );
-    assert.deepEqual(
-      rows(scoped.accounts).map(({ id }) => id),
-      [calendarRow?.accountId],
-    );
-    assert.deepEqual(
-      [none(missing.accounts), none(missing.calendars)],
-      [[], []],
-    );
-  },
-);
+  const [calendarRow] = rows(scoped.calendars);
+  assert.deepEqual(
+    rows(scoped.calendars).map(({ id }) => id),
+    [calendar.id],
+  );
+  assert.deepEqual(
+    rows(scoped.accounts).map(({ id }) => id),
+    [calendarRow?.accountId],
+  );
+  assert.deepEqual([none(missing.accounts), none(missing.calendars)], [[], []]);
+});
 
-test(
-  'Calendar watch confirms its subscription through the native helper and stops it on abort or return',
-  { timeout: 120_000 },
-  async (t) => {
-    if (process.platform !== 'darwin') return t.skip('EventKit requires macOS');
-    // Asked before the watch: without access the watch only records its
-    // failed change signal in the sync history, so it has no failure to show.
-    if (!(await readable('events'))) return t.skip('no Calendar access');
-    // The watch reads every calendar, so no other test may write the shared
-    // one meanwhile. Null leaves nothing to hold: no test can write then.
-    await using _calendar = await ScratchCalendar.create();
-    await using dir = await new TemporaryFiles().directory('calendar-watch-');
-    // The helper under a path of this test's own, so pgrep finds this
-    // watch's helper and not one that another test of this process runs.
-    const own = join(dir.path, 'eventkit-helper');
-    await symlink(helper, own);
-    const store = new CalendarStore(own, { env: process.env });
-    const source = new AppleCalendarSource({ store, ...january });
-    const destination = withWarehouse(
-      new SQLiteDestination({
-        path: join(dir.path, 'out.sqlite'),
-      }),
-    );
-    const copy = new Copy(source.events, destination.table('events'));
-    const watch = (signal: AbortSignal) =>
-      new Pipeline({
-        clock: globalThis,
-        history: new SQLiteSyncHistory(),
-        connections: [
-          new Connection({
-            name: 'test',
-            source,
-            destination,
-            steps: [copy],
-          }),
-        ],
-        admission: new SemaphoreSlim(1),
-      }).watch({ signal });
-    const helperRunning = () =>
-      execFile('pgrep', [
-        '-P',
-        String(process.pid),
-        '-f',
-        `${own} watch events`,
-      ]);
-    const controller = new AbortController();
-    const watching = watch(controller.signal);
-    // A consumer that stops iterating also stops the helper.
-    const stopped = watch(new AbortController().signal);
-    try {
-      const subscribed = await watching.next();
-      assert.ok(!subscribed.done);
-      assert.equal(subscribed.value.kind, 'pass');
-      assert.deepEqual(
-        subscribed.value.outcomes.map(({ copy }) => copy.from.name),
-        ['events'],
-      );
-      await helperRunning();
-      const pending = watching.next();
-      controller.abort();
-      // A change that came just before the abort can still end in one pass,
-      // and the step after it must be the end of the watch.
-      const afterAbort = await pending;
-      assert.deepEqual(afterAbort.done ? afterAbort : await watching.next(), {
-        value: undefined,
-        done: true,
-      });
-      await assert.rejects(helperRunning(), { code: 1 });
-
-      const started = await stopped.next();
-      assert.ok(!started.done);
-      assert.equal(started.value.kind, 'pass');
-      assert.deepEqual(
-        started.value.outcomes.map(({ copy }) => copy.from.name),
-        ['events'],
-      );
-      await helperRunning();
-      assert.deepEqual(await stopped.return(undefined), {
-        value: undefined,
-        done: true,
-      });
-      await assert.rejects(helperRunning(), { code: 1 });
-    } finally {
-      controller.abort();
-      await watching.return(undefined);
-      await stopped.return(undefined);
-    }
-  },
-);
-
-test(
-  'a Calendar watch whose helper is slow to start records no failed pass, through the native helper',
-  { timeout: 120_000 },
-  async (t) => {
-    if (process.platform !== 'darwin') return t.skip('EventKit requires macOS');
-    if (!(await readable('events'))) return t.skip('no Calendar access');
-    const store = new CalendarStore(helper, { env: process.env });
-    await using dir = await new TemporaryFiles().directory('calendar-slow-');
-    // The real helper, started 2 s late: a test cannot make the Mac slow on
-    // demand, and 8 helpers that started at one time under load took up to
-    // 1.3 s to subscribe (measured on 2026-11-07).
-    const slow = join(dir.path, 'eventkit-helper');
-    await writeFile(
-      slow,
-      `#!/bin/sh\n[ "$1" = watch ] && sleep 2\nexec '${helper}' "$@"\n`,
-      { mode: 0o755 },
-    );
-    const source = new AppleCalendarSource({
-      store: new CalendarStore(slow, { env: process.env }),
-      ...january,
-    });
-    const data = join(dir.path, 'out.sqlite');
-    const destination = withWarehouse(new SQLiteDestination({ path: data }));
-    const watching = new Pipeline({
+test('Calendar watch confirms its subscription through the native helper and stops it on abort or return', async (t) => {
+  if (process.platform !== 'darwin') return t.skip('EventKit requires macOS');
+  // Asked before the watch: without access the watch only records its
+  // failed change signal in the sync history, so it has no failure to show.
+  if (!(await readable('events'))) return t.skip('no Calendar access');
+  // The watch reads every calendar, so no other test may write the shared
+  // one meanwhile. Null leaves nothing to hold: no test can write then.
+  await using _calendar = await ScratchCalendar.create();
+  await using dir = await new TemporaryFiles().directory('calendar-watch-');
+  // The helper under a path of this test's own, so pgrep finds this
+  // watch's helper and not one that another test of this process runs.
+  const own = join(dir.path, 'eventkit-helper');
+  await symlink(helper, own);
+  const store = new CalendarStore(own, { env: process.env });
+  const source = new AppleCalendarSource({ store, ...january });
+  const destination = withWarehouse(
+    new SQLiteDestination({
+      path: join(dir.path, 'out.sqlite'),
+    }),
+  );
+  const copy = new Copy(source.events, destination.table('events'));
+  const watch = (signal: AbortSignal) =>
+    new Pipeline({
       clock: globalThis,
       history: new SQLiteSyncHistory(),
       connections: [
@@ -3351,27 +3219,104 @@ test(
           name: 'test',
           source,
           destination,
-          steps: [new Copy(source.calendars, destination.table('calendars'))],
+          steps: [copy],
         }),
       ],
       admission: new SemaphoreSlim(1),
-    }).watch({ signal: t.signal });
-    try {
-      await watching.next();
+    }).watch({ signal });
+  const helperRunning = () =>
+    execFile('pgrep', ['-P', String(process.pid), '-f', `${own} watch events`]);
+  const controller = new AbortController();
+  const watching = watch(controller.signal);
+  // A consumer that stops iterating also stops the helper.
+  const stopped = watch(new AbortController().signal);
+  try {
+    const subscribed = await watching.next();
+    assert.ok(!subscribed.done);
+    assert.equal(subscribed.value.kind, 'pass');
+    assert.deepEqual(
+      subscribed.value.outcomes.map(({ copy }) => copy.from.name),
+      ['events'],
+    );
+    await helperRunning();
+    const pending = watching.next();
+    controller.abort();
+    // A change that came just before the abort can still end in one pass,
+    // and the step after it must be the end of the watch.
+    const afterAbort = await pending;
+    assert.deepEqual(afterAbort.done ? afterAbort : await watching.next(), {
+      value: undefined,
+      done: true,
+    });
+    await assert.rejects(helperRunning(), { code: 1 });
 
-      using out = open(data, { readOnly: true });
-      assert.deepEqual(
-        out
-          .prepare('SELECT status FROM sync_attempts ORDER BY attempt_id')
-          .all()
-          .map(({ status }) => status),
-        ['succeeded'],
-      );
-    } finally {
-      await watching.return(undefined);
-    }
-  },
-);
+    const started = await stopped.next();
+    assert.ok(!started.done);
+    assert.equal(started.value.kind, 'pass');
+    assert.deepEqual(
+      started.value.outcomes.map(({ copy }) => copy.from.name),
+      ['events'],
+    );
+    await helperRunning();
+    assert.deepEqual(await stopped.return(undefined), {
+      value: undefined,
+      done: true,
+    });
+    await assert.rejects(helperRunning(), { code: 1 });
+  } finally {
+    controller.abort();
+    await watching.return(undefined);
+    await stopped.return(undefined);
+  }
+});
+
+test('a Calendar watch whose helper is slow to start records no failed pass, through the native helper', async (t) => {
+  if (process.platform !== 'darwin') return t.skip('EventKit requires macOS');
+  if (!(await readable('events'))) return t.skip('no Calendar access');
+  await using dir = await new TemporaryFiles().directory('calendar-slow-');
+  // The real helper, started 2 s late: a test cannot make the Mac slow on
+  // demand, and 8 helpers that started at one time under load took up to
+  // 1.3 s to subscribe (measured on 2026-11-07).
+  const slow = join(dir.path, 'eventkit-helper');
+  await writeFile(
+    slow,
+    `#!/bin/sh\n[ "$1" = watch ] && sleep 2\nexec '${helper}' "$@"\n`,
+    { mode: 0o755 },
+  );
+  const source = new AppleCalendarSource({
+    store: new CalendarStore(slow, { env: process.env }),
+    ...january,
+  });
+  const data = join(dir.path, 'out.sqlite');
+  const destination = withWarehouse(new SQLiteDestination({ path: data }));
+  const watching = new Pipeline({
+    clock: globalThis,
+    history: new SQLiteSyncHistory(),
+    connections: [
+      new Connection({
+        name: 'test',
+        source,
+        destination,
+        steps: [new Copy(source.calendars, destination.table('calendars'))],
+      }),
+    ],
+    admission: new SemaphoreSlim(1),
+  }).watch({ signal: t.signal });
+  try {
+    await watching.next();
+
+    using out = open(data, { readOnly: true });
+    assert.deepEqual(
+      out
+        .prepare('SELECT status FROM sync_attempts ORDER BY attempt_id')
+        .all()
+        .map(({ status }) => status),
+      ['succeeded'],
+    );
+  } finally {
+    await watching.return(undefined);
+  }
+});
 
 test(
   'Calendar reads this Mac’s event store into SQLite through the native helper',
@@ -3491,64 +3436,60 @@ void test.each(coverages, ({ stream, windowed }) =>
   }),
 );
 
-test(
-  'a Calendar watch keeps every stream current while EventKit reports no change',
-  { timeout: 120_000 },
-  async (t) => {
-    if (process.platform !== 'darwin') return t.skip('EventKit requires macOS');
-    await using calendar = await ScratchCalendar.create();
-    if (calendar === null) return t.skip('no account accepts a new calendar');
-    await using dir = await new TemporaryFiles().directory('calendar-current-');
-    const source = liveSource(calendar);
-    const data = join(dir.path, 'out.sqlite');
-    const destination = withWarehouse(new SQLiteDestination({ path: data }));
-    const history = new SQLiteSyncHistory();
-    const { streams } = await source.discover();
-    const watching = new Pipeline({
-      clock: globalThis,
-      history,
-      connections: [
-        new Connection({
-          name: 'test',
-          source,
-          destination,
-          steps: streams.map(
-            (stream) => new Copy(stream, destination.table(stream.name)),
+test('a Calendar watch keeps every stream current while EventKit reports no change', async (t) => {
+  if (process.platform !== 'darwin') return t.skip('EventKit requires macOS');
+  await using calendar = await ScratchCalendar.create();
+  if (calendar === null) return t.skip('no account accepts a new calendar');
+  await using dir = await new TemporaryFiles().directory('calendar-current-');
+  const source = liveSource(calendar);
+  const data = join(dir.path, 'out.sqlite');
+  const destination = withWarehouse(new SQLiteDestination({ path: data }));
+  const history = new SQLiteSyncHistory();
+  const { streams } = await source.discover();
+  const watching = new Pipeline({
+    clock: globalThis,
+    history,
+    connections: [
+      new Connection({
+        name: 'test',
+        source,
+        destination,
+        steps: streams.map(
+          (stream) => new Copy(stream, destination.table(stream.name)),
+        ),
+      }),
+    ],
+    admission: new SemaphoreSlim(1),
+  }).watch({ signal: t.signal });
+  try {
+    await watching.next();
+    using out = open(data, { readOnly: true });
+    const status = out.prepare(
+      'SELECT stream, status, current_as_of FROM stream_status',
+    );
+    const [pass] = out
+      .prepare('SELECT started_at FROM sync_attempts ORDER BY attempt_id')
+      .all();
+    // EventKit notifies of a change anywhere in the store, so a pass for
+    // another calendar may run meanwhile; this asserts only that the
+    // streams become current with no change of their own.
+    await waitFor(
+      () => {
+        const rows = status.all();
+        assert.ok(
+          !rows.some(
+            ({ current_as_of }) =>
+              String(current_as_of) <= String(pass?.started_at),
           ),
-        }),
-      ],
-      admission: new SemaphoreSlim(1),
-    }).watch({ signal: t.signal });
-    try {
-      await watching.next();
-      using out = open(data, { readOnly: true });
-      const status = out.prepare(
-        'SELECT stream, status, current_as_of FROM stream_status',
-      );
-      const [pass] = out
-        .prepare('SELECT started_at FROM sync_attempts ORDER BY attempt_id')
-        .all();
-      // EventKit notifies of a change anywhere in the store, so a pass for
-      // another calendar may run meanwhile; this asserts only that the
-      // streams become current with no change of their own.
-      await waitFor(
-        () => {
-          const rows = status.all();
-          assert.ok(
-            !rows.some(
-              ({ current_as_of }) =>
-                String(current_as_of) <= String(pass?.started_at),
-            ),
-            `not current: ${JSON.stringify(rows)}`,
-          );
-        },
-        { signal: t.signal, interval: 100 },
-      );
+          `not current: ${JSON.stringify(rows)}`,
+        );
+      },
+      { signal: t.signal, interval: 100 },
+    );
 
-      for (const row of status.all())
-        assert.equal(row.status, 'succeeded', String(row.stream));
-    } finally {
-      await watching.return(undefined);
-    }
-  },
-);
+    for (const row of status.all())
+      assert.equal(row.status, 'succeeded', String(row.stream));
+  } finally {
+    await watching.return(undefined);
+  }
+});

@@ -3169,76 +3169,72 @@ test('an import scope keeps the selected accounts, conversations and dates, and 
   );
 });
 
-test(
-  'a Teams watch wakes every stream once, and again when the app writes its store',
-  { timeout: 30_000 },
-  async (t) => {
-    const clock = createClock();
-    const { dir, app } = await scratch();
-    await using _ = dir;
-    const base = account();
-    await app.save(base);
-    const source = new TeamsSource({ directory: app.directory });
-    const run = await pipeline(source, dir.path, clock);
-    const controller = new AbortController();
-    const batches: Record<string, { count: number; deleted: number }>[] = [];
+test('a Teams watch wakes every stream once, and again when the app writes its store', async (t) => {
+  const clock = createClock();
+  const { dir, app } = await scratch();
+  await using _ = dir;
+  const base = account();
+  await app.save(base);
+  const source = new TeamsSource({ directory: app.directory });
+  const run = await pipeline(source, dir.path, clock);
+  const controller = new AbortController();
+  const batches: Record<string, { count: number; deleted: number }>[] = [];
 
-    const passes = run.watch({
-      // A batch that never comes ends the watch, so the assertion fails.
-      signal: AbortSignal.any([controller.signal, t.signal]),
+  const passes = run.watch({
+    // A batch that never comes ends the watch, so the assertion fails.
+    signal: AbortSignal.any([controller.signal, t.signal]),
+  });
+  for (let next = passes.next(); ;) {
+    const pass = await next;
+    if (pass.done) break;
+    assert.equal(pass.value.kind, 'pass');
+    const { outcomes } = pass.value;
+    batches.push(counts(outcomes));
+    // Pull the next pass before the clock moves, so a spurious pass shows.
+    next = passes.next();
+    // After the stop, the watch ends: a pass it still gave is counted above.
+    if (controller.signal.aborted) continue;
+    // The poll is due once the watch waits for it.
+    await waitFor(() => assert.ok(clock.countTimers() > 0), {
+      signal: t.signal,
+      interval: 1,
     });
-    for (let next = passes.next(); ;) {
-      const pass = await next;
-      if (pass.done) break;
-      assert.equal(pass.value.kind, 'pass');
-      const { outcomes } = pass.value;
-      batches.push(counts(outcomes));
-      // Pull the next pass before the clock moves, so a spurious pass shows.
-      next = passes.next();
-      // After the stop, the watch ends: a pass it still gave is counted above.
-      if (controller.signal.aborted) continue;
-      // The poll is due once the watch waits for it.
+    if (batches.length === 1) {
+      await app.save({
+        ...base,
+        chains: [
+          ...base.chains,
+          chain([
+            message({
+              conversationId: chat,
+              id: id('2026-09-20T10:00:00.000Z'),
+              content: '<p>one more thing</p>',
+            }),
+          ]),
+        ],
+      });
+      // The next one-second poll sees it.
+      await clock.tickAsync(1000);
+    }
+    // Past the next one-second poll, so a spurious batch would show.
+    else {
+      await clock.tickAsync(1500);
+      // The window's poll was read: the watch waits for the next one.
       await waitFor(() => assert.ok(clock.countTimers() > 0), {
         signal: t.signal,
         interval: 1,
       });
-      if (batches.length === 1) {
-        await app.save({
-          ...base,
-          chains: [
-            ...base.chains,
-            chain([
-              message({
-                conversationId: chat,
-                id: id('2026-09-20T10:00:00.000Z'),
-                content: '<p>one more thing</p>',
-              }),
-            ]),
-          ],
-        });
-        // The next one-second poll sees it.
-        await clock.tickAsync(1000);
-      }
-      // Past the next one-second poll, so a spurious batch would show.
-      else {
-        await clock.tickAsync(1500);
-        // The window's poll was read: the watch waits for the next one.
-        await waitFor(() => assert.ok(clock.countTimers() > 0), {
-          signal: t.signal,
-          interval: 1,
-        });
-        controller.abort();
-      }
+      controller.abort();
     }
+  }
 
-    const { streams } = await source.discover();
-    const names = streams.map(({ name }) => name).sort();
-    assert.equal(batches.length, 2);
-    assert.deepEqual(Object.keys(batches[0] ?? {}).sort(), names);
-    assert.deepEqual(Object.keys(batches[1] ?? {}).sort(), names);
-    assert.deepEqual(batches[1]?.messages, { count: 1, deleted: 0 });
-  },
-);
+  const { streams } = await source.discover();
+  const names = streams.map(({ name }) => name).sort();
+  assert.equal(batches.length, 2);
+  assert.deepEqual(Object.keys(batches[0] ?? {}).sort(), names);
+  assert.deepEqual(Object.keys(batches[1] ?? {}).sort(), names);
+  assert.deepEqual(batches[1]?.messages, { count: 1, deleted: 0 });
+});
 
 test('this Mac’s Teams app loads every account it keeps, and a second read with no write writes nothing', async (t) => {
   if (process.platform !== 'darwin')

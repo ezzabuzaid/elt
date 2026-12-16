@@ -50,7 +50,6 @@ import {
   type ResumedPartition,
   type Source,
   type SourceReadOptions,
-  type StateMessage,
   type Stream,
   StreamStatus,
 } from '@eltjs/elt';

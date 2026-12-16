@@ -12,7 +12,6 @@ import {
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
-import { setTimeout as sleep } from 'node:timers/promises';
 
 import { createClock } from '@sinonjs/fake-timers';
 import { SemaphoreSlim } from '@zukhruf/async';
@@ -2649,72 +2648,68 @@ test('an import scope keeps the selected workspaces, channels and dates', async 
   ]);
 });
 
-test(
-  'a Slack watch wakes every stream once, again when the app saves, and stops when aborted',
-  { timeout: 30_000 },
-  async (t) => {
-    const clock = createClock();
-    const { dir, store } = await scratch();
-    await using _ = dir;
-    await store.save([januaryClient()]);
-    const run = await pipeline(
-      new SlackDesktopSource({ directory: store.directory }),
-      dir.path,
-      clock,
-    );
-    const controller = new AbortController();
-    const batches: Record<string, { count: number; deleted: number }>[] = [];
+test('a Slack watch wakes every stream once, again when the app saves, and stops when aborted', async (t) => {
+  const clock = createClock();
+  const { dir, store } = await scratch();
+  await using _ = dir;
+  await store.save([januaryClient()]);
+  const run = await pipeline(
+    new SlackDesktopSource({ directory: store.directory }),
+    dir.path,
+    clock,
+  );
+  const controller = new AbortController();
+  const batches: Record<string, { count: number; deleted: number }>[] = [];
 
-    const passes = run.watch({
-      // A batch that never comes ends the watch, so the assertion fails.
-      signal: AbortSignal.any([controller.signal, t.signal]),
+  const passes = run.watch({
+    // A batch that never comes ends the watch, so the assertion fails.
+    signal: AbortSignal.any([controller.signal, t.signal]),
+  });
+  for (let next = passes.next(); ;) {
+    const pass = await next;
+    if (pass.done) break;
+    assert.equal(pass.value.kind, 'pass');
+    const { outcomes } = pass.value;
+    batches.push(counts(outcomes));
+    // Pull the next pass before the clock moves, so a spurious pass shows.
+    next = passes.next();
+    // After the stop, the watch ends: a pass it still gave is counted above.
+    if (controller.signal.aborted) continue;
+    // The poll is due once the watch waits for it.
+    await waitFor(() => assert.ok(clock.countTimers() > 0), {
+      signal: t.signal,
+      interval: 1,
     });
-    for (let next = passes.next(); ;) {
-      const pass = await next;
-      if (pass.done) break;
-      assert.equal(pass.value.kind, 'pass');
-      const { outcomes } = pass.value;
-      batches.push(counts(outcomes));
-      // Pull the next pass before the clock moves, so a spurious pass shows.
-      next = passes.next();
-      // After the stop, the watch ends: a pass it still gave is counted above.
-      if (controller.signal.aborted) continue;
-      // The poll is due once the watch waits for it.
+    if (batches.length === 1) {
+      await store.save([
+        januaryClient({
+          messages: {
+            C1: [
+              { ts: '1790000000.000100', text: 'welcome' },
+              { ts: '1790000000.000400', text: 'new' },
+            ],
+          },
+          held: { C1: [['1790000000.000100', '1790000000.000400']] },
+        }),
+      ]);
+      // The next one-second poll sees it.
+      await clock.tickAsync(1000);
+    }
+    // Past the next one-second poll, so a spurious batch would show.
+    else {
+      await clock.tickAsync(1500);
+      // The window's poll was read: the watch waits for the next one.
       await waitFor(() => assert.ok(clock.countTimers() > 0), {
         signal: t.signal,
         interval: 1,
       });
-      if (batches.length === 1) {
-        await store.save([
-          januaryClient({
-            messages: {
-              C1: [
-                { ts: '1790000000.000100', text: 'welcome' },
-                { ts: '1790000000.000400', text: 'new' },
-              ],
-            },
-            held: { C1: [['1790000000.000100', '1790000000.000400']] },
-          }),
-        ]);
-        // The next one-second poll sees it.
-        await clock.tickAsync(1000);
-      }
-      // Past the next one-second poll, so a spurious batch would show.
-      else {
-        await clock.tickAsync(1500);
-        // The window's poll was read: the watch waits for the next one.
-        await waitFor(() => assert.ok(clock.countTimers() > 0), {
-          signal: t.signal,
-          interval: 1,
-        });
-        controller.abort();
-      }
+      controller.abort();
     }
+  }
 
-    assert.equal(batches.length, 2);
-    assert.deepEqual(batches[1]?.messages, { count: 1, deleted: 2 });
-  },
-);
+  assert.equal(batches.length, 2);
+  assert.deepEqual(batches[1]?.messages, { count: 1, deleted: 2 });
+});
 
 test('a Slack watch wakes when the app records a download', async (t) => {
   const { dir, store } = await scratch();

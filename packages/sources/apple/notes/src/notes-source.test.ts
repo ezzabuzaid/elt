@@ -922,92 +922,88 @@ test('Notes refuses a store in a layout it does not know, naming a column it nee
   });
 });
 
-test(
-  'a Notes watch loads each commit while Notes keeps its store open',
-  { timeout: 30_000 },
-  async (t) => {
-    const clock = createClock();
-    await using scratch = await new TemporaryFiles().directory('elt-notes-');
-    const path = await noteStoreFixture(scratch.path);
-    const source = new AppleNotesSource({ path });
-    const data = join(scratch.path, 'out.sqlite');
-    const destination = withWarehouse(new SQLiteDestination({ path: data }));
-    const pipeline = new Pipeline({
-      clock,
-      history: new SQLiteSyncHistory(),
-      connections: [
-        new Connection({
-          name: 'test',
-          source,
-          destination,
-          steps: [
-            new Copy(source.notes, destination.table('notes'), {
-              id: 'notes',
-              syncMode: 'incremental',
-              destinationSyncMode: 'append_dedup',
-            }),
-          ],
-        }),
-      ],
-      admission: new SemaphoreSlim(1),
-    });
-    // Notes holds its connection, and so its WAL, open the whole time.
-    using notes = open(path);
-    const controller = new AbortController();
-    const batches: number[] = [];
+test('a Notes watch loads each commit while Notes keeps its store open', async (t) => {
+  const clock = createClock();
+  await using scratch = await new TemporaryFiles().directory('elt-notes-');
+  const path = await noteStoreFixture(scratch.path);
+  const source = new AppleNotesSource({ path });
+  const data = join(scratch.path, 'out.sqlite');
+  const destination = withWarehouse(new SQLiteDestination({ path: data }));
+  const pipeline = new Pipeline({
+    clock,
+    history: new SQLiteSyncHistory(),
+    connections: [
+      new Connection({
+        name: 'test',
+        source,
+        destination,
+        steps: [
+          new Copy(source.notes, destination.table('notes'), {
+            id: 'notes',
+            syncMode: 'incremental',
+            destinationSyncMode: 'append_dedup',
+          }),
+        ],
+      }),
+    ],
+    admission: new SemaphoreSlim(1),
+  });
+  // Notes holds its connection, and so its WAL, open the whole time.
+  using notes = open(path);
+  const controller = new AbortController();
+  const batches: number[] = [];
 
-    const passes = pipeline.watch({
-      // A batch that never comes ends the watch, so the assertion fails.
-      signal: AbortSignal.any([controller.signal, t.signal]),
-    });
-    for (let next = passes.next(); ;) {
-      const pass = await next;
-      if (pass.done) break;
-      assert.equal(pass.value.kind, 'pass');
-      const { outcomes } = pass.value;
-      batches.push(outcomes[0]?.count ?? -1);
-      // Pull the next pass before the clock moves, so a spurious pass shows.
-      next = passes.next();
-      // After the stop, the watch ends: a pass it still gave is counted above.
-      if (controller.signal.aborted) continue;
-      using out = open(data, { readOnly: true });
-      if (batches.length === 1) {
-        notes.exec(
-          "INSERT INTO ZICCLOUDSYNCINGOBJECT (Z_ENT, ZIDENTIFIER, ZTITLE1, ZFOLDER, ZACCOUNT7) VALUES (12, 'NOTE-NEW', 'New', 2, 1)",
-        );
-        // A one-second poll sees the commit and starts a pass.
-        await waitFor(
-          async () => {
-            await clock.tickAsync(1000);
-            assert.equal(
-              out.prepare('SELECT count(*) AS n FROM sync_attempts').get()?.n,
-              2,
-            );
-          },
-          { signal: t.signal, interval: 10 },
-        );
-      }
-      // A later poll finds no change, so a spurious batch would show first.
-      else {
-        await waitFor(
-          async () => {
-            await clock.tickAsync(1000);
-            const current = out
-              .prepare(
-                "SELECT current_as_of > (SELECT max(started_at) FROM sync_attempts) AS later FROM stream_status WHERE stream = 'notes'",
-              )
-              .get();
-            assert.equal(current?.later, 1);
-          },
-          { signal: t.signal, interval: 10 },
-        );
-        controller.abort();
-      }
+  const passes = pipeline.watch({
+    // A batch that never comes ends the watch, so the assertion fails.
+    signal: AbortSignal.any([controller.signal, t.signal]),
+  });
+  for (let next = passes.next(); ;) {
+    const pass = await next;
+    if (pass.done) break;
+    assert.equal(pass.value.kind, 'pass');
+    const { outcomes } = pass.value;
+    batches.push(outcomes[0]?.count ?? -1);
+    // Pull the next pass before the clock moves, so a spurious pass shows.
+    next = passes.next();
+    // After the stop, the watch ends: a pass it still gave is counted above.
+    if (controller.signal.aborted) continue;
+    using out = open(data, { readOnly: true });
+    if (batches.length === 1) {
+      notes.exec(
+        "INSERT INTO ZICCLOUDSYNCINGOBJECT (Z_ENT, ZIDENTIFIER, ZTITLE1, ZFOLDER, ZACCOUNT7) VALUES (12, 'NOTE-NEW', 'New', 2, 1)",
+      );
+      // A one-second poll sees the commit and starts a pass.
+      await waitFor(
+        async () => {
+          await clock.tickAsync(1000);
+          assert.equal(
+            out.prepare('SELECT count(*) AS n FROM sync_attempts').get()?.n,
+            2,
+          );
+        },
+        { signal: t.signal, interval: 10 },
+      );
     }
+    // A later poll finds no change, so a spurious batch would show first.
+    else {
+      await waitFor(
+        async () => {
+          await clock.tickAsync(1000);
+          const current = out
+            .prepare(
+              "SELECT current_as_of > (SELECT max(started_at) FROM sync_attempts) AS later FROM stream_status WHERE stream = 'notes'",
+            )
+            .get();
+          assert.equal(current?.later, 1);
+        },
+        { signal: t.signal, interval: 10 },
+      );
+      controller.abort();
+    }
+  }
 
-    assert.deepEqual(batches, [3, 1]);
-  },
-);
+  assert.deepEqual(batches, [3, 1]);
+});
 
 // What Launch Services lists for app: nothing while app does not run, its
 // bundle identifier, and "(hidden)" after its name while it runs hidden. It

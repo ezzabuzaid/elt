@@ -1207,7 +1207,7 @@ test('a Chromium watch loads only the streams of the store that changed, while t
       });
     else if (woken.length === 4) {
       await mkdir(profile('Profile 4'));
-      using database = createHistory(join(profile('Profile 4'), 'History'));
+      using _database = createHistory(join(profile('Profile 4'), 'History'));
     } else if (woken.length === 5) controller.abort();
   }
   await Promise.all(visiting);

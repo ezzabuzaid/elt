@@ -583,63 +583,59 @@ test('a pass is current as of Dia’s last write of its archive', async () => {
   );
 });
 
-test(
-  'a watch loads each write of the archive and nothing between writes',
-  { timeout: 30_000 },
-  async (t) => {
-    const clock = createClock();
-    await using dir = await new TemporaryFiles().directory('elt-dia-');
-    await writeArchive(dir.path, { 'Profile 1': [page] });
-    const run = await pipeline(
-      new DiaDesktopSource({ home: dir.path }),
-      dir.path,
-      clock,
-    );
-    const controller = new AbortController();
-    const batches: Record<string, { count: number; deleted: number }>[] = [];
+test('a watch loads each write of the archive and nothing between writes', async (t) => {
+  const clock = createClock();
+  await using dir = await new TemporaryFiles().directory('elt-dia-');
+  await writeArchive(dir.path, { 'Profile 1': [page] });
+  const run = await pipeline(
+    new DiaDesktopSource({ home: dir.path }),
+    dir.path,
+    clock,
+  );
+  const controller = new AbortController();
+  const batches: Record<string, { count: number; deleted: number }>[] = [];
 
-    const passes = run.watch({
-      // A batch that never comes ends the watch, so the assertion fails.
-      signal: AbortSignal.any([controller.signal, t.signal]),
+  const passes = run.watch({
+    // A batch that never comes ends the watch, so the assertion fails.
+    signal: AbortSignal.any([controller.signal, t.signal]),
+  });
+  for (let next = passes.next(); ;) {
+    const pass = await next;
+    if (pass.done) break;
+    assert.equal(pass.value.kind, 'pass');
+    const { outcomes } = pass.value;
+    batches.push(counts(outcomes));
+    // Pull the next pass before the clock moves, so a spurious pass shows.
+    next = passes.next();
+    // After the stop, the watch ends: a pass it still gave is counted above.
+    if (controller.signal.aborted) continue;
+    // The poll is due once the watch waits for it.
+    await waitFor(() => assert.ok(clock.countTimers() > 0), {
+      signal: t.signal,
+      interval: 1,
     });
-    for (let next = passes.next(); ;) {
-      const pass = await next;
-      if (pass.done) break;
-      assert.equal(pass.value.kind, 'pass');
-      const { outcomes } = pass.value;
-      batches.push(counts(outcomes));
-      // Pull the next pass before the clock moves, so a spurious pass shows.
-      next = passes.next();
-      // After the stop, the watch ends: a pass it still gave is counted above.
-      if (controller.signal.aborted) continue;
-      // The poll is due once the watch waits for it.
+    if (batches.length === 1) {
+      await writeArchive(dir.path, { 'Profile 1': [page, supertab] });
+      // The next one-second poll sees it.
+      await clock.tickAsync(1000);
+    }
+    // Past the next one-second poll, so a spurious batch would show.
+    else {
+      await clock.tickAsync(1500);
+      // The window's poll was read: the watch waits for the next one.
       await waitFor(() => assert.ok(clock.countTimers() > 0), {
         signal: t.signal,
         interval: 1,
       });
-      if (batches.length === 1) {
-        await writeArchive(dir.path, { 'Profile 1': [page, supertab] });
-        // The next one-second poll sees it.
-        await clock.tickAsync(1000);
-      }
-      // Past the next one-second poll, so a spurious batch would show.
-      else {
-        await clock.tickAsync(1500);
-        // The window's poll was read: the watch waits for the next one.
-        await waitFor(() => assert.ok(clock.countTimers() > 0), {
-          signal: t.signal,
-          interval: 1,
-        });
-        controller.abort();
-      }
+      controller.abort();
     }
+  }
 
-    assert.deepEqual(batches, [
-      { archivedTabs: { count: 1, deleted: 0 } },
-      { archivedTabs: { count: 1, deleted: 0 } },
-    ]);
-  },
-);
+  assert.deepEqual(batches, [
+    { archivedTabs: { count: 1, deleted: 0 } },
+    { archivedTabs: { count: 1, deleted: 0 } },
+  ]);
+});
 
 test('this Mac’s Dia archive loads every archived tab, and a second read writes nothing', async (t) => {
   if (process.platform !== 'darwin') return t.skip('Dia runs on macOS');

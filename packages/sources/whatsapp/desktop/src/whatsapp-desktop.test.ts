@@ -11,7 +11,6 @@ import { pathToFileURL } from 'node:url';
 import { SemaphoreSlim } from '@zukhruf/async';
 import {
   ConsumerGroup,
-  type Format,
   type Json,
   MemoryCheckpointStore,
 } from '@zukhruf/checkpoint';
@@ -29,11 +28,7 @@ import {
   type PartitionStates,
   Pipeline,
   PipelineError,
-  type ReadMessage,
   type ResumedPartition,
-  Source,
-  type SourceReadOptions,
-  type StateMessage,
   type Stream,
   StreamStatus,
   type SyncMode,
@@ -59,45 +54,6 @@ function withWarehouse(destination: SQLiteDestination): SQLiteDestination {
   using database = open(destination.path);
   warehouse.apply(database, { rows: 'keep' });
   return destination;
-}
-
-// Reads catalog from no checkpoint: each extract of each stream starts from
-// no state, with the map states of a claim that no run commits.
-async function* readFromStart(
-  source: Source,
-  catalog: readonly CopyConfiguration[],
-  options: SourceReadOptions,
-): AsyncGenerator<ReadMessage> {
-  const group = new ConsumerGroup('test', new MemoryCheckpointStore());
-  const none: Format<null> = {
-    version: 1,
-    encode: () => null,
-    decode: () => null,
-  };
-  const resumed = new Map(
-    await Promise.all(
-      catalog.map(
-        async (configuration): Promise<[string, ResumedPartition[]]> => [
-          configuration.stream.name,
-          await Promise.all(
-            (configuration.stream.partitionKey === undefined
-              ? [{ scope: '0', partition: null }]
-              : source.partitionsOf(configuration)
-            ).map(async ({ scope, partition }) => ({
-              scope,
-              partition,
-              state: null,
-              states: await group.claim(
-                { stream: configuration.stream.name, partition: scope },
-                none,
-              ),
-            })),
-          ),
-        ],
-      ),
-    ),
-  );
-  yield* source.read(catalog, resumed, options);
 }
 
 // Each WhatsApp store, with the tables this reader reads as WhatsApp 26.38's
@@ -3381,58 +3337,54 @@ test('a full refresh loads every stream as an incremental first pass does, its f
 
 // A watch that ignores its signal would never end; the timeout fails it
 // instead of hanging the suite.
-test(
-  'a WhatsApp watch wakes each stream once, then only the streams of a store WhatsApp committed to, including a store it creates later',
-  { timeout: 30_000 },
-  async (t) => {
-    const { dir, whatsapp } = await scratch();
-    await using _ = dir;
-    removeStore(whatsapp, 'businesses');
-    const source = new WhatsAppDesktopSource({ container: whatsapp.container });
-    const streams = [
-      source.messages,
-      source.contacts,
-      source.businessProfiles,
-      source.privacySettings,
-    ];
-    // WhatsApp holds its connections, and so its WALs, open while it runs.
-    using chats = open(whatsapp.path('chatStorage'));
-    using contacts = open(whatsapp.path('contacts'));
-    const controller = new AbortController();
-    const woken: string[][] = [];
+test('a WhatsApp watch wakes each stream once, then only the streams of a store WhatsApp committed to, including a store it creates later', async (t) => {
+  const { dir, whatsapp } = await scratch();
+  await using _ = dir;
+  removeStore(whatsapp, 'businesses');
+  const source = new WhatsAppDesktopSource({ container: whatsapp.container });
+  const streams = [
+    source.messages,
+    source.contacts,
+    source.businessProfiles,
+    source.privacySettings,
+  ];
+  // WhatsApp holds its connections, and so its WALs, open while it runs.
+  using chats = open(whatsapp.path('chatStorage'));
+  using contacts = open(whatsapp.path('contacts'));
+  const controller = new AbortController();
+  const woken: string[][] = [];
 
-    const run = await pipeline(source, dir.path, (stream) =>
-      streams.includes(stream),
-    );
+  const run = await pipeline(source, dir.path, (stream) =>
+    streams.includes(stream),
+  );
 
-    for await (const event of run.watch({
-      // A pass that never comes ends the watch, so the assertion fails.
-      signal: AbortSignal.any([controller.signal, t.signal]),
-    })) {
-      if (event.kind !== 'pass') continue;
-      const { outcomes } = event;
-      // The copies of a pass end in any order.
-      woken.push(outcomes.map(({ copy }) => copy.from.name).sort());
-      if (woken.length === 1)
-        contacts.exec(
-          "UPDATE ZWAADDRESSBOOKCONTACT SET ZABOUTTEXT = 'Free' WHERE Z_PK = 1",
-        );
-      else if (woken.length === 2)
-        chats.exec(
-          "UPDATE ZWAMESSAGE SET ZTEXT = 'Edited', Z_OPT = Z_OPT + 1 WHERE Z_PK = 1",
-        );
-      else if (woken.length === 3) whatsapp.create('businesses');
-      else controller.abort();
-    }
+  for await (const event of run.watch({
+    // A pass that never comes ends the watch, so the assertion fails.
+    signal: AbortSignal.any([controller.signal, t.signal]),
+  })) {
+    if (event.kind !== 'pass') continue;
+    const { outcomes } = event;
+    // The copies of a pass end in any order.
+    woken.push(outcomes.map(({ copy }) => copy.from.name).sort());
+    if (woken.length === 1)
+      contacts.exec(
+        "UPDATE ZWAADDRESSBOOKCONTACT SET ZABOUTTEXT = 'Free' WHERE Z_PK = 1",
+      );
+    else if (woken.length === 2)
+      chats.exec(
+        "UPDATE ZWAMESSAGE SET ZTEXT = 'Edited', Z_OPT = Z_OPT + 1 WHERE Z_PK = 1",
+      );
+    else if (woken.length === 3) whatsapp.create('businesses');
+    else controller.abort();
+  }
 
-    assert.deepEqual(woken, [
-      ['businessProfiles', 'contacts', 'messages', 'privacySettings'],
-      ['contacts'],
-      ['messages'],
-      ['businessProfiles'],
-    ]);
-  },
-);
+  assert.deepEqual(woken, [
+    ['businessProfiles', 'contacts', 'messages', 'privacySettings'],
+    ['contacts'],
+    ['messages'],
+    ['businessProfiles'],
+  ]);
+});
 
 // This Mac's own WhatsApp, read-only: each store loads every stream it
 // feeds, as many rows as the store holds. Nothing is kept outside a
