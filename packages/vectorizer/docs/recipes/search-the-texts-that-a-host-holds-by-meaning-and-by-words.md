@@ -165,7 +165,10 @@ const pipeline = new Pipeline({
 
 async function search(query: string) {
   console.log(JSON.stringify(query));
-  using database = open(destination.path, { readOnly: true });
+  using database = open(destination.path, {
+    readOnly: true,
+    allowExtension: true,
+  });
   install(database);
   const store = new SqlitePassageStore({
     database,
@@ -219,7 +222,10 @@ console.log('second run, embedded', model.embedded);
 await search('sqlite lock');
 await search('deploy the docs site');
 
-using database = open(destination.path, { readOnly: true });
+using database = open(destination.path, {
+  readOnly: true,
+  allowExtension: true,
+});
 console.log({
   ...database.prepare('SELECT * FROM "items_search_status"').get(),
 });
