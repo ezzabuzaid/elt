@@ -16,7 +16,6 @@ import {
   IterableSource,
   type LoadedRow,
   Pipeline,
-  Rule,
   type RuleResult,
   UniformRule,
 } from '@eltjs/elt';

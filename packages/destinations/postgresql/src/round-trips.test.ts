@@ -16,7 +16,6 @@ import {
   type LoadedRow,
   Pipeline,
   PipelineError,
-  Rule,
   type RuleResult,
   type RuleValues,
   Source,

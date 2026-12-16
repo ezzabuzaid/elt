@@ -13,7 +13,6 @@ import {
   IterableSource,
   type LoadedRow,
   Pipeline,
-  Rule,
   type RuleColumns,
   type RuleResult,
   type RuleValues,

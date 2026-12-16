@@ -14,7 +14,6 @@ import {
   type LoadedRow,
   Pipeline,
   type PipelineClock,
-  Rule,
   type RuleColumns,
   type RuleResult,
   type RuleValues,

@@ -185,86 +185,80 @@ void test.each(modes, (mode) =>
 );
 
 void test.each(modes, (mode) =>
-  test(
-    `an abort halfway cancels the ${mode.syncMode} stream, stops the host's rows through the run's signal, and the target keeps every row of the pass before`,
-    { timeout: 30_000 },
-    async () => {
-      let aborting = false;
-      const controller = new AbortController();
-      const source = new IterableSource({
-        identity: 'tasks',
-        streams: {
-          tasks: {
-            description: 'The tasks that the test gives.',
-            jsonSchema: tasksSchema,
-            primaryKey: ['name'],
-            deletions: 'closed-world',
-            async *snapshot({ signal }) {
-              if (!aborting) {
-                yield* [
-                  { name: 'a', text: 'a' },
-                  { name: 'b', text: 'b' },
-                  { name: 'c', text: 'c' },
-                ];
-                return;
-              }
-              yield { name: 'a', text: 'a changed' };
-              controller.abort(new Error('stop halfway'));
-              // The host waits for more rows until the run stops it.
-              await new Promise((_, reject) => {
-                signal.throwIfAborted();
-                signal.addEventListener('abort', () => reject(signal.reason));
-              });
-            },
+  test(`an abort halfway cancels the ${mode.syncMode} stream, stops the host's rows through the run's signal, and the target keeps every row of the pass before`, async () => {
+    let aborting = false;
+    const controller = new AbortController();
+    const source = new IterableSource({
+      identity: 'tasks',
+      streams: {
+        tasks: {
+          description: 'The tasks that the test gives.',
+          jsonSchema: tasksSchema,
+          primaryKey: ['name'],
+          deletions: 'closed-world',
+          async *snapshot({ signal }) {
+            if (!aborting) {
+              yield* [
+                { name: 'a', text: 'a' },
+                { name: 'b', text: 'b' },
+                { name: 'c', text: 'c' },
+              ];
+              return;
+            }
+            yield { name: 'a', text: 'a changed' };
+            controller.abort(new Error('stop halfway'));
+            // The host waits for more rows until the run stops it.
+            await new Promise((_, reject) => {
+              signal.throwIfAborted();
+              signal.addEventListener('abort', () => reject(signal.reason));
+            });
           },
         },
-      });
-      await using scratch = await new TemporaryFiles().directory(
-        'elt-iterable-',
-      );
-      const destination = withWarehouse(
-        new SQLiteDestination({
-          path: join(scratch.path, 'd.sqlite'),
+      },
+    });
+    await using scratch = await new TemporaryFiles().directory('elt-iterable-');
+    const destination = withWarehouse(
+      new SQLiteDestination({
+        path: join(scratch.path, 'd.sqlite'),
+      }),
+    );
+    const pipeline = new Pipeline({
+      clock: globalThis,
+      history: new SQLiteSyncHistory(),
+      connections: [
+        new Connection({
+          name: 'tasks',
+          source,
+          destination,
+          steps: [
+            new Copy(source.streams.tasks, destination.table('tasks'), {
+              id: 'tasks',
+              ...mode,
+            }),
+          ],
         }),
-      );
-      const pipeline = new Pipeline({
-        clock: globalThis,
-        history: new SQLiteSyncHistory(),
-        connections: [
-          new Connection({
-            name: 'tasks',
-            source,
-            destination,
-            steps: [
-              new Copy(source.streams.tasks, destination.table('tasks'), {
-                id: 'tasks',
-                ...mode,
-              }),
-            ],
-          }),
-        ],
-        admission: new SemaphoreSlim(1),
-      });
-      await pipeline.run();
-      const before = loaded(destination.path);
+      ],
+      admission: new SemaphoreSlim(1),
+    });
+    await pipeline.run();
+    const before = loaded(destination.path);
 
-      aborting = true;
-      await assert.rejects(
-        pipeline.run({ signal: controller.signal }),
-        /stop halfway/,
-      );
+    aborting = true;
+    await assert.rejects(
+      pipeline.run({ signal: controller.signal }),
+      /stop halfway/,
+    );
 
-      using database = open(destination.path, { readOnly: true });
-      assert.deepEqual(
-        database
-          .prepare('SELECT stream, status FROM stream_status')
-          .all()
-          .map(({ stream, status }) => ({ stream, status })),
-        [{ stream: 'tasks', status: 'cancelled' }],
-      );
-      assert.deepEqual(loaded(destination.path), before);
-    },
-  ),
+    using database = open(destination.path, { readOnly: true });
+    assert.deepEqual(
+      database
+        .prepare('SELECT stream, status FROM stream_status')
+        .all()
+        .map(({ stream, status }) => ({ stream, status })),
+      [{ stream: 'tasks', status: 'cancelled' }],
+    );
+    assert.deepEqual(loaded(destination.path), before);
+  }),
 );
 
 void test.each(modes, (mode) =>
@@ -567,159 +561,151 @@ test('an incremental copy compares the rowVersion in place of the content: a row
   ]);
 });
 
-test(
-  'changed() tells a watch that the host’s rows changed, and the watch loads them',
-  { timeout: 30_000 },
-  async (t) => {
-    let rows: Task[] = [{ name: 'a', text: 'a' }];
-    const source = new IterableSource({
-      identity: 'tasks',
-      streams: {
-        tasks: {
-          description: 'The tasks that the test gives.',
-          jsonSchema: tasksSchema,
-          primaryKey: ['name'],
-          snapshot: () => rows,
+test('changed() tells a watch that the host’s rows changed, and the watch loads them', async (t) => {
+  let rows: Task[] = [{ name: 'a', text: 'a' }];
+  const source = new IterableSource({
+    identity: 'tasks',
+    streams: {
+      tasks: {
+        description: 'The tasks that the test gives.',
+        jsonSchema: tasksSchema,
+        primaryKey: ['name'],
+        snapshot: () => rows,
+      },
+    },
+  });
+  await using scratch = await new TemporaryFiles().directory('elt-iterable-');
+  const destination = withWarehouse(
+    new SQLiteDestination({
+      path: join(scratch.path, 'd.sqlite'),
+    }),
+  );
+  const pipeline = new Pipeline({
+    clock: globalThis,
+    history: new SQLiteSyncHistory(),
+    connections: [
+      new Connection({
+        name: 'tasks',
+        source,
+        destination,
+        steps: [
+          new Copy(source.streams.tasks, destination.table('tasks'), {
+            syncMode: 'full_refresh',
+            destinationSyncMode: 'overwrite_dedup',
+          }),
+        ],
+      }),
+    ],
+    admission: new SemaphoreSlim(1),
+  });
+  const controller = new AbortController();
+  const passes = (async () => {
+    for await (const _ of pipeline.watch({ signal: controller.signal }));
+  })();
+  try {
+    await waitFor(
+      () => {
+        assert.deepEqual(contentOf(destination.path), rows);
+      },
+      { signal: t.signal },
+    );
+    rows = [
+      { name: 'a', text: 'a' },
+      { name: 'b', text: 'b' },
+    ];
+
+    source.changed(source.streams.tasks);
+
+    await waitFor(
+      () => {
+        assert.deepEqual(contentOf(destination.path), rows);
+      },
+      { signal: t.signal },
+    );
+  } finally {
+    controller.abort();
+    await passes;
+  }
+});
+
+test('a change signal of the host tells a watch that the host’s rows changed', async (t) => {
+  let rows: Task[] = [{ name: 'a', text: 'a' }];
+  let version = 0;
+  // The host's own store, which counts its changes.
+  class Version extends Gauge<number> {
+    protected async read() {
+      return version;
+    }
+  }
+  const source = new IterableSource({
+    identity: 'tasks',
+    streams: {
+      tasks: {
+        description: 'The tasks that the test gives.',
+        jsonSchema: tasksSchema,
+        primaryKey: ['name'],
+        snapshot: () => rows,
+        changeSignal: {
+          gauge: () => new Version(),
+          interval: 50,
+          timeout: 1000,
         },
       },
-    });
-    await using scratch = await new TemporaryFiles().directory('elt-iterable-');
-    const destination = withWarehouse(
-      new SQLiteDestination({
-        path: join(scratch.path, 'd.sqlite'),
+    },
+  });
+  await using scratch = await new TemporaryFiles().directory('elt-iterable-');
+  const destination = withWarehouse(
+    new SQLiteDestination({
+      path: join(scratch.path, 'd.sqlite'),
+    }),
+  );
+  const pipeline = new Pipeline({
+    clock: globalThis,
+    history: new SQLiteSyncHistory(),
+    connections: [
+      new Connection({
+        name: 'tasks',
+        source,
+        destination,
+        steps: [
+          new Copy(source.streams.tasks, destination.table('tasks'), {
+            syncMode: 'full_refresh',
+            destinationSyncMode: 'overwrite_dedup',
+          }),
+        ],
       }),
-    );
-    const pipeline = new Pipeline({
-      clock: globalThis,
-      history: new SQLiteSyncHistory(),
-      connections: [
-        new Connection({
-          name: 'tasks',
-          source,
-          destination,
-          steps: [
-            new Copy(source.streams.tasks, destination.table('tasks'), {
-              syncMode: 'full_refresh',
-              destinationSyncMode: 'overwrite_dedup',
-            }),
-          ],
-        }),
-      ],
-      admission: new SemaphoreSlim(1),
-    });
-    const controller = new AbortController();
-    const passes = (async () => {
-      for await (const _ of pipeline.watch({ signal: controller.signal }));
-    })();
-    try {
-      await waitFor(
-        () => {
-          assert.deepEqual(contentOf(destination.path), rows);
-        },
-        { signal: t.signal },
-      );
-      rows = [
-        { name: 'a', text: 'a' },
-        { name: 'b', text: 'b' },
-      ];
-
-      source.changed(source.streams.tasks);
-
-      await waitFor(
-        () => {
-          assert.deepEqual(contentOf(destination.path), rows);
-        },
-        { signal: t.signal },
-      );
-    } finally {
-      controller.abort();
-      await passes;
-    }
-  },
-);
-
-test(
-  'a change signal of the host tells a watch that the host’s rows changed',
-  { timeout: 30_000 },
-  async (t) => {
-    let rows: Task[] = [{ name: 'a', text: 'a' }];
-    let version = 0;
-    // The host's own store, which counts its changes.
-    class Version extends Gauge<number> {
-      protected async read() {
-        return version;
-      }
-    }
-    const source = new IterableSource({
-      identity: 'tasks',
-      streams: {
-        tasks: {
-          description: 'The tasks that the test gives.',
-          jsonSchema: tasksSchema,
-          primaryKey: ['name'],
-          snapshot: () => rows,
-          changeSignal: {
-            gauge: () => new Version(),
-            interval: 50,
-            timeout: 1000,
-          },
-        },
+    ],
+    admission: new SemaphoreSlim(1),
+  });
+  const controller = new AbortController();
+  const passes = (async () => {
+    for await (const _ of pipeline.watch({ signal: controller.signal }));
+  })();
+  try {
+    await waitFor(
+      () => {
+        assert.deepEqual(contentOf(destination.path), rows);
       },
-    });
-    await using scratch = await new TemporaryFiles().directory('elt-iterable-');
-    const destination = withWarehouse(
-      new SQLiteDestination({
-        path: join(scratch.path, 'd.sqlite'),
-      }),
+      { signal: t.signal },
     );
-    const pipeline = new Pipeline({
-      clock: globalThis,
-      history: new SQLiteSyncHistory(),
-      connections: [
-        new Connection({
-          name: 'tasks',
-          source,
-          destination,
-          steps: [
-            new Copy(source.streams.tasks, destination.table('tasks'), {
-              syncMode: 'full_refresh',
-              destinationSyncMode: 'overwrite_dedup',
-            }),
-          ],
-        }),
-      ],
-      admission: new SemaphoreSlim(1),
-    });
-    const controller = new AbortController();
-    const passes = (async () => {
-      for await (const _ of pipeline.watch({ signal: controller.signal }));
-    })();
-    try {
-      await waitFor(
-        () => {
-          assert.deepEqual(contentOf(destination.path), rows);
-        },
-        { signal: t.signal },
-      );
 
-      rows = [
-        { name: 'a', text: 'a' },
-        { name: 'b', text: 'b' },
-      ];
-      version += 1;
+    rows = [
+      { name: 'a', text: 'a' },
+      { name: 'b', text: 'b' },
+    ];
+    version += 1;
 
-      await waitFor(
-        () => {
-          assert.deepEqual(contentOf(destination.path), rows);
-        },
-        { signal: t.signal },
-      );
-    } finally {
-      controller.abort();
-      await passes;
-    }
-  },
-);
+    await waitFor(
+      () => {
+        assert.deepEqual(contentOf(destination.path), rows);
+      },
+      { signal: t.signal },
+    );
+  } finally {
+    controller.abort();
+    await passes;
+  }
+});
 
 test('each pass records the description of the stream as its coverage', async () => {
   const source = new IterableSource({

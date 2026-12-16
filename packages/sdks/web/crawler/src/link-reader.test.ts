@@ -55,7 +55,7 @@ void test.each(
   ([limits, paths]) =>
     test(`depth and page limits ${JSON.stringify(limits)} bound which pages contribute links, while every found page is handed back`, async (t) => {
       const requests: string[] = [];
-      await using server = mockWeb(
+      await using _server = mockWeb(
         http.get('https://site.test/*', ({ request }) => {
           const path = new URL(request.url).pathname;
           requests.push(path);
@@ -91,7 +91,7 @@ void test.each([-1, 0.5, NaN, Infinity, Number.MAX_SAFE_INTEGER + 1], (value) =>
 
 test('Markdown pages contribute their links on the starting origin', async (t) => {
   const requests: string[] = [];
-  await using server = mockWeb(
+  await using _server = mockWeb(
     http.get('https://site.test/*', ({ request }) => {
       const path = new URL(request.url).pathname;
       requests.push(path);

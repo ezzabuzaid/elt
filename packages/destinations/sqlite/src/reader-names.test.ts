@@ -14,7 +14,6 @@ import {
   Gauge,
   type LoadedRow,
   Pipeline,
-  Rule,
   type RuleResult,
   type RuleValues,
   Source,

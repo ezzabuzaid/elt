@@ -12,7 +12,6 @@ import {
   Pipeline,
   type RuleColumns,
   type RuleValues,
-  TableRule,
   type TableRuleResult,
   UniformTableRule,
 } from '@eltjs/elt';

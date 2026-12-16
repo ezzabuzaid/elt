@@ -59,7 +59,7 @@ async function crawled(crawl: Crawl, before: SavedCrawl | null = null) {
 }
 
 test('a page that the crawl would hand back and that answers 404 or 410 is handed out as gone, whether its finding tolerated the status or not, and is no failure', async (t) => {
-  await using server = shop(
+  await using _server = shop(
     http.get('https://shop.test/sitemap.xml', () =>
       HttpResponse.xml(
         '<urlset><url><loc>https://shop.test/p/1</loc></url></urlset>',
@@ -100,7 +100,7 @@ test('a page that the crawl would hand back and that answers 404 or 410 is hande
 
 test("a page's third failed visit in a row is gone: the two visits before are failures, and the third hands it out as gone and takes it out of the failures", async (t) => {
   const clock = wallClock();
-  await using server = shop(
+  await using _server = shop(
     http.get('https://shop.test/sitemap.xml', () =>
       HttpResponse.xml(
         '<urlset><url><loc>https://shop.test/p/1</loc></url></urlset>',
@@ -143,7 +143,7 @@ test("a page's third failed visit in a row is gone: the two visits before are fa
 
 test('a gone page that answers again in a later crawl is handed back as a page', async (t) => {
   let status = 404;
-  await using server = shop(
+  await using _server = shop(
     http.get('https://shop.test/sitemap.xml', () =>
       HttpResponse.xml(
         '<urlset><url><loc>https://shop.test/p/1</loc></url></urlset>',
@@ -182,7 +182,7 @@ test('a gone page that answers again in a later crawl is handed back as a page',
 });
 
 test('a URL that answers 404 and that the crawl would not hand back is not handed out as gone', async (t) => {
-  await using server = shop(
+  await using _server = shop(
     http.get('https://shop.test/', () =>
       HttpResponse.html('<a href="/p/1">One</a><a href="/about">About</a>'),
     ),
@@ -208,7 +208,7 @@ test('a URL that answers 404 and that the crawl would not hand back is not hande
 });
 
 test("a gone page whose finding tolerates its status is read by the readers, and its gone entry carries that read's routes, so a routes stream learns that it names nothing", async (t) => {
-  await using server = shop(
+  await using _server = shop(
     http.get('https://shop.test/', () =>
       HttpResponse.html('<a href="/p/1">One</a>'),
     ),

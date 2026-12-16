@@ -1,13 +1,13 @@
 import assert from 'node:assert/strict';
 import { hash } from 'node:crypto';
-import { EventEmitter, on, once } from 'node:events';
-import { readFileSync, rmSync, statSync } from 'node:fs';
+import { EventEmitter, on } from 'node:events';
+import { readFileSync, rmSync } from 'node:fs';
 import { mkdir, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import { basename, join } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 
 import { createClock } from '@sinonjs/fake-timers';
-import { Latch, SemaphoreSlim } from '@zukhruf/async';
+import { SemaphoreSlim } from '@zukhruf/async';
 import {
   ConsumerGroup,
   type Format,
@@ -938,7 +938,8 @@ void test.each(
   [
     {
       name: 'a copy of its stream',
-      stream: (source: OwnedSource) => new Stream({ ...source.records }),
+      stream: (source: OwnedSource) =>
+        new Stream(Object.assign({}, source.records)),
     },
     {
       name: 'the stream of another instance of the source',
@@ -992,7 +993,9 @@ test('watch loads and checkpoints before yielding, coalesces edits during a load
       },
       supportedSyncModes: ['full_refresh', 'incremental'],
     });
-    readonly other = new Stream({ ...this.records, name: 'other' });
+    readonly other = new Stream(
+      Object.assign({}, this.records, { name: 'other' }),
+    );
 
     protected readonly catalog = new Catalog([this.records, this.other]);
 
@@ -1669,11 +1672,12 @@ test('deletion streams require keyed deduplicating copies and well-formed keys',
     run(new Copy(items, sqlite.table('snapshot'))),
     /Only deduplicating loads can apply deletions/,
   );
-  const plain = new Stream({
-    ...selectable(),
-    sourceDefinedCursor: undefined,
-    emitsDeletes: undefined,
-  });
+  const plain = new Stream(
+    Object.assign({}, selectable(), {
+      sourceDefinedCursor: undefined,
+      emitsDeletes: undefined,
+    }),
+  );
   class PlainSource extends DeletingSource {
     protected override readonly catalog = new Catalog([plain]);
   }
@@ -1837,11 +1841,12 @@ test('snapshot diffs load only changes, delete vanished keys and survive replay'
   );
   assert.ok(failure instanceof StreamStatus);
   assert.match(String(failure.error), /returned id a twice in one scan/);
-  const plain = new Stream({
-    ...items,
-    sourceDefinedCursor: undefined,
-    emitsDeletes: undefined,
-  });
+  const plain = new Stream(
+    Object.assign({}, items, {
+      sourceDefinedCursor: undefined,
+      emitsDeletes: undefined,
+    }),
+  );
   await assert.rejects(
     Array.fromAsync(
       diffSnapshot(
@@ -1991,7 +1996,7 @@ test('a grouped snapshot stream that emits no deletions keeps the rows of a grou
     }
     protected override async *extract(
       configuration: CopyConfiguration,
-      state: unknown,
+      _state: unknown,
       _partition: null,
       _context: AsyncDisposable,
       _signal: AbortSignal | undefined,
@@ -2100,7 +2105,7 @@ test('grouped snapshot diffs keep unchanged groups without reading them, and sti
     }
     protected override async *extract(
       configuration: CopyConfiguration,
-      state: unknown,
+      _state: unknown,
       _partition: null,
       _context: AsyncDisposable,
       _signal: AbortSignal | undefined,
@@ -2298,7 +2303,7 @@ test('a snapshot pass over an unchanged scan that the host stops partway ends lo
     }
     protected override async *extract(
       configuration: CopyConfiguration,
-      state: unknown,
+      _state: unknown,
       _partition: null,
       _context: AsyncDisposable,
       signal: AbortSignal | undefined,
@@ -2408,7 +2413,7 @@ test('a grouped pass whose groups are all unchanged, stopped by the host partway
     }
     protected override async *extract(
       configuration: CopyConfiguration,
-      state: unknown,
+      _state: unknown,
       _partition: null,
       _context: AsyncDisposable,
       signal: AbortSignal | undefined,
@@ -2906,7 +2911,7 @@ test('a read that covers part of a stream deletes the vanished rows it covers, k
     Array.fromAsync(
       diffSnapshot(
         new CopyConfiguration(
-          new Stream({ ...messages, emitsDeletes: undefined }),
+          new Stream(Object.assign({}, messages, { emitsDeletes: undefined })),
           {
             syncMode: 'incremental',
             destinationSyncMode: 'append_dedup',
@@ -4118,10 +4123,11 @@ test('file flush failure or cancellation leaves SQLite rows and checkpoints at t
   const path = join(scratch.path, 'source.txt');
   const directory = join(scratch.path, 'nested', 'files');
   const files = new LocalFiles({ directory });
-  const stream = new Stream({
-    ...scripted('docs', { snapshot: false }),
-    supportsFileTransfer: true,
-  });
+  const stream = new Stream(
+    Object.assign({}, scripted('docs', { snapshot: false }), {
+      supportsFileTransfer: true,
+    }),
+  );
   const source = new ScriptedSource([stream], {});
   const destination = withWarehouse(
     new SQLiteDestination({
@@ -4267,10 +4273,11 @@ test('stored file references follow committed SQLite rows and the rows of their 
   const directory = join(scratch.path, 'files');
   const files = new LocalFiles({ directory });
   const at = (reference: string) => join(files.directory, reference);
-  const stream = new Stream({
-    ...scripted('docs', { snapshot: false }),
-    supportsFileTransfer: true,
-  });
+  const stream = new Stream(
+    Object.assign({}, scripted('docs', { snapshot: false }), {
+      supportsFileTransfer: true,
+    }),
+  );
   const source = new ScriptedSource([stream], {});
   const destination = withWarehouse(
     new SQLiteDestination({
@@ -4396,10 +4403,11 @@ test('a file whose own name ends in an extension too long to keep is stored unde
   const path = join(scratch.path, `notes.${'x'.repeat(240)}`);
   await writeFile(path, 'original');
   const files = new LocalFiles({ directory: join(scratch.path, 'files') });
-  const stream = new Stream({
-    ...scripted('docs', { snapshot: false }),
-    supportsFileTransfer: true,
-  });
+  const stream = new Stream(
+    Object.assign({}, scripted('docs', { snapshot: false }), {
+      supportsFileTransfer: true,
+    }),
+  );
   const source = new ScriptedSource([stream], {
     docs: [{ ...record('docs', 'a', 1), file: path }],
   });
@@ -4456,10 +4464,11 @@ test('a stored file field that accepts only what a parser accepts stores no othe
   })('documents');
   const files = new LocalFiles({ directory: join(scratch.path, 'files') });
   const every = new LocalFiles({ directory: join(scratch.path, 'every') });
-  const stream = new Stream({
-    ...scripted('docs', { snapshot: false }),
-    supportsFileTransfer: true,
-  });
+  const stream = new Stream(
+    Object.assign({}, scripted('docs', { snapshot: false }), {
+      supportsFileTransfer: true,
+    }),
+  );
   const source = new ScriptedSource([stream], {
     docs: [
       { ...record('docs', 'proposal', 1), file: proposal },
@@ -4543,10 +4552,11 @@ test('stored files recover cleanup failures at the next run and isolate copies s
     }
   })({ directory: join(scratch.path, 'files') });
   const at = (reference: string) => join(files.directory, reference);
-  const stream = new Stream({
-    ...scripted('docs', { snapshot: false }),
-    supportsFileTransfer: true,
-  });
+  const stream = new Stream(
+    Object.assign({}, scripted('docs', { snapshot: false }), {
+      supportsFileTransfer: true,
+    }),
+  );
   const source = new ScriptedSource([stream], {});
   const destination = withWarehouse(
     new SQLiteDestination({
@@ -5482,7 +5492,9 @@ test('interleaved streams commit on their own: a checkpoint of one never publish
   await mkdir(staging);
   const stored = new LocalFiles({ directory: join(scratch.path, 'files') });
   const files = (name: string) =>
-    new Stream({ ...scripted(name), supportsFileTransfer: true });
+    new Stream(
+      Object.assign({}, scripted(name), { supportsFileTransfer: true }),
+    );
   const emitted: string[] = [];
   // The streams take turns, each handing the next turn on once the reader
   // asks it for more, so the order holds under any load.
@@ -5641,18 +5653,19 @@ test('text with a lone surrogate fails its stream instead of loading as a replac
       path: join(scratch.path, 'out.sqlite'),
     }),
   );
-  const notes = new Stream({
-    ...scripted('notes'),
-    jsonSchema: {
-      description: 'One test record.',
-      type: 'object',
-      properties: {
-        id: { description: 'Id of the record.', type: 'string' },
-        body: { description: 'Body of the record.', type: 'string' },
+  const notes = new Stream(
+    Object.assign({}, scripted('notes'), {
+      jsonSchema: {
+        description: 'One test record.',
+        type: 'object',
+        properties: {
+          id: { description: 'Id of the record.', type: 'string' },
+          body: { description: 'Body of the record.', type: 'string' },
+        },
+        required: ['id', 'body'],
       },
-      required: ['id', 'body'],
-    },
-  });
+    }),
+  );
   const good = scripted('good');
   const source = new ScriptedSource([notes, good], {
     notes: [{ stream: 'notes', data: { id: 'n1', body: 'cut \uD83D' } }],
@@ -7147,7 +7160,7 @@ class CheckedSource extends Source {
     },
     supportedSyncModes: ['full_refresh'],
   });
-  readonly b = new Stream({ ...this.a, name: 'b' });
+  readonly b = new Stream(Object.assign({}, this.a, { name: 'b' }));
   protected readonly catalog = new Catalog([this.a, this.b]);
 
   override coverage() {
@@ -7839,108 +7852,97 @@ const outcomes = (event: IteratorResult<WatchEvent<SQLiteTable>, undefined>) =>
       ])
     : event.value;
 
-test(
-  'under a watch, a stream whose load failed for a system reason loads again five to ten seconds later with no change, and a sibling’s change does not pull it in sooner',
-  { timeout: 30_000 },
-  async () => {
-    await using scratch = await new TemporaryFiles().directory('elt-retry-');
-    const { source, pipeline, streams, startedAt } = await checkedPipeline(
-      scratch.path,
+test('under a watch, a stream whose load failed for a system reason loads again five to ten seconds later with no change, and a sibling’s change does not pull it in sooner', async () => {
+  await using scratch = await new TemporaryFiles().directory('elt-retry-');
+  const { source, pipeline, streams, startedAt } = await checkedPipeline(
+    scratch.path,
+  );
+  const controller = new AbortController();
+  const watching = pipeline.watch({ signal: controller.signal });
+  // Ends a watch that never loads a again, so the test fails, not hangs.
+  const deadline = setTimeout(() => controller.abort(), 20_000);
+  try {
+    await watching.next();
+
+    source.failing.add('a');
+    source.checks.emit('check', [source.a]);
+    const failed = await watching.next();
+    const failedAt = Date.now();
+    source.failing.clear();
+    source.checks.emit('check', [source.b]);
+    const sibling = await watching.next();
+    const retried = await watching.next();
+    const waited = Date.now() - failedAt;
+
+    assert.deepEqual(outcomes(failed), [['a', 'system']]);
+    assert.deepEqual(outcomes(sibling), [['b', null]]);
+    assert.deepEqual(outcomes(retried), [['a', null]]);
+    assert.ok(waited >= 5_000, `retried after ${waited} ms`);
+    assert.equal(streams().a?.current_as_of, startedAt());
+  } finally {
+    clearTimeout(deadline);
+    controller.abort();
+    await watching.return(undefined);
+  }
+});
+
+test('under a watch, a stream whose load failed loads at once when its own source reports a change, and one whose load failed for a config reason waits for that change', async (t) => {
+  await using scratch = await new TemporaryFiles().directory('elt-retry-');
+  const clock = createClock(0);
+  const { source, pipeline } = await checkedPipeline(scratch.path, clock);
+  const controller = new AbortController();
+  const watching = pipeline.watch({ signal: controller.signal });
+  // Ends a watch whose next pass never comes, so the test fails, not hangs.
+  const deadline = setTimeout(() => controller.abort(), 25_000);
+  // The watch runs on the fake clock: time moves in steps of 100 ms until
+  // the pass comes, so the clock tells how long the watch waited for it.
+  const passed = <T>(pending: Promise<T>) =>
+    waitFor(
+      async () => {
+        await clock.tickAsync(100);
+        return Promise.race([
+          pending,
+          Promise.reject(
+            new assert.AssertionError({ message: 'The watch ran no pass' }),
+          ),
+        ]);
+      },
+      { signal: t.signal, interval: 10 },
     );
-    const controller = new AbortController();
-    const watching = pipeline.watch({ signal: controller.signal });
-    // Ends a watch that never loads a again, so the test fails, not hangs.
-    const deadline = setTimeout(() => controller.abort(), 20_000);
-    try {
-      await watching.next();
+  try {
+    await passed(watching.next());
 
-      source.failing.add('a');
-      source.checks.emit('check', [source.a]);
-      const failed = await watching.next();
-      const failedAt = Date.now();
-      source.failing.clear();
-      source.checks.emit('check', [source.b]);
-      const sibling = await watching.next();
-      const retried = await watching.next();
-      const waited = Date.now() - failedAt;
+    source.failing.add('a');
+    source.denied.add('b');
+    source.checks.emit('check', [source.a, source.b]);
+    const failed = await passed(watching.next());
+    const failedAt = clock.now;
+    source.failing.clear();
+    source.denied.clear();
+    source.checks.emit('check', [source.a]);
+    const changed = await passed(watching.next());
+    const changedAfter = clock.now - failedAt;
+    // Past when a retry of either would have come.
+    const next = watching.next();
+    await clock.tickAsync(11_000);
+    const quiet = await Promise.race([next, sleep(1_000).then(() => 'quiet')]);
+    source.checks.emit('check', [source.b]);
+    const granted = await passed(next);
 
-      assert.deepEqual(outcomes(failed), [['a', 'system']]);
-      assert.deepEqual(outcomes(sibling), [['b', null]]);
-      assert.deepEqual(outcomes(retried), [['a', null]]);
-      assert.ok(waited >= 5_000, `retried after ${waited} ms`);
-      assert.equal(streams().a?.current_as_of, startedAt());
-    } finally {
-      clearTimeout(deadline);
-      controller.abort();
-      await watching.return(undefined);
-    }
-  },
-);
-
-test(
-  'under a watch, a stream whose load failed loads at once when its own source reports a change, and one whose load failed for a config reason waits for that change',
-  { timeout: 30_000 },
-  async (t) => {
-    await using scratch = await new TemporaryFiles().directory('elt-retry-');
-    const clock = createClock(0);
-    const { source, pipeline } = await checkedPipeline(scratch.path, clock);
-    const controller = new AbortController();
-    const watching = pipeline.watch({ signal: controller.signal });
-    // Ends a watch whose next pass never comes, so the test fails, not hangs.
-    const deadline = setTimeout(() => controller.abort(), 25_000);
-    // The watch runs on the fake clock: time moves in steps of 100 ms until
-    // the pass comes, so the clock tells how long the watch waited for it.
-    const passed = <T>(pending: Promise<T>) =>
-      waitFor(
-        async () => {
-          await clock.tickAsync(100);
-          return Promise.race([
-            pending,
-            Promise.reject(
-              new assert.AssertionError({ message: 'The watch ran no pass' }),
-            ),
-          ]);
-        },
-        { signal: t.signal, interval: 10 },
-      );
-    try {
-      await passed(watching.next());
-
-      source.failing.add('a');
-      source.denied.add('b');
-      source.checks.emit('check', [source.a, source.b]);
-      const failed = await passed(watching.next());
-      const failedAt = clock.now;
-      source.failing.clear();
-      source.denied.clear();
-      source.checks.emit('check', [source.a]);
-      const changed = await passed(watching.next());
-      const changedAfter = clock.now - failedAt;
-      // Past when a retry of either would have come.
-      const next = watching.next();
-      await clock.tickAsync(11_000);
-      const quiet = await Promise.race([
-        next,
-        sleep(1_000).then(() => 'quiet'),
-      ]);
-      source.checks.emit('check', [source.b]);
-      const granted = await passed(next);
-
-      assert.deepEqual(outcomes(failed), [
-        ['a', 'system'],
-        ['b', 'config'],
-      ]);
-      assert.deepEqual(outcomes(changed), [['a', null]]);
-      assert.ok(
-        changedAfter < 5_000,
-        `loaded after ${changedAfter} ms of the clock`,
-      );
-      assert.equal(quiet, 'quiet', JSON.stringify(outcomes(granted)));
-      assert.deepEqual(outcomes(granted), [['b', null]]);
-    } finally {
-      clearTimeout(deadline);
-      controller.abort();
-      await watching.return(undefined);
-    }
-  },
-);
+    assert.deepEqual(outcomes(failed), [
+      ['a', 'system'],
+      ['b', 'config'],
+    ]);
+    assert.deepEqual(outcomes(changed), [['a', null]]);
+    assert.ok(
+      changedAfter < 5_000,
+      `loaded after ${changedAfter} ms of the clock`,
+    );
+    assert.equal(quiet, 'quiet', JSON.stringify(outcomes(granted)));
+    assert.deepEqual(outcomes(granted), [['b', null]]);
+  } finally {
+    clearTimeout(deadline);
+    controller.abort();
+    await watching.return(undefined);
+  }
+});

@@ -12,7 +12,6 @@ import {
   type CopyConfiguration,
   type LoadedRow,
   Pipeline,
-  Rule,
   type RuleResult,
   type RuleValues,
   Source,

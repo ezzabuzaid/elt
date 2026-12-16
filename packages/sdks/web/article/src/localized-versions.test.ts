@@ -9,7 +9,7 @@ import { HTMLExtraction, MarkdownExtraction, WebArticle } from './index.ts';
 
 test("an HTML page's localized versions are the language copies that its head and its Link header declare, itself included, resolved, without fragments and without repeats", async (t) => {
   // The head of aws.amazon.com/de/training/startups/ on 2026-11-02, trimmed.
-  await using upstream = await new HttpServer((request, response) => {
+  await using upstream = await new HttpServer((_request, response) => {
     response.writeHead(200, {
       'content-type': 'text/html',
       link: '</training/startups/>; rel="alternate"; hreflang="en-US", </ja/training/startups/>; rel="alternate"; hreflang="ja-jp"',
@@ -64,7 +64,7 @@ test('a page whose head declares no canonical URL takes the one of its Link head
 });
 
 test('a native Markdown page, which has no head, takes its canonical URL and its localized versions from its Link header', async (t) => {
-  await using upstream = await new HttpServer((request, response) => {
+  await using upstream = await new HttpServer((_request, response) => {
     response
       .writeHead(200, {
         'content-type': 'text/markdown; charset=utf-8',

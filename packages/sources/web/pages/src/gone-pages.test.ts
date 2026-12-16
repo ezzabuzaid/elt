@@ -110,7 +110,6 @@ async function runs(
     await new TemporaryFiles().directory('web-cache-'),
   );
   const database = resources.use(await new Sqlite().database());
-  const checkpoints = resources.use(await new Sqlite().database());
   const source = () =>
     new WebSource({
       cachePath: join(cache.path, 'web-http.sqlite'),

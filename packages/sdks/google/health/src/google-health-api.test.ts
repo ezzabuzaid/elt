@@ -12,8 +12,6 @@ import {
   GoogleHealthRateLimitError,
 } from './index.ts';
 
-const HEALTH = 'https://health.googleapis.com/v4/users/me';
-
 // A real OAuth client over a stored grant: its first call mints an access
 // token at the token endpoint the test's server answers.
 function signedIn() {

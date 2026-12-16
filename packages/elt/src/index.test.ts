@@ -4140,48 +4140,44 @@ test('an upkeep that fails for a transient reason and then for a config reason g
 });
 
 // The test's own timeout fails a watch that outlives its abort.
-test(
-  'a watch ends when its signal aborts, also while the read of a gauge ignores the signal',
-  { timeout: 5_000 },
-  async () => {
-    // A gauge that answers one time, then never settles and never looks at
-    // the signal of its check, as a read of a stuck store can.
-    class Stuck extends Gauge<number> {
-      readonly #reads: number[] = [];
+test('a watch ends when its signal aborts, also while the read of a gauge ignores the signal', async () => {
+  // A gauge that answers one time, then never settles and never looks at
+  // the signal of its check, as a read of a stuck store can.
+  class Stuck extends Gauge<number> {
+    readonly #reads: number[] = [];
 
-      protected read(): Promise<number> {
-        this.#reads.push(this.#reads.length);
-        return this.#reads.length === 1
-          ? Promise.resolve(0)
-          : new Promise<never>(() => {});
-      }
+    protected read(): Promise<number> {
+      this.#reads.push(this.#reads.length);
+      return this.#reads.length === 1
+        ? Promise.resolve(0)
+        : new Promise<never>(() => {});
     }
-    class Deaf extends ContextSource {
-      override changeSignals(streams: readonly Stream[]): ChangeSignal[] {
-        return [{ gauge: new Stuck(), streams, interval: 5, timeout: 60_000 }];
-      }
+  }
+  class Deaf extends ContextSource {
+    override changeSignals(streams: readonly Stream[]): ChangeSignal[] {
+      return [{ gauge: new Stuck(), streams, interval: 5, timeout: 60_000 }];
     }
-    const pipeline = new Pipeline({
-      clock: globalThis,
-      history: new MemoryHistory(),
-      connections: [leftOnly('deaf', new Deaf())],
-      admission: new SemaphoreSlim(1),
-    });
-    const controller = new AbortController();
-    const passes: string[] = [];
+  }
+  const pipeline = new Pipeline({
+    clock: globalThis,
+    history: new MemoryHistory(),
+    connections: [leftOnly('deaf', new Deaf())],
+    admission: new SemaphoreSlim(1),
+  });
+  const controller = new AbortController();
+  const passes: string[] = [];
 
-    for await (const event of pipeline.watch({
-      signal: controller.signal,
-    })) {
-      if (event.kind !== 'pass') continue;
-      const { connection } = event;
-      passes.push(connection.name);
-      controller.abort();
-    }
+  for await (const event of pipeline.watch({
+    signal: controller.signal,
+  })) {
+    if (event.kind !== 'pass') continue;
+    const { connection } = event;
+    passes.push(connection.name);
+    controller.abort();
+  }
 
-    assert.deepEqual(passes, ['deaf']);
-  },
-);
+  assert.deepEqual(passes, ['deaf']);
+});
 
 test('a stopping watch waits for the gauges of its change signals to finish stopping', async () => {
   let stopped = false;
@@ -4217,224 +4213,212 @@ test('a stopping watch waits for the gauges of its change signals to finish stop
   assert.equal(stopped, true);
 });
 
-test(
-  'under a watch, a dataset that fails while the watch waits for a change is yielded with no pass after it, and the watch goes on to the pass of the next change',
-  { timeout: 10_000 },
-  async (t) => {
-    const refused = new Error('the store refused the derived SQL');
-    class Refused extends DerivedDataset<NamedTarget> {
-      readonly name = 'refused';
-      override failureType(): FailureType {
-        return 'system';
+test('under a watch, a dataset that fails while the watch waits for a change is yielded with no pass after it, and the watch goes on to the pass of the next change', async (t) => {
+  const refused = new Error('the store refused the derived SQL');
+  class Refused extends DerivedDataset<NamedTarget> {
+    readonly name = 'refused';
+    override failureType(): FailureType {
+      return 'system';
+    }
+    override async refresh(): Promise<void> {
+      throw refused;
+    }
+  }
+  let version = 0;
+  // A store that changes only when the test changes it, so no pass comes
+  // after the first one until then.
+  class Changing extends ContextSource {
+    override changeSignals(streams: readonly Stream[]): ChangeSignal[] {
+      return [
+        {
+          gauge: new Upstream(() => version),
+          streams,
+          interval: 5,
+          timeout: 5,
+        },
+      ];
+    }
+  }
+  const pipeline = new Pipeline({
+    clock: globalThis,
+    history: new MemoryHistory(),
+    connections: [leftOnly('watching', new Changing())],
+    derived: [new Refused()],
+    admission: new SemaphoreSlim(1),
+  });
+  const controller = new AbortController();
+  const events: string[] = [];
+
+  const ended = await untilAborted(
+    (async () => {
+      for await (const event of pipeline.watch({
+        signal: controller.signal,
+      })) {
+        events.push(
+          event.kind === 'pass'
+            ? `pass ${event.connection.name}`
+            : `refresh ${event.dataset}: ${event.error === refused ? 'refused' : String(event.error)}`,
+        );
+        if (events.length === 2) version = 1;
+        if (events.length === 3) controller.abort();
       }
-      override async refresh(): Promise<void> {
-        throw refused;
+    })().then(
+      () => 'ended',
+      (error: unknown) => error,
+    ),
+    t.signal,
+  );
+
+  assert.equal(ended, 'ended');
+  assert.deepEqual(
+    { first: events.slice(0, 2).toSorted(), then: events.slice(2) },
+    {
+      first: ['pass watching', 'refresh refused: refused'],
+      then: ['pass watching'],
+    },
+  );
+});
+
+test('a stop that ends a refresh is no dataset failure: a watch yields none and ends, and a run resolves as its passes did', async (t) => {
+  // The refresh after a pass reads until its signal aborts, as a store read
+  // does, and then throws the reason; a refresh for a commit ends at once.
+  class Reading extends DerivedDataset<NamedTarget> {
+    readonly name = 'reading';
+    override failureType(): FailureType {
+      return 'system';
+    }
+    started = new Latch();
+    override async refresh({
+      signal,
+      trigger,
+    }: {
+      readonly signal?: AbortSignal;
+      readonly trigger: RefreshTrigger;
+    }): Promise<void> {
+      if (trigger.kind === 'commit') return;
+      this.started.open();
+      await untilAborted(new Promise(() => {}), signal);
+    }
+  }
+  const reading = new Reading();
+  const pipeline = new Pipeline({
+    clock: globalThis,
+    history: new MemoryHistory(),
+    connections: [leftOnly('reading', new Watching())],
+    derived: [reading],
+    admission: new SemaphoreSlim(1),
+  });
+  const watched = new AbortController();
+  const kinds: string[] = [];
+
+  const watch = untilAborted(
+    (async () => {
+      for await (const event of pipeline.watch({ signal: watched.signal })) {
+        kinds.push(event.kind);
+        await reading.started.wait();
+        watched.abort();
+      }
+    })(),
+    t.signal,
+  );
+  await watch;
+  reading.started = new Latch();
+  const stopped = new AbortController();
+  const run = pipeline.run({ signal: stopped.signal });
+  await untilAborted(reading.started.wait(), t.signal);
+  stopped.abort();
+
+  assert.deepEqual(kinds, ['pass']);
+  assert.deepEqual(
+    (await run).map(({ count }) => count),
+    [1],
+  );
+});
+
+test('under a watch, a dataset that keeps failing is tried again by the refresh after the pass, not at each commit, and is yielded once', async (t) => {
+  const tries: string[] = [];
+  class Refused extends DerivedDataset<NamedTarget> {
+    readonly name = 'refused';
+    override failureType(): FailureType {
+      return 'system';
+    }
+    override async refresh({
+      trigger,
+    }: {
+      readonly trigger: RefreshTrigger;
+    }): Promise<void> {
+      tries.push(trigger.kind);
+      throw new Error('the store refused the derived SQL');
+    }
+  }
+  class After extends DerivedDataset<NamedTarget> {
+    readonly name = 'after';
+    override failureType(): FailureType {
+      return 'system';
+    }
+    refreshes = 0;
+    override async refresh(): Promise<void> {
+      this.refreshes += 1;
+    }
+  }
+  const after = new After();
+  // One pass of three commits, each held until the refresh that it asked
+  // for reached the dataset after the failed one, as a long crawl commits.
+  class Committing extends Watching {
+    protected override async *extract(
+      configuration: CopyConfiguration,
+    ): AsyncIterable<SourceMessage> {
+      const stream = configuration.stream.name;
+      for (const at of [1, 2, 3]) {
+        yield record(stream, `${stream}-${at}`);
+        yield checkpoint(stream, at);
+        await waitFor(() => assert.ok(after.refreshes >= at), {
+          signal: t.signal,
+          interval: 1,
+        });
       }
     }
-    let version = 0;
-    // A store that changes only when the test changes it, so no pass comes
-    // after the first one until then.
-    class Changing extends ContextSource {
-      override changeSignals(streams: readonly Stream[]): ChangeSignal[] {
-        return [
-          {
-            gauge: new Upstream(() => version),
-            streams,
-            interval: 5,
-            timeout: 5,
-          },
-        ];
-      }
-    }
-    const pipeline = new Pipeline({
-      clock: globalThis,
-      history: new MemoryHistory(),
-      connections: [leftOnly('watching', new Changing())],
-      derived: [new Refused()],
-      admission: new SemaphoreSlim(1),
-    });
-    const controller = new AbortController();
-    const events: string[] = [];
+  }
+  const source = new Committing();
+  const pipeline = new Pipeline({
+    clock: globalThis,
+    history: new MemoryHistory(),
+    connections: [
+      new Connection({
+        name: 'committing',
+        source,
+        destination: new DrainingDestination(),
+        steps: [
+          new Copy(source.left, new NamedTarget('left'), {
+            id: 'left',
+            syncMode: 'incremental',
+            destinationSyncMode: 'append',
+          }),
+        ],
+      }),
+    ],
+    derived: [new Refused(), after],
+    admission: new SemaphoreSlim(1),
+  });
+  const controller = new AbortController();
 
-    const ended = await untilAborted(
-      (async () => {
-        for await (const event of pipeline.watch({
-          signal: controller.signal,
-        })) {
-          events.push(
-            event.kind === 'pass'
-              ? `pass ${event.connection.name}`
-              : `refresh ${event.dataset}: ${event.error === refused ? 'refused' : String(event.error)}`,
-          );
-          if (events.length === 2) version = 1;
-          if (events.length === 3) controller.abort();
-        }
-      })().then(
-        () => 'ended',
-        (error: unknown) => error,
-      ),
-      t.signal,
-    );
+  const watch = untilAborted(
+    Array.fromAsync(
+      pipeline.watch({ signal: controller.signal }),
+      ({ kind }) => kind,
+    ),
+    t.signal,
+  );
+  await waitFor(() => assert.ok(tries.includes('pass')), {
+    signal: t.signal,
+    interval: 1,
+  });
+  controller.abort();
+  const events = await watch;
 
-    assert.equal(ended, 'ended');
-    assert.deepEqual(
-      { first: events.slice(0, 2).toSorted(), then: events.slice(2) },
-      {
-        first: ['pass watching', 'refresh refused: refused'],
-        then: ['pass watching'],
-      },
-    );
-  },
-);
-
-test(
-  'a stop that ends a refresh is no dataset failure: a watch yields none and ends, and a run resolves as its passes did',
-  { timeout: 10_000 },
-  async (t) => {
-    // The refresh after a pass reads until its signal aborts, as a store read
-    // does, and then throws the reason; a refresh for a commit ends at once.
-    class Reading extends DerivedDataset<NamedTarget> {
-      readonly name = 'reading';
-      override failureType(): FailureType {
-        return 'system';
-      }
-      started = new Latch();
-      override async refresh({
-        signal,
-        trigger,
-      }: {
-        readonly signal?: AbortSignal;
-        readonly trigger: RefreshTrigger;
-      }): Promise<void> {
-        if (trigger.kind === 'commit') return;
-        this.started.open();
-        await untilAborted(new Promise(() => {}), signal);
-      }
-    }
-    const reading = new Reading();
-    const pipeline = new Pipeline({
-      clock: globalThis,
-      history: new MemoryHistory(),
-      connections: [leftOnly('reading', new Watching())],
-      derived: [reading],
-      admission: new SemaphoreSlim(1),
-    });
-    const watched = new AbortController();
-    const kinds: string[] = [];
-
-    const watch = untilAborted(
-      (async () => {
-        for await (const event of pipeline.watch({ signal: watched.signal })) {
-          kinds.push(event.kind);
-          await reading.started.wait();
-          watched.abort();
-        }
-      })(),
-      t.signal,
-    );
-    await watch;
-    reading.started = new Latch();
-    const stopped = new AbortController();
-    const run = pipeline.run({ signal: stopped.signal });
-    await untilAborted(reading.started.wait(), t.signal);
-    stopped.abort();
-
-    assert.deepEqual(kinds, ['pass']);
-    assert.deepEqual(
-      (await run).map(({ count }) => count),
-      [1],
-    );
-  },
-);
-
-test(
-  'under a watch, a dataset that keeps failing is tried again by the refresh after the pass, not at each commit, and is yielded once',
-  { timeout: 10_000 },
-  async (t) => {
-    const tries: string[] = [];
-    class Refused extends DerivedDataset<NamedTarget> {
-      readonly name = 'refused';
-      override failureType(): FailureType {
-        return 'system';
-      }
-      override async refresh({
-        trigger,
-      }: {
-        readonly trigger: RefreshTrigger;
-      }): Promise<void> {
-        tries.push(trigger.kind);
-        throw new Error('the store refused the derived SQL');
-      }
-    }
-    class After extends DerivedDataset<NamedTarget> {
-      readonly name = 'after';
-      override failureType(): FailureType {
-        return 'system';
-      }
-      refreshes = 0;
-      override async refresh(): Promise<void> {
-        this.refreshes += 1;
-      }
-    }
-    const after = new After();
-    // One pass of three commits, each held until the refresh that it asked
-    // for reached the dataset after the failed one, as a long crawl commits.
-    class Committing extends Watching {
-      protected override async *extract(
-        configuration: CopyConfiguration,
-      ): AsyncIterable<SourceMessage> {
-        const stream = configuration.stream.name;
-        for (const at of [1, 2, 3]) {
-          yield record(stream, `${stream}-${at}`);
-          yield checkpoint(stream, at);
-          await waitFor(() => assert.ok(after.refreshes >= at), {
-            signal: t.signal,
-            interval: 1,
-          });
-        }
-      }
-    }
-    const source = new Committing();
-    const pipeline = new Pipeline({
-      clock: globalThis,
-      history: new MemoryHistory(),
-      connections: [
-        new Connection({
-          name: 'committing',
-          source,
-          destination: new DrainingDestination(),
-          steps: [
-            new Copy(source.left, new NamedTarget('left'), {
-              id: 'left',
-              syncMode: 'incremental',
-              destinationSyncMode: 'append',
-            }),
-          ],
-        }),
-      ],
-      derived: [new Refused(), after],
-      admission: new SemaphoreSlim(1),
-    });
-    const controller = new AbortController();
-
-    const watch = untilAborted(
-      Array.fromAsync(
-        pipeline.watch({ signal: controller.signal }),
-        ({ kind }) => kind,
-      ),
-      t.signal,
-    );
-    await waitFor(() => assert.ok(tries.includes('pass')), {
-      signal: t.signal,
-      interval: 1,
-    });
-    controller.abort();
-    const events = await watch;
-
-    assert.deepEqual(tries, ['commit', 'pass']);
-    assert.deepEqual(events.toSorted(), ['pass', 'refresh']);
-  },
-);
+  assert.deepEqual(tries, ['commit', 'pass']);
+  assert.deepEqual(events.toSorted(), ['pass', 'refresh']);
+});
 
 test('a run whose copy failed and whose dataset failed rejects with the dataset failure, after every dataset refreshed', async () => {
   const refused = new Error('the store refused the derived SQL');

@@ -1,6 +1,5 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { setTimeout } from 'node:timers/promises';
 
 import { SemaphoreSlim } from '@zukhruf/async';
 import type { SqlServerQueryable } from '@zukhruf/sql/sqlserver';

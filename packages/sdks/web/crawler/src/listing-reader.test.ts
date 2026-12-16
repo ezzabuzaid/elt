@@ -518,7 +518,7 @@ void test.each(
         lastModified: null,
         listingUrl: 'https://publisher.example/good.xml',
       };
-      await using upstream = site(
+      await using _upstream = site(
         http.get(failure.url, failure.reply),
         http.get(
           publisherIndex,
@@ -557,7 +557,7 @@ void test.each(['before', 'input', 'child'], (stage) =>
     const controller = new AbortController();
     const reason = new Error('caller stopped discovery');
     const requests: string[] = [];
-    await using upstream = site(
+    await using _upstream = site(
       http.get(index, ({ request }) => {
         requests.push(request.url);
         if (stage === 'input') controller.abort(reason);
@@ -589,7 +589,7 @@ void test.each(['https://biology.example', 'https://city.example'], (origin) =>
   test(`the arbitrary site ${origin} retains every candidate path, URL identity and raw hints`, async (t) => {
     const listingUrl = `${origin}/maps/current.xml`;
     const requests: string[] = [];
-    await using upstream = site(
+    await using _upstream = site(
       http.get(
         `${origin}/`,
         () =>
@@ -689,7 +689,7 @@ void test.each(
   ],
   ({ document, name }) =>
     test(`direct listings support ${name} with provenance`, async (t) => {
-      await using upstream = site(
+      await using _upstream = site(
         http.get('https://feeds.example/start', () =>
           Response.redirect('https://feeds.example/archive/feed'),
         ),
@@ -719,7 +719,7 @@ void test.each(
 
 void test.each([404, 410], (status) =>
   test(`autodiscovery follows HTML base and HTTP feed links despite a robots.txt that answers ${status}`, async (t) => {
-    await using upstream = site(
+    await using _upstream = site(
       http.get('https://start.example/blog', () =>
         Response.redirect('https://journal.example/blog/'),
       ),
@@ -797,7 +797,7 @@ void test.each(
   ],
   ({ name, mapExists }) =>
     test(`autodiscovery on a site with no declared listing probes a /sitemap.xml that ${name}`, async (t) => {
-      await using upstream = site(
+      await using _upstream = site(
         http.get(
           'https://bare.example/',
           () =>
@@ -837,7 +837,7 @@ void test.each(
 );
 
 test('an unreadable /sitemap.xml guess, such as a soft 404 page, is ignored', async (t) => {
-  await using server = site(
+  await using _server = site(
     http.get('https://soft.example/', () => HttpResponse.html('<p>Home</p>')),
     http.get(
       'https://soft.example/robots.txt',
@@ -856,7 +856,7 @@ test('an unreadable /sitemap.xml guess, such as a soft 404 page, is ignored', as
 test('traversal follows nested gzip maps, deduplicates candidates and terminates cycles', async (t) => {
   let indexReads = 0;
   let mapReads = 0;
-  await using upstream = site(
+  await using _upstream = site(
     http.get('https://maps.example/index.xml', () => {
       // Make a repeated cycle fail promptly rather than leaving a hung test.
       if (++indexReads > 1) return new Response('repeat', { status: 503 });
@@ -1042,7 +1042,7 @@ test('feeds declared on crawled pages are read completely, and each page is down
 
 test('feeds and sitemaps a starting page declares are read completely, and a listing replaces a link provenance', async (t) => {
   const requests: string[] = [];
-  await using server = site(
+  await using _server = site(
     http.get('https://site.test/*', ({ request }) => {
       const path = new URL(request.url).pathname;
       requests.push(path);
@@ -1097,7 +1097,7 @@ test('feeds and sitemaps a starting page declares are read completely, and a lis
 });
 
 test('reads Atom, RDF and gzip sitemaps declared in headers, following their pagination and child listings', async (t) => {
-  await using server = site(
+  await using _server = site(
     http.get('https://site.test/*', ({ request }) => {
       const path = new URL(request.url).pathname;
       if (path === '/')
@@ -1166,7 +1166,7 @@ test('reads Atom, RDF and gzip sitemaps declared in headers, following their pag
 
 test('a URL declared as both a page and a feed is fetched once and serves both roles', async (t) => {
   const requests: string[] = [];
-  await using server = site(
+  await using _server = site(
     http.get('https://site.test/*', ({ request }) => {
       const path = new URL(request.url).pathname;
       requests.push(path);
@@ -1200,7 +1200,7 @@ test('a URL declared as both a page and a feed is fetched once and serves both r
 
 test('an invalid feed hint still remains an ordinary linked page', async (t) => {
   const requests: string[] = [];
-  await using server = site(
+  await using _server = site(
     http.get('https://site.test/*', ({ request }) => {
       const path = new URL(request.url).pathname;
       requests.push(path);
@@ -1233,7 +1233,7 @@ test('an invalid feed hint still remains an ordinary linked page', async (t) => 
 
 test('declared remote feeds contribute pages without expanding the remote origin', async (t) => {
   const requests: string[] = [];
-  await using server = site(
+  await using _server = site(
     http.get('https://site.test/', () =>
       HttpResponse.html(`
       <a href="https://remote.test/wiki/Atom_(standard)">Atom</a>
@@ -1380,7 +1380,7 @@ void test.each(['missing', 'malformed'], (listing) =>
   test(`a ${listing} declared sitemap is handed out with its URL while pages continue`, async (t) => {
     const bytes = new Uint8Array([0, 255, 1, 128]);
     const requests: string[] = [];
-    await using server = site(
+    await using _server = site(
       http.get('https://site.test/*', ({ request }) => {
         const path = new URL(request.url).pathname;
         requests.push(path);

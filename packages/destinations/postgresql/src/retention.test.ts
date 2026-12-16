@@ -1,10 +1,7 @@
 import assert from 'node:assert/strict';
-import { writeFile } from 'node:fs/promises';
-import { join } from 'node:path';
 import { test } from 'node:test';
 
 import { SemaphoreSlim } from '@zukhruf/async';
-import { TemporaryFiles } from '@zukhruf/fs';
 import { Postgres } from '@zukhruf/testing/postgres';
 import postgres from 'postgres';
 
@@ -286,7 +283,7 @@ test('the retention keeps an open load that has no commit yet, and that load com
   await using clients = new AsyncDisposableStack();
   const sql = client(database.connectionString, clients);
   const url = database.connectionString;
-  const { destination, pass, clock, elapse } = warehouse(
+  const { pass, clock, elapse } = warehouse(
     url,
     Temporal.Duration.from({ seconds: 1 }),
   );
