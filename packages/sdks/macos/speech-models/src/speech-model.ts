@@ -1,8 +1,7 @@
-import { open } from 'node:fs/promises';
 import { basename, extname } from 'node:path';
 
 import { ALL_MODELS } from '@handy-computer/models';
-import { gguf } from '@huggingface/gguf';
+import type { Model, ModelFile } from '@zukhruf/model-discovery';
 
 import type { LocalTranscriptionConfiguration } from '@eltjs/transcription-local';
 
@@ -13,58 +12,74 @@ const transcribing = new Set(
   ALL_MODELS.filter(({ role }) => role === 'asr').map(({ family }) => family),
 );
 
-// A speech model file on this Mac. Its id is the file name, so a store moved
-// to another Mac finds the same model there.
+// A GGUF whose architecture transcribes, or a whisper.cpp model.
+function transcribes(file: ModelFile): boolean {
+  return (
+    file.role === 'model' &&
+    (file.format === 'ggml' ||
+      (file.format === 'gguf' && transcribing.has(file.architecture)))
+  );
+}
+
+// A speech model on this Mac. Its id is the first name that the inventory
+// gives the model, the store and the model's id in it, such as
+// "Hugging Face:handy-computer/cohere-transcribe-03-2026-gguf:Q8_0", so a
+// store moved to another Mac that keeps the model in the same store finds it
+// there.
 export class SpeechModel {
   readonly id: string;
   readonly title: string;
   readonly configuration: LocalTranscriptionConfiguration;
 
-  private constructor(path: string, title: string, language?: string) {
-    this.id = basename(path);
+  private constructor(
+    id: string,
+    path: string,
+    title: string,
+    language?: string,
+  ) {
+    this.id = id;
     this.title = title;
     this.configuration = {
-      name: this.id,
+      name: id,
       path,
       ...(language === undefined ? {} : { language }),
     };
   }
 
-  // A GGUF whose architecture transcribes, or a whisper.cpp model, whose file
-  // starts with "lmgg". Any other file is not a speech model.
-  static async read(path: string): Promise<SpeechModel | undefined> {
-    const stem = basename(path, extname(path));
-    if (extname(path) !== '.gguf')
-      return (await startsWith(path, 'lmgg'))
-        ? new SpeechModel(path, stem)
-        : undefined;
-    const { metadata } = await gguf(path, { allowLocalFile: true });
-    const architecture = metadata['general.architecture'];
-    if (architecture === undefined || !transcribing.has(architecture))
-      return undefined;
-    for (const model of ALL_MODELS)
-      for (const [quant, file] of Object.entries(model.files))
-        if (basename(file.filename) === basename(path))
-          return new SpeechModel(
-            path,
-            quant === model.quant ? model.name : `${model.name} ${quant}`,
-            // Told the speech is Arabic, this model still writes English words
-            // and sentences as spoken, so one language covers mixed Arabic and
-            // English voice notes. Told English, it repeated a made-up
-            // sentence on a mixed note.
-            model.id === 'cohere-transcribe-arabic-07-2026' ? 'ar' : undefined,
-          );
-    return new SpeechModel(path, metadata['general.name'] ?? stem);
+  // The speech model of an inventory model whose model file transcribes. Any
+  // other model is not a speech model.
+  static of(model: Model): SpeechModel | undefined {
+    const file = model.files.find(transcribes);
+    if (file === undefined) return undefined;
+    const [{ source, id: name }] = model.names;
+    const id = `${source}:${name}`;
+    const match = findInCatalog(file);
+    if (match === undefined) return new SpeechModel(id, file.path, title(file));
+    const { entry, quant } = match;
+    return new SpeechModel(
+      id,
+      file.path,
+      quant === entry.quant ? entry.name : `${entry.name} ${quant}`,
+      // Told the speech is Arabic, this model still writes English words
+      // and sentences as spoken, so one language covers mixed Arabic and
+      // English voice notes. Told English, it repeated a made-up
+      // sentence on a mixed note.
+      entry.id === 'cohere-transcribe-arabic-07-2026' ? 'ar' : undefined,
+    );
   }
 }
 
-async function startsWith(path: string, magic: string): Promise<boolean> {
-  await using file = await open(path);
-  const { buffer, bytesRead } = await file.read(
-    Buffer.alloc(magic.length),
-    0,
-    magic.length,
-    0,
-  );
-  return buffer.toString('latin1', 0, bytesRead) === magic;
+// The first catalog entry and quantization whose file name is the file's.
+function findInCatalog(file: ModelFile) {
+  for (const entry of ALL_MODELS)
+    for (const [quant, catalogued] of Object.entries(entry.files))
+      if (basename(catalogued.filename) === basename(file.path))
+        return { entry, quant };
+  return undefined;
+}
+
+// The name in the GGUF, else the file name.
+function title(file: ModelFile): string {
+  const stem = basename(file.path, extname(file.path));
+  return file.format === 'gguf' ? (file.name ?? stem) : stem;
 }

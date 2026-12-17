@@ -12,7 +12,7 @@
   "dependencies": {
     "@eltjs/transcription-local": "0.0.1",
     "@handy-computer/models": "0.2.2",
-    "@huggingface/gguf": "0.4.6"
+    "@zukhruf/model-discovery": "0.8.609"
   },
   "devDependencies": {
     "@zukhruf/fs": "^0.8.598",
