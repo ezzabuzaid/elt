@@ -34,7 +34,11 @@ const queries: Readonly<Record<keyof typeof syncHistoryRelations, string>> = {
       c.sync_mode, c.destination_sync_mode, c.description, c.selection,
       c.status, c.written_count, c.deleted_count, c.failures
       FROM ${coverage} c JOIN ${attempts} a ON a.id = c.attempt_id`,
-  sync_status: `SELECT DISTINCT ON (a.connector) a.connector,
+  // Each status view picks its latest rows first, then looks up their last
+  // success and currentAsOf: Postgres evaluates a select list before DISTINCT
+  // ON drops a row, so the lookups would otherwise run once per attempt of the
+  // whole history.
+  sync_status: `SELECT a.connector,
       a.id AS latest_attempt_id, a.started_at, a.completed_at, a.status, a.error, a.failure_type,
       success.id AS last_successful_attempt_id, success.completed_at AS last_successful_sync_at,
       (SELECT CASE WHEN count(*) = count(current_as_of) THEN min(current_as_of) END
@@ -42,27 +46,29 @@ const queries: Readonly<Record<keyof typeof syncHistoryRelations, string>> = {
           FROM (SELECT DISTINCT dc.stream FROM ${coverage} dc
             JOIN ${attempts} da ON da.id = dc.attempt_id
             WHERE da.connector = a.connector) d) streams) AS current_as_of
-      FROM ${attempts} a
+      FROM (SELECT DISTINCT ON (connector) * FROM ${attempts} ORDER BY connector, id DESC) a
       LEFT JOIN LATERAL (
         SELECT id, completed_at FROM ${attempts}
         WHERE connector = a.connector AND status = 'succeeded'
         ORDER BY completed_at DESC, id DESC LIMIT 1
       ) success ON true
-      ORDER BY a.connector, a.id DESC`,
-  stream_status: `SELECT DISTINCT ON (a.connector, c.stream) a.connector, c.stream,
-      c.target_table,
-      a.id AS latest_attempt_id, a.started_at, a.completed_at, c.status,
+      ORDER BY a.connector`,
+  stream_status: `SELECT latest.connector, latest.stream, latest.target_table,
+      latest.latest_attempt_id, latest.started_at, latest.completed_at, latest.status,
       success.id AS last_successful_attempt_id, success.completed_at AS last_successful_sync_at,
-      ${currentAsOf('a.connector', 'c.stream')} AS current_as_of
-      FROM ${coverage} c
-      JOIN ${attempts} a ON a.id = c.attempt_id
+      ${currentAsOf('latest.connector', 'latest.stream')} AS current_as_of
+      FROM (SELECT DISTINCT ON (a.connector, c.stream) a.connector, c.stream, c.target_table,
+          a.id AS latest_attempt_id, a.started_at, a.completed_at, c.status
+        FROM ${coverage} c
+        JOIN ${attempts} a ON a.id = c.attempt_id
+        ORDER BY a.connector, c.stream, a.id DESC) latest
       LEFT JOIN LATERAL (
         SELECT s.id, s.completed_at FROM ${coverage} sc
         JOIN ${attempts} s ON s.id = sc.attempt_id
-        WHERE s.connector = a.connector AND sc.stream = c.stream AND sc.status = 'succeeded'
+        WHERE s.connector = latest.connector AND sc.stream = latest.stream AND sc.status = 'succeeded'
         ORDER BY s.completed_at DESC, s.id DESC LIMIT 1
       ) success ON true
-      ORDER BY a.connector, c.stream, a.id DESC`,
+      ORDER BY latest.connector, latest.stream`,
   derived_status: `SELECT dataset, kind, state, as_of, refreshed_at, refreshing_since, error, inputs, computed, empty, failed, pending FROM ${warehouse}.derived_status ORDER BY dataset`,
 };
 

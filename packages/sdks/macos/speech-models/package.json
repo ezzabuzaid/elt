@@ -15,8 +15,8 @@
     "@zukhruf/model-discovery": "0.8.609"
   },
   "devDependencies": {
-    "@zukhruf/fs": "^0.8.598",
-    "@zukhruf/pool": "^0.8.598",
-    "@zukhruf/testing": "^0.8.598"
+    "@zukhruf/fs": "^0.8.605",
+    "@zukhruf/pool": "^0.8.605",
+    "@zukhruf/testing": "^0.8.605"
   }
 }
