@@ -33,3 +33,4 @@ The limit and the back-off are the same values: the watch reads the module const
 
 - `Pipeline.#attempts` in `pipeline.ts` retries the copies of a connection in `run()` with the same limit and back-off. It is a plain loop over attempts: it counts the attempt, waits `retryBackoff.duration(attempt - 1)` and runs the next pass. It keeps no deadline and no count in a row per copy, so it holds none of the bookkeeping above.
 - `Pipeline.#recordWatched` waits `retryBackoff.duration(retries)` between its tries to record a failure. It is a loop of the same kind.
+- `Pipeline.watch` installs its sync history again after a `transient` failure at its start, waiting `retryBackoff.duration(retries)` with no limit. It is a loop of the same kind.

@@ -1135,7 +1135,7 @@ Passes and checks:
 - A watch that stops while a pass waits for its permit ends with no error. The pass records nothing.
 - Changes that come while a pass extracts, or while the caller handles a result, go into the set of pending streams of that connection. They cause one next pass, not a queue with no limit.
 - The first check of a connection reads each gauge at once. Thus each selected stream is changed or failed. The first pass starts only when each interval had its first check, or its first read failed or timed out. Thus the first pass loads each stream that changed, as one pass.
-- Each interval and timeout of the change signals has its own checks. At a check, a stream is changed when one of its gauges changed, else failed when one of them failed, else unchanged.
+- Each interval and timeout of the change signals has its own checks. At a check, a stream is changed when one of its gauges changed, else failed when one of them failed, else unchanged. Among failed gauges a `config` failure comes first, so the failure of another gauge in the same check does not hide it.
 - At each check, a stream is current as of that check when it has no pending change, no pass reads it, and its last copy loaded completely. When its source tells that its upstream was last current at an earlier time, the stream is current as of that earlier time.
 - The pipeline gives each check to `checked()` of its sync history. `checked()` records the first check of a connection at once, and after that at most one time each minute. Only then does it ask the source. Thus `current_as_of` keeps moving while nothing changes, and it stops where the upstream stopped.
 - A stream whose change failed to load stays current only as of the time before that change. Thus a failed refresh shows as a `current_as_of` that gets older. A Debezium heartbeat and a Beam watermark on an idle partition show in the same way that a source is caught up.
@@ -1167,6 +1167,7 @@ When a change signal fails:
 
 When a watch stops:
 
+- A watch first installs its sync history. When that fails for a `transient` reason, such as a warehouse that the link cannot reach, the watch installs it again with the delays of a retry, with no limit: no change of a source starts a watch that never started. A stop during the wait ends the watch with no error. A `config` or a `system` failure of the install, or an `EscalatedFailure`, rejects the watch at once ([ADR 0043](./docs/adr/0043-a-transient-failure-is-retried-by-run-and-by-a-watch-and-a-system-failure-fails-at-once.md)).
 - When each connection stopped, or the signal aborts, the watch throws the errors of the stopped connections together as a `WatchError`. A `WatchError` is an `AggregateError`. Its message joins entries `Connection <name>: <message>`, and each error has the error that stopped the connection as its `cause`.
 - A `WatchError` holds only failures that the sync history recorded.
 - The sync history gives the type of each error that it throws (`failureType`). A `system` or a `transient` failure of the history, such as a warehouse that the link cannot reach, fails only the pass or the check that met it. The watch goes on, as Airbyte runs a new attempt and Kafka Connect restarts only the task that failed:
