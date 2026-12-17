@@ -555,7 +555,8 @@ test(
         'unknown',
         await file('pluginPayloadAttachment', Uint8Array.of(9, 9, 9, 9)),
       ],
-      // Text that opens like a bitmap, a GIF or a PDF header is none of them.
+      // Text that opens like a bitmap, a GIF or a PDF header is none of them:
+      // it is UTF-8 text, which the parser reads as text (elt d7042087).
       [
         'bitmapLikeText',
         await file('bitmapLikeText', 'BMW service due Friday'),
@@ -620,9 +621,9 @@ test(
         location: card,
         video: null,
         unknown: null,
-        bitmapLikeText: null,
-        gifLikeText: null,
-        pdfLikeText: null,
+        bitmapLikeText: 'BMW service due Friday',
+        gifLikeText: 'GIF8 notes',
+        pdfLikeText: '%PDF notes',
         shortFile: null,
       },
     );
