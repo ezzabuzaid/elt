@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
-import { mkdir, open, readFile, symlink, writeFile } from 'node:fs/promises';
+import { chmod, mkdir, readFile, symlink, writeFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
-import { basename, dirname, join } from 'node:path';
+import { basename, delimiter, dirname, join } from 'node:path';
 import { type TestContext, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
@@ -42,47 +42,107 @@ function ggufHeader(metadata: Record<string, string>): Buffer {
   ]);
 }
 
-test('discovery lists every speech model in the Hugging Face cache once, named by the catalog or the file, and skips other models and files', async () => {
+// A whisper.cpp model starts with "lmgg". Outside a store that names its
+// files, a .bin file counts only from 1 MiB, so this one is that large.
+const whisperCpp = Buffer.concat([
+  Buffer.from('lmgg\u0000\u0001'),
+  Buffer.alloc(1024 * 1024),
+]);
+
+async function write(path: string, bytes: Buffer): Promise<void> {
+  await mkdir(dirname(path), { recursive: true });
+  await writeFile(path, bytes);
+}
+
+const volume = '/System/Volumes/Data';
+
+// Stand-ins for df, mdutil and mdfind, first on the PATH of the env that
+// SpeechModels gives Spotlight: a temporary home folder is on no volume that
+// Spotlight indexes, and Linux has none of the three programs. `df -P <home>`
+// names the volume, `mdutil -s <volume>` says whether Spotlight indexes it,
+// and `mdfind -onlyin <home> <query>` prints `paths`. Any other call exits
+// with 64.
+async function spotlight(
+  folder: string,
+  input: {
+    readonly home: string;
+    readonly indexing: 'enabled' | 'disabled';
+    readonly paths: readonly string[];
+  },
+): Promise<Record<string, string | undefined>> {
+  const bin = join(folder, 'bin');
+  await mkdir(bin);
+  const scripts = {
+    df: `const args = process.argv.slice(2);
+if (args.length === 2 && args[0] === '-P' && args[1] === ${JSON.stringify(input.home)})
+  process.stdout.write(${JSON.stringify(`Filesystem 512-blocks Used Available Capacity Mounted on\n/dev/disk3s5 1942700360 1 1 1% ${volume}\n`)});
+else process.exitCode = 64;
+`,
+    mdutil: `const args = process.argv.slice(2);
+if (args.length === 2 && args[0] === '-s' && args[1] === ${JSON.stringify(volume)})
+  process.stdout.write(${JSON.stringify(`${volume}:\n\tIndexing ${input.indexing}.\n`)});
+else process.exitCode = 64;
+`,
+    mdfind: `const args = process.argv.slice(2);
+if (args.length === 3 && args[0] === '-onlyin' && args[1] === ${JSON.stringify(input.home)})
+  process.stdout.write(${JSON.stringify(input.paths.map((path) => `${path}\n`).join(''))});
+else process.exitCode = 64;
+`,
+  };
+  for (const [name, script] of Object.entries(scripts)) {
+    const path = join(bin, name);
+    await writeFile(path, `#!${process.execPath}\n${script}`);
+    await chmod(path, 0o755);
+  }
+  return { PATH: `${bin}${delimiter}${process.env['PATH'] ?? ''}` };
+}
+
+test('the Hugging Face cache gives each speech model once, named by the catalog, the GGUF or the file, and a GGUF that does not parse as a problem', async (t) => {
+  // Arrange
   await using directory = await new TemporaryFiles().directory(
     'speech-models-',
   );
   const hub = join(directory.path, 'hub');
   const home = join(directory.path, 'home');
-  // Spotlight indexes no temporary folder, so this home adds nothing.
   await mkdir(home);
-  const repository = (name: string, revision: string) =>
-    join(hub, `models--${name}`, 'snapshots', revision);
-  const write = async (path: string, bytes: Buffer) => {
-    await mkdir(join(path, '..'), { recursive: true });
-    await writeFile(path, bytes);
+  const env = await spotlight(directory.path, {
+    home,
+    indexing: 'enabled',
+    paths: [],
+  });
+  // hf-hub keeps each revision of a repo in snapshots/<commit>, and
+  // refs/main names the commit that the repo's main branch is at.
+  const main = 'a1b2c3d4e5f60718293a4b5c6d7e8f9012345678';
+  const older = 'b2c3d4e5f60718293a4b5c6d7e8f901234567890';
+  const revision = async (repo: string, commit: string) => {
+    const folder = join(hub, `models--${repo}`);
+    if (commit === main)
+      await write(join(folder, 'refs/main'), Buffer.from(main));
+    return join(folder, 'snapshots', commit);
   };
+  const arabic = 'handy-computer--cohere-transcribe-arabic-07-2026-gguf';
   const cohere = join(
-    repository('handy-computer--cohere-transcribe-arabic-07-2026-gguf', 'a1'),
+    await revision(arabic, main),
     'cohere-transcribe-arabic-07-2026-Q8_0.gguf',
   );
   await write(cohere, ggufHeader({ 'general.architecture': 'cohere_asr' }));
   // hf-hub links each snapshot's file to a blob; another revision of the
   // same file is the same model.
-  await mkdir(
-    repository('handy-computer--cohere-transcribe-arabic-07-2026-gguf', 'b2'),
-    { recursive: true },
+  const linked = join(
+    await revision(arabic, older),
+    'cohere-transcribe-arabic-07-2026-Q8_0.gguf',
   );
-  await symlink(
-    cohere,
-    join(
-      repository('handy-computer--cohere-transcribe-arabic-07-2026-gguf', 'b2'),
-      'cohere-transcribe-arabic-07-2026-Q8_0.gguf',
-    ),
-  );
+  await mkdir(dirname(linked), { recursive: true });
+  await symlink(cohere, linked);
   // Another quant of the same model is told Arabic too; another catalog model
   // of the same architecture is told no language.
   const quant = join(
-    repository('handy-computer--cohere-transcribe-arabic-07-2026-gguf', 'a1'),
+    await revision(arabic, main),
     'cohere-transcribe-arabic-07-2026-Q4_K_M.gguf',
   );
   await write(quant, ggufHeader({ 'general.architecture': 'cohere_asr' }));
   const multilingual = join(
-    repository('handy-computer--cohere-transcribe-03-2026-gguf', 'h8'),
+    await revision('handy-computer--cohere-transcribe-03-2026-gguf', main),
     'cohere-transcribe-03-2026-Q8_0.gguf',
   );
   await write(
@@ -90,7 +150,7 @@ test('discovery lists every speech model in the Hugging Face cache once, named b
     ggufHeader({ 'general.architecture': 'cohere_asr' }),
   );
   const parakeet = join(
-    repository('someone--parakeet-arabic-gguf', 'c3'),
+    await revision('someone--parakeet-arabic-gguf', main),
     'nested/parakeet-arabic.gguf',
   );
   await write(
@@ -101,76 +161,230 @@ test('discovery lists every speech model in the Hugging Face cache once, named b
     }),
   );
   const whisper = join(
-    repository('ggerganov--whisper.cpp', 'd4'),
+    await revision('ggerganov--whisper.cpp', main),
     'ggml-small.en.bin',
   );
   await write(whisper, Buffer.from('lmgg\u0000\u0001'));
   await write(
-    join(repository('LiquidAI--LFM2.5-1.2B-Instruct-GGUF', 'e5'), 'lfm.gguf'),
+    join(
+      await revision('LiquidAI--LFM2.5-1.2B-Instruct-GGUF', main),
+      'lfm.gguf',
+    ),
     ggufHeader({ 'general.architecture': 'lfm2' }),
   );
   await write(
-    join(repository('someone--weights', 'f6'), 'pytorch_model.bin'),
+    join(await revision('someone--weights', main), 'pytorch_model.bin'),
     Buffer.from('PK\u0003\u0004'),
   );
-  await write(
-    join(repository('someone--partial-gguf', 'g7'), 'partial.gguf'),
-    Buffer.from('GGUF'),
+  // A download still in progress.
+  const partial = join(
+    await revision('someone--partial-gguf', main),
+    'partial.gguf',
   );
-  const models = new SpeechModels({ hub, home });
+  await write(partial, Buffer.from('GGUF'));
+  const models = new SpeechModels({ hub, home, clock: globalThis, env });
 
-  const listed = await models.list();
+  // Act
+  const listed = await models.list(t.signal);
 
+  // Assert
+  const id = (name: string) => `Hugging Face:${name}`;
   assert.deepEqual(
-    listed.map(({ id, title, configuration }) => ({
+    listed.models.map(({ id, title, configuration }) => ({
       id,
       title,
       configuration,
     })),
     [
       {
-        id: 'cohere-transcribe-03-2026-Q8_0.gguf',
+        id: id('handy-computer/cohere-transcribe-03-2026-gguf:Q8_0'),
         title: 'Cohere Transcribe',
         configuration: {
-          name: 'cohere-transcribe-03-2026-Q8_0.gguf',
+          name: id('handy-computer/cohere-transcribe-03-2026-gguf:Q8_0'),
           path: multilingual,
         },
       },
       {
-        id: 'cohere-transcribe-arabic-07-2026-Q8_0.gguf',
+        id: id('handy-computer/cohere-transcribe-arabic-07-2026-gguf:Q8_0'),
         title: 'Cohere Transcribe Arabic',
         configuration: {
-          name: 'cohere-transcribe-arabic-07-2026-Q8_0.gguf',
+          name: id('handy-computer/cohere-transcribe-arabic-07-2026-gguf:Q8_0'),
           path: cohere,
           language: 'ar',
         },
       },
       {
-        id: 'cohere-transcribe-arabic-07-2026-Q4_K_M.gguf',
+        id: id('handy-computer/cohere-transcribe-arabic-07-2026-gguf:Q4_K_M'),
         title: 'Cohere Transcribe Arabic Q4_K_M',
         configuration: {
-          name: 'cohere-transcribe-arabic-07-2026-Q4_K_M.gguf',
+          name: id(
+            'handy-computer/cohere-transcribe-arabic-07-2026-gguf:Q4_K_M',
+          ),
           path: quant,
           language: 'ar',
         },
       },
       {
-        id: 'ggml-small.en.bin',
+        id: id('ggerganov/whisper.cpp:small.en'),
         title: 'ggml-small.en',
-        configuration: { name: 'ggml-small.en.bin', path: whisper },
+        configuration: {
+          name: id('ggerganov/whisper.cpp:small.en'),
+          path: whisper,
+        },
       },
       {
-        id: 'parakeet-arabic.gguf',
+        id: id('someone/parakeet-arabic-gguf:PARAKEET-ARABIC'),
         title: 'Parakeet Arabic',
-        configuration: { name: 'parakeet-arabic.gguf', path: parakeet },
+        configuration: {
+          name: id('someone/parakeet-arabic-gguf:PARAKEET-ARABIC'),
+          path: parakeet,
+        },
       },
     ],
   );
-  assert.equal(
-    (await models.find('parakeet-arabic.gguf'))?.configuration.path,
-    parakeet,
+  assert.deepEqual(
+    listed.problems.map((problem) =>
+      problem.kind === 'gguf-unparsed'
+        ? { kind: problem.kind, path: problem.path }
+        : problem,
+    ),
+    [{ kind: 'gguf-unparsed', path: partial }],
   );
-  assert.equal(await models.find('lfm.gguf'), undefined);
+});
+
+test('app folders give the speech models that an app keeps in its own folder or a person keeps in ~/Models, which Spotlight may not index', async (t) => {
+  // Arrange
+  await using directory = await new TemporaryFiles().directory(
+    'speech-models-',
+  );
+  const hub = join(directory.path, 'hub');
+  const home = join(directory.path, 'home');
+  await mkdir(hub);
+  await mkdir(home);
+  const env = await spotlight(directory.path, {
+    home,
+    indexing: 'enabled',
+    paths: [],
+  });
+  const hex = join(
+    home,
+    'Library/Application Support/hex/models/ggml-large-v3-turbo.bin',
+  );
+  const app = join(
+    home,
+    'Library/Application Support/MacWhisper/models/ggml-medium.bin',
+  );
+  const kept = join(home, 'Models/voice/ggml-base.bin');
+  const loose = join(home, 'Models/ggml-tiny.bin');
+  for (const path of [hex, app, kept, loose]) await write(path, whisperCpp);
+  await write(
+    join(home, 'Library/Application Support/hex/models/weights/weight.bin'),
+    Buffer.from('not a model'),
+  );
+
+  // Act
+  const listed = await new SpeechModels({
+    hub,
+    home,
+    clock: globalThis,
+    env,
+  }).list(t.signal);
+
+  // Assert
+  assert.deepEqual(
+    listed.models.map(({ id, configuration }) => ({
+      id,
+      path: configuration.path,
+    })),
+    [
+      { id: 'voice:ggml-base', path: kept },
+      { id: 'Hex:ggml-large-v3-turbo', path: hex },
+      { id: 'MacWhisper:ggml-medium', path: app },
+      { id: 'Models:ggml-tiny', path: loose },
+    ],
+  );
+  assert.deepEqual(listed.problems, []);
+});
+
+test('Spotlight gives the speech models it indexes anywhere else in the home folder, and a file that an app folder holds too is one model of that app', async (t) => {
+  // Arrange
+  await using directory = await new TemporaryFiles().directory(
+    'speech-models-',
+  );
+  const hub = join(directory.path, 'hub');
+  const home = join(directory.path, 'home');
+  await mkdir(hub);
+  const downloaded = join(home, 'Downloads/ggml-base.en.bin');
+  const hex = join(
+    home,
+    'Library/Application Support/hex/models/ggml-large-v3-turbo.bin',
+  );
+  const notes = join(home, 'Documents/notes.bin');
+  for (const path of [downloaded, hex]) await write(path, whisperCpp);
+  await write(notes, Buffer.alloc(2 * 1024 * 1024));
+  const env = await spotlight(directory.path, {
+    home,
+    indexing: 'enabled',
+    paths: [downloaded, hex, notes],
+  });
+
+  // Act
+  const listed = await new SpeechModels({
+    hub,
+    home,
+    clock: globalThis,
+    env,
+  }).list(t.signal);
+
+  // Assert
+  assert.deepEqual(
+    listed.models.map(({ id, configuration }) => ({
+      id,
+      path: configuration.path,
+    })),
+    [
+      { id: 'Spotlight:ggml-base.en', path: downloaded },
+      { id: 'Hex:ggml-large-v3-turbo', path: hex },
+    ],
+  );
+  assert.deepEqual(listed.problems, []);
+});
+
+test('when Spotlight does not index the home folder, the list says so beside the models the other sources found', async (t) => {
+  // Arrange
+  await using directory = await new TemporaryFiles().directory(
+    'speech-models-',
+  );
+  const hub = join(directory.path, 'hub');
+  const home = join(directory.path, 'home');
+  await mkdir(hub);
+  const hex = join(
+    home,
+    'Library/Application Support/hex/models/ggml-large-v3-turbo.bin',
+  );
+  await write(hex, whisperCpp);
+  const env = await spotlight(directory.path, {
+    home,
+    indexing: 'disabled',
+    paths: [],
+  });
+
+  // Act
+  const listed = await new SpeechModels({
+    hub,
+    home,
+    clock: globalThis,
+    env,
+  }).list(t.signal);
+
+  // Assert
+  assert.deepEqual(
+    listed.models.map(({ id }) => id),
+    ['Hex:ggml-large-v3-turbo'],
+  );
+  assert.deepEqual(listed.problems, [
+    { kind: 'spotlight-off', discoverer: 'spotlight', volume },
+  ]);
 });
 
 // Speech models are large downloads, so these run where one is installed.
@@ -184,12 +398,13 @@ async function installed(
     t.skip('macOS voices require macOS');
     return undefined;
   }
-  const model = (
-    await new SpeechModels({
-      hub: join(homedir(), '.cache/huggingface/hub'),
-      home: homedir(),
-    }).list()
-  ).find(wanted);
+  const { models } = await new SpeechModels({
+    hub: join(homedir(), '.cache/huggingface/hub'),
+    home: homedir(),
+    clock: globalThis,
+    env: process.env,
+  }).list(t.signal);
+  const model = models.find(wanted);
   if (model === undefined) t.skip(missing);
   return model;
 }
@@ -233,8 +448,8 @@ async function transcribe(
   return result.text;
 }
 
-const cohereArabic = ({ id }: SpeechModel) =>
-  id === 'cohere-transcribe-arabic-07-2026-Q8_0.gguf';
+const cohereArabic = ({ configuration }: SpeechModel) =>
+  basename(configuration.path) === 'cohere-transcribe-arabic-07-2026-Q8_0.gguf';
 
 test('Cohere Transcribe Arabic writes Arabic speech in Arabic script and keeps English speech in English', async (t) => {
   const model = await installed(
@@ -319,65 +534,4 @@ test('a model told no language, such as Whisper, recognizes English speech itsel
   );
 
   assert.match(english, /blue umbrella/i);
-});
-
-test('discovery lists the whisper.cpp models Spotlight indexes outside the Hugging Face cache', async (t) => {
-  if (process.platform !== 'darwin') return t.skip('Spotlight requires macOS');
-  const { stdout } = await promisify(execFile)('/usr/bin/mdfind', [
-    '-onlyin',
-    homedir(),
-    'kMDItemFSName == "*.bin"c',
-  ]);
-  const indexed = [];
-  for (const path of stdout.split('\n').filter(Boolean)) {
-    await using file = await open(path);
-    const { buffer } = await file.read(Buffer.alloc(4), 0, 4, 0);
-    if (buffer.toString('latin1') === 'lmgg') indexed.push(basename(path));
-  }
-  if (indexed.length === 0)
-    return t.skip('Spotlight indexes no whisper.cpp model on this Mac');
-
-  const listed = (
-    await new SpeechModels({
-      hub: join(homedir(), '.cache/huggingface/hub'),
-      home: homedir(),
-    }).list()
-  ).map(({ id }) => id);
-
-  for (const id of indexed) assert.ok(listed.includes(id), id);
-});
-
-test('discovery lists the models an app keeps in its own models folder or in ~/Models, which Spotlight may not index', async () => {
-  await using directory = await new TemporaryFiles().directory(
-    'speech-models-',
-  );
-  const hub = join(directory.path, 'hub');
-  const home = join(directory.path, 'home');
-  await mkdir(hub);
-  const write = async (path: string, bytes: Buffer) => {
-    await mkdir(dirname(path), { recursive: true });
-    await writeFile(path, bytes);
-  };
-  const whisper = Buffer.from('lmgg\u0000\u0001');
-  const hex = join(
-    home,
-    'Library/Application Support/hex/models/ggml-large-v3-turbo.bin',
-  );
-  const handy = join(home, 'Models/handy/ggml-base.bin');
-  await write(hex, whisper);
-  await write(handy, whisper);
-  await write(
-    join(home, 'Library/Application Support/hex/models/weights/weight.bin'),
-    Buffer.from('not a model'),
-  );
-
-  const listed = await new SpeechModels({ hub, home }).list();
-
-  assert.deepEqual(
-    listed.map(({ id, configuration }) => ({ id, path: configuration.path })),
-    [
-      { id: 'ggml-base.bin', path: handy },
-      { id: 'ggml-large-v3-turbo.bin', path: hex },
-    ],
-  );
 });
