@@ -29,8 +29,8 @@ export default function (router: Hono) {
   router.get(
     '/article',
     validate((payload) => ({
-      inputUrl: { select: payload.query.inputUrl, against: z.string() },
-      articleUrl: { select: payload.query.articleUrl, against: z.string() },
+      inputUrl: payload.query('inputUrl', z.string()),
+      articleUrl: payload.query('articleUrl', z.string()),
     })),
     (c) => {
       const { inputUrl, articleUrl } = c.var.input;
