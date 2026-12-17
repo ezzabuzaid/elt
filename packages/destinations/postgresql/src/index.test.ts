@@ -41,6 +41,7 @@ import {
   PostgresDestination,
   PostgresSyncHistory,
 } from './index.ts';
+import { PostgresLoad } from './postgres-load.ts';
 import { warehouseDatabases } from './testing/warehouse-databases.ts';
 
 // The upstream of a test source, which the test fills before a watch and
@@ -5793,4 +5794,20 @@ test('a run makes each stream it loaded current as of when its pass began, and t
   assert.deepEqual((await streams()).a?.current_as_of, started);
   assert.deepEqual((await streams()).b?.current_as_of, started);
   assert.deepEqual(await connector(), started);
+});
+
+test('a load’s transaction gives back the value of its work', async () => {
+  await using database = await databases.database();
+  const destination = new PostgresDestination({
+    url: database.connectionString,
+  });
+  await using load = await PostgresLoad.open(
+    database.connectionString,
+    { connector: 'docs' },
+    { clock: globalThis, retention: destination.retention },
+  );
+
+  const value = await load.queryable.transaction(async () => 42);
+
+  assert.equal(value, 42);
 });

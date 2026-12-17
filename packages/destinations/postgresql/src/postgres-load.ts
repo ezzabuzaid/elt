@@ -62,7 +62,7 @@ export class PostgresLoad implements AsyncDisposable {
         queryable.query(text, parameters, options),
       transaction: async (work, options) => {
         try {
-          await queryable.transaction(work, options);
+          return await queryable.transaction(work, options);
         } catch (error) {
           await releaseGate(sql);
           throw error;
