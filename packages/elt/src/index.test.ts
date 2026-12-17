@@ -4715,6 +4715,165 @@ test('a run gives a copy that loaded at its second attempt with the records that
   );
 });
 
+// A sync history whose first failing installs reject with failure, and which
+// types each error as failureType.
+class Uninstallable extends MemoryHistory {
+  installs = 0;
+  readonly #failure: unknown;
+  readonly #failing: number;
+  readonly #failureType: FailureType;
+
+  constructor(failure: unknown, failing: number, failureType: FailureType) {
+    super();
+    this.#failure = failure;
+    this.#failing = failing;
+    this.#failureType = failureType;
+  }
+
+  override async install(): Promise<void> {
+    this.installs += 1;
+    if (this.installs <= this.#failing) throw this.#failure;
+  }
+
+  override failureType(): FailureType {
+    return this.#failureType;
+  }
+}
+
+test('a watch whose sync history fails to install for a transient reason installs it again on the back-off of its retries, and runs its first pass once it installed', async (t) => {
+  const { clock, waits } = retryClock({ held: false });
+  const history = new Uninstallable(
+    new Error('write CONNECT_TIMEOUT'),
+    2,
+    'transient',
+  );
+  const pipeline = new Pipeline({
+    clock,
+    history,
+    connections: [leftOnly('notes', new Watching())],
+    admission: new SemaphoreSlim(1),
+  });
+  const controller = new AbortController();
+  const watch = pipeline.watch({ signal: controller.signal });
+
+  try {
+    // A watch that installs no more holds the test until its limit.
+    const first = await untilAborted(watch.next(), t.signal);
+
+    assert.deepEqual(
+      {
+        event: first.value?.kind,
+        installs: history.installs,
+        // Each wait is drawn from the second half of 10 s and of 30 s.
+        waits: waits.map(
+          (ms, index) => ms >= 5_000 * 3 ** index && ms <= 10_000 * 3 ** index,
+        ),
+      },
+      { event: 'pass', installs: 3, waits: [true, true] },
+    );
+  } finally {
+    controller.abort();
+    await watch.return(undefined);
+  }
+});
+
+void test.each(['config', 'system'] as const, (failureType) =>
+  test(`a watch whose sync history fails to install for a ${failureType} reason rejects with that failure, and installs it no more`, async () => {
+    const { clock, waits } = retryClock({ held: false });
+    const failure = new Error('permission denied for schema elt');
+    // A second install succeeds, so a watch that installs again goes on.
+    const history = new Uninstallable(failure, 1, failureType);
+    const pipeline = new Pipeline({
+      clock,
+      history,
+      connections: [leftOnly('notes', new Watching())],
+      admission: new SemaphoreSlim(1),
+    });
+    const controller = new AbortController();
+    const watch = pipeline.watch({ signal: controller.signal });
+
+    try {
+      const error = await watch.next().then(
+        () => assert.fail('the watch went on'),
+        (error: unknown) => error,
+      );
+
+      assert.deepEqual(
+        { error, installs: history.installs, waits },
+        { error: failure, installs: 1, waits: [] },
+      );
+    } finally {
+      controller.abort();
+      await watch.return(undefined);
+    }
+  }),
+);
+
+test('a watch whose sync history escalates a failure at its install rejects with it, also when the history types it transient', async () => {
+  const { clock, waits } = retryClock({ held: false });
+  const escalated = new EscalatedFailure(new Error('a newer host runs'));
+  // A second install succeeds, so a watch that installs again goes on.
+  const history = new Uninstallable(escalated, 1, 'transient');
+  const pipeline = new Pipeline({
+    clock,
+    history,
+    connections: [leftOnly('notes', new Watching())],
+    admission: new SemaphoreSlim(1),
+  });
+  const controller = new AbortController();
+  const watch = pipeline.watch({ signal: controller.signal });
+
+  try {
+    const error = await watch.next().then(
+      () => assert.fail('the watch went on'),
+      (error: unknown) => error,
+    );
+
+    assert.deepEqual(
+      { error, installs: history.installs, waits },
+      { error: escalated, installs: 1, waits: [] },
+    );
+  } finally {
+    controller.abort();
+    await watch.return(undefined);
+  }
+});
+
+test('a watch whose signal aborts while its sync history waits to install again ends with no error, and installs it no more', async (t) => {
+  const { clock, started } = retryClock({ held: true });
+  // A second install succeeds, so a watch that installs again after the
+  // abort shows it in installs.
+  const history = new Uninstallable(
+    new Error('write CONNECT_TIMEOUT'),
+    1,
+    'transient',
+  );
+  const pipeline = new Pipeline({
+    clock,
+    history,
+    connections: [leftOnly('notes', new Watching())],
+    admission: new SemaphoreSlim(1),
+  });
+  const controller = new AbortController();
+  const watch = pipeline.watch({ signal: controller.signal });
+
+  try {
+    // A wait that the abort does not end holds the watch until the test's
+    // limit.
+    const next = untilAborted(watch.next(), t.signal);
+    await started.wait();
+    controller.abort();
+    const ended = await next;
+
+    assert.deepEqual(
+      { ended, installs: history.installs },
+      { ended: { done: true, value: undefined }, installs: 1 },
+    );
+  } finally {
+    await watch.return(undefined);
+  }
+});
+
 test('a stopped watch ends only once the derived refresh it started has ended', async () => {
   const started = new Latch();
   const events: string[] = [];

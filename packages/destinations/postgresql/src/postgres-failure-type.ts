@@ -42,9 +42,14 @@ const transientCodes = new Set([
 ]);
 
 // The codes that postgres.js and Node.js give a connection that was closed,
-// refused, reset or timed out, or a network that cannot be reached. Not
-// CONNECTION_ENDED: postgres.js gives it for a query on a client whose end()
-// ran, which the host ended, so no later try on that client succeeds.
+// refused, reset or timed out, a network that cannot be reached, and a host
+// name that the resolver did not find (ENOTFOUND) or asked to look up again
+// (EAI_AGAIN), as got's default retry.errorCodes do. A name can stop
+// resolving for a while, as a Tailscale MagicDNS name does during a change
+// of network. Not CONNECTION_ENDED: postgres.js gives it for a query on a
+// client whose end() ran, which the host ended, so no later try on that
+// client succeeds.
+// https://github.com/sindresorhus/got/blob/4167819633e1f340d1279e35a9996676dcbbc35f/source/core/options.ts#L1483-L1492
 const connectionCodes = new Set([
   'CONNECTION_CLOSED',
   'CONNECTION_DESTROYED',
@@ -55,6 +60,8 @@ const connectionCodes = new Set([
   'EPIPE',
   'EHOSTUNREACH',
   'ENETUNREACH',
+  'ENOTFOUND',
+  'EAI_AGAIN',
 ]);
 
 // What kind of failure an error of the database that the destination or the

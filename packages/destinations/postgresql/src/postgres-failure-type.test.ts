@@ -113,6 +113,29 @@ test('the Postgres destination calls a server it cannot reach, a session the ser
   );
 });
 
+test('the Postgres destination calls a host name that does not resolve, and a resolver that answers to look it up again, transient', async () => {
+  // .invalid never resolves (RFC 6761).
+  const url = 'postgres://elt@warehouse.invalid:5432/elt';
+  const destination = new PostgresDestination({ url });
+
+  const unresolved = await rejection(url, (sql) => sql`SELECT 1`);
+  // No resolver answers EAI_AGAIN on demand, so this is the error that Node's
+  // lookup gives when the resolver timed out; postgres.js rejects with the
+  // lookup's error as it is, as unresolved shows.
+  const again = Object.assign(
+    new Error('getaddrinfo EAI_AGAIN warehouse.invalid'),
+    { code: 'EAI_AGAIN', syscall: 'getaddrinfo' },
+  );
+
+  assert.deepEqual(
+    [unresolved, again].map((error) => typed(destination, error)),
+    [
+      ['ENOTFOUND', 'transient'],
+      ['EAI_AGAIN', 'transient'],
+    ],
+  );
+});
+
 test('the Postgres destination calls a server with no free connection slot transient, and a bind-parameter count that does not match and a query on a client its host ended system', async () => {
   await using database = await server.database();
   const url = database.connectionString;
