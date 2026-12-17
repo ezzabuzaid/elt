@@ -311,9 +311,16 @@ export class Pipeline<Target extends DestinationTarget> {
     return results.map(({ failures: _, cancelled: __, ...result }) => result);
   }
 
-  // Each connection reads the change signals of its own source and runs a
-  // pass for what changed. A failed change signal fails only its streams, and
-  // its failure is recorded (ADR 0020); a connection whose change signals
+  // A watch first installs its sync history and checks its declarations. When
+  // that fails for a transient reason, such as a warehouse the history cannot
+  // reach, the watch tries again on the back-off of its retries, with no
+  // limit: no change of a source starts a watch that never started (ADR 0043).
+  // A stop during a wait ends the watch with no error. Any other failure, and
+  // an escalated one, rejects as itself.
+  //
+  // Then each connection reads the change signals of its own source and runs
+  // a pass for what changed. A failed change signal fails only its streams,
+  // and its failure is recorded (ADR 0020); a connection whose change signals
   // break the contract stops alone, and its failure is recorded; the rest keep
   // watching. Once every connection stopped, or signal aborts, the recorded
   // failures are thrown together as a WatchError. A system failure of the
@@ -332,7 +339,25 @@ export class Pipeline<Target extends DestinationTarget> {
   }: {
     signal: AbortSignal;
   }): AsyncGenerator<WatchEvent<Target>> {
-    await this.#declare();
+    for (let retries = 0; ; retries += 1) {
+      try {
+        await this.#declare();
+        break;
+      } catch (error) {
+        if (
+          error instanceof EscalatedFailure ||
+          this.history.failureType(error) !== 'transient'
+        )
+          throw error;
+      }
+      await delay(retryBackoff.duration(retries), {
+        clock: this.#clock,
+        signal,
+      }).catch((stop: unknown) => {
+        if (stop !== signal.reason) throw stop;
+      });
+      if (signal.aborted) return;
+    }
     if (signal.aborted) return;
     const controller = new AbortController();
     const watching = AbortSignal.any([signal, controller.signal]);

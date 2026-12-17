@@ -40,9 +40,9 @@ export function brokenSignals(
 
 // At each check of one interval, the outcome of each stream that the check
 // covered, by stream name: changed when one of its gauges changed, else
-// failed when one of them failed, else unchanged. Each interval and timeout
-// has its own change watcher, so a slow read is not made at each check of a
-// fast one (ADR 0020).
+// failed when one of them failed, with a config failure before the others,
+// else unchanged. Each interval and timeout has its own change watcher, so a
+// slow read is not made at each check of a fast one (ADR 0020).
 export function watchSignals(
   signals: readonly ChangeSignal[],
   options: {
@@ -80,7 +80,12 @@ async function* watchPace(
   {
     signal,
     clock,
-  }: { readonly signal: AbortSignal; readonly clock: PipelineClock },
+    failureType,
+  }: {
+    readonly signal: AbortSignal;
+    readonly clock: PipelineClock;
+    readonly failureType: (error: unknown) => FailureType;
+  },
 ): AsyncGenerator<ReadonlyMap<string, Outcome>> {
   const watcher = new ChangeWatcher(gauges.values(), {
     interval,
@@ -97,15 +102,28 @@ async function* watchPace(
     yield new Map(
       [...ofStream].map(([name, told]) => [
         name,
-        combined(told.map(({ outcome }) => outcome)),
+        combined(
+          told.map(({ outcome }) => outcome),
+          failureType,
+        ),
       ]),
     );
   }
 }
 
-function combined(outcomes: readonly Outcome[]): Outcome {
+// A config failure comes before the others: only the user can fix it, and it
+// halts its gauge (ADR 0020), so a failure of another gauge that a later check
+// can heal does not hide it (ADR 0043).
+function combined(
+  outcomes: readonly Outcome[],
+  failureType: (error: unknown) => FailureType,
+): Outcome {
   return (
     outcomes.find(({ state }) => state === 'changed') ??
+    outcomes.find(
+      (outcome) =>
+        outcome.state === 'failed' && failureType(outcome.error) === 'config',
+    ) ??
     outcomes.find(({ state }) => state === 'failed') ?? { state: 'unchanged' }
   );
 }
