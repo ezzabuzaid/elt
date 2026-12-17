@@ -10,14 +10,14 @@
     }
   },
   "dependencies": {
-    "@zukhruf/async": "^0.8.605",
-    "@zukhruf/fs": "^0.8.605",
-    "@zukhruf/sqlite-data-version": "^0.8.605",
-    "@zukhruf/sqlite-snapshot": "^0.8.605",
-    "@zukhruf/tcc": "^0.8.605"
+    "@zukhruf/async": "^0.8.618",
+    "@zukhruf/fs": "^0.8.618",
+    "@zukhruf/sqlite-data-version": "^0.8.618",
+    "@zukhruf/sqlite-snapshot": "^0.8.618",
+    "@zukhruf/tcc": "^0.8.618"
   },
   "devDependencies": {
-    "@zukhruf/sqlite-open": "^0.8.605",
-    "@zukhruf/testing": "^0.8.605"
+    "@zukhruf/sqlite-open": "^0.8.618",
+    "@zukhruf/testing": "^0.8.618"
   }
 }
