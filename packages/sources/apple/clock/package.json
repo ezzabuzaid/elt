@@ -13,15 +13,15 @@
     "@eltjs/elt": "*",
     "@eltjs/sdk-apple-clock": "0.0.1",
     "@eltjs/source-apple-macos": "0.0.1",
-    "@zukhruf/snapshot-differential": "^0.8.635"
+    "@zukhruf/snapshot-differential": "^0.8.637"
   },
   "devDependencies": {
     "@eltjs/codec-plist": "0.0.1",
     "@eltjs/elt-sqlite": "*",
     "@sinonjs/fake-timers": "15.4.0",
-    "@zukhruf/fs": "^0.8.635",
-    "@zukhruf/parameterized-test": "^0.8.635",
-    "@zukhruf/sqlite-open": "^0.8.635",
-    "@zukhruf/testing": "^0.8.635"
+    "@zukhruf/fs": "^0.8.637",
+    "@zukhruf/parameterized-test": "^0.8.637",
+    "@zukhruf/sqlite-open": "^0.8.637",
+    "@zukhruf/testing": "^0.8.637"
   }
 }
