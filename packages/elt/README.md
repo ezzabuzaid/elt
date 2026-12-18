@@ -2644,9 +2644,10 @@ The files of the pipeline:
 src/core/
   pipeline.ts           Pipeline: run, watch, retries, and the refreshes at each commit
   replication.ts        one pass: checkpoints, the load and its stages
-  connection.ts         Connection
+  connection.ts         Connection, and configure(): each copy with its configuration for one run
   copy.ts               Copy, its outcome and its progress
-  copy-configuration.ts the modes, keys, cursor and dedup policy of a copy
+  copy-configuration.ts the modes, keys, cursor and dedup policy of a copy, resolved against its stream
+  configured-copy.ts    ConfiguredCopy: the checkpoint stream, the reset and the clear of a copy
   source.ts             Source: read, watch, coverage, currentAsOf, failureType
   stream.ts             Stream: the metadata of one stream
   destination.ts        Destination and Load: the port of each destination
