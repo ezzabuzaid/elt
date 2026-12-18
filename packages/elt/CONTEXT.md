@@ -21,7 +21,7 @@ One stream of a source into one target of a destination, as a host declares it: 
 _Avoid_: Sync, job, replication
 
 **Copy configuration**:
-A copy's modes resolved against the stream of its name that the source discovers at the start of a run, the configured stream of Airbyte, of the type `CopyConfiguration`: a key, a cursor or a dedup policy that the copy leaves out takes the stream's own. The read and the load take it. `Connection.configure()` gives each copy of a connection with its configuration, a `ConfiguredCopy`.
+A copy's modes resolved against the stream of its name that the source discovers at the start of a run, the configured stream of Airbyte, of the type `CopyConfiguration`: a key, a cursor or a dedup policy that the copy leaves out takes the stream's own. The read and the load take it. `Connection.configure(catalog)` gives each copy of a connection with its configuration, a `ConfiguredCopy`, and lists apart each copy whose stream the catalog does not have: that copy fails alone, as config.
 _Avoid_: Bound copy, resolved copy
 
 **Sync mode**:

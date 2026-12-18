@@ -1223,11 +1223,13 @@ A pipeline waits and reads the time: a watch waits between its checks and before
 
 `Pipeline({ connections, history, clock, admission })` is the orchestrator.
 
-Before a read, `run()` and `watch()` validate each declaration of each connection:
+Before a read, each source discovers its streams, and `run()` and `watch()` validate each declaration of each connection against them ([ADR 0048](./docs/adr/0048-a-copy-names-its-stream-and-the-pipeline-discovers-each-source-at-the-start-of-each-run-within-a-limit.md)):
 
 - The connection names are different, and the copy IDs are different across the pipeline.
-- The copies of each connection: unknown streams, a stream that two copies read, pairs of modes that are not supported, schema declarations that are not valid, and missing keys, cursors or IDs.
-- A connection that is not valid stops the full pipeline before it extracts or makes storage. Its [sync history](#sync-history) records a failed attempt for that connection.
+- The copies of each connection: a stream that two copies read, pairs of modes that are not supported, schema declarations that are not valid, and missing keys, cursors or IDs.
+- A declaration that is not valid is a wiring mistake. It stops the full pipeline before it extracts or makes storage. Its [sync history](#sync-history) records a failed attempt for that connection.
+- A copy whose stream the source does not have fails alone, as config, with `Unknown stream: <name>`. The other copies of its connection read.
+- A discovery that fails, or that takes more than 10 minutes, fails only its connection, as a read does. Each of its copies gets the failure with its failure type. `run()` tries a transient failure again with a new discovery and then rejects with a `PipelineError`. `watch()` tries it again on the back-off of its retries while the other connections watch.
 - The validation uses metadata. The run checks storage permissions, existing constraints, target ownership and record values when it executes.
 
 `run()` then makes one pass for each connection, side by side, as many at once as the [admission](#admission) has permits, so a slow source never holds back a different source while a permit is free:
@@ -2645,7 +2647,7 @@ The files of the pipeline:
 src/core/
   pipeline.ts           Pipeline: run, watch, retries, and the refreshes at each commit
   replication.ts        one pass: checkpoints, the load and its stages
-  connection.ts         Connection, and configure(catalog): each copy with its configuration for one run
+  connection.ts         Connection, and configure(catalog): each copy with its configuration for one run, and the copies whose stream is missing
   copy.ts               Copy, its outcome and its progress
   copy-configuration.ts the modes, keys, cursor and dedup policy of a copy, resolved against its stream
   configured-copy.ts    ConfiguredCopy: the checkpoint stream, the reset and the clear of a copy
