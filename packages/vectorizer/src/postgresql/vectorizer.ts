@@ -2,7 +2,7 @@ import { quoteIdentifier } from '@zukhruf/sql/postgres';
 
 import {
   CompositeDataset,
-  type Connection,
+  type ConfiguredCopy,
   type DerivedDataset,
   DocumentText,
 } from '@eltjs/elt';
@@ -342,14 +342,14 @@ export class Vectorizer extends CompositeDataset<PostgresTable> {
   // vectorizer, and the copy's stream must declare each column that the
   // vectorizer reads. A View's columns are its own SQL's, so its first
   // refresh tells, as for any view.
-  override validate(connections: readonly Connection<PostgresTable>[]): void {
+  override validate(copies: readonly ConfiguredCopy<PostgresTable>[]): void {
     const from = this.#from;
     if (!(from instanceof PostgresTable)) return;
     refuseUndeclaredColumns({
       vectorizer: this.name,
       from,
       copies: copiesInto(
-        connections,
+        copies,
         (destination) =>
           destination instanceof PostgresDestination &&
           destination.url === this.into.url,

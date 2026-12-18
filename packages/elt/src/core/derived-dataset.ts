@@ -1,6 +1,6 @@
 import { errorMessage } from '../state/sync-history.ts';
 import type { PipelineClock } from './clock.ts';
-import type { Connection } from './connection.ts';
+import type { ConfiguredCopy } from './configured-copy.ts';
 import type { FailureType } from './source.ts';
 import type { Target as DestinationTarget } from './target.ts';
 
@@ -66,8 +66,9 @@ export class DerivedDatasetsError extends AggregateError {
 export abstract class DerivedDataset<Target extends DestinationTarget> {
   abstract readonly name: string;
 
-  // Refuses, without I/O, a declaration the pipeline's copies cannot feed.
-  validate(_connections: readonly Connection<Target>[]): void {}
+  // Refuses, without I/O, a declaration the pipeline's copies, as the run
+  // configured them, cannot feed.
+  validate(_copies: readonly ConfiguredCopy<Target>[]): void {}
 
   // Brings the data in step with what the copies committed; safe to repeat.
   // A failure here is the dataset's own, such as SQL its store refuses, which
@@ -79,7 +80,7 @@ export abstract class DerivedDataset<Target extends DestinationTarget> {
   // the pipeline refreshes. clock is the pipeline's, which tells the time
   // of each change the refresh makes.
   abstract refresh(options: {
-    readonly connections: readonly Connection<Target>[];
+    readonly copies: readonly ConfiguredCopy<Target>[];
     readonly clock: PipelineClock;
     readonly earlier: readonly DerivedDataset<Target>[];
     readonly signal?: AbortSignal;

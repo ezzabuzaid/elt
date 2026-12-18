@@ -100,8 +100,8 @@ export class SQLiteSyncHistory extends SyncHistory<SQLiteTable> {
           id,
           copy.from.name,
           copy.to.name,
-          copy.configuration.syncMode,
-          copy.configuration.destinationSyncMode,
+          copy.modes.syncMode,
+          copy.modes.destinationSyncMode,
           coverage.description,
           JSON.stringify(coverage.selection),
         );

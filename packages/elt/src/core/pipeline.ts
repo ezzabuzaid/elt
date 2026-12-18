@@ -20,6 +20,11 @@ import {
   type DeclaredDataset,
   declaredMembers,
 } from './composite-dataset.ts';
+import {
+  type ConfiguredCopy,
+  clearCopy,
+  resetCopy,
+} from './configured-copy.ts';
 import { Connection } from './connection.ts';
 import {
   type Copy,
@@ -84,9 +89,12 @@ const retryBackoff = new Backoff({
 // What a source answered, before a pass, about how current a copy's upstream
 // is, or why it could not tell.
 type Asked<Target extends DestinationTarget> =
-  | { readonly copy: Copy<Target>; readonly upstream: Date | null }
   | {
-      readonly copy: Copy<Target>;
+      readonly configured: ConfiguredCopy<Target>;
+      readonly upstream: Date | null;
+    }
+  | {
+      readonly configured: ConfiguredCopy<Target>;
       readonly unknown: { readonly error: unknown };
     };
 
@@ -192,16 +200,8 @@ export class Pipeline<Target extends DestinationTarget> {
       (connection) => connection.steps,
     ),
   ): Promise<void> {
-    this.#assertDistinct();
-    for (const connection of this.connections) connection.validate();
-    for (const copy of steps) {
-      const connection = this.connections.find(({ steps }) =>
-        steps.includes(copy),
-      );
-      if (connection === undefined)
-        throw new TypeError("Only this pipeline's copies can be reset");
-      await copy.reset(connection, this.#clock);
-    }
+    for (const copy of this.#configured(steps, 'reset'))
+      await resetCopy(copy, this.#clock);
   }
 
   // Airbyte's Clear for these copies: removes each checkpoint, then empties
@@ -212,16 +212,8 @@ export class Pipeline<Target extends DestinationTarget> {
       (connection) => connection.steps,
     ),
   ): Promise<void> {
-    this.#assertDistinct();
-    for (const connection of this.connections) connection.validate();
-    for (const copy of steps) {
-      const connection = this.connections.find(({ steps }) =>
-        steps.includes(copy),
-      );
-      if (connection === undefined)
-        throw new TypeError("Only this pipeline's copies can be cleared");
-      await copy.clear(connection, this.#clock);
-    }
+    for (const copy of this.#configured(steps, 'cleared'))
+      await clearCopy(copy, this.#clock);
   }
 
   // Once signal aborts, each pass stops at its next message and is recorded as
@@ -250,7 +242,7 @@ export class Pipeline<Target extends DestinationTarget> {
     readonly signal?: AbortSignal;
   }): Promise<CopyResult<Target>[]> {
     const signal = options?.signal;
-    await this.#declare();
+    const configured = await this.#declare();
     // Aborted with the escalated failure of a pass or of a refresh, or an
     // error that the refreshes did not expect, which ends each wait for a
     // retry, and which the run rejects with.
@@ -260,7 +252,7 @@ export class Pipeline<Target extends DestinationTarget> {
     );
     using refreshes = new DerivedRefreshes({
       datasets: this.#declared,
-      connections: this.connections,
+      copies: configured,
       clock: this.#clock,
       signal,
       retry: { limit: retryLimit, backoff: retryBackoff },
@@ -271,8 +263,12 @@ export class Pipeline<Target extends DestinationTarget> {
       passes = await Promise.allSettled(
         this.connections.map(async (connection) => {
           try {
-            return await this.#attempts(connection, signal, waits, () =>
-              refreshes.request('commit'),
+            return await this.#attempts(
+              connection,
+              configured.filter((copy) => copy.connection === connection),
+              signal,
+              waits,
+              () => refreshes.request('commit'),
             );
           } catch (error) {
             if (error instanceof EscalatedFailure) escalation.abort(error);
@@ -338,9 +334,10 @@ export class Pipeline<Target extends DestinationTarget> {
   }: {
     signal: AbortSignal;
   }): AsyncGenerator<WatchEvent<Target>> {
+    let configured: readonly ConfiguredCopy<Target>[];
     for (let retries = 0; ; retries += 1) {
       try {
-        await this.#declare();
+        configured = await this.#declare();
         break;
       } catch (error) {
         if (
@@ -368,7 +365,7 @@ export class Pipeline<Target extends DestinationTarget> {
     let escalated: { readonly failure: unknown } | undefined;
     using refreshes = new DerivedRefreshes({
       datasets: this.#declared,
-      connections: this.connections,
+      copies: configured,
       clock: this.#clock,
       signal: watching,
       retry: { limit: retryLimit, backoff: retryBackoff },
@@ -381,8 +378,13 @@ export class Pipeline<Target extends DestinationTarget> {
       this.connections
         .filter(({ steps }) => steps.length > 0)
         .map((connection) =>
-          this.#watch(connection, watching, controller, stopped, () =>
-            refreshes.request('commit'),
+          this.#watch(
+            connection,
+            configured.filter((copy) => copy.connection === connection),
+            watching,
+            controller,
+            stopped,
+            () => refreshes.request('commit'),
           ),
         ),
       Number.POSITIVE_INFINITY,
@@ -422,6 +424,7 @@ export class Pipeline<Target extends DestinationTarget> {
 
   async *#watch(
     connection: Connection<Target>,
+    copies: readonly ConfiguredCopy<Target>[],
     signal: AbortSignal,
     // Stops every connection's watch.
     everyone: AbortController,
@@ -431,7 +434,7 @@ export class Pipeline<Target extends DestinationTarget> {
     const controller = new AbortController();
     const watching = AbortSignal.any([signal, controller.signal]);
     const streams = new Map(
-      connection.steps.map((copy) => [copy.from.name, copy.from]),
+      copies.map(({ configuration: { stream } }) => [stream.name, stream]),
     );
     const pending = new Set<string>();
     // A check vouches for a stream only when nothing changed it, no pass is
@@ -612,11 +615,9 @@ export class Pipeline<Target extends DestinationTarget> {
           if (retrying !== undefined) this.#clock.clearTimeout(retrying);
           continue;
         }
-        const steps = connection.steps.filter((copy) =>
-          pending.has(copy.from.name),
-        );
+        const steps = copies.filter(({ copy }) => pending.has(copy.from.name));
         pending.clear();
-        for (const copy of steps) loading.add(copy.from.name);
+        for (const { copy } of steps) loading.add(copy.from.name);
         // Like a schedule after a failed sync, watching goes on: each pass
         // reports what did not load, and a retry or the source's next change
         // loads it again. A stopping watch stops the pass it is running, as
@@ -721,6 +722,7 @@ export class Pipeline<Target extends DestinationTarget> {
   // reason when it aborts during a wait.
   async #attempts(
     connection: Connection<Target>,
+    copies: readonly ConfiguredCopy<Target>[],
     signal: AbortSignal | undefined,
     waits: AbortSignal,
     committed: () => void,
@@ -728,7 +730,7 @@ export class Pipeline<Target extends DestinationTarget> {
     const outcomes = new Map<Copy<Target>, CopyOutcome<Target>>();
     // The history's error for each copy whose last attempt it did not record.
     const unrecorded = new Map<Copy<Target>, unknown>();
-    for (let attempt = 1, steps = connection.steps; ; attempt += 1) {
+    for (let attempt = 1, steps = copies; ; attempt += 1) {
       const result = await this.#pass(
         connection,
         steps,
@@ -772,7 +774,9 @@ export class Pipeline<Target extends DestinationTarget> {
         clock: this.#clock,
         signal: waits,
       });
-      steps = failed.map(({ copy }) => copy);
+      steps = copies.filter(({ copy }) =>
+        failed.some((outcome) => outcome.copy === copy),
+      );
     }
     if (unrecorded.size > 0) throw [...unrecorded.values()][0];
     return [...outcomes.values()];
@@ -787,7 +791,7 @@ export class Pipeline<Target extends DestinationTarget> {
   // the history records no attempt (ADR 0044).
   async #pass(
     connection: Connection<Target>,
-    steps: readonly Copy<Target>[],
+    steps: readonly ConfiguredCopy<Target>[],
     signal: AbortSignal | undefined,
     waits: AbortSignal | undefined,
     committed: () => void,
@@ -797,17 +801,20 @@ export class Pipeline<Target extends DestinationTarget> {
     // Asked before the read, so a store an app stopped writing is current
     // only as of then.
     const asked = await Promise.all(
-      steps.map(async (copy): Promise<Asked<Target>> => {
+      steps.map(async (configured): Promise<Asked<Target>> => {
         try {
-          return { copy, upstream: await source.currentAsOf(copy.from) };
+          return {
+            configured,
+            upstream: await source.currentAsOf(configured.configuration.stream),
+          };
         } catch (error) {
-          return { copy, unknown: { error } };
+          return { configured, unknown: { error } };
         }
       }),
     );
-    const declared = steps.map((copy) => ({
+    const declared = steps.map(({ copy, configuration }) => ({
       copy,
-      coverage: source.coverage(copy.from),
+      coverage: source.coverage(configuration.stream),
     }));
     let begun: RecordedPass<Target>;
     try {
@@ -816,7 +823,7 @@ export class Pipeline<Target extends DestinationTarget> {
       return {
         kind: 'unrecorded',
         error,
-        outcomes: steps.map((copy) => ({
+        outcomes: steps.map(({ copy }) => ({
           copy,
           count: 0,
           deleted: 0,
@@ -836,7 +843,7 @@ export class Pipeline<Target extends DestinationTarget> {
           source,
           connection.destination,
           asked.flatMap((answer) =>
-            'upstream' in answer ? [answer.copy] : [],
+            'upstream' in answer ? [answer.configured] : [],
           ),
           connection,
           committed,
@@ -851,7 +858,7 @@ export class Pipeline<Target extends DestinationTarget> {
             'unknown' in answer
               ? [
                   {
-                    copy: answer.copy,
+                    copy: answer.configured.copy,
                     count: 0,
                     deleted: 0,
                     failures: [
@@ -873,7 +880,7 @@ export class Pipeline<Target extends DestinationTarget> {
             new Map(
               asked.flatMap((answer) =>
                 'upstream' in answer && answer.upstream !== null
-                  ? [[answer.copy.from.name, answer.upstream]]
+                  ? [[answer.configured.copy.from.name, answer.upstream]]
                   : [],
               ),
             ),
@@ -989,17 +996,19 @@ export class Pipeline<Target extends DestinationTarget> {
     );
   }
 
-  // Every declaration is checked before any connection reads, so a wiring
-  // mistake stops the whole pipeline; the connection it belongs to records it,
-  // in a history installed first.
-  async #declare(): Promise<void> {
+  // Every declaration is configured and checked before any connection reads,
+  // so a wiring mistake stops the whole pipeline; the connection it belongs
+  // to records it, in a history installed first. Gives the copies as this
+  // run configured them.
+  async #declare(): Promise<readonly ConfiguredCopy<Target>[]> {
     this.#assertDistinct();
     for (const connection of this.connections)
       this.history.validate(connection);
     await this.history.install(this.connections, this.#now());
+    const configured: ConfiguredCopy<Target>[] = [];
     for (const connection of this.connections)
       try {
-        connection.validate();
+        configured.push(...connection.configure());
       } catch (error) {
         await this.#recordFailure(
           connection,
@@ -1011,10 +1020,30 @@ export class Pipeline<Target extends DestinationTarget> {
         throw error;
       }
     for (const dataset of this.#declared) {
-      dataset.validate(this.connections);
+      dataset.validate(configured);
       if (dataset instanceof CompositeDataset)
-        for (const member of dataset.members) member.validate(this.connections);
+        for (const member of dataset.members) member.validate(configured);
     }
+    return Object.freeze(configured);
+  }
+
+  // Copies of this pipeline as their connections configure them now, after
+  // the checks of every connection that a run makes, so a reset or a clear
+  // changes nothing until each copy it names is this pipeline's and valid.
+  #configured(
+    steps: readonly Copy<Target>[],
+    verb: 'reset' | 'cleared',
+  ): readonly ConfiguredCopy<Target>[] {
+    this.#assertDistinct();
+    const configured = this.connections.flatMap((connection) =>
+      connection.configure(),
+    );
+    return steps.map((copy) => {
+      const found = configured.find((each) => each.copy === copy);
+      if (found === undefined)
+        throw new TypeError(`Only this pipeline's copies can be ${verb}`);
+      return found;
+    });
   }
 
   // The time of an event the history records, on the pipeline's clock.

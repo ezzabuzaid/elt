@@ -14,7 +14,7 @@ import {
   type ChangeSignal,
   Connection,
   Copy,
-  type CopyConfiguration,
+  CopyConfiguration,
   Gauge,
   Pipeline,
   PipelineError,
@@ -1312,7 +1312,10 @@ test('the destination refuses, with no connection, a declaration that it cannot 
     readonly destinationSyncMode: 'append';
   } = { syncMode: 'full_refresh', destinationSyncMode: 'append' };
   const check = (copy: Copy<ReturnType<typeof warehouse.table>>) =>
-    warehouse.validate(copy.configuration, copy.to);
+    warehouse.validate(
+      new CopyConfiguration(copy.from, copy.modes, copy.to.fileReads),
+      copy.to,
+    );
 
   assert.throws(() => warehouse.table('catalog'), {
     name: 'TypeError',

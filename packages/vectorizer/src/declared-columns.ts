@@ -1,4 +1,4 @@
-import type { Copy, Target } from '@eltjs/elt';
+import type { ConfiguredCopy, Target } from '@eltjs/elt';
 
 import { type Loading, type SourceKey, keyColumns } from './options.ts';
 
@@ -26,19 +26,19 @@ export function refuseUndeclaredColumns<Into extends SourceTable>({
 }: {
   readonly vectorizer: string;
   readonly from: Into;
-  readonly copies: readonly Copy<Into>[];
+  readonly copies: readonly ConfiguredCopy<Into>[];
   readonly destination: string;
   readonly key: SourceKey;
   readonly metadata: readonly string[];
   readonly loading: Loading;
 }): void {
-  const copy = copies.find(({ to }) => to === from);
-  if (copy === undefined)
+  const configured = copies.find(({ copy }) => copy.to === from);
+  if (configured === undefined)
     throw new TypeError(
       `Vectorizer ${vectorizer} reads ${from.name}, which no copy of the pipeline loads into ${destination}`,
     );
   const declared = new Set([
-    ...Object.keys(copy.from.jsonSchema.properties ?? {}),
+    ...Object.keys(configured.configuration.stream.jsonSchema.properties ?? {}),
     ...from.columns.map(({ name }) => name),
   ]);
   for (const column of [
@@ -48,6 +48,6 @@ export function refuseUndeclaredColumns<Into extends SourceTable>({
   ])
     if (!declared.has(column))
       throw new TypeError(
-        `Vectorizer ${vectorizer} reads the column ${column} of ${from.name}, which the stream ${copy.from.name} does not declare`,
+        `Vectorizer ${vectorizer} reads the column ${column} of ${from.name}, which the stream ${configured.configuration.stream.name} does not declare`,
       );
 }

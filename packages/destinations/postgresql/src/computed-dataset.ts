@@ -7,7 +7,7 @@ import { quoteIdentifier } from '@zukhruf/sql/postgres';
 import postgres from 'postgres';
 
 import {
-  type Connection,
+  type ConfiguredCopy,
   DerivedDataset,
   type FailureType,
   type OutputRow,
@@ -278,16 +278,16 @@ export class ComputedDataset<Input> extends DerivedDataset<PostgresTable> {
       : [this.#output];
   }
 
-  override validate(connections: readonly Connection<PostgresTable>[]): void {
+  override validate(copies: readonly ConfiguredCopy<PostgresTable>[]): void {
     for (const target of this.#from)
       if (
         !(target instanceof View) &&
-        this.#source(connections, target) === undefined
+        this.#source(copies, target) === undefined
       )
         throw new TypeError(
           `Computed dataset ${this.name} reads ${target.name}, which no copy of the pipeline loads`,
         );
-    const relations = made(connections, this.into);
+    const relations = made(copies, this.into);
     for (const relation of [
       this.qualifiedName,
       `${warehouse}.${this.#table}`,
@@ -304,12 +304,12 @@ export class ComputedDataset<Input> extends DerivedDataset<PostgresTable> {
   }
 
   override async refresh({
-    connections,
+    copies,
     clock,
     signal,
     trigger,
   }: {
-    readonly connections: readonly Connection<PostgresTable>[];
+    readonly copies: readonly ConfiguredCopy<PostgresTable>[];
     readonly clock: PipelineClock;
     readonly signal?: AbortSignal;
     readonly trigger: RefreshTrigger;
@@ -327,7 +327,7 @@ export class ComputedDataset<Input> extends DerivedDataset<PostgresTable> {
       'computed',
       clock,
     );
-    const inputs = this.#inputRelations(connections);
+    const inputs = this.#inputRelations(copies);
     const tables = inputs.filter(
       (input): input is TableInput => input.kind === 'table',
     );
@@ -795,12 +795,12 @@ export class ComputedDataset<Input> extends DerivedDataset<PostgresTable> {
   // The relations of from that a refresh reads: each view, and each table
   // that a copy of the pipeline loads into a Postgres database.
   #inputRelations(
-    connections: readonly Connection<PostgresTable>[],
+    copies: readonly ConfiguredCopy<PostgresTable>[],
   ): InputRelation[] {
     return this.#from.flatMap((target): InputRelation[] => {
       if (target instanceof View)
         return [{ kind: 'view', reader: inMarts(target.name) }];
-      const reader = this.#loaded(connections, target);
+      const reader = this.#loaded(copies, target);
       if (reader === undefined) return [];
       const raw = inWarehouse(target.raw);
       return [
@@ -817,25 +817,22 @@ export class ComputedDataset<Input> extends DerivedDataset<PostgresTable> {
   // The reader view of a target a copy of the pipeline loads; undefined
   // while no copy of the pipeline loads it into a Postgres database.
   #loaded(
-    connections: readonly Connection<PostgresTable>[],
+    copies: readonly ConfiguredCopy<PostgresTable>[],
     target: PostgresTable,
   ): string | undefined {
-    return this.#source(connections, target) === undefined
+    return this.#source(copies, target) === undefined
       ? undefined
       : inMarts(target.name);
   }
 
   // The destination of the copy of the pipeline that loads target.
   #source(
-    connections: readonly Connection<PostgresTable>[],
+    copies: readonly ConfiguredCopy<PostgresTable>[],
     target: PostgresTable,
   ): PostgresDestination | undefined {
-    const connection = connections.find(({ steps }) =>
-      steps.some(({ to }) => to === target),
-    );
-    return connection?.destination instanceof PostgresDestination
-      ? connection.destination
-      : undefined;
+    const destination = copies.find(({ copy }) => copy.to === target)
+      ?.connection.destination;
+    return destination instanceof PostgresDestination ? destination : undefined;
   }
 }
 

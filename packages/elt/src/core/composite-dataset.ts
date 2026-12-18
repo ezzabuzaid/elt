@@ -1,4 +1,4 @@
-import type { Connection } from './connection.ts';
+import type { ConfiguredCopy } from './configured-copy.ts';
 import type { DerivedDataset } from './derived-dataset.ts';
 import type { Target as DestinationTarget } from './target.ts';
 
@@ -16,9 +16,9 @@ export abstract class CompositeDataset<Target extends DestinationTarget> {
     ...DerivedDataset<Target>[],
   ];
 
-  // Refuses, without I/O, a declaration the pipeline's copies cannot feed.
-  // The pipeline then validates each member.
-  validate(_connections: readonly Connection<Target>[]): void {}
+  // Refuses, without I/O, a declaration the pipeline's copies, as the run
+  // configured them, cannot feed. The pipeline then validates each member.
+  validate(_copies: readonly ConfiguredCopy<Target>[]): void {}
 }
 
 // What a pipeline declares as derived data: one dataset, or a composite.

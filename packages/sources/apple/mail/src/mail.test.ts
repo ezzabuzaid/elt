@@ -42,7 +42,7 @@ import { waitFor } from '@zukhruf/testing/async';
 import {
   Connection,
   Copy,
-  type CopyConfiguration,
+  CopyConfiguration,
   LocalFiles,
   Pipeline,
   type PipelineClock,
@@ -829,10 +829,10 @@ async function readStream(
     readFromStart(
       source,
       [
-        new Copy(
-          stream,
-          new SQLiteDestination({ path: ':memory:' }).table(stream.name),
-        ).configuration,
+        new CopyConfiguration(stream, {
+          syncMode: 'full_refresh',
+          destinationSyncMode: 'overwrite',
+        }),
       ],
       { clock: globalThis },
     ),
@@ -865,10 +865,10 @@ async function readAll(
     source,
     selected.map(
       (stream) =>
-        new Copy(
-          stream,
-          new SQLiteDestination({ path: ':memory:' }).table(stream.name),
-        ).configuration,
+        new CopyConfiguration(stream, {
+          syncMode: 'full_refresh',
+          destinationSyncMode: 'overwrite',
+        }),
     ),
     { clock: globalThis },
   )) {
@@ -2235,15 +2235,10 @@ test('a Mail store copied to another folder keeps the identity of every unchange
   // Re-reading an unchanged message loads identical records, so only the
   // snapshot a read saves shows whether its messages kept their identity.
   const saved = async (source: AppleMailSource, state: unknown) => {
-    const { configuration } = new Copy(
-      source.messageHeaders,
-      new SQLiteDestination({ path: ':memory:' }).table('headers'),
-      {
-        id: 'messageHeaders',
-        syncMode: 'incremental',
-        destinationSyncMode: 'append_dedup',
-      },
-    );
+    const configuration = new CopyConfiguration(source.messageHeaders, {
+      syncMode: 'incremental',
+      destinationSyncMode: 'append_dedup',
+    });
     const stream = configuration.stream.name;
     const states = await new ConsumerGroup(
       'test',

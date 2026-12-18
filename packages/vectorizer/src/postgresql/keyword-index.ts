@@ -4,7 +4,7 @@ import { quoteIdentifier } from '@zukhruf/sql/postgres';
 import postgres from 'postgres';
 
 import {
-  type Connection,
+  type ConfiguredCopy,
   DerivedDataset,
   type FailureType,
   type PipelineClock,
@@ -79,13 +79,13 @@ export class KeywordIndex extends DerivedDataset<PostgresTable> {
     Object.freeze(this);
   }
 
-  override validate(connections: readonly Connection<PostgresTable>[]): void {
+  override validate(copies: readonly ConfiguredCopy<PostgresTable>[]): void {
     const made = copiesInto(
-      connections,
+      copies,
       (destination) =>
         destination instanceof PostgresDestination &&
         destination.url === this.#into.url,
-    ).map(({ to }) => to.raw);
+    ).map(({ copy: { to } }) => to.raw);
     if (made.includes(this.#table))
       throw new TypeError(
         `Keyword index ${this.name} needs ${this.qualifiedName}, which a copy of the pipeline makes`,

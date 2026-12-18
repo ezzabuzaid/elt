@@ -17,8 +17,12 @@ The store that keeps what the copies load, for example one SQLite file.
 _Avoid_: Sink, warehouse (eca uses warehouse for the data its conditions read), target (a target is one table of a destination)
 
 **Copy**:
-One stream of a source into one target of a destination.
+One stream of a source into one target of a destination, as a host declares it: the stream, the target and the modes. It keeps nothing that the stream's schema decides.
 _Avoid_: Sync, job, replication
+
+**Copy configuration**:
+A copy's modes resolved against its stream at the start of a run, the configured stream of Airbyte, of the type `CopyConfiguration`: a key, a cursor or a dedup policy that the copy leaves out takes the stream's own. The read and the load take it. `Connection.configure()` gives each copy of a connection with its configuration, a `ConfiguredCopy`.
+_Avoid_: Bound copy, resolved copy
 
 **Sync mode**:
 The pair of modes that a copy selects, as the [sync modes of Airbyte](https://docs.airbyte.com/platform/using-airbyte/core-concepts/sync-modes): `syncMode` (`full_refresh` or `incremental`) tells how the source extracts, and `destinationSyncMode` (`append`, `overwrite`, `append_dedup` or `overwrite_dedup`) tells how the destination loads. A copy with no modes is `full_refresh` with `overwrite`.

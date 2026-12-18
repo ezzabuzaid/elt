@@ -1,5 +1,7 @@
 import type { Engine } from '@zukhruf/checkpoint';
 
+import type { ConfiguredCopy } from './configured-copy.ts';
+import { CopyConfiguration } from './copy-configuration.ts';
 import { Copy } from './copy.ts';
 import type { Destinations } from './destination.ts';
 import type { Source } from './source.ts';
@@ -37,12 +39,29 @@ export class Connection<Target extends DestinationTarget> {
     Object.freeze(this);
   }
 
-  validate(): void {
+  // Configures each copy against its source's stream for one run, as
+  // Airbyte's platform builds the configured catalog of a job from the
+  // connection's selection, and refuses, without I/O, a copy that its
+  // stream, its source or its destination cannot take.
+  configure(): readonly ConfiguredCopy<Target>[] {
     // One read routes messages and states by stream, as Airbyte's configured
     // catalog lists each stream once.
     const streams = this.steps.map((copy) => copy.from.name);
     if (new Set(streams).size !== streams.length)
       throw new TypeError(`Connection ${this.name} copies each stream once`);
-    for (const copy of this.steps) copy.validate(this.source, this.destination);
+    return Object.freeze(
+      this.steps.map((copy) => {
+        const configuration = new CopyConfiguration(
+          copy.from,
+          copy.modes,
+          copy.to.fileReads,
+        );
+        this.source.validate(configuration);
+        this.destination.validate(configuration, copy.to);
+        if (configuration.syncMode === 'incremental' && copy.id === undefined)
+          throw new TypeError('Incremental copies require a stable id');
+        return Object.freeze({ connection: this, copy, configuration });
+      }),
+    );
   }
 }

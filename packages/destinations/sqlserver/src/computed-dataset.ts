@@ -9,7 +9,7 @@ import {
 } from '@zukhruf/sql/sqlserver';
 
 import {
-  type Connection,
+  type ConfiguredCopy,
   DerivedDataset,
   type FailureType,
   type OutputRow,
@@ -285,13 +285,13 @@ export class ComputedDataset<Input> extends DerivedDataset<SqlServerTable> {
       : [this.#output];
   }
 
-  override validate(connections: readonly Connection<SqlServerTable>[]): void {
+  override validate(copies: readonly ConfiguredCopy<SqlServerTable>[]): void {
     for (const target of this.#from)
-      if (!(target instanceof View) && !this.#loads(connections, target))
+      if (!(target instanceof View) && !this.#loads(copies, target))
         throw new TypeError(
           `Computed dataset ${this.name} reads ${target.name}, which no copy of the pipeline loads into its database`,
         );
-    const relations = made(connections, this.into);
+    const relations = made(copies, this.into);
     for (const relation of [
       this.qualifiedName,
       `${warehouse}.${rawTable(this.name)}`,
@@ -312,7 +312,7 @@ export class ComputedDataset<Input> extends DerivedDataset<SqlServerTable> {
     signal,
     trigger,
   }: {
-    readonly connections: readonly Connection<SqlServerTable>[];
+    readonly copies: readonly ConfiguredCopy<SqlServerTable>[];
     readonly clock: PipelineClock;
     readonly signal?: AbortSignal;
     readonly trigger: RefreshTrigger;
@@ -796,13 +796,12 @@ export class ComputedDataset<Input> extends DerivedDataset<SqlServerTable> {
   // Whether a copy of the pipeline loads target into the database of the
   // dataset.
   #loads(
-    connections: readonly Connection<SqlServerTable>[],
+    copies: readonly ConfiguredCopy<SqlServerTable>[],
     target: SqlServerTable,
   ): boolean {
-    return connections.some(
-      ({ destination, steps }) =>
-        sameDatabase(destination, this.into) &&
-        steps.some(({ to }) => to === target),
+    return copies.some(
+      ({ connection, copy }) =>
+        sameDatabase(connection.destination, this.into) && copy.to === target,
     );
   }
 }

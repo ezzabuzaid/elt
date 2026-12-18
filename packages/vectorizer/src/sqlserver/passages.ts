@@ -3,7 +3,7 @@ import { hash } from 'node:crypto';
 import { poll } from '@zukhruf/async';
 
 import {
-  type Connection,
+  type ConfiguredCopy,
   DerivedDataset,
   type FailureType,
   type PipelineClock,
@@ -132,10 +132,10 @@ export class Passages extends DerivedDataset<SqlServerTable> {
     Object.freeze(this);
   }
 
-  override validate(connections: readonly Connection<SqlServerTable>[]): void {
-    const made = copiesInto(connections, (destination) =>
+  override validate(copies: readonly ConfiguredCopy<SqlServerTable>[]): void {
+    const made = copiesInto(copies, (destination) =>
       sameDatabase(destination, this.#into),
-    ).map(({ to }) => `${marts}.${to.name}`.toLowerCase());
+    ).map(({ copy: { to } }) => `${marts}.${to.name}`.toLowerCase());
     if (made.includes(this.qualifiedName.toLowerCase()))
       throw new TypeError(
         `Passages ${this.name} needs ${this.qualifiedName}, which a copy of the pipeline makes`,

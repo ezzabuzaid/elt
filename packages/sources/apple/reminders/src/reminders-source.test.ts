@@ -24,7 +24,7 @@ import { waitFor } from '@zukhruf/testing/async';
 import {
   Connection,
   Copy,
-  type CopyConfiguration,
+  CopyConfiguration,
   LocalFiles,
   Pipeline,
   PipelineError,
@@ -225,10 +225,10 @@ async function readRows(source: Source, streams: readonly Stream[]) {
 
 // The configured stream a full-refresh copy of stream reads.
 const configured = (stream: Stream) =>
-  new Copy(
-    stream,
-    new SQLiteDestination({ path: ':memory:' }).table(stream.name),
-  ).configuration;
+  new CopyConfiguration(stream, {
+    syncMode: 'full_refresh',
+    destinationSyncMode: 'overwrite',
+  });
 
 // Documents the eventkit helper wrote on a Mac, read with TZ=UTC from a
 // synthetic reminders list made for the recording; ids are renamed and every
@@ -1173,10 +1173,17 @@ test('Reminders rejects unsupported selections without the EventKit helper', asy
   );
   assert.throws(
     () =>
-      new Copy(source.reminders, target, {
-        syncMode: 'incremental',
-        destinationSyncMode: 'append',
-      }).validate(source, destination),
+      new Connection({
+        name: 'test',
+        source,
+        destination,
+        steps: [
+          new Copy(source.reminders, target, {
+            syncMode: 'incremental',
+            destinationSyncMode: 'append',
+          }),
+        ],
+      }).configure(),
     /emits deletions; incremental copies require append_dedup/,
   );
   const forged = new Stream({
@@ -1185,7 +1192,13 @@ test('Reminders rejects unsupported selections without the EventKit helper', asy
     supportedSyncModes: ['full_refresh'],
   });
   assert.throws(
-    () => new Copy(forged, target).validate(source, destination),
+    () =>
+      new Connection({
+        name: 'test',
+        source,
+        destination,
+        steps: [new Copy(forged, target)],
+      }).configure(),
     /discovered catalog/,
   );
   assert.throws(

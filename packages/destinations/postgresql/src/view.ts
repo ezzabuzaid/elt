@@ -1,7 +1,7 @@
 import postgres from 'postgres';
 
 import {
-  type Connection,
+  type ConfiguredCopy,
   DerivedDataset,
   type FailureType,
   type PipelineClock,
@@ -59,8 +59,8 @@ export class View extends DerivedDataset<PostgresTable> {
     return `${marts}.${this.name}`;
   }
 
-  override validate(connections: readonly Connection<PostgresTable>[]): void {
-    if (made(connections, this.into).has(this.qualifiedName))
+  override validate(copies: readonly ConfiguredCopy<PostgresTable>[]): void {
+    if (made(copies, this.into).has(this.qualifiedName))
       throw new TypeError(
         `View ${this.qualifiedName} has the name of a table or reader view a copy makes`,
       );
@@ -71,11 +71,11 @@ export class View extends DerivedDataset<PostgresTable> {
   }
 
   override async refresh({
-    connections,
+    copies,
     earlier,
     clock,
   }: {
-    readonly connections: readonly Connection<PostgresTable>[];
+    readonly copies: readonly ConfiguredCopy<PostgresTable>[];
     readonly earlier: readonly DerivedDataset<PostgresTable>[];
     readonly clock: PipelineClock;
   }): Promise<void> {
@@ -91,7 +91,7 @@ export class View extends DerivedDataset<PostgresTable> {
       },
       missing: missingRelation,
       awaited: new Set([
-        ...made(connections, this.into),
+        ...made(copies, this.into),
         ...earlier.flatMap((dataset) => derivedRelation(dataset) ?? []),
       ]),
       withdraw: async () => {
@@ -122,16 +122,13 @@ function missingRelation(error: unknown): string | undefined {
 // The reader views in marts and the raw tables in _warehouse that the
 // pipeline's copies make in the database of into, schema-qualified.
 export function made(
-  connections: readonly Connection<PostgresTable>[],
+  copies: readonly ConfiguredCopy<PostgresTable>[],
   into: PostgresDestination,
 ): Set<string> {
   return new Set(
-    connections.flatMap(({ destination, steps }) =>
+    copies.flatMap(({ connection: { destination }, copy: { to } }) =>
       destination instanceof PostgresDestination && destination.url === into.url
-        ? steps.flatMap(({ to }) => [
-            `${marts}.${to.name}`,
-            `${warehouse}.${to.raw}`,
-          ])
+        ? [`${marts}.${to.name}`, `${warehouse}.${to.raw}`]
         : [],
     ),
   );

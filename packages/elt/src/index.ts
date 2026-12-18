@@ -1,5 +1,6 @@
 export { Catalog } from './core/catalog.ts';
 export type { PipelineClock } from './core/clock.ts';
+export type { ConfiguredCopy } from './core/configured-copy.ts';
 export { Connection } from './core/connection.ts';
 export { Copy, type CopyOutcome, type CopyResult } from './core/copy.ts';
 export {
@@ -21,6 +22,7 @@ export type {
 } from './core/computed-position.ts';
 export {
   CopyConfiguration,
+  type CopyModes,
   type DedupPolicy,
 } from './core/copy-configuration.ts';
 export type { Deduplication } from './core/deduplication.ts';

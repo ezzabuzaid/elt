@@ -9,7 +9,18 @@ import { Stream, type SyncMode } from './stream.ts';
 // source that restates already-loaded facts requires.
 export type DedupPolicy = 'cursor_newer' | 'replace';
 
-// A copy's immutable selection, separate from discovery metadata and runtime state.
+// What a copy selects of its stream, as its host declares it. A configuration
+// resolves it against the stream: the fields left out take the stream's own.
+export type CopyModes = {
+  readonly syncMode: SyncMode;
+  readonly destinationSyncMode: DestinationSyncMode;
+  readonly cursorField?: string;
+  readonly primaryKey?: readonly string[];
+  readonly dedupPolicy?: DedupPolicy;
+};
+
+// Airbyte's configured stream: a copy's modes resolved against the stream its
+// source describes at the start of a run, as the read and the load take it.
 export class CopyConfiguration {
   readonly stream: Stream;
   readonly fileReads: readonly FileRead[];
@@ -28,13 +39,7 @@ export class CopyConfiguration {
       cursorField,
       primaryKey,
       dedupPolicy,
-    }: {
-      syncMode: SyncMode;
-      destinationSyncMode: DestinationSyncMode;
-      cursorField?: string;
-      primaryKey?: readonly string[];
-      dedupPolicy?: DedupPolicy;
-    },
+    }: CopyModes,
     fileReads: readonly FileRead[] = [],
   ) {
     if (!(from instanceof Stream))

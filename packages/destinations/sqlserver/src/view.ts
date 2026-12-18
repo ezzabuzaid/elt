@@ -1,7 +1,7 @@
 import { SqlServerTableDoesNotExistError } from '@zukhruf/sql/sqlserver';
 
 import {
-  type Connection,
+  type ConfiguredCopy,
   DerivedDataset,
   type FailureType,
   type PipelineClock,
@@ -61,8 +61,8 @@ export class View extends DerivedDataset<SqlServerTable> {
     return `${marts}.${this.name}`;
   }
 
-  override validate(connections: readonly Connection<SqlServerTable>[]): void {
-    if (made(connections, this.into).has(identifiers.key(this.qualifiedName)))
+  override validate(copies: readonly ConfiguredCopy<SqlServerTable>[]): void {
+    if (made(copies, this.into).has(identifiers.key(this.qualifiedName)))
       throw new TypeError(
         `View ${this.qualifiedName} has the name of a table or reader view a copy makes`,
       );
@@ -73,11 +73,11 @@ export class View extends DerivedDataset<SqlServerTable> {
   }
 
   override async refresh({
-    connections,
+    copies,
     earlier,
     clock,
   }: {
-    readonly connections: readonly Connection<SqlServerTable>[];
+    readonly copies: readonly ConfiguredCopy<SqlServerTable>[];
     readonly earlier: readonly DerivedDataset<SqlServerTable>[];
     readonly clock: PipelineClock;
   }): Promise<void> {
@@ -90,7 +90,7 @@ export class View extends DerivedDataset<SqlServerTable> {
         ),
       missing: missingRelation,
       awaited: new Set([
-        ...made(connections, this.into),
+        ...made(copies, this.into),
         ...earlier.flatMap((dataset) => derivedRelation(dataset) ?? []),
       ]),
       withdraw: () => withdrawView(dataSource, this.name),
@@ -123,17 +123,13 @@ function missingRelation(error: unknown): string | undefined {
 // pipeline's copies make in the database of into, schema-qualified and in
 // lower case.
 export function made(
-  connections: readonly Connection<SqlServerTable>[],
+  copies: readonly ConfiguredCopy<SqlServerTable>[],
   into: SqlServerDestination,
 ): Set<string> {
   return new Set(
-    connections.flatMap(({ destination, steps }) =>
+    copies.flatMap(({ connection: { destination }, copy: { to } }) =>
       sameDatabase(destination, into)
-        ? steps.flatMap(({ to }) =>
-            [`${marts}.${to.name}`, `${warehouse}.${to.raw}`].map(
-              identifiers.key,
-            ),
-          )
+        ? [`${marts}.${to.name}`, `${warehouse}.${to.raw}`].map(identifiers.key)
         : [],
     ),
   );

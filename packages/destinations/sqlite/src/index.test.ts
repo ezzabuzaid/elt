@@ -931,10 +931,12 @@ test('a source discovers the stream objects of its own catalog, and a copy of on
   });
 
   assert.deepEqual((await source.discover()).streams, [source.records]);
-  new Copy(source.records, destination.table('records')).validate(
+  new Connection({
+    name: 'test',
     source,
     destination,
-  );
+    steps: [new Copy(source.records, destination.table('records'))],
+  }).configure();
 });
 
 void test.each(
@@ -959,10 +961,12 @@ void test.each(
 
       assert.throws(
         () =>
-          new Copy(row.stream(source), destination.table('records')).validate(
+          new Connection({
+            name: 'test',
             source,
             destination,
-          ),
+            steps: [new Copy(row.stream(source), destination.table('records'))],
+          }).configure(),
         /not from this source's discovered catalog/,
       );
     }),
@@ -1613,12 +1617,19 @@ test('deletion streams require keyed deduplicating copies and well-formed keys',
   ) =>
     assert.throws(
       () =>
-        new Copy(items, sqlite.table('items'), {
-          syncMode: 'incremental',
-          destinationSyncMode: 'append_dedup',
-          id: 'items',
-          ...options,
-        }).validate(source, sqlite),
+        new Connection({
+          name: 'test',
+          source,
+          destination: sqlite,
+          steps: [
+            new Copy(items, sqlite.table('items'), {
+              syncMode: 'incremental',
+              destinationSyncMode: 'append_dedup',
+              id: 'items',
+              ...options,
+            }),
+          ],
+        }).configure(),
       message,
     );
 
@@ -1642,7 +1653,13 @@ test('deletion streams require keyed deduplicating copies and well-formed keys',
     destinationSyncMode: 'append_dedup',
     id: 'items',
   });
-  assert.equal(copy.configuration.dedupPolicy, 'replace');
+  const [configured] = new Connection({
+    name: 'test',
+    source,
+    destination: sqlite,
+    steps: [copy],
+  }).configure();
+  assert.equal(configured?.configuration.dedupPolicy, 'replace');
 
   const history = new SQLiteSyncHistory();
   const run = (to = copy) =>
@@ -1835,9 +1852,13 @@ test('snapshot diffs load only changes, delete vanished keys and survive replay'
   // A failed read ends the stream with a failure the stage discards, never a
   // partial scan that would delete keys.
   const messages = await Array.fromAsync(
-    readFromStart(source, [copy.configuration], {
-      clock: globalThis,
-    }),
+    readFromStart(
+      source,
+      [new CopyConfiguration(copy.from, copy.modes, copy.to.fileReads)],
+      {
+        clock: globalThis,
+      },
+    ),
   );
   const failure = messages.find(
     (message) => message instanceof StreamStatus && message.status === 'FAILED',
@@ -3835,11 +3856,10 @@ test('partition declarations are validated before extraction', async () => {
       readFromStart(
         source,
         [
-          new Copy(source.pages, destination.table('pages'), {
-            id: 'pages',
+          new CopyConfiguration(source.pages, {
             syncMode: 'incremental',
             destinationSyncMode: 'append_dedup',
-          }).configuration,
+          }),
         ],
         { clock: globalThis },
       ),
@@ -3865,12 +3885,19 @@ test('partition declarations are validated before extraction', async () => {
   // The stream's key includes its partition key, and a copy cannot narrow it.
   assert.throws(
     () =>
-      new Copy(partitioned, destination.table('pages'), {
-        syncMode: 'full_refresh',
-        destinationSyncMode: 'overwrite_dedup',
-        dedupPolicy: 'replace',
-        primaryKey: ['path'],
-      }),
+      new Connection({
+        name: 'test',
+        source: new Sites(['a'], { a: [] }),
+        destination,
+        steps: [
+          new Copy(partitioned, destination.table('pages'), {
+            syncMode: 'full_refresh',
+            destinationSyncMode: 'overwrite_dedup',
+            dedupPolicy: 'replace',
+            primaryKey: ['path'],
+          }),
+        ],
+      }).configure(),
     /defines its own primary key; omit primaryKey/,
   );
 });
@@ -4005,8 +4032,6 @@ test('two loads into one SQLite file commit side by side across their commits, a
       path: join(scratch.path, 'out.sqlite'),
     }),
   );
-  const docs = new Copy(scripted('docs'), destination.table('docs'));
-  const notes = new Copy(scripted('notes'), destination.table('notes'));
   // A second load on the same file stands in for another replication's run.
   await using first = await destination.load({
     clock: globalThis,
@@ -4016,14 +4041,22 @@ test('two loads into one SQLite file commit side by side across their commits, a
     clock: globalThis,
     connection: 'notes',
   });
-  await using docsStage = await first.prepare(docs.configuration, docs.to, {
-    writer: 'docs',
-    reloading: false,
-  });
-  await using notesStage = await second.prepare(notes.configuration, notes.to, {
-    writer: 'notes',
-    reloading: false,
-  });
+  await using docsStage = await first.prepare(
+    new CopyConfiguration(scripted('docs'), {
+      syncMode: 'full_refresh',
+      destinationSyncMode: 'overwrite',
+    }),
+    destination.table('docs'),
+    { writer: 'docs', reloading: false },
+  );
+  await using notesStage = await second.prepare(
+    new CopyConfiguration(scripted('notes'), {
+      syncMode: 'full_refresh',
+      destinationSyncMode: 'overwrite',
+    }),
+    destination.table('notes'),
+    { writer: 'notes', reloading: false },
+  );
   using reader = open(destination.path, { readOnly: true });
   const count = (table: string) =>
     reader.prepare(`SELECT count(*) AS n FROM ${table}`).get()?.n;
@@ -4067,16 +4100,19 @@ test('a commit waits for a reader in another process instead of failing', async 
       path: join(scratch.path, 'out.sqlite'),
     }),
   );
-  const copy = new Copy(scripted('docs'), destination.table('docs'));
   await using load = await destination.load({
     clock: globalThis,
     connection: 'docs',
   });
 
-  await using stage = await load.prepare(copy.configuration, copy.to, {
-    writer: 'writer',
-    reloading: false,
-  });
+  await using stage = await load.prepare(
+    new CopyConfiguration(scripted('docs'), {
+      syncMode: 'full_refresh',
+      destinationSyncMode: 'overwrite',
+    }),
+    destination.table('docs'),
+    { writer: 'writer', reloading: false },
+  );
 
   await stage.apply({ type: 'RECORD', data: { id: 'a', version: 1 } });
   await using _reader = await readerInAnotherProcess(destination.path);
@@ -4102,20 +4138,25 @@ test('a clear waits for a reader in another process instead of failing', async (
       clock: globalThis,
       connection: 'docs',
     });
-    await using stage = await load.prepare(copy.configuration, copy.to, {
-      writer: 'writer',
-      reloading: false,
-    });
+    await using stage = await load.prepare(
+      new CopyConfiguration(copy.from, copy.modes, copy.to.fileReads),
+      copy.to,
+      { writer: 'writer', reloading: false },
+    );
     await stage.apply({ type: 'RECORD', data: { id: 'a', version: 1 } });
     await stage.commit();
   }
   await using _reader = await readerInAnotherProcess(destination.path);
 
-  await destination.clear(copy.configuration, copy.to, {
-    writer: 'writer',
-    clock: globalThis,
-    connection: 'docs',
-  });
+  await destination.clear(
+    new CopyConfiguration(copy.from, copy.modes, copy.to.fileReads),
+    copy.to,
+    {
+      writer: 'writer',
+      clock: globalThis,
+      connection: 'docs',
+    },
+  );
 
   using after = open(destination.path, { readOnly: true });
   assert.equal(after.prepare('SELECT count(*) AS n FROM docs').get()?.n, 0);

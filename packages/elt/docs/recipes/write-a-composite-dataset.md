@@ -8,7 +8,7 @@
 
 1. Write a class that extends `CompositeDataset<Target>`. Give it a `name`, which a failure gives.
 2. Give it `members`: one or more derived datasets, in the order they refresh in. A member reads only the members before it.
-3. Optional: override `validate(connections)` to refuse, with no I/O, a declaration that the copies of the pipeline cannot feed.
+3. Optional: override `validate(copies)` to refuse, with no I/O, a declaration that the configured copies of the run cannot feed.
 4. Give the composite to the pipeline in `derived`. A dataset after the composite can read each of its members.
 5. Read `derived_status`. Each member has its own row.
 

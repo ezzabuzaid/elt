@@ -5,7 +5,7 @@ import { open } from '@zukhruf/sqlite-open';
 import { transaction } from '@zukhruf/sqlite-transaction';
 
 import {
-  type Connection,
+  type ConfiguredCopy,
   DerivedDataset,
   type FailureType,
   type PipelineClock,
@@ -100,14 +100,14 @@ export class KeywordIndex extends DerivedDataset<SQLiteTable> {
     Object.freeze(this);
   }
 
-  override validate(connections: readonly Connection<SQLiteTable>[]): void {
+  override validate(copies: readonly ConfiguredCopy<SQLiteTable>[]): void {
     const made = copiesInto(
-      connections,
+      copies,
       (destination) =>
         destination instanceof SQLiteDestination &&
         destination.path === this.#into.path,
     )
-      .flatMap(({ to }) => [to.name, to.raw])
+      .flatMap(({ copy: { to } }) => [to.name, to.raw])
       .map((name) => name.toLowerCase());
     for (const name of [this.name, this.index])
       if (made.includes(name.toLowerCase()))

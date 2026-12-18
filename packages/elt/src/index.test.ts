@@ -1053,7 +1053,11 @@ test('closing a read releases every active extract before its shared context', a
   const source = new ClosingSource();
   const read = source.read(
     [source.left, source.right].map(
-      (stream) => new Copy(stream, new NamedTarget(stream.name)).configuration,
+      (stream) =>
+        new CopyConfiguration(stream, {
+          syncMode: 'full_refresh',
+          destinationSyncMode: 'overwrite',
+        }),
     ),
     await resumed({ left: null, right: null }),
     { clock: globalThis },
@@ -1091,7 +1095,11 @@ test('a stream that fails outside its extract ends the read, also while another 
   const source = new WaitingSource();
   const read = source.read(
     [source.left, source.right].map(
-      (stream) => new Copy(stream, new NamedTarget(stream.name)).configuration,
+      (stream) =>
+        new CopyConfiguration(stream, {
+          syncMode: 'full_refresh',
+          destinationSyncMode: 'overwrite',
+        }),
     ),
     // Nothing tells what left resumes.
     await resumed({ right: null }),
@@ -1128,7 +1136,11 @@ test("a source's open reads the read's saved states, so a context can depend on 
   const source = new StatefulSource();
   const read = source.read(
     [source.left].map(
-      (stream) => new Copy(stream, new NamedTarget(stream.name)).configuration,
+      (stream) =>
+        new CopyConfiguration(stream, {
+          syncMode: 'full_refresh',
+          destinationSyncMode: 'overwrite',
+        }),
     ),
     await resumed({ left: null, right: { offset: 7 } }),
     { clock: globalThis },
@@ -1343,7 +1355,11 @@ test('a read whose extract throws an escalated failure rejects with it and gives
   const source = new ContextSource({ left: [escalated] });
   const read = source.read(
     [source.left, source.right].map(
-      (stream) => new Copy(stream, new NamedTarget(stream.name)).configuration,
+      (stream) =>
+        new CopyConfiguration(stream, {
+          syncMode: 'full_refresh',
+          destinationSyncMode: 'overwrite',
+        }),
     ),
     await resumed({ left: null, right: null }),
     { clock: globalThis },

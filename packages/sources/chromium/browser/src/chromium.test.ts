@@ -108,7 +108,7 @@ async function chromiumImport(source: Source, directory: string) {
 function failedStreams(error: {
   readonly results: readonly {
     readonly copy: {
-      readonly configuration: { readonly stream: { readonly name: string } };
+      readonly from: { readonly name: string };
     };
     readonly failures: readonly { readonly failureType: string }[];
   }[];
@@ -118,7 +118,7 @@ function failedStreams(error: {
     for (const failureType of new Set(
       failures.map(({ failureType }) => failureType),
     ))
-      (streams[failureType] ??= []).push(copy.configuration.stream.name);
+      (streams[failureType] ??= []).push(copy.from.name);
   for (const names of Object.values(streams)) names.sort();
   return streams;
 }

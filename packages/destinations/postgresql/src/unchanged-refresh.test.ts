@@ -140,7 +140,7 @@ function refsImport(url: string) {
   // commit, for a state of the inputs that only a person makes by hand.
   const refresh = () =>
     dataset.refresh({
-      connections,
+      copies: connections.flatMap((connection) => connection.configure()),
       clock: globalThis,
       trigger: { kind: 'commit', tried: new Set() },
     });

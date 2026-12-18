@@ -35,7 +35,7 @@ import { referenceDate } from '@eltjs/codec-apple-reference-date';
 import {
   Connection,
   Copy,
-  type CopyConfiguration,
+  CopyConfiguration,
   type CopyOutcome,
   LocalFiles,
   Pipeline,
@@ -777,10 +777,10 @@ async function readStream(
     readFromStart(
       source,
       [
-        new Copy(
-          stream,
-          new SQLiteDestination({ path: ':memory:' }).table(stream.name),
-        ).configuration,
+        new CopyConfiguration(stream, {
+          syncMode: 'full_refresh',
+          destinationSyncMode: 'overwrite',
+        }),
       ],
       { clock: globalThis },
     ),
@@ -827,7 +827,7 @@ async function failedAfter(
     failure.results
       .filter(({ failures }) => failures.length > 0)
       .map(({ copy, failures }) => [
-        copy.configuration.stream.name,
+        copy.from.name,
         String(failures[0]?.error),
       ]),
   );
@@ -859,7 +859,7 @@ const fromAppleSeconds = referenceDate;
 function failedStreams(error: {
   readonly results: readonly {
     readonly copy: {
-      readonly configuration: { readonly stream: { readonly name: string } };
+      readonly from: { readonly name: string };
     };
     readonly failures: readonly { readonly failureType: string }[];
   }[];
@@ -869,7 +869,7 @@ function failedStreams(error: {
     for (const failureType of new Set(
       failures.map(({ failureType }) => failureType),
     ))
-      (streams[failureType] ??= []).push(copy.configuration.stream.name);
+      (streams[failureType] ??= []).push(copy.from.name);
   for (const names of Object.values(streams)) names.sort();
   return streams;
 }
@@ -1321,7 +1321,7 @@ test(
       failure.results
         .filter(({ failures }) => failures.length > 0)
         .map(({ copy, failures }) => [
-          copy.configuration.stream.name,
+          copy.from.name,
           String(failures[0]?.error),
         ]),
     );
@@ -1347,12 +1347,10 @@ test(
       readFromStart(
         source,
         [
-          new Copy(
-            source.readingGoal,
-            new SQLiteDestination({
-              path: join(scratch.path, 'goal.sqlite'),
-            }).table('goal'),
-          ).configuration,
+          new CopyConfiguration(source.readingGoal, {
+            syncMode: 'full_refresh',
+            destinationSyncMode: 'overwrite',
+          }),
         ],
         { clock: globalThis },
       ),
@@ -1385,7 +1383,7 @@ test('Books fails readingGoal with the file system error itself when a folder is
   assert.deepEqual(
     failure.results.flatMap(({ copy, failures }) =>
       failures.map(({ error }) => [
-        copy.configuration.stream.name,
+        copy.from.name,
         error instanceof StoreUnavailableError,
         Error.isError(error) && 'code' in error ? error.code : undefined,
       ]),
@@ -1427,7 +1425,7 @@ test('Books refuses a store in a layout it does not know and a reading history f
     failure.results
       .filter(({ failures }) => failures.length > 0)
       .map(({ copy, failures }) => [
-        copy.configuration.stream.name,
+        copy.from.name,
         String(failures[0]?.error),
       ]),
   );
@@ -1469,12 +1467,10 @@ test('Books refuses a store in a layout it does not know and a reading history f
     readFromStart(
       source,
       [
-        new Copy(
-          source.readingMonths,
-          new SQLiteDestination({
-            path: join(scratch.path, 'months.sqlite'),
-          }).table('months'),
-        ).configuration,
+        new CopyConfiguration(source.readingMonths, {
+          syncMode: 'full_refresh',
+          destinationSyncMode: 'overwrite',
+        }),
       ],
       { clock: globalThis },
     ),
@@ -2410,7 +2406,7 @@ async function reloadedHistory(
     failure.results
       .filter(({ failures }) => failures.length > 0)
       .map(({ copy, failures }) => [
-        copy.configuration.stream.name,
+        copy.from.name,
         String(failures[0]?.error),
       ]),
   );

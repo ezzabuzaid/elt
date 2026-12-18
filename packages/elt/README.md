@@ -153,6 +153,7 @@ const results = await pipeline.run(); // [{ copy, count, deleted }, ...] in decl
 ```
 
 - A `Connection` is the connection of Airbyte: the copies of one source into one destination. Readers of the sync history see its `name`, and it is the consumer group of its copies' checkpoints.
+- A `Copy` is a declaration: a stream, a target, and its modes. It keeps nothing that the stream's schema decides. At the start of each run and each watch, `Connection.configure()` makes a `CopyConfiguration` for each copy from its stream, the configured stream of Airbyte, and refuses a copy that its stream, its source or its destination cannot take. The read and the load take these configurations, and `pipeline.reset()` and `pipeline.clear()` configure their copies in the same way. See [ADR 0047](./docs/adr/0047-a-copy-is-a-declaration-and-the-pipeline-configures-it-at-the-start-of-each-run.md).
 - A `Pipeline` is the orchestrator of one or more connections. See [Run and failures](#run-and-failures).
 - The pipeline waits and reads the time on its `clock`. A host gives `globalThis`. See [Run a pipeline on a clock](#run-a-pipeline-on-a-clock).
 - The host applies `warehouse` of elt-sqlite to the file before the first pass. It is the declaration of the file's fixed tables and views: the commit numbering, the sync history and the catalog. A load and the sync history only check them, and throw `SchemaDriftError` when one is missing or stale. The checkpoint store makes its own two tables at the first load. See [Checkpoints of elt-sqlite](../destinations/sqlite/README.md#checkpoints).
@@ -301,7 +302,7 @@ Several properties or accounts share tables through one [partitioned stream](#pa
 Three different things control identity:
 
 - `Stream.primaryKey` is the identity of the source, as `sourceDefinedCursor` is its cursor (Airbyte calls the key `source_defined_primary_key`). A deduplicating copy of a stream that declares a key uses that key. The key alone does not make a SQL unique constraint, and it does not select deduplication. The key is an identity that the upstream enforces, and no source deduplicates rows ([ADR 0022](./docs/adr/0022-a-stream-s-key-is-an-identity-its-upstream-enforces.md)).
-- The `Copy` option `primaryKey: ['id']` or `['tenantId', 'id']` selects the identity only for a stream that declares no key. The constructor of `Copy` refuses `primaryKey` for a stream with a key: `Stream <name> defines its own primary key; omit primaryKey`.
+- The `Copy` option `primaryKey: ['id']` or `['tenantId', 'id']` selects the identity only for a stream that declares no key. A run refuses `primaryKey` for a stream with a key before it reads, when it configures the copy: `Stream <name> defines its own primary key; omit primaryKey`.
 - `.primaryKey()` on a SQLite column is a physical constraint. An append that conflicts with it fails and rolls back that copy. It never becomes an update.
 
 Rules for keys and cursors:
@@ -1042,7 +1043,7 @@ const attachmentText = new ComputedDataset({
 
 - The transfer saves the files before it applies the records, and commits the rows before it removes files that are not used now.
 - It asks each destination for the refs that its committed rows keep. Thus an update that the cursor refuses cannot delete the file of the row that won.
-- Append keeps the files of each observation that it keeps. A replace, a delete, an empty overwrite and `Copy.clear()` remove a file only when no row of this scope refers to it.
+- Append keeps the files of each observation that it keeps. A replace, a delete, an empty overwrite and `pipeline.clear()` remove a file only when no row of this scope refers to it.
 - A source failure discards the pending rows and reconciles with the rows that stay.
 - Files and rows do not share a transaction. A failed save stops its rows and its checkpoint.
 - A cleanup failure after a commit keeps the committed data, but the checkpoint does not move. A replay is safe.
@@ -1541,11 +1542,11 @@ const pipeline = new Pipeline({
 
 A `CompositeDataset` is one declaration that makes many derived datasets, its members, for one job. For example, the `Vectorizer` of [`@eltjs/vectorizer`](../vectorizer/README.md) makes the chunks, the keyword index, the passages and the vectors of a table. A class that extends `CompositeDataset` gives:
 
-| Member                  | Gives                                                                                                 |
-| ----------------------- | ----------------------------------------------------------------------------------------------------- |
-| `name`                  | the name of the composite, which a failure gives                                                      |
-| `members`               | one or more derived datasets, in the order they refresh in. A member reads only the members before it |
-| `validate(connections)` | optional: refuses, with no I/O, a declaration that the copies of the pipeline cannot feed             |
+| Member             | Gives                                                                                                 |
+| ------------------ | ----------------------------------------------------------------------------------------------------- |
+| `name`             | the name of the composite, which a failure gives                                                      |
+| `members`          | one or more derived datasets, in the order they refresh in. A member reads only the members before it |
+| `validate(copies)` | optional: refuses, with no I/O, a declaration that the configured copies of the run cannot feed       |
 
 The pipeline takes a composite in `derived`, beside other derived datasets:
 
@@ -1668,16 +1669,16 @@ The `ComputedDataset` of elt-sqlite, elt-postgresql and elt-sqlserver takes a `R
 
 A rule gives one output row for each key. When the output of a dataset is not one row for each key, write a kind of derived dataset that makes its data itself. For example, the `KeywordIndex` of [`@eltjs/vectorizer`](../vectorizer/README.md) keeps an FTS5 index of the passages in one transaction (`packages/vectorizer/src/sqlite/keyword-index.ts`), and the `Reports` of what-is-going-on put each crawled article in an event again at each refresh. A kind is a class that extends `DerivedDataset<Target>` (`src/core/derived-dataset.ts`):
 
-| Member                                                      | Gives                                                                                     |
-| ----------------------------------------------------------- | ----------------------------------------------------------------------------------------- |
-| `name`                                                      | the name of the dataset, which a failure gives                                            |
-| `validate(connections)`                                     | optional: refuses, with no I/O, a declaration that the copies of the pipeline cannot feed |
-| `refresh({ connections, clock, earlier, signal, trigger })` | brings the data in step with what the copies committed. It is safe to repeat              |
-| `failureType(error)`                                        | the [failure type](#failure-types) of an error of `refresh`, as the store it writes tells |
+| Member                                                 | Gives                                                                                           |
+| ------------------------------------------------------ | ----------------------------------------------------------------------------------------------- |
+| `name`                                                 | the name of the dataset, which a failure gives                                                  |
+| `validate(copies)`                                     | optional: refuses, with no I/O, a declaration that the configured copies of the run cannot feed |
+| `refresh({ copies, clock, earlier, signal, trigger })` | brings the data in step with what the copies committed. It is safe to repeat                    |
+| `failureType(error)`                                   | the [failure type](#failure-types) of an error of `refresh`, as the store it writes tells       |
 
 The arguments of `refresh`:
 
-- `connections` are the connections of the pipeline. A kind finds in them the copies that make the relations that it reads.
+- `copies` are the copies of the pipeline as the run configured them: each `ConfiguredCopy` has its `connection`, its `copy` and its `configuration`. A kind finds in them the copies that make the relations that it reads.
 - `clock` is the clock of the pipeline. It gives the time of each change that the refresh makes.
 - `earlier` holds the derived datasets that this refresh follows, in the order of the list. Thus a dataset that reads one of them can tell an input that still waits from an input that the pipeline never makes.
 - `signal` is the signal of the run or the watch. A refresh that a stop ended is not a failure.
@@ -1853,27 +1854,33 @@ class Connection<Target extends DestinationTarget> {
     destination: Destinations<Target>[Engine];
     steps: readonly Copy<NoInfer<Target>>[];
   });
-  validate(): void;
+  readonly steps: readonly Copy<Target>[];
+  configure(): readonly ConfiguredCopy<Target>[]; // at the start of each run and watch
 }
 
 class Copy<Target extends DestinationTarget> {
   constructor(
     from: Stream,
     to: Target,
-    modes?: {
-      syncMode: SyncMode;
-      destinationSyncMode: DestinationSyncMode;
-      cursorField?: string;
-      primaryKey?: readonly string[];
-      dedupPolicy?: DedupPolicy;
-      id?: string;
-    },
+    modes?: CopyModes & { readonly id?: string },
   );
-  readonly configuration: CopyConfiguration;
+  readonly from: Stream;
   readonly to: Target;
+  readonly modes: CopyModes;
   readonly id?: string;
-  get from(): Stream;
 }
+type CopyModes = {
+  readonly syncMode: SyncMode;
+  readonly destinationSyncMode: DestinationSyncMode;
+  readonly cursorField?: string;
+  readonly primaryKey?: readonly string[];
+  readonly dedupPolicy?: DedupPolicy;
+};
+type ConfiguredCopy<Target> = {
+  readonly connection: Connection<Target>;
+  readonly copy: Copy<Target>;
+  readonly configuration: CopyConfiguration;
+};
 type WriteCount = { readonly count: number; readonly deleted: number };
 type CopyResult<Target> = WriteCount & { readonly copy: Copy<Target> };
 type CopyOutcome<Target> = CopyResult<Target> & {
@@ -1890,6 +1897,7 @@ type DestinationSyncMode =
   'append' | 'overwrite' | 'append_dedup' | 'overwrite_dedup';
 type DedupPolicy = 'cursor_newer' | 'replace';
 class CopyConfiguration {
+  constructor(from: Stream, modes: CopyModes, fileReads?: readonly FileRead[]);
   readonly stream: Stream;
   readonly fileReads: readonly FileRead[];
   readonly syncMode: SyncMode;
@@ -2362,9 +2370,9 @@ type DocumentFile = {
 // Derived datasets
 abstract class DerivedDataset<Target extends DestinationTarget> {
   abstract readonly name: string;
-  validate(connections: readonly Connection<Target>[]): void;
+  validate(copies: readonly ConfiguredCopy<Target>[]): void;
   abstract refresh(options: {
-    readonly connections: readonly Connection<Target>[];
+    readonly copies: readonly ConfiguredCopy<Target>[];
     readonly clock: PipelineClock;
     readonly earlier: readonly DerivedDataset<Target>[];
     readonly signal?: AbortSignal;
@@ -2378,7 +2386,7 @@ abstract class CompositeDataset<Target extends DestinationTarget> {
     DerivedDataset<Target>,
     ...DerivedDataset<Target>[],
   ];
-  validate(connections: readonly Connection<Target>[]): void;
+  validate(copies: readonly ConfiguredCopy<Target>[]): void;
 }
 type DeclaredDataset<Target> =
   DerivedDataset<Target> | CompositeDataset<Target>;
@@ -2618,6 +2626,7 @@ One use case each, with a full program that you can run:
 - [ADR 0044](./docs/adr/0044-a-pipeline-admits-each-pass-through-a-semaphore-that-its-host-gives.md): a pipeline admits each pass through a semaphore that its host gives.
 - [ADR 0045](./docs/adr/0045-a-snapshot-pass-keeps-its-snapshot-in-a-sqlite-index-and-a-whole-scan-commits-a-state-every-10000-changes.md): a snapshot pass keeps its snapshot in a SQLite index, and a whole scan commits a STATE every 10,000 changes.
 - [ADR 0046](./docs/adr/0046-a-computed-refresh-keeps-a-consumer-position-over-the-change-log-of-its-inputs.md): a computed refresh keeps a consumer position over the change log of its inputs.
+- [ADR 0047](./docs/adr/0047-a-copy-is-a-declaration-and-the-pipeline-configures-it-at-the-start-of-each-run.md): a copy is a declaration, and the pipeline configures it at the start of each run.
 
 ## Development
 

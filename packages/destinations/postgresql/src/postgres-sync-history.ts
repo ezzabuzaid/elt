@@ -113,8 +113,8 @@ export class PostgresSyncHistory extends SyncHistory<PostgresTable> {
             copies.map(({ copy, coverage }) => ({
               stream: copy.from.name,
               target_table: copy.to.name,
-              sync_mode: copy.configuration.syncMode,
-              destination_sync_mode: copy.configuration.destinationSyncMode,
+              sync_mode: copy.modes.syncMode,
+              destination_sync_mode: copy.modes.destinationSyncMode,
               description: coverage.description,
               selection: coverage.selection,
             })),

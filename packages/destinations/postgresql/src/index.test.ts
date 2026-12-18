@@ -20,7 +20,7 @@ import {
   type ChangeSignal,
   Connection,
   Copy,
-  type CopyConfiguration,
+  CopyConfiguration,
   DocumentParser,
   Gauge,
   LocalFiles,
@@ -139,8 +139,6 @@ test('two loads into one schema commit side by side across their commits, and re
   const destination = new PostgresDestination({
     url: database.connectionString,
   });
-  const docs = new Copy(stream('docs'), destination.table('docs'));
-  const notes = new Copy(stream('notes'), destination.table('notes'));
   // A second load on the same schema stands in for another replication's run.
   await using first = await destination.load({
     clock: globalThis,
@@ -150,14 +148,22 @@ test('two loads into one schema commit side by side across their commits, and re
     clock: globalThis,
     connection: 'notes',
   });
-  await using docsStage = await first.prepare(docs.configuration, docs.to, {
-    writer: 'docs',
-    reloading: false,
-  });
-  await using notesStage = await second.prepare(notes.configuration, notes.to, {
-    writer: 'notes',
-    reloading: false,
-  });
+  await using docsStage = await first.prepare(
+    new CopyConfiguration(stream('docs'), {
+      syncMode: 'full_refresh',
+      destinationSyncMode: 'overwrite',
+    }),
+    destination.table('docs'),
+    { writer: 'docs', reloading: false },
+  );
+  await using notesStage = await second.prepare(
+    new CopyConfiguration(stream('notes'), {
+      syncMode: 'full_refresh',
+      destinationSyncMode: 'overwrite',
+    }),
+    destination.table('notes'),
+    { writer: 'notes', reloading: false },
+  );
   const count = async (table: string) =>
     (await sql.unsafe(`SELECT count(*)::int AS n FROM marts.${table}`))[0]?.n;
 
@@ -4366,10 +4372,11 @@ test('a reader view shows exactly the loaded columns and their descriptions, fol
     connection: 'test',
   });
 
-  await using stage = await load.prepare(copy.configuration, copy.to, {
-    writer: copy.writer(source),
-    reloading: false,
-  });
+  await using stage = await load.prepare(
+    new CopyConfiguration(copy.from, copy.modes, copy.to.fileReads),
+    copy.to,
+    { writer: copy.writer(source), reloading: false },
+  );
   assert.ok(stage);
   const blocking = await sql`SELECT mode FROM pg_locks
         WHERE relation = 'marts.notes'::regclass AND pid <> pg_backend_pid()
@@ -4473,7 +4480,10 @@ test('a reader view needs every column described and refuses a view it did not c
   assert.throws(
     () =>
       destination.validate(
-        new Copy(undescribed, destination.table('notes')).configuration,
+        new CopyConfiguration(undescribed, {
+          syncMode: 'full_refresh',
+          destinationSyncMode: 'overwrite',
+        }),
         destination.table('notes'),
       ),
     /Reader view marts\.notes needs JSON Schema descriptions for the stream, id, title of stream notes/,

@@ -28,7 +28,7 @@ import { waitFor } from '@zukhruf/testing/async';
 import {
   Connection,
   Copy,
-  type CopyConfiguration,
+  CopyConfiguration,
   LocalFiles,
   Pipeline,
   PipelineError,
@@ -193,10 +193,10 @@ async function readRows(source: Source, streams: readonly Stream[]) {
 
 // The configured stream a full-refresh copy of stream reads.
 const configured = (stream: Stream) =>
-  new Copy(
-    stream,
-    new SQLiteDestination({ path: ':memory:' }).table(stream.name),
-  ).configuration;
+  new CopyConfiguration(stream, {
+    syncMode: 'full_refresh',
+    destinationSyncMode: 'overwrite',
+  });
 
 // One read of first then second, with a write committed between them; returns
 // what second read and what a later read sees.

@@ -11,10 +11,11 @@ import { SqliteDatabase } from '@zukhruf/database/sqlite';
 import { open } from '@zukhruf/sqlite-open';
 
 import type { PipelineClock } from './clock.ts';
+import { type ConfiguredCopy, checkpointStream } from './configured-copy.ts';
 import type { Connection } from './connection.ts';
 import type { CopyConfiguration } from './copy-configuration.ts';
 import { type CopyPosition, copyPosition } from './copy-position.ts';
-import type { Copy, CopyOutcome } from './copy.ts';
+import type { CopyOutcome } from './copy.ts';
 import type { Destinations, Load } from './destination.ts';
 import { EscalatedFailure } from './escalated-failure.ts';
 import { FileTransfer } from './file-transfer.ts';
@@ -89,8 +90,7 @@ class Replicated<Target extends DestinationTarget, E extends Engine> {
   #progress: Reporting | Settled = new Reporting();
   #deletions?: (message: DeleteMessage) => DeleteOperation;
 
-  readonly copy: Copy<Target>;
-  readonly connection: Connection<Target>;
+  readonly configured: ConfiguredCopy<Target>;
   // Told each time the copy made rows visible in its target.
   readonly published: () => void;
   readonly files: FileTransfer;
@@ -99,28 +99,27 @@ class Replicated<Target extends DestinationTarget, E extends Engine> {
   readonly #escalate: (failure: EscalatedFailure) => void;
 
   constructor(
-    copy: Copy<Target>,
-    connection: Connection<Target>,
+    configured: ConfiguredCopy<Target>,
     source: Source,
     destination: Destinations<Target>[E],
     published: () => void,
     escalate: (failure: EscalatedFailure) => void,
   ) {
-    this.copy = copy;
-    this.connection = connection;
+    const { copy, configuration } = configured;
+    this.configured = configured;
     this.published = published;
     this.#source = source;
     this.#escalate = escalate;
     this.files = new FileTransfer(
       source,
-      copy.configuration.fileReads,
+      configuration.fileReads,
       destination.location(copy.to),
       copy.writer(source),
     );
   }
 
   get stream(): Stream {
-    return this.copy.from;
+    return this.configured.configuration.stream;
   }
 
   // Checks each DELETE of the copy. Built at the first one, when the copy
@@ -128,7 +127,7 @@ class Replicated<Target extends DestinationTarget, E extends Engine> {
   get deletions(): (message: DeleteMessage) => DeleteOperation {
     return (this.#deletions ??= deletionsOf(
       this.stream,
-      this.copy.configuration,
+      this.configured.configuration,
     ));
   }
 
@@ -149,7 +148,7 @@ class Replicated<Target extends DestinationTarget, E extends Engine> {
   // stopped run cancels its copies with the reason of its signal.
   outcome(): CopyOutcome<Target> {
     return {
-      copy: this.copy,
+      copy: this.configured.copy,
       ...this.committed,
       failures: this.failures,
       cancelled:
@@ -171,8 +170,8 @@ class Replicated<Target extends DestinationTarget, E extends Engine> {
   #notify(status: CopyProgress['status']): void {
     passChannels.progress.publish(
       new CopyProgress(
-        this.connection,
-        this.copy,
+        this.configured.connection,
+        this.configured.copy,
         status,
         { ...this.emitted },
         { ...this.committed },
@@ -205,7 +204,7 @@ export async function replicate<
 >(
   source: Source,
   destination: Destinations<Target>[E],
-  copies: readonly Copy<Target>[],
+  copies: readonly ConfiguredCopy<Target>[],
   connection: Connection<Target>,
   committed: () => void,
   signal: AbortSignal | undefined,
@@ -219,17 +218,10 @@ export async function replicate<
       : AbortSignal.any([signal, escalation.signal]);
   const replications = copies.map(
     (copy) =>
-      new Replicated(
-        copy,
-        connection,
-        source,
-        destination,
-        committed,
-        (failure) => {
-          escalated ??= failure;
-          escalation.abort(failure);
-        },
-      ),
+      new Replicated(copy, source, destination, committed, (failure) => {
+        escalated ??= failure;
+        escalation.abort(failure);
+      }),
   );
   try {
     await transfer(
@@ -268,7 +260,7 @@ async function transfer<Target extends DestinationTarget, E extends Engine>(
     replications.map((replication) => [replication.stream.name, replication]),
   );
   const incremental = (replication: Replicated<Target, E>) =>
-    replication.copy.configuration.syncMode === 'incremental';
+    replication.configured.configuration.syncMode === 'incremental';
   signal?.throwIfAborted();
   await using load = await raisingLoad(destination, {
     clock,
@@ -305,10 +297,10 @@ async function transfer<Target extends DestinationTarget, E extends Engine>(
   for (const replication of reading)
     try {
       replication.stage = await load.prepare(
-        replication.copy.configuration,
-        replication.copy.to,
+        replication.configured.configuration,
+        replication.configured.copy.to,
         {
-          writer: replication.copy.writer(source),
+          writer: replication.configured.copy.writer(source),
           reloading: replication.claims
             .values()
             .some(({ position }) => position?.reloading === true),
@@ -317,7 +309,7 @@ async function transfer<Target extends DestinationTarget, E extends Engine>(
       // A target this load creates or reloads holds nothing to resume from,
       // as an Airbyte refresh clears its state.
       if (replication.stage.fresh && incremental(replication)) {
-        const stream = replication.copy.checkpointStream(source, destination);
+        const stream = checkpointStream(replication.configured);
         await raised(destination, () => group.reset({ stream }));
         await claimCheckpoints(replication, group, source, destination);
       }
@@ -336,7 +328,7 @@ async function transfer<Target extends DestinationTarget, E extends Engine>(
   );
   try {
     for await (const message of source.read(
-      prepared.map(({ copy }) => copy.configuration),
+      prepared.map(({ configured }) => configured.configuration),
       resumed,
       { signal, clock },
     )) {
@@ -415,7 +407,7 @@ async function transfer<Target extends DestinationTarget, E extends Engine>(
           );
           if (!replication.pruned) {
             replication.pruned = true;
-            await prune(replication, group, source, destination);
+            await prune(replication, group, destination);
           }
         } else {
           await started(replication).apply(
@@ -469,13 +461,14 @@ async function claim<
   source: Source,
   destination: Destinations<Target>[E],
 ): Promise<Map<string, Claimed<F>>> {
-  const { copy } = replication;
+  const { configured } = replication;
+  const { copy, configuration } = configured;
   const listed: readonly ListedPartition[] =
-    copy.from.partitionKey === undefined
+    configuration.stream.partitionKey === undefined
       ? [{ scope: '0', partition: null }]
-      : source.partitionsOf(copy.configuration);
-  const stream = copy.checkpointStream(source, destination);
-  const current = declarationsOf(copy.from);
+      : source.partitionsOf(configuration);
+  const stream = checkpointStream(configured);
+  const current = declarationsOf(configuration.stream);
   const claims = new Map<string, Claimed<F>>();
   for (const { scope, partition } of listed) {
     const context = await raised(destination, () =>
@@ -528,11 +521,10 @@ function resumptions<F extends Engine>(
 async function prune<Target extends DestinationTarget, E extends Engine>(
   replication: Replicated<Target, E>,
   group: ConsumerGroup<E>,
-  source: Source,
   destination: Destinations<Target>[E],
 ): Promise<void> {
   if (replication.stream.partitionKey === undefined) return;
-  const stream = replication.copy.checkpointStream(source, destination);
+  const stream = checkpointStream(replication.configured);
   await raised(destination, async () => {
     const unlisted: string[] = [];
     for await (const { partition } of group.list({ stream }))
@@ -628,7 +620,7 @@ async function durably<Target extends DestinationTarget, E extends Engine>(
     if (error instanceof CheckpointFencedError) throw error;
     throw new RaisedFailure(
       new Error(
-        `Checkpoint ${replication.copy.checkpointId()} was not saved after the destination committed; the next run replays from the last saved checkpoint`,
+        `Checkpoint ${replication.configured.copy.checkpointId()} was not saved after the destination committed; the next run replays from the last saved checkpoint`,
         { cause: error },
       ),
       destination.failureType(error),

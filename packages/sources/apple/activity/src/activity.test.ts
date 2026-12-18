@@ -342,7 +342,7 @@ const daysAgo = (days: number) => new Date(Date.now() - days * 86_400_000);
 function failedStreams(error: {
   readonly results: readonly {
     readonly copy: {
-      readonly configuration: { readonly stream: { readonly name: string } };
+      readonly from: { readonly name: string };
     };
     readonly failures: readonly { readonly failureType: string }[];
   }[];
@@ -352,7 +352,7 @@ function failedStreams(error: {
     for (const failureType of new Set(
       failures.map(({ failureType }) => failureType),
     ))
-      (streams[failureType] ??= []).push(copy.configuration.stream.name);
+      (streams[failureType] ??= []).push(copy.from.name);
   for (const names of Object.values(streams)) names.sort();
   return streams;
 }
@@ -1117,7 +1117,7 @@ test('Activity names Full Disk Access for unreadable Biome folders, refuses an u
       failure.results
         .filter(({ failures }) => failures.length > 0)
         .map(({ copy, failures }) => [
-          copy.configuration.stream.name,
+          copy.from.name,
           String(failures[0]?.error),
         ]),
     );

@@ -1064,6 +1064,65 @@ test('a connection that copies one stream twice is recorded as a failed pass and
   assert.deepEqual(failed, [new TypeError(why)]);
 });
 
+test('a copy that selects a key for a stream with its own key is declared, and the run refuses it before it reads and records why', async () => {
+  await using scratch = await new TemporaryFiles().directory('elt-passes-');
+  class Notes extends LiveSource {
+    override coverage() {
+      return { description: 'test', selection: {} };
+    }
+
+    readonly identity = 'notes';
+    readonly notes = stream('notes');
+    protected readonly catalog = new Catalog([this.notes]);
+
+    protected override async open() {
+      return new AsyncDisposableStack();
+    }
+
+    override changeSignals(streams: readonly Stream[]) {
+      return filled(streams);
+    }
+
+    protected override async *extract() {
+      yield { stream: 'notes', data: { id: 'never read' } };
+    }
+  }
+  const source = new Notes();
+  const destination = withWarehouse(
+    new SQLiteDestination({
+      path: join(scratch.path, 'data.sqlite'),
+    }),
+  );
+  // The declaration reads nothing of the stream's schema, so it builds; the
+  // key of notes is ['id'], so a key that the copy selects is refused when
+  // the run configures the copy.
+  const keyed = new Copy(source.notes, destination.table('notes'), {
+    syncMode: 'full_refresh',
+    destinationSyncMode: 'overwrite_dedup',
+    dedupPolicy: 'replace',
+    primaryKey: ['id'],
+  });
+  const pipeline = new Pipeline({
+    clock: globalThis,
+    history: new SQLiteSyncHistory(),
+    connections: [
+      new Connection({
+        name: 'keyed',
+        source,
+        destination,
+        steps: [keyed],
+      }),
+    ],
+    admission: new SemaphoreSlim(1),
+  });
+  const why = 'Stream notes defines its own primary key; omit primaryKey';
+
+  await assert.rejects(pipeline.run(), new TypeError(why));
+
+  const { pass } = readPassStatus(destination.path);
+  assert.deepEqual([pass?.state, pass?.error], ['failed', why]);
+});
+
 // One record of the stream records, from a source of its own identity.
 class Recording extends LiveSource {
   override coverage() {

@@ -24,7 +24,7 @@ import { waitFor } from '@zukhruf/testing/async';
 import {
   Connection,
   Copy,
-  type CopyConfiguration,
+  CopyConfiguration,
   LocalFiles,
   Pipeline,
   PipelineError,
@@ -158,10 +158,10 @@ const readFirst = async (source: AppleContactsSource) => {
     readFromStart(
       source,
       [
-        new Copy(
-          stream,
-          new SQLiteDestination({ path: ':memory:' }).table(stream.name),
-        ).configuration,
+        new CopyConfiguration(stream, {
+          syncMode: 'full_refresh',
+          destinationSyncMode: 'overwrite',
+        }),
       ],
       { clock: globalThis },
     ),

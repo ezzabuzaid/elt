@@ -1,7 +1,7 @@
 import { open } from '@zukhruf/sqlite-open';
 
 import {
-  type Connection,
+  type ConfiguredCopy,
   DerivedDataset,
   type FailureType,
   type PipelineClock,
@@ -49,8 +49,8 @@ export class View extends DerivedDataset<SQLiteTable> {
     Object.freeze(this);
   }
 
-  override validate(connections: readonly Connection<SQLiteTable>[]): void {
-    if (this.#made(connections).has(this.name.toLowerCase()))
+  override validate(copies: readonly ConfiguredCopy<SQLiteTable>[]): void {
+    if (this.#made(copies).has(this.name.toLowerCase()))
       throw new TypeError(
         `View ${this.name} has the name of a relation a copy makes`,
       );
@@ -61,11 +61,11 @@ export class View extends DerivedDataset<SQLiteTable> {
   }
 
   override async refresh({
-    connections,
+    copies,
     earlier,
     clock,
   }: {
-    readonly connections: readonly Connection<SQLiteTable>[];
+    readonly copies: readonly ConfiguredCopy<SQLiteTable>[];
     readonly earlier: readonly DerivedDataset<SQLiteTable>[];
     readonly clock: PipelineClock;
   }): Promise<void> {
@@ -82,7 +82,7 @@ export class View extends DerivedDataset<SQLiteTable> {
               ?.toLowerCase()
           : undefined,
       awaited: new Set([
-        ...this.#made(connections),
+        ...this.#made(copies),
         ...earlier.map(({ name }) => name.toLowerCase()),
       ]),
       withdraw: async () => withdrawSQLiteView(database, this.name),
@@ -92,16 +92,15 @@ export class View extends DerivedDataset<SQLiteTable> {
 
   // The reader views and raw tables the pipeline's copies make in this view's
   // file, in lower case, as SQLite compares names.
-  #made(connections: readonly Connection<SQLiteTable>[]): Set<string> {
+  #made(copies: readonly ConfiguredCopy<SQLiteTable>[]): Set<string> {
     return new Set(
-      connections
+      copies
         .filter(
-          ({ destination }) =>
+          ({ connection: { destination } }) =>
             destination instanceof SQLiteDestination &&
             destination.path === this.into.path,
         )
-        .flatMap(({ steps }) => steps)
-        .flatMap(({ to }) => [to.name, to.raw])
+        .flatMap(({ copy: { to } }) => [to.name, to.raw])
         .map((name) => name.toLowerCase()),
     );
   }

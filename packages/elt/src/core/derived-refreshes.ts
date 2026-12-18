@@ -2,7 +2,7 @@ import { type Backoff, Cond, Latch, delay } from '@zukhruf/async';
 
 import type { PipelineClock } from './clock.ts';
 import { type DeclaredDataset, declaredMembers } from './composite-dataset.ts';
-import type { Connection } from './connection.ts';
+import type { ConfiguredCopy } from './configured-copy.ts';
 import {
   type DatasetFailure,
   type DerivedDataset,
@@ -79,7 +79,7 @@ export class DerivedRefreshes<
   Target extends DestinationTarget,
 > implements Disposable {
   readonly #datasets: readonly DeclaredDataset<Target>[];
-  readonly #connections: readonly Connection<Target>[];
+  readonly #copies: readonly ConfiguredCopy<Target>[];
   readonly #clock: PipelineClock;
   readonly #signal: AbortSignal | undefined;
   readonly #retry: RetryPolicy;
@@ -109,14 +109,14 @@ export class DerivedRefreshes<
 
   constructor({
     datasets,
-    connections,
+    copies,
     clock,
     signal,
     retry,
     escalate,
   }: {
     datasets: readonly DeclaredDataset<Target>[];
-    connections: readonly Connection<Target>[];
+    copies: readonly ConfiguredCopy<Target>[];
     clock: PipelineClock;
     signal: AbortSignal | undefined;
     retry: RetryPolicy;
@@ -125,7 +125,7 @@ export class DerivedRefreshes<
     escalate: (failure: unknown) => void;
   }) {
     this.#datasets = datasets;
-    this.#connections = connections;
+    this.#copies = copies;
     this.#clock = clock;
     this.#signal = signal;
     this.#retry = retry;
@@ -229,7 +229,7 @@ export class DerivedRefreshes<
         this.#tried.set(member, tried);
         try {
           await member.refresh({
-            connections: this.#connections,
+            copies: this.#copies,
             clock: this.#clock,
             earlier: earlier.slice(0, before + index),
             signal: this.#signal,

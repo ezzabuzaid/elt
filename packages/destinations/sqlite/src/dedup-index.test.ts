@@ -10,7 +10,7 @@ import {
   Catalog,
   Connection,
   Copy,
-  type CopyConfiguration,
+  CopyConfiguration,
   Gauge,
   Pipeline,
   Source,
@@ -141,19 +141,22 @@ test('an overwrite_dedup stage that commits again after the commit that replaced
       path: join(scratch.path, 'data.sqlite'),
     }),
   );
-  const copy = new Copy(stream, destination.table('records'), {
-    syncMode: 'full_refresh',
-    destinationSyncMode: 'overwrite_dedup',
-    dedupPolicy: 'replace',
-  });
   await using load = await destination.load({
     clock: globalThis,
     connection: 'records',
   });
-  await using stage = await load.prepare(copy.configuration, copy.to, {
-    writer: 'records',
-    reloading: false,
-  });
+  await using stage = await load.prepare(
+    new CopyConfiguration(stream, {
+      syncMode: 'full_refresh',
+      destinationSyncMode: 'overwrite_dedup',
+      dedupPolicy: 'replace',
+    }),
+    destination.table('records'),
+    {
+      writer: 'records',
+      reloading: false,
+    },
+  );
 
   await stage.apply({ type: 'RECORD', data: { id: 1, body: 'first' } });
   await stage.commit();

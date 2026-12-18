@@ -127,7 +127,7 @@ test('a computed output whose text and error hold a NUL character is stored with
   const first = await stored();
 
   await dataset.refresh({
-    connections,
+    copies: connections.flatMap((connection) => connection.configure()),
     clock: globalThis,
     trigger: { kind: 'commit', tried: new Set() },
   });
