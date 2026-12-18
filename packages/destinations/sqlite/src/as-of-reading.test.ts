@@ -196,7 +196,7 @@ function notesFile(directory: string, stream = notes('notes')) {
     pipeline(
       new Connection({
         name: 'notes',
-        source: new Scripted([copy.from], steps),
+        source: new Scripted([stream], steps),
         destination,
         steps: [copy],
       }),
@@ -1077,8 +1077,8 @@ test('a keyless overwrite of a stream with fields named rowid and _rowid_ keeps 
 
 test('a column that a later pass adds reads NULL as of the position before it, in the rows that pass changed and in the rows it left', async () => {
   await using scratch = await new TemporaryFiles().directory('elt-as-of-');
-  const { destination, connection } = notesFile(scratch.path);
   const base = notes('notes');
+  const { destination, connection } = notesFile(scratch.path, base);
   const wider = new Stream(
     Object.assign({}, base, {
       jsonSchema: {
@@ -1090,6 +1090,7 @@ test('a column that a later pass adds reads NULL as of the position before it, i
       },
     }),
   );
+  const widened = notesFile(scratch.path, wider);
   await connection({
     notes: [
       note('notes', 'n1', 1),
@@ -1100,18 +1101,20 @@ test('a column that a later pass adds reads NULL as of the position before it, i
   const before = newest(destination);
   const rows = asOf(destination, 'SELECT * FROM notes ORDER BY id');
 
-  await connection(
-    {
-      notes: [
-        {
-          stream: 'notes',
-          data: { id: 'n1', version: 2, body: 'n1', extra: 'x' },
-        },
-        checkpoint('notes', 2),
-      ],
-    },
-    incremental(wider, destination),
-  ).run();
+  await widened
+    .connection(
+      {
+        notes: [
+          {
+            stream: 'notes',
+            data: { id: 'n1', version: 2, body: 'n1', extra: 'x' },
+          },
+          checkpoint('notes', 2),
+        ],
+      },
+      incremental(wider, widened.destination),
+    )
+    .run();
 
   assert.deepEqual(
     asOf(destination, 'SELECT id, extra FROM notes ORDER BY id'),
@@ -1128,8 +1131,8 @@ test('a column that a later pass adds reads NULL as of the position before it, i
 
 test('a column that an overwrite adds while it replaces the table reads NULL as of the position before it, in the rows the history kept without it', async () => {
   await using scratch = await new TemporaryFiles().directory('elt-as-of-');
-  const { destination, connection } = notesFile(scratch.path);
   const base = notes('notes');
+  const { destination, connection } = notesFile(scratch.path, base);
   const wider = new Stream(
     Object.assign({}, base, {
       jsonSchema: {
@@ -1150,17 +1153,20 @@ test('a column that an overwrite adds while it replaces the table reads NULL as 
 
   // An overwrite reloads a table of another shape into a hidden table, and
   // its history keeps the old rows with the old columns.
-  await connection(
-    {
-      notes: [
-        {
-          stream: 'notes',
-          data: { id: 'n3', version: 1, body: 'n3', extra: 'x' },
-        },
-      ],
-    },
-    new Copy(wider, destination.table('notes')),
-  ).run();
+  const widened = notesFile(scratch.path, wider);
+  await widened
+    .connection(
+      {
+        notes: [
+          {
+            stream: 'notes',
+            data: { id: 'n3', version: 1, body: 'n3', extra: 'x' },
+          },
+        ],
+      },
+      new Copy(wider, widened.destination.table('notes')),
+    )
+    .run();
 
   assert.deepEqual(asOf(destination, 'SELECT id, extra FROM notes'), [
     { id: 'n3', extra: 'x' },

@@ -8,10 +8,13 @@ import type { LoadFailure } from '../core/writer.ts';
 
 export type SyncStatus = 'succeeded' | 'partial' | 'failed' | 'cancelled';
 
-export type DeclaredCopy<Target extends DestinationTarget> = {
-  readonly copy: Copy<Target>;
-  readonly coverage: ExtractionCoverage;
-};
+// A copy that a pass declares: with what a pass over its stream covers, or,
+// for a copy whose stream the run never described, because the discovery of
+// its source failed or the source has no stream of its name, with no
+// coverage (ADR 0048).
+export type DeclaredCopy<Target extends DestinationTarget> =
+  | { readonly copy: Copy<Target>; readonly coverage: ExtractionCoverage }
+  | { readonly copy: Copy<Target> };
 
 // A stream a check found unchanged: current as of the check, or as of
 // earlier when its source says its upstream was current only then.

@@ -62,15 +62,11 @@ const pipeline = new Pipeline({
       source,
       destination,
       steps: [
-        new Copy(
-          (await source.discover()).get('articles'),
-          destination.table('articles'),
-          {
-            id: 'web:articles',
-            syncMode: 'incremental',
-            destinationSyncMode: 'append_dedup',
-          },
-        ),
+        new Copy({ name: 'articles' }, destination.table('articles'), {
+          id: 'web:articles',
+          syncMode: 'incremental',
+          destinationSyncMode: 'append_dedup',
+        }),
       ],
     }),
   ],
@@ -89,15 +85,11 @@ Every record of the stream carries the page's provenance: `inputUrl`, the chosen
 Each web stream also gives a routes stream, named `<name>_routes`, such as `articles_routes` ([ADR 0011](./docs/adr/0011-a-web-stream-gives-its-routes-as-a-second-stream.md)). It has one row for each route that a crawl found: a listing named a URL, at each place where a reader of the web stream found it. Its columns are `inputUrl`, `listingUrl`, `reader`, `position`, `url`, `how` and `text`, and its primary key is `inputUrl`, `listingUrl`, `reader` and `position`: a page does not keep its links unique, so a list that links one URL twice gives two rows, and `url` is a column ([elt ADR 0022](../../../elt/docs/adr/0022-a-stream-s-key-is-an-identity-its-upstream-enforces.md)). `reader` is the position of the reader among the web stream's readers, and the number of readers for a redirect, which the crawl follows itself. `how` tells how the listing named the URL, such as `list-item`, `link`, `robots-sitemap`, `sitemap-entry`, `feed-item` or `redirect`. `text` is the anchor text of the link or the list item, or the title of the feed item. A record's `listingUrl` names only the first route to its page; follow the routes stream for every route. A listing that a crawl reads again replaces the rows of each reader that read it: a route that the reader no longer names loses its row. A reader that threw or skipped the response, such as `LinkReader` on a linked page that it does not admit, keeps its rows. A listing that a run does not read keeps its rows. The routes stream reads only incrementally and loads into a deduplicating target (`append_dedup`), because it gives deletions. Select it in the same connection as its web stream: it reads beside the web stream, from the same crawl, and loads the routes of each checkpoint of the web stream while the crawl goes on ([ADR 0012](./docs/adr/0012-a-routes-stream-reads-beside-its-web-stream.md)). A read that does not select the web stream gives no routes. Add a copy of it to load it:
 
 ```ts
-new Copy(
-  (await source.discover()).get('articles_routes'),
-  destination.table('articles_routes'),
-  {
-    id: 'web:articles_routes',
-    syncMode: 'incremental',
-    destinationSyncMode: 'append_dedup',
-  },
-);
+new Copy({ name: 'articles_routes' }, destination.table('articles_routes'), {
+  id: 'web:articles_routes',
+  syncMode: 'incremental',
+  destinationSyncMode: 'append_dedup',
+});
 ```
 
 Each web stream also gives a crawls stream, named `<name>_crawls`, such as `articles_crawls` ([ADR 0013](./docs/adr/0013-a-crawls-stream-tells-when-the-crawl-of-an-input-is-complete.md)). It has one row for each input, keyed by `inputUrl`. `complete` is true when the last crawl of the input reached its end, and false while an expansion budget or a blocked host leaves pages for a later run. A failed page does not keep it false: it is due again later, and a reader that needs it waits for that page. `since` is when the crawl that first gave this value ended. A reader that concludes from an absence, such as a page that no route reaches, waits until the inputs that it reads are complete. The crawls stream reads only incrementally, after its web stream, and gives a row only when `complete` changes. Load it with a copy as the routes stream above, with `append_dedup`, and read it, for example, as `SELECT inputUrl, since FROM articles_crawls WHERE complete`.

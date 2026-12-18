@@ -67,7 +67,7 @@ The source finds the current version folder from `PersistenceInfo.plist`. Each r
 
 ## Streams
 
-The source has 42 streams. Each stream is a property of the source, and `discover()` returns all of them.
+The source has 42 streams. Each stream is a property of the source, and `discover({ signal })` returns all of them.
 
 | Streams                                                                                                                                                         | Data                                                                                                                                                                                    |
 | --------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |

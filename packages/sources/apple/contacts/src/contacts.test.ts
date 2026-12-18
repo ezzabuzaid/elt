@@ -103,12 +103,16 @@ const snake = (name: string) =>
 // One Apple source loaded as the hosts load it: every stream incrementally
 // into the documented reader view <snake_stream> of one SQLite file, with
 // files kept beside it.
-async function appleImport(source: Source, directory: string) {
+async function appleImport(
+  source: Source,
+  directory: string,
+  signal: AbortSignal,
+) {
   mkdirSync(directory, { recursive: true });
   const path = join(directory, 'data.sqlite');
   const destination = withWarehouse(new SQLiteDestination({ path }));
   const files = new LocalFiles({ directory: join(directory, 'files') });
-  const { streams } = await source.discover();
+  const { streams } = await source.discover({ signal });
   const connection = new Connection({
     name: 'apple',
     source,
@@ -151,8 +155,8 @@ async function appleImport(source: Source, directory: string) {
 }
 
 // Reads the source's first stream, which opens its address books.
-const readFirst = async (source: AppleContactsSource) => {
-  const [stream] = (await source.discover()).streams;
+const readFirst = async (source: AppleContactsSource, signal: AbortSignal) => {
+  const [stream] = (await source.discover({ signal })).streams;
   if (stream === undefined) throw new TypeError('Contacts has no streams');
   return Array.fromAsync(
     readFromStart(
@@ -604,8 +608,12 @@ function fileBytes(path: string, ref: unknown): Buffer {
 
 const sha256 = (bytes: Uint8Array) => hash('sha256', bytes);
 
-function copies(source: AppleContactsSource, destination: SQLiteDestination) {
-  return source.discover().then(({ streams }) =>
+function copies(
+  source: AppleContactsSource,
+  destination: SQLiteDestination,
+  signal: AbortSignal,
+) {
+  return source.discover({ signal }).then(({ streams }) =>
     streams.map(
       (stream) =>
         new Copy(
@@ -647,7 +655,7 @@ function failureTypes(error: {
   ];
 }
 
-test('Contacts scope keeps only one container and its related records and images', async () => {
+test('Contacts scope keeps only one container and its related records and images', async (t) => {
   await using scratch = await new TemporaryFiles().directory('contacts-scope-');
   const source = new AppleContactsSource({
     directory: addressBookFixture(join(scratch.path, 'AddressBook')),
@@ -667,7 +675,7 @@ test('Contacts scope keeps only one container and its related records and images
         name: 'scope',
         source,
         destination,
-        steps: await copies(source, destination),
+        steps: await copies(source, destination, t.signal),
       }),
     ],
     admission: new SemaphoreSlim(1),
@@ -704,7 +712,7 @@ test('Contacts scope keeps only one container and its related records and images
   );
 });
 
-test('a Contacts container scope keeps every stream to what belongs to that container', async () => {
+test('a Contacts container scope keeps every stream to what belongs to that container', async (t) => {
   await using scratch = await new TemporaryFiles().directory('contacts-scope-');
   const source = new AppleContactsSource({
     directory: addressBookFixture(join(scratch.path, 'AddressBook')),
@@ -725,7 +733,7 @@ test('a Contacts container scope keeps every stream to what belongs to that cont
         name: 'scope',
         source,
         destination,
-        steps: await copies(source, destination),
+        steps: await copies(source, destination, t.signal),
       }),
     ],
     admission: new SemaphoreSlim(1),
@@ -764,7 +772,7 @@ test('a Contacts container scope keeps every stream to what belongs to that cont
   );
 });
 
-test('Contacts reads subscribed records, every custom value type, archived vCard lines and values whose owner is gone', async () => {
+test('Contacts reads subscribed records, every custom value type, archived vCard lines and values whose owner is gone', async (t) => {
   await using scratch = await new TemporaryFiles().directory('contacts-rare-');
   const directory = join(scratch.path, 'AddressBook');
   createStore(directory, {
@@ -830,7 +838,7 @@ test('Contacts reads subscribed records, every custom value type, archived vCard
           name,
           source,
           destination,
-          steps: await copies(source, destination),
+          steps: await copies(source, destination, t.signal),
         }),
       ],
       admission: new SemaphoreSlim(1),
@@ -891,7 +899,7 @@ test('Contacts reads subscribed records, every custom value type, archived vCard
   ]);
 });
 
-test('Contacts loads each unknown vCard line row, two equal lines on one record and the same row number in another store included', async () => {
+test('Contacts loads each unknown vCard line row, two equal lines on one record and the same row number in another store included', async (t) => {
   await using scratch = await new TemporaryFiles().directory('contacts-odd-');
   const directory = join(scratch.path, 'AddressBook');
   const line = {
@@ -942,7 +950,7 @@ test('Contacts loads each unknown vCard line row, two equal lines on one record 
         name: 'odd',
         source,
         destination,
-        steps: await copies(source, destination),
+        steps: await copies(source, destination, t.signal),
       }),
     ],
     admission: new SemaphoreSlim(1),
@@ -970,7 +978,7 @@ test('Contacts loads each unknown vCard line row, two equal lines on one record 
   );
 });
 
-test('Contacts loads each distribution-list choice row, two for one group, member and property included', async () => {
+test('Contacts loads each distribution-list choice row, two for one group, member and property included', async (t) => {
   await using scratch = await new TemporaryFiles().directory('contacts-list-');
   const directory = join(scratch.path, 'AddressBook');
   createStore(directory, {
@@ -1006,7 +1014,7 @@ test('Contacts loads each distribution-list choice row, two for one group, membe
         name: 'list',
         source,
         destination,
-        steps: await copies(source, destination),
+        steps: await copies(source, destination, t.signal),
       }),
     ],
     admission: new SemaphoreSlim(1),
@@ -1047,7 +1055,7 @@ test('Contacts loads each distribution-list choice row, two for one group, membe
   );
 });
 
-test('Contacts loads each record row, two with one uniqueId in a store and the same uniqueId in another store included', async () => {
+test('Contacts loads each record row, two with one uniqueId in a store and the same uniqueId in another store included', async (t) => {
   await using scratch = await new TemporaryFiles().directory('contacts-twin-');
   const directory = join(scratch.path, 'AddressBook');
   createStore(directory, {
@@ -1087,7 +1095,7 @@ test('Contacts loads each record row, two with one uniqueId in a store and the s
         name: 'twin',
         source,
         destination,
-        steps: await copies(source, destination),
+        steps: await copies(source, destination, t.signal),
       }),
     ],
     admission: new SemaphoreSlim(1),
@@ -1142,7 +1150,7 @@ test('Contacts loads each record row, two with one uniqueId in a store and the s
   );
 });
 
-test('Contacts exports every stream of every account store by identifier', async () => {
+test('Contacts exports every stream of every account store by identifier', async (t) => {
   await using scratch = await new TemporaryFiles().directory('elt-contacts-');
   const directory = addressBookFixture(join(scratch.path, 'AddressBook'));
   // Grace keeps a photo beside her thumbnail: one row with two images.
@@ -1175,7 +1183,7 @@ test('Contacts exports every stream of every account store by identifier', async
         name: 'test',
         source,
         destination,
-        steps: await copies(source, destination),
+        steps: await copies(source, destination, t.signal),
       }),
     ],
     admission: new SemaphoreSlim(1),
@@ -1579,7 +1587,7 @@ test('Contacts exports every stream of every account store by identifier', async
   );
 });
 
-test('Contacts loads edits incrementally, deletes removed rows and writes nothing when unchanged', async () => {
+test('Contacts loads edits incrementally, deletes removed rows and writes nothing when unchanged', async (t) => {
   await using scratch = await new TemporaryFiles().directory('elt-contacts-');
   const directory = addressBookFixture(join(scratch.path, 'AddressBook'));
   const source = new AppleContactsSource({
@@ -1591,7 +1599,7 @@ test('Contacts loads edits incrementally, deletes removed rows and writes nothin
       path: join(scratch.path, 'out.sqlite'),
     }),
   );
-  const all = await copies(source, destination);
+  const all = await copies(source, destination, t.signal);
   const pipeline = new Pipeline({
     clock: globalThis,
     history: new SQLiteSyncHistory(),
@@ -1677,7 +1685,7 @@ test(
     // chmod denies nothing on Windows, and nothing to root.
     skip: process.platform === 'win32' || process.getuid?.() === 0,
   },
-  async () => {
+  async (t) => {
     await using scratch = await new TemporaryFiles().directory('elt-contacts-');
     const directory = addressBookFixture(join(scratch.path, 'AddressBook'));
     const source = new AppleContactsSource({
@@ -1697,7 +1705,7 @@ test(
           name: 'test',
           source,
           destination,
-          steps: (await copies(source, destination)).filter(
+          steps: (await copies(source, destination, t.signal)).filter(
             ({ from }) => from.name === 'contacts',
           ),
         }),
@@ -1733,7 +1741,7 @@ test(
   },
 );
 
-test('Contacts says that an address book that is not there is not there, and does not name Full Disk Access', async () => {
+test('Contacts says that an address book that is not there is not there, and does not name Full Disk Access', async (t) => {
   await using scratch = await new TemporaryFiles().directory('elt-contacts-');
   const directory = join(scratch.path, 'missing');
 
@@ -1743,6 +1751,7 @@ test('Contacts says that an address book that is not there is not there, and doe
         directory,
         preferences: preferencesFixture(scratch.path),
       }),
+      t.signal,
     ),
     (error: Error) => {
       assert.equal(error.name, 'StoreUnavailableError');
@@ -1755,7 +1764,7 @@ test('Contacts says that an address book that is not there is not there, and doe
   );
 });
 
-test('Contacts fails with the file system error itself when its accounts folder fails for a reason other than access, and does not call it unavailable', async () => {
+test('Contacts fails with the file system error itself when its accounts folder fails for a reason other than access, and does not call it unavailable', async (t) => {
   await using scratch = await new TemporaryFiles().directory('elt-contacts-');
   const directory = join(scratch.path, 'AddressBook');
   mkdirSync(directory);
@@ -1769,6 +1778,7 @@ test('Contacts fails with the file system error itself when its accounts folder 
         directory,
         preferences: preferencesFixture(scratch.path),
       }),
+      t.signal,
     ),
     (error: Error) => {
       assert.notEqual(error.name, 'StoreUnavailableError');
@@ -1778,7 +1788,7 @@ test('Contacts fails with the file system error itself when its accounts folder 
   );
 });
 
-test('Contacts names the columns it needs when a store has another layout', async () => {
+test('Contacts names the columns it needs when a store has another layout', async (t) => {
   await using scratch = await new TemporaryFiles().directory('elt-contacts-');
   const directory = addressBookFixture(join(scratch.path, 'AddressBook'));
   {
@@ -1794,6 +1804,7 @@ test('Contacts names the columns it needs when a store has another layout', asyn
         directory,
         preferences: preferencesFixture(scratch.path),
       }),
+      t.signal,
     ),
     (error: Error) => {
       assert.equal(error.name, 'MissingColumnsError');
@@ -1803,7 +1814,7 @@ test('Contacts names the columns it needs when a store has another layout', asyn
   );
 });
 
-test('Contacts refuses a store whose entities it does not know instead of reading no contacts', async () => {
+test('Contacts refuses a store whose entities it does not know instead of reading no contacts', async (t) => {
   await using scratch = await new TemporaryFiles().directory('elt-contacts-');
   const directory = addressBookFixture(join(scratch.path, 'AddressBook'));
   {
@@ -1821,6 +1832,7 @@ test('Contacts refuses a store whose entities it does not know instead of readin
         directory,
         preferences: preferencesFixture(scratch.path),
       }),
+      t.signal,
     ),
     (error: Error) => {
       assert.equal(error.name, 'ContactsSchemaError');
@@ -1830,7 +1842,7 @@ test('Contacts refuses a store whose entities it does not know instead of readin
   );
 });
 
-test('Contacts rejects image data in an encoding it does not know', async () => {
+test('Contacts rejects image data in an encoding it does not know', async (t) => {
   await using scratch = await new TemporaryFiles().directory('elt-contacts-');
   const directory = addressBookFixture(join(scratch.path, 'AddressBook'));
   {
@@ -1858,7 +1870,7 @@ test('Contacts rejects image data in an encoding it does not know', async () => 
         name: 'test',
         source,
         destination,
-        steps: (await copies(source, destination)).filter(
+        steps: (await copies(source, destination, t.signal)).filter(
           ({ from }) => from.name === 'images',
         ),
       }),
@@ -1900,7 +1912,7 @@ test('a Contacts watch loads each commit contactsd makes and each account added'
         name: 'test',
         source,
         destination,
-        steps: (await copies(source, destination)).filter(
+        steps: (await copies(source, destination, t.signal)).filter(
           ({ from }) => from.name === 'contacts',
         ),
       }),
@@ -1969,13 +1981,17 @@ test('a Contacts watch loads each commit contactsd makes and each account added'
   assert.deepEqual(batches, [4, 1, 1]);
 });
 
-test('Contacts reads as documented views whose joins keep one row per contact', async () => {
+test('Contacts reads as documented views whose joins keep one row per contact', async (t) => {
   await using scratch = await new TemporaryFiles().directory('contacts-marts-');
   const source = new AppleContactsSource({
     directory: addressBookFixture(join(scratch.path, 'AddressBook')),
     preferences: preferencesFixture(scratch.path),
   });
-  const contacts = await appleImport(source, join(scratch.path, 'import'));
+  const contacts = await appleImport(
+    source,
+    join(scratch.path, 'import'),
+    t.signal,
+  );
   await contacts.load();
 
   // Every stream reads through its own documented view.
@@ -1984,7 +2000,7 @@ test('Contacts reads as documented views whose joins keep one row per contact', 
       .read(`SELECT name FROM catalog WHERE kind = 'view'`)
       .map(({ name }) => name),
   );
-  const { streams } = await source.discover();
+  const { streams } = await source.discover({ signal: t.signal });
   assert.equal(streams.length, 24);
   assert.deepEqual(
     streams.map(({ name }) => snake(name)).filter((view) => !views.has(view)),
@@ -2086,7 +2102,7 @@ test('a Contacts watch keeps every stream current while contactsd changes nothin
   const data = join(dir.path, 'out.sqlite');
   const destination = withWarehouse(new SQLiteDestination({ path: data }));
   const history = new SQLiteSyncHistory();
-  const { streams } = await source.discover();
+  const { streams } = await source.discover({ signal: t.signal });
   const clock = createClock();
   const controller = new AbortController();
   const watching = new Pipeline({
@@ -2155,7 +2171,7 @@ test('a Contacts watch keeps every stream current while contactsd changes nothin
   }
 });
 
-test('Contacts writes each phone number in E.164, reading one without a country code in its own country or else the Mac region', async () => {
+test('Contacts writes each phone number in E.164, reading one without a country code in its own country or else the Mac region', async (t) => {
   await using scratch = await new TemporaryFiles().directory('contacts-e164-');
   const directory = join(scratch.path, 'AddressBook');
   createStore(directory, {
@@ -2200,6 +2216,7 @@ test('Contacts writes each phone number in E.164, reading one without a country 
     const contacts = await appleImport(
       new AppleContactsSource({ directory, preferences }),
       join(scratch.path, locale),
+      t.signal,
     );
     await contacts.load();
     return Object.fromEntries(
@@ -2277,7 +2294,7 @@ test('a Contacts pass over a large store holds one contact at a time, so it load
     const source = new AppleContactsSource({ directory: process.env.STORE, preferences: process.env.PREFERENCES });
     const destination = new SQLiteDestination({ path: process.env.OUT + '/data.sqlite' });
     { using database = open(destination.path); warehouse.apply(database, { rows: 'keep' }); }
-    const { streams } = await source.discover();
+    const { streams } = await source.discover({ signal: AbortSignal.timeout(60_000) });
     const history = new SQLiteSyncHistory();
     let arrayBuffers = 0;
     const sample = setInterval(() => {

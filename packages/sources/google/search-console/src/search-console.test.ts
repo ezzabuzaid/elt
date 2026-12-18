@@ -1549,13 +1549,13 @@ test('the country breakdown is a trailing snapshot, diffed rather than resumed b
   );
 });
 
-test('every stream but sites carries its property and keys by it first', async () => {
+test('every stream but sites carries its property and keys by it first', async (t) => {
   const source = new SearchConsoleSource({
     requester: signedIn('client-id'),
     siteUrls: [SITE],
   });
 
-  const unkeyed = (await source.discover()).streams.filter(
+  const unkeyed = (await source.discover({ signal: t.signal })).streams.filter(
     (stream) =>
       stream.name !== 'sites' &&
       (stream.primaryKey[0] !== 'siteUrl' ||

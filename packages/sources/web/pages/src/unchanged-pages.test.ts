@@ -75,7 +75,7 @@ test('committed groups skip extraction after 304 and identical 200, but fresh an
     userAgent: 'elt-test/1.0',
     streams: [{ stream: articles(), inputs: [upstream.origin] }],
   });
-  const stream = (await source.discover()).get('articles');
+  const stream = (await source.discover({ signal: t.signal })).get('articles');
   const incremental = new CopyConfiguration(stream, {
     syncMode: 'incremental',
     destinationSyncMode: 'append_dedup',
@@ -168,7 +168,7 @@ test('committed groups skip extraction after 304 and identical 200, but fresh an
   assert.equal(extractions, 4);
 });
 
-test('restarted source keeps unchanged rows and detects listing metadata and article edits', async () => {
+test('restarted source keeps unchanged rows and detects listing metadata and article edits', async (t) => {
   await using cache = await new TemporaryFiles().directory('web-cache-');
   let lastModified = '2026-10-01';
   let revision = 1;
@@ -210,7 +210,7 @@ test('restarted source keeps unchanged rows and detects listing metadata and art
           destination,
           steps: [
             new Copy(
-              (await source.discover()).get('articles'),
+              (await source.discover({ signal: t.signal })).get('articles'),
               destination.table('articles'),
               {
                 id: 'web:articles',
@@ -243,7 +243,7 @@ test('restarted source keeps unchanged rows and detects listing metadata and art
   assert.equal((await run())[0]?.count, 0);
 });
 
-test('an unchanged native-Markdown page requested again on a due visit loads nothing and is not extracted again', async () => {
+test('an unchanged native-Markdown page requested again on a due visit loads nothing and is not extracted again', async (t) => {
   await using cache = await new TemporaryFiles().directory('web-cache-');
   const requests: string[] = [];
   let extractions = 0;
@@ -313,7 +313,7 @@ test('an unchanged native-Markdown page requested again on a due visit loads not
           destination,
           steps: [
             new Copy(
-              (await source.discover()).get('articles'),
+              (await source.discover({ signal: t.signal })).get('articles'),
               destination.table('articles'),
               {
                 id: 'web:articles',

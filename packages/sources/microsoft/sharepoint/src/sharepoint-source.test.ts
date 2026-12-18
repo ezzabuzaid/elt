@@ -614,6 +614,7 @@ function microsoft(world: World) {
 async function warehouse(
   source: SharePointSource,
   directory: string,
+  signal: AbortSignal,
   {
     documents = false,
     fullRefresh = false,
@@ -632,7 +633,7 @@ async function warehouse(
     }),
   );
   const parser = new OfficeDocumentParser();
-  const { streams } = await source.discover();
+  const { streams } = await source.discover({ signal });
   const targets = new Map(
     streams.map((stream) => [
       stream,
@@ -739,11 +740,11 @@ async function wordDocument(markdown: string): Promise<Uint8Array> {
 
 // --- Tests -------------------------------------------------------------------
 
-test('a first run loads every stream of the site, with Graph values in the forms elt keeps', async () => {
+test('a first run loads every stream of the site, with Graph values in the forms elt keeps', async (t) => {
   await using dir = await new TemporaryFiles().directory('sharepoint-');
   await using graph = microsoft({ sites: [salesSite()], pageSize: 200 });
 
-  await (await warehouse(graph.source(), dir.path)).run();
+  await (await warehouse(graph.source(), dir.path, t.signal)).run();
 
   assert.deepEqual(
     rows(dir.path, 'SELECT siteUrl, siteId, displayName FROM sites'),
@@ -861,10 +862,10 @@ test('a first run loads every stream of the site, with Graph values in the forms
   );
 });
 
-test('a second run with no change in SharePoint writes nothing', async () => {
+test('a second run with no change in SharePoint writes nothing', async (t) => {
   await using dir = await new TemporaryFiles().directory('sharepoint-');
   await using graph = microsoft({ sites: [salesSite()], pageSize: 200 });
-  const pipeline = await warehouse(graph.source(), dir.path);
+  const pipeline = await warehouse(graph.source(), dir.path, t.signal);
   await pipeline.run();
 
   const second = await pipeline.run();
@@ -881,11 +882,11 @@ test('a second run with no change in SharePoint writes nothing', async () => {
   });
 });
 
-test('a change that the delta reports updates its row, and a deleted file and a deleted list item remove theirs', async () => {
+test('a change that the delta reports updates its row, and a deleted file and a deleted list item remove theirs', async (t) => {
   await using dir = await new TemporaryFiles().directory('sharepoint-');
   const sales = salesSite();
   await using graph = microsoft({ sites: [sales], pageSize: 200 });
-  const pipeline = await warehouse(graph.source(), dir.path);
+  const pipeline = await warehouse(graph.source(), dir.path, t.signal);
   await pipeline.run();
   const [documents] = sales.drives;
   const projects = sales.lists.find(({ id }) => id === 'list-projects');
@@ -916,7 +917,7 @@ test('a change that the delta reports updates its row, and a deleted file and a 
   assert.deepEqual(counts(second).listItems, { count: 1, deleted: 1 });
 });
 
-test('a delta link that Graph no longer serves reloads the site, and a reload that fails resumes at the next link it saved', async () => {
+test('a delta link that Graph no longer serves reloads the site, and a reload that fails resumes at the next link it saved', async (t) => {
   await using dir = await new TemporaryFiles().directory('sharepoint-');
   const sales = salesSite();
   const [documents] = sales.drives;
@@ -927,7 +928,7 @@ test('a delta link that Graph no longer serves reloads the site, and a reload th
     );
   const world: World = { sites: [sales], pageSize: 2 };
   await using graph = microsoft(world);
-  const pipeline = await warehouse(graph.source(), dir.path);
+  const pipeline = await warehouse(graph.source(), dir.path, t.signal);
   await pipeline.run();
   documents.feed.remove('file-a');
   documents.feed.put(driveFile('b!documents', 'file-d', 'd.docx'));
@@ -958,7 +959,7 @@ test('a delta link that Graph no longer serves reloads the site, and a reload th
   );
 });
 
-test('a first load that fails resumes at the next link it saved, without reading its first page again', async () => {
+test('a first load that fails resumes at the next link it saved, without reading its first page again', async (t) => {
   await using dir = await new TemporaryFiles().directory('sharepoint-');
   const sales = salesSite();
   const [documents] = sales.drives;
@@ -969,7 +970,7 @@ test('a first load that fails resumes at the next link it saved, without reading
     );
   const world: World = { sites: [sales], pageSize: 2 };
   await using graph = microsoft(world);
-  const pipeline = await warehouse(graph.source(), dir.path);
+  const pipeline = await warehouse(graph.source(), dir.path, t.signal);
   world.intercept = (url) =>
     url.searchParams.get('token')?.endsWith('.4') === true
       ? refusal(500, 'generalException')
@@ -1011,7 +1012,7 @@ test('a first load that fails resumes at the next link it saved, without reading
   );
 });
 
-test('a stored Word document gets its text and a damaged one an error, and no photo is downloaded', async () => {
+test('a stored Word document gets its text and a damaged one an error, and no photo is downloaded', async (t) => {
   await using dir = await new TemporaryFiles().directory('sharepoint-');
   const sales = salesSite();
   const [documents] = sales.drives;
@@ -1030,7 +1031,9 @@ test('a stored Word document gets its text and a damaged one an error, and no ph
   sales.contents.set('file-photo', Buffer.from([0xff, 0xd8, 0xff, 0xe0]));
   await using graph = microsoft({ sites: [sales], pageSize: 200 });
 
-  await (await warehouse(graph.source(), dir.path, { documents: true })).run();
+  await (
+    await warehouse(graph.source(), dir.path, t.signal, { documents: true })
+  ).run();
 
   assert.deepEqual(
     graph.requests().filter((request) => request.endsWith('/content')),
@@ -1060,7 +1063,7 @@ test('a stored Word document gets its text and a damaged one an error, and no ph
   assert.match(String(text[0]?.error), /officeparser refused .*\.docx/);
 });
 
-test('a file deleted after the delta listed it loads without its content', async () => {
+test('a file deleted after the delta listed it loads without its content', async (t) => {
   await using dir = await new TemporaryFiles().directory('sharepoint-');
   const sales = salesSite();
   const [documents] = sales.drives;
@@ -1069,7 +1072,9 @@ test('a file deleted after the delta listed it loads without its content', async
   documents.feed.put(driveFile('b!documents', 'file-gone', 'Gone.docx'));
   await using graph = microsoft({ sites: [sales], pageSize: 200 });
 
-  await (await warehouse(graph.source(), dir.path, { documents: true })).run();
+  await (
+    await warehouse(graph.source(), dir.path, t.signal, { documents: true })
+  ).run();
 
   assert.deepEqual(
     rows(
@@ -1080,7 +1085,7 @@ test('a file deleted after the delta listed it loads without its content', async
   );
 });
 
-test('a site that refuses the app fails only its own partition, as a config failure', async () => {
+test('a site that refuses the app fails only its own partition, as a config failure', async (t) => {
   await using dir = await new TemporaryFiles().directory('sharepoint-');
   const marketing: FakeSite = {
     ...salesSite(),
@@ -1094,7 +1099,9 @@ test('a site that refuses the app fails only its own partition, as a config fail
   });
 
   const failed = await failedRun(
-    (await warehouse(graph.source([MARKETING, SALES]), dir.path)).run(),
+    (
+      await warehouse(graph.source([MARKETING, SALES]), dir.path, t.signal)
+    ).run(),
   );
 
   for (const [stream, failures] of Object.entries(failed)) {
@@ -1111,12 +1118,14 @@ test('a site that refuses the app fails only its own partition, as a config fail
   );
 });
 
-test('a site URL where SharePoint has no site fails only its own partition, as a config failure', async () => {
+test('a site URL where SharePoint has no site fails only its own partition, as a config failure', async (t) => {
   await using dir = await new TemporaryFiles().directory('sharepoint-');
   await using graph = microsoft({ sites: [salesSite()], pageSize: 200 });
 
   const failed = await failedRun(
-    (await warehouse(graph.source([MARKETING, SALES]), dir.path)).run(),
+    (
+      await warehouse(graph.source([MARKETING, SALES]), dir.path, t.signal)
+    ).run(),
   );
 
   assert.equal(Object.keys(failed).length, 8);
@@ -1135,7 +1144,7 @@ test('a site URL where SharePoint has no site fails only its own partition, as a
   );
 });
 
-test('a site that Graph fails with 500 fails only its own partition, as a system failure', async () => {
+test('a site that Graph fails with 500 fails only its own partition, as a system failure', async (t) => {
   await using dir = await new TemporaryFiles().directory('sharepoint-');
   const marketing: FakeSite = {
     ...salesSite(),
@@ -1149,7 +1158,9 @@ test('a site that Graph fails with 500 fails only its own partition, as a system
   });
 
   const failed = await failedRun(
-    (await warehouse(graph.source([MARKETING, SALES]), dir.path)).run(),
+    (
+      await warehouse(graph.source([MARKETING, SALES]), dir.path, t.signal)
+    ).run(),
   );
 
   assert.equal(Object.keys(failed).length, 8);
@@ -1167,7 +1178,7 @@ test('a site that Graph fails with 500 fails only its own partition, as a system
   );
 });
 
-test('a client secret that Entra ID refuses fails every stream as a config failure', async () => {
+test('a client secret that Entra ID refuses fails every stream as a config failure', async (t) => {
   await using dir = await new TemporaryFiles().directory('sharepoint-');
   await using graph = microsoft({
     sites: [salesSite()],
@@ -1176,7 +1187,7 @@ test('a client secret that Entra ID refuses fails every stream as a config failu
   });
 
   const failed = await failedRun(
-    (await warehouse(graph.source(), dir.path)).run(),
+    (await warehouse(graph.source(), dir.path, t.signal)).run(),
   );
 
   assert.equal(Object.keys(failed).length, 8);
@@ -1193,7 +1204,9 @@ test('a change to the version of a site wakes the streams of a watch', async (t:
   await using graph = microsoft({ sites: [sales], pageSize: 200 });
   const clock = createClock(Date.UTC(2026, 10, 17, 9, 0));
   const controller = new AbortController();
-  const watch = (await warehouse(graph.source(), dir.path, { clock })).watch({
+  const watch = (
+    await warehouse(graph.source(), dir.path, t.signal, { clock })
+  ).watch({
     signal: controller.signal,
   });
   try {
@@ -1238,11 +1251,11 @@ test('a change to the version of a site wakes the streams of a watch', async (t:
   }
 });
 
-test('the root folder that a drive delta repeats on each page loads no row', async () => {
+test('the root folder that a drive delta repeats on each page loads no row', async (t) => {
   await using dir = await new TemporaryFiles().directory('sharepoint-');
   await using graph = microsoft({ sites: [salesSite()], pageSize: 1 });
 
-  await (await warehouse(graph.source(), dir.path)).run();
+  await (await warehouse(graph.source(), dir.path, t.signal)).run();
 
   assert.deepEqual(
     column(dir.path, 'SELECT itemId FROM driveItems ORDER BY itemId'),
@@ -1250,14 +1263,14 @@ test('the root folder that a drive delta repeats on each page loads no row', asy
   );
 });
 
-test('the items of a list of access requests load through their own snapshot stream, which no delta reads', async () => {
+test('the items of a list of access requests load through their own snapshot stream, which no delta reads', async (t) => {
   await using dir = await new TemporaryFiles().directory('sharepoint-');
   const sales = salesSite();
   const access = sales.lists.find(({ id }) => id === 'list-access');
   assert.ok(access !== undefined);
   access.feed.put(listItem('8', { Title: 'Request from Lee' }));
   await using graph = microsoft({ sites: [sales], pageSize: 200 });
-  const pipeline = await warehouse(graph.source(), dir.path);
+  const pipeline = await warehouse(graph.source(), dir.path, t.signal);
   await pipeline.run();
   const first = column(
     dir.path,
@@ -1286,7 +1299,7 @@ test('the items of a list of access requests load through their own snapshot str
   );
 });
 
-test('a library that SharePoint removed takes its files with it', async () => {
+test('a library that SharePoint removed takes its files with it', async (t) => {
   await using dir = await new TemporaryFiles().directory('sharepoint-');
   const sales = salesSite();
   sales.drives.push({
@@ -1295,7 +1308,7 @@ test('a library that SharePoint removed takes its files with it', async () => {
     feed: new Feed([driveFile('b!archive', 'file-old', 'Old.docx')]),
   });
   await using graph = microsoft({ sites: [sales], pageSize: 200 });
-  const pipeline = await warehouse(graph.source(), dir.path);
+  const pipeline = await warehouse(graph.source(), dir.path, t.signal);
   await pipeline.run();
   const before = column(dir.path, 'SELECT name FROM driveItems ORDER BY name');
   sales.drives = sales.drives.filter(({ id }) => id !== 'b!archive');
@@ -1309,11 +1322,11 @@ test('a library that SharePoint removed takes its files with it', async () => {
   );
 });
 
-test('a library and a list that SharePoint added start their own first load, and the other collections load no row again', async () => {
+test('a library and a list that SharePoint added start their own first load, and the other collections load no row again', async (t) => {
   await using dir = await new TemporaryFiles().directory('sharepoint-');
   const sales = salesSite();
   await using graph = microsoft({ sites: [sales], pageSize: 200 });
-  const pipeline = await warehouse(graph.source(), dir.path);
+  const pipeline = await warehouse(graph.source(), dir.path, t.signal);
   await pipeline.run();
   sales.drives.push({
     id: 'b!archive',
@@ -1359,7 +1372,7 @@ test('a library and a list that SharePoint added start their own first load, and
   );
 });
 
-test('an edited page updates its row, and a deleted page, list and column remove theirs', async () => {
+test('an edited page updates its row, and a deleted page, list and column remove theirs', async (t) => {
   await using dir = await new TemporaryFiles().directory('sharepoint-');
   const sales = salesSite();
   sales.pages.push({
@@ -1377,7 +1390,7 @@ test('an edited page updates its row, and a deleted page, list and column remove
     lastModifiedDateTime: MODIFIED,
   });
   await using graph = microsoft({ sites: [sales], pageSize: 200 });
-  const pipeline = await warehouse(graph.source(), dir.path);
+  const pipeline = await warehouse(graph.source(), dir.path, t.signal);
   await pipeline.run();
   sales.pages = [
     {
@@ -1422,7 +1435,7 @@ test('an edited page updates its row, and a deleted page, list and column remove
   assert.deepEqual(counts(second).listColumns, { count: 0, deleted: 2 });
 });
 
-test('two sites whose libraries, lists and items have the same IDs keep a row each', async () => {
+test('two sites whose libraries, lists and items have the same IDs keep a row each', async (t) => {
   await using dir = await new TemporaryFiles().directory('sharepoint-');
   const marketing: FakeSite = {
     ...salesSite(),
@@ -1437,7 +1450,9 @@ test('two sites whose libraries, lists and items have the same IDs keep a row ea
     pageSize: 200,
   });
 
-  await (await warehouse(graph.source([SALES, MARKETING]), dir.path)).run();
+  await (
+    await warehouse(graph.source([SALES, MARKETING]), dir.path, t.signal)
+  ).run();
 
   const both = (n: number) => [
     { siteUrl: MARKETING, n },
@@ -1485,7 +1500,7 @@ test('two sites whose libraries, lists and items have the same IDs keep a row ea
   );
 });
 
-test('a full refresh over feeds that give a deleted item sends no deletion and loads the items there are', async () => {
+test('a full refresh over feeds that give a deleted item sends no deletion and loads the items there are', async (t) => {
   await using dir = await new TemporaryFiles().directory('sharepoint-');
   const sales = salesSite();
   const [documents] = sales.drives;
@@ -1498,7 +1513,7 @@ test('a full refresh over feeds that give a deleted item sends no deletion and l
   await using graph = microsoft({ sites: [sales], pageSize: 200 });
 
   const results = await (
-    await warehouse(graph.source(), dir.path, { fullRefresh: true })
+    await warehouse(graph.source(), dir.path, t.signal, { fullRefresh: true })
   ).run();
 
   assert.deepEqual(counts(results).driveItems, { count: 2, deleted: 0 });
@@ -1510,12 +1525,12 @@ test('a full refresh over feeds that give a deleted item sends no deletion and l
   assert.deepEqual(column(dir.path, 'SELECT itemId FROM listItems'), ['1']);
 });
 
-test('a field that a stream gained after its checkpoint was saved starts the site over with a RESET', async () => {
+test('a field that a stream gained after its checkpoint was saved starts the site over with a RESET', async (t) => {
   await using dir = await new TemporaryFiles().directory('sharepoint-');
   const sales = salesSite();
   await using graph = microsoft({ sites: [sales], pageSize: 200 });
   const source = graph.source();
-  const pipeline = await warehouse(source, dir.path);
+  const pipeline = await warehouse(source, dir.path, t.signal);
   await pipeline.run();
   // An older version of the source, whose listItems had no contentTypeId, is
   // platform setup that no operation exposes. So the test writes the state
@@ -1564,7 +1579,7 @@ test('a field that a stream gained after its checkpoint was saved starts the sit
   assert.deepEqual(counts(second).driveItems, nothing);
 });
 
-test('an item that the pages of a list of access requests give twice loads once, as the later page gives it', async () => {
+test('an item that the pages of a list of access requests give twice loads once, as the later page gives it', async (t) => {
   await using dir = await new TemporaryFiles().directory('sharepoint-');
   const sales = salesSite();
   const items = `/sites/${sales.id}/lists/list-access/items`;
@@ -1597,7 +1612,7 @@ test('an item that the pages of a list of access requests give twice loads once,
   };
   await using graph = microsoft(world);
 
-  await (await warehouse(graph.source(), dir.path)).run();
+  await (await warehouse(graph.source(), dir.path, t.signal)).run();
 
   assert.deepEqual(
     rows(
@@ -1653,7 +1668,7 @@ test('a pass over a large library holds one drive item at a time, so it loads in
     const source = new SharePointSource({ client, sites: ['${SALES}'] });
     const destination = new SQLiteDestination({ path: process.env.OUT + '/warehouse.sqlite' });
     { using database = open(destination.path); fileWarehouse.apply(database, { rows: 'keep' }); }
-    const { streams } = await source.discover();
+    const { streams } = await source.discover({ signal: AbortSignal.timeout(60_000) });
     await new Pipeline({ admission: new SemaphoreSlim(1), clock: globalThis,
       history: new SQLiteSyncHistory(),
       connections: [
@@ -1743,7 +1758,7 @@ void test.each(
     `${SALES}/Documents/Budget.xlsx`,
   ],
   (missing) =>
-    test(`a scope folder URL ${missing} where the site has no folder fails only that site, as a config failure`, async () => {
+    test(`a scope folder URL ${missing} where the site has no folder fails only that site, as a config failure`, async (t) => {
       await using dir = await new TemporaryFiles().directory('sharepoint-');
       const marketing = { ...salesSite(), url: MARKETING, id: 'marketing-id' };
       await using graph = microsoft({
@@ -1754,11 +1769,11 @@ void test.each(
         MARKETING,
         { url: SALES, folders: [missing] },
       ]);
-      const pipeline = await warehouse(source, dir.path);
+      const pipeline = await warehouse(source, dir.path, t.signal);
 
       const failed = await failedRun(pipeline.run());
 
-      const { streams } = await source.discover();
+      const { streams } = await source.discover({ signal: t.signal });
       assert.deepEqual(
         Object.keys(failed).sort(),
         streams.map((stream) => stream.name).sort(),
@@ -1778,13 +1793,14 @@ void test.each(
     }),
 );
 
-test('a scope folder that someone renamed fails its site as a config failure, and keeps the rows of the pass before', async () => {
+test('a scope folder that someone renamed fails its site as a config failure, and keeps the rows of the pass before', async (t) => {
   await using dir = await new TemporaryFiles().directory('sharepoint-');
   const sales = proposalsSite();
   await using graph = microsoft({ sites: [sales], pageSize: 200 });
   const pipeline = await warehouse(
     graph.source([{ url: SALES, folders: [PROPOSALS] }]),
     dir.path,
+    t.signal,
   );
   await pipeline.run();
   const before = rows(
@@ -1811,7 +1827,7 @@ test('a scope folder that someone renamed fails its site as a config failure, an
   );
 });
 
-test('a scoped site loads only its scope folders and what they hold, downloads only their files, and nothing of the restricted streams', async () => {
+test('a scoped site loads only its scope folders and what they hold, downloads only their files, and nothing of the restricted streams', async (t) => {
   await using dir = await new TemporaryFiles().directory('sharepoint-');
   const sales = proposalsSite();
   for (const id of ['file-brief', 'file-bid', 'file-cv', 'file-logo'])
@@ -1822,6 +1838,7 @@ test('a scoped site loads only its scope folders and what they hold, downloads o
     await warehouse(
       graph.source([{ url: SALES, folders: [PROPOSALS] }]),
       dir.path,
+      t.signal,
       { documents: true },
     )
   ).run();
@@ -1894,6 +1911,7 @@ const itemIds = (directory: string) =>
 
 async function scopedRun(
   sales: FakeSite,
+  signal: AbortSignal,
   folders: readonly [string, ...string[]] = [PROPOSALS],
 ) {
   const dir = await new TemporaryFiles().directory('sharepoint-');
@@ -1901,6 +1919,7 @@ async function scopedRun(
   const pipeline = await warehouse(
     graph.source([{ url: SALES, folders }]),
     dir.path,
+    signal,
   );
   await pipeline.run();
   return {
@@ -1914,7 +1933,7 @@ async function scopedRun(
   };
 }
 
-test('a later read of a scoped site loads nothing of what changed outside its scope folders', async () => {
+test('a later read of a scoped site loads nothing of what changed outside its scope folders', async (t) => {
   const sales = proposalsSite();
   for (const id of ['file-cv', 'file-cv-2', 'file-logo'])
     sales.contents.set(id, await wordDocument(`# ${id}`));
@@ -1923,6 +1942,7 @@ test('a later read of a scoped site loads nothing of what changed outside its sc
   const pipeline = await warehouse(
     graph.source([{ url: SALES, folders: [PROPOSALS] }]),
     dir.path,
+    t.signal,
     { documents: true },
   );
   await pipeline.run();
@@ -1959,9 +1979,9 @@ test('a later read of a scoped site loads nothing of what changed outside its sc
   );
 });
 
-test('an edit inside a scope folder updates its row, and a renamed folder inside it keeps what it holds', async () => {
+test('an edit inside a scope folder updates its row, and a renamed folder inside it keeps what it holds', async (t) => {
   const sales = proposalsSite();
-  await using run = await scopedRun(sales);
+  await using run = await scopedRun(sales, t.signal);
   const documents = sales.drives[0];
   documents?.feed.put(
     driveFile('b!documents', 'file-brief', 'Brief.docx', {
@@ -1999,9 +2019,9 @@ test('an edit inside a scope folder updates its row, and a renamed folder inside
   );
 });
 
-test('an item that moves out of the scope folders is deleted with everything under it', async () => {
+test('an item that moves out of the scope folders is deleted with everything under it', async (t) => {
   const sales = proposalsSite();
-  await using run = await scopedRun(sales);
+  await using run = await scopedRun(sales, t.signal);
   sales.drives[0]?.feed.put(
     driveFolder('b!documents', 'folder-2025', 'Proposals 2025', {
       parent: 'folder-bios',
@@ -2014,9 +2034,9 @@ test('an item that moves out of the scope folders is deleted with everything und
   assert.deepEqual(counts(second).driveItems, { count: 0, deleted: 2 });
 });
 
-test('a folder that moves into a scope folder loads with everything under it, though the delta gives only the folder', async () => {
+test('a folder that moves into a scope folder loads with everything under it, though the delta gives only the folder', async (t) => {
   const sales = proposalsSite();
-  await using run = await scopedRun(sales);
+  await using run = await scopedRun(sales, t.signal);
   sales.drives[0]?.feed.put(
     driveFolder('b!documents', 'folder-bios', 'Team Bios', {
       parent: 'folder-proposals',
@@ -2035,9 +2055,9 @@ test('a folder that moves into a scope folder loads with everything under it, th
   ]);
 });
 
-test('a folder made in a scope folder loads with its file, though the delta gives the file first', async () => {
+test('a folder made in a scope folder loads with its file, though the delta gives the file first', async (t) => {
   const sales = proposalsSite();
-  await using run = await scopedRun(sales);
+  await using run = await scopedRun(sales, t.signal);
   const documents = sales.drives[0];
   documents?.feed.put(
     driveFile('b!documents', 'file-rfp', 'RFP.docx', { parent: 'folder-2026' }),
@@ -2059,9 +2079,9 @@ test('a folder made in a scope folder loads with its file, though the delta give
   ]);
 });
 
-test('a folder deleted inside a scope folder takes everything under it', async () => {
+test('a folder deleted inside a scope folder takes everything under it', async (t) => {
   const sales = proposalsSite();
-  await using run = await scopedRun(sales);
+  await using run = await scopedRun(sales, t.signal);
   sales.drives[0]?.feed.remove('folder-2025');
 
   const second = await run.pipeline.run();
@@ -2070,13 +2090,14 @@ test('a folder deleted inside a scope folder takes everything under it', async (
   assert.deepEqual(counts(second).driveItems, { count: 0, deleted: 2 });
 });
 
-test('a scoped first read that fails partway loads every item of the scope folders on the next run', async () => {
+test('a scoped first read that fails partway loads every item of the scope folders on the next run', async (t) => {
   await using dir = await new TemporaryFiles().directory('sharepoint-');
   const world: World = { sites: [proposalsSite()], pageSize: 200 };
   await using graph = microsoft(world);
   const pipeline = await warehouse(
     graph.source([{ url: SALES, folders: [PROPOSALS] }]),
     dir.path,
+    t.signal,
   );
   world.intercept = (url) =>
     url.pathname.endsWith('/items/folder-2025/children')
@@ -2091,7 +2112,7 @@ test('a scoped first read that fails partway loads every item of the scope folde
   assert.deepEqual(itemIds(dir.path), proposalsTree);
 });
 
-test('a scoped first read that fails partway keeps the files it stored, so the next run downloads and stores only the files after them', async () => {
+test('a scoped first read that fails partway keeps the files it stored, so the next run downloads and stores only the files after them', async (t) => {
   await using dir = await new TemporaryFiles().directory('sharepoint-');
   const sales = proposalsSite();
   for (const id of ['file-brief', 'file-bid'])
@@ -2108,6 +2129,7 @@ test('a scoped first read that fails partway keeps the files it stored, so the n
   const pipeline = await warehouse(
     graph.source([{ url: SALES, folders: [PROPOSALS] }]),
     dir.path,
+    t.signal,
     { documents: true, files },
   );
   // Brief.docx is listed, downloaded and stored before the listing of
@@ -2135,7 +2157,7 @@ test('a scoped first read that fails partway keeps the files it stored, so the n
   assert.deepEqual(itemIds(dir.path), proposalsTree);
 });
 
-test('a scoped first read that fails inside a folder lists that folder on from the next link it saved, then the folders it found before the failure', async () => {
+test('a scoped first read that fails inside a folder lists that folder on from the next link it saved, then the folders it found before the failure', async (t) => {
   await using dir = await new TemporaryFiles().directory('sharepoint-');
   const sales = proposalsSite();
   const [documents] = sales.drives;
@@ -2159,6 +2181,7 @@ test('a scoped first read that fails inside a folder lists that folder on from t
   const pipeline = await warehouse(
     graph.source([{ url: SALES, folders: [PROPOSALS] }]),
     dir.path,
+    t.signal,
     { documents: true },
   );
   world.intercept = (url) =>
@@ -2200,7 +2223,7 @@ test('a scoped first read that fails inside a folder lists that folder on from t
   ]);
 });
 
-test('a file added to a listed folder while a scoped first read is open loads through the delta that the read took before it listed the folders', async () => {
+test('a file added to a listed folder while a scoped first read is open loads through the delta that the read took before it listed the folders', async (t) => {
   await using dir = await new TemporaryFiles().directory('sharepoint-');
   const sales = proposalsSite();
   const [documents] = sales.drives;
@@ -2210,6 +2233,7 @@ test('a file added to a listed folder while a scoped first read is open loads th
   const pipeline = await warehouse(
     graph.source([{ url: SALES, folders: [PROPOSALS] }]),
     dir.path,
+    t.signal,
   );
   world.intercept = (url) =>
     url.pathname.endsWith('/items/folder-2025/children')
@@ -2237,7 +2261,7 @@ test('a file added to a listed folder while a scoped first read is open loads th
   ]);
 });
 
-test('a folder that a later delta moves into a scope folder, whose listing fails partway, keeps the files it stored, so the next run lists it on and downloads only the files after them', async () => {
+test('a folder that a later delta moves into a scope folder, whose listing fails partway, keeps the files it stored, so the next run lists it on and downloads only the files after them', async (t) => {
   await using dir = await new TemporaryFiles().directory('sharepoint-');
   const sales = proposalsSite();
   const [documents] = sales.drives;
@@ -2264,6 +2288,7 @@ test('a folder that a later delta moves into a scope folder, whose listing fails
   const pipeline = await warehouse(
     graph.source([{ url: SALES, folders: [PROPOSALS] }]),
     dir.path,
+    t.signal,
     { documents: true, files },
   );
   await pipeline.run();
@@ -2341,9 +2366,9 @@ test('a folder that a later delta moves into a scope folder, whose listing fails
   ]);
 });
 
-test('a delta link that Graph no longer serves reloads a scoped site', async () => {
+test('a delta link that Graph no longer serves reloads a scoped site', async (t) => {
   const sales = proposalsSite();
-  await using run = await scopedRun(sales);
+  await using run = await scopedRun(sales, t.signal);
   const documents = sales.drives[0];
   assert.ok(documents !== undefined);
   documents.feed.remove('file-bid');
@@ -2370,16 +2395,17 @@ test('a delta link that Graph no longer serves reloads a scoped site', async () 
   ]);
 });
 
-test('a site read in full and then limited to folders keeps no row outside them in any stream', async () => {
+test('a site read in full and then limited to folders keeps no row outside them in any stream', async (t) => {
   await using dir = await new TemporaryFiles().directory('sharepoint-');
   await using graph = microsoft({ sites: [proposalsSite()], pageSize: 200 });
-  await (await warehouse(graph.source([SALES]), dir.path)).run();
+  await (await warehouse(graph.source([SALES]), dir.path, t.signal)).run();
   assert.ok(itemIds(dir.path).includes('file-cv'));
 
   await (
     await warehouse(
       graph.source([{ url: SALES, folders: [PROPOSALS] }]),
       dir.path,
+      t.signal,
     )
   ).run();
 
@@ -2395,13 +2421,14 @@ test('a site read in full and then limited to folders keeps no row outside them 
     );
 });
 
-test('other scope folders start the site over: the rows of the old folder go, and the new folder loads', async () => {
+test('other scope folders start the site over: the rows of the old folder go, and the new folder loads', async (t) => {
   await using dir = await new TemporaryFiles().directory('sharepoint-');
   await using graph = microsoft({ sites: [proposalsSite()], pageSize: 200 });
   await (
     await warehouse(
       graph.source([{ url: SALES, folders: [PROPOSALS] }]),
       dir.path,
+      t.signal,
     )
   ).run();
 
@@ -2409,6 +2436,7 @@ test('other scope folders start the site over: the rows of the old folder go, an
     await warehouse(
       graph.source([{ url: SALES, folders: [`${SALES}/Documents/Team Bios`] }]),
       dir.path,
+      t.signal,
     )
   ).run();
 
@@ -2424,14 +2452,14 @@ void test.each(
     },
   ],
   ({ name, url }) =>
-    test(`a scope folder URL as the browser shows it, ${name}, names the same folder`, async () => {
-      await using run = await scopedRun(proposalsSite(), [url]);
+    test(`a scope folder URL as the browser shows it, ${name}, names the same folder`, async (t) => {
+      await using run = await scopedRun(proposalsSite(), t.signal, [url]);
       assert.deepEqual(itemIds(run.dir.path), ['file-bid', 'folder-2025'], url);
     }),
 );
 
-test('a scope folder loads from the library that its URL names, when another library holds a folder at the same path', async () => {
-  await using run = await scopedRun(proposalsSite(), [
+test('a scope folder loads from the library that its URL names, when another library holds a folder at the same path', async (t) => {
+  await using run = await scopedRun(proposalsSite(), t.signal, [
     `${SALES}/Branding/Proposals`,
   ]);
 
@@ -2450,7 +2478,7 @@ test('a scope folder loads from the library that its URL names, when another lib
   ]);
 });
 
-test('a site named by its URL beside a scoped site still loads all of its drive items', async () => {
+test('a site named by its URL beside a scoped site still loads all of its drive items', async (t) => {
   await using dir = await new TemporaryFiles().directory('sharepoint-');
   const marketing = { ...proposalsSite(), url: MARKETING, id: 'marketing-id' };
   await using graph = microsoft({
@@ -2462,6 +2490,7 @@ test('a site named by its URL beside a scoped site still loads all of its drive 
     await warehouse(
       graph.source([MARKETING, { url: SALES, folders: [PROPOSALS] }]),
       dir.path,
+      t.signal,
     )
   ).run();
 
@@ -2478,7 +2507,7 @@ test('a site named by its URL beside a scoped site still loads all of its drive 
 });
 
 void test.each(['lists', 'listItems', 'accessRequests', 'pages'], (stream) =>
-  test(`a site named by its URL beside a scoped site still loads its ${stream}, and the scoped site none`, async () => {
+  test(`a site named by its URL beside a scoped site still loads its ${stream}, and the scoped site none`, async (t) => {
     await using dir = await new TemporaryFiles().directory('sharepoint-');
     const marketing = {
       ...proposalsSite(),
@@ -2494,6 +2523,7 @@ void test.each(['lists', 'listItems', 'accessRequests', 'pages'], (stream) =>
       await warehouse(
         graph.source([MARKETING, { url: SALES, folders: [PROPOSALS] }]),
         dir.path,
+        t.signal,
       )
     ).run();
 
@@ -2505,8 +2535,8 @@ void test.each(['lists', 'listItems', 'accessRequests', 'pages'], (stream) =>
   }),
 );
 
-test('the sync history names the scope folders of each site as the selection of the pass', async () => {
-  await using run = await scopedRun(proposalsSite());
+test('the sync history names the scope folders of each site as the selection of the pass', async (t) => {
+  await using run = await scopedRun(proposalsSite(), t.signal);
 
   const [selection] = column(
     run.dir.path,

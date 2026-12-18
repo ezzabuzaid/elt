@@ -478,14 +478,14 @@ test('a Notes folder scope keeps only the accounts that own a selected folder', 
   ]);
 });
 
-test('Notes exports every stream from its store, skipping cloud placeholders and locked content', async () => {
+test('Notes exports every stream from its store, skipping cloud placeholders and locked content', async (t) => {
   await using scratch = await new TemporaryFiles().directory('elt-notes-');
   const source = new AppleNotesSource({
     path: await noteStoreFixture(scratch.path),
   });
   const { destination, pipeline } = await notesPipeline(source, scratch.path);
 
-  for (const stream of (await source.discover()).streams) {
+  for (const stream of (await source.discover({ signal: t.signal })).streams) {
     assert.ok(
       typeof stream.jsonSchema.description === 'string' &&
         stream.jsonSchema.description.length > 0,
@@ -1041,12 +1041,12 @@ const processesStartedDuring = async (work: () => Promise<unknown>) => {
   }));
 };
 
-test('Notes declares the local Apple store as the coverage of every stream', async () => {
+test('Notes declares the local Apple store as the coverage of every stream', async (t) => {
   const notes = new AppleNotesSource({
     path: join(tmpdir(), 'elt-notes-coverage', 'NoteStore.sqlite'),
   });
 
-  const { streams } = await notes.discover();
+  const { streams } = await notes.discover({ signal: t.signal });
 
   for (const stream of streams)
     assert.match(
@@ -1069,7 +1069,7 @@ test('a Notes watch launches no Notes, and keeps every stream as current as Note
   const data = join(dir.path, 'out.sqlite');
   const destination = withWarehouse(new SQLiteDestination({ path: data }));
   const history = new SQLiteSyncHistory();
-  const { streams } = await source.discover();
+  const { streams } = await source.discover({ signal: t.signal });
   // The pipeline's clock reads after the last write of the note store.
   const clock = createClock(Date.now());
   const controller = new AbortController();
@@ -1243,7 +1243,7 @@ test('a Notes pass over a large store holds one note at a time, so it loads in a
     const source = new AppleNotesSource({ path: process.env.STORE });
     const destination = new SQLiteDestination({ path: process.env.OUT + '/data.sqlite' });
     { using database = open(destination.path); warehouse.apply(database, { rows: 'keep' }); }
-    const { streams } = await source.discover();
+    const { streams } = await source.discover({ signal: AbortSignal.timeout(60_000) });
     const history = new SQLiteSyncHistory();
     await new Pipeline({ admission: new SemaphoreSlim(1), clock: globalThis,
       history,

@@ -33,7 +33,7 @@ import { withWarehouse } from './testing/warehouse.ts';
 import { WebSource } from './web-source.ts';
 import { WebStream } from './web-stream.ts';
 
-test('ordinary links reach unlisted articles while feed pages and unchanged reruns survive', async () => {
+test('ordinary links reach unlisted articles while feed pages and unchanged reruns survive', async (t) => {
   await using cache = await new TemporaryFiles().directory('web-cache-');
   const requests: string[] = [];
   let revalidated = 0;
@@ -95,7 +95,7 @@ test('ordinary links reach unlisted articles while feed pages and unchanged reru
         name: 'web',
         source,
         destination,
-        steps: (await source.discover()).streams.map(
+        steps: (await source.discover({ signal: t.signal })).streams.map(
           (stream) =>
             new Copy(stream, destination.table(stream.name), {
               id: `web:${stream.name}`,
@@ -131,7 +131,7 @@ test('ordinary links reach unlisted articles while feed pages and unchanged reru
   assert.equal(revalidated, 2);
 });
 
-test('new URLs survive interruption, and only the page in flight and the due URLs download again', async () => {
+test('new URLs survive interruption, and only the page in flight and the due URLs download again', async (t) => {
   await using cache = await new TemporaryFiles().directory('web-cache-');
   const requests: string[] = [];
   await using upstream = await new HttpServer((request, response) => {
@@ -180,7 +180,7 @@ test('new URLs survive interruption, and only the page in flight and the due URL
     name: 'web',
     source,
     destination,
-    steps: (await source.discover()).streams.map(
+    steps: (await source.discover({ signal: t.signal })).streams.map(
       (stream) =>
         new Copy(stream, destination.table(stream.name), {
           id: `reuse:${stream.name}`,
@@ -235,7 +235,7 @@ test('new URLs survive interruption, and only the page in flight and the due URL
   );
 });
 
-test("a read stopped after two pages resumes from the crawl's URL records in the checkpoint: a page visited before the stop is not requested again, and a page that only the home page links, which the resumed read does not read again, is still loaded", async () => {
+test("a read stopped after two pages resumes from the crawl's URL records in the checkpoint: a page visited before the stop is not requested again, and a page that only the home page links, which the resumed read does not read again, is still loaded", async (t) => {
   await using cache = await new TemporaryFiles().directory('web-cache-');
   const requests: string[] = [];
   const article = (name: string) =>
@@ -287,7 +287,7 @@ test("a read stopped after two pages resumes from the crawl's URL records in the
     name: 'web',
     source,
     destination,
-    steps: (await source.discover()).streams.map(
+    steps: (await source.discover({ signal: t.signal })).streams.map(
       (stream) =>
         new Copy(stream, destination.table(stream.name), {
           id: `records:${stream.name}`,
@@ -354,7 +354,7 @@ test("a read stopped after two pages resumes from the crawl's URL records in the
   );
 });
 
-test('Markdown pages supply links, and feeds declared on crawled pages are read completely', async () => {
+test('Markdown pages supply links, and feeds declared on crawled pages are read completely', async (t) => {
   await using cache = await new TemporaryFiles().directory('web-cache-');
   const requests: string[] = [];
   await using upstream = await new HttpServer((request, response) => {
@@ -432,7 +432,7 @@ test('Markdown pages supply links, and feeds declared on crawled pages are read 
         name: 'web',
         source,
         destination,
-        steps: (await source.discover()).streams.map(
+        steps: (await source.discover({ signal: t.signal })).streams.map(
           (stream) =>
             new Copy(stream, destination.table(stream.name), {
               id: `markdown-links:${stream.name}`,
@@ -497,7 +497,7 @@ async function ran(run: Promise<unknown>, time: Clock) {
     if (time.fake.countTimers() > 0) time.fake.next();
 }
 
-test('an interruption during a long stretch of archive pages keeps the progress saved up to a second before it', async () => {
+test('an interruption during a long stretch of archive pages keeps the progress saved up to a second before it', async (t) => {
   const time = clock(0);
   await using cache = await new TemporaryFiles().directory('web-cache-');
   const requests: { url: string; at: number }[] = [];
@@ -575,7 +575,7 @@ test('an interruption during a long stretch of archive pages keeps the progress 
     name: 'web',
     source,
     destination,
-    steps: (await source.discover()).streams.map(
+    steps: (await source.discover({ signal: t.signal })).streams.map(
       (stream) =>
         new Copy(stream, destination.table(stream.name), {
           id: `archive-progress:${stream.name}`,

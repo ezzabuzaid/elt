@@ -124,12 +124,16 @@ const snake = (name: string) =>
 // One Apple source loaded as the hosts load it: every stream incrementally
 // into the documented reader view <snake_stream> of one SQLite file, with
 // files kept beside it.
-async function appleImport(source: Source, directory: string) {
+async function appleImport(
+  source: Source,
+  directory: string,
+  signal: AbortSignal,
+) {
   mkdirSync(directory, { recursive: true });
   const path = join(directory, 'data.sqlite');
   const destination = withWarehouse(new SQLiteDestination({ path }));
   const files = new LocalFiles({ directory: join(directory, 'files') });
-  const { streams } = await source.discover();
+  const { streams } = await source.discover({ signal });
   const connection = new Connection({
     name: 'apple',
     source,
@@ -810,12 +814,14 @@ const fieldsOf = (
 async function failedAfter(
   root: string,
   change: (location: BooksFixture) => Promise<void>,
+  signal: AbortSignal,
 ): Promise<Record<string, string>> {
   const location = await booksFixture(root);
   await change(location);
   const books = await appleImport(
     new AppleBooksSource(location),
     join(root, 'import'),
+    signal,
   );
   const failure = await books.load().then(
     () => null,
@@ -874,11 +880,15 @@ function failedStreams(error: {
   return streams;
 }
 
-test('Books reads its library, annotations, synced reading state and reading history as documented views', async () => {
+test('Books reads its library, annotations, synced reading state and reading history as documented views', async (t) => {
   await using scratch = await new TemporaryFiles().directory('books-');
   const location = await booksFixture(scratch.path);
   const source = new AppleBooksSource(location);
-  const books = await appleImport(source, join(scratch.path, 'import'));
+  const books = await appleImport(
+    source,
+    join(scratch.path, 'import'),
+    t.signal,
+  );
 
   await books.load();
 
@@ -889,7 +899,7 @@ test('Books reads its library, annotations, synced reading state and reading his
       )
       .map(({ name }) => name),
   );
-  const views = (await source.discover()).streams
+  const views = (await source.discover({ signal: t.signal })).streams
     .map(({ name }) => snake(name))
     .sort();
   assert.deepEqual(views, [
@@ -1102,12 +1112,13 @@ test('Books reads its library, annotations, synced reading state and reading his
   );
 });
 
-test('Books stores each book on this Mac as one file, packing an EPUB directory into an .epub, and reports a missing one without a file', async () => {
+test('Books stores each book on this Mac as one file, packing an EPUB directory into an .epub, and reports a missing one without a file', async (t) => {
   await using scratch = await new TemporaryFiles().directory('books-');
   const location = await booksFixture(scratch.path);
   const books = await appleImport(
     new AppleBooksSource(location),
     join(scratch.path, 'import'),
+    t.signal,
   );
 
   await books.load();
@@ -1188,12 +1199,13 @@ test('Books stores each book on this Mac as one file, packing an EPUB directory 
   );
 });
 
-test('Books follows each store on its own: a rerun writes nothing, and edits, deletions and changed book files land', async () => {
+test('Books follows each store on its own: a rerun writes nothing, and edits, deletions and changed book files land', async (t) => {
   await using scratch = await new TemporaryFiles().directory('books-');
   const location = await booksFixture(scratch.path);
   const books = await appleImport(
     new AppleBooksSource(location),
     join(scratch.path, 'import'),
+    t.signal,
   );
   // What a load committed to the annotations, library and book files it copied.
   const written = (loaded: Awaited<ReturnType<typeof books.load>>) =>
@@ -1298,11 +1310,15 @@ test(
     // chmod denies nothing on Windows, and nothing to root.
     skip: process.platform === 'win32' || process.getuid?.() === 0,
   },
-  async () => {
+  async (t) => {
     await using scratch = await new TemporaryFiles().directory('books-');
     const location = await booksFixture(scratch.path);
     const source = new AppleBooksSource(location);
-    const books = await appleImport(source, join(scratch.path, 'import'));
+    const books = await appleImport(
+      source,
+      join(scratch.path, 'import'),
+      t.signal,
+    );
     await books.load();
     // chmod stands in for macOS withholding Full Disk Access: the read of the
     // file is refused with EACCES where a privacy denial gives EPERM, and the
@@ -1364,7 +1380,7 @@ test(
   },
 );
 
-test('Books fails readingGoal with the file system error itself when a folder is where a preference file belongs, and does not call it unavailable', async () => {
+test('Books fails readingGoal with the file system error itself when a folder is where a preference file belongs, and does not call it unavailable', async (t) => {
   await using scratch = await new TemporaryFiles().directory('books-');
   const location = await booksFixture(scratch.path);
   await rm(location.files.appPreferences);
@@ -1372,6 +1388,7 @@ test('Books fails readingGoal with the file system error itself when a folder is
   const books = await appleImport(
     new AppleBooksSource(location),
     join(scratch.path, 'import'),
+    t.signal,
   );
 
   const failure = await books.load().then(
@@ -1392,11 +1409,15 @@ test('Books fails readingGoal with the file system error itself when a folder is
   );
 });
 
-test('Books refuses a store in a layout it does not know and a reading history format it does not know, fails only their streams, and keeps the rows it had', async () => {
+test('Books refuses a store in a layout it does not know and a reading history format it does not know, fails only their streams, and keeps the rows it had', async (t) => {
   await using scratch = await new TemporaryFiles().directory('books-');
   const location = await booksFixture(scratch.path);
   const source = new AppleBooksSource(location);
-  const books = await appleImport(source, join(scratch.path, 'import'));
+  const books = await appleImport(
+    source,
+    join(scratch.path, 'import'),
+    t.signal,
+  );
   await books.load();
   {
     using store = open(location.files.assetData);
@@ -1619,7 +1640,7 @@ test(
   },
 );
 
-test('Books imports library assets with oversized integers in unused columns', async () => {
+test('Books imports library assets with oversized integers in unused columns', async (t) => {
   await using scratch = await new TemporaryFiles().directory('books-');
   const location = await booksFixture(scratch.path);
   const source = new AppleBooksSource(location);
@@ -1627,7 +1648,11 @@ test('Books imports library assets with oversized integers in unused columns', a
     .map((name) => `"${name}"`)
     .join(', ');
   const query = `SELECT ${fields} FROM library_assets ORDER BY "assetId"`;
-  const before = await appleImport(source, join(scratch.path, 'before'));
+  const before = await appleImport(
+    source,
+    join(scratch.path, 'before'),
+    t.signal,
+  );
   await before.load();
   const expected = before.read(query);
   assert.equal(expected.length, 4);
@@ -1648,6 +1673,7 @@ test('Books imports library assets with oversized integers in unused columns', a
   const after = await appleImport(
     new AppleBooksSource(location),
     join(scratch.path, 'after'),
+    t.signal,
   );
 
   await after.load();
@@ -1661,6 +1687,7 @@ async function loadedAfter(
   root: string,
   store: keyof BooksFixture['files'],
   sql: string,
+  signal: AbortSignal,
 ) {
   const location = await booksFixture(root);
   {
@@ -1670,6 +1697,7 @@ async function loadedAfter(
   const books = await appleImport(
     new AppleBooksSource(location),
     join(root, 'import'),
+    signal,
   );
   await books.load();
   return books;
@@ -1677,7 +1705,7 @@ async function loadedAfter(
 
 // Books' indexes on its business identifiers are not unique; only Z_PK is a
 // key (ADR 0022 of elt), so each of these repeats is a row of its own.
-test('Books loads every library asset and its book file when two rows hold one asset identifier', async () => {
+test('Books loads every library asset and its book file when two rows hold one asset identifier', async (t) => {
   await using scratch = await new TemporaryFiles().directory('books-');
 
   const books = await loadedAfter(
@@ -1685,6 +1713,7 @@ test('Books loads every library asset and its book file when two rows hold one a
     'library',
     `INSERT INTO ZBKLIBRARYASSET (Z_PK, Z_ENT, Z_OPT, ZASSETID, ZTITLE, ZCONTENTTYPE, ZPATH, ZSERIESCONTAINER)
        SELECT 5, Z_ENT, Z_OPT, ZASSETID, 'Design, again', ZCONTENTTYPE, ZPATH, 1 FROM ZBKLIBRARYASSET WHERE Z_PK = 1`,
+    t.signal,
   );
 
   assert.deepEqual(
@@ -1716,7 +1745,7 @@ test('Books loads every library asset and its book file when two rows hold one a
   );
 });
 
-test('Books loads every collection when two rows hold one collection identifier', async () => {
+test('Books loads every collection when two rows hold one collection identifier', async (t) => {
   await using scratch = await new TemporaryFiles().directory('books-');
 
   const books = await loadedAfter(
@@ -1724,6 +1753,7 @@ test('Books loads every collection when two rows hold one collection identifier'
     'library',
     `INSERT INTO ZBKCOLLECTION (Z_PK, Z_ENT, Z_OPT, ZCOLLECTIONID, ZTITLE, ZDELETEDFLAG, ZHIDDEN, ZPLACEHOLDER)
        VALUES (3, 2, 1, 'Finished_Collection_ID', 'Finished again', 0, 0, 0)`,
+    t.signal,
   );
 
   assert.deepEqual(
@@ -1740,7 +1770,7 @@ test('Books loads every collection when two rows hold one collection identifier'
   );
 });
 
-test('Books loads every collection member when one book is a member of one collection twice', async () => {
+test('Books loads every collection member when one book is a member of one collection twice', async (t) => {
   await using scratch = await new TemporaryFiles().directory('books-');
 
   const books = await loadedAfter(
@@ -1748,6 +1778,7 @@ test('Books loads every collection member when one book is a member of one colle
     'library',
     `INSERT INTO ZBKCOLLECTIONMEMBER (Z_PK, Z_ENT, Z_OPT, ZCOLLECTION, ZASSET, ZASSETID, ZSORTKEY)
        VALUES (3, 3, 1, 1, 2, 'P2', 3)`,
+    t.signal,
   );
 
   assert.deepEqual(
@@ -1770,7 +1801,7 @@ test('Books loads every collection member when one book is a member of one colle
   );
 });
 
-test('Books loads every annotation when two rows hold one annotation UUID', async () => {
+test('Books loads every annotation when two rows hold one annotation UUID', async (t) => {
   await using scratch = await new TemporaryFiles().directory('books-');
 
   const books = await loadedAfter(
@@ -1778,6 +1809,7 @@ test('Books loads every annotation when two rows hold one annotation UUID', asyn
     'annotations',
     `INSERT INTO ZAEANNOTATION (Z_PK, Z_ENT, Z_OPT, ZANNOTATIONUUID, ZANNOTATIONASSETID, ZANNOTATIONTYPE, ZANNOTATIONISUNDERLINE, ZANNOTATIONDELETED, ZANNOTATIONSELECTEDTEXT)
        VALUES (5, 1, 1, 'H-1', 'A1', 2, 0, 0, 'Grids, again')`,
+    t.signal,
   );
 
   assert.deepEqual(
@@ -1793,7 +1825,7 @@ test('Books loads every annotation when two rows hold one annotation UUID', asyn
   );
 });
 
-test('Books loads every purchase when two rows hold one store ID', async () => {
+test('Books loads every purchase when two rows hold one store ID', async (t) => {
   await using scratch = await new TemporaryFiles().directory('books-');
 
   const books = await loadedAfter(
@@ -1801,6 +1833,7 @@ test('Books loads every purchase when two rows hold one store ID', async () => {
     'purchases',
     `INSERT INTO ZBLJALISCOSERVERITEM (Z_PK, Z_ENT, Z_OPT, ZSTOREID, ZTITLE)
        VALUES (2, 4, 1, '1587320271', 'Bought, in another list')`,
+    t.signal,
   );
 
   assert.deepEqual(
@@ -1816,7 +1849,7 @@ test('Books loads every purchase when two rows hold one store ID', async () => {
   );
 });
 
-test('Books loads every theme when two rows hold one theme identifier', async () => {
+test('Books loads every theme when two rows hold one theme identifier', async (t) => {
   await using scratch = await new TemporaryFiles().directory('books-');
 
   const books = await loadedAfter(
@@ -1824,6 +1857,7 @@ test('Books loads every theme when two rows hold one theme identifier', async ()
     'themes',
     `INSERT INTO ZBOOKTHEME (Z_PK, Z_ENT, Z_OPT, ZIDENTIFIER, ZLINEHEIGHT)
        VALUES (2, 1, 1, 'Quiet', 1.6)`,
+    t.signal,
   );
 
   assert.deepEqual(
@@ -1841,7 +1875,7 @@ test('Books loads every theme when two rows hold one theme identifier', async ()
 
 // A business identifier is a column, not a key (ADR 0022 of elt), so a row
 // that lacks one is a row like any other.
-test('Books loads a library asset and its book file that have no asset identifier', async () => {
+test('Books loads a library asset and its book file that have no asset identifier', async (t) => {
   await using scratch = await new TemporaryFiles().directory('books-');
 
   const books = await loadedAfter(
@@ -1849,6 +1883,7 @@ test('Books loads a library asset and its book file that have no asset identifie
     'library',
     `INSERT INTO ZBKLIBRARYASSET (Z_PK, Z_ENT, Z_OPT, ZASSETID, ZTITLE, ZCONTENTTYPE, ZPATH)
        SELECT 5, Z_ENT, Z_OPT, NULL, 'Design, unnamed', ZCONTENTTYPE, ZPATH FROM ZBKLIBRARYASSET WHERE Z_PK = 1`,
+    t.signal,
   );
 
   assert.deepEqual(
@@ -1869,7 +1904,7 @@ test('Books loads a library asset and its book file that have no asset identifie
   );
 });
 
-test('Books loads a collection that has no collection identifier', async () => {
+test('Books loads a collection that has no collection identifier', async (t) => {
   await using scratch = await new TemporaryFiles().directory('books-');
 
   const books = await loadedAfter(
@@ -1877,6 +1912,7 @@ test('Books loads a collection that has no collection identifier', async () => {
     'library',
     `INSERT INTO ZBKCOLLECTION (Z_PK, Z_ENT, Z_OPT, ZCOLLECTIONID, ZTITLE, ZDELETEDFLAG, ZHIDDEN, ZPLACEHOLDER)
        VALUES (3, 2, 1, NULL, 'Unnamed', 0, 0, 0)`,
+    t.signal,
   );
 
   assert.deepEqual(
@@ -1889,7 +1925,7 @@ test('Books loads a collection that has no collection identifier', async () => {
   );
 });
 
-test('Books loads a collection member that has no asset identifier', async () => {
+test('Books loads a collection member that has no asset identifier', async (t) => {
   await using scratch = await new TemporaryFiles().directory('books-');
 
   const books = await loadedAfter(
@@ -1897,6 +1933,7 @@ test('Books loads a collection member that has no asset identifier', async () =>
     'library',
     `INSERT INTO ZBKCOLLECTIONMEMBER (Z_PK, Z_ENT, Z_OPT, ZCOLLECTION, ZASSET, ZASSETID, ZSORTKEY)
        VALUES (3, 3, 1, 1, 2, NULL, 3)`,
+    t.signal,
   );
 
   assert.deepEqual(
@@ -1909,7 +1946,7 @@ test('Books loads a collection member that has no asset identifier', async () =>
   );
 });
 
-test('Books loads an annotation that has no annotation UUID', async () => {
+test('Books loads an annotation that has no annotation UUID', async (t) => {
   await using scratch = await new TemporaryFiles().directory('books-');
 
   const books = await loadedAfter(
@@ -1917,6 +1954,7 @@ test('Books loads an annotation that has no annotation UUID', async () => {
     'annotations',
     `INSERT INTO ZAEANNOTATION (Z_PK, Z_ENT, Z_OPT, ZANNOTATIONUUID, ZANNOTATIONASSETID, ZANNOTATIONTYPE, ZANNOTATIONISUNDERLINE, ZANNOTATIONDELETED, ZANNOTATIONSELECTEDTEXT)
        VALUES (5, 1, 1, NULL, 'A1', 2, 0, 0, 'Grids, unnamed')`,
+    t.signal,
   );
 
   assert.deepEqual(
@@ -1929,7 +1967,7 @@ test('Books loads an annotation that has no annotation UUID', async () => {
   );
 });
 
-test('Books loads a purchase that has no store ID', async () => {
+test('Books loads a purchase that has no store ID', async (t) => {
   await using scratch = await new TemporaryFiles().directory('books-');
 
   const books = await loadedAfter(
@@ -1937,6 +1975,7 @@ test('Books loads a purchase that has no store ID', async () => {
     'purchases',
     `INSERT INTO ZBLJALISCOSERVERITEM (Z_PK, Z_ENT, Z_OPT, ZSTOREID, ZTITLE)
        VALUES (2, 4, 1, NULL, 'Bought, unnamed')`,
+    t.signal,
   );
 
   assert.deepEqual(
@@ -1949,7 +1988,7 @@ test('Books loads a purchase that has no store ID', async () => {
   );
 });
 
-test('Books loads a theme that has no theme identifier', async () => {
+test('Books loads a theme that has no theme identifier', async (t) => {
   await using scratch = await new TemporaryFiles().directory('books-');
 
   const books = await loadedAfter(
@@ -1957,6 +1996,7 @@ test('Books loads a theme that has no theme identifier', async () => {
     'themes',
     `INSERT INTO ZBOOKTHEME (Z_PK, Z_ENT, Z_OPT, ZIDENTIFIER, ZLINEHEIGHT)
        VALUES (2, 1, 1, NULL, 1.6)`,
+    t.signal,
   );
 
   assert.deepEqual(
@@ -1969,7 +2009,7 @@ test('Books loads a theme that has no theme identifier', async () => {
   );
 });
 
-test('a malformed or missing Books store, column or value fails only the streams that read it', async () => {
+test('a malformed or missing Books store, column or value fails only the streams that read it', async (t) => {
   await using scratch = await new TemporaryFiles().directory('books-');
   // The failures one load has after running sql on one store of a fresh
   // fixture.
@@ -1978,17 +2018,23 @@ test('a malformed or missing Books store, column or value fails only the streams
     store: keyof BooksFixture['files'],
     sql: string,
   ) =>
-    failedAfter(join(scratch.path, name), async ({ files }) => {
-      using database = open(files[store]);
-      database.exec(sql);
-    });
+    failedAfter(
+      join(scratch.path, name),
+      async ({ files }) => {
+        using database = open(files[store]);
+        database.exec(sql);
+      },
+      t.signal,
+    );
   const withoutKey = (
     name: string,
     store: keyof BooksFixture['files'],
     table: string,
   ) =>
-    failedAfter(join(scratch.path, name), async ({ files }) =>
-      withoutPrimaryKey(files[store], table),
+    failedAfter(
+      join(scratch.path, name),
+      async ({ files }) => withoutPrimaryKey(files[store], table),
+      t.signal,
     );
   const library = [
     'bookFiles',
@@ -2050,6 +2096,7 @@ test('a malformed or missing Books store, column or value fails only the streams
     async ({ groupContainer }) => {
       await rm(groupContainer, { recursive: true });
     },
+    t.signal,
   );
   const emptyHistory = await afterSql(
     'empty-history',
@@ -2069,6 +2116,7 @@ test('a malformed or missing Books store, column or value fails only the streams
           ),
         );
     },
+    t.signal,
   );
 
   // A store missing a column a stream reads fails every stream of that store.
@@ -2173,7 +2221,7 @@ test(
     // chmod denies nothing on Windows, and nothing to root.
     skip: process.platform === 'win32' || process.getuid?.() === 0,
   },
-  async () => {
+  async (t) => {
     await using scratch = await new TemporaryFiles().directory('books-');
     await using denial = new AsyncDisposableStack();
     // The app's preferences as an XML property list, which Books never writes.
@@ -2194,12 +2242,14 @@ test(
         await chmod(files.sharedPreferences, 0o000);
         denial.defer(() => chmod(files.sharedPreferences, 0o644));
       },
+      t.signal,
     );
     const appXml = await failedAfter(
       join(scratch.path, 'app-xml'),
       async ({ files }) => {
         await xmlPreferences(files.appPreferences);
       },
+      t.signal,
     );
     const both = await failedAfter(
       join(scratch.path, 'both'),
@@ -2207,6 +2257,7 @@ test(
         await xmlPreferences(files.appPreferences);
         await rm(files.sharedPreferences);
       },
+      t.signal,
     );
 
     assert.deepEqual(Object.keys(sharedDenied), ['readingGoal']);
@@ -2381,11 +2432,13 @@ test('Books reads no reading history when Books holds no live document, and load
 async function reloadedHistory(
   root: string,
   change: (readingHistory: DatabaseSync) => void,
+  signal: AbortSignal,
 ) {
   const location = await booksFixture(root);
   const books = await appleImport(
     new AppleBooksSource(location),
     join(root, 'import'),
+    signal,
   );
   const exported = () =>
     ['reading_months', 'reading_days', 'streak_records'].map(
@@ -2413,7 +2466,7 @@ async function reloadedHistory(
   return { before, after: exported(), failed, location };
 }
 
-test('Books refuses reading history it holds twice, and keeps the history it exported', async () => {
+test('Books refuses reading history it holds twice, and keeps the history it exported', async (t) => {
   await using scratch = await new TemporaryFiles().directory('books-');
 
   const { before, after, failed, location } = await reloadedHistory(
@@ -2422,6 +2475,7 @@ test('Books refuses reading history it holds twice, and keeps the history it exp
       history.exec(
         "INSERT INTO ZCRDTMODELSYNCENTITY (Z_ENT, Z_OPT, ZTYPE, ZDELETEDFLAG, ZPROTODATA) SELECT Z_ENT, Z_OPT, ZTYPE, 0, ZPROTODATA FROM ZCRDTMODELSYNCENTITY WHERE ZTYPE = 'ReadingHistoryModel'",
       ),
+    t.signal,
   );
 
   assert.deepEqual(Object.keys(failed).sort(), [
@@ -2438,7 +2492,7 @@ test('Books refuses reading history it holds twice, and keeps the history it exp
   assert.deepEqual(after, before);
 });
 
-test('Books refuses a reading history document that is not bytes, and keeps the history it exported', async () => {
+test('Books refuses a reading history document that is not bytes, and keeps the history it exported', async (t) => {
   await using scratch = await new TemporaryFiles().directory('books-');
 
   const { before, after, failed, location } = await reloadedHistory(
@@ -2447,6 +2501,7 @@ test('Books refuses a reading history document that is not bytes, and keeps the 
       history.exec(
         "UPDATE ZCRDTMODELSYNCENTITY SET ZPROTODATA = 'not a document' WHERE ZTYPE = 'ReadingHistoryModel'",
       ),
+    t.signal,
   );
 
   assert.deepEqual(Object.keys(failed).sort(), [
@@ -2483,7 +2538,7 @@ const PRIMARY_KEY_ORDER: Readonly<Record<string, readonly string[]>> = {
   themes: ['1', '2'],
 };
 
-test('Books writes every stream with its fields in schema order and its rows in store order', async () => {
+test('Books writes every stream with its fields in schema order and its rows in store order', async (t) => {
   await using scratch = await new TemporaryFiles().directory('books-');
   const location = await booksFixture(scratch.path);
   {
@@ -2525,7 +2580,7 @@ test('Books writes every stream with its fields in schema order and its rows in 
       );
   }
   const source = new AppleBooksSource(location);
-  const { streams } = await source.discover();
+  const { streams } = await source.discover({ signal: t.signal });
 
   const read = await Promise.all(
     streams.map(async (stream) => ({
@@ -2814,7 +2869,7 @@ test('Books takes the reading goal from whichever preference file holds it', asy
   ]);
 });
 
-test('Books classifies each book file by what is on disk', async () => {
+test('Books classifies each book file by what is on disk', async (t) => {
   await using scratch = await new TemporaryFiles().directory('books-');
   // A book Books added from a file at path.
   const addBook = (
@@ -2868,6 +2923,7 @@ test('Books classifies each book file by what is on disk', async () => {
   const books = await appleImport(
     new AppleBooksSource(location),
     join(scratch.path, 'import'),
+    t.signal,
   );
   const emptyLocation = await booksFixture(join(scratch.path, 'empty-listed'));
   await addEmptyPackage(emptyLocation);
@@ -2876,7 +2932,11 @@ test('Books classifies each book file by what is on disk', async () => {
 
   await books.load();
   const listed = await readStream(emptySource, emptySource.bookFiles);
-  const empty = await failedAfter(join(scratch.path, 'empty'), addEmptyPackage);
+  const empty = await failedAfter(
+    join(scratch.path, 'empty'),
+    addEmptyPackage,
+    t.signal,
+  );
 
   assert.deepEqual(
     rows(
@@ -2984,6 +3044,7 @@ test('Books classifies each book file by what is on disk', async () => {
         await chmod(denied, 0o000);
         locked.push(denied);
       },
+      t.signal,
     );
 
     // A package it cannot list is not a missing one: bookFiles fails, and
@@ -3007,7 +3068,7 @@ test('Books reads this Mac’s stores into SQLite without opening iCloud placeho
     }),
   );
   const files = new LocalFiles({ directory: join(scratch.path, 'files') });
-  const { streams } = await source.discover();
+  const { streams } = await source.discover({ signal: t.signal });
   const history = new SQLiteSyncHistory();
   const pipeline = new Pipeline({
     clock: globalThis,
@@ -3081,7 +3142,7 @@ test('a Books watch keeps every stream current while its stores hold still', asy
   const data = join(dir.path, 'out.sqlite');
   const destination = withWarehouse(new SQLiteDestination({ path: data }));
   const history = new SQLiteSyncHistory();
-  const { streams } = await source.discover();
+  const { streams } = await source.discover({ signal: t.signal });
   const clock = createClock();
   const controller = new AbortController();
   const watching = new Pipeline({
@@ -3181,7 +3242,7 @@ test('a Books pass over a large annotation store holds one annotation at a time,
     const source = new AppleBooksSource({ container: process.env.CONTAINER, groupContainer: process.env.GROUP_CONTAINER });
     const destination = new SQLiteDestination({ path: process.env.OUT + '/data.sqlite' });
     { using database = open(destination.path); warehouse.apply(database, { rows: 'keep' }); }
-    const { streams } = await source.discover();
+    const { streams } = await source.discover({ signal: AbortSignal.timeout(60_000) });
     const history = new SQLiteSyncHistory();
     await new Pipeline({ admission: new SemaphoreSlim(1), clock: globalThis,
       history,

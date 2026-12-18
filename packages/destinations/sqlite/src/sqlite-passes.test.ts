@@ -1123,6 +1123,287 @@ test('a copy that selects a key for a stream with its own key is declared, and t
   assert.deepEqual([pass?.state, pass?.error], ['failed', why]);
 });
 
+test('a source that does not describe its streams within ten minutes of the pipeline clock fails the run for a transient reason, and the history records its copy by the declared name and modes, with no coverage', async (t) => {
+  await using scratch = await new TemporaryFiles().directory('elt-passes-');
+  const clock = createClock(Date.parse('2001-02-03T04:05:06.000Z'));
+  const asked = Promise.withResolvers<void>();
+  // A server that stops answering while the source describes its tables: the
+  // discovery ends only when its signal aborts.
+  class Stalled extends LiveSource {
+    override coverage() {
+      return { description: 'test', selection: {} };
+    }
+
+    readonly identity = 'stalled';
+    protected readonly catalog = new Catalog([stream('notes')]);
+
+    override async discover({
+      signal,
+    }: {
+      readonly signal: AbortSignal;
+    }): Promise<Catalog> {
+      asked.resolve();
+      return new Promise((_, reject) =>
+        signal.addEventListener('abort', () => reject(signal.reason), {
+          once: true,
+        }),
+      );
+    }
+
+    protected override async open() {
+      return new AsyncDisposableStack();
+    }
+
+    override changeSignals(streams: readonly Stream[]) {
+      return filled(streams);
+    }
+
+    protected override async *extract() {
+      yield { stream: 'notes', data: { id: 'never read' } };
+    }
+  }
+  const destination = withWarehouse(
+    new SQLiteDestination({
+      path: join(scratch.path, 'data.sqlite'),
+    }),
+  );
+  const running = new Pipeline({
+    clock,
+    history: new SQLiteSyncHistory(),
+    connections: [
+      new Connection({
+        name: 'stalled',
+        source: new Stalled(),
+        destination,
+        steps: [
+          new Copy({ name: 'notes' }, destination.table('notes'), {
+            syncMode: 'full_refresh',
+            destinationSyncMode: 'overwrite',
+          }),
+        ],
+      }),
+    ],
+    admission: new SemaphoreSlim(1),
+  }).run();
+  let settled = false;
+  running.then(
+    () => (settled = true),
+    () => (settled = true),
+  );
+
+  await asked.promise;
+  await clock.tickAsync(10 * 60_000 - 1);
+  assert.equal(settled, false);
+  await clock.tickAsync(1);
+
+  await assert.rejects(
+    running,
+    (error) =>
+      error instanceof DOMException &&
+      error.name === 'TimeoutError' &&
+      error.message ===
+        'Source stalled did not describe its streams within 10 minutes',
+  );
+  const { pass } = readPassStatus(destination.path);
+  assert.deepEqual([pass?.state, pass?.failureType], ['failed', 'transient']);
+  assert.deepEqual(
+    (
+      await shell(
+        destination.path,
+        'SELECT stream, sync_mode, destination_sync_mode, description, selection, status FROM extraction_coverage',
+        t.signal,
+      )
+    ).rows,
+    [
+      {
+        stream: 'notes',
+        sync_mode: 'full_refresh',
+        destination_sync_mode: 'overwrite',
+        description: null,
+        selection: null,
+        status: 'failed',
+      },
+    ],
+  );
+});
+
+test('a copy that names a stream its source does not have fails the run before it reads, and the history records it by the declared name and modes, with no coverage, beside the copies the source describes', async (t) => {
+  await using scratch = await new TemporaryFiles().directory('elt-passes-');
+  class Notes extends LiveSource {
+    override coverage() {
+      return { description: 'test', selection: {} };
+    }
+
+    readonly identity = 'notes';
+    readonly notes = stream('notes');
+    protected readonly catalog = new Catalog([this.notes]);
+
+    protected override async open() {
+      return new AsyncDisposableStack();
+    }
+
+    override changeSignals(streams: readonly Stream[]) {
+      return filled(streams);
+    }
+
+    protected override async *extract() {
+      yield { stream: 'notes', data: { id: 'never read' } };
+    }
+  }
+  const source = new Notes();
+  const destination = withWarehouse(
+    new SQLiteDestination({
+      path: join(scratch.path, 'data.sqlite'),
+    }),
+  );
+  const pipeline = new Pipeline({
+    clock: globalThis,
+    history: new SQLiteSyncHistory(),
+    connections: [
+      new Connection({
+        name: 'notes',
+        source,
+        destination,
+        steps: [
+          new Copy(source.notes, destination.table('notes')),
+          new Copy({ name: 'gone' }, destination.table('gone'), {
+            syncMode: 'full_refresh',
+            destinationSyncMode: 'overwrite',
+          }),
+        ],
+      }),
+    ],
+    admission: new SemaphoreSlim(1),
+  });
+
+  await assert.rejects(pipeline.run(), new TypeError('Unknown stream: gone'));
+
+  const { pass } = readPassStatus(destination.path);
+  assert.deepEqual(
+    [pass?.state, pass?.error],
+    ['failed', 'Unknown stream: gone'],
+  );
+  assert.deepEqual(
+    (
+      await shell(
+        destination.path,
+        'SELECT stream, target_table, sync_mode, destination_sync_mode, description, selection, status FROM extraction_coverage ORDER BY stream',
+        t.signal,
+      )
+    ).rows,
+    [
+      {
+        stream: 'gone',
+        target_table: 'gone',
+        sync_mode: 'full_refresh',
+        destination_sync_mode: 'overwrite',
+        description: null,
+        selection: null,
+        status: 'failed',
+      },
+      {
+        stream: 'notes',
+        target_table: 'notes',
+        sync_mode: 'full_refresh',
+        destination_sync_mode: 'overwrite',
+        description: 'test',
+        selection: '{}',
+        status: 'failed',
+      },
+    ],
+  );
+});
+
+test('a watch tries a discovery that failed for a transient reason again on the back-off of its retries, and then watches', async (t) => {
+  await using scratch = await new TemporaryFiles().directory('elt-passes-');
+  const clock = createClock(Date.parse('2001-02-03T04:05:06.000Z'));
+  class Unreachable extends Error {}
+  let discoveries = 0;
+  // A server that refuses the first connection of the watch.
+  class Flaky extends Finishing {
+    override async discover(): Promise<Catalog> {
+      discoveries += 1;
+      if (discoveries === 1) throw new Unreachable('the server is down');
+      return this.catalog;
+    }
+
+    override failureType(error: unknown) {
+      return error instanceof Unreachable
+        ? ('transient' as const)
+        : super.failureType(error);
+    }
+  }
+  const source = new Flaky();
+  const destination = withWarehouse(
+    new SQLiteDestination({
+      path: join(scratch.path, 'data.sqlite'),
+    }),
+  );
+  const controller = new AbortController();
+  const watch = new Pipeline({
+    clock,
+    history: new SQLiteSyncHistory(),
+    connections: [
+      new Connection({
+        name: 'notes',
+        source,
+        destination,
+        steps: [new Copy(source.notes, destination.table('notes'))],
+      }),
+    ],
+    admission: new SemaphoreSlim(1),
+  }).watch({ signal: controller.signal });
+  try {
+    // The watch gives its first event or rejects; either ends the wait.
+    let first:
+      | { readonly event: IteratorResult<unknown> }
+      | { readonly error: unknown }
+      | undefined;
+    watch.next().then(
+      (event) => (first = { event }),
+      (error: unknown) => (first = { error }),
+    );
+    while (first === undefined) await clock.tickAsync(1_000);
+
+    assert.equal(discoveries, 2);
+    assert.ok(
+      'event' in first &&
+        first.event.done !== true &&
+        typeof first.event.value === 'object' &&
+        first.event.value !== null &&
+        'kind' in first.event.value &&
+        first.event.value.kind === 'pass',
+      'error' in first ? String(first.error) : 'the watch ended',
+    );
+    assert.deepEqual(
+      (
+        await shell(
+          destination.path,
+          'SELECT a.status, a.failure_type, a.error, c.description FROM sync_attempts AS a JOIN extraction_coverage AS c ON c.attempt_id = a.attempt_id ORDER BY a.attempt_id',
+          t.signal,
+        )
+      ).rows,
+      [
+        {
+          status: 'failed',
+          failure_type: 'transient',
+          error: 'the server is down',
+          description: null,
+        },
+        {
+          status: 'succeeded',
+          failure_type: null,
+          error: null,
+          description: 'test',
+        },
+      ],
+    );
+  } finally {
+    controller.abort();
+    await watch.return(undefined);
+  }
+});
+
 // One record of the stream records, from a source of its own identity.
 class Recording extends LiveSource {
   override coverage() {

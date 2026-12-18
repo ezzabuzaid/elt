@@ -151,7 +151,7 @@ function warehouse(
       connections: [
         new Connection({
           name: 'raw',
-          source: new Scripted([copy.from], steps),
+          source: new Scripted([stream], steps),
           destination,
           steps: [copy],
         }),

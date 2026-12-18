@@ -26,7 +26,9 @@ const destination = new SQLiteDestination({ path: './dia.sqlite' });
   using database = open(destination.path);
   warehouse.apply(database, { rows: 'keep' });
 }
-const { streams } = await source.discover();
+const { streams } = await source.discover({
+  signal: AbortSignal.timeout(60_000),
+});
 
 await new Pipeline({
   clock: globalThis,

@@ -1,5 +1,6 @@
 import type { Engine } from '@zukhruf/checkpoint';
 
+import type { Catalog } from './catalog.ts';
 import type { ConfiguredCopy } from './configured-copy.ts';
 import { CopyConfiguration } from './copy-configuration.ts';
 import { Copy } from './copy.ts';
@@ -39,11 +40,13 @@ export class Connection<Target extends DestinationTarget> {
     Object.freeze(this);
   }
 
-  // Configures each copy against its source's stream for one run, as
-  // Airbyte's platform builds the configured catalog of a job from the
-  // connection's selection, and refuses, without I/O, a copy that its
-  // stream, its source or its destination cannot take.
-  configure(): readonly ConfiguredCopy<Target>[] {
+  // Configures each copy with the stream of its name in catalog, what the
+  // source discovered at the start of the run, as Airbyte's platform builds
+  // the configured catalog of a job from the connection's selection and the
+  // discovered catalog. Refuses, without I/O, a copy whose stream the catalog
+  // does not hold, and one that its stream, its source or its destination
+  // cannot take.
+  configure(catalog: Catalog): readonly ConfiguredCopy<Target>[] {
     // One read routes messages and states by stream, as Airbyte's configured
     // catalog lists each stream once.
     const streams = this.steps.map((copy) => copy.from.name);
@@ -52,7 +55,7 @@ export class Connection<Target extends DestinationTarget> {
     return Object.freeze(
       this.steps.map((copy) => {
         const configuration = new CopyConfiguration(
-          copy.from,
+          catalog.get(copy.from.name),
           copy.modes,
           copy.to.fileReads,
         );

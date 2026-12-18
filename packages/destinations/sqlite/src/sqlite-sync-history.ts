@@ -95,15 +95,18 @@ export class SQLiteSyncHistory extends SyncHistory<SQLiteTable> {
       const declare = database.prepare(
         `INSERT INTO ${coverage} ("attempt_id", "stream", "target_table", "sync_mode", "destination_sync_mode", "description", "selection") VALUES (?, ?, ?, ?, ?, ?, ?)`,
       );
-      for (const { copy, coverage } of copies)
+      // A copy whose stream the run never described has no coverage.
+      for (const declared of copies)
         declare.run(
           id,
-          copy.from.name,
-          copy.to.name,
-          copy.modes.syncMode,
-          copy.modes.destinationSyncMode,
-          coverage.description,
-          JSON.stringify(coverage.selection),
+          declared.copy.from.name,
+          declared.copy.to.name,
+          declared.copy.modes.syncMode,
+          declared.copy.modes.destinationSyncMode,
+          'coverage' in declared ? declared.coverage.description : null,
+          'coverage' in declared
+            ? JSON.stringify(declared.coverage.selection)
+            : null,
         );
       return id;
     });

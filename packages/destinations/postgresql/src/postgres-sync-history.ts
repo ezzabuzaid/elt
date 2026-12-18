@@ -110,13 +110,16 @@ export class PostgresSyncHistory extends SyncHistory<PostgresTable> {
           SELECT ${attempt.id}::bigint, stream, target_table, sync_mode,
             destination_sync_mode, description, selection
           FROM jsonb_to_recordset(${sql.json(
-            copies.map(({ copy, coverage }) => ({
-              stream: copy.from.name,
-              target_table: copy.to.name,
-              sync_mode: copy.modes.syncMode,
-              destination_sync_mode: copy.modes.destinationSyncMode,
-              description: coverage.description,
-              selection: coverage.selection,
+            // A copy whose stream the run never described has no coverage.
+            copies.map((declared) => ({
+              stream: declared.copy.from.name,
+              target_table: declared.copy.to.name,
+              sync_mode: declared.copy.modes.syncMode,
+              destination_sync_mode: declared.copy.modes.destinationSyncMode,
+              description:
+                'coverage' in declared ? declared.coverage.description : null,
+              selection:
+                'coverage' in declared ? declared.coverage.selection : null,
             })),
           )}) AS c(stream text, target_table text, sync_mode text,
             destination_sync_mode text, description text, selection jsonb)`,

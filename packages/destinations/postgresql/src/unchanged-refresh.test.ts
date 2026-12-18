@@ -138,12 +138,16 @@ function refsImport(url: string) {
   });
   // A refresh of the dataset alone, as the pipeline asks for one after a
   // commit, for a state of the inputs that only a person makes by hand.
-  const refresh = () =>
-    dataset.refresh({
-      copies: connections.flatMap((connection) => connection.configure()),
+  const refresh = async (signal: AbortSignal) => {
+    const catalog = await source.discover({ signal });
+    return dataset.refresh({
+      copies: connections.flatMap((connection) =>
+        connection.configure(catalog),
+      ),
       clock: globalThis,
       trigger: { kind: 'commit', tried: new Set() },
     });
+  };
   return { host, rule, pipeline, refresh };
 }
 
@@ -243,7 +247,7 @@ test('a new fingerprint of the rule makes the next refresh read its inputs and m
   );
 });
 
-test('an input table made again by hand, with rows of commits before the last refresh, makes the next refresh read it in full', async () => {
+test('an input table made again by hand, with rows of commits before the last refresh, makes the next refresh read it in full', async (t) => {
   await using database = await databases.database();
   await using clients = new AsyncDisposableStack();
   const url = database.connectionString;
@@ -264,7 +268,7 @@ test('an input table made again by hand, with rows of commits before the last re
     await transaction`CREATE VIEW marts.items AS SELECT id, ref FROM _warehouse.raw_items`;
   });
 
-  await refs.refresh();
+  await refs.refresh(t.signal);
 
   assert.deepEqual(
     [...(await sql.unsafe(outputs))],
@@ -272,7 +276,7 @@ test('an input table made again by hand, with rows of commits before the last re
   );
 });
 
-test('a refresh whose last position is before min_valid reads its inputs in full, as the history that would show a change may be gone', async () => {
+test('a refresh whose last position is before min_valid reads its inputs in full, as the history that would show a change may be gone', async (t) => {
   await using database = await databases.database();
   await using clients = new AsyncDisposableStack();
   const url = database.connectionString;
@@ -288,7 +292,7 @@ test('a refresh whose last position is before min_valid reads its inputs in full
   await sql`DELETE FROM _warehouse.raw_items WHERE id = '2'`;
   await sql`UPDATE _warehouse._elt_epoch SET min_valid = (SELECT max(number) FROM _warehouse._elt_commits), expired_by = 'retention'`;
 
-  await refs.refresh();
+  await refs.refresh(t.signal);
 
   assert.deepEqual(
     [...(await sql.unsafe(outputs))],
@@ -296,7 +300,7 @@ test('a refresh whose last position is before min_valid reads its inputs in full
   );
 });
 
-test('a refresh whose stored position it cannot decode resets it and reads its inputs in full, then keeps a position it can read', async () => {
+test('a refresh whose stored position it cannot decode resets it and reads its inputs in full, then keeps a position it can read', async (t) => {
   await using database = await databases.database();
   await using clients = new AsyncDisposableStack();
   const url = database.connectionString;
@@ -313,7 +317,7 @@ test('a refresh whose stored position it cannot decode resets it and reads its i
   await sql`UPDATE _warehouse.zukhruf_checkpoints SET version = 1 WHERE position LIKE '{"fingerprint"%'`;
   await sql`DELETE FROM _warehouse.raw_items WHERE id = '2'`;
 
-  await refs.refresh();
+  await refs.refresh(t.signal);
 
   assert.deepEqual(
     [...(await sql.unsafe(outputs))],
@@ -342,7 +346,7 @@ test('a refresh whose reader view a person drops after the refresh found its col
     // columns in the catalog does not.
     await person`BEGIN`;
     await person`LOCK TABLE marts.items IN ACCESS EXCLUSIVE MODE`;
-    const refreshing = refs.refresh().then(
+    const refreshing = refs.refresh(t.signal).then(
       () => 'waited',
       (error: unknown) => error,
     );

@@ -4303,7 +4303,7 @@ test('a reader view shows exactly the loaded columns and their descriptions, fol
   const path = join(scratch.path, 'note.txt');
   await writeFile(path, 'body');
   const files = new LocalFiles({ directory: join(scratch.path, 'files') });
-  const { source, destination, copy, pipeline } = await readerNotes(
+  const { stream, source, destination, copy, pipeline } = await readerNotes(
     database.connectionString,
     files,
   );
@@ -4373,7 +4373,7 @@ test('a reader view shows exactly the loaded columns and their descriptions, fol
   });
 
   await using stage = await load.prepare(
-    new CopyConfiguration(copy.from, copy.modes, copy.to.fileReads),
+    new CopyConfiguration(stream, copy.modes, copy.to.fileReads),
     copy.to,
     { writer: copy.writer(source), reloading: false },
   );

@@ -175,15 +175,22 @@ export abstract class Source<
   Context extends AsyncDisposable = AsyncDisposable,
 > {
   abstract readonly identity: string;
-  // Metadata only. Selections must use these exact Stream objects: a stream's
-  // schema shapes the destination, so a matching name is not enough.
+  // Metadata only. A configuration must hold these exact Stream objects: a
+  // stream's schema shapes the destination, so a matching name is not
+  // enough. A copy names its stream, and the pipeline configures it with the
+  // stream of that name that discover gives at the start of each run
+  // (ADR 0048).
   protected abstract readonly catalog: Catalog;
 
   // How many streams one read reads at once; their messages interleave. A
   // source raising it reads its context from several extracts together.
   protected readonly concurrency: number = 1;
 
-  async discover(): Promise<Catalog> {
+  // Airbyte's discover: the streams of the source as it describes them now.
+  // The pipeline asks at the start of each run and each watch, and aborts
+  // signal when the discovery takes longer than its limit (ADR 0048). A
+  // source whose streams are fixed gives its catalog.
+  async discover(_options: { readonly signal: AbortSignal }): Promise<Catalog> {
     return this.catalog;
   }
 

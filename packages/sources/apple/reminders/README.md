@@ -45,7 +45,9 @@ await new Pipeline({
       name: 'apple-reminders',
       source,
       destination,
-      steps: (await source.discover()).streams.map(
+      steps: (
+        await source.discover({ signal: AbortSignal.timeout(60_000) })
+      ).streams.map(
         (stream) =>
           new Copy(stream, destination.table(stream.name), {
             id: stream.name,

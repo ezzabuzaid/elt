@@ -277,13 +277,14 @@ async function pipeline(
   source: AppleCallHistorySource,
   directory: string,
   clock: PipelineClock,
+  signal: AbortSignal,
 ) {
   const destination = withWarehouse(
     new SQLiteDestination({
       path: join(directory, 'out.sqlite'),
     }),
   );
-  const { streams } = await source.discover();
+  const { streams } = await source.discover({ signal });
   const history = new SQLiteSyncHistory();
   return new Pipeline({
     clock,
@@ -338,12 +339,12 @@ function failureTypes(error: {
   ];
 }
 
-test('every Call History stream loads the store decoded, and a second run writes nothing', async () => {
+test('every Call History stream loads the store decoded, and a second run writes nothing', async (t) => {
   await using dir = await new TemporaryFiles().directory('elt-calls-');
   const path = join(dir.path, 'CallHistory.storedata');
   callHistoryFixture(path);
   const source = new AppleCallHistorySource({ path });
-  const run = await pipeline(source, dir.path, globalThis);
+  const run = await pipeline(source, dir.path, globalThis, t.signal);
   const out = join(dir.path, 'out.sqlite');
 
   await run.run();
@@ -599,7 +600,7 @@ test('every Call History stream loads the store decoded, and a second run writes
   assert.deepEqual(counts(second), unchanged);
 });
 
-test('two handle rows with one value on a call load as two participants, each with its own handle id', async () => {
+test('two handle rows with one value on a call load as two participants, each with its own handle id', async (t) => {
   await using dir = await new TemporaryFiles().directory('elt-calls-');
   const path = join(dir.path, 'CallHistory.storedata');
   callHistoryFixture(path);
@@ -614,6 +615,7 @@ test('two handle rows with one value on a call load as two participants, each wi
     new AppleCallHistorySource({ path }),
     dir.path,
     globalThis,
+    t.signal,
   );
   const out = join(dir.path, 'out.sqlite');
 
@@ -640,7 +642,7 @@ test('two handle rows with one value on a call load as two participants, each wi
   assert.deepEqual(counts(second), unchanged);
 });
 
-test('a call deleted as Core Data deletes it removes its rows, and edited records update in place', async () => {
+test('a call deleted as Core Data deletes it removes its rows, and edited records update in place', async (t) => {
   await using dir = await new TemporaryFiles().directory('elt-calls-');
   const path = join(dir.path, 'CallHistory.storedata');
   callHistoryFixture(path);
@@ -648,6 +650,7 @@ test('a call deleted as Core Data deletes it removes its rows, and edited record
     new AppleCallHistorySource({ path }),
     dir.path,
     globalThis,
+    t.signal,
   );
   const out = join(dir.path, 'out.sqlite');
   await run.run();
@@ -691,7 +694,7 @@ test('a call deleted as Core Data deletes it removes its rows, and edited record
   ]);
 });
 
-test('a date range loads the calls that started in it and only their records', async () => {
+test('a date range loads the calls that started in it and only their records', async (t) => {
   await using dir = await new TemporaryFiles().directory('elt-calls-');
   const path = join(dir.path, 'CallHistory.storedata');
   callHistoryFixture(path);
@@ -702,7 +705,7 @@ test('a date range loads the calls that started in it and only their records', a
   const source = new AppleCallHistorySource({ path, scope });
   const out = join(dir.path, 'out.sqlite');
 
-  await (await pipeline(source, dir.path, globalThis)).run();
+  await (await pipeline(source, dir.path, globalThis, t.signal)).run();
 
   assert.deepEqual(rows(out, 'SELECT id FROM calls'), [{ id: 'CALL-GROUP' }]);
   assert.deepEqual(rows(out, 'SELECT DISTINCT callId FROM callParticipants'), [
@@ -726,7 +729,7 @@ test('a date range loads the calls that started in it and only their records', a
   assert.deepEqual(source.coverage(source.calls).selection, scope);
 });
 
-test('a one-millisecond range selects the call that started within it, to the microsecond', async () => {
+test('a one-millisecond range selects the call that started within it, to the microsecond', async (t) => {
   await using dir = await new TemporaryFiles().directory('elt-calls-');
   const path = join(dir.path, 'CallHistory.storedata');
   callHistoryFixture(path);
@@ -740,14 +743,14 @@ test('a one-millisecond range selects the call that started within it, to the mi
   });
   const out = join(dir.path, 'out.sqlite');
 
-  await (await pipeline(source, dir.path, globalThis)).run();
+  await (await pipeline(source, dir.path, globalThis, t.signal)).run();
 
   assert.deepEqual(rows(out, 'SELECT id, startedAt FROM calls'), [
     { id: 'CALL-PHONE', startedAt: '2026-09-01T10:00:00.250123Z' },
   ]);
 });
 
-test('participants load whatever entity numbers this macOS gives the join table', async () => {
+test('participants load whatever entity numbers this macOS gives the join table', async (t) => {
   await using dir = await new TemporaryFiles().directory('elt-calls-');
   const path = join(dir.path, 'CallHistory.storedata');
   callHistoryFixture(path);
@@ -764,7 +767,12 @@ test('participants load whatever entity numbers this macOS gives the join table'
   const out = join(dir.path, 'out.sqlite');
 
   await (
-    await pipeline(new AppleCallHistorySource({ path }), dir.path, globalThis)
+    await pipeline(
+      new AppleCallHistorySource({ path }),
+      dir.path,
+      globalThis,
+      t.signal,
+    )
   ).run();
 
   assert.deepEqual(
@@ -781,7 +789,7 @@ test('participants load whatever entity numbers this macOS gives the join table'
   );
 });
 
-test('a store without the participant join table fails the participants stream by name while the others load', async () => {
+test('a store without the participant join table fails the participants stream by name while the others load', async (t) => {
   await using dir = await new TemporaryFiles().directory('elt-calls-');
   const path = join(dir.path, 'CallHistory.storedata');
   callHistoryFixture(path);
@@ -793,7 +801,12 @@ test('a store without the participant join table fails the participants stream b
 
   await assert.rejects(
     (
-      await pipeline(new AppleCallHistorySource({ path }), dir.path, globalThis)
+      await pipeline(
+        new AppleCallHistorySource({ path }),
+        dir.path,
+        globalThis,
+        t.signal,
+      )
     ).run(),
     (error) => {
       assert.ok(error instanceof PipelineError);
@@ -808,7 +821,7 @@ test('a store without the participant join table fails the participants stream b
   assert.equal(rows(out, 'SELECT count(*) AS n FROM calls')[0]?.n, 5);
 });
 
-test('a store that stops being readable fails every stream, naming Full Disk Access, and keeps what loaded', async () => {
+test('a store that stops being readable fails every stream, naming Full Disk Access, and keeps what loaded', async (t) => {
   await using dir = await new TemporaryFiles().directory('elt-calls-');
   const path = join(dir.path, 'CallHistory.storedata');
   callHistoryFixture(path);
@@ -816,6 +829,7 @@ test('a store that stops being readable fails every stream, naming Full Disk Acc
     new AppleCallHistorySource({ path }),
     dir.path,
     globalThis,
+    t.signal,
   );
   const out = join(dir.path, 'out.sqlite');
   await run.run();
@@ -843,7 +857,7 @@ test('a store that stops being readable fails every stream, naming Full Disk Acc
   assert.deepEqual(counts(await run.run()), unchanged);
 });
 
-test('a store missing a column this reader reads fails every stream by name and keeps what loaded', async () => {
+test('a store missing a column this reader reads fails every stream by name and keeps what loaded', async (t) => {
   await using dir = await new TemporaryFiles().directory('elt-calls-');
   const path = join(dir.path, 'CallHistory.storedata');
   callHistoryFixture(path);
@@ -851,6 +865,7 @@ test('a store missing a column this reader reads fails every stream by name and 
     new AppleCallHistorySource({ path }),
     dir.path,
     globalThis,
+    t.signal,
   );
   const out = join(dir.path, 'out.sqlite');
   await run.run();
@@ -886,6 +901,7 @@ test('a Call History watch loads each commit while callhistoryd keeps its store 
     new AppleCallHistorySource({ path }),
     dir.path,
     clock,
+    t.signal,
   );
   // callhistoryd holds its connection, and so its WAL, open the whole time.
   using callhistoryd = open(path);
@@ -974,6 +990,7 @@ test('this Mac’s call history loads every stream, one row per stored record', 
         new AppleCallHistorySource({ path: callHistoryStorePath(homedir()) }),
         dir.path,
         globalThis,
+        t.signal,
       )
     ).run();
   } catch (error) {
@@ -1027,7 +1044,7 @@ test('a Call History watch keeps every stream current while callhistoryd changes
   const data = join(dir.path, 'out.sqlite');
   const destination = withWarehouse(new SQLiteDestination({ path: data }));
   const history = new SQLiteSyncHistory();
-  const { streams } = await source.discover();
+  const { streams } = await source.discover({ signal: t.signal });
   const clock = createClock();
   const controller = new AbortController();
   const watching = new Pipeline({
@@ -1152,7 +1169,7 @@ test('a Call History pass over a large store holds one call at a time, so it loa
     const source = new AppleCallHistorySource({ path: process.env.STORE });
     const destination = new SQLiteDestination({ path: process.env.OUT + '/data.sqlite' });
     { using database = open(destination.path); warehouse.apply(database, { rows: 'keep' }); }
-    const { streams } = await source.discover();
+    const { streams } = await source.discover({ signal: AbortSignal.timeout(60_000) });
     const history = new SQLiteSyncHistory();
     await new Pipeline({ admission: new SemaphoreSlim(1), clock: globalThis,
       history,

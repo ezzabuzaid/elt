@@ -115,6 +115,7 @@ CREATE TABLE ZMTCDREPORT (Z_PK INTEGER PRIMARY KEY, ZDATE REAL, ZCONCERNS REAL);
 async function pipeline(
   source: AppleClockSource,
   directory: string,
+  signal: AbortSignal,
   selected?: readonly Stream[],
   syncMode: 'incremental' | 'full_refresh' = 'incremental',
 ) {
@@ -123,7 +124,7 @@ async function pipeline(
       path: join(directory, 'out.sqlite'),
     }),
   );
-  const streams = selected ?? (await source.discover()).streams;
+  const streams = selected ?? (await source.discover({ signal })).streams;
   const history = new SQLiteSyncHistory();
   return new Pipeline({
     clock: globalThis,
@@ -157,11 +158,11 @@ function rows(directory: string, sql: string) {
     .map((row) => ({ ...row }));
 }
 
-test('failed Clock stores preserve rows and checkpoints while independent stores keep importing', async () => {
+test('failed Clock stores preserve rows and checkpoints while independent stores keep importing', async (t) => {
   await using dir = await new TemporaryFiles().directory('clock-failure-');
   const location = await fixture(dir.path);
   const source = new AppleClockSource(location);
-  const run = await pipeline(source, dir.path);
+  const run = await pipeline(source, dir.path, t.signal);
   await run.run();
   const original = await readFile(location.stopwatches);
   await writeFile(
@@ -229,16 +230,17 @@ test('failed Clock stores preserve rows and checkpoints while independent stores
   assert.equal(rows(dir.path, 'select count(*) n from alarms')[0]?.n, 1);
 });
 
-test('Clock fails the world clocks with the file system error itself when a folder is where their file belongs, and does not call it unavailable', async () => {
+test('Clock fails the world clocks with the file system error itself when a folder is where their file belongs, and does not call it unavailable', async (t) => {
   await using dir = await new TemporaryFiles().directory('clock-');
   const location = await fixture(dir.path);
   await rm(location.cities);
   await mkdir(location.cities);
   const source = new AppleClockSource(location);
-  const { streams } = await source.discover();
+  const { streams } = await source.discover({ signal: t.signal });
   const run = await pipeline(
     source,
     dir.path,
+    t.signal,
     streams.filter(({ name }) => name === 'worldClocks'),
   );
 
@@ -273,10 +275,11 @@ test(
     await chmod(container, 0o000);
     try {
       const source = new AppleClockSource({ ...location, cities });
-      const { streams } = await source.discover();
+      const { streams } = await source.discover({ signal: t.signal });
       const run = await pipeline(
         source,
         dir.path,
+        t.signal,
         streams.filter(({ name }) =>
           ['worldClocks', 'stopwatches'].includes(name),
         ),
@@ -338,13 +341,14 @@ const runningTimer = Buffer.from(
   'base64',
 );
 
-test('Clock streams retain complete stored facts and diff unchanged, changed and deleted objects', async () => {
+test('Clock streams retain complete stored facts and diff unchanged, changed and deleted objects', async (t) => {
   await using dir = await new TemporaryFiles().directory('clock-snapshot-');
   const location = await fixture(dir.path);
   await writeFile(location.stopwatches, runningStopwatch);
   using upstream = open(location.database);
   upstream.prepare('UPDATE ZMTCDTIMER SET ZFIRETIME = ?').run(runningTimer);
-  const run = await pipeline(new AppleClockSource(location), dir.path);
+  const source = new AppleClockSource(location);
+  const run = await pipeline(source, dir.path, t.signal);
   const first = await run.run();
   assert.deepEqual(
     Object.fromEntries(first.map(({ copy, count }) => [copy.from.name, count])),
@@ -475,6 +479,7 @@ test('Clock streams retain complete stored facts and diff unchanged, changed and
   const fullRun = await pipeline(
     new AppleClockSource(location),
     full.path,
+    t.signal,
     undefined,
     'full_refresh',
   );
@@ -514,9 +519,11 @@ test('Clock streams retain complete stored facts and diff unchanged, changed and
     (await fullRun.run()).reduce((sum, { count }) => sum + count, 0),
     3,
   );
+  const catalog = await source.discover({ signal: t.signal });
   for (const { copy } of first) {
-    assert.ok(copy.from.jsonSchema.properties);
-    const columns = Object.entries(copy.from.jsonSchema.properties)
+    const { jsonSchema } = catalog.get(copy.from.name);
+    assert.ok(jsonSchema.properties);
+    const columns = Object.entries(jsonSchema.properties)
       .map(([name, field]) =>
         field.format === 'int64' ? `CAST(${name} AS TEXT) AS ${name}` : name,
       )
@@ -540,7 +547,7 @@ test('Clock streams retain complete stored facts and diff unchanged, changed and
   );
 });
 
-test('Clock loads each alarm and timer row of a MobileTimer identifier that the database repeats', async () => {
+test('Clock loads each alarm and timer row of a MobileTimer identifier that the database repeats', async (t) => {
   await using dir = await new TemporaryFiles().directory('clock-mtid-');
   const location = await fixture(dir.path);
   using upstream = open(location.database);
@@ -549,10 +556,10 @@ test('Clock loads each alarm and timer row of a MobileTimer identifier that the 
     INSERT INTO ZMTCDTIMER (Z_PK,ZMTID,ZTITLE) VALUES (2,x'33333333333343338333333333333333','Second timer');
   `);
   const source = new AppleClockSource(location);
-  const streams = (await source.discover()).streams.filter(({ name }) =>
-    ['alarms', 'timers'].includes(name),
+  const streams = (await source.discover({ signal: t.signal })).streams.filter(
+    ({ name }) => ['alarms', 'timers'].includes(name),
   );
-  await (await pipeline(source, dir.path, streams)).run();
+  await (await pipeline(source, dir.path, t.signal, streams)).run();
   assert.deepEqual(
     rows(dir.path, 'select id,uuid,title from alarms order by id'),
     [
@@ -585,7 +592,7 @@ test('Clock loads each alarm and timer row of a MobileTimer identifier that the 
   );
 });
 
-test('Clock loads each stopwatch and its laps when the stopwatch list repeats an identifier', async () => {
+test('Clock loads each stopwatch and its laps when the stopwatch list repeats an identifier', async (t) => {
   await using dir = await new TemporaryFiles().directory('clock-stopwatch-');
   const location = await fixture(dir.path);
   const second = {
@@ -600,10 +607,10 @@ test('Clock loads each stopwatch and its laps when the stopwatch list repeats an
     binary({ MTStopwatches: { MTStopwatches: [watch, second] } }),
   );
   const source = new AppleClockSource(location);
-  const streams = (await source.discover()).streams.filter(({ name }) =>
-    ['stopwatches', 'stopwatchLaps'].includes(name),
+  const streams = (await source.discover({ signal: t.signal })).streams.filter(
+    ({ name }) => ['stopwatches', 'stopwatchLaps'].includes(name),
   );
-  await (await pipeline(source, dir.path, streams)).run();
+  await (await pipeline(source, dir.path, t.signal, streams)).run();
   assert.deepEqual(
     rows(
       dir.path,
@@ -639,7 +646,7 @@ test('a Clock watch follows selected database and preference changes and cancels
   await using dir = await new TemporaryFiles().directory('clock-watch-');
   const location = await fixture(dir.path);
   const source = new AppleClockSource(location);
-  const run = await pipeline(source, dir.path, [
+  const run = await pipeline(source, dir.path, t.signal, [
     source.alarms,
     source.worldClocks,
     source.stopwatchLaps,
@@ -694,7 +701,7 @@ test('a Clock watch goes on when a preference file is removed, and loads it agai
   await using dir = await new TemporaryFiles().directory('clock-watch-');
   const location = await fixture(dir.path);
   const source = new AppleClockSource(location);
-  const run = await pipeline(source, dir.path, [
+  const run = await pipeline(source, dir.path, t.signal, [
     source.alarms,
     source.worldClocks,
     source.stopwatchLaps,
@@ -765,7 +772,11 @@ test('a Clock watch goes on when a preference file is removed, and loads it agai
 // Loads this Mac's Clock stores into the warehouse in directory through the
 // real pipeline, and gives their location, or skips the test where this Mac
 // cannot load them.
-async function loadThisMac(t: TestContext, directory: string) {
+async function loadThisMac(
+  t: TestContext,
+  directory: string,
+  signal: AbortSignal,
+) {
   if (process.platform !== 'darwin') {
     t.skip('Clock requires macOS');
     return undefined;
@@ -786,7 +797,7 @@ async function loadThisMac(t: TestContext, directory: string) {
     return undefined;
   }
   const location = clockLocation(homedir());
-  const run = await pipeline(new AppleClockSource(location), directory);
+  const run = await pipeline(new AppleClockSource(location), directory, signal);
   try {
     await run.run();
   } catch (error) {
@@ -815,7 +826,7 @@ void test.each(
   ([table, stream]) =>
     test(`this Mac's Clock table ${table} loads read-only through the real pipeline into ${stream}, row for row`, async (t) => {
       await using dir = await new TemporaryFiles().directory('clock-live-');
-      const location = await loadThisMac(t, dir.path);
+      const location = await loadThisMac(t, dir.path, t.signal);
       if (location === undefined) return;
       using db = open(location.database, { readOnly: true });
 
@@ -828,7 +839,7 @@ void test.each(
 
 test('this Mac Clock world clocks and stopwatches load read-only through the real pipeline, and each timer has its uuid', async (t) => {
   await using dir = await new TemporaryFiles().directory('clock-live-');
-  const location = await loadThisMac(t, dir.path);
+  const location = await loadThisMac(t, dir.path, t.signal);
   if (location === undefined) return;
   const cities = await readPlist(location.cities);
   assert.ok(isDictionary(cities));
@@ -856,7 +867,7 @@ test('a Clock watch keeps every stream current while its stores hold still', asy
   const data = join(dir.path, 'out.sqlite');
   const destination = withWarehouse(new SQLiteDestination({ path: data }));
   const history = new SQLiteSyncHistory();
-  const { streams } = await source.discover();
+  const { streams } = await source.discover({ signal: t.signal });
   const clock = createClock();
   const controller = new AbortController();
   const watching = new Pipeline({

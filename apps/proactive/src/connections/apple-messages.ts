@@ -15,11 +15,24 @@ const source = new AppleMessagesSource({
   home: homedir(),
 });
 const destination = new PostgresDestination({ url: warehouseUrl });
-const { streams } = await source.discover();
 
 export default new Connection({
   name: 'apple-messages',
   source,
   destination,
-  steps: streams.map(martsCopy(destination, 'messages')),
+  steps: [
+    source.chats,
+    source.handles,
+    source.chatLookups,
+    source.chatServices,
+    source.chatHandles,
+    source.messages,
+    source.chatMessages,
+    source.linkPreviews,
+    source.messageEdits,
+    source.recoverableMessages,
+    source.recoverableMessageParts,
+    source.attachments,
+    source.messageAttachments,
+  ].map(martsCopy(destination, 'messages')),
 });

@@ -109,15 +109,11 @@ const pipeline = new Pipeline({
       source,
       destination,
       steps: [
-        new Copy(
-          (await source.discover()).get('articles'),
-          destination.table('articles'),
-          {
-            id: 'web:articles',
-            syncMode: 'incremental',
-            destinationSyncMode: 'append_dedup',
-          },
-        ),
+        new Copy({ name: 'articles' }, destination.table('articles'), {
+          id: 'web:articles',
+          syncMode: 'incremental',
+          destinationSyncMode: 'append_dedup',
+        }),
       ],
     }),
   ],

@@ -23,7 +23,7 @@ import { withWarehouse } from './testing/warehouse.ts';
 import { WebSource } from './web-source.ts';
 import { WebStream } from './web-stream.ts';
 
-test('each page publishes the records it gave once read, and a page whose fingerprint did not change publishes none extracted', async () => {
+test('each page publishes the records it gave once read, and a page whose fingerprint did not change publishes none extracted', async (t) => {
   await using cache = await new TemporaryFiles().directory('web-cache-');
   // A feed of one article, which a synthetic site serves offline.
   await using upstream = await new HttpServer((request, response) => {
@@ -68,7 +68,7 @@ test('each page publishes the records it gave once read, and a page whose finger
         name: 'web',
         source,
         destination,
-        steps: (await source.discover()).streams.map(
+        steps: (await source.discover({ signal: t.signal })).streams.map(
           (stream) =>
             new Copy(stream, destination.table(stream.name), {
               id: `web:${stream.name}`,

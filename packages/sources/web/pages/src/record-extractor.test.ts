@@ -70,7 +70,7 @@ function sections(accept: string | null) {
   });
 }
 
-async function pipeline(source: WebSource, path: string) {
+async function pipeline(source: WebSource, path: string, signal: AbortSignal) {
   const destination = withWarehouse(new SQLiteDestination({ path }));
   const history = new SQLiteSyncHistory();
   return new Pipeline({
@@ -81,7 +81,7 @@ async function pipeline(source: WebSource, path: string) {
         name: 'web',
         source,
         destination,
-        steps: (await source.discover()).streams.map(
+        steps: (await source.discover({ signal })).streams.map(
           (stream) =>
             new Copy(stream, destination.table(stream.name), {
               id: `web:${stream.name}`,
@@ -95,7 +95,7 @@ async function pipeline(source: WebSource, path: string) {
   });
 }
 
-test('every record an extractor returns for a page is stored with the page provenance', async () => {
+test('every record an extractor returns for a page is stored with the page provenance', async (t) => {
   await using cache = await new TemporaryFiles().directory('web-cache-');
   await using upstream = await new HttpServer((request, response) => {
     if (request.url === '/sitemap.xml')
@@ -115,6 +115,7 @@ test('every record an extractor returns for a page is stored with the page prove
       streams: [{ stream: sections(null), inputs: [input] }],
     }),
     database.path,
+    t.signal,
   );
 
   assert.equal((await ingestion.run())[0]?.count, 2);
@@ -137,7 +138,7 @@ test('every record an extractor returns for a page is stored with the page prove
   );
 });
 
-test('the discovered stream holds the provenance columns and the extractor properties under the input and stream keys', async () => {
+test('the discovered stream holds the provenance columns and the extractor properties under the input and stream keys', async (t) => {
   await using cache = await new TemporaryFiles().directory('web-cache-');
   const stream = sections(null);
   const source = new WebSource({
@@ -146,7 +147,9 @@ test('the discovered stream holds the provenance columns and the extractor prope
     streams: [{ stream, inputs: ['https://example.com/'] }],
   });
 
-  const discovered = (await source.discover()).get('sections');
+  const discovered = (await source.discover({ signal: t.signal })).get(
+    'sections',
+  );
 
   assert.deepEqual(Object.keys(discovered.jsonSchema.properties ?? {}), [
     'inputUrl',
@@ -177,7 +180,7 @@ test('the discovered stream holds the provenance columns and the extractor prope
 });
 
 void test.each(['application/vnd.sections+json', null], (accept) =>
-  test(`an extractor's ${accept === null ? 'null Accept leaves the client default' : 'Accept reaches only the pages handed back'}`, async () => {
+  test(`an extractor's ${accept === null ? 'null Accept leaves the client default' : 'Accept reaches only the pages handed back'}`, async (t) => {
     await using cache = await new TemporaryFiles().directory('web-cache-');
     const accepts = new Map<string, string | undefined>();
     await using upstream = await new HttpServer((request, response) => {
@@ -204,6 +207,7 @@ void test.each(['application/vnd.sections+json', null], (accept) =>
         ],
       }),
       database.path,
+      t.signal,
     );
 
     await ingestion.run();
@@ -241,7 +245,7 @@ class ProductListExtractor extends RecordExtractor {
   }
 }
 
-test('a web stream over a JSON list stores the records of every page that its Link header declares', async () => {
+test('a web stream over a JSON list stores the records of every page that its Link header declares', async (t) => {
   await using cache = await new TemporaryFiles().directory('web-cache-');
   await using upstream = await new HttpServer((request, response) => {
     const page = Number(
@@ -286,6 +290,7 @@ test('a web stream over a JSON list stores the records of every page that its Li
       ],
     }),
     database.path,
+    t.signal,
   );
 
   assert.equal((await ingestion.run())[0]?.count, 6);

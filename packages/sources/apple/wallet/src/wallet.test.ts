@@ -389,6 +389,7 @@ function rows(path: string, sql: string) {
 async function pipeline(
   source: AppleWalletSource,
   directory: string,
+  signal: AbortSignal,
   clock: ConstructorParameters<typeof Pipeline>[0]['clock'] = globalThis,
 ) {
   await mkdir(directory, { recursive: true });
@@ -398,7 +399,7 @@ async function pipeline(
     }),
   );
   const files = new LocalFiles({ directory: join(directory, 'files') });
-  const { streams } = await source.discover();
+  const { streams } = await source.discover({ signal });
   const history = new SQLiteSyncHistory();
   return new Pipeline({
     clock,
@@ -489,12 +490,13 @@ void test.each(
     },
   ],
   ({ name, breakage }) =>
-    test(`a pass whose bundle cannot be read because ${name} fails the run, naming the pass, and every loaded row stays`, async () => {
+    test(`a pass whose bundle cannot be read because ${name} fails the run, naming the pass, and every loaded row stays`, async (t) => {
       await using dir = await new TemporaryFiles().directory('elt-wallet-');
       walletFixture(dir.path);
       const run = await pipeline(
         new AppleWalletSource({ directory: dir.path }),
         dir.path,
+        t.signal,
       );
       const out = join(dir.path, 'out.sqlite');
       await run.run();
@@ -529,12 +531,13 @@ function failureTypes(error: PipelineError<Target>): string[] {
   ];
 }
 
-test('a store that cannot be opened fails every stream as the user’s to fix, and keeps what loaded', async () => {
+test('a store that cannot be opened fails every stream as the user’s to fix, and keeps what loaded', async (t) => {
   await using dir = await new TemporaryFiles().directory('elt-wallet-');
   walletFixture(dir.path);
   const run = await pipeline(
     new AppleWalletSource({ directory: dir.path }),
     dir.path,
+    t.signal,
   );
   const out = join(dir.path, 'out.sqlite');
   await run.run();
@@ -562,12 +565,13 @@ test('a store that cannot be opened fails every stream as the user’s to fix, a
   assert.deepEqual(tableSizes(out), loaded);
 });
 
-test('a store missing a column this reader reads fails every stream by name and keeps what loaded', async () => {
+test('a store missing a column this reader reads fails every stream by name and keeps what loaded', async (t) => {
   await using dir = await new TemporaryFiles().directory('elt-wallet-');
   walletFixture(dir.path);
   const run = await pipeline(
     new AppleWalletSource({ directory: dir.path }),
     dir.path,
+    t.signal,
   );
   const out = join(dir.path, 'out.sqlite');
   await run.run();
@@ -602,13 +606,14 @@ async function filesUnder(directory: string): Promise<string[]> {
     .map((entry) => join(entry.parentPath, entry.name));
 }
 
-test('a pass’s authenticationToken reaches nothing an import writes', async () => {
+test('a pass’s authenticationToken reaches nothing an import writes', async (t) => {
   await using dir = await new TemporaryFiles().directory('elt-wallet-');
   const store = join(dir.path, 'Library/Passes');
   walletFixture(store);
   const run = await pipeline(
     new AppleWalletSource({ directory: store }),
     join(dir.path, 'import'),
+    t.signal,
   );
 
   await run.run();
@@ -628,12 +633,13 @@ test('a pass’s authenticationToken reaches nothing an import writes', async ()
   assert.ok(String(loaded?.passJson).includes('"webServiceURL"'));
 });
 
-test('a date written with an offset loads as UTC and its offset, and a number past 2^53 keeps every digit', async () => {
+test('a date written with an offset loads as UTC and its offset, and a number past 2^53 keeps every digit', async (t) => {
   await using dir = await new TemporaryFiles().directory('elt-wallet-');
   walletFixture(dir.path);
   const run = await pipeline(
     new AppleWalletSource({ directory: dir.path }),
     dir.path,
+    t.signal,
   );
   const out = join(dir.path, 'out.sqlite');
 
@@ -722,11 +728,11 @@ const field = (row: Record<string, unknown>) => ({
   ...row,
 });
 
-test('every Wallet stream loads the store decoded, and a second run writes nothing', async () => {
+test('every Wallet stream loads the store decoded, and a second run writes nothing', async (t) => {
   await using dir = await new TemporaryFiles().directory('elt-wallet-');
   walletFixture(dir.path);
   const source = new AppleWalletSource({ directory: dir.path });
-  const run = await pipeline(source, dir.path);
+  const run = await pipeline(source, dir.path, t.signal);
   const out = join(dir.path, 'out.sqlite');
   const bundle = (pass: ScratchPass, path: string) =>
     join(dir.path, 'Cards', `${pass.uniqueId}.pkpass`, path);
@@ -1089,7 +1095,7 @@ function edited(pass: ScratchPass, keys: Record<string, unknown>): string {
   );
 }
 
-test('an expired, voided or archived pass stays loaded with what flags it', async () => {
+test('an expired, voided or archived pass stays loaded with what flags it', async (t) => {
   await using dir = await new TemporaryFiles().directory('elt-wallet-');
   {
     using wallet = new ScratchWallet(dir.path);
@@ -1109,7 +1115,7 @@ test('an expired, voided or archived pass stays loaded with what flags it', asyn
     });
   }
   const source = new AppleWalletSource({ directory: dir.path });
-  const run = await pipeline(source, dir.path);
+  const run = await pipeline(source, dir.path, t.signal);
 
   await run.run();
 
@@ -1137,7 +1143,7 @@ test('an expired, voided or archived pass stays loaded with what flags it', asyn
   );
 });
 
-test('a pass that repeats a field key, a barcode or a location loads every one of them', async () => {
+test('a pass that repeats a field key, a barcode or a location loads every one of them', async (t) => {
   await using dir = await new TemporaryFiles().directory('elt-wallet-');
   const gate = { key: 'gate', label: 'GATE', value: 'C1' };
   const barcode = {
@@ -1164,6 +1170,7 @@ test('a pass that repeats a field key, a barcode or a location loads every one o
   const run = await pipeline(
     new AppleWalletSource({ directory: dir.path }),
     dir.path,
+    t.signal,
   );
   const out = join(dir.path, 'out.sqlite');
 
@@ -1192,7 +1199,7 @@ test('a pass that repeats a field key, a barcode or a location loads every one o
   });
 });
 
-test('two pass rows that share one unique_id load as two passes, each with every row of its bundle', async () => {
+test('two pass rows that share one unique_id load as two passes, each with every row of its bundle', async (t) => {
   await using dir = await new TemporaryFiles().directory('elt-wallet-');
   // passd declares only pid the key of pass: pass_unique_id_index is not
   // unique, so a second row may carry the same unique_id and bundle.
@@ -1205,6 +1212,7 @@ test('two pass rows that share one unique_id load as two passes, each with every
   const run = await pipeline(
     new AppleWalletSource({ directory: dir.path }),
     dir.path,
+    t.signal,
   );
   const out = join(dir.path, 'out.sqlite');
 
@@ -1236,12 +1244,13 @@ test('two pass rows that share one unique_id load as two passes, each with every
   });
 });
 
-test('a pass removed from Wallet deletes its rows from every stream, and the other passes stay', async () => {
+test('a pass removed from Wallet deletes its rows from every stream, and the other passes stay', async (t) => {
   await using dir = await new TemporaryFiles().directory('elt-wallet-');
   walletFixture(dir.path);
   const run = await pipeline(
     new AppleWalletSource({ directory: dir.path }),
     dir.path,
+    t.signal,
   );
   const out = join(dir.path, 'out.sqlite');
   await run.run();
@@ -1282,12 +1291,13 @@ test('a pass removed from Wallet deletes its rows from every stream, and the oth
     );
 });
 
-test('a new version of a pass changes its rows in place and deletes what it no longer holds', async () => {
+test('a new version of a pass changes its rows in place and deletes what it no longer holds', async (t) => {
   await using dir = await new TemporaryFiles().directory('elt-wallet-');
   walletFixture(dir.path);
   const run = await pipeline(
     new AppleWalletSource({ directory: dir.path }),
     dir.path,
+    t.signal,
   );
   const out = join(dir.path, 'out.sqlite');
   await run.run();
@@ -1358,7 +1368,7 @@ test('a new version of a pass changes its rows in place and deletes what it no l
   );
 });
 
-test('a pass made before iOS 9 loads its one barcode, which a pass with a barcode list leaves out', async () => {
+test('a pass made before iOS 9 loads its one barcode, which a pass with a barcode list leaves out', async (t) => {
   await using dir = await new TemporaryFiles().directory('elt-wallet-');
   {
     using wallet = new ScratchWallet(dir.path);
@@ -1381,6 +1391,7 @@ test('a pass made before iOS 9 loads its one barcode, which a pass with a barcod
   const run = await pipeline(
     new AppleWalletSource({ directory: dir.path }),
     dir.path,
+    t.signal,
   );
 
   await run.run();
@@ -1416,12 +1427,13 @@ test('a pass made before iOS 9 loads its one barcode, which a pass with a barcod
   );
 });
 
-test('each image loads with its file, and an image the issuer replaces loads again', async () => {
+test('each image loads with its file, and an image the issuer replaces loads again', async (t) => {
   await using dir = await new TemporaryFiles().directory('elt-wallet-');
   walletFixture(dir.path);
   const run = await pipeline(
     new AppleWalletSource({ directory: dir.path }),
     dir.path,
+    t.signal,
   );
   const out = join(dir.path, 'out.sqlite');
   const exported = async () =>
@@ -1477,6 +1489,7 @@ test('a Wallet watch loads each commit while passd keeps its store open, and sto
   const run = await pipeline(
     new AppleWalletSource({ directory: dir.path }),
     dir.path,
+    t.signal,
     clock,
   );
   // passd holds its connection open the whole time.
@@ -1558,6 +1571,7 @@ test('this Mac’s Wallet loads every pass passd lists, as passd records it, and
   const run = await pipeline(
     new AppleWalletSource({ directory: walletStorePath(homedir()) }),
     dir.path,
+    t.signal,
   );
 
   try {
@@ -1656,7 +1670,7 @@ test('this Mac’s Wallet loads every pass passd lists, as passd records it, and
   );
 });
 
-test('a Wallet import is current only as of passd’s oldest iCloud fetch of the passes, whatever it fetched for its other zones', async () => {
+test('a Wallet import is current only as of passd’s oldest iCloud fetch of the passes, whatever it fetched for its other zones', async (t) => {
   await using dir = await new TemporaryFiles().directory('elt-wallet-');
   walletFixture(dir.path);
   {
@@ -1674,6 +1688,7 @@ test('a Wallet import is current only as of passd’s oldest iCloud fetch of the
   const run = await pipeline(
     new AppleWalletSource({ directory: dir.path }),
     dir.path,
+    t.signal,
   );
 
   await run.run();
@@ -1686,7 +1701,7 @@ test('a Wallet import is current only as of passd’s oldest iCloud fetch of the
   assert.deepEqual(new Set(current), new Set(['2026-10-22T02:12:26.173Z']));
 });
 
-test('a Wallet import on a Mac that has never fetched its passes from iCloud is current as of its pass', async () => {
+test('a Wallet import on a Mac that has never fetched its passes from iCloud is current as of its pass', async (t) => {
   await using dir = await new TemporaryFiles().directory('elt-wallet-');
   walletFixture(dir.path);
   {
@@ -1698,6 +1713,7 @@ test('a Wallet import on a Mac that has never fetched its passes from iCloud is 
   const run = await pipeline(
     new AppleWalletSource({ directory: dir.path }),
     dir.path,
+    t.signal,
   );
 
   await run.run();
@@ -1721,7 +1737,7 @@ test('a Wallet watch keeps every stream current while passd changes nothing', as
   const data = join(dir.path, 'out.sqlite');
   const destination = withWarehouse(new SQLiteDestination({ path: data }));
   const history = new SQLiteSyncHistory();
-  const { streams } = await source.discover();
+  const { streams } = await source.discover({ signal: t.signal });
   const clock = createClock();
   const controller = new AbortController();
   const watching = new Pipeline({

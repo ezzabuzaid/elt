@@ -56,7 +56,7 @@ import { withWarehouse } from './testing/warehouse.ts';
 import { type WebInput, WebSource, webInput } from './web-source.ts';
 import { WebStream } from './web-stream.ts';
 
-test('native articles persist clean text and refresh independently changing HTML metadata', async () => {
+test('native articles persist clean text and refresh independently changing HTML metadata', async (t) => {
   await using cache = await new TemporaryFiles().directory('web-cache-');
   let date = '2026-10-24';
   const markdown =
@@ -88,6 +88,7 @@ test('native articles persist clean text and refresh independently changing HTML
       ],
     }),
     database.path,
+    t.signal,
   );
   assert.equal((await ingestion.run())[0]?.count, 1);
   const article = database.connection
@@ -113,7 +114,7 @@ test('native articles persist clean text and refresh independently changing HTML
   );
 });
 
-test('archive articles persist Markdown and an unchanged rerun writes no records', async () => {
+test('archive articles persist Markdown and an unchanged rerun writes no records', async (t) => {
   await using cache = await new TemporaryFiles().directory('web-cache-');
   await using upstream = await new HttpServer((request, response) => {
     response.setHeader('content-type', 'text/html');
@@ -132,7 +133,7 @@ test('archive articles persist Markdown and an unchanged rerun writes no records
     userAgent: 'elt-test/1.0',
     streams: [{ stream: articles(), inputs: [upstream.origin] }],
   });
-  const ingestion = await pipeline(source, database.path);
+  const ingestion = await pipeline(source, database.path, t.signal);
   assert.equal((await ingestion.run())[0]?.count, 1);
   assert.equal(
     database.connection.prepare('SELECT markdown FROM articles').get()
@@ -142,7 +143,7 @@ test('archive articles persist Markdown and an unchanged rerun writes no records
   assert.equal((await ingestion.run())[0]?.count, 0);
 });
 
-test('the pipeline prefers native Markdown, keeps HTML fallback and writes nothing on an unchanged rerun', async () => {
+test('the pipeline prefers native Markdown, keeps HTML fallback and writes nothing on an unchanged rerun', async (t) => {
   await using cache = await new TemporaryFiles().directory('web-cache-');
   await using upstream = await new HttpServer((request, response) => {
     if (request.url === '/feed.xml') {
@@ -177,6 +178,7 @@ test('the pipeline prefers native Markdown, keeps HTML fallback and writes nothi
       ],
     }),
     database.path,
+    t.signal,
   );
   assert.equal((await ingestion.run())[0]?.count, 2);
   assert.deepEqual(
@@ -198,7 +200,7 @@ test('the pipeline prefers native Markdown, keeps HTML fallback and writes nothi
   assert.equal((await ingestion.run())[0]?.count, 0);
 });
 
-test('a page whose Markdown request a site redirects to an HTML app shell, saying Vary: Accept, is stored as the page a browser gets, under its own URL', async () => {
+test('a page whose Markdown request a site redirects to an HTML app shell, saying Vary: Accept, is stored as the page a browser gets, under its own URL', async (t) => {
   await using cache = await new TemporaryFiles().directory('web-cache-');
   // linear.app on 2026-10-30, trimmed: a Markdown request is sent to
   // /index.md, which answers every request with the app's loading shell.
@@ -239,6 +241,7 @@ test('a page whose Markdown request a site redirects to an HTML app shell, sayin
       ],
     }),
     database.path,
+    t.signal,
   );
 
   await ingestion.run();
@@ -257,7 +260,7 @@ test('a page whose Markdown request a site redirects to an HTML app shell, sayin
   );
 });
 
-test('a page asked again as a browser after a failed Markdown redirect is extracted again when that page changes and its shell does not', async () => {
+test('a page asked again as a browser after a failed Markdown redirect is extracted again when that page changes and its shell does not', async (t) => {
   await using cache = await new TemporaryFiles().directory('web-cache-');
   let tagline = 'Purpose-built for planning and building products.';
   await using upstream = await new HttpServer((request, response) => {
@@ -294,6 +297,7 @@ test('a page asked again as a browser after a failed Markdown redirect is extrac
       ],
     }),
     database.path,
+    t.signal,
   );
   await ingestion.run();
 
@@ -310,7 +314,7 @@ test('a page asked again as a browser after a failed Markdown redirect is extrac
   );
 });
 
-test('an article that a feed and a sitemap list with and without a trailing slash is stored for each page, with the one canonical URL both declare as their articleUrl, and an unchanged rerun writes nothing', async () => {
+test('an article that a feed and a sitemap list with and without a trailing slash is stored for each page, with the one canonical URL both declare as their articleUrl, and an unchanged rerun writes nothing', async (t) => {
   await using cache = await new TemporaryFiles().directory('web-cache-');
   // Like ezz.sh live on 2026-10-26: rss.xml and sitemap-0.xml name the two forms, both answer 200 and declare one canonical URL.
   const requests: string[] = [];
@@ -352,6 +356,7 @@ test('an article that a feed and a sitemap list with and without a trailing slas
       streams: [{ stream: articles(), inputs: [upstream.origin] }],
     }),
     database.path,
+    t.signal,
   );
   await ingestion.run();
 
@@ -439,6 +444,7 @@ async function ran(run: Promise<unknown>, time: Clock) {
 async function pipeline(
   source: WebSource,
   path: string,
+  signal: AbortSignal,
   time: PipelineClock = globalThis,
 ) {
   const destination = withWarehouse(new SQLiteDestination({ path }));
@@ -451,7 +457,7 @@ async function pipeline(
         name: 'web',
         source,
         destination,
-        steps: (await source.discover()).streams.map(
+        steps: (await source.discover({ signal })).streams.map(
           (stream) =>
             new Copy(stream, destination.table(stream.name), {
               id: `web:${stream.name}`,
@@ -465,7 +471,7 @@ async function pipeline(
   });
 }
 
-test('temporary listing and article failures recover in the run after their Retry-After', async () => {
+test('temporary listing and article failures recover in the run after their Retry-After', async (t) => {
   // A block ends by the clock; the test moves its clock past each Retry-After.
   const time = shiftedClock();
   await using cache = await new TemporaryFiles().directory('web-cache-');
@@ -507,6 +513,7 @@ test('temporary listing and article failures recover in the run after their Retr
       ],
     }),
     database.path,
+    t.signal,
     time,
   );
 
@@ -532,7 +539,7 @@ test('temporary listing and article failures recover in the run after their Retr
   ]);
 });
 
-test('a site that refuses the first connection, as during a short network drop, is stored within one run', async () => {
+test('a site that refuses the first connection, as during a short network drop, is stored within one run', async (t) => {
   await using cache = await new TemporaryFiles().directory('web-cache-');
   const site = new HttpServer((request, response) => {
     const url = new URL(request.url ?? '/', `http://${request.headers.host}`);
@@ -581,6 +588,7 @@ test('a site that refuses the first connection, as during a short network drop, 
         streams: [{ stream: articles(), inputs: [`${origin}/feed.xml`] }],
       }),
       database.path,
+      t.signal,
     );
 
     assert.equal((await ingestion.run())[0]?.count, 1);
@@ -594,7 +602,7 @@ test('a site that refuses the first connection, as during a short network drop, 
   }
 });
 
-test('a page whose read fails with EADDRNOTAVAIL, as when the Mac sleeps, is tried again and stored within one run', async () => {
+test('a page whose read fails with EADDRNOTAVAIL, as when the Mac sleeps, is tried again and stored within one run', async (t) => {
   await using cache = await new TemporaryFiles().directory('web-cache-');
   await using upstream = await new HttpServer((request, response) => {
     const url = new URL(request.url ?? '/', `http://${request.headers.host}`);
@@ -645,6 +653,7 @@ test('a page whose read fails with EADDRNOTAVAIL, as when the Mac sleeps, is tri
         ],
       }),
       database.path,
+      t.signal,
     );
 
     assert.equal((await ingestion.run())[0]?.count, 1);
@@ -659,7 +668,7 @@ test('a page whose read fails with EADDRNOTAVAIL, as when the Mac sleeps, is tri
   }
 });
 
-test('failed articles do not block later articles or later refreshes', async () => {
+test('failed articles do not block later articles or later refreshes', async (t) => {
   await using cache = await new TemporaryFiles().directory('web-cache-');
   const requests: string[] = [];
   let failing = true;
@@ -693,7 +702,7 @@ test('failed articles do not block later articles or later refreshes', async () 
     userAgent: 'elt-test/1.0',
     streams: [{ stream: articles(), inputs: [`${upstream.origin}/feed.xml`] }],
   };
-  const first = await pipeline(new WebSource(options), database.path);
+  const first = await pipeline(new WebSource(options), database.path, t.signal);
   await assert.rejects(first.run(), (error) => {
     assert(error instanceof PipelineError);
     assert.equal(error.results[0]?.count, 2);
@@ -711,7 +720,11 @@ test('failed articles do not block later articles or later refreshes', async () 
   // Feed order: the article after the failure still downloads, and a 503 is not retried within the run.
   assert.deepEqual(requests, ['/feed.xml', '/c', '/b', '/a']);
   added = true;
-  const refresh = await pipeline(new WebSource(options), database.path);
+  const refresh = await pipeline(
+    new WebSource(options),
+    database.path,
+    t.signal,
+  );
   await assert.rejects(refresh.run(), (error) => {
     assert(error instanceof PipelineError);
     assert.equal(
@@ -725,7 +738,11 @@ test('failed articles do not block later articles or later refreshes', async () 
   // (crawler ADR 0008), so it answers now.
   failing = false;
   requests.length = 0;
-  const resumed = await pipeline(new WebSource(options), database.path);
+  const resumed = await pipeline(
+    new WebSource(options),
+    database.path,
+    t.signal,
+  );
   assert.equal((await resumed.run())[0]?.count, 1);
   // The listing is read first, then its pages in feed order; the earlier failure is one of them.
   assert.deepEqual(requests, ['/feed.xml', '/c', '/b', '/a', '/aa']);
@@ -738,7 +755,7 @@ test('failed articles do not block later articles or later refreshes', async () 
   );
 });
 
-test('failed URLs survive feed rollover and cancellation during a later retry', async () => {
+test('failed URLs survive feed rollover and cancellation during a later retry', async (t) => {
   await using cache = await new TemporaryFiles().directory('web-cache-');
   let phase = 0;
   const requests: string[] = [];
@@ -785,7 +802,7 @@ test('failed URLs survive feed rollover and cancellation during a later retry', 
     userAgent: 'elt-test/1.0',
     streams: [{ stream: articles(), inputs: [`${upstream.origin}/feed.json`] }],
   };
-  const first = await pipeline(new WebSource(options), database.path);
+  const first = await pipeline(new WebSource(options), database.path, t.signal);
   await assert.rejects(first.run(), (error) => {
     assert(error instanceof PipelineError);
     assert.equal(error.results[0]?.count, 2);
@@ -808,7 +825,7 @@ test('failed URLs survive feed rollover and cancellation during a later retry', 
 
   phase = 1;
   requests.length = 0;
-  const retry = await pipeline(new WebSource(options), database.path);
+  const retry = await pipeline(new WebSource(options), database.path, t.signal);
   const controller = new AbortController();
   const reason = new Error('Stop after the first recovered article');
   const stopAfterOne = (message: unknown) => {
@@ -837,7 +854,11 @@ test('failed URLs survive feed rollover and cancellation during a later retry', 
 
   phase = 2;
   requests.length = 0;
-  const resumed = await pipeline(new WebSource(options), database.path);
+  const resumed = await pipeline(
+    new WebSource(options),
+    database.path,
+    t.signal,
+  );
   // The interrupted crawl resumes: /a, handed out last, downloads once more
   // unchanged, then the known pages that the feed no longer names, unchanged too.
   // The feed is due, so the run reads it again and finds /e.
@@ -862,7 +883,7 @@ test('failed URLs survive feed rollover and cancellation during a later retry', 
   );
 });
 
-test('listing, redirect and page requests to one origin start one second apart', async () => {
+test('listing, redirect and page requests to one origin start one second apart', async (t) => {
   const time = clock(0);
   await using cache = await new TemporaryFiles().directory('web-cache-');
   const requests: { path: string; at: number }[] = [];
@@ -898,6 +919,7 @@ test('listing, redirect and page requests to one origin start one second apart',
       ],
     }),
     database.path,
+    t.signal,
     time,
   );
   const running = ingestion.run();
@@ -920,7 +942,7 @@ test('listing, redirect and page requests to one origin start one second apart',
   }
 });
 
-test('cancellation stops a streaming download and queued requests after an article failure', async () => {
+test('cancellation stops a streaming download and queued requests after an article failure', async (t) => {
   await using cache = await new TemporaryFiles().directory('web-cache-');
   const streaming = Promise.withResolvers<void>();
   const closed = Promise.withResolvers<void>();
@@ -957,6 +979,7 @@ test('cancellation stops a streaming download and queued requests after an artic
       ],
     }),
     database.path,
+    t.signal,
   );
   const controller = new AbortController();
   const reason = new Error('Stop this pass');
@@ -976,7 +999,7 @@ test('cancellation stops a streaming download and queued requests after an artic
   }
 });
 
-test('a slow article holds back later downloads instead of prefetching the feed', async () => {
+test('a slow article holds back later downloads instead of prefetching the feed', async (t) => {
   await using cache = await new TemporaryFiles().directory('web-cache-');
   const release = Promise.withResolvers<void>();
   const entered = Promise.withResolvers<void>();
@@ -1015,6 +1038,7 @@ test('a slow article holds back later downloads instead of prefetching the feed'
       ],
     }),
     database.path,
+    t.signal,
   );
   const controller = new AbortController();
   const running = ingestion.run({ signal: controller.signal });
@@ -1033,7 +1057,7 @@ test('a slow article holds back later downloads instead of prefetching the feed'
   }
 });
 
-test('a completed scan retains successful articles and retries failures on the next refresh', async () => {
+test('a completed scan retains successful articles and retries failures on the next refresh', async (t) => {
   await using cache = await new TemporaryFiles().directory('web-cache-');
   let failing = true;
   const requests: string[] = [];
@@ -1067,7 +1091,7 @@ test('a completed scan retains successful articles and retries failures on the n
     userAgent: 'elt-test/1.0',
     streams: [{ stream: articles(), inputs: [`${upstream.origin}/feed.json`] }],
   };
-  const first = await pipeline(new WebSource(options), database.path);
+  const first = await pipeline(new WebSource(options), database.path, t.signal);
 
   await assert.rejects(first.run(), PipelineError);
   assert.deepEqual(
@@ -1085,7 +1109,11 @@ test('a completed scan retains successful articles and retries failures on the n
   );
   failing = false;
   requests.length = 0;
-  const resumed = await pipeline(new WebSource(options), database.path);
+  const resumed = await pipeline(
+    new WebSource(options),
+    database.path,
+    t.signal,
+  );
   assert.equal((await resumed.run())[0]?.count, 1);
   assert.deepEqual(
     database.connection
@@ -1101,7 +1129,7 @@ test('a completed scan retains successful articles and retries failures on the n
   assert(requests.includes('/b'));
 });
 
-test('cancelling an active download preserves committed progress for a new pipeline', async () => {
+test('cancelling an active download preserves committed progress for a new pipeline', async (t) => {
   await using cache = await new TemporaryFiles().directory('web-cache-');
   const downloading = Promise.withResolvers<void>();
   const closed = Promise.withResolvers<void>();
@@ -1138,7 +1166,7 @@ test('cancelling an active download preserves committed progress for a new pipel
     userAgent: 'elt-test/1.0',
     streams: [{ stream: articles(), inputs: [`${upstream.origin}/feed.xml`] }],
   };
-  const first = await pipeline(new WebSource(options), database.path);
+  const first = await pipeline(new WebSource(options), database.path, t.signal);
   const controller = new AbortController();
   const reason = new Error('User stopped ingestion');
   const stopped = assert.rejects(
@@ -1158,7 +1186,11 @@ test('cancelling an active download preserves committed progress for a new pipel
     );
     blocking = false;
     requests.length = 0;
-    const resumed = await pipeline(new WebSource(options), database.path);
+    const resumed = await pipeline(
+      new WebSource(options),
+      database.path,
+      t.signal,
+    );
     // The crawl resumes and reads the due feed again; /a, handed out last, downloads once more and writes nothing.
     assert.equal((await resumed.run())[0]?.count, 1);
     assert.equal(
@@ -1174,7 +1206,7 @@ test('cancelling an active download preserves committed progress for a new pipel
   }
 });
 
-test('chosen websites and feeds persist article metadata, make unchanged reruns empty, and replace changed articles', async () => {
+test('chosen websites and feeds persist article metadata, make unchanged reruns empty, and replace changed articles', async (t) => {
   await using cache = await new TemporaryFiles().directory('web-cache-');
   let revised = false;
   await using upstream = await new HttpServer((request, response) => {
@@ -1204,7 +1236,11 @@ test('chosen websites and feeds persist article metadata, make unchanged reruns 
       userAgent: 'elt-test/1.0',
       streams: [{ stream: articles(), inputs: [`${upstream.origin}${input}`] }],
     };
-    const first = await pipeline(new WebSource(options), database.path);
+    const first = await pipeline(
+      new WebSource(options),
+      database.path,
+      t.signal,
+    );
     assert.equal((await first.run())[0]?.count, 1);
     assert.deepEqual(
       database.connection
@@ -1236,7 +1272,11 @@ test('chosen websites and feeds persist article metadata, make unchanged reruns 
       ),
       /<p>Original research findings/,
     );
-    const rerun = await pipeline(new WebSource(options), database.path);
+    const rerun = await pipeline(
+      new WebSource(options),
+      database.path,
+      t.signal,
+    );
     const emitted: number[] = [];
     const count = (message: unknown) => {
       if (
@@ -1267,7 +1307,11 @@ test('chosen websites and feeds persist article metadata, make unchanged reruns 
       1,
     );
     revised = true;
-    const changed = await pipeline(new WebSource(options), database.path);
+    const changed = await pipeline(
+      new WebSource(options),
+      database.path,
+      t.signal,
+    );
     assert.equal((await changed.run())[0]?.count, 2);
     assert.deepEqual(
       database.connection
@@ -1283,7 +1327,7 @@ test('chosen websites and feeds persist article metadata, make unchanged reruns 
   }
 });
 
-test('feed rollover retains articles and independent inputs keep their own progress when one fails', async () => {
+test('feed rollover retains articles and independent inputs keep their own progress when one fails', async (t) => {
   await using cache = await new TemporaryFiles().directory('web-cache-');
   let failing = true;
   let rolled = false;
@@ -1331,6 +1375,7 @@ test('feed rollover retains articles and independent inputs keep their own progr
       ],
     }),
     database.path,
+    t.signal,
   );
   await assert.rejects(first.run(), PipelineError);
   assert.deepEqual(
@@ -1357,6 +1402,7 @@ test('feed rollover retains articles and independent inputs keep their own progr
       ],
     }),
     database.path,
+    t.signal,
   );
   assert.equal((await extended.run())[0]?.count, 2);
   assert.deepEqual(
@@ -1379,7 +1425,7 @@ test('feed rollover retains articles and independent inputs keep their own progr
   );
 });
 
-test('a failed full refresh tries later articles and preserves the last complete collection', async () => {
+test('a failed full refresh tries later articles and preserves the last complete collection', async (t) => {
   await using cache = await new TemporaryFiles().directory('web-cache-');
   let revised = false;
   let failing = false;
@@ -1421,9 +1467,9 @@ test('a failed full refresh tries later articles and preserves the last complete
         source,
         destination,
         // A full refresh: the routes stream reads only incrementally.
-        steps: [(await source.discover()).get('articles')].map(
-          (stream) => new Copy(stream, destination.table(stream.name)),
-        ),
+        steps: [
+          (await source.discover({ signal: t.signal })).get('articles'),
+        ].map((stream) => new Copy(stream, destination.table(stream.name))),
       }),
     ],
     admission: new SemaphoreSlim(1),
@@ -1469,7 +1515,7 @@ test('a failed full refresh tries later articles and preserves the last complete
   );
 });
 
-test('a watch checks again only when a known URL is due, so by default it does not crawl again soon after a crawl', async () => {
+test('a watch checks again only when a known URL is due, so by default it does not crawl again soon after a crawl', async (t) => {
   const time = clock(Date.now());
   await using cache = await new TemporaryFiles().directory('web-cache-');
   const requests: string[] = [];
@@ -1511,6 +1557,7 @@ test('a watch checks again only when a known URL is due, so by default it does n
       ],
     }),
     database.path,
+    t.signal,
     time,
   );
   const controller = new AbortController();
@@ -1534,7 +1581,7 @@ test('a watch checks again only when a known URL is due, so by default it does n
   }
 });
 
-test('pipeline watching refreshes edited articles and stops when cancelled', async () => {
+test('pipeline watching refreshes edited articles and stops when cancelled', async (t) => {
   const time = clock(Date.now());
   await using cache = await new TemporaryFiles().directory('web-cache-');
   let body =
@@ -1571,6 +1618,7 @@ test('pipeline watching refreshes edited articles and stops when cancelled', asy
       ],
     }),
     database.path,
+    t.signal,
     time,
   );
   const controller = new AbortController();
@@ -1604,7 +1652,7 @@ test('pipeline watching refreshes edited articles and stops when cancelled', asy
   }
 });
 
-test('a watched web stream with two inputs gets one pass for each due time, also when a check falls between the ends of its two crawls', async () => {
+test('a watched web stream with two inputs gets one pass for each due time, also when a check falls between the ends of its two crawls', async (t) => {
   // The test moves the time at each visit, so the due times are known.
   const time = shiftedClock();
   // A clock on which each wait takes a thousandth of its time, so a check
@@ -1684,7 +1732,7 @@ test('a watched web stream with two inputs gets one pass for each due time, also
         name: 'web',
         source,
         destination,
-        steps: (await source.discover()).streams.map(
+        steps: (await source.discover({ signal: t.signal })).streams.map(
           (stream) =>
             new Copy(stream, destination.table(stream.name), {
               id: `web:${stream.name}`,
@@ -1738,7 +1786,7 @@ test('a watched web stream with two inputs gets one pass for each due time, also
   }
 });
 
-test("a watched full refresh crawls again when its stream's revisit policy makes it due, not at each check", async () => {
+test("a watched full refresh crawls again when its stream's revisit policy makes it due, not at each check", async (t) => {
   // The test moves the time, so the due time is known.
   const time = shiftedClock();
   await using cache = await new TemporaryFiles().directory('web-cache-');
@@ -1799,7 +1847,7 @@ test("a watched full refresh crawls again when its stream's revisit policy makes
         // incrementally.
         steps: [
           new Copy(
-            (await source.discover()).get('feeds'),
+            (await source.discover({ signal: t.signal })).get('feeds'),
             destination.table('feeds'),
           ),
         ],
@@ -1829,7 +1877,7 @@ test("a watched full refresh crawls again when its stream's revisit policy makes
   }
 });
 
-test('a watched stream whose pages AlwaysRevisit makes due in every crawl has no due time of its own, so the watch does not crawl it again at each check', async () => {
+test('a watched stream whose pages AlwaysRevisit makes due in every crawl has no due time of its own, so the watch does not crawl it again at each check', async (t) => {
   await using cache = await new TemporaryFiles().directory('web-cache-');
   const requests: string[] = [];
   await using upstream = await twoBlogs(requests, () => observation);
@@ -1852,6 +1900,7 @@ test('a watched stream whose pages AlwaysRevisit makes due in every crawl has no
       ],
     }),
     database.path,
+    t.signal,
   );
   const controller = new AbortController();
   const watch = ingestion.watch({ signal: controller.signal });
@@ -1955,6 +2004,7 @@ test('a watched input whose read failed for a reason that is not a page, such as
       ],
     }),
     database.path,
+    t.signal,
     clock,
   );
   const controller = new AbortController();
@@ -2005,7 +2055,7 @@ test('a watched input whose read failed for a reason that is not a page, such as
   }
 });
 
-test('a watched input whose read keeps failing is not read again before its starting URL is due as a failed one, so the watch does not retry it at once', async () => {
+test('a watched input whose read keeps failing is not read again before its starting URL is due as a failed one, so the watch does not retry it at once', async (t) => {
   await using cache = await new TemporaryFiles().directory('web-cache-');
   const requests: string[] = [];
   await using upstream = await new HttpServer((request, response) => {
@@ -2040,6 +2090,7 @@ test('a watched input whose read keeps failing is not read again before its star
       ],
     }),
     database.path,
+    t.signal,
   );
   const controller = new AbortController();
   const watch = ingestion.watch({ signal: controller.signal });
@@ -2116,6 +2167,7 @@ test('a watched input whose read failed before its crawl began, such as an extra
       ],
     }),
     database.path,
+    t.signal,
     clock,
   );
   const controller = new AbortController();
@@ -2174,7 +2226,7 @@ test('a watched input whose read failed before its crawl began, such as an extra
   }
 });
 
-test("an article's row keeps the language copies that the page declares, as localizedVersions, and those that its listing declares, as listedVersions, which a listing that declares other copies rewrites while the page stays the same", async () => {
+test("an article's row keeps the language copies that the page declares, as localizedVersions, and those that its listing declares, as listedVersions, which a listing that declares other copies rewrites while the page stays the same", async (t) => {
   await using cache = await new TemporaryFiles().directory('web-cache-');
   // The languages that the sitemap declares copies in.
   let languages = ['en', 'de'];
@@ -2206,6 +2258,7 @@ test("an article's row keeps the language copies that the page declares, as loca
       ],
     }),
     database.path,
+    t.signal,
   );
 
   await ingestion.run();
@@ -2235,7 +2288,7 @@ test("an article's row keeps the language copies that the page declares, as loca
   ]);
 });
 
-test('a page whose last visit failed is a row of the failures stream until a visit of it succeeds, also through a read that a record ends, and a sitemap that failed is none', async () => {
+test('a page whose last visit failed is a row of the failures stream until a visit of it succeeds, also through a read that a record ends, and a sitemap that failed is none', async (t) => {
   await using cache = await new TemporaryFiles().directory('web-cache-');
   let status = 403;
   let body = 'c';
@@ -2284,6 +2337,7 @@ test('a page whose last visit failed is a row of the failures stream until a vis
       ],
     }),
     database.path,
+    t.signal,
   );
   const failures = () =>
     database.connection
@@ -2318,7 +2372,7 @@ test('a page whose last visit failed is a row of the failures stream until a vis
   );
 });
 
-test('explicit URL patterns restrict article downloads and preserve matching query variants', async () => {
+test('explicit URL patterns restrict article downloads and preserve matching query variants', async (t) => {
   await using cache = await new TemporaryFiles().directory('web-cache-');
   const requests: string[] = [];
   await using upstream = await new HttpServer((request, response) => {
@@ -2360,7 +2414,11 @@ test('explicit URL patterns restrict article downloads and preserve matching que
       },
     ],
   };
-  const ingestion = await pipeline(new WebSource(options), database.path);
+  const ingestion = await pipeline(
+    new WebSource(options),
+    database.path,
+    t.signal,
+  );
   assert.equal((await ingestion.run())[0]?.count, 2);
   assert(
     !requests.includes('/excluded'),
@@ -2391,7 +2449,7 @@ test('explicit URL patterns restrict article downloads and preserve matching que
   assert.equal((await ingestion.run())[0]?.count, 0);
 });
 
-test('a category page that matches the URL patterns is stored as a list, beside the articles it links', async () => {
+test('a category page that matches the URL patterns is stored as a list, beside the articles it links', async (t) => {
   await using cache = await new TemporaryFiles().directory('web-cache-');
   // As anthropic.com/news: its category pages match the same pattern as its articles.
   await using upstream = await new HttpServer((request, response) => {
@@ -2424,6 +2482,7 @@ test('a category page that matches the URL patterns is stored as a list, beside 
       ],
     }),
     database.path,
+    t.signal,
   );
 
   await ingestion.run();
@@ -2441,7 +2500,7 @@ test('a category page that matches the URL patterns is stored as a list, beside 
   );
 });
 
-test("a web stream's expand patterns load the program page that the home page of a listed company links", async () => {
+test("a web stream's expand patterns load the program page that the home page of a listed company links", async (t) => {
   await using cache = await new TemporaryFiles().directory('web-cache-');
   const article = (title: string) =>
     `<html><head><title>${title}</title></head><body><article><h1>${title}</h1><p>A report on what changed and why it matters.</p></article></body></html>`;
@@ -2485,6 +2544,7 @@ test("a web stream's expand patterns load the program page that the home page of
       ],
     }),
     database.path,
+    t.signal,
   );
 
   await ingestion.run();
@@ -2499,7 +2559,7 @@ test("a web stream's expand patterns load the program page that the home page of
   );
 });
 
-test('a Latin-1 article page is stored with its text and leaves nothing to retry', async () => {
+test('a Latin-1 article page is stored with its text and leaves nothing to retry', async (t) => {
   await using cache = await new TemporaryFiles().directory('web-cache-');
   await using upstream = await new HttpServer((request, response) => {
     const url = new URL(request.url ?? '/', `http://${request.headers.host}`);
@@ -2528,6 +2588,7 @@ test('a Latin-1 article page is stored with its text and leaves nothing to retry
       ],
     }),
     database.path,
+    t.signal,
   );
   // A crawl or article failure would reject the run and keep the page for a retry.
   assert.equal((await ingestion.run())[0]?.count, 1);
@@ -2602,7 +2663,7 @@ void test.each(
     },
   ],
   ({ note, value, error }) =>
-    test(`a reader's note that is ${note} fails the copy before its records commit, and a run whose note JSON holds loads the page`, async () => {
+    test(`a reader's note that is ${note} fails the copy before its records commit, and a run whose note JSON holds loads the page`, async (t) => {
       await using cache = await new TemporaryFiles().directory('web-cache-');
       await using upstream = await new HttpServer((request, response) => {
         response.setHeader('content-type', 'text/html');
@@ -2643,7 +2704,7 @@ void test.each(
               .map((row) => row.pageUrl);
 
       const failure = await (
-        await pipeline(source(value), database.path)
+        await pipeline(source(value), database.path, t.signal)
       )
         .run()
         .then(
@@ -2651,7 +2712,7 @@ void test.each(
           (failure: unknown) => failure,
         );
       const refused = loaded();
-      await (await pipeline(source('kept'), database.path)).run();
+      await (await pipeline(source('kept'), database.path, t.signal)).run();
 
       assert.ok(failure instanceof PipelineError, String(failure));
       assert.match(failure.errors.map(String).join('\n'), error);
@@ -2662,7 +2723,7 @@ void test.each(
     }),
 );
 
-test('by default an incremental crawl requests a known page again only when it is due, and the page keeps its row meanwhile', async () => {
+test('by default an incremental crawl requests a known page again only when it is due, and the page keeps its row meanwhile', async (t) => {
   await using cache = await new TemporaryFiles().directory('web-cache-');
   const time = shiftedClock();
   const requests: string[] = [];
@@ -2705,7 +2766,9 @@ test('by default an incremental crawl requests a known page again only when it i
   };
   const run = async () =>
     (
-      await (await pipeline(new WebSource(options), database.path, time)).run()
+      await (
+        await pipeline(new WebSource(options), database.path, t.signal, time)
+      ).run()
     )[0]?.count;
   const text = () =>
     database.connection
@@ -2733,7 +2796,7 @@ test('by default an incremental crawl requests a known page again only when it i
   assert.match(text().join(), /Revision 2/);
 });
 
-test('a page that was not due keeps its fingerprint, so once due and unchanged it is not loaded again', async () => {
+test('a page that was not due keeps its fingerprint, so once due and unchanged it is not loaded again', async (t) => {
   await using cache = await new TemporaryFiles().directory('web-cache-');
   const time = shiftedClock();
   const requests: string[] = [];
@@ -2775,7 +2838,9 @@ test('a page that was not due keeps its fingerprint, so once due and unchanged i
   };
   const run = async () =>
     (
-      await (await pipeline(new WebSource(options), database.path, time)).run()
+      await (
+        await pipeline(new WebSource(options), database.path, t.signal, time)
+      ).run()
     )[0]?.count;
 
   const first = await run();
@@ -2843,7 +2908,7 @@ function sectionSource(
   });
 }
 
-test('a resumed incremental crawl whose include grew reads its sitemap at once, so it stores the articles of the new pattern and requests no stored article again (#3541)', async () => {
+test('a resumed incremental crawl whose include grew reads its sitemap at once, so it stores the articles of the new pattern and requests no stored article again (#3541)', async (t) => {
   await using cache = await new TemporaryFiles().directory('web-cache-');
   const time = shiftedClock();
   const requests: string[] = [];
@@ -2856,6 +2921,7 @@ test('a resumed incremental crawl whose include grew reads its sitemap at once, 
         await pipeline(
           sectionSource(cachePath, upstream.origin, include),
           database.path,
+          t.signal,
           time,
         )
       ).run()
@@ -2878,7 +2944,7 @@ test('a resumed incremental crawl whose include grew reads its sitemap at once, 
   assert.deepEqual(stored(), ['/a/0', '/a/1', '/b/0', '/b/1']);
 });
 
-test('a resumed incremental crawl whose include names the same patterns in another order requests nothing before its sitemap is due (#3541)', async () => {
+test('a resumed incremental crawl whose include names the same patterns in another order requests nothing before its sitemap is due (#3541)', async (t) => {
   await using cache = await new TemporaryFiles().directory('web-cache-');
   const time = shiftedClock();
   const requests: string[] = [];
@@ -2891,6 +2957,7 @@ test('a resumed incremental crawl whose include names the same patterns in anoth
         await pipeline(
           sectionSource(cachePath, upstream.origin, include),
           database.path,
+          t.signal,
           time,
         )
       ).run()
@@ -2905,7 +2972,7 @@ test('a resumed incremental crawl whose include names the same patterns in anoth
   assert.equal(resumed, 0);
 });
 
-test('a host that answers 429 stops the crawl there, keeps the loaded rows, and the run after the block loads the rest', async () => {
+test('a host that answers 429 stops the crawl there, keeps the loaded rows, and the run after the block loads the rest', async (t) => {
   await using cache = await new TemporaryFiles().directory('web-cache-');
   const time = shiftedClock();
   const requests: string[] = [];
@@ -2945,7 +3012,12 @@ test('a host that answers 429 stops the crawl there, keeps the loaded rows, and 
       .all()
       .map((row) => String(row.pageUrl).slice(upstream.origin.length));
 
-  const blocked = await pipeline(new WebSource(options), database.path, time)
+  const blocked = await pipeline(
+    new WebSource(options),
+    database.path,
+    t.signal,
+    time,
+  )
     .then((ingestion) => ingestion.run())
     .then(
       () => assert.fail('the blocked run must not succeed'),
@@ -2956,12 +3028,12 @@ test('a host that answers 429 stops the crawl there, keeps the loaded rows, and 
   time.later(120_000);
   blocking = false;
   const resumed = await (
-    await pipeline(new WebSource(options), database.path, time)
+    await pipeline(new WebSource(options), database.path, t.signal, time)
   ).run();
   const resumedRequests = requests.splice(0);
   // The scan that the block interrupted kept /a and /b, so the next crawl finds them unchanged.
   const refresh = await (
-    await pipeline(new WebSource(options), database.path, time)
+    await pipeline(new WebSource(options), database.path, t.signal, time)
   ).run();
 
   assert(blocked instanceof PipelineError);
@@ -2978,7 +3050,7 @@ test('a host that answers 429 stops the crawl there, keeps the loaded rows, and 
   assert.deepEqual(rows(), ['/a', '/b', '/c', '/d']);
 });
 
-test('a crawl that a block leaves unfinished does not end its scan: the pages it did not reach keep their records and their place in the snapshot, so the run after the block finds them unchanged, and its crawls row says it is not complete', async () => {
+test('a crawl that a block leaves unfinished does not end its scan: the pages it did not reach keep their records and their place in the snapshot, so the run after the block finds them unchanged, and its crawls row says it is not complete', async (t) => {
   await using cache = await new TemporaryFiles().directory('web-cache-');
   const time = shiftedClock();
   let blocking = false;
@@ -3010,7 +3082,9 @@ test('a crawl that a block leaves unfinished does not end its scan: the pages it
     streams: [{ stream: articles(), inputs: [`${upstream.origin}/feed.xml`] }],
   };
   const run = async () =>
-    (await pipeline(new WebSource(options), database.path, time)).run();
+    (
+      await pipeline(new WebSource(options), database.path, t.signal, time)
+    ).run();
   const complete = () =>
     database.connection
       .prepare('SELECT complete FROM articles_crawls')
@@ -3110,7 +3184,7 @@ function feedStream(name: string, revisit?: FixedRevisit) {
 const observation =
   'An observation with enough readable content to keep the article.';
 
-test('each web stream of a source loads its own target from its own inputs only', async () => {
+test('each web stream of a source loads its own target from its own inputs only', async (t) => {
   await using cache = await new TemporaryFiles().directory('web-cache-');
   const requests: string[] = [];
   await using upstream = await twoBlogs(requests, () => observation);
@@ -3131,6 +3205,7 @@ test('each web stream of a source loads its own target from its own inputs only'
       ],
     }),
     database.path,
+    t.signal,
   );
 
   await ingestion.run();
@@ -3154,7 +3229,7 @@ test('each web stream of a source loads its own target from its own inputs only'
   ]);
 });
 
-test("the sync history names each web stream's own inputs as its coverage", async () => {
+test("the sync history names each web stream's own inputs as its coverage", async (t) => {
   await using cache = await new TemporaryFiles().directory('web-cache-');
   await using upstream = await twoBlogs([], () => observation);
   await using database = await new Sqlite().database();
@@ -3174,6 +3249,7 @@ test("the sync history names each web stream's own inputs as its coverage", asyn
       ],
     }),
     database.path,
+    t.signal,
   );
 
   await ingestion.run();
@@ -3207,7 +3283,7 @@ test("the sync history names each web stream's own inputs as its coverage", asyn
   );
 });
 
-test('a watch over two web streams reads again the stream whose page is due, and only it', async () => {
+test('a watch over two web streams reads again the stream whose page is due, and only it', async (t) => {
   await using cache = await new TemporaryFiles().directory('web-cache-');
   const requests: string[] = [];
   let post = observation;
@@ -3231,6 +3307,7 @@ test('a watch over two web streams reads again the stream whose page is due, and
       ],
     }),
     database.path,
+    t.signal,
   );
   const controller = new AbortController();
   const watch = ingestion.watch({ signal: controller.signal });
@@ -3269,7 +3346,7 @@ test('a watch over two web streams reads again the stream whose page is due, and
   }
 });
 
-test('an input is a URL in the form that the URL standard gives it, so one website is one input however the host spells it, in a list as in webInput', async () => {
+test('an input is a URL in the form that the URL standard gives it, so one website is one input however the host spells it, in a list as in webInput', async (t) => {
   const spellings = [
     'https://News.test',
     'https://news.test/',
@@ -3280,7 +3357,7 @@ test('an input is a URL in the form that the URL standard gives it, so one websi
     userAgent: 'elt-test/1.0',
     streams: [{ stream: feedStream('news'), inputs: spellings }],
   });
-  const news = (await source.discover()).get('news');
+  const news = (await source.discover({ signal: t.signal })).get('news');
 
   assert.deepEqual(
     new Set(spellings.map(webInput)),
@@ -3291,7 +3368,7 @@ test('an input is a URL in the form that the URL standard gives it, so one websi
   ]);
 });
 
-test('the coverage of a web stream names the patterns it keeps and the patterns it expands on other websites, so a reader can tell which pages came from expansion', async () => {
+test('the coverage of a web stream names the patterns it keeps and the patterns it expands on other websites, so a reader can tell which pages came from expansion', async (t) => {
   const source = new WebSource({
     cachePath: join(tmpdir(), 'web-cache-unused', 'web-http.sqlite'),
     userAgent: 'elt-test/1.0',
@@ -3309,7 +3386,9 @@ test('the coverage of a web stream names the patterns it keeps and the patterns 
       },
     ],
   });
-  const articles = (await source.discover()).get('articles');
+  const articles = (await source.discover({ signal: t.signal })).get(
+    'articles',
+  );
   const parts = (pattern: URLPattern) => ({
     protocol: pattern.protocol,
     username: pattern.username,
@@ -3360,7 +3439,7 @@ test('an input that is not an http or https URL is refused as the user’s to fi
     });
 });
 
-test('a web stream whose host gives no inputs yet reads nothing, and a watch crawls the input that its host adds while it watches, with no new source', async () => {
+test('a web stream whose host gives no inputs yet reads nothing, and a watch crawls the input that its host adds while it watches, with no new source', async (t) => {
   await using cache = await new TemporaryFiles().directory('web-cache-');
   const requests: string[] = [];
   await using upstream = await new HttpServer((request, response) => {
@@ -3391,6 +3470,7 @@ test('a web stream whose host gives no inputs yet reads nothing, and a watch cra
       streams: [{ stream: feedStream('articles'), inputs: () => inputs }],
     }),
     database.path,
+    t.signal,
   );
   const controller = new AbortController();
   const watch = ingestion.watch({ signal: controller.signal });
@@ -3451,6 +3531,7 @@ test("a host's client is shared: an article read through it and a crawl of its o
     await pipeline(
       new WebSource({ client, streams: [{ stream: pages(), inputs: [page] }] }),
       database.path,
+      t.signal,
     )
   ).run();
   const after = await reader.fetch(page, t.signal);

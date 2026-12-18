@@ -62,7 +62,9 @@ const driveItems = destination.table('sharepoint_drive_items', (c) => [
     .text('documentRef')
     .from(source.driveItems.file.accepting(parser).store(files)),
 ]);
-const { streams } = await source.discover();
+const { streams } = await source.discover({
+  signal: AbortSignal.timeout(60_000),
+});
 
 await new Pipeline({
   clock: globalThis,

@@ -281,12 +281,13 @@ async function arcImport(
   home: string,
   directory: string,
   clock: PipelineClock,
+  signal: AbortSignal,
   scope?: ImportScope,
 ) {
   const source = new ArcDesktopSource({ home, scope });
   const out = join(directory, 'out.sqlite');
   const destination = withWarehouse(new SQLiteDestination({ path: out }));
-  const { streams } = await source.discover();
+  const { streams } = await source.discover({ signal });
   const pipeline = new Pipeline({
     clock,
     history: new SQLiteSyncHistory(),
@@ -348,13 +349,14 @@ void test.each(
         // chmod denies nothing on Windows, and nothing to root.
         skip: process.platform === 'win32' || process.getuid?.() === 0,
       },
-      async () => {
+      async (t) => {
         await using dir = await new TemporaryFiles().directory('arc-missing-');
         const file = await writeSidebar(dir.path, sidebar());
         const { source, pipeline, read } = await arcImport(
           dir.path,
           dir.path,
           globalThis,
+          t.signal,
         );
         await pipeline.run();
 
@@ -421,10 +423,15 @@ test(
   },
 );
 
-test('a sidebar path that is a folder fails as a system failure with the file system’s own error', async () => {
+test('a sidebar path that is a folder fails as a system failure with the file system’s own error', async (t) => {
   await using dir = await new TemporaryFiles().directory('arc-folder-');
   const file = await writeSidebar(dir.path, sidebar());
-  const { source, pipeline } = await arcImport(dir.path, dir.path, globalThis);
+  const { source, pipeline } = await arcImport(
+    dir.path,
+    dir.path,
+    globalThis,
+    t.signal,
+  );
   await pipeline.run();
   await rm(file);
   await mkdir(file);
@@ -478,13 +485,14 @@ void test.each(
     },
   ],
   ({ name, write, reason }) =>
-    test(`a sidebar that ${name} fails with what is wrong and deletes nothing`, async () => {
+    test(`a sidebar that ${name} fails with what is wrong and deletes nothing`, async (t) => {
       await using dir = await new TemporaryFiles().directory('arc-format-');
       const file = await writeSidebar(dir.path, sidebar());
       const { source, pipeline, read } = await arcImport(
         dir.path,
         dir.path,
         globalThis,
+        t.signal,
       );
       await pipeline.run();
 
@@ -502,13 +510,14 @@ void test.each(
     }),
 );
 
-test('an Arc import loads the spaces and every item with its place in the tree', async () => {
+test('an Arc import loads the spaces and every item with its place in the tree', async (t) => {
   await using dir = await new TemporaryFiles().directory('arc-load-');
   await writeSidebar(dir.path, sidebar());
   const { read, source, written } = await arcImport(
     dir.path,
     dir.path,
     globalThis,
+    t.signal,
   );
 
   assert.equal(source.identity, 'arc-desktop');
@@ -671,10 +680,15 @@ test('an Arc import loads the spaces and every item with its place in the tree',
   );
 });
 
-test('a rerun writes nothing, and edits, moves and removals reach the rows', async () => {
+test('a rerun writes nothing, and edits, moves and removals reach the rows', async (t) => {
   await using dir = await new TemporaryFiles().directory('arc-edit-');
   await writeSidebar(dir.path, sidebar());
-  const { read, written } = await arcImport(dir.path, dir.path, globalThis);
+  const { read, written } = await arcImport(
+    dir.path,
+    dir.path,
+    globalThis,
+    t.signal,
+  );
   await written();
 
   const unchanged = await written();
@@ -734,13 +748,14 @@ test('a rerun writes nothing, and edits, moves and removals reach the rows', asy
   );
 });
 
-test('an import of one profile holds its spaces, their items and its favorites only', async () => {
+test('an import of one profile holds its spaces, their items and its favorites only', async (t) => {
   await using dir = await new TemporaryFiles().directory('arc-scope-');
   await writeSidebar(dir.path, sidebar());
   const { read, source, written } = await arcImport(
     dir.path,
     dir.path,
     globalThis,
+    t.signal,
     {
       collectionIds: ['Profile 2'],
     },
@@ -762,7 +777,12 @@ test('an import of one profile holds its spaces, their items and its favorites o
 test('a watch loads each write of the sidebar, and fails as config when it goes away', async (t) => {
   await using dir = await new TemporaryFiles().directory('arc-watch-');
   const file = await writeSidebar(dir.path, sidebar());
-  const { pipeline, read } = await arcImport(dir.path, dir.path, globalThis);
+  const { pipeline, read } = await arcImport(
+    dir.path,
+    dir.path,
+    globalThis,
+    t.signal,
+  );
   const renamed = sidebar();
   const space = renamed.spaces[1];
   assert.ok(space);
@@ -817,7 +837,12 @@ test('a watch over a sidebar that holds still runs no pass and records it curren
   await utimes(file, lastWrite, lastWrite);
   // The pipeline's clock reads after the sidebar's last write.
   const clock = createClock(Date.parse('2026-10-22T00:00:00.000Z'));
-  const { pipeline, read } = await arcImport(dir.path, dir.path, clock);
+  const { pipeline, read } = await arcImport(
+    dir.path,
+    dir.path,
+    clock,
+    t.signal,
+  );
   const controller = new AbortController();
   const watching = pipeline.watch({
     // A check that never comes ends the watch, so the assertion fails.
@@ -877,7 +902,12 @@ test('this Mac’s Arc sidebar loads read-only through the real pipeline', async
     return t.skip('Arc’s sidebar is not on this Mac');
   }
   await using dir = await new TemporaryFiles().directory('arc-live-');
-  const { read, written } = await arcImport(homedir(), dir.path, globalThis);
+  const { read, written } = await arcImport(
+    homedir(),
+    dir.path,
+    globalThis,
+    t.signal,
+  );
 
   const first = await written();
   const again = await written();

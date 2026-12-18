@@ -381,13 +381,17 @@ function rows(path: string, sql: string) {
     .map((row) => ({ ...row }));
 }
 
-async function pipeline(source: AppleAccountsSource, directory: string) {
+async function pipeline(
+  source: AppleAccountsSource,
+  directory: string,
+  signal: AbortSignal,
+) {
   const destination = withWarehouse(
     new SQLiteDestination({
       path: join(directory, 'out.sqlite'),
     }),
   );
-  const { streams } = await source.discover();
+  const { streams } = await source.discover({ signal });
   const history = new SQLiteSyncHistory();
   return new Pipeline({
     clock: globalThis,
@@ -426,12 +430,12 @@ function failureTypes(error: {
   ];
 }
 
-test('every Accounts stream loads the store, without authentication material, and a second run writes nothing', async () => {
+test('every Accounts stream loads the store, without authentication material, and a second run writes nothing', async (t) => {
   await using dir = await new TemporaryFiles().directory('elt-accounts-');
   const path = join(dir.path, 'Accounts4.sqlite');
   accountsFixture(path);
   const source = new AppleAccountsSource({ path });
-  const run = await pipeline(source, dir.path);
+  const run = await pipeline(source, dir.path, t.signal);
   const out = join(dir.path, 'out.sqlite');
 
   const first = await run.run();
@@ -635,7 +639,7 @@ test('every Accounts stream loads the store, without authentication material, an
   assert.ok(second.every((result) => result.count === 0));
 });
 
-test('two data classes with one name both load, each with its own id and its own links', async () => {
+test('two data classes with one name both load, each with its own id and its own links', async (t) => {
   await using dir = await new TemporaryFiles().directory('elt-accounts-');
   const path = join(dir.path, 'Accounts4.sqlite');
   {
@@ -665,7 +669,9 @@ test('two data classes with one name both load, each with its own id and its own
   }
   const out = join(dir.path, 'out.sqlite');
 
-  await (await pipeline(new AppleAccountsSource({ path }), dir.path)).run();
+  await (
+    await pipeline(new AppleAccountsSource({ path }), dir.path, t.signal)
+  ).run();
 
   assert.deepEqual(
     rows(out, 'SELECT id, name, enumValue FROM dataclasses ORDER BY id'),
@@ -702,7 +708,7 @@ test('two data classes with one name both load, each with its own id and its own
   );
 });
 
-test('two accounts with one identifier both load, each with its own id, properties and data classes', async () => {
+test('two accounts with one identifier both load, each with its own id, properties and data classes', async (t) => {
   await using dir = await new TemporaryFiles().directory('elt-accounts-');
   const path = join(dir.path, 'Accounts4.sqlite');
   {
@@ -728,7 +734,9 @@ test('two accounts with one identifier both load, each with its own id, properti
   }
   const out = join(dir.path, 'out.sqlite');
 
-  await (await pipeline(new AppleAccountsSource({ path }), dir.path)).run();
+  await (
+    await pipeline(new AppleAccountsSource({ path }), dir.path, t.signal)
+  ).run();
 
   assert.deepEqual(
     rows(out, 'SELECT id, identifier, typeId, name FROM accounts ORDER BY id'),
@@ -759,11 +767,15 @@ test('two accounts with one identifier both load, each with its own id, properti
   );
 });
 
-test('an account changed in the store updates its rows, and a removed one deletes them', async () => {
+test('an account changed in the store updates its rows, and a removed one deletes them', async (t) => {
   await using dir = await new TemporaryFiles().directory('elt-accounts-');
   const path = join(dir.path, 'Accounts4.sqlite');
   accountsFixture(path);
-  const run = await pipeline(new AppleAccountsSource({ path }), dir.path);
+  const run = await pipeline(
+    new AppleAccountsSource({ path }),
+    dir.path,
+    t.signal,
+  );
   const out = join(dir.path, 'out.sqlite');
   await run.run();
   {
@@ -798,7 +810,7 @@ test(
     // chmod denies nothing on Windows, and nothing to root.
     skip: process.platform === 'win32' || process.getuid?.() === 0,
   },
-  async () => {
+  async (t) => {
     await using dir = await new TemporaryFiles().directory('elt-accounts-');
     const path = join(dir.path, 'Accounts4.sqlite');
     accountsFixture(path);
@@ -809,7 +821,7 @@ test(
 
     try {
       await assert.rejects(
-        (await pipeline(source, dir.path)).run(),
+        (await pipeline(source, dir.path, t.signal)).run(),
         (error) => {
           assert.ok(error instanceof PipelineError);
           assert.ok(error.errors.length > 0);
@@ -827,25 +839,28 @@ test(
   },
 );
 
-test('an Accounts store that is not there fails every stream, saying so and not naming Full Disk Access', async () => {
+test('an Accounts store that is not there fails every stream, saying so and not naming Full Disk Access', async (t) => {
   await using dir = await new TemporaryFiles().directory('elt-accounts-');
   const path = join(dir.path, 'missing', 'Accounts4.sqlite');
   const source = new AppleAccountsSource({ path });
 
-  await assert.rejects((await pipeline(source, dir.path)).run(), (error) => {
-    assert.ok(error instanceof PipelineError);
-    assert.ok(error.errors.length > 0);
-    for (const cause of error.errors) {
-      assert.ok(cause instanceof StoreUnavailableError);
-      assert.ok(cause.message.endsWith(`${path} is not there.`));
-      assert.doesNotMatch(cause.message, /Full Disk Access/);
-    }
-    assert.deepEqual(failureTypes(error), ['config']);
-    return true;
-  });
+  await assert.rejects(
+    (await pipeline(source, dir.path, t.signal)).run(),
+    (error) => {
+      assert.ok(error instanceof PipelineError);
+      assert.ok(error.errors.length > 0);
+      for (const cause of error.errors) {
+        assert.ok(cause instanceof StoreUnavailableError);
+        assert.ok(cause.message.endsWith(`${path} is not there.`));
+        assert.doesNotMatch(cause.message, /Full Disk Access/);
+      }
+      assert.deepEqual(failureTypes(error), ['config']);
+      return true;
+    },
+  );
 });
 
-test('a table in a layout this reader does not know fails only the stream that reads it, by name, and the others load', async () => {
+test('a table in a layout this reader does not know fails only the stream that reads it, by name, and the others load', async (t) => {
   await using dir = await new TemporaryFiles().directory('elt-accounts-');
   const path = join(dir.path, 'Accounts4.sqlite');
   accountsFixture(path);
@@ -856,7 +871,9 @@ test('a table in a layout this reader does not know fails only the stream that r
   const out = join(dir.path, 'out.sqlite');
 
   await assert.rejects(
-    (await pipeline(new AppleAccountsSource({ path }), dir.path)).run(),
+    (
+      await pipeline(new AppleAccountsSource({ path }), dir.path, t.signal)
+    ).run(),
     (error) => {
       assert.ok(error instanceof PipelineError);
       assert.equal(error.errors.length, 1);
@@ -940,7 +957,7 @@ test('this Mac’s Accounts store loads every stream, one row per stored record,
   const out = join(dir.path, 'out.sqlite');
 
   try {
-    await (await pipeline(source, dir.path)).run();
+    await (await pipeline(source, dir.path, t.signal)).run();
   } catch (error) {
     if (
       error instanceof PipelineError &&
@@ -1011,7 +1028,7 @@ test('an Accounts watch keeps every stream current while the Accounts store hold
   const data = join(dir.path, 'out.sqlite');
   const destination = withWarehouse(new SQLiteDestination({ path: data }));
   const history = new SQLiteSyncHistory();
-  const { streams } = await source.discover();
+  const { streams } = await source.discover({ signal: t.signal });
   const clock = createClock();
   const controller = new AbortController();
   const watching = new Pipeline({
@@ -1116,7 +1133,7 @@ test('an Accounts pass over a large store holds one authorization at a time, so 
     const source = new AppleAccountsSource({ path: process.env.STORE });
     const destination = new SQLiteDestination({ path: process.env.OUT + '/out.sqlite' });
     { using database = open(destination.path); warehouse.apply(database, { rows: 'keep' }); }
-    const { streams } = await source.discover();
+    const { streams } = await source.discover({ signal: AbortSignal.timeout(60_000) });
     const history = new SQLiteSyncHistory();
     await new Pipeline({ admission: new SemaphoreSlim(1), clock: globalThis,
       history,

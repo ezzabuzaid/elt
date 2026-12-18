@@ -47,9 +47,9 @@ export const syncHistoryRelations = {
       destination_sync_mode:
         'Requested load mode, such as append_dedup. Partial passes can leave previously committed changes in the destination.',
       description:
-        'Connector-owned explanation of the scope, date boundaries, selection keys and source limitations for this stream.',
+        'Connector-owned explanation of the scope, date boundaries, selection keys and source limitations for this stream. NULL, with selection, when the run never described the stream: its source failed to describe its streams, or has no stream of this name; the attempt then failed, and its error says why.',
       selection:
-        'Structured configured selection, interpreted using description. Not computed from rows. Empty object means no additional configured selection, not unlimited upstream history.',
+        'Structured configured selection, interpreted using description. Not computed from rows. Empty object means no additional configured selection, not unlimited upstream history. NULL when description is NULL.',
       status:
         'running: no outcome recorded; succeeded: copy completed with no failures, even with zero changes; partial: failures after committed writes/deletes; failed: failures without committed row changes, or an error without outcomes; cancelled: the run was stopped on request before this copy ended, keeping what it committed. Consult failures for affected partitions.',
       written_count:

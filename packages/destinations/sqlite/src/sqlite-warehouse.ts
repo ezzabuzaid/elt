@@ -134,12 +134,13 @@ export const syncHistory = new SqliteDeclaration(
     "attempt_id" INTEGER NOT NULL REFERENCES ${attempts}("id"),
     "stream" TEXT NOT NULL, "target_table" TEXT NOT NULL,
     "sync_mode" TEXT NOT NULL, "destination_sync_mode" TEXT NOT NULL,
-    "description" TEXT NOT NULL CHECK (trim("description") <> ''),
-    "selection" TEXT NOT NULL CHECK (json_valid("selection")), ${status},
+    "description" TEXT CHECK (trim("description") <> ''),
+    "selection" TEXT CHECK (json_valid("selection")), ${status},
     "written_count" INTEGER CHECK ("written_count" >= 0),
     "deleted_count" INTEGER CHECK ("deleted_count" >= 0),
     "failures" TEXT NOT NULL DEFAULT '[]' CHECK (json_valid("failures")),
     "upstream_current_as_of" TEXT,
+    CHECK (("description" IS NULL) = ("selection" IS NULL)),
     PRIMARY KEY ("attempt_id", "stream")
   ) STRICT`,
     // Each stream's latest check by a watch that found it unchanged.

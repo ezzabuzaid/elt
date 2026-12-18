@@ -118,21 +118,20 @@ function articles(name = 'articles') {
 
 // A connection that copies the named web streams of a source into a SQLite
 // file of its own, as logful copies its one web stream.
-async function connection(
+function connection(
   name: string,
   source: WebSource,
   streams: readonly string[],
   database: string,
 ) {
   const destination = withWarehouse(new SQLiteDestination({ path: database }));
-  const catalog = await source.discover();
   return new Connection({
     name,
     source,
     destination,
     steps: streams.map(
       (stream) =>
-        new Copy(catalog.get(stream), destination.table(stream), {
+        new Copy({ name: stream }, destination.table(stream), {
           id: `${name}:${stream}`,
           syncMode: 'incremental',
           destinationSyncMode: 'append_dedup',
@@ -188,7 +187,7 @@ test("the frontier's waiting and held URLs are gauged while a crawl runs, and no
     clock: globalThis,
     history: new SQLiteSyncHistory(),
     connections: [
-      await connection(
+      connection(
         'web',
         new WebSource({
           cachePath: join(cache.path, 'web-http.sqlite'),

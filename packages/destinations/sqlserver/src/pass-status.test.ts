@@ -354,3 +354,47 @@ test(
     );
   },
 );
+
+test('a copy that names a stream its source does not have fails the run before it reads, and the history records it by the declared name and modes, with no coverage', async () => {
+  await using database = await scratch();
+  const destination = new SqlServerDestination({ login: database.login });
+  const pipeline = new Pipeline({
+    clock: globalThis,
+    connections: [
+      new Connection({
+        name: 'missing',
+        source: new Scripted([records('notes')], { notes: [] }),
+        destination,
+        steps: [
+          new Copy({ name: 'gone' }, destination.table('gone'), {
+            syncMode: 'full_refresh',
+            destinationSyncMode: 'overwrite',
+          }),
+        ],
+      }),
+    ],
+    history: new SqlServerSyncHistory({ login: database.login }),
+    admission: new SemaphoreSlim(1),
+  });
+
+  await assert.rejects(pipeline.run(), new TypeError('Unknown stream: gone'));
+
+  assert.deepEqual(
+    await database.admin.query(
+      `SELECT a.status, a.error, c.stream, c.sync_mode, c.destination_sync_mode, c.description, CAST(c.selection AS nvarchar(max)) AS selection, c.status AS copy_status FROM marts.sync_attempts AS a JOIN marts.extraction_coverage AS c ON c.attempt_id = a.attempt_id`,
+      {},
+    ),
+    [
+      {
+        status: 'failed',
+        error: 'Unknown stream: gone',
+        stream: 'gone',
+        sync_mode: 'full_refresh',
+        destination_sync_mode: 'overwrite',
+        description: null,
+        selection: null,
+        copy_status: 'failed',
+      },
+    ],
+  );
+});

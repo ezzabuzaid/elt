@@ -48,7 +48,7 @@ async function homePage(body: string) {
   return Object.assign(upstream, { requests });
 }
 
-async function pipeline(source: WebSource, path: string) {
+async function pipeline(source: WebSource, path: string, signal: AbortSignal) {
   const destination = withWarehouse(new SQLiteDestination({ path }));
   return new Pipeline({
     clock: globalThis,
@@ -58,7 +58,7 @@ async function pipeline(source: WebSource, path: string) {
         name: 'opensooq',
         source,
         destination,
-        steps: (await source.discover()).streams.map(
+        steps: (await source.discover({ signal })).streams.map(
           (stream) =>
             new Copy(stream, destination.table(stream.name), {
               id: `opensooq:${stream.name}`,
@@ -72,7 +72,7 @@ async function pipeline(source: WebSource, path: string) {
   });
 }
 
-test('a home page without its hidden category menu fails, and stores no categories', async () => {
+test('a home page without its hidden category menu fails, and stores no categories', async (t) => {
   await using cache = await new TemporaryFiles().directory('web-cache-');
   await using upstream = await homePage('<div id="menu"></div>');
   await using database = await new Sqlite().database();
@@ -83,6 +83,7 @@ test('a home page without its hidden category menu fails, and stores no categori
       streams: [{ stream: categories, inputs: [`${upstream.origin}/en`] }],
     }),
     database.path,
+    t.signal,
   );
 
   await assert.rejects(ingestion.run(), (error) => {
@@ -99,7 +100,7 @@ test('a home page without its hidden category menu fails, and stores no categori
   );
 });
 
-test('the categories are read from the home page alone, and no category page is requested', async () => {
+test('the categories are read from the home page alone, and no category page is requested', async (t) => {
   await using cache = await new TemporaryFiles().directory('web-cache-');
   await using upstream = await homePage(menu);
   await using database = await new Sqlite().database();
@@ -110,6 +111,7 @@ test('the categories are read from the home page alone, and no category page is 
       streams: [{ stream: categories, inputs: [`${upstream.origin}/en`] }],
     }),
     database.path,
+    t.signal,
   );
 
   await ingestion.run();
@@ -122,7 +124,7 @@ test('the categories are read from the home page alone, and no category page is 
   );
 });
 
-test('each category of the hidden menu is stored with its absolute URL, its name and the top-level category it is under', async () => {
+test('each category of the hidden menu is stored with its absolute URL, its name and the top-level category it is under', async (t) => {
   await using cache = await new TemporaryFiles().directory('web-cache-');
   await using upstream = await homePage(menu);
   await using database = await new Sqlite().database();
@@ -133,6 +135,7 @@ test('each category of the hidden menu is stored with its absolute URL, its name
       streams: [{ stream: categories, inputs: [`${upstream.origin}/en`] }],
     }),
     database.path,
+    t.signal,
   );
 
   await ingestion.run();
@@ -172,7 +175,7 @@ test('each category of the hidden menu is stored with its absolute URL, its name
   );
 });
 
-test('a category that the hidden menu links twice is stored at each of its menu positions, as a page does not keep its links unique', async () => {
+test('a category that the hidden menu links twice is stored at each of its menu positions, as a page does not keep its links unique', async (t) => {
   await using cache = await new TemporaryFiles().directory('web-cache-');
   await using upstream = await homePage(
     '<div id="megaMenuRaw"><a href="/en/cars">Autos</a><a href="/en/cars/motorcycles">Motorcycles</a><a href="/en/cars/motorcycles">Bikes</a></div>',
@@ -185,6 +188,7 @@ test('a category that the hidden menu links twice is stored at each of its menu 
       streams: [{ stream: categories, inputs: [`${upstream.origin}/en`] }],
     }),
     database.path,
+    t.signal,
   );
 
   await ingestion.run();

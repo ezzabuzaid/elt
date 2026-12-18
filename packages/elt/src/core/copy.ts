@@ -41,29 +41,35 @@ export function describeFailures<Target extends DestinationTarget>(
 }
 
 // One transfer that a host declares from a source stream to a destination
-// target: the stream, the target, and the modes it selects, as an Airbyte
-// connection keeps a sync configuration for each stream it selects. It holds
-// nothing that the stream's schema decides: the pipeline configures it at the
-// start of each run (ConfiguredCopy, ADR 0047).
+// target: the name of the stream, the target, and the modes it selects, as
+// an Airbyte connection keeps a sync configuration for each stream it selects
+// by its name. A Stream of the source names itself. It holds nothing that the
+// stream's schema decides: the pipeline configures it at the start of each
+// run with the stream of that name that the source discovers then
+// (ConfiguredCopy, ADR 0047, ADR 0048).
 export class Copy<Target extends DestinationTarget> {
-  readonly from: Stream;
+  readonly from: Pick<Stream, 'name'>;
   readonly to: Target;
   readonly modes: CopyModes;
   readonly id?: string;
 
   constructor(
-    from: Stream,
+    from: Pick<Stream, 'name'>,
     to: Target,
     { id, ...modes }: CopyModes & { readonly id?: string } = {
       syncMode: 'full_refresh',
       destinationSyncMode: 'overwrite',
     },
   ) {
+    if (!from.name || from.name.includes('\0'))
+      throw new TypeError('Copy requires the name of a stream');
     if (!(to instanceof DestinationTarget))
       throw new TypeError('Copy requires a destination target');
     if (id !== undefined && (!id || id.includes('\0')))
       throw new TypeError('Copy id must be nonempty text');
-    this.from = from;
+    // Only the name: the stream that the source discovers at the start of a
+    // run gives the schema.
+    this.from = Object.freeze({ name: from.name });
     this.to = to;
     this.modes = Object.freeze(modes);
     this.id = id;

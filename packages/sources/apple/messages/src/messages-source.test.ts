@@ -112,12 +112,16 @@ const snake = (name: string) =>
 // One Apple source loaded as the hosts load it: every stream incrementally
 // into the documented reader view <snake_stream> of one SQLite file, with
 // files kept beside it.
-async function appleImport(source: Source, directory: string) {
+async function appleImport(
+  source: Source,
+  directory: string,
+  signal: AbortSignal,
+) {
   mkdirSync(directory, { recursive: true });
   const path = join(directory, 'data.sqlite');
   const destination = withWarehouse(new SQLiteDestination({ path }));
   const files = new LocalFiles({ directory: join(directory, 'files') });
-  const { streams } = await source.discover();
+  const { streams } = await source.discover({ signal });
   const connection = new Connection({
     name: 'apple',
     source,
@@ -658,7 +662,7 @@ test(
   },
 );
 
-test('Messages scope filters chat and native dates before decoding attachments and saving checkpoints', async () => {
+test('Messages scope filters chat and native dates before decoding attachments and saving checkpoints', async (t) => {
   await using scratch = await new TemporaryFiles().directory('messages-scope-');
   const path = await chatFixture(scratch.path);
   using native = open(path);
@@ -688,7 +692,7 @@ test('Messages scope filters chat and native dates before decoding attachments a
         name: 'scope',
         source,
         destination,
-        steps: (await source.discover()).streams.map(
+        steps: (await source.discover({ signal: t.signal })).streams.map(
           (stream) =>
             new Copy(stream, destination.table(stream.name), {
               id: stream.name,
@@ -719,7 +723,7 @@ test('Messages scope filters chat and native dates before decoding attachments a
   assert.ok(!saved.includes('m-archived') && !saved.includes('att-local'));
 });
 
-test('Messages exports every stream by guid, decodes archived text and streams local attachments', async () => {
+test('Messages exports every stream by guid, decodes archived text and streams local attachments', async (t) => {
   // The Vision pool on a store of the test's own: a Pool sends the reads and
   // a PoolWorkers offers the workers.
   await using vision = await new TemporaryFiles().directory(
@@ -757,7 +761,7 @@ test('Messages exports every stream by guid, decodes archived text and streams l
     }),
   );
   const files = new LocalFiles({ directory: join(scratch.path, 'files') });
-  const plain = (await source.discover()).streams
+  const plain = (await source.discover({ signal: t.signal })).streams
     .filter((stream) => stream !== source.attachments)
     .map((stream) => new Copy(stream, destination.table(stream.name)));
   const attachments = new Copy(
@@ -1307,7 +1311,7 @@ test('a Messages watch loads each commit Messages makes while it keeps chat.db o
   assert.deepEqual(batches, [6, 1]);
 });
 
-test('Messages reads as documented views joined on both handle keys and counted at message grain', async () => {
+test('Messages reads as documented views joined on both handle keys and counted at message grain', async (t) => {
   await using scratch = await new TemporaryFiles().directory('messages-marts-');
   const path = await chatFixture(scratch.path);
   {
@@ -1323,6 +1327,7 @@ test('Messages reads as documented views joined on both handle keys and counted 
   const messages = await appleImport(
     new AppleMessagesSource({ path, home: scratch.path }),
     join(scratch.path, 'import'),
+    t.signal,
   );
   await messages.load();
 
@@ -1452,7 +1457,7 @@ test('a Messages pass over a large chat.db holds one message at a time, so it lo
     const source = new AppleMessagesSource({ path: process.env.CHAT, home: process.env.OUT, scope: { startAt: process.env.SINCE } });
     const destination = new SQLiteDestination({ path: process.env.OUT + '/data.sqlite' });
     { using database = open(destination.path); warehouse.apply(database, { rows: 'keep' }); }
-    const { streams } = await source.discover();
+    const { streams } = await source.discover({ signal: AbortSignal.timeout(60_000) });
     const history = new SQLiteSyncHistory();
     await new Pipeline({ admission: new SemaphoreSlim(1), clock: globalThis,
       history,
@@ -1518,7 +1523,7 @@ test('a Messages watch keeps every stream current while chat.db holds still', as
   const data = join(dir.path, 'out.sqlite');
   const destination = withWarehouse(new SQLiteDestination({ path: data }));
   const history = new SQLiteSyncHistory();
-  const { streams } = await source.discover();
+  const { streams } = await source.discover({ signal: t.signal });
   const clock = createClock();
   const controller = new AbortController();
   const watching = new Pipeline({

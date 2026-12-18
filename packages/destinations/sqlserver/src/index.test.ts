@@ -1311,38 +1311,33 @@ test('the destination refuses, with no connection, a declaration that it cannot 
     readonly syncMode: 'full_refresh';
     readonly destinationSyncMode: 'append';
   } = { syncMode: 'full_refresh', destinationSyncMode: 'append' };
-  const check = (copy: Copy<ReturnType<typeof warehouse.table>>) =>
+  const check = (stream: Stream) => {
+    const notes = warehouse.table('notes');
     warehouse.validate(
-      new CopyConfiguration(copy.from, copy.modes, copy.to.fileReads),
-      copy.to,
+      new CopyConfiguration(stream, append, notes.fileReads),
+      notes,
     );
+  };
 
   assert.throws(() => warehouse.table('catalog'), {
     name: 'TypeError',
     message: 'Reader name catalog is a relation the destination makes',
   });
   assert.throws(
-    () =>
-      check(
-        new Copy(declared('x'.repeat(3751)), warehouse.table('notes'), append),
-      ),
+    () => check(declared('x'.repeat(3751))),
     /a SQL Server extended property holds at most 7500/,
   );
   assert.throws(
     () =>
       check(
-        new Copy(
-          new Stream({
-            name: 'notes',
-            jsonSchema: {
-              type: 'object',
-              properties: { n: { type: 'integer' } },
-            },
-            supportedSyncModes: ['full_refresh'],
-          }),
-          warehouse.table('notes'),
-          append,
-        ),
+        new Stream({
+          name: 'notes',
+          jsonSchema: {
+            type: 'object',
+            properties: { n: { type: 'integer' } },
+          },
+          supportedSyncModes: ['full_refresh'],
+        }),
       ),
     /Reader view marts\.notes needs JSON Schema descriptions for the stream, n of stream notes/,
   );

@@ -129,12 +129,16 @@ const snake = (name: string) =>
 // One Apple source loaded as the hosts load it: every stream incrementally
 // into the documented reader view <snake_stream> of one SQLite file, with
 // files kept beside it.
-async function appleImport(source: Source, directory: string) {
+async function appleImport(
+  source: Source,
+  directory: string,
+  signal: AbortSignal,
+) {
   mkdirSync(directory, { recursive: true });
   const path = join(directory, 'data.sqlite');
   const destination = withWarehouse(new SQLiteDestination({ path }));
   const files = new LocalFiles({ directory: join(directory, 'files') });
-  const { streams } = await source.discover();
+  const { streams } = await source.discover({ signal });
   const connection = new Connection({
     name: 'apple',
     source,
@@ -777,14 +781,18 @@ function rows(path: string, sql: string) {
 function bytes(path: string, ref: unknown) {
   return readFileSync(join(dirname(path), 'files', String(ref)));
 }
-async function pipeline(source: AppleMailSource, directory: string) {
+async function pipeline(
+  source: AppleMailSource,
+  directory: string,
+  signal: AbortSignal,
+) {
   const destination = withWarehouse(
     new SQLiteDestination({
       path: join(directory, 'out.sqlite'),
     }),
   );
   const files = new LocalFiles({ directory: join(directory, 'files') });
-  const { streams } = await source.discover();
+  const { streams } = await source.discover({ signal });
   return new Pipeline({
     clock: globalThis,
     history: new SQLiteSyncHistory(),
@@ -850,6 +858,7 @@ async function readStream(
 // read moves on, so a test can change the store at a chosen point.
 async function readAll(
   source: AppleMailSource,
+  signal: AbortSignal,
   {
     streams,
     during = () => {},
@@ -858,7 +867,7 @@ async function readAll(
     readonly during?: (message: ReadMessage) => Promise<void> | void;
   } = {},
 ) {
-  const selected = streams ?? (await source.discover()).streams;
+  const selected = streams ?? (await source.discover({ signal })).streams;
   const records = new Map<string, Record<string, unknown>[]>();
   const failed = new Map<string, unknown>();
   for await (const message of readFromStart(
@@ -890,12 +899,14 @@ async function readAll(
 async function readAfter(
   root: string,
   change: (store: Awaited<ReturnType<typeof fixture>>) => Promise<void> | void,
+  signal: AbortSignal,
   scope: ConstructorParameters<typeof AppleMailSource>[0]['scope'] = {},
 ) {
   const store = await fixture(root);
   await change(store);
   return readAll(
     new AppleMailSource({ path: store.root, accounts: store.accounts, scope }),
+    signal,
   );
 }
 
@@ -978,7 +989,7 @@ test('Mail yields server labels and sender addresses in the numeric order of the
   );
 });
 
-test('Mail yields every record with its fields in schema order, and subjects and signatures in store order', async () => {
+test('Mail yields every record with its fields in schema order, and subjects and signatures in store order', async (t) => {
   await using dir = await new TemporaryFiles().directory('elt-mail-');
   const store = await fixture(join(dir.path, 'Mail'));
   exec(store.index, "INSERT INTO subjects VALUES(10,'Ten'),(2,'Two')");
@@ -992,9 +1003,9 @@ test('Mail yields every record with its fields in schema order, and subjects and
     path: store.root,
     accounts: store.accounts,
   });
-  const { streams } = await source.discover();
+  const { streams } = await source.discover({ signal: t.signal });
 
-  const { records, failed } = await readAll(source);
+  const { records, failed } = await readAll(source, t.signal);
 
   assertFailed(failed, {});
   for (const stream of streams) {
@@ -1045,7 +1056,7 @@ test('Mail yields every record with its fields in schema order, and subjects and
   assert.deepEqual(values(records, 'signatures', 'name'), ['example', 'a']);
 });
 
-test('An account scope keeps that account’s mailboxes, the messages labelled into them and those labels, and drops server rows, SMTP servers and the accounts of other hosts', async () => {
+test('An account scope keeps that account’s mailboxes, the messages labelled into them and those labels, and drops server rows, SMTP servers and the accounts of other hosts', async (t) => {
   await using dir = await new TemporaryFiles().directory('elt-mail-');
   const store = await fixture(join(dir.path, 'Mail'));
   const source = new AppleMailSource({
@@ -1054,7 +1065,7 @@ test('An account scope keeps that account’s mailboxes, the messages labelled i
     scope: { accountIds: ['LOCAL'] },
   });
 
-  const { records, failed } = await readAll(source);
+  const { records, failed } = await readAll(source, t.signal);
 
   assertFailed(failed, {});
   assert.deepEqual(values(records, 'mailboxes', 'id'), ['2']);
@@ -1154,7 +1165,7 @@ void test.each(
     { year: '-1', seconds: -62180000000 },
   ],
   ({ year, seconds }) =>
-    test(`A date before year 0, in year ${year}, fails only messages, and a dated scope leaves that message out`, async () => {
+    test(`A date before year 0, in year ${year}, fails only messages, and a dated scope leaves that message out`, async (t) => {
       await using dir = await new TemporaryFiles().directory('elt-mail-');
       const store = await fixture(join(dir.path, `Mail${seconds}`));
       exec(
@@ -1164,6 +1175,7 @@ void test.each(
 
       const unscoped = await readAll(
         new AppleMailSource({ path: store.root, accounts: store.accounts }),
+        t.signal,
       );
       const dated = await readAll(
         new AppleMailSource({
@@ -1174,6 +1186,7 @@ void test.each(
             endAt: '2025-02-01T00:00:00.000Z',
           },
         }),
+        t.signal,
       );
 
       assertFailed(unscoped.failed, {
@@ -1184,7 +1197,7 @@ void test.each(
     }),
 );
 
-test('Text in a Base64 column passes through, and a blob in a text column fails only messages', async () => {
+test('Text in a Base64 column passes through, and a blob in a text column fails only messages', async (t) => {
   await using dir = await new TemporaryFiles().directory('elt-mail-');
   const store = await fixture(join(dir.path, 'Mail'));
   exec(store.index, "UPDATE messages SET document_id='plain' WHERE ROWID=1");
@@ -1195,7 +1208,7 @@ test('Text in a Base64 column passes through, and a blob in a text column fails 
 
   const plain = await readStream(source, source.messages);
   exec(store.index, "UPDATE messages SET color=X'00' WHERE ROWID=1");
-  const blob = await readAll(source);
+  const blob = await readAll(source, t.signal);
 
   assert.deepEqual(
     plain.map(({ id, documentIdBase64 }) => [id, documentIdBase64]),
@@ -1209,7 +1222,7 @@ test('Text in a Base64 column passes through, and a blob in a text column fails 
   });
 });
 
-test('An integer beyond 2^53 fails a scoped read as it opens, and only messages when unscoped', async () => {
+test('An integer beyond 2^53 fails a scoped read as it opens, and only messages when unscoped', async (t) => {
   await using dir = await new TemporaryFiles().directory('elt-mail-');
   const store = await fixture(join(dir.path, 'Mail'));
   // A column the scope never filters by: the selection reads whole rows, the
@@ -1225,6 +1238,7 @@ test('An integer beyond 2^53 fails a scoped read as it opens, and only messages 
 
   const unscoped = await readAll(
     new AppleMailSource({ path: store.root, accounts: store.accounts }),
+    t.signal,
   );
 
   assert.deepEqual([...unscoped.failed.keys()], ['messages']);
@@ -1237,6 +1251,7 @@ test('An integer beyond 2^53 fails a scoped read as it opens, and only messages 
         accounts: store.accounts,
         scope: { collectionIds: ['1'] },
       }),
+      t.signal,
     ),
     tooLarge,
   );
@@ -1258,7 +1273,7 @@ function repeatAccounts(root: string) {
   `);
 }
 
-test('Two Accounts store rows with one SMTP identifier load as two smtpServers, each keyed by its own row', async () => {
+test('Two Accounts store rows with one SMTP identifier load as two smtpServers, each keyed by its own row', async (t) => {
   await using dir = await new TemporaryFiles().directory('elt-mail-');
   const store = await fixture(join(dir.path, 'Mail'));
   repeatAccounts(store.root);
@@ -1267,7 +1282,7 @@ test('Two Accounts store rows with one SMTP identifier load as two smtpServers, 
     accounts: store.accounts,
   });
 
-  await (await pipeline(source, dir.path)).run();
+  await (await pipeline(source, dir.path, t.signal)).run();
 
   const out = join(dir.path, 'out.sqlite');
   assert.equal(rows(out, 'SELECT count(*) AS n FROM smtpServers')[0]?.n, 2);
@@ -1280,7 +1295,7 @@ test('Two Accounts store rows with one SMTP identifier load as two smtpServers, 
   );
 });
 
-test('Two Accounts store rows with the identifier of one mailbox host load as two accounts, each keyed by its own row', async () => {
+test('Two Accounts store rows with the identifier of one mailbox host load as two accounts, each keyed by its own row', async (t) => {
   await using dir = await new TemporaryFiles().directory('elt-mail-');
   const store = await fixture(join(dir.path, 'Mail'));
   repeatAccounts(store.root);
@@ -1289,7 +1304,7 @@ test('Two Accounts store rows with the identifier of one mailbox host load as tw
     accounts: store.accounts,
   });
 
-  await (await pipeline(source, dir.path)).run();
+  await (await pipeline(source, dir.path, t.signal)).run();
 
   const out = join(dir.path, 'out.sqlite');
   assert.equal(
@@ -1308,7 +1323,7 @@ test('Two Accounts store rows with the identifier of one mailbox host load as tw
   );
 });
 
-test('Two rules with one RuleId load as two rules, each keyed by its place in the rules file, with their own conditions', async () => {
+test('Two rules with one RuleId load as two rules, each keyed by its place in the rules file, with their own conditions', async (t) => {
   await using dir = await new TemporaryFiles().directory('elt-mail-');
   const store = await fixture(join(dir.path, 'Mail'));
   const rule = (expression: string) =>
@@ -1322,7 +1337,7 @@ test('Two rules with one RuleId load as two rules, each keyed by its place in th
     accounts: store.accounts,
   });
 
-  await (await pipeline(source, dir.path)).run();
+  await (await pipeline(source, dir.path, t.signal)).run();
 
   const out = join(dir.path, 'out.sqlite');
   assert.deepEqual(
@@ -1345,7 +1360,7 @@ test('Two rules with one RuleId load as two rules, each keyed by its place in th
   );
 });
 
-test('Two smart mailboxes with one MailboxID load as two smart mailboxes, each keyed by its path in the tree, with their own conditions', async () => {
+test('Two smart mailboxes with one MailboxID load as two smart mailboxes, each keyed by its path in the tree, with their own conditions', async (t) => {
   await using dir = await new TemporaryFiles().directory('elt-mail-');
   const store = await fixture(join(dir.path, 'Mail'));
   const smart = (header: string) =>
@@ -1361,7 +1376,7 @@ test('Two smart mailboxes with one MailboxID load as two smart mailboxes, each k
     accounts: store.accounts,
   });
 
-  await (await pipeline(source, dir.path)).run();
+  await (await pipeline(source, dir.path, t.signal)).run();
 
   const out = join(dir.path, 'out.sqlite');
   assert.deepEqual(
@@ -1388,7 +1403,7 @@ test('Two smart mailboxes with one MailboxID load as two smart mailboxes, each k
   );
 });
 
-test('Two signature files with one name in different folders load as two signatures, each keyed by its relative path', async () => {
+test('Two signature files with one name in different folders load as two signatures, each keyed by its relative path', async (t) => {
   await using dir = await new TemporaryFiles().directory('elt-mail-');
   const store = await fixture(join(dir.path, 'Mail'));
   const signatures = join(store.root, 'V10/MailData/Signatures');
@@ -1402,7 +1417,7 @@ test('Two signature files with one name in different folders load as two signatu
     accounts: store.accounts,
   });
 
-  await (await pipeline(source, dir.path)).run();
+  await (await pipeline(source, dir.path, t.signal)).run();
 
   const out = join(dir.path, 'out.sqlite');
   assert.deepEqual(
@@ -1423,7 +1438,7 @@ test('Two signature files with one name in different folders load as two signatu
   );
 });
 
-test('A mailbox URL that does not parse fails only accounts and smtpServers, and a collection scope still opens', async () => {
+test('A mailbox URL that does not parse fails only accounts and smtpServers, and a collection scope still opens', async (t) => {
   await using dir = await new TemporaryFiles().directory('elt-mail-');
   const store = await fixture(join(dir.path, 'Mail'));
   exec(store.index, "INSERT INTO mailboxes(ROWID,url) VALUES(3,'not a url')");
@@ -1431,6 +1446,7 @@ test('A mailbox URL that does not parse fails only accounts and smtpServers, and
 
   const unscoped = await readAll(
     new AppleMailSource({ path: store.root, accounts: store.accounts }),
+    t.signal,
   );
   const scoped = await readAll(
     new AppleMailSource({
@@ -1438,6 +1454,7 @@ test('A mailbox URL that does not parse fails only accounts and smtpServers, and
       accounts: store.accounts,
       scope: { collectionIds: ['1'] },
     }),
+    t.signal,
   );
 
   assertFailed(unscoped.failed, { accounts: invalid, smtpServers: invalid });
@@ -1445,7 +1462,7 @@ test('A mailbox URL that does not parse fails only accounts and smtpServers, and
   assert.deepEqual(values(scoped.records, 'messages', 'id'), ['1', '2']);
 });
 
-test('A message file rewritten mid-read fails only messageFiles, even once its record was read, and a removed rules file fails only rules', async () => {
+test('A message file rewritten mid-read fails only messageFiles, even once its record was read, and a removed rules file fails only rules', async (t) => {
   await using dir = await new TemporaryFiles().directory('elt-mail-');
   const store = await fixture(join(dir.path, 'Mail'));
   const file = join(store.data, 'Messages/1.partial.emlx');
@@ -1453,7 +1470,7 @@ test('A message file rewritten mid-read fails only messageFiles, even once its r
     path: store.root,
     accounts: store.accounts,
   });
-  const { streams } = await source.discover();
+  const { streams } = await source.discover({ signal: t.signal });
   // The changed stream reads last, after every other stream that reads the
   // same file, and the file changes as it starts.
   const last = (stream: Stream) => [
@@ -1472,11 +1489,11 @@ test('A message file rewritten mid-read fails only messageFiles, even once its r
     };
 
   // The same bytes written again make a new version of the file.
-  const started = await readAll(source, {
+  const started = await readAll(source, t.signal, {
     streams: last(source.messageFiles),
     during: onStart(source.messageFiles, () => writeFile(file, emlx)),
   });
-  const recorded = await readAll(source, {
+  const recorded = await readAll(source, t.signal, {
     streams: last(source.messageFiles),
     during: async (message) => {
       if (
@@ -1489,7 +1506,7 @@ test('A message file rewritten mid-read fails only messageFiles, even once its r
         await writeFile(file, emlx);
     },
   });
-  const removed = await readAll(source, {
+  const removed = await readAll(source, t.signal, {
     streams: last(source.rules),
     during: onStart(source.rules, () =>
       rm(join(store.root, 'V10/MailData/SyncedRules.plist')),
@@ -1510,7 +1527,7 @@ test('A message file rewritten mid-read fails only messageFiles, even once its r
   });
 });
 
-test('A detached file removed mid-read fails only messageParts and attachments, and a removed configuration file only configuration', async () => {
+test('A detached file removed mid-read fails only messageParts and attachments, and a removed configuration file only configuration', async (t) => {
   await using dir = await new TemporaryFiles().directory('elt-mail-');
   const store = await fixture(join(dir.path, 'Mail'));
   const settings = join(store.root, 'V10/MailData/Settings.plist');
@@ -1527,10 +1544,10 @@ test('A detached file removed mid-read fails only messageParts and attachments, 
     };
   };
 
-  const detached = await readAll(source, {
+  const detached = await readAll(source, t.signal, {
     during: atOpen(() => rm(join(store.data, 'Attachments/1/2/detached.pdf'))),
   });
-  const configuration = await readAll(source, {
+  const configuration = await readAll(source, t.signal, {
     during: atOpen(() => rm(settings)),
   });
 
@@ -1612,7 +1629,7 @@ test('A run whose read meets a file Mail rewrites reads it again and loads it', 
   );
 });
 
-test('Two files for one indexed message fail the whole read', async () => {
+test('Two files for one indexed message fail the whole read', async (t) => {
   await using dir = await new TemporaryFiles().directory('elt-mail-');
   const store = await fixture(join(dir.path, 'Mail'));
   const archive = join(store.root, 'V10/LOCAL/Archive.mbox/UUID/Data/Messages');
@@ -1623,22 +1640,28 @@ test('Two files for one indexed message fail the whole read', async () => {
     accounts: store.accounts,
   });
 
-  await assert.rejects(readAll(source), {
+  await assert.rejects(readAll(source, t.signal), {
     name: 'MailSchemaError',
     message: /more than one file for indexed message 1/,
   });
 });
 
-test('A detached attachment resolves by its file name, and an ambiguous one fails only the streams that read it', async () => {
+test('A detached attachment resolves by its file name, and an ambiguous one fails only the streams that read it', async (t) => {
   await using dir = await new TemporaryFiles().directory('elt-mail-');
   const part = 'Attachments/1/2';
 
-  const renamed = await readAfter(join(dir.path, 'renamed'), ({ data }) =>
-    rename(join(data, part, 'detached.pdf'), join(data, part, 'renamed.pdf')),
+  const renamed = await readAfter(
+    join(dir.path, 'renamed'),
+    ({ data }) =>
+      rename(join(data, part, 'detached.pdf'), join(data, part, 'renamed.pdf')),
+    t.signal,
   );
-  const named = await readAfter(join(dir.path, 'named'), ({ data }) =>
-    // Sorts before detached.pdf, so only the name match picks the right one.
-    writeFile(join(data, part, 'a-other.pdf'), '%PDF-other'),
+  const named = await readAfter(
+    join(dir.path, 'named'),
+    ({ data }) =>
+      // Sorts before detached.pdf, so only the name match picks the right one.
+      writeFile(join(data, part, 'a-other.pdf'), '%PDF-other'),
+    t.signal,
   );
   const ambiguous = await readAfter(
     join(dir.path, 'ambiguous'),
@@ -1646,6 +1669,7 @@ test('A detached attachment resolves by its file name, and an ambiguous one fail
       await rename(join(data, part, 'detached.pdf'), join(data, part, 'a.pdf'));
       await writeFile(join(data, part, 'b.pdf'), '%PDF-other');
     },
+    t.signal,
   );
   // Message 2 has no message file; the index alone lists its attachment 1.
   const indexOnly = await readAfter(
@@ -1655,6 +1679,7 @@ test('A detached attachment resolves by its file name, and an ambiguous one fail
       await writeFile(join(data, 'Attachments/2/1/x.txt'), 'x');
       await writeFile(join(data, 'Attachments/2/1/y.txt'), 'y');
     },
+    t.signal,
   );
 
   // A part's only file is its file, whatever its name; among several, the
@@ -1685,22 +1710,28 @@ test('A detached attachment resolves by its file name, and an ambiguous one fail
   });
 });
 
-test('An invalid indexed part number fails only attachments, and an invalid Apple content length only messageParts and attachments', async () => {
+test('An invalid indexed part number fails only attachments, and an invalid Apple content length only messageParts and attachments', async (t) => {
   await using dir = await new TemporaryFiles().directory('elt-mail-');
 
-  const partNumber = await readAfter(join(dir.path, 'part'), ({ index }) =>
-    exec(index, "INSERT INTO attachments VALUES(4,2,'x','bad.txt')"),
+  const partNumber = await readAfter(
+    join(dir.path, 'part'),
+    ({ index }) =>
+      exec(index, "INSERT INTO attachments VALUES(4,2,'x','bad.txt')"),
+    t.signal,
   );
-  const length = await readAfter(join(dir.path, 'length'), ({ data }) =>
-    writeFile(
-      join(data, 'Messages/1.partial.emlx'),
-      emlxOf(
-        mime.replace(
-          'X-Apple-Content-Length: 12',
-          'X-Apple-Content-Length: 12x',
+  const length = await readAfter(
+    join(dir.path, 'length'),
+    ({ data }) =>
+      writeFile(
+        join(data, 'Messages/1.partial.emlx'),
+        emlxOf(
+          mime.replace(
+            'X-Apple-Content-Length: 12',
+            'X-Apple-Content-Length: 12x',
+          ),
         ),
       ),
-    ),
+    t.signal,
   );
 
   assertFailed(partNumber.failed, {
@@ -1723,30 +1754,33 @@ test('An invalid indexed part number fails only attachments, and an invalid Appl
   assert.ok(values(length.records, 'messageHeaders', 'messageId').length > 0);
 });
 
-test('A charset TextDecoder does not know fails only messageParts, even on a text attachment, whose bytes attachments still copies', async () => {
+test('A charset TextDecoder does not know fails only messageParts, even on a text attachment, whose bytes attachments still copies', async (t) => {
   await using dir = await new TemporaryFiles().directory('elt-mail-');
 
-  const { failed } = await readAfter(join(dir.path, 'Mail'), ({ data }) =>
-    writeFile(
-      join(data, 'Messages/1.partial.emlx'),
-      emlxOf(
-        mime
-          .replace(
-            'text/plain; charset=UTF-8',
-            'text/plain; charset=x-unknown-charset',
-          )
-          .replace(
-            'Content-Type: image/png',
-            'Content-Type: text/plain; charset=x-unknown-charset',
-          ),
+  const { failed } = await readAfter(
+    join(dir.path, 'Mail'),
+    ({ data }) =>
+      writeFile(
+        join(data, 'Messages/1.partial.emlx'),
+        emlxOf(
+          mime
+            .replace(
+              'text/plain; charset=UTF-8',
+              'text/plain; charset=x-unknown-charset',
+            )
+            .replace(
+              'Content-Type: image/png',
+              'Content-Type: text/plain; charset=x-unknown-charset',
+            ),
+        ),
       ),
-    ),
+    t.signal,
   );
 
   assertFailed(failed, { messageParts: ['RangeError', /x-unknown-charset/] });
 });
 
-test('A malformed rule or smart mailbox fails exactly the streams that read the malformed key', async () => {
+test('A malformed rule or smart mailbox fails exactly the streams that read the malformed key', async (t) => {
   await using dir = await new TemporaryFiles().directory('elt-mail-');
   const mailData = (root: string, name: string) =>
     join(root, 'V10/MailData', name);
@@ -1759,6 +1793,7 @@ test('A malformed rule or smart mailbox fails exactly the streams that read the 
       'SyncedRules.plist',
       '<array><dict><key>RuleId</key><string>rule</string><key>Criteria</key><dict/></dict></array>',
     ),
+    t.signal,
   );
   const ruleId = await readAfter(
     join(dir.path, 'rule-id'),
@@ -1766,10 +1801,12 @@ test('A malformed rule or smart mailbox fails exactly the streams that read the 
       'SyncedRules.plist',
       '<array><dict><key>RuleName</key><string>Example</string></dict></array>',
     ),
+    t.signal,
   );
   const activeState = await readAfter(
     join(dir.path, 'active-state'),
     write('RulesActiveState.plist', '<array><string>rule</string></array>'),
+    t.signal,
   );
   const enabled = await readAfter(
     join(dir.path, 'enabled'),
@@ -1777,6 +1814,7 @@ test('A malformed rule or smart mailbox fails exactly the streams that read the 
       'RulesActiveState.plist',
       '<dict><key>rule</key><integer>1</integer></dict>',
     ),
+    t.signal,
   );
   const mailboxCriteria = await readAfter(
     join(dir.path, 'mailbox-criteria'),
@@ -1784,6 +1822,7 @@ test('A malformed rule or smart mailbox fails exactly the streams that read the 
       'SyncedSmartMailboxes.plist',
       '<array><dict><key>MailboxID</key><string>smart</string><key>MailboxCriteria</key><dict/></dict></array>',
     ),
+    t.signal,
   );
   const children = await readAfter(
     join(dir.path, 'children'),
@@ -1791,6 +1830,7 @@ test('A malformed rule or smart mailbox fails exactly the streams that read the 
       'SyncedSmartMailboxes.plist',
       '<array><dict><key>MailboxID</key><string>parent</string><key>MailboxChildren</key><dict/></dict></array>',
     ),
+    t.signal,
   );
 
   const notList = ['MailSchemaError', /not a list/] as const;
@@ -1812,7 +1852,7 @@ test('A malformed rule or smart mailbox fails exactly the streams that read the 
   });
 });
 
-test('Mail’s store fails to open as unavailable only when its version file or index cannot be read, and as itself for a version file or index this reader does not read', async () => {
+test('Mail’s store fails to open as unavailable only when its version file or index cannot be read, and as itself for a version file or index this reader does not read', async (t) => {
   await using dir = await new TemporaryFiles().directory('elt-mail-');
   const persistence = (version: string) => (store: { root: string }) =>
     writeFile(
@@ -1828,8 +1868,10 @@ test('Mail’s store fails to open as unavailable only when its version file or 
   });
 
   await assert.rejects(
-    readAfter(join(dir.path, 'absent'), ({ root }) =>
-      rm(join(root, 'PersistenceInfo.plist')),
+    readAfter(
+      join(dir.path, 'absent'),
+      ({ root }) => rm(join(root, 'PersistenceInfo.plist')),
+      t.signal,
     ),
     notThere(join(dir.path, 'absent')),
   );
@@ -1838,7 +1880,7 @@ test('Mail’s store fails to open as unavailable only when its version file or 
   const denied = join(dir.path, 'denied/PersistenceInfo.plist');
   try {
     await assert.rejects(
-      readAfter(join(dir.path, 'denied'), () => chmod(denied, 0o000)),
+      readAfter(join(dir.path, 'denied'), () => chmod(denied, 0o000), t.signal),
       {
         name: 'StoreUnavailableError',
         message: /^Mail's store at .*Full Disk Access/,
@@ -1848,11 +1890,14 @@ test('Mail’s store fails to open as unavailable only when its version file or 
     await chmod(denied, 0o644);
   }
   await assert.rejects(
-    readAfter(join(dir.path, 'truncated'), ({ root }) =>
-      writeFile(
-        join(root, 'PersistenceInfo.plist'),
-        '<?xml version="1.0"?><plist version="1.0"><dict>',
-      ),
+    readAfter(
+      join(dir.path, 'truncated'),
+      ({ root }) =>
+        writeFile(
+          join(root, 'PersistenceInfo.plist'),
+          '<?xml version="1.0"?><plist version="1.0"><dict>',
+        ),
+      t.signal,
     ),
     (error) =>
       Error.isError(error) &&
@@ -1861,22 +1906,26 @@ test('Mail’s store fails to open as unavailable only when its version file or 
   );
   // plutil reads a bare word as an old-style property list string.
   await assert.rejects(
-    readAfter(join(dir.path, 'string'), ({ root }) =>
-      writeFile(join(root, 'PersistenceInfo.plist'), 'garbage'),
+    readAfter(
+      join(dir.path, 'string'),
+      ({ root }) => writeFile(join(root, 'PersistenceInfo.plist'), 'garbage'),
+      t.signal,
     ),
     { name: 'MailSchemaError', message: /non-dictionary/ },
   );
   await assert.rejects(
-    readAfter(join(dir.path, 'current'), persistence('Current')),
+    readAfter(join(dir.path, 'current'), persistence('Current'), t.signal),
     { name: 'MailSchemaError', message: /current version directory/ },
   );
   await assert.rejects(
-    readAfter(join(dir.path, 'missing'), persistence('V11')),
+    readAfter(join(dir.path, 'missing'), persistence('V11'), t.signal),
     notThere(join(dir.path, 'missing')),
   );
   await assert.rejects(
-    readAfter(join(dir.path, 'text'), ({ index }) =>
-      writeFile(index, 'not a database'),
+    readAfter(
+      join(dir.path, 'text'),
+      ({ index }) => writeFile(index, 'not a database'),
+      t.signal,
     ),
     (error) =>
       Error.isError(error) &&
@@ -1885,7 +1934,7 @@ test('Mail’s store fails to open as unavailable only when its version file or 
   );
 });
 
-test('A scoped read still reads the streams it leaves out, so a malformed rules or smart mailbox file fails them', async () => {
+test('A scoped read still reads the streams it leaves out, so a malformed rules or smart mailbox file fails them', async (t) => {
   await using dir = await new TemporaryFiles().directory('elt-mail-');
   const scope = { collectionIds: ['1'] };
 
@@ -1893,6 +1942,7 @@ test('A scoped read still reads the streams it leaves out, so a malformed rules 
     join(dir.path, 'rules'),
     ({ root }) =>
       writeFile(join(root, 'V10/MailData/SyncedRules.plist'), xml('<dict/>')),
+    t.signal,
     scope,
   );
   const smart = await readAfter(
@@ -1902,6 +1952,7 @@ test('A scoped read still reads the streams it leaves out, so a malformed rules 
         join(root, 'V10/MailData/SyncedSmartMailboxes.plist'),
         xml('<dict/>'),
       ),
+    t.signal,
     scope,
   );
 
@@ -1989,7 +2040,7 @@ test('A configuration plist keeps archiver UIDs as {"$uid":N}, data as Base64, b
   );
 });
 
-test('Mail scope filters dates, message ownership and MIME before copying files and checkpoints', async () => {
+test('Mail scope filters dates, message ownership and MIME before copying files and checkpoints', async (t) => {
   await using scratch = await new TemporaryFiles().directory('mail-scope-');
   const input = await fixture(scratch.path);
   const source = new AppleMailSource({
@@ -2001,7 +2052,7 @@ test('Mail scope filters dates, message ownership and MIME before copying files 
       endAt: '2025-02-01T00:00:00.000Z',
     },
   });
-  const run = await pipeline(source, scratch.path);
+  const run = await pipeline(source, scratch.path, t.signal);
   await run.run();
   const output = join(scratch.path, 'out.sqlite');
   assert.deepEqual(rows(output, 'SELECT id FROM messages'), [{ id: '1' }]);
@@ -2046,14 +2097,14 @@ test('Mail scope filters dates, message ownership and MIME before copying files 
   assert.deepEqual(rows(output, 'SELECT messageId FROM messageHeaders'), []);
 });
 
-test('Mail exports the native store, MIME, detached files and unavailable metadata; snapshots update and delete', async () => {
+test('Mail exports the native store, MIME, detached files and unavailable metadata; snapshots update and delete', async (t) => {
   await using dir = await new TemporaryFiles().directory('elt-mail-');
   const store = await fixture(join(dir.path, 'Mail'));
   const source = new AppleMailSource({
     path: store.root,
     accounts: store.accounts,
   });
-  const run = await pipeline(source, dir.path);
+  const run = await pipeline(source, dir.path, t.signal);
   const out = join(dir.path, 'out.sqlite');
   const first = await run.run();
   assert.equal(first.length, 42);
@@ -2169,13 +2220,17 @@ test('Mail exports the native store, MIME, detached files and unavailable metada
     `${Buffer.byteLength(downloaded)}\n${downloaded}`,
   );
   const second = await run.run();
-  assert.equal(second.find((x) => x.copy.from === source.messages)?.count, 1);
   assert.equal(
-    second.find((x) => x.copy.from === source.attachments)?.count,
+    second.find((x) => x.copy.from.name === source.messages.name)?.count,
+    1,
+  );
+  assert.equal(
+    second.find((x) => x.copy.from.name === source.attachments.name)?.count,
     3,
   );
   assert.equal(
-    second.find((x) => x.copy.from === source.messageMailboxes)?.deleted,
+    second.find((x) => x.copy.from.name === source.messageMailboxes.name)
+      ?.deleted,
     1,
   );
   assert.equal(
@@ -2206,13 +2261,16 @@ test('Mail exports the native store, MIME, detached files and unavailable metada
     'DELETE FROM messages WHERE ROWID=1; DELETE FROM attachments WHERE message=1; DELETE FROM labels WHERE message_id=1',
   );
   const third = await run.run();
-  assert.equal(third.find((x) => x.copy.from === source.messages)?.deleted, 1);
   assert.equal(
-    third.find((x) => x.copy.from === source.attachments)?.deleted,
+    third.find((x) => x.copy.from.name === source.messages.name)?.deleted,
+    1,
+  );
+  assert.equal(
+    third.find((x) => x.copy.from.name === source.attachments.name)?.deleted,
     4,
   );
   assert.equal(
-    third.find((x) => x.copy.from === source.messageParts)?.deleted,
+    third.find((x) => x.copy.from.name === source.messageParts.name)?.deleted,
     8,
   );
   assert.ok(
@@ -2277,14 +2335,14 @@ test('a Mail store copied to another folder keeps the identity of every unchange
   assert.deepEqual(again, first);
 });
 
-test('Mail message streams re-read only messages whose files or index attachment rows changed', async () => {
+test('Mail message streams re-read only messages whose files or index attachment rows changed', async (t) => {
   await using dir = await new TemporaryFiles().directory('elt-mail-groups-');
   const store = await fixture(join(dir.path, 'Mail'));
   const source = new AppleMailSource({
     path: store.root,
     accounts: store.accounts,
   });
-  const run = await pipeline(source, dir.path);
+  const run = await pipeline(source, dir.path, t.signal);
   const out = join(dir.path, 'out.sqlite');
   const changed = async () =>
     Object.fromEntries(
@@ -2368,14 +2426,14 @@ test('Mail message streams re-read only messages whose files or index attachment
   assert.deepEqual(await changed(), {});
 });
 
-test('Mail failures keep stored rows and checkpoints; absent stores and unknown schemas fail explicitly', async () => {
+test('Mail failures keep stored rows and checkpoints; absent stores and unknown schemas fail explicitly', async (t) => {
   await using dir = await new TemporaryFiles().directory('elt-mail-errors-');
   const store = await fixture(join(dir.path, 'Mail'));
   const source = new AppleMailSource({
     path: store.root,
     accounts: store.accounts,
   });
-  const run = await pipeline(source, dir.path);
+  const run = await pipeline(source, dir.path, t.signal);
   await run.run();
   const before = rows(
     join(dir.path, 'out.sqlite'),
@@ -2391,7 +2449,7 @@ test('Mail failures keep stored rows and checkpoints; absent stores and unknown 
       error instanceof PipelineError &&
       error.results.some(
         (x) =>
-          x.copy.from === source.attachments &&
+          x.copy.from.name === source.attachments.name &&
           x.failures.some(
             (f) => Error.isError(f.error) && f.error.name === 'MailSchemaError',
           ),
@@ -2441,6 +2499,7 @@ test('Mail failures keep stored rows and checkpoints; absent stores and unknown 
       accounts: store.accounts,
     }),
     join(dir.path, 'missing-output'),
+    t.signal,
   );
   await assert.rejects(
     missing.run(),
@@ -2458,7 +2517,7 @@ test(
   'An unreadable Accounts store fails only accounts and smtpServers, naming Full Disk Access',
   // chmod denies nothing to root or on Windows.
   { skip: process.platform === 'win32' || process.getuid?.() === 0 },
-  async () => {
+  async (t) => {
     await using dir = await new TemporaryFiles().directory(
       'elt-mail-accounts-',
     );
@@ -2474,7 +2533,7 @@ test(
 
     try {
       await assert.rejects(
-        (await pipeline(source, dir.path)).run(),
+        (await pipeline(source, dir.path, t.signal)).run(),
         (error) => {
           assert.ok(error instanceof PipelineError);
           const failed = error.results.filter(
@@ -2508,7 +2567,7 @@ test(
   },
 );
 
-test('An Accounts store that is not there fails only accounts and smtpServers, saying so and not naming Full Disk Access', async () => {
+test('An Accounts store that is not there fails only accounts and smtpServers, saying so and not naming Full Disk Access', async (t) => {
   await using dir = await new TemporaryFiles().directory('elt-mail-accounts-');
   const store = await fixture(join(dir.path, 'Mail'));
   const accounts = join(dir.path, 'missing/Accounts4.sqlite');
@@ -2517,29 +2576,36 @@ test('An Accounts store that is not there fails only accounts and smtpServers, s
     accounts: new AccountsStore(accounts),
   });
 
-  await assert.rejects((await pipeline(source, dir.path)).run(), (error) => {
-    assert.ok(error instanceof PipelineError);
-    const failed = error.results.filter(({ failures }) => failures.length > 0);
-    assert.deepEqual(
-      failed.map(({ copy }) => copy.from.name),
-      ['accounts', 'smtpServers'],
-    );
-    for (const { error: cause } of failed.flatMap(({ failures }) => failures)) {
-      assert.ok(cause instanceof StoreUnavailableError);
-      assert.equal(
-        cause.message,
-        `The system Accounts store at ${accounts} is not there.`,
+  await assert.rejects(
+    (await pipeline(source, dir.path, t.signal)).run(),
+    (error) => {
+      assert.ok(error instanceof PipelineError);
+      const failed = error.results.filter(
+        ({ failures }) => failures.length > 0,
       );
-      assert.doesNotMatch(cause.message, /Full Disk Access/);
-    }
-    assert.deepEqual(failureTypes(error), ['config']);
-    const loaded = error.results.filter(
-      ({ failures }) => failures.length === 0,
-    );
-    assert.equal(loaded.length, 40);
-    assert.ok(loaded.every(({ count }) => count > 0));
-    return true;
-  });
+      assert.deepEqual(
+        failed.map(({ copy }) => copy.from.name),
+        ['accounts', 'smtpServers'],
+      );
+      for (const { error: cause } of failed.flatMap(
+        ({ failures }) => failures,
+      )) {
+        assert.ok(cause instanceof StoreUnavailableError);
+        assert.equal(
+          cause.message,
+          `The system Accounts store at ${accounts} is not there.`,
+        );
+        assert.doesNotMatch(cause.message, /Full Disk Access/);
+      }
+      assert.deepEqual(failureTypes(error), ['config']);
+      const loaded = error.results.filter(
+        ({ failures }) => failures.length === 0,
+      );
+      assert.equal(loaded.length, 40);
+      assert.ok(loaded.every(({ count }) => count > 0));
+      return true;
+    },
+  );
 });
 
 // Watches the streams into a new SQLite import, as a host watches Mail.
@@ -3103,14 +3169,14 @@ test('An attachment Mail indexed before its message arrived, kept on disk under 
   );
 });
 
-test('Mail reads as documented views whose MIME, rule and subject joins hold, with raw dates and missing files explicit', async () => {
+test('Mail reads as documented views whose MIME, rule and subject joins hold, with raw dates and missing files explicit', async (t) => {
   await using dir = await new TemporaryFiles().directory('mail-marts-');
   const store = await fixture(join(dir.path, 'Mail'));
   const source = new AppleMailSource({
     path: store.root,
     accounts: store.accounts,
   });
-  const mail = await appleImport(source, join(dir.path, 'import'));
+  const mail = await appleImport(source, join(dir.path, 'import'), t.signal);
   await mail.load();
 
   // Every stream reads through its own documented view.
@@ -3119,7 +3185,7 @@ test('Mail reads as documented views whose MIME, rule and subject joins hold, wi
       .read(`SELECT name FROM catalog WHERE kind = 'view'`)
       .map(({ name }) => name),
   );
-  const { streams } = await source.discover();
+  const { streams } = await source.discover({ signal: t.signal });
   assert.equal(streams.length, 42);
   assert.deepEqual(
     streams.map(({ name }) => snake(name)).filter((view) => !views.has(view)),
@@ -3353,7 +3419,7 @@ test('a Mail watch makes no pass while Mail and the Accounts store hold still, a
   const data = join(dir.path, 'out.sqlite');
   const destination = withWarehouse(new SQLiteDestination({ path: data }));
   const history = new SQLiteSyncHistory();
-  const { streams } = await source.discover();
+  const { streams } = await source.discover({ signal: t.signal });
   // The pipeline's clock reads after Mail's last write.
   const clock = createClock(Date.parse('2026-10-22T00:00:00.000Z'));
   const controller = new AbortController();

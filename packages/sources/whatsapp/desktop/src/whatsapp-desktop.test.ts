@@ -1047,6 +1047,7 @@ const statusSeconds = (date: Date) => date.getTime() / 1000 - 978307200;
 async function pipeline(
   source: WhatsAppDesktopSource,
   directory: string,
+  signal: AbortSignal,
   only?: (stream: Stream) => boolean,
   modes: { syncMode: SyncMode; destinationSyncMode: DestinationSyncMode } = {
     syncMode: 'incremental',
@@ -1059,7 +1060,7 @@ async function pipeline(
     }),
   );
   const files = new LocalFiles({ directory: join(directory, 'files') });
-  const { streams } = await source.discover();
+  const { streams } = await source.discover({ signal });
   const history = new SQLiteSyncHistory();
   return new Pipeline({
     clock: globalThis,
@@ -1150,12 +1151,12 @@ async function scratch() {
   return { dir, whatsapp, out: join(dir.path, 'out.sqlite') };
 }
 
-test('chats and messages load as a reader reads them: who sent each, when, what it replies to, its media and its blobs', async () => {
+test('chats and messages load as a reader reads them: who sent each, when, what it replies to, its media and its blobs', async (t) => {
   const { dir, whatsapp, out } = await scratch();
   await using _ = dir;
   const source = new WhatsAppDesktopSource({ container: whatsapp.container });
 
-  await (await pipeline(source, dir.path)).run();
+  await (await pipeline(source, dir.path, t.signal)).run();
 
   const chat = {
     contactIdentifier: null,
@@ -1472,7 +1473,7 @@ test('chats and messages load as a reader reads them: who sent each, when, what 
   assert.ok(!messages.some((message) => 'mediaKey' in message));
 });
 
-test('receipts, reactions and channel reaction counts decode from each message’s receipt info, with the message they are on', async () => {
+test('receipts, reactions and channel reaction counts decode from each message’s receipt info, with the message they are on', async (t) => {
   const { dir, whatsapp, out } = await scratch();
   await using _ = dir;
 
@@ -1480,6 +1481,7 @@ test('receipts, reactions and channel reaction counts decode from each message�
     await pipeline(
       new WhatsAppDesktopSource({ container: whatsapp.container }),
       dir.path,
+      t.signal,
     )
   ).run();
 
@@ -1545,12 +1547,13 @@ test('receipts, reactions and channel reaction counts decode from each message�
   ]);
 });
 
-test('outgoing reactions follow this account’s add, replacement and withdrawal without duplicating other reactions', async () => {
+test('outgoing reactions follow this account’s add, replacement and withdrawal without duplicating other reactions', async (t) => {
   const { dir, whatsapp, out } = await scratch();
   try {
     const run = await pipeline(
       new WhatsAppDesktopSource({ container: whatsapp.container }),
       dir.path,
+      t.signal,
       ({ name }) => name === 'messageReactions',
     );
     // Native WhatsApp 26.40 stores this Mac's outgoing reaction in 7.2,
@@ -1633,7 +1636,7 @@ test('outgoing reactions follow this account’s add, replacement and withdrawal
   }
 });
 
-test('what ChatStorage keeps beside messages loads: links found in them, albums, group members and their changes, names, pictures, blocks and chat settings', async () => {
+test('what ChatStorage keeps beside messages loads: links found in them, albums, group members and their changes, names, pictures, blocks and chat settings', async (t) => {
   const { dir, whatsapp, out } = await scratch();
   await using _ = dir;
 
@@ -1641,6 +1644,7 @@ test('what ChatStorage keeps beside messages loads: links found in them, albums,
     await pipeline(
       new WhatsAppDesktopSource({ container: whatsapp.container }),
       dir.path,
+      t.signal,
     )
   ).run();
 
@@ -1770,7 +1774,7 @@ test('what ChatStorage keeps beside messages loads: links found in them, albums,
   ]);
 });
 
-test('two chat sessions WhatsApp keeps for one JID both load in chats, each under its own id', async () => {
+test('two chat sessions WhatsApp keeps for one JID both load in chats, each under its own id', async (t) => {
   const { dir, whatsapp, out } = await scratch();
   await using _ = dir;
   // The fixture keeps Alice's chat on sessions 1 and 7, as a live store keeps
@@ -1780,6 +1784,7 @@ test('two chat sessions WhatsApp keeps for one JID both load in chats, each unde
     await pipeline(
       new WhatsAppDesktopSource({ container: whatsapp.container }),
       dir.path,
+      t.signal,
       ({ name }) => name === 'chats',
     )
   ).run();
@@ -1796,7 +1801,7 @@ test('two chat sessions WhatsApp keeps for one JID both load in chats, each unde
   );
 });
 
-test('two group changes WhatsApp keeps with equal values both load, each under its own id', async () => {
+test('two group changes WhatsApp keeps with equal values both load, each under its own id', async (t) => {
   const { dir, whatsapp, out } = await scratch();
   await using _ = dir;
   // The fixture's change (Z_PK 1), written a second time: only Z_PK differs,
@@ -1815,6 +1820,7 @@ test('two group changes WhatsApp keeps with equal values both load, each under i
     await pipeline(
       new WhatsAppDesktopSource({ container: whatsapp.container }),
       dir.path,
+      t.signal,
       ({ name }) => name === 'groupMembersChanges',
     )
   ).run();
@@ -1835,7 +1841,7 @@ test('two group changes WhatsApp keeps with equal values both load, each under i
   );
 });
 
-test('two message rows WhatsApp keeps for one chat, side and stanza ID both load in messages under their own ids, each with its own links, receipts and reactions', async () => {
+test('two message rows WhatsApp keeps for one chat, side and stanza ID both load in messages under their own ids, each with its own links, receipts and reactions', async (t) => {
   const { dir, whatsapp, out } = await scratch();
   await using _ = dir;
   // The fixture's photo G1 is on rows 4 and 5, as a live store keeps one
@@ -1864,6 +1870,7 @@ test('two message rows WhatsApp keeps for one chat, side and stanza ID both load
     await pipeline(
       new WhatsAppDesktopSource({ container: whatsapp.container }),
       dir.path,
+      t.signal,
     )
   ).run();
 
@@ -1908,7 +1915,7 @@ test('two message rows WhatsApp keeps for one chat, side and stanza ID both load
   );
 });
 
-test('links WhatsApp files under one index of one message all load under their own ids, the same link twice included', async () => {
+test('links WhatsApp files under one index of one message all load under their own ids, the same link twice included', async (t) => {
   const { dir, whatsapp, out } = await scratch();
   await using _ = dir;
   // The fixture's link (Z_PK 1) is index 0 of message 7. A live store keeps
@@ -1939,6 +1946,7 @@ test('links WhatsApp files under one index of one message all load under their o
     await pipeline(
       new WhatsAppDesktopSource({ container: whatsapp.container }),
       dir.path,
+      t.signal,
       ({ name }) => name === 'messageDataItems',
     )
   ).run();
@@ -1959,7 +1967,7 @@ test('links WhatsApp files under one index of one message all load under their o
   );
 });
 
-test('contacts, users with the phone number behind each LID, and calls and the participants of their call-log entry load', async () => {
+test('contacts, users with the phone number behind each LID, and calls and the participants of their call-log entry load', async (t) => {
   const { dir, whatsapp, out } = await scratch();
   await using _ = dir;
 
@@ -1967,6 +1975,7 @@ test('contacts, users with the phone number behind each LID, and calls and the p
     await pipeline(
       new WhatsAppDesktopSource({ container: whatsapp.container }),
       dir.path,
+      t.signal,
     )
   ).run();
 
@@ -2087,7 +2096,7 @@ test('contacts, users with the phone number behind each LID, and calls and the p
   );
 });
 
-test('business profiles load with their websites, linked accounts, hours, categories in order, areas and prompts, and every verified name, one with no profile', async () => {
+test('business profiles load with their websites, linked accounts, hours, categories in order, areas and prompts, and every verified name, one with no profile', async (t) => {
   const { dir, whatsapp, out } = await scratch();
   await using _ = dir;
 
@@ -2095,6 +2104,7 @@ test('business profiles load with their websites, linked accounts, hours, catego
     await pipeline(
       new WhatsAppDesktopSource({ container: whatsapp.container }),
       dir.path,
+      t.signal,
     )
   ).run();
 
@@ -2207,7 +2217,7 @@ test('business profiles load with their websites, linked accounts, hours, catego
   ]);
 });
 
-test('sticker packs, stickers, favorites and recents load, and so do the privacy settings, message timers, linked profiles and number changes WhatsApp keeps', async () => {
+test('sticker packs, stickers, favorites and recents load, and so do the privacy settings, message timers, linked profiles and number changes WhatsApp keeps', async (t) => {
   const { dir, whatsapp, out } = await scratch();
   await using _ = dir;
 
@@ -2215,6 +2225,7 @@ test('sticker packs, stickers, favorites and recents load, and so do the privacy
     await pipeline(
       new WhatsAppDesktopSource({ container: whatsapp.container }),
       dir.path,
+      t.signal,
     )
   ).run();
 
@@ -2377,13 +2388,17 @@ test('sticker packs, stickers, favorites and recents load, and so do the privacy
 
 // The first run of a fresh history once change has broken it: which streams
 // failed, how, and what the rest loaded.
-async function failedAfter(change: (whatsapp: ScratchWhatsApp) => void) {
+async function failedAfter(
+  change: (whatsapp: ScratchWhatsApp) => void,
+  signal: AbortSignal,
+) {
   const { dir, whatsapp, out } = await scratch();
   await using _ = dir;
   change(whatsapp);
   const run = await pipeline(
     new WhatsAppDesktopSource({ container: whatsapp.container }),
     dir.path,
+    signal,
   );
   let caught: unknown;
   try {
@@ -2408,9 +2423,10 @@ const removeStore = (whatsapp: ScratchWhatsApp, store: Store) => {
     rmSync(`${whatsapp.path(store)}${suffix}`, { force: true });
 };
 
-test('a store WhatsApp has not created fails only the streams that read it, as the user’s to fix, saying to open WhatsApp once and not naming Full Disk Access', async () => {
-  const missing = await failedAfter((whatsapp) =>
-    removeStore(whatsapp, 'businesses'),
+test('a store WhatsApp has not created fails only the streams that read it, as the user’s to fix, saying to open WhatsApp once and not naming Full Disk Access', async (t) => {
+  const missing = await failedAfter(
+    (whatsapp) => removeStore(whatsapp, 'businesses'),
+    t.signal,
   );
   assert.deepEqual(missing.streams, streamsOf.businesses);
   assert.deepEqual(missing.types, ['config']);
@@ -2429,7 +2445,7 @@ test(
   'a store macOS denies fails only the streams that read it, as the user’s to fix, naming Full Disk Access',
   // chmod denies nothing to root or on Windows.
   { skip: process.platform === 'win32' || process.getuid?.() === 0 },
-  async () => {
+  async (t) => {
     const { dir, whatsapp } = await scratch();
     await using _ = dir;
     // chmod stands in for macOS withdrawing Full Disk Access.
@@ -2438,6 +2454,7 @@ test(
       const run = await pipeline(
         new WhatsAppDesktopSource({ container: whatsapp.container }),
         dir.path,
+        t.signal,
       );
       await assert.rejects(run.run(), (error) => {
         const denied = failures(error);
@@ -2463,14 +2480,14 @@ test(
   },
 );
 
-test('a store that is no database fails only the streams that read it, as the system’s', async () => {
+test('a store that is no database fails only the streams that read it, as the system’s', async (t) => {
   const garbled = await failedAfter((whatsapp) => {
     removeStore(whatsapp, 'stickers');
     writeFileSync(
       whatsapp.path('stickers'),
       'not a database, but long enough to be read',
     );
-  });
+  }, t.signal);
   assert.deepEqual(garbled.streams, streamsOf.stickers);
   assert.deepEqual(garbled.types, ['system']);
 });
@@ -2535,8 +2552,11 @@ void test.each<[Store, string, RegExp, string]>(
     ],
   ],
   ([store, sql, named, name]) =>
-    test(`a ${store} store lacking a column or table this reader reads fails only that store’s streams, naming what is missing`, async () => {
-      const broken = await failedAfter((whatsapp) => whatsapp.exec(store, sql));
+    test(`a ${store} store lacking a column or table this reader reads fails only that store’s streams, naming what is missing`, async (t) => {
+      const broken = await failedAfter(
+        (whatsapp) => whatsapp.exec(store, sql),
+        t.signal,
+      );
       assert.deepEqual(broken.streams, streamsOf[store], store);
       for (const error of broken.errors) {
         assert.ok(Error.isError(error), store);
@@ -2600,12 +2620,13 @@ void test.each<
     ],
   ],
   ([what, store, sql, values, failed]) =>
-    test(`a blob this reader cannot decode, ${what}, fails the streams decoded from it and keeps what they loaded, rather than reading as empty`, async () => {
+    test(`a blob this reader cannot decode, ${what}, fails the streams decoded from it and keeps what they loaded, rather than reading as empty`, async (t) => {
       const { dir, whatsapp, out } = await scratch();
       await using _ = dir;
       const run = await pipeline(
         new WhatsAppDesktopSource({ container: whatsapp.container }),
         dir.path,
+        t.signal,
       );
       await run.run();
       const loaded = Object.fromEntries(
@@ -2640,7 +2661,7 @@ void test.each<
     }),
 );
 
-test('compact message scans keep unchanged groups across reopened pipelines and reload only an edited message', async () => {
+test('compact message scans keep unchanged groups across reopened pipelines and reload only an edited message', async (t) => {
   const { dir, whatsapp, out } = await scratch();
   await using _ = dir;
   const selected = new Set([
@@ -2653,6 +2674,7 @@ test('compact message scans keep unchanged groups across reopened pipelines and 
     pipeline(
       new WhatsAppDesktopSource({ container: whatsapp.container }),
       dir.path,
+      t.signal,
       ({ name }) => selected.has(name),
     );
   // As in Mail's integration test, saved group fingerprints expose reuse:
@@ -2704,7 +2726,7 @@ test('compact message scans keep unchanged groups across reopened pipelines and 
   assert.deepEqual(counts(await (await open()).run()), unchanged);
 });
 
-test('compact message scans reread a replaced Core Data store even when row IDs and versions repeat', async () => {
+test('compact message scans reread a replaced Core Data store even when row IDs and versions repeat', async (t) => {
   const { dir, whatsapp, out } = await scratch();
   await using _ = dir;
   whatsapp.exec(
@@ -2717,6 +2739,7 @@ test('compact message scans reread a replaced Core Data store even when row IDs 
     pipeline(
       new WhatsAppDesktopSource({ container: whatsapp.container }),
       dir.path,
+      t.signal,
       ({ name }) => name === 'messages',
     );
   await (await importer()).run();
@@ -2742,12 +2765,13 @@ test('compact message scans reread a replaced Core Data store even when row IDs 
   );
 });
 
-test('compact message scans catch independent receipt and channel-count changes without a message version change', async () => {
+test('compact message scans catch independent receipt and channel-count changes without a message version change', async (t) => {
   const { dir, whatsapp, out } = await scratch();
   await using _ = dir;
   const run = await pipeline(
     new WhatsAppDesktopSource({ container: whatsapp.container }),
     dir.path,
+    t.signal,
     ({ name }) =>
       [
         'messages',
@@ -2856,12 +2880,13 @@ test('compact message scans catch independent receipt and channel-count changes 
   assert.deepEqual(rows(out, 'SELECT emoji FROM messageReactionCounts'), []);
 });
 
-test('compact message scans follow joined rows, local files and each row of a message WhatsApp keeps twice, then reconcile revoked and vanished messages', async () => {
+test('compact message scans follow joined rows, local files and each row of a message WhatsApp keeps twice, then reconcile revoked and vanished messages', async (t) => {
   const { dir, whatsapp, out } = await scratch();
   await using _ = dir;
   const run = await pipeline(
     new WhatsAppDesktopSource({ container: whatsapp.container }),
     dir.path,
+    t.signal,
     ({ name }) => name === 'messages',
   );
   await run.run();
@@ -2949,7 +2974,7 @@ test('compact message scans follow joined rows, local files and each row of a me
   assert.deepEqual(rows(out, 'SELECT stanzaId FROM messages'), []);
 });
 
-test('compact message scans reapply chat and date selection and ignore version-only changes', async () => {
+test('compact message scans reapply chat and date selection and ignore version-only changes', async (t) => {
   const { dir, whatsapp, out } = await scratch();
   await using _ = dir;
   const run = await pipeline(
@@ -2962,6 +2987,7 @@ test('compact message scans reapply chat and date selection and ignore version-o
       },
     }),
     dir.path,
+    t.signal,
     ({ name }) => name === 'messages',
   );
   assert.deepEqual(counts(await run.run()).messages, { count: 2, deleted: 0 });
@@ -2984,13 +3010,14 @@ test('compact message scans reapply chat and date selection and ignore version-o
   assert.deepEqual(counts(await run.run()).messages, { count: 0, deleted: 2 });
 });
 
-test('compact message scans keep the last checkpoint after a decode failure and recover on retry', async () => {
+test('compact message scans keep the last checkpoint after a decode failure and recover on retry', async (t) => {
   const { dir, whatsapp, out } = await scratch();
   await using _ = dir;
   const open = () =>
     pipeline(
       new WhatsAppDesktopSource({ container: whatsapp.container }),
       dir.path,
+      t.signal,
       ({ name }) => name === 'messageReactions',
     );
   await (await open()).run();
@@ -3021,12 +3048,12 @@ test('compact message scans keep the last checkpoint after a decode failure and 
   assert.deepEqual(table(out, 'messageReactions', 'reactionStanzaId'), []);
 });
 
-test('a second run with no change writes nothing; a changed record is written again, and one WhatsApp removed is deleted, with what hung off it', async () => {
+test('a second run with no change writes nothing; a changed record is written again, and one WhatsApp removed is deleted, with what hung off it', async (t) => {
   const { dir, whatsapp, out } = await scratch();
   await using _ = dir;
   const source = new WhatsAppDesktopSource({ container: whatsapp.container });
-  const run = await pipeline(source, dir.path);
-  const { streams } = await source.discover();
+  const run = await pipeline(source, dir.path, t.signal);
+  const { streams } = await source.discover({ signal: t.signal });
   const unchanged = Object.fromEntries(
     streams.map(({ name }) => [name, { count: 0, deleted: 0 }]),
   );
@@ -3092,7 +3119,7 @@ test('a second run with no change writes nothing; a changed record is written ag
   assert.deepEqual(counts(await run.run()), unchanged);
 });
 
-test('an import narrowed to chats keeps those chats, their messages and what hangs off them; one narrowed by dates keeps the messages sent within them', async () => {
+test('an import narrowed to chats keeps those chats, their messages and what hangs off them; one narrowed by dates keeps the messages sent within them', async (t) => {
   const load = async (scope: ImportScope) => {
     const { dir, whatsapp, out } = await scratch();
     await using _ = dir;
@@ -3100,6 +3127,7 @@ test('an import narrowed to chats keeps those chats, their messages and what han
       await pipeline(
         new WhatsAppDesktopSource({ container: whatsapp.container, scope }),
         dir.path,
+        t.signal,
       )
     ).run();
     const read = (sql: string) => rows(out, sql);
@@ -3176,7 +3204,7 @@ test('an import narrowed to chats keeps those chats, their messages and what han
   );
 });
 
-test('a downloaded photo, a profile picture’s thumbnail and sticker files load as files, and media this Mac never downloaded loads without one', async () => {
+test('a downloaded photo, a profile picture’s thumbnail and sticker files load as files, and media this Mac never downloaded loads without one', async (t) => {
   const { dir, whatsapp, out } = await scratch();
   await using _ = dir;
 
@@ -3184,6 +3212,7 @@ test('a downloaded photo, a profile picture’s thumbnail and sticker files load
     await pipeline(
       new WhatsAppDesktopSource({ container: whatsapp.container }),
       dir.path,
+      t.signal,
     )
   ).run();
 
@@ -3244,7 +3273,7 @@ test('a downloaded photo, a profile picture’s thumbnail and sticker files load
   );
 });
 
-test('a full refresh loads every stream as an incremental first pass does, its files and a change WhatsApp keeps on two rows included, and the next one leaves out a message WhatsApp lost', async () => {
+test('a full refresh loads every stream as an incremental first pass does, its files and a change WhatsApp keeps on two rows included, and the next one leaves out a message WhatsApp lost', async (t) => {
   const { dir, whatsapp, out } = await scratch();
   await using _ = dir;
   await using incremental = await new TemporaryFiles().directory(
@@ -3262,12 +3291,13 @@ test('a full refresh loads every stream as an incremental first pass does, its f
   const refresh = await pipeline(
     new WhatsAppDesktopSource({ container: whatsapp.container }),
     dir.path,
+    t.signal,
     undefined,
     { syncMode: 'full_refresh', destinationSyncMode: 'overwrite' },
   );
   const { streams } = await new WhatsAppDesktopSource({
     container: whatsapp.container,
-  }).discover();
+  }).discover({ signal: t.signal });
   // Every table as table() reads it, with integers as bigints: a certificate
   // serial is past 2^53.
   const loaded = (path: string) => {
@@ -3304,6 +3334,7 @@ test('a full refresh loads every stream as an incremental first pass does, its f
     await pipeline(
       new WhatsAppDesktopSource({ container: whatsapp.container }),
       incremental.path,
+      t.signal,
     )
   ).run();
   assert.deepEqual(loaded(out), loaded(join(incremental.path, 'out.sqlite')));
@@ -3351,7 +3382,7 @@ test('a WhatsApp watch wakes each stream once, then only the streams of a store 
   const controller = new AbortController();
   const woken: string[][] = [];
 
-  const run = await pipeline(source, dir.path, (stream) =>
+  const run = await pipeline(source, dir.path, t.signal, (stream) =>
     streams.includes(stream),
   );
 
@@ -3490,7 +3521,7 @@ test('this Mac’s WhatsApp loads every stream of each store it holds', async (t
       const version = () =>
         commits?.prepare('PRAGMA data_version').get()?.data_version;
       const before = version();
-      const run = await pipeline(source, dir.path, ({ name }) =>
+      const run = await pipeline(source, dir.path, s.signal, ({ name }) =>
         streamsOf[store].includes(name),
       );
       try {
@@ -3523,13 +3554,14 @@ test('this Mac’s WhatsApp loads every stream of each store it holds', async (t
     });
 });
 
-test('statuses load with their text styling and photo; one that vanishes within its day is deleted, and one WhatsApp drops after it stays', async () => {
+test('statuses load with their text styling and photo; one that vanishes within its day is deleted, and one WhatsApp drops after it stays', async (t) => {
   const { dir, whatsapp, out } = await scratch();
   await using _ = dir;
   const source = new WhatsAppDesktopSource({ container: whatsapp.container });
   const run = await pipeline(
     source,
     dir.path,
+    t.signal,
     ({ name }) => name === 'statuses',
   );
 
@@ -3669,8 +3701,11 @@ void test.each<[string, Store, string, string[], RegExp]>(
     ),
   ],
   ([what, store, sql, failed, named]) =>
-    test(`a value WhatsApp always stores but left empty, ${what}, fails the streams read from it, rather than reading as zero or empty`, async () => {
-      const broken = await failedAfter((whatsapp) => whatsapp.exec(store, sql));
+    test(`a value WhatsApp always stores but left empty, ${what}, fails the streams read from it, rather than reading as zero or empty`, async (t) => {
+      const broken = await failedAfter(
+        (whatsapp) => whatsapp.exec(store, sql),
+        t.signal,
+      );
       assert.deepEqual(broken.streams, failed, what);
       for (const error of broken.errors)
         assert.match(String(error), named, what);
@@ -3705,7 +3740,7 @@ test('large WhatsApp passes stream payloads and reuse compact metadata within a 
     const source = new WhatsAppDesktopSource({ container: process.env.CONTAINER });
     const destination = new SQLiteDestination({ path: process.env.OUT + '/data.sqlite' });
     { using database = open(destination.path); warehouse.apply(database, { rows: 'keep' }); }
-    const { streams } = await source.discover();
+    const { streams } = await source.discover({ signal: AbortSignal.timeout(60_000) });
     const history = new SQLiteSyncHistory();
     const pipeline = new Pipeline({ admission: new SemaphoreSlim(1), clock: globalThis,
       history,
@@ -3895,7 +3930,7 @@ void test.each(
     ['no chats', { collectionIds: [] }, [], 0],
   ] satisfies [string, ImportScope, string[], number][],
   ([label, scope, ids, hanging]) =>
-    test(`shared metadata of derived-only selections respects the scope of ${label}`, async () => {
+    test(`shared metadata of derived-only selections respects the scope of ${label}`, async (t) => {
       const { dir, whatsapp, out } = await scratch();
       await using _ = dir;
       const selected = new Set([
@@ -3908,6 +3943,7 @@ void test.each(
       const run = await pipeline(
         new WhatsAppDesktopSource({ container: whatsapp.container, scope }),
         dir.path,
+        t.signal,
         ({ name }) => selected.has(name),
       );
       await run.run();
@@ -4022,7 +4058,7 @@ test('cancelling a metadata build or replay publishes no partial checkpoint and 
 });
 
 void test.each(['Z_OPT', 'ZMESSAGETYPE'], (column) =>
-  test(`a failed metadata scan or payload, here a NULL ${column}, leaves every affected checkpoint intact and retries from the beginning`, async () => {
+  test(`a failed metadata scan or payload, here a NULL ${column}, leaves every affected checkpoint intact and retries from the beginning`, async (t) => {
     const { dir, whatsapp, out } = await scratch();
     await using _ = dir;
     const selected = new Set([
@@ -4034,6 +4070,7 @@ void test.each(['Z_OPT', 'ZMESSAGETYPE'], (column) =>
     const run = await pipeline(
       new WhatsAppDesktopSource({ container: whatsapp.container }),
       dir.path,
+      t.signal,
       ({ name }) => selected.has(name),
     );
     await run.run();

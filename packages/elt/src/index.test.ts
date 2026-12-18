@@ -1942,7 +1942,7 @@ test('under a watch, a copy that a newer run of its checkpoint fenced is yielded
     const pass = first.value;
     assert.ok(pass?.kind === 'pass');
     const [left] = pass.outcomes;
-    assert.equal(left?.copy.from, source.left);
+    assert.equal(left?.copy.from.name, source.left.name);
     assert.equal(left?.cancelled, true);
     assert.ok(
       left?.failures[0]?.error instanceof CheckpointFencedError,
@@ -2317,7 +2317,7 @@ class MemoryHistory extends SyncHistory<NamedTarget> {
     copies: readonly DeclaredCopy<NamedTarget>[],
   ): Promise<RecordedPass<NamedTarget>> {
     this.log.push(
-      `begin ${connection.name} ${copies.map(({ copy, coverage }) => `${copy.from.name}:${coverage.description}`).join(',')}`,
+      `begin ${connection.name} ${copies.map((declared) => `${declared.copy.from.name}:${'coverage' in declared ? declared.coverage.description : 'undescribed'}`).join(',')}`,
     );
     return {
       finish: async (outcomes) => {
@@ -4413,6 +4413,10 @@ function retryClock({ held }: { held: boolean }) {
     performance: globalThis.performance,
     setTimeout: (callback: () => void, ms: number) => {
       if (ms < 5_000) return globalThis.setTimeout(callback, ms);
+      // The limit of each discovery at the start of a run or a watch, which
+      // these sources end at once, is no wait of a retry (ADR 0048).
+      if (ms === 10 * 60_000)
+        return globalThis.setTimeout(callback, ms).unref();
       waits.push(ms);
       started.open();
       return held

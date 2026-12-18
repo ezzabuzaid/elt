@@ -156,12 +156,16 @@ const snake = (name: string) =>
 // One Apple source loaded as the hosts load it: every stream incrementally
 // into the documented reader view <snake_stream> of one SQLite file, with
 // files kept beside it.
-async function appleImport(source: Source, directory: string) {
+async function appleImport(
+  source: Source,
+  directory: string,
+  signal: AbortSignal,
+) {
   mkdirSync(directory, { recursive: true });
   const path = join(directory, 'data.sqlite');
   const destination = withWarehouse(new SQLiteDestination({ path }));
   const files = new LocalFiles({ directory: join(directory, 'files') });
-  const { streams } = await source.discover();
+  const { streams } = await source.discover({ signal });
   const connection = new Connection({
     name: 'apple',
     source,
@@ -888,7 +892,11 @@ test('a Calendar pass the host stops while EventKit reads ends at once and is re
     store: new CalendarStore(helper.path, { env: process.env }),
     ...january,
   });
-  const events = await appleImport(source, join(scratch.path, 'import'));
+  const events = await appleImport(
+    source,
+    join(scratch.path, 'import'),
+    t.signal,
+  );
   const removal = new AbortController();
   const removed = new Error('the user removed this connector');
 
@@ -1666,7 +1674,7 @@ test('Calendar keeps the local dates of an all-day series read in a time zone ah
   );
 });
 
-test('Calendar loads both copies of an all-day occurrence that EventKit expands twice in its day, each keyed by its occurrence instant, with their alarms and rules', async () => {
+test('Calendar loads both copies of an all-day occurrence that EventKit expands twice in its day, each keyed by its occurrence instant, with their alarms and rules', async (t) => {
   await using stub = await StubEventKitHelper.create();
   // What EventKit returned on 2026-10-12 for the yearly Flag Day of a United
   // States holidays calendar, read in Asia/Amman: 2016-06-14 from midnight at
@@ -1704,6 +1712,7 @@ test('Calendar loads both copies of an all-day occurrence that EventKit expands 
       ...june,
     }),
     join(scratch.path, 'import'),
+    t.signal,
   );
 
   await imported.load();
@@ -3162,6 +3171,7 @@ test('Calendar reads as documented views where occurrences keep their own identi
   const imported = await appleImport(
     liveSource(calendar),
     join(scratch.path, 'import'),
+    t.signal,
   );
   await imported.load();
 
@@ -3207,7 +3217,7 @@ test('Calendar reads as documented views where occurrences keep their own identi
   );
 });
 
-test('Calendar views join each occurrence to its own attendees, which a test cannot create', async () => {
+test('Calendar views join each occurrence to its own attendees, which a test cannot create', async (t) => {
   await using stub = await StubEventKitHelper.create();
   const standup = (day: string) =>
     occurrence({
@@ -3232,6 +3242,7 @@ test('Calendar views join each occurrence to its own attendees, which a test can
       ...january,
     }),
     join(scratch.path, 'import'),
+    t.signal,
   );
   await imported.load();
 
@@ -3436,7 +3447,7 @@ test(
         path: join(scratch.path, 'calendar.sqlite'),
       }),
     );
-    const streams = (await source.discover()).streams;
+    const streams = (await source.discover({ signal: t.signal })).streams;
 
     const outcomes = await new Pipeline({
       clock: globalThis,
@@ -3482,7 +3493,7 @@ const coverages = [
   { stream: 'recurrenceRuleValues', windowed: true },
 ] as const;
 
-test('Calendar describes its event window as the coverage of each stream it discovers', async () => {
+test('Calendar describes its event window as the coverage of each stream it discovers', async (t) => {
   // No helper exists here: coverage must not need one.
   await using missing = await new TemporaryFiles().directory('no-helper-');
   const calendar = new AppleCalendarSource({
@@ -3493,7 +3504,7 @@ test('Calendar describes its event window as the coverage of each stream it disc
     endAt: '2021-01-01T00:00:00.000Z',
   });
 
-  const { streams } = await calendar.discover();
+  const { streams } = await calendar.discover({ signal: t.signal });
 
   assert.deepEqual(
     new Set(streams),
@@ -3506,7 +3517,7 @@ test('Calendar describes its event window as the coverage of each stream it disc
 });
 
 void test.each(coverages, ({ stream, windowed }) =>
-  test(`Calendar declares ${windowed ? 'its event window' : 'no window'} as the coverage of ${stream}`, async () => {
+  test(`Calendar declares ${windowed ? 'its event window' : 'no window'} as the coverage of ${stream}`, async (t) => {
     const startAt = '2020-01-01T00:00:00.000Z';
     const endAt = '2021-01-01T00:00:00.000Z';
     // No helper exists here: coverage must not need one.
@@ -3519,7 +3530,7 @@ void test.each(coverages, ({ stream, windowed }) =>
       endAt,
     });
 
-    await calendar.discover();
+    await calendar.discover({ signal: t.signal });
 
     assert.deepEqual(
       calendar.coverage(calendar[stream]).selection,
@@ -3538,7 +3549,7 @@ test('a Calendar watch keeps every stream current while EventKit reports no chan
   const data = join(dir.path, 'out.sqlite');
   const destination = withWarehouse(new SQLiteDestination({ path: data }));
   const history = new SQLiteSyncHistory();
-  const { streams } = await source.discover();
+  const { streams } = await source.discover({ signal: t.signal });
   const watching = new Pipeline({
     clock: globalThis,
     history,

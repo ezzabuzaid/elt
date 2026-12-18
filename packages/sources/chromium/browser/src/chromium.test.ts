@@ -49,11 +49,15 @@ const snake = (name: string) =>
 
 // One browser loaded as the hosts load it: every stream incrementally into
 // the reader view <snake_stream> of one SQLite file.
-async function chromiumImport(source: Source, directory: string) {
+async function chromiumImport(
+  source: Source,
+  directory: string,
+  signal: AbortSignal,
+) {
   mkdirSync(directory, { recursive: true });
   const path = join(directory, 'data.sqlite');
   const destination = withWarehouse(new SQLiteDestination({ path }));
-  const { streams } = await source.discover();
+  const { streams } = await source.discover({ signal });
   const connection = new Connection({
     name: 'chromium',
     source,
@@ -430,7 +434,7 @@ async function browserFixture(home: string, browser: ChromiumBrowser) {
   return { root, profile };
 }
 
-test('a Chromium History that the browser holds in exclusive locking mode loads as the browser last committed it', async () => {
+test('a Chromium History that the browser holds in exclusive locking mode loads as the browser last committed it', async (t) => {
   await using scratch = await new TemporaryFiles().directory('chromium-');
   const { profile } = await browserFixture(scratch.path, dia);
   // A running browser keeps History open in exclusive locking mode, so no
@@ -457,6 +461,7 @@ test('a Chromium History that the browser holds in exclusive locking mode loads 
   const chromium = await chromiumImport(
     new ChromiumSource({ browser: dia, home: scratch.path }),
     join(scratch.path, 'import'),
+    t.signal,
   );
 
   await chromium.load();
@@ -479,11 +484,15 @@ test('a Chromium History that the browser holds in exclusive locking mode loads 
   browser.exec('ROLLBACK');
 });
 
-test('a Chromium browser loads each profile’s history, downloads, searches and bookmarks, and names its profiles', async () => {
+test('a Chromium browser loads each profile’s history, downloads, searches and bookmarks, and names its profiles', async (t) => {
   await using scratch = await new TemporaryFiles().directory('chromium-');
   await browserFixture(scratch.path, dia);
   const source = new ChromiumSource({ browser: dia, home: scratch.path });
-  const chromium = await chromiumImport(source, join(scratch.path, 'import'));
+  const chromium = await chromiumImport(
+    source,
+    join(scratch.path, 'import'),
+    t.signal,
+  );
 
   await chromium.load();
 
@@ -781,7 +790,7 @@ const written = (
     ]),
   );
 
-test('a Chromium download loads the data its embedder wrote as bytes, NUL bytes included, and an empty one as null', async () => {
+test('a Chromium download loads the data its embedder wrote as bytes, NUL bytes included, and an empty one as null', async (t) => {
   await using scratch = await new TemporaryFiles().directory('chromium-');
   const { profile } = await browserFixture(scratch.path, chrome);
   {
@@ -800,6 +809,7 @@ test('a Chromium download loads the data its embedder wrote as bytes, NUL bytes 
   const chromium = await chromiumImport(
     new ChromiumSource({ browser: chrome, home: scratch.path }),
     join(scratch.path, 'import'),
+    t.signal,
   );
 
   await chromium.load();
@@ -821,7 +831,7 @@ test('a Chromium download loads the data its embedder wrote as bytes, NUL bytes 
 // keyword_search_terms declares no key, so its rowid is the only identity
 // History keeps (ADR 0022); Chromium's code, not a constraint, keeps
 // (keyword_id, url_id) unique.
-test('a Chromium browser loads each search term row by its rowid, also two rows with one search engine and results page', async () => {
+test('a Chromium browser loads each search term row by its rowid, also two rows with one search engine and results page', async (t) => {
   await using scratch = await new TemporaryFiles().directory('chromium-');
   const folder = join(dia.root(scratch.path), 'Default');
   await mkdir(folder, { recursive: true });
@@ -834,6 +844,7 @@ test('a Chromium browser loads each search term row by its rowid, also two rows 
   const chromium = await chromiumImport(
     new ChromiumSource({ browser: dia, home: scratch.path }),
     join(scratch.path, 'import'),
+    t.signal,
   );
 
   await chromium.load();
@@ -849,12 +860,13 @@ test('a Chromium browser loads each search term row by its rowid, also two rows 
   );
 });
 
-test('a Chromium rerun writes nothing, and edits and deletions in each store land', async () => {
+test('a Chromium rerun writes nothing, and edits and deletions in each store land', async (t) => {
   await using scratch = await new TemporaryFiles().directory('chromium-');
   const { root, profile } = await browserFixture(scratch.path, dia);
   const chromium = await chromiumImport(
     new ChromiumSource({ browser: dia, home: scratch.path }),
     join(scratch.path, 'import'),
+    t.signal,
   );
   const first = written(await chromium.load());
   const unchanged = written(await chromium.load());
@@ -963,7 +975,7 @@ async function agedHistory(
 
 const autoSubframe = 3;
 
-test('a Chromium browser that removes old history keeps what it expired after 90 days, or 87 for a frame and a URL, and deletes what was removed before', async () => {
+test('a Chromium browser that removes old history keeps what it expired after 90 days, or 87 for a frame and a URL, and deletes what was removed before', async (t) => {
   await using scratch = await new TemporaryFiles().directory('chromium-');
   const path = await agedHistory(scratch.path, chrome, [
     { id: 20, days: 91 },
@@ -975,6 +987,7 @@ test('a Chromium browser that removes old history keeps what it expired after 90
   const chromium = await chromiumImport(
     new ChromiumSource({ browser: chrome, home: scratch.path }),
     join(scratch.path, 'import'),
+    t.signal,
   );
   await chromium.load();
   const [visit] = chromium.read(
@@ -1021,14 +1034,18 @@ test('a Chromium browser that removes old history keeps what it expired after 90
   );
 });
 
-test('a Chromium browser that keeps its history deletes an old visit that is gone, and its streams have no expiry', async () => {
+test('a Chromium browser that keeps its history deletes an old visit that is gone, and its streams have no expiry', async (t) => {
   await using scratch = await new TemporaryFiles().directory('chromium-');
   const path = await agedHistory(scratch.path, dia, [
     { id: 20, days: 400 },
     { id: 21, days: 2 },
   ]);
   const source = new ChromiumSource({ browser: dia, home: scratch.path });
-  const chromium = await chromiumImport(source, join(scratch.path, 'import'));
+  const chromium = await chromiumImport(
+    source,
+    join(scratch.path, 'import'),
+    t.signal,
+  );
   await chromium.load();
   {
     using database = open(path, { journal: new RollbackJournal() });
@@ -1042,7 +1059,7 @@ test('a Chromium browser that keeps its history deletes an old visit that is gon
   assert.deepEqual(loaded.historyVisits, { count: 0, deleted: 1 });
   assert.deepEqual(loaded.historyItems, { count: 0, deleted: 1 });
   assert.deepEqual(loaded.searchTerms, { count: 0, deleted: 1 });
-  const { streams } = await source.discover();
+  const { streams } = await source.discover({ signal: t.signal });
   assert.deepEqual(
     streams.filter(
       (stream) =>
@@ -1053,7 +1070,7 @@ test('a Chromium browser that keeps its history deletes an old visit that is gon
   );
 });
 
-test('a Chromium import scope selects profiles for every stream, and dates for visits only', async () => {
+test('a Chromium import scope selects profiles for every stream, and dates for visits only', async (t) => {
   await using scratch = await new TemporaryFiles().directory('chromium-');
   const { profile } = await browserFixture(scratch.path, dia);
   {
@@ -1077,6 +1094,7 @@ test('a Chromium import scope selects profiles for every stream, and dates for v
   const chromium = await chromiumImport(
     new ChromiumSource({ browser: dia, home: scratch.path, scope }),
     join(scratch.path, 'import'),
+    t.signal,
   );
 
   await chromium.load();
@@ -1109,6 +1127,7 @@ test('a Chromium store that cannot be read fails only its streams, as config whe
   const chromium = await chromiumImport(
     new ChromiumSource({ browser: dia, home: scratch.path }),
     join(scratch.path, 'import'),
+    t.signal,
   );
   await chromium.load();
   const counts = () =>
@@ -1156,8 +1175,12 @@ test('a Chromium watch loads only the streams of the store that changed, while t
   await using scratch = await new TemporaryFiles().directory('chromium-');
   const { root, profile } = await browserFixture(scratch.path, dia);
   const source = new ChromiumSource({ browser: dia, home: scratch.path });
-  const { streams } = await source.discover();
-  const chromium = await chromiumImport(source, join(scratch.path, 'import'));
+  const { streams } = await source.discover({ signal: t.signal });
+  const chromium = await chromiumImport(
+    source,
+    join(scratch.path, 'import'),
+    t.signal,
+  );
   // The browser holds History in exclusive locking mode while it runs.
   using browser = open(join(profile('Default'), 'History'), {
     journal: new UnchangedJournal(),
@@ -1226,7 +1249,7 @@ async function leftByBrowser(path: string, written: string): Promise<void> {
   await utimes(path, new Date('2026-10-22T09:00:00.000Z'), new Date(written));
 }
 
-test('while a Chromium browser is closed, its history and bookmarks are current as of its last write to them; while it runs, as of the pass', async () => {
+test('while a Chromium browser is closed, its history and bookmarks are current as of its last write to them; while it runs, as of the pass', async (t) => {
   await using scratch = await new TemporaryFiles().directory('chromium-');
   const { root, profile } = await browserFixture(scratch.path, dia);
   await leftByBrowser(
@@ -1256,6 +1279,7 @@ test('while a Chromium browser is closed, its history and bookmarks are current 
   const chromium = await chromiumImport(
     new ChromiumSource({ browser: dia, home: scratch.path }),
     join(scratch.path, 'import'),
+    t.signal,
   );
   const currentAsOf = () =>
     Object.fromEntries(
@@ -1311,6 +1335,7 @@ test('a Chromium browser whose SingletonLock names another host is closed here, 
   const chromium = await chromiumImport(
     new ChromiumSource({ browser: dia, home: scratch.path }),
     join(scratch.path, 'import'),
+    t.signal,
   );
   // What the last pass recorded: whether the history was current as of the
   // pass, or as of the browser's last write.
@@ -1430,13 +1455,14 @@ test('each installed Chromium browser loads this Mac’s profiles into SQLite', 
   );
   if (installed.length === 0) return t.skip('no Chromium browser installed');
   for (const browser of installed)
-    await t.test(browser.name, async () => {
+    await t.test(browser.name, async (t) => {
       await using scratch = await new TemporaryFiles().directory(
         'chromium-live-',
       );
       const chromium = await chromiumImport(
         new ChromiumSource({ browser, home }),
         scratch.path,
+        t.signal,
       );
 
       const first = written(await chromium.load());

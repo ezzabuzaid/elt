@@ -17,11 +17,11 @@ The store that keeps what the copies load, for example one SQLite file.
 _Avoid_: Sink, warehouse (eca uses warehouse for the data its conditions read), target (a target is one table of a destination)
 
 **Copy**:
-One stream of a source into one target of a destination, as a host declares it: the stream, the target and the modes. It keeps nothing that the stream's schema decides.
+One stream of a source into one target of a destination, as a host declares it: the name of the stream, the target and the modes. It keeps nothing that the stream's schema decides.
 _Avoid_: Sync, job, replication
 
 **Copy configuration**:
-A copy's modes resolved against its stream at the start of a run, the configured stream of Airbyte, of the type `CopyConfiguration`: a key, a cursor or a dedup policy that the copy leaves out takes the stream's own. The read and the load take it. `Connection.configure()` gives each copy of a connection with its configuration, a `ConfiguredCopy`.
+A copy's modes resolved against the stream of its name that the source discovers at the start of a run, the configured stream of Airbyte, of the type `CopyConfiguration`: a key, a cursor or a dedup policy that the copy leaves out takes the stream's own. The read and the load take it. `Connection.configure()` gives each copy of a connection with its configuration, a `ConfiguredCopy`.
 _Avoid_: Bound copy, resolved copy
 
 **Sync mode**:
@@ -91,6 +91,10 @@ _Avoid_: App (in Context Compiler, an app is a macOS application), runner
 **Stream**:
 One kind of record that a source gives, with its schema, key and declarations, for example the notes of Apple Notes.
 _Avoid_: Table (a table is a target), collection, entity
+
+**Discovery**:
+A source's description of its streams as they are now, the discover of Airbyte: `Source.discover({ signal })` gives a `Catalog`. The pipeline asks for it at the start of each run and each watch, within 10 minutes, and configures each copy with the stream of its name.
+_Avoid_: Introspection, schema read
 
 **Target**:
 The stored object of a destination that one copy loads, for example one table.

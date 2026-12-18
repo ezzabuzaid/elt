@@ -21,7 +21,7 @@ import { WebStream } from './web-stream.ts';
 const userAgent =
   'WhatIsGoingOn/0.1 (+https://github.com/ezzabuzaid/what-is-going-on)';
 
-test('every request carries the user agent that the host gives', async () => {
+test('every request carries the user agent that the host gives', async (t) => {
   await using cache = await new TemporaryFiles().directory('web-cache-');
   const agents = new Map<string, string | undefined>();
   await using upstream = await new HttpServer((request, response) => {
@@ -36,6 +36,7 @@ test('every request carries the user agent that the host gives', async () => {
     cache.path,
     database.path,
     userAgent,
+    t.signal,
   );
 
   assert.equal(result, 1);
@@ -46,7 +47,7 @@ test('every request carries the user agent that the host gives', async () => {
   });
 });
 
-test('omitting the user agent sends no header and follows the default robots.txt group', async () => {
+test('omitting the user agent sends no header and follows the default robots.txt group', async (t) => {
   await using cache = await new TemporaryFiles().directory('web-cache-');
   const agents = new Map<string, string | undefined>();
   await using upstream = await new HttpServer((request, response) => {
@@ -65,6 +66,7 @@ test('omitting the user agent sends no header and follows the default robots.txt
     cache.path,
     database.path,
     undefined,
+    t.signal,
   );
 
   assert.equal(result, 0);
@@ -74,7 +76,7 @@ test('omitting the user agent sends no header and follows the default robots.txt
   });
 });
 
-test('a robots.txt group for the product token disallows the crawl, although the * group allows it', async () => {
+test('a robots.txt group for the product token disallows the crawl, although the * group allows it', async (t) => {
   await using cache = await new TemporaryFiles().directory('web-cache-');
   const requests: string[] = [];
   await using upstream = await new HttpServer((request, response) => {
@@ -93,13 +95,14 @@ test('a robots.txt group for the product token disallows the crawl, although the
     cache.path,
     database.path,
     userAgent,
+    t.signal,
   );
 
   assert.equal(result, 0);
   assert.deepEqual(requests, ['/robots.txt']);
 });
 
-test('a robots.txt group for another crawler only does not stop the crawl', async () => {
+test('a robots.txt group for another crawler only does not stop the crawl', async (t) => {
   await using cache = await new TemporaryFiles().directory('web-cache-');
   const requests: string[] = [];
   await using upstream = await new HttpServer((request, response) => {
@@ -114,13 +117,14 @@ test('a robots.txt group for another crawler only does not stop the crawl', asyn
     cache.path,
     database.path,
     userAgent,
+    t.signal,
   );
 
   assert.equal(result, 1);
   assert.deepEqual(requests, ['/robots.txt', '/feed.xml', '/report']);
 });
 
-test('Content-Signal search=no in the * group leaves the whole origin out', async () => {
+test('Content-Signal search=no in the * group leaves the whole origin out', async (t) => {
   await using cache = await new TemporaryFiles().directory('web-cache-');
   const requests: string[] = [];
   await using upstream = await new HttpServer((request, response) => {
@@ -139,13 +143,14 @@ test('Content-Signal search=no in the * group leaves the whole origin out', asyn
     cache.path,
     database.path,
     userAgent,
+    t.signal,
   );
 
   assert.equal(result, 0);
   assert.deepEqual(requests, ['/robots.txt']);
 });
 
-test('Content-Signal that allows search and refuses AI training does not stop the crawl', async () => {
+test('Content-Signal that allows search and refuses AI training does not stop the crawl', async (t) => {
   await using cache = await new TemporaryFiles().directory('web-cache-');
   const requests: string[] = [];
   await using upstream = await new HttpServer((request, response) => {
@@ -164,6 +169,7 @@ test('Content-Signal that allows search and refuses AI training does not stop th
     cache.path,
     database.path,
     userAgent,
+    t.signal,
   );
 
   assert.equal(result, 1);
@@ -193,6 +199,7 @@ async function crawl(
   cache: string,
   database: string,
   agent: string | undefined,
+  signal: AbortSignal,
 ) {
   const source = new WebSource({
     cachePath: join(cache, 'web-http.sqlite'),
@@ -219,7 +226,7 @@ async function crawl(
         name: 'web',
         source,
         destination,
-        steps: (await source.discover()).streams.map(
+        steps: (await source.discover({ signal })).streams.map(
           (stream) =>
             new Copy(stream, destination.table(stream.name), {
               id: `web:${stream.name}`,

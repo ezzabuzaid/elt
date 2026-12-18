@@ -223,7 +223,7 @@ async function category(pages: Record<string, () => object[]>) {
   return Object.assign(upstream, { requests });
 }
 
-async function pipeline(source: WebSource, path: string) {
+async function pipeline(source: WebSource, path: string, signal: AbortSignal) {
   const destination = withWarehouse(new SQLiteDestination({ path }));
   const history = new SQLiteSyncHistory();
   return new Pipeline({
@@ -234,7 +234,7 @@ async function pipeline(source: WebSource, path: string) {
         name: 'opensooq',
         source,
         destination,
-        steps: (await source.discover()).streams.map(
+        steps: (await source.discover({ signal })).streams.map(
           (stream) =>
             new Copy(stream, destination.table(stream.name), {
               id: `opensooq:${stream.name}`,
@@ -269,6 +269,7 @@ test('a listing whose stylesheet jsdom cannot parse is stored, and nothing is wr
       ],
     }),
     database.path,
+    t.signal,
   );
 
   assert.equal((await ingestion.run())[0]?.count, 3);
@@ -279,7 +280,7 @@ test('a listing whose stylesheet jsdom cannot parse is stored, and nothing is wr
   );
 });
 
-test('every listing of a paginated category is stored with its JSON-LD fields', async () => {
+test('every listing of a paginated category is stored with its JSON-LD fields', async (t) => {
   await using cache = await new TemporaryFiles().directory('web-cache-');
   await using upstream = await market({ ad: 'Sponsored', price: '4499' });
   await using database = await new Sqlite().database();
@@ -295,6 +296,7 @@ test('every listing of a paginated category is stored with its JSON-LD fields', 
       ],
     }),
     database.path,
+    t.signal,
   );
 
   assert.equal((await ingestion.run())[0]?.count, 3);
@@ -332,7 +334,7 @@ test('every listing of a paginated category is stored with its JSON-LD fields', 
   );
 });
 
-test('listings that a listing page links as related ads are neither downloaded nor stored', async () => {
+test('listings that a listing page links as related ads are neither downloaded nor stored', async (t) => {
   await using cache = await new TemporaryFiles().directory('web-cache-');
   await using upstream = await market({ ad: 'Sponsored', price: '4499' });
   await using database = await new Sqlite().database();
@@ -348,6 +350,7 @@ test('listings that a listing page links as related ads are neither downloaded n
       ],
     }),
     database.path,
+    t.signal,
   );
 
   await ingestion.run();
@@ -362,7 +365,7 @@ test('listings that a listing page links as related ads are neither downloaded n
   );
 });
 
-test('every listing of a category without pagination is stored, and nothing else is downloaded', async () => {
+test('every listing of a category without pagination is stored, and nothing else is downloaded', async (t) => {
   await using cache = await new TemporaryFiles().directory('web-cache-');
   await using upstream = await category({
     '287909010': () => [motorcycle('287909010', '4499')],
@@ -378,6 +381,7 @@ test('every listing of a category without pagination is stored, and nothing else
       ],
     }),
     database.path,
+    t.signal,
   );
 
   assert.equal((await ingestion.run())[0]?.count, 2);
@@ -398,7 +402,7 @@ test('every listing of a category without pagination is stored, and nothing else
   ]);
 });
 
-test('a category crawl reads only the category and its next pages, not the filters and the other-language category they link', async () => {
+test('a category crawl reads only the category and its next pages, not the filters and the other-language category they link', async (t) => {
   await using cache = await new TemporaryFiles().directory('web-cache-');
   // The live page of /en/cars/motorcycles/2000 on 2026-10-26 links its Arabic twin twice: an hreflang alternate and the language switch.
   // That category fits on one page; the rel="next" link is the one the live /en/cars/motorcycles carries (backlog #2993).
@@ -442,6 +446,7 @@ test('a category crawl reads only the category and its next pages, not the filte
       ],
     }),
     database.path,
+    t.signal,
   );
 
   await ingestion.run();
@@ -464,7 +469,7 @@ test('a category crawl reads only the category and its next pages, not the filte
   );
 });
 
-test('listings of every real schema.org shape are stored with their mapped fields', async () => {
+test('listings of every real schema.org shape are stored with their mapped fields', async (t) => {
   await using cache = await new TemporaryFiles().directory('web-cache-');
   await using upstream = await category({
     '287909010': () => [motorcycle('287909010', '4499')],
@@ -482,6 +487,7 @@ test('listings of every real schema.org shape are stored with their mapped field
       ],
     }),
     database.path,
+    t.signal,
   );
 
   assert.equal((await ingestion.run())[0]?.count, 4);
@@ -581,7 +587,7 @@ test('a listing page without an object for its listing fails, and the next run t
         { stream: listings, inputs: [`${upstream.origin}/en/category`] },
       ],
     });
-  const ingestion = await pipeline(source(), database.path);
+  const ingestion = await pipeline(source(), database.path, t.signal);
 
   await assert.rejects(ingestion.run(), (error) => {
     assert(error instanceof PipelineError);
@@ -604,7 +610,7 @@ test('a listing page without an object for its listing fails, and the next run t
 
   // A failed listing is due again two hours later.
   later(2 * hour);
-  const retry = await pipeline(source(), database.path);
+  const retry = await pipeline(source(), database.path, t.signal);
   assert.equal((await retry.run())[0]?.count, 1);
 
   assert(upstream.requests.includes('/en/search/287909011'));
@@ -639,7 +645,7 @@ test('a listing whose offer has no price fails, and the next run tries it again'
         { stream: listings, inputs: [`${upstream.origin}/en/category`] },
       ],
     });
-  const ingestion = await pipeline(source(), database.path);
+  const ingestion = await pipeline(source(), database.path, t.signal);
 
   await assert.rejects(ingestion.run(), (error) => {
     assert(error instanceof PipelineError);
@@ -662,7 +668,7 @@ test('a listing whose offer has no price fails, and the next run tries it again'
 
   // A failed listing is due again two hours later.
   later(2 * hour);
-  const retry = await pipeline(source(), database.path);
+  const retry = await pipeline(source(), database.path, t.signal);
   assert.equal((await retry.run())[0]?.count, 1);
 
   assert(upstream.requests.includes('/en/search/287909011'));
@@ -693,6 +699,7 @@ test('an unchanged rerun writes nothing', async (t) => {
       ],
     }),
     database.path,
+    t.signal,
   );
   assert.equal((await ingestion.run())[0]?.count, 3);
 
@@ -721,6 +728,7 @@ test('a listing whose JSON-LD changes after it is stored keeps its first values,
       ],
     }),
     database.path,
+    t.signal,
   );
   assert.equal((await ingestion.run())[0]?.count, 3);
   page.price = '4299';
@@ -767,6 +775,7 @@ test('a rerun an hour later requests the category again and only the listings th
       ],
     }),
     database.path,
+    t.signal,
   );
   assert.equal((await ingestion.run())[0]?.count, 2);
   pages['287909012'] = () => [motorcycle('287909012', '2999')];
@@ -783,7 +792,7 @@ test('a rerun an hour later requests the category again and only the listings th
   );
 });
 
-test('the listing stored is the JSON-LD object whose url has the listing id of the page', async () => {
+test('the listing stored is the JSON-LD object whose url has the listing id of the page', async (t) => {
   await using cache = await new TemporaryFiles().directory('web-cache-');
   await using upstream = await category({
     // Another listing's object comes first, as a related ad would.
@@ -802,6 +811,7 @@ test('the listing stored is the JSON-LD object whose url has the listing id of t
       ],
     }),
     database.path,
+    t.signal,
   );
 
   await ingestion.run();
@@ -825,7 +835,7 @@ function shiftedClock(t: TestContext) {
   };
 }
 
-test('a listing that a category links under /en/ and /ar/ is stored once for each page, as the crawl keeps one page per URL and not one per listing id', async () => {
+test('a listing that a category links under /en/ and /ar/ is stored once for each page, as the crawl keeps one page per URL and not one per listing id', async (t) => {
   await using cache = await new TemporaryFiles().directory('web-cache-');
   await using upstream = await new HttpServer((request, response) => {
     const url = new URL(request.url ?? '/', 'http://localhost');
@@ -857,6 +867,7 @@ test('a listing that a category links under /en/ and /ar/ is stored once for eac
       ],
     }),
     database.path,
+    t.signal,
   );
 
   await ingestion.run();

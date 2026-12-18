@@ -688,14 +688,18 @@ function commentNode(comment: Comment, parent?: string) {
 
 // --- The load: every stream into SQLite, as the Apple hosts load it --------
 
-async function pipeline(source: InstagramWebSource, directory: string) {
+async function pipeline(
+  source: InstagramWebSource,
+  directory: string,
+  signal: AbortSignal,
+) {
   const destination = withWarehouse(
     new SQLiteDestination({
       path: join(directory, 'out.sqlite'),
     }),
   );
   const files = new LocalFiles({ directory: join(directory, 'files') });
-  const { streams } = await source.discover();
+  const { streams } = await source.discover({ signal });
   const history = new SQLiteSyncHistory();
   return new Pipeline({
     clock: globalThis,
@@ -796,7 +800,7 @@ const timelinePages = (calls: readonly Call[]) =>
 
 // --- Tests -------------------------------------------------------------------
 
-test('a run reads at most 10 pages of a list, and the next run goes on with the page after them', async () => {
+test('a run reads at most 10 pages of a list, and the next run goes on with the page after them', async (t) => {
   await using mac = await signedInMac();
   await using dir = await new TemporaryFiles().directory('instagram-load-');
   const profile = hive(posts(400));
@@ -809,7 +813,7 @@ test('a run reads at most 10 pages of a list, and the next run goes on with the 
     },
     globalThis,
   );
-  const run = await pipeline(source, dir.path);
+  const run = await pipeline(source, dir.path, t.signal);
 
   await run.run();
   const first = timelinePages(wire.calls);
@@ -825,7 +829,7 @@ test('a run reads at most 10 pages of a list, and the next run goes on with the 
   assert.equal(rows(dir.path, 'SELECT count(*) AS n FROM posts')[0]?.n, 400);
 });
 
-test('a rate limit in the middle of a scan keeps the pages committed before it, and the next run goes on after them', async () => {
+test('a rate limit in the middle of a scan keeps the pages committed before it, and the next run goes on after them', async (t) => {
   await using mac = await signedInMac();
   await using dir = await new TemporaryFiles().directory('instagram-load-');
   // The profile query and two pages are answered; the third page is refused.
@@ -845,6 +849,7 @@ test('a rate limit in the middle of a scan keeps the pages committed before it, 
       globalThis,
     ),
     dir.path,
+    t.signal,
   );
 
   const failed = await failedRun(run.run());
@@ -863,7 +868,7 @@ test('a rate limit in the middle of a scan keeps the pages committed before it, 
   assert.equal(rows(dir.path, 'SELECT count(*) AS n FROM posts')[0]?.n, 100);
 });
 
-test('while a scan is under way no post is deleted; a post deleted before the scan reaches it goes when the scan ends, and one deleted after it was listed goes when the next scan ends', async () => {
+test('while a scan is under way no post is deleted; a post deleted before the scan reaches it goes when the scan ends, and one deleted after it was listed goes when the next scan ends', async (t) => {
   await using mac = await signedInMac();
   await using dir = await new TemporaryFiles().directory('instagram-load-');
   const profile = hive(posts(400));
@@ -877,6 +882,7 @@ test('while a scan is under way no post is deleted; a post deleted before the sc
       globalThis,
     ),
     dir.path,
+    t.signal,
   );
   const listed = String(profile.posts[5]?.pk);
   const unlisted = String(profile.posts[350]?.pk);
@@ -902,7 +908,7 @@ test('while a scan is under way no post is deleted; a post deleted before the sc
   assert.equal(rows(dir.path, 'SELECT count(*) AS n FROM posts')[0]?.n, 398);
 });
 
-test('a post published while a scan is under way loads at the next run', async () => {
+test('a post published while a scan is under way loads at the next run', async (t) => {
   await using mac = await signedInMac();
   await using dir = await new TemporaryFiles().directory('instagram-load-');
   const profile = hive(posts(400));
@@ -916,6 +922,7 @@ test('a post published while a scan is under way loads at the next run', async (
       globalThis,
     ),
     dir.path,
+    t.signal,
   );
   await run.run();
 
@@ -935,7 +942,7 @@ test('a post published while a scan is under way loads at the next run', async (
   );
 });
 
-test('an old post pinned above the newest ones does not stop the read of new posts at the top', async () => {
+test('an old post pinned above the newest ones does not stop the read of new posts at the top', async (t) => {
   await using mac = await signedInMac();
   await using dir = await new TemporaryFiles().directory('instagram-load-');
   const pinned = { pk: '4000000', takenAt: day - 900 * 86_400, pinned: true };
@@ -950,6 +957,7 @@ test('an old post pinned above the newest ones does not stop the read of new pos
       globalThis,
     ),
     dir.path,
+    t.signal,
   );
   await run.run();
 
@@ -971,7 +979,7 @@ test('an old post pinned above the newest ones does not stop the read of new pos
   );
 });
 
-test('an edited caption updates its post when the scan reads the post again', async () => {
+test('an edited caption updates its post when the scan reads the post again', async (t) => {
   await using mac = await signedInMac();
   await using dir = await new TemporaryFiles().directory('instagram-load-');
   const profile = hive(posts(5));
@@ -985,6 +993,7 @@ test('an edited caption updates its post when the scan reads the post again', as
       globalThis,
     ),
     dir.path,
+    t.signal,
   );
   await run.run();
   const edited = profile.posts[2];
@@ -1002,7 +1011,7 @@ test('an edited caption updates its post when the scan reads the post again', as
   );
 });
 
-test('a date range ends the walk at the first post older than its start, so a narrowed import reads only the pages it needs, and leaves out a post at its end', async () => {
+test('a date range ends the walk at the first post older than its start, so a narrowed import reads only the pages it needs, and leaves out a post at its end', async (t) => {
   await using mac = await signedInMac();
   await using dir = await new TemporaryFiles().directory('instagram-load-');
   await using wire = instagram({ profiles: [hive(posts(400))], following: [] });
@@ -1020,6 +1029,7 @@ test('a date range ends the walk at the first post older than its start, so a na
       globalThis,
     ),
     dir.path,
+    t.signal,
   );
 
   await run.run();
@@ -1040,7 +1050,7 @@ test('a date range ends the walk at the first post older than its start, so a na
 });
 
 void test.each(['profiles', 'posts', 'media'], (table) =>
-  test(`a scope narrowed to one profile loads only that profile’s ${table}`, async () => {
+  test(`a scope narrowed to one profile loads only that profile’s ${table}`, async (t) => {
     await using mac = await signedInMac();
     await using dir = await new TemporaryFiles().directory('instagram-load-');
     const other: Profile = {
@@ -1064,6 +1074,7 @@ void test.each(['profiles', 'posts', 'media'], (table) =>
         globalThis,
       ),
       dir.path,
+      t.signal,
     );
 
     await run.run();
@@ -1076,7 +1087,7 @@ void test.each(['profiles', 'posts', 'media'], (table) =>
   }),
 );
 
-test('a scope narrowed to one profile reads nothing of another', async () => {
+test('a scope narrowed to one profile reads nothing of another', async (t) => {
   await using mac = await signedInMac();
   await using dir = await new TemporaryFiles().directory('instagram-load-');
   const other: Profile = {
@@ -1100,6 +1111,7 @@ test('a scope narrowed to one profile reads nothing of another', async () => {
       globalThis,
     ),
     dir.path,
+    t.signal,
   );
 
   await run.run();
@@ -1114,7 +1126,7 @@ test('a scope narrowed to one profile reads nothing of another', async () => {
   );
 });
 
-test('a second run with no change upstream writes nothing and downloads no image', async () => {
+test('a second run with no change upstream writes nothing and downloads no image', async (t) => {
   await using mac = await signedInMac();
   await using dir = await new TemporaryFiles().directory('instagram-load-');
   const profile: Profile = {
@@ -1147,11 +1159,11 @@ test('a second run with no change upstream writes nothing and downloads no image
     },
     globalThis,
   );
-  const run = await pipeline(source, dir.path);
+  const run = await pipeline(source, dir.path, t.signal);
   const first = counts(await run.run());
   const downloaded = wire.downloads.toSorted();
   wire.downloads.length = 0;
-  const { streams } = await source.discover();
+  const { streams } = await source.discover({ signal: t.signal });
 
   const second = counts(await run.run());
 
@@ -1181,7 +1193,7 @@ test('a second run with no change upstream writes nothing and downloads no image
   assert.deepEqual(wire.downloads, []);
 });
 
-test('a page cursor Instagram gives twice fails the profile’s read instead of reading the same pages forever', async () => {
+test('a page cursor Instagram gives twice fails the profile’s read instead of reading the same pages forever', async (t) => {
   await using mac = await signedInMac();
   await using dir = await new TemporaryFiles().directory('instagram-load-');
   // Newer posts with smaller ids than the page above them, which Instagram
@@ -1202,6 +1214,7 @@ test('a page cursor Instagram gives twice fails the profile’s read instead of 
       globalThis,
     ),
     dir.path,
+    t.signal,
   );
 
   const failed = await failedRun(run.run());
@@ -1226,7 +1239,7 @@ async function storedFiles(directory: string, sql: string) {
   );
 }
 
-test('a post tagged with a place loads the place’s id, name and coordinates, a place without coordinates loads them as NULL, and a post without a place loads none', async () => {
+test('a post tagged with a place loads the place’s id, name and coordinates, a place without coordinates loads them as NULL, and a post without a place loads none', async (t) => {
   await using mac = await signedInMac();
   await using dir = await new TemporaryFiles().directory('instagram-load-');
   await using _wire = instagram({
@@ -1263,6 +1276,7 @@ test('a post tagged with a place loads the place’s id, name and coordinates, a
         globalThis,
       ),
       dir.path,
+      t.signal,
     )
   ).run();
 
@@ -1297,7 +1311,7 @@ test('a post tagged with a place loads the place’s id, name and coordinates, a
   );
 });
 
-test('a profile whose reel count Instagram leaves out loads its reels as NULL', async () => {
+test('a profile whose reel count Instagram leaves out loads its reels as NULL', async (t) => {
   await using mac = await signedInMac();
   await using dir = await new TemporaryFiles().directory('instagram-load-');
   await using _wire = instagram({
@@ -1315,6 +1329,7 @@ test('a profile whose reel count Instagram leaves out loads its reels as NULL', 
         globalThis,
       ),
       dir.path,
+      t.signal,
     )
   ).run();
 
@@ -1324,7 +1339,7 @@ test('a profile whose reel count Instagram leaves out loads its reels as NULL', 
   );
 });
 
-test('every slide of a carousel, of a repost and of a tagged post is a media row with its image stored, joined to its post', async () => {
+test('every slide of a carousel, of a repost and of a tagged post is a media row with its image stored, joined to its post', async (t) => {
   await using mac = await signedInMac();
   await using dir = await new TemporaryFiles().directory('instagram-load-');
   const timetable = {
@@ -1354,6 +1369,7 @@ test('every slide of a carousel, of a repost and of a tagged post is a media row
         globalThis,
       ),
       dir.path,
+      t.signal,
     )
   ).run();
 
@@ -1412,7 +1428,7 @@ test('every slide of a carousel, of a repost and of a tagged post is a media row
   ]);
 });
 
-test('a video post and a reel load their cover frame as the file, and no video is downloaded', async () => {
+test('a video post and a reel load their cover frame as the file, and no video is downloaded', async (t) => {
   await using mac = await signedInMac();
   await using dir = await new TemporaryFiles().directory('instagram-load-');
   await using wire = instagram({
@@ -1435,6 +1451,7 @@ test('a video post and a reel load their cover frame as the file, and no video i
         globalThis,
       ),
       dir.path,
+      t.signal,
     )
   ).run();
 
@@ -1458,7 +1475,7 @@ test('a video post and a reel load their cover frame as the file, and no video i
   assert.deepEqual(wire.downloads.sort(), ['71', '72']);
 });
 
-test('a story that Instagram stopped showing keeps its row, and one the profile deleted before then is deleted', async () => {
+test('a story that Instagram stopped showing keeps its row, and one the profile deleted before then is deleted', async (t) => {
   await using mac = await signedInMac();
   await using dir = await new TemporaryFiles().directory('instagram-load-');
   const now = Math.floor(Date.now() / 1000);
@@ -1481,6 +1498,7 @@ test('a story that Instagram stopped showing keeps its row, and one the profile 
       globalThis,
     ),
     dir.path,
+    t.signal,
   );
   await run.run();
 
@@ -1504,7 +1522,7 @@ test('a story that Instagram stopped showing keeps its row, and one the profile 
   );
 });
 
-test('a profile, a page of posts and a highlights tray Instagram refused to one stream are asked for again by the next stream of the run', async () => {
+test('a profile, a page of posts and a highlights tray Instagram refused to one stream are asked for again by the next stream of the run', async (t) => {
   await using mac = await signedInMac();
   await using dir = await new TemporaryFiles().directory('instagram-load-');
   const profile: Profile = {
@@ -1539,6 +1557,7 @@ test('a profile, a page of posts and a highlights tray Instagram refused to one 
       globalThis,
     ),
     dir.path,
+    t.signal,
   );
 
   const failed = await failedRun(run.run());
@@ -1555,7 +1574,7 @@ test('a profile, a page of posts and a highlights tray Instagram refused to one 
   assert.deepEqual(ids(dir.path, 'SELECT id FROM highlight_items'), ['811']);
 });
 
-test('highlights load with every story in them and its image, and a highlight the profile removed goes with its stories', async () => {
+test('highlights load with every story in them and its image, and a highlight the profile removed goes with its stories', async (t) => {
   await using mac = await signedInMac();
   await using dir = await new TemporaryFiles().directory('instagram-load-');
   const story = (pk: string) => ({
@@ -1584,6 +1603,7 @@ test('highlights load with every story in them and its image, and a highlight th
       globalThis,
     ),
     dir.path,
+    t.signal,
   );
   await run.run();
   const loaded = rows(dir.path, 'SELECT count(*) AS n FROM highlight_items')[0]
@@ -1615,7 +1635,7 @@ test('highlights load with every story in them and its image, and a highlight th
   );
 });
 
-test('a highlight story whose image Instagram’s CDN no longer has loads without its file, and the other stories load with theirs', async () => {
+test('a highlight story whose image Instagram’s CDN no longer has loads without its file, and the other stories load with theirs', async (t) => {
   await using mac = await signedInMac();
   await using dir = await new TemporaryFiles().directory('instagram-load-');
   const story = (pk: string) => ({
@@ -1650,6 +1670,7 @@ test('a highlight story whose image Instagram’s CDN no longer has loads withou
         globalThis,
       ),
       dir.path,
+      t.signal,
     )
   ).run();
 
@@ -1662,7 +1683,7 @@ test('a highlight story whose image Instagram’s CDN no longer has loads withou
   );
 });
 
-test('an image whose connection the CDN drops once is asked for again and stored', async () => {
+test('an image whose connection the CDN drops once is asked for again and stored', async (t) => {
   await using mac = await signedInMac();
   await using dir = await new TemporaryFiles().directory('instagram-load-');
   const story = (pk: string) => ({
@@ -1693,6 +1714,7 @@ test('an image whose connection the CDN drops once is asked for again and stored
         globalThis,
       ),
       dir.path,
+      t.signal,
     )
   ).run();
 
@@ -1705,7 +1727,7 @@ test('an image whose connection the CDN drops once is asked for again and stored
   );
 });
 
-test('an image the CDN answers 503 once is asked for again and stored', async () => {
+test('an image the CDN answers 503 once is asked for again and stored', async (t) => {
   await using mac = await signedInMac();
   await using dir = await new TemporaryFiles().directory('instagram-load-');
   const story = (pk: string) => ({
@@ -1736,6 +1758,7 @@ test('an image the CDN answers 503 once is asked for again and stored', async ()
         globalThis,
       ),
       dir.path,
+      t.signal,
     )
   ).run();
 
@@ -1748,7 +1771,7 @@ test('an image the CDN answers 503 once is asked for again and stored', async ()
   );
 });
 
-test('a highlight story whose image keeps failing fails the run, the highlights read before it stay loaded with their images, and the next run loads the rest without downloading them again', async () => {
+test('a highlight story whose image keeps failing fails the run, the highlights read before it stay loaded with their images, and the next run loads the rest without downloading them again', async (t) => {
   await using mac = await signedInMac();
   await using dir = await new TemporaryFiles().directory('instagram-load-');
   const story = (pk: string) => ({
@@ -1781,6 +1804,7 @@ test('a highlight story whose image keeps failing fails the run, the highlights 
       globalThis,
     ),
     dir.path,
+    t.signal,
   );
 
   const failed = await failedRun(run.run());
@@ -1806,7 +1830,7 @@ test('a highlight story whose image keeps failing fails the run, the highlights 
   );
 });
 
-test('comments load with their replies, are read again within a scan only when a post’s comment count changes, and a removed comment is deleted', async () => {
+test('comments load with their replies, are read again within a scan only when a post’s comment count changes, and a removed comment is deleted', async (t) => {
   await using mac = await signedInMac();
   await using dir = await new TemporaryFiles().directory('instagram-load-');
   const changed: Post = {
@@ -1838,6 +1862,7 @@ test('comments load with their replies, are read again within a scan only when a
       globalThis,
     ),
     dir.path,
+    t.signal,
   );
   const reads = () =>
     wire.calls
@@ -1877,7 +1902,7 @@ test('comments load with their replies, are read again within a scan only when a
   ]);
 });
 
-test('a grid page that lists one post twice fails the posts, media and comments streams with twice in one scan', async () => {
+test('a grid page that lists one post twice fails the posts, media and comments streams with twice in one scan', async (t) => {
   await using mac = await signedInMac();
   await using dir = await new TemporaryFiles().directory('instagram-load-');
   const [repeated, other] = posts(2);
@@ -1892,6 +1917,7 @@ test('a grid page that lists one post twice fails the posts, media and comments 
       globalThis,
     ),
     dir.path,
+    t.signal,
   );
 
   const failed = await failedRun(run.run());
@@ -1907,7 +1933,7 @@ test('a grid page that lists one post twice fails the posts, media and comments 
   );
 });
 
-test('a reels, reposts or tagged page that lists one post twice fails its stream and media with twice in one scan', async () => {
+test('a reels, reposts or tagged page that lists one post twice fails its stream and media with twice in one scan', async (t) => {
   await using mac = await signedInMac();
   await using dir = await new TemporaryFiles().directory('instagram-load-');
   const twice = (pk: string) => {
@@ -1931,6 +1957,7 @@ test('a reels, reposts or tagged page that lists one post twice fails its stream
       globalThis,
     ),
     dir.path,
+    t.signal,
   );
 
   const failed = await failedRun(run.run());
@@ -1946,7 +1973,7 @@ test('a reels, reposts or tagged page that lists one post twice fails its stream
   );
 });
 
-test('the reels tab, reposts and tagged posts load for the profile, page after page', async () => {
+test('the reels tab, reposts and tagged posts load for the profile, page after page', async (t) => {
   await using mac = await signedInMac();
   await using dir = await new TemporaryFiles().directory('instagram-load-');
   const list = (count: number, from: number) =>
@@ -1980,6 +2007,7 @@ test('the reels tab, reposts and tagged posts load for the profile, page after p
         globalThis,
       ),
       dir.path,
+      t.signal,
     )
   ).run();
 
@@ -2020,7 +2048,7 @@ test('the reels tab, reposts and tagged posts load for the profile, page after p
   );
 });
 
-test('overlapping following pages import each profile once and keep every distinct account', async () => {
+test('overlapping following pages import each profile once and keep every distinct account', async (t) => {
   await using mac = await signedInMac();
   await using dir = await new TemporaryFiles().directory('instagram-load-');
   const profiles: Profile[] = Array.from({ length: 51 }, (_, index) => ({
@@ -2044,6 +2072,7 @@ test('overlapping following pages import each profile once and keep every distin
   const run = await pipeline(
     await InstagramWebSource.connect({ home: mac.path }, globalThis),
     dir.path,
+    t.signal,
   );
 
   await run.run();
@@ -2067,7 +2096,7 @@ test('overlapping following pages import each profile once and keep every distin
   );
 });
 
-test('the accounts the browser’s account follows load across pages, and one it unfollows is deleted', async () => {
+test('the accounts the browser’s account follows load across pages, and one it unfollows is deleted', async (t) => {
   await using mac = await signedInMac();
   await using dir = await new TemporaryFiles().directory('instagram-load-');
   const world: World = {
@@ -2087,6 +2116,7 @@ test('the accounts the browser’s account follows load across pages, and one it
       globalThis,
     ),
     dir.path,
+    t.signal,
   );
   await run.run();
   const loaded = rows(dir.path, 'SELECT count(*) AS n FROM following')[0]?.n;
@@ -2105,7 +2135,7 @@ test('the accounts the browser’s account follows load across pages, and one it
   );
 });
 
-test('a full refresh loads every account the browser’s account follows, and the next one leaves out an account it unfollowed', async () => {
+test('a full refresh loads every account the browser’s account follows, and the next one leaves out an account it unfollowed', async (t) => {
   await using mac = await signedInMac();
   await using dir = await new TemporaryFiles().directory('instagram-load-');
   const world: World = {
@@ -2120,7 +2150,7 @@ test('a full refresh loads every account the browser’s account follows, and th
     { home: mac.path, profileIds: ['44555906095'] },
     globalThis,
   );
-  const following = (await source.discover()).streams.find(
+  const following = (await source.discover({ signal: t.signal })).streams.find(
     ({ name }) => name === 'following',
   );
   assert.ok(following);
@@ -2160,7 +2190,7 @@ test('a full refresh loads every account the browser’s account follows, and th
   );
 });
 
-test('a session Instagram no longer accepts fails as the user’s to fix, with the sign-in step, and keeps every row loaded', async () => {
+test('a session Instagram no longer accepts fails as the user’s to fix, with the sign-in step, and keeps every row loaded', async (t) => {
   await using mac = await signedInMac();
   await using dir = await new TemporaryFiles().directory('instagram-load-');
   const world: World = { profiles: [hive(posts(5))], following: [] };
@@ -2174,6 +2204,7 @@ test('a session Instagram no longer accepts fails as the user’s to fix, with t
       globalThis,
     ),
     dir.path,
+    t.signal,
   );
   await run.run();
 
@@ -2188,7 +2219,7 @@ test('a session Instagram no longer accepts fails as the user’s to fix, with t
   assert.equal(rows(dir.path, 'SELECT count(*) AS n FROM posts')[0]?.n, 5);
 });
 
-test('a Mac where no browser is signed in to Instagram fails as the user’s to fix, naming the browsers it checked', async () => {
+test('a Mac where no browser is signed in to Instagram fails as the user’s to fix, naming the browsers it checked', async (t) => {
   await using mac = await signedInMac();
   await using dir = await new TemporaryFiles().directory('instagram-load-');
   await using _wire = instagram({ profiles: [hive(posts(1))], following: [] });
@@ -2199,7 +2230,7 @@ test('a Mac where no browser is signed in to Instagram fails as the user’s to 
     },
     globalThis,
   );
-  const run = await pipeline(source, dir.path);
+  const run = await pipeline(source, dir.path, t.signal);
   const cookies = join(
     mac.path,
     'Library/Application Support/Dia/User Data/Default/Cookies',
@@ -2234,8 +2265,8 @@ test('a Cookies file that is missing or that the process may not read fails ever
     },
     globalThis,
   );
-  const run = await pipeline(source, dir.path);
-  const { streams } = await source.discover();
+  const run = await pipeline(source, dir.path, t.signal);
+  const { streams } = await source.discover({ signal: t.signal });
   const cookies = join(
     mac.path,
     'Library/Application Support/Dia/User Data/Default/Cookies',
@@ -2267,7 +2298,7 @@ test('a Cookies file that is missing or that the process may not read fails ever
   assert.ok(missing.posts?.[0]?.error instanceof BrowserSessionNotFoundError);
 });
 
-test('a watch wakes every selected stream at once, then waits instead of asking Instagram again', async () => {
+test('a watch wakes every selected stream at once, then waits instead of asking Instagram again', async (t) => {
   await using mac = await signedInMac();
   await using dir = await new TemporaryFiles().directory('instagram-load-');
   await using wire = instagram({ profiles: [hive([])], following: [] });
@@ -2278,9 +2309,9 @@ test('a watch wakes every selected stream at once, then waits instead of asking 
     },
     globalThis,
   );
-  const { streams } = await source.discover();
+  const { streams } = await source.discover({ signal: t.signal });
   const watching = new AbortController();
-  const watch = (await pipeline(source, dir.path)).watch({
+  const watch = (await pipeline(source, dir.path, t.signal)).watch({
     signal: watching.signal,
   });
   try {
@@ -2305,7 +2336,7 @@ test('a watch wakes every selected stream at once, then waits instead of asking 
   }
 });
 
-test('a comment that Instagram lists twice fails the comments stream with twice in one scan, as no source drops a repeat (ADR 0022)', async () => {
+test('a comment that Instagram lists twice fails the comments stream with twice in one scan, as no source drops a repeat (ADR 0022)', async (t) => {
   await using mac = await signedInMac();
   await using dir = await new TemporaryFiles().directory('instagram-load-');
   // On 2026-10-15 Instagram answered one post's comments with 15 entries
@@ -2330,6 +2361,7 @@ test('a comment that Instagram lists twice fails the comments stream with twice 
       globalThis,
     ),
     dir.path,
+    t.signal,
   );
 
   const failed = await failedRun(run.run());

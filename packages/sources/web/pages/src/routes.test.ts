@@ -256,9 +256,14 @@ function website(
 }
 
 // The host may list the routes stream's copy before its web stream's.
-async function pipeline(source: WebSource, path: string, routesFirst: boolean) {
+async function pipeline(
+  source: WebSource,
+  path: string,
+  routesFirst: boolean,
+  signal: AbortSignal,
+) {
   const destination = withWarehouse(new SQLiteDestination({ path }));
-  const { streams } = await source.discover();
+  const { streams } = await source.discover({ signal });
   return new Pipeline({
     clock: globalThis,
     history: new SQLiteSyncHistory(),
@@ -281,7 +286,7 @@ async function pipeline(source: WebSource, path: string, routesFirst: boolean) {
   });
 }
 
-test('the routes stream stores each URL a listing named, so a walk from the home page that a list links reaches the program page that its menu and its robots.txt sitemap name', async () => {
+test('the routes stream stores each URL a listing named, so a walk from the home page that a list links reaches the program page that its menu and its robots.txt sitemap name', async (t) => {
   await using cache = await new TemporaryFiles().directory('web-cache-');
   // The handler reads this serving's origin, so TypeScript cannot infer the
   // type of serve's generic call from its own initializer (TS7022).
@@ -314,6 +319,7 @@ test('the routes stream stores each URL a listing named, so a walk from the home
     }),
     database.path,
     false,
+    t.signal,
   );
 
   await ingestion.run();
@@ -376,7 +382,7 @@ test('while the crawl of an input goes on, the routes of each checkpoint reach t
         name: 'web',
         source,
         destination,
-        steps: (await source.discover()).streams.map(
+        steps: (await source.discover({ signal: t.signal })).streams.map(
           (stream) =>
             new Copy(stream, destination.table(stream.name), {
               id: `web:${stream.name}`,
@@ -437,7 +443,7 @@ test('while the crawl of an input goes on, the routes of each checkpoint reach t
   );
 });
 
-test('an input whose crawl the expansion budget holds is reported incomplete, and complete since the run that finishes it', async () => {
+test('an input whose crawl the expansion budget holds is reported incomplete, and complete since the run that finishes it', async (t) => {
   await using cache = await new TemporaryFiles().directory('web-cache-');
   // A home page that a list links, on a website whose robots.txt names more
   // sitemaps than one run reads of a site that the crawl expands one step.
@@ -479,6 +485,7 @@ test('an input whose crawl the expansion budget holds is reported incomplete, an
     }),
     database.path,
     false,
+    t.signal,
   );
   const crawls = () =>
     database.connection
@@ -510,7 +517,7 @@ test('an input whose crawl the expansion budget holds is reported incomplete, an
   assert.deepEqual(crawls(), finished);
 });
 
-test('a list that links the program page and the home page keeps both routes to the program page, in the same run when the routes copy comes first', async () => {
+test('a list that links the program page and the home page keeps both routes to the program page, in the same run when the routes copy comes first', async (t) => {
   await using cache = await new TemporaryFiles().directory('web-cache-');
   await using site = await new HttpServer(
     website(() => ({
@@ -534,6 +541,7 @@ test('a list that links the program page and the home page keeps both routes to 
     }),
     database.path,
     true,
+    t.signal,
   );
 
   await ingestion.run();
@@ -549,7 +557,7 @@ test('a list that links the program page and the home page keeps both routes to 
   );
 });
 
-test('a list that links one program page twice keeps a route for each link, with its own text, as a page does not keep its links unique', async () => {
+test('a list that links one program page twice keeps a route for each link, with its own text, as a page does not keep its links unique', async (t) => {
   await using cache = await new TemporaryFiles().directory('web-cache-');
   await using site = await new HttpServer(
     website(() => ({
@@ -572,6 +580,7 @@ test('a list that links one program page twice keeps a route for each link, with
     }),
     database.path,
     false,
+    t.signal,
   );
 
   await ingestion.run();
@@ -587,7 +596,7 @@ test('a list that links one program page twice keeps a route for each link, with
   );
 });
 
-test('a list read again replaces its routes, and a listing that the run does not read keeps its rows', async () => {
+test('a list read again replaces its routes, and a listing that the run does not read keeps its rows', async (t) => {
   await using cache = await new TemporaryFiles().directory('web-cache-');
   let programPages = ['/startups', '/startup-credits'];
   await using site = await new HttpServer(
@@ -623,6 +632,7 @@ test('a list read again replaces its routes, and a listing that the run does not
     }),
     database.path,
     false,
+    t.signal,
   );
   await ingestion.run();
   const before = routes(database.connection);
@@ -656,9 +666,10 @@ async function read(
   source: WebSource,
   checkpoints: Checkpoints,
   stop: boolean,
+  signal: AbortSignal,
   clock: PipelineClock = globalThis,
 ) {
-  const catalog = (await source.discover()).streams.map(
+  const catalog = (await source.discover({ signal })).streams.map(
     (stream) =>
       new CopyConfiguration(stream, {
         syncMode: 'incremental',
@@ -687,7 +698,7 @@ async function read(
   return records;
 }
 
-test('a run that stops after the web stream commits its crawl and before the routes stream commits gives those routes in the next run', async () => {
+test('a run that stops after the web stream commits its crawl and before the routes stream commits gives those routes in the next run', async (t) => {
   await using cache = await new TemporaryFiles().directory('web-cache-');
   await using site = await new HttpServer(
     website(() => ({
@@ -714,9 +725,14 @@ test('a run that stops after the web stream commits its crawl and before the rou
     ],
   };
   const checkpoints = new Checkpoints();
-  await read(new WebSource(options), checkpoints, true);
+  await read(new WebSource(options), checkpoints, true, t.signal);
 
-  const records = await read(new WebSource(options), checkpoints, false);
+  const records = await read(
+    new WebSource(options),
+    checkpoints,
+    false,
+    t.signal,
+  );
 
   assert.ok(
     records.includes(`${site.origin}/ link ${site.origin}/startups`),
@@ -724,7 +740,7 @@ test('a run that stops after the web stream commits its crawl and before the rou
   );
 });
 
-test('a routes stream that stops after the first STATE of a scan of more routes than one STATE commits gives the rest of them in the next run', async () => {
+test('a routes stream that stops after the first STATE of a scan of more routes than one STATE commits gives the rest of them in the next run', async (t) => {
   await using cache = await new TemporaryFiles().directory('web-cache-');
   // The home page links the program page more times than one STATE of a
   // scan commits (10,000).
@@ -754,7 +770,7 @@ test('a routes stream that stops after the first STATE of a scan of more routes 
       },
     ],
   });
-  const catalog = (await source.discover()).streams.map(
+  const catalog = (await source.discover({ signal: t.signal })).streams.map(
     (stream) =>
       new CopyConfiguration(stream, {
         syncMode: 'incremental',
@@ -814,7 +830,7 @@ test('a routes stream that stops after the first STATE of a scan of more routes 
   );
 });
 
-test('the state of the web stream drops the routes that the routes stream committed, also when each run is a new process', async () => {
+test('the state of the web stream drops the routes that the routes stream committed, also when each run is a new process', async (t) => {
   await using cache = await new TemporaryFiles().directory('web-cache-');
   await using site = await new HttpServer(
     website(() => ({
@@ -844,11 +860,11 @@ test('the state of the web stream drops the routes that the routes stream commit
   // The numbers of the groups of routes that the web stream's state holds.
   const held = async () =>
     (await checkpoints.keys('programs', 'outbox')).map(Number);
-  await read(new WebSource(options), checkpoints, false);
-  await read(new WebSource(options), checkpoints, false);
+  await read(new WebSource(options), checkpoints, false, t.signal);
+  await read(new WebSource(options), checkpoints, false, t.signal);
   const second = await held();
 
-  await read(new WebSource(options), checkpoints, false);
+  await read(new WebSource(options), checkpoints, false, t.signal);
 
   // Only the groups of the last run, which its routes stream committed but
   // which the next run leaves out.
@@ -857,7 +873,7 @@ test('the state of the web stream drops the routes that the routes stream commit
   assert.ok(Math.min(...third) > Math.max(...second), JSON.stringify(third));
 });
 
-test('a web stream whose state starts over numbers its routes after those the routes stream committed, so a run that stops before they are committed loses none', async () => {
+test('a web stream whose state starts over numbers its routes after those the routes stream committed, so a run that stops before they are committed loses none', async (t) => {
   await using cache = await new TemporaryFiles().directory('web-cache-');
   await using site = await new HttpServer(
     website(() => ({
@@ -885,14 +901,19 @@ test('a web stream whose state starts over numbers its routes after those the ro
     ],
   };
   const checkpoints = new Checkpoints();
-  await read(new WebSource(options), checkpoints, false);
+  await read(new WebSource(options), checkpoints, false, t.signal);
   // The web stream starts over, as after its checkpoint is removed, and the
   // run stops before the routes stream commits.
   await checkpoints.remove('programs');
   home = '/other';
-  await read(new WebSource(options), checkpoints, true);
+  await read(new WebSource(options), checkpoints, true, t.signal);
 
-  const records = await read(new WebSource(options), checkpoints, false);
+  const records = await read(
+    new WebSource(options),
+    checkpoints,
+    false,
+    t.signal,
+  );
 
   assert.ok(
     records.includes(
@@ -902,7 +923,7 @@ test('a web stream whose state starts over numbers its routes after those the ro
   );
 });
 
-test('each checkpoint of a web stream whose routes stream reads beside it writes what its page changed, not every group of routes that the crawl found before it (#3518)', async () => {
+test('each checkpoint of a web stream whose routes stream reads beside it writes what its page changed, not every group of routes that the crawl found before it (#3518)', async (t) => {
   await using cache = await new TemporaryFiles().directory('web-cache-');
   // Paths of one length, so each page's records, URL record and routes are
   // the same size.
@@ -944,6 +965,7 @@ test('each checkpoint of a web stream whose routes stream reads beside it writes
     source,
     new Checkpoints(store.store),
     false,
+    t.signal,
     new InstantClock(Date),
   );
 
@@ -967,7 +989,7 @@ test('each checkpoint of a web stream whose routes stream reads beside it writes
   );
 });
 
-test('a page that LinkReader does not admit in a later run keeps the routes of its earlier read', async () => {
+test('a page that LinkReader does not admit in a later run keeps the routes of its earlier read', async (t) => {
   await using cache = await new TemporaryFiles().directory('web-cache-');
   let links = '<a href="/listed">Listed</a>';
   await using site = await new HttpServer(
@@ -1001,6 +1023,7 @@ test('a page that LinkReader does not admit in a later run keeps the routes of i
     }),
     database.path,
     false,
+    t.signal,
   );
   await ingestion.run();
   const deep = `${input} | ${site.origin}/listed | link | ${site.origin}/deep | Deep`;
@@ -1016,7 +1039,7 @@ test('a page that LinkReader does not admit in a later run keeps the routes of i
   );
 });
 
-test('a failure that the source reports says whether it is a page, so a host can leave out a broken sitemap', async () => {
+test('a failure that the source reports says whether it is a page, so a host can leave out a broken sitemap', async (t) => {
   await using cache = await new TemporaryFiles().directory('web-cache-');
   await using site = await new HttpServer((request, response) => {
     if (request.url === '/robots.txt')
@@ -1048,6 +1071,7 @@ test('a failure that the source reports says whether it is a page, so a host can
     }),
     database.path,
     false,
+    t.signal,
   );
 
   await assert.rejects(ingestion.run(), (error) => {
@@ -1088,7 +1112,7 @@ function routes(connection: DatabaseSync) {
     .toSorted();
 }
 
-test('an input whose crawl reaches its end with a page that failed is reported complete, as the failed page is due again later', async () => {
+test('an input whose crawl reaches its end with a page that failed is reported complete, as the failed page is due again later', async (t) => {
   await using cache = await new TemporaryFiles().directory('web-cache-');
   await using site = await new HttpServer(
     website(() => ({
@@ -1112,6 +1136,7 @@ test('an input whose crawl reaches its end with a page that failed is reported c
     }),
     database.path,
     false,
+    t.signal,
   );
 
   await assert.rejects(ingestion.run());

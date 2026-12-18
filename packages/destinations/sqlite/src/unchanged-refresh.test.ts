@@ -141,12 +141,16 @@ function refsImport(directory: string, { notes }: { notes: boolean }) {
   });
   // A refresh of the dataset alone, as the pipeline asks for one after a
   // commit, for a state of the inputs that only a person makes by hand.
-  const refresh = () =>
-    dataset.refresh({
-      copies: connections.flatMap((connection) => connection.configure()),
+  const refresh = async (signal: AbortSignal) => {
+    const catalog = await source.discover({ signal });
+    return dataset.refresh({
+      copies: connections.flatMap((connection) =>
+        connection.configure(catalog),
+      ),
       clock: globalThis,
       trigger: { kind: 'commit', tried: new Set() },
     });
+  };
   // The rows of sql, each as a plain object.
   const read = (sql: string) => {
     using database = open(destination.path, { readOnly: true });
@@ -275,7 +279,7 @@ test('a failed output row makes the refresh after the passes read its inputs and
   );
 });
 
-test('an input table made again by hand, with rows of commits before the last refresh, makes the next refresh read it in full', async () => {
+test('an input table made again by hand, with rows of commits before the last refresh, makes the next refresh read it in full', async (t) => {
   await using scratch = await new TemporaryFiles().directory('elt-unchanged-');
   const refs = refsImport(scratch.path, { notes: false });
   refs.host.items = [
@@ -300,14 +304,14 @@ test('an input table made again by hand, with rows of commits before the last re
     ${String(view?.sql)};
     COMMIT;`);
 
-  await refs.refresh();
+  await refs.refresh(t.signal);
 
   assert.deepEqual(refs.read(outputs), [
     { ref: 'a', rule: 'refs-1', text: 'a @ refs-1' },
   ]);
 });
 
-test('a refresh whose last position is before min_valid reads its inputs in full, as the history that would show a change may be gone', async () => {
+test('a refresh whose last position is before min_valid reads its inputs in full, as the history that would show a change may be gone', async (t) => {
   await using scratch = await new TemporaryFiles().directory('elt-unchanged-');
   const refs = refsImport(scratch.path, { notes: false });
   refs.host.items = [
@@ -320,14 +324,14 @@ test('a refresh whose last position is before min_valid reads its inputs in full
   refs.change(`DELETE FROM raw_items WHERE id = '2';
     UPDATE _elt_epoch SET min_valid = (SELECT max(number) FROM _elt_commits), expired_by = 'retention';`);
 
-  await refs.refresh();
+  await refs.refresh(t.signal);
 
   assert.deepEqual(refs.read(outputs), [
     { ref: 'a', rule: 'refs-1', text: 'a @ refs-1' },
   ]);
 });
 
-test('a file of an input with another epoch than the position makes the next refresh read its inputs in full, as its commit numbers start again', async () => {
+test('a file of an input with another epoch than the position makes the next refresh read its inputs in full, as its commit numbers start again', async (t) => {
   await using scratch = await new TemporaryFiles().directory('elt-unchanged-');
   const refs = refsImport(scratch.path, { notes: false });
   refs.host.items = [
@@ -340,14 +344,14 @@ test('a file of an input with another epoch than the position makes the next ref
   refs.change(`DELETE FROM raw_items WHERE id = '2';
     UPDATE _elt_epoch SET epoch = 'another';`);
 
-  await refs.refresh();
+  await refs.refresh(t.signal);
 
   assert.deepEqual(refs.read(outputs), [
     { ref: 'a', rule: 'refs-1', text: 'a @ refs-1' },
   ]);
 });
 
-test('a table of the dataset dropped by hand makes the next refresh compare its inputs and make the table again, with no input changed', async () => {
+test('a table of the dataset dropped by hand makes the next refresh compare its inputs and make the table again, with no input changed', async (t) => {
   await using scratch = await new TemporaryFiles().directory('elt-unchanged-');
   const refs = refsImport(scratch.path, { notes: false });
   refs.host.items = [
@@ -357,7 +361,7 @@ test('a table of the dataset dropped by hand makes the next refresh compare its 
   await refs.pipeline.run();
   refs.change('DROP TABLE raw_ref_text');
 
-  await refs.refresh();
+  await refs.refresh(t.signal);
 
   assert.deepEqual(refs.read(outputs), [
     { ref: 'a', rule: 'refs-1', text: 'a @ refs-1' },

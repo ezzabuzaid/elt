@@ -123,12 +123,16 @@ const snake = (name: string) =>
 // One Apple source loaded as the hosts load it: every stream incrementally
 // into the documented reader view <snake_stream> of one SQLite file, with
 // files kept beside it.
-async function appleImport(source: Source, directory: string) {
+async function appleImport(
+  source: Source,
+  directory: string,
+  signal: AbortSignal,
+) {
   mkdirSync(directory, { recursive: true });
   const path = join(directory, 'data.sqlite');
   const destination = withWarehouse(new SQLiteDestination({ path }));
   const files = new LocalFiles({ directory: join(directory, 'files') });
-  const { streams } = await source.discover();
+  const { streams } = await source.discover({ signal });
   const connection = new Connection({
     name: 'apple',
     source,
@@ -1097,18 +1101,21 @@ function failedStreams(error: {
   return streams;
 }
 
-test('Safari reads history, iCloud Tabs, bookmarks and recently closed tabs as documented views', async () => {
+test('Safari reads history, iCloud Tabs, bookmarks and recently closed tabs as documented views', async (t) => {
   await using scratch = await new TemporaryFiles().directory('safari-');
   const location = await safariFixture(scratch.path);
   const safari = await appleImport(
     new AppleSafariSource(location),
     join(scratch.path, 'import'),
+    t.signal,
   );
 
   await safari.load();
 
   assert.deepEqual(
-    (await new AppleSafariSource(location).discover()).streams
+    (
+      await new AppleSafariSource(location).discover({ signal: t.signal })
+    ).streams
       .map(({ name }) => snake(name))
       .sort(),
     [
@@ -1151,7 +1158,9 @@ test('Safari reads history, iCloud Tabs, bookmarks and recently closed tabs as d
             (relation) => relation.name === name,
           ),
       ),
-    (await new AppleSafariSource(location).discover()).streams
+    (
+      await new AppleSafariSource(location).discover({ signal: t.signal })
+    ).streams
       .map(({ name }) => snake(name))
       .sort(),
   );
@@ -1440,12 +1449,13 @@ test('Safari reads history, iCloud Tabs, bookmarks and recently closed tabs as d
   );
 });
 
-test('Safari reads profiles, windows, tab groups, tabs with their back and forward lists, and downloads with their files', async () => {
+test('Safari reads profiles, windows, tab groups, tabs with their back and forward lists, and downloads with their files', async (t) => {
   await using scratch = await new TemporaryFiles().directory('safari-');
   const location = await safariFixture(scratch.path);
   const safari = await appleImport(
     new AppleSafariSource(location),
     join(scratch.path, 'import'),
+    t.signal,
   );
 
   await safari.load();
@@ -1824,6 +1834,7 @@ test('while Safari is closed, its history and iCloud Tabs are current only as of
   const safari = await appleImport(
     new AppleSafariSource(location),
     join(scratch.path, 'import'),
+    t.signal,
   );
 
   await safari.load();
@@ -1853,12 +1864,13 @@ test('while Safari is closed, its history and iCloud Tabs are current only as of
   );
 });
 
-test('Safari follows each store on its own: a rerun writes nothing, and edits and deletions land', async () => {
+test('Safari follows each store on its own: a rerun writes nothing, and edits and deletions land', async (t) => {
   await using scratch = await new TemporaryFiles().directory('safari-');
   const location = await safariFixture(scratch.path);
   const safari = await appleImport(
     new AppleSafariSource(location),
     join(scratch.path, 'import'),
+    t.signal,
   );
   // What a load committed to the visits and bookmarks it copied.
   const written = (loaded: Awaited<ReturnType<typeof safari.load>>) =>
@@ -1948,7 +1960,7 @@ test('Safari follows each store on its own: a rerun writes nothing, and edits an
   );
 });
 
-test('Safari history keeps the visits and URLs Safari expires under its history setting, and deletes what was removed within it', async () => {
+test('Safari history keeps the visits and URLs Safari expires under its history setting, and deletes what was removed within it', async (t) => {
   await using scratch = await new TemporaryFiles().directory('safari-');
   const location = await safariFixture(scratch.path);
   await writePlist(
@@ -1970,6 +1982,7 @@ test('Safari history keeps the visits and URLs Safari expires under its history 
   const safari = await appleImport(
     new AppleSafariSource(location),
     join(scratch.path, 'import'),
+    t.signal,
   );
   const history = () =>
     safari
@@ -2043,7 +2056,7 @@ test('Safari history keeps the visits and URLs Safari expires under its history 
   assert.deepEqual(history(), ['item 3', 'item 5', 'visit 30', 'visit 32']);
 });
 
-test('Safari scope keeps the chosen profiles and visit dates, and leaves unattributed data whole', async () => {
+test('Safari scope keeps the chosen profiles and visit dates, and leaves unattributed data whole', async (t) => {
   await using scratch = await new TemporaryFiles().directory('safari-');
   const location = await safariFixture(scratch.path);
   // Each selection is its own import, as a host replaces one whose
@@ -2056,6 +2069,7 @@ test('Safari scope keeps the chosen profiles and visit dates, and leaves unattri
           parent: scratch.path,
         })
       ).path,
+      t.signal,
     );
     await safari.load();
     return rows(
@@ -2137,11 +2151,15 @@ test(
     // chmod denies nothing on Windows, and nothing to root.
     skip: process.platform === 'win32' || process.getuid?.() === 0,
   },
-  async () => {
+  async (t) => {
     await using scratch = await new TemporaryFiles().directory('safari-');
     const location = await safariFixture(scratch.path);
     const source = new AppleSafariSource(location);
-    const safari = await appleImport(source, join(scratch.path, 'import'));
+    const safari = await appleImport(
+      source,
+      join(scratch.path, 'import'),
+      t.signal,
+    );
     await safari.load();
     // chmod stands in for macOS withholding Full Disk Access: the read of the
     // file is refused with EACCES where a privacy denial gives EPERM, and the
@@ -2190,11 +2208,15 @@ test(
   },
 );
 
-test('Safari says Bookmarks.plist is not there, without naming Full Disk Access, fails only the bookmark streams, and keeps the rows it had', async () => {
+test('Safari says Bookmarks.plist is not there, without naming Full Disk Access, fails only the bookmark streams, and keeps the rows it had', async (t) => {
   await using scratch = await new TemporaryFiles().directory('safari-');
   const location = await safariFixture(scratch.path);
   const source = new AppleSafariSource(location);
-  const safari = await appleImport(source, join(scratch.path, 'import'));
+  const safari = await appleImport(
+    source,
+    join(scratch.path, 'import'),
+    t.signal,
+  );
   await safari.load();
   const bookmarks = join(location.directory, 'Bookmarks.plist');
   await rm(bookmarks);
@@ -2229,7 +2251,7 @@ test('Safari says Bookmarks.plist is not there, without naming Full Disk Access,
   );
 });
 
-test('Safari fails the bookmark streams with the file system error itself when a folder is where Bookmarks.plist belongs, and does not call it unavailable', async () => {
+test('Safari fails the bookmark streams with the file system error itself when a folder is where Bookmarks.plist belongs, and does not call it unavailable', async (t) => {
   await using scratch = await new TemporaryFiles().directory('safari-');
   const location = await safariFixture(scratch.path);
   const bookmarks = join(location.directory, 'Bookmarks.plist');
@@ -2238,6 +2260,7 @@ test('Safari fails the bookmark streams with the file system error itself when a
   const safari = await appleImport(
     new AppleSafariSource(location),
     join(scratch.path, 'import'),
+    t.signal,
   );
 
   const failure = await safari.load().then(
@@ -2263,11 +2286,15 @@ test('Safari fails the bookmark streams with the file system error itself when a
   );
 });
 
-test('Safari refuses a History.db in a layout it does not know, fails only the history streams, and keeps the rows it had', async () => {
+test('Safari refuses a History.db in a layout it does not know, fails only the history streams, and keeps the rows it had', async (t) => {
   await using scratch = await new TemporaryFiles().directory('safari-');
   const location = await safariFixture(scratch.path);
   const source = new AppleSafariSource(location);
-  const safari = await appleImport(source, join(scratch.path, 'import'));
+  const safari = await appleImport(
+    source,
+    join(scratch.path, 'import'),
+    t.signal,
+  );
   await safari.load();
   {
     using history = open(join(location.directory, 'History.db'));
@@ -2812,7 +2839,7 @@ const titles = (
     .map(({ title }) => String(title))
     .sort();
 
-test('Safari loads each entry of Recently Closed, a window and a tab that the list repeats included', async () => {
+test('Safari loads each entry of Recently Closed, a window and a tab that the list repeats included', async (t) => {
   await using scratch = await new TemporaryFiles().directory('safari-');
   const location = await safariFixture(scratch.path);
   const [, window] = closedTabsPlist.ClosedTabOrWindowPersistentStates;
@@ -2839,6 +2866,7 @@ test('Safari loads each entry of Recently Closed, a window and a tab that the li
   const safari = await appleImport(
     new AppleSafariSource(location),
     join(scratch.path, 'import'),
+    t.signal,
   );
 
   await safari.load();
@@ -2861,7 +2889,7 @@ test('Safari loads each entry of Recently Closed, a window and a tab that the li
   );
 });
 
-test('Safari loads each node of Bookmarks.plist, a bookmark and a Reading List item that the file repeats included', async () => {
+test('Safari loads each node of Bookmarks.plist, a bookmark and a Reading List item that the file repeats included', async (t) => {
   await using scratch = await new TemporaryFiles().directory('safari-');
   const location = await safariFixture(scratch.path);
   const [proxy, bar, menu, readingList] = bookmarksPlist.Children;
@@ -2886,6 +2914,7 @@ test('Safari loads each node of Bookmarks.plist, a bookmark and a Reading List i
   const safari = await appleImport(
     new AppleSafariSource(location),
     join(scratch.path, 'import'),
+    t.signal,
   );
 
   await safari.load();
@@ -2900,7 +2929,7 @@ test('Safari loads each node of Bookmarks.plist, a bookmark and a Reading List i
   ]);
 });
 
-test('Safari loads each entry of its Downloads list, a download that the list repeats included', async () => {
+test('Safari loads each entry of its Downloads list, a download that the list repeats included', async (t) => {
   await using scratch = await new TemporaryFiles().directory('safari-');
   const location = await safariFixture(scratch.path);
   // A file downloaded twice: Safari lists DL-1 again for the second copy.
@@ -2919,6 +2948,7 @@ test('Safari loads each entry of its Downloads list, a download that the list re
   const safari = await appleImport(
     new AppleSafariSource(location),
     join(scratch.path, 'import'),
+    t.signal,
   );
 
   await safari.load();
@@ -2929,11 +2959,11 @@ test('Safari loads each entry of its Downloads list, a download that the list re
   ]);
 });
 
-test('Safari writes every stream with its fields in schema order and its rows in store order', async () => {
+test('Safari writes every stream with its fields in schema order and its rows in store order', async (t) => {
   await using scratch = await new TemporaryFiles().directory('safari-');
   const location = await safariFixture(scratch.path);
   const source = new AppleSafariSource(location);
-  const { streams } = await source.discover();
+  const { streams } = await source.discover({ signal: t.signal });
 
   const read = await Promise.all(
     streams.map(async (stream) => ({
@@ -2962,7 +2992,7 @@ test('Safari writes every stream with its fields in schema order and its rows in
   );
 });
 
-test('a malformed or missing Safari value fails only the streams that read it', async () => {
+test('a malformed or missing Safari value fails only the streams that read it', async (t) => {
   await using scratch = await new TemporaryFiles().directory('safari-');
   // The streams one load fails after a change to a fresh library.
   const failedAfter = async (
@@ -2978,6 +3008,7 @@ test('a malformed or missing Safari value fails only the streams that read it', 
     const safari = await appleImport(
       new AppleSafariSource(location),
       join(root, 'import'),
+      t.signal,
     );
     const failure = await safari.load().then(
       () => null,
@@ -3052,7 +3083,7 @@ test('a malformed or missing Safari value fails only the streams that read it', 
   assert.deepEqual(limit, history);
 });
 
-test('Safari reads preferences on a path through a file as none written, and loads its history', async () => {
+test('Safari reads preferences on a path through a file as none written, and loads its history', async (t) => {
   await using scratch = await new TemporaryFiles().directory('safari-');
   const location = await safariFixture(scratch.path);
   // A file where the Preferences folder belongs: the read fails with ENOTDIR,
@@ -3062,6 +3093,7 @@ test('Safari reads preferences on a path through a file as none written, and loa
   const safari = await appleImport(
     new AppleSafariSource(location),
     join(scratch.path, 'import'),
+    t.signal,
   );
 
   await safari.load();
@@ -3078,7 +3110,7 @@ test(
     // chmod denies nothing on Windows, and nothing to root.
     skip: process.platform === 'win32' || process.getuid?.() === 0,
   },
-  async () => {
+  async (t) => {
     await using scratch = await new TemporaryFiles().directory('safari-');
     const location = await safariFixture(scratch.path);
     // chmod stands in for macOS withholding Full Disk Access: the file is
@@ -3094,6 +3126,7 @@ test(
     const safari = await appleImport(
       new AppleSafariSource(location),
       join(scratch.path, 'import'),
+      t.signal,
     );
 
     const failure = await safari.load().then(
@@ -3125,7 +3158,7 @@ test(
   },
 );
 
-test('Safari keeps a year of history when it has written no preferences', async () => {
+test('Safari keeps a year of history when it has written no preferences', async (t) => {
   await using scratch = await new TemporaryFiles().directory('safari-');
   const location = await safariFixture(scratch.path);
   await rm(join(scratch.path, 'Preferences', 'com.apple.Safari.plist'));
@@ -3144,6 +3177,7 @@ test('Safari keeps a year of history when it has written no preferences', async 
   const safari = await appleImport(
     new AppleSafariSource(location),
     join(scratch.path, 'import'),
+    t.signal,
   );
   await safari.load();
   {
@@ -3222,7 +3256,7 @@ test('Safari reads this Mac’s stores into SQLite', async (t) => {
       path: join(scratch.path, 'safari.sqlite'),
     }),
   );
-  const { streams } = await source.discover();
+  const { streams } = await source.discover({ signal: t.signal });
   const syncHistory = new SQLiteSyncHistory();
   const pipeline = new Pipeline({
     clock: globalThis,
@@ -3294,7 +3328,7 @@ test('while Safari is closed, a Safari watch makes no pass while its stores hold
   const data = join(dir.path, 'out.sqlite');
   const destination = withWarehouse(new SQLiteDestination({ path: data }));
   const history = new SQLiteSyncHistory();
-  const { streams } = await source.discover();
+  const { streams } = await source.discover({ signal: t.signal });
   // The pipeline's clock reads after Safari's last write.
   const clock = createClock(Date.parse('2026-10-22T00:00:00.000Z'));
   const controller = new AbortController();
@@ -3402,7 +3436,7 @@ test('a Safari pass over a large History.db holds one visit at a time, so it loa
     const source = new AppleSafariSource({ directory: process.env.DIRECTORY, container: process.env.CONTAINER });
     const destination = new SQLiteDestination({ path: process.env.OUT + '/data.sqlite' });
     { using database = open(destination.path); warehouse.apply(database, { rows: 'keep' }); }
-    const { streams } = await source.discover();
+    const { streams } = await source.discover({ signal: AbortSignal.timeout(60_000) });
     const history = new SQLiteSyncHistory();
     await new Pipeline({ admission: new SemaphoreSlim(1), clock: globalThis,
       history,

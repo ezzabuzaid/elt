@@ -319,13 +319,14 @@ async function pipeline(
   source: AppleNotificationCenterSource,
   directory: string,
   clock: PipelineClock,
+  signal: AbortSignal,
 ) {
   const destination = withWarehouse(
     new SQLiteDestination({
       path: join(directory, 'out.sqlite'),
     }),
   );
-  const { streams } = await source.discover();
+  const { streams } = await source.discover({ signal });
   const history = new SQLiteSyncHistory();
   return new Pipeline({
     clock,
@@ -372,7 +373,7 @@ function failureTypes(error: {
   ];
 }
 
-test('a notification Notification Center drops stays loaded, while the next run loads only what is new', async () => {
+test('a notification Notification Center drops stays loaded, while the next run loads only what is new', async (t) => {
   await using dir = await new TemporaryFiles().directory('elt-notes-center-');
   const path = join(dir.path, 'db');
   notificationCenterFixture(path);
@@ -380,6 +381,7 @@ test('a notification Notification Center drops stays loaded, while the next run 
     new AppleNotificationCenterSource({ path }),
     dir.path,
     globalThis,
+    t.signal,
   );
   const out = join(dir.path, 'out.sqlite');
   await run.run();
@@ -417,12 +419,12 @@ const unchanged = {
   categoryActions: { count: 0, deleted: 0 },
 };
 
-test('every Notification Center stream loads the store decoded, and a second run writes nothing', async () => {
+test('every Notification Center stream loads the store decoded, and a second run writes nothing', async (t) => {
   await using dir = await new TemporaryFiles().directory('elt-notes-center-');
   const path = join(dir.path, 'db');
   notificationCenterFixture(path);
   const source = new AppleNotificationCenterSource({ path });
-  const run = await pipeline(source, dir.path, globalThis);
+  const run = await pipeline(source, dir.path, globalThis, t.signal);
   const out = join(dir.path, 'out.sqlite');
 
   const first = counts(await run.run());
@@ -590,7 +592,7 @@ test('every Notification Center stream loads the store decoded, and a second run
   assert.deepEqual(counts(await run.run()), unchanged);
 });
 
-test('an app that posts again under the same request loads the new notification beside the one it replaced', async () => {
+test('an app that posts again under the same request loads the new notification beside the one it replaced', async (t) => {
   await using dir = await new TemporaryFiles().directory('elt-notes-center-');
   const path = join(dir.path, 'db');
   notificationCenterFixture(path);
@@ -598,6 +600,7 @@ test('an app that posts again under the same request loads the new notification 
     new AppleNotificationCenterSource({ path }),
     dir.path,
     globalThis,
+    t.signal,
   );
   const out = join(dir.path, 'out.sqlite');
   await run.run();
@@ -642,7 +645,7 @@ test('an app that posts again under the same request loads the new notification 
   );
 });
 
-test('a category an app registered twice loads both, told apart by position', async () => {
+test('a category an app registered twice loads both, told apart by position', async (t) => {
   await using dir = await new TemporaryFiles().directory('elt-notes-center-');
   const path = join(dir.path, 'db');
   notificationCenterFixture(path);
@@ -664,6 +667,7 @@ test('a category an app registered twice loads both, told apart by position', as
     new AppleNotificationCenterSource({ path }),
     dir.path,
     globalThis,
+    t.signal,
   );
   const out = join(dir.path, 'out.sqlite');
 
@@ -690,7 +694,7 @@ test('a category an app registered twice loads both, told apart by position', as
 
 // usernoted, rebuilding its store, commits an app's categories row before its
 // list: on 2026-11-24 one row stayed NULL for 83 minutes.
-test('an app whose categories usernoted has not written yet loads none, and loads them once usernoted writes them', async () => {
+test('an app whose categories usernoted has not written yet loads none, and loads them once usernoted writes them', async (t) => {
   await using dir = await new TemporaryFiles().directory('elt-notes-center-');
   const path = join(dir.path, 'db');
   notificationCenterFixture(path);
@@ -702,6 +706,7 @@ test('an app whose categories usernoted has not written yet loads none, and load
     new AppleNotificationCenterSource({ path }),
     dir.path,
     globalThis,
+    t.signal,
   );
   const out = join(dir.path, 'out.sqlite');
 
@@ -730,7 +735,7 @@ test('an app whose categories usernoted has not written yet loads none, and load
 
 // usernoted's record table declares only rec_id unique: no index keeps uuid
 // unique, so two rows can hold one UUID.
-test('two notifications usernoted stores under one UUID load as two rows', async () => {
+test('two notifications usernoted stores under one UUID load as two rows', async (t) => {
   await using dir = await new TemporaryFiles().directory('elt-notes-center-');
   const path = join(dir.path, 'db');
   notificationCenterFixture(path);
@@ -746,6 +751,7 @@ test('two notifications usernoted stores under one UUID load as two rows', async
     new AppleNotificationCenterSource({ path }),
     dir.path,
     globalThis,
+    t.signal,
   );
   const out = join(dir.path, 'out.sqlite');
 
@@ -765,7 +771,7 @@ test('two notifications usernoted stores under one UUID load as two rows', async
 
 // usernoted's app table declares only app_id unique: no index keeps
 // identifier unique, so two apps can hold one bundle identifier.
-test('two apps usernoted keeps under one bundle identifier load as two apps', async () => {
+test('two apps usernoted keeps under one bundle identifier load as two apps', async (t) => {
   await using dir = await new TemporaryFiles().directory('elt-notes-center-');
   const path = join(dir.path, 'db');
   notificationCenterFixture(path);
@@ -781,6 +787,7 @@ test('two apps usernoted keeps under one bundle identifier load as two apps', as
     new AppleNotificationCenterSource({ path }),
     dir.path,
     globalThis,
+    t.signal,
   );
   const out = join(dir.path, 'out.sqlite');
 
@@ -798,7 +805,7 @@ test('two apps usernoted keeps under one bundle identifier load as two apps', as
   );
 });
 
-test('the categories of two apps under one bundle identifier load for each app', async () => {
+test('the categories of two apps under one bundle identifier load for each app', async (t) => {
   await using dir = await new TemporaryFiles().directory('elt-notes-center-');
   const path = join(dir.path, 'db');
   notificationCenterFixture(path);
@@ -821,6 +828,7 @@ test('the categories of two apps under one bundle identifier load for each app',
     new AppleNotificationCenterSource({ path }),
     dir.path,
     globalThis,
+    t.signal,
   );
   const out = join(dir.path, 'out.sqlite');
 
@@ -848,7 +856,7 @@ test('the categories of two apps under one bundle identifier load for each app',
   );
 });
 
-test('an app macOS forgets deletes its app and categories while its notifications stay', async () => {
+test('an app macOS forgets deletes its app and categories while its notifications stay', async (t) => {
   await using dir = await new TemporaryFiles().directory('elt-notes-center-');
   const path = join(dir.path, 'db');
   notificationCenterFixture(path);
@@ -856,6 +864,7 @@ test('an app macOS forgets deletes its app and categories while its notification
     new AppleNotificationCenterSource({ path }),
     dir.path,
     globalThis,
+    t.signal,
   );
   const out = join(dir.path, 'out.sqlite');
   await run.run();
@@ -898,7 +907,7 @@ const dateRanges: [ImportScope, string[]][] = [
 ];
 
 void test.each(dateRanges, ([scope, expected]) =>
-  test(`a date range loads the notifications delivered in it, to the microsecond, and every app and category: ${JSON.stringify(scope)}`, async () => {
+  test(`a date range loads the notifications delivered in it, to the microsecond, and every app and category: ${JSON.stringify(scope)}`, async (t) => {
     await using dir = await new TemporaryFiles().directory('elt-notes-center-');
     const path = join(dir.path, 'db');
     notificationCenterFixture(path);
@@ -906,6 +915,7 @@ void test.each(dateRanges, ([scope, expected]) =>
       new AppleNotificationCenterSource({ path, scope }),
       dir.path,
       globalThis,
+      t.signal,
     );
     const out = join(dir.path, 'out.sqlite');
 
@@ -922,7 +932,7 @@ void test.each(dateRanges, ([scope, expected]) =>
   }),
 );
 
-test('a store that stops being readable fails every stream, naming Full Disk Access, and keeps what loaded', async () => {
+test('a store that stops being readable fails every stream, naming Full Disk Access, and keeps what loaded', async (t) => {
   await using dir = await new TemporaryFiles().directory('elt-notes-center-');
   const path = join(dir.path, 'db');
   notificationCenterFixture(path);
@@ -930,6 +940,7 @@ test('a store that stops being readable fails every stream, naming Full Disk Acc
     new AppleNotificationCenterSource({ path }),
     dir.path,
     globalThis,
+    t.signal,
   );
   const out = join(dir.path, 'out.sqlite');
   await run.run();
@@ -957,7 +968,7 @@ test('a store that stops being readable fails every stream, naming Full Disk Acc
   assert.deepEqual(counts(await run.run()), unchanged);
 });
 
-test('a store that is not there fails every stream saying so and what makes macOS create it, and does not name Full Disk Access', async () => {
+test('a store that is not there fails every stream saying so and what makes macOS create it, and does not name Full Disk Access', async (t) => {
   await using dir = await new TemporaryFiles().directory('elt-notes-center-');
   // As on a Mac of 2026-11-13: the folder of the store is there and holds no
   // file, and the process has the grant.
@@ -966,6 +977,7 @@ test('a store that is not there fails every stream saying so and what makes macO
     new AppleNotificationCenterSource({ path }),
     dir.path,
     globalThis,
+    t.signal,
   );
 
   await assert.rejects(run.run(), (error) => {
@@ -982,7 +994,7 @@ test('a store that is not there fails every stream saying so and what makes macO
   });
 });
 
-test('a store missing a column this reader reads fails every stream by name and keeps what loaded', async () => {
+test('a store missing a column this reader reads fails every stream by name and keeps what loaded', async (t) => {
   await using dir = await new TemporaryFiles().directory('elt-notes-center-');
   const path = join(dir.path, 'db');
   notificationCenterFixture(path);
@@ -990,6 +1002,7 @@ test('a store missing a column this reader reads fails every stream by name and 
     new AppleNotificationCenterSource({ path }),
     dir.path,
     globalThis,
+    t.signal,
   );
   const out = join(dir.path, 'out.sqlite');
   await run.run();
@@ -1022,6 +1035,7 @@ test('a Notification Center watch loads each commit while usernoted keeps its st
     new AppleNotificationCenterSource({ path }),
     dir.path,
     clock,
+    t.signal,
   );
   // usernoted holds its connection, and so its WAL, open the whole time.
   using usernoted = new ScratchNotificationCenter(path, { existing: true });
@@ -1096,6 +1110,7 @@ test('this Mac’s Notification Center loads every notification and app it holds
         }),
         dir.path,
         globalThis,
+        t.signal,
       )
     ).run();
   } catch (error) {
@@ -1152,7 +1167,7 @@ test('a Notification Center watch keeps every stream current while usernoted cha
   const data = join(dir.path, 'out.sqlite');
   const destination = withWarehouse(new SQLiteDestination({ path: data }));
   const history = new SQLiteSyncHistory();
-  const { streams } = await source.discover();
+  const { streams } = await source.discover({ signal: t.signal });
   const clock = createClock();
   const controller = new AbortController();
   const watching = new Pipeline({
@@ -1254,7 +1269,7 @@ test('a Notification Center pass over a large store holds one notification at a 
     const source = new AppleNotificationCenterSource({ path: process.env.STORE });
     const destination = new SQLiteDestination({ path: process.env.OUT + '/out.sqlite' });
     { using database = open(destination.path); warehouse.apply(database, { rows: 'keep' }); }
-    const { streams } = await source.discover();
+    const { streams } = await source.discover({ signal: AbortSignal.timeout(60_000) });
     const history = new SQLiteSyncHistory();
     await new Pipeline({ admission: new SemaphoreSlim(1), clock: globalThis,
       history,

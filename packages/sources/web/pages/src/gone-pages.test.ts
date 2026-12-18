@@ -99,6 +99,7 @@ function shiftedClock() {
 // test can change what the host selects between runs.
 async function runs(
   origin: string,
+  signal: AbortSignal,
   stream: {
     readonly revisit?: RevisitPolicy<unknown>;
     include?: readonly [URLPattern, ...URLPattern[]];
@@ -144,7 +145,7 @@ async function runs(
             name: 'web',
             source: web,
             destination,
-            steps: (await web.discover()).streams.map(
+            steps: (await web.discover({ signal })).streams.map(
               (stream) =>
                 new Copy(stream, destination.table(stream.name), {
                   id: `web:${stream.name}`,
@@ -174,13 +175,13 @@ async function runs(
   };
 }
 
-test('a page that the sitemap lists and that answers 404 or 410 is no failure: the run that finds it gone ends without error, deletes every row the page gave and keeps the rows of the other pages, and the page is no row of the failures stream', async () => {
+test('a page that the sitemap lists and that answers 404 or 410 is no failure: the run that finds it gone ends without error, deletes every row the page gave and keeps the rows of the other pages, and the page is no row of the failures stream', async (t) => {
   const site: Site = {
     listed: ['/p/1', '/p/2', '/p/3'],
     pages: { '/p/1': 'a,b', '/p/2': 'c', '/p/3': 'd' },
   };
   await using upstream = await shop(site);
-  await using web = await runs(upstream.origin);
+  await using web = await runs(upstream.origin, t.signal);
   await web.run();
   site.pages['/p/1'] = 404;
   site.pages['/p/2'] = 410;
@@ -193,13 +194,13 @@ test('a page that the sitemap lists and that answers 404 or 410 is no failure: t
   );
 });
 
-test('a page read again with fewer records has the row of the record it no longer gives deleted, and the rows it still gives stay', async () => {
+test('a page read again with fewer records has the row of the record it no longer gives deleted, and the rows it still gives stay', async (t) => {
   const site: Site = {
     listed: ['/p/1', '/p/2'],
     pages: { '/p/1': 'a,b', '/p/2': 'c' },
   };
   await using upstream = await shop(site);
-  await using web = await runs(upstream.origin);
+  await using web = await runs(upstream.origin, t.signal);
   await web.run();
   site.pages['/p/1'] = 'a';
 
@@ -208,13 +209,13 @@ test('a page read again with fewer records has the row of the record it no longe
   assert.deepEqual(web.rows(), ['/p/1#a', '/p/2#c']);
 });
 
-test('a page that only left its listings is still a page the crawl knows: it keeps its rows while it answers, and loses them once it answers 404', async () => {
+test('a page that only left its listings is still a page the crawl knows: it keeps its rows while it answers, and loses them once it answers 404', async (t) => {
   const site: Site = {
     listed: ['/p/1', '/p/2'],
     pages: { '/p/1': 'a', '/p/2': 'b' },
   };
   await using upstream = await shop(site);
-  await using web = await runs(upstream.origin);
+  await using web = await runs(upstream.origin, t.signal);
   await web.run();
   site.listed = ['/p/2'];
   const rows = [];
@@ -227,13 +228,13 @@ test('a page that only left its listings is still a page the crawl knows: it kee
 
   assert.deepEqual(rows, [['/p/1#a', '/p/2#b'], ['/p/2#b']]);
 });
-test('a gone page that answers again later is stored again', async () => {
+test('a gone page that answers again later is stored again', async (t) => {
   const site: Site = {
     listed: ['/p/1', '/p/2'],
     pages: { '/p/1': 'a', '/p/2': 'b' },
   };
   await using upstream = await shop(site);
-  await using web = await runs(upstream.origin);
+  await using web = await runs(upstream.origin, t.signal);
   await web.run();
   site.pages['/p/1'] = 404;
   await web.run();
@@ -248,13 +249,13 @@ test('a gone page that answers again later is stored again', async () => {
   );
 });
 
-test('a page that fails once keeps its rows through that run, and when it answers again with fewer records, the row of the record it no longer gives is deleted', async () => {
+test('a page that fails once keeps its rows through that run, and when it answers again with fewer records, the row of the record it no longer gives is deleted', async (t) => {
   const site: Site = {
     listed: ['/p/1', '/p/2'],
     pages: { '/p/1': 'a,b', '/p/2': 'c' },
   };
   await using upstream = await shop(site);
-  await using web = await runs(upstream.origin);
+  await using web = await runs(upstream.origin, t.signal);
   await web.run();
   site.pages['/p/1'] = 503;
   await assert.rejects(web.run(), PipelineError);
@@ -272,13 +273,13 @@ test('a page that fails once keeps its rows through that run, and when it answer
   );
 });
 
-test('a page whose visits fail three times in a row keeps its rows through the first two failures and has them deleted in the run of the third, which finds it gone', async () => {
+test('a page whose visits fail three times in a row keeps its rows through the first two failures and has them deleted in the run of the third, which finds it gone', async (t) => {
   const site: Site = {
     listed: ['/p/1', '/p/2'],
     pages: { '/p/1': 'a', '/p/2': 'b' },
   };
   await using upstream = await shop(site);
-  await using web = await runs(upstream.origin);
+  await using web = await runs(upstream.origin, t.signal);
   await web.run();
   site.pages['/p/1'] = 503;
   const rows = [];
@@ -296,7 +297,7 @@ test('a page whose visits fail three times in a row keeps its rows through the f
   ]);
 });
 
-test('a failed page that a run does not request, because its retry is not due, keeps its rows, and a later visit that finds it gone deletes them', async () => {
+test('a failed page that a run does not request, because its retry is not due, keeps its rows, and a later visit that finds it gone deletes them', async (t) => {
   const time = shiftedClock();
   const site: Site = {
     listed: ['/p/1', '/p/2'],
@@ -306,6 +307,7 @@ test('a failed page that a run does not request, because its retry is not due, k
   // Pages that answered are due at once; a failed one waits two hours.
   await using web = await runs(
     upstream.origin,
+    t.signal,
     { revisit: new FixedRevisit({ every: 0 }) },
     time,
   );
@@ -325,7 +327,7 @@ test('a failed page that a run does not request, because its retry is not due, k
   assert.deepEqual(rows, [['/p/1#a', '/p/2#b'], ['/p/2#b']]);
 });
 
-test('a page that the host no longer selects keeps its rows', async () => {
+test('a page that the host no longer selects keeps its rows', async (t) => {
   const site: Site = {
     listed: ['/p/1', '/p/2'],
     pages: { '/p/1': 'a', '/p/2': 'b' },
@@ -334,7 +336,7 @@ test('a page that the host no longer selects keeps its rows', async () => {
   const stream: { include: readonly [URLPattern, ...URLPattern[]] } = {
     include: [new URLPattern({ pathname: '/p/*' })],
   };
-  await using web = await runs(upstream.origin, stream);
+  await using web = await runs(upstream.origin, t.signal, stream);
   await web.run();
   stream.include = [new URLPattern({ pathname: '/p/2' })];
 

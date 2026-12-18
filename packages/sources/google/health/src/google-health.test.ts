@@ -203,10 +203,11 @@ function google(account: Account) {
 // Loads every stream the source offers into its own table, overwriting it.
 async function load(
   warehouse: Pick<Warehouse, 'history' | 'destination'>,
+  signal: AbortSignal,
   source = new GoogleHealthSource({ requester: signedIn() }),
   clock: PipelineClock = globalThis,
 ) {
-  const { streams } = await source.discover();
+  const { streams } = await source.discover({ signal });
   await new Pipeline({
     clock,
     history: warehouse.history,
@@ -328,7 +329,7 @@ function sleepPoint(stageType: string) {
   };
 }
 
-test('every stream loads into a table of its own, and a type the account has no data for loads an empty one', async () => {
+test('every stream loads into a table of its own, and a type the account has no data for loads an empty one', async (t) => {
   await using database = await databases.database();
   await using clients = new AsyncDisposableStack();
   const warehouse = {
@@ -345,9 +346,9 @@ test('every stream loads into a table of its own, and a type the account has no 
   };
   await using _google = google({ profile });
   const source = new GoogleHealthSource({ requester: signedIn() });
-  const { streams } = await source.discover();
+  const { streams } = await source.discover({ signal: t.signal });
 
-  await load(warehouse, source);
+  await load(warehouse, t.signal, source);
 
   const tables = await warehouse.sql`
     SELECT table_name FROM information_schema.tables
@@ -371,7 +372,7 @@ test('every stream loads into a table of its own, and a type the account has no 
   assert.deepEqual([...(await rows(warehouse, 'bloodGlucose'))], []);
 });
 
-test('a point deleted or changed upstream is gone or changed after the next run, with its child lists', async () => {
+test('a point deleted or changed upstream is gone or changed after the next run, with its child lists', async (t) => {
   await using database = await databases.database();
   await using clients = new AsyncDisposableStack();
   const warehouse = {
@@ -418,7 +419,7 @@ test('a point deleted or changed upstream is gone or changed after the next run,
   };
   {
     await using _google = google(account);
-    await load(warehouse);
+    await load(warehouse, t.signal);
   }
 
   account.points = {
@@ -428,7 +429,7 @@ test('a point deleted or changed upstream is gone or changed after the next run,
   account.devices = [];
   {
     await using _google = google(account);
-    await load(warehouse);
+    await load(warehouse, t.signal);
   }
 
   assert.deepEqual(
@@ -453,7 +454,7 @@ test('a point deleted or changed upstream is gone or changed after the next run,
   assert.deepEqual([...(await rows(warehouse, 'pairedDevices'))], []);
 });
 
-test('an Apple Watch point relayed from Apple Health and a Fitbit point at the same instant both load, each with its origin', async () => {
+test('an Apple Watch point relayed from Apple Health and a Fitbit point at the same instant both load, each with its origin', async (t) => {
   await using database = await databases.database();
   await using clients = new AsyncDisposableStack();
   const warehouse = {
@@ -494,7 +495,7 @@ test('an Apple Watch point relayed from Apple Health and a Fitbit point at the s
     profile,
   });
 
-  await load(warehouse);
+  await load(warehouse, t.signal);
 
   assert.deepEqual(
     (await rows(warehouse, 'heartRate', 'platform')).map((row) => [
@@ -511,7 +512,7 @@ test('an Apple Watch point relayed from Apple Health and a Fitbit point at the s
   );
 });
 
-test('a daily type and the rollups start on the day the user joined, and the rollups reach today', async () => {
+test('a daily type and the rollups start on the day the user joined, and the rollups reach today', async (t) => {
   await using database = await databases.database();
   await using clients = new AsyncDisposableStack();
   const warehouse = {
@@ -548,7 +549,7 @@ test('a daily type and the rollups start on the day the user joined, and the rol
   // A run that crosses midnight still reaches the day it began.
   const today = new Date().toISOString().slice(0, 10);
 
-  await load(warehouse);
+  await load(warehouse, t.signal);
 
   const days = async (table: string) =>
     (
@@ -563,7 +564,7 @@ test('a daily type and the rollups start on the day the user joined, and the rol
   assert.ok(floors.includes(today), 'floors reach the day the run began');
 });
 
-test('a day that lists one heart rate zone twice loads both entries, each at its place in the list', async () => {
+test('a day that lists one heart rate zone twice loads both entries, each at its place in the list', async (t) => {
   await using database = await databases.database();
   await using clients = new AsyncDisposableStack();
   const warehouse = {
@@ -597,7 +598,7 @@ test('a day that lists one heart rate zone twice loads both entries, each at its
     },
   });
 
-  await load(warehouse);
+  await load(warehouse, t.signal);
 
   const zones = await rows(warehouse, 'caloriesInHeartRateZone', 'kcal DESC');
   assert.deepEqual(
@@ -613,7 +614,7 @@ test('a day that lists one heart rate zone twice loads both entries, each at its
   );
 });
 
-test('an account with no Google Health profile fails the run as a config failure that tells the user how to fix it', async () => {
+test('an account with no Google Health profile fails the run as a config failure that tells the user how to fix it', async (t) => {
   await using database = await databases.database();
   const warehouse = {
     history: new PostgresSyncHistory({ url: database.connectionString }),
@@ -641,7 +642,7 @@ test('an account with no Google Health profile fails the run as a config failure
       ),
   });
 
-  const error = await load(warehouse).then(
+  const error = await load(warehouse, t.signal).then(
     () => assert.fail('the account has no profile'),
     (failure: unknown) => failure,
   );
@@ -653,7 +654,7 @@ test('an account with no Google Health profile fails the run as a config failure
   assert.match(String(failures[0]?.error), /Google Health app/);
 });
 
-test('a rate limit that outlasts every retry fails the run as a transient failure, though Google sends it as a 403', async () => {
+test('a rate limit that outlasts every retry fails the run as a transient failure, though Google sends it as a 403', async (t) => {
   await using database = await databases.database();
   const warehouse = {
     history: new PostgresSyncHistory({ url: database.connectionString }),
@@ -683,6 +684,7 @@ test('a rate limit that outlasts every retry fails the run as a transient failur
 
   const error = await load(
     warehouse,
+    t.signal,
     new GoogleHealthSource({ requester: signedIn() }),
     skippingWaits(),
   ).then(
@@ -700,7 +702,7 @@ test('a rate limit that outlasts every retry fails the run as a transient failur
   );
 });
 
-test('a rate limit that outlasts the retries of one call heals on a retry of the run, and the run loads the rows', async () => {
+test('a rate limit that outlasts the retries of one call heals on a retry of the run, and the run loads the rows', async (t) => {
   await using database = await databases.database();
   await using clients = new AsyncDisposableStack();
   const warehouse = {
@@ -739,6 +741,7 @@ test('a rate limit that outlasts the retries of one call heals on a retry of the
 
   await load(
     warehouse,
+    t.signal,
     new GoogleHealthSource({ requester: signedIn() }),
     skippingWaits(),
   );
@@ -750,7 +753,7 @@ test('a rate limit that outlasts the retries of one call heals on a retry of the
   );
 });
 
-test('a measured instant to the microsecond, a session instant to the nanosecond, civil times, offsets and 64-bit counts load exactly', async () => {
+test('a measured instant to the microsecond, a session instant to the nanosecond, civil times, offsets and 64-bit counts load exactly', async (t) => {
   await using database = await databases.database();
   await using clients = new AsyncDisposableStack();
   const warehouse = {
@@ -797,7 +800,7 @@ test('a measured instant to the microsecond, a session instant to the nanosecond
     profile,
   });
 
-  await load(warehouse);
+  await load(warehouse, t.signal);
 
   const [step] = await warehouse.sql`
     SELECT count::text,
@@ -819,7 +822,7 @@ test('a measured instant to the microsecond, a session instant to the nanosecond
   assert.equal(walk?.startTime, '2026-07-01T15:55:06.688527107Z');
 });
 
-test('a stream whose read fails keeps the rows its last run loaded, while the other streams load', async () => {
+test('a stream whose read fails keeps the rows its last run loaded, while the other streams load', async (t) => {
   await using database = await databases.database();
   await using clients = new AsyncDisposableStack();
   const warehouse = {
@@ -873,7 +876,7 @@ test('a stream whose read fails keeps the rows its last run loaded, while the ot
   };
   {
     await using _google = google(account);
-    await load(warehouse);
+    await load(warehouse, t.signal);
   }
 
   account.points = {
@@ -901,7 +904,7 @@ test('a stream whose read fails keeps the rows its last run loaded, while the ot
         )
       : undefined;
   await using _google = google(account);
-  const error = await load(warehouse).then(
+  const error = await load(warehouse, t.signal).then(
     () => assert.fail('heart rate failed'),
     (failure: unknown) => failure,
   );
@@ -919,7 +922,7 @@ test('a stream whose read fails keeps the rows its last run loaded, while the ot
   );
 });
 
-test("each exercise's TCX export loads beside it, and an exercise Google keeps none for loads null", async () => {
+test("each exercise's TCX export loads beside it, and an exercise Google keeps none for loads null", async (t) => {
   await using database = await databases.database();
   await using clients = new AsyncDisposableStack();
   const warehouse = {
@@ -946,7 +949,7 @@ test("each exercise's TCX export loads beside it, and an exercise Google keeps n
     tcx: { 'users/1/dataTypes/exercise/dataPoints/e1': tcx },
   });
 
-  await load(warehouse);
+  await load(warehouse, t.signal);
 
   assert.deepEqual(
     (await rows(warehouse, 'exerciseRoutes', 'exercise')).map(
@@ -1007,7 +1010,7 @@ test('watching wakes every stream when a device syncs, and none while nothing mo
     requester: signedIn(),
     pollIntervalMs: 300_000,
   });
-  const { streams } = await source.discover();
+  const { streams } = await source.discover({ signal: t.signal });
   const destination = new PostgresDestination({
     url: database.connectionString,
   });
@@ -1076,7 +1079,7 @@ test('watching wakes every stream when a device syncs, and none while nothing mo
   );
 });
 
-test('a value Google could not compute, which it sends as the string NaN, loads as null beside the values it did compute', async () => {
+test('a value Google could not compute, which it sends as the string NaN, loads as null beside the values it did compute', async (t) => {
   await using database = await databases.database();
   await using clients = new AsyncDisposableStack();
   const warehouse = {
@@ -1109,7 +1112,7 @@ test('a value Google could not compute, which it sends as the string NaN, loads 
     profile,
   });
 
-  await load(warehouse);
+  await load(warehouse, t.signal);
 
   const [night] = await rows(warehouse, 'dailySleepTemperatureDerivations');
   assert.deepEqual(
@@ -1122,7 +1125,7 @@ test('a value Google could not compute, which it sends as the string NaN, loads 
   );
 });
 
-test('a read Google failed for one stream is asked for again by the next stream that needs it', async () => {
+test('a read Google failed for one stream is asked for again by the next stream that needs it', async (t) => {
   await using database = await databases.database();
   await using clients = new AsyncDisposableStack();
   const warehouse = {
@@ -1172,7 +1175,7 @@ test('a read Google failed for one stream is asked for again by the next stream 
     streamConcurrency: 1,
   });
 
-  const error = await load(warehouse, source).then(
+  const error = await load(warehouse, t.signal, source).then(
     () => assert.fail('the first readers failed'),
     (failure: unknown) => failure,
   );
@@ -1198,7 +1201,7 @@ test('a read Google failed for one stream is asked for again by the next stream 
   );
 });
 
-test('a child list comes from the same read as its parent, though Google answers every read anew', async () => {
+test('a child list comes from the same read as its parent, though Google answers every read anew', async (t) => {
   await using database = await databases.database();
   await using clients = new AsyncDisposableStack();
   const warehouse = {
@@ -1244,7 +1247,7 @@ test('a child list comes from the same read as its parent, though Google answers
     profile,
   });
 
-  await load(warehouse);
+  await load(warehouse, t.signal);
 
   const [night] = await rows(warehouse, 'sleep');
   const stages = await rows(warehouse, 'sleepStages');

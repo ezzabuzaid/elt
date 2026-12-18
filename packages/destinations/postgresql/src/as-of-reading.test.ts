@@ -194,7 +194,7 @@ function warehouse(url: string, stream = notes()) {
       connections: [
         new Connection({
           name: stream.name,
-          source: new Scripted([copy.from], steps, partitions),
+          source: new Scripted([stream], steps, partitions),
           destination,
           steps: [copy],
         }),

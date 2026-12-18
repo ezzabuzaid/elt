@@ -715,13 +715,14 @@ async function pipeline(
   source: SlackDesktopSource,
   directory: string,
   clock: PipelineClock,
+  signal: AbortSignal,
 ) {
   const destination = withWarehouse(
     new SQLiteDestination({
       path: join(directory, 'out.sqlite'),
     }),
   );
-  const { streams } = await source.discover();
+  const { streams } = await source.discover({ signal });
   return new Pipeline({
     clock,
     history: new SQLiteSyncHistory(),
@@ -803,7 +804,7 @@ function failureTypes(error: {
   ];
 }
 
-test('every stream loads what the Slack app keeps, ts exact and sent times to the microsecond', async () => {
+test('every stream loads what the Slack app keeps, ts exact and sent times to the microsecond', async (t) => {
   const { dir, store, out } = await scratch();
   await using _ = dir;
   await store.save([
@@ -901,6 +902,7 @@ test('every stream loads what the Slack app keeps, ts exact and sent times to th
     new SlackDesktopSource({ directory: store.directory }),
     dir.path,
     globalThis,
+    t.signal,
   );
 
   const results = counts(await run.run());
@@ -1302,7 +1304,7 @@ test('every stream loads what the Slack app keeps, ts exact and sent times to th
   );
 });
 
-test('an attachment’s ts is the shared message’s ts for a message unfurl, and otherwise the time of what it shows', async () => {
+test('an attachment’s ts is the shared message’s ts for a message unfurl, and otherwise the time of what it shows', async (t) => {
   // Arrange: the two shapes this Mac's Slack keeps. A link preview's ts is
   // an integer Unix time (Slack's legacy attachments reference); an unfurl's
   // is the ts of the message it shares.
@@ -1344,6 +1346,7 @@ test('an attachment’s ts is the shared message’s ts for a message unfurl, an
       new SlackDesktopSource({ directory: store.directory }),
       dir.path,
       globalThis,
+      t.signal,
     )
   ).run();
 
@@ -1370,7 +1373,7 @@ test('an attachment’s ts is the shared message’s ts for a message unfurl, an
   );
 });
 
-test('a member that a conversation’s member list repeats loads once for each place in the list', async () => {
+test('a member that a conversation’s member list repeats loads once for each place in the list', async (t) => {
   const { dir, store, out } = await scratch();
   await using _ = dir;
   await store.save([
@@ -1393,6 +1396,7 @@ test('a member that a conversation’s member list repeats loads once for each p
       new SlackDesktopSource({ directory: store.directory }),
       dir.path,
       globalThis,
+      t.signal,
     )
   ).run();
 
@@ -1419,7 +1423,7 @@ test('a member that a conversation’s member list repeats loads once for each p
   );
 });
 
-test('a conversation that a sidebar section repeats loads once for each place in the section', async () => {
+test('a conversation that a sidebar section repeats loads once for each place in the section', async (t) => {
   const { dir, store, out } = await scratch();
   await using _ = dir;
   await store.save([
@@ -1433,6 +1437,7 @@ test('a conversation that a sidebar section repeats loads once for each place in
       new SlackDesktopSource({ directory: store.directory }),
       dir.path,
       globalThis,
+      t.signal,
     )
   ).run();
 
@@ -1449,7 +1454,7 @@ test('a conversation that a sidebar section repeats loads once for each place in
   );
 });
 
-test('an emoji that a message’s reaction list repeats loads once for each place in the list', async () => {
+test('an emoji that a message’s reaction list repeats loads once for each place in the list', async (t) => {
   const { dir, store, out } = await scratch();
   await using _ = dir;
   await store.save([
@@ -1473,6 +1478,7 @@ test('an emoji that a message’s reaction list repeats loads once for each plac
       new SlackDesktopSource({ directory: store.directory }),
       dir.path,
       globalThis,
+      t.signal,
     )
   ).run();
 
@@ -1498,7 +1504,7 @@ test('an emoji that a message’s reaction list repeats loads once for each plac
   );
 });
 
-test('a message that a conversation’s pin list repeats loads once for each place in the list', async () => {
+test('a message that a conversation’s pin list repeats loads once for each place in the list', async (t) => {
   const { dir, store, out } = await scratch();
   await using _ = dir;
   await store.save([
@@ -1513,6 +1519,7 @@ test('a message that a conversation’s pin list repeats loads once for each pla
       new SlackDesktopSource({ directory: store.directory }),
       dir.path,
       globalThis,
+      t.signal,
     )
   ).run();
 
@@ -1525,7 +1532,7 @@ test('a message that a conversation’s pin list repeats loads once for each pla
   );
 });
 
-test('a share that a file’s share list repeats, or that both its private and public lists hold, loads once for each place', async () => {
+test('a share that a file’s share list repeats, or that both its private and public lists hold, loads once for each place', async (t) => {
   const { dir, store, out } = await scratch();
   await using _ = dir;
   const state = clientState({
@@ -1560,6 +1567,7 @@ test('a share that a file’s share list repeats, or that both its private and p
       new SlackDesktopSource({ directory: store.directory }),
       dir.path,
       globalThis,
+      t.signal,
     )
   ).run();
 
@@ -1594,7 +1602,7 @@ test('a share that a file’s share list repeats, or that both its private and p
   );
 });
 
-test('a section that the sidebar’s list repeats loads once for each place, and its conversations once, as the app keeps one list for its ID', async () => {
+test('a section that the sidebar’s list repeats loads once for each place, and its conversations once, as the app keeps one list for its ID', async (t) => {
   const { dir, store, out } = await scratch();
   await using _ = dir;
   await store.save([
@@ -1611,6 +1619,7 @@ test('a section that the sidebar’s list repeats loads once for each place, and
       new SlackDesktopSource({ directory: store.directory }),
       dir.path,
       globalThis,
+      t.signal,
     )
   ).run();
 
@@ -1630,7 +1639,7 @@ test('a section that the sidebar’s list repeats loads once for each place, and
   );
 });
 
-test('a message’s ts is the key the app keeps it under in its channel', async () => {
+test('a message’s ts is the key the app keeps it under in its channel', async (t) => {
   const { dir, store, out } = await scratch();
   await using _ = dir;
   const state = clientState({
@@ -1661,6 +1670,7 @@ test('a message’s ts is the key the app keeps it under in its channel', async 
       new SlackDesktopSource({ directory: store.directory }),
       dir.path,
       globalThis,
+      t.signal,
     )
   ).run();
 
@@ -1676,7 +1686,7 @@ test('a message’s ts is the key the app keeps it under in its channel', async 
   );
 });
 
-test('a message deleted inside history the app holds is deleted; one the app dropped from its cache stays', async () => {
+test('a message deleted inside history the app holds is deleted; one the app dropped from its cache stays', async (t) => {
   const { dir, store, out } = await scratch();
   await using _ = dir;
   const message = (ts: string) => ({ ts, text: `at ${ts}` });
@@ -1727,6 +1737,7 @@ test('a message deleted inside history the app holds is deleted; one the app dro
     new SlackDesktopSource({ directory: store.directory }),
     dir.path,
     globalThis,
+    t.signal,
   );
   await run.run();
 
@@ -1863,7 +1874,7 @@ test('downloads stay after Slack clears its list, with the file’s bytes while 
   );
 });
 
-test('a pin removed where the app loaded the conversation’s pins is deleted; pins where it did not, or of a workspace it no longer keeps, stay', async () => {
+test('a pin removed where the app loaded the conversation’s pins is deleted; pins where it did not, or of a workspace it no longer keeps, stay', async (t) => {
   const { dir, store, out } = await scratch();
   await using _ = dir;
   await store.save([
@@ -1881,6 +1892,7 @@ test('a pin removed where the app loaded the conversation’s pins is deleted; p
     new SlackDesktopSource({ directory: store.directory }),
     dir.path,
     globalThis,
+    t.signal,
   );
   await run.run();
 
@@ -1909,7 +1921,7 @@ test('a pin removed where the app loaded the conversation’s pins is deleted; p
   );
 });
 
-test('reactions follow their message: one removed from a held message is deleted, those of a dropped message stay', async () => {
+test('reactions follow their message: one removed from a held message is deleted, those of a dropped message stay', async (t) => {
   const { dir, store, out } = await scratch();
   await using _ = dir;
   const thumbs = { name: 'thumbsup', users: ['U2'], count: 1 };
@@ -1929,6 +1941,7 @@ test('reactions follow their message: one removed from a held message is deleted
     new SlackDesktopSource({ directory: store.directory }),
     dir.path,
     globalThis,
+    t.signal,
   );
   await run.run();
 
@@ -1987,7 +2000,7 @@ test('reactions follow their message: one removed from a held message is deleted
   });
 });
 
-test('a user group the app no longer records a check of stays, and a changed membership updates', async () => {
+test('a user group the app no longer records a check of stays, and a changed membership updates', async (t) => {
   const { dir, store, out } = await scratch();
   await using _ = dir;
   await store.save([
@@ -1997,6 +2010,7 @@ test('a user group the app no longer records a check of stays, and a changed mem
     new SlackDesktopSource({ directory: store.directory }),
     dir.path,
     globalThis,
+    t.signal,
   );
   await run.run();
 
@@ -2016,7 +2030,7 @@ test('a user group the app no longer records a check of stays, and a changed mem
   );
 });
 
-test('an edited message updates its row in place', async () => {
+test('an edited message updates its row in place', async (t) => {
   const { dir, store, out } = await scratch();
   await using _ = dir;
   await store.save([januaryClient()]);
@@ -2024,6 +2038,7 @@ test('an edited message updates its row in place', async () => {
     new SlackDesktopSource({ directory: store.directory }),
     dir.path,
     globalThis,
+    t.signal,
   );
   await run.run();
 
@@ -2055,7 +2070,7 @@ test('an edited message updates its row in place', async () => {
   );
 });
 
-test('a workspace the app no longer keeps keeps its rows while another syncs, and a new workspace loads', async () => {
+test('a workspace the app no longer keeps keeps its rows while another syncs, and a new workspace loads', async (t) => {
   const { dir, store, out } = await scratch();
   await using _ = dir;
   const delivery = (messages: readonly MessageFixture[]): ClientRecord => ({
@@ -2075,6 +2090,7 @@ test('a workspace the app no longer keeps keeps its rows while another syncs, an
     new SlackDesktopSource({ directory: store.directory }),
     dir.path,
     globalThis,
+    t.signal,
   );
   await run.run();
 
@@ -2114,7 +2130,7 @@ test('a workspace the app no longer keeps keeps its rows while another syncs, an
   ]);
 });
 
-test('a conversation the app stops listing is deleted and a renamed member updates', async () => {
+test('a conversation the app stops listing is deleted and a renamed member updates', async (t) => {
   const { dir, store, out } = await scratch();
   await using _ = dir;
   await store.save([januaryClient()]);
@@ -2122,6 +2138,7 @@ test('a conversation the app stops listing is deleted and a renamed member updat
     new SlackDesktopSource({ directory: store.directory }),
     dir.path,
     globalThis,
+    t.signal,
   );
   await run.run();
 
@@ -2150,7 +2167,7 @@ test('a conversation the app stops listing is deleted and a renamed member updat
   ]);
 });
 
-test('a second run over a store the app saved again unchanged, under a new blob, writes nothing', async () => {
+test('a second run over a store the app saved again unchanged, under a new blob, writes nothing', async (t) => {
   const { dir, store } = await scratch();
   await using _ = dir;
   await store.save([januaryClient()]);
@@ -2158,6 +2175,7 @@ test('a second run over a store the app saved again unchanged, under a new blob,
     new SlackDesktopSource({ directory: store.directory }),
     dir.path,
     globalThis,
+    t.signal,
   );
   await run.run();
 
@@ -2166,7 +2184,7 @@ test('a second run over a store the app saved again unchanged, under a new blob,
   assert.deepEqual(counts(await run.run()), unchanged);
 });
 
-test('a Blink object this reader does not read, in a database Slack does not import, takes no stream down', async () => {
+test('a Blink object this reader does not read, in a database Slack does not import, takes no stream down', async (t) => {
   const { dir, store, out } = await scratch();
   await using _ = dir;
   // An ImageData's own bytes stand after its tag; no read reaches them.
@@ -2185,6 +2203,7 @@ test('a Blink object this reader does not read, in a database Slack does not imp
     new SlackDesktopSource({ directory: store.directory }),
     dir.path,
     globalThis,
+    t.signal,
   );
 
   await run.run();
@@ -2192,7 +2211,7 @@ test('a Blink object this reader does not read, in a database Slack does not imp
   assert.deepEqual(rows(out, 'SELECT count(*) AS n FROM messages'), [{ n: 3 }]);
 });
 
-test('a Blink object this reader does not read, in the store Slack imports, fails every stream of the store as a shape it does not read', async () => {
+test('a Blink object this reader does not read, in the store Slack imports, fails every stream of the store as a shape it does not read', async (t) => {
   const { dir, store } = await scratch();
   await using _ = dir;
   // An ImageData's own bytes stand after its tag; no read reaches them.
@@ -2208,8 +2227,8 @@ test('a Blink object this reader does not read, in the store Slack imports, fail
     },
   ]);
   const source = new SlackDesktopSource({ directory: store.directory });
-  const { streams } = await source.discover();
-  const run = await pipeline(source, dir.path, globalThis);
+  const { streams } = await source.discover({ signal: t.signal });
+  const run = await pipeline(source, dir.path, globalThis, t.signal);
 
   await assert.rejects(run.run(), (error) => {
     assert.ok(error instanceof PipelineError);
@@ -2228,7 +2247,7 @@ test('a Blink object this reader does not read, in the store Slack imports, fail
   });
 });
 
-test('a store compacted into a table reads as the app left it: later saves win and a dropped record does not come back', async () => {
+test('a store compacted into a table reads as the app left it: later saves win and a dropped record does not come back', async (t) => {
   const { dir, store, out } = await scratch();
   await using _ = dir;
   const delivery = (channelName: string): ClientRecord => ({
@@ -2259,6 +2278,7 @@ test('a store compacted into a table reads as the app left it: later saves win a
     new SlackDesktopSource({ directory: store.directory }),
     dir.path,
     globalThis,
+    t.signal,
   );
   const first = counts(await run.run());
 
@@ -2294,7 +2314,7 @@ test('a store compacted into a table reads as the app left it: later saves win a
   );
 });
 
-test('a state kept compressed in LevelDB or plain decodes as one moved to a blob file', async () => {
+test('a state kept compressed in LevelDB or plain decodes as one moved to a blob file', async (t) => {
   const forms = ['blob', 'compressed', 'plain'] as const;
   const loaded = [];
   for (const form of forms) {
@@ -2306,6 +2326,7 @@ test('a state kept compressed in LevelDB or plain decodes as one moved to a blob
         new SlackDesktopSource({ directory: store.directory }),
         dir.path,
         globalThis,
+        t.signal,
       )
     ).run();
     loaded.push(
@@ -2318,7 +2339,7 @@ test('a state kept compressed in LevelDB or plain decodes as one moved to a blob
   assert.deepEqual(loaded[2], loaded[0]);
 });
 
-test('text keeps accents, Arabic and emoji exactly, and a value the state shares loads wherever it is used', async () => {
+test('text keeps accents, Arabic and emoji exactly, and a value the state shares loads wherever it is used', async (t) => {
   const { dir, store, out } = await scratch();
   await using _ = dir;
   // V8 writes a Latin-1 string one byte a character, and any other as UTF-16.
@@ -2342,6 +2363,7 @@ test('text keeps accents, Arabic and emoji exactly, and a value the state shares
       new SlackDesktopSource({ directory: store.directory }),
       dir.path,
       globalThis,
+      t.signal,
     )
   ).run();
 
@@ -2355,7 +2377,7 @@ test('text keeps accents, Arabic and emoji exactly, and a value the state shares
   ]);
 });
 
-test('a store that stops being readable fails every stream, naming Full Disk Access, and keeps what loaded', async () => {
+test('a store that stops being readable fails every stream, naming Full Disk Access, and keeps what loaded', async (t) => {
   const { dir, store, out } = await scratch();
   await using _ = dir;
   await store.save([januaryClient()]);
@@ -2363,11 +2385,12 @@ test('a store that stops being readable fails every stream, naming Full Disk Acc
     new SlackDesktopSource({ directory: store.directory }),
     dir.path,
     globalThis,
+    t.signal,
   );
   await run.run();
   const { streams } = await new SlackDesktopSource({
     directory: store.directory,
-  }).discover();
+  }).discover({ signal: t.signal });
   // chmod stands in for macOS withholding the app's container from a process
   // without Full Disk Access: both fail the read with EACCES or EPERM.
   await chmod(store.directory, 0o000);
@@ -2396,7 +2419,7 @@ test('a store that stops being readable fails every stream, naming Full Disk Acc
   assert.deepEqual(counts(await run.run()), unchanged);
 });
 
-test('a store in a format this reader does not know fails every stream that reads it by name and keeps what loaded', async () => {
+test('a store in a format this reader does not know fails every stream that reads it by name and keeps what loaded', async (t) => {
   const { dir, store, out } = await scratch();
   await using _ = dir;
   await store.save([januaryClient()]);
@@ -2404,11 +2427,12 @@ test('a store in a format this reader does not know fails every stream that read
     new SlackDesktopSource({ directory: store.directory }),
     dir.path,
     globalThis,
+    t.signal,
   );
   await run.run();
   const { streams } = await new SlackDesktopSource({
     directory: store.directory,
-  }).discover();
+  }).discover({ signal: t.signal });
   const damaged = async (writes: () => Promise<void>, problem: RegExp) => {
     await writes();
     await assert.rejects(run.run(), (error) => {
@@ -2506,7 +2530,7 @@ test('a store in a format this reader does not know fails every stream that read
   assert.deepEqual(rows(out, 'SELECT count(*) AS n FROM channels'), [{ n: 4 }]);
 });
 
-test('a root-state.json in a shape this reader does not know fails downloads by name, and every other stream loads', async () => {
+test('a root-state.json in a shape this reader does not know fails downloads by name, and every other stream loads', async (t) => {
   const { dir, store, out } = await scratch();
   await using _ = dir;
   await store.save([januaryClient()]);
@@ -2514,6 +2538,7 @@ test('a root-state.json in a shape this reader does not know fails downloads by 
     new SlackDesktopSource({ directory: store.directory }),
     dir.path,
     globalThis,
+    t.signal,
   );
   const damaged = async (writes: () => Promise<void>, problem: RegExp) => {
     await writes();
@@ -2549,7 +2574,7 @@ test('a root-state.json in a shape this reader does not know fails downloads by 
   assert.deepEqual(rows(out, 'SELECT count(*) AS n FROM messages'), [{ n: 3 }]);
 });
 
-test('a store that fails to read for another reason fails every stream as that error, not as missing access, and keeps what loaded', async () => {
+test('a store that fails to read for another reason fails every stream as that error, not as missing access, and keeps what loaded', async (t) => {
   const { dir, store, out } = await scratch();
   await using _ = dir;
   await store.save([januaryClient()]);
@@ -2557,6 +2582,7 @@ test('a store that fails to read for another reason fails every stream as that e
     new SlackDesktopSource({ directory: store.directory }),
     dir.path,
     globalThis,
+    t.signal,
   );
   await run.run();
   // A directory where the log should be: readable, but not a file.
@@ -2576,7 +2602,7 @@ test('a store that fails to read for another reason fails every stream as that e
   assert.deepEqual(rows(out, 'SELECT count(*) AS n FROM messages'), [{ n: 3 }]);
 });
 
-test('an import scope keeps the selected workspaces, channels and dates', async () => {
+test('an import scope keeps the selected workspaces, channels and dates', async (t) => {
   const { dir, store, out } = await scratch();
   await using _ = dir;
   const other: ClientRecord = {
@@ -2622,7 +2648,7 @@ test('an import scope keeps the selected workspaces, channels and dates', async 
     },
   });
 
-  await (await pipeline(source, dir.path, globalThis)).run();
+  await (await pipeline(source, dir.path, globalThis, t.signal)).run();
 
   assert.deepEqual(rows(out, 'SELECT id FROM workspaces'), [{ id: 'T1' }]);
   assert.deepEqual(rows(out, 'SELECT id FROM channels'), [{ id: 'C1' }]);
@@ -2657,6 +2683,7 @@ test('a Slack watch wakes every stream once, again when the app saves, and stops
     new SlackDesktopSource({ directory: store.directory }),
     dir.path,
     clock,
+    t.signal,
   );
   const controller = new AbortController();
   const batches: Record<string, { count: number; deleted: number }>[] = [];
@@ -2719,6 +2746,7 @@ test('a Slack watch wakes when the app records a download', async (t) => {
     new SlackDesktopSource({ directory: store.directory }),
     dir.path,
     globalThis,
+    t.signal,
   );
   const controller = new AbortController();
   const batches: Record<string, { count: number; deleted: number }>[] = [];
@@ -2751,6 +2779,7 @@ test('this Mac’s Slack app loads every workspace it keeps, and a second read w
     new SlackDesktopSource({ directory }),
     dir.path,
     globalThis,
+    t.signal,
   );
 
   try {
@@ -2810,7 +2839,7 @@ test('a Slack watch makes no pass while the app saves nothing, and keeps every s
   // The pipeline's clock reads after Slack's last save.
   const clock = createClock(Date.parse('2026-10-22T00:00:00.000Z'));
   const controller = new AbortController();
-  const watching = (await pipeline(source, dir.path, clock)).watch({
+  const watching = (await pipeline(source, dir.path, clock, t.signal)).watch({
     // A check that never comes ends the watch, so the assertion fails.
     signal: AbortSignal.any([controller.signal, t.signal]),
   });

@@ -175,12 +175,16 @@ function refsImport(login: SqlServerLogin, { notes }: { notes: boolean }) {
   });
   // A refresh of the dataset alone, as the pipeline asks for one after a
   // commit, for a state of the inputs that only a person makes by hand.
-  const refresh = () =>
-    dataset.refresh({
-      copies: connections.flatMap((connection) => connection.configure()),
+  const refresh = async (signal: AbortSignal) => {
+    const catalog = await source.discover({ signal });
+    return dataset.refresh({
+      copies: connections.flatMap((connection) =>
+        connection.configure(catalog),
+      ),
       clock: globalThis,
       trigger: { kind: 'commit', tried: new Set() },
     });
+  };
   return { host, rule, pipeline, refresh };
 }
 
@@ -313,7 +317,7 @@ test('a failed output row makes the refresh after the passes read its inputs and
   );
 });
 
-test('an input table made again by hand, with rows of commits before the last refresh, makes the next refresh read it in full', async () => {
+test('an input table made again by hand, with rows of commits before the last refresh, makes the next refresh read it in full', async (t) => {
   await using database = await scratch();
   const refs = refsImport(database.login, { notes: false });
   refs.host.items = [
@@ -333,14 +337,14 @@ test('an input table made again by hand, with rows of commits before the last re
     {},
   );
 
-  await refs.refresh();
+  await refs.refresh(t.signal);
 
   assert.deepEqual(plain(await database.admin.query(outputs, {})), [
     { ref: 'a', rule: 'refs-1', text: 'a @ refs-1' },
   ]);
 });
 
-test('a refresh whose last position is before min_valid reads its inputs in full, as the history that would show a change may be gone', async () => {
+test('a refresh whose last position is before min_valid reads its inputs in full, as the history that would show a change may be gone', async (t) => {
   await using database = await scratch();
   const refs = refsImport(database.login, { notes: false });
   refs.host.items = [
@@ -356,14 +360,14 @@ test('a refresh whose last position is before min_valid reads its inputs in full
     {},
   );
 
-  await refs.refresh();
+  await refs.refresh(t.signal);
 
   assert.deepEqual(plain(await database.admin.query(outputs, {})), [
     { ref: 'a', rule: 'refs-1', text: 'a @ refs-1' },
   ]);
 });
 
-test('a database with another epoch than the position makes the next refresh read its inputs in full, as its commit numbers start again', async () => {
+test('a database with another epoch than the position makes the next refresh read its inputs in full, as its commit numbers start again', async (t) => {
   await using database = await scratch();
   const refs = refsImport(database.login, { notes: false });
   refs.host.items = [
@@ -379,14 +383,14 @@ test('a database with another epoch than the position makes the next refresh rea
     {},
   );
 
-  await refs.refresh();
+  await refs.refresh(t.signal);
 
   assert.deepEqual(plain(await database.admin.query(outputs, {})), [
     { ref: 'a', rule: 'refs-1', text: 'a @ refs-1' },
   ]);
 });
 
-test('a table of the dataset dropped by hand makes the next refresh compare its inputs and make the table again, with no input changed', async () => {
+test('a table of the dataset dropped by hand makes the next refresh compare its inputs and make the table again, with no input changed', async (t) => {
   await using database = await scratch();
   const refs = refsImport(database.login, { notes: false });
   refs.host.items = [
@@ -396,7 +400,7 @@ test('a table of the dataset dropped by hand makes the next refresh compare its 
   await refs.pipeline.run();
   await database.admin.query('DROP TABLE _warehouse.raw_ref_text', {});
 
-  await refs.refresh();
+  await refs.refresh(t.signal);
 
   assert.deepEqual(plain(await database.admin.query(outputs, {})), [
     { ref: 'a', rule: 'refs-1', text: 'a @ refs-1' },

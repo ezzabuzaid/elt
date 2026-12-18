@@ -181,21 +181,20 @@ function articles(name = 'articles') {
 
 // A connection that copies the named web streams of a source into a SQLite
 // file of its own, as logful copies its one web stream.
-async function connection(
+function connection(
   name: string,
   source: WebSource,
   streams: readonly string[],
   database: string,
 ) {
   const destination = withWarehouse(new SQLiteDestination({ path: database }));
-  const catalog = await source.discover();
   return new Connection({
     name,
     source,
     destination,
     steps: streams.map(
       (stream) =>
-        new Copy(catalog.get(stream), destination.table(stream), {
+        new Copy({ name: stream }, destination.table(stream), {
           id: `${name}:${stream}`,
           syncMode: 'incremental',
           destinationSyncMode: 'append_dedup',
@@ -284,13 +283,13 @@ test("each crawl's span is a child of its own pass's span when two passes run at
     clock: globalThis,
     history: new SQLiteSyncHistory(),
     connections: [
-      await connection(
+      connection(
         'north',
         source(north.origin, 'north.sqlite'),
         ['articles'],
         northData.path,
       ),
-      await connection(
+      connection(
         'south',
         source(south.origin, 'south.sqlite'),
         ['articles'],
@@ -347,9 +346,7 @@ test("each request's and each extraction's span is a child of its own crawl's sp
   const pipeline = new Pipeline({
     clock: globalThis,
     history: new SQLiteSyncHistory(),
-    connections: [
-      await connection('web', source, ['north', 'south'], data.path),
-    ],
+    connections: [connection('web', source, ['north', 'south'], data.path)],
     admission: new SemaphoreSlim(1),
   });
 
@@ -397,7 +394,7 @@ test('a request that gets no answer is an error span, a warning and a request co
     clock: globalThis,
     history: new SQLiteSyncHistory(),
     connections: [
-      await connection(
+      connection(
         'web',
         new WebSource({
           cachePath: join(cache.path, 'web-http.sqlite'),
@@ -474,7 +471,7 @@ test('an origin that answers 429 is a block counted for the origin and a warning
     clock: globalThis,
     history: new SQLiteSyncHistory(),
     connections: [
-      await connection(
+      connection(
         'web',
         new WebSource({
           cachePath: join(cache.path, 'web-http.sqlite'),
@@ -543,14 +540,10 @@ test('a connection that makes no pass is an error span of the pass and an error 
         source,
         destination,
         steps: [
-          new Copy(
-            (await source.discover()).get('articles'),
-            destination.table('articles'),
-            {
-              syncMode: 'incremental',
-              destinationSyncMode: 'append_dedup',
-            },
-          ),
+          new Copy({ name: 'articles' }, destination.table('articles'), {
+            syncMode: 'incremental',
+            destinationSyncMode: 'append_dedup',
+          }),
         ],
       }),
     ],
@@ -615,7 +608,7 @@ test('disabling exports the spans of the pass and the crawl that are open, and a
     clock: globalThis,
     history: new SQLiteSyncHistory(),
     connections: [
-      await connection(
+      connection(
         'web',
         new WebSource({
           cachePath: join(cache.path, 'web-http.sqlite'),
@@ -684,7 +677,7 @@ test('a pass holds its crawl, which holds each request, timed by its HTTP exchan
     clock: new InstantClock(Date),
     history: new SQLiteSyncHistory(),
     connections: [
-      await connection(
+      connection(
         'web',
         new WebSource({
           cachePath: join(cache.path, 'web-http.sqlite'),
@@ -803,7 +796,7 @@ test("requests are counted and timed in seconds by origin, lane and status, and 
     clock: new InstantClock(Date),
     history: new SQLiteSyncHistory(),
     connections: [
-      await connection(
+      connection(
         'web',
         new WebSource({
           cachePath: join(cache.path, 'web-http.sqlite'),
@@ -919,7 +912,7 @@ test("a pass's and its crawl's starts and ends are records in the trace of their
     clock: globalThis,
     history: new SQLiteSyncHistory(),
     connections: [
-      await connection(
+      connection(
         'web',
         new WebSource({
           cachePath: join(cache.path, 'web-http.sqlite'),
@@ -999,7 +992,7 @@ test("a request that the origin's record served is internal, waited for nothing,
     clock: globalThis,
     history: new SQLiteSyncHistory(),
     connections: [
-      await connection(
+      connection(
         'web',
         new WebSource({
           cachePath: join(cache.path, 'web-http.sqlite'),

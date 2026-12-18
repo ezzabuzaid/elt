@@ -18,7 +18,7 @@ import { withWarehouse } from './testing/warehouse.ts';
 import { WebSource } from './web-source.ts';
 import { WebStream } from './web-stream.ts';
 
-async function pipeline(source: WebSource, path: string) {
+async function pipeline(source: WebSource, path: string, signal: AbortSignal) {
   const destination = withWarehouse(new SQLiteDestination({ path }));
   return new Pipeline({
     clock: globalThis,
@@ -28,7 +28,7 @@ async function pipeline(source: WebSource, path: string) {
         name: 'shops',
         source,
         destination,
-        steps: (await source.discover()).streams.map(
+        steps: (await source.discover({ signal })).streams.map(
           (stream) =>
             new Copy(stream, destination.table(stream.name), {
               id: `shops:${stream.name}`,
@@ -42,7 +42,7 @@ async function pipeline(source: WebSource, path: string) {
   });
 }
 
-test('a web stream with ProductExtractor stores one product per product page of a sitemap with its variants flattened, none for a category page, and a change elsewhere in a page changes no row', async () => {
+test('a web stream with ProductExtractor stores one product per product page of a sitemap with its variants flattened, none for a category page, and a change elsewhere in a page changes no row', async (t) => {
   await using cache = await new TemporaryFiles().directory('web-cache-');
   let banner = 'Free delivery';
   let amount = '104.00';
@@ -154,6 +154,7 @@ test('a web stream with ProductExtractor stores one product per product page of 
       ],
     }),
     database.path,
+    t.signal,
   );
   const rows = () =>
     database.connection

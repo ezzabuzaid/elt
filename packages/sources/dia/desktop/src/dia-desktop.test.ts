@@ -121,13 +121,14 @@ async function pipeline(
   source: DiaDesktopSource,
   directory: string,
   clock: PipelineClock,
+  signal: AbortSignal,
 ) {
   const destination = withWarehouse(
     new SQLiteDestination({
       path: join(directory, 'out.sqlite'),
     }),
   );
-  const { streams } = await source.discover();
+  const { streams } = await source.discover({ signal });
   return new Pipeline({
     clock,
     history: new SQLiteSyncHistory(),
@@ -217,13 +218,14 @@ const brokenArchives: [
 ];
 
 void test.each(brokenArchives, ([label, profiles, document, message]) =>
-  test(`an archive in a format Dia did not write before fails the pass, names where it is wrong, and keeps what loaded: ${label}`, async () => {
+  test(`an archive in a format Dia did not write before fails the pass, names where it is wrong, and keeps what loaded: ${label}`, async (t) => {
     await using dir = await new TemporaryFiles().directory('elt-dia-');
     await writeArchive(dir.path, { 'Profile 1': [page] });
     const run = await pipeline(
       new DiaDesktopSource({ home: dir.path }),
       dir.path,
       globalThis,
+      t.signal,
     );
     const out = join(dir.path, 'out.sqlite');
     await run.run();
@@ -246,13 +248,14 @@ void test.each(brokenArchives, ([label, profiles, document, message]) =>
   }),
 );
 
-test('an archive read in the middle of a write that is not a rename fails the pass as not JSON, and keeps what loaded', async () => {
+test('an archive read in the middle of a write that is not a rename fails the pass as not JSON, and keeps what loaded', async (t) => {
   await using dir = await new TemporaryFiles().directory('elt-dia-');
   await writeArchive(dir.path, { 'Profile 1': [page] });
   const run = await pipeline(
     new DiaDesktopSource({ home: dir.path }),
     dir.path,
     globalThis,
+    t.signal,
   );
   const out = join(dir.path, 'out.sqlite');
   await run.run();
@@ -269,12 +272,13 @@ test('an archive read in the middle of a write that is not a rename fails the pa
   assert.deepEqual(ids(out), [`Profile 1/${page.id}`]);
 });
 
-test('a home without Dia’s archive fails as the user’s to fix and keeps what loaded', async () => {
+test('a home without Dia’s archive fails as the user’s to fix and keeps what loaded', async (t) => {
   await using dir = await new TemporaryFiles().directory('elt-dia-');
   const run = await pipeline(
     new DiaDesktopSource({ home: dir.path }),
     dir.path,
     globalThis,
+    t.signal,
   );
   const out = join(dir.path, 'out.sqlite');
   const missing = (error: unknown) => {
@@ -308,13 +312,14 @@ test(
         ? 'chmod does not deny this user'
         : false,
   },
-  async () => {
+  async (t) => {
     await using dir = await new TemporaryFiles().directory('elt-dia-');
     await writeArchive(dir.path, { 'Profile 1': [page] });
     const run = await pipeline(
       new DiaDesktopSource({ home: dir.path }),
       dir.path,
       globalThis,
+      t.signal,
     );
     await run.run();
     const path = diaArchivePath(dir.path);
@@ -340,13 +345,14 @@ test(
   },
 );
 
-test('an archive path that the system cannot read as a file fails as itself, the system’s to fix', async () => {
+test('an archive path that the system cannot read as a file fails as itself, the system’s to fix', async (t) => {
   await using dir = await new TemporaryFiles().directory('elt-dia-');
   await mkdir(diaArchivePath(dir.path), { recursive: true });
   const run = await pipeline(
     new DiaDesktopSource({ home: dir.path }),
     dir.path,
     globalThis,
+    t.signal,
   );
 
   await assert.rejects(run.run(), (error) => {
@@ -361,7 +367,7 @@ test('an archive path that the system cannot read as a file fails as itself, the
   });
 });
 
-test('each archived tab loads every field Dia keeps, under its profile', async () => {
+test('each archived tab loads every field Dia keeps, under its profile', async (t) => {
   await using dir = await new TemporaryFiles().directory('elt-dia-');
   // One tab id in two profiles is two tabs.
   await writeArchive(dir.path, {
@@ -375,6 +381,7 @@ test('each archived tab loads every field Dia keeps, under its profile', async (
       new DiaDesktopSource({ home: dir.path }),
       dir.path,
       globalThis,
+      t.signal,
     )
   ).run();
 
@@ -425,13 +432,14 @@ test('each archived tab loads every field Dia keeps, under its profile', async (
   );
 });
 
-test('a tab Dia removes from its archive stays loaded, and an unchanged archive writes nothing', async () => {
+test('a tab Dia removes from its archive stays loaded, and an unchanged archive writes nothing', async (t) => {
   await using dir = await new TemporaryFiles().directory('elt-dia-');
   await writeArchive(dir.path, { 'Profile 1': [page, supertab, other] });
   const run = await pipeline(
     new DiaDesktopSource({ home: dir.path }),
     dir.path,
     globalThis,
+    t.signal,
   );
   const out = join(dir.path, 'out.sqlite');
   await run.run();
@@ -449,13 +457,14 @@ test('a tab Dia removes from its archive stays loaded, and an unchanged archive 
   ]);
 });
 
-test('a profile whose archive lists one tab UUID twice fails the pass rather than keeping one of them, and keeps what loaded', async () => {
+test('a profile whose archive lists one tab UUID twice fails the pass rather than keeping one of them, and keeps what loaded', async (t) => {
   await using dir = await new TemporaryFiles().directory('elt-dia-');
   await writeArchive(dir.path, { 'Profile 1': [page] });
   const run = await pipeline(
     new DiaDesktopSource({ home: dir.path }),
     dir.path,
     globalThis,
+    t.signal,
   );
   const out = join(dir.path, 'out.sqlite');
   await run.run();
@@ -477,13 +486,14 @@ test('a profile whose archive lists one tab UUID twice fails the pass rather tha
   ]);
 });
 
-test('a rewrite that orders keys differently writes nothing, and an edited tab is written again', async () => {
+test('a rewrite that orders keys differently writes nothing, and an edited tab is written again', async (t) => {
   await using dir = await new TemporaryFiles().directory('elt-dia-');
   await writeArchive(dir.path, { 'Profile 1': [page, supertab] });
   const run = await pipeline(
     new DiaDesktopSource({ home: dir.path }),
     dir.path,
     globalThis,
+    t.signal,
   );
   const out = join(dir.path, 'out.sqlite');
   await run.run();
@@ -536,7 +546,7 @@ const importScopes: [ImportScope, string[]][] = [
 ];
 
 void test.each(importScopes, ([scope, expected]) =>
-  test(`an import scope keeps the tabs of the selected profiles archived within its dates: ${JSON.stringify(scope)}`, async () => {
+  test(`an import scope keeps the tabs of the selected profiles archived within its dates: ${JSON.stringify(scope)}`, async (t) => {
     await using dir = await new TemporaryFiles().directory('elt-dia-');
     await writeArchive(dir.path, {
       'Profile 1': [page, supertab],
@@ -548,6 +558,7 @@ void test.each(importScopes, ([scope, expected]) =>
         new DiaDesktopSource({ home: dir.path, scope }),
         dir.path,
         globalThis,
+        t.signal,
       )
     ).run();
 
@@ -559,7 +570,7 @@ void test.each(importScopes, ([scope, expected]) =>
   }),
 );
 
-test('a pass is current as of Dia’s last write of its archive', async () => {
+test('a pass is current as of Dia’s last write of its archive', async (t) => {
   await using dir = await new TemporaryFiles().directory('elt-dia-');
   await writeArchive(dir.path, { 'Profile 1': [page] });
   // Dia quit after this write; a reader read the file later.
@@ -571,6 +582,7 @@ test('a pass is current as of Dia’s last write of its archive', async () => {
       new DiaDesktopSource({ home: dir.path }),
       dir.path,
       globalThis,
+      t.signal,
     )
   ).run();
 
@@ -591,6 +603,7 @@ test('a watch loads each write of the archive and nothing between writes', async
     new DiaDesktopSource({ home: dir.path }),
     dir.path,
     clock,
+    t.signal,
   );
   const controller = new AbortController();
   const batches: Record<string, { count: number; deleted: number }>[] = [];
@@ -645,6 +658,7 @@ test('this Mac’s Dia archive loads every archived tab, and a second read write
     new DiaDesktopSource({ home: homedir() }),
     dir.path,
     globalThis,
+    t.signal,
   );
 
   let first: ReturnType<typeof counts>;

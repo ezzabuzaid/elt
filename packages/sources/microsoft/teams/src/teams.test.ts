@@ -1044,13 +1044,14 @@ async function pipeline(
   source: TeamsSource,
   directory: string,
   clock: PipelineClock,
+  signal: AbortSignal,
 ) {
   const destination = withWarehouse(
     new SQLiteDestination({
       path: join(directory, 'out.sqlite'),
     }),
   );
-  const { streams } = await source.discover();
+  const { streams } = await source.discover({ signal });
   const history = new SQLiteSyncHistory();
   return new Pipeline({
     clock,
@@ -1083,8 +1084,8 @@ const counts = (results: readonly CopyResult<Target>[]) =>
   );
 
 // Every stream writing nothing, as a run over an unchanged store does.
-async function unchanged(source: TeamsSource) {
-  const { streams } = await source.discover();
+async function unchanged(source: TeamsSource, signal: AbortSignal) {
+  const { streams } = await source.discover({ signal });
   return Object.fromEntries(
     streams.map(({ name }) => [name, { count: 0, deleted: 0 }]),
   );
@@ -1114,7 +1115,7 @@ function failureTypes(error: {
   ];
 }
 
-test('a Teams import is current only as of the web client’s last write, which it makes only while the app runs', async () => {
+test('a Teams import is current only as of the web client’s last write, which it makes only while the app runs', async (t) => {
   const { dir, app, out } = await scratch();
   await using _ = dir;
   await app.save(account());
@@ -1129,7 +1130,7 @@ test('a Teams import is current only as of the web client’s last write, which 
     );
   const source = new TeamsSource({ directory: app.directory });
 
-  await (await pipeline(source, dir.path, globalThis)).run();
+  await (await pipeline(source, dir.path, globalThis, t.signal)).run();
 
   using data = open(out, { readOnly: true });
   const current = data
@@ -1140,14 +1141,14 @@ test('a Teams import is current only as of the web client’s last write, which 
   assert.deepEqual(new Set(current), new Set([written.toISOString()]));
 });
 
-test('a store that stops being readable fails every stream, naming Full Disk Access, and keeps what loaded', async () => {
+test('a store that stops being readable fails every stream, naming Full Disk Access, and keeps what loaded', async (t) => {
   const { dir, app, out } = await scratch();
   await using _ = dir;
   await app.save(account());
   const source = new TeamsSource({ directory: app.directory });
-  const run = await pipeline(source, dir.path, globalThis);
+  const run = await pipeline(source, dir.path, globalThis, t.signal);
   await run.run();
-  const { streams } = await source.discover();
+  const { streams } = await source.discover({ signal: t.signal });
   // chmod stands in for macOS withholding the app's container from a process
   // without Full Disk Access: both fail the read with EACCES or EPERM.
   await chmod(app.directory, 0o000);
@@ -1175,7 +1176,7 @@ test('a store that stops being readable fails every stream, naming Full Disk Acc
   assert.deepEqual(rows(out, 'SELECT count(*) AS n FROM messages'), [
     { n: 10 },
   ]);
-  assert.deepEqual(counts(await run.run()), await unchanged(source));
+  assert.deepEqual(counts(await run.run()), await unchanged(source, t.signal));
 });
 
 // The last message of a conversation, sent at the instant that Teams wrote.
@@ -1196,7 +1197,7 @@ function lastMessageAt(instant: string, messageId: string): Account {
   }));
 }
 
-test('an app image the Teams app keeps as a Blob takes no stream down', async () => {
+test('an app image the Teams app keeps as a Blob takes no stream down', async (t) => {
   const { dir, app, out } = await scratch();
   await using _ = dir;
   // The form this Mac's Teams app wrote for an app's icon: the image is a
@@ -1217,7 +1218,7 @@ test('an app image the Teams app keeps as a Blob takes no stream down', async ()
     },
   ]);
   const source = new TeamsSource({ directory: app.directory });
-  const run = await pipeline(source, dir.path, globalThis);
+  const run = await pipeline(source, dir.path, globalThis, t.signal);
 
   await run.run();
 
@@ -1226,7 +1227,7 @@ test('an app image the Teams app keeps as a Blob takes no stream down', async ()
   ]);
 });
 
-test('a Blink object this reader does not read, in a store Teams does not import, takes no stream down', async () => {
+test('a Blink object this reader does not read, in a store Teams does not import, takes no stream down', async (t) => {
   const { dir, app, out } = await scratch();
   await using _ = dir;
   // An ImageData's own bytes stand after its tag; no read reaches them.
@@ -1243,7 +1244,7 @@ test('a Blink object this reader does not read, in a store Teams does not import
     },
   ]);
   const source = new TeamsSource({ directory: app.directory });
-  const run = await pipeline(source, dir.path, globalThis);
+  const run = await pipeline(source, dir.path, globalThis, t.signal);
 
   await run.run();
 
@@ -1252,7 +1253,7 @@ test('a Blink object this reader does not read, in a store Teams does not import
   ]);
 });
 
-test('a Blink object this reader does not read, in a store Teams imports, fails every stream as a shape it does not read', async () => {
+test('a Blink object this reader does not read, in a store Teams imports, fails every stream as a shape it does not read', async (t) => {
   const { dir, app } = await scratch();
   await using _ = dir;
   // An ImageData's own bytes stand after its tag; no read reaches them.
@@ -1269,8 +1270,8 @@ test('a Blink object this reader does not read, in a store Teams imports, fails 
     },
   ]);
   const source = new TeamsSource({ directory: app.directory });
-  const { streams } = await source.discover();
-  const run = await pipeline(source, dir.path, globalThis);
+  const { streams } = await source.discover({ signal: t.signal });
+  const run = await pipeline(source, dir.path, globalThis, t.signal);
 
   await assert.rejects(run.run(), (error) => {
     assert.ok(error instanceof PipelineError);
@@ -1283,14 +1284,14 @@ test('a Blink object this reader does not read, in a store Teams imports, fails 
   });
 });
 
-test('a message that Teams timed to 7 fraction digits, with only zeros past the third, loads at its instant and takes nothing else down', async () => {
+test('a message that Teams timed to 7 fraction digits, with only zeros past the third, loads at its instant and takes nothing else down', async (t) => {
   const { dir, app, out } = await scratch();
   await using _ = dir;
   const sent = id('2024-08-27T15:33:42.853Z');
   // The form this Mac's Teams app wrote for one message of 865.
   await app.save(lastMessageAt('2024-08-27T15:33:42.8530000Z', sent));
   const source = new TeamsSource({ directory: app.directory });
-  const run = await pipeline(source, dir.path, globalThis);
+  const run = await pipeline(source, dir.path, globalThis, t.signal);
 
   await run.run();
 
@@ -1304,7 +1305,7 @@ test('a message that Teams timed to 7 fraction digits, with only zeros past the 
   );
 });
 
-test('a message timed past the precision the reader keeps fails as a shape it does not read, and loses no digit in silence', async () => {
+test('a message timed past the precision the reader keeps fails as a shape it does not read, and loses no digit in silence', async (t) => {
   const { dir, app } = await scratch();
   await using _ = dir;
   await app.save(
@@ -1314,7 +1315,7 @@ test('a message timed past the precision the reader keeps fails as a shape it do
     ),
   );
   const source = new TeamsSource({ directory: app.directory });
-  const run = await pipeline(source, dir.path, globalThis);
+  const run = await pipeline(source, dir.path, globalThis, t.signal);
 
   await assert.rejects(run.run(), (error) => {
     assert.ok(error instanceof PipelineError);
@@ -1327,14 +1328,14 @@ test('a message timed past the precision the reader keeps fails as a shape it do
   });
 });
 
-test('a store in a shape this reader does not know, or that fails to read for another reason, fails every stream as the problem it is and keeps what loaded', async () => {
+test('a store in a shape this reader does not know, or that fails to read for another reason, fails every stream as the problem it is and keeps what loaded', async (t) => {
   const { dir, app, out } = await scratch();
   await using _ = dir;
   await app.save(account());
   const source = new TeamsSource({ directory: app.directory });
-  const run = await pipeline(source, dir.path, globalThis);
+  const run = await pipeline(source, dir.path, globalThis, t.signal);
   await run.run();
-  const { streams } = await source.discover();
+  const { streams } = await source.discover({ signal: t.signal });
   // A message with no thread, which Teams has never written.
   await app.write(
     writes(account()).map((write) =>
@@ -1386,10 +1387,10 @@ test('a store in a shape this reader does not know, or that fails to read for an
   assert.deepEqual(rows(out, 'SELECT count(*) AS n FROM messages'), [
     { n: 10 },
   ]);
-  assert.deepEqual(counts(await run.run()), await unchanged(source));
+  assert.deepEqual(counts(await run.run()), await unchanged(source, t.signal));
 });
 
-test('every stream loads what the Teams app keeps, as a consumer reads it, and a second run with no save writes nothing', async () => {
+test('every stream loads what the Teams app keeps, as a consumer reads it, and a second run with no save writes nothing', async (t) => {
   const { dir, app, out } = await scratch();
   await using _ = dir;
   // The channel's newest reply, which no cached chain holds: the link it
@@ -1438,7 +1439,7 @@ test('every stream loads what the Teams app keeps, as a consumer reads it, and a
     })),
   );
   const source = new TeamsSource({ directory: app.directory });
-  const run = await pipeline(source, dir.path, globalThis);
+  const run = await pipeline(source, dir.path, globalThis, t.signal);
 
   const first = counts(await run.run());
 
@@ -2171,7 +2172,7 @@ test('every stream loads what the Teams app keeps, as a consumer reads it, and a
     appDefinitions: 'store, cacheKey',
     searches: 'id',
   };
-  const { streams } = await source.discover();
+  const { streams } = await source.discover({ signal: t.signal });
   assert.deepEqual(
     streams.map(({ name }) => name).sort(),
     Object.keys(expected).sort(),
@@ -2180,10 +2181,10 @@ test('every stream loads what the Teams app keeps, as a consumer reads it, and a
     assert.deepEqual(table(out, name, order[name] ?? 'rowid'), loaded, name);
     assert.deepEqual(first[name], { count: loaded.length, deleted: 0 }, name);
   }
-  assert.deepEqual(counts(await run.run()), await unchanged(source));
+  assert.deepEqual(counts(await run.run()), await unchanged(source, t.signal));
 });
 
-test('a message or reaction gone from the history the app holds is deleted, and one the app pruned from its cache stays with its parts until the app holds that history again', async () => {
+test('a message or reaction gone from the history the app holds is deleted, and one the app pruned from its cache stays with its parts until the app holds that history again', async (t) => {
   const { dir, app, out } = await scratch();
   await using _ = dir;
   const followUp = message({
@@ -2202,7 +2203,7 @@ test('a message or reaction gone from the history the app holds is deleted, and 
   };
   await app.save(base);
   const source = new TeamsSource({ directory: app.directory });
-  const run = await pipeline(source, dir.path, globalThis);
+  const run = await pipeline(source, dir.path, globalThis, t.signal);
   await run.run();
   // The messages of the conversation's reply chains, and the conversation's
   // copies of its newest messages.
@@ -2249,7 +2250,7 @@ test('a message or reaction gone from the history the app holds is deleted, and 
   );
   await app.save(pruned);
   const afterPrune = counts(await run.run());
-  assert.deepEqual(afterPrune, await unchanged(source));
+  assert.deepEqual(afterPrune, await unchanged(source, t.signal));
   assert.deepEqual(messageIds(chat), [ids.hello, ids.reply]);
   assert.deepEqual(
     ['messageMentions', 'messageFiles', 'messageLinks', 'messageQuotes'].map(
@@ -2335,7 +2336,7 @@ test('a message or reaction gone from the history the app holds is deleted, and 
   ]);
 });
 
-test('a second account loads beside the first without rewriting it, and a run after an account signs out writes nothing', async () => {
+test('a second account loads beside the first without rewriting it, and a run after an account signs out writes nothing', async (t) => {
   const { dir, app, out } = await scratch();
   await using _ = dir;
   const first = account();
@@ -2348,7 +2349,7 @@ test('a second account loads beside the first without rewriting it, and a run af
   };
   await app.save(first);
   const source = new TeamsSource({ directory: app.directory });
-  const run = await pipeline(source, dir.path, globalThis);
+  const run = await pipeline(source, dir.path, globalThis, t.signal);
   await run.run();
   const perAccount = (name: string) =>
     rows(
@@ -2374,7 +2375,7 @@ test('a second account loads beside the first without rewriting it, and a run af
 
   // The first account signed out: the app deleted its databases.
   await app.save(second);
-  assert.deepEqual(counts(await run.run()), await unchanged(source));
+  assert.deepEqual(counts(await run.run()), await unchanged(source, t.signal));
 });
 
 void test.each(
@@ -2389,7 +2390,7 @@ void test.each(
     'installedApps',
   ],
   (name) =>
-    test(`an account signed out of keeps every row of ${name}`, async () => {
+    test(`an account signed out of keeps every row of ${name}`, async (t) => {
       const { dir, app, out } = await scratch();
       await using _ = dir;
       const first = account();
@@ -2405,6 +2406,7 @@ void test.each(
         new TeamsSource({ directory: app.directory }),
         dir.path,
         globalThis,
+        t.signal,
       );
       await run.run();
       await app.save(first, second);
@@ -2425,13 +2427,13 @@ void test.each(
     }),
 );
 
-test('people, meetings and searches the app drops stay, as do members and apps it no longer lists, while an app uninstalled where it still lists apps is deleted', async () => {
+test('people, meetings and searches the app drops stay, as do members and apps it no longer lists, while an app uninstalled where it still lists apps is deleted', async (t) => {
   const { dir, app, out } = await scratch();
   await using _ = dir;
   const base = account();
   await app.save(base);
   const source = new TeamsSource({ directory: app.directory });
-  const run = await pipeline(source, dir.path, globalThis);
+  const run = await pipeline(source, dir.path, globalThis, t.signal);
   await run.run();
 
   // The app drops Ada's profile, the meeting (past the calendar's span) and
@@ -2479,7 +2481,7 @@ test('people, meetings and searches the app drops stay, as do members and apps i
   );
 });
 
-test('an edit, a deletion, an unpin, a read, a chat left and a folder change reach the import, and nothing else is rewritten', async () => {
+test('an edit, a deletion, an unpin, a read, a chat left and a folder change reach the import, and nothing else is rewritten', async (t) => {
   const { dir, app, out } = await scratch();
   await using _ = dir;
   const base: Account = {
@@ -2498,7 +2500,7 @@ test('an edit, a deletion, an unpin, a read, a chat left and a folder change rea
   };
   await app.save(base);
   const source = new TeamsSource({ directory: app.directory });
-  const run = await pipeline(source, dir.path, globalThis);
+  const run = await pipeline(source, dir.path, globalThis, t.signal);
   await run.run();
 
   const edit = (c: Chain): Chain => {
@@ -2593,16 +2595,16 @@ test('an edit, a deletion, an unpin, a read, a chat left and a folder change rea
       { id: notes, lastReadAt: null },
     ],
   );
-  assert.deepEqual(counts(await run.run()), await unchanged(source));
+  assert.deepEqual(counts(await run.run()), await unchanged(source, t.signal));
 });
 
-test('a call, activity or saved entry gone from the part of its feed the app holds is deleted, and one the app pruned stays', async () => {
+test('a call, activity or saved entry gone from the part of its feed the app holds is deleted, and one the app pruned stays', async (t) => {
   const { dir, app, out } = await scratch();
   await using _ = dir;
   const base = account();
   await app.save(base);
   const source = new TeamsSource({ directory: app.directory });
-  const run = await pipeline(source, dir.path, globalThis);
+  const run = await pipeline(source, dir.path, globalThis, t.signal);
   await run.run();
   const without = (state: Account, gone: readonly string[]): Account => ({
     ...state,
@@ -2656,7 +2658,7 @@ test('a call, activity or saved entry gone from the part of its feed the app hol
   );
 });
 
-test('a file the app lists several times in one message loads once for each place in the list', async () => {
+test('a file the app lists several times in one message loads once for each place in the list', async (t) => {
   const { dir, app, out } = await scratch();
   await using _ = dir;
   // A live store held one channel post whose files list repeated the same
@@ -2678,7 +2680,7 @@ test('a file the app lists several times in one message loads once for each plac
   const base = account();
   await app.save({ ...base, chains: base.chains.map(repeated) });
   const source = new TeamsSource({ directory: app.directory });
-  const run = await pipeline(source, dir.path, globalThis);
+  const run = await pipeline(source, dir.path, globalThis, t.signal);
 
   const loaded = counts(await run.run());
 
@@ -2689,7 +2691,7 @@ test('a file the app lists several times in one message loads once for each plac
   );
 });
 
-test('a message the app keeps in several places loads once for each: twice in one reply chain, in both stores of reply chains, and as its conversation’s newest', async () => {
+test('a message the app keeps in several places loads once for each: twice in one reply chain, in both stores of reply chains, and as its conversation’s newest', async (t) => {
   const { dir, app, out } = await scratch();
   await using _ = dir;
   // A live store named 75 of its 5,854 messages in their chains by another
@@ -2712,7 +2714,7 @@ test('a message the app keeps in several places loads once for each: twice in on
     saved: [...base.saved, helloChain],
   });
   const source = new TeamsSource({ directory: app.directory });
-  const run = await pipeline(source, dir.path, globalThis);
+  const run = await pipeline(source, dir.path, globalThis, t.signal);
 
   await run.run();
 
@@ -2726,10 +2728,10 @@ test('a message the app keeps in several places loads once for each: twice in on
   assert.deepEqual(places(chat, ids.hello), [{ n: 4 }]);
   // Its thread's chain, and the channel's newest.
   assert.deepEqual(places(channel, ids.answer), [{ n: 2 }]);
-  assert.deepEqual(counts(await run.run()), await unchanged(source));
+  assert.deepEqual(counts(await run.run()), await unchanged(source, t.signal));
 });
 
-test('a member that a conversation lists among both its members and its bots loads once for each list', async () => {
+test('a member that a conversation lists among both its members and its bots loads once for each list', async (t) => {
   const { dir, app, out } = await scratch();
   await using _ = dir;
   await app.save(
@@ -2739,7 +2741,7 @@ test('a member that a conversation lists among both its members and its bots loa
     })),
   );
   const source = new TeamsSource({ directory: app.directory });
-  const run = await pipeline(source, dir.path, globalThis);
+  const run = await pipeline(source, dir.path, globalThis, t.signal);
 
   await run.run();
 
@@ -2752,7 +2754,7 @@ test('a member that a conversation lists among both its members and its bots loa
   );
 });
 
-test('a list whose entries repeat an id loads one record for each place in the list, and takes no stream down', async () => {
+test('a list whose entries repeat an id loads one record for each place in the list, and takes no stream down', async (t) => {
   const { dir, app } = await scratch();
   await using _ = dir;
   // Teams keeps no list of a message, a call, a meeting, a folder or an app
@@ -2835,7 +2837,7 @@ test('a list whose entries repeat an id loads one record for each place in the l
     },
   });
   const source = new TeamsSource({ directory: app.directory });
-  const run = await pipeline(source, dir.path, globalThis);
+  const run = await pipeline(source, dir.path, globalThis, t.signal);
 
   const loaded = counts(await run.run());
 
@@ -2863,10 +2865,10 @@ test('a list whose entries repeat an id loads one record for each place in the l
       installedApps: 3,
     },
   );
-  assert.deepEqual(counts(await run.run()), await unchanged(source));
+  assert.deepEqual(counts(await run.run()), await unchanged(source, t.signal));
 });
 
-test('an app that two managers define loads each definition, and an installation takes neither name', async () => {
+test('an app that two managers define loads each definition, and an installation takes neither name', async (t) => {
   const { dir, app, out } = await scratch();
   await using _ = dir;
   // A live store kept 244 definitions of 146 apps in the three managers on
@@ -2893,7 +2895,7 @@ test('an app that two managers define loads each definition, and an installation
     },
   });
   const source = new TeamsSource({ directory: app.directory });
-  const run = await pipeline(source, dir.path, globalThis);
+  const run = await pipeline(source, dir.path, globalThis, t.signal);
 
   await run.run();
 
@@ -2928,7 +2930,7 @@ test('an app that two managers define loads each definition, and an installation
   );
 });
 
-test('a mention whose number the app wrote as its digits loads that number at its place in the list, and takes no stream down', async () => {
+test('a mention whose number the app wrote as its digits loads that number at its place in the list, and takes no stream down', async (t) => {
   const { dir, app, out } = await scratch();
   await using _ = dir;
   // A live store held the number of one mention as 0 and of another as "0".
@@ -2956,7 +2958,7 @@ test('a mention whose number the app wrote as its digits loads that number at it
   const base = account();
   await app.save({ ...base, chains: base.chains.map(asDigits) });
   const source = new TeamsSource({ directory: app.directory });
-  const run = await pipeline(source, dir.path, globalThis);
+  const run = await pipeline(source, dir.path, globalThis, t.signal);
 
   await run.run();
 
@@ -2972,7 +2974,7 @@ test('a mention whose number the app wrote as its digits loads that number at it
   );
 });
 
-test('a mention with no number fails as a shape the reader does not read, and gets no number from its place in the list', async () => {
+test('a mention with no number fails as a shape the reader does not read, and gets no number from its place in the list', async (t) => {
   const { dir, app } = await scratch();
   await using _ = dir;
   // No mention of a live store's reply chains was without its number: 1,828
@@ -2995,7 +2997,7 @@ test('a mention with no number fails as a shape the reader does not read, and ge
   const base = account();
   await app.save({ ...base, chains: base.chains.map(withoutNumber) });
   const source = new TeamsSource({ directory: app.directory });
-  const run = await pipeline(source, dir.path, globalThis);
+  const run = await pipeline(source, dir.path, globalThis, t.signal);
 
   await assert.rejects(run.run(), (error) => {
     assert.ok(error instanceof PipelineError);
@@ -3008,7 +3010,7 @@ test('a mention with no number fails as a shape the reader does not read, and ge
   });
 });
 
-test('a reply whose quoted messages the app wrote as JSON text loads its quote, and takes no stream down', async () => {
+test('a reply whose quoted messages the app wrote as JSON text loads its quote, and takes no stream down', async (t) => {
   const { dir, app, out } = await scratch();
   await using _ = dir;
   // The form a live store held for one reply: the list as JSON text, with
@@ -3036,7 +3038,7 @@ test('a reply whose quoted messages the app wrote as JSON text loads its quote, 
   const base = account();
   await app.save({ ...base, chains: base.chains.map(asText) });
   const source = new TeamsSource({ directory: app.directory });
-  const run = await pipeline(source, dir.path, globalThis);
+  const run = await pipeline(source, dir.path, globalThis, t.signal);
 
   await run.run();
 
@@ -3049,7 +3051,7 @@ test('a reply whose quoted messages the app wrote as JSON text loads its quote, 
   );
 });
 
-test('an app that moved its reply chains to the next generation of their store loads the messages of that one, and nothing that it left in the old one', async () => {
+test('an app that moved its reply chains to the next generation of their store loads the messages of that one, and nothing that it left in the old one', async (t) => {
   const moved = await scratch();
   await using _ = moved.dir;
   const control = await scratch();
@@ -3095,7 +3097,7 @@ test('an app that moved its reply chains to the next generation of their store l
 
   for (const { app, dir } of [moved, control]) {
     const source = new TeamsSource({ directory: app.directory });
-    const run = await pipeline(source, dir.path, globalThis);
+    const run = await pipeline(source, dir.path, globalThis, t.signal);
     await run.run();
   }
 
@@ -3104,7 +3106,7 @@ test('an app that moved its reply chains to the next generation of their store l
   assert.ok(loaded.length > 5, 'the chains of the account load');
 });
 
-test('an import scope keeps the selected accounts, conversations and dates, and keeps what belongs to the account alone', async () => {
+test('an import scope keeps the selected accounts, conversations and dates, and keeps what belongs to the account alone', async (t) => {
   const { dir, app, out } = await scratch();
   await using _ = dir;
   const other: Account = {
@@ -3122,7 +3124,7 @@ test('an import scope keeps the selected accounts, conversations and dates, and 
       endAt: '2026-09-04T00:00:00.000Z',
     },
   });
-  const run = await pipeline(source, dir.path, globalThis);
+  const run = await pipeline(source, dir.path, globalThis, t.signal);
 
   await run.run();
 
@@ -3176,7 +3178,7 @@ test('a Teams watch wakes every stream once, and again when the app writes its s
   const base = account();
   await app.save(base);
   const source = new TeamsSource({ directory: app.directory });
-  const run = await pipeline(source, dir.path, clock);
+  const run = await pipeline(source, dir.path, clock, t.signal);
   const controller = new AbortController();
   const batches: Record<string, { count: number; deleted: number }>[] = [];
 
@@ -3228,7 +3230,7 @@ test('a Teams watch wakes every stream once, and again when the app writes its s
     }
   }
 
-  const { streams } = await source.discover();
+  const { streams } = await source.discover({ signal: t.signal });
   const names = streams.map(({ name }) => name).sort();
   assert.equal(batches.length, 2);
   assert.deepEqual(Object.keys(batches[0] ?? {}).sort(), names);
@@ -3243,7 +3245,7 @@ test('this Mac’s Teams app loads every account it keeps, and a second read wit
   const out = join(dir.path, 'out.sqlite');
   const directory = teamsDirectory(homedir());
   const source = new TeamsSource({ directory });
-  const run = await pipeline(source, dir.path, globalThis);
+  const run = await pipeline(source, dir.path, globalThis, t.signal);
 
   try {
     await run.run();
@@ -3292,10 +3294,10 @@ test('this Mac’s Teams app loads every account it keeps, and a second read wit
   const second = counts(await run.run());
   if (store.lastWrite().getTime() !== before)
     return t.skip('the Teams app wrote its store between the two reads');
-  assert.deepEqual(second, await unchanged(source));
+  assert.deepEqual(second, await unchanged(source, t.signal));
 });
 
-test('an account Teams keeps in two languages loads the set it synced last, and follows it when the language changes back', async () => {
+test('an account Teams keeps in two languages loads the set it synced last, and follows it when the language changes back', async (t) => {
   const { dir, app, out } = await scratch();
   await using _ = dir;
   const synced = (state: Account, at: string): Account => ({
@@ -3330,7 +3332,7 @@ test('an account Teams keeps in two languages loads the set it synced last, and 
   );
   await app.save(stale, live);
   const source = new TeamsSource({ directory: app.directory });
-  const run = await pipeline(source, dir.path, globalThis);
+  const run = await pipeline(source, dir.path, globalThis, t.signal);
   const only = () =>
     rows(
       out,

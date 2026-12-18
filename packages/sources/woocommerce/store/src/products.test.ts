@@ -99,7 +99,7 @@ function shop(pages: readonly (readonly object[] | object)[]) {
   }).serve(new TcpEndpoint());
 }
 
-async function pipeline(source: WebSource, path: string) {
+async function pipeline(source: WebSource, path: string, signal: AbortSignal) {
   const destination = withWarehouse(new SQLiteDestination({ path }));
   return new Pipeline({
     clock: globalThis,
@@ -109,7 +109,7 @@ async function pipeline(source: WebSource, path: string) {
         name: 'woocommerce',
         source,
         destination,
-        steps: (await source.discover()).streams.map(
+        steps: (await source.discover({ signal })).streams.map(
           (stream) =>
             new Copy(stream, destination.table(stream.name), {
               id: `woocommerce:${stream.name}`,
@@ -123,7 +123,12 @@ async function pipeline(source: WebSource, path: string) {
   });
 }
 
-async function ingestion(origin: string, database: string, cache: string) {
+async function ingestion(
+  origin: string,
+  database: string,
+  cache: string,
+  signal: AbortSignal,
+) {
   return pipeline(
     new WebSource({
       cachePath: join(cache, 'web-http.sqlite'),
@@ -136,10 +141,11 @@ async function ingestion(origin: string, database: string, cache: string) {
       ],
     }),
     database,
+    signal,
   );
 }
 
-test('a page of the Store API whose body is not a list of products fails the run, and the products of the pages before it are stored', async () => {
+test('a page of the Store API whose body is not a list of products fails the run, and the products of the pages before it are stored', async (t) => {
   await using cache = await new TemporaryFiles().directory('web-cache-');
   // A plugin that answers 200 with WordPress's error object.
   await using upstream = await shop([
@@ -151,7 +157,12 @@ test('a page of the Store API whose body is not a list of products fails the run
     },
   ]);
   await using database = await new Sqlite().database();
-  const run = await ingestion(upstream.origin, database.path, cache.path);
+  const run = await ingestion(
+    upstream.origin,
+    database.path,
+    cache.path,
+    t.signal,
+  );
 
   await assert.rejects(
     run.run(),
@@ -168,7 +179,7 @@ test('a page of the Store API whose body is not a list of products fails the run
   );
 });
 
-test("the products of every page of a shop's Store API are stored, with their prices from minor units, decoded names and schema.org availability", async () => {
+test("the products of every page of a shop's Store API are stored, with their prices from minor units, decoded names and schema.org availability", async (t) => {
   await using cache = await new TemporaryFiles().directory('web-cache-');
   // Two products of other shops as their Store API answered on 2026-11-25:
   // alyoum.jo prices in USD, writes zero for "price on request" and gives a
@@ -293,7 +304,12 @@ test("the products of every page of a shop's Store API are stored, with their pr
     [cable, onRequest],
   ]);
   await using database = await new Sqlite().database();
-  const run = await ingestion(upstream.origin, database.path, cache.path);
+  const run = await ingestion(
+    upstream.origin,
+    database.path,
+    cache.path,
+    t.signal,
+  );
 
   assert.equal((await run.run())[0]?.count, 7);
   const rows = database.connection
@@ -418,8 +434,8 @@ test('a product that the shop removes is deleted, and the product that moves to 
   await using upstream = await shop(pages);
   await using database = await new Sqlite().database();
   const run = () =>
-    ingestion(upstream.origin, database.path, cache.path).then((ingested) =>
-      ingested.run(),
+    ingestion(upstream.origin, database.path, cache.path, t.signal).then(
+      (ingested) => ingested.run(),
     );
   await run();
   // The shop removes the laptop: the third product moves to the first page.

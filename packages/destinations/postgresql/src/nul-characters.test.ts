@@ -70,7 +70,7 @@ const client = (url: string, clients: AsyncDisposableStack) =>
     sql.end(),
   );
 
-test('a computed output whose text and error hold a NUL character is stored without it, and a refresh that makes the same output again leaves the row in its commit', async () => {
+test('a computed output whose text and error hold a NUL character is stored without it, and a refresh that makes the same output again leaves the row in its commit', async (t) => {
   await using database = await databases.database();
   await using clients = new AsyncDisposableStack();
   const url = database.connectionString;
@@ -126,8 +126,9 @@ test('a computed output whose text and error hold a NUL character is stored with
   ];
   const first = await stored();
 
+  const catalog = await source.discover({ signal: t.signal });
   await dataset.refresh({
-    copies: connections.flatMap((connection) => connection.configure()),
+    copies: connections.flatMap((connection) => connection.configure(catalog)),
     clock: globalThis,
     trigger: { kind: 'commit', tried: new Set() },
   });

@@ -144,12 +144,16 @@ const snake = (name: string) =>
 // One Apple source loaded as the hosts load it: every stream incrementally
 // into the documented reader view <snake_stream> of one SQLite file, with
 // files kept beside it.
-async function appleImport(source: Source, directory: string) {
+async function appleImport(
+  source: Source,
+  directory: string,
+  signal: AbortSignal,
+) {
   mkdirSync(directory, { recursive: true });
   const path = join(directory, 'data.sqlite');
   const destination = withWarehouse(new SQLiteDestination({ path }));
   const files = new LocalFiles({ directory: join(directory, 'files') });
-  const { streams } = await source.discover();
+  const { streams } = await source.discover({ signal });
   const connection = new Connection({
     name: 'apple',
     source,
@@ -663,7 +667,7 @@ test('Reminders extracts every stream of a list on this Mac into SQLite', async 
     },
   );
   const source = liveSource(list);
-  const streams = (await source.discover()).streams;
+  const streams = (await source.discover({ signal: t.signal })).streams;
 
   const records = await readRows(source, streams);
 
@@ -922,7 +926,11 @@ test('a Reminders pass the host stops while EventKit reads ends at once and is r
   const source = new AppleRemindersSource({
     store: new RemindersStore(helper.path, { env: process.env }),
   });
-  const reminders = await appleImport(source, join(scratch.path, 'import'));
+  const reminders = await appleImport(
+    source,
+    join(scratch.path, 'import'),
+    t.signal,
+  );
   const removal = new AbortController();
   const removed = new Error('the user removed this connector');
 
@@ -1149,7 +1157,7 @@ void test.each(
     }),
 );
 
-test('Reminders rejects unsupported selections without the EventKit helper', async () => {
+test('Reminders rejects unsupported selections without the EventKit helper', async (t) => {
   // No helper exists here: starting one would fail, so each rejection below
   // must come from validation before the helper is reached.
   await using missing = await new TemporaryFiles().directory('no-helper-');
@@ -1158,7 +1166,7 @@ test('Reminders rejects unsupported selections without the EventKit helper', asy
       env: process.env,
     }),
   });
-  const streams = (await source.discover()).streams;
+  const catalog = await source.discover({ signal: t.signal });
   const destination = new SQLiteDestination({
     path: join(missing.path, 'reminders.sqlite'),
   });
@@ -1166,7 +1174,7 @@ test('Reminders rejects unsupported selections without the EventKit helper', asy
 
   assert.equal(source.identity, 'apple-reminders:eventkit');
   assert.ok(
-    streams.every(
+    catalog.streams.every(
       (stream) =>
         stream.sourceDefinedCursor === true && stream.emitsDeletes === true,
     ),
@@ -1183,7 +1191,7 @@ test('Reminders rejects unsupported selections without the EventKit helper', asy
             destinationSyncMode: 'append',
           }),
         ],
-      }).configure(),
+      }).configure(catalog),
     /emits deletions; incremental copies require append_dedup/,
   );
   const forged = new Stream({
@@ -1191,15 +1199,22 @@ test('Reminders rejects unsupported selections without the EventKit helper', asy
     jsonSchema: { type: 'object', properties: {} },
     supportedSyncModes: ['full_refresh'],
   });
+  const [configured] = new Connection({
+    name: 'test',
+    source,
+    destination,
+    steps: [new Copy(forged, target)],
+  }).configure(catalog);
+  assert.equal(configured?.configuration.stream, source.reminders);
   assert.throws(
     () =>
-      new Connection({
-        name: 'test',
-        source,
-        destination,
-        steps: [new Copy(forged, target)],
-      }).configure(),
-    /discovered catalog/,
+      source.validate(
+        new CopyConfiguration(forged, {
+          syncMode: 'full_refresh',
+          destinationSyncMode: 'overwrite',
+        }),
+      ),
+    /not from this source's discovered catalog/,
   );
   assert.throws(
     () => source.reminders.file,
@@ -1364,6 +1379,7 @@ test('Reminders reads a list on this Mac as documented views that keep date comp
   const reminders = await appleImport(
     liveSource(list),
     join(scratch.path, 'import'),
+    t.signal,
   );
 
   await reminders.load();
@@ -1584,7 +1600,7 @@ test(
         path: join(scratch.path, 'reminders.sqlite'),
       }),
     );
-    const streams = (await source.discover()).streams;
+    const streams = (await source.discover({ signal: t.signal })).streams;
 
     const outcomes = await new Pipeline({
       clock: globalThis,
@@ -1624,7 +1640,7 @@ test('a Reminders watch keeps every stream current while EventKit reports no cha
   const data = join(dir.path, 'out.sqlite');
   const destination = withWarehouse(new SQLiteDestination({ path: data }));
   const history = new SQLiteSyncHistory();
-  const { streams } = await source.discover();
+  const { streams } = await source.discover({ signal: t.signal });
   const watching = new Pipeline({
     clock: globalThis,
     history,

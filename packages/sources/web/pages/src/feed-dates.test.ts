@@ -17,7 +17,7 @@ import { withWarehouse } from './testing/warehouse.ts';
 import { WebSource } from './web-source.ts';
 import { WebStream } from './web-stream.ts';
 
-test('an RSS item gives its page the pubDate as the publication time, and a pubDate that is not a date gives none', async () => {
+test('an RSS item gives its page the pubDate as the publication time, and a pubDate that is not a date gives none', async (t) => {
   await using cache = await new TemporaryFiles().directory('web-cache-');
   await using upstream = await new HttpServer((request, response) => {
     if (request.url === '/feed.xml')
@@ -37,7 +37,12 @@ test('an RSS item gives its page the pubDate as the publication time, and a pubD
   }).serve(new TcpEndpoint());
   await using database = await new Sqlite().database();
 
-  await run([`${upstream.origin}/feed.xml`], cache.path, database.path);
+  await run(
+    [`${upstream.origin}/feed.xml`],
+    cache.path,
+    database.path,
+    t.signal,
+  );
 
   assert.deepEqual(
     database.connection
@@ -63,7 +68,7 @@ test('an RSS item gives its page the pubDate as the publication time, and a pubD
   );
 });
 
-test('an Atom entry gives published as the publication time and updated only as the modification hint, while a sitemap keeps its lastmod', async () => {
+test('an Atom entry gives published as the publication time and updated only as the modification hint, while a sitemap keeps its lastmod', async (t) => {
   await using cache = await new TemporaryFiles().directory('web-cache-');
   await using upstream = await new HttpServer((request, response) => {
     if (request.url === '/atom.xml')
@@ -93,6 +98,7 @@ test('an Atom entry gives published as the publication time and updated only as 
     [`${upstream.origin}/atom.xml`, `${upstream.origin}/sitemap.xml`],
     cache.path,
     database.path,
+    t.signal,
   );
 
   assert.deepEqual(
@@ -125,7 +131,7 @@ test('an Atom entry gives published as the publication time and updated only as 
   );
 });
 
-test('a JSON Feed item gives date_published as the publication time and date_modified as the modification hint', async () => {
+test('a JSON Feed item gives date_published as the publication time and date_modified as the modification hint', async (t) => {
   await using cache = await new TemporaryFiles().directory('web-cache-');
   await using upstream = await new HttpServer((request, response) => {
     if (request.url === '/feed.json')
@@ -153,7 +159,12 @@ test('a JSON Feed item gives date_published as the publication time and date_mod
   }).serve(new TcpEndpoint());
   await using database = await new Sqlite().database();
 
-  await run([`${upstream.origin}/feed.json`], cache.path, database.path);
+  await run(
+    [`${upstream.origin}/feed.json`],
+    cache.path,
+    database.path,
+    t.signal,
+  );
 
   assert.deepEqual(
     database.connection
@@ -173,7 +184,7 @@ test('a JSON Feed item gives date_published as the publication time and date_mod
   );
 });
 
-test('a page that shows its date only as text under its title gets it as the inferred publication time, beside a null publishedTime and feed date', async () => {
+test('a page that shows its date only as text under its title gets it as the inferred publication time, beside a null publishedTime and feed date', async (t) => {
   await using cache = await new TemporaryFiles().directory('web-cache-');
   await using upstream = await new HttpServer((request, response) => {
     if (request.url === '/feed.xml')
@@ -192,7 +203,12 @@ test('a page that shows its date only as text under its title gets it as the inf
   }).serve(new TcpEndpoint());
   await using database = await new Sqlite().database();
 
-  await run([`${upstream.origin}/feed.xml`], cache.path, database.path);
+  await run(
+    [`${upstream.origin}/feed.xml`],
+    cache.path,
+    database.path,
+    t.signal,
+  );
 
   assert.deepEqual(
     database.connection
@@ -212,7 +228,12 @@ test('a page that shows its date only as text under its title gets it as the inf
   );
 });
 
-async function run(inputs: readonly string[], cache: string, database: string) {
+async function run(
+  inputs: readonly string[],
+  cache: string,
+  database: string,
+  signal: AbortSignal,
+) {
   const source = new WebSource({
     cachePath: join(cache, 'web-http.sqlite'),
     userAgent: 'elt-test/1.0',
@@ -238,7 +259,7 @@ async function run(inputs: readonly string[], cache: string, database: string) {
         name: 'web',
         source,
         destination,
-        steps: (await source.discover()).streams.map(
+        steps: (await source.discover({ signal })).streams.map(
           (stream) =>
             new Copy(stream, destination.table(stream.name), {
               id: `feed-dates:${stream.name}`,

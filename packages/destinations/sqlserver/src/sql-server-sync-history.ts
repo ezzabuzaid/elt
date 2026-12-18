@@ -121,18 +121,23 @@ export class SqlServerSyncHistory extends SyncHistory<SqlServerTable> {
       // The lock is held before the attempt commits, so no reader sees the
       // attempt before its lock is held.
       stack.use(await holdLock(dataSource, attemptLock(attempt.id)));
-      for (const { copy, coverage: covered } of copies)
+      // A copy whose stream the run never described has no coverage.
+      for (const declared of copies)
         await recording.query(
           `INSERT INTO ${coverage} ([attempt_id], [stream], [target_table], [sync_mode], [destination_sync_mode], [description], [selection])
            VALUES (CAST(@attempt AS bigint), @stream, @target, @syncMode, @destinationSyncMode, @description, CAST(@selection AS json))`,
           {
             attempt: attempt.id,
-            stream: copy.from.name,
-            target: copy.to.name,
-            syncMode: copy.modes.syncMode,
-            destinationSyncMode: copy.modes.destinationSyncMode,
-            description: covered.description,
-            selection: JSON.stringify(covered.selection),
+            stream: declared.copy.from.name,
+            target: declared.copy.to.name,
+            syncMode: declared.copy.modes.syncMode,
+            destinationSyncMode: declared.copy.modes.destinationSyncMode,
+            description:
+              'coverage' in declared ? declared.coverage.description : null,
+            selection:
+              'coverage' in declared
+                ? JSON.stringify(declared.coverage.selection)
+                : null,
           },
         );
       return attempt.id;

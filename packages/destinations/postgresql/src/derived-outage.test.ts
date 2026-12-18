@@ -236,7 +236,9 @@ async function failingRun(
   const pipeline = new Pipeline({
     clock: {
       setTimeout(callback: () => void, ms: number) {
-        timers++;
+        // The limit of the discovery at the start of the run, which this
+        // source ends at once, is no retry (elt ADR 0048).
+        if (ms !== 10 * 60_000) timers++;
         return globalThis.setTimeout(callback, ms);
       },
       clearTimeout: globalThis.clearTimeout,

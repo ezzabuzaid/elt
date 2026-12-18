@@ -36,7 +36,7 @@ const destination = new SQLiteDestination({ path });
 const history = new SQLiteSyncHistory();
 const result = await new Pipeline({ admission: new SemaphoreSlim(1), clock: globalThis, history, connections: [new Connection({
   name: 'web', source, destination,
-  steps: [new Copy((await source.discover()).get('articles'), destination.table('articles'), {
+  steps: [new Copy({ name: 'articles' }, destination.table('articles'), {
     id, syncMode, destinationSyncMode: syncMode === 'full_refresh' ? 'overwrite' : 'append_dedup',
   })],
 })] }).run();

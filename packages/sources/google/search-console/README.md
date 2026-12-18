@@ -41,7 +41,9 @@ const source = new SearchConsoleSource({
   siteUrls: ['sc-domain:example.com', 'sc-domain:example.org'],
 });
 const destination = new PostgresDestination({ url });
-const { streams } = await source.discover();
+const { streams } = await source.discover({
+  signal: AbortSignal.timeout(60_000),
+});
 
 await new Pipeline({
   clock: globalThis,

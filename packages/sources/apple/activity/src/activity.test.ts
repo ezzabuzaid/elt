@@ -59,11 +59,15 @@ const snake = (name: string) =>
 
 // One Apple source loaded as the hosts load it: every stream incrementally
 // into the documented reader view <snake_stream> of one SQLite file.
-async function appleImport(source: Source, directory: string) {
+async function appleImport(
+  source: Source,
+  directory: string,
+  signal: AbortSignal,
+) {
   await mkdir(directory, { recursive: true });
   const path = join(directory, 'data.sqlite');
   const destination = withWarehouse(new SQLiteDestination({ path }));
-  const { streams } = await source.discover();
+  const { streams } = await source.discover({ signal });
   const history = new SQLiteSyncHistory();
   const pipeline = new Pipeline({
     clock: globalThis,
@@ -357,7 +361,7 @@ function failedStreams(error: {
   return streams;
 }
 
-test('Activity reads every Biome stream, knowledgeC and the device list as documented views', async () => {
+test('Activity reads every Biome stream, knowledgeC and the device list as documented views', async (t) => {
   await using scratch = await new TemporaryFiles().directory('activity-');
   const location = await activityFixture(scratch.path);
   const at = new Date('2026-10-01T09:00:00.000Z');
@@ -614,6 +618,7 @@ test('Activity reads every Biome stream, knowledgeC and the device list as docum
   const activity = await appleImport(
     new AppleActivitySource(location),
     join(root, 'import'),
+    t.signal,
   );
 
   const loaded = await activity.load();
@@ -925,7 +930,7 @@ test('Activity reads every Biome stream, knowledgeC and the device list as docum
 
 // DevicePeer declares no key, so its rowid is the only identity sync.db
 // keeps, and two rows can name one device (ADR 0022).
-test('Activity loads each DevicePeer row by its rowid, also two rows that name one device', async () => {
+test('Activity loads each DevicePeer row by its rowid, also two rows that name one device', async (t) => {
   await using scratch = await new TemporaryFiles().directory('activity-');
   const location = await activityFixture(scratch.path);
   {
@@ -937,6 +942,7 @@ test('Activity loads each DevicePeer row by its rowid, also two rows that name o
   const activity = await appleImport(
     new AppleActivitySource(location),
     join(scratch.path, 'import'),
+    t.signal,
   );
 
   const loaded = await activity.load();
@@ -952,7 +958,7 @@ test('Activity loads each DevicePeer row by its rowid, also two rows that name o
   );
 });
 
-test('Activity keeps the rows of records macOS expired, deletes what was removed within their age, and rereads only changed segments', async () => {
+test('Activity keeps the rows of records macOS expired, deletes what was removed within their age, and rereads only changed segments', async (t) => {
   await using scratch = await new TemporaryFiles().directory('activity-');
   const location = await activityFixture(scratch.path);
   const root = scratch.path;
@@ -1017,6 +1023,7 @@ test('Activity keeps the rows of records macOS expired, deletes what was removed
   const activity = await appleImport(
     new AppleActivitySource(location),
     join(root, 'import'),
+    t.signal,
   );
   const changed = (loaded: Awaited<ReturnType<typeof activity.load>>) =>
     Object.fromEntries(
@@ -1089,7 +1096,7 @@ test('Activity keeps the rows of records macOS expired, deletes what was removed
   );
 });
 
-test('Activity names Full Disk Access for unreadable Biome folders, refuses an unknown knowledgeC layout, and fails only their streams', async () => {
+test('Activity names Full Disk Access for unreadable Biome folders, refuses an unknown knowledgeC layout, and fails only their streams', async (t) => {
   await using scratch = await new TemporaryFiles().directory('activity-');
   const location = await activityFixture(scratch.path);
   await writeSegment(scratch.path, 'App.MenuItem', 'local', '810000000000000', [
@@ -1098,6 +1105,7 @@ test('Activity names Full Disk Access for unreadable Biome folders, refuses an u
   const activity = await appleImport(
     new AppleActivitySource(location),
     join(scratch.path, 'import'),
+    t.signal,
   );
   await activity.load();
   const restricted = join(scratch.path, 'Biome/streams/restricted');
@@ -1165,7 +1173,7 @@ test('Activity names Full Disk Access for unreadable Biome folders, refuses an u
   }
 });
 
-test('Activity rounds payload and knowledgeC times to the millisecond, and truncates Biome’s write time', async () => {
+test('Activity rounds payload and knowledgeC times to the millisecond, and truncates Biome’s write time', async (t) => {
   await using scratch = await new TemporaryFiles().directory('activity-');
   const location = await activityFixture(scratch.path);
   const at = new Date('2026-10-01T09:00:00.000Z');
@@ -1207,6 +1215,7 @@ test('Activity rounds payload and knowledgeC times to the millisecond, and trunc
   const activity = await appleImport(
     new AppleActivitySource(location),
     join(scratch.path, 'import'),
+    t.signal,
   );
 
   await activity.load();
@@ -1231,7 +1240,7 @@ test('Activity rounds payload and knowledgeC times to the millisecond, and trunc
   );
 });
 
-test('Activity reads only segment files under local/ and remote/<device>/, not Biome’s tombstones or Finder’s files', async () => {
+test('Activity reads only segment files under local/ and remote/<device>/, not Biome’s tombstones or Finder’s files', async (t) => {
   await using scratch = await new TemporaryFiles().directory('activity-');
   const location = await activityFixture(scratch.path);
   const record = (bundleId: string): Slot => ({
@@ -1259,6 +1268,7 @@ test('Activity reads only segment files under local/ and remote/<device>/, not B
   const activity = await appleImport(
     new AppleActivitySource(location),
     join(scratch.path, 'import'),
+    t.signal,
   );
 
   const loaded = await activity.load();
@@ -1275,7 +1285,7 @@ test('Activity reads only segment files under local/ and remote/<device>/, not B
   );
 });
 
-test('Activity keeps an interaction archive whose root is nil as JSON null, not as a missing interaction', async () => {
+test('Activity keeps an interaction archive whose root is nil as JSON null, not as a missing interaction', async (t) => {
   await using scratch = await new TemporaryFiles().directory('activity-');
   const location = await activityFixture(scratch.path);
   const archive = await binaryPlist(
@@ -1318,6 +1328,7 @@ test('Activity keeps an interaction archive whose root is nil as JSON null, not 
   const activity = await appleImport(
     new AppleActivitySource(location),
     join(scratch.path, 'import'),
+    t.signal,
   );
 
   await activity.load();
@@ -1333,7 +1344,7 @@ test('Activity keeps an interaction archive whose root is nil as JSON null, not 
   );
 });
 
-test('Activity loads an app intent Biome stored without a verb, such as Clock’s alarm intent, with intentVerb NULL', async () => {
+test('Activity loads an app intent Biome stored without a verb, such as Clock’s alarm intent, with intentVerb NULL', async (t) => {
   await using scratch = await new TemporaryFiles().directory('activity-');
   const location = await activityFixture(scratch.path);
   const archive = await binaryPlist(
@@ -1362,6 +1373,7 @@ test('Activity loads an app intent Biome stored without a verb, such as Clock’
   const activity = await appleImport(
     new AppleActivitySource(location),
     join(scratch.path, 'import'),
+    t.signal,
   );
 
   await activity.load();
@@ -1382,7 +1394,7 @@ test('Activity loads an app intent Biome stored without a verb, such as Clock’
   );
 });
 
-test('Activity loads a Bluetooth event whose product ID Biome stored as -1, as it does for a device with no name, with productId -1', async () => {
+test('Activity loads a Bluetooth event whose product ID Biome stored as -1, as it does for a device with no name, with productId -1', async (t) => {
   await using scratch = await new TemporaryFiles().directory('activity-');
   const location = await activityFixture(scratch.path);
   // Laid out as this Mac's Biome stored one event on 2026-10-30 (address
@@ -1420,6 +1432,7 @@ test('Activity loads a Bluetooth event whose product ID Biome stored as -1, as i
   const activity = await appleImport(
     new AppleActivitySource(location),
     join(scratch.path, 'import'),
+    t.signal,
   );
 
   await activity.load();
@@ -1541,7 +1554,7 @@ test('Activity reads this Mac’s activity into SQLite', async (t) => {
     biome: biomeDirectory(homedir()),
     knowledge: knowledgeStorePath(homedir()),
   });
-  const activity = await appleImport(source, scratch.path);
+  const activity = await appleImport(source, scratch.path, t.signal);
 
   const startedAt = Date.now();
   const outcome = await activity.load().then(
@@ -1613,7 +1626,7 @@ test('an Activity watch keeps every stream current while its stores hold still',
   const data = join(dir.path, 'out.sqlite');
   const destination = withWarehouse(new SQLiteDestination({ path: data }));
   const history = new SQLiteSyncHistory();
-  const { streams } = await source.discover();
+  const { streams } = await source.discover({ signal: t.signal });
   const clock = createClock();
   const controller = new AbortController();
   const watching = new Pipeline({
@@ -1719,7 +1732,7 @@ test('an Activity pass over a large knowledgeC holds one event at a time, so it 
     const source = new AppleActivitySource({ biome: process.env.BIOME, knowledge: process.env.KNOWLEDGE });
     const destination = new SQLiteDestination({ path: process.env.OUT + '/data.sqlite' });
     { using database = open(destination.path); warehouse.apply(database, { rows: 'keep' }); }
-    const { streams } = await source.discover();
+    const { streams } = await source.discover({ signal: AbortSignal.timeout(60_000) });
     const history = new SQLiteSyncHistory();
     await new Pipeline({ admission: new SemaphoreSlim(1), clock: globalThis,
       history,

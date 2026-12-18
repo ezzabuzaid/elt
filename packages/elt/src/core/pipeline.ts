@@ -8,11 +8,13 @@ import {
 import { CheckpointFencedError } from '@zukhruf/checkpoint';
 
 import {
+  type DeclaredCopy,
   type RecordedPass,
   type StreamCheck,
   type SyncHistory,
   errorMessage,
 } from '../state/sync-history.ts';
+import type { Catalog } from './catalog.ts';
 import type { ChangeSignal } from './change-signal.ts';
 import type { PipelineClock } from './clock.ts';
 import {
@@ -46,6 +48,7 @@ import {
   PassStarted,
   passChannels,
 } from './pass-channels.ts';
+import { RaisedFailure, raisedFrom } from './raised-failure.ts';
 import { replicate } from './replication.ts';
 import { brokenSignals, watchSignals } from './signal-watch.ts';
 import type { FailureType, Source } from './source.ts';
@@ -57,6 +60,15 @@ import type { Target as DestinationTarget } from './target.ts';
 // ignores its signal must not hang its host's shutdown, as a grace period
 // bounds a process's SIGTERM before SIGKILL.
 const stopGraceMs = 1000;
+
+// How long a source may take to describe its streams at the start of a run
+// or a watch, on the pipeline's clock, before the pipeline stops the
+// discovery as a transient failure: a server that stalls during discovery
+// must not hold a run or a watch for good (#4206). Airbyte bounds the
+// discovery of a sync with a constant of its platform, 30 minutes, and no
+// connection sets its own; semantic-layer, the host that discovered SQL Server
+// before the pipeline did, stopped a discovery after 10 minutes (ADR 0048).
+const discoveryLimitMs = 10 * 60_000;
 
 // When a watch loads a stream again, with no change, after its copy failed
 // for a system or a transient reason, and a run a copy or a dataset that
@@ -200,7 +212,7 @@ export class Pipeline<Target extends DestinationTarget> {
       (connection) => connection.steps,
     ),
   ): Promise<void> {
-    for (const copy of this.#configured(steps, 'reset'))
+    for (const copy of await this.#configured(steps, 'reset'))
       await resetCopy(copy, this.#clock);
   }
 
@@ -212,10 +224,14 @@ export class Pipeline<Target extends DestinationTarget> {
       (connection) => connection.steps,
     ),
   ): Promise<void> {
-    for (const copy of this.#configured(steps, 'cleared'))
+    for (const copy of await this.#configured(steps, 'cleared'))
       await clearCopy(copy, this.#clock);
   }
 
+  // Before any pass, each source discovers its streams and each copy is
+  // configured with the stream of its name: a discovery that fails or takes
+  // longer than its limit, or a name that a source does not have, rejects the
+  // run, and the history records why (ADR 0048).
   // Once signal aborts, each pass stops at its next message and is recorded as
   // cancelled, and the run rejects with the signal's reason, as fetch does. A
   // stop that comes after the passes ended only stops the derived data
@@ -242,7 +258,9 @@ export class Pipeline<Target extends DestinationTarget> {
     readonly signal?: AbortSignal;
   }): Promise<CopyResult<Target>[]> {
     const signal = options?.signal;
-    const configured = await this.#declare();
+    const configured = await this.#declare(signal).catch((error: unknown) => {
+      throw unraised(error);
+    });
     // Aborted with the escalated failure of a pass or of a refresh, or an
     // error that the refreshes did not expect, which ends each wait for a
     // retry, and which the run rejects with.
@@ -306,10 +324,12 @@ export class Pipeline<Target extends DestinationTarget> {
     return results.map(({ failures: _, cancelled: __, ...result }) => result);
   }
 
-  // A watch first installs its sync history and checks its declarations. When
-  // that fails for a transient reason, such as a warehouse the history cannot
-  // reach, the watch tries again on the back-off of its retries, with no
-  // limit: no change of a source starts a watch that never started (ADR 0043).
+  // A watch first installs its sync history, has each source discover its
+  // streams and configures its copies (ADR 0048). When that fails for a
+  // transient reason, such as a warehouse the history cannot reach or a
+  // discovery that took longer than its limit, the watch tries again on the
+  // back-off of its retries, with no limit: no change of a source starts a
+  // watch that never started (ADR 0043).
   // A stop during a wait ends the watch with no error. Any other failure, and
   // an escalated one, rejects as itself.
   //
@@ -337,14 +357,19 @@ export class Pipeline<Target extends DestinationTarget> {
     let configured: readonly ConfiguredCopy<Target>[];
     for (let retries = 0; ; retries += 1) {
       try {
-        configured = await this.#declare();
+        configured = await this.#declare(signal);
         break;
       } catch (error) {
+        if (signal.aborted && error === signal.reason) return;
+        // A discovery says its own failure type; every other failure here
+        // is the history's.
         if (
           error instanceof EscalatedFailure ||
-          this.history.failureType(error) !== 'transient'
+          (error instanceof RaisedFailure
+            ? error.failureType
+            : this.history.failureType(error)) !== 'transient'
         )
-          throw error;
+          throw unraised(error);
       }
       await delay(retryBackoff.duration(retries), {
         clock: this.#clock,
@@ -530,7 +555,9 @@ export class Pipeline<Target extends DestinationTarget> {
                   await this.#recordWatched(
                     connection,
                     outcome.error,
-                    [name],
+                    covered(
+                      copies.filter(({ copy }) => copy.from.name === name),
+                    ),
                     watching,
                   );
                 } catch (error) {
@@ -679,7 +706,7 @@ export class Pipeline<Target extends DestinationTarget> {
         await this.#recordWatched(
           connection,
           failure.error,
-          [...streams.keys()],
+          covered(copies),
           signal,
         );
         stopped.push(connectionError(connection, failure.error));
@@ -812,10 +839,7 @@ export class Pipeline<Target extends DestinationTarget> {
         }
       }),
     );
-    const declared = steps.map(({ copy, configuration }) => ({
-      copy,
-      coverage: source.coverage(configuration.stream),
-    }));
+    const declared = covered(steps);
     let begun: RecordedPass<Target>;
     try {
       begun = await this.history.begin(connection, declared, this.#now());
@@ -943,7 +967,7 @@ export class Pipeline<Target extends DestinationTarget> {
   async #recordWatched(
     connection: Connection<Target>,
     failure: unknown,
-    stopped: readonly string[],
+    stopped: readonly DeclaredCopy<Target>[],
     signal: AbortSignal,
   ): Promise<void> {
     for (let retries = 0; ; retries += 1)
@@ -963,62 +987,132 @@ export class Pipeline<Target extends DestinationTarget> {
       }
   }
 
-  // Records a failure as a failed attempt of the streams that it stopped: why
-  // a connection stopped, or why the change signal of one stream failed. It
-  // rejects with the history's own error when the history cannot.
+  // Records a failure as a failed attempt of the copies that it stopped: why
+  // a connection could not be configured or stopped, or why the change
+  // signal of one stream failed. A failure of a discovery has the failure
+  // type that #discover gave it. It rejects with the history's own error
+  // when the history cannot.
   async #recordFailure(
     connection: Connection<Target>,
     failure: unknown,
-    stopped: readonly string[],
+    stopped: readonly DeclaredCopy<Target>[],
   ): Promise<void> {
-    const failureType = connection.source.failureType(failure);
-    // The attempt declares each stream once, as one read covers it once: a
-    // connection that copies a stream twice fails its validation for that,
-    // and the history still records why.
-    const streams = connection.steps.filter(
-      (copy, index, steps) =>
-        stopped.includes(copy.from.name) &&
-        steps.findIndex(({ from }) => from.name === copy.from.name) === index,
-    );
+    const error = unraised(failure);
+    const failureType =
+      failure instanceof RaisedFailure
+        ? failure.failureType
+        : connection.source.failureType(failure);
     {
       await using record = await this.history.begin(
         connection,
-        streams.map((copy) => ({
-          copy,
-          coverage: connection.source.coverage(copy.from),
-        })),
+        stopped,
         this.#now(),
       );
-      await record.fail(failure, failureType, this.#now());
+      await record.fail(error, failureType, this.#now());
     }
     passChannels.failure.publish(
-      new PassFailed(connection, failure, failureType),
+      new PassFailed(connection, error, failureType),
     );
   }
 
-  // Every declaration is configured and checked before any connection reads,
-  // so a wiring mistake stops the whole pipeline; the connection it belongs
-  // to records it, in a history installed first. Gives the copies as this
-  // run configured them.
-  async #declare(): Promise<readonly ConfiguredCopy<Target>[]> {
+  // The streams of a source as it describes them now, within
+  // discoveryLimitMs on the pipeline's clock. A discovery that the limit
+  // stops is a transient failure, and any other failure of the source has
+  // the source's failure type, as a RaisedFailure; a stop of signal rejects
+  // with its reason.
+  async #discover(
+    source: Source,
+    signal: AbortSignal | undefined,
+  ): Promise<Catalog> {
+    const limit = new AbortController();
+    const timer = this.#clock.setTimeout(
+      () =>
+        limit.abort(
+          new DOMException(
+            `Source ${source.identity} did not describe its streams within ${discoveryLimitMs / 60_000} minutes`,
+            'TimeoutError',
+          ),
+        ),
+      discoveryLimitMs,
+    );
+    try {
+      return await source.discover({
+        signal:
+          signal === undefined
+            ? limit.signal
+            : AbortSignal.any([signal, limit.signal]),
+      });
+    } catch (error) {
+      if (signal?.aborted === true && error === signal.reason) throw error;
+      throw limit.signal.aborted && error === limit.signal.reason
+        ? new RaisedFailure(error, 'transient')
+        : raisedFrom(source, error);
+    } finally {
+      this.#clock.clearTimeout(timer);
+    }
+  }
+
+  // The copies of a connection as configured with the streams that its
+  // source discovers now, or why they cannot be, with the copies that the
+  // failure stopped.
+  async #configure(
+    connection: Connection<Target>,
+    signal: AbortSignal | undefined,
+  ): Promise<
+    | { readonly copies: readonly ConfiguredCopy<Target>[] }
+    | {
+        readonly connection: Connection<Target>;
+        readonly failure: unknown;
+        readonly stopped: readonly DeclaredCopy<Target>[];
+      }
+  > {
+    let catalog: Catalog;
+    try {
+      catalog = await this.#discover(connection.source, signal);
+    } catch (failure) {
+      return { connection, failure, stopped: declaredOf(connection, []) };
+    }
+    try {
+      return { copies: connection.configure(catalog) };
+    } catch (failure) {
+      return {
+        connection,
+        failure,
+        stopped: declaredOf(connection, catalog.streams),
+      };
+    }
+  }
+
+  // Every source discovers its streams, and every declaration is configured
+  // and checked, before any connection reads, so a wiring mistake stops the
+  // whole pipeline. The sources discover side by side, each within
+  // discoveryLimitMs (ADR 0048). Each connection that failed records why, in
+  // a history installed first, and the first failure rejects; a stop of
+  // signal rejects with its reason and records nothing. Gives the copies as
+  // this run configured them.
+  async #declare(
+    signal: AbortSignal | undefined,
+  ): Promise<readonly ConfiguredCopy<Target>[]> {
     this.#assertDistinct();
     for (const connection of this.connections)
       this.history.validate(connection);
     await this.history.install(this.connections, this.#now());
-    const configured: ConfiguredCopy<Target>[] = [];
-    for (const connection of this.connections)
-      try {
-        configured.push(...connection.configure());
-      } catch (error) {
-        await this.#recordFailure(
-          connection,
-          error,
-          connection.steps.map(({ from }) => from.name),
-        ).catch((unrecorded: unknown) => {
-          throw unrecordedFailure(connection, error, unrecorded);
-        });
-        throw error;
-      }
+    const results = await Promise.all(
+      this.connections.map((connection) => this.#configure(connection, signal)),
+    );
+    signal?.throwIfAborted();
+    const failed = results.filter((result) => 'failure' in result);
+    for (const { connection, failure, stopped } of failed)
+      await this.#recordFailure(connection, failure, stopped).catch(
+        (unrecorded: unknown) => {
+          throw unrecordedFailure(connection, unraised(failure), unrecorded);
+        },
+      );
+    const [first] = failed;
+    if (first !== undefined) throw first.failure;
+    const configured = results.flatMap((result) =>
+      'copies' in result ? result.copies : [],
+    );
     for (const dataset of this.#declared) {
       dataset.validate(configured);
       if (dataset instanceof CompositeDataset)
@@ -1027,17 +1121,31 @@ export class Pipeline<Target extends DestinationTarget> {
     return Object.freeze(configured);
   }
 
-  // Copies of this pipeline as their connections configure them now, after
-  // the checks of every connection that a run makes, so a reset or a clear
-  // changes nothing until each copy it names is this pipeline's and valid.
-  #configured(
+  // Copies of this pipeline as their connections configure them now, with
+  // the streams that their sources discover, so a reset or a clear changes
+  // nothing until each copy it names is this pipeline's and valid.
+  async #configured(
     steps: readonly Copy<Target>[],
     verb: 'reset' | 'cleared',
-  ): readonly ConfiguredCopy<Target>[] {
+  ): Promise<readonly ConfiguredCopy<Target>[]> {
     this.#assertDistinct();
-    const configured = this.connections.flatMap((connection) =>
-      connection.configure(),
-    );
+    const configured = (
+      await Promise.all(
+        this.connections
+          .filter((connection) =>
+            steps.some((copy) => connection.steps.includes(copy)),
+          )
+          .map(async (connection) =>
+            connection.configure(
+              await this.#discover(connection.source, undefined).catch(
+                (error: unknown) => {
+                  throw unraised(error);
+                },
+              ),
+            ),
+          ),
+      )
+    ).flat();
     return steps.map((copy) => {
       const found = configured.find((each) => each.copy === copy);
       if (found === undefined)
@@ -1121,4 +1229,42 @@ async function checked(
 
 function isDisposable(value: object): value is Disposable | AsyncDisposable {
   return Symbol.dispose in value || Symbol.asyncDispose in value;
+}
+
+// What a failed discovery wraps: the error of the source or of its limit.
+function unraised(error: unknown): unknown {
+  return error instanceof RaisedFailure ? error.error : error;
+}
+
+// What a pass declares of configured copies: each with what a pass over its
+// stream covers.
+function covered<Target extends DestinationTarget>(
+  copies: readonly ConfiguredCopy<Target>[],
+): DeclaredCopy<Target>[] {
+  return copies.map(({ connection, copy, configuration }) => ({
+    copy,
+    coverage: connection.source.coverage(configuration.stream),
+  }));
+}
+
+// The copies of a connection that a failed configuration stopped, each
+// stream once, as one read covers it once: a connection that copies a stream
+// twice fails its configuration for that, and the history still records
+// why. A copy whose stream streams holds is covered; one whose stream the run
+// never described is declared by its name and modes alone (ADR 0048).
+function declaredOf<Target extends DestinationTarget>(
+  connection: Connection<Target>,
+  streams: readonly Stream[],
+): DeclaredCopy<Target>[] {
+  return connection.steps
+    .filter(
+      (copy, index, steps) =>
+        steps.findIndex(({ from }) => from.name === copy.from.name) === index,
+    )
+    .map((copy) => {
+      const stream = streams.find(({ name }) => name === copy.from.name);
+      return stream === undefined
+        ? { copy }
+        : { copy, coverage: connection.source.coverage(stream) };
+    });
 }

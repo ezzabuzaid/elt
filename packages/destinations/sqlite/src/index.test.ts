@@ -923,20 +923,21 @@ class OwnedSource extends LiveSource {
   protected override async *extract() {}
 }
 
-test('a source discovers the stream objects of its own catalog, and a copy of one of them validates', async () => {
+test('a source discovers the stream objects of its own catalog, and a copy of one of them validates', async (t) => {
   await using scratch = await new TemporaryFiles().directory('elt-owned-');
   const source = new OwnedSource();
   const destination = new SQLiteDestination({
     path: join(scratch.path, 'owned.sqlite'),
   });
 
-  assert.deepEqual((await source.discover()).streams, [source.records]);
+  const catalog = await source.discover({ signal: t.signal });
+  assert.deepEqual(catalog.streams, [source.records]);
   new Connection({
     name: 'test',
     source,
     destination,
     steps: [new Copy(source.records, destination.table('records'))],
-  }).configure();
+  }).configure(catalog);
 });
 
 void test.each(
@@ -952,21 +953,29 @@ void test.each(
     },
   ],
   (row) =>
-    test(`a source refuses ${row.name}, which is not from its own catalog`, async () => {
+    test(`a copy that names its stream with ${row.name} is configured with the source's own stream, and the source refuses a configuration that holds ${row.name}`, async (t) => {
       await using scratch = await new TemporaryFiles().directory('elt-owned-');
       const source = new OwnedSource();
       const destination = new SQLiteDestination({
         path: join(scratch.path, 'owned.sqlite'),
       });
+      const forged = row.stream(source);
 
+      const [configured] = new Connection({
+        name: 'test',
+        source,
+        destination,
+        steps: [new Copy(forged, destination.table('records'))],
+      }).configure(await source.discover({ signal: t.signal }));
+      assert.equal(configured?.configuration.stream, source.records);
       assert.throws(
         () =>
-          new Connection({
-            name: 'test',
-            source,
-            destination,
-            steps: [new Copy(row.stream(source), destination.table('records'))],
-          }).configure(),
+          source.validate(
+            new CopyConfiguration(forged, {
+              syncMode: 'full_refresh',
+              destinationSyncMode: 'overwrite',
+            }),
+          ),
         /not from this source's discovered catalog/,
       );
     }),
@@ -1566,7 +1575,7 @@ test('deletions remove keyed rows from a deduplicating SQLite table', async () =
   assert.deepEqual(names(), ['A2']);
 });
 
-test('deletion streams require keyed deduplicating copies and well-formed keys', async () => {
+test('deletion streams require keyed deduplicating copies and well-formed keys', async (t) => {
   const selectable = (overrides: object = {}) =>
     new Stream({
       name: 'items',
@@ -1606,6 +1615,7 @@ test('deletion streams require keyed deduplicating copies and well-formed keys',
   }
   await using scratch = await new TemporaryFiles().directory('elt-delete-');
   const source = new DeletingSource();
+  const catalog = await source.discover({ signal: t.signal });
   const sqlite = withWarehouse(
     new SQLiteDestination({
       path: join(scratch.path, 'd.sqlite'),
@@ -1629,7 +1639,7 @@ test('deletion streams require keyed deduplicating copies and well-formed keys',
               ...options,
             }),
           ],
-        }).configure(),
+        }).configure(catalog),
       message,
     );
 
@@ -1658,7 +1668,7 @@ test('deletion streams require keyed deduplicating copies and well-formed keys',
     source,
     destination: sqlite,
     steps: [copy],
-  }).configure();
+  }).configure(catalog);
   assert.equal(configured?.configuration.dedupPolicy, 'replace');
 
   const history = new SQLiteSyncHistory();
@@ -1854,7 +1864,7 @@ test('snapshot diffs load only changes, delete vanished keys and survive replay'
   const messages = await Array.fromAsync(
     readFromStart(
       source,
-      [new CopyConfiguration(copy.from, copy.modes, copy.to.fileReads)],
+      [new CopyConfiguration(items, copy.modes, copy.to.fileReads)],
       {
         clock: globalThis,
       },
@@ -3820,7 +3830,7 @@ test('a full refresh whose partition fails keeps the previous table', async () =
   assert.deepEqual(rows(), ['a=1', 'b=1']);
 });
 
-test('partition declarations are validated before extraction', async () => {
+test('partition declarations are validated before extraction', async (t) => {
   const stream = (partitionKey: string[]) =>
     new Stream({
       name: 'pages',
@@ -3867,37 +3877,24 @@ test('partition declarations are validated before extraction', async () => {
   };
   await assert.rejects(read(['a', 'a']), /lists partition \["a"\] twice/);
 
-  const partitioned = new Stream({
-    name: 'pages',
-    jsonSchema: {
-      description: 'One pages record.',
-      type: 'object',
-      properties: {
-        site: { description: 'Site of the record.', type: 'string' },
-        path: { description: 'Path of the record.', type: 'string' },
-      },
-      required: ['site', 'path'],
-    },
-    primaryKey: ['site', 'path'],
-    supportedSyncModes: ['full_refresh'],
-    partitionKey: ['site'],
-  });
   // The stream's key includes its partition key, and a copy cannot narrow it.
+  const sites = new Sites(['a'], { a: [] });
+  const catalog = await sites.discover({ signal: t.signal });
   assert.throws(
     () =>
       new Connection({
         name: 'test',
-        source: new Sites(['a'], { a: [] }),
+        source: sites,
         destination,
         steps: [
-          new Copy(partitioned, destination.table('pages'), {
+          new Copy(sites.pages, destination.table('pages'), {
             syncMode: 'full_refresh',
             destinationSyncMode: 'overwrite_dedup',
             dedupPolicy: 'replace',
             primaryKey: ['path'],
           }),
         ],
-      }).configure(),
+      }).configure(catalog),
     /defines its own primary key; omit primaryKey/,
   );
 });
@@ -4132,14 +4129,15 @@ test('a clear waits for a reader in another process instead of failing', async (
       path: join(scratch.path, 'out.sqlite'),
     }),
   );
-  const copy = new Copy(scripted('docs'), destination.table('docs'));
+  const docs = scripted('docs');
+  const copy = new Copy(docs, destination.table('docs'));
   {
     await using load = await destination.load({
       clock: globalThis,
       connection: 'docs',
     });
     await using stage = await load.prepare(
-      new CopyConfiguration(copy.from, copy.modes, copy.to.fileReads),
+      new CopyConfiguration(docs, copy.modes, copy.to.fileReads),
       copy.to,
       { writer: 'writer', reloading: false },
     );
@@ -4149,7 +4147,7 @@ test('a clear waits for a reader in another process instead of failing', async (
   await using _reader = await readerInAnotherProcess(destination.path);
 
   await destination.clear(
-    new CopyConfiguration(copy.from, copy.modes, copy.to.fileReads),
+    new CopyConfiguration(docs, copy.modes, copy.to.fileReads),
     copy.to,
     {
       writer: 'writer',

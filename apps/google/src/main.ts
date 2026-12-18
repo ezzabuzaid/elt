@@ -67,8 +67,10 @@ const health = new GoogleHealthSource({
   }),
 });
 
-const { streams } = await source.discover();
-const { streams: healthStreams } = await health.discover();
+// Google Health's streams are fixed; the host bounds the listing.
+const { streams: healthStreams } = await health.discover({
+  signal: AbortSignal.timeout(60_000),
+});
 
 await new Pipeline({
   clock: globalThis,
@@ -78,7 +80,18 @@ await new Pipeline({
       name: 'google-search-console',
       source,
       destination,
-      steps: streams.map(
+      steps: [
+        source.sites,
+        source.sitemaps,
+        source.sitemapContents,
+        source.searchAnalyticsDaily,
+        source.searchAnalyticsQueries,
+        source.searchAnalyticsPages,
+        source.searchAnalyticsCountries,
+        source.urlInspection,
+        source.urlInspectionSitemaps,
+        source.urlInspectionReferrers,
+      ].map(
         (stream) =>
           new Copy(
             stream,

@@ -61,7 +61,7 @@ test(
         ? 'needs SHAREPOINT_TENANT_ID, SHAREPOINT_CLIENT_ID, SHAREPOINT_CLIENT_SECRET and SHAREPOINT_LIVE_SITE_URL'
         : false,
   },
-  async () => {
+  async (t) => {
     await using dir = await new TemporaryFiles().directory('sharepoint-live-');
     const source = new SharePointSource({
       client: new SharePointClient({
@@ -79,7 +79,7 @@ test(
     );
     const files = new LocalFiles({ directory: join(dir.path, 'files') });
     const parser = new WorkbookParser();
-    const { streams } = await source.discover();
+    const { streams } = await source.discover({ signal: t.signal });
     const driveItems = destination.table('driveItems', (c) => [
       ...SQLiteColumns.fromSchema(source.driveItems.jsonSchema),
       c

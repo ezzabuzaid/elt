@@ -77,8 +77,10 @@ export default async function pipeline() {
         destination,
         // The articles stream and the routes, crawls and failures streams
         // that the source declares beside it, each into the reader view of
-        // its name.
-        steps: (await source.discover()).streams.map(
+        // its name. The streams are fixed; the host bounds the listing.
+        steps: (
+          await source.discover({ signal: AbortSignal.timeout(60_000) })
+        ).streams.map(
           (stream) =>
             new Copy(stream, destination.table(stream.name), {
               id: `web:${stream.name}`,

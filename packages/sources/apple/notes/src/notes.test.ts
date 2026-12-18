@@ -42,12 +42,16 @@ const snake = (name: string) =>
 // One Apple source loaded as the hosts load it: every stream incrementally
 // into the documented reader view <snake_stream> of one SQLite file, with
 // files kept beside it.
-async function appleImport(source: Source, directory: string) {
+async function appleImport(
+  source: Source,
+  directory: string,
+  signal: AbortSignal,
+) {
   mkdirSync(directory, { recursive: true });
   const path = join(directory, 'data.sqlite');
   const destination = withWarehouse(new SQLiteDestination({ path }));
   const files = new LocalFiles({ directory: join(directory, 'files') });
-  const { streams } = await source.discover();
+  const { streams } = await source.discover({ signal });
   const connection = new Connection({
     name: 'apple',
     source,
@@ -320,12 +324,13 @@ function failureTypes(error: {
   ];
 }
 
-test('Notes reads as documented views that follow edits and deletions', async () => {
+test('Notes reads as documented views that follow edits and deletions', async (t) => {
   await using scratch = await new TemporaryFiles().directory('notes-views-');
   const path = await noteStoreFixture(join(scratch.path, 'native'));
   const notes = await appleImport(
     new AppleNotesSource({ path }),
     join(scratch.path, 'import'),
+    t.signal,
   );
   await notes.load();
 
@@ -424,7 +429,7 @@ test('Notes reads as documented views that follow edits and deletions', async ()
   );
 });
 
-test('a Notes store that cannot be read publishes nothing, and an empty one publishes empty views', async () => {
+test('a Notes store that cannot be read publishes nothing, and an empty one publishes empty views', async (t) => {
   await using scratch = await new TemporaryFiles().directory('notes-views-');
   const path = await noteStoreFixture(join(scratch.path, 'native'));
   {
@@ -434,10 +439,12 @@ test('a Notes store that cannot be read publishes nothing, and an empty one publ
   const missing = await appleImport(
     new AppleNotesSource({ path: join(scratch.path, 'missing.sqlite') }),
     join(scratch.path, 'missing'),
+    t.signal,
   );
   const empty = await appleImport(
     new AppleNotesSource({ path }),
     join(scratch.path, 'empty'),
+    t.signal,
   );
 
   await assert.rejects(

@@ -68,7 +68,12 @@ async function ran(run: Promise<unknown>, time: Clock) {
 }
 
 // Every web stream of the source, copied incrementally into SQLite.
-async function pipeline(source: WebSource, path: string, time: Clock) {
+async function pipeline(
+  source: WebSource,
+  path: string,
+  time: Clock,
+  signal: AbortSignal,
+) {
   const destination = withWarehouse(new SQLiteDestination({ path }));
   return new Pipeline({
     clock: time,
@@ -78,7 +83,7 @@ async function pipeline(source: WebSource, path: string, time: Clock) {
         name: 'web',
         source,
         destination,
-        steps: (await source.discover()).streams.map(
+        steps: (await source.discover({ signal })).streams.map(
           (stream) =>
             new Copy(stream, destination.table(stream.name), {
               id: `web:${stream.name}`,
@@ -110,7 +115,7 @@ function sitemap(origin: string, paths: readonly string[]) {
 const article = (path: string) =>
   `<html><head><title>${path}</title></head><body><article><p>The report at ${path} has enough words to read as an article of its own.</p></article></body></html>`;
 
-test('two inputs on one origin share its robots.txt and its delay', async () => {
+test('two inputs on one origin share its robots.txt and its delay', async (t) => {
   const time = clock(0);
   await using cache = await new TemporaryFiles().directory('web-cache-');
   const requests: { path: string; at: number }[] = [];
@@ -141,6 +146,7 @@ test('two inputs on one origin share its robots.txt and its delay', async () => 
     }),
     database.path,
     time,
+    t.signal,
   );
 
   await ran(ingestion.run(), time);
@@ -155,7 +161,7 @@ test('two inputs on one origin share its robots.txt and its delay', async () => 
   assert.equal(next - last, 1000);
 });
 
-test("a 429 to one input holds another input's requests to that origin", async () => {
+test("a 429 to one input holds another input's requests to that origin", async (t) => {
   const time = clock(0);
   await using cache = await new TemporaryFiles().directory('web-cache-');
   const requests: string[] = [];
@@ -187,6 +193,7 @@ test("a 429 to one input holds another input's requests to that origin", async (
     }),
     database.path,
     time,
+    t.signal,
   );
 
   await ran(assert.rejects(ingestion.run(), PipelineError), time);
@@ -195,7 +202,7 @@ test("a 429 to one input holds another input's requests to that origin", async (
   assert.deepEqual(requests, ['/robots.txt', '/a.xml', '/a']);
 });
 
-test('a block and a slowdown outlive the source that met them', async () => {
+test('a block and a slowdown outlive the source that met them', async (t) => {
   const time = clock(0);
   await using cache = await new TemporaryFiles().directory('web-cache-');
   const cachePath = join(cache.path, 'web-http.sqlite');
@@ -231,6 +238,7 @@ test('a block and a slowdown outlive the source that met them', async () => {
         }),
         database.path,
         time,
+        t.signal,
       )
     ).run();
   // A run that meets the block fails; one that asks nothing does not.
@@ -260,7 +268,7 @@ test('a block and a slowdown outlive the source that met them', async () => {
   assert.equal(pageAt - sitemapAt, 1900);
 });
 
-test("an article's extra requests pass the robots.txt and the delay of their origin", async () => {
+test("an article's extra requests pass the robots.txt and the delay of their origin", async (t) => {
   const time = clock(0);
   await using cache = await new TemporaryFiles().directory('web-cache-');
   const requests: { path: string; at: number }[] = [];
@@ -297,6 +305,7 @@ test("an article's extra requests pass the robots.txt and the delay of their ori
     }),
     database.path,
     time,
+    t.signal,
   );
 
   await ran(ingestion.run(), time);
