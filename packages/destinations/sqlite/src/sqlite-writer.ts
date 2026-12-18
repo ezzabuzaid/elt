@@ -1,7 +1,6 @@
 import { hash, randomUUID } from 'node:crypto';
 import type { DatabaseSync, SQLInputValue } from 'node:sqlite';
 
-import type { SqliteWrite } from '@zukhruf/checkpoint/sqlite';
 import { quoteIdentifier } from '@zukhruf/sql/sqlite';
 import { open } from '@zukhruf/sqlite-open';
 import { transaction } from '@zukhruf/sqlite-transaction';
@@ -730,7 +729,7 @@ export abstract class SQLiteWriter extends Writer {
   prepare(
     load: SQLiteLoad,
     { writer, reloading }: { writer: string; reloading: boolean },
-  ): Stage<SqliteWrite> {
+  ): Stage<'sqlite'> {
     const { database, loadedAt } = load;
     const name = quoteIdentifier(`_elt_stage_${this.hash}`);
     const stage = `temp.${name}`;

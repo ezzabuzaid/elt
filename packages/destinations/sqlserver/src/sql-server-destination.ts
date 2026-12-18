@@ -1,12 +1,11 @@
-import {
-  SqlServerCheckpointStore,
-  type SqlServerWrite,
-} from '@zukhruf/checkpoint/sqlserver';
+import { CheckpointStore, type Engine } from '@zukhruf/checkpoint';
+import { SqlServerDatabase as CheckpointDatabase } from '@zukhruf/database/sqlserver';
 import type { SqlServerDataSource } from '@zukhruf/sql/sqlserver';
 
 import {
   type CopyConfiguration,
   Destination,
+  type Destinations,
   type FailureType,
   type FileStorage,
   type Load,
@@ -50,7 +49,7 @@ const login = Symbol('login');
 // ADR 0022).
 export class SqlServerDestination extends Destination<
   SqlServerTable,
-  SqlServerWrite
+  'sqlserver'
 > {
   readonly supportedDestinationSyncModes = Object.freeze([
     'append',
@@ -92,24 +91,16 @@ export class SqlServerDestination extends Destination<
   override async load(owner: {
     clock: PipelineClock;
     connection: string;
-  }): Promise<Load<SqlServerTable, SqlServerWrite>> {
+  }): Promise<Load<SqlServerTable, 'sqlserver'>> {
     const load = await openSqlServerLoad(
       this[database],
       { connector: owner.connection },
       { clock: owner.clock, retention: this.retention },
     );
-    let checkpoints: SqlServerCheckpointStore;
-    try {
-      checkpoints = await SqlServerCheckpointStore.open({
-        queryable: load.dataSource,
-        schema,
-      });
-    } catch (error) {
-      await load[Symbol.asyncDispose]();
-      throw error;
-    }
     return {
-      checkpoints,
+      checkpoints: new CheckpointStore(
+        new CheckpointDatabase(load.dataSource, { schema }),
+      ),
       prepare: (configuration, target, binding) =>
         this.createWriter(configuration, target).prepare(load, binding),
       [Symbol.asyncDispose]: () => load[Symbol.asyncDispose](),
@@ -117,17 +108,15 @@ export class SqlServerDestination extends Destination<
   }
 
   override async checkpoints(): Promise<
-    AsyncDisposable & { readonly store: SqlServerCheckpointStore }
+    AsyncDisposable & { readonly store: CheckpointStore<'sqlserver'> }
   > {
     const dataSource = this[database].dataSource();
     try {
       await warehouse.check(dataSource);
-      const store = await SqlServerCheckpointStore.open({
-        queryable: dataSource,
-        schema,
-      });
       return {
-        store,
+        store: new CheckpointStore(
+          new CheckpointDatabase(dataSource, { schema }),
+        ),
         [Symbol.asyncDispose]: () => dataSource[Symbol.asyncDispose](),
       };
     } catch (error) {
@@ -226,7 +215,7 @@ export class SqlServerDestination extends Destination<
 // database, such as its parts and its connection string, count as two until
 // SqlServerDatabase names its server and database again.
 export function sameDatabase(
-  destination: Destination<SqlServerTable>,
+  destination: Destinations<SqlServerTable>[Engine],
   into: SqlServerDestination,
 ): boolean {
   return (

@@ -2,7 +2,7 @@
 
 This note records each piece of code that is in two places, what changed in the copy and why. Until a third place appears, mirror every fix in both copies and name both files in the commit.
 
-No package of elt holds a checkpoint adapter. `@zukhruf/checkpoint` and `@zukhruf/schema-drift` take the queryable ports of `@zukhruf/sql`: elt-postgresql gives them a `PostgresJsQueryable` (`postgresSession(sql)` for a host), and elt-sqlserver gives them a `SqlServerDataSource`.
+No package of elt holds a checkpoint adapter. `@zukhruf/checkpoint` takes a `Database` of `@zukhruf/database`, which each destination builds over its own connection. `@zukhruf/schema-drift` takes the queryable ports of `@zukhruf/sql`: elt-postgresql gives it a `PostgresJsQueryable` (`postgresSession(sql)` for a host), and elt-sqlserver gives it a `SqlServerDataSource`.
 
 ## Writing the changes of a keyed collection into a map state
 

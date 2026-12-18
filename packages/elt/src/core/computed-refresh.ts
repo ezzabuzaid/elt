@@ -1,6 +1,7 @@
 import { hash } from 'node:crypto';
 
 import { Cond, ErrGroup } from '@zukhruf/async';
+import type { Engine } from '@zukhruf/checkpoint';
 import { Vector } from '@zukhruf/vectors';
 
 import { errorMessage } from '../state/sync-history.ts';
@@ -234,7 +235,7 @@ type PrepareOutputs<Row> = (
   reuse: (stored: ReadonlyMap<string, StoredOutput>) => ReadonlySet<string>,
 ) => Promise<PreparedOutputs<Row>>;
 
-type Refresh<Input, Compute, Row, Logged extends InputLog> = {
+type Refresh<Input, Compute, Row, Logged extends InputLog, E extends Engine> = {
   readonly rule: Compute;
   readonly inputs: () => Promise<ReadonlyMap<string, Input> | null>;
   readonly prepare: PrepareOutputs<Row>;
@@ -245,21 +246,27 @@ type Refresh<Input, Compute, Row, Logged extends InputLog> = {
   // while no input changed since the last refresh that ended current (ADR
   // 0046); null while an input keeps no log of its changes, such as a view,
   // so each refresh reads every input.
-  readonly log: ChangeLog<Logged> | null;
+  readonly log: ChangeLog<Logged, E> | null;
 };
 
-type RuleRefresh<Input, Logged extends InputLog> = Refresh<
+type RuleRefresh<Input, Logged extends InputLog, E extends Engine> = Refresh<
   Input,
   Rule<Input, RuleColumns, readonly string[]>,
   OutputRow,
-  Logged
+  Logged,
+  E
 >;
 
-type TableRuleRefresh<Input, Logged extends InputLog> = Refresh<
+type TableRuleRefresh<
+  Input,
+  Logged extends InputLog,
+  E extends Engine,
+> = Refresh<
   Input,
   TableRule<Input, RuleColumns, RuleColumns, readonly string[]>,
   TableOutputRow,
-  Logged
+  Logged,
+  E
 >;
 
 // Brings the outputs of a computed dataset in step with its inputs, as pgai's
@@ -283,14 +290,22 @@ type TableRuleRefresh<Input, Logged extends InputLog> = Refresh<
 // takes that row, also when that key's input is gone or changes in the same
 // refresh, and the rule makes each other input once for all its keys (ADR
 // 0039).
-export async function refreshComputed<Input, Logged extends InputLog>(
-  refresh: RuleRefresh<Input, Logged>,
-): Promise<void>;
-export async function refreshComputed<Input, Logged extends InputLog>(
-  refresh: TableRuleRefresh<Input, Logged>,
-): Promise<void>;
-export async function refreshComputed<Input, Logged extends InputLog>(
-  refresh: RuleRefresh<Input, Logged> | TableRuleRefresh<Input, Logged>,
+export async function refreshComputed<
+  Input,
+  Logged extends InputLog,
+  E extends Engine,
+>(refresh: RuleRefresh<Input, Logged, E>): Promise<void>;
+export async function refreshComputed<
+  Input,
+  Logged extends InputLog,
+  E extends Engine,
+>(refresh: TableRuleRefresh<Input, Logged, E>): Promise<void>;
+export async function refreshComputed<
+  Input,
+  Logged extends InputLog,
+  E extends Engine,
+>(
+  refresh: RuleRefresh<Input, Logged, E> | TableRuleRefresh<Input, Logged, E>,
 ): Promise<void> {
   const { log } = refresh;
   if (log === null) await compare(refresh);
@@ -299,8 +314,8 @@ export async function refreshComputed<Input, Logged extends InputLog>(
 
 // Compares the outputs with every input. Gives whether it read the inputs,
 // which it does not while a relation that the dataset reads is gone.
-async function compare<Input, Logged extends InputLog>(
-  refresh: RuleRefresh<Input, Logged> | TableRuleRefresh<Input, Logged>,
+async function compare<Input, Logged extends InputLog, E extends Engine>(
+  refresh: RuleRefresh<Input, Logged, E> | TableRuleRefresh<Input, Logged, E>,
 ): Promise<boolean> {
   const { status, signal } = refresh;
   try {
@@ -336,9 +351,9 @@ async function compare<Input, Logged extends InputLog>(
 
 // A TableRule is no Rule, so the kind of the rule gives the kind of the rows
 // that prepare takes.
-function ofTableRule<Input, Logged extends InputLog>(
-  refresh: RuleRefresh<Input, Logged> | TableRuleRefresh<Input, Logged>,
-): refresh is TableRuleRefresh<Input, Logged> {
+function ofTableRule<Input, Logged extends InputLog, E extends Engine>(
+  refresh: RuleRefresh<Input, Logged, E> | TableRuleRefresh<Input, Logged, E>,
+): refresh is TableRuleRefresh<Input, Logged, E> {
   return refresh.rule instanceof TableRule;
 }
 

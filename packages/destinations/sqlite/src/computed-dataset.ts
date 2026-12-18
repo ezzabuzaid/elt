@@ -1,7 +1,8 @@
 import { hash } from 'node:crypto';
 import type { SQLOutputValue, StatementSync } from 'node:sqlite';
 
-import { SqliteCheckpointStore } from '@zukhruf/checkpoint/sqlite';
+import { CheckpointStore } from '@zukhruf/checkpoint';
+import { SqliteDatabase } from '@zukhruf/database/sqlite';
 import { quoteIdentifier } from '@zukhruf/sql/sqlite';
 import { open } from '@zukhruf/sqlite-open';
 import { transaction } from '@zukhruf/sqlite-transaction';
@@ -264,7 +265,7 @@ export class ComputedDataset<Input> extends DerivedDataset<SQLiteTable> {
         : new SQLiteChangeLog({
             dataset: this.name,
             declaration: this.#declaration,
-            store: new SqliteCheckpointStore({ database: load.database }),
+            store: new CheckpointStore(new SqliteDatabase(load.database)),
             database: load.database,
             tables,
             outputs: this.#outputs,

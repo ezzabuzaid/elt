@@ -1,3 +1,5 @@
+import type { Engine, Write } from '@zukhruf/checkpoint';
+
 import type { PipelineClock } from './clock.ts';
 import type { Partition } from './partition.ts';
 import type { FailureType, KeyValue } from './source.ts';
@@ -56,7 +58,7 @@ export type FieldValues = (field: string) => AsyncIterable<unknown>;
 
 // One stream's open load of its target. What is applied between two commits
 // becomes durable and visible together, or not at all.
-export type Stage<W = unknown> = AsyncDisposable & {
+export type Stage<E extends Engine> = AsyncDisposable & {
   // The target holds none of the copy's earlier rows: this load creates it,
   // or starts a reload over, so the copy reads from no checkpoint. A target
   // evolved to a changed shape keeps its rows and is not fresh.
@@ -71,7 +73,9 @@ export type Stage<W = unknown> = AsyncDisposable & {
   // in a transaction of its own or in the write it gives checkpoint, as
   // commit does, so the swap and the checkpoint that ends the reload commit
   // together (ADR 0038).
-  complete(checkpoint?: (write: W | undefined) => Promise<void>): Promise<void>;
+  complete(
+    checkpoint?: (write: Write<E> | undefined) => Promise<void>,
+  ): Promise<void>;
   // The values that the target keeps, excluding pending stage operations:
   // its rows, and the replaced rows that a destination keeps for readings as
   // of a position. Read while holding the target's write lock, including
@@ -84,7 +88,9 @@ export type Stage<W = unknown> = AsyncDisposable & {
   // it gives checkpoint, so the rows and the checkpoint commit together,
   // exactly once; any other stage commits first and gives undefined, at
   // least once (ADR 0038).
-  commit(checkpoint?: (write: W | undefined) => Promise<void>): Promise<void>;
+  commit(
+    checkpoint?: (write: Write<E> | undefined) => Promise<void>,
+  ): Promise<void>;
   // Drops everything applied since the last commit.
   discard(): Promise<void>;
 };

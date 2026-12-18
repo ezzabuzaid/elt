@@ -1,17 +1,21 @@
 import {
   CheckpointFencedError,
+  CheckpointStore,
   ConsumerGroup,
+  type Engine,
   type Json,
-  MemoryCheckpointStore,
   type PartitionContext,
+  type Write,
 } from '@zukhruf/checkpoint';
+import { SqliteDatabase } from '@zukhruf/database/sqlite';
+import { open } from '@zukhruf/sqlite-open';
 
 import type { PipelineClock } from './clock.ts';
 import type { Connection } from './connection.ts';
 import type { CopyConfiguration } from './copy-configuration.ts';
 import { type CopyPosition, copyPosition } from './copy-position.ts';
 import type { Copy, CopyOutcome } from './copy.ts';
-import type { Destination, Load } from './destination.ts';
+import type { Destinations, Load } from './destination.ts';
 import { EscalatedFailure } from './escalated-failure.ts';
 import { FileTransfer } from './file-transfer.ts';
 import { lossless, wellFormed } from './lossless-json.ts';
@@ -43,8 +47,8 @@ import type {
 
 // One partition of a copy's checkpoint, as this run claimed it, and the
 // position it last committed or read.
-type Claimed = ListedPartition & {
-  readonly context: PartitionContext<CopyPosition, unknown>;
+type Claimed<E extends Engine> = ListedPartition & {
+  readonly context: PartitionContext<CopyPosition, E>;
   position: CopyPosition | undefined;
 };
 
@@ -56,8 +60,8 @@ class Settled {}
 
 // One copy's side of a replication: its stage, what it committed, what is
 // pending since the last commit, and what did not load.
-class Replicated<Target extends DestinationTarget> {
-  stage: Stage | undefined;
+class Replicated<Target extends DestinationTarget, E extends Engine> {
+  stage: Stage<E> | undefined;
   readonly emitted = { count: 0, deleted: 0 };
   readonly committed = { count: 0, deleted: 0 };
   readonly pending = { count: 0, deleted: 0 };
@@ -75,8 +79,10 @@ class Replicated<Target extends DestinationTarget> {
   // before it ended.
   cancelled = false;
   // The partitions of the copy's checkpoint that this run claimed, by scope,
-  // in the order the read reads them.
-  claims = new Map<string, Claimed>();
+  // in the order the read reads them; a full refresh claims none.
+  claims = new Map<string, Claimed<E>>();
+  // What each partition that the read reads resumes from, in its order.
+  resumed: readonly ResumedPartition[] = [];
   // The checkpoints of partitions no longer listed are reset after the
   // stream's first commit.
   pruned = false;
@@ -96,7 +102,7 @@ class Replicated<Target extends DestinationTarget> {
     copy: Copy<Target>,
     connection: Connection<Target>,
     source: Source,
-    destination: Destination<Target>,
+    destination: Destinations<Target>[E],
     published: () => void,
     escalate: (failure: EscalatedFailure) => void,
   ) {
@@ -193,9 +199,12 @@ export type Replication<Target extends DestinationTarget> = {
 // context of the group (ADR 0037). committed is told each time a copy made
 // rows visible in its target: at each commit, and when a reload replaced the
 // target.
-export async function replicate<Target extends DestinationTarget>(
+export async function replicate<
+  Target extends DestinationTarget,
+  E extends Engine,
+>(
   source: Source,
-  destination: Destination<Target>,
+  destination: Destinations<Target>[E],
   copies: readonly Copy<Target>[],
   connection: Connection<Target>,
   committed: () => void,
@@ -246,11 +255,11 @@ export async function replicate<Target extends DestinationTarget>(
   };
 }
 
-async function transfer<Target extends DestinationTarget>(
+async function transfer<Target extends DestinationTarget, E extends Engine>(
   source: Source,
-  destination: Destination<Target>,
+  destination: Destinations<Target>[E],
   connection: Connection<Target>,
-  replications: readonly Replicated<Target>[],
+  replications: readonly Replicated<Target, E>[],
   signal: AbortSignal | undefined,
   clock: PipelineClock,
 ): Promise<void> {
@@ -258,7 +267,7 @@ async function transfer<Target extends DestinationTarget>(
   const byStream = new Map(
     replications.map((replication) => [replication.stream.name, replication]),
   );
-  const incremental = (replication: Replicated<Target>) =>
+  const incremental = (replication: Replicated<Target, E>) =>
     replication.copy.configuration.syncMode === 'incremental';
   signal?.throwIfAborted();
   await using load = await raisingLoad(destination, {
@@ -271,17 +280,20 @@ async function transfer<Target extends DestinationTarget>(
   const group = new ConsumerGroup(connection.name, load.checkpoints);
   const uncommitted = new ConsumerGroup(
     connection.name,
-    new MemoryCheckpointStore(),
+    new CheckpointStore(new SqliteDatabase(open(':memory:'))),
   );
-  const groupOf = (replication: Replicated<Target>) =>
-    incremental(replication) ? group : uncommitted;
   // Each copy claims every partition it reads before its target is
   // prepared, since prepare continues the reload a claimed position left
   // open; a newer claim fences the run that held it.
-  const reading: Replicated<Target>[] = [];
+  const reading: Replicated<Target, E>[] = [];
   for (const replication of replications)
     try {
-      await claim(replication, groupOf(replication), source, destination);
+      if (incremental(replication))
+        await claimCheckpoints(replication, group, source, destination);
+      else
+        replication.resumed = resumptions(
+          await claim(replication, uncommitted, source, destination),
+        );
       reading.push(replication);
     } catch (error) {
       fail(replication, error);
@@ -289,7 +301,7 @@ async function transfer<Target extends DestinationTarget>(
   if (reading.length === 0) return;
   // Every target is prepared before anything is read; a copy whose target is
   // refused reads nothing.
-  const prepared: Replicated<Target>[] = [];
+  const prepared: Replicated<Target, E>[] = [];
   for (const replication of reading)
     try {
       replication.stage = await load.prepare(
@@ -307,7 +319,7 @@ async function transfer<Target extends DestinationTarget>(
       if (replication.stage.fresh && incremental(replication)) {
         const stream = replication.copy.checkpointStream(source, destination);
         await raised(destination, () => group.reset({ stream }));
-        await claim(replication, group, source, destination);
+        await claimCheckpoints(replication, group, source, destination);
       }
       await replication.files.reconcile(replication.stage.values);
       prepared.push(replication);
@@ -319,15 +331,7 @@ async function transfer<Target extends DestinationTarget>(
   const resumed = new Map<string, readonly ResumedPartition[]>(
     prepared.map((replication) => [
       replication.stream.name,
-      Array.from(
-        replication.claims.values(),
-        ({ scope, partition, position, context }) => ({
-          scope,
-          partition,
-          state: position?.state ?? null,
-          states: context,
-        }),
-      ),
+      replication.resumed,
     ]),
   );
   try {
@@ -455,12 +459,16 @@ async function transfer<Target extends DestinationTarget>(
 // Claims each partition the copy reads, and refuses a checkpoint whose
 // stream changed a declaration since it was committed: the host decides
 // between a reset, which keeps the rows, and a clear (ADR 0006).
-async function claim<Target extends DestinationTarget>(
-  replication: Replicated<Target>,
-  group: ConsumerGroup<unknown>,
+async function claim<
+  Target extends DestinationTarget,
+  E extends Engine,
+  F extends Engine,
+>(
+  replication: Replicated<Target, E>,
+  group: ConsumerGroup<F>,
   source: Source,
-  destination: Destination<Target>,
-): Promise<void> {
+  destination: Destinations<Target>[E],
+): Promise<Map<string, Claimed<F>>> {
   const { copy } = replication;
   const listed: readonly ListedPartition[] =
     copy.from.partitionKey === undefined
@@ -468,7 +476,7 @@ async function claim<Target extends DestinationTarget>(
       : source.partitionsOf(copy.configuration);
   const stream = copy.checkpointStream(source, destination);
   const current = declarationsOf(copy.from);
-  const claims = new Map<string, Claimed>();
+  const claims = new Map<string, Claimed<F>>();
   for (const { scope, partition } of listed) {
     const context = await raised(destination, () =>
       group.claim({ stream, partition: scope }, copyPosition),
@@ -481,16 +489,47 @@ async function claim<Target extends DestinationTarget>(
     }
     claims.set(scope, { scope, partition, context, position });
   }
-  replication.claims = claims;
+  return claims;
+}
+
+// Claims the partitions of the copy's checkpoint, which the read resumes
+// from.
+async function claimCheckpoints<
+  Target extends DestinationTarget,
+  E extends Engine,
+>(
+  replication: Replicated<Target, E>,
+  group: ConsumerGroup<E>,
+  source: Source,
+  destination: Destinations<Target>[E],
+): Promise<void> {
+  replication.claims = await claim(replication, group, source, destination);
+  replication.resumed = resumptions(replication.claims);
+}
+
+// What each claimed partition resumes from: its saved state, null for none,
+// and the map states of its claim.
+function resumptions<F extends Engine>(
+  claims: ReadonlyMap<string, Claimed<F>>,
+): readonly ResumedPartition[] {
+  return Array.from(
+    claims.values(),
+    ({ scope, partition, position, context }) => ({
+      scope,
+      partition,
+      state: position?.state ?? null,
+      states: context,
+    }),
+  );
 }
 
 // Resets the checkpoints of the partitions of the copy's stream that the
 // source no longer lists; their rows stay loaded.
-async function prune<Target extends DestinationTarget>(
-  replication: Replicated<Target>,
-  group: ConsumerGroup<unknown>,
+async function prune<Target extends DestinationTarget, E extends Engine>(
+  replication: Replicated<Target, E>,
+  group: ConsumerGroup<E>,
   source: Source,
-  destination: Destination<Target>,
+  destination: Destinations<Target>[E],
 ): Promise<void> {
   if (replication.stream.partitionKey === undefined) return;
   const stream = replication.copy.checkpointStream(source, destination);
@@ -507,13 +546,13 @@ async function prune<Target extends DestinationTarget>(
 // none, the stage committed already, so land makes what it committed visible
 // before position commits, at least once, and a checkpoint that fails then
 // hides none of the committed rows.
-function checkpointing<Target extends DestinationTarget>(
-  replication: Replicated<Target>,
-  destination: Destination<Target>,
-  claimed: Claimed,
+function checkpointing<Target extends DestinationTarget, E extends Engine>(
+  replication: Replicated<Target, E>,
+  destination: Destinations<Target>[E],
+  claimed: Claimed<E>,
   position: CopyPosition,
   land: () => Promise<void>,
-): (write: unknown) => Promise<void> {
+): (write: Write<E> | undefined) => Promise<void> {
   return async (write) => {
     if (write !== undefined) await claimed.context.commit(position, { write });
     else {
@@ -532,12 +571,15 @@ function checkpointing<Target extends DestinationTarget>(
 // its reload atomically; a crash before the others commit leaves them
 // reloading with no hidden target, which reloads them in full. A full refresh
 // claims no position, so it has no partition to end.
-async function completeReload<Target extends DestinationTarget>(
-  replication: Replicated<Target>,
-  destination: Destination<Target>,
-  stage: Stage,
+async function completeReload<
+  Target extends DestinationTarget,
+  E extends Engine,
+>(
+  replication: Replicated<Target, E>,
+  destination: Destinations<Target>[E],
+  stage: Stage<E>,
 ): Promise<void> {
-  const reloaded: { claimed: Claimed; position: CopyPosition }[] = [];
+  const reloaded: { claimed: Claimed<E>; position: CopyPosition }[] = [];
   for (const claimed of replication.claims.values())
     if (claimed.position?.reloading === true)
       reloaded.push({
@@ -575,9 +617,9 @@ function once(fn: () => Promise<void>): () => Promise<void> {
 // A checkpoint commit after the destination committed the rows: a failure
 // says so, and the next run replays from the last commit. A fenced commit
 // stays fenced.
-async function durably<Target extends DestinationTarget>(
-  replication: Replicated<Target>,
-  destination: Destination<Target>,
+async function durably<Target extends DestinationTarget, E extends Engine>(
+  replication: Replicated<Target, E>,
+  destination: Destinations<Target>[E],
   commit: () => Promise<unknown>,
 ): Promise<void> {
   try {
@@ -605,10 +647,10 @@ function fenced(error: unknown): boolean {
 
 // The destination's load, whose calls and whose stages' calls throw what
 // fails as a RaisedFailure of the destination.
-async function raisingLoad<Target extends DestinationTarget>(
-  destination: Destination<Target>,
+async function raisingLoad<Target extends DestinationTarget, E extends Engine>(
+  destination: Destinations<Target>[E],
   options: { clock: PipelineClock; connection: string },
-): Promise<Load<Target, unknown>> {
+): Promise<Load<Target, E>> {
   const load = await raised(destination, () => destination.load(options));
   return {
     checkpoints: load.checkpoints,
@@ -650,9 +692,9 @@ function cancelledBy(signal: AbortSignal | undefined, error: unknown): boolean {
   return signal?.aborted === true && error === signal.reason;
 }
 
-function started<Target extends DestinationTarget>(
-  replication: Replicated<Target>,
-): Stage {
+function started<Target extends DestinationTarget, E extends Engine>(
+  replication: Replicated<Target, E>,
+): Stage<E> {
   if (!replication.started || replication.stage === undefined)
     throw new TypeError(
       `Source sent ${replication.stream.name} a message before starting it`,
@@ -662,10 +704,12 @@ function started<Target extends DestinationTarget>(
 
 // Commits what the stage applied, with the checkpoint that checkpoint makes
 // of the landing of the committed rows, when one commits with it.
-async function commit<Target extends DestinationTarget>(
-  replication: Replicated<Target>,
+async function commit<Target extends DestinationTarget, E extends Engine>(
+  replication: Replicated<Target, E>,
   signal: AbortSignal | undefined,
-  checkpoint?: (land: () => Promise<void>) => (write: unknown) => Promise<void>,
+  checkpoint?: (
+    land: () => Promise<void>,
+  ) => (write: Write<E> | undefined) => Promise<void>,
 ): Promise<void> {
   await replication.files.flush();
   signal?.throwIfAborted();
@@ -683,8 +727,8 @@ async function commit<Target extends DestinationTarget>(
 }
 
 // What the stage applied since the last commit is committed.
-function committedRows<Target extends DestinationTarget>(
-  replication: Replicated<Target>,
+function committedRows<Target extends DestinationTarget, E extends Engine>(
+  replication: Replicated<Target, E>,
 ): void {
   replication.clean = true;
   replication.failed = false;
@@ -694,8 +738,8 @@ function committedRows<Target extends DestinationTarget>(
   replication.pending.deleted = 0;
 }
 
-function fail<Target extends DestinationTarget>(
-  replication: Replicated<Target>,
+function fail<Target extends DestinationTarget, E extends Engine>(
+  replication: Replicated<Target, E>,
   error: unknown,
 ): void {
   replication.recordFailure(null, error);
@@ -707,8 +751,8 @@ function fail<Target extends DestinationTarget>(
 // Fails a stream whose stage or checkpoint failed: its uncommitted rows are
 // dropped with the stage, what it committed before stays, and its later
 // messages are ignored until the source ends it.
-async function breakStage<Target extends DestinationTarget>(
-  replication: Replicated<Target>,
+async function breakStage<Target extends DestinationTarget, E extends Engine>(
+  replication: Replicated<Target, E>,
   error: unknown,
 ): Promise<void> {
   replication.recordFailure(null, error);

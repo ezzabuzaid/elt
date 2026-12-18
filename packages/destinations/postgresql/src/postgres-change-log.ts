@@ -19,10 +19,10 @@ type PostgresInput = InputLog & LoggedTable;
 // raw table and of its history, and of a relation of the dataset its oid,
 // which a relation dropped and made again does not keep. Each statement goes
 // out without a wait for the one before.
-export class PostgresChangeLog implements ChangeLog<PostgresInput> {
+export class PostgresChangeLog implements ChangeLog<PostgresInput, 'postgres'> {
   readonly dataset: string;
   readonly declaration: string;
-  readonly store: CheckpointStore<unknown>;
+  readonly store: CheckpointStore<'postgres'>;
   readonly #load: PostgresLoad;
   readonly #tables: readonly LoggedTable[];
   // Each table, history and view of the dataset.
@@ -41,7 +41,7 @@ export class PostgresChangeLog implements ChangeLog<PostgresInput> {
   }: {
     readonly dataset: string;
     readonly declaration: string;
-    readonly store: CheckpointStore<unknown>;
+    readonly store: CheckpointStore<'postgres'>;
     readonly load: PostgresLoad;
     readonly tables: readonly LoggedTable[];
     readonly outputs: readonly string[];

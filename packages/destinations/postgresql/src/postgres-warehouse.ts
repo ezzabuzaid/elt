@@ -1,4 +1,3 @@
-import { PostgresCheckpointStore } from '@zukhruf/checkpoint/postgres';
 import { PostgresDeclaration } from '@zukhruf/schema-drift/postgres';
 import { quoteIdentifier } from '@zukhruf/sql/postgres';
 
@@ -44,12 +43,13 @@ const warehouseViews = [...syncHistoryViews, catalog].flatMap(
 /**
  * The objects of a warehouse whose shape no stream decides: the schemas
  * _warehouse and marts, the sync history, the numbering of the commits, the
- * tables of the writers and of the files, the checkpoints of the copies, and
- * the views of the sync history and the catalog in marts with their
- * descriptions, with the ledger of @zukhruf/schema-drift in _warehouse. The
- * host applies it before a pass, and grants its reader roles after
- * (grantReading). Each load, install, clear and file storage only checks it,
- * and throws SchemaDriftError for a missing or stale object. The tables,
+ * tables of the writers and of the files, and the views of the sync history
+ * and the catalog in marts with their descriptions, with the ledger of
+ * @zukhruf/schema-drift in _warehouse. The checkpoint store of
+ * @zukhruf/checkpoint makes its own tables in _warehouse at its first
+ * operation. The host applies it before a pass, and grants its reader roles
+ * after (grantReading). Each load, install, clear and file storage only checks
+ * it, and throws SchemaDriftError for a missing or stale object. The tables,
  * views and indexes of each stream are the destination's own output, made at
  * load.
  */
@@ -116,7 +116,6 @@ export const warehouse = new PostgresDeclaration(
     `CREATE TABLE ${writersTable} ("target" TEXT PRIMARY KEY, "writer" TEXT NOT NULL)`,
     `CREATE TABLE ${reloadsTable} ("target" TEXT PRIMARY KEY, "partitions" TEXT NOT NULL)`,
     `CREATE TABLE ${filesTable} ("scope" TEXT NOT NULL, "name" TEXT NOT NULL, "n" BIGINT NOT NULL, "bytes" BYTEA NOT NULL, PRIMARY KEY ("scope", "name", "n"))`,
-    ...PostgresCheckpointStore.declaration(schema).statements,
     `CREATE SCHEMA ${marts}`,
     ...warehouseViews,
   ],

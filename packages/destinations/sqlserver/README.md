@@ -406,14 +406,13 @@ A reading as of a position:
 
 ## Checkpoints
 
-The destination keeps the [checkpoints](../../elt/README.md#checkpoints) of its incremental copies in the warehouse's schema, in the tables `zukhruf_checkpoints` and `zukhruf_checkpoint_states` of `SqlServerCheckpointStore` of `@zukhruf/checkpoint/sqlserver`, on the connection of each load. See [ADR 0018](./docs/adr/0018-the-checkpoints-are-kept-on-the-connection-of-the-load.md).
+The destination keeps the [checkpoints](../../elt/README.md#checkpoints) of its incremental copies in the warehouse's schema, in the tables `zukhruf_checkpoints` and `zukhruf_checkpoint_states` of a `CheckpointStore` of `@zukhruf/checkpoint` over a `SqlServerDatabase` of `@zukhruf/database/sqlserver`, on the connection of each load. The store makes the two tables at its first operation. See [ADR 0018](./docs/adr/0018-the-checkpoints-are-kept-on-the-connection-of-the-load.md).
 
 - The store's transaction runs on the load's connection, as a commit of the load does, so a stage's merge runs in the write of the checkpoint commit, and its rows and its checkpoint commit together, exactly once.
 - The store keys each row by the SHA-256 of its names, as `binary(32)`, so a key of any length fits. `SqlServerQueryable.query` of sdk-microsoft-sql-server takes text, numbers, bytes and `null` for it.
 - No lease keeps a copy. A second run of a copy claims its checkpoint, and the older run's next commit throws `CheckpointFencedError` and writes nothing.
 - `pipeline.reset` and `pipeline.clear` open the store on a connection of their own.
 - `_warehouse._elt_checkpoints`, `_warehouse._elt_checkpoint_entries` and the lease rows of an earlier version are not read.
-- The host applies the two tables before the first load, with the rest of the warehouse (see [The warehouse](#the-warehouse)). A load and `checkpoints()` only check them, and throw `SchemaDriftError` when one is missing or stale.
 
 ## The warehouse
 
@@ -429,7 +428,7 @@ import { SqlServerDatabase } from '@eltjs/sdk-microsoft-sql-server';
 }
 ```
 
-- It holds the schemas `_warehouse` and `marts`; the numbering (`_elt_epoch`, `_elt_loads`, `_elt_commits` and its index); `_elt_writers` and `_elt_reloads`; `_elt_files`; the tables of the sync history and `derived_status`; and the two checkpoint tables of `@zukhruf/checkpoint/sqlserver`.
+- It holds the schemas `_warehouse` and `marts`; the numbering (`_elt_epoch`, `_elt_loads`, `_elt_commits` and its index); `_elt_writers` and `_elt_reloads`; `_elt_files`; and the tables of the sync history and `derived_status`.
 - A load, a clear, `install()`, the file storage, the refresh of a `View` or a `ComputedDataset`, and `checkpoints()` only check it, and throw `SchemaDriftError`, of the failure type `config`, which names each missing or stale object. The destination runs no DDL on these objects.
 - With `rows: 'keep'`, the apply makes a table of an older shape again and keeps its rows. A warehouse that an earlier version made at run time has no ledger, so each of its tables is stale until the first apply. The rows of `_elt_commits` then take new numbers, so the positions that readers held before name no commit after it.
 - A declaration holds no rows. The first load writes the row of `_elt_epoch`, and a load into a copy of the database, such as one restored from a backup, starts a new epoch.

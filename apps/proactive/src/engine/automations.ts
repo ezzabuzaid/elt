@@ -3,14 +3,12 @@ import { promisify } from 'node:util';
 
 import {
   CheckpointFencedError,
+  CheckpointStore,
   ConsumerGroup,
   type Format,
   type PartitionContext,
 } from '@zukhruf/checkpoint';
-import {
-  PostgresCheckpointStore,
-  type PostgresWrite,
-} from '@zukhruf/checkpoint/postgres';
+import { PostgresDatabase } from '@zukhruf/database/postgres';
 import { PostgresDeclaration } from '@zukhruf/schema-drift/postgres';
 import type postgres from 'postgres';
 
@@ -26,7 +24,7 @@ type Named = Rule<postgres.Sql, Command> & { readonly name: string };
 
 // An automation of one run, with the partition that the run claimed for it.
 type Claimed = Named & {
-  readonly context: PartitionContext<string, PostgresWrite>;
+  readonly context: PartitionContext<string, 'postgres'>;
 };
 
 // The cursor of an eca rule is opaque text.
@@ -40,15 +38,12 @@ const cursorFormat: Format<string> = {
   },
 };
 
-// The schema proactive with the checkpoint tables of the cursors. The host
-// applies it before a run, with rows: 'keep', since a cursor is progress.
-export const cursors = new PostgresDeclaration(
-  [
-    'CREATE SCHEMA proactive',
-    ...PostgresCheckpointStore.declaration('proactive').statements,
-  ],
-  { name: '@eltjs/proactive/cursors', ledgerSchema: 'proactive' },
-);
+// The schema proactive, where the checkpoint store makes the tables of the
+// cursors at its first claim. The host applies it before a run.
+export const cursors = new PostgresDeclaration(['CREATE SCHEMA proactive'], {
+  name: '@eltjs/proactive/cursors',
+  ledgerSchema: 'proactive',
+});
 
 // Runs the automations over one warehouse. Each automation is an eca
 // condition, and its rule gives each match with the automation's act bound
@@ -105,11 +100,11 @@ export class Automations {
   async run(signal: AbortSignal): Promise<number> {
     const group = new ConsumerGroup(
       'proactive',
-      await PostgresCheckpointStore.open({
-        queryable: postgresSession(this.#cursors),
-        schema: 'proactive',
-        signal,
-      }),
+      new CheckpointStore(
+        new PostgresDatabase(postgresSession(this.#cursors), {
+          schema: 'proactive',
+        }),
+      ),
     );
     const rules: { rule: Claimed; cursor: string }[] = [];
     for (const named of this.#rules.values()) {
@@ -170,7 +165,7 @@ export class Automations {
 // Whether the cursor was committed; false when a newer run claimed the
 // automation, which then owns it.
 async function committed(
-  context: PartitionContext<string, PostgresWrite>,
+  context: PartitionContext<string, 'postgres'>,
   cursor: string,
   signal: AbortSignal,
 ): Promise<boolean> {

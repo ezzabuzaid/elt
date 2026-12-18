@@ -6,7 +6,7 @@
 
 ## What the program does
 
-1. **The host applies the warehouse declaration.** `warehouse.apply(database, { rows: 'keep' })` of elt-sqlite makes the fixed tables and views of the new file: the commit numbering, the sync history, the catalog and the checkpoint tables. A load, the sync history and the refresh of a view or computed dataset only check them, and throw `SchemaDriftError` when one is missing or stale ([elt-sqlite](../../../../../destinations/sqlite/README.md#checkpoints)).
+1. **The host applies the warehouse declaration.** `warehouse.apply(database, { rows: 'keep' })` of elt-sqlite makes the fixed tables and views of the new file: the commit numbering, the sync history and the catalog. The checkpoint store makes its own two tables at the first load. A load, the sync history and the refresh of a view or computed dataset only check them, and throw `SchemaDriftError` when one is missing or stale ([elt-sqlite](../../../../../destinations/sqlite/README.md#checkpoints)).
 2. **The first pass loads each archived tab.** It writes one row for each tab of each profile.
 3. **The second pass writes nothing.** The archive did not change, so the snapshot diff finds no new or changed tab.
 4. **The program counts the tabs.** It shows the count of each profile and variant, and the oldest archive date. It does not show titles or URLs.

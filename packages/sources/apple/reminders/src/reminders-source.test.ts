@@ -5,16 +5,17 @@ import { existsSync, mkdirSync } from 'node:fs';
 import { symlink, writeFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
-import type { DatabaseSync } from 'node:sqlite';
+import { DatabaseSync } from 'node:sqlite';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 
 import { Lock, SemaphoreSlim } from '@zukhruf/async';
 import {
+  CheckpointStore,
   ConsumerGroup,
   type Format,
-  MemoryCheckpointStore,
 } from '@zukhruf/checkpoint';
+import { SqliteDatabase } from '@zukhruf/database/sqlite';
 import { TemporaryFiles } from '@zukhruf/fs';
 import { test } from '@zukhruf/parameterized-test';
 import { UnchangedJournal, open } from '@zukhruf/sqlite-open';
@@ -74,7 +75,10 @@ async function* readFromStart(
   catalog: readonly CopyConfiguration[],
   options: SourceReadOptions,
 ): AsyncGenerator<ReadMessage> {
-  const group = new ConsumerGroup('test', new MemoryCheckpointStore());
+  const group = new ConsumerGroup(
+    'test',
+    new CheckpointStore(new SqliteDatabase(open(':memory:'))),
+  );
   const none: Format<null> = {
     version: 1,
     encode: () => null,

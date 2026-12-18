@@ -1,6 +1,5 @@
 import { hash } from 'node:crypto';
 
-import type { SqlServerWrite } from '@zukhruf/checkpoint/sqlserver';
 import {
   SqlServerLockTimeoutError,
   type SqlServerQueryable,
@@ -865,7 +864,7 @@ export abstract class SqlServerWriter extends Writer {
   async prepare(
     load: SqlServerLoad,
     { writer, reloading }: { writer: string; reloading: boolean },
-  ): Promise<Stage<SqlServerWrite>> {
+  ): Promise<Stage<'sqlserver'>> {
     const connection = load.dataSource;
     const stage = inWarehouse(`${stagePrefix}${load.id}_${this.#hash}`);
     // The rows of a commit that belong to the partitions a reload reloads.
@@ -1134,8 +1133,8 @@ export abstract class SqlServerWriter extends Writer {
         };
         if (checkpoint === undefined) await load.commit(merged);
         else
-          await checkpoint(async (connection) =>
-            merged(connection, await load.number(connection)),
+          await checkpoint(async ({ queryable }) =>
+            merged(queryable, await load.number(queryable)),
           );
         claiming = () => claimed;
         // Its first commit made the hidden target, so the reload continues.
@@ -1174,8 +1173,8 @@ export abstract class SqlServerWriter extends Writer {
         };
         if (checkpoint === undefined) await load.commit(swap);
         else
-          await checkpoint(async (connection) =>
-            swap(connection, await load.number(connection)),
+          await checkpoint(async ({ queryable }) =>
+            swap(queryable, await load.number(queryable)),
           );
         mode = 'load';
         reloads = wholeStream;

@@ -216,7 +216,7 @@ The parser cannot read `scan.pdf`. That is a rule failure: its output row has th
 
 ## Things to know
 
-- **The host applies the warehouse declaration before the first pass.** `warehouse.apply(database, { rows: 'keep' })` of elt-sqlite makes the fixed objects of the file: the numbering, the sync history, the file storage, the catalog and the checkpoint tables. A load only checks them, and throws `SchemaDriftError` when one is missing or stale ([elt-sqlite](../../README.md#the-warehouse)).
+- **The host applies the warehouse declaration before the first pass.** `warehouse.apply(database, { rows: 'keep' })` of elt-sqlite makes the fixed objects of the file: the numbering, the sync history, the file storage and the catalog. The checkpoint store makes its own two tables at the first load. A load only checks them, and throws `SchemaDriftError` when one is missing or stale ([elt-sqlite](../../README.md#the-warehouse)).
 - **A second run reads no file again** when the files and the parser did not change. It tries `scan.pdf` again, because its status is `failed`.
 - **The same file in two rows is read one time.** Two rows that hold the same bytes have one ref, so they share one output row.
 - **Under a watch, the text comes after the rows.** The watch refreshes in the background, so a reader can see a new row before its text. See [ADR 0003 of elt](../../../../elt/docs/adr/0003-a-watch-refreshes-in-the-background-one-refresh-at-a-time.md).

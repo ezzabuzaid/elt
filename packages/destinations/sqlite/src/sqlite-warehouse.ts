@@ -1,4 +1,3 @@
-import { SqliteCheckpointStore } from '@zukhruf/checkpoint/sqlite';
 import { SqliteDeclaration } from '@zukhruf/schema-drift/sqlite';
 import { quoteIdentifier } from '@zukhruf/sql/sqlite';
 
@@ -192,14 +191,14 @@ export const catalog = new SqliteDeclaration(
 /**
  * The objects of a destination's file whose shape no stream decides: the
  * numbering of the commits, the tables of the writers, of the reloads, of the
- * files and of the histories, the catalog, the sync history with
- * derived_status and its views, and the checkpoint tables of
- * @zukhruf/checkpoint. The host applies it to the file before the first load
- * and again after each upgrade, with rows: 'keep' to keep the history and the
- * checkpoints: `warehouse.apply(open(path), { rows: 'keep' })`, with open of
- * @zukhruf/sqlite-open. A load, a clear, the file storage, a refresh and the
- * sync history's install only check it, and throw SchemaDriftError for a
- * missing or stale object.
+ * files and of the histories, the catalog, and the sync history with
+ * derived_status and its views. The checkpoint store of @zukhruf/checkpoint
+ * makes its own tables in the file at its first operation. The host applies
+ * it to the file before the first load and again after each upgrade, with
+ * rows: 'keep' to keep the history: `warehouse.apply(open(path), { rows:
+ * 'keep' })`, with open of @zukhruf/sqlite-open. A load, a clear, the file
+ * storage, a refresh and the sync history's install only check it, and throw
+ * SchemaDriftError for a missing or stale object.
  * The tables, views and indexes of each stream are the destination's own
  * output, made at load.
  */
@@ -212,7 +211,6 @@ export const warehouse = new SqliteDeclaration(
     `CREATE TABLE ${quoteIdentifier(histories)} ("target" TEXT PRIMARY KEY, "history" TEXT NOT NULL) STRICT`,
     ...catalog.statements,
     ...syncHistory.statements,
-    ...SqliteCheckpointStore.declaration.statements,
   ],
   { name: '@eltjs/elt-sqlite/warehouse' },
 );

@@ -1114,7 +1114,7 @@ test('after a remake of the keyword index its FTS5 index checks and a keyword se
   );
 });
 
-test('the ledger of @zukhruf/schema-drift names only the warehouse after a run of the vectorizer', async () => {
+test('the ledger of @zukhruf/schema-drift names only the warehouse and the checkpoint store after a run of the vectorizer', async () => {
   await using scratch = await new TemporaryFiles().directory('vectorizer-');
   const tasks = tasksPipeline({
     directory: scratch.path,
@@ -1132,7 +1132,7 @@ test('the ledger of @zukhruf/schema-drift names only the warehouse after a run o
       tasks.path,
       'SELECT DISTINCT "owner" FROM "zukhruf_schema_drift" ORDER BY "owner"',
     ).map(({ owner }) => owner),
-    ['@eltjs/elt-sqlite/warehouse'],
+    ['@eltjs/elt-sqlite/warehouse', '@zukhruf/checkpoint/sqlite'],
   );
 });
 

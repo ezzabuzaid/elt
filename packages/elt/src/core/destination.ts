@@ -1,6 +1,6 @@
 import { isDeepStrictEqual } from 'node:util';
 
-import type { CheckpointStore } from '@zukhruf/checkpoint';
+import type { CheckpointStore, Engine } from '@zukhruf/checkpoint';
 
 import type { PipelineClock } from './clock.ts';
 import type { CopyConfiguration } from './copy-configuration.ts';
@@ -22,13 +22,13 @@ export type DestinationSyncMode =
 // table rather than reload it, unless an overwrite would replace those rows
 // anyway, which reloads it (see reloadMode); reloading continues the reload
 // the copy's last run left open. The load keeps the copies' checkpoints on
-// its own connection, as W writes there, so a stage commits its rows in the
-// write of the checkpoint commit (ADR 0038).
+// its own database, whose transaction the write of a checkpoint commit gets,
+// so a stage commits its rows in that write (ADR 0038).
 export type Load<
   Target extends DestinationTarget,
-  W = unknown,
+  E extends Engine,
 > = AsyncDisposable & {
-  readonly checkpoints: CheckpointStore<W>;
+  readonly checkpoints: CheckpointStore<E>;
   prepare(
     configuration: CopyConfiguration,
     target: Target,
@@ -36,14 +36,14 @@ export type Load<
       readonly writer: string;
       readonly reloading: boolean;
     },
-  ): Promise<Stage<W>>;
+  ): Promise<Stage<E>>;
 };
 
-// W is the write that a commit of the destination's checkpoints runs in its
-// transaction (ADR 0038).
+// E is the engine of the database that keeps the destination's checkpoints,
+// whose transaction the write of a checkpoint commit gets (ADR 0038).
 export abstract class Destination<
   Target extends DestinationTarget,
-  W = unknown,
+  E extends Engine,
 > {
   abstract readonly supportedDestinationSyncModes: readonly DestinationSyncMode[];
 
@@ -87,14 +87,14 @@ export abstract class Destination<
   abstract load(options: {
     clock: PipelineClock;
     connection: string;
-  }): Promise<Load<Target, W>>;
+  }): Promise<Load<Target, E>>;
 
   // The copies' checkpoints on a connection of their own, for a reset or a
   // clear; disposing the result closes the connection. A connection that
   // waits or keeps itself alive does it on clock.
   abstract checkpoints(options: {
     clock: PipelineClock;
-  }): Promise<AsyncDisposable & { readonly store: CheckpointStore<W> }>;
+  }): Promise<AsyncDisposable & { readonly store: CheckpointStore<E> }>;
 
   // What kind of failure an error that this destination raised is: what its
   // load, its Load or a Stage threw. Only the destination knows which of its
@@ -111,3 +111,12 @@ export abstract class Destination<
     await this.createWriter(configuration, target).clear(clearing, committed);
   }
 }
+
+// The destination of each engine, by its name. A connection holds one of an
+// engine that it does not name, Destinations<Target>[Engine], and the core
+// takes Destinations<Target>[E], so one call types the load, the stages and
+// the checkpoints of a destination by its own engine, as the store of
+// @zukhruf/checkpoint picks its driver (TypeScript #47109).
+export type Destinations<Target extends DestinationTarget> = {
+  readonly [E in Engine]: Destination<Target, E>;
+};

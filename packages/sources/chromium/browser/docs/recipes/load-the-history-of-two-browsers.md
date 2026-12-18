@@ -109,7 +109,7 @@ second pass:
 
 ## What to know
 
-- **The host applies the warehouse declaration before the first pass.** `warehouse.apply(database, { rows: 'keep' })` of elt-sqlite makes the fixed tables and views of the file: the commit numbering, the sync history, the catalog and the checkpoint tables. A load, the sync history and the refresh of a view or computed dataset only check them, and throw `SchemaDriftError` when one is missing or stale ([elt-sqlite](../../../../../destinations/sqlite/README.md#checkpoints)).
+- **The host applies the warehouse declaration before the first pass.** `warehouse.apply(database, { rows: 'keep' })` of elt-sqlite makes the fixed tables and views of the file: the commit numbering, the sync history and the catalog. The checkpoint store makes its own two tables at the first load. A load, the sync history and the refresh of a view or computed dataset only check them, and throw `SchemaDriftError` when one is missing or stale ([elt-sqlite](../../../../../destinations/sqlite/README.md#checkpoints)).
 - Dia held its History in exclusive locking mode while the program ran. The source read a checked copy of it.
 - Chrome removes old history, so its `historyVisits` has `expiresAt`. A visit that Chrome removes after 90 days stays in the table. Dia's `historyVisits` has no `expiresAt`, and a visit that the user removes is deleted.
 - Each browser has its own checkpoints, because each source has its own identity (`chromium:dia`, `chromium:chrome`).

@@ -1515,7 +1515,6 @@ test(
       '_warehouse.sync_attempts',
       '_warehouse._elt_epoch',
       '_warehouse._elt_files',
-      '_warehouse.zukhruf_checkpoints',
     ])
       assert.ok(
         refused.objects.some(

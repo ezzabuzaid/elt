@@ -202,7 +202,7 @@ Each test database is a clone of a `@zukhruf/testing` template where the warehou
 
 ## The warehouse declaration that the host applies
 
-A SQLite or SQL Server destination makes none of its fixed tables and views, such as the checkpoint tables of `@zukhruf/checkpoint` and the tables of the sync history. A load only checks them, and throws `SchemaDriftError` when one is missing or stale. So each test that loads applies `warehouse` of the destination first, with `rows: 'keep'`, as a host does before the first load.
+A SQLite or SQL Server destination makes none of its fixed tables and views, such as the tables of the numbering and of the sync history. A load only checks them, and throws `SchemaDriftError` when one is missing or stale. So each test that loads applies `warehouse` of the destination first, with `rows: 'keep'`, as a host does before the first load.
 
 ### SQLite: `withWarehouse(destination)`
 

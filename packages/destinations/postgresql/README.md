@@ -284,7 +284,7 @@ A reading as of a position:
 
 ## Apply the warehouse
 
-`warehouse` is the declaration of `@zukhruf/schema-drift/postgres` of each object whose shape no stream decides: the schemas `_warehouse` and `marts`, the tables of the sync history and of the numbering, `_warehouse.derived_status`, the tables of the writers, of the reloads and of the files, the two tables of the [checkpoints](#checkpoints), and the `marts` views of the sync history and the catalog with their descriptions. Its ledger is in `_warehouse`.
+`warehouse` is the declaration of `@zukhruf/schema-drift/postgres` of each object whose shape no stream decides: the schemas `_warehouse` and `marts`, the tables of the sync history and of the numbering, `_warehouse.derived_status`, the tables of the writers, of the reloads and of the files, and the `marts` views of the sync history and the catalog with their descriptions. Its ledger is in `_warehouse`.
 
 - The host applies it before the first pass, and again after each upgrade of elt-postgresql: `warehouse.apply(postgresSession(sql), { rows })`. `rows: 'keep'` keeps the rows of a stale table; `rows: 'replace'` makes it again, empty.
 - A load, `install()`, a clear, the file storage and a view's refresh only check it, and throw `SchemaDriftError` that names each missing or stale object. They run no DDL on these objects.
@@ -293,7 +293,7 @@ A reading as of a position:
 
 ## Checkpoints
 
-The destination keeps the [checkpoints](../../elt/README.md#checkpoints) of its incremental copies in `_warehouse.zukhruf_checkpoints` and `_warehouse.zukhruf_checkpoint_states` of `PostgresCheckpointStore` of `@zukhruf/checkpoint/postgres`, on the reserved connection of each load. See [ADR 0013](./docs/adr/0013-the-checkpoints-are-kept-on-the-connection-of-the-load.md).
+The destination keeps the [checkpoints](../../elt/README.md#checkpoints) of its incremental copies in `_warehouse.zukhruf_checkpoints` and `_warehouse.zukhruf_checkpoint_states` of a `CheckpointStore` of `@zukhruf/checkpoint` over a `PostgresDatabase` of `@zukhruf/database/postgres`, on the reserved connection of each load. The store makes the two tables at its first operation. See [ADR 0013](./docs/adr/0013-the-checkpoints-are-kept-on-the-connection-of-the-load.md).
 
 - The store's transaction is the load's: `BEGIN` and `COMMIT` on that connection. A stage's merge runs in the write of the checkpoint commit, so its rows and its checkpoint commit together, exactly once. A failed commit lets go of the gate of the commit numbers, as a commit of the load does.
 - The session prepares each statement of the store and of the declaration check at its first run. A later run, such as the fence and the position of each commit, does not wait for Postgres to describe the statement.

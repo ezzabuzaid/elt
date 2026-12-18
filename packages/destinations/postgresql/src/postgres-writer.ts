@@ -1,7 +1,6 @@
 import { hash } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 
-import type { PostgresWrite } from '@zukhruf/checkpoint/postgres';
 import { quoteIdentifier } from '@zukhruf/sql/postgres';
 
 import {
@@ -804,7 +803,7 @@ export abstract class PostgresWriter extends Writer {
   async prepare(
     load: PostgresLoad,
     { writer, reloading }: { writer: string; reloading: boolean },
-  ): Promise<Stage<PostgresWrite>> {
+  ): Promise<Stage<'postgres'>> {
     const { sql } = load;
     const stage = quoteIdentifier(`_elt_stage_${this.#hash}`);
     // The rows of a commit that belong to the partitions a reload reloads.

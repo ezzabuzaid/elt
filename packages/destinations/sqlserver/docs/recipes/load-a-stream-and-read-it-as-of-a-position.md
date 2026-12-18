@@ -170,7 +170,7 @@ Each pass is one commit, whose number is the `rowversion` of its row in `_wareho
 
 ## Things to know
 
-- **The host applies the warehouse before the first pass.** `warehouse.apply(dataSource, { rows: 'keep' })` of elt-sqlserver makes `_warehouse`, `marts`, the numbering, the sync history and the checkpoint tables. A load only checks them, and throws `SchemaDriftError` when one is missing or stale ([elt-sqlserver](../../README.md#the-warehouse)).
+- **The host applies the warehouse before the first pass.** `warehouse.apply(dataSource, { rows: 'keep' })` of elt-sqlserver makes `_warehouse`, `marts`, the numbering and the sync history. The checkpoint store makes its own two tables in `_warehouse` at the first load. A load only checks them, and throws `SchemaDriftError` when one is missing or stale ([elt-sqlserver](../../README.md#the-warehouse)).
 - **Dispose each reading.** `await using` ends its session. A reading holds one connection until then.
 - **A position can expire.** After the retention (30 days unless set), a commit deletes the history that only older positions read, and `reading(position)` gives `{ expired }` with the reason.
 - **The numbers are not dense.** Another `rowversion` of the database takes numbers too, so two positions can differ by more than 1.

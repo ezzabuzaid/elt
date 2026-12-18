@@ -1,7 +1,5 @@
-import {
-  PostgresCheckpointStore,
-  type PostgresWrite,
-} from '@zukhruf/checkpoint/postgres';
+import { CheckpointStore } from '@zukhruf/checkpoint';
+import { PostgresDatabase } from '@zukhruf/database/postgres';
 
 import {
   type CopyConfiguration,
@@ -39,7 +37,7 @@ import type { PostgresWriter } from './postgres-writer.ts';
 // a load only checks it.
 export class PostgresDestination extends Destination<
   PostgresTable,
-  PostgresWrite
+  'postgres'
 > {
   readonly supportedDestinationSyncModes = Object.freeze([
     'overwrite',
@@ -91,24 +89,16 @@ export class PostgresDestination extends Destination<
   override async load(owner: {
     clock: PipelineClock;
     connection: string;
-  }): Promise<Load<PostgresTable, PostgresWrite>> {
+  }): Promise<Load<PostgresTable, 'postgres'>> {
     const load = await PostgresLoad.open(
       this.#url,
       { connector: owner.connection },
       { clock: owner.clock, retention: this.retention },
     );
-    let checkpoints: PostgresCheckpointStore;
-    try {
-      checkpoints = await PostgresCheckpointStore.open({
-        queryable: load.queryable,
-        schema: warehouse,
-      });
-    } catch (error) {
-      await load[Symbol.asyncDispose]();
-      throw error;
-    }
     return {
-      checkpoints,
+      checkpoints: new CheckpointStore(
+        new PostgresDatabase(load.queryable, { schema: warehouse }),
+      ),
       prepare: (configuration, target, binding) =>
         this.createWriter(configuration, target).prepare(load, binding),
       [Symbol.asyncDispose]: () => load[Symbol.asyncDispose](),
@@ -116,22 +106,17 @@ export class PostgresDestination extends Destination<
   }
 
   override async checkpoints(): Promise<
-    AsyncDisposable & { readonly store: PostgresCheckpointStore }
+    AsyncDisposable & { readonly store: CheckpointStore<'postgres'> }
   > {
     const session = new PostgresSession(this.#url, 'elt-checkpoints');
-    try {
-      const store = await PostgresCheckpointStore.open({
-        queryable: postgresSession(session.sql),
-        schema: warehouse,
-      });
-      return {
-        store,
-        [Symbol.asyncDispose]: () => session[Symbol.asyncDispose](),
-      };
-    } catch (error) {
-      await session[Symbol.asyncDispose]();
-      throw error;
-    }
+    return {
+      store: new CheckpointStore(
+        new PostgresDatabase(postgresSession(session.sql), {
+          schema: warehouse,
+        }),
+      ),
+      [Symbol.asyncDispose]: () => session[Symbol.asyncDispose](),
+    };
   }
 
   override failureType(error: unknown): FailureType {

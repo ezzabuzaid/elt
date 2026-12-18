@@ -309,16 +309,22 @@ test('a checkpoint commit that fails after the stage merged leaves neither its r
   );
   const source = new Notes(notes, ['a']);
   await pipeline(source).run();
-  {
-    using database = open(destination.path);
-    database.exec(
-      `CREATE TRIGGER refuse BEFORE UPDATE OF position ON zukhruf_checkpoints BEGIN SELECT RAISE(ABORT, 'disk full'); END`,
-    );
-  }
   source.ids = ['a', 'b'];
+  // The run's claim provisions the store's tables, which drops each trigger
+  // the store did not declare, so the read makes the trigger after it.
+  source.hold = {
+    at: 'b',
+    wait: async () => {
+      using database = open(destination.path);
+      database.exec(
+        `CREATE TRIGGER refuse BEFORE UPDATE OF position ON zukhruf_checkpoints BEGIN SELECT RAISE(ABORT, 'disk full'); END`,
+      );
+    },
+  };
 
   const error = await rejection(pipeline(source).run());
   const refused = { loaded: loaded(), position: position() };
+  source.hold = undefined;
   {
     using database = open(destination.path);
     database.exec('DROP TRIGGER refuse');
@@ -617,6 +623,49 @@ class Titles extends Source {
   }
 }
 
+// Titles whose read first makes the table written and the triggers that log
+// into it each write of a map state. The read makes them because the run's
+// claim, before it, provisions the store's tables, which drops each trigger
+// that the store did not declare.
+class WrittenTitles extends Titles {
+  readonly path: string;
+
+  constructor(
+    path: string,
+    rows: readonly { readonly id: string; readonly title: string }[],
+  ) {
+    super(rows);
+    this.path = path;
+  }
+
+  protected override async *extract(
+    configuration: CopyConfiguration,
+    state: unknown,
+    partition: null,
+    context: AsyncDisposableStack,
+    signal: AbortSignal | undefined,
+    states: PartitionStates,
+  ): AsyncGenerator<SourceMessage> {
+    {
+      using database = open(this.path);
+      database.exec(`
+        CREATE TABLE written (state TEXT NOT NULL, key TEXT NOT NULL);
+        CREATE TRIGGER inserted AFTER INSERT ON zukhruf_checkpoint_states BEGIN INSERT INTO written VALUES (NEW.state, NEW.key); END;
+        CREATE TRIGGER updated AFTER UPDATE ON zukhruf_checkpoint_states BEGIN INSERT INTO written VALUES (NEW.state, NEW.key); END;
+        CREATE TRIGGER deleted AFTER DELETE ON zukhruf_checkpoint_states BEGIN INSERT INTO written VALUES (OLD.state, OLD.key); END;
+      `);
+    }
+    yield* super.extract(
+      configuration,
+      state,
+      partition,
+      context,
+      signal,
+      states,
+    );
+  }
+}
+
 const scanned = [
   { id: 'a', title: 'Groceries' },
   { id: 'b', title: 'Trip' },
@@ -647,20 +696,9 @@ void test.each(
         titled,
         'append_dedup',
       );
-      const source = new Titles(scanned);
-      await pipeline(source).run();
-      {
-        using database = open(destination.path);
-        database.exec(`
-          CREATE TABLE written (state TEXT NOT NULL, key TEXT NOT NULL);
-          CREATE TRIGGER inserted AFTER INSERT ON zukhruf_checkpoint_states BEGIN INSERT INTO written VALUES (NEW.state, NEW.key); END;
-          CREATE TRIGGER updated AFTER UPDATE ON zukhruf_checkpoint_states BEGIN INSERT INTO written VALUES (NEW.state, NEW.key); END;
-          CREATE TRIGGER deleted AFTER DELETE ON zukhruf_checkpoint_states BEGIN INSERT INTO written VALUES (OLD.state, OLD.key); END;
-        `);
-      }
-      source.rows = rows;
+      await pipeline(new Titles(scanned)).run();
 
-      await pipeline(source).run();
+      await pipeline(new WrittenTitles(destination.path, rows)).run();
 
       assert.deepEqual(
         storedRows(destination.path, 'SELECT state, key FROM written'),

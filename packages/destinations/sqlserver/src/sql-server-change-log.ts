@@ -20,10 +20,13 @@ type SqlServerInput = InputLog & LoggedTable;
 // MIN_ACTIVE_ROWVERSION() - 1. The identity of a relation is its object_id
 // and its create_date, which a relation dropped and made again does not
 // keep; of an input, the identity of its raw table and of its history.
-export class SqlServerChangeLog implements ChangeLog<SqlServerInput> {
+export class SqlServerChangeLog implements ChangeLog<
+  SqlServerInput,
+  'sqlserver'
+> {
   readonly dataset: string;
   readonly declaration: string;
-  readonly store: CheckpointStore<unknown>;
+  readonly store: CheckpointStore<'sqlserver'>;
   readonly #connection: SqlServerQueryable;
   readonly #tables: readonly LoggedTable[];
   // Each table, history and view of the dataset.
@@ -42,7 +45,7 @@ export class SqlServerChangeLog implements ChangeLog<SqlServerInput> {
   }: {
     readonly dataset: string;
     readonly declaration: string;
-    readonly store: CheckpointStore<unknown>;
+    readonly store: CheckpointStore<'sqlserver'>;
     readonly connection: SqlServerQueryable;
     readonly tables: readonly LoggedTable[];
     readonly outputs: readonly string[];

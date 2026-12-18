@@ -1,7 +1,8 @@
 import { hash } from 'node:crypto';
 
 import { Lock } from '@zukhruf/async';
-import { PostgresCheckpointStore } from '@zukhruf/checkpoint/postgres';
+import { CheckpointStore } from '@zukhruf/checkpoint';
+import { PostgresDatabase } from '@zukhruf/database/postgres';
 import { quoteIdentifier } from '@zukhruf/sql/postgres';
 import postgres from 'postgres';
 
@@ -337,10 +338,9 @@ export class ComputedDataset<Input> extends DerivedDataset<PostgresTable> {
         : new PostgresChangeLog({
             dataset: this.name,
             declaration: this.#declaration,
-            store: await PostgresCheckpointStore.open({
-              queryable: load.queryable,
-              schema: warehouse,
-            }),
+            store: new CheckpointStore(
+              new PostgresDatabase(load.queryable, { schema: warehouse }),
+            ),
             load,
             tables,
             outputs: this.#outputRelations,
