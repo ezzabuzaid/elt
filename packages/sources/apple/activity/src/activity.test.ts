@@ -1,6 +1,13 @@
 import assert from 'node:assert/strict';
 import { execFile, spawnSync } from 'node:child_process';
-import { chmod, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
+import {
+  chmod,
+  mkdir,
+  readFile,
+  rename,
+  rm,
+  writeFile,
+} from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import type { DatabaseSync } from 'node:sqlite';
@@ -201,7 +208,13 @@ async function writeSegment(
     origin === 'local' ? 'local' : join('remote', origin),
   );
   await mkdir(directory, { recursive: true });
-  await writeFile(join(directory, name), segb(slots));
+  // A watch checks the segment while the test rewrites it, and writeFile
+  // empties the file before it writes it: a dot file that Biome's listing
+  // skips, renamed into place, shows a check the old segment or the new one,
+  // never a torn one (#7714).
+  const staged = join(directory, `.${name}`);
+  await writeFile(staged, segb(slots));
+  await rename(staged, join(directory, name));
 }
 
 const execute = promisify(execFile);
