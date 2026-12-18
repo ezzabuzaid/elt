@@ -155,8 +155,6 @@ test('a pass into a file where the host applied nothing fails with SchemaDriftEr
     { name: 'sync_status', kind: 'view', drift: 'missing' },
     { name: 'stream_status', kind: 'view', drift: 'missing' },
     { name: 'derived_status', kind: 'view', drift: 'missing' },
-    { name: 'zukhruf_checkpoints', kind: 'table', drift: 'missing' },
-    { name: 'zukhruf_checkpoint_states', kind: 'table', drift: 'missing' },
   ]);
   assert.deepEqual(made, []);
   assert.deepEqual(storedRows(destination.path, 'SELECT id FROM notes'), [
@@ -459,7 +457,7 @@ class Shout extends UniformRule<string, RuleColumns, readonly ['id', 'text']> {
   }
 }
 
-test('the ledger of @zukhruf/schema-drift names only the warehouse after passes that load a stream, evolve its table, publish a view and refresh a computed dataset', async () => {
+test('the ledger of @zukhruf/schema-drift names only the warehouse and the checkpoint store after passes that load a stream, evolve its table, publish a view and refresh a computed dataset', async () => {
   await using scratch = await new TemporaryFiles().directory('elt-warehouse-');
   const destination = withWarehouse(
     new SQLiteDestination({ path: join(scratch.path, 'data.sqlite') }),
@@ -541,6 +539,9 @@ test('the ledger of @zukhruf/schema-drift names only the warehouse after passes 
       destination.path,
       'SELECT DISTINCT owner FROM zukhruf_schema_drift ORDER BY owner',
     ),
-    [{ owner: '@eltjs/elt-sqlite/warehouse' }],
+    [
+      { owner: '@eltjs/elt-sqlite/warehouse' },
+      { owner: '@zukhruf/checkpoint/sqlite' },
+    ],
   );
 });

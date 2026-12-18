@@ -5,6 +5,7 @@ import {
   type CheckpointStore,
   ConsumerGroup,
   CorruptCheckpointError,
+  type Engine,
   type Format,
   IncompatibleCheckpointError,
   type Json,
@@ -36,14 +37,14 @@ export type InputMark<Input extends InputLog> = {
 // keeps it, and the store of the dataset's position in it (ADR 0046). Each
 // destination knows only these facts of its own storage; the position and
 // the rule that skips a refresh are elt's.
-export interface ChangeLog<Input extends InputLog> {
+export interface ChangeLog<Input extends InputLog, E extends Engine> {
   // The name of the dataset: the consumer group of its position.
   readonly dataset: string;
   // The SHA-256 of what the dataset declares of its tables: the stream of its
   // position, so a changed declaration starts with none.
   readonly declaration: string;
   // Where the position is kept.
-  readonly store: CheckpointStore<unknown>;
+  readonly store: CheckpointStore<E>;
   // The log of each input, in the order of from; null while a relation of
   // one is gone or its store has no numbering yet.
   inputs(): Promise<readonly Input[] | null>;
@@ -128,7 +129,7 @@ function isIdentities(json: Json | undefined): json is Record<string, string> {
 // and the caller did not stop the refresh, the refresh keeps a new position,
 // with the marks taken before compare. A position that a later refresh
 // claimed stays that refresh's.
-export async function fromPosition<Input extends InputLog>(
+export async function fromPosition<Input extends InputLog, E extends Engine>(
   {
     log,
     rule,
@@ -136,7 +137,7 @@ export async function fromPosition<Input extends InputLog>(
     trigger,
     signal,
   }: {
-    readonly log: ChangeLog<Input>;
+    readonly log: ChangeLog<Input, E>;
     readonly rule: { fingerprint(): Promise<string> };
     readonly status: DerivedStatus;
     readonly trigger: RefreshTrigger;
@@ -180,7 +181,9 @@ export async function fromPosition<Input extends InputLog>(
 // its inputs in full and keeps a new one: a reset is the reader's next step
 // for both (checkpoint ADR 0012), and a full read rebuilds what a position
 // only saves.
-async function claim<Input extends InputLog>(log: ChangeLog<Input>) {
+async function claim<Input extends InputLog, E extends Engine>(
+  log: ChangeLog<Input, E>,
+) {
   const group = new ConsumerGroup(log.dataset, log.store);
   const key = { stream: log.declaration, partition: '0' };
   try {
@@ -237,8 +240,8 @@ async function marks(
 // Whether an input committed or replaced a row after its mark, or a refresh
 // after the passes finds a failed row to try again. Both questions go out
 // without a wait for the other.
-async function changed<Input extends InputLog>(
-  log: ChangeLog<Input>,
+async function changed<Input extends InputLog, E extends Engine>(
+  log: ChangeLog<Input, E>,
   marked: readonly InputMark<Input>[],
   trigger: RefreshTrigger,
 ): Promise<boolean> {

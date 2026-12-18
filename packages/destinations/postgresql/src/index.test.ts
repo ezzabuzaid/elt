@@ -1752,47 +1752,58 @@ test('a checkpoint that fails inside its commit leaves neither its rows nor its 
     sourceDefinedCursor: true,
     supportedSyncModes: ['full_refresh', 'incremental'],
   });
+  // The checkpoint store's commit fails after the stage merged its rows. The
+  // read makes the trigger because the run's claim, before it, provisions the
+  // store's tables, which drops each trigger that the store did not declare.
+  class Refusing extends Messages {
+    protected override async *extract(configuration: CopyConfiguration) {
+      await sql.unsafe(`
+        CREATE FUNCTION _warehouse.refuse() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'disk full'; END $$;
+        CREATE TRIGGER refuse BEFORE UPDATE OF position ON _warehouse.zukhruf_checkpoints FOR EACH ROW EXECUTE FUNCTION _warehouse.refuse();
+      `);
+      yield* super.extract(configuration);
+    }
+  }
   const source = new Messages(stream);
+  const refusing = new Refusing(stream);
   const destination = new PostgresDestination({
     url: database.connectionString,
   });
-  const pipeline = new Pipeline({
-    clock: globalThis,
-    history: new PostgresSyncHistory({ url: database.connectionString }),
-    connections: [
-      new Connection({
-        name: 'test',
-        source,
-        destination,
-        steps: [
-          new Copy(stream, destination.table('items'), {
-            id: 'items',
-            syncMode: 'incremental',
-            destinationSyncMode: 'append',
-          }),
-        ],
-      }),
-    ],
-    admission: new SemaphoreSlim(1),
-  });
+  const pipeline = (source: Messages) =>
+    new Pipeline({
+      clock: globalThis,
+      history: new PostgresSyncHistory({ url: database.connectionString }),
+      connections: [
+        new Connection({
+          name: 'test',
+          source,
+          destination,
+          steps: [
+            new Copy(stream, destination.table('items'), {
+              id: 'items',
+              syncMode: 'incremental',
+              destinationSyncMode: 'append',
+            }),
+          ],
+        }),
+      ],
+      admission: new SemaphoreSlim(1),
+    });
   const state = async () =>
     (
       await sql`SELECT (position::json -> 'state')::text AS state FROM _warehouse.zukhruf_checkpoints`
     ).map((row) => row.state);
   source.messages = rows(stream, [{ id: 1 }]);
-  await pipeline.run();
+  await pipeline(source).run();
   const saved = await state();
-  // The checkpoint store's commit fails after the stage merged its rows.
-  await sql.unsafe(`
-    CREATE FUNCTION _warehouse.refuse() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'disk full'; END $$;
-    CREATE TRIGGER refuse BEFORE UPDATE OF position ON _warehouse.zukhruf_checkpoints FOR EACH ROW EXECUTE FUNCTION _warehouse.refuse();
-  `);
-  source.messages = rows(stream, [{ id: 2 }, { id: 3 }]);
+  refusing.messages = rows(stream, [{ id: 2 }, { id: 3 }]);
 
-  const failure = await pipeline.run().then(
-    () => assert.fail('run should report the failed commit'),
-    (error: unknown) => error,
-  );
+  const failure = await pipeline(refusing)
+    .run()
+    .then(
+      () => assert.fail('run should report the failed commit'),
+      (error: unknown) => error,
+    );
   const refused = {
     rows: (await sql`SELECT id FROM marts.items ORDER BY id`).map(
       (row) => row.id,
@@ -1800,7 +1811,8 @@ test('a checkpoint that fails inside its commit leaves neither its rows nor its 
     state: await state(),
   };
   await sql.unsafe('DROP TRIGGER refuse ON _warehouse.zukhruf_checkpoints');
-  await pipeline.run();
+  source.messages = refusing.messages;
+  await pipeline(source).run();
 
   assert.ok(failure instanceof PipelineError, String(failure));
   assert.equal(failure.results[0]?.count, 0);

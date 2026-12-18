@@ -20,10 +20,11 @@ import { gzipSync } from 'node:zlib';
 import { createClock } from '@sinonjs/fake-timers';
 import { SemaphoreSlim } from '@zukhruf/async';
 import {
+  CheckpointStore,
   ConsumerGroup,
   type Format,
-  MemoryCheckpointStore,
 } from '@zukhruf/checkpoint';
+import { SqliteDatabase } from '@zukhruf/database/sqlite';
 import { TemporaryFiles } from '@zukhruf/fs';
 import { RollbackJournal, open } from '@zukhruf/sqlite-open';
 import { waitFor } from '@zukhruf/testing/async';
@@ -66,7 +67,10 @@ async function* readFromStart(
   catalog: readonly CopyConfiguration[],
   options: SourceReadOptions,
 ): AsyncGenerator<ReadMessage> {
-  const group = new ConsumerGroup('test', new MemoryCheckpointStore());
+  const group = new ConsumerGroup(
+    'test',
+    new CheckpointStore(new SqliteDatabase(open(':memory:'))),
+  );
   const none: Format<null> = {
     version: 1,
     encode: () => null,

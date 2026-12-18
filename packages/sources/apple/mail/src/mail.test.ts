@@ -13,7 +13,7 @@ import {
 } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { basename, dirname, join } from 'node:path';
-import type { DatabaseSync } from 'node:sqlite';
+import { DatabaseSync } from 'node:sqlite';
 import type { TestContext } from 'node:test';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
@@ -22,10 +22,11 @@ import { crc32, deflateSync } from 'node:zlib';
 import { createClock } from '@sinonjs/fake-timers';
 import { SemaphoreSlim } from '@zukhruf/async';
 import {
+  CheckpointStore,
   ConsumerGroup,
   type Format,
-  MemoryCheckpointStore,
 } from '@zukhruf/checkpoint';
+import { SqliteDatabase } from '@zukhruf/database/sqlite';
 import { TemporaryFiles } from '@zukhruf/fs';
 import { test } from '@zukhruf/parameterized-test';
 import {
@@ -87,7 +88,10 @@ async function* readFromStart(
   catalog: readonly CopyConfiguration[],
   options: SourceReadOptions,
 ): AsyncGenerator<ReadMessage> {
-  const group = new ConsumerGroup('test', new MemoryCheckpointStore());
+  const group = new ConsumerGroup(
+    'test',
+    new CheckpointStore(new SqliteDatabase(open(':memory:'))),
+  );
   const none: Format<null> = {
     version: 1,
     encode: () => null,
@@ -2243,7 +2247,7 @@ test('a Mail store copied to another folder keeps the identity of every unchange
     const stream = configuration.stream.name;
     const states = await new ConsumerGroup(
       'test',
-      new MemoryCheckpointStore(),
+      new CheckpointStore(new SqliteDatabase(open(':memory:'))),
     ).claim(
       { stream, partition: '0' },
       { version: 1, encode: () => null, decode: () => null },

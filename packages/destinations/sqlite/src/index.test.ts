@@ -9,10 +9,11 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import { createClock } from '@sinonjs/fake-timers';
 import { SemaphoreSlim } from '@zukhruf/async';
 import {
+  CheckpointStore,
   ConsumerGroup,
   type Format,
-  MemoryCheckpointStore,
 } from '@zukhruf/checkpoint';
+import { SqliteDatabase } from '@zukhruf/database/sqlite';
 import { TemporaryFiles } from '@zukhruf/fs';
 import { test } from '@zukhruf/parameterized-test';
 import { Command } from '@zukhruf/process';
@@ -30,7 +31,6 @@ import {
   Connection,
   Copy,
   CopyConfiguration,
-  type Destination,
   DocumentParser,
   type FailureType,
   type FileContent,
@@ -82,7 +82,10 @@ async function* readFromStart(
   catalog: readonly CopyConfiguration[],
   options: SourceReadOptions,
 ): AsyncGenerator<ReadMessage> {
-  const group = new ConsumerGroup('test', new MemoryCheckpointStore());
+  const group = new ConsumerGroup(
+    'test',
+    new CheckpointStore(new SqliteDatabase(open(':memory:'))),
+  );
   const resumed = new Map(
     await Promise.all(
       catalog.map(
@@ -112,10 +115,10 @@ async function* readFromStart(
 // The map states of a claim that no run commits, for a diff that the test
 // reads itself.
 function freshStates(stream: string): Promise<PartitionStates> {
-  return new ConsumerGroup('test', new MemoryCheckpointStore()).claim(
-    { stream, partition: '0' },
-    none,
-  );
+  return new ConsumerGroup(
+    'test',
+    new CheckpointStore(new SqliteDatabase(open(':memory:'))),
+  ).claim({ stream, partition: '0' }, none);
 }
 
 // The upstream of a test source, which the test fills before it reads: a
@@ -3079,7 +3082,7 @@ test('a target has one writer, even when another loads only its own partitions',
     }
   }
   const scenario = async <T extends Target>(
-    destination: Destination<T>,
+    destination: Connection<T>['destination'],
     history: SyncHistory<T>,
     target: () => T,
     loaded: () => Promise<number>,

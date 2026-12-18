@@ -2,17 +2,18 @@ import assert from 'node:assert/strict';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import type { SocketAddress } from 'node:net';
 import { join } from 'node:path';
-import type { DatabaseSync } from 'node:sqlite';
+import { DatabaseSync } from 'node:sqlite';
 import { test } from 'node:test';
 
 import { Latch, SemaphoreSlim } from '@zukhruf/async';
 import {
+  CheckpointStore,
   ConsumerGroup,
   type Format,
   type Json,
-  MemoryCheckpointStore,
   type PartitionContext,
 } from '@zukhruf/checkpoint';
+import { SqliteDatabase } from '@zukhruf/database/sqlite';
 import { TemporaryFiles } from '@zukhruf/fs';
 import { TcpEndpoint } from '@zukhruf/net';
 import { HttpServer, type HttpServing } from '@zukhruf/net/http';
@@ -59,12 +60,14 @@ import { WebStream } from './web-stream.ts';
 // read, commits each STATE of a partition with its map states, and keeps the
 // state that each partition last committed, by stream.
 class Checkpoints {
-  readonly #group: ConsumerGroup<never>;
-  readonly #claims = new Map<string, PartitionContext<Json, never>>();
+  readonly #group: ConsumerGroup<'sqlite'>;
+  readonly #claims = new Map<string, PartitionContext<Json, 'sqlite'>>();
   // By stream, then by partition.
   readonly committed = new Map<string, Map<string, Json>>();
 
-  constructor(store = new MemoryCheckpointStore()) {
+  constructor(
+    store = new CheckpointStore(new SqliteDatabase(open(':memory:'))),
+  ) {
     this.#group = new ConsumerGroup('test', store);
   }
 
@@ -141,30 +144,48 @@ const position: Format<Json> = {
   decode: (_version, json) => json,
 };
 
-// A memory store that keeps, for each commit of a stream, the bytes it
-// writes: the position's JSON and the JSON of each key that a map state sets
-// or deletes, as a store writes them.
-class CountingStore extends MemoryCheckpointStore {
+// A store in SQLite in memory whose triggers keep, for each commit of a
+// stream, the bytes it writes: the position's JSON and the key and JSON of
+// each map state entry that it sets, and the key of each that it deletes,
+// read in the database (checkpoint ADR 0018). A commit saves its state
+// changes before its position, so the position's row ends the commit.
+class CountingStore {
+  readonly #database = open(':memory:');
+  readonly store = new CheckpointStore(new SqliteDatabase(this.#database));
   readonly written = new Map<string, number[]>();
+  readonly #pending = new Map<string, number>();
 
-  override async commit(
-    ...[key, epoch, checkpoint, changes, options]: Parameters<
-      MemoryCheckpointStore['commit']
-    >
-  ) {
-    const bytes = (value: unknown) =>
-      Buffer.byteLength(JSON.stringify(value) ?? '');
-    let size = bytes(checkpoint.json);
-    for (const values of changes.set.values())
-      for (const [entry, { json }] of values)
-        size += bytes(entry) + bytes(json);
-    for (const keys of changes.deleted.values())
-      for (const entry of keys) size += bytes(entry);
-    this.written.set(key.stream, [
-      ...(this.written.get(key.stream) ?? []),
-      size,
-    ]);
-    await super.commit(key, epoch, checkpoint, changes, options);
+  constructor() {
+    this.#database.function('wrote', (stream, bytes) => {
+      const name = String(stream);
+      this.#pending.set(name, (this.#pending.get(name) ?? 0) + Number(bytes));
+      return null;
+    });
+    this.#database.function('committed', (stream, bytes) => {
+      const name = String(stream);
+      this.written.set(name, [
+        ...(this.written.get(name) ?? []),
+        (this.#pending.get(name) ?? 0) + Number(bytes),
+      ]);
+      this.#pending.delete(name);
+      return null;
+    });
+    // On SQLite a reset runs to its end before it returns (checkpoint ADR
+    // 0020), so its provision made the store's tables for the triggers.
+    void new ConsumerGroup('counting', this.store).reset({
+      stream: 'counting',
+    });
+    this.#database.exec(`
+      CREATE TRIGGER set_entry AFTER INSERT ON zukhruf_checkpoint_states
+      BEGIN SELECT wrote(NEW.stream, length(CAST(NEW.key AS BLOB)) + length(CAST(NEW.value AS BLOB))); END;
+      CREATE TRIGGER reset_entry AFTER UPDATE ON zukhruf_checkpoint_states
+      BEGIN SELECT wrote(NEW.stream, length(CAST(NEW.key AS BLOB)) + length(CAST(NEW.value AS BLOB))); END;
+      CREATE TRIGGER deleted_entry AFTER DELETE ON zukhruf_checkpoint_states
+      BEGIN SELECT wrote(OLD.stream, length(CAST(OLD.key AS BLOB))); END;
+      CREATE TRIGGER committed AFTER UPDATE OF position ON zukhruf_checkpoints
+      WHEN NEW.position IS NOT NULL
+      BEGIN SELECT committed(NEW.stream, length(CAST(NEW.position AS BLOB))); END;
+    `);
   }
 }
 
@@ -921,7 +942,7 @@ test('each checkpoint of a web stream whose routes stream reads beside it writes
   // The delay of the origin between two requests takes no real time.
   const records = await read(
     source,
-    new Checkpoints(store),
+    new Checkpoints(store.store),
     false,
     new InstantClock(Date),
   );

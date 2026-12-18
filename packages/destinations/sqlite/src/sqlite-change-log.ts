@@ -30,10 +30,10 @@ type SQLiteInput = InputLog & LoggedTable;
 // sqlite_schema; of an input, its file and the identity of its raw table and
 // of its history. One read transaction of an input's file answers each
 // question of it.
-export class SQLiteChangeLog implements ChangeLog<SQLiteInput> {
+export class SQLiteChangeLog implements ChangeLog<SQLiteInput, 'sqlite'> {
   readonly dataset: string;
   readonly declaration: string;
-  readonly store: CheckpointStore<unknown>;
+  readonly store: CheckpointStore<'sqlite'>;
   // The file of the dataset.
   readonly #database: DatabaseSync;
   readonly #tables: readonly LoggedTable[];
@@ -53,7 +53,7 @@ export class SQLiteChangeLog implements ChangeLog<SQLiteInput> {
   }: {
     readonly dataset: string;
     readonly declaration: string;
-    readonly store: CheckpointStore<unknown>;
+    readonly store: CheckpointStore<'sqlite'>;
     readonly database: DatabaseSync;
     readonly tables: readonly LoggedTable[];
     readonly outputs: readonly string[];

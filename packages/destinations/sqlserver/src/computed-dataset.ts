@@ -1,7 +1,8 @@
 import { hash } from 'node:crypto';
 
 import { Lock } from '@zukhruf/async';
-import { SqlServerCheckpointStore } from '@zukhruf/checkpoint/sqlserver';
+import { CheckpointStore } from '@zukhruf/checkpoint';
+import { SqlServerDatabase } from '@zukhruf/database/sqlserver';
 import {
   type SqlServerQueryable,
   SqlServerTableDoesNotExistError,
@@ -341,10 +342,9 @@ export class ComputedDataset<Input> extends DerivedDataset<SqlServerTable> {
         : new SqlServerChangeLog({
             dataset: this.name,
             declaration: this.#declaration,
-            store: await SqlServerCheckpointStore.open({
-              queryable: load.dataSource,
-              schema: warehouse,
-            }),
+            store: new CheckpointStore(
+              new SqlServerDatabase(load.dataSource, { schema: warehouse }),
+            ),
             connection: load.dataSource,
             tables,
             outputs: this.#outputRelations,

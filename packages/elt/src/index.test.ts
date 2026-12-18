@@ -16,17 +16,12 @@ import {
 } from '@zukhruf/async';
 import {
   CheckpointFencedError,
-  type CheckpointKey,
-  type CheckpointStore,
-  type CheckpointSummary,
+  CheckpointStore,
   ConsumerGroup,
-  MemoryCheckpointStore,
-  type StateChanges,
-  type StoredCheckpoint,
-  type StoredValue,
 } from '@zukhruf/checkpoint';
-import type { FencingToken } from '@zukhruf/fencing';
+import { SqliteDatabase } from '@zukhruf/database/sqlite';
 import { test } from '@zukhruf/parameterized-test';
+import { open } from '@zukhruf/sqlite-open';
 import { waitFor } from '@zukhruf/testing/async';
 
 import {
@@ -89,7 +84,10 @@ import {
 async function resumed(
   states: Readonly<Record<string, unknown>>,
 ): Promise<ReadonlyMap<string, readonly ResumedPartition[]>> {
-  const group = new ConsumerGroup('test', new MemoryCheckpointStore());
+  const group = new ConsumerGroup(
+    'test',
+    new CheckpointStore(new SqliteDatabase(open(':memory:'))),
+  );
   return new Map(
     await Promise.all(
       Object.entries(states).map(
@@ -835,7 +833,7 @@ class RecordingWriter extends Writer {
     this.refusal = refusal;
   }
 
-  async open(): Promise<Stage<never>> {
+  async open(): Promise<Stage<'sqlite'>> {
     const { log, refusal } = this;
     log.push('open');
     return {
@@ -873,14 +871,16 @@ class RecordingWriter extends Writer {
   }
 }
 
-// The memory store of @zukhruf/checkpoint, keeping the checkpoints of the
-// copies that DrainingDestination loads. It logs each commit's state as
-// "save <state>", keeps the last committed state of each copy's partition as
-// JSON in saved, by the copy's id (and the partition after it, for a
-// partitioned stream), refuses each commit of a copy in refusing, and each
-// claim once claims refuses.
-class RecordingCheckpoints implements CheckpointStore<never> {
-  readonly #store = new MemoryCheckpointStore();
+// The checkpoints of the copies that DrainingDestination loads, in a
+// CheckpointStore over SQLite in memory. Triggers on the store's table call
+// back into the test (checkpoint ADR 0018): each commit logs its state as
+// "save <state>" and keeps the last committed state of each copy's partition
+// as JSON in saved, by the copy's id (and the partition after it, for a
+// partitioned stream); a reset forgets it. The database refuses each commit
+// of a copy in refusing, and each claim once claims refuses.
+class RecordingCheckpoints {
+  readonly #database = open(':memory:');
+  readonly store = new CheckpointStore(new SqliteDatabase(this.#database));
   readonly log: string[];
   readonly saved = new Map<string, string>();
   readonly refusing = new Map<string, Error>();
@@ -888,72 +888,53 @@ class RecordingCheckpoints implements CheckpointStore<never> {
 
   constructor(log: string[]) {
     this.log = log;
-  }
-
-  async claim(key: CheckpointKey): Promise<FencingToken> {
-    if (this.claims !== undefined) throw this.claims;
-    return this.#store.claim(key);
-  }
-
-  read(key: CheckpointKey): Promise<StoredCheckpoint | undefined> {
-    return this.#store.read(key);
-  }
-
-  get(
-    key: CheckpointKey,
-    state: string,
-    keys: readonly string[],
-  ): Promise<ReadonlyMap<string, StoredValue>> {
-    return this.#store.get(key, state, keys);
-  }
-
-  scan(
-    key: CheckpointKey,
-    state: string,
-  ): AsyncIterable<readonly [string, StoredValue]> {
-    return this.#store.scan(key, state);
-  }
-
-  async commit(
-    key: CheckpointKey,
-    epoch: FencingToken,
-    checkpoint: StoredCheckpoint,
-    changes: StateChanges,
-  ): Promise<void> {
-    const copy = String(Reflect.get(Object(JSON.parse(key.stream)), 'copy'));
-    const refusal = this.refusing.get(copy);
-    if (refusal !== undefined) throw refusal;
-    await this.#store.commit(key, epoch, checkpoint, changes);
-    const state = JSON.stringify(Reflect.get(Object(checkpoint.json), 'state'));
-    this.log.push(`save ${state}`);
-    this.saved.set(
-      key.partition === '0' ? copy : `${copy} ${key.partition}`,
-      state,
-    );
-  }
-
-  list(
-    consumerGroup: string,
-    options?: { readonly stream?: string },
-  ): AsyncIterable<CheckpointSummary> {
-    return this.#store.list(consumerGroup, options);
-  }
-
-  async reset(
-    consumerGroup: string,
-    target: { readonly stream: string; readonly partition?: string },
-  ): Promise<void> {
-    await this.#store.reset(consumerGroup, target);
-    for (const key of this.saved.keys())
-      if (
-        key.split(' ')[0] ===
-        Reflect.get(Object(JSON.parse(target.stream)), 'copy')
-      )
-        this.saved.delete(key);
+    this.#database.function('claimed', () => {
+      if (this.claims !== undefined) throw this.claims;
+      return null;
+    });
+    this.#database.function('committed', (stream, partition, position) => {
+      const copy = copyIn(stream);
+      const refusal = this.refusing.get(copy);
+      if (refusal !== undefined) throw refusal;
+      const state = JSON.stringify(
+        Reflect.get(Object(JSON.parse(String(position))), 'state'),
+      );
+      this.log.push(`save ${state}`);
+      this.saved.set(savedKey(copy, partition), state);
+      return null;
+    });
+    this.#database.function('reset', (stream, partition) => {
+      this.saved.delete(savedKey(copyIn(stream), partition));
+      return null;
+    });
+    // On SQLite a reset runs to its end before it returns (checkpoint ADR
+    // 0020), so its provision made the store's tables for the triggers.
+    void new ConsumerGroup('recording', this.store).reset({
+      stream: 'recording',
+    });
+    this.#database.exec(`
+        CREATE TRIGGER claimed BEFORE INSERT ON zukhruf_checkpoints
+        BEGIN SELECT claimed(); END;
+        CREATE TRIGGER committed AFTER UPDATE OF position ON zukhruf_checkpoints
+        WHEN NEW.position IS NOT NULL
+        BEGIN SELECT committed(NEW.stream, NEW.partition, NEW.position); END;
+        CREATE TRIGGER reset AFTER UPDATE OF position ON zukhruf_checkpoints
+        WHEN NEW.position IS NULL
+        BEGIN SELECT reset(NEW.stream, NEW.partition); END;
+    `);
   }
 }
 
-class DrainingDestination extends Destination<NamedTarget, never> {
+// The id of the copy whose checkpoint stream is stream.
+function copyIn(stream: unknown): string {
+  return String(Reflect.get(Object(JSON.parse(String(stream))), 'copy'));
+}
+
+function savedKey(copy: string, partition: unknown): string {
+  return partition === '0' ? copy : `${copy} ${String(partition)}`;
+}
+
+class DrainingDestination extends Destination<NamedTarget, 'sqlite'> {
   readonly supportedDestinationSyncModes = Object.freeze([
     'overwrite',
     'append',
@@ -979,9 +960,9 @@ class DrainingDestination extends Destination<NamedTarget, never> {
     );
   }
 
-  override async load(): Promise<Load<NamedTarget, never>> {
+  override async load(): Promise<Load<NamedTarget, 'sqlite'>> {
     return {
-      checkpoints: this.store,
+      checkpoints: this.store.store,
       prepare: (configuration, target) =>
         this.createWriter(configuration, target).open(),
       [Symbol.asyncDispose]: async () => {},
@@ -989,7 +970,10 @@ class DrainingDestination extends Destination<NamedTarget, never> {
   }
 
   override async checkpoints() {
-    return { store: this.store, [Symbol.asyncDispose]: async () => {} };
+    return {
+      store: this.store.store,
+      [Symbol.asyncDispose]: async () => {},
+    };
   }
 
   override failureType(): FailureType {
@@ -1671,7 +1655,7 @@ test('a load that the destination cannot open fails every copy with the failure 
       return 'config';
     }
 
-    override async load(): Promise<Load<NamedTarget, never>> {
+    override async load(): Promise<Load<NamedTarget, 'sqlite'>> {
       throw refusal;
     }
   }
@@ -3284,6 +3268,9 @@ test('a change signal that fails for a system reason is recorded one time for ea
 // the wall clock is set back an hour, and performance moves 10 s.
 const retryWatch = `
 const { SemaphoreSlim } = await import('@zukhruf/async');
+const { CheckpointStore } = await import('@zukhruf/checkpoint');
+const { SqliteDatabase } = await import('@zukhruf/database/sqlite');
+const { open } = await import('@zukhruf/sqlite-open');
 const { Catalog, Connection, Copy, Destination, Gauge, Pipeline, Source, Stream, SyncHistory, Target, Writer } = await import(process.env.ELT);
 let now = Date.now();
 let monotonic = 0;
@@ -3320,8 +3307,10 @@ class Discarding extends Destination {
   supportedDestinationSyncModes = ['overwrite'];
   location() { return 'notes'; }
   createWriter(configuration) { return new Dropping(configuration.stream); }
+  store = new CheckpointStore(new SqliteDatabase(open(':memory:')));
   async load() {
     return {
+      checkpoints: this.store,
       prepare: async () => ({
         fresh: false,
         reloading: false,

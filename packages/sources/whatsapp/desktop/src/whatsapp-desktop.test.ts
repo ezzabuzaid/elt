@@ -5,15 +5,12 @@ import { mkdirSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { chmod, readFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
-import type { DatabaseSync, SQLInputValue } from 'node:sqlite';
+import { DatabaseSync, type SQLInputValue } from 'node:sqlite';
 import { pathToFileURL } from 'node:url';
 
 import { SemaphoreSlim } from '@zukhruf/async';
-import {
-  ConsumerGroup,
-  type Json,
-  MemoryCheckpointStore,
-} from '@zukhruf/checkpoint';
+import { CheckpointStore, ConsumerGroup, type Json } from '@zukhruf/checkpoint';
+import { SqliteDatabase } from '@zukhruf/database/sqlite';
 import { TemporaryFiles } from '@zukhruf/fs';
 import { test } from '@zukhruf/parameterized-test';
 import { RollbackJournal, open } from '@zukhruf/sqlite-open';
@@ -3771,7 +3768,10 @@ async function claimed(
   catalog: readonly CopyConfiguration[],
   saved: ReadonlyMap<string, unknown>,
 ) {
-  const group = new ConsumerGroup('test', new MemoryCheckpointStore());
+  const group = new ConsumerGroup(
+    'test',
+    new CheckpointStore(new SqliteDatabase(open(':memory:'))),
+  );
   const contexts = new Map<string, PartitionStates>();
   const resumed = new Map<string, ResumedPartition[]>();
   for (const { stream } of catalog) {

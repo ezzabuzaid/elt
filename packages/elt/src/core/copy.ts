@@ -1,10 +1,10 @@
-import { ConsumerGroup } from '@zukhruf/checkpoint';
+import { ConsumerGroup, type Engine } from '@zukhruf/checkpoint';
 
 import { errorMessage } from '../state/sync-history.ts';
 import type { PipelineClock } from './clock.ts';
 import type { Connection } from './connection.ts';
 import { CopyConfiguration } from './copy-configuration.ts';
-import type { Destination } from './destination.ts';
+import type { Destinations } from './destination.ts';
 import { FileTransfer } from './file-transfer.ts';
 import { RaisedFailure } from './raised-failure.ts';
 import type { Source } from './source.ts';
@@ -87,7 +87,7 @@ export class Copy<Target extends DestinationTarget> {
     );
   }
 
-  validate(source: Source, destination: Destination<Target>): void {
+  validate(source: Source, destination: Destinations<Target>[Engine]): void {
     source.validate(this.configuration);
     destination.validate(this.configuration, this.to);
     if (this.configuration.syncMode === 'incremental' && this.id === undefined)
@@ -107,7 +107,10 @@ export class Copy<Target extends DestinationTarget> {
   // whose input changes identity has a new checkpoint, as Kafka Connect keys
   // an offset by its source partition (checkpoint ADR 0003). The old one stays
   // until a reset.
-  checkpointStream(source: Source, destination: Destination<Target>): string {
+  checkpointStream(
+    source: Source,
+    destination: Destinations<Target>[Engine],
+  ): string {
     return JSON.stringify({
       copy: this.id,
       source: source.identity,
@@ -127,10 +130,12 @@ export class Copy<Target extends DestinationTarget> {
   ): Promise<void> {
     this.validate(source, destination);
     if (this.configuration.syncMode !== 'incremental') return;
-    await using checkpoints = await destination.checkpoints({ clock });
-    await new ConsumerGroup(name, checkpoints.store).reset({
-      stream: this.checkpointStream(source, destination),
-    });
+    await resetCheckpoints(
+      destination,
+      name,
+      this.checkpointStream(source, destination),
+      clock,
+    );
   }
 
   // Airbyte's Clear: forgets the copy's checkpoint, then empties the target,
@@ -163,6 +168,21 @@ export class Copy<Target extends DestinationTarget> {
       throw error instanceof RaisedFailure ? error.error : error;
     }
   }
+}
+
+// Resets the checkpoints of a stream in a consumer group of the destination's
+// own engine.
+async function resetCheckpoints<
+  Target extends DestinationTarget,
+  E extends Engine,
+>(
+  destination: Destinations<Target>[E],
+  group: string,
+  stream: string,
+  clock: PipelineClock,
+): Promise<void> {
+  await using checkpoints = await destination.checkpoints({ clock });
+  await new ConsumerGroup(group, checkpoints.store).reset({ stream });
 }
 
 // What a copy selects of its stream, apart from the stream's shape: a change

@@ -27,6 +27,7 @@ export type { Deduplication } from './core/deduplication.ts';
 export {
   Destination,
   type DestinationSyncMode,
+  type Destinations,
   type Load,
 } from './core/destination.ts';
 export {

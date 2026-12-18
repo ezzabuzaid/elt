@@ -155,7 +155,7 @@ const results = await pipeline.run(); // [{ copy, count, deleted }, ...] in decl
 - A `Connection` is the connection of Airbyte: the copies of one source into one destination. Readers of the sync history see its `name`, and it is the consumer group of its copies' checkpoints.
 - A `Pipeline` is the orchestrator of one or more connections. See [Run and failures](#run-and-failures).
 - The pipeline waits and reads the time on its `clock`. A host gives `globalThis`. See [Run a pipeline on a clock](#run-a-pipeline-on-a-clock).
-- The host applies `warehouse` of elt-sqlite to the file before the first pass. It is the declaration of the file's fixed tables and views: the commit numbering, the sync history, the catalog and the checkpoint tables. A load and the sync history only check them, and throw `SchemaDriftError` when one is missing or stale. See [Checkpoints of elt-sqlite](../destinations/sqlite/README.md#checkpoints).
+- The host applies `warehouse` of elt-sqlite to the file before the first pass. It is the declaration of the file's fixed tables and views: the commit numbering, the sync history and the catalog. A load and the sync history only check them, and throw `SchemaDriftError` when one is missing or stale. The checkpoint store makes its own two tables at the first load. See [Checkpoints of elt-sqlite](../destinations/sqlite/README.md#checkpoints).
 - The copy of `accounts` declares its columns. The copy of `notes` infers its columns from the stream, and it deduplicates on the `id` key of the stream.
 - Apple Notes gives its streams as properties: `accounts`, `folders`, `notes`, `inlineAttachments` and `attachments`. `discover()` gives the same frozen streams to code that lists streams.
 - A declaration does not read Notes, and `discover()` does not read Notes. Neither opens a store.
@@ -431,7 +431,7 @@ Delivery is **exactly once** in the destinations of this repository:
 
 A copy's checkpoint is a partition of a consumer group of `@zukhruf/checkpoint`, and the destination keeps it on the connection of its load ([ADR 0038](./docs/adr/0038-a-copys-checkpoint-is-a-partition-of-a-consumer-group-kept-by-the-destination-and-a-commit-writes-the-stage-in-its-transaction.md)).
 
-- `Load.checkpoints` is the destination's `CheckpointStore<W>`, and `Destination.checkpoints()` opens it on a connection of its own for a reset or a clear.
+- `Load.checkpoints` is the destination's `CheckpointStore<E>` of `@zukhruf/checkpoint`, typed by the engine `E` of the database that keeps it, and `Destination.checkpoints()` opens it on a connection of its own for a reset or a clear.
 - Each run claims every partition that it reads before it prepares the targets. The newest claim owns a partition: the older run's next commit throws `CheckpointFencedError` and writes nothing, and its copy ends cancelled with that failure. A watch does not load a fenced copy again under its retry.
 - With each checkpoint, the position records whether a reload is open ([resets](#resets)). The completion of the reload commits it closed.
 - A position that its format cannot read fails the copy with `IncompatibleCheckpointError`, and a stored row that does not parse with `CorruptCheckpointError`. A reset repairs both.

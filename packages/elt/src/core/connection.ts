@@ -1,5 +1,7 @@
+import type { Engine } from '@zukhruf/checkpoint';
+
 import { Copy } from './copy.ts';
-import type { Destination } from './destination.ts';
+import type { Destinations } from './destination.ts';
 import type { Source } from './source.ts';
 import type { Target as DestinationTarget } from './target.ts';
 
@@ -10,7 +12,7 @@ import type { Target as DestinationTarget } from './target.ts';
 export class Connection<Target extends DestinationTarget> {
   readonly name: string;
   readonly source: Source;
-  readonly destination: Destination<Target>;
+  readonly destination: Destinations<Target>[Engine];
   readonly steps: readonly Copy<Target>[];
 
   constructor({
@@ -21,7 +23,7 @@ export class Connection<Target extends DestinationTarget> {
   }: {
     name: string;
     source: Source;
-    destination: Destination<Target>;
+    destination: Destinations<Target>[Engine];
     steps: readonly Copy<NoInfer<Target>>[];
   }) {
     if (!name.trim() || name.includes('\0'))

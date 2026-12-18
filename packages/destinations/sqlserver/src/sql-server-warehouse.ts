@@ -1,4 +1,3 @@
-import { SqlServerCheckpointStore } from '@zukhruf/checkpoint/sqlserver';
 import { SqlServerDeclaration } from '@zukhruf/schema-drift/sqlserver';
 
 import { quote } from './sql-server-identifiers.ts';
@@ -45,9 +44,10 @@ const statuses = `(N'running', N'succeeded', N'partial', N'failed', N'cancelled'
 /**
  * The objects of a warehouse whose shape no stream decides: the schemas
  * _warehouse and marts, the numbering of the commits, the tables of the
- * writers, the reloads and the files, the sync history, derived_status, and
- * the checkpoints of the copies, with the ledger of @zukhruf/schema-drift in
- * _warehouse. The host applies it before the first pass and after each
+ * writers, the reloads and the files, the sync history and derived_status,
+ * with the ledger of @zukhruf/schema-drift in _warehouse. The checkpoint store
+ * of @zukhruf/checkpoint makes its own tables in _warehouse at its first
+ * operation. The host applies it before the first pass and after each
  * upgrade, on a SqlServerDataSource of its own, with rows: 'keep'.
  * Each load, clear, install, file storage, refresh and checkpoints() only
  * checks it, and throws SchemaDriftError for a missing or stale object. The
@@ -106,7 +106,6 @@ export const warehouse = new SqlServerDeclaration(
       [as_of] datetimeoffset(3) NULL, [refreshed_at] datetimeoffset(3) NULL, [refreshing_since] datetimeoffset(3) NULL, [error] nvarchar(max) NULL,
       [inputs] bigint NULL, [computed] bigint NULL, [empty] bigint NULL, [failed] bigint NULL, [pending] bigint NULL)`,
     `CREATE SCHEMA ${quote(marts)}`,
-    ...SqlServerCheckpointStore.declaration(schema).statements,
   ],
   { name: '@eltjs/elt-sqlserver/warehouse', ledgerSchema: schema },
 );

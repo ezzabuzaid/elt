@@ -1,9 +1,7 @@
 import { resolve } from 'node:path';
 
-import {
-  SqliteCheckpointStore,
-  type SqliteWrite,
-} from '@zukhruf/checkpoint/sqlite';
+import { CheckpointStore } from '@zukhruf/checkpoint';
+import { SqliteDatabase } from '@zukhruf/database/sqlite';
 import { open } from '@zukhruf/sqlite-open';
 import { transaction } from '@zukhruf/sqlite-transaction';
 
@@ -31,7 +29,7 @@ import type { SQLiteWriter } from './sqlite-writer.ts';
 
 // The copies' checkpoints live in the destination file, beside the rows, so a
 // stage commits its rows in the write of the checkpoint commit (ADR 0038).
-export class SQLiteDestination extends Destination<SQLiteTable, SqliteWrite> {
+export class SQLiteDestination extends Destination<SQLiteTable, 'sqlite'> {
   readonly supportedDestinationSyncModes = Object.freeze([
     'overwrite',
     'append',
@@ -71,21 +69,14 @@ export class SQLiteDestination extends Destination<SQLiteTable, SqliteWrite> {
   }: {
     clock: PipelineClock;
     connection: string;
-  }): Promise<Load<SQLiteTable, SqliteWrite>> {
-    using opened = new DisposableStack();
-    const load = opened.use(
-      SQLiteLoad.open(
-        this.path,
-        { connector: connection },
-        { clock, retention: this.retention },
-      ),
+  }): Promise<Load<SQLiteTable, 'sqlite'>> {
+    const load = SQLiteLoad.open(
+      this.path,
+      { connector: connection },
+      { clock, retention: this.retention },
     );
-    // The store checks the checkpoint tables, which the host applied, and
-    // throws SchemaDriftError, which closes the load.
-    const checkpoints = new SqliteCheckpointStore({ database: load.database });
-    opened.move();
     return {
-      checkpoints,
+      checkpoints: new CheckpointStore(new SqliteDatabase(load.database)),
       prepare: async (configuration, target, binding) =>
         this.createWriter(configuration, target).prepare(load, binding),
       [Symbol.asyncDispose]: async () => load[Symbol.dispose](),
@@ -93,18 +84,13 @@ export class SQLiteDestination extends Destination<SQLiteTable, SqliteWrite> {
   }
 
   override async checkpoints(): Promise<
-    AsyncDisposable & { readonly store: SqliteCheckpointStore }
+    AsyncDisposable & { readonly store: CheckpointStore<'sqlite'> }
   > {
     const database = open(this.path, { timeout: busyTimeout });
-    try {
-      return {
-        store: new SqliteCheckpointStore({ database }),
-        [Symbol.asyncDispose]: async () => database.close(),
-      };
-    } catch (error) {
-      database.close();
-      throw error;
-    }
+    return {
+      store: new CheckpointStore(new SqliteDatabase(database)),
+      [Symbol.asyncDispose]: async () => database.close(),
+    };
   }
 
   override failureType(error: unknown): FailureType {

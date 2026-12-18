@@ -1104,7 +1104,7 @@ function failureMessages(error: unknown): string[] {
 
 test('a changes pass whose checkpoint commit fails lands none of its rows and is read again from the greatest version committed before it', async () => {
   // Not in version order: the pass saves its greatest version, not its last.
-  let changes: Versioned[] = [
+  let changes = (): Versioned[] => [
     { name: 'b', text: 'b v2', version: 2 },
     { name: 'a', text: 'a v1', version: 1 },
   ];
@@ -1119,7 +1119,7 @@ test('a changes pass whose checkpoint commit fails lands none of its rows and is
         cursorField: 'version',
         changes: ({ since }) => {
           asked.push(since);
-          return changes;
+          return changes();
         },
       },
     },
@@ -1151,14 +1151,16 @@ test('a changes pass whose checkpoint commit fails lands none of its rows and is
     admission: new SemaphoreSlim(1),
   });
   await pipeline.run();
-  changes = [{ name: 'c', text: 'c v5', version: 5 }];
-  {
-    // No operation of the store refuses a commit; a full disk does.
+  // No operation of the store refuses a commit; a full disk does. The read
+  // makes the trigger because the run's claim, before it, provisions the
+  // store's tables, which drops each trigger that the store did not declare.
+  changes = () => {
     using database = open(destination.path);
     database.exec(
       `CREATE TRIGGER refuse BEFORE UPDATE OF position ON zukhruf_checkpoints BEGIN SELECT RAISE(ABORT, 'disk full'); END`,
     );
-  }
+    return [{ name: 'c', text: 'c v5', version: 5 }];
+  };
   const failure = await pipeline.run().then(
     () => assert.fail('the run should report the unsaved checkpoint'),
     (error: unknown) => error,
@@ -1168,6 +1170,7 @@ test('a changes pass whose checkpoint commit fails lands none of its rows and is
     using database = open(destination.path);
     database.exec('DROP TRIGGER refuse');
   }
+  changes = () => [{ name: 'c', text: 'c v5', version: 5 }];
 
   await pipeline.run();
 

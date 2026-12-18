@@ -65,11 +65,11 @@ The table `_elt_next_<hash>` that a reload commits into. When the stream ends wi
 _Avoid_: Shadow table, temp table
 
 **Checkpoint tables**:
-The tables `zukhruf_checkpoints` and `zukhruf_checkpoint_states` that keep the checkpoints of the copies in the destination's file. They are part of the warehouse declaration.
+The tables `zukhruf_checkpoints` and `zukhruf_checkpoint_states` that keep the checkpoints of the copies in the destination's file. The checkpoint store makes them at its first operation; the warehouse declaration does not hold them.
 _Avoid_: Checkpoint file, state database
 
 **Warehouse declaration**:
-`warehouse`, the declaration of each object of a destination's file whose shape no stream decides: the numbering, `_elt_writers`, `_elt_reloads`, `_elt_files`, `_elt_histories`, the catalog, the sync history with its views, and the checkpoint tables. The host applies it before the first load; the destination only checks it, and throws `SchemaDriftError` when an object is missing or stale.
+`warehouse`, the declaration of each object of a destination's file whose shape no stream decides: the numbering, `_elt_writers`, `_elt_reloads`, `_elt_files`, `_elt_histories`, the catalog, and the sync history with its views. The host applies it before the first load; the destination only checks it, and throws `SchemaDriftError` when an object is missing or stale.
 _Avoid_: Schema, migration, system tables
 
 **Sole writer**:

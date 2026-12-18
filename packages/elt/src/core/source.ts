@@ -1,6 +1,6 @@
 import { basename } from 'node:path';
 
-import type { PartitionContext } from '@zukhruf/checkpoint';
+import type { Engine, PartitionContext } from '@zukhruf/checkpoint';
 
 import type { Catalog } from './catalog.ts';
 import type { ChangeSignal } from './change-signal.ts';
@@ -32,7 +32,7 @@ export type SourceReadOptions = {
 // the state of the checkpoint's PartitionContext (checkpoint ADR 0006). A
 // source changes them as it reads, and the next STATE commits the changes. A
 // source that RESETs clears its own states, as a Flink operator does.
-export type PartitionStates = Pick<PartitionContext<unknown, unknown>, 'state'>;
+export type PartitionStates = Pick<PartitionContext<unknown, Engine>, 'state'>;
 
 // A partition as the consumer group of a copy's checkpoints keys it: scope is
 // its key as a JSON string, or '0' for a stream that is not partitioned,

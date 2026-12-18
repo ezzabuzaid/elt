@@ -298,32 +298,61 @@ void test.each([{ parts: true }, { parts: false }], ({ parts }) =>
   }),
 );
 
+// A site whose read first makes the table writes and the triggers that log
+// into it each write of a map state's value and each commit of a position:
+// the store writes the values of a commit before its position. The read makes
+// them because the run's claim, before it, provisions the store's tables,
+// which drops each trigger that the store did not declare; each run makes
+// them again.
+class WrittenSite extends Site {
+  readonly path: string;
+
+  constructor(path: string, ...streams: Stream[]) {
+    super(...streams);
+    this.path = path;
+  }
+
+  protected override async *extract(
+    configuration: CopyConfiguration,
+    state: unknown,
+    partition: Partition | null,
+    context: AsyncDisposable,
+    signal: AbortSignal | undefined,
+    states: PartitionStates,
+  ): AsyncGenerator<SourceMessage> {
+    {
+      using database = open(this.path);
+      database.exec(`
+        CREATE TABLE IF NOT EXISTS writes (seq INTEGER PRIMARY KEY, kind TEXT, space TEXT, key TEXT);
+        CREATE TRIGGER put AFTER INSERT ON zukhruf_checkpoint_states BEGIN
+          INSERT INTO writes (kind, space, key) VALUES ('put', new.state, new.key);
+        END;
+        CREATE TRIGGER put_again AFTER UPDATE ON zukhruf_checkpoint_states BEGIN
+          INSERT INTO writes (kind, space, key) VALUES ('put', new.state, new.key);
+        END;
+        CREATE TRIGGER removed AFTER DELETE ON zukhruf_checkpoint_states BEGIN
+          INSERT INTO writes (kind, space, key) VALUES ('remove', old.state, old.key);
+        END;
+        CREATE TRIGGER saved AFTER UPDATE OF position ON zukhruf_checkpoints BEGIN
+          INSERT INTO writes (kind, key) VALUES ('save', json_extract(new.position, '$.state'));
+        END;
+      `);
+    }
+    yield* super.extract(
+      configuration,
+      state,
+      partition,
+      context,
+      signal,
+      states,
+    );
+  }
+}
+
 test('each page commit of a scan in parts writes that page’s diff value and its listed value and no other value, the commit that ends the scan removes the listed values, and a later scan writes the diff value of a changed page only', async () => {
   await using scratch = await new TemporaryFiles().directory('elt-grouped-');
   const { path, run } = siteFile(scratch.path);
-  const source = new Site(items());
-  // A scan of no page makes the checkpoint store's tables.
-  await run(source);
-  // Each write of a map state's value, and each commit of a position: the
-  // store writes the values of a commit before its position.
-  {
-    using database = open(path);
-    database.exec(`
-      CREATE TABLE writes (seq INTEGER PRIMARY KEY, kind TEXT, space TEXT, key TEXT);
-      CREATE TRIGGER put AFTER INSERT ON zukhruf_checkpoint_states BEGIN
-        INSERT INTO writes (kind, space, key) VALUES ('put', new.state, new.key);
-      END;
-      CREATE TRIGGER put_again AFTER UPDATE ON zukhruf_checkpoint_states BEGIN
-        INSERT INTO writes (kind, space, key) VALUES ('put', new.state, new.key);
-      END;
-      CREATE TRIGGER removed AFTER DELETE ON zukhruf_checkpoint_states BEGIN
-        INSERT INTO writes (kind, space, key) VALUES ('remove', old.state, old.key);
-      END;
-      CREATE TRIGGER saved AFTER UPDATE OF position ON zukhruf_checkpoints BEGIN
-        INSERT INTO writes (kind, key) VALUES ('save', json_extract(new.position, '$.state'));
-      END;
-    `);
-  }
+  const source = new WrittenSite(path, items());
   // The writes of each commit that wrote a map state of names, in the order
   // of the commits, as the state of the commit and its writes, in any order
   // within the commit. Writes that no save follows are listed as unsaved, so

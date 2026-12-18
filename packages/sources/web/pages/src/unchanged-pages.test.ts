@@ -3,7 +3,8 @@ import { join } from 'node:path';
 import { test } from 'node:test';
 
 import { SemaphoreSlim } from '@zukhruf/async';
-import { ConsumerGroup, MemoryCheckpointStore } from '@zukhruf/checkpoint';
+import { CheckpointStore, ConsumerGroup } from '@zukhruf/checkpoint';
+import { SqliteDatabase } from '@zukhruf/database/sqlite';
 import { TemporaryFiles } from '@zukhruf/fs';
 import { TcpEndpoint } from '@zukhruf/net';
 import { HttpServer } from '@zukhruf/net/http';
@@ -11,6 +12,7 @@ import {
   type GroupedSnapshotIndex,
   MemoryGroupedSnapshotIndex,
 } from '@zukhruf/snapshot-differential';
+import { open } from '@zukhruf/sqlite-open';
 import { Sqlite } from '@zukhruf/testing/sqlite';
 import got, { type Got } from 'got';
 
@@ -89,7 +91,10 @@ test('committed groups skip extraction after 304 and identical 200, but fresh an
   const signal = t.signal;
   // The stream's checkpoint in a memory store: each scan claims it, and a
   // scan's STATE commits its map states.
-  const group = new ConsumerGroup('test', new MemoryCheckpointStore());
+  const group = new ConsumerGroup(
+    'test',
+    new CheckpointStore(new SqliteDatabase(open(':memory:'))),
+  );
   const claim = () =>
     group.claim(
       { stream: 'articles', partition: '0' },
