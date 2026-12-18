@@ -1,5 +1,7 @@
 # The checkpoints are kept on the connection of the load
 
+Superseded in part on 2026-12-18 (zukhruf #9064) for the store: the checkpoints are kept with the one `CheckpointStore` of `@zukhruf/checkpoint` over a `@zukhruf/database` `PostgresDatabase`, since `@zukhruf/checkpoint` 0.8.649 removed `PostgresCheckpointStore` and its `/postgres` subpath; the store makes its two tables at its first operation ([checkpoint ADR 0021](https://github.com/JanuaryLabs/zukhruf/blob/main/packages/checkpoint/docs/adr/0021-the-store-provisions-its-two-tables-at-its-first-operation-and-keeps-their-rows.md)). The checkpoints are still kept on the connection of the load.
+
 Status: Accepted 2026-11-28 (backlog #6281).
 
 Superseded in part on 2026-12-11 (#7827) for how the store's transaction runs. The store runs on `PostgresLoad.queryable`: `PostgresJsQueryable` of `@zukhruf/sql/postgres` over the load's reserved connection (its ADR 0014), whose transaction sends `BEGIN` with its first statement and `COMMIT` with the statements that its work left unawaited, on that connection. `PostgresLoad` lets go of the numbering gate when that transaction fails (`src/numbered-commits.test.ts`, the test of a checkpoint commit that fails as it takes its number). `postgres-checkpoint-session.ts` no longer has the load's variant.
