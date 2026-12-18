@@ -300,7 +300,6 @@ The destination keeps the [checkpoints](../../elt/README.md#checkpoints) of its 
 - No lock keeps a copy. A second run of a copy claims its checkpoint, and the older run's next commit throws `CheckpointFencedError` and writes nothing.
 - `pipeline.reset` and `pipeline.clear` open the store on a connection of their own.
 - A connector cannot be reset by a drop of a schema. A [clear](../../elt/README.md#target-ownership) forgets the rows that it removes, and `nx run infra:reset` resets the warehouse.
-- `_warehouse._elt_checkpoints` and `_warehouse._elt_checkpoint_entries` of an earlier version are not read.
 
 ## Reader views
 

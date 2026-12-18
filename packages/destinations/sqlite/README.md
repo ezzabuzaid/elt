@@ -169,7 +169,6 @@ The destination keeps the [checkpoints](../../elt/README.md#checkpoints) of its 
 - A stage's merge runs in the store's `BEGIN IMMEDIATE`, as a savepoint, so its rows and its checkpoint commit together, exactly once.
 - No lock keeps a copy. A second run of a copy claims its checkpoint, and the older run's next commit throws `CheckpointFencedError` and writes nothing.
 - `isReserved` names the two tables, so a reader that follows the data of a file skips them, as it skips the tables of `_elt_`.
-- A checkpoint file of an earlier version, and its `.locks` folder, are not read.
 - The store makes the two tables at its first operation; the [warehouse](#the-warehouse) declaration does not hold them.
 
 ## Sync history
