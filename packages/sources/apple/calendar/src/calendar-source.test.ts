@@ -1041,7 +1041,7 @@ test('a Calendar run that reads events with its listings still needs one event r
   assert.equal(stub.reads(events), 5);
 });
 
-test('Calendar validates its request range and preflights without the EventKit helper', async () => {
+test('Calendar validates its request range and preflights without the EventKit helper', async (t) => {
   // No helper exists here: starting one would fail, so each rejection below
   // must come from validation before the helper is reached.
   await using missing = await new TemporaryFiles().directory('no-helper-');
@@ -1133,20 +1133,24 @@ test('Calendar validates its request range and preflights without the EventKit h
     primaryKey: ['id'],
     supportedSyncModes: ['full_refresh'],
   });
-  await assert.rejects(
-    new Pipeline({
-      clock: globalThis,
-      history: new SQLiteSyncHistory(),
-      connections: [
-        new Connection({
-          name: 'test',
-          source,
-          destination: sqlite,
-          steps: [new Copy(forged, sqlite.table('forged-events'))],
+  // A copy only names its stream: the forged object of the same name is
+  // configured with the source's own stream, and the source still refuses a
+  // configuration that holds the forged one (elt ADR 0048).
+  const [configured] = new Connection({
+    name: 'test',
+    source,
+    destination: sqlite,
+    steps: [new Copy(forged, sqlite.table('forged-events'))],
+  }).configure(await source.discover({ signal: t.signal }));
+  assert.equal(configured?.configuration.stream, source.events);
+  assert.throws(
+    () =>
+      source.validate(
+        new CopyConfiguration(forged, {
+          syncMode: 'full_refresh',
+          destinationSyncMode: 'overwrite',
         }),
-      ],
-      admission: new SemaphoreSlim(1),
-    }).run(),
+      ),
     /discovered catalog/,
   );
   assert.throws(() => source.events.file, /does not support file extraction/);
