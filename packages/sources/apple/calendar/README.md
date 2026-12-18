@@ -142,19 +142,20 @@ Apple documents [EventKit retrieval](https://developer.apple.com/documentation/e
 - Drive files: native Docs, Sheets and Slides as PDF, shortcuts followed to their target, and link-shared files with their resource key;
 - Gmail message attachments.
 
-It needs a `googleSession` from `google-auth` whose grant has `drive.readonly` and `gmail.readonly`, from an OAuth client whose project enables the Drive and Gmail APIs. It resolves false for other URLs and for files that the account cannot open, also for Google files that are too large to export as PDF (10 MB). A file that the account cannot open (HTTP 404, or a 403 that Drive or Gmail gives because the account may not open the file or may not download it, as when the owner of a shared recording turns off downloads) loads with a `null` file. A rate limit, a disabled API, a missing scope or any other failure fails the copy, and the next run continues it. The failure names the attachment, the status and the reason that Google gave. A disabled API, a missing scope and a grant that Google refuses are failures of type `config`, because only the user can correct them. A rate limit and a server error are of type `system`. A Drive file is written to disk as it arrives, so a large recording is not held in memory. Connect the fetcher in this way:
+It takes a function that opens a `googleSession` from `google-auth`, and calls it at the first attachment in Google, so a calendar with no attachment in Google never opens a session or asks for consent. The open session serves every attachment after it. A session that fails to open, as when the grant needs consent that a background job cannot show, fails that download, so the attachments copy fails and the events copy loads; the failed open is not kept, so the next attachment in Google opens it again. The session's grant needs `drive.readonly` and `gmail.readonly`, from an OAuth client whose project enables the Drive and Gmail APIs. It resolves false for other URLs and for files that the account cannot open, also for Google files that are too large to export as PDF (10 MB). A file that the account cannot open (HTTP 404, or a 403 that Drive or Gmail gives because the account may not open the file or may not download it, as when the owner of a shared recording turns off downloads) loads with a `null` file. A rate limit, a disabled API, a missing scope or any other failure fails the copy, and the next run continues it. The failure names the attachment, the status and the reason that Google gave. A disabled API, a missing scope and a grant that Google refuses are failures of type `config`, because only the user can correct them. A rate limit and a server error are of type `system`. A Drive file is written to disk as it arrives, so a large recording is not held in memory. Connect the fetcher in this way:
 
 ```ts
-const requester = await googleSession({
-  clientId,
-  clientSecret,
-  scopes: [GOOGLE_DRIVE_READONLY_SCOPE, GMAIL_READONLY_SCOPE],
-  directory: join(
-    process.env.XDG_CONFIG_HOME ?? join(homedir(), '.config'),
-    'elt',
-  ),
-  clock: globalThis,
-});
+const session = () =>
+  googleSession({
+    clientId,
+    clientSecret,
+    scopes: [GOOGLE_DRIVE_READONLY_SCOPE, GMAIL_READONLY_SCOPE],
+    directory: join(
+      process.env.XDG_CONFIG_HOME ?? join(homedir(), '.config'),
+      'elt',
+    ),
+    clock: globalThis,
+  });
 const calendar = new AppleCalendarSource({
   store: new CalendarStore(
     fileURLToPath(
@@ -164,7 +165,7 @@ const calendar = new AppleCalendarSource({
   ),
   startAt,
   endAt,
-  attachments: googleCalendarAttachments(requester),
+  attachments: googleCalendarAttachments(session),
 });
 const files = new LocalFiles({ directory: 'files' });
 new Copy(

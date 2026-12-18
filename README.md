@@ -278,7 +278,7 @@ new Copy(calendar.events, destination.table('events'), {
 });
 ```
 
-Each run writes only new and changed rows and deletes rows that disappeared, including occurrences that moved out of the window and removed attendees or alarms. A copy that reads attachment files needs `attachments`; `googleCalendarAttachments(requester)` from `@eltjs/source-apple-calendar/google-calendar-attachments` downloads those stored in Google Drive and Gmail through a `google-auth` requester. The window can move between runs without resetting the checkpoint. Calendar still reads the whole window every run. See [snapshot streams](packages/elt/README.md#snapshot-streams).
+Each run writes only new and changed rows and deletes rows that disappeared, including occurrences that moved out of the window and removed attendees or alarms. A copy that reads attachment files needs `attachments`; `googleCalendarAttachments(session)` from `@eltjs/source-apple-calendar/google-calendar-attachments` downloads those stored in Google Drive and Gmail, and calls `session` to open a `google-auth` session at the first attachment in Google. The window can move between runs without resetting the checkpoint. Calendar still reads the whole window every run. See [snapshot streams](packages/elt/README.md#snapshot-streams).
 
 See [checkpoint and replay semantics](packages/elt/README.md#incremental-copies-and-checkpoints).
 
