@@ -2,6 +2,8 @@
 
 Status: Accepted 2026-12-09 (backlog #7647, context-compiler #7613).
 
+Updated 2026-12-18 (#7560): the upkeep that this decision names beside the change signals is gone. The Notes source no longer launches Notes, so no source kept an upkeep, and ADR 0021 is superseded; the rule for a failed change signal is unchanged.
+
 Updated 2026-12-09 (#7647 hardening 1): the jitter of decision 5 is drawn once for each failed pass of a connection, not once for each stream. The streams that failed in one pass, with the same count of failures in a row, share one retry time, so they load again in one pass with one load and one record of the history. Streams that failed in different passes keep their own retry times. With one draw for each stream, the streams of one pass retried at different random times, and one retry became up to one pass for each stream. Jitter spreads the clients that failed together, here the connections that share a warehouse; the streams of one pass are one unit of work, as an Airbyte attempt retries its streams as a whole. Red before the change: elt's test "streams whose copies failed for a system reason in one pass share one retry" retried only one of its two streams, and elt-postgresql's lost-session watch test healed only alpha in the next pass.
 
 Updated 2026-12-09 by [ADR 0043](./0043-a-transient-failure-is-retried-by-run-and-by-a-watch-and-a-system-failure-fails-at-once.md) (#3187): a connection error of the history, such as `CONNECT_TIMEOUT`, is now of the type `transient`, not `system`. A watch handles a `transient` failure of the history as this ADR handles a `system` one, and `run()` now tries a pass again whose history failed for a transient reason, so decision 4 no longer holds.
