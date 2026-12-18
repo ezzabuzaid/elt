@@ -1,5 +1,7 @@
 # The host applies the warehouse declaration that the destination exports
 
+Superseded in part on 2026-12-18 (zukhruf #9064) for the checkpoint tables: `warehouse` no longer holds the statements of `PostgresCheckpointStore.declaration(…)`, which `@zukhruf/checkpoint` 0.8.649 removed. The one `CheckpointStore` over a `@zukhruf/database` database makes its two tables at its first operation ([checkpoint ADR 0021](https://github.com/JanuaryLabs/zukhruf/blob/main/packages/checkpoint/docs/adr/0021-the-store-provisions-its-two-tables-at-its-first-operation-and-keeps-their-rows.md)). The rest of this decision holds.
+
 Superseded in part on 2026-12-03 (#7070) for how `postgresSession` runs a transaction. It runs the work in `sql.begin`: since `@zukhruf/schema-drift` 0.8.324 (zukhruf 02ebef68, #7010), `apply` asks the catalog whether its ledger exists (`to_regclass`) instead of reading the ledger in a savepoint, and the session contract says a work never goes on after a failed query, so the error that `sql.begin` rethrows at its end is the work's own. On it, `src/warehouse.test.ts` applies to a database with no ledger and passes (elt-postgresql 245 of 246; the red one is #7064). The bullet on `postgresSession` under Consequences and the line on `sql.begin` under Confirmation describe the version before.
 
 Status: Accepted 2026-12-02 (backlog #2625).

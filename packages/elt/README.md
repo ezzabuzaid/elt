@@ -1852,7 +1852,7 @@ class Connection<Target extends DestinationTarget> {
   constructor(options: {
     name: string;
     source: Source;
-    destination: Destination<Target>;
+    destination: Destinations<Target>[Engine];
     steps: readonly Copy<NoInfer<Target>>[];
   });
   validate(): void;
@@ -2144,7 +2144,7 @@ type IterableChangeSignal = {
 };
 
 // Destinations
-abstract class Destination<Target extends DestinationTarget> {
+abstract class Destination<Target extends DestinationTarget, E extends Engine> {
   abstract readonly supportedDestinationSyncModes: readonly DestinationSyncMode[];
   abstract location(target: Target): string;
   validate(configuration: CopyConfiguration, target: Target): void;
@@ -2159,7 +2159,10 @@ abstract class Destination<Target extends DestinationTarget> {
   abstract load(options: {
     clock: PipelineClock;
     connection: string;
-  }): Promise<Load<Target>>;
+  }): Promise<Load<Target, E>>;
+  abstract checkpoints(options: {
+    clock: PipelineClock;
+  }): Promise<AsyncDisposable & { readonly store: CheckpointStore<E> }>;
   abstract failureType(error: unknown): FailureType;
   clear(
     configuration: CopyConfiguration,
@@ -2172,20 +2175,32 @@ abstract class Target {
   constructor(fileReads?: readonly FileRead[]);
   readonly fileReads: readonly FileRead[];
 }
-type Load<Target> = AsyncDisposable & {
+// The destination of each engine; a Connection holds one of them.
+type Destinations<Target extends DestinationTarget> = {
+  readonly [E in Engine]: Destination<Target, E>;
+};
+type Load<
+  Target extends DestinationTarget,
+  E extends Engine,
+> = AsyncDisposable & {
+  readonly checkpoints: CheckpointStore<E>;
   prepare(
     configuration: CopyConfiguration,
     target: Target,
     binding: { readonly writer: string; readonly reloading: boolean },
-  ): Promise<Stage>;
+  ): Promise<Stage<E>>;
 };
-type Stage = AsyncDisposable & {
+type Stage<E extends Engine> = AsyncDisposable & {
   readonly fresh: boolean;
   readonly reloading: boolean;
-  complete(): Promise<void>;
+  complete(
+    checkpoint?: (write: Write<E> | undefined) => Promise<void>,
+  ): Promise<void>;
   values: FieldValues;
   apply(operation: WriteOperation): Promise<void>;
-  commit(): Promise<void>;
+  commit(
+    checkpoint?: (write: Write<E> | undefined) => Promise<void>,
+  ): Promise<void>;
   discard(): Promise<void>;
 };
 type WriteOperation =

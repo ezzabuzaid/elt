@@ -1,5 +1,7 @@
 # The host applies the warehouse declaration that the destination exports
 
+Superseded in part on 2026-12-18 (zukhruf #9064) for the checkpoint tables: `warehouse` no longer holds the statements of `SqliteCheckpointStore.declaration(…)`, which `@zukhruf/checkpoint` 0.8.649 removed. The one `CheckpointStore` over a `@zukhruf/database` database makes its two tables at its first operation ([checkpoint ADR 0021](https://github.com/JanuaryLabs/zukhruf/blob/main/packages/checkpoint/docs/adr/0021-the-store-provisions-its-two-tables-at-its-first-operation-and-keeps-their-rows.md)). The subpath `@zukhruf/checkpoint/sqlite` is gone. The rest of this decision holds.
+
 Status: Accepted 2026-12-02 (backlog #6877).
 
 Status on 2026-12-07 (#7518): the last decision bullet and the consequence "The declarations of each stream use `SqliteDeclaration`" no longer hold. Only the fixed objects are declarations: `warehouse`, `catalog`, `numberingTables` and `syncHistory`. The destination makes the raw tables, the tables of a computed dataset and the views of `publishSQLiteViews` from DDL text, as elt-postgresql and elt-sqlserver make theirs. It compares that text with the text that SQLite keeps in `sqlite_schema`. A stream table that evolves is rebuilt with its rows ([the ledger of the copied rebuild](../copied-table-rebuild-from-schema-drift.md)). Thus the ledger `zukhruf_schema_drift` names only the objects of the declarations that the host applies.

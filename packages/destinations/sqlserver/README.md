@@ -100,7 +100,7 @@ type SqlServerLogin =
       trustServerCertificate?: boolean;
     };
 
-class SqlServerDestination extends Destination<SqlServerTable> {
+class SqlServerDestination extends Destination<SqlServerTable, 'sqlserver'> {
   constructor(options: {
     login: SqlServerLogin;
     retention?: Temporal.Duration; // 30 days unless set
@@ -608,8 +608,8 @@ Each decision above that depends on the behavior of the server has a probe, whos
 - [ADR 0015](./docs/adr/0015-the-file-storage-compares-the-names-of-its-files-by-their-bytes.md): the file storage compares the names of its files by their bytes.
 - [ADR 0016](./docs/adr/0016-a-session-that-runs-nothing-for-a-minute-runs-select-1.md): a session that runs nothing for a minute runs `SELECT 1`. Superseded by ADR 0022.
 - [ADR 0017](./docs/adr/0017-a-start-writes-no-description-that-sql-server-already-holds.md): a start writes no description that SQL Server already holds.
-- [ADR 0018](./docs/adr/0018-the-checkpoints-are-kept-on-the-connection-of-the-load.md): the checkpoints are kept on the connection of the load (superseded in part by ADR 0020).
+- [ADR 0018](./docs/adr/0018-the-checkpoints-are-kept-on-the-connection-of-the-load.md): the checkpoints are kept on the connection of the load (superseded in part by ADR 0020, and on 2026-12-18 by [checkpoint ADR 0021](https://github.com/JanuaryLabs/zukhruf/blob/main/packages/checkpoint/docs/adr/0021-the-store-provisions-its-two-tables-at-its-first-operation-and-keeps-their-rows.md): the checkpoint store makes its two tables).
 - [ADR 0019](./docs/adr/0019-a-vector-index-is-kept-on-a-base-table-in-marts-by-its-owner.md): a vector index is kept on a base table in `marts` by its owner.
-- [ADR 0020](./docs/adr/0020-the-host-applies-the-warehouse-declaration-that-the-destination-exports.md): the host applies the warehouse declaration that the destination exports.
+- [ADR 0020](./docs/adr/0020-the-host-applies-the-warehouse-declaration-that-the-destination-exports.md): the host applies the warehouse declaration that the destination exports (superseded in part on 2026-12-18: the checkpoint store makes its two tables, [checkpoint ADR 0021](https://github.com/JanuaryLabs/zukhruf/blob/main/packages/checkpoint/docs/adr/0021-the-store-provisions-its-two-tables-at-its-first-operation-and-keeps-their-rows.md)).
 - [ADR 0021](./docs/adr/0021-a-computed-refresh-keeps-its-position-and-skips-while-no-input-changed.md): a computed refresh keeps its position, and skips while no input changed.
 - [ADR 0022](./docs/adr/0022-the-destination-works-through-sql-server-data-source-of-zukhruf-sql.md): the destination works through `SqlServerDataSource` of `@zukhruf/sql`.

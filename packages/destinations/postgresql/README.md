@@ -541,7 +541,7 @@ How each failure acts:
 
 ```ts
 // @eltjs/elt-postgresql
-class PostgresDestination extends Destination<PostgresTable> {
+class PostgresDestination extends Destination<PostgresTable, 'postgres'> {
   constructor(options: {
     url: string; // postgres:// or postgresql://, else a TypeError
     retention?: Temporal.Duration; // 30 days unless set; negative is a RangeError
@@ -691,7 +691,7 @@ function inWarehouse(name: string): string; // "_warehouse"."<name>"
 - [ADR 0011](./docs/adr/0011-a-vector-column-is-a-pgvector-vector-with-declared-indexes.md): a vector column is a `vector(n)` of pgvector, with declared indexes (its amendment of 2026-11-25 superseded by the removal of `part_hash`, #6866).
 - [ADR 0012](./docs/adr/0012-elt-postgresql-drops-in-where-elt-sqlite-was.md): elt-postgresql drops in where elt-sqlite was.
 - [ADR 0013](./docs/adr/0013-the-checkpoints-are-kept-on-the-connection-of-the-load.md): the checkpoints are kept on the connection of the load.
-- [ADR 0014](./docs/adr/0014-the-host-applies-the-warehouse-declaration-that-the-destination-exports.md): the host applies the warehouse declaration that the destination exports.
+- [ADR 0014](./docs/adr/0014-the-host-applies-the-warehouse-declaration-that-the-destination-exports.md): the host applies the warehouse declaration that the destination exports (superseded in part on 2026-12-18: the checkpoint store makes its two tables, [checkpoint ADR 0021](https://github.com/JanuaryLabs/zukhruf/blob/main/packages/checkpoint/docs/adr/0021-the-store-provisions-its-two-tables-at-its-first-operation-and-keeps-their-rows.md)).
 - [ADR 0016](./docs/adr/0016-a-pass-holds-one-reserved-connection-so-a-lost-session-fails-the-pass.md): a pass holds one reserved connection, so a lost session fails the pass.
 - [ADR 0017](./docs/adr/0017-a-stream-commit-sends-its-merge-with-the-checkpoint-writes-and-waits-four-times.md): a stream commit sends its merge with the checkpoint writes, and waits four times.
 

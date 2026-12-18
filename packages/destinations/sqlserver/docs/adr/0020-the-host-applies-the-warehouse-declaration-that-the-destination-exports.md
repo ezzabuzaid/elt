@@ -1,5 +1,7 @@
 # The host applies the warehouse declaration that the destination exports
 
+Superseded in part on 2026-12-18 (zukhruf #9064) for the checkpoint tables: `warehouse` no longer holds the statements of `SqlServerCheckpointStore.declaration(…)`, which `@zukhruf/checkpoint` 0.8.649 removed. The one `CheckpointStore` over a `@zukhruf/database` database makes its two tables at its first operation ([checkpoint ADR 0021](https://github.com/JanuaryLabs/zukhruf/blob/main/packages/checkpoint/docs/adr/0021-the-store-provisions-its-two-tables-at-its-first-operation-and-keeps-their-rows.md)). The rest of this decision holds.
+
 Status: Accepted 2026-12-02 (backlog #6877).
 
 Decision-makers: Ezz, on who applies the fixed objects (2026-12-01, "Package declares, host applies", the ruling of elt-postgresql ADR 0014), and on 2026-12-02 on the one export `warehouse` with the schema name `warehouseSchema`, on the grant as a call of the host, and on accepting the new numbers of `_elt_commits` at the first apply; the SQL Server session of #6877, from the evidence, on the rest.
