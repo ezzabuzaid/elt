@@ -1,5 +1,7 @@
 # The checkpoints are kept on the connection of the load
 
+Superseded in part on 2026-12-18 (#9299) for the class of the load's queryable. `PostgresLoad.queryable` is `PostgresJsReservedQueryable` of `@zukhruf/sql/postgres-js` over the load's reserved connection, since `@zukhruf/sql` 0.8.666 gives `PostgresJsQueryable` only the pool; every call and every transaction still runs on that one connection ([sql ADR 0019](https://github.com/JanuaryLabs/zukhruf/blob/main/packages/sql/docs/adr/0019-a-data-source-lends-one-connection-with-reserve-which-the-borrower-releases-or-destroys.md)).
+
 Superseded in part on 2026-12-18 (zukhruf #9064) for the store: the checkpoints are kept with the one `CheckpointStore` of `@zukhruf/checkpoint` over a `@zukhruf/database` `PostgresDatabase`, since `@zukhruf/checkpoint` 0.8.649 removed `PostgresCheckpointStore` and its `/postgres` subpath; the store makes its two tables at its first operation ([checkpoint ADR 0021](https://github.com/JanuaryLabs/zukhruf/blob/main/packages/checkpoint/docs/adr/0021-the-store-provisions-its-two-tables-at-its-first-operation-and-keeps-their-rows.md)). The checkpoints are still kept on the connection of the load.
 
 Status: Accepted 2026-11-28 (backlog #6281).
