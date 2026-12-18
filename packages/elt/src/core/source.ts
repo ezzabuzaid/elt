@@ -18,7 +18,6 @@ import {
   readPartition,
 } from './partition.ts';
 import type { Stream } from './stream.ts';
-import type { Upkeep } from './upkeep.ts';
 
 // What a read of a source gets besides its catalog and states.
 export type SourceReadOptions = {
@@ -273,13 +272,6 @@ export abstract class Source<
     streams: readonly Stream[],
     clock: PipelineClock,
   ): Iterable<ChangeSignal>;
-
-  // What the source keeps doing while a watch runs, such as keeping an app
-  // running when only that app syncs its store (ADR 0021). Most sources keep
-  // nothing.
-  upkeep(_clock: PipelineClock): Iterable<Upkeep> {
-    return [];
-  }
 
   private member(stream: Stream): Stream {
     if (this.catalog.get(stream.name) !== stream)

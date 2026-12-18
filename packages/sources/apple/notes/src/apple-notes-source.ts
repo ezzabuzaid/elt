@@ -12,7 +12,6 @@ import { Catalog, Source, diffSnapshot } from '@eltjs/elt';
 import {
   NotesStore,
   StoreUnavailableError,
-  launchNotesHidden,
   notesRunning,
 } from '@eltjs/sdk-apple-notes';
 import type { ImportScope } from '@eltjs/source-apple-macos/import-scope';
@@ -41,13 +40,10 @@ const readersByName = new Map<string, NotesReader>(
 );
 // How often a watch checks the store for commits.
 const pollIntervalMs = 1000;
-// How often a watch makes sure Notes runs: macOS closes a hidden Notes when it
-// frees disk space, and only Notes syncs iCloud notes.
-const launchIntervalMs = 30_000;
 
-// Reads Notes' own store, NoteStore.sqlite, so Notes.app need not run to
-// export. Only Notes.app syncs iCloud notes, so a watch keeps it running,
-// hidden.
+// Reads Notes' own store, NoteStore.sqlite, so Notes.app need not run. Only
+// Notes.app syncs iCloud notes, so while Notes is closed the store, and
+// currentAsOf, stay as of Notes' last write.
 export class AppleNotesSource extends Source<NotesScan> {
   readonly identity = 'apple-notes';
   protected readonly catalog = catalog;
@@ -94,18 +90,6 @@ export class AppleNotesSource extends Source<NotesScan> {
         // A data_version read is local: a check that takes the whole
         // interval is stuck.
         timeout: pollIntervalMs,
-      },
-    ];
-  }
-
-  // Launching Notes is work between checks, not a read of the store.
-  override upkeep() {
-    return [
-      {
-        interval: launchIntervalMs,
-        run: async (signal: AbortSignal) => {
-          await launchNotesHidden(signal);
-        },
       },
     ];
   }

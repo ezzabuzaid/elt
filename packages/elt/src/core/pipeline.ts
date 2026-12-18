@@ -46,7 +46,6 @@ import { brokenSignals, watchSignals } from './signal-watch.ts';
 import type { FailureType, Source } from './source.ts';
 import type { Stream } from './stream.ts';
 import type { Target as DestinationTarget } from './target.ts';
-import type { Upkeep } from './upkeep.ts';
 
 // How long a stopping watch waits for a source to finish stopping, such as
 // ending a helper process, before it leaves the source behind: a source that
@@ -478,52 +477,9 @@ export class Pipeline<Target extends DestinationTarget> {
     // the first pass reads all streams as one task group, and the first value
     // of each gauge is the baseline for the next checks (ADR 0020).
     const told = new Set<string>();
-    // Runs an upkeep when the watch starts and then each interval until the
-    // watch stops. A failure is recorded one time for each run of failures of
-    // one failure type, as a failed pass of the streams that the watch keeps,
-    // so a transient failure does not hide the config one after it; after a
-    // config failure the upkeep runs no more in this watch, as a gauge does
-    // (ADR 0021, ADR 0043).
-    const keep = async ({ interval, run }: Upkeep) => {
-      // The failure type of the run of failures that the history recorded
-      // last, until a run succeeds.
-      let recorded: FailureType | undefined;
-      while (!watching.aborted) {
-        try {
-          await run(watching);
-          recorded = undefined;
-        } catch (error) {
-          if (watching.aborted) return;
-          const failureType = connection.source.failureType(error);
-          if (failureType !== recorded) {
-            try {
-              await this.#recordWatched(
-                connection,
-                error,
-                [...streams.keys()],
-                watching,
-              );
-            } catch (suppressed) {
-              if (watching.aborted) return;
-              unrecorded = { error: suppressed };
-              changed.broadcast();
-              return;
-            }
-          }
-          recorded = failureType;
-          if (failureType === 'config') return;
-        }
-        await delay(interval, { clock: this.#clock, signal: watching }).catch(
-          (error: unknown) => {
-            if (error !== watching.reason) throw error;
-          },
-        );
-      }
-    };
     // The pipeline reads the source's change signals and decides what each
     // outcome means (ADR 0020).
     const receive = (async () => {
-      const keeping: Promise<void>[] = [];
       try {
         // A gauge is the pipeline's from the moment the source gives it, so a
         // source that fails partway through its signals leaves none open. A
@@ -551,7 +507,6 @@ export class Pipeline<Target extends DestinationTarget> {
           broken(contract);
           return;
         }
-        keeping.push(...[...connection.source.upkeep(this.#clock)].map(keep));
         try {
           for await (const outcomes of watchSignals(signals, {
             signal: watching,
@@ -623,11 +578,9 @@ export class Pipeline<Target extends DestinationTarget> {
           if (!watching.aborted) failure = { error };
         }
       } finally {
-        // The checks ended, so the connection stops watching: its upkeeps
-        // stop too, after its gauges were disposed, so an upkeep that is slow
-        // to stop keeps no gauge open.
+        // The checks ended, so the connection stops watching: the loop of
+        // passes below ends at once.
         controller.abort();
-        await Promise.all(keeping);
         finished = true;
         changed.broadcast();
       }

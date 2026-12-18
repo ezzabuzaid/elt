@@ -1161,9 +1161,8 @@ When a change signal fails:
 - The sync history records the failure as a failed pass of its streams with the failure type of the error, one time for each failure type in a row. A signal that fails `transient` at each check is recorded one time. A `transient` failure and then a `config` one, such as a lost session and then a refused login, are recorded two times, so the `config` failure always shows.
 - After a `transient` failure, such as a connection that its upstream dropped, or a `system` failure, the next check reads the gauge again, as Prometheus scrapes a failed target again at its next interval. The first check that reads the gauge loads its streams again, also when the value did not change. Thus the sync history has a pass after the failed one, and a stream that failed for one check does not show as failed until its next change.
 - After a `config` failure, the watch reads that gauge no more, and its streams stay failed, because only the user can fix it. A new watch reads the gauge again.
-- An upkeep that fails is recorded in the same way, as a failed pass of the streams of the connection. After a `transient` or a `system` failure it runs again at its next interval. After a `config` failure it runs no more in this watch.
 - Change signals that break the contract stop their connection: a change signal names a stream that the connection did not select, a selected stream is in no change signal, the change signals of one stream have two intervals or two timeouts, or an interval or a timeout is not a positive number of milliseconds. A `changeSignals()` that throws also stops its connection. The sync history records it as a failed attempt. The other connections continue.
-- See [ADR 0020](./docs/adr/0020-a-source-gives-its-change-signals-and-a-failed-signal-fails-only-its-streams.md) and [ADR 0021](./docs/adr/0021-a-source-keeps-its-upstream-producing-through-an-upkeep.md).
+- See [ADR 0020](./docs/adr/0020-a-source-gives-its-change-signals-and-a-failed-signal-fails-only-its-streams.md).
 
 When a watch stops:
 
@@ -1173,15 +1172,15 @@ When a watch stops:
 - The sync history gives the type of each error that it throws (`failureType`). A `system` or a `transient` failure of the history, such as a warehouse that the link cannot reach, fails only the pass or the check that met it. The watch goes on, as Airbyte runs a new attempt and Kafka Connect restarts only the task that failed:
   - A pass whose start or end the history could not record is yielded with the error of the history as a failure of each copy, of the type that the history gives it. Each copy then loads again as a failed copy does. When the start failed, the pass read nothing. When the end failed, the copies committed once each, and the attempt stays `running` until the next pass of the connection records it as failed.
   - A check that the history could not record is skipped. The next check that the history records says as much.
-  - A failure that the history could not record, such as a failed change signal or upkeep, waits. The watch records it again with the delays of a retry, until the history records it. A stop of the watch drops a failure that still waits, except the failure that stopped a connection: the watch then rejects with a `SuppressedError`, as below.
+  - A failure that the history could not record, such as a failed change signal, waits. The watch records it again with the delays of a retry, until the history records it. A stop of the watch drops a failure that still waits, except the failure that stopped a connection: the watch then rejects with a `SuppressedError`, as below.
 - A `config` failure of the history, such as a role that may not write its tables or a table of the history that is not there, stops each connection at once, and the watch rejects with that error itself. When the history cannot record a failure for a `config` reason, the watch rejects with a `SuppressedError`. Its `error` is the error of the history, and its `suppressed` is the failure. See [ADR 0042](./docs/adr/0042-a-system-failure-of-the-sync-history-fails-the-pass-that-met-it-not-the-watch.md).
 - A dataset failure does not stop the watch. The watch yields it as a `DatasetFailure`. See [When a derived dataset fails](#when-a-derived-dataset-fails).
 - The pipeline does not reconcile on a schedule, and it does not disable a connection.
 
 Stop:
 
-- An abort stops the checks and the upkeeps of each connection. It stops each pass that runs, as `run({ signal })` does: the history records the pass as `cancelled`, and the watch yields it with that outcome. No other pass starts.
-- Each connection then disposes its gauges and waits for its upkeeps to end, for example for the end of a helper process, for at most one second. A gauge or an upkeep that ignores the signal stays behind, so one source cannot hang the stop of its host.
+- An abort stops the checks of each connection. It stops each pass that runs, as `run({ signal })` does: the history records the pass as `cancelled`, and the watch yields it with that outcome. No other pass starts.
+- Each connection then disposes its gauges, for example it waits for the end of a helper process, for at most one second. A gauge that ignores the signal stays behind, so one source cannot hang the stop of its host.
 - A `break` out of the loop also stops the checks and the pass of each connection. The history records that pass as `cancelled`.
 - A new watch reads the change signals of each source again and makes a first pass again, from the saved checkpoints.
 - Change notices are not durable. The limits of the snapshot or the cursor of the source still apply.
@@ -1191,7 +1190,6 @@ A custom source:
 - It declares a `catalog`.
 - It implements `changeSignals(streams, clock)`: the change signals of the selected streams. Each one is a gauge of `@zukhruf/async`, the streams that it tells about, and the interval and timeout of its checks ([ADR 0020](./docs/adr/0020-a-source-gives-its-change-signals-and-a-failed-signal-fails-only-its-streams.md)). It is a declaration: it does no I/O, and each gauge opens what it reads in its first read. The pipeline reads the gauges, and a gauge that fails fails only its streams.
 - It implements `coverage(stream): ExtractionCoverage`, what a pass over the stream asks the upstream for (see [coverage](#coverage)).
-- A source that must keep doing an action while a watch runs, such as keeping an app running when only that app syncs its store, declares `upkeep(clock)` ([ADR 0021](./docs/adr/0021-a-source-keeps-its-upstream-producing-through-an-upkeep.md)).
 - The base `Source` owns `discover()` and `validate()`. Before it extracts, it refuses each stream that is not the same object as the stream of that name in its catalog. The schema of a stream shapes the destination, so it refuses a different stream with the same name.
 - Add rules of the source, such as a cursor field that it requires, in `validateExtraction()`.
 - A gauge that holds a native resource, such as a connection or a helper process, is `Disposable` or `AsyncDisposable`. The pipeline disposes it when the watch stops. A read that throws fails that gauge for that check.
@@ -1201,11 +1199,11 @@ The tests cover real file system events in temporary storage, the watch subscrip
 
 ## Run a pipeline on a clock
 
-A pipeline waits and reads the time: a watch waits between its checks, before it loads a failed stream again, and between the runs of an upkeep, and a gauge can wait or read the time. All of these use the `clock` that you give to the pipeline. The pipeline gives its clock to each source and to the destination on each call, so one pipeline runs on one clock. See [ADR 0019](./docs/adr/0019-a-pipeline-waits-and-reads-the-time-on-the-clock-that-its-caller-gives.md).
+A pipeline waits and reads the time: a watch waits between its checks and before it loads a failed stream again, and a gauge can wait or read the time. All of these use the `clock` that you give to the pipeline. The pipeline gives its clock to each source and to the destination on each call, so one pipeline runs on one clock. See [ADR 0019](./docs/adr/0019-a-pipeline-waits-and-reads-the-time-on-the-clock-that-its-caller-gives.md).
 
 - A host gives `globalThis`.
 - A test gives `createClock()` of `@sinonjs/fake-timers` and moves it with `await clock.tickAsync(ms)`. A test that does not wait gives `globalThis`.
-- A source that reads the time reads it from the clock of the call: `changeSignals(streams, clock)` and `upkeep(clock)` for a watch, and `open(streams, signal, states, clock)` for a read. A source that reads the time in `extract` keeps the clock in its context.
+- A source that reads the time reads it from the clock of the call: `changeSignals(streams, clock)` for a watch, and `open(streams, signal, states, clock)` for a read. A source that reads the time in `extract` keeps the clock in its context.
 - A destination reads the time of a load from `load({ clock })`.
 - A sync history records the time that the pipeline gives with each event. See [Sync history](#sync-history).
 
@@ -1946,7 +1944,6 @@ abstract class Source<Context extends AsyncDisposable = AsyncDisposable> {
     streams: readonly Stream[],
     clock: PipelineClock,
   ): Iterable<ChangeSignal>;
-  upkeep(clock: PipelineClock): Iterable<Upkeep>;
   protected abstract open(
     streams: readonly Stream[],
     signal: AbortSignal | undefined,
@@ -2016,10 +2013,6 @@ type ChangeSignal = {
   readonly streams: readonly Stream[];
   readonly interval: number;
   readonly timeout: number;
-};
-type Upkeep = {
-  readonly interval: number;
-  readonly run: (signal: AbortSignal) => Promise<void>;
 };
 
 class Catalog {
@@ -2599,7 +2592,7 @@ One use case each, with a full program that you can run:
 - [ADR 0018](./docs/adr/0018-the-streams-of-a-read-are-one-task-group.md): the streams of a read are one task group.
 - [ADR 0019](./docs/adr/0019-a-pipeline-waits-and-reads-the-time-on-the-clock-that-its-caller-gives.md): a pipeline waits and reads the time on the clock that its caller gives.
 - [ADR 0020](./docs/adr/0020-a-source-gives-its-change-signals-and-a-failed-signal-fails-only-its-streams.md): a source gives its change signals, and a failed signal fails only its streams.
-- [ADR 0021](./docs/adr/0021-a-source-keeps-its-upstream-producing-through-an-upkeep.md): a source keeps its upstream producing through an upkeep.
+- [ADR 0021](./docs/adr/0021-a-source-keeps-its-upstream-producing-through-an-upkeep.md): a source keeps its upstream producing through an upkeep. Superseded on 2026-12-18 (#7560): no source keeps an upkeep, and the mechanism was removed.
 - [ADR 0022](./docs/adr/0022-a-stream-s-key-is-an-identity-its-upstream-enforces.md): a stream's key is an identity that its upstream enforces.
 - [ADR 0023](./docs/adr/0023-a-clear-forgets-the-rows-it-removes.md): a clear forgets the rows that it removes.
 - [ADR 0024](./docs/adr/0024-a-reset-of-a-partition-reloads-it-into-a-hidden-target.md): a reset of a partition reloads it into a hidden target.

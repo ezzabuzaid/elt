@@ -62,7 +62,6 @@ import {
   StreamStatus,
   SyncHistory,
   Target,
-  type Upkeep,
   type WatchEvent,
   type WriteOperation,
   Writer,
@@ -3930,130 +3929,7 @@ test('change signals that name an unselected stream, miss a selected stream or g
   ]);
 });
 
-// A source that keeps an upkeep while its streams hold still.
-class Kept extends Watching {
-  readonly #upkeep: Upkeep;
-
-  constructor(upkeep: Upkeep) {
-    super();
-    this.#upkeep = upkeep;
-  }
-
-  override upkeep(): Upkeep[] {
-    return [this.#upkeep];
-  }
-}
-
-test('an upkeep runs when the watch starts and then at each interval, and runs no more once the watch stops', async (t) => {
-  const interval = 20;
-  // The time from the start of each run to the start of the next, on the
-  // clock of the pipeline.
-  const gaps: number[] = [];
-  let previous = performance.now();
-  const thrice = new Latch();
-  const pipeline = new Pipeline({
-    clock: globalThis,
-    history: new MemoryHistory(),
-    connections: [
-      leftOnly(
-        'notes',
-        new Kept({
-          interval,
-          run: async () => {
-            const now = performance.now();
-            gaps.push(now - previous);
-            previous = now;
-            if (gaps.length === 3) thrice.open();
-          },
-        }),
-      ),
-    ],
-    admission: new SemaphoreSlim(1),
-  });
-  const controller = new AbortController();
-  // A wait that never ends fails the test at this deadline.
-  const deadline = t.signal;
-
-  for await (const event of pipeline.watch({
-    signal: AbortSignal.any([controller.signal, deadline]),
-  })) {
-    if (event.kind !== 'pass') continue;
-    await untilAborted(thrice.wait(), deadline);
-    controller.abort();
-  }
-  const stopped = gaps.length;
-  // Five intervals later.
-  await sleep(5 * interval);
-
-  assert.ok(stopped >= 3, `runs: ${stopped}`);
-  assert.equal(gaps.length, stopped);
-  // The first gap is from before the watch. A timer can end up to one
-  // millisecond before its time on this clock.
-  assert.ok(
-    gaps.slice(1).every((gap) => gap >= interval - 1),
-    `gaps: ${gaps.join(', ')}`,
-  );
-});
-
-test('an upkeep that fails for a system reason is recorded one time for each run of failures, and runs again at its next interval', async (t) => {
-  const history = new MemoryHistory();
-  let failure: Error | undefined;
-  const failedRuns: number[] = [];
-  let thrice = new Latch();
-  let recovered = new Latch();
-  const pipeline = new Pipeline({
-    clock: globalThis,
-    history,
-    connections: [
-      leftOnly(
-        'notes',
-        new Kept({
-          interval: 5,
-          run: async () => {
-            if (failure === undefined) {
-              recovered.open();
-              return;
-            }
-            failedRuns.push(failedRuns.length);
-            if (failedRuns.length === 3) thrice.open();
-            throw failure;
-          },
-        }),
-      ),
-    ],
-    admission: new SemaphoreSlim(1),
-  });
-  const controller = new AbortController();
-  // A wait that never ends fails the test at this deadline.
-  const deadline = t.signal;
-
-  for await (const event of pipeline.watch({
-    signal: AbortSignal.any([controller.signal, deadline]),
-  })) {
-    if (event.kind !== 'pass') continue;
-    // Two runs of failures, each ended by a run that succeeds.
-    for (const run of ['first', 'second']) {
-      failedRuns.length = 0;
-      thrice = new Latch();
-      failure = new Error(`Notes could not start, ${run} time`);
-      await untilAborted(thrice.wait(), deadline);
-      recovered = new Latch();
-      failure = undefined;
-      await untilAborted(recovered.wait(), deadline);
-    }
-    controller.abort();
-  }
-
-  assert.deepEqual(
-    history.log.filter((entry) => entry.startsWith('fail')),
-    [
-      'fail notes Notes could not start, first time',
-      'fail notes Notes could not start, second time',
-    ],
-  );
-});
-
-test('a watch whose sync history cannot record a check rejects with that error, also while an upkeep runs', async (t) => {
+test('a watch whose sync history cannot record a check rejects with that error', async (t) => {
   const refused = new Error('the history refused the check');
   // Records passes, but no check.
   class Refusing extends MemoryHistory {
@@ -4064,9 +3940,7 @@ test('a watch whose sync history cannot record a check rejects with that error, 
   const pipeline = new Pipeline({
     clock: globalThis,
     history: new Refusing(),
-    connections: [
-      leftOnly('notes', new Kept({ interval: 5, run: async () => {} })),
-    ],
+    connections: [leftOnly('watched', new Watching())],
     admission: new SemaphoreSlim(1),
   });
 
@@ -4084,121 +3958,6 @@ test('a watch whose sync history cannot record a check rejects with that error, 
   );
 
   assert.equal(outcome, refused);
-});
-
-test('an upkeep that fails for a config reason runs no more in that watch, while its change signals are still read', async (t) => {
-  class LaunchDeniedError extends Error {}
-  class Denied extends Kept {
-    protected override readonly configErrors = [LaunchDeniedError];
-  }
-  const runs: number[] = [];
-  const checked = new Latch();
-  const store = new Upstream(() => {
-    if (store.reads.length >= 10) checked.open();
-    return 0;
-  });
-  class Watched extends Denied {
-    override changeSignals(streams: readonly Stream[]): ChangeSignal[] {
-      return [{ gauge: store, streams, interval: 5, timeout: 5 }];
-    }
-  }
-  const pipeline = new Pipeline({
-    clock: globalThis,
-    history: new MemoryHistory(),
-    connections: [
-      leftOnly(
-        'notes',
-        new Watched({
-          interval: 1,
-          run: async () => {
-            runs.push(runs.length);
-            throw new LaunchDeniedError('macOS refused to start Notes');
-          },
-        }),
-      ),
-    ],
-    admission: new SemaphoreSlim(1),
-  });
-  const controller = new AbortController();
-  // A wait that never ends fails the test at this deadline.
-  const deadline = t.signal;
-
-  for await (const event of pipeline.watch({
-    signal: AbortSignal.any([controller.signal, deadline]),
-  })) {
-    if (event.kind !== 'pass') continue;
-    await untilAborted(checked.wait(), deadline);
-    controller.abort();
-  }
-
-  assert.deepEqual(runs, [0]);
-});
-
-test('an upkeep that fails for a transient reason and then for a config reason gives both failures, and runs no more in that watch', async (t) => {
-  class NotesBusyError extends Error {}
-  class LaunchDeniedError extends Error {}
-  class Denied extends Kept {
-    protected override readonly configErrors = [LaunchDeniedError];
-
-    override failureType(error: unknown): FailureType {
-      return error instanceof NotesBusyError
-        ? 'transient'
-        : super.failureType(error);
-    }
-  }
-  const runs: string[] = [];
-  const checked = new Latch();
-  const store = new Upstream(() => {
-    if (store.reads.length >= 10) checked.open();
-    return 0;
-  });
-  class Watched extends Denied {
-    override changeSignals(streams: readonly Stream[]): ChangeSignal[] {
-      return [{ gauge: store, streams, interval: 5, timeout: 5 }];
-    }
-  }
-  // The first run finds Notes busy; the next one is refused its launch.
-  const source = new Watched({
-    interval: 1,
-    run: async () => {
-      if (runs.length === 0) {
-        runs.push('busy');
-        throw new NotesBusyError('Notes is busy');
-      }
-      runs.push('denied');
-      throw new LaunchDeniedError('macOS refused to start Notes');
-    },
-  });
-  const pipeline = new Pipeline({
-    clock: globalThis,
-    history: new MemoryHistory(),
-    connections: [leftOnly('notes', source)],
-    admission: new SemaphoreSlim(1),
-  });
-  const published: FailureType[] = [];
-  const failed = (message: unknown) => {
-    if (message instanceof PassFailed && message.connection.source === source)
-      published.push(message.failureType);
-  };
-  passChannels.failure.subscribe(failed);
-  const controller = new AbortController();
-  // A wait that never ends fails the test at this deadline.
-  const deadline = t.signal;
-
-  try {
-    for await (const event of pipeline.watch({
-      signal: AbortSignal.any([controller.signal, deadline]),
-    })) {
-      if (event.kind !== 'pass') continue;
-      await untilAborted(checked.wait(), deadline);
-      controller.abort();
-    }
-  } finally {
-    passChannels.failure.unsubscribe(failed);
-  }
-
-  assert.deepEqual(runs, ['busy', 'denied']);
-  assert.deepEqual(published, ['transient', 'config']);
 });
 
 // The test's own timeout fails a watch that outlives its abort.

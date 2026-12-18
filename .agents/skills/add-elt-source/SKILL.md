@@ -85,8 +85,7 @@ Pick the first that fits:
 
 ### Watching
 
-- Implement `changeSignals(streams, clock)`: for the selected streams, each gauge of `@zukhruf/async` that tells of their changes, the streams it tells about, and the `interval` and `timeout` of its checks ([ADR 0020](../../../packages/elt/docs/adr/0020-a-source-gives-its-change-signals-and-a-failed-signal-fails-only-its-streams.md)). Put each selected stream in one change signal or more, with one interval and one timeout for each stream; the pipeline stops the connection otherwise. It is a declaration: no I/O, and each gauge opens what it reads in its first read, so a store that cannot be read stops no other stream. A gauge that holds a native resource is `Disposable` or `AsyncDisposable`; the pipeline disposes it when the watch stops. Do not load records or persist checkpoints in a gauge.
-- Override `upkeep(clock)` only for an action the source must keep doing while a watch runs, such as keeping Notes running ([ADR 0021](../../../packages/elt/docs/adr/0021-a-source-keeps-its-upstream-producing-through-an-upkeep.md)). A read of a gauge has no effects.
+- Implement `changeSignals(streams, clock)`: for the selected streams, each gauge of `@zukhruf/async` that tells of their changes, the streams it tells about, and the `interval` and `timeout` of its checks ([ADR 0020](../../../packages/elt/docs/adr/0020-a-source-gives-its-change-signals-and-a-failed-signal-fails-only-its-streams.md)). Put each selected stream in one change signal or more, with one interval and one timeout for each stream; the pipeline stops the connection otherwise. It is a declaration: no I/O, and each gauge opens what it reads in its first read, so a store that cannot be read stops no other stream. A gauge that holds a native resource is `Disposable` or `AsyncDisposable`; the pipeline disposes it when the watch stops. Do not load records or persist checkpoints in a gauge. A read of a gauge has no effects.
 
 ### Files
 
