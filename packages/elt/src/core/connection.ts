@@ -43,28 +43,43 @@ export class Connection<Target extends DestinationTarget> {
   // Configures each copy with the stream of its name in catalog, what the
   // source discovered at the start of the run, as Airbyte's platform builds
   // the configured catalog of a job from the connection's selection and the
-  // discovered catalog. Refuses, without I/O, a copy whose stream the catalog
-  // does not hold, and one that its stream, its source or its destination
-  // cannot take.
-  configure(catalog: Catalog): readonly ConfiguredCopy<Target>[] {
+  // discovered catalog. A copy whose stream the catalog does not hold is
+  // missing: it fails alone, as a table that a revoked grant hides does
+  // (ADR 0048). Refuses, without I/O, a copy that its stream, its source or
+  // its destination cannot take.
+  configure(catalog: Catalog): {
+    readonly configured: readonly ConfiguredCopy<Target>[];
+    readonly missing: readonly Copy<Target>[];
+  } {
     // One read routes messages and states by stream, as Airbyte's configured
     // catalog lists each stream once.
     const streams = this.steps.map((copy) => copy.from.name);
     if (new Set(streams).size !== streams.length)
       throw new TypeError(`Connection ${this.name} copies each stream once`);
-    return Object.freeze(
-      this.steps.map((copy) => {
-        const configuration = new CopyConfiguration(
-          catalog.get(copy.from.name),
-          copy.modes,
-          copy.to.fileReads,
-        );
-        this.source.validate(configuration);
-        this.destination.validate(configuration, copy.to);
-        if (configuration.syncMode === 'incremental' && copy.id === undefined)
-          throw new TypeError('Incremental copies require a stable id');
-        return Object.freeze({ connection: this, copy, configuration });
-      }),
-    );
+    const configured: ConfiguredCopy<Target>[] = [];
+    const missing: Copy<Target>[] = [];
+    for (const copy of this.steps) {
+      const stream = catalog.streams.find(
+        ({ name }) => name === copy.from.name,
+      );
+      if (stream === undefined) {
+        missing.push(copy);
+        continue;
+      }
+      const configuration = new CopyConfiguration(
+        stream,
+        copy.modes,
+        copy.to.fileReads,
+      );
+      this.source.validate(configuration);
+      this.destination.validate(configuration, copy.to);
+      if (configuration.syncMode === 'incremental' && copy.id === undefined)
+        throw new TypeError('Incremental copies require a stable id');
+      configured.push(Object.freeze({ connection: this, copy, configuration }));
+    }
+    return Object.freeze({
+      configured: Object.freeze(configured),
+      missing: Object.freeze(missing),
+    });
   }
 }

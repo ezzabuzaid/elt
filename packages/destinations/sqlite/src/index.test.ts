@@ -932,12 +932,16 @@ test('a source discovers the stream objects of its own catalog, and a copy of on
 
   const catalog = await source.discover({ signal: t.signal });
   assert.deepEqual(catalog.streams, [source.records]);
-  new Connection({
+  const { configured } = new Connection({
     name: 'test',
     source,
     destination,
     steps: [new Copy(source.records, destination.table('records'))],
   }).configure(catalog);
+  assert.deepEqual(
+    configured.map(({ configuration }) => configuration.stream),
+    [source.records],
+  );
 });
 
 void test.each(
@@ -966,7 +970,7 @@ void test.each(
         source,
         destination,
         steps: [new Copy(forged, destination.table('records'))],
-      }).configure(await source.discover({ signal: t.signal }));
+      }).configure(await source.discover({ signal: t.signal })).configured;
       assert.equal(configured?.configuration.stream, source.records);
       assert.throws(
         () =>
@@ -1639,7 +1643,7 @@ test('deletion streams require keyed deduplicating copies and well-formed keys',
               ...options,
             }),
           ],
-        }).configure(catalog),
+        }).configure(catalog).configured,
       message,
     );
 
@@ -1668,7 +1672,7 @@ test('deletion streams require keyed deduplicating copies and well-formed keys',
     source,
     destination: sqlite,
     steps: [copy],
-  }).configure(catalog);
+  }).configure(catalog).configured;
   assert.equal(configured?.configuration.dedupPolicy, 'replace');
 
   const history = new SQLiteSyncHistory();
@@ -3894,7 +3898,7 @@ test('partition declarations are validated before extraction', async (t) => {
             primaryKey: ['path'],
           }),
         ],
-      }).configure(catalog),
+      }).configure(catalog).configured,
     /defines its own primary key; omit primaryKey/,
   );
 });

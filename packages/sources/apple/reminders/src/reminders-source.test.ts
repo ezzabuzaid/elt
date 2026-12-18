@@ -1191,7 +1191,7 @@ test('Reminders rejects unsupported selections without the EventKit helper', asy
             destinationSyncMode: 'append',
           }),
         ],
-      }).configure(catalog),
+      }).configure(catalog).configured,
     /emits deletions; incremental copies require append_dedup/,
   );
   const forged = new Stream({
@@ -1204,7 +1204,7 @@ test('Reminders rejects unsupported selections without the EventKit helper', asy
     source,
     destination,
     steps: [new Copy(forged, target)],
-  }).configure(catalog);
+  }).configure(catalog).configured;
   assert.equal(configured?.configuration.stream, source.reminders);
   assert.throws(
     () =>

@@ -79,7 +79,8 @@ export class DerivedRefreshes<
   Target extends DestinationTarget,
 > implements Disposable {
   readonly #datasets: readonly DeclaredDataset<Target>[];
-  readonly #copies: readonly ConfiguredCopy<Target>[];
+  // The copies configured so far: a connection configures after a retry.
+  readonly #copies: () => readonly ConfiguredCopy<Target>[];
   readonly #clock: PipelineClock;
   readonly #signal: AbortSignal | undefined;
   readonly #retry: RetryPolicy;
@@ -116,7 +117,7 @@ export class DerivedRefreshes<
     escalate,
   }: {
     datasets: readonly DeclaredDataset<Target>[];
-    copies: readonly ConfiguredCopy<Target>[];
+    copies: () => readonly ConfiguredCopy<Target>[];
     clock: PipelineClock;
     signal: AbortSignal | undefined;
     retry: RetryPolicy;
@@ -229,7 +230,7 @@ export class DerivedRefreshes<
         this.#tried.set(member, tried);
         try {
           await member.refresh({
-            copies: this.#copies,
+            copies: this.#copies(),
             clock: this.#clock,
             earlier: earlier.slice(0, before + index),
             signal: this.#signal,

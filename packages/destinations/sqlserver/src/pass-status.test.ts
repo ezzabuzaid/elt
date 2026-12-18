@@ -355,7 +355,7 @@ test(
   },
 );
 
-test('a copy that names a stream its source does not have fails the run before it reads, and the history records it by the declared name and modes, with no coverage', async () => {
+test('a copy that names a stream its source does not have fails alone as config, and the history records it by the declared name and modes, with no coverage', async () => {
   await using database = await scratch();
   const destination = new SqlServerDestination({ login: database.login });
   const pipeline = new Pipeline({
@@ -377,7 +377,18 @@ test('a copy that names a stream its source does not have fails the run before i
     admission: new SemaphoreSlim(1),
   });
 
-  await assert.rejects(pipeline.run(), new TypeError('Unknown stream: gone'));
+  const error = await pipeline.run().then(
+    () => assert.fail('the run resolved'),
+    (error: unknown) => error,
+  );
+  assert.ok(error instanceof PipelineError, String(error));
+  assert.deepEqual(
+    error.results.map(({ copy, failures }) => [
+      copy.from.name,
+      failures.map(({ error, failureType }) => [String(error), failureType]),
+    ]),
+    [['gone', [['TypeError: Unknown stream: gone', 'config']]]],
+  );
 
   assert.deepEqual(
     await database.admin.query(
@@ -387,7 +398,8 @@ test('a copy that names a stream its source does not have fails the run before i
     [
       {
         status: 'failed',
-        error: 'Unknown stream: gone',
+        error:
+          'The following copies did not load completely: gone: Unknown stream: gone',
         stream: 'gone',
         sync_mode: 'full_refresh',
         destination_sync_mode: 'overwrite',

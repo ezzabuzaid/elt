@@ -1141,7 +1141,7 @@ test('Calendar validates its request range and preflights without the EventKit h
     source,
     destination: sqlite,
     steps: [new Copy(forged, sqlite.table('forged-events'))],
-  }).configure(await source.discover({ signal: t.signal }));
+  }).configure(await source.discover({ signal: t.signal })).configured;
   assert.equal(configured?.configuration.stream, source.events);
   assert.throws(
     () =>

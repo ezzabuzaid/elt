@@ -1123,10 +1123,11 @@ test('a copy that selects a key for a stream with its own key is declared, and t
   assert.deepEqual([pass?.state, pass?.error], ['failed', why]);
 });
 
-test('a source that does not describe its streams within ten minutes of the pipeline clock fails the run for a transient reason, and the history records its copy by the declared name and modes, with no coverage', async (t) => {
+test('a source that does not describe its streams within ten minutes of the pipeline clock fails its connection for a transient reason, which the run asks again on the back-off of its retries, and the history records each attempt with its copy declared by name and modes', async (t) => {
   await using scratch = await new TemporaryFiles().directory('elt-passes-');
   const clock = createClock(Date.parse('2001-02-03T04:05:06.000Z'));
   const asked = Promise.withResolvers<void>();
+  let discoveries = 0;
   // A server that stops answering while the source describes its tables: the
   // discovery ends only when its signal aborts.
   class Stalled extends LiveSource {
@@ -1142,6 +1143,7 @@ test('a source that does not describe its streams within ten minutes of the pipe
     }: {
       readonly signal: AbortSignal;
     }): Promise<Catalog> {
+      discoveries += 1;
       asked.resolve();
       return new Promise((_, reject) =>
         signal.addEventListener('abort', () => reject(signal.reason), {
@@ -1193,64 +1195,108 @@ test('a source that does not describe its streams within ten minutes of the pipe
 
   await asked.promise;
   await clock.tickAsync(10 * 60_000 - 1);
-  assert.equal(settled, false);
-  await clock.tickAsync(1);
+  assert.deepEqual([settled, discoveries], [false, 1]);
+  while (!settled) await clock.tickAsync(60_000);
 
-  await assert.rejects(
-    running,
-    (error) =>
-      error instanceof DOMException &&
-      error.name === 'TimeoutError' &&
-      error.message ===
-        'Source stalled did not describe its streams within 10 minutes',
+  const error = await running.then(
+    () => assert.fail('the run resolved'),
+    (error: unknown) => error,
   );
-  const { pass } = readPassStatus(destination.path);
-  assert.deepEqual([pass?.state, pass?.failureType], ['failed', 'transient']);
+  assert.ok(error instanceof PipelineError, String(error));
+  assert.deepEqual(
+    error.results.map(({ copy, failures }) => [
+      copy.from.name,
+      failures.map(
+        (failure) =>
+          failure.error instanceof DOMException &&
+          failure.error.name === 'TimeoutError' &&
+          failure.error.message ===
+            'Source stalled did not describe its streams within 10 minutes' &&
+          failure.failureType,
+      ),
+    ]),
+    [['notes', ['transient']]],
+  );
+  assert.equal(discoveries, 5);
   assert.deepEqual(
     (
       await shell(
         destination.path,
-        'SELECT stream, sync_mode, destination_sync_mode, description, selection, status FROM extraction_coverage',
+        'SELECT a.status, a.failure_type, c.stream, c.sync_mode, c.destination_sync_mode, c.description, c.selection FROM sync_attempts AS a JOIN extraction_coverage AS c ON c.attempt_id = a.attempt_id',
         t.signal,
       )
     ).rows,
+    Array.from({ length: 5 }, () => ({
+      status: 'failed',
+      failure_type: 'transient',
+      stream: 'notes',
+      sync_mode: 'full_refresh',
+      destination_sync_mode: 'overwrite',
+      description: null,
+      selection: null,
+    })),
+  );
+});
+
+test('a source that cannot describe its streams fails only its own connection: the other connections of the run load, and the run rejects with a PipelineError', async () => {
+  await using scratch = await new TemporaryFiles().directory('elt-passes-');
+  class Unreachable extends Error {}
+  // A server that refuses its connection, a system failure, which a run does
+  // not try again.
+  class Down extends Finishing {
+    override async discover(): Promise<Catalog> {
+      throw new Unreachable('the server is down');
+    }
+  }
+  const up = new Finishing();
+  const down = new Down();
+  const destination = withWarehouse(
+    new SQLiteDestination({
+      path: join(scratch.path, 'data.sqlite'),
+    }),
+  );
+  const pipeline = new Pipeline({
+    clock: globalThis,
+    history: new SQLiteSyncHistory(),
+    connections: [
+      new Connection({
+        name: 'down',
+        source: down,
+        destination,
+        steps: [new Copy(down.notes, destination.table('down_notes'))],
+      }),
+      new Connection({
+        name: 'up',
+        source: up,
+        destination,
+        steps: [new Copy(up.notes, destination.table('up_notes'))],
+      }),
+    ],
+    admission: new SemaphoreSlim(1),
+  });
+
+  const error = await pipeline.run().then(
+    () => assert.fail('the run resolved'),
+    (error: unknown) => error,
+  );
+
+  assert.ok(error instanceof PipelineError, String(error));
+  assert.deepEqual(
+    error.results.map(({ copy, count, failures }) => [
+      copy.to.name,
+      count,
+      failures.map(({ error, failureType }) => [String(error), failureType]),
+    ]),
     [
-      {
-        stream: 'notes',
-        sync_mode: 'full_refresh',
-        destination_sync_mode: 'overwrite',
-        description: null,
-        selection: null,
-        status: 'failed',
-      },
+      ['down_notes', 0, [['Error: the server is down', 'system']]],
+      ['up_notes', 1, []],
     ],
   );
 });
 
-test('a copy that names a stream its source does not have fails the run before it reads, and the history records it by the declared name and modes, with no coverage, beside the copies the source describes', async (t) => {
+test('a copy that names a stream its source does not have fails alone as config, and the history records it by the declared name and modes, with no coverage, while the copies the source describes load', async (t) => {
   await using scratch = await new TemporaryFiles().directory('elt-passes-');
-  class Notes extends LiveSource {
-    override coverage() {
-      return { description: 'test', selection: {} };
-    }
-
-    readonly identity = 'notes';
-    readonly notes = stream('notes');
-    protected readonly catalog = new Catalog([this.notes]);
-
-    protected override async open() {
-      return new AsyncDisposableStack();
-    }
-
-    override changeSignals(streams: readonly Stream[]) {
-      return filled(streams);
-    }
-
-    protected override async *extract() {
-      yield { stream: 'notes', data: { id: 'never read' } };
-    }
-  }
-  const source = new Notes();
+  const source = new Finishing();
   const destination = withWarehouse(
     new SQLiteDestination({
       path: join(scratch.path, 'data.sqlite'),
@@ -1276,12 +1322,22 @@ test('a copy that names a stream its source does not have fails the run before i
     admission: new SemaphoreSlim(1),
   });
 
-  await assert.rejects(pipeline.run(), new TypeError('Unknown stream: gone'));
+  const error = await pipeline.run().then(
+    () => assert.fail('the run resolved'),
+    (error: unknown) => error,
+  );
 
-  const { pass } = readPassStatus(destination.path);
+  assert.ok(error instanceof PipelineError, String(error));
   assert.deepEqual(
-    [pass?.state, pass?.error],
-    ['failed', 'Unknown stream: gone'],
+    error.results.map(({ copy, count, failures }) => [
+      copy.from.name,
+      count,
+      failures.map(({ error, failureType }) => [String(error), failureType]),
+    ]),
+    [
+      ['notes', 1, []],
+      ['gone', 0, [['TypeError: Unknown stream: gone', 'config']]],
+    ],
   );
   assert.deepEqual(
     (
@@ -1308,13 +1364,13 @@ test('a copy that names a stream its source does not have fails the run before i
         destination_sync_mode: 'overwrite',
         description: 'test',
         selection: '{}',
-        status: 'failed',
+        status: 'succeeded',
       },
     ],
   );
 });
 
-test('a watch tries a discovery that failed for a transient reason again on the back-off of its retries, and then watches', async (t) => {
+test('a watch whose source failed to describe its streams for a transient reason yields that failed pass, asks the source again on the back-off of its retries, and then watches', async (t) => {
   await using scratch = await new TemporaryFiles().directory('elt-passes-');
   const clock = createClock(Date.parse('2001-02-03T04:05:06.000Z'));
   class Unreachable extends Error {}
@@ -1354,48 +1410,41 @@ test('a watch tries a discovery that failed for a transient reason again on the 
     admission: new SemaphoreSlim(1),
   }).watch({ signal: controller.signal });
   try {
-    // The watch gives its first event or rejects; either ends the wait.
-    let first:
-      | { readonly event: IteratorResult<unknown> }
-      | { readonly error: unknown }
-      | undefined;
-    watch.next().then(
-      (event) => (first = { event }),
-      (error: unknown) => (first = { error }),
+    // Each pass of the watch until one loads; a rejection ends the wait.
+    const passes: (readonly string[])[] = [];
+    let ended: { readonly error: unknown } | undefined;
+    const next = async () => {
+      for (;;) {
+        const event = await watch.next();
+        if (event.done === true) return;
+        if (event.value.kind !== 'pass') continue;
+        const failures = event.value.outcomes.flatMap(({ failures }) =>
+          failures.map(({ failureType }) => failureType),
+        );
+        passes.push(failures);
+        if (failures.length === 0) return;
+      }
+    };
+    let done = false;
+    next().then(
+      () => (done = true),
+      (error: unknown) => (ended = { error }),
     );
-    while (first === undefined) await clock.tickAsync(1_000);
+    while (!done && ended === undefined) await clock.tickAsync(1_000);
 
-    assert.equal(discoveries, 2);
-    assert.ok(
-      'event' in first &&
-        first.event.done !== true &&
-        typeof first.event.value === 'object' &&
-        first.event.value !== null &&
-        'kind' in first.event.value &&
-        first.event.value.kind === 'pass',
-      'error' in first ? String(first.error) : 'the watch ended',
-    );
+    assert.equal(ended, undefined);
+    assert.deepEqual([discoveries, passes], [2, [['transient'], []]]);
     assert.deepEqual(
       (
         await shell(
           destination.path,
-          'SELECT a.status, a.failure_type, a.error, c.description FROM sync_attempts AS a JOIN extraction_coverage AS c ON c.attempt_id = a.attempt_id ORDER BY a.attempt_id',
+          'SELECT a.status, a.failure_type, c.description FROM sync_attempts AS a JOIN extraction_coverage AS c ON c.attempt_id = a.attempt_id ORDER BY a.attempt_id',
           t.signal,
         )
       ).rows,
       [
-        {
-          status: 'failed',
-          failure_type: 'transient',
-          error: 'the server is down',
-          description: null,
-        },
-        {
-          status: 'succeeded',
-          failure_type: null,
-          error: null,
-          description: 'test',
-        },
+        { status: 'failed', failure_type: 'transient', description: null },
+        { status: 'succeeded', failure_type: null, description: 'test' },
       ],
     );
   } finally {

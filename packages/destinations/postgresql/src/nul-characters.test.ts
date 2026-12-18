@@ -128,7 +128,9 @@ test('a computed output whose text and error hold a NUL character is stored with
 
   const catalog = await source.discover({ signal: t.signal });
   await dataset.refresh({
-    copies: connections.flatMap((connection) => connection.configure(catalog)),
+    copies: connections.flatMap(
+      (connection) => connection.configure(catalog).configured,
+    ),
     clock: globalThis,
     trigger: { kind: 'commit', tried: new Set() },
   });

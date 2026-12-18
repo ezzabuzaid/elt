@@ -178,8 +178,8 @@ function refsImport(login: SqlServerLogin, { notes }: { notes: boolean }) {
   const refresh = async (signal: AbortSignal) => {
     const catalog = await source.discover({ signal });
     return dataset.refresh({
-      copies: connections.flatMap((connection) =>
-        connection.configure(catalog),
+      copies: connections.flatMap(
+        (connection) => connection.configure(catalog).configured,
       ),
       clock: globalThis,
       trigger: { kind: 'commit', tried: new Set() },
