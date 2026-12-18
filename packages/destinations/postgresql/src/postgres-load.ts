@@ -1,5 +1,5 @@
 import type { PostgresQueryable } from '@zukhruf/sql/postgres';
-import { PostgresJsQueryable } from '@zukhruf/sql/postgres-js';
+import { PostgresJsReservedQueryable } from '@zukhruf/sql/postgres-js';
 import type postgres from 'postgres';
 
 import type { PipelineClock } from '@eltjs/elt';
@@ -54,7 +54,7 @@ export class PostgresLoad implements AsyncDisposable {
   ) {
     this.#connection = connection;
     this.sql = sql;
-    const queryable = new PostgresJsQueryable(sql);
+    const queryable = new PostgresJsReservedQueryable(sql);
     this.queryable = {
       query: (text, parameters, options) =>
         queryable.query(text, parameters, options),

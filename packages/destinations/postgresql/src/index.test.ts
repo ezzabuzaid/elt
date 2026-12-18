@@ -5823,3 +5823,28 @@ test('a load’s transaction gives back the value of its work', async () => {
 
   assert.equal(value, 42);
 });
+
+test('a load’s transaction runs on the load’s own connection, so its next call sees the session the transaction left', async () => {
+  await using database = await databases.database();
+  const destination = new PostgresDestination({
+    url: database.connectionString,
+  });
+  await using load = await PostgresLoad.open(
+    database.connectionString,
+    { connector: 'docs' },
+    { clock: globalThis, retention: destination.retention },
+  );
+
+  await load.queryable.transaction(async (transaction) => {
+    await transaction.query('CREATE TEMP TABLE load_session_mark (id int)', []);
+  });
+  const rows = await load.queryable.query(
+    "SELECT to_regclass('pg_temp.load_session_mark') IS NOT NULL AS seen",
+    [],
+  );
+
+  assert.deepEqual(
+    rows.map((row) => row.seen),
+    [true],
+  );
+});
