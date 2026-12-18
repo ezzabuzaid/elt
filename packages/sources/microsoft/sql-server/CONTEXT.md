@@ -5,7 +5,7 @@ A host wants the tables of a SQL Server database in its warehouse, with a read-o
 ## Language
 
 **Discovery**:
-The step that lists the readable user tables of one database and makes a stream for each of them, with its fields and its sync strategy. A host discovers the source again on each run.
+The step that lists the readable user tables of one database and makes a stream for each of them, with its fields and its sync strategy, `discover({ signal })`. The pipeline asks for it at the start of each run and each watch, so a changed table arrives as a changed stream.
 _Avoid_: Scan, introspection, catalog read
 
 **Sync strategy**:

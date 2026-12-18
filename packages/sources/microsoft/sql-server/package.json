@@ -22,10 +22,6 @@
   "type": "module",
   "exports": {
     "./package.json": "./package.json",
-    "./sql-server-copies": {
-      "types": "./dist/sql-server-copies.d.ts",
-      "default": "./dist/sql-server-copies.js"
-    },
     "./sql-server-source": {
       "types": "./dist/sql-server-source.d.ts",
       "default": "./dist/sql-server-source.js"

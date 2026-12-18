@@ -86,67 +86,80 @@ function streamFor(
   return new SnapshotStream(table, whole);
 }
 
+// The address names one database and the server calls it another, letter
+// case included: the identity, and so the id of each copy, comes from the
+// address, so the source refuses to read until the address gives the name
+// that DB_NAME() gives (ADR 0009).
+export class SqlServerDatabaseNameError extends Error {
+  override name = 'SqlServerDatabaseNameError';
+  readonly addressed: string;
+  readonly actual: string;
+
+  constructor(addressed: string, actual: string) {
+    super(
+      `The address names the database ${addressed}, and the server calls it ${actual}: give the address the name that DB_NAME() gives, so each copy keeps its id`,
+    );
+    this.addressed = addressed;
+    this.actual = actual;
+  }
+}
+
+// What one discovery found: the streams of the tables, by name.
+type Discovered = {
+  readonly catalog: Catalog;
+  readonly streams: ReadonlyMap<string, SqlServerStream>;
+};
+
 // Every table one SQL Server database holds that the login can read, one
-// stream each, named <schema>.<table>. The streams are the database's own
-// tables, so a source is discovered, and a host discovers it again on every
-// run: a table whose columns changed arrives as a changed stream, which
-// starts its copy over.
+// stream each, named <schema>.<table>. A source is built with no I/O; it
+// describes the tables when the pipeline asks it to discover, at the start
+// of each run and watch, so a table whose columns changed arrives as a
+// changed stream, which starts its copy over (elt ADR 0048). Its identity is
+// sql-server: and the name of the database that its address gives (ADR 0009).
 export class SqlServerSource extends Source<OpenRead> {
   readonly identity: string;
-  protected readonly catalog: Catalog;
   readonly #database: SqlServerDatabase;
-  readonly #streams: ReadonlyMap<string, SqlServerStream>;
+  readonly #name: string;
+  // Nothing before the first discovery.
+  #discovered: Discovered = { catalog: new Catalog([]), streams: new Map() };
 
-  static async discover(
-    database: SqlServerDatabase,
-    {
-      schemas,
-      signal,
-    }: {
-      readonly schemas?: readonly string[];
-      readonly signal?: AbortSignal;
-    } = {},
-  ): Promise<SqlServerSource> {
-    await using session = await database.open({ signal });
-    // A table whose every column is denied has nothing to read.
-    const tables = (await session.tables({ signal })).filter(
-      ({ schema, columns }) =>
-        columns.length > 0 &&
-        (schemas === undefined || schemas.includes(schema)),
-    );
-    // A schema that keeps nothing is misspelled, cased unlike the database, or
-    // not granted; loading less in silence would hide it.
-    for (const schema of schemas ?? [])
-      if (!tables.some((table) => table.schema === schema))
-        throw new TypeError(
-          `The schemas to keep name ${schema}, which holds no table this login can read in ${session.name}`,
-        );
-    const whole = await WholeTableGauges.discover(session, { signal });
-    return new SqlServerSource(
-      session.name,
-      database,
-      tables.map((table) => streamFor(table, whole)),
-    );
-  }
-
-  private constructor(
-    name: string,
-    database: SqlServerDatabase,
-    streams: readonly SqlServerStream[],
-  ) {
+  constructor(database: SqlServerDatabase) {
     super();
-    this.identity = `sql-server:${name}`;
+    if (database.name === undefined)
+      throw new TypeError(
+        'A SqlServerSource requires an address that names its database, its identity',
+      );
+    this.identity = `sql-server:${database.name}`;
     this.#database = database;
-    this.#streams = new Map(
-      streams.map((stream) => [stream.stream.name, stream]),
-    );
-    this.catalog = new Catalog(streams.map(({ stream }) => stream));
+    this.#name = database.name;
     Object.freeze(this);
   }
 
-  // The streams the database's tables became, by name.
-  get streams(): readonly Stream[] {
-    return this.catalog.streams;
+  protected get catalog(): Catalog {
+    return this.#discovered.catalog;
+  }
+
+  // The tables of the database now, one stream each. signal stops every
+  // query of the discovery (ADR 0006).
+  override async discover({
+    signal,
+  }: {
+    readonly signal: AbortSignal;
+  }): Promise<Catalog> {
+    await using session = await this.#database.open({ signal });
+    if (session.name !== this.#name)
+      throw new SqlServerDatabaseNameError(this.#name, session.name);
+    // A table whose every column is denied has nothing to read.
+    const tables = (await session.tables({ signal })).filter(
+      ({ columns }) => columns.length > 0,
+    );
+    const whole = await WholeTableGauges.discover(session, { signal });
+    const streams = tables.map((table) => streamFor(table, whole));
+    this.#discovered = {
+      catalog: new Catalog(streams.map(({ stream }) => stream)),
+      streams: new Map(streams.map((stream) => [stream.stream.name, stream])),
+    };
+    return this.#discovered.catalog;
   }
 
   protected override async open(
@@ -163,6 +176,7 @@ export class SqlServerSource extends Source<OpenRead> {
   protected override readonly configErrors = [
     SqlServerAuthenticationFailedError,
     SqlServerPermissionDeniedError,
+    SqlServerDatabaseNameError,
   ];
 
   // A session that the server or the network ended, a KILL included, is
@@ -215,7 +229,7 @@ export class SqlServerSource extends Source<OpenRead> {
   }
 
   #reader(stream: Stream): SqlServerStream {
-    const reader = this.#streams.get(stream.name);
+    const reader = this.#discovered.streams.get(stream.name);
     if (reader === undefined)
       throw new TypeError(`SQL Server has no stream ${stream.name}`);
     return reader;

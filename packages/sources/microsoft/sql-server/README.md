@@ -8,7 +8,7 @@ The words in this README have one meaning each. See the glossary in [CONTEXT.md]
 import { SemaphoreSlim } from '@zukhruf/async';
 import postgres from 'postgres';
 
-import { Connection, Pipeline } from '@eltjs/elt';
+import { Connection, Copy, Pipeline } from '@eltjs/elt';
 import {
   PostgresDestination,
   PostgresSyncHistory,
@@ -16,7 +16,6 @@ import {
   warehouse,
 } from '@eltjs/elt-postgresql';
 import { SqlServerDatabase } from '@eltjs/sdk-microsoft-sql-server';
-import { sqlServerCopies } from '@eltjs/source-microsoft-sql-server/sql-server-copies';
 import { SqlServerSource } from '@eltjs/source-microsoft-sql-server/sql-server-source';
 
 const url = 'postgres://warehouse:warehouse@127.0.0.1:55432/warehouse';
@@ -28,7 +27,7 @@ await sql.end();
 const database = new SqlServerDatabase(
   'Server=sql.example.com,1433;Database=shop;User Id=reader;Password=...;Encrypt=true',
 );
-const source = await SqlServerSource.discover(database, { schemas: ['dbo'] });
+const source = new SqlServerSource(database);
 const destination = new PostgresDestination({ url });
 
 await new Pipeline({
@@ -39,9 +38,18 @@ await new Pipeline({
       name: 'sql-server',
       source,
       destination,
-      steps: sqlServerCopies(source, (stream) =>
-        destination.table(`shop_${stream}`),
-      ),
+      steps: [
+        new Copy({ name: 'dbo.orders' }, destination.table('shop_dbo.orders'), {
+          id: `${source.identity}/dbo.orders`,
+          syncMode: 'incremental',
+          destinationSyncMode: 'append_dedup',
+        }),
+        new Copy({ name: 'dbo.notes' }, destination.table('shop_dbo.notes'), {
+          id: `${source.identity}/dbo.notes`,
+          syncMode: 'full_refresh',
+          destinationSyncMode: 'overwrite',
+        }),
+      ],
     }),
   ],
   admission: new SemaphoreSlim(1),
@@ -51,17 +59,16 @@ await new Pipeline({
 ## How to use it
 
 1. Make a `SqlServerDatabase` from the parts of a login (`server`, `port`, `database`, `user`, `password`) or from an ADO.NET connection string, which `SqlServerDataSource` of `@zukhruf/sql` reads with the parser of [mssql](https://github.com/tediousjs/node-mssql). It does not read an `mssql://` URL. A password that holds `;` or braces gets to the server only through the parts (see the [SDK](../../../sdks/microsoft/sql-server/README.md)).
-2. Call `SqlServerSource.discover(database, { schemas, signal })`. The streams are the tables of the database, so the source is discovered. A host discovers it again on each run. Discovery has no time limit: an open `TRUNCATE` or `ALTER` of any table blocks its queries, and a server that stops sending stops them. Give a `signal` that aborts at the limit of the host, such as `AbortSignal.any([stop, AbortSignal.timeout(ms)])`. When it aborts, discovery cancels its queries on the server, closes its connections and fails with the reason of the signal. When the server sends nothing, discovery can fail some seconds after the signal: the driver has 5 seconds to cancel a query and 15 seconds to connect. `SqlServerDataSource` checks only the socket of a connection before it lends it, and the signal ends each wait for a connection.
-3. Call `sqlServerCopies` to make one copy for each discovered table, with the sync strategy that discovery selected.
-4. Connect the copies to a destination through `Connection` and `Pipeline`. The function that you give to `sqlServerCopies` names the target of each stream. For Postgres, that name is the reader view in `marts`, so a prefix such as `shop_` keeps the tables of two databases apart. The [naming rule](../../../elt/README.md#names) turns `shop_dbo.orders` into a name that Postgres can hold.
+   The address must name the database: `database` of the parts, or `Database=` (`Initial Catalog=`) of a connection string. The identity of the source is `sql-server:<that name>`, so the source refuses an address that names none.
+2. Make the source with `new SqlServerSource(database)`. It does no I/O. The streams are the tables of the database, so the pipeline asks the source to `discover({ signal })` at the start of each run and each watch, within 10 minutes ([elt ADR 0048](../../../elt/docs/adr/0048-a-copy-names-its-stream-and-the-pipeline-discovers-each-source-at-the-start-of-each-run-within-a-limit.md)). Discovery checks that `DB_NAME()` gives the name of the address, letter case included, and fails with `SqlServerDatabaseNameError`, a `config` failure, when it does not ([ADR 0009](./docs/adr/0009-the-identity-comes-from-the-address-and-discovery-checks-it-against-db-name.md)). An open `TRUNCATE` or `ALTER` of any table blocks the queries of discovery, and a server that stops sending stops them, until the limit aborts the signal. When it aborts, discovery cancels its queries on the server, closes its connections and fails with the reason of the signal. When the server sends nothing, discovery can fail some seconds after the signal: the driver has 5 seconds to cancel a query and 15 seconds to connect. `SqlServerDataSource` checks only the socket of a connection before it lends it, and the signal ends each wait for a connection.
+3. Declare one `Copy` for each table that you load, by its name `<schema>.<table>`:
+   - A table with a key gets an incremental `append_dedup` copy: the source reads it by Change Tracking, rowversion or snapshot.
+   - A table with no key gets a full-refresh `overwrite` copy.
+   - The ID of each copy is `<source identity>/<schema>.<table>`, for example `sql-server:shop/dbo.orders`: write it as `` `${source.identity}/dbo.orders` ``. Copy IDs must be different across a pipeline. Thus two databases that each have a table with the same name can be in one pipeline. See [ADR 0004](./docs/adr/0004-a-copy-id-carries-the-source-identity.md).
+   - A copy whose name the database has no readable table of fails alone, as `config`, with `Unknown stream: <name>`, and the other copies read. The sync history records the copy by its name.
+4. Connect the copies to a destination through `Connection` and `Pipeline`. The target of each copy names its reader view in `marts` for Postgres, so a prefix such as `shop_` keeps the tables of two databases apart. The [naming rule](../../../elt/README.md#names) turns `shop_dbo.orders` into a name that Postgres can hold.
 
 `@eltjs/sdk-microsoft-sql-server` owns the database: the login, discovery, exact reads, Change Tracking and the values that a watch reads. The source owns the streams, their schemas and the sync strategy. The SDK and the source hold no configuration from environment variables or for a standalone app.
-
-`sqlServerCopies` makes each stream a copy:
-
-- A stream with a key gets an incremental `append_dedup` copy: Change Tracking, rowversion and snapshot streams.
-- A stream with no key gets a full-refresh `overwrite` copy.
-- The ID of each copy is `<source identity>/<schema>.<table>`, for example `sql-server:shop/dbo.orders`. The source identity is `sql-server:<database>`. Copy IDs must be different across a pipeline. Thus two databases that each have a table with the same name can be in one pipeline. See [ADR 0004](./docs/adr/0004-a-copy-id-carries-the-source-identity.md).
 
 A table whose columns changed gets to the pipeline as a stream whose fields changed. The copy keeps its rows and its checkpoint, and the destination changes its table in place (see shape changes in [elt](../../../elt/README.md#shape-changes)). The source fills in a field that the table gained. See the sync strategies.
 
@@ -77,14 +84,13 @@ A read-only login is sufficient: `db_datareader`, and `VIEW CHANGE TRACKING` on 
 - No error names the credentials.
 - A column that the login cannot read (a column-level `DENY`) is left out, and the table's description names it. A primary key with such a column identifies nothing, so its table reads fully.
 - A table with no readable column is not a stream.
-- When a grant is revoked after discovery, only the stream of that table fails, with `SqlServerPermissionDeniedError`, whose message names the permission and the object (`The SELECT permission was denied on the object 'orders'`, also for `VIEW CHANGE TRACKING`).
+- A grant revoked during a run fails only the stream of that table, with `SqlServerPermissionDeniedError`, whose message names the permission and the object (`The SELECT permission was denied on the object 'orders'`, also for `VIEW CHANGE TRACKING`). A `SELECT` revoked before a run hides the table from that run's discovery: its copy fails alone, as `config`, with `Unknown stream: <schema>.<table>`, and the other copies read (backlog #9397 asks for a message that names the grant).
 - Columns under dynamic data masking load as the login reads them: masked, unless the login has `UNMASK`. Their description says so.
 
 ## Streams
 
 Discovery lists `sys.tables`: user tables. It does not list views, system tables, external tables, or the change tables that CDC keeps in `cdc`.
 
-- A host can keep only some schemas (`{ schemas }`). Write each name exactly as `sys.schemas` spells it. A schema in the list that holds no table that the login can read fails discovery. Thus a misspelling, a casing that the database does not use, or a missing grant never loads less without an error.
 - A column of an alias type (`CREATE TYPE ... FROM nvarchar(20)`) reads as the system type that it is built on, also when the login cannot see the alias type.
 - The stream key is the table's primary key in key order, plus the `_type` field of a `sql_variant` key column.
 - Descriptions come from `MS_Description` extended properties. When a column has none, the source makes one from the name and the type of the column. The table's description also tells how the stream reads the table, and which grant would let it read only changes.
@@ -233,8 +239,9 @@ Run on 2026-11-25 against SQL Server 2022 (16.0.4325.4) in a container, through 
 - [ADR 0001: A Change Tracking position carries the tracking generation](./docs/adr/0001-a-change-tracking-position-carries-the-tracking-generation.md)
 - [ADR 0002: Each column is read as the text that SQL Server spells](./docs/adr/0002-each-column-is-read-as-the-text-that-sql-server-spells.md)
 - [ADR 0003: An added field takes the next free name](./docs/adr/0003-an-added-field-takes-the-next-free-name.md)
-- [ADR 0004: A copy ID carries the source identity](./docs/adr/0004-a-copy-id-carries-the-source-identity.md)
+- [ADR 0004: A copy ID carries the source identity](./docs/adr/0004-a-copy-id-carries-the-source-identity.md) (superseded in part by ADR 0009)
 - [ADR 0005: A read with no rows for too long fails](./docs/adr/0005-a-read-with-no-rows-for-too-long-fails.md)
-- [ADR 0006: The host limits discovery through its signal](./docs/adr/0006-the-host-limits-discovery-through-its-signal.md) (superseded in part by ADR 0003 of the SDK)
+- [ADR 0006: The host limits discovery through its signal](./docs/adr/0006-the-host-limits-discovery-through-its-signal.md) (superseded in part by ADR 0003 of the SDK and by ADR 0048 of elt)
 - [ADR 0007: A check that times out names what each read waited on](./docs/adr/0007-a-check-that-times-out-names-what-each-read-waited-on.md) (superseded in part by ADR 0003 of the SDK)
 - [ADR 0008: A check whose query waits too long for a lock gives no news](./docs/adr/0008-a-check-whose-query-waits-too-long-for-a-lock-gives-no-news.md)
+- [ADR 0009: The identity comes from the address, and discovery checks it against DB_NAME()](./docs/adr/0009-the-identity-comes-from-the-address-and-discovery-checks-it-against-db-name.md)

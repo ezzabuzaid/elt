@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { hash, randomUUID } from 'node:crypto';
-import { EventEmitter, once } from 'node:events';
+import { EventEmitter } from 'node:events';
 import type { Socket, SocketAddress } from 'node:net';
 import type { TestContext } from 'node:test';
 import { setTimeout as sleep } from 'node:timers/promises';
@@ -16,7 +16,6 @@ import {
   SqlServerConnectionClosedError,
   SqlServerDatabaseNotReachableError,
   SqlServerError,
-  SqlServerPermissionDeniedError,
 } from '@zukhruf/sql/sqlserver';
 import { waitFor } from '@zukhruf/testing/async';
 import { Postgres } from '@zukhruf/testing/postgres';
@@ -25,10 +24,12 @@ import postgres from 'postgres';
 
 import {
   Connection,
+  Copy,
   PassFailed,
   Pipeline,
   type PipelineClock,
   PipelineError,
+  WatchError,
   type WatchEvent,
   passChannels,
 } from '@eltjs/elt';
@@ -41,7 +42,6 @@ import {
 } from '@eltjs/elt-postgresql';
 import { SqlServerDatabase } from '@eltjs/sdk-microsoft-sql-server';
 
-import { sqlServerCopies } from './sql-server-copies.ts';
 import { SqlServerSource } from './sql-server-source.ts';
 
 const sqlServer = new SqlServer({ environment: process.env });
@@ -110,11 +110,13 @@ function syncer(
   connectionString: string,
   url: string,
   history: PostgresSyncHistory,
+  signal: AbortSignal,
 ) {
   const database = new SqlServerDatabase(connectionString);
   const destination = new PostgresDestination({ url });
   return async () => {
-    const source = await SqlServerSource.discover(database);
+    const source = new SqlServerSource(database);
+    const catalog = await source.discover({ signal });
     const pipeline = new Pipeline({
       clock: globalThis,
       history,
@@ -123,8 +125,24 @@ function syncer(
           name: 'sql-server',
           source,
           destination,
-          steps: sqlServerCopies(source, (stream) =>
-            destination.table(stream.replace('.', '_')),
+          steps: catalog.streams.map(
+            (stream) =>
+              new Copy(
+                stream,
+                destination.table(stream.name.replace('.', '_')),
+                {
+                  id: `${source.identity}/${stream.name}`,
+                  ...(stream.sourceDefinedCursor
+                    ? {
+                        syncMode: 'incremental',
+                        destinationSyncMode: 'append_dedup',
+                      }
+                    : {
+                        syncMode: 'full_refresh',
+                        destinationSyncMode: 'overwrite',
+                      }),
+                },
+              ),
           ),
         }),
       ],
@@ -135,12 +153,13 @@ function syncer(
 }
 
 // Watches the database into the warehouse, as a host does.
-function watchSqlServer(
+async function watchSqlServer(
   source: SqlServerSource,
   url: string,
   clock: PipelineClock,
   signal: AbortSignal,
 ) {
+  const catalog = await source.discover({ signal });
   const destination = new PostgresDestination({ url });
   return new Pipeline({
     clock,
@@ -150,8 +169,20 @@ function watchSqlServer(
         name: 'sql-server',
         source,
         destination,
-        steps: sqlServerCopies(source, (stream) =>
-          destination.table(stream.replace('.', '_')),
+        steps: catalog.streams.map(
+          (stream) =>
+            new Copy(stream, destination.table(stream.name.replace('.', '_')), {
+              id: `${source.identity}/${stream.name}`,
+              ...(stream.sourceDefinedCursor
+                ? {
+                    syncMode: 'incremental',
+                    destinationSyncMode: 'append_dedup',
+                  }
+                : {
+                    syncMode: 'full_refresh',
+                    destinationSyncMode: 'overwrite',
+                  }),
+            }),
         ),
       }),
     ],
@@ -183,12 +214,12 @@ function loadedBy(result: IteratorResult<WatchEvent<PostgresTable>>): string[] {
 // refresh an hour: each check runs when the test moves the clock past the
 // wait. A change that wakes nothing makes no pass, so each check a test
 // reads must wake a stream.
-function watcher(t: TestContext, source: SqlServerSource, url: string) {
+async function watcher(t: TestContext, source: SqlServerSource, url: string) {
   // A start in the middle of an hour, so a wake on the hour of the clock
   // differs from a wake an hour after the watch started.
   const clock = createClock(Date.UTC(2026, 10, 6, 7, 12));
   const controller = new AbortController();
-  const watch = watchSqlServer(source, url, clock, controller.signal);
+  const watch = await watchSqlServer(source, url, clock, controller.signal);
   const check = async () => {
     await waitFor(() => assert.ok(clock.countTimers() > 0), {
       signal: t.signal,
@@ -321,7 +352,7 @@ function failureTypes(error: {
 }
 
 void test.each([false, true], (snapshot) =>
-  test(`a Change Tracking table loads every row, then applies what changed, deletions included, and writes nothing when nothing changed${snapshot ? ', in a database that allows snapshot isolation' : ''}`, async () => {
+  test(`a Change Tracking table loads every row, then applies what changed, deletions included, and writes nothing when nothing changed${snapshot ? ', in a database that allows snapshot isolation' : ''}`, async (t) => {
     await using server = await sqlServer.database();
     // The shared server's databases allow snapshot isolation (ADR 0052 of
     // @zukhruf/testing), so each case sets it.
@@ -369,6 +400,7 @@ void test.each([false, true], (snapshot) =>
       reader.connectionString,
       warehouse.connectionString,
       history,
+      t.signal,
     );
     const loaded = async () =>
       (
@@ -406,7 +438,23 @@ void test.each([false, true], (snapshot) =>
   }),
 );
 
-test('tables and columns named as Postgres cannot hold them load whole, under names Airbyte would give, and changes apply by their renamed key', async () => {
+test("a source's identity is sql-server: and the name of the database that DB_NAME() gives, so the id <identity>/<schema>.<table> of each copy stays the same", async (t) => {
+  await using server = await sqlServer.database();
+  await using admin = new MssqlDataSource({
+    connectionString: server.connectionString,
+  });
+  const [row] = await admin.query('SELECT DB_NAME() AS name', {});
+
+  const source = new SqlServerSource(
+    new SqlServerDatabase(server.connectionString),
+  );
+
+  assert.equal(source.identity, `sql-server:${String(row?.name)}`);
+  await source.discover({ signal: t.signal });
+  assert.equal(source.identity, `sql-server:${String(row?.name)}`);
+});
+
+test('tables and columns named as Postgres cannot hold them load whole, under names Airbyte would give, and changes apply by their renamed key', async (t) => {
   await using server = await sqlServer.database();
   await using warehouse = await postgresServer.database();
   await using clients = new AsyncDisposableStack();
@@ -452,6 +500,7 @@ test('tables and columns named as Postgres cannot hold them load whole, under na
     reader.connectionString,
     warehouse.connectionString,
     history,
+    t.signal,
   );
   // The syncer names each reader view <schema>_<table>; the destination then
   // keeps a hash of a name sanitizing changed, and fits a long one.
@@ -506,7 +555,7 @@ test('tables and columns named as Postgres cannot hold them load whole, under na
   assert.deepEqual(changes(await sync()), [[0, 0]]);
 });
 
-test('a truncated Change Tracking table, whose history no longer reaches the last sync, is loaded again in full', async () => {
+test('a truncated Change Tracking table, whose history no longer reaches the last sync, is loaded again in full', async (t) => {
   await using server = await sqlServer.database();
   await using warehouse = await postgresServer.database();
   await using clients = new AsyncDisposableStack();
@@ -535,6 +584,7 @@ test('a truncated Change Tracking table, whose history no longer reaches the las
     reader.connectionString,
     warehouse.connectionString,
     history,
+    t.signal,
   );
   await sync();
 
@@ -552,7 +602,7 @@ test('a truncated Change Tracking table, whose history no longer reaches the las
   );
 });
 
-test('a Change Tracking table truncated after a sync that read the version its tracking began at is loaded again in full', async () => {
+test('a Change Tracking table truncated after a sync that read the version its tracking began at is loaded again in full', async (t) => {
   await using server = await sqlServer.database();
   await using warehouse = await postgresServer.database();
   await using clients = new AsyncDisposableStack();
@@ -584,6 +634,7 @@ test('a Change Tracking table truncated after a sync that read the version its t
     reader.connectionString,
     warehouse.connectionString,
     history,
+    t.signal,
   );
   await sync();
 
@@ -601,7 +652,7 @@ test('a Change Tracking table truncated after a sync that read the version its t
   );
 });
 
-test('a column added to a Change Tracking table reaches every row: the table loads again', async () => {
+test('a column added to a Change Tracking table reaches every row: the table loads again', async (t) => {
   await using server = await sqlServer.database();
   await using warehouse = await postgresServer.database();
   await using clients = new AsyncDisposableStack();
@@ -630,6 +681,7 @@ test('a column added to a Change Tracking table reaches every row: the table loa
     reader.connectionString,
     warehouse.connectionString,
     history,
+    t.signal,
   );
   await sync();
 
@@ -651,7 +703,7 @@ test('a column added to a Change Tracking table reaches every row: the table loa
   );
 });
 
-test('a column added to a rowversion table reaches every stored row, and a row deleted upstream stays loaded', async () => {
+test('a column added to a rowversion table reaches every stored row, and a row deleted upstream stays loaded', async (t) => {
   await using server = await sqlServer.database();
   await using warehouse = await postgresServer.database();
   await using clients = new AsyncDisposableStack();
@@ -674,6 +726,7 @@ test('a column added to a rowversion table reaches every stored row, and a row d
     reader.connectionString,
     warehouse.connectionString,
     history,
+    t.signal,
   );
   await sync();
   // A default fills the existing row without bumping its rowversion, so only
@@ -697,7 +750,7 @@ test('a column added to a rowversion table reaches every stored row, and a row d
   );
 });
 
-test('a rowversion table loads inserts and updates, a row still being written arrives on a later sync, and a deleted row stays loaded', async () => {
+test('a rowversion table loads inserts and updates, a row still being written arrives on a later sync, and a deleted row stays loaded', async (t) => {
   await using server = await sqlServer.database();
   {
     await using configuration = new AsyncDisposableStack();
@@ -735,6 +788,7 @@ test('a rowversion table loads inserts and updates, a row still being written ar
     reader.connectionString,
     warehouse.connectionString,
     history,
+    t.signal,
   );
   const loaded = async () =>
     (await warehouseSql`SELECT id, kind FROM marts.dbo_events ORDER BY id`).map(
@@ -762,7 +816,7 @@ test('a rowversion table loads inserts and updates, a row still being written ar
   assert.equal(results[0]?.count, 0);
 });
 
-test('a keyed table with no change feed writes only the rows that are new or changed and deletes the rows that are gone, and a table with no key is read in full', async () => {
+test('a keyed table with no change feed writes only the rows that are new or changed and deletes the rows that are gone, and a table with no key is read in full', async (t) => {
   await using server = await sqlServer.database();
   await using warehouse = await postgresServer.database();
   await using clients = new AsyncDisposableStack();
@@ -787,6 +841,7 @@ test('a keyed table with no change feed writes only the rows that are new or cha
     reader.connectionString,
     warehouse.connectionString,
     history,
+    t.signal,
   );
   const loaded = async () => ({
     log: (
@@ -834,7 +889,7 @@ test('a keyed table with no change feed writes only the rows that are new or cha
 test(
   'a first load that fails after a committed page resumes after it, loading the rest exactly once',
   { timeout: 300_000 },
-  async () => {
+  async (t) => {
     await using server = await sqlServer.database();
     await using warehouse = await postgresServer.database();
     await using clients = new AsyncDisposableStack();
@@ -868,6 +923,7 @@ test(
       reader.connectionString,
       warehouse.connectionString,
       history,
+      t.signal,
     );
 
     const error = await failing(sync);
@@ -892,7 +948,7 @@ test(
   },
 );
 
-test('a login the server refuses after discovery fails the copy as config, for the user to fix', async () => {
+test('a login the server refuses after discovery fails the copy as config, for the user to fix', async (t) => {
   await using server = await sqlServer.database();
   await using warehouse = await postgresServer.database();
   await using clients = new AsyncDisposableStack();
@@ -904,9 +960,10 @@ test('a login the server refuses after discovery fails the copy as config, for t
     {},
   );
   await using reader = await readOnlyLogin(server, admin, '');
-  const source = await SqlServerSource.discover(
+  const source = new SqlServerSource(
     new SqlServerDatabase(reader.connectionString),
   );
+  const catalog = await source.discover({ signal: t.signal });
   await admin.query(`ALTER LOGIN ${reader.user} DISABLE;`, {});
   const destination = new PostgresDestination({
     url: warehouse.connectionString,
@@ -921,8 +978,24 @@ test('a login the server refuses after discovery fails the copy as config, for t
           name: 'sql-server',
           source,
           destination,
-          steps: sqlServerCopies(source, (stream) =>
-            destination.table(stream.replace('.', '_')),
+          steps: catalog.streams.map(
+            (stream) =>
+              new Copy(
+                stream,
+                destination.table(stream.name.replace('.', '_')),
+                {
+                  id: `${source.identity}/${stream.name}`,
+                  ...(stream.sourceDefinedCursor
+                    ? {
+                        syncMode: 'incremental',
+                        destinationSyncMode: 'append_dedup',
+                      }
+                    : {
+                        syncMode: 'full_refresh',
+                        destinationSyncMode: 'overwrite',
+                      }),
+                },
+              ),
           ),
         }),
       ],
@@ -958,9 +1031,10 @@ test('a read whose session the server kills fails its attempt as transient, and 
     {},
   );
   await using reader = await readOnlyLogin(server, admin, '');
-  const source = await SqlServerSource.discover(
+  const source = new SqlServerSource(
     new SqlServerDatabase(reader.connectionString),
   );
+  const catalog = await source.discover({ signal: t.signal });
   const destination = new PostgresDestination({
     url: warehouse.connectionString,
   });
@@ -972,8 +1046,20 @@ test('a read whose session the server kills fails its attempt as transient, and 
         name: 'sql-server',
         source,
         destination,
-        steps: sqlServerCopies(source, (stream) =>
-          destination.table(stream.replace('.', '_')),
+        steps: catalog.streams.map(
+          (stream) =>
+            new Copy(stream, destination.table(stream.name.replace('.', '_')), {
+              id: `${source.identity}/${stream.name}`,
+              ...(stream.sourceDefinedCursor
+                ? {
+                    syncMode: 'incremental',
+                    destinationSyncMode: 'append_dedup',
+                  }
+                : {
+                    syncMode: 'full_refresh',
+                    destinationSyncMode: 'overwrite',
+                  }),
+            }),
         ),
       }),
     ],
@@ -1023,7 +1109,7 @@ test('a read whose session the server kills fails its attempt as transient, and 
   );
 });
 
-test('a tracked table the login cannot track falls back to its rowversion or to a snapshot, says which grant would help, and a read refused later fails only its own table and deletes none of its rows', async () => {
+test('a tracked table the login cannot track falls back to its rowversion or to a snapshot, says which grant would help, and a table hidden later fails only its own copy and deletes none of its rows', async (t) => {
   await using server = await sqlServer.database();
   await using warehouse = await postgresServer.database();
   await using clients = new AsyncDisposableStack();
@@ -1051,12 +1137,14 @@ test('a tracked table the login cannot track falls back to its rowversion or to 
     reader.connectionString,
     warehouse.connectionString,
     history,
+    t.signal,
   );
 
   const { source } = await sync();
+  const catalog = await source.discover({ signal: t.signal });
 
-  const plain = source.streams.find(({ name }) => name === 'dbo.plain');
-  const stamped = source.streams.find(({ name }) => name === 'dbo.stamped');
+  const plain = catalog.streams.find(({ name }) => name === 'dbo.plain');
+  const stamped = catalog.streams.find(({ name }) => name === 'dbo.stamped');
   assert.deepEqual(plain?.supportedSyncModes, ['full_refresh', 'incremental']);
   assert.equal(plain?.emitsDeletes, true);
   assert.match(
@@ -1086,10 +1174,12 @@ test('a tracked table the login cannot track falls back to its rowversion or to 
     ],
   );
   assert.deepEqual(await names(), { plain: ['a'], stamped: ['c'] });
-  // Refused between discovery and the read.
-  const discovered = await SqlServerSource.discover(
+  // Refused after the copies were declared: the run's own discovery no
+  // longer lists a table with no readable column, so its copy fails alone.
+  const discovered = new SqlServerSource(
     new SqlServerDatabase(reader.connectionString),
   );
+  const discoveredCatalog = await discovered.discover({ signal: t.signal });
   await admin.query(`DENY SELECT ON dbo.plain TO ${reader.user};`, {});
   const destination = new PostgresDestination({
     url: warehouse.connectionString,
@@ -1103,8 +1193,24 @@ test('a tracked table the login cannot track falls back to its rowversion or to 
           name: 'sql-server',
           source: discovered,
           destination,
-          steps: sqlServerCopies(discovered, (stream) =>
-            destination.table(stream.replace('.', '_')),
+          steps: discoveredCatalog.streams.map(
+            (stream) =>
+              new Copy(
+                stream,
+                destination.table(stream.name.replace('.', '_')),
+                {
+                  id: `${discovered.identity}/${stream.name}`,
+                  ...(stream.sourceDefinedCursor
+                    ? {
+                        syncMode: 'incremental',
+                        destinationSyncMode: 'append_dedup',
+                      }
+                    : {
+                        syncMode: 'full_refresh',
+                        destinationSyncMode: 'overwrite',
+                      }),
+                },
+              ),
           ),
         }),
       ],
@@ -1114,18 +1220,11 @@ test('a tracked table the login cannot track falls back to its rowversion or to 
   assert.deepEqual(
     error.results.map(({ copy, failures }) => [
       copy.from.name,
-      failures.map(({ error }) =>
-        error instanceof SqlServerPermissionDeniedError
-          ? /The (\w+) permission was denied on the object '(\w+)'/
-              .exec(error.message)
-              ?.slice(1)
-              .join(' ON ')
-          : String(error),
-      ),
+      failures.map(({ error }) => String(error)),
     ]),
     [
-      ['dbo.plain', ['SELECT ON plain']],
       ['dbo.stamped', []],
+      ['dbo.plain', ['TypeError: Unknown stream: dbo.plain']],
     ],
   );
   assert.deepEqual(failureTypes(error), ['config']);
@@ -1135,12 +1234,14 @@ test('a tracked table the login cannot track falls back to its rowversion or to 
   // The next sync no longer finds a table the login cannot read.
   const { source: rediscovered } = await sync();
   assert.deepEqual(
-    rediscovered.streams.map(({ name }) => name),
+    (await rediscovered.discover({ signal: t.signal })).streams.map(
+      ({ name }) => name,
+    ),
     ['dbo.stamped'],
   );
 });
 
-test('every type arrives in Postgres exactly, beside the offset and base type it needs, under the descriptions SQL Server keeps', async () => {
+test('every type arrives in Postgres exactly, beside the offset and base type it needs, under the descriptions SQL Server keeps', async (t) => {
   await using server = await sqlServer.database();
   await using warehouse = await postgresServer.database();
   await using clients = new AsyncDisposableStack();
@@ -1176,6 +1277,7 @@ test('every type arrives in Postgres exactly, beside the offset and base type it
     reader.connectionString,
     warehouse.connectionString,
     history,
+    t.signal,
   );
 
   await sync();
@@ -1253,39 +1355,6 @@ test('every type arrives in Postgres exactly, beside the offset and base type it
   );
 });
 
-test('discovery keeps only the schemas asked for, and refuses a schema asked for that holds no readable table', async () => {
-  await using server = await sqlServer.database();
-  await using clients = new AsyncDisposableStack();
-  const admin = clients.use(
-    new MssqlDataSource({ connectionString: server.connectionString }),
-  );
-  await admin.query(
-    `
-    EXEC('CREATE SCHEMA sales');
-    EXEC('CREATE SCHEMA audit');
-    CREATE TABLE sales.orders (id int PRIMARY KEY);
-    CREATE TABLE audit.events (id int PRIMARY KEY);
-    -- Outside the schemas asked for, so a filter that keeps it is caught.
-    CREATE TABLE dbo.other (id int PRIMARY KEY);`,
-    {},
-  );
-  await using reader = await readOnlyLogin(server, admin, '');
-  const database = new SqlServerDatabase(reader.connectionString);
-
-  const sales = await SqlServerSource.discover(database, {
-    schemas: ['sales', 'audit'],
-  });
-
-  assert.deepEqual(
-    sales.streams.map(({ name }) => name),
-    ['audit.events', 'sales.orders'],
-  );
-  await assert.rejects(
-    SqlServerSource.discover(database, { schemas: ['sales', 'Audit'] }),
-    /The schemas to keep name Audit, which holds no table this login can read in /,
-  );
-});
-
 test('a discovery that an open ALTER blocks fails with the reason of its signal when the signal aborts, stops its queries on the server and closes its sessions, and a discovery after the commit gives every table', async (t) => {
   await using server = await sqlServer.database();
   await using clients = new AsyncDisposableStack();
@@ -1304,7 +1373,9 @@ test('a discovery that an open ALTER blocks fails with the reason of its signal 
     admin,
     "EXEC master.sys.sp_executesql N'GRANT VIEW SERVER STATE TO {user}';",
   );
-  const database = new SqlServerDatabase(reader.connectionString);
+  const source = new SqlServerSource(
+    new SqlServerDatabase(reader.connectionString),
+  );
   const requests = async (where: string) =>
     (
       await admin.query(
@@ -1318,9 +1389,7 @@ test('a discovery that an open ALTER blocks fails with the reason of its signal 
       'ALTER TABLE dbo.other ADD note nvarchar(10) NULL;',
     );
     const stop = new AbortController();
-    const discovery = SqlServerSource.discover(database, {
-      signal: stop.signal,
-    });
+    const discovery = source.discover({ signal: stop.signal });
     await waitFor(
       async () =>
         assert.notEqual(await requests('AND r.blocking_session_id <> 0'), 0),
@@ -1337,11 +1406,9 @@ test('a discovery that an open ALTER blocks fails with the reason of its signal 
       { signal: t.signal },
     );
   }
-  const source = await SqlServerSource.discover(database, {
-    signal: t.signal,
-  });
+  const catalog = await source.discover({ signal: t.signal });
   assert.deepEqual(
-    source.streams.map(({ name }) => name),
+    catalog.streams.map(({ name }) => name),
     ['dbo.items', 'dbo.other'],
   );
 });
@@ -1403,7 +1470,7 @@ void test.each(
     },
   ])[],
   ([when, stallAt]) =>
-    test(`a discovery whose server stops sending ${when} fails with the reason of its signal when the signal aborts, and a discovery after the server sends again gives every table`, async () => {
+    test(`a discovery whose server stops sending ${when} fails with the reason of its signal when the signal aborts, and a discovery after the server sends again gives every table`, async (t) => {
       await using server = await sqlServer.database();
       await using clients = new AsyncDisposableStack();
       const admin = clients.use(
@@ -1444,8 +1511,10 @@ void test.each(
         `Server=${server.host},${server.port}`,
         `Server=${hop.address.address},${hop.address.port}`,
       );
-      const database = new SqlServerDatabase(connectionString);
-      await SqlServerSource.discover(database);
+      const source = new SqlServerSource(
+        new SqlServerDatabase(connectionString),
+      );
+      await source.discover({ signal: t.signal });
       // The connections of opening the session: the pool's try, which
       // carries only its login, and three more, each with its login. The
       // pool lends a connection five times, and checks only its socket at
@@ -1492,9 +1561,7 @@ void test.each(
         requests.on('request', onRequest);
         stalled.defer(() => requests.off('request', onRequest));
         const stop = new AbortController();
-        const discovery = SqlServerSource.discover(database, {
-          signal: stop.signal,
-        });
+        const discovery = source.discover({ signal: stop.signal });
         await stall.reached;
 
         const reason = new Error('The host stopped discovery');
@@ -1515,12 +1582,12 @@ void test.each(
           from === 'the last writes' ? [bytes] : [],
         );
       }
-      const source = await SqlServerSource.discover(database);
-      assert.equal(source.streams.length, 800);
+      const catalog = await source.discover({ signal: t.signal });
+      assert.equal(catalog.streams.length, 800);
     }),
 );
 
-test('two databases that each hold a table of one name load side by side in one pipeline', async () => {
+test('two databases that each hold a table of one name load side by side in one pipeline', async (t) => {
   await using billing = await sqlServer.database();
   await using impact = await sqlServer.database();
   await using warehouse = await postgresServer.database();
@@ -1543,9 +1610,10 @@ test('two databases that each hold a table of one name load side by side in one 
   }
   // Each connection names its reader views after its database.
   const connection = async (name: string, server: Database) => {
-    const source = await SqlServerSource.discover(
+    const source = new SqlServerSource(
       new SqlServerDatabase(server.connectionString),
     );
+    const catalog = await source.discover({ signal: t.signal });
     const destination = new PostgresDestination({
       url: warehouse.connectionString,
     });
@@ -1553,8 +1621,24 @@ test('two databases that each hold a table of one name load side by side in one 
       name,
       source,
       destination,
-      steps: sqlServerCopies(source, (stream) =>
-        destination.table(`${name}_${stream.replace('.', '_')}`),
+      steps: catalog.streams.map(
+        (stream) =>
+          new Copy(
+            stream,
+            destination.table(`${name}_${stream.name.replace('.', '_')}`),
+            {
+              id: `${source.identity}/${stream.name}`,
+              ...(stream.sourceDefinedCursor
+                ? {
+                    syncMode: 'incremental',
+                    destinationSyncMode: 'append_dedup',
+                  }
+                : {
+                    syncMode: 'full_refresh',
+                    destinationSyncMode: 'overwrite',
+                  }),
+            },
+          ),
       ),
     });
   };
@@ -1582,7 +1666,7 @@ test('two databases that each hold a table of one name load side by side in one 
   );
 });
 
-test('a column already named as a datetimeoffset or sql_variant sibling would be leaves the sibling the next free name, and changes still apply by key', async () => {
+test('a column already named as a datetimeoffset or sql_variant sibling would be leaves the sibling the next free name, and changes still apply by key', async (t) => {
   await using server = await sqlServer.database();
   await using warehouse = await postgresServer.database();
   await using clients = new AsyncDisposableStack();
@@ -1619,6 +1703,7 @@ test('a column already named as a datetimeoffset or sql_variant sibling would be
     reader.connectionString,
     warehouse.connectionString,
     history,
+    t.signal,
   );
   const loaded = async () =>
     (
@@ -1691,12 +1776,12 @@ test('a watch wakes only the streams whose change counter moved', async () => {
     admin,
     'GRANT VIEW CHANGE TRACKING ON dbo.tracked TO {user};',
   );
-  const source = await SqlServerSource.discover(
+  const source = new SqlServerSource(
     new SqlServerDatabase(reader.connectionString),
   );
   await using warehouse = await postgresServer.database();
   const controller = new AbortController();
-  const watch = watchSqlServer(
+  const watch = await watchSqlServer(
     source,
     warehouse.connectionString,
     globalThis,
@@ -1742,19 +1827,20 @@ test('a watch wakes a keyed table with no change feed within one check of an ins
     {},
   );
   await using reader = await readOnlyLogin(server, admin, '');
-  const source = await SqlServerSource.discover(
+  const source = new SqlServerSource(
     new SqlServerDatabase(reader.connectionString),
   );
+  const catalog = await source.discover({ signal: t.signal });
   // The login cannot read when each table was last written.
   assert.match(
     String(
-      source.streams.find(({ name }) => name === 'dbo.notes')?.jsonSchema
+      catalog.streams.find(({ name }) => name === 'dbo.notes')?.jsonSchema
         .description,
     ),
     /Granting the login VIEW SERVER STATE \(VIEW DATABASE STATE on Azure SQL Database\) would wake a watch on any write, also to a column with no statistics\./,
   );
   await using warehouse = await postgresServer.database();
-  await using watch = watcher(t, source, warehouse.connectionString);
+  await using watch = await watcher(t, source, warehouse.connectionString);
   assert.deepEqual(await watch.first(), ['dbo.notes', 'dbo.other']);
 
   await admin.query("INSERT dbo.notes VALUES (2, N'b');", {});
@@ -1802,19 +1888,20 @@ test('an update of a column with no statistics waits for the hour, which wakes t
     admin,
     'GRANT VIEW CHANGE TRACKING ON dbo.tracked TO {user}; GRANT VIEW CHANGE TRACKING ON dbo.tracked_stamped TO {user};',
   );
-  const source = await SqlServerSource.discover(
+  const source = new SqlServerSource(
     new SqlServerDatabase(reader.connectionString),
   );
+  const catalog = await source.discover({ signal: t.signal });
   const described = (name: string) =>
     String(
-      source.streams.find((stream) => stream.name === name)?.jsonSchema
+      catalog.streams.find((stream) => stream.name === name)?.jsonSchema
         .description,
     );
   // Change Tracking comes before the rowversion.
   assert.match(described('dbo.tracked_stamped'), /Change Tracking/);
   assert.match(described('dbo.log'), /Granting the login VIEW SERVER STATE/);
   await using warehouse = await postgresServer.database();
-  await using watch = watcher(t, source, warehouse.connectionString);
+  await using watch = await watcher(t, source, warehouse.connectionString);
   assert.deepEqual(await watch.first(), [
     'dbo.log',
     'dbo.notes',
@@ -1861,18 +1948,19 @@ test('a login that may read when each table was last written wakes a table withi
     admin,
     "EXEC master.sys.sp_executesql N'GRANT VIEW SERVER STATE TO {user}';",
   );
-  const source = await SqlServerSource.discover(
+  const source = new SqlServerSource(
     new SqlServerDatabase(reader.connectionString),
   );
+  const catalog = await source.discover({ signal: t.signal });
   assert.doesNotMatch(
     String(
-      source.streams.find(({ name }) => name === 'dbo.notes')?.jsonSchema
+      catalog.streams.find(({ name }) => name === 'dbo.notes')?.jsonSchema
         .description,
     ),
     /VIEW SERVER STATE/,
   );
   await using warehouse = await postgresServer.database();
-  await using watch = watcher(t, source, warehouse.connectionString);
+  await using watch = await watcher(t, source, warehouse.connectionString);
   assert.deepEqual(await watch.first(), ['dbo.log', 'dbo.notes']);
 
   await admin.query("UPDATE dbo.notes SET body = N'y' WHERE id = 1;", {});
@@ -1896,11 +1984,11 @@ test('a watch wakes a table whose statistics SQL Server has not built within one
     {},
   );
   await using reader = await readOnlyLogin(server, admin, '');
-  const source = await SqlServerSource.discover(
+  const source = new SqlServerSource(
     new SqlServerDatabase(reader.connectionString),
   );
   await using warehouse = await postgresServer.database();
-  await using watch = watcher(t, source, warehouse.connectionString);
+  await using watch = await watcher(t, source, warehouse.connectionString);
   assert.deepEqual(await watch.first(), ['dbo.notes', 'dbo.other']);
 
   await admin.query("INSERT dbo.notes VALUES (1, N'a');", {});
@@ -1931,9 +2019,11 @@ test('a login the server refuses during a watch fails every stream as config aft
     admin,
     'GRANT VIEW CHANGE TRACKING ON dbo.tracked TO {user};',
   );
-  const source = await SqlServerSource.discover(
+  const source = new SqlServerSource(
     new SqlServerDatabase(reader.connectionString),
   );
+  await using warehouse = await postgresServer.database();
+  await using watch = await watcher(t, source, warehouse.connectionString);
   await admin.query(`ALTER LOGIN ${reader.user} DISABLE;`, {});
   const failedLogins = async () =>
     (
@@ -1941,35 +2031,32 @@ test('a login the server refuses during a watch fails every stream as config aft
         login: reader.login,
       })
     ).length;
-  await using warehouse = await postgresServer.database();
-  using signals = signalFailures(source);
-  const watch = watcher(t, source, warehouse.connectionString);
-  const pass = watch.next();
-  try {
-    await waitFor(() => assert.equal(signals.failures.length, 3), {
-      signal: t.signal,
-    });
-    assert.deepEqual(
-      signals.failures.map(({ error, failureType }) => [
+
+  // The watch's own discovery meets the refused login, so no stream loads.
+  const first = await watch.next();
+  assert.ok(!first.done);
+  assert.equal(first.value.kind, 'pass');
+  assert.deepEqual(
+    first.value.outcomes.map(({ copy, failures }) => [
+      copy.from.name,
+      failures.map(({ error, failureType }) => [
         error instanceof SqlServerAuthenticationFailedError,
         failureType,
       ]),
-      [
-        [true, 'config'],
-        [true, 'config'],
-        [true, 'config'],
-      ],
-    );
-    for (let check = 0; check < 3; check += 1) await watch.check();
-    // A login that a check tried would be refused in milliseconds.
-    await sleep(2000);
-    assert.equal(await failedLogins(), 1);
-    assert.equal(signals.failures.length, 3);
-  } finally {
-    await watch[Symbol.asyncDispose]();
-  }
-  // No stream loaded.
-  assert.deepEqual(await pass, { done: true, value: undefined });
+    ]),
+    [
+      ['dbo.plain', [[true, 'config']]],
+      ['dbo.stamped', [[true, 'config']]],
+      ['dbo.tracked', [[true, 'config']]],
+    ],
+  );
+  // The connection stopped, which ends the watch.
+  await assert.rejects(watch.next(), WatchError);
+  // The time of three checks.
+  await watch.clock.tickAsync(3 * 30_000);
+  // A login that a check tried would be refused in milliseconds.
+  await sleep(2000);
+  assert.equal(await failedLogins(), 1);
 });
 
 test('the change checks of a watch, 35 seconds apart in real time, read on the server sessions that the first check logged in to', async (t) => {
@@ -2001,11 +2088,11 @@ test('the change checks of a watch, 35 seconds apart in real time, read on the s
         { login: reader.login },
       )
     ).map(({ session }) => session);
-  const source = await SqlServerSource.discover(
+  const source = new SqlServerSource(
     new SqlServerDatabase(reader.connectionString),
   );
   await using warehouse = await postgresServer.database();
-  await using watch = watcher(t, source, warehouse.connectionString);
+  await using watch = await watcher(t, source, warehouse.connectionString);
   await watch.first();
   // A check that finds no change makes no pass, so the sessions of the
   // login are those of the checks once the pass's own have ended.
@@ -2021,7 +2108,7 @@ test('the change checks of a watch, 35 seconds apart in real time, read on the s
   assert.deepEqual(await loggedIn(), first);
 });
 
-test('a server that cannot be reached at the first check of a watch fails every stream as system, and the next check opens it again and wakes every stream', async (t) => {
+test('a server that cannot be reached at the start of a watch fails every stream as system, and the discovery after the back-off opens it again and wakes every stream', async (t) => {
   await using server = await sqlServer.database();
   await using clients = new AsyncDisposableStack();
   const admin = clients.use(
@@ -2051,7 +2138,7 @@ test('a server that cannot be reached at the first check of a watch fails every 
   await using servings = new AsyncDisposableStack();
   const serving = servings.use(await hop.serve(new TcpEndpoint()));
   const { port } = serving.address;
-  const source = await SqlServerSource.discover(
+  const source = new SqlServerSource(
     new SqlServerDatabase(
       reader.connectionString.replace(
         `Server=${server.host},${server.port}`,
@@ -2059,28 +2146,33 @@ test('a server that cannot be reached at the first check of a watch fails every 
       ),
     ),
   );
+  await using warehouse = await postgresServer.database();
+  await using watch = await watcher(t, source, warehouse.connectionString);
   // The server goes down: once the connections of the discovery end, the
   // hop stops listening, so each connect is refused.
   await serving.shutdown(t.signal);
-  await using warehouse = await postgresServer.database();
-  using signals = signalFailures(source);
-  await using watch = watcher(t, source, warehouse.connectionString);
-  const pass = watch.next();
 
-  await waitFor(() => assert.equal(signals.failures.length, 2), {
-    signal: t.signal,
-  });
+  // The watch's own discovery meets the server first.
+  const first = await watch.next();
+  assert.ok(!first.done);
+  assert.equal(first.value.kind, 'pass');
   assert.deepEqual(
-    signals.failures.map(({ error, failureType }) => [
-      error instanceof SqlServerDatabaseNotReachableError,
-      failureType,
+    first.value.outcomes.map(({ copy, failures }) => [
+      copy.from.name,
+      failures.map(({ error, failureType }) => [
+        error instanceof SqlServerDatabaseNotReachableError,
+        failureType,
+      ]),
     ]),
     [
-      [true, 'system'],
-      [true, 'system'],
+      ['dbo.plain', [[true, 'system']]],
+      ['dbo.tracked', [[true, 'system']]],
     ],
   );
   servings.use(await hop.serve(new TcpEndpoint({ port })));
+  const pass = watch.next();
+  // Past the back-off of the first retry, at most 10 s: the discovery
+  // succeeds, and its first check wakes every stream.
   await watch.check();
   assert.deepEqual(loadedBy(await pass), ['dbo.plain', 'dbo.tracked']);
 });
@@ -2108,11 +2200,11 @@ test('a check that times out while the server has not answered its login fails e
     { host: server.host, port: server.port },
     { clock: globalThis },
   );
-  const { accepts, accepted, handler } = recordAccepts(proxy.forward);
+  const { accepts, handler } = recordAccepts(proxy.forward);
   await using hop = await new Server(handler, {
     allowHalfOpen: true,
   }).serve(new TcpEndpoint());
-  const source = await SqlServerSource.discover(
+  const source = new SqlServerSource(
     new SqlServerDatabase(
       reader.connectionString.replace(
         `Server=${server.host},${server.port}`,
@@ -2120,22 +2212,43 @@ test('a check that times out while the server has not answered its login fails e
       ),
     ),
   );
-  // The connections of the discovery end, so only the connections of the
-  // watch are accepted and never answered: no byte, end or error of the
-  // server reaches them.
-  for (const socket of accepted)
-    if (!socket.closed) await once(socket, 'close');
-  using _silent = proxy.add(new Vanish({ stream: 'downstream' }));
   await using warehouse = await postgresServer.database();
   const warehouseSql = clients.adopt(
     postgres(warehouse.connectionString, { max: 1, onnotice: () => {} }),
     (client) => client.end(),
   );
   using signals = signalFailures(source);
-  await using watch = watcher(t, source, warehouse.connectionString);
-  const accepting = once(accepts, 'connection');
-  void watch.next();
-  const [held] = await accepting;
+  await using watch = await watcher(t, source, warehouse.connectionString);
+  const blockedRequests = async () =>
+    (
+      await admin.query(
+        'SELECT COUNT(*) AS requests FROM sys.dm_exec_requests AS r JOIN sys.dm_exec_sessions AS s ON s.session_id = r.session_id WHERE s.login_name = @login AND r.blocking_session_id <> 0',
+        { login: reader.login },
+      )
+    )[0]?.requests;
+  // The watch's own discovery runs first, and its first check follows it at
+  // once. An open ALTER, which leaves the table as it was, holds the
+  // discovery while its three queries of the tables wait, each on a
+  // connection it has opened; the rest of the discovery reuses those. So the
+  // first connection the hop accepts after the commit is the check's, and
+  // from its accept no byte, end or error of the server reaches it.
+  using silence = new DisposableStack();
+  const accepting = Promise.withResolvers<Socket>();
+  {
+    await using _blocker = await holding(
+      admin,
+      'ALTER TABLE dbo.plain ADD note int NULL; ALTER TABLE dbo.plain DROP COLUMN note;',
+    );
+    void watch.next();
+    await waitFor(async () => assert.equal(await blockedRequests(), 3), {
+      signal: t.signal,
+    });
+    accepts.once('connection', (socket) => {
+      silence.use(proxy.add(new Vanish({ stream: 'downstream' })));
+      accepting.resolve(socket);
+    });
+  }
+  const held = await accepting.promise;
 
   await watch.clock.tickAsync(10_000);
 
@@ -2174,12 +2287,12 @@ test('a watch that stops closes the session its checks opened', async (t) => {
     {},
   );
   await using reader = await readOnlyLogin(server, admin, '');
-  const source = await SqlServerSource.discover(
+  const source = new SqlServerSource(
     new SqlServerDatabase(reader.connectionString),
   );
   await using warehouse = await postgresServer.database();
   {
-    await using watch = watcher(t, source, warehouse.connectionString);
+    await using watch = await watcher(t, source, warehouse.connectionString);
 
     assert.deepEqual(await watch.first(), ['dbo.plain']);
     // The pass closed its own session, so this one is the watch's.
@@ -2215,7 +2328,7 @@ test('a check whose queries an open TRUNCATE blocks for longer than their lock t
     admin,
     "EXEC master.sys.sp_executesql N'GRANT VIEW SERVER STATE TO {user}';",
   );
-  const source = await SqlServerSource.discover(
+  const source = new SqlServerSource(
     new SqlServerDatabase(reader.connectionString),
   );
   await using warehouse = await postgresServer.database();
@@ -2224,7 +2337,7 @@ test('a check whose queries an open TRUNCATE blocks for longer than their lock t
     (client) => client.end(),
   );
   using signals = signalFailures(source);
-  await using watch = watcher(t, source, warehouse.connectionString);
+  await using watch = await watcher(t, source, warehouse.connectionString);
   assert.deepEqual(await watch.first(), [
     'dbo.other',
     'dbo.plain',
@@ -2267,7 +2380,7 @@ test('a check that times out while the server stops sending the answers to its q
   await using hop = await new Server(proxy.forward, {
     allowHalfOpen: true,
   }).serve(new TcpEndpoint());
-  const source = await SqlServerSource.discover(
+  const source = new SqlServerSource(
     new SqlServerDatabase(
       reader.connectionString.replace(
         `Server=${server.host},${server.port}`,
@@ -2281,7 +2394,7 @@ test('a check that times out while the server stops sending the answers to its q
     (client) => client.end(),
   );
   using signals = signalFailures(source);
-  await using watch = watcher(t, source, warehouse.connectionString);
+  await using watch = await watcher(t, source, warehouse.connectionString);
   assert.deepEqual(await watch.first(), ['dbo.plain']);
   // The session of the watch is open, so the check waits in its queries.
   const stall = new StallAfter({ stream: 'downstream', bytes: 1 });
@@ -2332,7 +2445,7 @@ test('a watch wakes a Change Tracking table within one check of a truncate, whic
     admin,
     'GRANT VIEW CHANGE TRACKING ON dbo.items TO {user}; GRANT VIEW CHANGE TRACKING ON dbo.other TO {user};',
   );
-  const source = await SqlServerSource.discover(
+  const source = new SqlServerSource(
     new SqlServerDatabase(reader.connectionString),
   );
   await using warehouse = await postgresServer.database();
@@ -2340,7 +2453,7 @@ test('a watch wakes a Change Tracking table within one check of a truncate, whic
     postgres(warehouse.connectionString, { max: 1, onnotice: () => {} }),
     (client) => client.end(),
   );
-  await using watch = watcher(t, source, warehouse.connectionString);
+  await using watch = await watcher(t, source, warehouse.connectionString);
   assert.deepEqual(await watch.first(), ['dbo.items', 'dbo.other']);
 
   await admin.query('TRUNCATE TABLE dbo.items;', {});
@@ -2360,6 +2473,7 @@ async function largeTableRead(
   hop: Serving<SocketAddress>,
   reader: { connectionString: string },
   clock: PipelineClock,
+  signal: AbortSignal,
 ) {
   await admin.query(
     `
@@ -2369,7 +2483,7 @@ async function largeTableRead(
       FROM sys.all_objects AS a CROSS JOIN sys.all_objects AS b;`,
     {},
   );
-  const source = await SqlServerSource.discover(
+  const source = new SqlServerSource(
     new SqlServerDatabase(
       reader.connectionString.replace(
         `Server=${server.host},${server.port}`,
@@ -2377,6 +2491,7 @@ async function largeTableRead(
       ),
     ),
   );
+  const catalog = await source.discover({ signal });
   const destination = new PostgresDestination({
     url: warehouse.connectionString,
   });
@@ -2388,8 +2503,20 @@ async function largeTableRead(
         name: 'sql-server',
         source,
         destination,
-        steps: sqlServerCopies(source, (stream) =>
-          destination.table(stream.replace('.', '_')),
+        steps: catalog.streams.map(
+          (stream) =>
+            new Copy(stream, destination.table(stream.name.replace('.', '_')), {
+              id: `${source.identity}/${stream.name}`,
+              ...(stream.sourceDefinedCursor
+                ? {
+                    syncMode: 'incremental',
+                    destinationSyncMode: 'append_dedup',
+                  }
+                : {
+                    syncMode: 'full_refresh',
+                    destinationSyncMode: 'overwrite',
+                  }),
+            }),
         ),
       }),
     ],
@@ -2423,6 +2550,7 @@ test('a read whose server stops sending fails as a transient failure, which the 
     hop,
     reader,
     clock,
+    t.signal,
   );
 
   const stall = new StallAfter({ stream: 'downstream', bytes: 1_000_000 });
@@ -2469,7 +2597,7 @@ test('a read whose server stops sending fails as a transient failure, which the 
   );
 });
 
-test('a stop ends a read whose server stopped sending', async () => {
+test('a stop ends a read whose server stopped sending', async (t) => {
   await using server = await sqlServer.database();
   await using warehouse = await postgresServer.database();
   await using clients = new AsyncDisposableStack();
@@ -2491,6 +2619,7 @@ test('a stop ends a read whose server stopped sending', async () => {
     hop,
     reader,
     globalThis,
+    t.signal,
   );
   const controller = new AbortController();
 
@@ -2511,7 +2640,7 @@ test('a stop ends a read whose server stopped sending', async () => {
   assert.equal(outcome, stop);
 });
 
-test('a read that keeps making progress outlasts the limit: it fails on silence, not on its length', async () => {
+test('a read that keeps making progress outlasts the limit: it fails on silence, not on its length', async (t) => {
   await using server = await sqlServer.database();
   await using warehouse = await postgresServer.database();
   await using clients = new AsyncDisposableStack();
@@ -2534,6 +2663,7 @@ test('a read that keeps making progress outlasts the limit: it fails on silence,
     hop,
     reader,
     clock,
+    t.signal,
   );
 
   const first = new StallAfter({ stream: 'downstream', bytes: 1_000_000 });
@@ -2568,11 +2698,11 @@ test('a login refused at a new connection during a watch fails its streams as co
     {},
   );
   await using reader = await readOnlyLogin(server, admin, '');
-  const source = await SqlServerSource.discover(
+  const source = new SqlServerSource(
     new SqlServerDatabase(reader.connectionString),
   );
   using signals = signalFailures(source);
-  await using watch = watcher(t, source, warehouse.connectionString);
+  await using watch = await watcher(t, source, warehouse.connectionString);
   await watch.first();
 
   await admin.query(`ALTER LOGIN ${reader.user} DISABLE;`, {});
