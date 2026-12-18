@@ -65,6 +65,7 @@ import {
 
 import {
   AppleCalendarSource,
+  type CalendarAttachmentFetcher,
   CalendarIcsUnavailableError,
 } from './apple-calendar-source.ts';
 import { googleCalendarAttachments } from './google-calendar-attachments.ts';
@@ -2738,14 +2739,14 @@ const googleAttachmentsICS = (uris: readonly string[]) =>
 // composes, and returns each URI's saved bytes, or null when none were saved.
 async function googleAttachmentFiles(
   store: CalendarStore,
-  requester: GoogleRequester,
+  attachments: CalendarAttachmentFetcher,
   directory: string,
 ) {
   mkdirSync(directory, { recursive: true });
   const source = new AppleCalendarSource({
     store,
     ...january,
-    attachments: googleCalendarAttachments(requester),
+    attachments,
   });
   const destination = withWarehouse(
     new SQLiteDestination({
@@ -2865,11 +2866,99 @@ test('Calendar attachments download Drive files and Gmail parts, and report unre
 
   const saved = await googleAttachmentFiles(
     new CalendarStore(stub.path, { env: process.env }),
-    requester,
+    googleCalendarAttachments(async () => requester),
     scratch.path,
   );
 
   assert.deepEqual(saved, expected);
+});
+
+test('the Google fetcher opens no session for attachments outside Google, and one session for every attachment in Google after them', async () => {
+  await using stub = await StubEventKitHelper.create();
+  const png = new Uint8Array([0x89, 0x50, 0x4e, 0x47]).buffer;
+  const { requester } = googleRecorder(({ url }) => {
+    if (url.includes('?fields')) return { mimeType: 'image/png' };
+    if (url.includes('?alt=media')) return png;
+    throw new Error(`unexpected ${url}`);
+  });
+  let opened = 0;
+  const attachments = googleCalendarAttachments(async () => {
+    opened += 1;
+    return requester;
+  });
+  const elsewhere = 'https://example.com/file.pdf';
+  const first = 'https://drive.google.com/file/d/first/view';
+  const second = 'https://drive.google.com/file/d/second/view';
+  stub.answer(
+    eventsRead(january, true),
+    { documents: [icsItem('google', googleAttachmentsICS([elsewhere]))] },
+    { documents: [icsItem('google', googleAttachmentsICS([first, second]))] },
+  );
+  await using scratch = await new TemporaryFiles().directory('gcal-open-');
+  const store = new CalendarStore(stub.path, { env: process.env });
+
+  const outside = await googleAttachmentFiles(
+    store,
+    attachments,
+    join(scratch.path, 'outside'),
+  );
+  const openedOutside = opened;
+  const inside = await googleAttachmentFiles(
+    store,
+    attachments,
+    join(scratch.path, 'inside'),
+  );
+
+  assert.deepEqual(outside, { [elsewhere]: null });
+  assert.equal(openedOutside, 0);
+  assert.deepEqual(inside, {
+    [first]: new Uint8Array(png),
+    [second]: new Uint8Array(png),
+  });
+  assert.equal(opened, 1);
+});
+
+test('a Google session that fails to open fails the download with its own error, and the next run opens it again', async () => {
+  await using stub = await StubEventKitHelper.create();
+  const png = new Uint8Array([0x89, 0x50, 0x4e, 0x47]).buffer;
+  const { requester } = googleRecorder(({ url }) => {
+    if (url.includes('?fields')) return { mimeType: 'image/png' };
+    if (url.includes('?alt=media')) return png;
+    throw new Error(`unexpected ${url}`);
+  });
+  const consent = new Error(
+    'Google asks for your consent, which nobody can give here',
+  );
+  let opened = 0;
+  const attachments = googleCalendarAttachments(async () => {
+    opened += 1;
+    if (opened === 1) throw consent;
+    return requester;
+  });
+  const file = 'https://drive.google.com/file/d/image/view';
+  stub.answer(eventsRead(january, true), {
+    documents: [icsItem('google', googleAttachmentsICS([file]))],
+  });
+  await using scratch = await new TemporaryFiles().directory('gcal-reopen-');
+  const store = new CalendarStore(stub.path, { env: process.env });
+
+  const failed = googleAttachmentFiles(
+    store,
+    attachments,
+    join(scratch.path, 'failed'),
+  );
+  await assert.rejects(
+    failed,
+    (failure: unknown) =>
+      failure instanceof PipelineError && failure.cause === consent,
+  );
+  const next = await googleAttachmentFiles(
+    store,
+    attachments,
+    join(scratch.path, 'next'),
+  );
+
+  assert.deepEqual(next, { [file]: new Uint8Array(png) });
 });
 
 test('Calendar attachment downloads fail on a disabled API, a missing scope or a server error, and the failure names the attachment and the reason Google gave', async () => {
@@ -2918,7 +3007,7 @@ test('Calendar attachment downloads fail on a disabled API, a missing scope or a
     await assert.rejects(
       googleAttachmentFiles(
         new CalendarStore(stub.path, { env: process.env }),
-        requester,
+        googleCalendarAttachments(async () => requester),
         join(scratch.path, String(index)),
       ),
       (failure: unknown) =>
@@ -2948,7 +3037,7 @@ test('a rate-limited Drive download rejects instead of loading no file', async (
     await assert.rejects(
       googleAttachmentFiles(
         new CalendarStore(stub.path, { env: process.env }),
-        requester,
+        googleCalendarAttachments(async () => requester),
         join(scratch.path, reason),
       ),
       (failure: unknown) =>
@@ -2998,7 +3087,7 @@ test('a Drive file whose owner turned off downloads loads with no file, and the 
 
   const saved = await googleAttachmentFiles(
     new CalendarStore(stub.path, { env: process.env }),
-    requester,
+    googleCalendarAttachments(async () => requester),
     scratch.path,
   );
 
@@ -3030,7 +3119,7 @@ test('a Drive shortcut downloads its target, and a link-shared file sends its re
 
   const saved = await googleAttachmentFiles(
     new CalendarStore(stub.path, { env: process.env }),
-    requester,
+    googleCalendarAttachments(async () => requester),
     scratch.path,
   );
 

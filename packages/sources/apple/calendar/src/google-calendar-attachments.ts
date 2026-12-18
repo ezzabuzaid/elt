@@ -41,13 +41,20 @@ type GoogleAttachment =
  * target) and Gmail message attachments (Calendar stores them as
  * `?view=att&th=…&attid=0.N`). Resolves false for any other URL and for a file
  * this account cannot open; every other failure rejects.
+ *
+ * `session` opens the Google session at the first attachment in Google, since
+ * opening one can ask the user for consent. The open session serves every
+ * attachment after it; a session that fails to open fails that download, and
+ * the next attachment in Google opens it again.
  */
 export function googleCalendarAttachments(
-  requester: GoogleRequester,
+  session: () => Promise<GoogleRequester>,
 ): CalendarAttachmentFetcher {
+  let requester: GoogleRequester | undefined;
   return async ({ uri }, path) => {
     const attachment = parseGoogleAttachment(uri);
     if (attachment === undefined) return false;
+    requester ??= await session();
     try {
       if (attachment.kind === 'drive') {
         await driveFile(requester, attachment, path);
