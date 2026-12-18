@@ -2,7 +2,7 @@ import {
   type SqlServerConnectionStringOptions,
   SqlServerDataSource,
   type SqlServerDataSourceOptions,
-} from '@zukhruf/sql/sqlserver';
+} from '@zukhruf/sql/mssql';
 
 import { cellNumber, cellText } from './cells.ts';
 import { SqlServerVersionError } from './errors.ts';

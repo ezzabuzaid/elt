@@ -1,7 +1,7 @@
+import type { SqlServerDataSource } from '@zukhruf/sql/mssql';
 import {
   type SqlServerRow as ResultRow,
   SqlServerConnectionClosedError,
-  type SqlServerDataSource,
   type SqlServerParameters,
 } from '@zukhruf/sql/sqlserver';
 

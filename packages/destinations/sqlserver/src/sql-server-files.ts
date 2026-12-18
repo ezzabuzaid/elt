@@ -1,9 +1,6 @@
 import { Lock } from '@zukhruf/async';
-import type {
-  SqlServerDataSource,
-  SqlServerParameters,
-  SqlServerRow,
-} from '@zukhruf/sql/sqlserver';
+import type { SqlServerDataSource } from '@zukhruf/sql/mssql';
+import type { SqlServerParameters, SqlServerRow } from '@zukhruf/sql/sqlserver';
 
 import { DatabaseFiles, type FailureType } from '@eltjs/elt';
 import type { SqlServerDatabase } from '@eltjs/sdk-microsoft-sql-server';

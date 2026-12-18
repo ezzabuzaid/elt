@@ -23,10 +23,8 @@ import {
   PostgresPassageStore,
   PostgresPassageVectors,
 } from '@zukhruf/retrieval/postgres';
-import {
-  PostgresJsQueryable,
-  type PostgresParameter,
-} from '@zukhruf/sql/postgres';
+import type { PostgresParameter } from '@zukhruf/sql/postgres';
+import { PostgresJsQueryable } from '@zukhruf/sql/postgres-js';
 import { waitFor } from '@zukhruf/testing/async';
 import { Postgres } from '@zukhruf/testing/postgres';
 import { countTokens } from 'gpt-tokenizer/encoding/cl100k_base';

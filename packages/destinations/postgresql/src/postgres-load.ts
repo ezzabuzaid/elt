@@ -1,7 +1,5 @@
-import {
-  PostgresJsQueryable,
-  type PostgresQueryable,
-} from '@zukhruf/sql/postgres';
+import type { PostgresQueryable } from '@zukhruf/sql/postgres';
+import { PostgresJsQueryable } from '@zukhruf/sql/postgres-js';
 import type postgres from 'postgres';
 
 import type { PipelineClock } from '@eltjs/elt';

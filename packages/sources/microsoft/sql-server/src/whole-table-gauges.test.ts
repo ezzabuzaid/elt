@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict';
 
 import { test } from '@zukhruf/parameterized-test';
+import { SqlServerDataSource } from '@zukhruf/sql/mssql';
 import {
-  SqlServerDataSource,
   type SqlServerError,
   SqlServerPermissionDeniedError,
   SqlServerTableDoesNotExistError,

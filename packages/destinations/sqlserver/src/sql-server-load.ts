@@ -1,7 +1,5 @@
-import type {
-  SqlServerDataSource,
-  SqlServerQueryable,
-} from '@zukhruf/sql/sqlserver';
+import type { SqlServerDataSource } from '@zukhruf/sql/mssql';
+import type { SqlServerQueryable } from '@zukhruf/sql/sqlserver';
 
 import type { PipelineClock } from '@eltjs/elt';
 import type { SqlServerDatabase } from '@eltjs/sdk-microsoft-sql-server';

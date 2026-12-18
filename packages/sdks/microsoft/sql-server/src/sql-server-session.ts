@@ -1,7 +1,7 @@
-import {
-  type SqlServerRow as ResultRow,
-  type SqlServerDataSource,
-  type SqlServerQueryable,
+import type { SqlServerDataSource } from '@zukhruf/sql/mssql';
+import type {
+  SqlServerRow as ResultRow,
+  SqlServerQueryable,
 } from '@zukhruf/sql/sqlserver';
 
 import {

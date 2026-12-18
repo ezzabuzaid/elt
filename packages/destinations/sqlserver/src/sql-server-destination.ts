@@ -1,6 +1,6 @@
 import { CheckpointStore, type Engine } from '@zukhruf/checkpoint';
 import { SqlServerDatabase as CheckpointDatabase } from '@zukhruf/database/sqlserver';
-import type { SqlServerDataSource } from '@zukhruf/sql/sqlserver';
+import type { SqlServerDataSource } from '@zukhruf/sql/mssql';
 
 import {
   type CopyConfiguration,

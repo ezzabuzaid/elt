@@ -1,9 +1,9 @@
 import { hash } from 'node:crypto';
 
+import type { SqlServerDataSource } from '@zukhruf/sql/mssql';
 import {
   SqlServerColumnNotFoundError,
   SqlServerConnectionClosedError,
-  type SqlServerDataSource,
   type SqlServerQueryable,
   SqlServerTableDoesNotExistError,
 } from '@zukhruf/sql/sqlserver';

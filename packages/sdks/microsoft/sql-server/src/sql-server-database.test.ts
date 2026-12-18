@@ -4,10 +4,10 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import { inspect } from 'node:util';
 
 import { test } from '@zukhruf/parameterized-test';
+import { SqlServerDataSource } from '@zukhruf/sql/mssql';
 import {
   SqlServerAuthenticationFailedError,
   SqlServerConnectionClosedError,
-  SqlServerDataSource,
   SqlServerDatabaseNotReachableError,
   SqlServerError,
   SqlServerLockTimeoutError,

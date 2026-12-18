@@ -10,10 +10,10 @@ import { SemaphoreSlim } from '@zukhruf/async';
 import { Proxy, StallAfter, Vanish } from '@zukhruf/chaos';
 import { type Handler, Server, type Serving, TcpEndpoint } from '@zukhruf/net';
 import { test } from '@zukhruf/parameterized-test';
+import { SqlServerDataSource } from '@zukhruf/sql/mssql';
 import {
   SqlServerAuthenticationFailedError,
   SqlServerConnectionClosedError,
-  SqlServerDataSource,
   SqlServerDatabaseNotReachableError,
   SqlServerError,
   SqlServerPermissionDeniedError,

@@ -17,10 +17,8 @@ import {
   SqlServerPassageStore,
   SqlServerPassageVectors,
 } from '@zukhruf/retrieval/sqlserver';
-import {
-  SqlServerDataSource,
-  type SqlServerQueryable,
-} from '@zukhruf/sql/sqlserver';
+import { SqlServerDataSource } from '@zukhruf/sql/mssql';
+import type { SqlServerQueryable } from '@zukhruf/sql/sqlserver';
 import { SqlServer } from '@zukhruf/testing/sqlserver';
 import { countTokens } from 'gpt-tokenizer/encoding/cl100k_base';
 
