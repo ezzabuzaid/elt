@@ -13,7 +13,7 @@
     "zod": "4.6.7"
   },
   "devDependencies": {
-    "@zukhruf/testing": "^0.8.661",
+    "@zukhruf/testing": "^0.8.666",
     "msw": "^3.0.10"
   }
 }

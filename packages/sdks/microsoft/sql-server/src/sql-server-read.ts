@@ -1,4 +1,4 @@
-import type { SqlServerDataSource } from '@zukhruf/sql/mssql';
+import type { MssqlDataSource } from '@zukhruf/sql/mssql';
 import {
   type SqlServerRow as ResultRow,
   SqlServerConnectionClosedError,
@@ -25,7 +25,7 @@ const silenceCheckMs = 3_600_000;
 // transaction. A read that got no row between two checks aborts the statement
 // and fails with SqlServerConnectionClosedError: the session sends nothing.
 export async function* readRows(
-  from: Pick<SqlServerDataSource, 'stream'>,
+  from: Pick<MssqlDataSource, 'stream'>,
   text: string,
   parameters: SqlServerParameters,
   { clock, signal }: SqlServerRead,

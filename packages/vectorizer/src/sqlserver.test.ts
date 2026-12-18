@@ -17,7 +17,7 @@ import {
   SqlServerPassageStore,
   SqlServerPassageVectors,
 } from '@zukhruf/retrieval/sqlserver';
-import { SqlServerDataSource } from '@zukhruf/sql/mssql';
+import { MssqlDataSource } from '@zukhruf/sql/mssql';
 import type { SqlServerQueryable } from '@zukhruf/sql/sqlserver';
 import { SqlServer } from '@zukhruf/testing/sqlserver';
 import { countTokens } from 'gpt-tokenizer/encoding/cl100k_base';
@@ -69,7 +69,7 @@ async function scratch() {
   };
   // ROLLBACK IMMEDIATE ends every other session of the database, so the
   // change runs before any other session opens.
-  const dataSource = new SqlServerDataSource(database.config);
+  const dataSource = new MssqlDataSource(database.config);
   await dataSource.query(
     `ALTER DATABASE [${database.database}] SET ALLOW_SNAPSHOT_ISOLATION ON; ALTER DATABASE [${database.database}] SET READ_COMMITTED_SNAPSHOT ON WITH ROLLBACK IMMEDIATE`,
     {},
@@ -327,7 +327,7 @@ test(
     await pipeline.run();
     await using login = await database.newLogin();
     await database.rows(`GRANT SELECT ON SCHEMA::marts TO [${login.user}]`);
-    await using reader = new SqlServerDataSource(login.config);
+    await using reader = new MssqlDataSource(login.config);
 
     const { meaning, words } = retrieval(reader, vectorizer, model);
     const text = 'Write the release notes\nNotes for the git tag';

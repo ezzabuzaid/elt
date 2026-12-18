@@ -1,6 +1,6 @@
 import { CheckpointStore, type Engine } from '@zukhruf/checkpoint';
 import { SqlServerDatabase as CheckpointDatabase } from '@zukhruf/database/sqlserver';
-import type { SqlServerDataSource } from '@zukhruf/sql/mssql';
+import type { MssqlDataSource } from '@zukhruf/sql/mssql';
 
 import {
   type CopyConfiguration,
@@ -228,6 +228,6 @@ export function sameDatabase(
 // derived dataset that another package declares. The owner disposes it.
 export function connectDestination(
   destination: SqlServerDestination,
-): SqlServerDataSource {
+): MssqlDataSource {
   return destination[database].dataSource();
 }

@@ -10,7 +10,7 @@ import { SemaphoreSlim } from '@zukhruf/async';
 import { Proxy, StallAfter, Vanish } from '@zukhruf/chaos';
 import { type Handler, Server, type Serving, TcpEndpoint } from '@zukhruf/net';
 import { test } from '@zukhruf/parameterized-test';
-import { SqlServerDataSource } from '@zukhruf/sql/mssql';
+import { MssqlDataSource } from '@zukhruf/sql/mssql';
 import {
   SqlServerAuthenticationFailedError,
   SqlServerConnectionClosedError,
@@ -62,7 +62,7 @@ const postgresServer = new Postgres({ environment: process.env }).template({
 // The database belongs to Zukhruf; this scope owns only the server login.
 async function readOnlyLogin(
   database: Database,
-  admin: SqlServerDataSource,
+  admin: MssqlDataSource,
   setup: string,
 ) {
   await using resources = new AsyncDisposableStack();
@@ -236,7 +236,7 @@ function signalFailures(source: SqlServerSource) {
 // A transaction that ran text and holds its locks until its disposal, which
 // commits it. A copy is in the tests of @eltjs/sdk-microsoft-sql-server
 // (docs/copied-from-source-microsoft-sql-server.md).
-async function holding(dataSource: SqlServerDataSource, text: string) {
+async function holding(dataSource: MssqlDataSource, text: string) {
   const ran = Promise.withResolvers<void>();
   const release = Promise.withResolvers<void>();
   const transaction = dataSource.transaction(async (open) => {
@@ -256,7 +256,7 @@ async function holding(dataSource: SqlServerDataSource, text: string) {
 // Ends a session that a SELECT found. The session can end on its own after
 // that SELECT, and KILL then answers 6106, "Process ID n is not an active
 // process ID": the session is gone, as the KILL wanted.
-async function kill(admin: SqlServerDataSource, session: number) {
+async function kill(admin: MssqlDataSource, session: number) {
   try {
     await admin.query(`KILL ${session}`, {});
   } catch (error) {
@@ -266,7 +266,7 @@ async function kill(admin: SqlServerDataSource, session: number) {
 }
 
 // The sessions SQL Server has open for a login.
-async function sessionsOf(admin: SqlServerDataSource, login: string) {
+async function sessionsOf(admin: MssqlDataSource, login: string) {
   const [row] = await admin.query(
     'SELECT COUNT(*) AS sessions FROM sys.dm_exec_sessions WHERE login_name = @login',
     { login },
@@ -328,7 +328,7 @@ void test.each([false, true], (snapshot) =>
     {
       await using configuration = new AsyncDisposableStack();
       const master = configuration.use(
-        new SqlServerDataSource({
+        new MssqlDataSource({
           connectionString: server.connectionString.replace(
             `Database=${server.database}`,
             'Database=master',
@@ -343,7 +343,7 @@ void test.each([false, true], (snapshot) =>
     await using warehouse = await postgresServer.database();
     await using clients = new AsyncDisposableStack();
     const admin = clients.use(
-      new SqlServerDataSource({ connectionString: server.connectionString }),
+      new MssqlDataSource({ connectionString: server.connectionString }),
     );
     const warehouseSql = clients.adopt(
       postgres(warehouse.connectionString, { max: 2, onnotice: () => {} }),
@@ -411,7 +411,7 @@ test('tables and columns named as Postgres cannot hold them load whole, under na
   await using warehouse = await postgresServer.database();
   await using clients = new AsyncDisposableStack();
   const admin = clients.use(
-    new SqlServerDataSource({ connectionString: server.connectionString }),
+    new MssqlDataSource({ connectionString: server.connectionString }),
   );
   const warehouseSql = clients.adopt(
     postgres(warehouse.connectionString, { max: 2, onnotice: () => {} }),
@@ -511,7 +511,7 @@ test('a truncated Change Tracking table, whose history no longer reaches the las
   await using warehouse = await postgresServer.database();
   await using clients = new AsyncDisposableStack();
   const admin = clients.use(
-    new SqlServerDataSource({ connectionString: server.connectionString }),
+    new MssqlDataSource({ connectionString: server.connectionString }),
   );
   const warehouseSql = clients.adopt(
     postgres(warehouse.connectionString, { max: 2, onnotice: () => {} }),
@@ -557,7 +557,7 @@ test('a Change Tracking table truncated after a sync that read the version its t
   await using warehouse = await postgresServer.database();
   await using clients = new AsyncDisposableStack();
   const admin = clients.use(
-    new SqlServerDataSource({ connectionString: server.connectionString }),
+    new MssqlDataSource({ connectionString: server.connectionString }),
   );
   const warehouseSql = clients.adopt(
     postgres(warehouse.connectionString, { max: 2, onnotice: () => {} }),
@@ -606,7 +606,7 @@ test('a column added to a Change Tracking table reaches every row: the table loa
   await using warehouse = await postgresServer.database();
   await using clients = new AsyncDisposableStack();
   const admin = clients.use(
-    new SqlServerDataSource({ connectionString: server.connectionString }),
+    new MssqlDataSource({ connectionString: server.connectionString }),
   );
   const warehouseSql = clients.adopt(
     postgres(warehouse.connectionString, { max: 2, onnotice: () => {} }),
@@ -656,7 +656,7 @@ test('a column added to a rowversion table reaches every stored row, and a row d
   await using warehouse = await postgresServer.database();
   await using clients = new AsyncDisposableStack();
   const admin = clients.use(
-    new SqlServerDataSource({ connectionString: server.connectionString }),
+    new MssqlDataSource({ connectionString: server.connectionString }),
   );
   const warehouseSql = clients.adopt(
     postgres(warehouse.connectionString, { max: 2, onnotice: () => {} }),
@@ -702,7 +702,7 @@ test('a rowversion table loads inserts and updates, a row still being written ar
   {
     await using configuration = new AsyncDisposableStack();
     const master = configuration.use(
-      new SqlServerDataSource({
+      new MssqlDataSource({
         connectionString: server.connectionString.replace(
           `Database=${server.database}`,
           'Database=master',
@@ -717,7 +717,7 @@ test('a rowversion table loads inserts and updates, a row still being written ar
   await using warehouse = await postgresServer.database();
   await using clients = new AsyncDisposableStack();
   const admin = clients.use(
-    new SqlServerDataSource({ connectionString: server.connectionString }),
+    new MssqlDataSource({ connectionString: server.connectionString }),
   );
   const warehouseSql = clients.adopt(
     postgres(warehouse.connectionString, { max: 2, onnotice: () => {} }),
@@ -742,7 +742,7 @@ test('a rowversion table loads inserts and updates, a row still being written ar
     );
   await sync();
   const writer = clients.use(
-    new SqlServerDataSource({ connectionString: server.connectionString }),
+    new MssqlDataSource({ connectionString: server.connectionString }),
   );
   // A failed assertion rolls the write back.
   await writer.transaction(async (open) => {
@@ -767,7 +767,7 @@ test('a keyed table with no change feed writes only the rows that are new or cha
   await using warehouse = await postgresServer.database();
   await using clients = new AsyncDisposableStack();
   const admin = clients.use(
-    new SqlServerDataSource({ connectionString: server.connectionString }),
+    new MssqlDataSource({ connectionString: server.connectionString }),
   );
   const warehouseSql = clients.adopt(
     postgres(warehouse.connectionString, { max: 2, onnotice: () => {} }),
@@ -839,7 +839,7 @@ test(
     await using warehouse = await postgresServer.database();
     await using clients = new AsyncDisposableStack();
     const admin = clients.use(
-      new SqlServerDataSource({ connectionString: server.connectionString }),
+      new MssqlDataSource({ connectionString: server.connectionString }),
     );
     const warehouseSql = clients.adopt(
       postgres(warehouse.connectionString, { max: 2, onnotice: () => {} }),
@@ -897,7 +897,7 @@ test('a login the server refuses after discovery fails the copy as config, for t
   await using warehouse = await postgresServer.database();
   await using clients = new AsyncDisposableStack();
   const admin = clients.use(
-    new SqlServerDataSource({ connectionString: server.connectionString }),
+    new MssqlDataSource({ connectionString: server.connectionString }),
   );
   await admin.query(
     'CREATE TABLE dbo.items (id int PRIMARY KEY); INSERT dbo.items VALUES (1);',
@@ -947,7 +947,7 @@ test('a read whose session the server kills fails its attempt as transient, and 
   await using warehouse = await postgresServer.database();
   await using clients = new AsyncDisposableStack();
   const admin = clients.use(
-    new SqlServerDataSource({ connectionString: server.connectionString }),
+    new MssqlDataSource({ connectionString: server.connectionString }),
   );
   const warehouseSql = clients.adopt(
     postgres(warehouse.connectionString, { max: 1, onnotice: () => {} }),
@@ -1028,7 +1028,7 @@ test('a tracked table the login cannot track falls back to its rowversion or to 
   await using warehouse = await postgresServer.database();
   await using clients = new AsyncDisposableStack();
   const admin = clients.use(
-    new SqlServerDataSource({ connectionString: server.connectionString }),
+    new MssqlDataSource({ connectionString: server.connectionString }),
   );
   const warehouseSql = clients.adopt(
     postgres(warehouse.connectionString, { max: 2, onnotice: () => {} }),
@@ -1145,7 +1145,7 @@ test('every type arrives in Postgres exactly, beside the offset and base type it
   await using warehouse = await postgresServer.database();
   await using clients = new AsyncDisposableStack();
   const admin = clients.use(
-    new SqlServerDataSource({ connectionString: server.connectionString }),
+    new MssqlDataSource({ connectionString: server.connectionString }),
   );
   const warehouseSql = clients.adopt(
     postgres(warehouse.connectionString, { max: 2, onnotice: () => {} }),
@@ -1257,7 +1257,7 @@ test('discovery keeps only the schemas asked for, and refuses a schema asked for
   await using server = await sqlServer.database();
   await using clients = new AsyncDisposableStack();
   const admin = clients.use(
-    new SqlServerDataSource({ connectionString: server.connectionString }),
+    new MssqlDataSource({ connectionString: server.connectionString }),
   );
   await admin.query(
     `
@@ -1290,7 +1290,7 @@ test('a discovery that an open ALTER blocks fails with the reason of its signal 
   await using server = await sqlServer.database();
   await using clients = new AsyncDisposableStack();
   const admin = clients.use(
-    new SqlServerDataSource({ connectionString: server.connectionString }),
+    new MssqlDataSource({ connectionString: server.connectionString }),
   );
   await admin.query(
     `
@@ -1407,7 +1407,7 @@ void test.each(
       await using server = await sqlServer.database();
       await using clients = new AsyncDisposableStack();
       const admin = clients.use(
-        new SqlServerDataSource({
+        new MssqlDataSource({
           connectionString: server.connectionString,
         }),
       );
@@ -1534,7 +1534,7 @@ test('two databases that each hold a table of one name load side by side in one 
     [impact, "N'brief'"],
   ] as const) {
     const admin = clients.use(
-      new SqlServerDataSource({ connectionString: server.connectionString }),
+      new MssqlDataSource({ connectionString: server.connectionString }),
     );
     await admin.query(
       `CREATE TABLE dbo.files (id int PRIMARY KEY, name nvarchar(10) NOT NULL); INSERT dbo.files VALUES (1, ${name});`,
@@ -1587,7 +1587,7 @@ test('a column already named as a datetimeoffset or sql_variant sibling would be
   await using warehouse = await postgresServer.database();
   await using clients = new AsyncDisposableStack();
   const admin = clients.use(
-    new SqlServerDataSource({ connectionString: server.connectionString }),
+    new MssqlDataSource({ connectionString: server.connectionString }),
   );
   const warehouseSql = clients.adopt(
     postgres(warehouse.connectionString, { max: 2, onnotice: () => {} }),
@@ -1675,7 +1675,7 @@ test('a watch wakes only the streams whose change counter moved', async () => {
   await using server = await sqlServer.database();
   await using clients = new AsyncDisposableStack();
   const admin = clients.use(
-    new SqlServerDataSource({ connectionString: server.connectionString }),
+    new MssqlDataSource({ connectionString: server.connectionString }),
   );
   await admin.query(
     `
@@ -1724,7 +1724,7 @@ test('a watch wakes a keyed table with no change feed within one check of an ins
   await using server = await sqlServer.database();
   await using clients = new AsyncDisposableStack();
   const admin = clients.use(
-    new SqlServerDataSource({ connectionString: server.connectionString }),
+    new MssqlDataSource({ connectionString: server.connectionString }),
   );
   // The index gives title statistics, which SQL Server counts changes in.
   // It builds the statistics of a table created empty when a query first
@@ -1778,7 +1778,7 @@ test('an update of a column with no statistics waits for the hour, which wakes t
   await using server = await sqlServer.database();
   await using clients = new AsyncDisposableStack();
   const admin = clients.use(
-    new SqlServerDataSource({ connectionString: server.connectionString }),
+    new MssqlDataSource({ connectionString: server.connectionString }),
   );
   await admin.query(
     `
@@ -1845,7 +1845,7 @@ test('a login that may read when each table was last written wakes a table withi
   await using server = await sqlServer.database();
   await using clients = new AsyncDisposableStack();
   const admin = clients.use(
-    new SqlServerDataSource({ connectionString: server.connectionString }),
+    new MssqlDataSource({ connectionString: server.connectionString }),
   );
   await admin.query(
     `
@@ -1885,7 +1885,7 @@ test('a watch wakes a table whose statistics SQL Server has not built within one
   await using server = await sqlServer.database();
   await using clients = new AsyncDisposableStack();
   const admin = clients.use(
-    new SqlServerDataSource({ connectionString: server.connectionString }),
+    new MssqlDataSource({ connectionString: server.connectionString }),
   );
   // Created empty, and no query has needed their statistics since, so
   // SQL Server has not built them and they count nothing.
@@ -1913,7 +1913,7 @@ test('a login the server refuses during a watch fails every stream as config aft
   await using server = await sqlServer.database();
   await using clients = new AsyncDisposableStack();
   const admin = clients.use(
-    new SqlServerDataSource({ connectionString: server.connectionString }),
+    new MssqlDataSource({ connectionString: server.connectionString }),
   );
   // Three sync strategies, so the first check reads the database version,
   // the statistics and the row counts.
@@ -1976,7 +1976,7 @@ test('the change checks of a watch, 35 seconds apart in real time, read on the s
   await using server = await sqlServer.database();
   await using clients = new AsyncDisposableStack();
   const admin = clients.use(
-    new SqlServerDataSource({ connectionString: server.connectionString }),
+    new MssqlDataSource({ connectionString: server.connectionString }),
   );
   // Three sync strategies, so each check reads the database version, the
   // statistics and the row counts.
@@ -2025,7 +2025,7 @@ test('a server that cannot be reached at the first check of a watch fails every 
   await using server = await sqlServer.database();
   await using clients = new AsyncDisposableStack();
   const admin = clients.use(
-    new SqlServerDataSource({ connectionString: server.connectionString }),
+    new MssqlDataSource({ connectionString: server.connectionString }),
   );
   await admin.query(
     `
@@ -2089,7 +2089,7 @@ test('a check that times out while the server has not answered its login fails e
   await using server = await sqlServer.database();
   await using clients = new AsyncDisposableStack();
   const admin = clients.use(
-    new SqlServerDataSource({ connectionString: server.connectionString }),
+    new MssqlDataSource({ connectionString: server.connectionString }),
   );
   await admin.query(
     `
@@ -2167,7 +2167,7 @@ test('a watch that stops closes the session its checks opened', async (t) => {
   await using server = await sqlServer.database();
   await using clients = new AsyncDisposableStack();
   const admin = clients.use(
-    new SqlServerDataSource({ connectionString: server.connectionString }),
+    new MssqlDataSource({ connectionString: server.connectionString }),
   );
   await admin.query(
     'CREATE TABLE dbo.plain (id int PRIMARY KEY); INSERT dbo.plain VALUES (1);',
@@ -2197,7 +2197,7 @@ test('a check whose queries an open TRUNCATE blocks for longer than their lock t
   await using server = await sqlServer.database();
   await using clients = new AsyncDisposableStack();
   const admin = clients.use(
-    new SqlServerDataSource({ connectionString: server.connectionString }),
+    new MssqlDataSource({ connectionString: server.connectionString }),
   );
   await admin.query(
     `
@@ -2253,7 +2253,7 @@ test('a check that times out while the server stops sending the answers to its q
   await using server = await sqlServer.database();
   await using clients = new AsyncDisposableStack();
   const admin = clients.use(
-    new SqlServerDataSource({ connectionString: server.connectionString }),
+    new MssqlDataSource({ connectionString: server.connectionString }),
   );
   await admin.query(
     'CREATE TABLE dbo.plain (id int PRIMARY KEY); INSERT dbo.plain VALUES (1);',
@@ -2315,7 +2315,7 @@ test('a watch wakes a Change Tracking table within one check of a truncate, whic
   await using server = await sqlServer.database();
   await using clients = new AsyncDisposableStack();
   const admin = clients.use(
-    new SqlServerDataSource({ connectionString: server.connectionString }),
+    new MssqlDataSource({ connectionString: server.connectionString }),
   );
   await admin.query(
     `
@@ -2356,7 +2356,7 @@ test('a watch wakes a Change Tracking table within one check of a truncate, whic
 async function largeTableRead(
   server: Database,
   warehouse: Database,
-  admin: SqlServerDataSource,
+  admin: MssqlDataSource,
   hop: Serving<SocketAddress>,
   reader: { connectionString: string },
   clock: PipelineClock,
@@ -2405,7 +2405,7 @@ test('a read whose server stops sending fails as a transient failure, which the 
   await using warehouse = await postgresServer.database();
   await using clients = new AsyncDisposableStack();
   const admin = clients.use(
-    new SqlServerDataSource({ connectionString: server.connectionString }),
+    new MssqlDataSource({ connectionString: server.connectionString }),
   );
   await using reader = await readOnlyLogin(server, admin, '');
   await using proxy = new Proxy(
@@ -2474,7 +2474,7 @@ test('a stop ends a read whose server stopped sending', async () => {
   await using warehouse = await postgresServer.database();
   await using clients = new AsyncDisposableStack();
   const admin = clients.use(
-    new SqlServerDataSource({ connectionString: server.connectionString }),
+    new MssqlDataSource({ connectionString: server.connectionString }),
   );
   await using reader = await readOnlyLogin(server, admin, '');
   await using proxy = new Proxy(
@@ -2516,7 +2516,7 @@ test('a read that keeps making progress outlasts the limit: it fails on silence,
   await using warehouse = await postgresServer.database();
   await using clients = new AsyncDisposableStack();
   const admin = clients.use(
-    new SqlServerDataSource({ connectionString: server.connectionString }),
+    new MssqlDataSource({ connectionString: server.connectionString }),
   );
   await using reader = await readOnlyLogin(server, admin, '');
   await using proxy = new Proxy(
@@ -2561,7 +2561,7 @@ test('a login refused at a new connection during a watch fails its streams as co
   await using warehouse = await postgresServer.database();
   await using clients = new AsyncDisposableStack();
   const admin = clients.use(
-    new SqlServerDataSource({ connectionString: server.connectionString }),
+    new MssqlDataSource({ connectionString: server.connectionString }),
   );
   await admin.query(
     'CREATE TABLE dbo.items (id int PRIMARY KEY); INSERT dbo.items VALUES (1);',

@@ -1,4 +1,4 @@
-import type { SqlServerDataSource } from '@zukhruf/sql/mssql';
+import type { MssqlDataSource } from '@zukhruf/sql/mssql';
 import type {
   SqlServerRow as ResultRow,
   SqlServerQueryable,
@@ -129,12 +129,12 @@ ORDER BY ic.object_id, ic.key_ordinal`;
 export class SqlServerSession implements AsyncDisposable {
   // The database's own name, as the server spells it.
   readonly name: string;
-  readonly #dataSource: SqlServerDataSource;
+  readonly #dataSource: MssqlDataSource;
   // ALLOW_SNAPSHOT_ISOLATION is on, so a delta can read in one snapshot.
   readonly #snapshot: boolean;
 
   constructor(
-    dataSource: SqlServerDataSource,
+    dataSource: MssqlDataSource,
     name: string,
     snapshotIsolation: boolean,
   ) {

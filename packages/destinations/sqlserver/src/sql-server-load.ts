@@ -1,4 +1,4 @@
-import type { SqlServerDataSource } from '@zukhruf/sql/mssql';
+import type { MssqlDataSource } from '@zukhruf/sql/mssql';
 import type { SqlServerQueryable } from '@zukhruf/sql/sqlserver';
 
 import type { PipelineClock } from '@eltjs/elt';
@@ -29,7 +29,7 @@ export const reloadStagePrefix = '_elt_reload_stage_';
 // so any connection of the data source reads it. No transaction stays open
 // between commits.
 export class SqlServerLoad implements AsyncDisposable {
-  readonly dataSource: SqlServerDataSource;
+  readonly dataSource: MssqlDataSource;
   readonly #clock: PipelineClock;
   readonly #retention: Temporal.Duration;
   readonly #owner: LoadOwner;
@@ -39,7 +39,7 @@ export class SqlServerLoad implements AsyncDisposable {
   readonly loadedAt: string;
 
   constructor(
-    dataSource: SqlServerDataSource,
+    dataSource: MssqlDataSource,
     owner: LoadOwner,
     { clock, retention }: Retaining,
     id: string,
@@ -122,7 +122,7 @@ type Retaining = {
 // keeps: a stage is named after its load. A load that a later load of its
 // owner closed can still run until its commit is refused, so its stage stays
 // until the retention deletes the load.
-async function dropStaleStages(dataSource: SqlServerDataSource): Promise<void> {
+async function dropStaleStages(dataSource: MssqlDataSource): Promise<void> {
   const stale = await dataSource.query(
     `SELECT t.[name] FROM sys.tables AS t
      WHERE t.[schema_id] = SCHEMA_ID(@schema)

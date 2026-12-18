@@ -1,5 +1,5 @@
 import { Lock } from '@zukhruf/async';
-import type { SqlServerDataSource } from '@zukhruf/sql/mssql';
+import type { MssqlDataSource } from '@zukhruf/sql/mssql';
 import type { SqlServerParameters, SqlServerRow } from '@zukhruf/sql/sqlserver';
 
 import { DatabaseFiles, type FailureType } from '@eltjs/elt';
@@ -15,7 +15,7 @@ const name = (parameter: string) => `CAST(@${parameter} AS varchar(128))`;
 
 // The files of a copy in the database of its destination, in
 // _warehouse._elt_files, which readers of marts do not see.
-export class SqlServerFiles extends DatabaseFiles<SqlServerDataSource> {
+export class SqlServerFiles extends DatabaseFiles<MssqlDataSource> {
   override readonly identity = JSON.stringify({ type: 'sql-server-files' });
   readonly #database: SqlServerDatabase;
   // The storage sends its statements one at a time, so 200 saves at once
@@ -33,7 +33,7 @@ export class SqlServerFiles extends DatabaseFiles<SqlServerDataSource> {
   // checks it.
   // Runs the statement when the statements before it have settled.
   #query(
-    dataSource: SqlServerDataSource,
+    dataSource: MssqlDataSource,
     text: string,
     parameters: SqlServerParameters,
   ): Promise<readonly SqlServerRow[]> {
@@ -42,7 +42,7 @@ export class SqlServerFiles extends DatabaseFiles<SqlServerDataSource> {
     });
   }
 
-  protected override async connect(): Promise<SqlServerDataSource> {
+  protected override async connect(): Promise<MssqlDataSource> {
     const dataSource = this.#database.dataSource();
     try {
       await warehouse.check(dataSource);
@@ -58,7 +58,7 @@ export class SqlServerFiles extends DatabaseFiles<SqlServerDataSource> {
   // then finds the file, and does not fail on the key. The chunk travels as
   // base64 in one JSON parameter, as write sends it.
   protected override async insert(
-    connection: SqlServerDataSource,
+    connection: MssqlDataSource,
     key: string,
     file: string,
     bytes: Uint8Array,
@@ -77,7 +77,7 @@ export class SqlServerFiles extends DatabaseFiles<SqlServerDataSource> {
   // The chunk travels as base64 in one JSON parameter, which OPENJSON reads
   // as varchar: BASE64_DECODE takes no nvarchar (ADR 0011).
   protected override async write(
-    connection: SqlServerDataSource,
+    connection: MssqlDataSource,
     key: string,
     file: string,
     n: number,
@@ -95,7 +95,7 @@ export class SqlServerFiles extends DatabaseFiles<SqlServerDataSource> {
   }
 
   protected override async rename(
-    connection: SqlServerDataSource,
+    connection: MssqlDataSource,
     key: string,
     from: string,
     to: string,
@@ -108,7 +108,7 @@ export class SqlServerFiles extends DatabaseFiles<SqlServerDataSource> {
   }
 
   protected override async remove(
-    connection: SqlServerDataSource,
+    connection: MssqlDataSource,
     key: string,
     names: readonly string[],
   ): Promise<void> {
@@ -120,7 +120,7 @@ export class SqlServerFiles extends DatabaseFiles<SqlServerDataSource> {
   }
 
   protected override async names(
-    connection: SqlServerDataSource,
+    connection: MssqlDataSource,
     key: string,
   ): Promise<readonly string[]> {
     return (
@@ -133,7 +133,7 @@ export class SqlServerFiles extends DatabaseFiles<SqlServerDataSource> {
   }
 
   protected override async read(
-    connection: SqlServerDataSource,
+    connection: MssqlDataSource,
     key: string,
     file: string,
     n: number,

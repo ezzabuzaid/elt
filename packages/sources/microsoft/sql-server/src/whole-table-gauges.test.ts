@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 
 import { test } from '@zukhruf/parameterized-test';
-import { SqlServerDataSource } from '@zukhruf/sql/mssql';
+import { MssqlDataSource } from '@zukhruf/sql/mssql';
 import {
   type SqlServerError,
   SqlServerPermissionDeniedError,
@@ -19,7 +19,7 @@ import { WholeTableGauges } from './whole-table-gauges.ts';
 
 // A data source whose every query fails with the error, as the server
 // answers the read of the last writes. It never logs in.
-class Refusing extends SqlServerDataSource {
+class Refusing extends MssqlDataSource {
   readonly #error: SqlServerError;
 
   constructor(error: SqlServerError) {

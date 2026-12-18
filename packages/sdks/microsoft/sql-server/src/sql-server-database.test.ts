@@ -4,7 +4,7 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import { inspect } from 'node:util';
 
 import { test } from '@zukhruf/parameterized-test';
-import { SqlServerDataSource } from '@zukhruf/sql/mssql';
+import { MssqlDataSource } from '@zukhruf/sql/mssql';
 import {
   SqlServerAuthenticationFailedError,
   SqlServerConnectionClosedError,
@@ -36,7 +36,7 @@ const sqlServer = new SqlServer({ environment: process.env });
 // password holds a semicolon and braces, which only the parts carry whole.
 async function readOnlyLogin(
   database: Database,
-  admin: SqlServerDataSource,
+  admin: MssqlDataSource,
   setup: string,
 ) {
   await using resources = new AsyncDisposableStack();
@@ -83,7 +83,7 @@ async function readOnlyLogin(
 
 // A transaction that ran text and holds its locks until its disposal, which
 // commits it.
-async function holding(dataSource: SqlServerDataSource, text: string) {
+async function holding(dataSource: MssqlDataSource, text: string) {
   const ran = Promise.withResolvers<void>();
   const release = Promise.withResolvers<void>();
   const transaction = dataSource.transaction(async (open) => {
@@ -162,7 +162,7 @@ test('parts give the server a password that holds a semicolon and braces whole, 
   await using scratch = await sqlServer.database();
   await using clients = new AsyncDisposableStack();
   const admin = clients.use(
-    new SqlServerDataSource({ connectionString: scratch.connectionString }),
+    new MssqlDataSource({ connectionString: scratch.connectionString }),
   );
   await using reader = await readOnlyLogin(scratch, admin, '');
   const { server, port, database, user, password } = reader.login;
@@ -201,7 +201,7 @@ test('discovery shows only what the login may read, and a read refused later nam
   await using scratch = await sqlServer.database();
   await using clients = new AsyncDisposableStack();
   const admin = clients.use(
-    new SqlServerDataSource({ connectionString: scratch.connectionString }),
+    new MssqlDataSource({ connectionString: scratch.connectionString }),
   );
   await admin.query(
     `
@@ -312,7 +312,7 @@ test('a Change Tracking version the history no longer covers, after a truncate o
   await using scratch = await sqlServer.database();
   await using clients = new AsyncDisposableStack();
   const admin = clients.use(
-    new SqlServerDataSource({ connectionString: scratch.connectionString }),
+    new MssqlDataSource({ connectionString: scratch.connectionString }),
   );
   await admin.query(
     `
@@ -371,7 +371,7 @@ test('stopping a read or a change set partway frees its connection for later rea
   {
     await using configuration = new AsyncDisposableStack();
     const master = configuration.use(
-      new SqlServerDataSource({
+      new MssqlDataSource({
         connectionString: scratch.connectionString.replace(
           `Database=${scratch.database}`,
           'Database=master',
@@ -384,7 +384,7 @@ test('stopping a read or a change set partway frees its connection for later rea
     );
   }
   const admin = clients.use(
-    new SqlServerDataSource({ connectionString: scratch.connectionString }),
+    new MssqlDataSource({ connectionString: scratch.connectionString }),
   );
   await admin.query(
     `
@@ -437,7 +437,7 @@ void test.each([false, true], (snapshot) =>
     {
       await using configuration = new AsyncDisposableStack();
       const master = configuration.use(
-        new SqlServerDataSource({
+        new MssqlDataSource({
           connectionString: scratch.connectionString.replace(
             `Database=${scratch.database}`,
             'Database=master',
@@ -450,7 +450,7 @@ void test.each([false, true], (snapshot) =>
       );
     }
     const admin = clients.use(
-      new SqlServerDataSource({ connectionString: scratch.connectionString }),
+      new MssqlDataSource({ connectionString: scratch.connectionString }),
     );
     await admin.query(
       `
@@ -507,7 +507,7 @@ test('rowversion reads stop below the oldest open write, so a row still being wr
   {
     await using configuration = new AsyncDisposableStack();
     const master = configuration.use(
-      new SqlServerDataSource({
+      new MssqlDataSource({
         connectionString: scratch.connectionString.replace(
           `Database=${scratch.database}`,
           'Database=master',
@@ -520,7 +520,7 @@ test('rowversion reads stop below the oldest open write, so a row still being wr
     );
   }
   const admin = clients.use(
-    new SqlServerDataSource({ connectionString: scratch.connectionString }),
+    new MssqlDataSource({ connectionString: scratch.connectionString }),
   );
   await admin.query(
     `
@@ -559,7 +559,7 @@ test('rowversion reads stop below the oldest open write, so a row still being wr
     }
   };
   const writer = clients.use(
-    new SqlServerDataSource({ connectionString: scratch.connectionString }),
+    new MssqlDataSource({ connectionString: scratch.connectionString }),
   );
   let last = '';
   // A failed assertion rolls the write back, which would otherwise hold the
@@ -582,7 +582,7 @@ test('the database version moves when a rowversion or a tracked table changes, a
   await using scratch = await sqlServer.database();
   await using clients = new AsyncDisposableStack();
   const admin = clients.use(
-    new SqlServerDataSource({ connectionString: scratch.connectionString }),
+    new MssqlDataSource({ connectionString: scratch.connectionString }),
   );
   await admin.query(
     'CREATE TABLE dbo.stamped (id int PRIMARY KEY, note int, stamp rowversion);',
@@ -618,7 +618,7 @@ test('a query of the values of every table that waits for a lock longer than its
   await using scratch = await sqlServer.database();
   await using clients = new AsyncDisposableStack();
   const admin = clients.use(
-    new SqlServerDataSource({ connectionString: scratch.connectionString }),
+    new MssqlDataSource({ connectionString: scratch.connectionString }),
   );
   await admin.query(
     'CREATE TABLE dbo.other (id int PRIMARY KEY); INSERT dbo.other VALUES (1);',
@@ -669,7 +669,7 @@ test('a session that reads 35 seconds after its last read, longer than a watch w
   await using scratch = await sqlServer.database();
   await using clients = new AsyncDisposableStack();
   const admin = clients.use(
-    new SqlServerDataSource({ connectionString: scratch.connectionString }),
+    new MssqlDataSource({ connectionString: scratch.connectionString }),
   );
   await using reader = await readOnlyLogin(scratch, admin, '');
   const loggedIn = async () =>
@@ -712,7 +712,7 @@ test('discovery lists user tables but not views, each with its key in key order,
   await using scratch = await sqlServer.database();
   await using clients = new AsyncDisposableStack();
   const admin = clients.use(
-    new SqlServerDataSource({ connectionString: scratch.connectionString }),
+    new MssqlDataSource({ connectionString: scratch.connectionString }),
   );
   await admin.query(
     `
@@ -775,7 +775,7 @@ test('paging by two over every kind of key reads each row once, in the order the
   await using scratch = await sqlServer.database();
   await using clients = new AsyncDisposableStack();
   const admin = clients.use(
-    new SqlServerDataSource({ connectionString: scratch.connectionString }),
+    new MssqlDataSource({ connectionString: scratch.connectionString }),
   );
   // Each kind: its key columns, and its rows.
   const kinds: Record<string, [string, string]> = {
@@ -863,7 +863,7 @@ test('every type reads back exactly, at its limits, as the text or number that k
   await using scratch = await sqlServer.database();
   await using clients = new AsyncDisposableStack();
   const admin = clients.use(
-    new SqlServerDataSource({ connectionString: scratch.connectionString }),
+    new MssqlDataSource({ connectionString: scratch.connectionString }),
   );
   // A batch cannot use a type it creates.
   await admin.query('CREATE TYPE dbo.Phone FROM nvarchar(20) NULL;', {});
@@ -1021,7 +1021,7 @@ test('a database that is offline fails its login as no refused login, and a wron
   await using scratch = await sqlServer.database();
   await using clients = new AsyncDisposableStack();
   const admin = clients.use(
-    new SqlServerDataSource({
+    new MssqlDataSource({
       connectionString: scratch.connectionString.replace(
         `Database=${scratch.database}`,
         'Database=master',
@@ -1069,7 +1069,7 @@ test('a connection lost in the middle of a read is closed', async () => {
   {
     await using configuration = new AsyncDisposableStack();
     const master = configuration.use(
-      new SqlServerDataSource({
+      new MssqlDataSource({
         connectionString: scratch.connectionString.replace(
           `Database=${scratch.database}`,
           'Database=master',
@@ -1085,7 +1085,7 @@ test('a connection lost in the middle of a read is closed', async () => {
     );
   }
   const admin = clients.use(
-    new SqlServerDataSource({ connectionString: scratch.connectionString }),
+    new MssqlDataSource({ connectionString: scratch.connectionString }),
   );
   await admin.query(
     `

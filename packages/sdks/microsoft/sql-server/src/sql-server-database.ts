@@ -1,6 +1,6 @@
 import {
+  MssqlDataSource,
   type SqlServerConnectionStringOptions,
-  SqlServerDataSource,
   type SqlServerDataSourceOptions,
 } from '@zukhruf/sql/mssql';
 
@@ -53,8 +53,8 @@ export class SqlServerDatabase {
 
   // A data source of the database, for work that writes it. Dispose it to
   // close its connections.
-  dataSource(): SqlServerDataSource {
-    return new SqlServerDataSource(this.#connection);
+  dataSource(): MssqlDataSource {
+    return new MssqlDataSource(this.#connection);
   }
 
   // The signal cancels the query that opens the session, and an aborted open

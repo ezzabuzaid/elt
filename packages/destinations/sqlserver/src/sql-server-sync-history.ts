@@ -1,6 +1,6 @@
 import { hash } from 'node:crypto';
 
-import type { SqlServerDataSource } from '@zukhruf/sql/mssql';
+import type { MssqlDataSource } from '@zukhruf/sql/mssql';
 import {
   SqlServerColumnNotFoundError,
   SqlServerConnectionClosedError,
@@ -176,7 +176,7 @@ export class SqlServerSyncHistory extends SyncHistory<SqlServerTable> {
 // session that the server or the network ended let go of the lock with its
 // transaction, so its dispose has nothing left to release.
 async function holdLock(
-  dataSource: SqlServerDataSource,
+  dataSource: MssqlDataSource,
   resource: string,
 ): Promise<AsyncDisposable> {
   const { promise: granted, resolve: grant } = Promise.withResolvers<void>();
