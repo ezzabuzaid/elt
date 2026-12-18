@@ -13,16 +13,16 @@
     "@eltjs/elt": "*",
     "@eltjs/sdk-apple-books": "0.0.1",
     "@eltjs/source-apple-macos": "0.0.1",
-    "@zukhruf/fs": "^0.8.660",
-    "@zukhruf/snapshot-differential": "^0.8.660"
+    "@zukhruf/fs": "^0.8.661",
+    "@zukhruf/snapshot-differential": "^0.8.661"
   },
   "devDependencies": {
     "@eltjs/codec-apple-reference-date": "0.0.1",
     "@eltjs/elt-sqlite": "*",
     "@sinonjs/fake-timers": "15.4.0",
-    "@zukhruf/database": "^0.8.660",
-    "@zukhruf/sqlite-open": "^0.8.660",
-    "@zukhruf/tcc": "^0.8.660",
-    "@zukhruf/testing": "^0.8.660"
+    "@zukhruf/database": "^0.8.661",
+    "@zukhruf/sqlite-open": "^0.8.661",
+    "@zukhruf/tcc": "^0.8.661",
+    "@zukhruf/testing": "^0.8.661"
   }
 }
