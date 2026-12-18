@@ -1,5 +1,7 @@
 # Each lock is an application lock of SQL Server, and each copy holds a lease
 
+Superseded in part on 2026-12-18 (zukhruf #9064) for the checkpoint tables: the destination's checkpoint store makes them. Each load's `CheckpointStore` over a `SqlServerDatabase` of the load's data source provisions `zukhruf_checkpoints` and `zukhruf_checkpoint_states` at its first operation, under the lock of `@zukhruf/schema-drift` ([checkpoint ADR 0021](https://github.com/JanuaryLabs/zukhruf/blob/main/packages/checkpoint/docs/adr/0021-the-store-provisions-its-two-tables-at-its-first-operation-and-keeps-their-rows.md)); the host's warehouse declaration makes the other fixed tables.
+
 Superseded in part on 2026-12-11 (#7826) by [ADR 0022](./0022-the-destination-works-through-sql-server-data-source-of-zukhruf-sql.md): the lock of an attempt of the sync history is owned by a transaction that stays open for the pass on a connection of its own, not by a session.
 
 Superseded in part on 2026-11-28 (#6281) for the lease of a copy. No lease keeps a copy: a newer claim of its checkpoint fences the older run, and the checkpoints are on the load's connection ([ADR 0018](./0018-the-checkpoints-are-kept-on-the-connection-of-the-load.md)).

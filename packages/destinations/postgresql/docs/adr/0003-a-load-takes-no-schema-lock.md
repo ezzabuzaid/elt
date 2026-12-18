@@ -1,5 +1,7 @@
 # A load takes no schema lock
 
+Superseded in part on 2026-12-18 (zukhruf #9064) for the checkpoint store: it makes its two tables. Each load's `CheckpointStore` over a `PostgresDatabase` of the load's connection provisions `zukhruf_checkpoints` and `zukhruf_checkpoint_states` at its first operation, and that provision takes the lock of `@zukhruf/schema-drift` ([checkpoint ADR 0021](https://github.com/JanuaryLabs/zukhruf/blob/main/packages/checkpoint/docs/adr/0021-the-store-provisions-its-two-tables-at-its-first-operation-and-keeps-their-rows.md)). The rest of the 2026-12-02 paragraph holds.
+
 Superseded in part on 2026-12-02 (#2625) for the DDL locks of the fixed objects. The checkpoint store and `install()` make no tables, so they take no lock of the schema; the host's `warehouse.apply` takes a lock that its transaction owns (schema-drift ADR 0014). `publishPostgresViews` keeps the lock of `marts` ([ADR 0014](./0014-the-host-applies-the-warehouse-declaration-that-the-destination-exports.md)).
 
 Superseded in part on 2026-11-20 (#4886) by [ADR 0010](./0010-readers-look-in-marts-and-elt-keeps-its-tables-in-warehouse.md): the tables of the writers are made in a transaction of their own, under the lock of `_warehouse`, before the commits of a load, so the first commit of a table takes no schema lock.
