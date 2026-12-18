@@ -25,7 +25,7 @@ import {
 import type { SqlServerDatabase } from '@eltjs/sdk-microsoft-sql-server';
 
 import type { EncodedValue, SqlServerColumn } from './sql-server-column.ts';
-import { transaction, waitingAtMost } from './sql-server-connection.ts';
+import { waitingAtMost } from './sql-server-connection.ts';
 import { refreshDependents } from './sql-server-dependents.ts';
 import { TargetDescriptions } from './sql-server-descriptions.ts';
 import { storedColumns, storedFit } from './sql-server-fit.ts';
@@ -893,7 +893,7 @@ export abstract class SqlServerWriter extends Writer {
         stage,
         keyIndex: this.#keyIndex,
       });
-    let mode: ReloadMode = await transaction(connection, async (connection) => {
+    let mode: ReloadMode = await connection.transaction(async (connection) => {
       await this.#refuse(connection, writer);
       const target = await fit(connection, this.qualifiedName);
       const decided = reloadMode({

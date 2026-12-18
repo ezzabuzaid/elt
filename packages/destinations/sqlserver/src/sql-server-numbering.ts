@@ -2,7 +2,7 @@ import type { SqlServerQueryable } from '@zukhruf/sql/sqlserver';
 
 import { type NumberedStore, type Numbering, numbering } from '@eltjs/elt';
 
-import { takeLock, transaction } from './sql-server-connection.ts';
+import { takeLock } from './sql-server-connection.ts';
 import { quote } from './sql-server-identifiers.ts';
 import { warehouse } from './sql-server-schemas.ts';
 import { SqlServerSetupError } from './sql-server-setup-error.ts';
@@ -134,7 +134,7 @@ export async function openLoad(
   openedAt: Date,
 ): Promise<string> {
   const [column, name] = owned(owner);
-  const [load] = await transaction(connection, async (transaction) => {
+  const [load] = await connection.transaction(async (transaction) => {
     await takeLock(transaction, `${warehouse}._elt_loads`);
     return transaction.query(
       `DECLARE @load table ([id] bigint);
@@ -368,7 +368,7 @@ export async function readNumbering(
 ): Promise<Numbering | null> {
   const settled = await settledMark(queryable);
   if (settled === null) return null;
-  return transaction(queryable, (snapshot) => numberingIn(snapshot, settled), {
+  return queryable.transaction((snapshot) => numberingIn(snapshot, settled), {
     isolationLevel: 'snapshot',
   });
 }

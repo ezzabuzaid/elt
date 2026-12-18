@@ -5,21 +5,6 @@ import type { SqlServerDatabase } from '@eltjs/sdk-microsoft-sql-server';
 // The parts of a SQL Server login, or an ADO.NET connection string.
 export type SqlServerLogin = ConstructorParameters<typeof SqlServerDatabase>[0];
 
-// What work does becomes durable and visible together, or not at all, and
-// gives what work gives: the transaction of @zukhruf/sql gives no value.
-export async function transaction<T>(
-  queryable: SqlServerQueryable,
-  work: (transaction: SqlServerQueryable) => Promise<T>,
-  options?: Parameters<SqlServerQueryable['transaction']>[1],
-): Promise<T> {
-  const { promise, resolve } = Promise.withResolvers<T>();
-  await queryable.transaction(
-    async (transaction) => resolve(await work(transaction)),
-    options,
-  );
-  return promise;
-}
-
 // Holds the application lock elt:<name> until the transaction ends, so the
 // transactions that take the lock of one name run one at a time (ADR 0009).
 // The views of marts take the lock of marts, as SQL Server refuses a second

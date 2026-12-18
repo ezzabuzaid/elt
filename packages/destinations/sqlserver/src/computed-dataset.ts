@@ -29,7 +29,6 @@ import {
 } from '@eltjs/elt';
 
 import { SqlServerChangeLog } from './sql-server-change-log.ts';
-import { transaction } from './sql-server-connection.ts';
 import { refreshDependents } from './sql-server-dependents.ts';
 import { SqlServerDerivedStatus } from './sql-server-derived-status.ts';
 import { TargetDescriptions } from './sql-server-descriptions.ts';
@@ -443,7 +442,7 @@ export class ComputedDataset<Input> extends DerivedDataset<SqlServerTable> {
       let number: Promise<number> | undefined;
       return () => (number ??= load.number(connection));
     };
-    const kept = await transaction(load.dataSource, async (connection) => {
+    const kept = await load.dataSource.transaction(async (connection) => {
       const commit = commits(connection);
       await this.#declare(connection, commit);
       const rows = new Map<string, StoredOutput>();
@@ -485,7 +484,7 @@ export class ComputedDataset<Input> extends DerivedDataset<SqlServerTable> {
     ) =>
       turns.run(
         () =>
-          transaction(load.dataSource, (connection) =>
+          load.dataSource.transaction((connection) =>
             work(connection, commits(connection)),
           ),
         { signal },

@@ -25,7 +25,7 @@ import {
 } from '@eltjs/elt';
 import { SqlServerDatabase } from '@eltjs/sdk-microsoft-sql-server';
 
-import { type SqlServerLogin, transaction } from './sql-server-connection.ts';
+import type { SqlServerLogin } from './sql-server-connection.ts';
 import { SqlServerDestination } from './sql-server-destination.ts';
 import { failureType } from './sql-server-failure-type.ts';
 import { catalog, syncHistoryViews } from './sql-server-sync-history-schema.ts';
@@ -106,7 +106,7 @@ export class SqlServerSyncHistory extends SyncHistory<SqlServerTable> {
   ): Promise<RecordedPass<SqlServerTable>> {
     await using stack = new AsyncDisposableStack();
     const dataSource = stack.use(this.#database.dataSource());
-    const id = await transaction(dataSource, async (recording) => {
+    const id = await dataSource.transaction(async (recording) => {
       await failEnded(recording, connection.name, at);
       const [attempt] = await recording.query(
         `INSERT INTO ${attempts} ([connector], [source], [started_at]) OUTPUT CONVERT(nvarchar(20), inserted.[id]) AS [id] VALUES (@connector, @source, CAST(@at AS datetimeoffset(3)))`,

@@ -4,7 +4,6 @@ import type { SqlServerQueryable } from '@zukhruf/sql/sqlserver';
 import type { PipelineClock } from '@eltjs/elt';
 import type { SqlServerDatabase } from '@eltjs/sdk-microsoft-sql-server';
 
-import { transaction } from './sql-server-connection.ts';
 import {
   type LoadOwner,
   closeLoad,
@@ -58,7 +57,7 @@ export class SqlServerLoad implements AsyncDisposable {
   commit<T>(
     work: (transaction: SqlServerQueryable, committedIn: number) => Promise<T>,
   ): Promise<T> {
-    return transaction(this.dataSource, async (inside) =>
+    return this.dataSource.transaction(async (inside) =>
       work(inside, await this.number(inside)),
     );
   }
