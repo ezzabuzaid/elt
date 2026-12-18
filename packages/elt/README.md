@@ -160,7 +160,7 @@ const results = await pipeline.run(); // [{ copy, count, deleted }, ...] in decl
 - The host applies `warehouse` of elt-sqlite to the file before the first pass. It is the declaration of the file's fixed tables and views: the commit numbering, the sync history and the catalog. A load and the sync history only check them, and throw `SchemaDriftError` when one is missing or stale. The checkpoint store makes its own two tables at the first load. See [Checkpoints of elt-sqlite](../destinations/sqlite/README.md#checkpoints).
 - The copy of `accounts` declares its columns. The copy of `notes` infers its columns from the stream, and it deduplicates on the `id` key of the stream.
 - Apple Notes gives its streams as properties: `accounts`, `folders`, `notes`, `inlineAttachments` and `attachments`. `discover({ signal })` gives the same frozen streams to the pipeline and to code that lists streams.
-- A declaration does not read Notes, and `discover()` does not read Notes. Neither opens a store.
+- A declaration does not read Notes, and `discover({ signal })` does not read Notes. Neither opens a store.
 
 ## Sync modes
 
@@ -2645,7 +2645,7 @@ The files of the pipeline:
 src/core/
   pipeline.ts           Pipeline: run, watch, retries, and the refreshes at each commit
   replication.ts        one pass: checkpoints, the load and its stages
-  connection.ts         Connection, and configure(): each copy with its configuration for one run
+  connection.ts         Connection, and configure(catalog): each copy with its configuration for one run
   copy.ts               Copy, its outcome and its progress
   copy-configuration.ts the modes, keys, cursor and dedup policy of a copy, resolved against its stream
   configured-copy.ts    ConfiguredCopy: the checkpoint stream, the reset and the clear of a copy
