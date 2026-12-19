@@ -19,6 +19,7 @@ Paths are in `packages/elt/src/core`. Line numbers are those of the commit that 
 | The deadline: `retryAt.get(inARow) ?? now + backoff.duration(inARow - 1)`, then `retryAt.set(inARow, at)`                                  | :646-650              | :281-286                      |
 | A success, another type of failure or the limit deletes the entry                                                                          | :651                  | :264, :287                    |
 | The next wait ends at the smallest deadline: `Math.min(...[...retries.values()].map(({ at }) => at))`                                      | :596                  | :315                          |
+| A deadline already past waits 0 ms, not a negative time: `Math.max(0, due - now)` (#9188)                                                  | :790                  | :337                          |
 
 The limit and the back-off are the same values: the watch reads the module constants `retryLimit` and `retryBackoff` of `pipeline.ts`, and the pipeline gives the same two to `DerivedRefreshes` as its `RetryPolicy`.
 
