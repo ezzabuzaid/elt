@@ -19,3 +19,11 @@ Both copies give the field that a column adds beside itself the next free name: 
 | Copy                                                                    | Source                                                                           | What changed                                                                                                                                                                                |
 | ----------------------------------------------------------------------- | -------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `packages/sources/sqlite/database/src/sqlite-fields.ts` (`TableFields`) | `packages/sources/microsoft/sql-server/src/sql-server-fields.ts` (`TableFields`) | One suffix per class of cell its main field cannot hold (`_integer`, `_real`, `_text`, `_blob`, `_malformed`), each a side field of the column; a column resolves once to a `ColumnFields`. |
+
+## Opening a DataVersion at the first read of its gauge
+
+`DataVersion` of `@zukhruf/sqlite-data-version` opens its connection when it is made, and elt's ADR 0020 asks a gauge to open what it reads at its first read. Both copies make the `DataVersion` at the gauge's first read. The gap is filed in zukhruf; once `DataVersion` opens lazily, both copies go.
+
+| Copy                                                                    | Source                                                                                | What changed                                                                                          |
+| ----------------------------------------------------------------------- | ------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------- |
+| `packages/sdks/sqlite/database/src/sqlite-version.ts` (`SQLiteVersion`) | `packages/sdks/macos/app-database/src/app-database-version.ts` (`AppDatabaseVersion`) | No `'unavailable'` value: a file that cannot be opened fails the read, as elt reports a failed gauge. |

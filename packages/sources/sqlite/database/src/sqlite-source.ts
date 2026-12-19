@@ -1,5 +1,6 @@
 import {
   Catalog,
+  type ChangeSignal,
   type CopyConfiguration,
   type ExtractionCoverage,
   type FailureType,
@@ -8,7 +9,11 @@ import {
   type SourceMessage,
   type Stream,
 } from '@eltjs/elt';
-import { SQLiteChangedError, SQLiteRead } from '@eltjs/sdk-sqlite-database';
+import {
+  SQLiteChangedError,
+  SQLiteRead,
+  SQLiteVersion,
+} from '@eltjs/sdk-sqlite-database';
 
 import { TableFields } from './sqlite-fields.ts';
 import {
@@ -75,8 +80,18 @@ export class SQLiteSource extends Source<SQLiteRead> {
     return null;
   }
 
-  override changeSignals() {
-    return [];
+  // One signal over every stream: a commit to the file can change any table.
+  // A data_version read is local, so a check that takes the whole interval
+  // is stuck.
+  override changeSignals(streams: readonly Stream[]): Iterable<ChangeSignal> {
+    return [
+      {
+        gauge: new SQLiteVersion(this.#path),
+        streams,
+        interval: 1000,
+        timeout: 1000,
+      },
+    ];
   }
 
   protected override extract(

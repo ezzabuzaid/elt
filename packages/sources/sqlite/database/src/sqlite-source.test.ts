@@ -1,10 +1,11 @@
 import assert from 'node:assert/strict';
 import { isUtf8 } from 'node:buffer';
-import { readFile, readdir } from 'node:fs/promises';
+import { readFile, readdir, rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import { test } from 'node:test';
 
-import { SemaphoreSlim } from '@zukhruf/async';
+import { createClock } from '@sinonjs/fake-timers';
+import { ChangeWatcher, SemaphoreSlim } from '@zukhruf/async';
 import {
   CheckpointStore,
   ConsumerGroup,
@@ -13,7 +14,8 @@ import {
 import { SqliteDatabase } from '@zukhruf/database/sqlite';
 import { TemporaryFiles } from '@zukhruf/fs';
 import { quoteIdentifier as quoted } from '@zukhruf/sql/sqlite';
-import { open } from '@zukhruf/sqlite-open';
+import { MissingError, open } from '@zukhruf/sqlite-open';
+import { waitFor } from '@zukhruf/testing/async';
 import * as fc from 'fast-check';
 
 import {
@@ -21,6 +23,7 @@ import {
   Copy,
   CopyConfiguration,
   Pipeline,
+  type PipelineClock,
   PipelineError,
   type ResumedPartition,
   StreamStatus,
@@ -475,13 +478,14 @@ async function pipeline(
   directory: string,
   signal: AbortSignal,
   modes: typeof fullRefresh | typeof snapshot,
+  clock: PipelineClock = globalThis,
 ) {
   const destination = withWarehouse(
     new SQLiteDestination({ path: join(directory, 'out.sqlite') }),
   );
   const { streams } = await source.discover({ signal });
   return new Pipeline({
-    clock: globalThis,
+    clock,
     history: new SQLiteSyncHistory(),
     connections: [
       new Connection({
@@ -1648,7 +1652,10 @@ class RenameColumn implements fc.AsyncCommand<Migrating, Migrating> {
     this.#to = to;
   }
 
+  // Newer SQLite refuses to rename a column named after a rowid alias:
+  // "cannot rename from rowid alias".
   check = (model: Readonly<Migrating>) =>
+    !['rowid', '_rowid_', 'oid'].includes(this.#from.toLowerCase()) &&
     model.columns.some(({ name }) => name === this.#from) &&
     !model.holds(this.#to);
 
@@ -1907,4 +1914,165 @@ test('a side field whose last cell is gone drops its column on the next sync, wh
       loaded: multiset(upstreamRows(path, layouts)),
     },
   );
+});
+
+test('a watch of the file is one change signal over every selected stream, checked each second, whose gauge opens the file at its first check, so a file missing then fails that check alone', async (t) => {
+  await using scratch = await new TemporaryFiles().directory('elt-sqlite-');
+  const path = join(scratch.path, 'upstream.db');
+  {
+    using upstream = open(path);
+    upstream.exec(
+      `CREATE TABLE "a" ("n"); CREATE TABLE "b" ("k" INTEGER PRIMARY KEY)`,
+    );
+  }
+  const source = new SQLiteSource({ path, name: 'shop' });
+  const { streams } = await source.discover({ signal: t.signal });
+  await rm(path);
+
+  const signals = [...source.changeSignals(streams)];
+  const controller = new AbortController();
+  const checks = new ChangeWatcher(
+    signals.map(({ gauge }) => gauge),
+    { interval: 1, timeout: 5_000, clock: globalThis },
+  ).watch(AbortSignal.any([controller.signal, t.signal]));
+  try {
+    const check = async () => {
+      const { value } = await checks.next();
+      assert.ok(value, 'the watch ended');
+      return [...value.values()].map((outcome) =>
+        outcome.state === 'failed'
+          ? outcome.error instanceof MissingError
+            ? 'missing'
+            : String(outcome.error)
+          : outcome.state,
+      );
+    };
+    const missing = await check();
+    {
+      using upstream = open(path);
+      upstream.exec(`CREATE TABLE "a" ("n")`);
+    }
+    const back = await check();
+
+    assert.deepEqual(
+      {
+        signals: signals.map(({ streams, interval, timeout }) => ({
+          streams: streams.map(({ name }) => name).sort(),
+          interval,
+          timeout,
+        })),
+        checks: [missing, back],
+      },
+      {
+        signals: [{ streams: ['a', 'b'], interval: 1000, timeout: 1000 }],
+        checks: [['missing'], ['changed']],
+      },
+    );
+  } finally {
+    controller.abort();
+    await checks.return();
+    // The pipeline owns the gauges of a watch, and a test that reads them owns
+    // them in its place.
+    for (const { gauge } of signals)
+      if (isDisposable(gauge)) gauge[Symbol.dispose]();
+  }
+});
+
+const isDisposable = (value: object): value is Disposable =>
+  Symbol.dispose in value;
+
+// The rows each pass of a watch of the file's one keyed table loads: the
+// first pass, a pass after write changes the file, and none past the next
+// check, when nothing changed.
+async function watchedPasses(
+  path: string,
+  directory: string,
+  write: () => void,
+  signal: AbortSignal,
+): Promise<number[]> {
+  const clock = createClock();
+  const watching = await pipeline(
+    new SQLiteSource({ path, name: 'shop' }),
+    directory,
+    signal,
+    snapshot,
+    clock,
+  );
+  const controller = new AbortController();
+  const counts: number[] = [];
+  const passes = watching.watch({
+    // A pass that never comes ends the watch, so the assertion fails.
+    signal: AbortSignal.any([controller.signal, signal]),
+  });
+  for (let next = passes.next(); ;) {
+    const pass = await next;
+    if (pass.done) break;
+    assert.equal(pass.value.kind, 'pass');
+    counts.push(pass.value.outcomes[0]?.count ?? -1);
+    // Pulled before the clock moves, so a pass with no change shows.
+    next = passes.next();
+    if (controller.signal.aborted) continue;
+    // The check is due once the watch waits for it.
+    await waitFor(() => assert.ok(clock.countTimers() > 0), {
+      signal,
+      interval: 1,
+    });
+    if (counts.length === 1) {
+      write();
+      await clock.tickAsync(1000);
+    } else {
+      // Past the next check: a pass with no change would show.
+      await clock.tickAsync(1500);
+      await waitFor(() => assert.ok(clock.countTimers() > 0), {
+        signal,
+        interval: 1,
+      });
+      controller.abort();
+    }
+  }
+  return counts;
+}
+
+test('a watch runs a pass after another connection writes the file, and none while nothing changes', async (t) => {
+  await using scratch = await new TemporaryFiles().directory('elt-sqlite-');
+  const path = join(scratch.path, 'upstream.db');
+  {
+    using upstream = open(path);
+    upstream.exec(
+      `CREATE TABLE "t" ("k" INTEGER PRIMARY KEY, "n");
+       INSERT INTO "t" VALUES (1, 'a'), (2, 'b')`,
+    );
+  }
+
+  const counts = await watchedPasses(
+    path,
+    scratch.path,
+    () => {
+      using writer = open(path);
+      writer.exec(`INSERT INTO "t" VALUES (3, 'c')`);
+    },
+    t.signal,
+  );
+
+  assert.deepEqual(counts, [2, 1]);
+});
+
+test('a watch wakes on a commit in WAL mode while the writer keeps its connection, and so its WAL, open', async (t) => {
+  await using scratch = await new TemporaryFiles().directory('elt-sqlite-');
+  const path = join(scratch.path, 'upstream.db');
+  using writer = open(path);
+  writer.exec(
+    `PRAGMA journal_mode = WAL;
+     CREATE TABLE "t" ("k" INTEGER PRIMARY KEY, "n");
+     INSERT INTO "t" VALUES (1, 'a'), (2, 'b')`,
+  );
+
+  const counts = await watchedPasses(
+    path,
+    scratch.path,
+    () => writer.exec(`INSERT INTO "t" VALUES (3, 'c')`),
+    t.signal,
+  );
+
+  assert.deepEqual(counts, [2, 1]);
 });
