@@ -1,10 +1,11 @@
-import { existsSync, readFileSync, readdirSync, readlinkSync } from 'node:fs';
+import { existsSync, readFileSync, readlinkSync } from 'node:fs';
 import { hostname } from 'node:os';
 import { join } from 'node:path';
 
 import { AppFilesVersion } from '@eltjs/sdk-macos-app-database';
 
 import { LocalStateFormatError } from './errors.ts';
+import { ChromiumProfileFolders } from './profile-folders.ts';
 
 // A profile folder of a Chromium browser, such as Default or Profile 5.
 export type ChromiumProfile = {
@@ -52,14 +53,17 @@ export class ChromiumBrowser {
   // when asked, so a profile made after the module loaded is found. A browser
   // that is not installed has none.
   profiles(home: string, file: string): ChromiumProfile[] {
-    const root = this.root(home);
-    if (!existsSync(root)) return [];
-    return readdirSync(root, { withFileTypes: true })
-      .filter(
-        (entry) =>
-          entry.isDirectory() && existsSync(join(root, entry.name, file)),
-      )
-      .map((entry) => ({ folder: entry.name, path: join(root, entry.name) }));
+    return this.profileFolders(home, [file]).read();
+  }
+
+  // The profile folders that hold one of files, for a reader that asks again
+  // and again, as a change watch does: each read looks again only where the
+  // folders changed.
+  profileFolders(
+    home: string,
+    files: readonly string[],
+  ): ChromiumProfileFolders {
+    return new ChromiumProfileFolders(this.root(home), files);
   }
 
   // The name the user gave each profile, by folder, from Local State, the

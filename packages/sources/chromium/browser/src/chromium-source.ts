@@ -1,5 +1,7 @@
 import { join } from 'node:path';
 
+import { Group } from '@zukhruf/async';
+
 import {
   Catalog,
   type ChangeSignal,
@@ -27,7 +29,7 @@ import {
   storeFiles,
 } from './chromium-scan.ts';
 import type { ChromiumReader } from './chromium-stream.ts';
-import { HistoryGauge, ProfilesGauge } from './store-gauges.ts';
+import { BookmarksGauge, HistoryGauge, ProfileFiles } from './store-gauges.ts';
 import { BookmarksStream } from './streams/bookmarks-stream.ts';
 import { DownloadsStream } from './streams/downloads-stream.ts';
 import { HistoryItemsStream } from './streams/history-items-stream.ts';
@@ -167,15 +169,15 @@ export class ChromiumSource extends Source<ChromiumScan> {
   // History, a rewrite of any Bookmarks or of Local State, and a profile
   // that gains or loses one of them.
   override changeSignals(streams: readonly Stream[]): Iterable<ChangeSignal> {
+    const files = new ProfileFiles(
+      this.browser.profileFolders(this.home, Object.values(storeFiles)),
+      this.scope,
+    );
     const gauges = {
-      history: () => new HistoryGauge(() => this.#files('history')),
-      bookmarks: () =>
-        ChromiumBookmarks.version(() => this.#files('bookmarks')),
+      history: () => new HistoryGauge(files),
+      bookmarks: () => new BookmarksGauge(files),
       profiles: () =>
-        new ProfilesGauge(this.browser.localStateVersion(this.home), () => [
-          ...this.#files('history'),
-          ...this.#files('bookmarks'),
-        ]),
+        new Group([this.browser.localStateVersion(this.home), files]),
     };
     return Map.groupBy(
       streams,
