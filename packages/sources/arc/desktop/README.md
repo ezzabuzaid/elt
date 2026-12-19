@@ -34,14 +34,18 @@ await new Pipeline({
       name: 'arc',
       source,
       destination,
-      steps: [source.spaces, source.sidebarItems].map(
-        (stream) =>
-          new Copy(stream, destination.table(stream.name), {
-            id: stream.name,
-            syncMode: 'incremental',
-            destinationSyncMode: 'append_dedup',
-          }),
-      ),
+      steps: [
+        new Copy(source.spaces, destination.table('spaces'), {
+          id: 'spaces',
+          syncMode: 'incremental',
+          destinationSyncMode: 'append_dedup',
+        }),
+        new Copy(source.sidebarItems, destination.table('sidebarItems'), {
+          id: 'sidebarItems',
+          syncMode: 'incremental',
+          destinationSyncMode: 'append_dedup',
+        }),
+      ],
     }),
   ],
   admission: new SemaphoreSlim(1),

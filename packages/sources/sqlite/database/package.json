@@ -1,0 +1,27 @@
+{
+  "name": "@eltjs/source-sqlite-database",
+  "version": "0.0.1",
+  "private": true,
+  "description": "An elt source for one SQLite database file: each table becomes a stream.",
+  "type": "module",
+  "exports": {
+    "./sqlite-source": {
+      "types": "./dist/sqlite-source.d.ts",
+      "default": "./dist/sqlite-source.js"
+    }
+  },
+  "dependencies": {
+    "@eltjs/elt": "*",
+    "@eltjs/sdk-sqlite-database": "0.0.1"
+  },
+  "devDependencies": {
+    "@eltjs/elt-sqlite": "*",
+    "@zukhruf/async": "^0.8.674",
+    "@zukhruf/checkpoint": "^0.8.674",
+    "@zukhruf/database": "^0.8.674",
+    "@zukhruf/fs": "^0.8.674",
+    "@zukhruf/sql": "^0.8.674",
+    "@zukhruf/sqlite-open": "^0.8.674",
+    "fast-check": "^5.0.1"
+  }
+}

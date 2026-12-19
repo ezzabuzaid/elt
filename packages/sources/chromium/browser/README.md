@@ -26,9 +26,6 @@ const destination = new SQLiteDestination({ path: './dia.sqlite' });
   using database = open(destination.path);
   warehouse.apply(database, { rows: 'keep' });
 }
-const { streams } = await source.discover({
-  signal: AbortSignal.timeout(60_000),
-});
 
 await new Pipeline({
   clock: globalThis,
@@ -38,14 +35,38 @@ await new Pipeline({
       name: 'dia',
       source,
       destination,
-      steps: streams.map(
-        (stream) =>
-          new Copy(stream, destination.table(stream.name), {
-            id: stream.name,
-            syncMode: 'incremental',
-            destinationSyncMode: 'append_dedup',
-          }),
-      ),
+      steps: [
+        new Copy(source.profiles, destination.table('profiles'), {
+          id: 'profiles',
+          syncMode: 'incremental',
+          destinationSyncMode: 'append_dedup',
+        }),
+        new Copy(source.historyItems, destination.table('historyItems'), {
+          id: 'historyItems',
+          syncMode: 'incremental',
+          destinationSyncMode: 'append_dedup',
+        }),
+        new Copy(source.historyVisits, destination.table('historyVisits'), {
+          id: 'historyVisits',
+          syncMode: 'incremental',
+          destinationSyncMode: 'append_dedup',
+        }),
+        new Copy(source.downloads, destination.table('downloads'), {
+          id: 'downloads',
+          syncMode: 'incremental',
+          destinationSyncMode: 'append_dedup',
+        }),
+        new Copy(source.searchTerms, destination.table('searchTerms'), {
+          id: 'searchTerms',
+          syncMode: 'incremental',
+          destinationSyncMode: 'append_dedup',
+        }),
+        new Copy(source.bookmarks, destination.table('bookmarks'), {
+          id: 'bookmarks',
+          syncMode: 'incremental',
+          destinationSyncMode: 'append_dedup',
+        }),
+      ],
     }),
   ],
   admission: new SemaphoreSlim(1),

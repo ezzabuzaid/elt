@@ -62,9 +62,6 @@ const driveItems = destination.table('sharepoint_drive_items', (c) => [
     .text('documentRef')
     .from(source.driveItems.file.accepting(parser).store(files)),
 ]);
-const { streams } = await source.discover({
-  signal: AbortSignal.timeout(60_000),
-});
 
 await new Pipeline({
   clock: globalThis,
@@ -74,20 +71,56 @@ await new Pipeline({
       name: 'sharepoint',
       source,
       destination,
-      steps: streams.map(
-        (stream) =>
-          new Copy(
-            stream,
-            stream === source.driveItems
-              ? driveItems
-              : destination.table(`sharepoint_${stream.name}`),
-            {
-              id: `${source.identity}/${stream.name}`,
-              syncMode: 'incremental',
-              destinationSyncMode: 'append_dedup',
-            },
-          ),
-      ),
+      steps: [
+        new Copy(source.sites, destination.table('sharepoint_sites'), {
+          id: 'sharepoint:0b7f3f60-1f2c-4c5e-9d0a-6a1f2e3d4c5b/sites',
+          syncMode: 'incremental',
+          destinationSyncMode: 'append_dedup',
+        }),
+        new Copy(source.drives, destination.table('sharepoint_drives'), {
+          id: 'sharepoint:0b7f3f60-1f2c-4c5e-9d0a-6a1f2e3d4c5b/drives',
+          syncMode: 'incremental',
+          destinationSyncMode: 'append_dedup',
+        }),
+        new Copy(source.driveItems, driveItems, {
+          id: 'sharepoint:0b7f3f60-1f2c-4c5e-9d0a-6a1f2e3d4c5b/driveItems',
+          syncMode: 'incremental',
+          destinationSyncMode: 'append_dedup',
+        }),
+        new Copy(source.lists, destination.table('sharepoint_lists'), {
+          id: 'sharepoint:0b7f3f60-1f2c-4c5e-9d0a-6a1f2e3d4c5b/lists',
+          syncMode: 'incremental',
+          destinationSyncMode: 'append_dedup',
+        }),
+        new Copy(
+          source.listColumns,
+          destination.table('sharepoint_listColumns'),
+          {
+            id: 'sharepoint:0b7f3f60-1f2c-4c5e-9d0a-6a1f2e3d4c5b/listColumns',
+            syncMode: 'incremental',
+            destinationSyncMode: 'append_dedup',
+          },
+        ),
+        new Copy(source.listItems, destination.table('sharepoint_listItems'), {
+          id: 'sharepoint:0b7f3f60-1f2c-4c5e-9d0a-6a1f2e3d4c5b/listItems',
+          syncMode: 'incremental',
+          destinationSyncMode: 'append_dedup',
+        }),
+        new Copy(
+          source.accessRequests,
+          destination.table('sharepoint_accessRequests'),
+          {
+            id: 'sharepoint:0b7f3f60-1f2c-4c5e-9d0a-6a1f2e3d4c5b/accessRequests',
+            syncMode: 'incremental',
+            destinationSyncMode: 'append_dedup',
+          },
+        ),
+        new Copy(source.pages, destination.table('sharepoint_pages'), {
+          id: 'sharepoint:0b7f3f60-1f2c-4c5e-9d0a-6a1f2e3d4c5b/pages',
+          syncMode: 'incremental',
+          destinationSyncMode: 'append_dedup',
+        }),
+      ],
     }),
   ],
   derived: [

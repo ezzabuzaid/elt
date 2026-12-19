@@ -48,10 +48,6 @@ const attachments = destination.table('attachments', (columns) => [
   ...SQLiteColumns.fromSchema(source.attachments.jsonSchema),
   columns.text('attachmentRef').from(source.attachments.file.store(files)),
 ]);
-const options = {
-  syncMode: 'incremental',
-  destinationSyncMode: 'append_dedup',
-} as const;
 
 await new Pipeline({
   clock: globalThis,
@@ -62,21 +58,34 @@ await new Pipeline({
       source,
       destination,
       steps: [
-        ...[
-          source.chats,
-          source.messages,
-          source.chatMessages,
+        new Copy(source.chats, destination.table('chats'), {
+          id: 'chats',
+          syncMode: 'incremental',
+          destinationSyncMode: 'append_dedup',
+        }),
+        new Copy(source.messages, destination.table('messages'), {
+          id: 'messages',
+          syncMode: 'incremental',
+          destinationSyncMode: 'append_dedup',
+        }),
+        new Copy(source.chatMessages, destination.table('chatMessages'), {
+          id: 'chatMessages',
+          syncMode: 'incremental',
+          destinationSyncMode: 'append_dedup',
+        }),
+        new Copy(
           source.messageAttachments,
-        ].map(
-          (stream) =>
-            new Copy(stream, destination.table(stream.name), {
-              id: stream.name,
-              ...options,
-            }),
+          destination.table('messageAttachments'),
+          {
+            id: 'messageAttachments',
+            syncMode: 'incremental',
+            destinationSyncMode: 'append_dedup',
+          },
         ),
         new Copy(source.attachments, attachments, {
           id: 'attachments',
-          ...options,
+          syncMode: 'incremental',
+          destinationSyncMode: 'append_dedup',
         }),
       ],
     }),

@@ -1,0 +1,17 @@
+{
+  "name": "@eltjs/sdk-sqlite-database",
+  "version": "0.0.1",
+  "private": true,
+  "description": "Reads one SQLite database file: discovery, exact reads and its change signal. It knows nothing of elt.",
+  "type": "module",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    }
+  },
+  "dependencies": {
+    "@zukhruf/sql": "^0.8.674",
+    "@zukhruf/sqlite-snapshot": "^0.8.674"
+  }
+}

@@ -41,28 +41,32 @@ await new Pipeline({
       name: 'apple-books',
       source,
       destination,
-      steps: [source.annotations, source.readingDays, source.bookFiles].map(
-        (stream) =>
-          new Copy(
-            stream,
-            destination.table(
-              stream.name,
-              stream.supportsFileTransfer
-                ? (columns) => [
-                    ...SQLiteColumns.fromSchema(stream.jsonSchema),
-                    columns
-                      .text('attachmentRef')
-                      .from(stream.file.store(files)),
-                  ]
-                : undefined,
-            ),
-            {
-              id: stream.name,
-              syncMode: 'incremental',
-              destinationSyncMode: 'append_dedup',
-            },
-          ),
-      ),
+      steps: [
+        new Copy(source.annotations, destination.table('annotations'), {
+          id: 'annotations',
+          syncMode: 'incremental',
+          destinationSyncMode: 'append_dedup',
+        }),
+        new Copy(source.readingDays, destination.table('readingDays'), {
+          id: 'readingDays',
+          syncMode: 'incremental',
+          destinationSyncMode: 'append_dedup',
+        }),
+        new Copy(
+          source.bookFiles,
+          destination.table('bookFiles', (columns) => [
+            ...SQLiteColumns.fromSchema(source.bookFiles.jsonSchema),
+            columns
+              .text('attachmentRef')
+              .from(source.bookFiles.file.store(files)),
+          ]),
+          {
+            id: 'bookFiles',
+            syncMode: 'incremental',
+            destinationSyncMode: 'append_dedup',
+          },
+        ),
+      ],
     }),
   ],
   admission: new SemaphoreSlim(1),

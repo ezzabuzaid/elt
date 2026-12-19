@@ -39,14 +39,23 @@ await new Pipeline({
       name: 'instagram',
       source,
       destination,
-      steps: [source.profiles, source.posts, source.comments].map(
-        (stream) =>
-          new Copy(stream, destination.table(stream.name), {
-            id: stream.name,
-            syncMode: 'incremental',
-            destinationSyncMode: 'append_dedup',
-          }),
-      ),
+      steps: [
+        new Copy(source.profiles, destination.table('profiles'), {
+          id: 'profiles',
+          syncMode: 'incremental',
+          destinationSyncMode: 'append_dedup',
+        }),
+        new Copy(source.posts, destination.table('posts'), {
+          id: 'posts',
+          syncMode: 'incremental',
+          destinationSyncMode: 'append_dedup',
+        }),
+        new Copy(source.comments, destination.table('comments'), {
+          id: 'comments',
+          syncMode: 'incremental',
+          destinationSyncMode: 'append_dedup',
+        }),
+      ],
     }),
   ],
   admission: new SemaphoreSlim(1),

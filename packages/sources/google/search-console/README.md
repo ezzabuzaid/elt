@@ -41,9 +41,6 @@ const source = new SearchConsoleSource({
   siteUrls: ['sc-domain:example.com', 'sc-domain:example.org'],
 });
 const destination = new PostgresDestination({ url });
-const { streams } = await source.discover({
-  signal: AbortSignal.timeout(60_000),
-});
 
 await new Pipeline({
   clock: globalThis,
@@ -53,20 +50,94 @@ await new Pipeline({
       name: 'google-search-console',
       source,
       destination,
-      steps: streams.map(
-        (stream) =>
-          new Copy(
-            stream,
-            destination.table(
-              `search_console_${stream.name.replaceAll(/[A-Z]/g, (letter) => `_${letter.toLowerCase()}`)}`,
-            ),
-            {
-              id: `search-console:${stream.name}`,
-              syncMode: 'incremental',
-              destinationSyncMode: 'append_dedup',
-            },
-          ),
-      ),
+      steps: [
+        new Copy(source.sites, destination.table('search_console_sites'), {
+          id: 'search-console:sites',
+          syncMode: 'incremental',
+          destinationSyncMode: 'append_dedup',
+        }),
+        new Copy(
+          source.sitemaps,
+          destination.table('search_console_sitemaps'),
+          {
+            id: 'search-console:sitemaps',
+            syncMode: 'incremental',
+            destinationSyncMode: 'append_dedup',
+          },
+        ),
+        new Copy(
+          source.sitemapContents,
+          destination.table('search_console_sitemap_contents'),
+          {
+            id: 'search-console:sitemapContents',
+            syncMode: 'incremental',
+            destinationSyncMode: 'append_dedup',
+          },
+        ),
+        new Copy(
+          source.searchAnalyticsDaily,
+          destination.table('search_console_search_analytics_daily'),
+          {
+            id: 'search-console:searchAnalyticsDaily',
+            syncMode: 'incremental',
+            destinationSyncMode: 'append_dedup',
+          },
+        ),
+        new Copy(
+          source.searchAnalyticsQueries,
+          destination.table('search_console_search_analytics_queries'),
+          {
+            id: 'search-console:searchAnalyticsQueries',
+            syncMode: 'incremental',
+            destinationSyncMode: 'append_dedup',
+          },
+        ),
+        new Copy(
+          source.searchAnalyticsPages,
+          destination.table('search_console_search_analytics_pages'),
+          {
+            id: 'search-console:searchAnalyticsPages',
+            syncMode: 'incremental',
+            destinationSyncMode: 'append_dedup',
+          },
+        ),
+        new Copy(
+          source.searchAnalyticsCountries,
+          destination.table('search_console_search_analytics_countries'),
+          {
+            id: 'search-console:searchAnalyticsCountries',
+            syncMode: 'incremental',
+            destinationSyncMode: 'append_dedup',
+          },
+        ),
+        new Copy(
+          source.urlInspection,
+          destination.table('search_console_url_inspection'),
+          {
+            id: 'search-console:urlInspection',
+            syncMode: 'incremental',
+            destinationSyncMode: 'append_dedup',
+          },
+        ),
+        new Copy(
+          source.urlInspectionSitemaps,
+          destination.table('search_console_url_inspection_sitemaps'),
+          {
+            id: 'search-console:urlInspectionSitemaps',
+            syncMode: 'incremental',
+            destinationSyncMode: 'append_dedup',
+          },
+        ),
+        new Copy(
+          source.urlInspectionReferrers,
+          destination.table('search_console_url_inspection_referrers'),
+          {
+            id: 'search-console:urlInspectionReferrers',
+            syncMode: 'incremental',
+            destinationSyncMode: 'append_dedup',
+          },
+        ),
+      ],
     }),
   ],
   admission: new SemaphoreSlim(1),

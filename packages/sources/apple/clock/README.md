@@ -35,14 +35,23 @@ await new Pipeline({
       name: 'apple-clock',
       source,
       destination,
-      steps: [source.alarms, source.timers, source.worldClocks].map(
-        (stream) =>
-          new Copy(stream, destination.table(stream.name), {
-            id: stream.name,
-            syncMode: 'incremental',
-            destinationSyncMode: 'append_dedup',
-          }),
-      ),
+      steps: [
+        new Copy(source.alarms, destination.table('alarms'), {
+          id: 'alarms',
+          syncMode: 'incremental',
+          destinationSyncMode: 'append_dedup',
+        }),
+        new Copy(source.timers, destination.table('timers'), {
+          id: 'timers',
+          syncMode: 'incremental',
+          destinationSyncMode: 'append_dedup',
+        }),
+        new Copy(source.worldClocks, destination.table('worldClocks'), {
+          id: 'worldClocks',
+          syncMode: 'incremental',
+          destinationSyncMode: 'append_dedup',
+        }),
+      ],
     }),
   ],
   admission: new SemaphoreSlim(1),

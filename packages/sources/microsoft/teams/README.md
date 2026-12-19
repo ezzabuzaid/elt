@@ -36,14 +36,23 @@ await new Pipeline({
       name: 'teams',
       source,
       destination,
-      steps: [source.conversations, source.people, source.messages].map(
-        (stream) =>
-          new Copy(stream, destination.table(stream.name), {
-            id: stream.name,
-            syncMode: 'incremental',
-            destinationSyncMode: 'append_dedup',
-          }),
-      ),
+      steps: [
+        new Copy(source.conversations, destination.table('conversations'), {
+          id: 'conversations',
+          syncMode: 'incremental',
+          destinationSyncMode: 'append_dedup',
+        }),
+        new Copy(source.people, destination.table('people'), {
+          id: 'people',
+          syncMode: 'incremental',
+          destinationSyncMode: 'append_dedup',
+        }),
+        new Copy(source.messages, destination.table('messages'), {
+          id: 'messages',
+          syncMode: 'incremental',
+          destinationSyncMode: 'append_dedup',
+        }),
+      ],
     }),
   ],
   admission: new SemaphoreSlim(1),

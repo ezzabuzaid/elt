@@ -41,18 +41,27 @@ await new Pipeline({
       source,
       destination,
       steps: [
-        source.historyItems,
-        source.historyVisits,
-        source.tabs,
-        source.bookmarks,
-      ].map(
-        (stream) =>
-          new Copy(stream, destination.table(stream.name), {
-            id: stream.name,
-            syncMode: 'incremental',
-            destinationSyncMode: 'append_dedup',
-          }),
-      ),
+        new Copy(source.historyItems, destination.table('historyItems'), {
+          id: 'historyItems',
+          syncMode: 'incremental',
+          destinationSyncMode: 'append_dedup',
+        }),
+        new Copy(source.historyVisits, destination.table('historyVisits'), {
+          id: 'historyVisits',
+          syncMode: 'incremental',
+          destinationSyncMode: 'append_dedup',
+        }),
+        new Copy(source.tabs, destination.table('tabs'), {
+          id: 'tabs',
+          syncMode: 'incremental',
+          destinationSyncMode: 'append_dedup',
+        }),
+        new Copy(source.bookmarks, destination.table('bookmarks'), {
+          id: 'bookmarks',
+          syncMode: 'incremental',
+          destinationSyncMode: 'append_dedup',
+        }),
+      ],
     }),
   ],
   admission: new SemaphoreSlim(1),

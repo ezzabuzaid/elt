@@ -11,3 +11,11 @@ Both copies write the puts and the removals of one collection into its map state
 | Copy                                                           | Source                                               | What changed                                                                         |
 | -------------------------------------------------------------- | ---------------------------------------------------- | ------------------------------------------------------------------------------------ |
 | `packages/sources/web/pages/src/web-source.ts` (`writtenUrls`) | `packages/elt/src/core/snapshot.ts` (`writeChanges`) | It writes the crawl's URL records into the map state `crawl`, with their own format. |
+
+## Naming the field a column adds beside itself
+
+Both copies give the field that a column adds beside itself the next free name: `<column><suffix>`, then `_1`, `_2`, with names compared without case. The rule is ADR 0003 of the SQL Server source.
+
+| Copy                                                                    | Source                                                                           | What changed                                                                                                                      |
+| ----------------------------------------------------------------------- | -------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------- |
+| `packages/sources/sqlite/database/src/sqlite-fields.ts` (`TableFields`) | `packages/sources/microsoft/sql-server/src/sql-server-fields.ts` (`TableFields`) | One suffix, `_type`, for a column whose cells hold several SQLite storage classes; each column resolves once to typed or variant. |

@@ -44,14 +44,22 @@ await new Pipeline({
       name: 'apple-call-history',
       source,
       destination,
-      steps: [source.calls, source.callParticipants].map(
-        (stream) =>
-          new Copy(stream, destination.table(stream.name), {
-            id: stream.name,
+      steps: [
+        new Copy(source.calls, destination.table('calls'), {
+          id: 'calls',
+          syncMode: 'incremental',
+          destinationSyncMode: 'append_dedup',
+        }),
+        new Copy(
+          source.callParticipants,
+          destination.table('callParticipants'),
+          {
+            id: 'callParticipants',
             syncMode: 'incremental',
             destinationSyncMode: 'append_dedup',
-          }),
-      ),
+          },
+        ),
+      ],
     }),
   ],
   admission: new SemaphoreSlim(1),
