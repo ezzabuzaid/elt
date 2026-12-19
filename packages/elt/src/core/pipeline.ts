@@ -113,9 +113,10 @@ type Asked<Target extends DestinationTarget> =
     };
 
 // A connection as its source describes its streams at the start of an
-// attempt: its copies configured, with those whose stream the source does
-// not have; why the source could not describe them; or a copy that its
-// stream, its source or its destination refuses, a wiring mistake, with the
+// attempt: its copies configured, with those it could not configure, whose
+// stream the source does not have or does not support the copy's sync mode;
+// why the source could not describe them; or a copy that its source or its
+// destination refuses, a wiring mistake, with the
 // copies that the refusal stopped.
 type Configuring<Target extends DestinationTarget> =
   | {
@@ -1294,9 +1295,10 @@ export class Pipeline<Target extends DestinationTarget> {
   // Every source discovers its streams, side by side and each within
   // discoveryLimitMs, and every declaration is configured and checked,
   // before any connection reads (ADR 0048). A wiring mistake, a copy that
-  // its stream, its source or its destination refuses, stops the whole
-  // pipeline: each connection that made one records why, in a history
-  // installed first, and the first rejects. A source that could not describe
+  // its source or its destination refuses, stops the whole pipeline: each
+  // connection that made one records why, in a history installed first, and
+  // the first rejects. A copy whose stream is unknown or does not support its
+  // sync mode fails alone, as config. A source that could not describe
   // its streams fails only its connection, whose attempt records it. The
   // derived datasets are checked once every connection is configured; a run
   // or a watch that starts while a source cannot describe its streams checks
