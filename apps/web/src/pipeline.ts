@@ -77,17 +77,41 @@ export default async function pipeline() {
         destination,
         // The articles stream and the routes, crawls and failures streams
         // that the source declares beside it, each into the reader view of
-        // its name. The streams are fixed; the host bounds the listing.
-        steps: (
-          await source.discover({ signal: AbortSignal.timeout(60_000) })
-        ).streams.map(
-          (stream) =>
-            new Copy(stream, destination.table(stream.name), {
-              id: `web:${stream.name}`,
+        // its name.
+        steps: [
+          new Copy({ name: 'articles' }, destination.table('articles'), {
+            id: 'web:articles',
+            syncMode: 'incremental',
+            destinationSyncMode: 'append_dedup',
+          }),
+          new Copy(
+            { name: 'articles_routes' },
+            destination.table('articles_routes'),
+            {
+              id: 'web:articles_routes',
               syncMode: 'incremental',
               destinationSyncMode: 'append_dedup',
-            }),
-        ),
+            },
+          ),
+          new Copy(
+            { name: 'articles_crawls' },
+            destination.table('articles_crawls'),
+            {
+              id: 'web:articles_crawls',
+              syncMode: 'incremental',
+              destinationSyncMode: 'append_dedup',
+            },
+          ),
+          new Copy(
+            { name: 'articles_failures' },
+            destination.table('articles_failures'),
+            {
+              id: 'web:articles_failures',
+              syncMode: 'incremental',
+              destinationSyncMode: 'append_dedup',
+            },
+          ),
+        ],
       }),
     ],
     admission,
