@@ -64,8 +64,9 @@ export class RunProgress {
     }
   }
 
-  // A Sync that failed before its pass, such as a discover that threw, ends
-  // here; a pass that ended keeps the status it recorded.
+  // A Sync that failed before its pass, such as settings that could not be
+  // read or a declaration that the pipeline refuses, ends here; a pass that
+  // ended keeps the status it recorded.
   fail(error: unknown): void {
     if (this.running) {
       this.#end('failed', reason(error));
