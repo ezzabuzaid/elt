@@ -13,14 +13,14 @@
     "@eltjs/elt": "*",
     "@eltjs/sdk-apple-notes": "0.0.1",
     "@eltjs/source-apple-macos": "0.0.1",
-    "@zukhruf/snapshot-differential": "^0.8.677"
+    "@zukhruf/snapshot-differential": "^0.8.678"
   },
   "devDependencies": {
     "@eltjs/elt-sqlite": "*",
     "@sinonjs/fake-timers": "15.4.0",
-    "@zukhruf/database": "^0.8.677",
-    "@zukhruf/fs": "^0.8.677",
-    "@zukhruf/sqlite-open": "^0.8.677",
-    "@zukhruf/testing": "^0.8.677"
+    "@zukhruf/database": "^0.8.678",
+    "@zukhruf/fs": "^0.8.678",
+    "@zukhruf/sqlite-open": "^0.8.678",
+    "@zukhruf/testing": "^0.8.678"
   }
 }
