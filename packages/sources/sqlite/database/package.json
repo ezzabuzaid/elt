@@ -13,18 +13,18 @@
   "dependencies": {
     "@eltjs/elt": "*",
     "@eltjs/sdk-sqlite-database": "0.0.1",
-    "@zukhruf/snapshot-differential": "^0.8.678"
+    "@zukhruf/snapshot-differential": "^0.8.679"
   },
   "devDependencies": {
     "@eltjs/elt-sqlite": "*",
     "@sinonjs/fake-timers": "15.4.0",
-    "@zukhruf/async": "^0.8.678",
-    "@zukhruf/checkpoint": "^0.8.678",
-    "@zukhruf/database": "^0.8.678",
-    "@zukhruf/fs": "^0.8.678",
-    "@zukhruf/sql": "^0.8.678",
-    "@zukhruf/sqlite-open": "^0.8.678",
-    "@zukhruf/testing": "^0.8.678",
+    "@zukhruf/async": "^0.8.679",
+    "@zukhruf/checkpoint": "^0.8.679",
+    "@zukhruf/database": "^0.8.679",
+    "@zukhruf/fs": "^0.8.679",
+    "@zukhruf/sql": "^0.8.679",
+    "@zukhruf/sqlite-open": "^0.8.679",
+    "@zukhruf/testing": "^0.8.679",
     "fast-check": "^5.0.1"
   }
 }
