@@ -13,15 +13,15 @@
     "@eltjs/elt": "*",
     "@eltjs/sdk-apple-eventkit": "0.0.1",
     "@eltjs/source-apple-macos": "0.0.1",
-    "@zukhruf/snapshot-differential": "^0.8.675"
+    "@zukhruf/snapshot-differential": "^0.8.676"
   },
   "devDependencies": {
     "@eltjs/elt-sqlite": "*",
-    "@zukhruf/async": "^0.8.675",
-    "@zukhruf/database": "^0.8.675",
-    "@zukhruf/fs": "^0.8.675",
-    "@zukhruf/parameterized-test": "^0.8.675",
-    "@zukhruf/sqlite-open": "^0.8.675",
-    "@zukhruf/testing": "^0.8.675"
+    "@zukhruf/async": "^0.8.676",
+    "@zukhruf/database": "^0.8.676",
+    "@zukhruf/fs": "^0.8.676",
+    "@zukhruf/parameterized-test": "^0.8.676",
+    "@zukhruf/sqlite-open": "^0.8.676",
+    "@zukhruf/testing": "^0.8.676"
   }
 }
