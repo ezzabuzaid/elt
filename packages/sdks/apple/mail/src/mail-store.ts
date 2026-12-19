@@ -3,7 +3,7 @@ import { StoreUnavailableError } from '@eltjs/sdk-macos-app-database';
 import { appDatabase, mailStore } from './app-database.ts';
 import { EnvelopeIndex } from './envelope-index.ts';
 import { MailFiles } from './mail-files.ts';
-import { envelopeIndexPath, mailVersionDirectory } from './mail-location.ts';
+import { MailVersionDirectory, envelopeIndexPath } from './mail-location.ts';
 import { MailVersion } from './mail-version.ts';
 
 // One read of Mail's current version folder: its index pinned to one moment,
@@ -29,13 +29,20 @@ export class MailSnapshot implements Disposable {
 // which need not run.
 export class MailStore {
   readonly root: string;
+  readonly #versionDirectory: MailVersionDirectory;
 
   constructor(root: string) {
     this.root = root;
+    this.#versionDirectory = new MailVersionDirectory(root);
+  }
+
+  // The current version folder, such as ~/Library/Mail/V10.
+  directory(): Promise<string> {
+    return this.#versionDirectory.read();
   }
 
   async open(): Promise<MailSnapshot> {
-    const directory = await mailVersionDirectory(this.root);
+    const directory = await this.directory();
     const index = this.#atRoot(
       () => new EnvelopeIndex(envelopeIndexPath(directory)),
     );
@@ -53,13 +60,13 @@ export class MailStore {
 
   // A probe whose current value changes when the store does.
   version(): MailVersion {
-    return new MailVersion(this.root);
+    return new MailVersion(this.root, this.#versionDirectory);
   }
 
   // When Mail last wrote the index of its current version folder. Mail's
   // daemon writes it while Mail.app is closed too.
   async lastWrite(): Promise<Date> {
-    const directory = await mailVersionDirectory(this.root);
+    const directory = await this.directory();
     return appDatabase.lastWrite(envelopeIndexPath(directory));
   }
 

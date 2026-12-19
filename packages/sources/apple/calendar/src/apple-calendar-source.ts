@@ -45,9 +45,11 @@ export type CalendarAttachment = {
 // Writes the attachment's bytes to path and resolves true, or resolves false
 // when the file is definitively not retrievable (no access, unsupported host).
 // Any other failure must reject: it fails the copy instead of loading no file.
+// signal is the read's: once it aborts, the fetch rejects with its reason.
 export type CalendarAttachmentFetcher = (
   attachment: CalendarAttachment,
   path: string,
+  signal: AbortSignal | undefined,
 ) => Promise<boolean>;
 
 export class CalendarIcsUnavailableError extends Error {
@@ -252,7 +254,7 @@ export class AppleCalendarSource extends Source<CalendarScan> {
         yield message;
         continue;
       }
-      const file = await reader.file(message.data, scan, staging.path);
+      const file = await reader.file(message.data, scan, staging.path, signal);
       yield { ...message, file };
       if (file !== null) await rm(file, { force: true });
     }

@@ -1,8 +1,10 @@
 import assert from 'node:assert/strict';
 import { execFile as execFileCallback, spawnSync } from 'node:child_process';
 import { hash, randomUUID } from 'node:crypto';
+import { once } from 'node:events';
 import { existsSync, mkdirSync, readFileSync } from 'node:fs';
 import { readFile, symlink, writeFile } from 'node:fs/promises';
+import { createServer } from 'node:http';
 import { homedir } from 'node:os';
 import { basename, dirname, join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
@@ -2613,6 +2615,67 @@ test('Calendar attachment files need a fetcher, but attachment metadata does not
   );
 });
 
+test('a Calendar pass the host stops while an attachment downloads ends at once with the stop and is recorded cancelled', async () => {
+  await using stub = await StubEventKitHelper.create();
+  const downloading = Promise.withResolvers<void>();
+  const source = new AppleCalendarSource({
+    store: new CalendarStore(stub.path, { env: process.env }),
+    ...january,
+    // A download that never ends on its own, as one that the network stalls:
+    // only the read's signal ends it.
+    attachments: (_attachment, _path, signal) => {
+      downloading.resolve();
+      const stopped = Promise.withResolvers<boolean>();
+      signal?.addEventListener('abort', () => stopped.reject(signal.reason));
+      return stopped.promise;
+    },
+  });
+  stub.answer(eventsRead(january, true), {
+    documents: [icsItem('files', attachmentsICS)],
+  });
+  await using scratch = await new TemporaryFiles().directory('elt-att-stop-');
+  const sqlite = withWarehouse(
+    new SQLiteDestination({ path: join(scratch.path, 'a.sqlite') }),
+  );
+  const files = new LocalFiles({ directory: join(scratch.path, 'files') });
+  const pipeline = new Pipeline({
+    clock: globalThis,
+    history: new SQLiteSyncHistory(),
+    connections: [
+      new Connection({
+        name: 'test',
+        source,
+        destination: sqlite,
+        steps: [
+          new Copy(
+            source.icsAttachments,
+            sqlite.table('attachments', (c) => [
+              c.text('ref').from(source.icsAttachments.file.store(files)),
+            ]),
+          ),
+        ],
+      }),
+    ],
+    admission: new SemaphoreSlim(1),
+  });
+  const sleep = new AbortController();
+  const sleeping = new Error('the Mac is going to sleep');
+
+  const loading = pipeline.run({ signal: sleep.signal });
+  await downloading.promise;
+  sleep.abort(sleeping);
+  const outcome = await loading.then(
+    () => 'loaded',
+    (error: unknown) => error,
+  );
+
+  assert.equal(outcome, sleeping);
+  assert.deepEqual(
+    storedRows(sqlite.path, 'SELECT status FROM sync_attempts'),
+    [{ status: 'cancelled' }],
+  );
+});
+
 test('Calendar incremental attachment copies fetch only new attachments and delete removed ones', async () => {
   await using stub = await StubEventKitHelper.create();
   let fetches = 0;
@@ -3151,6 +3214,126 @@ test('a Drive shortcut downloads its target, and a link-shared file sends its re
     ['target/key-2', 'target/key-2', 'shared/key-1', 'shared/key-1'],
   );
 });
+
+// Google behind a local server that answers the paths given and never answers
+// any other, as a request the network stalls. The requester sends each Google
+// URL there through Node's fetch and fails as gaxios fails: a request that
+// gets no response rejects with a GaxiosError whose cause is fetch's error.
+type GoogleAnswer = { readonly status: number; readonly body: unknown };
+
+async function stalledGoogle(answers: ReadonlyMap<string, GoogleAnswer>) {
+  const stalled = Promise.withResolvers<void>();
+  const server = createServer((request, response) => {
+    const answer = answers.get(String(request.url));
+    if (answer === undefined) return stalled.resolve();
+    response
+      .writeHead(answer.status, { 'content-type': 'application/json' })
+      .end(JSON.stringify(answer.body));
+  });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  const origin = `http://127.0.0.1:${Object(server.address()).port}`;
+  const requester: GoogleRequester = {
+    async request({ url, headers, signal }) {
+      const { pathname, search } = new URL(url);
+      const response = await fetch(`${origin}${pathname}${search}`, {
+        signal,
+        headers,
+      }).catch((error: unknown) => {
+        throw new GaxiosError(String(error), googleConfig(), undefined, error);
+      });
+      const body: unknown = await response.json();
+      if (!response.ok) throw googleError(response.status, body);
+      return { data: body };
+    },
+  };
+  return {
+    requester,
+    stalled: stalled.promise,
+    async [Symbol.asyncDispose]() {
+      server.closeAllConnections();
+      server.close();
+      await once(server, 'close');
+    },
+  };
+}
+
+const gmailMessage = {
+  id: 'm1',
+  payload: {
+    partId: '',
+    parts: [{ partId: '1', body: { attachmentId: 'a1' } }],
+  },
+};
+
+void test.each(
+  [
+    {
+      call: 'Drive metadata',
+      uri: 'https://drive.google.com/file/d/f1/view',
+      answers: new Map<string, GoogleAnswer>(),
+    },
+    {
+      call: 'Drive download',
+      uri: 'https://drive.google.com/file/d/f1/view',
+      answers: new Map<string, GoogleAnswer>([
+        [
+          '/drive/v3/files/f1?fields=mimeType,shortcutDetails&supportsAllDrives=true',
+          { status: 200, body: { mimeType: 'application/pdf' } },
+        ],
+      ]),
+    },
+    {
+      call: 'Gmail message',
+      uri: '?view=att&th=m1&attid=0.1',
+      answers: new Map<string, GoogleAnswer>(),
+    },
+    {
+      call: 'Gmail thread',
+      uri: '?view=att&th=m1&attid=0.1',
+      answers: new Map<string, GoogleAnswer>([
+        [
+          '/gmail/v1/users/me/messages/m1?format=full',
+          { status: 404, body: {} },
+        ],
+      ]),
+    },
+    {
+      call: 'Gmail attachment',
+      uri: '?view=att&th=m1&attid=0.1',
+      answers: new Map<string, GoogleAnswer>([
+        [
+          '/gmail/v1/users/me/messages/m1?format=full',
+          { status: 200, body: gmailMessage },
+        ],
+      ]),
+    },
+  ],
+  ({ call, uri, answers }) =>
+    test(`a Google attachment download stalled in its ${call} request rejects with the reason of the read's signal once it aborts`, async () => {
+      await using google = await stalledGoogle(answers);
+      await using scratch = await new TemporaryFiles().directory('gcal-stop-');
+      const fetcher = googleCalendarAttachments(async () => google.requester);
+      const read = new AbortController();
+      const sleeping = new Error('the Mac is going to sleep');
+
+      const downloading = fetcher(
+        {
+          uri,
+          filename: null,
+          formatType: null,
+          calendarId: 'calendar',
+          calendarItemId: 'item',
+        },
+        join(scratch.path, 'file'),
+        read.signal,
+      );
+      await google.stalled;
+      read.abort(sleeping);
+
+      await assert.rejects(downloading, (error: unknown) => error === sleeping);
+    }),
+);
 
 test('Calendar reads as documented views where occurrences keep their own identity and series rows do not multiply them', async (t) => {
   if (process.platform !== 'darwin') return t.skip('EventKit requires macOS');

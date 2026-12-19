@@ -5,7 +5,10 @@ import { Gauge } from '@zukhruf/async';
 import type { AppDatabaseVersion } from '@eltjs/sdk-macos-app-database';
 
 import { appDatabase } from './app-database.ts';
-import { envelopeIndexPath, mailVersionDirectory } from './mail-location.ts';
+import {
+  type MailVersionDirectory,
+  envelopeIndexPath,
+} from './mail-location.ts';
 
 // What changes when Mail's store does: Mail commits to its index through a
 // WAL it keeps open, which data_version reports, and writes files, such as
@@ -16,11 +19,13 @@ import { envelopeIndexPath, mailVersionDirectory } from './mail-location.ts';
 // the next read, and the read after it watches the store again.
 export class MailVersion extends Gauge<string> implements Disposable {
   readonly #root: string;
+  readonly #directory: MailVersionDirectory;
   #state: VersionState | Failed;
 
-  constructor(root: string) {
+  constructor(root: string, directory: MailVersionDirectory) {
     super();
     this.#root = root;
+    this.#directory = directory;
     this.#state = this.#closed();
   }
 
@@ -47,7 +52,7 @@ export class MailVersion extends Gauge<string> implements Disposable {
   }
 
   #closed(): Closed {
-    return new Closed(this.#root, (error) => {
+    return new Closed(this.#root, this.#directory, (error) => {
       this.#state[Symbol.dispose]();
       this.#state = new Failed(error);
     });
@@ -64,15 +69,21 @@ interface VersionState extends Disposable {
 // the store.
 class Closed implements VersionState {
   readonly #root: string;
+  readonly #directory: MailVersionDirectory;
   readonly #failed: (error: unknown) => void;
 
-  constructor(root: string, failed: (error: unknown) => void) {
+  constructor(
+    root: string,
+    directory: MailVersionDirectory,
+    failed: (error: unknown) => void,
+  ) {
     this.#root = root;
+    this.#directory = directory;
     this.#failed = failed;
   }
 
   async read(): Promise<VersionRead> {
-    const directory = await mailVersionDirectory(this.#root);
+    const directory = await this.#directory.read();
     // An index that fails its first read closes the watch, and the next read
     // tries again.
     using opened = new DisposableStack();

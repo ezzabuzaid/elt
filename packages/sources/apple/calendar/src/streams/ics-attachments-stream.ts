@@ -98,6 +98,7 @@ export class IcsAttachmentsStream extends CalendarStream<
     attachment: SchemaRecord<typeof properties>,
     scan: CalendarScan,
     staging: string,
+    signal: AbortSignal | undefined,
   ): Promise<string | null> {
     const extension =
       attachment.filename === null ? '' : fileExtension(attachment.filename);
@@ -111,6 +112,7 @@ export class IcsAttachmentsStream extends CalendarStream<
     const fetched = await scan.fetch(
       { uri, filename, formatType, calendarId, calendarItemId },
       path,
+      signal,
     );
     if (!fetched) return null;
     if (!(await lstat(path)).isFile())

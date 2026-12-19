@@ -40,7 +40,8 @@ type GoogleAttachment =
  * (native Docs, Sheets and Slides exported as PDF, shortcuts followed to their
  * target) and Gmail message attachments (Calendar stores them as
  * `?view=att&th=…&attid=0.N`). Resolves false for any other URL and for a file
- * this account cannot open; every other failure rejects.
+ * this account cannot open; every other failure rejects. Each request ends
+ * when the read's signal aborts, and the download rejects with its reason.
  *
  * `session` opens the Google session at the first attachment in Google, since
  * opening one can ask the user for consent. The open session serves every
@@ -51,24 +52,27 @@ export function googleCalendarAttachments(
   session: () => Promise<GoogleRequester>,
 ): CalendarAttachmentFetcher {
   let requester: GoogleRequester | undefined;
-  return async ({ uri }, path) => {
+  return async ({ uri }, path, signal) => {
     const attachment = parseGoogleAttachment(uri);
     if (attachment === undefined) return false;
     requester ??= await session();
     try {
       if (attachment.kind === 'drive') {
-        await driveFile(requester, attachment, path);
+        await driveFile(requester, attachment, path, signal);
         return true;
       }
       const bytes = await gmailAttachment(
         requester,
         attachment.id,
         attachment.partId,
+        signal,
       );
       if (bytes === undefined) return false;
       await writeFile(path, bytes);
       return true;
     } catch (error) {
+      // gaxios rejects an aborted request with its own error, not the reason.
+      signal?.throwIfAborted();
       const status = statusOf(error);
       const reasons = reasonsOf(error);
       if (
@@ -112,6 +116,7 @@ async function driveFile(
   requester: GoogleRequester,
   { fileId, resourceKey }: DriveFile,
   path: string,
+  signal: AbortSignal | undefined,
 ): Promise<void> {
   const file = `${DRIVE}/${encodeURIComponent(fileId)}`;
   const headers = resourceKey
@@ -119,6 +124,7 @@ async function driveFile(
     : undefined;
   const metadata = await requester.request({
     url: `${file}?fields=mimeType,shortcutDetails&supportsAllDrives=true`,
+    signal,
     ...(headers ? { headers } : {}),
   });
   const mimeType = field(metadata.data, 'mimeType');
@@ -135,6 +141,7 @@ async function driveFile(
         ...(typeof targetKey === 'string' ? { resourceKey: targetKey } : {}),
       },
       path,
+      signal,
     );
   }
   await download(
@@ -145,6 +152,7 @@ async function driveFile(
         mimeType.startsWith('application/vnd.google-apps.')
           ? `${file}/export?mimeType=application%2Fpdf`
           : `${file}?alt=media&supportsAllDrives=true`,
+      signal,
       ...(headers ? { headers } : {}),
     },
     path,
@@ -155,8 +163,9 @@ async function gmailAttachment(
   requester: GoogleRequester,
   id: string,
   partId: string,
+  signal: AbortSignal | undefined,
 ): Promise<Uint8Array | undefined> {
-  const messages = await gmailMessages(requester, id);
+  const messages = await gmailMessages(requester, id, signal);
   for (const message of messages) {
     const messageId = field(message, 'id');
     const part = findPart(field(message, 'payload'), partId);
@@ -168,6 +177,7 @@ async function gmailAttachment(
     if (typeof attachmentId !== 'string') continue;
     const attachment = await requester.request({
       url: `${GMAIL}/messages/${encodeURIComponent(messageId)}/attachments/${encodeURIComponent(attachmentId)}`,
+      signal,
     });
     const data = field(attachment.data, 'data');
     if (typeof data !== 'string')
@@ -182,16 +192,19 @@ async function gmailAttachment(
 async function gmailMessages(
   requester: GoogleRequester,
   id: string,
+  signal: AbortSignal | undefined,
 ): Promise<unknown[]> {
   try {
     const message = await requester.request({
       url: `${GMAIL}/messages/${encodeURIComponent(id)}?format=full`,
+      signal,
     });
     return [message.data];
   } catch (error) {
     if (statusOf(error) !== 404) throw error;
     const thread = await requester.request({
       url: `${GMAIL}/threads/${encodeURIComponent(id)}?format=full`,
+      signal,
     });
     const messages = field(thread.data, 'messages');
     return Array.isArray(messages) ? messages : [];

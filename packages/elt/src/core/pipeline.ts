@@ -780,11 +780,14 @@ export class Pipeline<Target extends DestinationTarget> {
           // a wake from before this wait has nothing to tell, and a retry
           // timer that ends before its retry is due makes the loop wait
           // again, not spin.
+          // The clock moves on after the check above, so a retry can be due
+          // by the time the timer is set: its wait is 0, not a time in the
+          // past.
           const due = Math.min(...[...retries.values()].map(({ at }) => at));
           const retrying = Number.isFinite(due)
             ? this.#clock.setTimeout(
                 () => changed.broadcast(),
-                due - this.#clock.performance.now(),
+                Math.max(0, due - this.#clock.performance.now()),
               )
             : undefined;
           await changed.wait({ signal: undefined });

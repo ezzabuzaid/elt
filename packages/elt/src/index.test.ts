@@ -4715,6 +4715,78 @@ test('a watch whose signal aborts while its sync history waits to install again 
   }
 });
 
+test('a dataset whose retry came due while the refresh after the pass still ran is tried again at once when that refresh ends, with a wait of 0 and no TimeoutNegativeWarning', async () => {
+  // The clock moves on by an hour while the dataset after the failed one
+  // refreshes, as a long refresh or a Mac sleep moves it, so the retry is
+  // due before the refresh ends.
+  let skew = 0;
+  let retried = false;
+  const waits: number[] = [];
+  const clock = {
+    Date: globalThis.Date,
+    performance: { now: () => globalThis.performance.now() + skew },
+    setTimeout: (callback: () => void, ms: number) => {
+      if (skew > 0 && !retried) waits.push(ms);
+      return globalThis.setTimeout(callback, ms);
+    },
+    clearTimeout: globalThis.clearTimeout,
+  };
+  const tries: string[] = [];
+  class Dropped extends DerivedDataset<NamedTarget> {
+    readonly name = 'dropped';
+    override failureType(): FailureType {
+      return 'transient';
+    }
+    override async refresh({
+      trigger,
+    }: {
+      readonly trigger: RefreshTrigger;
+    }): Promise<void> {
+      if (trigger.kind !== 'pass') return;
+      tries.push(trigger.kind);
+      if (tries.length === 1)
+        throw new Error('the store dropped the connection');
+      retried = true;
+    }
+  }
+  class Long extends DerivedDataset<NamedTarget> {
+    readonly name = 'long';
+    override failureType(): FailureType {
+      return 'system';
+    }
+    override async refresh({
+      trigger,
+    }: {
+      readonly trigger: RefreshTrigger;
+    }): Promise<void> {
+      if (trigger.kind === 'pass' && skew === 0) skew = 60 * 60_000;
+    }
+  }
+  const pipeline = new Pipeline({
+    clock,
+    history: new MemoryHistory(),
+    connections: [leftOnly('long', new ContextSource())],
+    derived: [new Dropped(), new Long()],
+    admission: new SemaphoreSlim(1),
+  });
+  const warnings: string[] = [];
+  const listener = (warning: Error) => warnings.push(warning.name);
+  process.on('warning', listener);
+
+  try {
+    await pipeline.run();
+    // A warning is emitted on the next tick after its timer was set.
+    await sleep(0);
+
+    assert.deepEqual(
+      { tries, waits, warnings },
+      { tries: ['pass', 'pass'], waits: [0], warnings: [] },
+    );
+  } finally {
+    process.off('warning', listener);
+  }
+});
+
 test('a stopped watch ends only once the derived refresh it started has ended', async () => {
   const started = new Latch();
   const events: string[] = [];

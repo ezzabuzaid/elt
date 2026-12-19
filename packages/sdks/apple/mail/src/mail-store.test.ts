@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { AsyncLocalStorage, createHook } from 'node:async_hooks';
 import { execFile } from 'node:child_process';
+import { subscribe } from 'node:diagnostics_channel';
 import { chmod, mkdir, utimes, writeFile } from 'node:fs/promises';
 import { constants } from 'node:os';
 import { join } from 'node:path';
@@ -32,6 +33,66 @@ createHook({
     if (type === 'FSEVENTWRAP') watchesOfTest.getStore()?.add(resource);
   },
 }).enable();
+
+// The processes that a test's own code starts, counted through Node's
+// child_process channel, which a spawn publishes in the async context of its
+// caller. The tests of a file run at the same time, so a process belongs to
+// the test in whose context it starts.
+const processesOfTest = new AsyncLocalStorage<{ started: number }>();
+subscribe('child_process', () => {
+  const processes = processesOfTest.getStore();
+  if (processes) processes.started += 1;
+});
+
+test('a store whose version file did not change reads its version folder without starting a process, check after check', async () => {
+  await using dir = await new TemporaryFiles().directory('mail-store-');
+  await writeFile(
+    join(dir.path, 'PersistenceInfo.plist'),
+    '<?xml version="1.0" encoding="UTF-8"?><plist version="1.0"><dict><key>LastUsedVersionDirectoryName</key><string>V10</string></dict></plist>',
+  );
+  await mkdir(join(dir.path, 'V10/MailData'), { recursive: true });
+  open(join(dir.path, 'V10/MailData/Envelope Index'), {
+    journal: new RollbackJournal(),
+  }).close();
+  const store = new MailStore(dir.path);
+  await store.lastWrite();
+  const processes = { started: 0 };
+
+  await processesOfTest.run(processes, async () => {
+    for (let check = 0; check < 5; check += 1) await store.lastWrite();
+  });
+
+  assert.equal(processes.started, 0);
+});
+
+test('a store whose version file names a new version folder is read there at the next check', async () => {
+  await using dir = await new TemporaryFiles().directory('mail-store-');
+  const versionFile = join(dir.path, 'PersistenceInfo.plist');
+  for (const [version, written] of [
+    ['V10', 1_800_000_300],
+    ['V11', 1_800_000_900],
+  ] as const) {
+    await mkdir(join(dir.path, version, 'MailData'), { recursive: true });
+    const index = join(dir.path, version, 'MailData/Envelope Index');
+    open(index, { journal: new RollbackJournal() }).close();
+    await utimes(index, written, written);
+  }
+  await writeFile(
+    versionFile,
+    '<?xml version="1.0" encoding="UTF-8"?><plist version="1.0"><dict><key>LastUsedVersionDirectoryName</key><string>V10</string></dict></plist>',
+  );
+  const store = new MailStore(dir.path);
+  assert.equal((await store.lastWrite()).getTime(), 1_800_000_300_000);
+
+  // Mail upgrades its store: it moves to V11 and keeps V10 on disk.
+  await writeFile(
+    versionFile,
+    '<?xml version="1.0" encoding="UTF-8"?><plist version="1.0"><dict><key>LastUsedVersionDirectoryName</key><string>V11</string></dict></plist>',
+  );
+  const written = await store.lastWrite();
+
+  assert.equal(written.getTime(), 1_800_000_900_000);
+});
 
 test('the store was last written when the index of its current version folder was, not an older folder', async () => {
   await using dir = await new TemporaryFiles().directory('mail-store-');

@@ -125,12 +125,16 @@ export class CalendarScan implements AsyncDisposable {
   }
 
   // Writes an attachment's bytes to path through the fetcher the app supplied.
-  async fetch(attachment: CalendarAttachment, path: string): Promise<boolean> {
+  async fetch(
+    attachment: CalendarAttachment,
+    path: string,
+    signal: AbortSignal | undefined,
+  ): Promise<boolean> {
     if (this.#attachments === undefined)
       throw new TypeError(
         'Reading Calendar attachment files requires an attachments fetcher: new AppleCalendarSource({ ..., attachments })',
       );
-    return this.#attachments(attachment, path);
+    return this.#attachments(attachment, path, signal);
   }
 
   async [Symbol.asyncDispose](): Promise<void> {}

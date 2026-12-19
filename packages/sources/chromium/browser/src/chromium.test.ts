@@ -1,7 +1,15 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { mkdirSync } from 'node:fs';
-import { chmod, mkdir, rm, symlink, utimes, writeFile } from 'node:fs/promises';
+import {
+  chmod,
+  mkdir,
+  rename,
+  rm,
+  symlink,
+  utimes,
+  writeFile,
+} from 'node:fs/promises';
 import { homedir, hostname } from 'node:os';
 import { join } from 'node:path';
 import type { DatabaseSync } from 'node:sqlite';
@@ -9,7 +17,7 @@ import { test } from 'node:test';
 import { setTimeout } from 'node:timers/promises';
 import { pathToFileURL } from 'node:url';
 
-import { SemaphoreSlim } from '@zukhruf/async';
+import { ChangeWatcher, SemaphoreSlim } from '@zukhruf/async';
 import { TemporaryFiles } from '@zukhruf/fs';
 import { RollbackJournal, UnchangedJournal, open } from '@zukhruf/sqlite-open';
 import { waitFor } from '@zukhruf/testing/async';
@@ -1242,6 +1250,189 @@ test('a Chromium watch loads only the streams of the store that changed, while t
     ['profiles'],
     ['profiles', 'historyItems', 'historyVisits', 'downloads', 'searchTerms'],
   ]);
+});
+
+// The change signals of every stream of source, checked one at a time as the
+// test asks, as a watch checks them each second. A check gives the state of
+// each signal, by the first stream that it wakes.
+function storeChecks(source: ChromiumSource, signal: AbortSignal) {
+  const signals = [
+    ...source.changeSignals([
+      source.profiles,
+      source.historyItems,
+      source.historyVisits,
+      source.downloads,
+      source.searchTerms,
+      source.bookmarks,
+    ]),
+  ];
+  const checks = new ChangeWatcher(
+    signals.map(({ gauge }) => gauge),
+    { interval: 1, timeout: 5_000, clock: globalThis },
+  ).watch(signal);
+  return {
+    async check(): Promise<Record<string, string>> {
+      const { value } = await checks.next();
+      assert.ok(value, 'the watch ended');
+      return Object.fromEntries(
+        signals.map(({ gauge, streams: [first] }) => {
+          const outcome = value.get(gauge);
+          assert.ok(first && outcome);
+          return [
+            first.name,
+            outcome.state === 'failed' ? String(outcome.error) : outcome.state,
+          ];
+        }),
+      );
+    },
+    [Symbol.dispose](): void {
+      for (const { gauge } of signals)
+        if (isDisposable(gauge)) gauge[Symbol.dispose]();
+    },
+  };
+}
+
+const isDisposable = (value: object): value is Disposable =>
+  Symbol.dispose in value;
+
+// Local State as the browser writes it: a new file that replaces the old one.
+async function replaceLocalState(
+  root: string,
+  names: Record<string, string>,
+): Promise<void> {
+  const next = join(root, 'Local State.next');
+  await writeJson(next, {
+    profile: {
+      info_cache: Object.fromEntries(
+        Object.entries(names).map(([folder, name]) => [folder, { name }]),
+      ),
+    },
+  });
+  await rename(next, join(root, 'Local State'));
+}
+
+const everyStore = (state: string) => ({
+  profiles: state,
+  historyItems: state,
+  bookmarks: state,
+});
+
+test('a Chromium change check that finds nothing changed does not list the data folder again', async (t) => {
+  await using scratch = await new TemporaryFiles().directory('chromium-');
+  const { root } = await browserFixture(scratch.path, dia);
+  using stores = storeChecks(
+    new ChromiumSource({ browser: dia, home: scratch.path }),
+    t.signal,
+  );
+  const first = await stores.check();
+
+  // A data folder that this process may enter but not list: a check that
+  // lists it fails.
+  await chmod(root, 0o300);
+  let second: Record<string, string>;
+  try {
+    second = await stores.check();
+  } finally {
+    await chmod(root, 0o700);
+  }
+
+  assert.deepEqual(
+    [first, second],
+    [everyStore('changed'), everyStore('unchanged')],
+  );
+});
+
+test('a Chromium profile that the browser adds or removes is seen at the next check', async (t) => {
+  await using scratch = await new TemporaryFiles().directory('chromium-');
+  const { root, profile } = await browserFixture(scratch.path, dia);
+  using stores = storeChecks(
+    new ChromiumSource({ browser: dia, home: scratch.path }),
+    t.signal,
+  );
+  await stores.check();
+
+  await mkdir(profile('Profile 4'));
+  createHistory(join(profile('Profile 4'), 'History')).close();
+  await replaceLocalState(root, {
+    Default: 'Personal',
+    'Profile 1': 'Work',
+    'Profile 3': 'Empty',
+    'Profile 4': 'Travel',
+  });
+  const added = await stores.check();
+  await rm(profile('Profile 1'), { recursive: true });
+  await replaceLocalState(root, {
+    Default: 'Personal',
+    'Profile 3': 'Empty',
+    'Profile 4': 'Travel',
+  });
+  const removed = await stores.check();
+
+  const historyAndProfiles = {
+    profiles: 'changed',
+    historyItems: 'changed',
+    bookmarks: 'unchanged',
+  };
+  assert.deepEqual([added, removed], [historyAndProfiles, historyAndProfiles]);
+});
+
+test('a Chromium folder that gains a History after the watch began, with no entry in Local State, is a profile at the next check', async (t) => {
+  await using scratch = await new TemporaryFiles().directory('chromium-');
+  const { profile } = await browserFixture(scratch.path, dia);
+  await mkdir(profile('Guest Profile'));
+  using stores = storeChecks(
+    new ChromiumSource({ browser: dia, home: scratch.path }),
+    t.signal,
+  );
+  await stores.check();
+
+  createHistory(join(profile('Guest Profile'), 'History')).close();
+  const gained = await stores.check();
+
+  assert.deepEqual(gained, {
+    profiles: 'changed',
+    historyItems: 'changed',
+    bookmarks: 'unchanged',
+  });
+});
+
+test('a Chromium write to the History or Bookmarks of a profile is seen at the next check, and wakes only its store', async (t) => {
+  await using scratch = await new TemporaryFiles().directory('chromium-');
+  const { profile } = await browserFixture(scratch.path, dia);
+  using stores = storeChecks(
+    new ChromiumSource({ browser: dia, home: scratch.path }),
+    t.signal,
+  );
+  await stores.check();
+
+  await writeJson(
+    join(profile('Profile 2'), 'Bookmarks'),
+    bookmarksFile([work]),
+  );
+  const bookmarked = await stores.check();
+  {
+    using history = open(join(profile('Profile 1'), 'History'), {
+      journal: new UnchangedJournal(),
+    });
+    addVisit(history, 2, 1, t2);
+  }
+  const visited = await stores.check();
+
+  assert.deepEqual(
+    [bookmarked, visited],
+    [
+      {
+        profiles: 'unchanged',
+        historyItems: 'unchanged',
+        bookmarks: 'changed',
+      },
+      {
+        profiles: 'unchanged',
+        historyItems: 'changed',
+        bookmarks: 'unchanged',
+      },
+    ],
+  );
 });
 
 // The times of a closed browser's files, as it left them when it quit.

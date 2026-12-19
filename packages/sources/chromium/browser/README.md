@@ -114,6 +114,8 @@ Each pass reads each selected store whole, and a snapshot diff writes only the r
 
 Each store has one change signal, a gauge that the pipeline reads each second. A commit to a History, a new Bookmarks file, a new Local State, or a profile that gets or loses one of these files wakes the streams of that store only.
 
+A check reads the profile folders one time for all the stores. macOS changes the modification time of a folder when an entry in it is added, removed or renamed. So a check lists the data folder again only when the time of the data folder changed, and looks into a profile folder again only when the time of that folder changed. A check that finds no change lists no folder. A folder that Local State does not list, and that gets a History or a Bookmarks file, is a profile at the next check too.
+
 While the browser is closed, the History and Bookmarks streams are current as of the last write of the browser to them. While it runs, each stream is current as of the pass. See [ADR 0002](./docs/adr/0002-a-browser-runs-while-its-singleton-lock-names-a-live-process.md).
 
 ## Live checks

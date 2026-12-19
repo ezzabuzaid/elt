@@ -72,6 +72,7 @@ export type CalendarReader = {
     record: Record<string, unknown>,
     scan: CalendarScan,
     staging: string,
+    signal: AbortSignal | undefined,
   ): Promise<string | null>;
 };
 
@@ -112,11 +113,12 @@ export abstract class CalendarStream<P extends Properties, Row> {
   }
 
   // The file a record carries, for streams that support file reads, staged
-  // under staging.
+  // under staging; signal is the read's.
   async file(
     _record: SchemaRecord<P>,
     _scan: CalendarScan,
     _staging: string,
+    _signal: AbortSignal | undefined,
   ): Promise<string | null> {
     return null;
   }
