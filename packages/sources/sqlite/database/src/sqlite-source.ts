@@ -8,11 +8,7 @@ import {
   Stream,
   validateRecords,
 } from '@eltjs/elt';
-import {
-  SQLiteChangedError,
-  SQLiteDatabase,
-  type SQLiteRead,
-} from '@eltjs/sdk-sqlite-database';
+import { SQLiteChangedError, SQLiteRead } from '@eltjs/sdk-sqlite-database';
 
 import { TableFields } from './sqlite-fields.ts';
 
@@ -21,32 +17,19 @@ export type SQLiteSourceOptions = {
   readonly name: string;
 };
 
-// The read of one run: one snapshot of the file, shared by every stream.
-class OpenRead implements AsyncDisposable {
-  readonly read: SQLiteRead;
-
-  constructor(read: SQLiteRead) {
-    this.read = read;
-  }
-
-  async [Symbol.asyncDispose](): Promise<void> {
-    this.read[Symbol.dispose]();
-  }
-}
-
 // One SQLite database file. Each user table is a stream named after the
 // table. The identity is the name the host gives the database, never its
 // path, so a file moved to another folder keeps its checkpoints.
-export class SQLiteSource extends Source<OpenRead> {
+export class SQLiteSource extends Source<SQLiteRead> {
   readonly identity: string;
   protected catalog = new Catalog([]);
   #fields: ReadonlyMap<string, TableFields> = new Map();
-  readonly #database: SQLiteDatabase;
+  readonly #path: string;
 
   constructor({ path, name }: SQLiteSourceOptions) {
     super();
     this.identity = `sqlite:${name}`;
-    this.#database = new SQLiteDatabase(path);
+    this.#path = path;
   }
 
   override async discover({
@@ -54,7 +37,8 @@ export class SQLiteSource extends Source<OpenRead> {
   }: {
     readonly signal: AbortSignal;
   }): Promise<Catalog> {
-    const tables = this.#database
+    using read = new SQLiteRead(this.#path);
+    const tables = read
       .tables({ signal })
       .map((table) => new TableFields(table));
     this.#fields = new Map(tables.map((fields) => [fields.table.name, fields]));
@@ -75,8 +59,9 @@ export class SQLiteSource extends Source<OpenRead> {
     return this.catalog;
   }
 
+  // One read per run, shared by every stream, so their tables agree.
   protected override async open() {
-    return new OpenRead(this.#database.read());
+    return new SQLiteRead(this.#path);
   }
 
   override coverage(stream: Stream): ExtractionCoverage {
@@ -105,7 +90,7 @@ export class SQLiteSource extends Source<OpenRead> {
     { stream }: CopyConfiguration,
     _state: unknown,
     _partition: unknown,
-    { read }: OpenRead,
+    read: SQLiteRead,
   ): AsyncIterable<SourceMessage> {
     const fields = this.#fields.get(stream.name);
     if (fields === undefined)

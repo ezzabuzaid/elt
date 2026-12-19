@@ -1,5 +1,6 @@
 import type { FieldSchema, Properties } from '@eltjs/elt';
 import {
+  MalformedText,
   SQLiteChangedError,
   type SQLiteColumn,
   type SQLiteTable,
@@ -15,69 +16,136 @@ const typed = {
   blob: { type: 'string', contentEncoding: 'base64' },
 } as const;
 
-// The one class a column's field holds, or undefined for a column whose cells
-// hold several, which is a variant: its value as text with its class beside
-// it. A column with no value yet takes its declared affinity; NUMERIC, which
-// holds integers and reals, reads as a number.
-function single(column: SQLiteColumn): StorageClass | undefined {
-  const [held, ...more] = column.classes;
-  if (more.length > 0) return undefined;
-  if (held !== undefined) return held;
-  return column.affinity === 'numeric' ? 'real' : column.affinity;
-}
-
-function field(
-  { type, ...format }: (typeof typed)[StorageClass],
-  column: SQLiteColumn,
-  description: string,
-): FieldSchema {
-  return {
-    ...format,
-    type: column.notNull ? type : [type, 'null'],
-    description,
-  };
-}
-
 // A cell as text, which reads back to the same value: a real by its
-// shortest round-trip digits, with -0 kept, and a blob as base64.
+// shortest round-trip digits, with -0 and Infinity kept, and a blob or TEXT
+// that is not UTF-8 as base64.
 function text(value: Exclude<SQLiteValue, null>): string {
   if (typeof value === 'string') return value;
   if (typeof value === 'bigint') return String(value);
   if (typeof value === 'number')
     return Object.is(value, -0) ? '-0' : String(value);
+  if (value instanceof MalformedText) return value.bytes.toBase64();
   return value.toBase64();
 }
 
-// A cell of a typed field. Discovery and the read are two moments, so a cell
-// of another class fails the read rather than load as a value it was not:
-// the text '12' is not the integer 12.
-function typedValue(
-  held: StorageClass,
-  column: SQLiteColumn,
-  value: SQLiteValue,
-): unknown {
-  if (value === null) return null;
-  const found = storageClass(value);
-  if (found !== held)
-    throw new SQLiteChangedError(
-      `The column ${column.name} held ${held} values when it was discovered and now holds a ${found} value`,
-    );
-  return typeof value === 'number' ? value : text(value);
+// What a variant's sibling says of a cell: its storage class, or malformed
+// text for TEXT whose bytes are not UTF-8, so a reader knows its value is
+// base64 and not the text itself.
+function variantType(
+  value: Exclude<SQLiteValue, null>,
+): StorageClass | 'malformed text' {
+  return value instanceof MalformedText
+    ? 'malformed text'
+    : storageClass(value);
 }
 
-// How one column loads: as a field of its one class, or as a variant whose
-// class goes in a sibling field.
-type ColumnField =
-  | {
-      readonly kind: 'typed';
-      readonly column: SQLiteColumn;
-      readonly held: StorageClass;
-    }
-  | {
-      readonly kind: 'variant';
-      readonly column: SQLiteColumn;
-      readonly sibling: string;
+// How one column loads: its fields in the stream's schema and its cells in a
+// record. A field is nullable unless the column is declared NOT NULL.
+abstract class ColumnField {
+  protected readonly column: SQLiteColumn;
+
+  constructor(column: SQLiteColumn) {
+    this.column = column;
+  }
+
+  protected field(
+    { type, ...format }: (typeof typed)[StorageClass],
+    description: string,
+  ): FieldSchema {
+    return {
+      ...format,
+      type: this.column.notNull ? type : [type, 'null'],
+      description,
     };
+  }
+
+  abstract fields(): [string, FieldSchema][];
+
+  abstract cells(value: SQLiteValue): [string, unknown][];
+}
+
+// A column whose cells hold one class, or none yet, which takes its declared
+// affinity; NUMERIC, which holds integers and reals, reads as a number.
+class TypedColumn extends ColumnField {
+  readonly #held: StorageClass;
+
+  constructor(column: SQLiteColumn, held: StorageClass) {
+    super(column);
+    this.#held = held;
+  }
+
+  fields(): [string, FieldSchema][] {
+    return [
+      [
+        this.column.name,
+        this.field(typed[this.#held], `The column ${this.column.name}.`),
+      ],
+    ];
+  }
+
+  // Discovery and the read are two moments, so a cell its field cannot hold
+  // fails the read rather than load as a value it was not: the text '12' is
+  // not the integer 12, and JSON has no number for Infinity.
+  cells(value: SQLiteValue): [string, unknown][] {
+    if (value === null) return [[this.column.name, null]];
+    const found = variantType(value);
+    if (found !== this.#held)
+      throw new SQLiteChangedError(
+        `The column ${this.column.name} held ${this.#held} values when it was discovered and now holds a ${found} value`,
+      );
+    if (typeof value === 'number' && !Number.isFinite(value))
+      throw new SQLiteChangedError(
+        `The column ${this.column.name} held finite reals when it was discovered and now holds ${value}`,
+      );
+    return [
+      [this.column.name, typeof value === 'number' ? value : text(value)],
+    ];
+  }
+}
+
+// A column no typed field holds: its cells hold several classes, an infinite
+// real or TEXT that is not UTF-8. Its value loads as text, with its class in
+// the sibling field.
+class VariantColumn extends ColumnField {
+  readonly #sibling: string;
+
+  constructor(column: SQLiteColumn, sibling: string) {
+    super(column);
+    this.#sibling = sibling;
+  }
+
+  fields(): [string, FieldSchema][] {
+    const { name } = this.column;
+    return [
+      [
+        name,
+        this.field(
+          typed.text,
+          `The column ${name}, as text: its cells hold values of several SQLite storage classes, and ${this.#sibling} names the class of each.`,
+        ),
+      ],
+      [
+        this.#sibling,
+        this.field(
+          typed.text,
+          `The SQLite storage class of ${name} in this row: integer, real, text or blob; or malformed text, for TEXT whose bytes are not UTF-8, which ${name} holds as base64.`,
+        ),
+      ],
+    ];
+  }
+
+  cells(value: SQLiteValue): [string, unknown][] {
+    return value === null
+      ? [
+          [this.column.name, null],
+          [this.#sibling, null],
+        ]
+      : [
+          [this.column.name, text(value)],
+          [this.#sibling, variantType(value)],
+        ];
+  }
+}
 
 // A table's record fields: one per column, plus <column>_type beside a
 // variant column. A column may already hold that name, so the sibling takes
@@ -91,74 +159,33 @@ export class TableFields {
     this.table = table;
     const taken = new Set(table.columns.map(({ name }) => name.toLowerCase()));
     this.#columns = table.columns.map((column): ColumnField => {
-      const held = single(column);
-      if (held !== undefined) return { kind: 'typed', column, held };
+      const [held, ...more] = column.classes;
+      if (more.length === 0 && !column.infiniteReals && !column.malformedText)
+        return new TypedColumn(
+          column,
+          held ?? (column.affinity === 'numeric' ? 'real' : column.affinity),
+        );
       const base = `${column.name}_type`;
       let sibling = base;
       for (let next = 1; taken.has(sibling.toLowerCase()); next += 1)
         sibling = `${base}_${next}`;
       taken.add(sibling.toLowerCase());
-      return { kind: 'variant', column, sibling };
+      return new VariantColumn(column, sibling);
     });
     Object.freeze(this);
   }
 
   get properties(): Properties {
     return Object.fromEntries(
-      this.#columns.flatMap((entry) =>
-        entry.kind === 'typed'
-          ? [
-              [
-                entry.column.name,
-                field(
-                  typed[entry.held],
-                  entry.column,
-                  `The column ${entry.column.name}.`,
-                ),
-              ],
-            ]
-          : [
-              [
-                entry.column.name,
-                field(
-                  typed.text,
-                  entry.column,
-                  `The column ${entry.column.name}, as text: its cells hold values of several SQLite storage classes, and ${entry.sibling} names the class of each.`,
-                ),
-              ],
-              [
-                entry.sibling,
-                field(
-                  typed.text,
-                  entry.column,
-                  `The SQLite storage class of ${entry.column.name} in this row: integer, real, text or blob.`,
-                ),
-              ],
-            ],
-      ),
+      this.#columns.flatMap((column) => column.fields()),
     );
   }
 
-  // A row's record: each cell of a typed field as its field holds it, and a
-  // variant cell as its text with its class beside it.
   record(row: readonly SQLiteValue[]): Record<string, unknown> {
     return Object.fromEntries(
-      this.#columns.flatMap((entry, index) => {
-        const value = row[index] ?? null;
-        if (entry.kind === 'typed')
-          return [
-            [entry.column.name, typedValue(entry.held, entry.column, value)],
-          ];
-        return value === null
-          ? [
-              [entry.column.name, null],
-              [entry.sibling, null],
-            ]
-          : [
-              [entry.column.name, text(value)],
-              [entry.sibling, storageClass(value)],
-            ];
-      }),
+      this.#columns.flatMap((column, index) =>
+        column.cells(row[index] ?? null),
+      ),
     );
   }
 }

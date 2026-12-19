@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { isUtf8 } from 'node:buffer';
 import { readFile, readdir } from 'node:fs/promises';
 import { join } from 'node:path';
 import { test } from 'node:test';
@@ -33,13 +34,21 @@ import { SQLiteSource } from './sqlite-source.ts';
 
 type StoredClass = 'integer' | 'real' | 'text' | 'blob';
 
+// What the oracle reads in a column: its storage classes, and whether a real
+// cell is infinite or a text cell's bytes are not UTF-8, which no typed field
+// holds, so either makes the column a variant.
+type HeldShape = StoredClass | 'infinite' | 'malformed';
+
+// TEXT bytes that are not UTF-8, as SQLite holds them.
+type Malformed = { readonly malformed: Uint8Array };
+
 type GeneratedColumn = {
   readonly name: string;
   readonly declaredType: string;
   readonly notNull: boolean;
 };
 
-type Cell = null | bigint | number | string | Uint8Array;
+type Cell = null | bigint | number | string | Uint8Array | Malformed;
 
 type GeneratedTable = {
   readonly journal: 'delete' | 'wal';
@@ -81,12 +90,33 @@ const declaredTypes = Object.keys(emptyColumnClass);
 // Names that collide with the sibling a mixed column adds (a_type), that
 // differ only in case, which SQLite treats as one name, and that need quotes
 // in SQL and a new name in the destination.
-const columnNames = ['a', 'B', 'a_type', 'a_type_1', 'b_type', 'two words'];
+const columnNames = [
+  'a',
+  'B',
+  'a_type',
+  'a_type_1',
+  'b_type',
+  'two words',
+  'rowid',
+];
 
 const value = (notNull: boolean): fc.Arbitrary<Cell> =>
   fc.oneof(
     ...(notNull ? [] : [fc.constant(null)]),
-    fc.constantFrom(-0, 0, 2n ** 53n, 2n ** 53n + 1n, -(2n ** 53n) - 1n),
+    fc.constantFrom(
+      -0,
+      0,
+      2n ** 53n,
+      2n ** 53n + 1n,
+      -(2n ** 53n) - 1n,
+      Infinity,
+      -Infinity,
+      '\uFFFD',
+    ),
+    // 0xFF is never UTF-8, so these bytes stay malformed as TEXT.
+    fc.uint8Array({ maxLength: 5 }).map((bytes): Malformed => ({
+      malformed: Uint8Array.of(...bytes, 0xff),
+    })),
     fc.bigInt({ min: -(2n ** 63n), max: 2n ** 63n - 1n }),
     fc.double({ noNaN: true, noDefaultInfinity: true }),
     fc.string({ unit: 'binary', maxLength: 8 }),
@@ -149,41 +179,73 @@ function writeUpstream(path: string, table: GeneratedTable) {
       `"g" ${table.generated.declaredType} GENERATED ALWAYS AS (${quoted(table.generated.of)}) ${table.generated.storage}`,
     );
   upstream.exec(`CREATE TABLE "t" (${columns.join(', ')})`);
-  const insert = upstream.prepare(
-    `INSERT INTO "t" (${table.columns.map(({ name }) => quoted(name)).join(', ')}) VALUES (${table.columns.map(() => '?').join(', ')})`,
-  );
-  for (const row of table.rows) insert.run(...row);
+  insertRows(upstream, table.columns, table.rows);
   return upstream;
 }
 
-// The storage classes each column holds, read back from the file.
+// Inserts rows into t; malformed bytes go in as TEXT, as an app that writes
+// bytes it never checked leaves them.
+function insertRows(
+  upstream: ReturnType<typeof open>,
+  columns: readonly GeneratedColumn[],
+  rows: readonly (readonly Cell[])[],
+): void {
+  for (const row of rows)
+    upstream
+      .prepare(
+        `INSERT INTO "t" (${columns.map(({ name }) => quoted(name)).join(', ')}) VALUES (${row
+          .map((cell) =>
+            cell !== null && typeof cell === 'object' && 'malformed' in cell
+              ? 'CAST(? AS TEXT)'
+              : '?',
+          )
+          .join(', ')})`,
+      )
+      .run(
+        ...row.map((cell) =>
+          cell !== null && typeof cell === 'object' && 'malformed' in cell
+            ? cell.malformed
+            : cell,
+        ),
+      );
+}
+
+// What each column holds, read back from the file: the storage classes, and
+// whether a real cell is infinite or a text cell's bytes are not UTF-8.
 function storedClasses(
   path: string,
   columns: readonly string[],
-): ReadonlyMap<string, ReadonlySet<StoredClass>> {
+): ReadonlyMap<string, ReadonlySet<HeldShape>> {
   using upstream = open(path, { readOnly: true });
   return new Map(
-    columns.map((name) => [
-      name,
-      new Set(
-        upstream
-          .prepare(
-            `SELECT DISTINCT typeof(${quoted(name)}) AS class FROM "t" WHERE ${quoted(name)} IS NOT NULL`,
-          )
-          .all()
-          .map((row) => {
-            const stored = String(row.class);
-            if (
-              stored !== 'integer' &&
-              stored !== 'real' &&
-              stored !== 'text' &&
-              stored !== 'blob'
-            )
-              throw new TypeError(`SQLite gave the class ${stored}`);
-            return stored;
-          }),
-      ),
-    ]),
+    columns.map((name) => {
+      const held = new Set<HeldShape>();
+      for (const row of upstream
+        .prepare(
+          `SELECT typeof(${quoted(name)}) AS class, CAST(${quoted(name)} AS BLOB) AS bytes, ${quoted(name)} AS value FROM "t" WHERE ${quoted(name)} IS NOT NULL`,
+          { readBigInts: true },
+        )
+        .iterate()) {
+        const stored = String(row.class);
+        if (
+          stored !== 'integer' &&
+          stored !== 'real' &&
+          stored !== 'text' &&
+          stored !== 'blob'
+        )
+          throw new TypeError(`SQLite gave the class ${stored}`);
+        held.add(stored);
+        if (stored === 'real' && !Number.isFinite(row.value))
+          held.add('infinite');
+        if (
+          stored === 'text' &&
+          row.bytes instanceof Uint8Array &&
+          !isUtf8(row.bytes)
+        )
+          held.add('malformed');
+      }
+      return [name, held];
+    }),
   );
 }
 
@@ -198,7 +260,7 @@ const typedField = {
 // or the next free name, comparing names without case.
 function variantSiblings(
   columns: readonly string[],
-  classes: ReadonlyMap<string, ReadonlySet<StoredClass>>,
+  classes: ReadonlyMap<string, ReadonlySet<HeldShape>>,
 ): ReadonlyMap<string, string> {
   const taken = new Set(columns.map((name) => name.toLowerCase()));
   const siblings = new Map<string, string>();
@@ -219,7 +281,7 @@ function variantSiblings(
 // beside it in <column>_type, or the next free name.
 function expectedFields(
   columns: readonly GeneratedColumn[],
-  classes: ReadonlyMap<string, ReadonlySet<StoredClass>>,
+  classes: ReadonlyMap<string, ReadonlySet<HeldShape>>,
 ) {
   const siblings = variantSiblings(
     columns.map(({ name }) => name),
@@ -235,11 +297,10 @@ function expectedFields(
           [name, { type: nullable('string', notNull) }],
           [sibling, { type: nullable('string', notNull) }],
         ];
-      const [held] = classes.get(name) ?? [];
-      const empty = emptyColumnClass[declaredType];
-      if (empty === undefined)
-        throw new TypeError(`No class is written out for ${declaredType}`);
-      const { type, ...format } = typedField[held ?? empty];
+      const [held = emptyColumnClass[declaredType]] = classes.get(name) ?? [];
+      if (held === undefined || held === 'infinite' || held === 'malformed')
+        throw new TypeError(`A typed column ${name} holds ${String(held)}`);
+      const { type, ...format } = typedField[held];
       return [[name, { type: nullable(type, notNull), ...format }]];
     }),
   );
@@ -363,7 +424,7 @@ async function fullRefresh(
   });
 }
 
-type Stored = null | bigint | number | string | Uint8Array;
+type Stored = null | bigint | number | string | Uint8Array | Malformed;
 
 function stored(value: unknown): Stored {
   if (
@@ -403,13 +464,25 @@ function upstreamRows(
 ): Stored[][] {
   using upstream = open(path, { readOnly: true });
   return upstream
-    .prepare(`SELECT ${columns.map(quoted).join(', ')} FROM "t"`, {
-      readBigInts: true,
-    })
+    .prepare(
+      `SELECT ${columns
+        .map(
+          (name, index) =>
+            `CASE WHEN typeof(${quoted(name)}) = 'text' THEN CAST(${quoted(name)} AS BLOB) ELSE ${quoted(name)} END AS "${index}", typeof(${quoted(name)}) AS "class ${index}"`,
+        )
+        .join(', ')} FROM "t"`,
+      { readBigInts: true },
+    )
     .all()
     .map((row) =>
-      columns.map((name) => {
-        const cell = stored(row[name]);
+      columns.map((name, index) => {
+        const value = row[index];
+        const cell =
+          row[`class ${index}`] === 'text' && value instanceof Uint8Array
+            ? isUtf8(value)
+              ? new TextDecoder().decode(value)
+              : { malformed: value }
+            : stored(value);
         // elt-sqlite stores a number field in a REAL column, where SQLite
         // keeps -0 as 0 (backlog #9417). A variant cell carries -0 as text,
         // so it keeps the sign and is compared exactly.
@@ -475,6 +548,8 @@ function decoded(text: Stored, type: Stored): Stored {
       return new Uint8Array(Buffer.from(value, 'base64'));
     case 'text':
       return value;
+    case 'malformed text':
+      return { malformed: new Uint8Array(Buffer.from(value, 'base64')) };
     default:
       throw new TypeError(`A variant cell names the class ${String(type)}`);
   }
@@ -489,11 +564,13 @@ const multiset = (rows: readonly (readonly Stored[])[]) =>
         row.map((cell) =>
           cell instanceof Uint8Array
             ? ['blob', cell.toHex()]
-            : typeof cell === 'bigint'
-              ? ['integer', String(cell)]
-              : typeof cell === 'number'
-                ? ['real', Object.is(cell, -0) ? '-0' : String(cell)]
-                : [typeof cell, cell],
+            : cell !== null && typeof cell === 'object'
+              ? ['malformed', cell.malformed.toHex()]
+              : typeof cell === 'bigint'
+                ? ['integer', String(cell)]
+                : typeof cell === 'number'
+                  ? ['real', Object.is(cell, -0) ? '-0' : String(cell)]
+                  : [typeof cell, cell],
         ),
       ),
     )
@@ -557,10 +634,7 @@ test('a second full refresh after any change to the rows leaves exactly the rows
         {
           using upstream = open(path);
           upstream.exec('DELETE FROM "t"');
-          const insert = upstream.prepare(
-            `INSERT INTO "t" (${table.columns.map(({ name }) => quoted(name)).join(', ')}) VALUES (${table.columns.map(() => '?').join(', ')})`,
-          );
-          for (const row of later) insert.run(...row);
+          insertRows(upstream, table.columns, later);
         }
 
         await pipeline.run();
@@ -672,17 +746,22 @@ async function readAll(source: SQLiteSource, signal: AbortSignal) {
     const messages = await Array.fromAsync(
       source.read(catalog, resumed, { signal, clock: globalThis }),
     );
-    return messages
-      .filter(
-        (message) =>
-          message instanceof StreamStatus && message.status === 'FAILED',
-      )
-      .map((status) =>
-        status instanceof StreamStatus
-          ? [status.stream, source.failureType(status.error)]
-          : [],
-      )
-      .sort();
+    return {
+      failed: messages
+        .filter(
+          (message) =>
+            message instanceof StreamStatus && message.status === 'FAILED',
+        )
+        .map((status) =>
+          status instanceof StreamStatus
+            ? [status.stream, source.failureType(status.error)]
+            : [],
+        )
+        .sort(),
+      records: messages.flatMap((message) =>
+        'data' in message ? [message.data] : [],
+      ),
+    };
   };
 }
 
@@ -700,7 +779,7 @@ test('a read that finds a value of a class its discovery did not see fails as a 
     upstream.exec(`INSERT INTO "t" VALUES ('one')`);
   }
 
-  assert.deepEqual(await read(), [['t', 'transient']]);
+  assert.deepEqual((await read()).failed, [['t', 'transient']]);
 });
 
 test('a read of a table or a column dropped since its discovery fails as a transient failure', async (t) => {
@@ -721,8 +800,126 @@ test('a read of a table or a column dropped since its discovery fails as a trans
     );
   }
 
-  assert.deepEqual(await read(), [
+  assert.deepEqual((await read()).failed, [
     ['gone', 'transient'],
     ['kept', 'transient'],
+  ]);
+});
+
+test('a table with no rowid loads a TEXT cell whose bytes are not UTF-8 as those bytes, and a stored U+FFFD as text', async (t) => {
+  await using scratch = await new TemporaryFiles().directory('elt-sqlite-');
+  const path = join(scratch.path, 'upstream.db');
+  {
+    using upstream = open(path);
+    upstream.exec(
+      `CREATE TABLE "t" ("k" INTEGER PRIMARY KEY, "v") WITHOUT ROWID;
+       INSERT INTO "t" VALUES (1, CAST(x'61ff' AS TEXT)), (2, char(65533))`,
+    );
+  }
+  const source = new SQLiteSource({ path, name: 'shop' });
+
+  await (await fullRefresh(source, scratch.path, t.signal)).run();
+
+  using destination = open(join(scratch.path, 'out.sqlite'), {
+    readOnly: true,
+  });
+  assert.deepEqual(
+    destination
+      .prepare('SELECT "v", "v_type" FROM "t" ORDER BY "k"')
+      .all()
+      .map((row) => ({ ...row })),
+    [
+      { v: 'Yf8=', v_type: 'malformed text' },
+      { v: '\uFFFD', v_type: 'text' },
+    ],
+  );
+});
+
+test('a column whose reals include an infinity is a variant that loads Infinity and -Infinity as text', async (t) => {
+  await using scratch = await new TemporaryFiles().directory('elt-sqlite-');
+  const path = join(scratch.path, 'upstream.db');
+  {
+    using upstream = open(path);
+    upstream.exec(
+      `CREATE TABLE "t" ("r" REAL, "p" REAL, "n" REAL);
+       INSERT INTO "t" VALUES (1.5, 9e999, 2.5), (9e999, 1.5, -9e999),
+         (-9e999, 2.5, 1.5)`,
+    );
+  }
+  const source = new SQLiteSource({ path, name: 'shop' });
+
+  const { streams } = await source.discover({ signal: t.signal });
+  assert.deepEqual(Object.keys(streams[0]?.jsonSchema.properties ?? {}), [
+    'r',
+    'r_type',
+    'p',
+    'p_type',
+    'n',
+    'n_type',
+  ]);
+  await (await fullRefresh(source, scratch.path, t.signal)).run();
+
+  using destination = open(join(scratch.path, 'out.sqlite'), {
+    readOnly: true,
+  });
+  assert.deepEqual(
+    destination
+      .prepare('SELECT "r", "p", "n" FROM "t" ORDER BY "r"')
+      .all()
+      .map((row) => ({ ...row })),
+    [
+      { r: '-Infinity', p: '2.5', n: '1.5' },
+      { r: '1.5', p: 'Infinity', n: '2.5' },
+      { r: 'Infinity', p: '1.5', n: '-Infinity' },
+    ],
+  );
+});
+
+test('an empty column whose declared type matches two affinity rules takes the type of the rule SQLite applies first', async (t) => {
+  await using scratch = await new TemporaryFiles().directory('elt-sqlite-');
+  const path = join(scratch.path, 'upstream.db');
+  {
+    using upstream = open(path);
+    upstream.exec(
+      `CREATE TABLE "t" ("a" CHARINT, "b" "FLOATING POINT", "c" BLOBTEXT, "d" "DOUBLE PRECISION", "e")`,
+    );
+  }
+
+  const { streams } = await new SQLiteSource({ path, name: 'shop' }).discover({
+    signal: t.signal,
+  });
+
+  assert.deepEqual(
+    Object.fromEntries(
+      Object.entries(streams[0]?.jsonSchema.properties ?? {}).map(
+        ([name, { description: _, ...field }]) => [name, field],
+      ),
+    ),
+    {
+      a: { type: ['string', 'null'], format: 'int64' },
+      b: { type: ['string', 'null'], format: 'int64' },
+      c: { type: ['string', 'null'] },
+      d: { type: ['number', 'null'] },
+      e: { type: ['string', 'null'], contentEncoding: 'base64' },
+    },
+  );
+});
+
+test('an integer past 2^53 reads with every digit', async (t) => {
+  await using scratch = await new TemporaryFiles().directory('elt-sqlite-');
+  const path = join(scratch.path, 'upstream.db');
+  {
+    using upstream = open(path);
+    upstream.exec(
+      `CREATE TABLE "t" ("n" INTEGER);
+       INSERT INTO "t" VALUES (9007199254740993), (-9223372036854775808)`,
+    );
+  }
+  const source = new SQLiteSource({ path, name: 'shop' });
+  const read = await readAll(source, t.signal);
+
+  assert.deepEqual((await read()).records, [
+    { n: '9007199254740993' },
+    { n: '-9223372036854775808' },
   ]);
 });
