@@ -332,7 +332,9 @@ export class DerivedRefreshes<
         ? waiting.ended.signal
         : AbortSignal.any([waiting.ended.signal, this.#signal]);
     try {
-      await delay(at - this.#clock.performance.now(), {
+      // A retry that came due while the refreshes ran, or across a sleep, is
+      // due now: its wait is 0, not a time in the past.
+      await delay(Math.max(0, at - this.#clock.performance.now()), {
         clock: this.#clock,
         signal,
       });
