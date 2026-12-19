@@ -56,6 +56,10 @@ _Avoid_: Downstream object, dependency (a dependency is the relation that a view
 The time, at most 3 seconds, that a change of a stored table waits for readers to let go before it fails the copy.
 _Avoid_: Timeout (a statement timeout is a setting of a role)
 
+**Statement limit**:
+The 120 s, on the clock of the client, that one statement or one fetch of a cursor may wait for its answer. When the network path goes silent, it ends the statement, and the pass fails as `transient`, so the next pass tries again on a new connection. A URL that names `query_timeout` sets another limit.
+_Avoid_: Statement timeout (a setting of a role that the server enforces), keepalive (the kernel's probe of a link)
+
 **Numbering**:
 The commit numbers of a database, in `_warehouse`: one sequence, `_elt_commits`, `_elt_loads` and `_elt_epoch`. Every `PostgresDestination` of the database shares it.
 _Avoid_: Version (a version is a row of a table or of its history), log

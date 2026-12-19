@@ -18,6 +18,19 @@ export type Statement = ReturnType<Queries['unsafe']>;
 // session takes one. A tagged template is prepared by postgres.js itself.
 export const fixedText = { prepare: true } as const;
 
+// The seconds that one statement may take, as the client counts them, before
+// postgres.js cancels it and it fails with QUERY_TIMEOUT (ADR 0019): a
+// network path that goes silent leaves a statement waiting for its answer
+// with no end. 120 s, not the 60 s that three times the longest statement
+// measured rounds up to (1.4 s, a page of the checkpoint scan in a full
+// Calendar read on a 100 ms link): a writer batch may be 16 MiB (batchBytes),
+// which takes about 56 s at 0.3 MB/s, and a statement that always runs out
+// of time would be tried again forever. A URL that names query_timeout, as
+// postgres.js reads it, keeps its own.
+export function statementLimit(url: string): number {
+  return Number(new URL(url).searchParams.get('query_timeout') ?? 120);
+}
+
 // One session, closed however the work using it ends.
 export class PostgresSession implements AsyncDisposable {
   readonly sql: postgres.Sql;
@@ -28,6 +41,7 @@ export class PostgresSession implements AsyncDisposable {
       // postgres.js replaces a connection after 30 to 60 minutes by default,
       // which silently drops a session's TEMP stages and session locks.
       max_lifetime: null,
+      query_timeout: statementLimit(url),
       onnotice: () => {},
       connection: { application_name: applicationName },
     });
