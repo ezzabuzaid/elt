@@ -38,14 +38,23 @@ await new Pipeline({
       name: 'slack',
       source,
       destination,
-      steps: [source.channels, source.members, source.messages].map(
-        (stream) =>
-          new Copy(stream, destination.table(stream.name), {
-            id: stream.name,
-            syncMode: 'incremental',
-            destinationSyncMode: 'append_dedup',
-          }),
-      ),
+      steps: [
+        new Copy(source.channels, destination.table('channels'), {
+          id: 'channels',
+          syncMode: 'incremental',
+          destinationSyncMode: 'append_dedup',
+        }),
+        new Copy(source.members, destination.table('members'), {
+          id: 'members',
+          syncMode: 'incremental',
+          destinationSyncMode: 'append_dedup',
+        }),
+        new Copy(source.messages, destination.table('messages'), {
+          id: 'messages',
+          syncMode: 'incremental',
+          destinationSyncMode: 'append_dedup',
+        }),
+      ],
     }),
   ],
   admission: new SemaphoreSlim(1),

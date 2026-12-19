@@ -42,14 +42,23 @@ await new Pipeline({
       name: 'apple-calendar',
       source,
       destination,
-      steps: [source.calendars, source.events, source.attendees].map(
-        (stream) =>
-          new Copy(stream, destination.table(stream.name), {
-            id: stream.name,
-            syncMode: 'incremental',
-            destinationSyncMode: 'append_dedup',
-          }),
-      ),
+      steps: [
+        new Copy(source.calendars, destination.table('calendars'), {
+          id: 'calendars',
+          syncMode: 'incremental',
+          destinationSyncMode: 'append_dedup',
+        }),
+        new Copy(source.events, destination.table('events'), {
+          id: 'events',
+          syncMode: 'incremental',
+          destinationSyncMode: 'append_dedup',
+        }),
+        new Copy(source.attendees, destination.table('attendees'), {
+          id: 'attendees',
+          syncMode: 'incremental',
+          destinationSyncMode: 'append_dedup',
+        }),
+      ],
     }),
   ],
   admission: new SemaphoreSlim(1),

@@ -44,14 +44,23 @@ await new Pipeline({
       name: 'apple-activity',
       source,
       destination,
-      steps: [source.appFocus, source.webUsage, source.devices].map(
-        (stream) =>
-          new Copy(stream, destination.table(stream.name), {
-            id: stream.name,
-            syncMode: 'incremental',
-            destinationSyncMode: 'append_dedup',
-          }),
-      ),
+      steps: [
+        new Copy(source.appFocus, destination.table('appFocus'), {
+          id: 'appFocus',
+          syncMode: 'incremental',
+          destinationSyncMode: 'append_dedup',
+        }),
+        new Copy(source.webUsage, destination.table('webUsage'), {
+          id: 'webUsage',
+          syncMode: 'incremental',
+          destinationSyncMode: 'append_dedup',
+        }),
+        new Copy(source.devices, destination.table('devices'), {
+          id: 'devices',
+          syncMode: 'incremental',
+          destinationSyncMode: 'append_dedup',
+        }),
+      ],
     }),
   ],
   admission: new SemaphoreSlim(1),

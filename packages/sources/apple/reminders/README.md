@@ -45,16 +45,52 @@ await new Pipeline({
       name: 'apple-reminders',
       source,
       destination,
-      steps: (
-        await source.discover({ signal: AbortSignal.timeout(60_000) })
-      ).streams.map(
-        (stream) =>
-          new Copy(stream, destination.table(stream.name), {
-            id: stream.name,
+      steps: [
+        new Copy(source.accounts, destination.table('accounts'), {
+          id: 'accounts',
+          syncMode: 'incremental',
+          destinationSyncMode: 'append_dedup',
+        }),
+        new Copy(source.lists, destination.table('lists'), {
+          id: 'lists',
+          syncMode: 'incremental',
+          destinationSyncMode: 'append_dedup',
+        }),
+        new Copy(source.reminders, destination.table('reminders'), {
+          id: 'reminders',
+          syncMode: 'incremental',
+          destinationSyncMode: 'append_dedup',
+        }),
+        new Copy(source.dateComponents, destination.table('dateComponents'), {
+          id: 'dateComponents',
+          syncMode: 'incremental',
+          destinationSyncMode: 'append_dedup',
+        }),
+        new Copy(source.attendees, destination.table('attendees'), {
+          id: 'attendees',
+          syncMode: 'incremental',
+          destinationSyncMode: 'append_dedup',
+        }),
+        new Copy(source.alarms, destination.table('alarms'), {
+          id: 'alarms',
+          syncMode: 'incremental',
+          destinationSyncMode: 'append_dedup',
+        }),
+        new Copy(source.recurrenceRules, destination.table('recurrenceRules'), {
+          id: 'recurrenceRules',
+          syncMode: 'incremental',
+          destinationSyncMode: 'append_dedup',
+        }),
+        new Copy(
+          source.recurrenceRuleValues,
+          destination.table('recurrenceRuleValues'),
+          {
+            id: 'recurrenceRuleValues',
             syncMode: 'incremental',
             destinationSyncMode: 'append_dedup',
-          }),
-      ),
+          },
+        ),
+      ],
     }),
   ],
   admission: new SemaphoreSlim(1),

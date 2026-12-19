@@ -42,18 +42,27 @@ const pipeline = new Pipeline({
       source,
       destination,
       steps: [
-        source.notifications,
-        source.apps,
-        source.categories,
-        source.categoryActions,
-      ].map(
-        (stream) =>
-          new Copy(stream, destination.table(stream.name), {
-            id: stream.name,
-            syncMode: 'incremental',
-            destinationSyncMode: 'append_dedup',
-          }),
-      ),
+        new Copy(source.notifications, destination.table('notifications'), {
+          id: 'notifications',
+          syncMode: 'incremental',
+          destinationSyncMode: 'append_dedup',
+        }),
+        new Copy(source.apps, destination.table('apps'), {
+          id: 'apps',
+          syncMode: 'incremental',
+          destinationSyncMode: 'append_dedup',
+        }),
+        new Copy(source.categories, destination.table('categories'), {
+          id: 'categories',
+          syncMode: 'incremental',
+          destinationSyncMode: 'append_dedup',
+        }),
+        new Copy(source.categoryActions, destination.table('categoryActions'), {
+          id: 'categoryActions',
+          syncMode: 'incremental',
+          destinationSyncMode: 'append_dedup',
+        }),
+      ],
     }),
   ],
   admission: new SemaphoreSlim(1),

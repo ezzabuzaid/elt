@@ -37,14 +37,22 @@ await new Pipeline({
       name: 'apple-accounts',
       source,
       destination,
-      steps: [source.accounts, source.accountDataclasses].map(
-        (stream) =>
-          new Copy(stream, destination.table(stream.name), {
-            id: stream.name,
+      steps: [
+        new Copy(source.accounts, destination.table('accounts'), {
+          id: 'accounts',
+          syncMode: 'incremental',
+          destinationSyncMode: 'append_dedup',
+        }),
+        new Copy(
+          source.accountDataclasses,
+          destination.table('accountDataclasses'),
+          {
+            id: 'accountDataclasses',
             syncMode: 'incremental',
             destinationSyncMode: 'append_dedup',
-          }),
-      ),
+          },
+        ),
+      ],
     }),
   ],
   admission: new SemaphoreSlim(1),

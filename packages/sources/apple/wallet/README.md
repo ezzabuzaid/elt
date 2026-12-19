@@ -35,14 +35,23 @@ await new Pipeline({
       name: 'apple-wallet',
       source,
       destination,
-      steps: [source.passes, source.passFields, source.passBarcodes].map(
-        (stream) =>
-          new Copy(stream, destination.table(stream.name), {
-            id: stream.name,
-            syncMode: 'incremental',
-            destinationSyncMode: 'append_dedup',
-          }),
-      ),
+      steps: [
+        new Copy(source.passes, destination.table('passes'), {
+          id: 'passes',
+          syncMode: 'incremental',
+          destinationSyncMode: 'append_dedup',
+        }),
+        new Copy(source.passFields, destination.table('passFields'), {
+          id: 'passFields',
+          syncMode: 'incremental',
+          destinationSyncMode: 'append_dedup',
+        }),
+        new Copy(source.passBarcodes, destination.table('passBarcodes'), {
+          id: 'passBarcodes',
+          syncMode: 'incremental',
+          destinationSyncMode: 'append_dedup',
+        }),
+      ],
     }),
   ],
   admission: new SemaphoreSlim(1),

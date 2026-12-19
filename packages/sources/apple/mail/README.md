@@ -43,20 +43,41 @@ await new Pipeline({
       source,
       destination,
       steps: [
-        source.mailboxes,
-        source.messages,
-        source.messageMailboxes,
-        source.addresses,
-        source.recipients,
-        source.messageParts,
-      ].map(
-        (stream) =>
-          new Copy(stream, destination.table(stream.name), {
-            id: stream.name,
+        new Copy(source.mailboxes, destination.table('mailboxes'), {
+          id: 'mailboxes',
+          syncMode: 'incremental',
+          destinationSyncMode: 'append_dedup',
+        }),
+        new Copy(source.messages, destination.table('messages'), {
+          id: 'messages',
+          syncMode: 'incremental',
+          destinationSyncMode: 'append_dedup',
+        }),
+        new Copy(
+          source.messageMailboxes,
+          destination.table('messageMailboxes'),
+          {
+            id: 'messageMailboxes',
             syncMode: 'incremental',
             destinationSyncMode: 'append_dedup',
-          }),
-      ),
+          },
+        ),
+        new Copy(source.addresses, destination.table('addresses'), {
+          id: 'addresses',
+          syncMode: 'incremental',
+          destinationSyncMode: 'append_dedup',
+        }),
+        new Copy(source.recipients, destination.table('recipients'), {
+          id: 'recipients',
+          syncMode: 'incremental',
+          destinationSyncMode: 'append_dedup',
+        }),
+        new Copy(source.messageParts, destination.table('messageParts'), {
+          id: 'messageParts',
+          syncMode: 'incremental',
+          destinationSyncMode: 'append_dedup',
+        }),
+      ],
     }),
   ],
   admission: new SemaphoreSlim(1),

@@ -42,10 +42,6 @@ const attachments = destination.table('attachments', (columns) => [
   ...SQLiteColumns.fromSchema(source.attachments.jsonSchema),
   columns.text('attachmentRef').from(source.attachments.file.store(files)),
 ]);
-const options = {
-  syncMode: 'incremental',
-  destinationSyncMode: 'append_dedup',
-} as const;
 
 await new Pipeline({
   clock: globalThis,
@@ -56,21 +52,34 @@ await new Pipeline({
       source,
       destination,
       steps: [
-        ...[
-          source.accounts,
-          source.folders,
-          source.notes,
+        new Copy(source.accounts, destination.table('accounts'), {
+          id: 'accounts',
+          syncMode: 'incremental',
+          destinationSyncMode: 'append_dedup',
+        }),
+        new Copy(source.folders, destination.table('folders'), {
+          id: 'folders',
+          syncMode: 'incremental',
+          destinationSyncMode: 'append_dedup',
+        }),
+        new Copy(source.notes, destination.table('notes'), {
+          id: 'notes',
+          syncMode: 'incremental',
+          destinationSyncMode: 'append_dedup',
+        }),
+        new Copy(
           source.inlineAttachments,
-        ].map(
-          (stream) =>
-            new Copy(stream, destination.table(stream.name), {
-              id: stream.name,
-              ...options,
-            }),
+          destination.table('inlineAttachments'),
+          {
+            id: 'inlineAttachments',
+            syncMode: 'incremental',
+            destinationSyncMode: 'append_dedup',
+          },
         ),
         new Copy(source.attachments, attachments, {
           id: 'attachments',
-          ...options,
+          syncMode: 'incremental',
+          destinationSyncMode: 'append_dedup',
         }),
       ],
     }),

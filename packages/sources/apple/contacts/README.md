@@ -40,14 +40,23 @@ await new Pipeline({
       name: 'apple-contacts',
       source,
       destination,
-      steps: [source.contacts, source.phoneNumbers, source.emailAddresses].map(
-        (stream) =>
-          new Copy(stream, destination.table(stream.name), {
-            id: stream.name,
-            syncMode: 'incremental',
-            destinationSyncMode: 'append_dedup',
-          }),
-      ),
+      steps: [
+        new Copy(source.contacts, destination.table('contacts'), {
+          id: 'contacts',
+          syncMode: 'incremental',
+          destinationSyncMode: 'append_dedup',
+        }),
+        new Copy(source.phoneNumbers, destination.table('phoneNumbers'), {
+          id: 'phoneNumbers',
+          syncMode: 'incremental',
+          destinationSyncMode: 'append_dedup',
+        }),
+        new Copy(source.emailAddresses, destination.table('emailAddresses'), {
+          id: 'emailAddresses',
+          syncMode: 'incremental',
+          destinationSyncMode: 'append_dedup',
+        }),
+      ],
     }),
   ],
   admission: new SemaphoreSlim(1),
