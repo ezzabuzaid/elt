@@ -84,7 +84,7 @@ await new Pipeline({
 }).run();
 ```
 
-The source finds the current version folder from `PersistenceInfo.plist`. Each run reads the index in one read-only transaction. To read a copy of the stores, give another `path` or another Accounts store path. The identity of the source is `apple-mail`. It names no folder, so a Mail store that you copy to another Mac keeps its checkpoints. The native keys of the index already include all accounts. `discover({ signal })` does no I/O.
+The source finds the current version folder from `PersistenceInfo.plist`. Each read reads the file again, but parses it with `plutil` only when its bytes changed, so a read of an unchanged store starts no process, and the first read after a Mail upgrade finds the new folder. Each run reads the index in one read-only transaction. To read a copy of the stores, give another `path` or another Accounts store path. The identity of the source is `apple-mail`. It names no folder, so a Mail store that you copy to another Mac keeps its checkpoints. The native keys of the index already include all accounts. `discover({ signal })` does no I/O.
 
 ## Streams
 

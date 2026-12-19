@@ -6,7 +6,7 @@ export {
 } from './envelope-index.ts';
 export { MailChangingError, MailSchemaError } from './errors.ts';
 export { MailFile } from './mail-files.ts';
-export { mailDirectory, mailVersionDirectory } from './mail-location.ts';
+export { mailDirectory } from './mail-location.ts';
 export { type MimePart, readMailMime } from './mail-mime.ts';
 export { MailSnapshot, MailStore } from './mail-store.ts';
 export {

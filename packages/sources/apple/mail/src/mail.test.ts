@@ -62,9 +62,9 @@ import {
 } from '@eltjs/elt-sqlite';
 import { AccountsStore, accountsStorePath } from '@eltjs/sdk-apple-accounts';
 import {
+  MailStore,
   StoreUnavailableError,
   mailDirectory,
-  mailVersionDirectory,
 } from '@eltjs/sdk-apple-mail';
 import { ImageFormat } from '@eltjs/source-apple-macos/image-format';
 import { MacOSDocumentParser } from '@eltjs/source-apple-macos/macos-document-parser';
@@ -3335,7 +3335,7 @@ test('this Mac’s Mail accounts and SMTP servers read from the Accounts store w
   // Checked without printing a value: these are the user's own accounts.
   using index = open(
     join(
-      await mailVersionDirectory(mailDirectory(homedir())),
+      await new MailStore(mailDirectory(homedir())).directory(),
       'MailData/Envelope Index',
     ),
     { readOnly: true },
