@@ -12,9 +12,24 @@ export type SQLiteColumn = {
   readonly notNull: boolean;
   // The classes its cells hold now, NULL aside.
   readonly classes: ReadonlySet<StorageClass>;
+  // Whether a real cell is +Infinity or -Infinity, which JSON has no number
+  // for.
+  readonly infiniteReals: boolean;
+  // Whether a TEXT cell's bytes are not UTF-8.
+  readonly malformedText: boolean;
 };
+
+// How a read finds one row again in the same snapshot: by the rowid, under a
+// name no column takes (rowid, _rowid_ or oid), or by the primary key of a
+// table WITHOUT ROWID or of one whose columns take all three names. A table
+// with neither cannot find a row again.
+export type RowLocator =
+  | { readonly kind: 'rowid'; readonly alias: string }
+  | { readonly kind: 'primary key'; readonly columns: readonly string[] }
+  | { readonly kind: 'none' };
 
 export type SQLiteTable = {
   readonly name: string;
   readonly columns: readonly SQLiteColumn[];
+  readonly locator: RowLocator;
 };

@@ -1,7 +1,12 @@
 export { SQLiteChangedError } from './sqlite-changed-error.ts';
-export { SQLiteDatabase } from './sqlite-database.ts';
-export { SQLiteRead, type SQLiteValue, storageClass } from './sqlite-read.ts';
+export {
+  MalformedText,
+  SQLiteRead,
+  type SQLiteValue,
+  storageClass,
+} from './sqlite-read.ts';
 export type {
+  RowLocator,
   SQLiteColumn,
   SQLiteTable,
   StorageClass,
