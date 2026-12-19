@@ -2630,6 +2630,7 @@ One use case each, with a full program that you can run:
 - [ADR 0046](./docs/adr/0046-a-computed-refresh-keeps-a-consumer-position-over-the-change-log-of-its-inputs.md): a computed refresh keeps a consumer position over the change log of its inputs.
 - [ADR 0047](./docs/adr/0047-a-copy-is-a-declaration-and-the-pipeline-configures-it-at-the-start-of-each-run.md): a copy is a declaration, and the pipeline configures it at the start of each run.
 - [ADR 0048](./docs/adr/0048-a-copy-names-its-stream-and-the-pipeline-discovers-each-source-at-the-start-of-each-run-within-a-limit.md): a copy names its stream, and the pipeline discovers each source at the start of each run, within a limit.
+- [ADR 0049](./docs/adr/0049-a-connection-keeps-each-snapshot-index-from-one-pass-to-the-next-while-it-equals-the-checkpoint.md): a connection keeps each snapshot index from one pass to the next while it equals the checkpoint.
 
 ## Development
 
