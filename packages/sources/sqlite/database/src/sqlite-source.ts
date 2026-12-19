@@ -11,8 +11,11 @@ import {
 } from '@eltjs/elt';
 import {
   SQLiteChangedError,
-  SQLiteRead,
+  SQLiteHotJournalError,
+  type SQLiteRead,
+  SQLiteUnavailableError,
   SQLiteVersion,
+  openSQLiteRead,
 } from '@eltjs/sdk-sqlite-database';
 
 import { TableFields } from './sqlite-fields.ts';
@@ -34,6 +37,7 @@ export type SQLiteSourceOptions = {
 export class SQLiteSource extends Source<SQLiteRead> {
   readonly identity: string;
   protected catalog = new Catalog([]);
+  protected override readonly configErrors = [SQLiteUnavailableError];
   #streams: ReadonlyMap<string, SQLiteStream> = new Map();
   readonly #path: string;
 
@@ -48,7 +52,7 @@ export class SQLiteSource extends Source<SQLiteRead> {
   }: {
     readonly signal: AbortSignal;
   }): Promise<Catalog> {
-    using read = new SQLiteRead(this.#path);
+    using read = await openSQLiteRead(this.#path);
     const streams = read.tables({ signal }).map((table) => {
       const fields = new TableFields(table);
       return fields.primaryKey.length > 0
@@ -62,16 +66,18 @@ export class SQLiteSource extends Source<SQLiteRead> {
 
   // One read per run, shared by every stream, so their tables agree.
   protected override async open() {
-    return new SQLiteRead(this.#path);
+    return openSQLiteRead(this.#path);
   }
 
   override coverage(stream: Stream): ExtractionCoverage {
     return this.#table(stream.name).coverage();
   }
 
-  // A file that changed since its discovery reads again after a new one.
+  // A file that changed since its discovery reads again after a new one, and
+  // a file with a hot journal once its app opens it again.
   override failureType(error: unknown): FailureType {
-    return error instanceof SQLiteChangedError
+    return error instanceof SQLiteChangedError ||
+      error instanceof SQLiteHotJournalError
       ? 'transient'
       : super.failureType(error);
   }

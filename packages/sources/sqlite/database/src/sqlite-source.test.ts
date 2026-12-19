@@ -1,7 +1,14 @@
 import assert from 'node:assert/strict';
 import { isUtf8 } from 'node:buffer';
 import { spawnSync } from 'node:child_process';
-import { readFile, readdir, rm } from 'node:fs/promises';
+import {
+  chmod,
+  copyFile,
+  readFile,
+  readdir,
+  rm,
+  writeFile,
+} from 'node:fs/promises';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { pathToFileURL } from 'node:url';
@@ -16,7 +23,7 @@ import {
 import { SqliteDatabase } from '@zukhruf/database/sqlite';
 import { TemporaryFiles } from '@zukhruf/fs';
 import { quoteIdentifier as quoted } from '@zukhruf/sql/sqlite';
-import { MissingError, open } from '@zukhruf/sqlite-open';
+import { MissingError, RollbackJournal, open } from '@zukhruf/sqlite-open';
 import { waitFor } from '@zukhruf/testing/async';
 import * as fc from 'fast-check';
 
@@ -1607,9 +1614,10 @@ class Migrating {
   }
 }
 
-// Newer SQLite refuses to add a column named after a rowid alias ("cannot add
-// rowid alias") and to rename a column from or to one, so the shape-change
-// commands leave those names alone; a table may still be created with them.
+// Newer SQLite refuses to add, drop or rename a column named after a rowid
+// alias ("cannot add rowid alias", "cannot drop rowid alias"), so the
+// shape-change commands leave those names alone; a table may still be created
+// with them.
 const rowidAlias = (name: string) =>
   ['rowid', '_rowid_', 'oid'].includes(name.toLowerCase());
 
@@ -1642,6 +1650,7 @@ class DropColumn implements fc.AsyncCommand<Migrating, Migrating> {
   }
 
   check = (model: Readonly<Migrating>) =>
+    !rowidAlias(this.#name) &&
     model.columns.some(({ name }) => name === this.#name) &&
     (model.keyed || model.columns.length > 1);
 
@@ -2276,4 +2285,245 @@ test("discovery's scan of a table whose TEXT totals far more than the heap, half
     `${run.signal ?? ''} ${run.error?.message ?? ''}\n${run.stderr.slice(0, 1000)}`,
   );
   assert.deepEqual(JSON.parse(run.stdout), { t: ['k', 'v', 'v_malformed'] });
+});
+
+test('a file that is not there, that this process may not read, or that is not a SQLite database fails its own connection as config, with an error that names the file and what to fix, and the other connections load', async (t) => {
+  await using scratch = await new TemporaryFiles().directory('elt-sqlite-');
+  // Each file holds one table named after what happens to the file.
+  const path = (table: string) => join(scratch.path, `${table}.db`);
+  const tables = ['missing', 'denied', 'text', 'readable'];
+  for (const table of tables) {
+    using upstream = open(path(table));
+    upstream.exec(
+      `CREATE TABLE ${quoted(table)} ("n" INTEGER); INSERT INTO ${quoted(table)} VALUES (1)`,
+    );
+  }
+  const destination = withWarehouse(
+    new SQLiteDestination({ path: join(scratch.path, 'out.sqlite') }),
+  );
+  const connections = await Promise.all(
+    tables.map(async (name) => {
+      const source = new SQLiteSource({ path: path(name), name });
+      const { streams } = await source.discover({ signal: t.signal });
+      return new Connection({
+        name,
+        source,
+        destination,
+        steps: streams.map(
+          (stream) =>
+            new Copy(stream, destination.table(stream.name), {
+              id: `${source.identity}/${stream.name}`,
+              ...fullRefresh,
+            }),
+        ),
+      });
+    }),
+  );
+  await rm(path('missing'));
+  await chmod(path('denied'), 0);
+  await writeFile(path('text'), 'name,amount\nrent,1200\n');
+  try {
+    await readFile(path('denied'));
+    t.skip('this process reads a file of mode 000, as root does');
+    return;
+  } catch (error) {
+    if (!Error.isError(error) || !('code' in error) || error.code !== 'EACCES')
+      throw error;
+  }
+
+  const error = await new Pipeline({
+    clock: globalThis,
+    history: new SQLiteSyncHistory(),
+    connections,
+    admission: new SemaphoreSlim(1),
+  })
+    .run()
+    .then(
+      () => assert.fail('the run resolved'),
+      (error: unknown) => error,
+    );
+
+  assert.ok(error instanceof PipelineError, String(error));
+  using out = open(join(scratch.path, 'out.sqlite'), { readOnly: true });
+  assert.deepEqual(
+    {
+      failures: error.results
+        .map(({ copy, failures }) => [
+          copy.from.name,
+          failures.map(({ error, failureType }) => [
+            String(error),
+            failureType,
+          ]),
+        ])
+        .sort(),
+      loaded: out
+        .prepare('SELECT "n" FROM "readable"')
+        .all()
+        .map(({ n }) => n),
+    },
+    {
+      failures: [
+        [
+          'denied',
+          [
+            [
+              `SQLiteUnavailableError: The SQLite database at "${path('denied')}" cannot be read: the system denies this process access to it, or to a folder on its path. Give the process read access.`,
+              'config',
+            ],
+          ],
+        ],
+        [
+          'missing',
+          [
+            [
+              `SQLiteUnavailableError: The SQLite database at "${path('missing')}" is not there. Check the path the source reads.`,
+              'config',
+            ],
+          ],
+        ],
+        ['readable', []],
+        [
+          'text',
+          [
+            [
+              `SQLiteUnavailableError: The file at "${path('text')}" is not a SQLite database. Give the source the path of a SQLite database.`,
+              'config',
+            ],
+          ],
+        ],
+      ],
+      loaded: [1],
+    },
+  );
+});
+
+// Each attempt's status, with each failure of its copies, in order.
+function attempts(directory: string) {
+  using out = open(join(directory, 'out.sqlite'), { readOnly: true });
+  return out
+    .prepare(
+      `SELECT a.status, a.failure_type, json_extract(f.value, '$.error') AS error
+       FROM sync_attempts a JOIN extraction_coverage c USING (attempt_id)
+       LEFT JOIN json_each(c.failures) f ORDER BY attempt_id, f.key`,
+    )
+    .all()
+    .map(({ status, failure_type, error }) => ({
+      status,
+      failure_type,
+      error,
+    }));
+}
+
+test("a file with a hot journal, left by a writer that stopped in the middle of a write, fails as transient, naming the journal, keeps its bytes and the journal's, and loads its last commit once its app's next open rolls the write back", async (t) => {
+  await using scratch = await new TemporaryFiles().directory('elt-sqlite-');
+  const path = join(scratch.path, 'upstream.db');
+  const writer = join(scratch.path, 'writer.db');
+  {
+    using app = open(writer, { journal: new RollbackJournal() });
+    app.exec(`CREATE TABLE "t" ("n" INTEGER); INSERT INTO "t" VALUES (1)`);
+  }
+  await copyFile(writer, path);
+  const kept: Record<string, string>[] = [];
+  // The real clock, except that the run's wait for a retry of a transient
+  // failure (5 s and longer, ADR 0043) ends at once, after the app that owns
+  // the file opens it, as its next write would, which rolls the hot journal
+  // back.
+  const clock: PipelineClock = {
+    Date: globalThis.Date,
+    performance: globalThis.performance,
+    clearTimeout: globalThis.clearTimeout,
+    setTimeout: (callback: () => void, ms: number) =>
+      ms < 5_000
+        ? globalThis.setTimeout(callback, ms)
+        : globalThis.setTimeout(() => {
+            void files(scratch.path).then((held) => {
+              kept.push(held);
+              using app = open(path, { journal: new RollbackJournal() });
+              app.prepare('SELECT count(*) FROM "t"').get();
+              callback();
+            });
+          }, 0),
+  };
+  const loading = await pipeline(
+    new SQLiteSource({ path, name: 'shop' }),
+    scratch.path,
+    t.signal,
+    fullRefresh,
+    clock,
+  );
+  // A writer that spills its pages to the file before it commits, copied with
+  // its journal at that moment: a file whose writer stopped mid-write.
+  {
+    using app = open(writer, { journal: new RollbackJournal() });
+    app.exec(
+      `PRAGMA cache_size = 1; BEGIN;
+       WITH RECURSIVE "row"("n") AS (
+         SELECT 1 UNION ALL SELECT "n" + 1 FROM "row" WHERE "n" < 2000
+       )
+       INSERT INTO "t" SELECT randomblob(500) FROM "row"`,
+    );
+    await copyFile(writer, path);
+    await copyFile(`${writer}-journal`, `${path}-journal`);
+  }
+  const hot = await files(scratch.path);
+
+  await loading.run();
+
+  using out = open(join(scratch.path, 'out.sqlite'), { readOnly: true });
+  assert.deepEqual(
+    {
+      journal: Object.keys(hot),
+      kept,
+      attempts: attempts(scratch.path),
+      loaded: out
+        .prepare('SELECT "n" FROM "t"')
+        .all()
+        .map(({ n }) => n),
+    },
+    {
+      journal: ['upstream.db', 'upstream.db-journal'],
+      kept: [hot],
+      attempts: [
+        {
+          status: 'failed',
+          failure_type: 'transient',
+          error: `The SQLite database at "${path}" has a hot journal at "${path}-journal": a writer stopped in the middle of a write. The source never writes the file, so it reads it again once the app that owns it opens it and rolls the write back.`,
+        },
+        { status: 'succeeded', failure_type: null, error: null },
+      ],
+      loaded: [1],
+    },
+  );
+});
+
+test('a file whose app holds it in exclusive locking mode, as a running Chromium does, loads its last commit from a checked copy and keeps its bytes', async (t) => {
+  await using scratch = await new TemporaryFiles().directory('elt-sqlite-');
+  const path = join(scratch.path, 'upstream.db');
+  {
+    using app = open(path, { journal: new RollbackJournal() });
+    app.exec(`CREATE TABLE "t" ("n" INTEGER); INSERT INTO "t" VALUES (1)`);
+  }
+  const loading = await pipeline(
+    new SQLiteSource({ path, name: 'shop' }),
+    scratch.path,
+    t.signal,
+    fullRefresh,
+  );
+  using app = open(path, { journal: new RollbackJournal() });
+  app.exec(`PRAGMA locking_mode = EXCLUSIVE; INSERT INTO "t" VALUES (2)`);
+  const held = await files(scratch.path);
+
+  await loading.run();
+
+  using out = open(join(scratch.path, 'out.sqlite'), { readOnly: true });
+  assert.deepEqual(
+    {
+      files: await files(scratch.path),
+      loaded: out
+        .prepare('SELECT "n" FROM "t" ORDER BY "n"')
+        .all()
+        .map(({ n }) => n),
+    },
+    { files: held, loaded: [1, 2] },
+  );
 });

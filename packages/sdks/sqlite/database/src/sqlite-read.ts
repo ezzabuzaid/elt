@@ -1,15 +1,17 @@
 import { isUtf8 } from 'node:buffer';
 
 import { quoteIdentifier } from '@zukhruf/sql/sqlite';
-import { Snapshot } from '@zukhruf/sqlite-snapshot';
+import { Snapshot, UnavailableError } from '@zukhruf/sqlite-snapshot';
 
 import { SQLiteChangedError } from './sqlite-changed-error.ts';
+import { SQLiteHotJournalError } from './sqlite-hot-journal-error.ts';
 import type {
   CellKind,
   RowLocator,
   SQLiteColumn,
   SQLiteTable,
 } from './sqlite-table.ts';
+import { SQLiteUnavailableError } from './sqlite-unavailable-error.ts';
 
 // TEXT whose bytes are not UTF-8, which SQLite keeps as the app wrote them.
 // No string holds them, so the bytes are the value.
@@ -41,6 +43,19 @@ export function cellKind(value: Exclude<SQLiteValue, null>): CellKind {
   if (value instanceof MalformedText) return 'malformed text';
   return 'blob';
 }
+
+// The extended result code of an error of node:sqlite, else undefined. A
+// primary code is the low byte of its extended codes
+// (https://www.sqlite.org/rescode.html).
+const resultCode = (error: unknown) =>
+  Error.isError(error) &&
+  'errcode' in error &&
+  typeof error.errcode === 'number'
+    ? error.errcode
+    : undefined;
+const SQLITE_BUSY = 5;
+const SQLITE_NOTADB = 26;
+const SQLITE_READONLY_ROLLBACK = 776;
 
 // A cell as node:sqlite returns it, before any TEXT is read again as bytes.
 function value(cell: unknown): Exclude<SQLiteValue, MalformedText> {
@@ -87,8 +102,8 @@ function locator(
 export class SQLiteRead implements Disposable, AsyncDisposable {
   readonly #snapshot: Snapshot;
 
-  constructor(path: string) {
-    this.#snapshot = new Snapshot(path);
+  constructor(snapshot: Snapshot) {
+    this.#snapshot = snapshot;
   }
 
   // The user tables, with what each column holds now: a column that is not
@@ -251,5 +266,31 @@ export class SQLiteRead implements Disposable, AsyncDisposable {
 
   async [Symbol.asyncDispose](): Promise<void> {
     this[Symbol.dispose]();
+  }
+}
+
+// Opens a read of the file in place. A file that another connection keeps
+// locked past the busy timeout, as an app in SQLite's exclusive locking mode
+// does while it runs (Chromium), lets no reader in, so the read takes a
+// checked copy of the app's last commit instead. A hot journal fails the
+// read: only a connection that may write rolls it back, and the read never
+// writes the file.
+export async function openSQLiteRead(path: string): Promise<SQLiteRead> {
+  try {
+    try {
+      return new SQLiteRead(new Snapshot(path));
+    } catch (error) {
+      if (((resultCode(error) ?? 0) & 0xff) !== SQLITE_BUSY) throw error;
+    }
+    return new SQLiteRead(await Snapshot.ofExclusiveOwner(path));
+  } catch (error) {
+    if (
+      error instanceof UnavailableError ||
+      resultCode(error) === SQLITE_NOTADB
+    )
+      throw new SQLiteUnavailableError(path, error);
+    if (resultCode(error) === SQLITE_READONLY_ROLLBACK)
+      throw new SQLiteHotJournalError(path, error);
+    throw error;
   }
 }
