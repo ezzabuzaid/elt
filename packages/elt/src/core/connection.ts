@@ -12,6 +12,13 @@ import type { Target as DestinationTarget } from './target.ts';
 // what readers of sync history see, and the consumer group of its copies'
 // checkpoints, which the destination keeps (ADR 0038): renaming it starts
 // them over, as renaming a Kafka Connect connector does.
+// A copy that a run cannot configure, and why: its stream is unknown, or
+// does not support the copy's sync mode.
+export type Unconfigured<Target extends DestinationTarget> = {
+  readonly copy: Copy<Target>;
+  readonly error: TypeError;
+};
+
 export class Connection<Target extends DestinationTarget> {
   readonly name: string;
   readonly source: Source;
@@ -43,13 +50,15 @@ export class Connection<Target extends DestinationTarget> {
   // Configures each copy with the stream of its name in catalog, what the
   // source discovered at the start of the run, as Airbyte's platform builds
   // the configured catalog of a job from the connection's selection and the
-  // discovered catalog. A copy whose stream the catalog does not hold is
-  // missing: it fails alone, as a table that a revoked grant hides does
-  // (ADR 0048). Refuses, without I/O, a copy that its stream, its source or
-  // its destination cannot take.
+  // discovered catalog. A copy whose stream the catalog does not hold, or
+  // whose stream does not support its sync mode, is unconfigured: it fails
+  // alone, as a table that a revoked grant hides does, since the source
+  // describes its streams again each run and a stream can lose its key as its
+  // upstream changes (ADR 0048). Refuses, without I/O, a copy that its
+  // source or its destination cannot take.
   configure(catalog: Catalog): {
     readonly configured: readonly ConfiguredCopy<Target>[];
-    readonly missing: readonly Copy<Target>[];
+    readonly unconfigured: readonly Unconfigured<Target>[];
   } {
     // One read routes messages and states by stream, as Airbyte's configured
     // catalog lists each stream once.
@@ -57,13 +66,25 @@ export class Connection<Target extends DestinationTarget> {
     if (new Set(streams).size !== streams.length)
       throw new TypeError(`Connection ${this.name} copies each stream once`);
     const configured: ConfiguredCopy<Target>[] = [];
-    const missing: Copy<Target>[] = [];
+    const unconfigured: Unconfigured<Target>[] = [];
     for (const copy of this.steps) {
       const stream = catalog.streams.find(
         ({ name }) => name === copy.from.name,
       );
       if (stream === undefined) {
-        missing.push(copy);
+        unconfigured.push({
+          copy,
+          error: new TypeError(`Unknown stream: ${copy.from.name}`),
+        });
+        continue;
+      }
+      if (!stream.supportedSyncModes.includes(copy.modes.syncMode)) {
+        unconfigured.push({
+          copy,
+          error: new TypeError(
+            `Stream ${stream.name} does not support ${copy.modes.syncMode}`,
+          ),
+        });
         continue;
       }
       const configuration = new CopyConfiguration(
@@ -79,7 +100,7 @@ export class Connection<Target extends DestinationTarget> {
     }
     return Object.freeze({
       configured: Object.freeze(configured),
-      missing: Object.freeze(missing),
+      unconfigured: Object.freeze(unconfigured),
     });
   }
 }

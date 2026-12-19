@@ -1294,6 +1294,64 @@ test('a source that cannot describe its streams fails only its own connection: t
   );
 });
 
+test('a copy whose stream does not support its sync mode, as a stream whose upstream lost its key, fails alone as config, and the other connections load', async () => {
+  await using scratch = await new TemporaryFiles().directory('elt-passes-');
+  const destination = withWarehouse(
+    new SQLiteDestination({
+      path: join(scratch.path, 'data.sqlite'),
+    }),
+  );
+  const lost = new Finishing();
+  const kept = new Finishing();
+  const pipeline = new Pipeline({
+    clock: globalThis,
+    history: new SQLiteSyncHistory(),
+    connections: [
+      new Connection({
+        name: 'lost',
+        source: lost,
+        destination,
+        steps: [
+          new Copy({ name: 'notes' }, destination.table('lost_notes'), {
+            id: 'lost/notes',
+            syncMode: 'incremental',
+            destinationSyncMode: 'append_dedup',
+          }),
+        ],
+      }),
+      new Connection({
+        name: 'kept',
+        source: kept,
+        destination,
+        steps: [new Copy(kept.notes, destination.table('kept_notes'))],
+      }),
+    ],
+    admission: new SemaphoreSlim(1),
+  });
+
+  const error = await pipeline.run().then(
+    () => assert.fail('the run resolved'),
+    (error: unknown) => error,
+  );
+
+  assert.ok(error instanceof PipelineError, String(error));
+  assert.deepEqual(
+    error.results.map(({ copy, count, failures }) => [
+      copy.to.name,
+      count,
+      failures.map(({ error, failureType }) => [String(error), failureType]),
+    ]),
+    [
+      [
+        'lost_notes',
+        0,
+        [['TypeError: Stream notes does not support incremental', 'config']],
+      ],
+      ['kept_notes', 1, []],
+    ],
+  );
+});
+
 test('a copy that names a stream its source does not have fails alone as config, and the history records it by the declared name and modes, with no coverage, while the copies the source describes load', async (t) => {
   await using scratch = await new TemporaryFiles().directory('elt-passes-');
   const source = new Finishing();

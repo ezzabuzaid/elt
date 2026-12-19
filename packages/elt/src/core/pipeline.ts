@@ -27,7 +27,7 @@ import {
   clearCopy,
   resetCopy,
 } from './configured-copy.ts';
-import { Connection } from './connection.ts';
+import { Connection, type Unconfigured } from './connection.ts';
 import {
   type Copy,
   type CopyOutcome,
@@ -122,7 +122,7 @@ type Configuring<Target extends DestinationTarget> =
       readonly kind: 'configured';
       readonly connection: Connection<Target>;
       readonly configured: readonly ConfiguredCopy<Target>[];
-      readonly missing: readonly Copy<Target>[];
+      readonly unconfigured: readonly Unconfigured<Target>[];
     }
   | {
       readonly kind: 'undiscovered';
@@ -585,10 +585,10 @@ export class Pipeline<Target extends DestinationTarget> {
     }
     configured(plan.configured);
     const copies = plan.configured;
-    // A copy whose stream the source does not have fails once, in the first
-    // pass, as config.
-    let unread = missing(plan.missing);
-    // A connection whose every stream is missing has nothing to watch: one
+    // A copy whose stream the source does not have, or that does not support
+    // its sync mode, fails once, in the first pass, as config.
+    let unread = unconfiguredCopies(plan.unconfigured);
+    // A connection whose every copy is unconfigured has nothing to watch: one
     // pass records its copies.
     if (copies.length === 0) {
       const result = await this.#pass(
@@ -916,11 +916,11 @@ export class Pipeline<Target extends DestinationTarget> {
     const unrecorded = new Map<Copy<Target>, unknown>();
     let plan: Plan<Target> = declared;
     // The copies that the next attempt reads, once the source described them;
-    // a copy whose stream the source does not have fails once, as config.
+    // an unconfigured copy fails once, as config.
     let steps = plan.kind === 'configured' ? plan.configured : [];
     let unread =
       plan.kind === 'configured'
-        ? missing(plan.missing)
+        ? unconfiguredCopies(plan.unconfigured)
         : undiscovered(connection, plan.failure);
     for (let attempt = 1; ; attempt += 1) {
       const result = await this.#pass(
@@ -991,7 +991,7 @@ export class Pipeline<Target extends DestinationTarget> {
       if (plan.kind === 'configured') {
         configured(plan.configured);
         steps = plan.configured;
-        unread = missing(plan.missing);
+        unread = unconfiguredCopies(plan.unconfigured);
       } else unread = undiscovered(connection, plan.failure);
     }
     if (unrecorded.size > 0) throw [...unrecorded.values()][0];
@@ -1354,10 +1354,10 @@ export class Pipeline<Target extends DestinationTarget> {
         ),
     );
     const configured = plans.flatMap((plan) => plan.configured);
-    const unknown = plans.flatMap((plan) => plan.missing);
+    const unconfigured = plans.flatMap((plan) => plan.unconfigured);
     return steps.map((copy) => {
-      if (unknown.includes(copy))
-        throw new TypeError(`Unknown stream: ${copy.from.name}`);
+      const refused = unconfigured.find((each) => each.copy === copy);
+      if (refused !== undefined) throw refused.error;
       const found = configured.find((each) => each.copy === copy);
       if (found === undefined)
         throw new TypeError(`Only this pipeline's copies can be ${verb}`);
@@ -1465,18 +1465,14 @@ function undiscovered<Target extends DestinationTarget>(
     }));
 }
 
-// The copies whose stream the source does not have: each fails as config, as
-// a table that a revoked grant hides fails alone (ADR 0048).
-function missing<Target extends DestinationTarget>(
-  copies: readonly Copy<Target>[],
+// The copies the run could not configure: each fails as config, as a table
+// that a revoked grant hides fails alone (ADR 0048).
+function unconfiguredCopies<Target extends DestinationTarget>(
+  copies: readonly Unconfigured<Target>[],
 ): Unread<Target>[] {
-  return copies.map((copy) => ({
+  return copies.map(({ copy, error }) => ({
     copy,
-    failure: {
-      partition: null,
-      error: new TypeError(`Unknown stream: ${copy.from.name}`),
-      failureType: 'config',
-    },
+    failure: { partition: null, error, failureType: 'config' },
   }));
 }
 
