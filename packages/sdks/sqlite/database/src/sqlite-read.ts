@@ -9,7 +9,7 @@ import type {
   CellKind,
   RowLocator,
   SQLiteColumn,
-  SQLiteTable,
+  SQLiteRelation,
 } from './sqlite-table.ts';
 import { SQLiteUnavailableError } from './sqlite-unavailable-error.ts';
 
@@ -53,6 +53,7 @@ const resultCode = (error: unknown) =>
   typeof error.errcode === 'number'
     ? error.errcode
     : undefined;
+const SQLITE_ERROR = 1;
 const SQLITE_BUSY = 5;
 const SQLITE_NOTADB = 26;
 const SQLITE_READONLY_ROLLBACK = 776;
@@ -106,123 +107,156 @@ export class SQLiteRead implements Disposable, AsyncDisposable {
     this.#snapshot = snapshot;
   }
 
-  // The user tables, with what each column holds now: a column that is not
-  // STRICT holds any class, so only a scan of its cells tells, and only a read
-  // of its TEXT finds bytes that are not UTF-8. pragma table_list types the
-  // shadow tables of a virtual table as 'shadow', so only SQLite's own
-  // sqlite_ tables need a name test. The scan reads every cell, so the signal
-  // is checked between tables.
-  tables({ signal }: { readonly signal: AbortSignal }): readonly SQLiteTable[] {
+  // The user tables, views and virtual tables, with what each column holds
+  // now: a column that is not STRICT holds any class, so only a scan of its
+  // cells tells, and only a read of its TEXT finds bytes that are not UTF-8.
+  // pragma table_list types the shadow tables of a virtual table as 'shadow',
+  // so only SQLite's own sqlite_ tables need a name test. The scan reads every
+  // cell, so the signal is checked between relations.
+  //
+  // A view, a virtual table and a generated column are SQL that the file
+  // keeps and the read runs. One that names a table, a column, a module or a
+  // function the read lacks, or that fails as it runs, fails with
+  // SQLITE_ERROR; that relation is left out, so the others still read.
+  relations({
+    signal,
+  }: {
+    readonly signal: AbortSignal;
+  }): readonly SQLiteRelation[] {
     return this.#snapshot
       .all(
-        "SELECT name, wr FROM pragma_table_list WHERE schema = 'main' AND type = 'table' AND name NOT LIKE 'sqlite\\_%' ESCAPE '\\' ORDER BY name",
+        "SELECT name, type, wr FROM pragma_table_list WHERE schema = 'main' AND type IN ('table', 'view', 'virtual') AND name NOT LIKE 'sqlite\\_%' ESCAPE '\\' ORDER BY name",
       )
-      .map(({ name, wr }) => {
+      .flatMap(({ name, type, wr }) => {
         signal.throwIfAborted();
-        const table = String(name);
-        const declared = this.#snapshot
-          .all(
-            'SELECT name, type, "notnull", pk FROM pragma_table_xinfo(?) WHERE hidden <> 1 ORDER BY cid',
-            table,
-          )
-          .map((column) => ({
-            name: String(column.name),
-            declaredType: String(column.type),
-            affinity: affinity(String(column.type)),
-            notNull: column.notnull === 1,
-            primaryKey: Number(column.pk),
-          }));
-        const [held = {}] = this.#snapshot.all(
-          `SELECT ${declared
-            .map(({ name: column }, index) => {
-              const q = quoteIdentifier(column);
-              const range = `${q} BETWEEN ${Number.MIN_SAFE_INTEGER} AND ${Number.MAX_SAFE_INTEGER}`;
-              return [
-                `max(typeof(${q}) = 'integer' AND ${range}) AS "integer ${index}"`,
-                `max(typeof(${q}) = 'integer' AND NOT ${range}) AS "large integer ${index}"`,
-                `max(typeof(${q}) = 'real' AND ${q} NOT IN (9e999, -9e999)) AS "real ${index}"`,
-                `max(typeof(${q}) = 'real' AND ${q} IN (9e999, -9e999)) AS "infinite real ${index}"`,
-                `count(CASE WHEN typeof(${q}) = 'text' THEN 1 END) AS "text ${index}"`,
-                `max(typeof(${q}) = 'blob') AS "blob ${index}"`,
-                `max(${q} IS NULL) AS "null ${index}"`,
-              ].join(', ');
-            })
-            .join(', ')} FROM ${quoteIdentifier(table)}`,
-        );
-        const primaryKey = declared
-          .filter((column) => column.primaryKey > 0)
-          .toSorted((a, b) => a.primaryKey - b.primaryKey)
-          .map((column) => column.name);
-        const textCells = (index: number) => Number(held[`text ${index}`] ?? 0);
-        const scanned = {
-          name: table,
-          primaryKey,
-          locator: locator(wr === 1, declared, primaryKey),
-          columns: declared.map(
-            ({ primaryKey: _, ...column }, index): SQLiteColumn => ({
-              ...column,
-              holdsNull: held[`null ${index}`] === 1,
-              kinds: new Set(
-                (
-                  [
-                    'integer',
-                    'large integer',
-                    'real',
-                    'infinite real',
-                    'blob',
-                  ] as const
-                ).filter((kind) => held[`${kind} ${index}`] === 1),
-              ),
-            }),
-          ),
-        };
-        // Only a read of its TEXT tells whether a cell's bytes are UTF-8.
-        const text = scanned.columns.filter((_, index) => textCells(index) > 0);
-        const malformed = new Map<string, number>();
-        for (const row of this.rows({ ...scanned, columns: text }))
-          row.forEach((cell, index) => {
-            const column = text[index];
-            if (cell instanceof MalformedText && column !== undefined)
-              malformed.set(column.name, (malformed.get(column.name) ?? 0) + 1);
-          });
-        return {
-          ...scanned,
-          columns: scanned.columns.map((column, index) => {
-            const bad = malformed.get(column.name) ?? 0;
-            return {
-              ...column,
-              kinds: new Set([
-                ...column.kinds,
-                ...(textCells(index) > bad ? (['text'] as const) : []),
-                ...(bad > 0 ? (['malformed text'] as const) : []),
-              ]),
-            };
-          }),
-        };
+        try {
+          return [this.#relation(String(name), String(type), wr === 1)];
+        } catch (error) {
+          if (resultCode(error) === SQLITE_ERROR) return [];
+          throw error;
+        }
       });
   }
 
-  // The rows of table, each cell in the order of its columns. node:sqlite
+  #relation(name: string, type: string, withoutRowid: boolean): SQLiteRelation {
+    const declared = this.#snapshot
+      .all(
+        'SELECT name, type, "notnull", pk FROM pragma_table_xinfo(?) WHERE hidden <> 1 ORDER BY cid',
+        name,
+      )
+      .map((column) => ({
+        name: String(column.name),
+        declaredType: String(column.type),
+        affinity: affinity(String(column.type)),
+        notNull: column.notnull === 1,
+        primaryKey: Number(column.pk),
+      }));
+    const [held = {}] = this.#snapshot.all(
+      `SELECT ${declared
+        .map(({ name: column }, index) => {
+          const q = quoteIdentifier(column);
+          const range = `${q} BETWEEN ${Number.MIN_SAFE_INTEGER} AND ${Number.MAX_SAFE_INTEGER}`;
+          return [
+            `max(typeof(${q}) = 'integer' AND ${range}) AS "integer ${index}"`,
+            `max(typeof(${q}) = 'integer' AND NOT ${range}) AS "large integer ${index}"`,
+            `max(typeof(${q}) = 'real' AND ${q} NOT IN (9e999, -9e999)) AS "real ${index}"`,
+            `max(typeof(${q}) = 'real' AND ${q} IN (9e999, -9e999)) AS "infinite real ${index}"`,
+            `count(CASE WHEN typeof(${q}) = 'text' THEN 1 END) AS "text ${index}"`,
+            `max(typeof(${q}) = 'blob') AS "blob ${index}"`,
+            `max(${q} IS NULL) AS "null ${index}"`,
+          ].join(', ');
+        })
+        .join(', ')} FROM ${quoteIdentifier(name)}`,
+    );
+    const textCells = (index: number) => Number(held[`text ${index}`] ?? 0);
+    const columns = declared.map(
+      ({ primaryKey: _, ...column }, index): SQLiteColumn => ({
+        ...column,
+        holdsNull: held[`null ${index}`] === 1,
+        kinds: new Set(
+          (
+            [
+              'integer',
+              'large integer',
+              'real',
+              'infinite real',
+              'blob',
+            ] as const
+          ).filter((kind) => held[`${kind} ${index}`] === 1),
+        ),
+      }),
+    );
+    const primaryKey = declared
+      .filter((column) => column.primaryKey > 0)
+      .toSorted((a, b) => a.primaryKey - b.primaryKey)
+      .map((column) => column.name);
+    const scanned: SQLiteRelation =
+      type === 'table'
+        ? {
+            kind: 'table',
+            name,
+            primaryKey,
+            locator: locator(withoutRowid, declared, primaryKey),
+            columns,
+          }
+        : { kind: type === 'view' ? 'view' : 'virtual table', name, columns };
+    // Only a read of its TEXT tells whether a cell's bytes are UTF-8.
+    const text = columns.filter((_, index) => textCells(index) > 0);
+    const malformed = new Map<string, number>();
+    if (text.length > 0)
+      for (const row of this.rows({ ...scanned, columns: text }))
+        row.forEach((cell, index) => {
+          const column = text[index];
+          if (cell instanceof MalformedText && column !== undefined)
+            malformed.set(column.name, (malformed.get(column.name) ?? 0) + 1);
+        });
+    return {
+      ...scanned,
+      columns: columns.map((column, index) => {
+        const bad = malformed.get(column.name) ?? 0;
+        return {
+          ...column,
+          kinds: new Set([
+            ...column.kinds,
+            ...(textCells(index) > bad ? (['text'] as const) : []),
+            ...(bad > 0 ? (['malformed text'] as const) : []),
+          ]),
+        };
+      }),
+    };
+  }
+
+  // The rows of relation, each cell in the order of its columns. node:sqlite
   // reads TEXT as UTF-8 and puts U+FFFD where the bytes are not UTF-8, so only
-  // a string that holds U+FFFD can hide bytes: that cell is read again as
-  // bytes, by the row's locator, in the same snapshot. A table or a column
-  // that its discovery saw and the file no longer holds is a change since
-  // discovery, which SQLite reports by those words.
-  *rows(table: SQLiteTable): Generator<readonly SQLiteValue[]> {
-    const { locator } = table;
+  // a string that holds U+FFFD can hide bytes. A table's cell is read again
+  // as bytes, by the row's locator, in the same snapshot. A view or a virtual
+  // table cannot find a row again, so each of its rows brings each TEXT
+  // cell's bytes beside it. A relation or a column that its discovery saw and
+  // the file no longer holds is a change since discovery, which SQLite
+  // reports by those words.
+  *rows(relation: SQLiteRelation): Generator<readonly SQLiteValue[]> {
+    const columns = relation.columns.map(({ name }) => quoteIdentifier(name));
     const key =
-      locator.kind === 'rowid'
-        ? [locator.alias]
-        : locator.kind === 'primary key'
-          ? locator.columns
-          : [];
-    const columns = table.columns.map(({ name }) => quoteIdentifier(name));
+      relation.kind !== 'table'
+        ? []
+        : relation.locator.kind === 'rowid'
+          ? [relation.locator.alias]
+          : relation.locator.kind === 'primary key'
+            ? relation.locator.columns
+            : [];
+    const beside =
+      relation.kind === 'table'
+        ? key.map(quoteIdentifier)
+        : columns.map(
+            (column) =>
+              `CASE WHEN typeof(${column}) = 'text' THEN CAST(${column} AS BLOB) END`,
+          );
     let statement;
     try {
       statement = this.#snapshot.prepare(
-        `SELECT ${[...columns, ...key.map(quoteIdentifier)]
+        `SELECT ${[...columns, ...beside]
           .map((name, index) => `${name} AS "${index}"`)
-          .join(', ')} FROM ${quoteIdentifier(table.name)}`,
+          .join(', ')} FROM ${quoteIdentifier(relation.name)}`,
         { readBigInts: true },
       );
     } catch (error) {
@@ -231,7 +265,7 @@ export class SQLiteRead implements Disposable, AsyncDisposable {
         /^no such (table|column): /.test(error.message)
       )
         throw new SQLiteChangedError(
-          `The table ${table.name} changed since its discovery: ${error.message}`,
+          `The ${relation.kind} ${relation.name} changed since its discovery: ${error.message}`,
           { cause: error },
         );
       throw error;
@@ -243,17 +277,22 @@ export class SQLiteRead implements Disposable, AsyncDisposable {
       yield columns.map((column, index) => {
         const cell = value(row[index]);
         if (typeof cell !== 'string' || !cell.includes('\uFFFD')) return cell;
-        if (locator.kind === 'none')
+        if (relation.kind === 'table' && relation.locator.kind === 'none')
           throw new TypeError(
-            `The table ${table.name} has columns named rowid, _rowid_ and oid and no primary key, so its TEXT cell that holds U+FFFD cannot be read again as bytes`,
+            `The table ${relation.name} has columns named rowid, _rowid_ and oid and no primary key, so its TEXT cell that holds U+FFFD cannot be read again as bytes`,
           );
-        const [bytes] = Object.values(
-          this.#snapshot
-            .prepare(
-              `SELECT CAST(${column} AS BLOB) FROM ${quoteIdentifier(table.name)} WHERE ${where}`,
-            )
-            .get(...key.map((_, at) => value(row[columns.length + at]))) ?? {},
-        );
+        const [bytes] =
+          relation.kind === 'table'
+            ? Object.values(
+                this.#snapshot
+                  .prepare(
+                    `SELECT CAST(${column} AS BLOB) FROM ${quoteIdentifier(relation.name)} WHERE ${where}`,
+                  )
+                  .get(
+                    ...key.map((_, at) => value(row[columns.length + at])),
+                  ) ?? {},
+              )
+            : [row[columns.length + index]];
         return bytes instanceof Uint8Array && !isUtf8(bytes)
           ? new MalformedText(bytes)
           : cell;

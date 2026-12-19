@@ -31,11 +31,13 @@ import {
   Connection,
   Copy,
   CopyConfiguration,
+  CopyProgress,
   Pipeline,
   type PipelineClock,
   PipelineError,
   type ResumedPartition,
   StreamStatus,
+  passChannels,
 } from '@eltjs/elt';
 import {
   SQLiteDestination,
@@ -93,6 +95,7 @@ type GeneratedTable = {
 const mainClass: Readonly<Record<string, Main>> = {
   '': 'text',
   INTEGER: 'integer',
+  INT: 'integer',
   BIGINT: 'integer',
   'UNSIGNED BIG INT': 'integer',
   'FLOATING POINT': 'integer',
@@ -241,6 +244,7 @@ function insertRows(
 function heldKinds(
   path: string,
   columns: readonly string[],
+  relation = 't',
 ): ReadonlyMap<string, ReadonlySet<CellKind>> {
   using upstream = open(path, { readOnly: true });
   return new Map(
@@ -248,7 +252,7 @@ function heldKinds(
       const held = new Set<CellKind>();
       for (const row of upstream
         .prepare(
-          `SELECT typeof(${quoted(name)}) AS class, CAST(${quoted(name)} AS BLOB) AS bytes, ${quoted(name)} AS value FROM "t" WHERE ${quoted(name)} IS NOT NULL`,
+          `SELECT typeof(${quoted(name)}) AS class, CAST(${quoted(name)} AS BLOB) AS bytes, ${quoted(name)} AS value FROM ${quoted(relation)} WHERE ${quoted(name)} IS NOT NULL`,
           { readBigInts: true },
         )
         .iterate()) {
@@ -553,6 +557,7 @@ async function files(directory: string) {
 function upstreamRows(
   path: string,
   columns: readonly ColumnLayout[],
+  relation = 't',
 ): Stored[][] {
   using upstream = open(path, { readOnly: true });
   return upstream
@@ -562,7 +567,7 @@ function upstreamRows(
           ({ name }, index) =>
             `CASE WHEN typeof(${quoted(name)}) = 'text' THEN CAST(${quoted(name)} AS BLOB) ELSE ${quoted(name)} END AS "${index}", typeof(${quoted(name)}) AS "class ${index}"`,
         )
-        .join(', ')} FROM "t"`,
+        .join(', ')} FROM ${quoted(relation)}`,
       { readBigInts: true },
     )
     .all()
@@ -588,22 +593,24 @@ function upstreamRows(
     );
 }
 
-// The loaded rows of view t, each cell turned back into the value SQLite
-// held upstream: the main field's value, else the side field that holds it.
-// The catalog maps each field to the column the naming rule gave it.
+// The loaded rows of the view the host names after relation, each cell
+// turned back into the value SQLite held upstream: the main field's value,
+// else the side field that holds it. The catalog maps each field to the
+// column the naming rule gave it.
 function loadedRows(
   directory: string,
   columns: readonly ColumnLayout[],
+  relation = 't',
 ): Stored[][] {
   using destination = open(join(directory, 'out.sqlite'), { readOnly: true });
   const named = new Map(
     destination
       .prepare(
-        `SELECT name, description FROM catalog WHERE kind = 'column' AND name LIKE 't.%'`,
+        `SELECT name, description FROM catalog WHERE kind = 'column' AND substr(name, 1, length(?)) = ?`,
       )
-      .all()
+      .all(`${relation}.`, `${relation}.`)
       .map(({ name, description }) => {
-        const column = String(name).slice('t.'.length);
+        const column = String(name).slice(`${relation}.`.length);
         const field = /Source field: "(.*)"\.$/.exec(String(description));
         return [field?.[1] ?? column, column];
       }),
@@ -621,7 +628,7 @@ function loadedRows(
           ...sides.map(({ field }) => field),
         ])
         .map((field) => quoted(column(field)))
-        .join(', ')} FROM "t"`,
+        .join(', ')} FROM ${quoted(relation)}`,
       { readBigInts: true },
     )
     .all()
@@ -785,7 +792,7 @@ test('a cell its main field cannot hold goes to a side field of its class, in th
   ]);
 });
 
-test('discovery lists the tables an app made, not the tables SQLite keeps for itself or for a full-text index', async (t) => {
+test('discovery lists the tables and virtual tables an app made, not the tables SQLite keeps for itself or a full-text index keeps for its own', async (t) => {
   await using scratch = await new TemporaryFiles().directory('elt-sqlite-');
   const path = join(scratch.path, 'upstream.db');
   {
@@ -807,7 +814,7 @@ test('discovery lists the tables an app made, not the tables SQLite keeps for it
 
   assert.deepEqual(
     streams.map(({ name }) => name),
-    ['a', 'orders', 'sqlite2', 'visits log'],
+    ['a', 'docs', 'orders', 'sqlite2', 'visits log'],
   );
 });
 
@@ -2525,5 +2532,382 @@ test('a file whose app holds it in exclusive locking mode, as a running Chromium
         .map(({ n }) => n),
     },
     { files: held, loaded: [1, 2] },
+  );
+});
+
+// A relation's columns as the file declares them, the hidden columns of a
+// virtual table aside: a view's column takes the declared type of the column
+// it names, and a computed one none.
+function declaredColumns(path: string, relation: string) {
+  using upstream = open(path, { readOnly: true });
+  return upstream
+    .prepare('SELECT name, type FROM pragma_table_info(?)')
+    .all(relation)
+    .map(({ name, type }) => ({
+      name: String(name),
+      declaredType: String(type),
+    }));
+}
+
+test("a view is a stream with no key that loads only in full, also over a keyed table, and its fields take its columns' declared types as a table's do", async (t) => {
+  await using scratch = await new TemporaryFiles().directory('elt-sqlite-');
+  const path = join(scratch.path, 'upstream.db');
+  {
+    using upstream = open(path);
+    upstream.exec(
+      `CREATE TABLE "k" ("id" INTEGER PRIMARY KEY, "n" NUMERIC NOT NULL, "x" TEXT);
+       INSERT INTO "k" VALUES (1, 2.5, 'one'), (2, 'two', x'00');
+       CREATE VIEW "every k" AS SELECT * FROM "k";
+       CREATE VIEW "doubled" AS SELECT "id", "n" * 2 AS "twice" FROM "k" WHERE "id" > 0`,
+    );
+  }
+
+  const { streams } = await new SQLiteSource({ path, name: 'shop' }).discover({
+    signal: t.signal,
+  });
+
+  assert.deepEqual(
+    streams.map(({ name, primaryKey, supportedSyncModes, jsonSchema }) => ({
+      name,
+      primaryKey,
+      supportedSyncModes,
+      fields: Object.fromEntries(
+        Object.entries(jsonSchema.properties ?? {}).map(
+          ([field, { description: _, ...schema }]) => [field, schema],
+        ),
+      ),
+    })),
+    [
+      {
+        name: 'doubled',
+        primaryKey: [],
+        supportedSyncModes: ['full_refresh'],
+        fields: {
+          id: { type: ['string', 'null'], format: 'int64' },
+          twice: { type: ['string', 'null'] },
+          twice_integer: { type: ['string', 'null'], format: 'int64' },
+          twice_real: { type: ['string', 'null'] },
+        },
+      },
+      {
+        name: 'every k',
+        primaryKey: [],
+        supportedSyncModes: ['full_refresh'],
+        fields: {
+          id: { type: ['string', 'null'], format: 'int64' },
+          n: { type: ['number', 'null'] },
+          n_text: { type: ['string', 'null'] },
+          x: { type: ['string', 'null'] },
+          x_blob: { type: ['string', 'null'], contentEncoding: 'base64' },
+        },
+      },
+      {
+        name: 'k',
+        primaryKey: ['id'],
+        supportedSyncModes: ['full_refresh', 'incremental'],
+        fields: {
+          id: { type: 'string', format: 'int64' },
+          n: { type: ['number', 'null'] },
+          n_text: { type: ['string', 'null'] },
+          x: { type: ['string', 'null'] },
+          x_blob: { type: ['string', 'null'], contentEncoding: 'base64' },
+        },
+      },
+    ],
+  );
+});
+
+test('a full refresh of a view over any rows loads equal to a SELECT * of the view, also of a view that computes a column and filters the rows', async (t) => {
+  await fc.assert(
+    fc.property(generatedTable, async (table) => {
+      await using scratch = await new TemporaryFiles().directory('elt-sqlite-');
+      const path = join(scratch.path, 'upstream.db');
+      using writer = writeUpstream(path, table);
+      const first = quoted(table.columns[0]?.name ?? '');
+      writer.exec(
+        `CREATE VIEW "everything" AS SELECT * FROM "t";
+         CREATE VIEW "computed" AS SELECT *, ${first} || '' AS "again" FROM "t" WHERE typeof(${first}) <> 'blob'`,
+      );
+      const views = ['everything', 'computed'];
+      const layouts = views.map((view) => {
+        const columns = declaredColumns(path, view);
+        return layout(
+          columns,
+          heldKinds(
+            path,
+            columns.map(({ name }) => name),
+            view,
+          ),
+        );
+      });
+
+      await (
+        await pipeline(
+          new SQLiteSource({ path, name: 'shop' }),
+          scratch.path,
+          t.signal,
+          fullRefresh,
+        )
+      ).run();
+
+      assert.deepEqual(
+        views.map((view, at) =>
+          multiset(loadedRows(scratch.path, layouts[at] ?? [], view)),
+        ),
+        views.map((view, at) =>
+          multiset(upstreamRows(path, layouts[at] ?? [], view)),
+        ),
+      );
+    }),
+    { numRuns: 30 },
+  );
+});
+
+test('a view loads a TEXT cell whose bytes are not UTF-8 as those bytes in a malformed side field, also one it computes, and a stored U+FFFD as text', async (t) => {
+  await using scratch = await new TemporaryFiles().directory('elt-sqlite-');
+  const path = join(scratch.path, 'upstream.db');
+  {
+    using upstream = open(path);
+    upstream.exec(
+      `CREATE TABLE "t" ("k" INTEGER PRIMARY KEY, "v" TEXT);
+       INSERT INTO "t" VALUES (1, CAST(x'61ff' AS TEXT)), (2, char(65533));
+       CREATE VIEW "seen" AS SELECT "k", "v", CAST(x'62ff' AS TEXT) AS "made" FROM "t"`,
+    );
+  }
+
+  await (
+    await pipeline(
+      new SQLiteSource({ path, name: 'shop' }),
+      scratch.path,
+      t.signal,
+      fullRefresh,
+    )
+  ).run();
+
+  using destination = open(join(scratch.path, 'out.sqlite'), {
+    readOnly: true,
+  });
+  assert.deepEqual(
+    destination
+      .prepare(
+        'SELECT "v", "v_malformed", "made", "made_malformed" FROM "seen" ORDER BY "k"',
+      )
+      .all()
+      .map((row) => ({ ...row })),
+    [
+      {
+        v: null,
+        v_malformed: Uint8Array.of(0x61, 0xff),
+        made: null,
+        made_malformed: Uint8Array.of(0x62, 0xff),
+      },
+      {
+        v: '\uFFFD',
+        v_malformed: null,
+        made: null,
+        made_malformed: Uint8Array.of(0x62, 0xff),
+      },
+    ],
+  );
+});
+
+test('a view whose table is dropped, or a virtual table whose module this process lacks, fails its copy alone as config, and the other copies load', async (t) => {
+  await using scratch = await new TemporaryFiles().directory('elt-sqlite-');
+  const path = join(scratch.path, 'upstream.db');
+  {
+    using upstream = open(path);
+    upstream.exec(
+      `CREATE TABLE "gone" ("n"); CREATE TABLE "t" ("n");
+       CREATE VIEW "broken" AS SELECT "n" FROM "gone";
+       CREATE VIRTUAL TABLE "notes" USING fts5("body");
+       INSERT INTO "gone" VALUES (1); INSERT INTO "t" VALUES (1);
+       INSERT INTO "notes" VALUES ('hello')`,
+    );
+  }
+  const loading = await pipeline(
+    new SQLiteSource({ path, name: 'shop' }),
+    scratch.path,
+    t.signal,
+    fullRefresh,
+  );
+  await loading.run();
+  // A file whose app registers its own module names it as notes now does;
+  // node:sqlite registers none of its own.
+  {
+    using upstream = open(path, { defensive: false });
+    upstream.exec(
+      `DROP TABLE "gone";
+       PRAGMA writable_schema = ON;
+       UPDATE sqlite_schema SET sql = 'CREATE VIRTUAL TABLE "notes" USING appmodule("body")' WHERE name = 'notes';
+       PRAGMA writable_schema = OFF;
+       INSERT INTO "t" VALUES ('two')`,
+    );
+  }
+
+  const error = await loading.run().then(
+    () => assert.fail('the run resolved'),
+    (error: unknown) => error,
+  );
+
+  assert.ok(error instanceof PipelineError, String(error));
+  const layouts = layout(
+    [{ name: 'n', declaredType: '' }],
+    heldKinds(path, ['n']),
+  );
+  assert.deepEqual(
+    {
+      failures: error.results
+        .map(({ copy, failures }) => [
+          copy.from.name,
+          failures.map(({ error, failureType }) => [
+            String(error),
+            failureType,
+          ]),
+        ])
+        .sort(),
+      loaded: multiset(loadedRows(scratch.path, layouts)),
+    },
+    {
+      failures: [
+        ['broken', [['TypeError: Unknown stream: broken', 'config']]],
+        ['gone', [['TypeError: Unknown stream: gone', 'config']]],
+        ['notes', [['TypeError: Unknown stream: notes', 'config']]],
+        ['t', []],
+      ],
+      loaded: multiset(upstreamRows(path, layouts)),
+    },
+  );
+});
+
+test('a view that fails as it runs, after it gave rows, fails its own copy as system, and the run settles with the other copies loaded', async (t) => {
+  await using scratch = await new TemporaryFiles().directory('elt-sqlite-');
+  const path = join(scratch.path, 'upstream.db');
+  {
+    using upstream = open(path);
+    upstream.exec(
+      `CREATE TABLE "t" ("n"); CREATE TABLE "j" ("doc" TEXT);
+       CREATE VIEW "parsed" AS SELECT json_extract("doc", '$.a') AS "a" FROM "j";
+       INSERT INTO "t" VALUES (1), (2);
+       INSERT INTO "j" VALUES ('{"a":1}'), ('{"a":2}')`,
+    );
+  }
+  const loading = await pipeline(
+    new SQLiteSource({ path, name: 'shop' }),
+    scratch.path,
+    t.signal,
+    fullRefresh,
+  );
+  // The app writes a row the view cannot parse after the run discovered the
+  // view, so the view's read fails at that row, after the two before it.
+  const appWrites = () => {
+    using upstream = open(path);
+    upstream.exec(`INSERT INTO "j" VALUES ('{not json')`);
+  };
+  const emitted = new Map<string, number>();
+  const settled = (message: unknown) => {
+    if (message instanceof CopyProgress && message.status !== 'running')
+      emitted.set(message.copy.from.name, message.emitted.count);
+  };
+  passChannels.start.subscribe(appWrites);
+  passChannels.progress.subscribe(settled);
+  let error: unknown;
+  try {
+    error = await loading.run().then(
+      () => assert.fail('the run resolved'),
+      (error: unknown) => error,
+    );
+  } finally {
+    passChannels.start.unsubscribe(appWrites);
+    passChannels.progress.unsubscribe(settled);
+  }
+
+  assert.ok(error instanceof PipelineError, String(error));
+  const layouts = {
+    t: layout([{ name: 'n', declaredType: '' }], heldKinds(path, ['n'])),
+    j: layout(declaredColumns(path, 'j'), heldKinds(path, ['doc'], 'j')),
+  };
+  assert.deepEqual(
+    {
+      failures: error.results
+        .map(({ copy, failures }) => [
+          copy.from.name,
+          failures.map(({ error, failureType }) => [
+            String(error),
+            failureType,
+          ]),
+        ])
+        .sort(),
+      emitted: Object.fromEntries([...emitted].sort()),
+      loaded: {
+        t: multiset(loadedRows(scratch.path, layouts.t)),
+        j: multiset(loadedRows(scratch.path, layouts.j, 'j')),
+      },
+    },
+    {
+      failures: [
+        ['j', []],
+        ['parsed', [['Error: malformed JSON', 'system']]],
+        ['t', []],
+      ],
+      emitted: { j: 3, parsed: 2, t: 2 },
+      loaded: {
+        t: multiset(upstreamRows(path, layouts.t)),
+        j: multiset(upstreamRows(path, layouts.j, 'j')),
+      },
+    },
+  );
+});
+
+test('a full-text index and an R*Tree index are each a stream with no key that loads in full equal to a SELECT * of it', async (t) => {
+  await using scratch = await new TemporaryFiles().directory('elt-sqlite-');
+  const path = join(scratch.path, 'upstream.db');
+  {
+    using upstream = open(path);
+    upstream.exec(
+      `CREATE VIRTUAL TABLE "docs" USING fts5("body", "title");
+       INSERT INTO "docs" VALUES ('hello world', 't1'), ('second', NULL),
+         (CAST(x'63ff' AS TEXT), 3);
+       CREATE VIRTUAL TABLE "boxes" USING rtree("id", "minX", "maxX");
+       INSERT INTO "boxes" VALUES (1, 0.5, 2.5), (2, -1, 1)`,
+    );
+  }
+  const source = new SQLiteSource({ path, name: 'shop' });
+  const { streams } = await source.discover({ signal: t.signal });
+  const relations = ['boxes', 'docs'];
+  const layouts = relations.map((relation) => {
+    const columns = declaredColumns(path, relation);
+    return layout(
+      columns,
+      heldKinds(
+        path,
+        columns.map(({ name }) => name),
+        relation,
+      ),
+    );
+  });
+
+  await (await pipeline(source, scratch.path, t.signal, fullRefresh)).run();
+
+  assert.deepEqual(
+    {
+      streams: streams.map(({ name, primaryKey, supportedSyncModes }) => ({
+        name,
+        primaryKey,
+        supportedSyncModes,
+      })),
+      loaded: relations.map((relation, at) =>
+        multiset(loadedRows(scratch.path, layouts[at] ?? [], relation)),
+      ),
+    },
+    {
+      streams: relations.map((name) => ({
+        name,
+        primaryKey: [],
+        supportedSyncModes: ['full_refresh'],
+      })),
+      loaded: relations.map((relation, at) =>
+        multiset(upstreamRows(path, layouts[at] ?? [], relation)),
+      ),
+    },
   );
 });

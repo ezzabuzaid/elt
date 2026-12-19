@@ -4,7 +4,7 @@ import {
   MalformedText,
   SQLiteChangedError,
   type SQLiteColumn,
-  type SQLiteTable,
+  type SQLiteRelation,
   type SQLiteValue,
   cellKind,
 } from '@eltjs/sdk-sqlite-database';
@@ -176,20 +176,22 @@ function mainClass(column: SQLiteColumn): Main {
   return column.declaredType.trim() === '' ? 'text' : column.affinity;
 }
 
-// A table's record fields: each column's main field, then its side fields.
+// A relation's record fields: each column's main field, then its side fields.
 // A column may already hold a side field's name, so the side field takes the
 // next free name: <column>_<class>_1, then _2. Names compare without case, as
 // SQLite compares them. The rule is the SQL Server source's (its ADR 0003).
 export class TableFields {
-  readonly table: SQLiteTable;
-  readonly #keyed: boolean;
+  readonly relation: SQLiteRelation;
+  // The stream's key: the table's declared key, or none.
+  readonly primaryKey: readonly string[];
   readonly #columns: readonly ColumnFields[];
 
-  // A declared key keys the stream only when its columns hold no NULL and no
-  // cell a side field takes, since a key field holds neither: a rowid table's
-  // key may hold NULL, by SQLite's quirk, so such a table loads in full.
-  constructor(table: SQLiteTable) {
-    this.table = table;
+  // Only a table declares a key, and it keys the stream only when its columns
+  // hold no NULL and no cell a side field takes, since a key field holds
+  // neither: a rowid table's key may hold NULL, by SQLite's quirk, so such a
+  // table loads in full.
+  constructor(table: SQLiteRelation) {
+    this.relation = table;
     const taken = new Set(table.columns.map(({ name }) => name.toLowerCase()));
     const sides = new Map(
       table.columns.map((column) => {
@@ -212,27 +214,24 @@ export class TableFields {
         return [column, named] as const;
       }),
     );
-    this.#keyed =
-      table.primaryKey.length > 0 &&
+    this.primaryKey =
+      table.kind === 'table' &&
       table.columns.every(
         (column) =>
           !table.primaryKey.includes(column.name) ||
           (!column.holdsNull && sides.get(column)?.size === 0),
-      );
+      )
+        ? table.primaryKey
+        : [];
     this.#columns = table.columns.map(
       (column) =>
         new ColumnFields(
           column,
           sides.get(column) ?? new Map(),
-          this.#keyed && table.primaryKey.includes(column.name),
+          this.primaryKey.includes(column.name),
         ),
     );
     Object.freeze(this);
-  }
-
-  // The stream's key: the table's declared key, or none.
-  get primaryKey(): readonly string[] {
-    return this.#keyed ? this.table.primaryKey : [];
   }
 
   get properties(): Properties {

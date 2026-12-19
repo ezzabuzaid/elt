@@ -30,10 +30,10 @@ export type SQLiteSourceOptions = {
   readonly name: string;
 };
 
-// One SQLite database file. Each user table is a stream named after the
-// table: a snapshot stream when it declares a key, else a full refresh. The
-// identity is the name the host gives the database, never its path, so a file
-// moved to another folder keeps its checkpoints.
+// One SQLite database file. Each user table, view and virtual table is a
+// stream named after it: a snapshot stream when a table declares a key, else
+// a full refresh. The identity is the name the host gives the database, never
+// its path, so a file moved to another folder keeps its checkpoints.
 export class SQLiteSource extends Source<SQLiteRead> {
   readonly identity: string;
   protected catalog = new Catalog([]);
@@ -53,8 +53,8 @@ export class SQLiteSource extends Source<SQLiteRead> {
     readonly signal: AbortSignal;
   }): Promise<Catalog> {
     using read = await openSQLiteRead(this.#path);
-    const streams = read.tables({ signal }).map((table) => {
-      const fields = new TableFields(table);
+    const streams = read.relations({ signal }).map((relation) => {
+      const fields = new TableFields(relation);
       return fields.primaryKey.length > 0
         ? new SnapshotStream(fields)
         : new FullRefreshStream(fields);

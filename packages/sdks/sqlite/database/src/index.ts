@@ -7,6 +7,6 @@ export {
   cellKind,
   openSQLiteRead,
 } from './sqlite-read.ts';
-export type { CellKind, SQLiteColumn, SQLiteTable } from './sqlite-table.ts';
+export type { CellKind, SQLiteColumn, SQLiteRelation } from './sqlite-table.ts';
 export { SQLiteUnavailableError } from './sqlite-unavailable-error.ts';
 export { SQLiteVersion } from './sqlite-version.ts';

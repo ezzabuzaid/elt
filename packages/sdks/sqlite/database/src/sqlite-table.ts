@@ -40,7 +40,9 @@ export type RowLocator =
   | { readonly kind: 'primary key'; readonly columns: readonly string[] }
   | { readonly kind: 'none' };
 
+// A table SQLite stores, which can declare a key and find a row again.
 export type SQLiteTable = {
+  readonly kind: 'table';
   readonly name: string;
   readonly columns: readonly SQLiteColumn[];
   // The declared PRIMARY KEY's columns, in key order; empty for a table with
@@ -48,3 +50,14 @@ export type SQLiteTable = {
   readonly primaryKey: readonly string[];
   readonly locator: RowLocator;
 };
+
+// A view, or a virtual table, whose module computes its rows as a view's
+// query does: neither has a key that SQLite enforces nor a way to find one
+// row again, so each read takes every row.
+export type SQLiteView = {
+  readonly kind: 'view' | 'virtual table';
+  readonly name: string;
+  readonly columns: readonly SQLiteColumn[];
+};
+
+export type SQLiteRelation = SQLiteTable | SQLiteView;
