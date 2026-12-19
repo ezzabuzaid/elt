@@ -265,6 +265,12 @@
     },
     {
       "path": "./tsconfig.scripts.json"
+    },
+    {
+      "path": "./packages/sources/sqlite/database"
+    },
+    {
+      "path": "./packages/sdks/sqlite/database"
     }
   ]
 }

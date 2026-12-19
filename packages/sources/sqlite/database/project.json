@@ -1,0 +1,6 @@
+{
+  "name": "source-sqlite-database",
+  "sourceRoot": "packages/sources/sqlite/database/src",
+  "projectType": "library",
+  "tags": ["layer:island"]
+}
