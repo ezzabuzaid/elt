@@ -1485,3 +1485,426 @@ test('a -0 in a main number field loads as 0 in elt-sqlite, and as -0 in a real 
     { m: 0, x: null, x_real: '-0' },
   );
 });
+
+// A table t whose columns change between syncs, as an app's migrations change
+// them: keyed by "k" INTEGER PRIMARY KEY and copied as a snapshot, or keyless
+// and copied in full. It is the model of its commands and their real target.
+class Migrating {
+  readonly keyed: boolean;
+  readonly #writer: ReturnType<typeof open>;
+  readonly #path: string;
+  readonly #directory: string;
+  readonly #loading: Awaited<ReturnType<typeof pipeline>>;
+  #columns: GeneratedColumn[];
+
+  constructor(upstream: {
+    readonly keyed: boolean;
+    readonly writer: ReturnType<typeof open>;
+    readonly path: string;
+    readonly directory: string;
+    readonly loading: Awaited<ReturnType<typeof pipeline>>;
+    readonly columns: readonly GeneratedColumn[];
+  }) {
+    this.keyed = upstream.keyed;
+    this.#writer = upstream.writer;
+    this.#path = upstream.path;
+    this.#directory = upstream.directory;
+    this.#loading = upstream.loading;
+    this.#columns = [...upstream.columns];
+  }
+
+  get columns(): readonly GeneratedColumn[] {
+    return this.#columns;
+  }
+
+  holds(name: string): boolean {
+    return this.#columns.some(
+      (column) => column.name.toLowerCase() === name.toLowerCase(),
+    );
+  }
+
+  add(column: GeneratedColumn, fallback: string | null): void {
+    this.#writer.exec(
+      `ALTER TABLE "t" ADD COLUMN ${quoted(column.name)} ${column.declaredType}${fallback === null ? '' : ` NOT NULL DEFAULT ${fallback}`}`,
+    );
+    this.#columns.push(column);
+  }
+
+  drop(name: string): void {
+    this.#writer.exec(`ALTER TABLE "t" DROP COLUMN ${quoted(name)}`);
+    this.#columns = this.#columns.filter((column) => column.name !== name);
+  }
+
+  rename(from: string, to: string): void {
+    this.#writer.exec(
+      `ALTER TABLE "t" RENAME COLUMN ${quoted(from)} TO ${quoted(to)}`,
+    );
+    this.#columns = this.#columns.map((column) =>
+      column.name === from ? { ...column, name: to } : column,
+    );
+  }
+
+  // Writes a row of the cells, a NULL where the column allows one and the
+  // row asks for it: a keyed table replaces the row of the key.
+  write(key: bigint, cells: readonly Cell[], nulls: readonly boolean[]): void {
+    const row = this.#columns.map((column, index) =>
+      !column.notNull && nulls[index] === true ? null : (cells[index] ?? 0),
+    );
+    const names = [
+      ...(this.keyed ? ['k'] : []),
+      ...this.#columns.map(({ name }) => name),
+    ];
+    const values = [...(this.keyed ? [key] : []), ...row];
+    this.#writer
+      .prepare(
+        `INSERT OR REPLACE INTO "t" (${names.map(quoted).join(', ')}) VALUES (${values
+          .map((cell) =>
+            cell !== null && typeof cell === 'object' && 'malformed' in cell
+              ? 'CAST(? AS TEXT)'
+              : '?',
+          )
+          .join(', ')})`,
+      )
+      .run(
+        ...values.map((cell) =>
+          cell !== null && typeof cell === 'object' && 'malformed' in cell
+            ? cell.malformed
+            : cell,
+        ),
+      );
+  }
+
+  delete(key: bigint): void {
+    this.#writer
+      .prepare(`DELETE FROM "t" WHERE ${this.keyed ? '"k"' : '_rowid_'} = ?`)
+      .run(key);
+  }
+
+  // Syncs, then compares what loaded with what the table holds now.
+  async sync(): Promise<void> {
+    await this.#loading.run();
+    const columns = [
+      ...(this.keyed ? [{ name: 'k', declaredType: 'INTEGER' }] : []),
+      ...this.#columns,
+    ];
+    const layouts = layout(
+      columns,
+      heldKinds(
+        this.#path,
+        columns.map(({ name }) => name),
+      ),
+    );
+    assert.deepEqual(
+      multiset(loadedRows(this.#directory, layouts)),
+      multiset(upstreamRows(this.#path, layouts)),
+    );
+  }
+}
+
+class AddColumn implements fc.AsyncCommand<Migrating, Migrating> {
+  readonly #column: GeneratedColumn;
+  readonly #fallback: string | null;
+
+  constructor(column: GeneratedColumn, fallback: string | null) {
+    this.#column = column;
+    this.#fallback = fallback;
+  }
+
+  check = (model: Readonly<Migrating>) => !model.holds(this.#column.name);
+
+  async run(_model: Migrating, table: Migrating): Promise<void> {
+    table.add(this.#column, this.#fallback);
+  }
+
+  toString = () =>
+    `add ${this.#column.name} ${this.#column.declaredType}${this.#fallback === null ? '' : ` NOT NULL DEFAULT ${this.#fallback}`}`;
+}
+
+// SQLite drops no column of a table that has no other.
+class DropColumn implements fc.AsyncCommand<Migrating, Migrating> {
+  readonly #name: string;
+
+  constructor(name: string) {
+    this.#name = name;
+  }
+
+  check = (model: Readonly<Migrating>) =>
+    model.columns.some(({ name }) => name === this.#name) &&
+    (model.keyed || model.columns.length > 1);
+
+  async run(_model: Migrating, table: Migrating): Promise<void> {
+    table.drop(this.#name);
+  }
+
+  toString = () => `drop ${this.#name}`;
+}
+
+class RenameColumn implements fc.AsyncCommand<Migrating, Migrating> {
+  readonly #from: string;
+  readonly #to: string;
+
+  constructor(from: string, to: string) {
+    this.#from = from;
+    this.#to = to;
+  }
+
+  check = (model: Readonly<Migrating>) =>
+    model.columns.some(({ name }) => name === this.#from) &&
+    !model.holds(this.#to);
+
+  async run(_model: Migrating, table: Migrating): Promise<void> {
+    table.rename(this.#from, this.#to);
+  }
+
+  toString = () => `rename ${this.#from} to ${this.#to}`;
+}
+
+class WriteRow implements fc.AsyncCommand<Migrating, Migrating> {
+  readonly #key: bigint;
+  readonly #cells: readonly Cell[];
+  readonly #nulls: readonly boolean[];
+
+  constructor(key: bigint, cells: readonly Cell[], nulls: readonly boolean[]) {
+    this.#key = key;
+    this.#cells = cells;
+    this.#nulls = nulls;
+  }
+
+  check = () => true;
+
+  async run(_model: Migrating, table: Migrating): Promise<void> {
+    table.write(this.#key, this.#cells, this.#nulls);
+  }
+
+  toString = () => `write ${this.#key}`;
+}
+
+class DeleteRow implements fc.AsyncCommand<Migrating, Migrating> {
+  readonly #key: bigint;
+
+  constructor(key: bigint) {
+    this.#key = key;
+  }
+
+  check = () => true;
+
+  async run(_model: Migrating, table: Migrating): Promise<void> {
+    table.delete(this.#key);
+  }
+
+  toString = () => `delete ${this.#key}`;
+}
+
+class SyncMigrating implements fc.AsyncCommand<Migrating, Migrating> {
+  check = () => true;
+
+  async run(_model: Migrating, table: Migrating): Promise<void> {
+    await table.sync();
+  }
+
+  toString = () => 'sync';
+}
+
+const rowKey = fc.integer({ min: 1, max: 5 }).map(BigInt);
+
+test('after any sequence of added, dropped and renamed columns and changed rows, the next sync of a keyed or a keyless table equals the table', async (t) => {
+  await fc.assert(
+    fc.property(
+      fc.constantFrom(true, false),
+      keyedTable,
+      fc.commands(
+        [
+          fc
+            .record({
+              name: fc.constantFrom(...columnNames),
+              declaredType: fc.constantFrom(...declaredTypes),
+              fallback: fc.option(
+                fc.constantFrom(
+                  '0',
+                  '-1.5',
+                  "'x'",
+                  "x'00'",
+                  '9223372036854775807',
+                  '9e999',
+                ),
+              ),
+            })
+            .map(
+              ({ name, declaredType, fallback }) =>
+                new AddColumn(
+                  { name, declaredType, notNull: fallback !== null },
+                  fallback,
+                ),
+            ),
+          fc.constantFrom(...columnNames).map((name) => new DropColumn(name)),
+          fc
+            .tuple(
+              fc.constantFrom(...columnNames),
+              fc.constantFrom(...columnNames),
+            )
+            .map(([from, to]) => new RenameColumn(from, to)),
+          fc
+            .tuple(
+              rowKey,
+              fc.array(value(true), {
+                minLength: columnNames.length,
+                maxLength: columnNames.length,
+              }),
+              fc.array(fc.boolean(), {
+                minLength: columnNames.length,
+                maxLength: columnNames.length,
+              }),
+            )
+            .map(([key, cells, nulls]) => new WriteRow(key, cells, nulls)),
+          rowKey.map((key) => new DeleteRow(key)),
+          fc.constant(new SyncMigrating()),
+        ],
+        { maxCommands: 12 },
+      ),
+      async (keyed, { journal, values }, commands) => {
+        await using scratch = await new TemporaryFiles().directory(
+          'elt-sqlite-',
+        );
+        const path = join(scratch.path, 'upstream.db');
+        using writer = open(path);
+        writer.exec(`PRAGMA journal_mode = ${journal}`);
+        writer.exec(
+          `CREATE TABLE "t" (${[
+            ...(keyed ? ['"k" INTEGER PRIMARY KEY'] : []),
+            ...values.map(
+              ({ name, declaredType, notNull }) =>
+                `${quoted(name)} ${declaredType}${notNull ? ' NOT NULL' : ''}`,
+            ),
+          ].join(', ')})`,
+        );
+        const table = new Migrating({
+          keyed,
+          writer,
+          path,
+          directory: scratch.path,
+          loading: await pipeline(
+            new SQLiteSource({ path, name: 'shop' }),
+            scratch.path,
+            t.signal,
+            keyed ? snapshot : fullRefresh,
+          ),
+          columns: values,
+        });
+        await table.sync();
+
+        await fc.asyncModelRun(
+          () => ({ model: table, real: table }),
+          [...commands, new SyncMigrating()],
+        );
+      },
+    ),
+  );
+});
+
+test('a table dropped between syncs fails its copy alone as config, and the copy of a table that stays loads', async (t) => {
+  await using scratch = await new TemporaryFiles().directory('elt-sqlite-');
+  const path = join(scratch.path, 'upstream.db');
+  {
+    using upstream = open(path);
+    upstream.exec(
+      `CREATE TABLE "gone" ("n"); CREATE TABLE "t" ("n");
+       INSERT INTO "gone" VALUES (1); INSERT INTO "t" VALUES (1)`,
+    );
+  }
+  const loading = await pipeline(
+    new SQLiteSource({ path, name: 'shop' }),
+    scratch.path,
+    t.signal,
+    fullRefresh,
+  );
+  await loading.run();
+  {
+    using upstream = open(path);
+    upstream.exec(`DROP TABLE "gone"; INSERT INTO "t" VALUES ('two')`);
+  }
+
+  const error = await loading.run().then(
+    () => assert.fail('the run resolved'),
+    (error: unknown) => error,
+  );
+
+  assert.ok(error instanceof PipelineError, String(error));
+  const layouts = layout(
+    [{ name: 'n', declaredType: '' }],
+    heldKinds(path, ['n']),
+  );
+  assert.deepEqual(
+    {
+      failures: error.results
+        .map(({ copy, failures }) => [
+          copy.from.name,
+          failures.map(({ error, failureType }) => [
+            String(error),
+            failureType,
+          ]),
+        ])
+        .sort(),
+      loaded: multiset(loadedRows(scratch.path, layouts)),
+    },
+    {
+      failures: [
+        ['gone', [['TypeError: Unknown stream: gone', 'config']]],
+        ['t', []],
+      ],
+      loaded: multiset(upstreamRows(path, layouts)),
+    },
+  );
+});
+
+test('a side field whose last cell is gone drops its column on the next sync, which fails nothing', async (t) => {
+  await using scratch = await new TemporaryFiles().directory('elt-sqlite-');
+  const path = join(scratch.path, 'upstream.db');
+  {
+    using upstream = open(path);
+    upstream.exec(
+      `CREATE TABLE "t" ("k" INTEGER PRIMARY KEY, "n" INTEGER);
+       INSERT INTO "t" VALUES (1, 5), (2, 'x')`,
+    );
+  }
+  const loading = await pipeline(
+    new SQLiteSource({ path, name: 'shop' }),
+    scratch.path,
+    t.signal,
+    snapshot,
+  );
+  await loading.run();
+  {
+    using upstream = open(path);
+    upstream.exec(`DELETE FROM "t" WHERE "k" = 2`);
+  }
+
+  await loading.run();
+
+  const columns = [
+    { name: 'k', declaredType: 'INTEGER' },
+    { name: 'n', declaredType: 'INTEGER' },
+  ];
+  const layouts = layout(
+    columns,
+    heldKinds(
+      path,
+      columns.map(({ name }) => name),
+    ),
+  );
+  using destination = open(join(scratch.path, 'out.sqlite'), {
+    readOnly: true,
+  });
+  assert.deepEqual(
+    {
+      fields: destination
+        .prepare(`SELECT name FROM pragma_table_info('t') WHERE name LIKE 'n%'`)
+        .all()
+        .map(({ name }) => name),
+      loaded: multiset(loadedRows(scratch.path, layouts)),
+    },
+    {
+      fields: ['n'],
+      loaded: multiset(upstreamRows(path, layouts)),
+    },
+  );
+});
