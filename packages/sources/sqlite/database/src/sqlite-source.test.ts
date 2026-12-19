@@ -1,8 +1,10 @@
 import assert from 'node:assert/strict';
 import { isUtf8 } from 'node:buffer';
+import { spawnSync } from 'node:child_process';
 import { readFile, readdir, rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import { test } from 'node:test';
+import { pathToFileURL } from 'node:url';
 
 import { createClock } from '@sinonjs/fake-timers';
 import { ChangeWatcher, SemaphoreSlim } from '@zukhruf/async';
@@ -1605,6 +1607,12 @@ class Migrating {
   }
 }
 
+// Newer SQLite refuses to add a column named after a rowid alias ("cannot add
+// rowid alias") and to rename a column from or to one, so the shape-change
+// commands leave those names alone; a table may still be created with them.
+const rowidAlias = (name: string) =>
+  ['rowid', '_rowid_', 'oid'].includes(name.toLowerCase());
+
 class AddColumn implements fc.AsyncCommand<Migrating, Migrating> {
   readonly #column: GeneratedColumn;
   readonly #fallback: string | null;
@@ -1614,7 +1622,8 @@ class AddColumn implements fc.AsyncCommand<Migrating, Migrating> {
     this.#fallback = fallback;
   }
 
-  check = (model: Readonly<Migrating>) => !model.holds(this.#column.name);
+  check = (model: Readonly<Migrating>) =>
+    !rowidAlias(this.#column.name) && !model.holds(this.#column.name);
 
   async run(_model: Migrating, table: Migrating): Promise<void> {
     table.add(this.#column, this.#fallback);
@@ -1652,10 +1661,9 @@ class RenameColumn implements fc.AsyncCommand<Migrating, Migrating> {
     this.#to = to;
   }
 
-  // Newer SQLite refuses to rename a column named after a rowid alias:
-  // "cannot rename from rowid alias".
   check = (model: Readonly<Migrating>) =>
-    !['rowid', '_rowid_', 'oid'].includes(this.#from.toLowerCase()) &&
+    !rowidAlias(this.#from) &&
+    !rowidAlias(this.#to) &&
     model.columns.some(({ name }) => name === this.#from) &&
     !model.holds(this.#to);
 
@@ -2075,4 +2083,197 @@ test('a watch wakes on a commit in WAL mode while the writer keeps its connectio
   );
 
   assert.deepEqual(counts, [2, 1]);
+});
+
+// A host's process with a heap far smaller than the store: it discovers the
+// file, writes each stream's fields to stdout, and runs RUNS passes of every
+// stream in the sync modes it is given. It loads the source from this
+// package's folder, where its dependencies resolve. A full pass streams in
+// 16 MB and a snapshot pass in 24; a read that only holds the 60,000 rows of
+// 1 KB at once runs out of 64 MB, so 48 fails a held set clearly and leaves a
+// streamed pass twice what it needs.
+const smallHeap = '--max-old-space-size=48';
+const hostPass = `
+  const { SemaphoreSlim } = await import('@zukhruf/async');
+  const { Connection, Copy, Pipeline } = await import('@eltjs/elt');
+  const { SQLiteDestination, SQLiteSyncHistory, warehouse } = await import('@eltjs/elt-sqlite');
+  const { open } = await import('@zukhruf/sqlite-open');
+  const { SQLiteSource } = await import(process.env.SOURCE);
+  const source = new SQLiteSource({ path: process.env.UPSTREAM, name: 'large' });
+  const { streams } = await source.discover({ signal: AbortSignal.timeout(60_000) });
+  process.stdout.write(JSON.stringify(Object.fromEntries(
+    streams.map((stream) => [stream.name, Object.keys(stream.jsonSchema.properties)]),
+  )));
+  const destination = new SQLiteDestination({ path: process.env.OUT + '/out.sqlite' });
+  { using database = open(destination.path); warehouse.apply(database, { rows: 'keep' }); }
+  for (let run = 0; run < Number(process.env.RUNS); run += 1)
+    await new Pipeline({ admission: new SemaphoreSlim(1), clock: globalThis,
+      history: new SQLiteSyncHistory(),
+      connections: [
+        new Connection({
+          name: 'sqlite',
+          source,
+          destination,
+          steps: streams.map((stream) => new Copy(stream, destination.table(stream.name), {
+            id: stream.name,
+            syncMode: process.env.SYNC_MODE,
+            destinationSyncMode: process.env.DESTINATION_SYNC_MODE,
+          })),
+        }),
+      ],
+    }).run();
+`;
+
+test('a full refresh of a keyless table of 60,000 rows of 1 KB holds one row at a time, so it loads in a small heap', async () => {
+  await using scratch = await new TemporaryFiles().directory('elt-sqlite-');
+  const path = join(scratch.path, 'upstream.db');
+  {
+    using upstream = open(path);
+    upstream.exec(
+      `CREATE TABLE "t" ("n" INTEGER, "v" TEXT);
+       WITH RECURSIVE "row"("n") AS (
+         SELECT 1 UNION ALL SELECT "n" + 1 FROM "row" WHERE "n" < 60000
+       )
+       INSERT INTO "t" SELECT "n", hex(randomblob(500)) FROM "row"`,
+    );
+  }
+
+  const run = spawnSync(
+    process.execPath,
+    [smallHeap, '--input-type=module', '-e', hostPass],
+    {
+      cwd: join(import.meta.dirname, '..'),
+      env: {
+        ...process.env,
+        SOURCE: pathToFileURL(join(import.meta.dirname, 'sqlite-source.ts'))
+          .href,
+        UPSTREAM: path,
+        OUT: scratch.path,
+        RUNS: '1',
+        SYNC_MODE: 'full_refresh',
+        DESTINATION_SYNC_MODE: 'overwrite',
+      },
+      encoding: 'utf8',
+      timeout: 120_000,
+    },
+  );
+
+  // V8 names a heap limit it reached in the first lines it writes.
+  assert.equal(
+    run.status,
+    0,
+    `${run.signal ?? ''} ${run.error?.message ?? ''}\n${run.stderr.slice(0, 1000)}`,
+  );
+  using destination = open(join(scratch.path, 'out.sqlite'), {
+    readOnly: true,
+  });
+  assert.deepEqual(
+    {
+      ...destination
+        .prepare(
+          'SELECT count(*) AS "rows", sum(length("v")) AS "text" FROM "t"',
+        )
+        .get(),
+    },
+    { rows: 60_000, text: 60_000_000 },
+  );
+});
+
+test('a snapshot copy of a keyed table of 60,000 rows of 1 KB holds one row at a time on its first sync and on a sync with no change, so both load in a small heap', async () => {
+  await using scratch = await new TemporaryFiles().directory('elt-sqlite-');
+  const path = join(scratch.path, 'upstream.db');
+  {
+    using upstream = open(path);
+    upstream.exec(
+      `CREATE TABLE "t" ("k" INTEGER PRIMARY KEY, "v" TEXT);
+       WITH RECURSIVE "row"("n") AS (
+         SELECT 1 UNION ALL SELECT "n" + 1 FROM "row" WHERE "n" < 60000
+       )
+       INSERT INTO "t" SELECT "n", hex(randomblob(500)) FROM "row"`,
+    );
+  }
+
+  const run = spawnSync(
+    process.execPath,
+    [smallHeap, '--input-type=module', '-e', hostPass],
+    {
+      cwd: join(import.meta.dirname, '..'),
+      env: {
+        ...process.env,
+        SOURCE: pathToFileURL(join(import.meta.dirname, 'sqlite-source.ts'))
+          .href,
+        UPSTREAM: path,
+        OUT: scratch.path,
+        RUNS: '2',
+        SYNC_MODE: 'incremental',
+        DESTINATION_SYNC_MODE: 'append_dedup',
+      },
+      encoding: 'utf8',
+      timeout: 120_000,
+    },
+  );
+
+  assert.equal(
+    run.status,
+    0,
+    `${run.signal ?? ''} ${run.error?.message ?? ''}\n${run.stderr.slice(0, 1000)}`,
+  );
+  using destination = open(join(scratch.path, 'out.sqlite'), {
+    readOnly: true,
+  });
+  assert.deepEqual(
+    {
+      ...destination
+        .prepare(
+          'SELECT count(*) AS "rows", count(DISTINCT "k") AS "keys", sum(length("v")) AS "text" FROM "t"',
+        )
+        .get(),
+    },
+    { rows: 60_000, keys: 60_000, text: 60_000_000 },
+  );
+});
+
+test("discovery's scan of a table whose TEXT totals far more than the heap, half of it bytes that are not UTF-8, holds none of the table", async () => {
+  await using scratch = await new TemporaryFiles().directory('elt-sqlite-');
+  const path = join(scratch.path, 'upstream.db');
+  {
+    using upstream = open(path);
+    // 240 MB of TEXT, five times the heap. Every other cell starts with 0xFF,
+    // which no UTF-8 holds, so discovery reads that cell again as bytes.
+    upstream.exec(
+      `CREATE TABLE "t" ("k" INTEGER PRIMARY KEY, "v" TEXT);
+       WITH RECURSIVE "row"("n") AS (
+         SELECT 1 UNION ALL SELECT "n" + 1 FROM "row" WHERE "n" < 60000
+       )
+       INSERT INTO "t" SELECT "n", CASE "n" % 2
+         WHEN 0 THEN hex(randomblob(2000))
+         ELSE CAST(x'ff' || randomblob(3999) AS TEXT)
+       END FROM "row"`,
+    );
+  }
+
+  const run = spawnSync(
+    process.execPath,
+    [smallHeap, '--input-type=module', '-e', hostPass],
+    {
+      cwd: join(import.meta.dirname, '..'),
+      env: {
+        ...process.env,
+        SOURCE: pathToFileURL(join(import.meta.dirname, 'sqlite-source.ts'))
+          .href,
+        UPSTREAM: path,
+        OUT: scratch.path,
+        RUNS: '0',
+      },
+      encoding: 'utf8',
+      timeout: 120_000,
+    },
+  );
+
+  assert.equal(
+    run.status,
+    0,
+    `${run.signal ?? ''} ${run.error?.message ?? ''}\n${run.stderr.slice(0, 1000)}`,
+  );
+  assert.deepEqual(JSON.parse(run.stdout), { t: ['k', 'v', 'v_malformed'] });
 });
