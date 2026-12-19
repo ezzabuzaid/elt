@@ -1390,9 +1390,13 @@ test('a discovery that an open ALTER blocks fails with the reason of its signal 
     );
     const stop = new AbortController();
     const discovery = source.discover({ signal: stop.signal });
+    // SQL Server can miss a cancel that reaches it in the first millisecond
+    // of a query, and then runs the query to its end (#8000), so the stop
+    // comes only when each of the three queries of the tables waits on the
+    // ALTER.
     await waitFor(
       async () =>
-        assert.notEqual(await requests('AND r.blocking_session_id <> 0'), 0),
+        assert.equal(await requests('AND r.blocking_session_id <> 0'), 3),
       { signal: t.signal },
     );
 
