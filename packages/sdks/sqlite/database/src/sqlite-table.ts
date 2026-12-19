@@ -1,22 +1,34 @@
 // The class of one stored value, as typeof() names it, NULL aside.
-export type StorageClass = 'integer' | 'real' | 'text' | 'blob';
+type StorageClass = 'integer' | 'real' | 'text' | 'blob';
+
+// What one cell is: its storage class, split where JSON or a string cannot
+// hold every value of the class: an integer past 2^53, an infinite real, and
+// TEXT whose bytes are not UTF-8.
+export type CellKind =
+  | 'integer'
+  | 'large integer'
+  | 'real'
+  | 'infinite real'
+  | 'text'
+  | 'malformed text'
+  | 'blob';
 
 // The class a column prefers, from its declared type by SQLite's rules
 // (https://www.sqlite.org/datatype3.html, 3.1). A preference, not a rule:
-// a column that is not STRICT holds any class.
+// a column that is not STRICT holds any class. No declared type and a type
+// that names BLOB both have affinity BLOB.
 type Affinity = StorageClass | 'numeric';
 
 export type SQLiteColumn = {
   readonly name: string;
+  readonly declaredType: string;
   readonly affinity: Affinity;
+  // The column is declared NOT NULL.
   readonly notNull: boolean;
-  // The classes its cells hold now, NULL aside.
-  readonly classes: ReadonlySet<StorageClass>;
-  // Whether a real cell is +Infinity or -Infinity, which JSON has no number
-  // for.
-  readonly infiniteReals: boolean;
-  // Whether a TEXT cell's bytes are not UTF-8.
-  readonly malformedText: boolean;
+  // Whether a cell is NULL now.
+  readonly holdsNull: boolean;
+  // The kinds of cell it holds now, NULL aside.
+  readonly kinds: ReadonlySet<CellKind>;
 };
 
 // How a read finds one row again in the same snapshot: by the rowid, under a
@@ -31,5 +43,8 @@ export type RowLocator =
 export type SQLiteTable = {
   readonly name: string;
   readonly columns: readonly SQLiteColumn[];
+  // The declared PRIMARY KEY's columns, in key order; empty for a table with
+  // none.
+  readonly primaryKey: readonly string[];
   readonly locator: RowLocator;
 };

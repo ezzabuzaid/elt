@@ -3,14 +3,19 @@ import {
   type CopyConfiguration,
   type ExtractionCoverage,
   type FailureType,
+  type PartitionStates,
   Source,
   type SourceMessage,
-  Stream,
-  validateRecords,
+  type Stream,
 } from '@eltjs/elt';
 import { SQLiteChangedError, SQLiteRead } from '@eltjs/sdk-sqlite-database';
 
 import { TableFields } from './sqlite-fields.ts';
+import {
+  FullRefreshStream,
+  type SQLiteStream,
+  SnapshotStream,
+} from './sqlite-streams.ts';
 
 export type SQLiteSourceOptions = {
   readonly path: string;
@@ -18,12 +23,13 @@ export type SQLiteSourceOptions = {
 };
 
 // One SQLite database file. Each user table is a stream named after the
-// table. The identity is the name the host gives the database, never its
-// path, so a file moved to another folder keeps its checkpoints.
+// table: a snapshot stream when it declares a key, else a full refresh. The
+// identity is the name the host gives the database, never its path, so a file
+// moved to another folder keeps its checkpoints.
 export class SQLiteSource extends Source<SQLiteRead> {
   readonly identity: string;
   protected catalog = new Catalog([]);
-  #fields: ReadonlyMap<string, TableFields> = new Map();
+  #streams: ReadonlyMap<string, SQLiteStream> = new Map();
   readonly #path: string;
 
   constructor({ path, name }: SQLiteSourceOptions) {
@@ -38,24 +44,14 @@ export class SQLiteSource extends Source<SQLiteRead> {
     readonly signal: AbortSignal;
   }): Promise<Catalog> {
     using read = new SQLiteRead(this.#path);
-    const tables = read
-      .tables({ signal })
-      .map((table) => new TableFields(table));
-    this.#fields = new Map(tables.map((fields) => [fields.table.name, fields]));
-    this.catalog = new Catalog(
-      tables.map(
-        (fields) =>
-          new Stream({
-            name: fields.table.name,
-            jsonSchema: {
-              type: 'object',
-              description: `The rows of the SQLite table ${fields.table.name}.`,
-              properties: fields.properties,
-            },
-            supportedSyncModes: ['full_refresh'],
-          }),
-      ),
-    );
+    const streams = read.tables({ signal }).map((table) => {
+      const fields = new TableFields(table);
+      return fields.primaryKey.length > 0
+        ? new SnapshotStream(fields)
+        : new FullRefreshStream(fields);
+    });
+    this.#streams = new Map(streams.map((table) => [table.stream.name, table]));
+    this.catalog = new Catalog(streams.map(({ stream }) => stream));
     return this.catalog;
   }
 
@@ -65,10 +61,7 @@ export class SQLiteSource extends Source<SQLiteRead> {
   }
 
   override coverage(stream: Stream): ExtractionCoverage {
-    return {
-      description: `Every row of the SQLite table ${stream.name}`,
-      selection: { table: stream.name },
-    };
+    return this.#table(stream.name).coverage();
   }
 
   // A file that changed since its discovery reads again after a new one.
@@ -86,22 +79,26 @@ export class SQLiteSource extends Source<SQLiteRead> {
     return [];
   }
 
-  protected override async *extract(
-    { stream }: CopyConfiguration,
+  protected override extract(
+    configuration: CopyConfiguration,
     _state: unknown,
     _partition: unknown,
     read: SQLiteRead,
+    signal: AbortSignal | undefined,
+    states: PartitionStates,
   ): AsyncIterable<SourceMessage> {
-    const fields = this.#fields.get(stream.name);
-    if (fields === undefined)
-      throw new TypeError(`Stream ${stream.name} was not discovered`);
-    for (const row of read.rows(fields.table)) {
-      const [data] = validateRecords(
-        stream,
-        [fields.record(row)],
-        'SQLiteSource',
-      );
-      yield { stream: stream.name, data };
-    }
+    return this.#table(configuration.stream.name).extract(
+      configuration,
+      read,
+      states,
+      signal,
+    );
+  }
+
+  #table(name: string): SQLiteStream {
+    const table = this.#streams.get(name);
+    if (table === undefined)
+      throw new TypeError(`Stream ${name} was not discovered`);
+    return table;
   }
 }

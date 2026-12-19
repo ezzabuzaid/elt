@@ -21,6 +21,7 @@ import {
   Copy,
   CopyConfiguration,
   Pipeline,
+  PipelineError,
   type ResumedPartition,
   StreamStatus,
 } from '@eltjs/elt';
@@ -32,12 +33,22 @@ import {
 
 import { SQLiteSource } from './sqlite-source.ts';
 
-type StoredClass = 'integer' | 'real' | 'text' | 'blob';
+// What one cell is, read from the file by the test: its storage class, split
+// where a field cannot hold every value of the class.
+type CellKind =
+  | 'integer'
+  | 'large integer'
+  | 'real'
+  | 'infinite real'
+  | 'text'
+  | 'malformed text'
+  | 'blob';
 
-// What the oracle reads in a column: its storage classes, and whether a real
-// cell is infinite or a text cell's bytes are not UTF-8, which no typed field
-// holds, so either makes the column a variant.
-type HeldShape = StoredClass | 'infinite' | 'malformed';
+// The class of a column's main field, from its declared type.
+type Main = 'integer' | 'real' | 'numeric' | 'text' | 'blob';
+
+// The class of a side field, which holds the cells the main field cannot.
+type Side = 'integer' | 'real' | 'text' | 'blob' | 'malformed';
 
 // TEXT bytes that are not UTF-8, as SQLite holds them.
 type Malformed = { readonly malformed: Uint8Array };
@@ -61,14 +72,14 @@ type GeneratedTable = {
   readonly rows: readonly (readonly Cell[])[];
 };
 
-// Declared types, each with the class a column of it loads as while it holds
-// no value: its affinity by SQLite's rules (datatype3, 3.1), NUMERIC as a
-// real. Written out, not computed, so a wrong rule or a wrong rule order in
-// the source cannot pass by agreeing with a copy here. It includes the names
-// apps give dates and flags, whose columns hold text in real files, and names
-// that match two rules, which the first rule decides.
-const emptyColumnClass: Readonly<Record<string, StoredClass>> = {
-  '': 'blob',
+// Declared types, each with the class of its column's main field: its
+// affinity by SQLite's rules (datatype3, 3.1), with NUMERIC a number that
+// holds integers within 2^53 and reals, and no declared type text. Written
+// out, not computed, so a wrong rule or a wrong rule order in the source
+// cannot pass by agreeing with a copy here. It includes the names apps give
+// dates and flags, and names that match two rules, which the first decides.
+const mainClass: Readonly<Record<string, Main>> = {
+  '': 'text',
   INTEGER: 'integer',
   BIGINT: 'integer',
   'UNSIGNED BIG INT': 'integer',
@@ -80,12 +91,13 @@ const emptyColumnClass: Readonly<Record<string, StoredClass>> = {
   REAL: 'real',
   'DOUBLE PRECISION': 'real',
   BLOB: 'blob',
-  NUMERIC: 'real',
-  'DECIMAL(10,2)': 'real',
-  DATETIME: 'real',
-  BOOLEAN: 'real',
+  BLOBFLOAT: 'blob',
+  NUMERIC: 'numeric',
+  'DECIMAL(10,2)': 'numeric',
+  DATETIME: 'numeric',
+  BOOLEAN: 'numeric',
 };
-const declaredTypes = Object.keys(emptyColumnClass);
+const declaredTypes = Object.keys(mainClass);
 
 // Names that collide with the sibling a mixed column adds (a_type), that
 // differ only in case, which SQLite treats as one name, and that need quotes
@@ -106,8 +118,11 @@ const value = (notNull: boolean): fc.Arbitrary<Cell> =>
     fc.constantFrom(
       -0,
       0,
+      2n ** 53n - 1n,
       2n ** 53n,
       2n ** 53n + 1n,
+      -(2n ** 53n - 1n),
+      -(2n ** 53n),
       -(2n ** 53n) - 1n,
       Infinity,
       -Infinity,
@@ -210,98 +225,151 @@ function insertRows(
       );
 }
 
-// What each column holds, read back from the file: the storage classes, and
-// whether a real cell is infinite or a text cell's bytes are not UTF-8.
-function storedClasses(
+// The kinds of cell each column holds, read back from the file.
+function heldKinds(
   path: string,
   columns: readonly string[],
-): ReadonlyMap<string, ReadonlySet<HeldShape>> {
+): ReadonlyMap<string, ReadonlySet<CellKind>> {
   using upstream = open(path, { readOnly: true });
   return new Map(
     columns.map((name) => {
-      const held = new Set<HeldShape>();
+      const held = new Set<CellKind>();
       for (const row of upstream
         .prepare(
           `SELECT typeof(${quoted(name)}) AS class, CAST(${quoted(name)} AS BLOB) AS bytes, ${quoted(name)} AS value FROM "t" WHERE ${quoted(name)} IS NOT NULL`,
           { readBigInts: true },
         )
         .iterate()) {
-        const stored = String(row.class);
-        if (
-          stored !== 'integer' &&
-          stored !== 'real' &&
-          stored !== 'text' &&
-          stored !== 'blob'
-        )
-          throw new TypeError(`SQLite gave the class ${stored}`);
-        held.add(stored);
-        if (stored === 'real' && !Number.isFinite(row.value))
-          held.add('infinite');
-        if (
-          stored === 'text' &&
-          row.bytes instanceof Uint8Array &&
-          !isUtf8(row.bytes)
-        )
-          held.add('malformed');
+        const { class: stored, value, bytes } = row;
+        if (stored === 'integer' && typeof value === 'bigint')
+          held.add(
+            value > BigInt(Number.MAX_SAFE_INTEGER) ||
+              value < BigInt(Number.MIN_SAFE_INTEGER)
+              ? 'large integer'
+              : 'integer',
+          );
+        else if (stored === 'real')
+          held.add(Number.isFinite(value) ? 'real' : 'infinite real');
+        else if (stored === 'text')
+          held.add(
+            bytes instanceof Uint8Array && !isUtf8(bytes)
+              ? 'malformed text'
+              : 'text',
+          );
+        else if (stored === 'blob') held.add('blob');
+        else throw new TypeError(`SQLite gave the class ${String(stored)}`);
       }
       return [name, held];
     }),
   );
 }
 
-const typedField = {
+const fits: Readonly<Record<Main, readonly CellKind[]>> = {
+  integer: ['integer', 'large integer'],
+  real: ['real'],
+  numeric: ['integer', 'real'],
+  text: ['text'],
+  blob: ['blob'],
+};
+
+const sideOf: Readonly<Record<CellKind, Side>> = {
+  integer: 'integer',
+  'large integer': 'integer',
+  real: 'real',
+  'infinite real': 'real',
+  text: 'text',
+  'malformed text': 'malformed',
+  blob: 'blob',
+};
+
+const sideOrder: readonly Side[] = [
+  'integer',
+  'real',
+  'text',
+  'blob',
+  'malformed',
+];
+
+type ColumnLayout = {
+  readonly name: string;
+  readonly main: Main;
+  readonly sides: readonly { readonly side: Side; readonly field: string }[];
+};
+
+// Each column's main field, by its declared type, and a side field for each
+// class of cell the main field cannot hold, named <column>_<class>, or the
+// next free name, comparing names without case.
+function layout(
+  columns: readonly { readonly name: string; readonly declaredType: string }[],
+  kinds: ReadonlyMap<string, ReadonlySet<CellKind>>,
+): ColumnLayout[] {
+  const taken = new Set(columns.map(({ name }) => name.toLowerCase()));
+  return columns.map(({ name, declaredType }) => {
+    const main = mainClass[declaredType];
+    if (main === undefined)
+      throw new TypeError(`No main class is written out for ${declaredType}`);
+    const held = [...(kinds.get(name) ?? [])];
+    const sides = sideOrder
+      .filter((side) =>
+        held.some(
+          (kind) => !fits[main].includes(kind) && sideOf[kind] === side,
+        ),
+      )
+      .map((side) => {
+        const base = `${name}_${side}`;
+        let field = base;
+        for (let next = 1; taken.has(field.toLowerCase()); next += 1)
+          field = `${base}_${next}`;
+        taken.add(field.toLowerCase());
+        return { side, field };
+      });
+    return { name, main, sides };
+  });
+}
+
+const mainField = {
   integer: { type: 'string', format: 'int64' },
   real: { type: 'number' },
+  numeric: { type: 'number' },
   text: { type: 'string' },
   blob: { type: 'string', contentEncoding: 'base64' },
 } as const;
 
-// The sibling field of each column that holds several classes: <column>_type,
-// or the next free name, comparing names without case.
-function variantSiblings(
-  columns: readonly string[],
-  classes: ReadonlyMap<string, ReadonlySet<HeldShape>>,
-): ReadonlyMap<string, string> {
-  const taken = new Set(columns.map((name) => name.toLowerCase()));
-  const siblings = new Map<string, string>();
-  for (const name of columns) {
-    if ((classes.get(name)?.size ?? 0) <= 1) continue;
-    let sibling = `${name}_type`;
-    for (let next = 1; taken.has(sibling.toLowerCase()); next += 1)
-      sibling = `${name}_type_${next}`;
-    taken.add(sibling.toLowerCase());
-    siblings.set(name, sibling);
-  }
-  return siblings;
-}
+const sideField = {
+  integer: { type: 'string', format: 'int64' },
+  real: { type: 'string' },
+  text: { type: 'string' },
+  blob: { type: 'string', contentEncoding: 'base64' },
+  malformed: { type: 'string', contentEncoding: 'base64' },
+} as const;
 
-// The fields D3 gives the table: a column whose cells hold one class is a
-// field of that class; a column that holds none is typed by its declared
-// affinity; a column that holds several is its value as text, with the class
-// beside it in <column>_type, or the next free name.
+// The fields the table loads as: each column's main field, nullable unless
+// the column is NOT NULL and holds no cell a side field takes, then its side
+// fields, each nullable.
 function expectedFields(
   columns: readonly GeneratedColumn[],
-  classes: ReadonlyMap<string, ReadonlySet<HeldShape>>,
+  kinds: ReadonlyMap<string, ReadonlySet<CellKind>>,
 ) {
-  const siblings = variantSiblings(
-    columns.map(({ name }) => name),
-    classes,
-  );
-  const nullable = (type: string, notNull: boolean) =>
-    notNull ? type : [type, 'null'];
+  const notNull = new Map(columns.map(({ name, notNull }) => [name, notNull]));
   return Object.fromEntries(
-    columns.flatMap(({ name, declaredType, notNull }) => {
-      const sibling = siblings.get(name);
-      if (sibling !== undefined)
-        return [
-          [name, { type: nullable('string', notNull) }],
-          [sibling, { type: nullable('string', notNull) }],
-        ];
-      const [held = emptyColumnClass[declaredType]] = classes.get(name) ?? [];
-      if (held === undefined || held === 'infinite' || held === 'malformed')
-        throw new TypeError(`A typed column ${name} holds ${String(held)}`);
-      const { type, ...format } = typedField[held];
-      return [[name, { type: nullable(type, notNull), ...format }]];
+    layout(columns, kinds).flatMap(({ name, main, sides }) => {
+      const { type, ...format } = mainField[main];
+      return [
+        [
+          name,
+          {
+            type:
+              notNull.get(name) === true && sides.length === 0
+                ? type
+                : [type, 'null'],
+            ...format,
+          },
+        ],
+        ...sides.map(({ side, field }) => {
+          const { type: sideType, ...sideFormat } = sideField[side];
+          return [field, { type: [sideType, 'null'], ...sideFormat }];
+        }),
+      ];
     }),
   );
 }
@@ -341,7 +409,7 @@ test('a keyless table is one stream, named after the table, that loads only in f
   );
 });
 
-test('each field takes its type from the classes its column holds, not from the declared type', async (t) => {
+test("each main field takes its column's declared affinity, and a side field holds each class of cell the main field cannot", async (t) => {
   await fc.assert(
     fc.property(generatedTable, async (table) => {
       await using scratch = await new TemporaryFiles().directory('elt-sqlite-');
@@ -373,7 +441,7 @@ test('each field takes its type from the classes its column holds, not from the 
         ),
         expectedFields(
           columns,
-          storedClasses(
+          heldKinds(
             path,
             columns.map(({ name }) => name),
           ),
@@ -393,10 +461,20 @@ function withWarehouse(destination: SQLiteDestination): SQLiteDestination {
 
 // A host's one connection: each discovered stream copied in full into the
 // view the host names after it.
-async function fullRefresh(
+const fullRefresh = {
+  syncMode: 'full_refresh',
+  destinationSyncMode: 'overwrite',
+} as const;
+const snapshot = {
+  syncMode: 'incremental',
+  destinationSyncMode: 'append_dedup',
+} as const;
+
+async function pipeline(
   source: SQLiteSource,
   directory: string,
   signal: AbortSignal,
+  modes: typeof fullRefresh | typeof snapshot,
 ) {
   const destination = withWarehouse(
     new SQLiteDestination({ path: join(directory, 'out.sqlite') }),
@@ -414,8 +492,7 @@ async function fullRefresh(
           (stream) =>
             new Copy(stream, destination.table(stream.name), {
               id: `${source.identity}/${stream.name}`,
-              syncMode: 'full_refresh',
-              destinationSyncMode: 'overwrite',
+              ...modes,
             }),
         ),
       }),
@@ -456,18 +533,20 @@ async function files(directory: string) {
   );
 }
 
-// The upstream table's rows, each cell as SQLite holds it.
+// The upstream table's rows, each cell as SQLite holds it, as its field
+// holds it: a main field of a NUMERIC column holds an integer as a number,
+// and a main number field keeps -0 as 0, since elt-sqlite stores a number in
+// a REAL column (backlog #9417). A side field keeps both.
 function upstreamRows(
   path: string,
-  columns: readonly string[],
-  siblings: ReadonlyMap<string, string>,
+  columns: readonly ColumnLayout[],
 ): Stored[][] {
   using upstream = open(path, { readOnly: true });
   return upstream
     .prepare(
       `SELECT ${columns
         .map(
-          (name, index) =>
+          ({ name }, index) =>
             `CASE WHEN typeof(${quoted(name)}) = 'text' THEN CAST(${quoted(name)} AS BLOB) ELSE ${quoted(name)} END AS "${index}", typeof(${quoted(name)}) AS "class ${index}"`,
         )
         .join(', ')} FROM "t"`,
@@ -475,29 +554,33 @@ function upstreamRows(
     )
     .all()
     .map((row) =>
-      columns.map((name, index) => {
+      columns.map(({ main }, index) => {
         const value = row[index];
-        const cell =
-          row[`class ${index}`] === 'text' && value instanceof Uint8Array
-            ? isUtf8(value)
-              ? new TextDecoder().decode(value)
-              : { malformed: value }
-            : stored(value);
-        // elt-sqlite stores a number field in a REAL column, where SQLite
-        // keeps -0 as 0 (backlog #9417). A variant cell carries -0 as text,
-        // so it keeps the sign and is compared exactly.
-        return Object.is(cell, -0) && !siblings.has(name) ? 0 : cell;
+        if (row[`class ${index}`] === 'text' && value instanceof Uint8Array)
+          return isUtf8(value)
+            ? new TextDecoder().decode(value)
+            : { malformed: value };
+        const cell = stored(value);
+        if (
+          main === 'numeric' &&
+          typeof cell === 'bigint' &&
+          cell <= BigInt(Number.MAX_SAFE_INTEGER) &&
+          cell >= BigInt(Number.MIN_SAFE_INTEGER)
+        )
+          return Number(cell);
+        if ((main === 'real' || main === 'numeric') && Object.is(cell, -0))
+          return 0;
+        return cell;
       }),
     );
 }
 
 // The loaded rows of view t, each cell turned back into the value SQLite
-// held upstream: a variant cell by the class in its sibling field. The
-// catalog maps each field to the column the naming rule gave it.
+// held upstream: the main field's value, else the side field that holds it.
+// The catalog maps each field to the column the naming rule gave it.
 function loadedRows(
   directory: string,
-  columns: readonly string[],
-  siblings: ReadonlyMap<string, string>,
+  columns: readonly ColumnLayout[],
 ): Stored[][] {
   using destination = open(join(directory, 'out.sqlite'), { readOnly: true });
   const named = new Map(
@@ -513,46 +596,42 @@ function loadedRows(
       }),
   );
   const column = (field: string) => {
-    const column = named.get(field);
-    if (column === undefined) throw new TypeError(`No column for ${field}`);
-    return column;
+    const found = named.get(field);
+    if (found === undefined) throw new TypeError(`No column for ${field}`);
+    return found;
   };
   return destination
     .prepare(
-      `SELECT ${[...columns, ...siblings.values()]
+      `SELECT ${columns
+        .flatMap(({ name, sides }) => [
+          name,
+          ...sides.map(({ field }) => field),
+        ])
         .map((field) => quoted(column(field)))
         .join(', ')} FROM "t"`,
       { readBigInts: true },
     )
     .all()
     .map((row) =>
-      columns.map((name) => {
-        const cell = stored(row[column(name)]);
-        const sibling = siblings.get(name);
-        return sibling === undefined
-          ? cell
-          : decoded(cell, stored(row[column(sibling)]));
+      columns.map(({ name, sides }) => {
+        const main = stored(row[column(name)]);
+        const filled = [name, ...sides.map(({ field }) => field)].filter(
+          (field) => row[column(field)] !== null,
+        );
+        if (filled.length > 1)
+          throw new TypeError(`Column ${name} filled ${filled.join(', ')}`);
+        if (main !== null) return main;
+        for (const { side, field } of sides) {
+          const cell = stored(row[column(field)]);
+          if (cell === null) continue;
+          if (side === 'real') return Number(cell);
+          if (side === 'malformed' && cell instanceof Uint8Array)
+            return { malformed: cell };
+          return cell;
+        }
+        return null;
       }),
     );
-}
-
-function decoded(text: Stored, type: Stored): Stored {
-  if (text === null) return null;
-  const value = String(text);
-  switch (type) {
-    case 'integer':
-      return BigInt(value);
-    case 'real':
-      return Number(value);
-    case 'blob':
-      return new Uint8Array(Buffer.from(value, 'base64'));
-    case 'text':
-      return value;
-    case 'malformed text':
-      return { malformed: new Uint8Array(Buffer.from(value, 'base64')) };
-    default:
-      throw new TypeError(`A variant cell names the class ${String(type)}`);
-  }
 }
 
 // Rows as a sorted list of their printed cells, so two lists of rows compare
@@ -582,22 +661,30 @@ test('a full refresh loads every row of a keyless table, each value as SQLite ho
       await using scratch = await new TemporaryFiles().directory('elt-sqlite-');
       const path = join(scratch.path, 'upstream.db');
       using _writer = writeUpstream(path, table);
-      const names = [
-        ...table.columns.map(({ name }) => name),
-        ...(table.generated === null ? [] : ['g']),
+      const columns = [
+        ...table.columns,
+        ...(table.generated === null
+          ? []
+          : [{ name: 'g', declaredType: table.generated.declaredType }]),
       ];
-      const siblings = variantSiblings(names, storedClasses(path, names));
+      const layouts = layout(
+        columns,
+        heldKinds(
+          path,
+          columns.map(({ name }) => name),
+        ),
+      );
       const before = await files(scratch.path);
       const source = new SQLiteSource({ path, name: 'shop' });
 
-      await (await fullRefresh(source, scratch.path, t.signal)).run();
+      await (await pipeline(source, scratch.path, t.signal, fullRefresh)).run();
 
       assert.deepEqual(
         {
-          rows: multiset(loadedRows(scratch.path, names, siblings)),
+          rows: multiset(loadedRows(scratch.path, layouts)),
           files: await files(scratch.path),
         },
-        { rows: multiset(upstreamRows(path, names, siblings)), files: before },
+        { rows: multiset(upstreamRows(path, layouts)), files: before },
       );
     }),
   );
@@ -621,43 +708,52 @@ test('a second full refresh after any change to the rows leaves exactly the rows
         );
         const path = join(scratch.path, 'upstream.db');
         using _writer = writeUpstream(path, table);
-        const names = [
-          ...table.columns.map(({ name }) => name),
-          ...(table.generated === null ? [] : ['g']),
+        const columns = [
+          ...table.columns,
+          ...(table.generated === null
+            ? []
+            : [{ name: 'g', declaredType: table.generated.declaredType }]),
         ];
-        const pipeline = await fullRefresh(
+        const loading = await pipeline(
           new SQLiteSource({ path, name: 'shop' }),
           scratch.path,
           t.signal,
+          fullRefresh,
         );
-        await pipeline.run();
+        await loading.run();
         {
           using upstream = open(path);
           upstream.exec('DELETE FROM "t"');
           insertRows(upstream, table.columns, later);
         }
 
-        await pipeline.run();
+        await loading.run();
 
-        const siblings = variantSiblings(names, storedClasses(path, names));
+        const layouts = layout(
+          columns,
+          heldKinds(
+            path,
+            columns.map(({ name }) => name),
+          ),
+        );
         assert.deepEqual(
-          multiset(loadedRows(scratch.path, names, siblings)),
-          multiset(upstreamRows(path, names, siblings)),
+          multiset(loadedRows(scratch.path, layouts)),
+          multiset(upstreamRows(path, layouts)),
         );
       },
     ),
   );
 });
 
-test('a column that holds several classes gets its class beside it, in the first name its table leaves free', async (t) => {
+test('a cell its main field cannot hold goes to a side field of its class, in the first name its table leaves free', async (t) => {
   await using scratch = await new TemporaryFiles().directory('elt-sqlite-');
   const path = join(scratch.path, 'upstream.db');
   {
     using upstream = open(path);
     upstream.exec(
-      `CREATE TABLE "t" ("a", "A_TYPE", "a_type_1", "b", "B_TYPE");
+      `CREATE TABLE "t" ("a", "A_INTEGER", "a_integer_1", "b" TEXT, "B_BLOB");
        INSERT INTO "t" VALUES (1, NULL, NULL, x'00', NULL),
-         ('one', NULL, NULL, 2.5, NULL)`,
+         ('one', NULL, NULL, 'two', NULL)`,
     );
   }
 
@@ -667,12 +763,12 @@ test('a column that holds several classes gets its class beside it, in the first
 
   assert.deepEqual(Object.keys(streams[0]?.jsonSchema.properties ?? {}), [
     'a',
-    'a_type_2',
-    'A_TYPE',
-    'a_type_1',
+    'a_integer_2',
+    'A_INTEGER',
+    'a_integer_1',
     'b',
-    'b_type_1',
-    'B_TYPE',
+    'b_blob_1',
+    'B_BLOB',
   ]);
 });
 
@@ -687,7 +783,8 @@ test('discovery lists the tables an app made, not the tables SQLite keeps for it
        INSERT INTO "orders" (total) VALUES (9.5);
        CREATE VIRTUAL TABLE "docs" USING fts5(body);
        ANALYZE;
-       CREATE TABLE "a" (x);`,
+       CREATE TABLE "a" (x);
+       CREATE TABLE "sqlite2" (x);`,
     );
   }
 
@@ -697,7 +794,7 @@ test('discovery lists the tables an app made, not the tables SQLite keeps for it
 
   assert.deepEqual(
     streams.map(({ name }) => name),
-    ['a', 'orders', 'visits log'],
+    ['a', 'orders', 'sqlite2', 'visits log'],
   );
 });
 
@@ -806,7 +903,7 @@ test('a read of a table or a column dropped since its discovery fails as a trans
   ]);
 });
 
-test('a table with no rowid loads a TEXT cell whose bytes are not UTF-8 as those bytes, and a stored U+FFFD as text', async (t) => {
+test('a table with no rowid loads a TEXT cell whose bytes are not UTF-8 as those bytes in a malformed side field, and a stored U+FFFD as text', async (t) => {
   await using scratch = await new TemporaryFiles().directory('elt-sqlite-');
   const path = join(scratch.path, 'upstream.db');
   {
@@ -818,59 +915,83 @@ test('a table with no rowid loads a TEXT cell whose bytes are not UTF-8 as those
   }
   const source = new SQLiteSource({ path, name: 'shop' });
 
-  await (await fullRefresh(source, scratch.path, t.signal)).run();
+  await (await pipeline(source, scratch.path, t.signal, fullRefresh)).run();
 
   using destination = open(join(scratch.path, 'out.sqlite'), {
     readOnly: true,
   });
   assert.deepEqual(
     destination
-      .prepare('SELECT "v", "v_type" FROM "t" ORDER BY "k"')
+      .prepare('SELECT "v", "v_malformed" FROM "t" ORDER BY "k"')
       .all()
       .map((row) => ({ ...row })),
     [
-      { v: 'Yf8=', v_type: 'malformed text' },
-      { v: '\uFFFD', v_type: 'text' },
+      { v: null, v_malformed: Uint8Array.of(0x61, 0xff) },
+      { v: '\uFFFD', v_malformed: null },
     ],
   );
 });
 
-test('a column whose reals include an infinity is a variant that loads Infinity and -Infinity as text', async (t) => {
+test('an infinite real loads as exact text in a real side field, and the finite reals of its column in the main field', async (t) => {
   await using scratch = await new TemporaryFiles().directory('elt-sqlite-');
   const path = join(scratch.path, 'upstream.db');
   {
     using upstream = open(path);
     upstream.exec(
-      `CREATE TABLE "t" ("r" REAL, "p" REAL, "n" REAL);
-       INSERT INTO "t" VALUES (1.5, 9e999, 2.5), (9e999, 1.5, -9e999),
-         (-9e999, 2.5, 1.5)`,
+      `CREATE TABLE "t" ("i" INTEGER, "r" REAL, "p" REAL, "n" REAL);
+       INSERT INTO "t" VALUES (1, 1.5, 9e999, 2.5), (2, 9e999, 1.5, -9e999),
+         (3, -9e999, 2.5, 1.5)`,
     );
   }
   const source = new SQLiteSource({ path, name: 'shop' });
-
   const { streams } = await source.discover({ signal: t.signal });
   assert.deepEqual(Object.keys(streams[0]?.jsonSchema.properties ?? {}), [
+    'i',
     'r',
-    'r_type',
+    'r_real',
     'p',
-    'p_type',
+    'p_real',
     'n',
-    'n_type',
+    'n_real',
   ]);
-  await (await fullRefresh(source, scratch.path, t.signal)).run();
+
+  await (await pipeline(source, scratch.path, t.signal, fullRefresh)).run();
 
   using destination = open(join(scratch.path, 'out.sqlite'), {
     readOnly: true,
   });
   assert.deepEqual(
     destination
-      .prepare('SELECT "r", "p", "n" FROM "t" ORDER BY "r"')
+      .prepare(
+        'SELECT "r", "r_real", "p", "p_real", "n", "n_real" FROM "t" ORDER BY "i"',
+      )
       .all()
       .map((row) => ({ ...row })),
     [
-      { r: '-Infinity', p: '2.5', n: '1.5' },
-      { r: '1.5', p: 'Infinity', n: '2.5' },
-      { r: 'Infinity', p: '1.5', n: '-Infinity' },
+      {
+        r: 1.5,
+        r_real: null,
+        p: null,
+        p_real: 'Infinity',
+        n: 2.5,
+        n_real: null,
+      },
+      {
+        r: null,
+        r_real: 'Infinity',
+        p: 1.5,
+        p_real: null,
+        n: null,
+        n_real: '-Infinity',
+      },
+      {
+        r: null,
+        r_real: '-Infinity',
+        p: 2.5,
+        p_real: null,
+        n: 1.5,
+        n_real: null,
+      },
     ],
   );
 });
@@ -881,7 +1002,7 @@ test('an empty column whose declared type matches two affinity rules takes the t
   {
     using upstream = open(path);
     upstream.exec(
-      `CREATE TABLE "t" ("a" CHARINT, "b" "FLOATING POINT", "c" BLOBTEXT, "d" "DOUBLE PRECISION", "e")`,
+      `CREATE TABLE "t" ("a" CHARINT, "b" "FLOATING POINT", "c" BLOBTEXT, "d" "DOUBLE PRECISION", "e", "f" BLOBFLOAT)`,
     );
   }
 
@@ -900,7 +1021,8 @@ test('an empty column whose declared type matches two affinity rules takes the t
       b: { type: ['string', 'null'], format: 'int64' },
       c: { type: ['string', 'null'] },
       d: { type: ['number', 'null'] },
-      e: { type: ['string', 'null'], contentEncoding: 'base64' },
+      e: { type: ['string', 'null'] },
+      f: { type: ['string', 'null'], contentEncoding: 'base64' },
     },
   );
 });
@@ -922,4 +1044,444 @@ test('an integer past 2^53 reads with every digit', async (t) => {
     { n: '9007199254740993' },
     { n: '-9223372036854775808' },
   ]);
+});
+
+test('a table with a primary key is a stream keyed by it in key order, which loads in full or as a snapshot that deletes vanished rows; a key column holding a cell no key field can hold leaves the table keyless', async (t) => {
+  await using scratch = await new TemporaryFiles().directory('elt-sqlite-');
+  const path = join(scratch.path, 'upstream.db');
+  {
+    using upstream = open(path);
+    upstream.exec(
+      `CREATE TABLE "orders" ("id" INTEGER PRIMARY KEY, "total" REAL);
+       CREATE TABLE "pairs" ("a" TEXT, "b" INTEGER, "v", PRIMARY KEY ("b", "a")) WITHOUT ROWID;
+       CREATE TABLE "mixed" ("k" PRIMARY KEY, "v");
+       INSERT INTO "mixed" VALUES (1, 'x'), ('one', 'y')`,
+    );
+  }
+
+  const { streams } = await new SQLiteSource({ path, name: 'shop' }).discover({
+    signal: t.signal,
+  });
+
+  assert.deepEqual(
+    streams.map(
+      ({
+        name,
+        primaryKey,
+        supportedSyncModes,
+        sourceDefinedCursor,
+        emitsDeletes,
+      }) => ({
+        name,
+        primaryKey,
+        supportedSyncModes,
+        sourceDefinedCursor,
+        emitsDeletes,
+      }),
+    ),
+    [
+      {
+        name: 'mixed',
+        primaryKey: [],
+        supportedSyncModes: ['full_refresh'],
+        sourceDefinedCursor: undefined,
+        emitsDeletes: undefined,
+      },
+      {
+        name: 'orders',
+        primaryKey: ['id'],
+        supportedSyncModes: ['full_refresh', 'incremental'],
+        sourceDefinedCursor: true,
+        emitsDeletes: true,
+      },
+      {
+        name: 'pairs',
+        primaryKey: ['b', 'a'],
+        supportedSyncModes: ['full_refresh', 'incremental'],
+        sourceDefinedCursor: true,
+        emitsDeletes: true,
+      },
+    ],
+  );
+});
+
+// A keyed table and what a sequence of changes does to it: the table's key
+// is an INTEGER PRIMARY KEY (its rowid), a TEXT key, or a composite key of a
+// table WITHOUT ROWID; its other columns hold any class.
+type KeyedTable = {
+  readonly journal: 'delete' | 'wal';
+  readonly key: 'integer' | 'text' | 'composite';
+  readonly values: readonly GeneratedColumn[];
+};
+
+type Key = readonly (bigint | string)[];
+
+type Upstream = {
+  readonly table: KeyedTable;
+  readonly writer: ReturnType<typeof open>;
+  readonly path: string;
+  readonly directory: string;
+  readonly run: () => Promise<readonly { count: number; deleted: number }[]>;
+};
+
+const keyColumns = (table: KeyedTable) =>
+  table.key === 'composite' ? ['k', 'j'] : ['k'];
+
+class Upsert implements fc.AsyncCommand<object, Upstream> {
+  readonly #key: Key;
+  readonly #cells: readonly Cell[];
+
+  constructor(key: Key, cells: readonly Cell[]) {
+    this.#key = key;
+    this.#cells = cells;
+  }
+
+  check = () => true;
+
+  async run(_model: object, { table, writer }: Upstream): Promise<void> {
+    const names = [
+      ...keyColumns(table),
+      ...table.values.map(({ name }) => name),
+    ];
+    const cells = [...this.#key, ...this.#cells];
+    writer
+      .prepare(
+        `INSERT OR REPLACE INTO "t" (${names.map(quoted).join(', ')}) VALUES (${cells
+          .map((cell) =>
+            cell !== null && typeof cell === 'object' && 'malformed' in cell
+              ? 'CAST(? AS TEXT)'
+              : '?',
+          )
+          .join(', ')})`,
+      )
+      .run(
+        ...cells.map((cell) =>
+          cell !== null && typeof cell === 'object' && 'malformed' in cell
+            ? cell.malformed
+            : cell,
+        ),
+      );
+  }
+
+  toString = () => `upsert ${String(this.#key)}`;
+}
+
+class Delete implements fc.AsyncCommand<object, Upstream> {
+  readonly #key: Key;
+
+  constructor(key: Key) {
+    this.#key = key;
+  }
+
+  check = () => true;
+
+  async run(_model: object, { table, writer }: Upstream): Promise<void> {
+    writer
+      .prepare(
+        `DELETE FROM "t" WHERE ${keyColumns(table)
+          .map((name) => `${quoted(name)} = ?`)
+          .join(' AND ')}`,
+      )
+      .run(...this.#key);
+  }
+
+  toString = () => `delete ${String(this.#key)}`;
+}
+
+// A sync, then a second sync with no change between: the first leaves the
+// destination equal to the table, and the second writes and deletes nothing.
+class Sync implements fc.AsyncCommand<object, Upstream> {
+  check = () => true;
+
+  async run(_model: object, upstream: Upstream): Promise<void> {
+    const columns = [
+      ...keyColumns(upstream.table).map((name) => ({
+        name,
+        declaredType:
+          name === 'k' && upstream.table.key !== 'text' ? 'INTEGER' : 'TEXT',
+      })),
+      ...upstream.table.values,
+    ];
+    await upstream.run();
+    const layouts = layout(
+      columns,
+      heldKinds(
+        upstream.path,
+        columns.map(({ name }) => name),
+      ),
+    );
+    const again = await upstream.run();
+
+    assert.deepEqual(
+      {
+        loaded: multiset(loadedRows(upstream.directory, layouts)),
+        again: again.map(({ count, deleted }) => ({ count, deleted })),
+      },
+      {
+        loaded: multiset(upstreamRows(upstream.path, layouts)),
+        again: [{ count: 0, deleted: 0 }],
+      },
+    );
+  }
+
+  toString = () => 'sync';
+}
+
+const keyedTable: fc.Arbitrary<KeyedTable> = fc.record({
+  journal: fc.constantFrom('delete' as const, 'wal' as const),
+  key: fc.constantFrom(
+    'integer' as const,
+    'text' as const,
+    'composite' as const,
+  ),
+  values: fc
+    .uniqueArray(
+      fc.constantFrom(...columnNames.filter((name) => name !== 'k')),
+      {
+        minLength: 1,
+        maxLength: 2,
+        selector: (name) => name.toLowerCase(),
+      },
+    )
+    .chain((names) =>
+      fc.tuple(
+        ...names.map((name) =>
+          fc.record({
+            name: fc.constant(name),
+            declaredType: fc.constantFrom(...declaredTypes),
+            notNull: fc.boolean(),
+          }),
+        ),
+      ),
+    ),
+});
+
+// A small pool of keys of one class each, so updates and deletes meet rows
+// that exist.
+const keys: Readonly<Record<KeyedTable['key'], fc.Arbitrary<Key>>> = {
+  integer: fc.integer({ min: 1, max: 5 }).map((key) => [BigInt(key)]),
+  text: fc.constantFrom('k1', 'k2', 'k3', 'k4', 'k5').map((key) => [key]),
+  composite: fc.tuple(
+    fc.integer({ min: 1, max: 3 }).map((key) => BigInt(key)),
+    fc.constantFrom('x', 'y'),
+  ),
+};
+
+test('after any sequence of inserts, updates and deletes, a snapshot copy of a keyed table equals the table, and a sync with no change writes nothing', async (t) => {
+  await fc.assert(
+    fc.property(
+      keyedTable.chain((table) =>
+        fc.record({
+          table: fc.constant(table),
+          commands: fc.commands(
+            [
+              fc
+                .tuple(
+                  keys[table.key],
+                  fc.tuple(
+                    ...table.values.map(({ notNull }) => value(notNull)),
+                  ),
+                )
+                .map(([key, cells]) => new Upsert(key, cells)),
+              keys[table.key].map((key) => new Delete(key)),
+              fc.constant(new Sync()),
+            ],
+            { maxCommands: 12 },
+          ),
+        }),
+      ),
+      async ({ table, commands }) => {
+        await using scratch = await new TemporaryFiles().directory(
+          'elt-sqlite-',
+        );
+        const path = join(scratch.path, 'upstream.db');
+        using writer = open(path);
+        writer.exec(`PRAGMA journal_mode = ${table.journal}`);
+        const key =
+          table.key === 'integer'
+            ? '"k" INTEGER PRIMARY KEY'
+            : table.key === 'text'
+              ? '"k" TEXT PRIMARY KEY'
+              : '"k" INTEGER, "j" TEXT';
+        writer.exec(
+          `CREATE TABLE "t" (${key}, ${table.values
+            .map(
+              ({ name, declaredType, notNull }) =>
+                `${quoted(name)} ${declaredType}${notNull ? ' NOT NULL' : ''}`,
+            )
+            .join(
+              ', ',
+            )}${table.key === 'composite' ? ', PRIMARY KEY ("k", "j")) WITHOUT ROWID' : ')'}`,
+        );
+        const loading = await pipeline(
+          new SQLiteSource({ path, name: 'shop' }),
+          scratch.path,
+          t.signal,
+          snapshot,
+        );
+
+        await fc.asyncModelRun(
+          () => ({
+            model: {},
+            real: {
+              table,
+              writer,
+              path,
+              directory: scratch.path,
+              run: () => loading.run(),
+            },
+          }),
+          [...commands, new Sync()],
+        );
+      },
+    ),
+  );
+});
+
+test('a NULL that appears in a key that held none takes the key from the stream, so its incremental copy fails alone as config until the host changes it', async (t) => {
+  await using scratch = await new TemporaryFiles().directory('elt-sqlite-');
+  const path = join(scratch.path, 'upstream.db');
+  {
+    using upstream = open(path);
+    upstream.exec(
+      `CREATE TABLE "t" ("k" TEXT PRIMARY KEY, "v");
+       INSERT INTO "t" VALUES ('a', 1)`,
+    );
+  }
+  const loading = await pipeline(
+    new SQLiteSource({ path, name: 'shop' }),
+    scratch.path,
+    t.signal,
+    snapshot,
+  );
+  await loading.run();
+  {
+    using upstream = open(path);
+    upstream.exec(`INSERT INTO "t" VALUES (NULL, 2)`);
+  }
+
+  const error = await loading.run().then(
+    () => assert.fail('the run resolved'),
+    (error: unknown) => error,
+  );
+
+  assert.ok(error instanceof PipelineError, String(error));
+  assert.deepEqual(
+    error.results.map(({ copy, failures }) => [
+      copy.from.name,
+      failures.map(({ error, failureType }) => [String(error), failureType]),
+    ]),
+    [['t', [['TypeError: Stream t does not support incremental', 'config']]]],
+  );
+});
+
+test('the fields of a NUMERIC column and of a NOT NULL column that hold cells of every class are written out: a number main field, typed side fields, and a main field that turns nullable when a cell goes to a side field', async (t) => {
+  await using scratch = await new TemporaryFiles().directory('elt-sqlite-');
+  const path = join(scratch.path, 'upstream.db');
+  {
+    using upstream = open(path);
+    upstream.exec(
+      `CREATE TABLE "t" ("n" NUMERIC, "s" TEXT NOT NULL);
+       INSERT INTO "t" VALUES (1, 'a'), (2.5, x'00'), (9223372036854775807, 'b'),
+         (9e999, 'c'), ('text', 'd'), (x'01', 'e'), (CAST(x'ff' AS TEXT), 'f')`,
+    );
+  }
+
+  const { streams } = await new SQLiteSource({ path, name: 'shop' }).discover({
+    signal: t.signal,
+  });
+
+  assert.deepEqual(
+    Object.fromEntries(
+      Object.entries(streams[0]?.jsonSchema.properties ?? {}).map(
+        ([name, { description: _, ...field }]) => [name, field],
+      ),
+    ),
+    {
+      n: { type: ['number', 'null'] },
+      n_integer: { type: ['string', 'null'], format: 'int64' },
+      n_real: { type: ['string', 'null'] },
+      n_text: { type: ['string', 'null'] },
+      n_blob: { type: ['string', 'null'], contentEncoding: 'base64' },
+      n_malformed: { type: ['string', 'null'], contentEncoding: 'base64' },
+      s: { type: ['string', 'null'] },
+      s_blob: { type: ['string', 'null'], contentEncoding: 'base64' },
+    },
+  );
+});
+
+test('a key field holds no NULL in the schema, whatever class its key column takes', async (t) => {
+  await using scratch = await new TemporaryFiles().directory('elt-sqlite-');
+  const path = join(scratch.path, 'upstream.db');
+  {
+    using upstream = open(path);
+    upstream.exec(
+      `CREATE TABLE "r" ("k" REAL PRIMARY KEY, "v");
+       CREATE TABLE "b" ("k" BLOB PRIMARY KEY, "v");
+       CREATE TABLE "l" ("k" INTEGER, "v", PRIMARY KEY ("k")) WITHOUT ROWID;
+       CREATE TABLE "c" ("K" TEXT PRIMARY KEY, "v");
+       INSERT INTO "r" VALUES (1.5, 1);
+       INSERT INTO "b" VALUES (x'01', 1);
+       INSERT INTO "l" VALUES (9223372036854775807, 1);
+       INSERT INTO "c" VALUES ('A', 1), ('a', 2)`,
+    );
+  }
+
+  const { streams } = await new SQLiteSource({ path, name: 'shop' }).discover({
+    signal: t.signal,
+  });
+
+  assert.deepEqual(
+    streams.map(({ name, primaryKey, jsonSchema }) => {
+      const { description: _, ...key } =
+        jsonSchema.properties?.[primaryKey[0] ?? ''] ?? {};
+      return { name, primaryKey, key };
+    }),
+    [
+      {
+        name: 'b',
+        primaryKey: ['k'],
+        key: { type: 'string', contentEncoding: 'base64' },
+      },
+      { name: 'c', primaryKey: ['K'], key: { type: 'string' } },
+      {
+        name: 'l',
+        primaryKey: ['k'],
+        key: { type: 'string', format: 'int64' },
+      },
+      { name: 'r', primaryKey: ['k'], key: { type: 'number' } },
+    ],
+  );
+});
+
+// Pins backlog #9417: elt-sqlite stores a number field in a REAL column,
+// where SQLite keeps -0 as 0. When #9417 is fixed, this test fails and its
+// expectation becomes -0.
+test('a -0 in a main number field loads as 0 in elt-sqlite, and as -0 in a real side field', async (t) => {
+  await using scratch = await new TemporaryFiles().directory('elt-sqlite-');
+  const path = join(scratch.path, 'upstream.db');
+  {
+    using upstream = open(path);
+    upstream.prepare(`CREATE TABLE "t" ("i" INTEGER, "m" NUMERIC, "x")`).run();
+    upstream.prepare(`INSERT INTO "t" VALUES (1, ?, ?)`).run(-0, -0);
+  }
+  const source = new SQLiteSource({ path, name: 'shop' });
+
+  await (await pipeline(source, scratch.path, t.signal, fullRefresh)).run();
+
+  using destination = open(join(scratch.path, 'out.sqlite'), {
+    readOnly: true,
+  });
+  const [row] = destination
+    .prepare('SELECT "m", "x", "x_real" FROM "t"')
+    .all()
+    .map((loaded) => ({ ...loaded }));
+  assert.deepEqual(
+    {
+      m: Object.is(row?.m, -0) ? '-0' : row?.m,
+      x: row?.x,
+      x_real: row?.x_real,
+    },
+    { m: 0, x: null, x_real: '-0' },
+  );
 });

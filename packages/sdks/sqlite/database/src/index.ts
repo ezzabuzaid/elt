@@ -3,11 +3,6 @@ export {
   MalformedText,
   SQLiteRead,
   type SQLiteValue,
-  storageClass,
+  cellKind,
 } from './sqlite-read.ts';
-export type {
-  RowLocator,
-  SQLiteColumn,
-  SQLiteTable,
-  StorageClass,
-} from './sqlite-table.ts';
+export type { CellKind, SQLiteColumn, SQLiteTable } from './sqlite-table.ts';

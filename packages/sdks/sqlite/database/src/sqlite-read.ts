@@ -5,10 +5,10 @@ import { Snapshot } from '@zukhruf/sqlite-snapshot';
 
 import { SQLiteChangedError } from './sqlite-changed-error.ts';
 import type {
+  CellKind,
   RowLocator,
   SQLiteColumn,
   SQLiteTable,
-  StorageClass,
 } from './sqlite-table.ts';
 
 // TEXT whose bytes are not UTF-8, which SQLite keeps as the app wrote them.
@@ -27,12 +27,18 @@ export class MalformedText {
 export type SQLiteValue =
   null | bigint | number | string | Uint8Array | MalformedText;
 
-// The class SQLite stores a value as, which typeof() names.
-export function storageClass(value: Exclude<SQLiteValue, null>): StorageClass {
-  if (typeof value === 'bigint') return 'integer';
-  if (typeof value === 'number') return 'real';
-  if (typeof value === 'string' || value instanceof MalformedText)
-    return 'text';
+const safe = (value: bigint) =>
+  value <= BigInt(Number.MAX_SAFE_INTEGER) &&
+  value >= BigInt(Number.MIN_SAFE_INTEGER);
+
+// What a cell is, by the value a read gives for it.
+export function cellKind(value: Exclude<SQLiteValue, null>): CellKind {
+  if (typeof value === 'bigint')
+    return safe(value) ? 'integer' : 'large integer';
+  if (typeof value === 'number')
+    return Number.isFinite(value) ? 'real' : 'infinite real';
+  if (typeof value === 'string') return 'text';
+  if (value instanceof MalformedText) return 'malformed text';
   return 'blob';
 }
 
@@ -58,33 +64,19 @@ function affinity(declaredType: string): SQLiteColumn['affinity'] {
   return 'numeric';
 }
 
-function namedClass(name: string): StorageClass {
-  if (
-    name === 'integer' ||
-    name === 'real' ||
-    name === 'text' ||
-    name === 'blob'
-  )
-    return name;
-  throw new TypeError(`SQLite named the storage class ${name}`);
-}
-
 // A rowid table answers to rowid, _rowid_ and oid unless a column takes the
 // name; a table WITHOUT ROWID, or one whose columns take all three, is found
 // by its primary key.
 function locator(
   withoutRowid: boolean,
-  columns: readonly { readonly name: string; readonly primaryKey: number }[],
+  columns: readonly { readonly name: string }[],
+  primaryKey: readonly string[],
 ): RowLocator {
   const taken = new Set(columns.map(({ name }) => name.toLowerCase()));
   const alias = ['rowid', '_rowid_', 'oid'].find((name) => !taken.has(name));
   if (!withoutRowid && alias !== undefined) return { kind: 'rowid', alias };
-  const key = columns
-    .filter(({ primaryKey }) => primaryKey > 0)
-    .toSorted((a, b) => a.primaryKey - b.primaryKey)
-    .map(({ name }) => name);
-  return key.length > 0
-    ? { kind: 'primary key', columns: key }
+  return primaryKey.length > 0
+    ? { kind: 'primary key', columns: primaryKey }
     : { kind: 'none' };
 }
 
@@ -120,6 +112,7 @@ export class SQLiteRead implements Disposable, AsyncDisposable {
           )
           .map((column) => ({
             name: String(column.name),
+            declaredType: String(column.type),
             affinity: affinity(String(column.type)),
             notNull: column.notnull === 1,
             primaryKey: Number(column.pk),
@@ -127,44 +120,69 @@ export class SQLiteRead implements Disposable, AsyncDisposable {
         const [held = {}] = this.#snapshot.all(
           `SELECT ${declared
             .map(({ name: column }, index) => {
-              const quoted = quoteIdentifier(column);
-              return `group_concat(DISTINCT typeof(${quoted})) AS "${index}", max(typeof(${quoted}) = 'real' AND ${quoted} IN (9e999, -9e999)) AS "infinite ${index}"`;
+              const q = quoteIdentifier(column);
+              const range = `${q} BETWEEN ${Number.MIN_SAFE_INTEGER} AND ${Number.MAX_SAFE_INTEGER}`;
+              return [
+                `max(typeof(${q}) = 'integer' AND ${range}) AS "integer ${index}"`,
+                `max(typeof(${q}) = 'integer' AND NOT ${range}) AS "large integer ${index}"`,
+                `max(typeof(${q}) = 'real' AND ${q} NOT IN (9e999, -9e999)) AS "real ${index}"`,
+                `max(typeof(${q}) = 'real' AND ${q} IN (9e999, -9e999)) AS "infinite real ${index}"`,
+                `count(CASE WHEN typeof(${q}) = 'text' THEN 1 END) AS "text ${index}"`,
+                `max(typeof(${q}) = 'blob') AS "blob ${index}"`,
+                `max(${q} IS NULL) AS "null ${index}"`,
+              ].join(', ');
             })
             .join(', ')} FROM ${quoteIdentifier(table)}`,
         );
+        const primaryKey = declared
+          .filter((column) => column.primaryKey > 0)
+          .toSorted((a, b) => a.primaryKey - b.primaryKey)
+          .map((column) => column.name);
+        const textCells = (index: number) => Number(held[`text ${index}`] ?? 0);
         const scanned = {
           name: table,
-          locator: locator(wr === 1, declared),
+          primaryKey,
+          locator: locator(wr === 1, declared, primaryKey),
           columns: declared.map(
             ({ primaryKey: _, ...column }, index): SQLiteColumn => ({
               ...column,
-              classes: new Set(
-                String(held[index] ?? '')
-                  .split(',')
-                  .filter((name) => name !== '' && name !== 'null')
-                  .map(namedClass),
+              holdsNull: held[`null ${index}`] === 1,
+              kinds: new Set(
+                (
+                  [
+                    'integer',
+                    'large integer',
+                    'real',
+                    'infinite real',
+                    'blob',
+                  ] as const
+                ).filter((kind) => held[`${kind} ${index}`] === 1),
               ),
-              infiniteReals: held[`infinite ${index}`] === 1,
-              malformedText: false,
             }),
           ),
         };
-        const text = scanned.columns.filter(({ classes }) =>
-          classes.has('text'),
-        );
-        const malformed = new Set<string>();
+        // Only a read of its TEXT tells whether a cell's bytes are UTF-8.
+        const text = scanned.columns.filter((_, index) => textCells(index) > 0);
+        const malformed = new Map<string, number>();
         for (const row of this.rows({ ...scanned, columns: text }))
           row.forEach((cell, index) => {
             const column = text[index];
             if (cell instanceof MalformedText && column !== undefined)
-              malformed.add(column.name);
+              malformed.set(column.name, (malformed.get(column.name) ?? 0) + 1);
           });
         return {
           ...scanned,
-          columns: scanned.columns.map((column) => ({
-            ...column,
-            malformedText: malformed.has(column.name),
-          })),
+          columns: scanned.columns.map((column, index) => {
+            const bad = malformed.get(column.name) ?? 0;
+            return {
+              ...column,
+              kinds: new Set([
+                ...column.kinds,
+                ...(textCells(index) > bad ? (['text'] as const) : []),
+                ...(bad > 0 ? (['malformed text'] as const) : []),
+              ]),
+            };
+          }),
         };
       });
   }
