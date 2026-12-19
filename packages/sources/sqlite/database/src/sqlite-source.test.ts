@@ -4,6 +4,7 @@ import { spawnSync } from 'node:child_process';
 import {
   chmod,
   copyFile,
+  open as openFile,
   readFile,
   readdir,
   rm,
@@ -2776,6 +2777,71 @@ test('a view whose table is dropped, or a virtual table whose module this proces
       ],
       loaded: multiset(upstreamRows(path, layouts)),
     },
+  );
+});
+
+test("a table whose page is corrupt fails the file's discovery with SQLite's corruption error, so no copy loads as if the table were not there", async (t) => {
+  await using scratch = await new TemporaryFiles().directory('elt-sqlite-');
+  const path = join(scratch.path, 'upstream.db');
+  const page = (() => {
+    using upstream = open(path);
+    upstream.exec(
+      `CREATE TABLE "a" ("n"); CREATE TABLE "b" ("n");
+       INSERT INTO "a" VALUES (1); INSERT INTO "b" VALUES (1), (2)`,
+    );
+    return {
+      size: Number(upstream.prepare('PRAGMA page_size').get()?.page_size),
+      number: Number(
+        upstream
+          .prepare(`SELECT rootpage FROM sqlite_schema WHERE name = 'b'`)
+          .get()?.rootpage,
+      ),
+    };
+  })();
+  const loading = await pipeline(
+    new SQLiteSource({ path, name: 'shop' }),
+    scratch.path,
+    t.signal,
+    fullRefresh,
+  );
+  {
+    await using file = await openFile(path, 'r+');
+    await file.write(
+      Buffer.alloc(page.size, 0xff),
+      0,
+      page.size,
+      (page.number - 1) * page.size,
+    );
+  }
+
+  const error = await loading.run().then(
+    () => assert.fail('the run resolved'),
+    (error: unknown) => error,
+  );
+
+  assert.ok(error instanceof PipelineError, String(error));
+  const corrupt = [
+    'Error: database disk image is malformed',
+    11, // SQLITE_CORRUPT
+    'system',
+  ];
+  assert.deepEqual(
+    error.results
+      .map(({ copy, failures }) => [
+        copy.from.name,
+        failures.map(({ error, failureType }) => [
+          String(error),
+          Error.isError(error) && 'errcode' in error
+            ? error.errcode
+            : undefined,
+          failureType,
+        ]),
+      ])
+      .sort(),
+    [
+      ['a', [corrupt]],
+      ['b', [corrupt]],
+    ],
   );
 });
 
