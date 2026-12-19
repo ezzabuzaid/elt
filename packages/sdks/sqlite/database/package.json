@@ -11,9 +11,9 @@
     }
   },
   "dependencies": {
-    "@zukhruf/async": "^0.8.676",
-    "@zukhruf/sql": "^0.8.676",
-    "@zukhruf/sqlite-data-version": "^0.8.676",
-    "@zukhruf/sqlite-snapshot": "^0.8.676"
+    "@zukhruf/async": "^0.8.677",
+    "@zukhruf/sql": "^0.8.677",
+    "@zukhruf/sqlite-data-version": "^0.8.677",
+    "@zukhruf/sqlite-snapshot": "^0.8.677"
   }
 }
