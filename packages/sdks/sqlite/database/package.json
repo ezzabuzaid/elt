@@ -11,7 +11,7 @@
     }
   },
   "dependencies": {
-    "@zukhruf/sql": "^0.8.674",
-    "@zukhruf/sqlite-snapshot": "^0.8.674"
+    "@zukhruf/sql": "^0.8.675",
+    "@zukhruf/sqlite-snapshot": "^0.8.675"
   }
 }
