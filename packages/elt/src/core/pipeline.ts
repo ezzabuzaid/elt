@@ -51,6 +51,7 @@ import {
 import { RaisedFailure, raisedFrom } from './raised-failure.ts';
 import { replicate } from './replication.ts';
 import { brokenSignals, watchSignals } from './signal-watch.ts';
+import { SnapshotIndexes } from './snapshot-indexes.ts';
 import type { FailureType, Source } from './source.ts';
 import type { Stream } from './stream.ts';
 import type { Target as DestinationTarget } from './target.ts';
@@ -512,6 +513,10 @@ export class Pipeline<Target extends DestinationTarget> {
     configured: (copies: readonly ConfiguredCopy<Target>[]) => void,
   ): AsyncGenerator<Pass<Target>> {
     const { connection } = declared;
+    // Each pass diffs against the snapshot indexes that the last one left
+    // equal to its checkpoints, until the watch of the connection ends (ADR
+    // 0049).
+    await using snapshots = new SnapshotIndexes();
     // A connection whose source could not describe its streams yields a pass
     // whose copies failed, once for each failure type in a row, as a failed
     // change signal is recorded. It stops on a config failure, which only the
@@ -535,6 +540,7 @@ export class Pipeline<Target extends DestinationTarget> {
             signal,
             signal,
             committed,
+            snapshots,
           );
         } catch (error) {
           if (signal.aborted && error === signal.reason) return;
@@ -592,6 +598,7 @@ export class Pipeline<Target extends DestinationTarget> {
         signal,
         signal,
         committed,
+        snapshots,
       );
       yield result.kind === 'pass'
         ? result
@@ -801,6 +808,7 @@ export class Pipeline<Target extends DestinationTarget> {
             signal,
             signal,
             committed,
+            snapshots,
           );
           unread = [];
         } catch (error) {
@@ -900,6 +908,9 @@ export class Pipeline<Target extends DestinationTarget> {
     configured: (copies: readonly ConfiguredCopy<Target>[]) => void,
   ): Promise<readonly CopyOutcome<Target>[]> {
     const { connection } = declared;
+    // A retry diffs against the snapshot indexes that the attempt before it
+    // left equal to its checkpoints (ADR 0049).
+    await using snapshots = new SnapshotIndexes();
     const outcomes = new Map<Copy<Target>, CopyOutcome<Target>>();
     // The history's error for each copy whose last attempt it did not record.
     const unrecorded = new Map<Copy<Target>, unknown>();
@@ -919,6 +930,7 @@ export class Pipeline<Target extends DestinationTarget> {
         signal,
         waits,
         committed,
+        snapshots,
       );
       if (
         result.kind === 'unrecorded' &&
@@ -1001,6 +1013,8 @@ export class Pipeline<Target extends DestinationTarget> {
     signal: AbortSignal | undefined,
     waits: AbortSignal | undefined,
     committed: () => void,
+    // The snapshot indexes that the connection's passes keep (ADR 0049).
+    snapshots: SnapshotIndexes,
   ): Promise<Pass<Target> | UnrecordedPass<Target>> {
     using _admitted = await this.#admission.acquire({ signal: waits });
     const { source } = connection;
@@ -1055,6 +1069,7 @@ export class Pipeline<Target extends DestinationTarget> {
           committed,
           signal,
           this.#clock,
+          snapshots,
         );
         // A copy whose source could not tell how current its upstream is was not
         // read: what it would load could not be dated.

@@ -1,5 +1,7 @@
 # A snapshot pass keeps its snapshot in a SQLite index, and a whole scan commits a STATE every 10,000 changes
 
+Amended on 2026-12-19 (#7607) by [ADR 0049](./0049-a-connection-keeps-each-snapshot-index-from-one-pass-to-the-next-while-it-equals-the-checkpoint.md): the index of `diffSnapshot` no longer lives only for one extract. The passes of a connection in one run or one watch keep it, and a pass fills it from the map states only when the claim cannot prove that the kept index equals the checkpoint that it read: another claim or a reset came between, or the last commit is not the one that the index equals. So a pass of a watch no longer downloads the whole snapshot. The index of `diffGroupedSnapshot` still lives for one extract.
+
 Status: Accepted 2026-12-10 (backlog #7611).
 
 Decision-makers: Ezz decided that the snapshot of a diff lives behind a strategy of `@zukhruf/snapshot-differential`, with a memory and a SQLite index ("ain't this invites strategy pattern?", "I hate static method"), and that both halves of the burst get a fix: (a) elt commits the STATE of a first load in pieces, and (b) each store of `@zukhruf/checkpoint` writes a commit in bounded batches (#7611, 2026-12-10). He then replaced the first way of doing (a), which cut a first load into parts, with one diff that yields a state every N changes ("Decided 2026-12-10 (Ezz), replacing the step-2 parts approach", #7611). The session that built step 2 chose the bound and the calls it applies to, from the evidence below.
