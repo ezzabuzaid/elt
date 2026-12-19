@@ -30,7 +30,9 @@ export type Transaction = postgres.ReservedSql;
 // the load's TEMP stages (ADR 0016).
 export class PostgresLoad implements AsyncDisposable {
   readonly #connection: AsyncDisposableStack;
-  readonly #clock: PipelineClock;
+  // The clock of the pipeline, which dates the load and bounds each fetch of
+  // a cursor on its connection.
+  readonly clock: PipelineClock;
   readonly #retention: Temporal.Duration;
   readonly #owner: LoadOwner;
   readonly #id: string;
@@ -67,7 +69,7 @@ export class PostgresLoad implements AsyncDisposable {
         }
       },
     };
-    this.#clock = clock;
+    this.clock = clock;
     this.#retention = retention;
     this.#owner = owner;
     this.#id = id;
@@ -142,7 +144,7 @@ export class PostgresLoad implements AsyncDisposable {
     return commitNumber(
       sql,
       { load: this.#id, owner: this.#owner },
-      new Date(this.#clock.Date.now()),
+      new Date(this.clock.Date.now()),
       this.#retention,
       alongside,
     );
@@ -158,7 +160,7 @@ export class PostgresLoad implements AsyncDisposable {
   // Releases the connection, then ends the session.
   async [Symbol.asyncDispose](): Promise<void> {
     await using _connection = this.#connection;
-    await closeLoad(this.sql, this.#id, new Date(this.#clock.Date.now()));
+    await closeLoad(this.sql, this.#id, new Date(this.clock.Date.now()));
   }
 }
 

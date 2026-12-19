@@ -220,8 +220,11 @@ test('under a watch, a computed dataset that met a warehouse that refuses its co
 
 // A pipeline that copies the files into the database of url, with one
 // derived dataset of into. The pipeline waits on its clock before it tries a
-// failed dataset again, so a run that set no timer on it tried the dataset
-// once, however long the machine took.
+// failed dataset again, so a run in which no timer of its clock fired tried
+// the dataset once, however long the machine took. A timer that is cleared
+// before it fires, as the limit of the discovery at the start of the run
+// (elt ADR 0048) and the statement limit of each cursor fetch (ADR 0019)
+// are, is no wait.
 async function failingRun(
   url: string,
   derived: (
@@ -232,14 +235,14 @@ async function failingRun(
   const source = filesSource();
   const destination = new PostgresDestination({ url });
   const target = destination.table('files');
-  let timers = 0;
+  let fired = 0;
   const pipeline = new Pipeline({
     clock: {
       setTimeout(callback: () => void, ms: number) {
-        // The limit of the discovery at the start of the run, which this
-        // source ends at once, is no retry (elt ADR 0048).
-        if (ms !== 10 * 60_000) timers++;
-        return globalThis.setTimeout(callback, ms);
+        return globalThis.setTimeout(() => {
+          fired++;
+          callback();
+        }, ms);
       },
       clearTimeout: globalThis.clearTimeout,
       performance,
@@ -265,7 +268,7 @@ async function failingRun(
   return {
     cause: error.cause,
     failureType: destination.failureType(error.cause),
-    tried: timers === 0 ? 'once' : 'again',
+    tried: fired === 0 ? 'once' : 'again',
   };
 }
 

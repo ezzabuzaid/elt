@@ -46,14 +46,19 @@ const transientCodes = new Set([
 // name that the resolver did not find (ENOTFOUND) or asked to look up again
 // (EAI_AGAIN), as got's default retry.errorCodes do. A name can stop
 // resolving for a while, as a Tailscale MagicDNS name does during a change
-// of network. Not CONNECTION_ENDED: postgres.js gives it for a query on a
-// client whose end() ran, which the host ended, so no later try on that
-// client succeeds.
+// of network. QUERY_TIMEOUT is a statement that ran out of the session's
+// statement limit (statementLimit), which ends a statement whose network
+// path went silent, so a later pass on a new connection succeeds (ADR 0019).
+// A fetch of a cursor that ran out of it on a silent path fails with
+// CONNECTION_DESTROYED. Not CONNECTION_ENDED: postgres.js gives it for a
+// query on a client whose end() ran, which the host ended, so no later try on
+// that client succeeds.
 // https://github.com/sindresorhus/got/blob/4167819633e1f340d1279e35a9996676dcbbc35f/source/core/options.ts#L1483-L1492
 const connectionCodes = new Set([
   'CONNECTION_CLOSED',
   'CONNECTION_DESTROYED',
   'CONNECT_TIMEOUT',
+  'QUERY_TIMEOUT',
   'ECONNRESET',
   'ECONNREFUSED',
   'ETIMEDOUT',

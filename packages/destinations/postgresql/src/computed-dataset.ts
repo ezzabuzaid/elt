@@ -46,6 +46,7 @@ import {
   storedRuleValues,
 } from './postgres-rule-columns.ts';
 import { inMarts, inWarehouse, marts, warehouse } from './postgres-schemas.ts';
+import { statementLimit } from './postgres-session.ts';
 import { PostgresSetupError } from './postgres-setup-error.ts';
 import type { PostgresTable } from './postgres-table.ts';
 import { storedText } from './postgres-text.ts';
@@ -368,7 +369,7 @@ export class ComputedDataset<Input> extends DerivedDataset<PostgresTable> {
     },
   ): Promise<void> {
     const refresh = {
-      inputs: () => this.#inputs(load.sql, inputs),
+      inputs: () => this.#inputs(load, inputs),
       status,
       trigger,
       signal,
@@ -739,12 +740,12 @@ export class ComputedDataset<Input> extends DerivedDataset<PostgresTable> {
   // and the reload would pay the rule for each again. The catalog gives the
   // columns of each relation; the read itself tells that a relation is gone.
   async #inputs(
-    sql: Transaction,
+    load: PostgresLoad,
     from: readonly InputRelation[],
   ): Promise<Map<string, Input> | null> {
     const inputs = new Map<string, Input>();
     const found = await relations(
-      sql,
+      load.sql,
       from.map(({ reader }) => reader),
     );
     for (const relation of from) {
@@ -752,7 +753,7 @@ export class ComputedDataset<Input> extends DerivedDataset<PostgresTable> {
       if (
         reader !== undefined &&
         reader.oid !== null &&
-        (await this.#read(sql, relation.reader, reader.columns, inputs))
+        (await this.#read(load, relation.reader, reader.columns, inputs))
       )
         continue;
       if (relation.kind === 'view') continue;
@@ -766,7 +767,7 @@ export class ComputedDataset<Input> extends DerivedDataset<PostgresTable> {
   // dropped it after the catalog gave its columns, and the read fails with
   // undefined_table (42P01).
   async #read(
-    sql: Transaction,
+    load: PostgresLoad,
     reader: string,
     columns: readonly string[],
     inputs: Map<string, Input>,
@@ -775,20 +776,36 @@ export class ComputedDataset<Input> extends DerivedDataset<PostgresTable> {
     const selected = rule.reads
       .filter((column) => columns.includes(column))
       .map(quoteIdentifier);
+    // Each fetch of the cursor is canceled once it takes longer than the
+    // statement limit, which postgres.js does not count for a cursor (ADR
+    // 0019); the time between fetches, while the rule reads the rows, does
+    // not count. A copy of the bound of PostgresWriter's values
+    // (postgres-writer.ts), which yields each row to its caller between
+    // fetches; change both.
+    const { clock } = load;
+    const limit = statementLimit(this.into.url) * 1000;
+    const timedOut = new AbortController();
+    const reading = load.sql
+      .unsafe(`SELECT ${selected.join(', ')} FROM ${reader}`)
+      .signal(timedOut.signal);
+    let fetching = clock.setTimeout(() => timedOut.abort(), limit);
     try {
-      for await (const rows of sql
-        .unsafe(`SELECT ${selected.join(', ')} FROM ${reader}`)
-        .cursor(1000))
+      for await (const rows of reading.cursor(1000)) {
+        clock.clearTimeout(fetching);
         for (const row of rows) {
           const read = rule.read(row);
           if (read !== null && !inputs.has(read.key))
             inputs.set(read.key, read.input);
         }
+        fetching = clock.setTimeout(() => timedOut.abort(), limit);
+      }
       return true;
     } catch (error) {
       if (error instanceof postgres.PostgresError && error.code === '42P01')
         return false;
       throw error;
+    } finally {
+      clock.clearTimeout(fetching);
     }
   }
 
