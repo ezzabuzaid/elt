@@ -84,7 +84,7 @@ A read-only login is sufficient: `db_datareader`, and `VIEW CHANGE TRACKING` on 
 - No error names the credentials.
 - A column that the login cannot read (a column-level `DENY`) is left out, and the table's description names it. A primary key with such a column identifies nothing, so its table reads fully.
 - A table with no readable column is not a stream.
-- A grant revoked during a run fails only the stream of that table, with `SqlServerPermissionDeniedError`, whose message names the permission and the object (`The SELECT permission was denied on the object 'orders'`, also for `VIEW CHANGE TRACKING`). A `SELECT` revoked before a run hides the table from that run's discovery: its copy fails alone, as `config`, with `Unknown stream: <schema>.<table>`, and the other copies read (backlog #9397 asks for a message that names the grant).
+- A grant revoked during a run fails only the stream of that table, with `SqlServerPermissionDeniedError`, whose message names the permission and the object (`The SELECT permission was denied on the object 'orders'`, also for `VIEW CHANGE TRACKING`). A `SELECT` revoked or denied before a run hides the table from that run's discovery: its copy fails alone, as `config`, with `Unknown stream: <schema>.<table>`, and the other copies read. SQL Server shows a login only the tables that it has a permission on, so the source cannot tell a hidden table from a table that does not exist, and the error cannot name the grant.
 - Columns under dynamic data masking load as the login reads them: masked, unless the login has `UNMASK`. Their description says so.
 
 ## Streams
