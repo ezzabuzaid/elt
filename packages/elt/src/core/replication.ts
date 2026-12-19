@@ -23,10 +23,12 @@ import { lossless, wellFormed } from './lossless-json.ts';
 import type { Partition } from './partition.ts';
 import { CopyProgress, passChannels } from './pass-channels.ts';
 import { RaisedFailure, raised, raisedFrom } from './raised-failure.ts';
+import type { ClaimedStates, SnapshotIndexes } from './snapshot-indexes.ts';
 import {
   type DeleteMessage,
   type KeyValue,
   type ListedPartition,
+  type PartitionStates,
   type ReadMessage,
   type ResumedPartition,
   type Source,
@@ -46,10 +48,10 @@ import type {
   WriteOperation,
 } from './writer.ts';
 
-// One partition of a copy's checkpoint, as this run claimed it, and the
-// position it last committed or read.
-type Claimed<E extends Engine> = ListedPartition & {
-  readonly context: PartitionContext<CopyPosition, E>;
+// One partition of a copy's checkpoint, as this run claimed it, its map
+// states, and the position it last committed or read.
+type Claimed<States extends PartitionStates> = ListedPartition & {
+  readonly states: States;
   position: CopyPosition | undefined;
 };
 
@@ -81,7 +83,7 @@ class Replicated<Target extends DestinationTarget, E extends Engine> {
   cancelled = false;
   // The partitions of the copy's checkpoint that this run claimed, by scope,
   // in the order the read reads them; a full refresh claims none.
-  claims = new Map<string, Claimed<E>>();
+  claims = new Map<string, Claimed<ClaimedStates<E>>>();
   // What each partition that the read reads resumes from, in its order.
   resumed: readonly ResumedPartition[] = [];
   // The checkpoints of partitions no longer listed are reset after the
@@ -209,6 +211,8 @@ export async function replicate<
   committed: () => void,
   signal: AbortSignal | undefined,
   clock: PipelineClock,
+  // The snapshot indexes that the connection's passes keep (ADR 0049).
+  snapshots: SnapshotIndexes,
 ): Promise<Replication<Target>> {
   let escalated: EscalatedFailure | undefined;
   const escalation = new AbortController();
@@ -231,6 +235,7 @@ export async function replicate<
       replications,
       reading,
       clock,
+      snapshots,
     );
   } catch (error) {
     for (const replication of replications)
@@ -239,6 +244,8 @@ export async function replicate<
         fail(replication, error);
       }
   }
+  // The read ended, so no diff uses an index of a claim any more.
+  for (const replication of replications) await releaseClaims(replication);
   // A broken stream the source never ended settles here, after the read.
   for (const replication of replications) replication.settle();
   return {
@@ -254,6 +261,7 @@ async function transfer<Target extends DestinationTarget, E extends Engine>(
   replications: readonly Replicated<Target, E>[],
   signal: AbortSignal | undefined,
   clock: PipelineClock,
+  snapshots: SnapshotIndexes,
 ): Promise<void> {
   if (replications.length === 0) return;
   const byStream = new Map(
@@ -281,7 +289,13 @@ async function transfer<Target extends DestinationTarget, E extends Engine>(
   for (const replication of replications)
     try {
       if (incremental(replication))
-        await claimCheckpoints(replication, group, source, destination);
+        await claimCheckpoints(
+          replication,
+          group,
+          source,
+          destination,
+          snapshots,
+        );
       else
         replication.resumed = resumptions(
           await claim(replication, uncommitted, source, destination),
@@ -311,7 +325,13 @@ async function transfer<Target extends DestinationTarget, E extends Engine>(
       if (replication.stage.fresh && incremental(replication)) {
         const stream = checkpointStream(replication.configured);
         await raised(destination, () => group.reset({ stream }));
-        await claimCheckpoints(replication, group, source, destination);
+        await claimCheckpoints(
+          replication,
+          group,
+          source,
+          destination,
+          snapshots,
+        );
       }
       await replication.files.reconcile(replication.stage.values);
       prepared.push(replication);
@@ -460,7 +480,7 @@ async function claim<
   group: ConsumerGroup<F>,
   source: Source,
   destination: Destinations<Target>[E],
-): Promise<Map<string, Claimed<F>>> {
+): Promise<Map<string, Claimed<PartitionContext<CopyPosition, F>>>> {
   const { configured } = replication;
   const { copy, configuration } = configured;
   const listed: readonly ListedPartition[] =
@@ -469,7 +489,7 @@ async function claim<
       : source.partitionsOf(configuration);
   const stream = checkpointStream(configured);
   const current = declarationsOf(configuration.stream);
-  const claims = new Map<string, Claimed<F>>();
+  const claims = new Map<string, Claimed<PartitionContext<CopyPosition, F>>>();
   for (const { scope, partition } of listed) {
     const context = await raised(destination, () =>
       group.claim({ stream, partition: scope }, copyPosition),
@@ -480,13 +500,14 @@ async function claim<
       if (changed.length > 0)
         throw new StreamChangeError(copy.checkpointId(), changed);
     }
-    claims.set(scope, { scope, partition, context, position });
+    claims.set(scope, { scope, partition, states: context, position });
   }
   return claims;
 }
 
 // Claims the partitions of the copy's checkpoint, which the read resumes
-// from.
+// from, each with the snapshot index that the connection kept of it. A claim
+// again, after a reset, first releases the claims it replaces.
 async function claimCheckpoints<
   Target extends DestinationTarget,
   E extends Engine,
@@ -495,23 +516,43 @@ async function claimCheckpoints<
   group: ConsumerGroup<E>,
   source: Source,
   destination: Destinations<Target>[E],
+  snapshots: SnapshotIndexes,
 ): Promise<void> {
-  replication.claims = await claim(replication, group, source, destination);
+  await releaseClaims(replication);
+  const claims = await claim(replication, group, source, destination);
+  for (const [scope, { partition, states, position }] of claims)
+    replication.claims.set(scope, {
+      scope,
+      partition,
+      states: await snapshots.claimed(states),
+      position,
+    });
   replication.resumed = resumptions(replication.claims);
+}
+
+// Gives the snapshot index of each claim of the copy back to the
+// connection's SnapshotIndexes, or disposes it (ADR 0049).
+async function releaseClaims<
+  Target extends DestinationTarget,
+  E extends Engine,
+>(replication: Replicated<Target, E>): Promise<void> {
+  const claims = [...replication.claims.values()];
+  replication.claims.clear();
+  for (const { states } of claims) await states[Symbol.asyncDispose]();
 }
 
 // What each claimed partition resumes from: its saved state, null for none,
 // and the map states of its claim.
-function resumptions<F extends Engine>(
-  claims: ReadonlyMap<string, Claimed<F>>,
+function resumptions(
+  claims: ReadonlyMap<string, Claimed<PartitionStates>>,
 ): readonly ResumedPartition[] {
   return Array.from(
     claims.values(),
-    ({ scope, partition, position, context }) => ({
+    ({ scope, partition, position, states }) => ({
       scope,
       partition,
       state: position?.state ?? null,
-      states: context,
+      states,
     }),
   );
 }
@@ -541,16 +582,16 @@ async function prune<Target extends DestinationTarget, E extends Engine>(
 function checkpointing<Target extends DestinationTarget, E extends Engine>(
   replication: Replicated<Target, E>,
   destination: Destinations<Target>[E],
-  claimed: Claimed<E>,
+  claimed: Claimed<ClaimedStates<E>>,
   position: CopyPosition,
   land: () => Promise<void>,
 ): (write: Write<E> | undefined) => Promise<void> {
   return async (write) => {
-    if (write !== undefined) await claimed.context.commit(position, { write });
+    if (write !== undefined) await claimed.states.commit(position, write);
     else {
       await land();
       await durably(replication, destination, () =>
-        claimed.context.commit(position),
+        claimed.states.commit(position, undefined),
       );
     }
     claimed.position = position;
@@ -571,7 +612,10 @@ async function completeReload<
   destination: Destinations<Target>[E],
   stage: Stage<E>,
 ): Promise<void> {
-  const reloaded: { claimed: Claimed<E>; position: CopyPosition }[] = [];
+  const reloaded: {
+    claimed: Claimed<ClaimedStates<E>>;
+    position: CopyPosition;
+  }[] = [];
   for (const claimed of replication.claims.values())
     if (claimed.position?.reloading === true)
       reloaded.push({
@@ -594,7 +638,7 @@ async function completeReload<
   await publish();
   for (const { claimed, position } of rest) {
     await durably(replication, destination, () =>
-      claimed.context.commit(position),
+      claimed.states.commit(position, undefined),
     );
     claimed.position = position;
   }

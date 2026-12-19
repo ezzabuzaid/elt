@@ -472,7 +472,7 @@ protected override async *extract(configuration, state, partition, context, sign
 ```
 
 - The snapshot is the map state `snapshot` of the stream, or of the partition: one value for each key, the SHA-256 of the record under the JSON of the key values.
-- **Where the snapshot is during a pass.** When the extract starts, the diff fills a `SqliteSnapshotIndex` of `@zukhruf/snapshot-differential/sqlite` from the map state. The index keeps the snapshot in an anonymous temporary file of SQLite, which goes when the extract ends, also when the process dies. The diff asks it about one key at a time, so the heap of a pass does not grow with the keys of the stream ([ADR 0045](./docs/adr/0045-a-snapshot-pass-keeps-its-snapshot-in-a-sqlite-index-and-a-whole-scan-commits-a-state-every-10000-changes.md)). The pass still reads the whole map state from the store to fill the index.
+- **Where the snapshot is during a pass.** When the extract starts, the diff fills a `SqliteSnapshotIndex` of `@zukhruf/snapshot-differential/sqlite` from the map state. The index keeps the snapshot in an anonymous temporary file of SQLite, which goes when the extract ends, also when the process dies. The diff asks it about one key at a time, so the heap of a pass does not grow with the keys of the stream ([ADR 0045](./docs/adr/0045-a-snapshot-pass-keeps-its-snapshot-in-a-sqlite-index-and-a-whole-scan-commits-a-state-every-10000-changes.md)). The passes of a connection in one run or one watch keep the index, and the next pass diffs against it with no read of the store, as long as no other claim or reset came between and the last commit is the one that the index equals. In every other case, such as the first pass or a pass after another process committed, the diff reads the whole map state from the store to fill a new index ([ADR 0049](./docs/adr/0049-a-connection-keeps-each-snapshot-index-from-one-pass-to-the-next-while-it-equals-the-checkpoint.md)).
 - Each run emits new or changed records, a `DELETE` for each vanished key that the policy judges deleted, and then a `STATE`, whose state is `null`, or the `to` of `state` (below). Each `STATE` commits only the keys whose value changed, so the position of the checkpoint stays small.
 - Records that did not change make no writes.
 - The first run (an empty snapshot) loads all records and deletes nothing.
@@ -2630,6 +2630,7 @@ One use case each, with a full program that you can run:
 - [ADR 0046](./docs/adr/0046-a-computed-refresh-keeps-a-consumer-position-over-the-change-log-of-its-inputs.md): a computed refresh keeps a consumer position over the change log of its inputs.
 - [ADR 0047](./docs/adr/0047-a-copy-is-a-declaration-and-the-pipeline-configures-it-at-the-start-of-each-run.md): a copy is a declaration, and the pipeline configures it at the start of each run.
 - [ADR 0048](./docs/adr/0048-a-copy-names-its-stream-and-the-pipeline-discovers-each-source-at-the-start-of-each-run-within-a-limit.md): a copy names its stream, and the pipeline discovers each source at the start of each run, within a limit.
+- [ADR 0049](./docs/adr/0049-a-connection-keeps-each-snapshot-index-from-one-pass-to-the-next-while-it-equals-the-checkpoint.md): a connection keeps each snapshot index from one pass to the next while it equals the checkpoint.
 
 ## Development
 

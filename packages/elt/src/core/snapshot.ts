@@ -10,6 +10,7 @@ import {
   type SnapshotChange,
   SnapshotDifferential,
   type SnapshotGroup,
+  type SnapshotIndex,
   type Verdict,
 } from '@zukhruf/snapshot-differential';
 import {
@@ -20,6 +21,7 @@ import {
 import type { CopyConfiguration } from './copy-configuration.ts';
 import { Deduplication } from './deduplication.ts';
 import { lossless, wellFormed } from './lossless-json.ts';
+import { ClaimedStates } from './snapshot-indexes.ts';
 import type {
   PartitionStates,
   StateMessage,
@@ -108,12 +110,15 @@ export async function* diffVersionedSnapshot<
     return;
   }
   // The snapshot is in a SQLite index on disk while the pass diffs, so the
-  // heap of a pass does not grow with the keys of the stream (ADR 0045).
-  await using index = new SqliteSnapshotIndex();
-  await index.fill({
-    snapshot: states.state(snapshotStates.snapshot, snapshotValue).entries(),
-    listed: states.state(snapshotStates.listed, snapshotValue).entries(),
-  });
+  // heap of a pass does not grow with the keys of the stream (ADR 0045). The
+  // claim of a pipeline's pass holds it, and its next pass diffs against it
+  // with no read of the store while it equals the stored snapshot (ADR
+  // 0049); a read outside a pipeline fills its own.
+  await using owned = new AsyncDisposableStack();
+  const index =
+    states instanceof ClaimedStates
+      ? await states.snapshotIndex(() => filledIndex(states))
+      : owned.use(await filledIndex(states));
   const { continues, state = { from: null, to: null } } = options;
   for await (const change of differential.diff(
     untilStopped(records, options.signal),
@@ -127,6 +132,7 @@ export async function* diffVersionedSnapshot<
       yield messageOf(deduplication, change);
       continue;
     }
+    if (states instanceof ClaimedStates) states.advanced();
     writeChanges(states, snapshotStates.snapshot, change.state.snapshot);
     writeListed(states, snapshotStates.listed, change.state.listed);
     // Only the finish ends the diff, so only it carries the state after it.
@@ -136,6 +142,19 @@ export async function* diffVersionedSnapshot<
       state: change.type === 'finish' ? state.to : state.from,
     };
   }
+}
+
+// A SQLite index of the snapshot in the map states of states. A failed fill
+// disposes of it.
+async function filledIndex(states: PartitionStates): Promise<SnapshotIndex> {
+  await using stack = new AsyncDisposableStack();
+  const index = stack.use(new SqliteSnapshotIndex());
+  await index.fill({
+    snapshot: states.state(snapshotStates.snapshot, snapshotValue).entries(),
+    listed: states.state(snapshotStates.listed, snapshotValue).entries(),
+  });
+  stack.move();
+  return index;
 }
 
 // The most new or changed records that one STATE of a whole scan commits. The
