@@ -1,11 +1,25 @@
 import { execFile as execFileCallback } from 'node:child_process';
 import { promisify } from 'node:util';
 
+import { SingleFlight } from '@zukhruf/single-flight';
+import { MemoryStore } from '@zukhruf/single-flight/memory';
+
 const execFile = promisify(execFileCallback);
+
+// Callers that ask about one app while a read of it runs join that read, so a
+// check that asks once for each of its streams starts one process. A caller
+// that asks after the read ended starts a new one: an answer is never reused,
+// so a launch or a quit shows at the next question.
+const reads = new SingleFlight<boolean>(new MemoryStore());
 
 // Whether macOS has an app with this bundle identifier running, as Launch
 // Services lists it.
 export async function appRunning(bundle: string): Promise<boolean> {
+  const { value } = await reads.run(bundle, () => read(bundle));
+  return value;
+}
+
+async function read(bundle: string): Promise<boolean> {
   const { stdout } = await execFile('/usr/bin/lsappinfo', [
     'info',
     '-only',
