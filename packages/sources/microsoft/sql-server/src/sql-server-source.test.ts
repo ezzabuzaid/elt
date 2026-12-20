@@ -1579,11 +1579,24 @@ void test.each(
         await assert.rejects(discovery, (error) => error === reason);
         // A stall from the last writes on holds them on their one
         // connection, after exactly its bytes.
+        // The message names each discovery's requests per connection, so a
+        // run that holds another request than the last writes says why
+        // (backlog #9265).
+        const sent = lastWritesSent.map(
+          ([socket, before]) => socket.bytesWritten - before,
+        );
+        const expected = from === 'the last writes' ? [bytes] : [];
+        const perSocket = (sockets: readonly Socket[]) =>
+          sockets
+            .map((socket) => {
+              const own = requests.of(socket).length;
+              return `${own} requests/${socket.bytesWritten} B`;
+            })
+            .join(', ');
         assert.deepEqual(
-          lastWritesSent.map(
-            ([socket, before]) => socket.bytesWritten - before,
-          ),
-          from === 'the last writes' ? [bytes] : [],
+          sent,
+          expected,
+          `sent ${JSON.stringify(sent)}, expected ${JSON.stringify(expected)}; request ${discovered.length} of the first discovery held; first discovery: ${perSocket(accepted.slice(0, ownFrom))}; this discovery (${begun} requests): ${perSocket(accepted.slice(ownFrom))}`,
         );
       }
       const catalog = await source.discover({ signal: t.signal });
