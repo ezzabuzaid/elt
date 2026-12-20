@@ -1,17 +1,43 @@
 {
   "name": "@eltjs/sdk-sqlite-database",
-  "version": "0.0.1",
-  "private": true,
+  "version": "0.12.0",
   "description": "Reads one SQLite database file: discovery, exact reads and its change signal. It knows nothing of elt.",
+  "license": "Apache-2.0",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/ezzabuzaid/elt",
+    "directory": "packages/sdks/sqlite/database"
+  },
+  "bugs": {
+    "url": "https://github.com/ezzabuzaid/elt/issues"
+  },
+  "homepage": "https://github.com/ezzabuzaid/elt/tree/main/packages/sdks/sqlite/database#readme",
+  "keywords": [
+    "elt",
+    "sqlite",
+    "sdk"
+  ],
   "type": "module",
   "exports": {
+    "./package.json": "./package.json",
     ".": {
       "types": "./dist/index.d.ts",
       "default": "./dist/index.js"
     }
   },
+  "files": [
+    "dist",
+    "!dist/spec/**",
+    "!**/*.tsbuildinfo",
+    "!**/*.test.*"
+  ],
+  "publishConfig": {
+    "access": "public"
+  },
   "dependencies": {
-    "@zukhruf/sql": "^0.8.675",
-    "@zukhruf/sqlite-snapshot": "^0.8.675"
+    "@zukhruf/async": "^0.8.679",
+    "@zukhruf/sql": "^0.8.679",
+    "@zukhruf/sqlite-data-version": "^0.8.679",
+    "@zukhruf/sqlite-snapshot": "^0.8.679"
   }
 }

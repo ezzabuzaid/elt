@@ -14,7 +14,7 @@ import type { SQLiteRead } from '@eltjs/sdk-sqlite-database';
 
 import type { TableFields } from './sqlite-fields.ts';
 
-// One table's stream: its declaration, and a read of every row of the table.
+// One relation's stream: its declaration, and a read of every row of it.
 // Each kind decides what a read of those rows emits.
 export abstract class SQLiteStream {
   readonly stream: Stream;
@@ -31,10 +31,10 @@ export abstract class SQLiteStream {
   ) {
     this.fields = fields;
     this.stream = new Stream({
-      name: fields.table.name,
+      name: fields.relation.name,
       jsonSchema: {
         type: 'object',
-        description: `The rows of the SQLite table ${fields.table.name}.`,
+        description: `The rows of the SQLite ${fields.relation.kind} ${fields.relation.name}.`,
         properties: fields.properties,
       },
       ...declarations,
@@ -43,13 +43,13 @@ export abstract class SQLiteStream {
 
   coverage(): ExtractionCoverage {
     return {
-      description: `Every row of the SQLite table ${this.stream.name}`,
+      description: `Every row of the SQLite ${this.fields.relation.kind} ${this.stream.name}`,
       selection: { table: this.stream.name },
     };
   }
 
   protected *records(read: SQLiteRead): Generator<Record<string, unknown>> {
-    for (const row of read.rows(this.fields.table))
+    for (const row of read.rows(this.fields.relation))
       yield* validateRecords(
         this.stream,
         [this.fields.record(row)],
@@ -65,9 +65,9 @@ export abstract class SQLiteStream {
   ): AsyncIterable<SourceMessage>;
 }
 
-// A table with no key: no change applies by key, so every read takes every
-// row and a copy replaces what it loaded. The rowid is no key: VACUUM
-// renumbers it in a table without an INTEGER PRIMARY KEY.
+// A table with no key, a view or a virtual table: no change applies by key,
+// so every read takes every row and a copy replaces what it loaded. The rowid
+// is no key: VACUUM renumbers it in a table without an INTEGER PRIMARY KEY.
 export class FullRefreshStream extends SQLiteStream {
   constructor(fields: TableFields) {
     super(fields, { supportedSyncModes: ['full_refresh'] });

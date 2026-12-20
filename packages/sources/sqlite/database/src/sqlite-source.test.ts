@@ -1,10 +1,21 @@
 import assert from 'node:assert/strict';
 import { isUtf8 } from 'node:buffer';
-import { readFile, readdir } from 'node:fs/promises';
+import { spawnSync } from 'node:child_process';
+import {
+  chmod,
+  copyFile,
+  open as openFile,
+  readFile,
+  readdir,
+  rm,
+  writeFile,
+} from 'node:fs/promises';
 import { join } from 'node:path';
 import { test } from 'node:test';
+import { pathToFileURL } from 'node:url';
 
-import { SemaphoreSlim } from '@zukhruf/async';
+import { createClock } from '@sinonjs/fake-timers';
+import { ChangeWatcher, SemaphoreSlim } from '@zukhruf/async';
 import {
   CheckpointStore,
   ConsumerGroup,
@@ -13,17 +24,21 @@ import {
 import { SqliteDatabase } from '@zukhruf/database/sqlite';
 import { TemporaryFiles } from '@zukhruf/fs';
 import { quoteIdentifier as quoted } from '@zukhruf/sql/sqlite';
-import { open } from '@zukhruf/sqlite-open';
+import { MissingError, RollbackJournal, open } from '@zukhruf/sqlite-open';
+import { waitFor } from '@zukhruf/testing/async';
 import * as fc from 'fast-check';
 
 import {
   Connection,
   Copy,
   CopyConfiguration,
+  CopyProgress,
   Pipeline,
+  type PipelineClock,
   PipelineError,
   type ResumedPartition,
   StreamStatus,
+  passChannels,
 } from '@eltjs/elt';
 import {
   SQLiteDestination,
@@ -81,6 +96,7 @@ type GeneratedTable = {
 const mainClass: Readonly<Record<string, Main>> = {
   '': 'text',
   INTEGER: 'integer',
+  INT: 'integer',
   BIGINT: 'integer',
   'UNSIGNED BIG INT': 'integer',
   'FLOATING POINT': 'integer',
@@ -229,6 +245,7 @@ function insertRows(
 function heldKinds(
   path: string,
   columns: readonly string[],
+  relation = 't',
 ): ReadonlyMap<string, ReadonlySet<CellKind>> {
   using upstream = open(path, { readOnly: true });
   return new Map(
@@ -236,7 +253,7 @@ function heldKinds(
       const held = new Set<CellKind>();
       for (const row of upstream
         .prepare(
-          `SELECT typeof(${quoted(name)}) AS class, CAST(${quoted(name)} AS BLOB) AS bytes, ${quoted(name)} AS value FROM "t" WHERE ${quoted(name)} IS NOT NULL`,
+          `SELECT typeof(${quoted(name)}) AS class, CAST(${quoted(name)} AS BLOB) AS bytes, ${quoted(name)} AS value FROM ${quoted(relation)} WHERE ${quoted(name)} IS NOT NULL`,
           { readBigInts: true },
         )
         .iterate()) {
@@ -475,13 +492,14 @@ async function pipeline(
   directory: string,
   signal: AbortSignal,
   modes: typeof fullRefresh | typeof snapshot,
+  clock: PipelineClock = globalThis,
 ) {
   const destination = withWarehouse(
     new SQLiteDestination({ path: join(directory, 'out.sqlite') }),
   );
   const { streams } = await source.discover({ signal });
   return new Pipeline({
-    clock: globalThis,
+    clock,
     history: new SQLiteSyncHistory(),
     connections: [
       new Connection({
@@ -540,6 +558,7 @@ async function files(directory: string) {
 function upstreamRows(
   path: string,
   columns: readonly ColumnLayout[],
+  relation = 't',
 ): Stored[][] {
   using upstream = open(path, { readOnly: true });
   return upstream
@@ -549,7 +568,7 @@ function upstreamRows(
           ({ name }, index) =>
             `CASE WHEN typeof(${quoted(name)}) = 'text' THEN CAST(${quoted(name)} AS BLOB) ELSE ${quoted(name)} END AS "${index}", typeof(${quoted(name)}) AS "class ${index}"`,
         )
-        .join(', ')} FROM "t"`,
+        .join(', ')} FROM ${quoted(relation)}`,
       { readBigInts: true },
     )
     .all()
@@ -575,22 +594,24 @@ function upstreamRows(
     );
 }
 
-// The loaded rows of view t, each cell turned back into the value SQLite
-// held upstream: the main field's value, else the side field that holds it.
-// The catalog maps each field to the column the naming rule gave it.
+// The loaded rows of the view the host names after relation, each cell
+// turned back into the value SQLite held upstream: the main field's value,
+// else the side field that holds it. The catalog maps each field to the
+// column the naming rule gave it.
 function loadedRows(
   directory: string,
   columns: readonly ColumnLayout[],
+  relation = 't',
 ): Stored[][] {
   using destination = open(join(directory, 'out.sqlite'), { readOnly: true });
   const named = new Map(
     destination
       .prepare(
-        `SELECT name, description FROM catalog WHERE kind = 'column' AND name LIKE 't.%'`,
+        `SELECT name, description FROM catalog WHERE kind = 'column' AND substr(name, 1, length(?)) = ?`,
       )
-      .all()
+      .all(`${relation}.`, `${relation}.`)
       .map(({ name, description }) => {
-        const column = String(name).slice('t.'.length);
+        const column = String(name).slice(`${relation}.`.length);
         const field = /Source field: "(.*)"\.$/.exec(String(description));
         return [field?.[1] ?? column, column];
       }),
@@ -608,7 +629,7 @@ function loadedRows(
           ...sides.map(({ field }) => field),
         ])
         .map((field) => quoted(column(field)))
-        .join(', ')} FROM "t"`,
+        .join(', ')} FROM ${quoted(relation)}`,
       { readBigInts: true },
     )
     .all()
@@ -772,7 +793,7 @@ test('a cell its main field cannot hold goes to a side field of its class, in th
   ]);
 });
 
-test('discovery lists the tables an app made, not the tables SQLite keeps for itself or for a full-text index', async (t) => {
+test('discovery lists the tables and virtual tables an app made, not the tables SQLite keeps for itself or a full-text index keeps for its own', async (t) => {
   await using scratch = await new TemporaryFiles().directory('elt-sqlite-');
   const path = join(scratch.path, 'upstream.db');
   {
@@ -794,7 +815,7 @@ test('discovery lists the tables an app made, not the tables SQLite keeps for it
 
   assert.deepEqual(
     streams.map(({ name }) => name),
-    ['a', 'orders', 'sqlite2', 'visits log'],
+    ['a', 'docs', 'orders', 'sqlite2', 'visits log'],
   );
 });
 
@@ -1483,5 +1504,1476 @@ test('a -0 in a main number field loads as 0 in elt-sqlite, and as -0 in a real 
       x_real: row?.x_real,
     },
     { m: 0, x: null, x_real: '-0' },
+  );
+});
+
+// A table t whose columns change between syncs, as an app's migrations change
+// them: keyed by "k" INTEGER PRIMARY KEY and copied as a snapshot, or keyless
+// and copied in full. It is the model of its commands and their real target.
+class Migrating {
+  readonly keyed: boolean;
+  readonly #writer: ReturnType<typeof open>;
+  readonly #path: string;
+  readonly #directory: string;
+  readonly #loading: Awaited<ReturnType<typeof pipeline>>;
+  #columns: GeneratedColumn[];
+
+  constructor(upstream: {
+    readonly keyed: boolean;
+    readonly writer: ReturnType<typeof open>;
+    readonly path: string;
+    readonly directory: string;
+    readonly loading: Awaited<ReturnType<typeof pipeline>>;
+    readonly columns: readonly GeneratedColumn[];
+  }) {
+    this.keyed = upstream.keyed;
+    this.#writer = upstream.writer;
+    this.#path = upstream.path;
+    this.#directory = upstream.directory;
+    this.#loading = upstream.loading;
+    this.#columns = [...upstream.columns];
+  }
+
+  get columns(): readonly GeneratedColumn[] {
+    return this.#columns;
+  }
+
+  holds(name: string): boolean {
+    return this.#columns.some(
+      (column) => column.name.toLowerCase() === name.toLowerCase(),
+    );
+  }
+
+  add(column: GeneratedColumn, fallback: string | null): void {
+    this.#writer.exec(
+      `ALTER TABLE "t" ADD COLUMN ${quoted(column.name)} ${column.declaredType}${fallback === null ? '' : ` NOT NULL DEFAULT ${fallback}`}`,
+    );
+    this.#columns.push(column);
+  }
+
+  drop(name: string): void {
+    this.#writer.exec(`ALTER TABLE "t" DROP COLUMN ${quoted(name)}`);
+    this.#columns = this.#columns.filter((column) => column.name !== name);
+  }
+
+  rename(from: string, to: string): void {
+    this.#writer.exec(
+      `ALTER TABLE "t" RENAME COLUMN ${quoted(from)} TO ${quoted(to)}`,
+    );
+    this.#columns = this.#columns.map((column) =>
+      column.name === from ? { ...column, name: to } : column,
+    );
+  }
+
+  // Writes a row of the cells, a NULL where the column allows one and the
+  // row asks for it: a keyed table replaces the row of the key.
+  write(key: bigint, cells: readonly Cell[], nulls: readonly boolean[]): void {
+    const row = this.#columns.map((column, index) =>
+      !column.notNull && nulls[index] === true ? null : (cells[index] ?? 0),
+    );
+    const names = [
+      ...(this.keyed ? ['k'] : []),
+      ...this.#columns.map(({ name }) => name),
+    ];
+    const values = [...(this.keyed ? [key] : []), ...row];
+    this.#writer
+      .prepare(
+        `INSERT OR REPLACE INTO "t" (${names.map(quoted).join(', ')}) VALUES (${values
+          .map((cell) =>
+            cell !== null && typeof cell === 'object' && 'malformed' in cell
+              ? 'CAST(? AS TEXT)'
+              : '?',
+          )
+          .join(', ')})`,
+      )
+      .run(
+        ...values.map((cell) =>
+          cell !== null && typeof cell === 'object' && 'malformed' in cell
+            ? cell.malformed
+            : cell,
+        ),
+      );
+  }
+
+  delete(key: bigint): void {
+    this.#writer
+      .prepare(`DELETE FROM "t" WHERE ${this.keyed ? '"k"' : '_rowid_'} = ?`)
+      .run(key);
+  }
+
+  // Syncs, then compares what loaded with what the table holds now.
+  async sync(): Promise<void> {
+    await this.#loading.run();
+    const columns = [
+      ...(this.keyed ? [{ name: 'k', declaredType: 'INTEGER' }] : []),
+      ...this.#columns,
+    ];
+    const layouts = layout(
+      columns,
+      heldKinds(
+        this.#path,
+        columns.map(({ name }) => name),
+      ),
+    );
+    assert.deepEqual(
+      multiset(loadedRows(this.#directory, layouts)),
+      multiset(upstreamRows(this.#path, layouts)),
+    );
+  }
+}
+
+// Newer SQLite refuses to add, drop or rename a column named after a rowid
+// alias ("cannot add rowid alias", "cannot drop rowid alias"), so the
+// shape-change commands leave those names alone; a table may still be created
+// with them.
+const rowidAlias = (name: string) =>
+  ['rowid', '_rowid_', 'oid'].includes(name.toLowerCase());
+
+class AddColumn implements fc.AsyncCommand<Migrating, Migrating> {
+  readonly #column: GeneratedColumn;
+  readonly #fallback: string | null;
+
+  constructor(column: GeneratedColumn, fallback: string | null) {
+    this.#column = column;
+    this.#fallback = fallback;
+  }
+
+  check = (model: Readonly<Migrating>) =>
+    !rowidAlias(this.#column.name) && !model.holds(this.#column.name);
+
+  async run(_model: Migrating, table: Migrating): Promise<void> {
+    table.add(this.#column, this.#fallback);
+  }
+
+  toString = () =>
+    `add ${this.#column.name} ${this.#column.declaredType}${this.#fallback === null ? '' : ` NOT NULL DEFAULT ${this.#fallback}`}`;
+}
+
+// SQLite drops no column of a table that has no other.
+class DropColumn implements fc.AsyncCommand<Migrating, Migrating> {
+  readonly #name: string;
+
+  constructor(name: string) {
+    this.#name = name;
+  }
+
+  check = (model: Readonly<Migrating>) =>
+    !rowidAlias(this.#name) &&
+    model.columns.some(({ name }) => name === this.#name) &&
+    (model.keyed || model.columns.length > 1);
+
+  async run(_model: Migrating, table: Migrating): Promise<void> {
+    table.drop(this.#name);
+  }
+
+  toString = () => `drop ${this.#name}`;
+}
+
+class RenameColumn implements fc.AsyncCommand<Migrating, Migrating> {
+  readonly #from: string;
+  readonly #to: string;
+
+  constructor(from: string, to: string) {
+    this.#from = from;
+    this.#to = to;
+  }
+
+  check = (model: Readonly<Migrating>) =>
+    !rowidAlias(this.#from) &&
+    !rowidAlias(this.#to) &&
+    model.columns.some(({ name }) => name === this.#from) &&
+    !model.holds(this.#to);
+
+  async run(_model: Migrating, table: Migrating): Promise<void> {
+    table.rename(this.#from, this.#to);
+  }
+
+  toString = () => `rename ${this.#from} to ${this.#to}`;
+}
+
+class WriteRow implements fc.AsyncCommand<Migrating, Migrating> {
+  readonly #key: bigint;
+  readonly #cells: readonly Cell[];
+  readonly #nulls: readonly boolean[];
+
+  constructor(key: bigint, cells: readonly Cell[], nulls: readonly boolean[]) {
+    this.#key = key;
+    this.#cells = cells;
+    this.#nulls = nulls;
+  }
+
+  check = () => true;
+
+  async run(_model: Migrating, table: Migrating): Promise<void> {
+    table.write(this.#key, this.#cells, this.#nulls);
+  }
+
+  toString = () => `write ${this.#key}`;
+}
+
+class DeleteRow implements fc.AsyncCommand<Migrating, Migrating> {
+  readonly #key: bigint;
+
+  constructor(key: bigint) {
+    this.#key = key;
+  }
+
+  check = () => true;
+
+  async run(_model: Migrating, table: Migrating): Promise<void> {
+    table.delete(this.#key);
+  }
+
+  toString = () => `delete ${this.#key}`;
+}
+
+class SyncMigrating implements fc.AsyncCommand<Migrating, Migrating> {
+  check = () => true;
+
+  async run(_model: Migrating, table: Migrating): Promise<void> {
+    await table.sync();
+  }
+
+  toString = () => 'sync';
+}
+
+const rowKey = fc.integer({ min: 1, max: 5 }).map(BigInt);
+
+test('after any sequence of added, dropped and renamed columns and changed rows, the next sync of a keyed or a keyless table equals the table', async (t) => {
+  await fc.assert(
+    fc.property(
+      fc.constantFrom(true, false),
+      keyedTable,
+      fc.commands(
+        [
+          fc
+            .record({
+              name: fc.constantFrom(...columnNames),
+              declaredType: fc.constantFrom(...declaredTypes),
+              fallback: fc.option(
+                fc.constantFrom(
+                  '0',
+                  '-1.5',
+                  "'x'",
+                  "x'00'",
+                  '9223372036854775807',
+                  '9e999',
+                ),
+              ),
+            })
+            .map(
+              ({ name, declaredType, fallback }) =>
+                new AddColumn(
+                  { name, declaredType, notNull: fallback !== null },
+                  fallback,
+                ),
+            ),
+          fc.constantFrom(...columnNames).map((name) => new DropColumn(name)),
+          fc
+            .tuple(
+              fc.constantFrom(...columnNames),
+              fc.constantFrom(...columnNames),
+            )
+            .map(([from, to]) => new RenameColumn(from, to)),
+          fc
+            .tuple(
+              rowKey,
+              fc.array(value(true), {
+                minLength: columnNames.length,
+                maxLength: columnNames.length,
+              }),
+              fc.array(fc.boolean(), {
+                minLength: columnNames.length,
+                maxLength: columnNames.length,
+              }),
+            )
+            .map(([key, cells, nulls]) => new WriteRow(key, cells, nulls)),
+          rowKey.map((key) => new DeleteRow(key)),
+          fc.constant(new SyncMigrating()),
+        ],
+        { maxCommands: 12 },
+      ),
+      async (keyed, { journal, values }, commands) => {
+        await using scratch = await new TemporaryFiles().directory(
+          'elt-sqlite-',
+        );
+        const path = join(scratch.path, 'upstream.db');
+        using writer = open(path);
+        writer.exec(`PRAGMA journal_mode = ${journal}`);
+        writer.exec(
+          `CREATE TABLE "t" (${[
+            ...(keyed ? ['"k" INTEGER PRIMARY KEY'] : []),
+            ...values.map(
+              ({ name, declaredType, notNull }) =>
+                `${quoted(name)} ${declaredType}${notNull ? ' NOT NULL' : ''}`,
+            ),
+          ].join(', ')})`,
+        );
+        const table = new Migrating({
+          keyed,
+          writer,
+          path,
+          directory: scratch.path,
+          loading: await pipeline(
+            new SQLiteSource({ path, name: 'shop' }),
+            scratch.path,
+            t.signal,
+            keyed ? snapshot : fullRefresh,
+          ),
+          columns: values,
+        });
+        await table.sync();
+
+        await fc.asyncModelRun(
+          () => ({ model: table, real: table }),
+          [...commands, new SyncMigrating()],
+        );
+      },
+    ),
+  );
+});
+
+test('a table dropped between syncs fails its copy alone as config, and the copy of a table that stays loads', async (t) => {
+  await using scratch = await new TemporaryFiles().directory('elt-sqlite-');
+  const path = join(scratch.path, 'upstream.db');
+  {
+    using upstream = open(path);
+    upstream.exec(
+      `CREATE TABLE "gone" ("n"); CREATE TABLE "t" ("n");
+       INSERT INTO "gone" VALUES (1); INSERT INTO "t" VALUES (1)`,
+    );
+  }
+  const loading = await pipeline(
+    new SQLiteSource({ path, name: 'shop' }),
+    scratch.path,
+    t.signal,
+    fullRefresh,
+  );
+  await loading.run();
+  {
+    using upstream = open(path);
+    upstream.exec(`DROP TABLE "gone"; INSERT INTO "t" VALUES ('two')`);
+  }
+
+  const error = await loading.run().then(
+    () => assert.fail('the run resolved'),
+    (error: unknown) => error,
+  );
+
+  assert.ok(error instanceof PipelineError, String(error));
+  const layouts = layout(
+    [{ name: 'n', declaredType: '' }],
+    heldKinds(path, ['n']),
+  );
+  assert.deepEqual(
+    {
+      failures: error.results
+        .map(({ copy, failures }) => [
+          copy.from.name,
+          failures.map(({ error, failureType }) => [
+            String(error),
+            failureType,
+          ]),
+        ])
+        .sort(),
+      loaded: multiset(loadedRows(scratch.path, layouts)),
+    },
+    {
+      failures: [
+        ['gone', [['TypeError: Unknown stream: gone', 'config']]],
+        ['t', []],
+      ],
+      loaded: multiset(upstreamRows(path, layouts)),
+    },
+  );
+});
+
+test('a side field whose last cell is gone drops its column on the next sync, which fails nothing', async (t) => {
+  await using scratch = await new TemporaryFiles().directory('elt-sqlite-');
+  const path = join(scratch.path, 'upstream.db');
+  {
+    using upstream = open(path);
+    upstream.exec(
+      `CREATE TABLE "t" ("k" INTEGER PRIMARY KEY, "n" INTEGER);
+       INSERT INTO "t" VALUES (1, 5), (2, 'x')`,
+    );
+  }
+  const loading = await pipeline(
+    new SQLiteSource({ path, name: 'shop' }),
+    scratch.path,
+    t.signal,
+    snapshot,
+  );
+  await loading.run();
+  {
+    using upstream = open(path);
+    upstream.exec(`DELETE FROM "t" WHERE "k" = 2`);
+  }
+
+  await loading.run();
+
+  const columns = [
+    { name: 'k', declaredType: 'INTEGER' },
+    { name: 'n', declaredType: 'INTEGER' },
+  ];
+  const layouts = layout(
+    columns,
+    heldKinds(
+      path,
+      columns.map(({ name }) => name),
+    ),
+  );
+  using destination = open(join(scratch.path, 'out.sqlite'), {
+    readOnly: true,
+  });
+  assert.deepEqual(
+    {
+      fields: destination
+        .prepare(`SELECT name FROM pragma_table_info('t') WHERE name LIKE 'n%'`)
+        .all()
+        .map(({ name }) => name),
+      loaded: multiset(loadedRows(scratch.path, layouts)),
+    },
+    {
+      fields: ['n'],
+      loaded: multiset(upstreamRows(path, layouts)),
+    },
+  );
+});
+
+test('a watch of the file is one change signal over every selected stream, checked each second, whose gauge opens the file at its first check, so a file missing then fails that check alone', async (t) => {
+  await using scratch = await new TemporaryFiles().directory('elt-sqlite-');
+  const path = join(scratch.path, 'upstream.db');
+  {
+    using upstream = open(path);
+    upstream.exec(
+      `CREATE TABLE "a" ("n"); CREATE TABLE "b" ("k" INTEGER PRIMARY KEY)`,
+    );
+  }
+  const source = new SQLiteSource({ path, name: 'shop' });
+  const { streams } = await source.discover({ signal: t.signal });
+  await rm(path);
+
+  const signals = [...source.changeSignals(streams)];
+  const controller = new AbortController();
+  const checks = new ChangeWatcher(
+    signals.map(({ gauge }) => gauge),
+    { interval: 1, timeout: 5_000, clock: globalThis },
+  ).watch(AbortSignal.any([controller.signal, t.signal]));
+  try {
+    const check = async () => {
+      const { value } = await checks.next();
+      assert.ok(value, 'the watch ended');
+      return [...value.values()].map((outcome) =>
+        outcome.state === 'failed'
+          ? outcome.error instanceof MissingError
+            ? 'missing'
+            : String(outcome.error)
+          : outcome.state,
+      );
+    };
+    const missing = await check();
+    {
+      using upstream = open(path);
+      upstream.exec(`CREATE TABLE "a" ("n")`);
+    }
+    const back = await check();
+
+    assert.deepEqual(
+      {
+        signals: signals.map(({ streams, interval, timeout }) => ({
+          streams: streams.map(({ name }) => name).sort(),
+          interval,
+          timeout,
+        })),
+        checks: [missing, back],
+      },
+      {
+        signals: [{ streams: ['a', 'b'], interval: 1000, timeout: 1000 }],
+        checks: [['missing'], ['changed']],
+      },
+    );
+  } finally {
+    controller.abort();
+    await checks.return();
+    // The pipeline owns the gauges of a watch, and a test that reads them owns
+    // them in its place.
+    for (const { gauge } of signals)
+      if (isDisposable(gauge)) gauge[Symbol.dispose]();
+  }
+});
+
+const isDisposable = (value: object): value is Disposable =>
+  Symbol.dispose in value;
+
+// The rows each pass of a watch of the file's one keyed table loads: the
+// first pass, a pass after write changes the file, and none past the next
+// check, when nothing changed.
+async function watchedPasses(
+  path: string,
+  directory: string,
+  write: () => void,
+  signal: AbortSignal,
+): Promise<number[]> {
+  const clock = createClock();
+  const watching = await pipeline(
+    new SQLiteSource({ path, name: 'shop' }),
+    directory,
+    signal,
+    snapshot,
+    clock,
+  );
+  const controller = new AbortController();
+  const counts: number[] = [];
+  const passes = watching.watch({
+    // A pass that never comes ends the watch, so the assertion fails.
+    signal: AbortSignal.any([controller.signal, signal]),
+  });
+  for (let next = passes.next(); ;) {
+    const pass = await next;
+    if (pass.done) break;
+    assert.equal(pass.value.kind, 'pass');
+    counts.push(pass.value.outcomes[0]?.count ?? -1);
+    // Pulled before the clock moves, so a pass with no change shows.
+    next = passes.next();
+    if (controller.signal.aborted) continue;
+    // The check is due once the watch waits for it.
+    await waitFor(() => assert.ok(clock.countTimers() > 0), {
+      signal,
+      interval: 1,
+    });
+    if (counts.length === 1) {
+      write();
+      await clock.tickAsync(1000);
+    } else {
+      // Past the next check: a pass with no change would show.
+      await clock.tickAsync(1500);
+      await waitFor(() => assert.ok(clock.countTimers() > 0), {
+        signal,
+        interval: 1,
+      });
+      controller.abort();
+    }
+  }
+  return counts;
+}
+
+test('a watch runs a pass after another connection writes the file, and none while nothing changes', async (t) => {
+  await using scratch = await new TemporaryFiles().directory('elt-sqlite-');
+  const path = join(scratch.path, 'upstream.db');
+  {
+    using upstream = open(path);
+    upstream.exec(
+      `CREATE TABLE "t" ("k" INTEGER PRIMARY KEY, "n");
+       INSERT INTO "t" VALUES (1, 'a'), (2, 'b')`,
+    );
+  }
+
+  const counts = await watchedPasses(
+    path,
+    scratch.path,
+    () => {
+      using writer = open(path);
+      writer.exec(`INSERT INTO "t" VALUES (3, 'c')`);
+    },
+    t.signal,
+  );
+
+  assert.deepEqual(counts, [2, 1]);
+});
+
+test('a watch wakes on a commit in WAL mode while the writer keeps its connection, and so its WAL, open', async (t) => {
+  await using scratch = await new TemporaryFiles().directory('elt-sqlite-');
+  const path = join(scratch.path, 'upstream.db');
+  using writer = open(path);
+  writer.exec(
+    `PRAGMA journal_mode = WAL;
+     CREATE TABLE "t" ("k" INTEGER PRIMARY KEY, "n");
+     INSERT INTO "t" VALUES (1, 'a'), (2, 'b')`,
+  );
+
+  const counts = await watchedPasses(
+    path,
+    scratch.path,
+    () => writer.exec(`INSERT INTO "t" VALUES (3, 'c')`),
+    t.signal,
+  );
+
+  assert.deepEqual(counts, [2, 1]);
+});
+
+// A host's process with a heap far smaller than the store: it discovers the
+// file, writes each stream's fields to stdout, and runs RUNS passes of every
+// stream in the sync modes it is given. It loads the source from this
+// package's folder, where its dependencies resolve. A full pass streams in
+// 16 MB and a snapshot pass in 24; a read that only holds the 60,000 rows of
+// 1 KB at once runs out of 64 MB, so 48 fails a held set clearly and leaves a
+// streamed pass twice what it needs.
+const smallHeap = '--max-old-space-size=48';
+const hostPass = `
+  const { SemaphoreSlim } = await import('@zukhruf/async');
+  const { Connection, Copy, Pipeline } = await import('@eltjs/elt');
+  const { SQLiteDestination, SQLiteSyncHistory, warehouse } = await import('@eltjs/elt-sqlite');
+  const { open } = await import('@zukhruf/sqlite-open');
+  const { SQLiteSource } = await import(process.env.SOURCE);
+  const source = new SQLiteSource({ path: process.env.UPSTREAM, name: 'large' });
+  const { streams } = await source.discover({ signal: AbortSignal.timeout(60_000) });
+  process.stdout.write(JSON.stringify(Object.fromEntries(
+    streams.map((stream) => [stream.name, Object.keys(stream.jsonSchema.properties)]),
+  )));
+  const destination = new SQLiteDestination({ path: process.env.OUT + '/out.sqlite' });
+  { using database = open(destination.path); warehouse.apply(database, { rows: 'keep' }); }
+  for (let run = 0; run < Number(process.env.RUNS); run += 1)
+    await new Pipeline({ admission: new SemaphoreSlim(1), clock: globalThis,
+      history: new SQLiteSyncHistory(),
+      connections: [
+        new Connection({
+          name: 'sqlite',
+          source,
+          destination,
+          steps: streams.map((stream) => new Copy(stream, destination.table(stream.name), {
+            id: stream.name,
+            syncMode: process.env.SYNC_MODE,
+            destinationSyncMode: process.env.DESTINATION_SYNC_MODE,
+          })),
+        }),
+      ],
+    }).run();
+`;
+
+test('a full refresh of a keyless table of 60,000 rows of 1 KB holds one row at a time, so it loads in a small heap', async () => {
+  await using scratch = await new TemporaryFiles().directory('elt-sqlite-');
+  const path = join(scratch.path, 'upstream.db');
+  {
+    using upstream = open(path);
+    upstream.exec(
+      `CREATE TABLE "t" ("n" INTEGER, "v" TEXT);
+       WITH RECURSIVE "row"("n") AS (
+         SELECT 1 UNION ALL SELECT "n" + 1 FROM "row" WHERE "n" < 60000
+       )
+       INSERT INTO "t" SELECT "n", hex(randomblob(500)) FROM "row"`,
+    );
+  }
+
+  const run = spawnSync(
+    process.execPath,
+    [smallHeap, '--input-type=module', '-e', hostPass],
+    {
+      cwd: join(import.meta.dirname, '..'),
+      env: {
+        ...process.env,
+        SOURCE: pathToFileURL(join(import.meta.dirname, 'sqlite-source.ts'))
+          .href,
+        UPSTREAM: path,
+        OUT: scratch.path,
+        RUNS: '1',
+        SYNC_MODE: 'full_refresh',
+        DESTINATION_SYNC_MODE: 'overwrite',
+      },
+      encoding: 'utf8',
+      timeout: 120_000,
+    },
+  );
+
+  // V8 names a heap limit it reached in the first lines it writes.
+  assert.equal(
+    run.status,
+    0,
+    `${run.signal ?? ''} ${run.error?.message ?? ''}\n${run.stderr.slice(0, 1000)}`,
+  );
+  using destination = open(join(scratch.path, 'out.sqlite'), {
+    readOnly: true,
+  });
+  assert.deepEqual(
+    {
+      ...destination
+        .prepare(
+          'SELECT count(*) AS "rows", sum(length("v")) AS "text" FROM "t"',
+        )
+        .get(),
+    },
+    { rows: 60_000, text: 60_000_000 },
+  );
+});
+
+test('a snapshot copy of a keyed table of 60,000 rows of 1 KB holds one row at a time on its first sync and on a sync with no change, so both load in a small heap', async () => {
+  await using scratch = await new TemporaryFiles().directory('elt-sqlite-');
+  const path = join(scratch.path, 'upstream.db');
+  {
+    using upstream = open(path);
+    upstream.exec(
+      `CREATE TABLE "t" ("k" INTEGER PRIMARY KEY, "v" TEXT);
+       WITH RECURSIVE "row"("n") AS (
+         SELECT 1 UNION ALL SELECT "n" + 1 FROM "row" WHERE "n" < 60000
+       )
+       INSERT INTO "t" SELECT "n", hex(randomblob(500)) FROM "row"`,
+    );
+  }
+
+  const run = spawnSync(
+    process.execPath,
+    [smallHeap, '--input-type=module', '-e', hostPass],
+    {
+      cwd: join(import.meta.dirname, '..'),
+      env: {
+        ...process.env,
+        SOURCE: pathToFileURL(join(import.meta.dirname, 'sqlite-source.ts'))
+          .href,
+        UPSTREAM: path,
+        OUT: scratch.path,
+        RUNS: '2',
+        SYNC_MODE: 'incremental',
+        DESTINATION_SYNC_MODE: 'append_dedup',
+      },
+      encoding: 'utf8',
+      timeout: 120_000,
+    },
+  );
+
+  assert.equal(
+    run.status,
+    0,
+    `${run.signal ?? ''} ${run.error?.message ?? ''}\n${run.stderr.slice(0, 1000)}`,
+  );
+  using destination = open(join(scratch.path, 'out.sqlite'), {
+    readOnly: true,
+  });
+  assert.deepEqual(
+    {
+      ...destination
+        .prepare(
+          'SELECT count(*) AS "rows", count(DISTINCT "k") AS "keys", sum(length("v")) AS "text" FROM "t"',
+        )
+        .get(),
+    },
+    { rows: 60_000, keys: 60_000, text: 60_000_000 },
+  );
+});
+
+test("discovery's scan of a table whose TEXT totals far more than the heap, half of it bytes that are not UTF-8, holds none of the table", async () => {
+  await using scratch = await new TemporaryFiles().directory('elt-sqlite-');
+  const path = join(scratch.path, 'upstream.db');
+  {
+    using upstream = open(path);
+    // 240 MB of TEXT, five times the heap. Every other cell starts with 0xFF,
+    // which no UTF-8 holds, so discovery reads that cell again as bytes.
+    upstream.exec(
+      `CREATE TABLE "t" ("k" INTEGER PRIMARY KEY, "v" TEXT);
+       WITH RECURSIVE "row"("n") AS (
+         SELECT 1 UNION ALL SELECT "n" + 1 FROM "row" WHERE "n" < 60000
+       )
+       INSERT INTO "t" SELECT "n", CASE "n" % 2
+         WHEN 0 THEN hex(randomblob(2000))
+         ELSE CAST(x'ff' || randomblob(3999) AS TEXT)
+       END FROM "row"`,
+    );
+  }
+
+  const run = spawnSync(
+    process.execPath,
+    [smallHeap, '--input-type=module', '-e', hostPass],
+    {
+      cwd: join(import.meta.dirname, '..'),
+      env: {
+        ...process.env,
+        SOURCE: pathToFileURL(join(import.meta.dirname, 'sqlite-source.ts'))
+          .href,
+        UPSTREAM: path,
+        OUT: scratch.path,
+        RUNS: '0',
+      },
+      encoding: 'utf8',
+      timeout: 120_000,
+    },
+  );
+
+  assert.equal(
+    run.status,
+    0,
+    `${run.signal ?? ''} ${run.error?.message ?? ''}\n${run.stderr.slice(0, 1000)}`,
+  );
+  assert.deepEqual(JSON.parse(run.stdout), { t: ['k', 'v', 'v_malformed'] });
+});
+
+test('a file that is not there, that this process may not read, or that is not a SQLite database fails its own connection as config, with an error that names the file and what to fix, and the other connections load', async (t) => {
+  await using scratch = await new TemporaryFiles().directory('elt-sqlite-');
+  // Each file holds one table named after what happens to the file.
+  const path = (table: string) => join(scratch.path, `${table}.db`);
+  const tables = ['missing', 'denied', 'text', 'readable'];
+  for (const table of tables) {
+    using upstream = open(path(table));
+    upstream.exec(
+      `CREATE TABLE ${quoted(table)} ("n" INTEGER); INSERT INTO ${quoted(table)} VALUES (1)`,
+    );
+  }
+  const destination = withWarehouse(
+    new SQLiteDestination({ path: join(scratch.path, 'out.sqlite') }),
+  );
+  const connections = await Promise.all(
+    tables.map(async (name) => {
+      const source = new SQLiteSource({ path: path(name), name });
+      const { streams } = await source.discover({ signal: t.signal });
+      return new Connection({
+        name,
+        source,
+        destination,
+        steps: streams.map(
+          (stream) =>
+            new Copy(stream, destination.table(stream.name), {
+              id: `${source.identity}/${stream.name}`,
+              ...fullRefresh,
+            }),
+        ),
+      });
+    }),
+  );
+  await rm(path('missing'));
+  await chmod(path('denied'), 0);
+  await writeFile(path('text'), 'name,amount\nrent,1200\n');
+  try {
+    await readFile(path('denied'));
+    t.skip('this process reads a file of mode 000, as root does');
+    return;
+  } catch (error) {
+    if (!Error.isError(error) || !('code' in error) || error.code !== 'EACCES')
+      throw error;
+  }
+
+  const error = await new Pipeline({
+    clock: globalThis,
+    history: new SQLiteSyncHistory(),
+    connections,
+    admission: new SemaphoreSlim(1),
+  })
+    .run()
+    .then(
+      () => assert.fail('the run resolved'),
+      (error: unknown) => error,
+    );
+
+  assert.ok(error instanceof PipelineError, String(error));
+  using out = open(join(scratch.path, 'out.sqlite'), { readOnly: true });
+  assert.deepEqual(
+    {
+      failures: error.results
+        .map(({ copy, failures }) => [
+          copy.from.name,
+          failures.map(({ error, failureType }) => [
+            String(error),
+            failureType,
+          ]),
+        ])
+        .sort(),
+      loaded: out
+        .prepare('SELECT "n" FROM "readable"')
+        .all()
+        .map(({ n }) => n),
+    },
+    {
+      failures: [
+        [
+          'denied',
+          [
+            [
+              `SQLiteUnavailableError: The SQLite database at "${path('denied')}" cannot be read: the system denies this process access to it, or to a folder on its path. Give the process read access.`,
+              'config',
+            ],
+          ],
+        ],
+        [
+          'missing',
+          [
+            [
+              `SQLiteUnavailableError: The SQLite database at "${path('missing')}" is not there. Check the path the source reads.`,
+              'config',
+            ],
+          ],
+        ],
+        ['readable', []],
+        [
+          'text',
+          [
+            [
+              `SQLiteUnavailableError: The file at "${path('text')}" is not a SQLite database. Give the source the path of a SQLite database.`,
+              'config',
+            ],
+          ],
+        ],
+      ],
+      loaded: [1],
+    },
+  );
+});
+
+// Each attempt's status, with each failure of its copies, in order.
+function attempts(directory: string) {
+  using out = open(join(directory, 'out.sqlite'), { readOnly: true });
+  return out
+    .prepare(
+      `SELECT a.status, a.failure_type, json_extract(f.value, '$.error') AS error
+       FROM sync_attempts a JOIN extraction_coverage c USING (attempt_id)
+       LEFT JOIN json_each(c.failures) f ORDER BY attempt_id, f.key`,
+    )
+    .all()
+    .map(({ status, failure_type, error }) => ({
+      status,
+      failure_type,
+      error,
+    }));
+}
+
+test("a file with a hot journal, left by a writer that stopped in the middle of a write, fails as transient, naming the journal, keeps its bytes and the journal's, and loads its last commit once its app's next open rolls the write back", async (t) => {
+  await using scratch = await new TemporaryFiles().directory('elt-sqlite-');
+  const path = join(scratch.path, 'upstream.db');
+  const writer = join(scratch.path, 'writer.db');
+  {
+    using app = open(writer, { journal: new RollbackJournal() });
+    app.exec(`CREATE TABLE "t" ("n" INTEGER); INSERT INTO "t" VALUES (1)`);
+  }
+  await copyFile(writer, path);
+  const kept: Record<string, string>[] = [];
+  // The real clock, except that the run's wait for a retry of a transient
+  // failure (5 s and longer, ADR 0043) ends at once, after the app that owns
+  // the file opens it, as its next write would, which rolls the hot journal
+  // back.
+  const clock: PipelineClock = {
+    Date: globalThis.Date,
+    performance: globalThis.performance,
+    clearTimeout: globalThis.clearTimeout,
+    setTimeout: (callback: () => void, ms: number) =>
+      ms < 5_000
+        ? globalThis.setTimeout(callback, ms)
+        : globalThis.setTimeout(() => {
+            void files(scratch.path).then((held) => {
+              kept.push(held);
+              using app = open(path, { journal: new RollbackJournal() });
+              app.prepare('SELECT count(*) FROM "t"').get();
+              callback();
+            });
+          }, 0),
+  };
+  const loading = await pipeline(
+    new SQLiteSource({ path, name: 'shop' }),
+    scratch.path,
+    t.signal,
+    fullRefresh,
+    clock,
+  );
+  // A writer that spills its pages to the file before it commits, copied with
+  // its journal at that moment: a file whose writer stopped mid-write.
+  {
+    using app = open(writer, { journal: new RollbackJournal() });
+    app.exec(
+      `PRAGMA cache_size = 1; BEGIN;
+       WITH RECURSIVE "row"("n") AS (
+         SELECT 1 UNION ALL SELECT "n" + 1 FROM "row" WHERE "n" < 2000
+       )
+       INSERT INTO "t" SELECT randomblob(500) FROM "row"`,
+    );
+    await copyFile(writer, path);
+    await copyFile(`${writer}-journal`, `${path}-journal`);
+  }
+  const hot = await files(scratch.path);
+
+  await loading.run();
+
+  using out = open(join(scratch.path, 'out.sqlite'), { readOnly: true });
+  assert.deepEqual(
+    {
+      journal: Object.keys(hot),
+      kept,
+      attempts: attempts(scratch.path),
+      loaded: out
+        .prepare('SELECT "n" FROM "t"')
+        .all()
+        .map(({ n }) => n),
+    },
+    {
+      journal: ['upstream.db', 'upstream.db-journal'],
+      kept: [hot],
+      attempts: [
+        {
+          status: 'failed',
+          failure_type: 'transient',
+          error: `The SQLite database at "${path}" has a hot journal at "${path}-journal": a writer stopped in the middle of a write. The source never writes the file, so it reads it again once the app that owns it opens it and rolls the write back.`,
+        },
+        { status: 'succeeded', failure_type: null, error: null },
+      ],
+      loaded: [1],
+    },
+  );
+});
+
+test('a file whose app holds it in exclusive locking mode, as a running Chromium does, loads its last commit from a checked copy and keeps its bytes', async (t) => {
+  await using scratch = await new TemporaryFiles().directory('elt-sqlite-');
+  const path = join(scratch.path, 'upstream.db');
+  {
+    using app = open(path, { journal: new RollbackJournal() });
+    app.exec(`CREATE TABLE "t" ("n" INTEGER); INSERT INTO "t" VALUES (1)`);
+  }
+  const loading = await pipeline(
+    new SQLiteSource({ path, name: 'shop' }),
+    scratch.path,
+    t.signal,
+    fullRefresh,
+  );
+  using app = open(path, { journal: new RollbackJournal() });
+  app.exec(`PRAGMA locking_mode = EXCLUSIVE; INSERT INTO "t" VALUES (2)`);
+  const held = await files(scratch.path);
+
+  await loading.run();
+
+  using out = open(join(scratch.path, 'out.sqlite'), { readOnly: true });
+  assert.deepEqual(
+    {
+      files: await files(scratch.path),
+      loaded: out
+        .prepare('SELECT "n" FROM "t" ORDER BY "n"')
+        .all()
+        .map(({ n }) => n),
+    },
+    { files: held, loaded: [1, 2] },
+  );
+});
+
+// A relation's columns as the file declares them, the hidden columns of a
+// virtual table aside: a view's column takes the declared type of the column
+// it names, and a computed one none.
+function declaredColumns(path: string, relation: string) {
+  using upstream = open(path, { readOnly: true });
+  return upstream
+    .prepare('SELECT name, type FROM pragma_table_info(?)')
+    .all(relation)
+    .map(({ name, type }) => ({
+      name: String(name),
+      declaredType: String(type),
+    }));
+}
+
+test("a view is a stream with no key that loads only in full, also over a keyed table, and its fields take its columns' declared types as a table's do", async (t) => {
+  await using scratch = await new TemporaryFiles().directory('elt-sqlite-');
+  const path = join(scratch.path, 'upstream.db');
+  {
+    using upstream = open(path);
+    upstream.exec(
+      `CREATE TABLE "k" ("id" INTEGER PRIMARY KEY, "n" NUMERIC NOT NULL, "x" TEXT);
+       INSERT INTO "k" VALUES (1, 2.5, 'one'), (2, 'two', x'00');
+       CREATE VIEW "every k" AS SELECT * FROM "k";
+       CREATE VIEW "doubled" AS SELECT "id", "n" * 2 AS "twice" FROM "k" WHERE "id" > 0`,
+    );
+  }
+
+  const { streams } = await new SQLiteSource({ path, name: 'shop' }).discover({
+    signal: t.signal,
+  });
+
+  assert.deepEqual(
+    streams.map(({ name, primaryKey, supportedSyncModes, jsonSchema }) => ({
+      name,
+      primaryKey,
+      supportedSyncModes,
+      fields: Object.fromEntries(
+        Object.entries(jsonSchema.properties ?? {}).map(
+          ([field, { description: _, ...schema }]) => [field, schema],
+        ),
+      ),
+    })),
+    [
+      {
+        name: 'doubled',
+        primaryKey: [],
+        supportedSyncModes: ['full_refresh'],
+        fields: {
+          id: { type: ['string', 'null'], format: 'int64' },
+          twice: { type: ['string', 'null'] },
+          twice_integer: { type: ['string', 'null'], format: 'int64' },
+          twice_real: { type: ['string', 'null'] },
+        },
+      },
+      {
+        name: 'every k',
+        primaryKey: [],
+        supportedSyncModes: ['full_refresh'],
+        fields: {
+          id: { type: ['string', 'null'], format: 'int64' },
+          n: { type: ['number', 'null'] },
+          n_text: { type: ['string', 'null'] },
+          x: { type: ['string', 'null'] },
+          x_blob: { type: ['string', 'null'], contentEncoding: 'base64' },
+        },
+      },
+      {
+        name: 'k',
+        primaryKey: ['id'],
+        supportedSyncModes: ['full_refresh', 'incremental'],
+        fields: {
+          id: { type: 'string', format: 'int64' },
+          n: { type: ['number', 'null'] },
+          n_text: { type: ['string', 'null'] },
+          x: { type: ['string', 'null'] },
+          x_blob: { type: ['string', 'null'], contentEncoding: 'base64' },
+        },
+      },
+    ],
+  );
+});
+
+test('a full refresh of a view over any rows loads equal to a SELECT * of the view, also of a view that computes a column and filters the rows', async (t) => {
+  await fc.assert(
+    fc.property(generatedTable, async (table) => {
+      await using scratch = await new TemporaryFiles().directory('elt-sqlite-');
+      const path = join(scratch.path, 'upstream.db');
+      using writer = writeUpstream(path, table);
+      const first = quoted(table.columns[0]?.name ?? '');
+      writer.exec(
+        `CREATE VIEW "everything" AS SELECT * FROM "t";
+         CREATE VIEW "computed" AS SELECT *, ${first} || '' AS "again" FROM "t" WHERE typeof(${first}) <> 'blob'`,
+      );
+      const views = ['everything', 'computed'];
+      const layouts = views.map((view) => {
+        const columns = declaredColumns(path, view);
+        return layout(
+          columns,
+          heldKinds(
+            path,
+            columns.map(({ name }) => name),
+            view,
+          ),
+        );
+      });
+
+      await (
+        await pipeline(
+          new SQLiteSource({ path, name: 'shop' }),
+          scratch.path,
+          t.signal,
+          fullRefresh,
+        )
+      ).run();
+
+      assert.deepEqual(
+        views.map((view, at) =>
+          multiset(loadedRows(scratch.path, layouts[at] ?? [], view)),
+        ),
+        views.map((view, at) =>
+          multiset(upstreamRows(path, layouts[at] ?? [], view)),
+        ),
+      );
+    }),
+    { numRuns: 30 },
+  );
+});
+
+test('a view loads a TEXT cell whose bytes are not UTF-8 as those bytes in a malformed side field, also one it computes, and a stored U+FFFD as text', async (t) => {
+  await using scratch = await new TemporaryFiles().directory('elt-sqlite-');
+  const path = join(scratch.path, 'upstream.db');
+  {
+    using upstream = open(path);
+    upstream.exec(
+      `CREATE TABLE "t" ("k" INTEGER PRIMARY KEY, "v" TEXT);
+       INSERT INTO "t" VALUES (1, CAST(x'61ff' AS TEXT)), (2, char(65533));
+       CREATE VIEW "seen" AS SELECT "k", "v", CAST(x'62ff' AS TEXT) AS "made" FROM "t"`,
+    );
+  }
+
+  await (
+    await pipeline(
+      new SQLiteSource({ path, name: 'shop' }),
+      scratch.path,
+      t.signal,
+      fullRefresh,
+    )
+  ).run();
+
+  using destination = open(join(scratch.path, 'out.sqlite'), {
+    readOnly: true,
+  });
+  assert.deepEqual(
+    destination
+      .prepare(
+        'SELECT "v", "v_malformed", "made", "made_malformed" FROM "seen" ORDER BY "k"',
+      )
+      .all()
+      .map((row) => ({ ...row })),
+    [
+      {
+        v: null,
+        v_malformed: Uint8Array.of(0x61, 0xff),
+        made: null,
+        made_malformed: Uint8Array.of(0x62, 0xff),
+      },
+      {
+        v: '\uFFFD',
+        v_malformed: null,
+        made: null,
+        made_malformed: Uint8Array.of(0x62, 0xff),
+      },
+    ],
+  );
+});
+
+test('a view whose table is dropped, or a virtual table whose module this process lacks, fails its copy alone as config, and the other copies load', async (t) => {
+  await using scratch = await new TemporaryFiles().directory('elt-sqlite-');
+  const path = join(scratch.path, 'upstream.db');
+  {
+    using upstream = open(path);
+    upstream.exec(
+      `CREATE TABLE "gone" ("n"); CREATE TABLE "t" ("n");
+       CREATE VIEW "broken" AS SELECT "n" FROM "gone";
+       CREATE VIRTUAL TABLE "notes" USING fts5("body");
+       INSERT INTO "gone" VALUES (1); INSERT INTO "t" VALUES (1);
+       INSERT INTO "notes" VALUES ('hello')`,
+    );
+  }
+  const loading = await pipeline(
+    new SQLiteSource({ path, name: 'shop' }),
+    scratch.path,
+    t.signal,
+    fullRefresh,
+  );
+  await loading.run();
+  // A file whose app registers its own module names it as notes now does;
+  // node:sqlite registers none of its own.
+  {
+    using upstream = open(path, { defensive: false });
+    upstream.exec(
+      `DROP TABLE "gone";
+       PRAGMA writable_schema = ON;
+       UPDATE sqlite_schema SET sql = 'CREATE VIRTUAL TABLE "notes" USING appmodule("body")' WHERE name = 'notes';
+       PRAGMA writable_schema = OFF;
+       INSERT INTO "t" VALUES ('two')`,
+    );
+  }
+
+  const error = await loading.run().then(
+    () => assert.fail('the run resolved'),
+    (error: unknown) => error,
+  );
+
+  assert.ok(error instanceof PipelineError, String(error));
+  const layouts = layout(
+    [{ name: 'n', declaredType: '' }],
+    heldKinds(path, ['n']),
+  );
+  assert.deepEqual(
+    {
+      failures: error.results
+        .map(({ copy, failures }) => [
+          copy.from.name,
+          failures.map(({ error, failureType }) => [
+            String(error),
+            failureType,
+          ]),
+        ])
+        .sort(),
+      loaded: multiset(loadedRows(scratch.path, layouts)),
+    },
+    {
+      failures: [
+        ['broken', [['TypeError: Unknown stream: broken', 'config']]],
+        ['gone', [['TypeError: Unknown stream: gone', 'config']]],
+        ['notes', [['TypeError: Unknown stream: notes', 'config']]],
+        ['t', []],
+      ],
+      loaded: multiset(upstreamRows(path, layouts)),
+    },
+  );
+});
+
+test("a table whose page is corrupt fails the file's discovery with SQLite's corruption error, so no copy loads as if the table were not there", async (t) => {
+  await using scratch = await new TemporaryFiles().directory('elt-sqlite-');
+  const path = join(scratch.path, 'upstream.db');
+  const page = (() => {
+    using upstream = open(path);
+    upstream.exec(
+      `CREATE TABLE "a" ("n"); CREATE TABLE "b" ("n");
+       INSERT INTO "a" VALUES (1); INSERT INTO "b" VALUES (1), (2)`,
+    );
+    return {
+      size: Number(upstream.prepare('PRAGMA page_size').get()?.page_size),
+      number: Number(
+        upstream
+          .prepare(`SELECT rootpage FROM sqlite_schema WHERE name = 'b'`)
+          .get()?.rootpage,
+      ),
+    };
+  })();
+  const loading = await pipeline(
+    new SQLiteSource({ path, name: 'shop' }),
+    scratch.path,
+    t.signal,
+    fullRefresh,
+  );
+  {
+    await using file = await openFile(path, 'r+');
+    await file.write(
+      Buffer.alloc(page.size, 0xff),
+      0,
+      page.size,
+      (page.number - 1) * page.size,
+    );
+  }
+
+  const error = await loading.run().then(
+    () => assert.fail('the run resolved'),
+    (error: unknown) => error,
+  );
+
+  assert.ok(error instanceof PipelineError, String(error));
+  const corrupt = [
+    'Error: database disk image is malformed',
+    11, // SQLITE_CORRUPT
+    'system',
+  ];
+  assert.deepEqual(
+    error.results
+      .map(({ copy, failures }) => [
+        copy.from.name,
+        failures.map(({ error, failureType }) => [
+          String(error),
+          Error.isError(error) && 'errcode' in error
+            ? error.errcode
+            : undefined,
+          failureType,
+        ]),
+      ])
+      .sort(),
+    [
+      ['a', [corrupt]],
+      ['b', [corrupt]],
+    ],
+  );
+});
+
+test('a view that fails as it runs, after it gave rows, fails its own copy as system, and the run settles with the other copies loaded', async (t) => {
+  await using scratch = await new TemporaryFiles().directory('elt-sqlite-');
+  const path = join(scratch.path, 'upstream.db');
+  {
+    using upstream = open(path);
+    upstream.exec(
+      `CREATE TABLE "t" ("n"); CREATE TABLE "j" ("doc" TEXT);
+       CREATE VIEW "parsed" AS SELECT json_extract("doc", '$.a') AS "a" FROM "j";
+       INSERT INTO "t" VALUES (1), (2);
+       INSERT INTO "j" VALUES ('{"a":1}'), ('{"a":2}')`,
+    );
+  }
+  const loading = await pipeline(
+    new SQLiteSource({ path, name: 'shop' }),
+    scratch.path,
+    t.signal,
+    fullRefresh,
+  );
+  // The app writes a row the view cannot parse after the run discovered the
+  // view, so the view's read fails at that row, after the two before it.
+  const appWrites = () => {
+    using upstream = open(path);
+    upstream.exec(`INSERT INTO "j" VALUES ('{not json')`);
+  };
+  const emitted = new Map<string, number>();
+  const settled = (message: unknown) => {
+    if (message instanceof CopyProgress && message.status !== 'running')
+      emitted.set(message.copy.from.name, message.emitted.count);
+  };
+  passChannels.start.subscribe(appWrites);
+  passChannels.progress.subscribe(settled);
+  let error: unknown;
+  try {
+    error = await loading.run().then(
+      () => assert.fail('the run resolved'),
+      (error: unknown) => error,
+    );
+  } finally {
+    passChannels.start.unsubscribe(appWrites);
+    passChannels.progress.unsubscribe(settled);
+  }
+
+  assert.ok(error instanceof PipelineError, String(error));
+  const layouts = {
+    t: layout([{ name: 'n', declaredType: '' }], heldKinds(path, ['n'])),
+    j: layout(declaredColumns(path, 'j'), heldKinds(path, ['doc'], 'j')),
+  };
+  assert.deepEqual(
+    {
+      failures: error.results
+        .map(({ copy, failures }) => [
+          copy.from.name,
+          failures.map(({ error, failureType }) => [
+            String(error),
+            failureType,
+          ]),
+        ])
+        .sort(),
+      emitted: Object.fromEntries([...emitted].sort()),
+      loaded: {
+        t: multiset(loadedRows(scratch.path, layouts.t)),
+        j: multiset(loadedRows(scratch.path, layouts.j, 'j')),
+      },
+    },
+    {
+      failures: [
+        ['j', []],
+        ['parsed', [['Error: malformed JSON', 'system']]],
+        ['t', []],
+      ],
+      emitted: { j: 3, parsed: 2, t: 2 },
+      loaded: {
+        t: multiset(upstreamRows(path, layouts.t)),
+        j: multiset(upstreamRows(path, layouts.j, 'j')),
+      },
+    },
+  );
+});
+
+test('a full-text index and an R*Tree index are each a stream with no key that loads in full equal to a SELECT * of it', async (t) => {
+  await using scratch = await new TemporaryFiles().directory('elt-sqlite-');
+  const path = join(scratch.path, 'upstream.db');
+  {
+    using upstream = open(path);
+    upstream.exec(
+      `CREATE VIRTUAL TABLE "docs" USING fts5("body", "title");
+       INSERT INTO "docs" VALUES ('hello world', 't1'), ('second', NULL),
+         (CAST(x'63ff' AS TEXT), 3);
+       CREATE VIRTUAL TABLE "boxes" USING rtree("id", "minX", "maxX");
+       INSERT INTO "boxes" VALUES (1, 0.5, 2.5), (2, -1, 1)`,
+    );
+  }
+  const source = new SQLiteSource({ path, name: 'shop' });
+  const { streams } = await source.discover({ signal: t.signal });
+  const relations = ['boxes', 'docs'];
+  const layouts = relations.map((relation) => {
+    const columns = declaredColumns(path, relation);
+    return layout(
+      columns,
+      heldKinds(
+        path,
+        columns.map(({ name }) => name),
+        relation,
+      ),
+    );
+  });
+
+  await (await pipeline(source, scratch.path, t.signal, fullRefresh)).run();
+
+  assert.deepEqual(
+    {
+      streams: streams.map(({ name, primaryKey, supportedSyncModes }) => ({
+        name,
+        primaryKey,
+        supportedSyncModes,
+      })),
+      loaded: relations.map((relation, at) =>
+        multiset(loadedRows(scratch.path, layouts[at] ?? [], relation)),
+      ),
+    },
+    {
+      streams: relations.map((name) => ({
+        name,
+        primaryKey: [],
+        supportedSyncModes: ['full_refresh'],
+      })),
+      loaded: relations.map((relation, at) =>
+        multiset(upstreamRows(path, layouts[at] ?? [], relation)),
+      ),
+    },
   );
 });

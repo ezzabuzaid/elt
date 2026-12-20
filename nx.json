@@ -24,7 +24,8 @@
     "@zukhruf/nx/lint",
     "@zukhruf/nx/test",
     "@zukhruf/nx/format",
-    "@zukhruf/nx/api-report"
+    "@zukhruf/nx/api-report",
+    "@zukhruf/nx/dataset"
   ],
   "targetDefaults": {
     "typecheck": {
