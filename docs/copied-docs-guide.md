@@ -2,7 +2,7 @@
 
 The `/coding:update-docs` skill reads the guide that `.claude/update-docs.json` names. Its writers follow the guide, and its judge checks each draft against it. zukhruf (`~/Desktop/experiments/zukhruf`) has the guide that the elt docs follow, as AGENTS.md says. elt keeps its own copy so that the repository is complete without a zukhruf checkout beside it (Ezz, 2026-11-25).
 
-Mirror every fix in both copies and name both files in the commit. elt is the second place, so the guide stays copied until a third repository needs it (Rule of Three).
+Mirror every fix in all three copies (zukhruf, elt and agent-backlog `docs/writing-package-docs.md`) and name the three files in the commit. agent-backlog became the third place on 2026-12-20 (its ledger entry C19); Ezz chose the third copy over extracting the guide now, and the extraction waits in #5620.
 
 `docs/writing-package-docs.md` in zukhruf, as of `ce024079` → `docs/writing-package-docs.md` in elt.
 
