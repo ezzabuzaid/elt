@@ -107,7 +107,7 @@ Test against the real dependency: a real `Pipeline`, real SQLite or Postgres, a 
 
 ## Each package owns its docs
 
-Document a package in the package, in the shapes that [docs/writing-package-docs.md](docs/writing-package-docs.md) gives: `README.md`, a glossary in `CONTEXT.md`, decisions in `docs/adr/`, and recipes in `docs/recipes/` whose programs you ran and whose real output you pasted. The guide is a copy of zukhruf's ([docs/copied-docs-guide.md](docs/copied-docs-guide.md)). The `/coding:update-docs <project>` skill finds the gaps of a package's docs, writes them and has a judge check them against that guide; only Ezz can start it.
+Document a package in the package, in the shapes that [docs/writing-package-docs.md](docs/writing-package-docs.md) gives: `README.md`, a glossary in `CONTEXT.md`, decisions in `docs/adr/`, and recipes in `docs/recipes/` whose programs you ran and whose real output you pasted. The guide is a copy of zukhruf's ([docs/copied-docs-guide.md](docs/copied-docs-guide.md)). The `/coding:update-docs <project>` skill finds the gaps of a package's docs, writes them and has a judge check them against that guide; the session starts it itself when a package's docs are due (Ezz, 2026-12-20).
 
 ## Read every changed file before reporting done
 
