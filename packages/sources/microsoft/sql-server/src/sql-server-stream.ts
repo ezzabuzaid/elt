@@ -28,6 +28,7 @@ type SyncTraits = {
   readonly supportedSyncModes: readonly SyncMode[];
   readonly sourceDefinedCursor?: true;
   readonly emitsDeletes?: true;
+  readonly listsEveryRow?: true;
   readonly strategy: string;
 };
 
@@ -65,6 +66,7 @@ export abstract class SqlServerStream {
       supportedSyncModes: traits.supportedSyncModes,
       sourceDefinedCursor: traits.sourceDefinedCursor,
       emitsDeletes: traits.emitsDeletes,
+      listsEveryRow: traits.listsEveryRow,
     });
   }
 

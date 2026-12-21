@@ -55,6 +55,7 @@ export abstract class AppleWalletStream<P extends Properties> {
   // snapshots, and a pass the user removed is deleted.
   readonly sourceDefinedCursor = true;
   readonly emitsDeletes = true;
+  readonly listsEveryRow = true;
   // A new Stream each call: the source asks once, for its catalog.
   describe(): Stream {
     return new Stream(this);

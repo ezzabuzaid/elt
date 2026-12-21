@@ -1,5 +1,3 @@
-import { ClosedWorld } from '@zukhruf/snapshot-differential';
-
 import {
   Catalog,
   type ChangeSignal,
@@ -105,11 +103,6 @@ export class AppleNotificationCenterSource extends Source<NotificationCenterScan
     if (reader === undefined)
       throw new Error(`Apple Notification Center has no stream ${stream.name}`);
     const records = reader.read(scan);
-    yield* diffSnapshot(
-      configuration,
-      records,
-      states,
-      stream.emitsDeletes ? { policy: new ClosedWorld(), signal } : { signal },
-    );
+    yield* diffSnapshot(configuration, records, states, { signal });
   }
 }

@@ -51,6 +51,11 @@ export abstract class AppleNotificationCenterStream<P extends Properties, Row> {
   readonly sourceDefinedCursor = true;
   // Whether a record gone from the store was deleted, or only forgotten.
   abstract readonly emitsDeletes: true | undefined;
+  // A read lists the whole store, so a stream that knows its deletions
+  // lists every row.
+  get listsEveryRow(): true | undefined {
+    return this.emitsDeletes;
+  }
   // A new Stream each call: the source asks once, for its catalog.
   describe(): Stream {
     return new Stream(this);

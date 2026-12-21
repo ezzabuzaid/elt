@@ -2368,3 +2368,31 @@ test('a comment that Instagram lists twice fails the comments stream with twice 
 
   assert.match(String(failed.comments?.[0]?.error), /twice in one scan/);
 });
+
+test('the streams a run reads whole declare listsEveryRow, and the lists, media and comments, whose scans span runs, and the expiring stories do not', async (t) => {
+  const source = await InstagramWebSource.connect(
+    { home: '/nonexistent', profileIds: ['44555906095'] },
+    globalThis,
+  );
+
+  const { streams } = await source.discover({ signal: t.signal });
+
+  assert.deepEqual(
+    Object.fromEntries(
+      streams.map(({ name, listsEveryRow }) => [name, listsEveryRow]),
+    ),
+    {
+      following: true,
+      profiles: true,
+      highlights: true,
+      highlight_items: true,
+      stories: undefined,
+      posts: undefined,
+      reels: undefined,
+      reposts: undefined,
+      tagged_posts: undefined,
+      media: undefined,
+      comments: undefined,
+    },
+  );
+});

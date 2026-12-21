@@ -69,6 +69,13 @@ export abstract class SafariStream<P extends Properties, Row> {
   // Every read is the whole store, so incremental copies diff snapshots.
   readonly sourceDefinedCursor = true;
   readonly emitsDeletes = true;
+  // The field of the stream's expiry, for streams Safari expires.
+  readonly expiresBy: string | undefined = undefined;
+  // A read lists the whole store, so only an expiring stream keeps rows
+  // the store dropped.
+  get listsEveryRow(): true | undefined {
+    return this.expiresBy === undefined ? true : undefined;
+  }
   // A new Stream each call: the source asks once, for its catalog.
   describe(): Stream {
     return new Stream(this);

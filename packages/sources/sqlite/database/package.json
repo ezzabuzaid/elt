@@ -36,8 +36,7 @@
   },
   "dependencies": {
     "@eltjs/elt": "^0.12.0",
-    "@eltjs/sdk-sqlite-database": "^0.12.0",
-    "@zukhruf/snapshot-differential": "^0.8.687"
+    "@eltjs/sdk-sqlite-database": "^0.12.0"
   },
   "devDependencies": {
     "@eltjs/elt-sqlite": "^0.12.0",

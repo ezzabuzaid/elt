@@ -1,5 +1,3 @@
-import { ClosedWorld } from '@zukhruf/snapshot-differential';
-
 import {
   Catalog,
   type ChangeSignal,
@@ -114,7 +112,6 @@ export class AppleWalletSource extends Source<WalletScan> {
       throw new TypeError(`Wallet has no stream ${stream.name}`);
     const records = reader.read(scan);
     const messages = diffSnapshot(configuration, records, states, {
-      policy: new ClosedWorld(),
       signal,
     });
     for await (const message of messages) {

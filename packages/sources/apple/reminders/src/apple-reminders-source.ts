@@ -1,5 +1,3 @@
-import { ClosedWorld } from '@zukhruf/snapshot-differential';
-
 import type {
   CopyConfiguration,
   ExtractionCoverage,
@@ -137,7 +135,7 @@ export class AppleRemindersSource extends Source<RemindersScan> {
       configuration,
       readerOf(configuration.stream).read(scan),
       states,
-      { policy: new ClosedWorld(), signal },
+      { signal },
     );
   }
 }

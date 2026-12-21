@@ -2,6 +2,7 @@ import { setImmediate } from 'node:timers/promises';
 
 import type { Format, Json } from '@zukhruf/checkpoint';
 import {
+  ClosedWorld,
   DeletionPolicy,
   type FailedGroup,
   type GroupedSnapshotIndex,
@@ -35,9 +36,11 @@ export type { FailedGroup, KeptGroup };
 
 export type SnapshotDiffOptions = {
   // What a vanished key means. A stream that emits deletions names one, such
-  // as ClosedWorld for a scan that lists every record, Retention for an
-  // upstream that drops records past an age, or Coverage for a cache. A
-  // stream that does not takes none.
+  // as Retention for an upstream that drops records past an age, or Coverage
+  // for a cache, or ClosedWorld for a scan that spans several reads or
+  // rereads only a window. A stream that declares listsEveryRow diffs with
+  // ClosedWorld and a stream that emits no deletions forgets, so neither
+  // takes one.
   readonly policy?: DeletionPolicy;
   // This call lists one part of a scan that later calls go on with: it
   // deletes nothing, and the part that ends the scan deletes every key that
@@ -100,6 +103,10 @@ export async function* diffVersionedSnapshot<
   },
 ): AsyncGenerator<SnapshotMessage<Data>> {
   const deduplication = deduplicationOf(stream);
+  if (stream.listsEveryRow && options.rereads !== undefined)
+    throw new TypeError(
+      `Stream ${stream.name} declares listsEveryRow, so each scan lists every row and rereads no window`,
+    );
   const differential = differentialOf<Data>(
     deduplication,
     policyOf(stream, options.policy),
@@ -411,6 +418,13 @@ function policyOf(
   stream: Stream,
   policy: DeletionPolicy | undefined,
 ): DeletionPolicy {
+  if (stream.listsEveryRow) {
+    if (policy !== undefined)
+      throw new TypeError(
+        `Stream ${stream.name} declares listsEveryRow, so its snapshot diff takes no policy`,
+      );
+    return new ClosedWorld();
+  }
   if (!stream.emitsDeletes) {
     if (policy !== undefined)
       throw new TypeError(
@@ -421,7 +435,7 @@ function policyOf(
   if (policy === undefined)
     throw new TypeError(
       stream.expiresBy === undefined
-        ? `Stream ${stream.name} emits deletions, so its snapshot diff needs a policy, such as ClosedWorld`
+        ? `Stream ${stream.name} emits deletions with no snapshot diff policy: a stream whose every read lists every row declares listsEveryRow, otherwise its diff takes Retention for an upstream that expires records, or ClosedWorld for reads that do not list every row each sync, such as a scan that continues across runs`
         : `Stream ${stream.name} expires by ${stream.expiresBy}, so its snapshot diff needs a policy, such as Retention(horizon)`,
     );
   return policy;

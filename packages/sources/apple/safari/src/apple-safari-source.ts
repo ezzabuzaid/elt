@@ -1,8 +1,4 @@
-import {
-  ClosedWorld,
-  type DeletionPolicy,
-  Retention,
-} from '@zukhruf/snapshot-differential';
+import { Retention } from '@zukhruf/snapshot-differential';
 
 import type {
   CopyConfiguration,
@@ -202,8 +198,9 @@ export class AppleSafariSource extends Source<SafariScan> {
     const { stream } = configuration;
     const reader = readerOf(stream);
     const records = reader.read(scan);
+    const horizon = reader.horizon(scan);
     const messages = diffSnapshot(configuration, records, states, {
-      policy: policyFor(reader.horizon(scan)),
+      ...(horizon === undefined ? {} : { policy: new Retention(horizon) }),
       signal,
     });
     for await (const message of messages) {
@@ -212,10 +209,4 @@ export class AppleSafariSource extends Source<SafariScan> {
       else yield { ...message, file: reader.file(message.data, scan) };
     }
   }
-}
-
-// A stream that expires keeps records from its horizon on; any other lists
-// every record.
-function policyFor(horizon: string | undefined): DeletionPolicy {
-  return horizon === undefined ? new ClosedWorld() : new Retention(horizon);
 }

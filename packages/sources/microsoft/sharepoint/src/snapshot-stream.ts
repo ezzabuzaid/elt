@@ -1,5 +1,3 @@
-import { ClosedWorld } from '@zukhruf/snapshot-differential';
-
 import {
   type CopyConfiguration,
   type PartitionStates,
@@ -8,7 +6,10 @@ import {
 } from '@eltjs/elt';
 
 import type { SharePointRun } from './sharepoint-run.ts';
-import { SharePointStream } from './sharepoint-stream.ts';
+import {
+  SharePointStream,
+  type StreamDefinition,
+} from './sharepoint-stream.ts';
 
 /**
  * A stream that Graph lists whole on each read, with no change feed: an
@@ -18,6 +19,10 @@ import { SharePointStream } from './sharepoint-stream.ts';
  * what an earlier read of the whole site loaded.
  */
 export abstract class SnapshotStream extends SharePointStream {
+  constructor(definition: StreamDefinition) {
+    super(definition, { listsEveryRow: true });
+  }
+
   async *extract(
     configuration: CopyConfiguration,
     _state: unknown,
@@ -33,7 +38,7 @@ export abstract class SnapshotStream extends SharePointStream {
         ? []
         : this.#records(siteUrl, run, signal),
       states,
-      { policy: new ClosedWorld(), signal },
+      { signal },
     );
   }
 

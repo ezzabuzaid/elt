@@ -1,7 +1,4 @@
-import {
-  ClosedWorld,
-  type SnapshotGroup,
-} from '@zukhruf/snapshot-differential';
+import type { SnapshotGroup } from '@zukhruf/snapshot-differential';
 
 import {
   type CopyConfiguration,
@@ -42,10 +39,7 @@ export abstract class WhatsAppMessageStream<
         !Iterator.from(snapshot.index.unread()).some(() => true),
       ),
       snapshot,
-      {
-        policy: new ClosedWorld(),
-        signal,
-      },
+      { signal },
     );
   }
 

@@ -2,7 +2,6 @@ import { rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 
 import { TemporaryFiles } from '@zukhruf/fs';
-import { ClosedWorld } from '@zukhruf/snapshot-differential';
 
 import type {
   CopyConfiguration,
@@ -182,7 +181,6 @@ export class AppleContactsSource extends Source<ContactsScan> {
       throw new TypeError(`Contacts has no stream ${stream.name}`);
     const records = reader.read(scan);
     const messages = diffSnapshot(configuration, records, states, {
-      policy: new ClosedWorld(),
       signal,
     });
     if (configuration.fileReads.length === 0 || reader !== readers.images) {

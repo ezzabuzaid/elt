@@ -1,8 +1,4 @@
-import {
-  ClosedWorld,
-  type DeletionPolicy,
-  Retention,
-} from '@zukhruf/snapshot-differential';
+import { type DeletionPolicy, Retention } from '@zukhruf/snapshot-differential';
 
 import {
   type CopyConfiguration,
@@ -84,7 +80,7 @@ export abstract class ChromiumStream<P extends Properties, Row> {
       supportedSyncModes: ['full_refresh', 'incremental'],
       sourceDefinedCursor: true,
       emitsDeletes: true,
-      ...(expires ? { expiresBy: 'expiresAt' } : {}),
+      ...(expires ? { expiresBy: 'expiresAt' } : { listsEveryRow: true }),
     });
   }
 
@@ -111,10 +107,11 @@ export abstract class ChromiumStream<P extends Properties, Row> {
     }
   }
 
-  // The browser removed what expired before the scan began.
-  protected policy(scan: ChromiumScan): DeletionPolicy {
+  // The browser removed what expired before the scan began. A store the
+  // browser keeps whole declares listsEveryRow and takes no policy.
+  protected policy(scan: ChromiumScan): DeletionPolicy | undefined {
     return this.#expiry === undefined
-      ? new ClosedWorld()
+      ? undefined
       : new Retention(scan.startedAt);
   }
 

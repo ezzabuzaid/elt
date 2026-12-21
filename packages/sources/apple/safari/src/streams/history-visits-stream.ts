@@ -77,7 +77,7 @@ export class HistoryVisitsStream extends SafariStream<
   readonly name = 'historyVisits';
   readonly store = 'history';
   readonly primaryKey = ['profileId', 'id'];
-  readonly expiresBy = 'visitedAt';
+  override readonly expiresBy = 'visitedAt';
   readonly jsonSchema = {
     type: 'object',
     description:

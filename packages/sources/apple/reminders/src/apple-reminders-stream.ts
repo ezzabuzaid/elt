@@ -46,6 +46,7 @@ export abstract class AppleRemindersStream<P extends Properties, Row> {
   // Every read is the whole store, so incremental copies diff snapshots.
   readonly sourceDefinedCursor = true;
   readonly emitsDeletes = true;
+  readonly listsEveryRow = true;
   // Whether the stream reads reminders; the account and list listings read
   // none.
   readonly readsReminders: boolean = true;

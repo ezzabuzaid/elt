@@ -25,6 +25,12 @@ export class Stream {
   // without a deletion: a record that vanished before the read's horizon
   // expired, and its row stays loaded.
   readonly expiresBy?: string;
+  // Every read lists every row the upstream holds, or of a partitioned
+  // stream every row of each partition it reads, so diffSnapshot deletes a
+  // key the read does not list (ClosedWorld). The upstream then holds every
+  // row the copy keeps, and a destination can load the stream again from it
+  // (ADR 0052).
+  readonly listsEveryRow?: true;
 
   constructor({
     name,
@@ -37,6 +43,7 @@ export class Stream {
     emitsDeletes,
     partitionKey,
     expiresBy,
+    listsEveryRow,
   }: {
     name: string;
     jsonSchema: StreamSchema;
@@ -48,6 +55,7 @@ export class Stream {
     emitsDeletes?: true;
     partitionKey?: readonly string[];
     expiresBy?: string;
+    listsEveryRow?: true;
   }) {
     if (!name || name.includes('\0'))
       throw new TypeError('Invalid stream name');
@@ -132,6 +140,17 @@ export class Stream {
           `expiresBy ${expiresBy} must keep milliseconds; it declares precision ${field.precision}`,
         );
       this.expiresBy = expiresBy;
+    }
+    if (listsEveryRow !== undefined) {
+      if (listsEveryRow !== true)
+        throw new TypeError('listsEveryRow must be true when declared');
+      // A scan deletes the keys it does not list, and an expiring upstream
+      // drops rows the copy keeps.
+      if (!emitsDeletes || expiresBy !== undefined)
+        throw new TypeError(
+          'A stream that lists every row emits deletions and does not expire',
+        );
+      this.listsEveryRow = listsEveryRow;
     }
     Object.freeze(this);
   }

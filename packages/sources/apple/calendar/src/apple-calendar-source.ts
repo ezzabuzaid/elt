@@ -1,7 +1,6 @@
 import { rm } from 'node:fs/promises';
 
 import { TemporaryFiles } from '@zukhruf/fs';
-import { ClosedWorld } from '@zukhruf/snapshot-differential';
 
 import type {
   CopyConfiguration,
@@ -238,7 +237,6 @@ export class AppleCalendarSource extends Source<CalendarScan> {
     const reader = readerOf(stream);
     const records = reader.read(scan);
     const messages = diffSnapshot(configuration, records, states, {
-      policy: new ClosedWorld(),
       signal,
     });
     if (configuration.fileReads.length === 0) {

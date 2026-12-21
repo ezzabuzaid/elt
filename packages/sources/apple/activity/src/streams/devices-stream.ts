@@ -1,5 +1,3 @@
-import { ClosedWorld } from '@zukhruf/snapshot-differential';
-
 import {
   type CopyConfiguration,
   type PartitionStates,
@@ -67,6 +65,7 @@ export class DevicesStream {
   ]);
   readonly sourceDefinedCursor = true;
   readonly emitsDeletes = true;
+  readonly listsEveryRow = true;
   readonly jsonSchema = {
     type: 'object',
     description:
@@ -88,7 +87,6 @@ export class DevicesStream {
   ): AsyncGenerator<SourceMessage> {
     const records = this.#read(scan);
     yield* diffSnapshot(configuration, records, states, {
-      policy: new ClosedWorld(),
       signal,
     });
   }

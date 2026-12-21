@@ -2,14 +2,14 @@
 
 **Use case.** A reading app keeps a user's reading list in one JSON file. It writes the full file again on each change. The file holds only the books of now: it does not tell which book changed, and a removed book is simply not in it. A host wants the list in SQL, and it wants each run to write only what changed and to delete the rows of removed books. A source that only yields each book loads with a full refresh, which writes each row on each run. ipay's `ImportsSource` ([source](https://github.com/ezzabuzaid/context-compiler/blob/main/apps/ipay/src/source/imports-source.ts)) and websets' `DefinitionsSource` ([source](https://github.com/ezzabuzaid/context-compiler/blob/main/apps/websets/src/definitions/definitions-source.ts)) are sources of this kind in Context Compiler.
 
-**What you need.** A subclass of `Source` with a `Catalog` of one `Stream`, `diffSnapshot` of `@eltjs/elt`, `ClosedWorld` of `@zukhruf/snapshot-differential`, and a `Gauge` for the change signal. The program loads into `SQLiteDestination` of `@eltjs/elt-sqlite`, which keeps its checkpoints in its file.
+**What you need.** A subclass of `Source` with a `Catalog` of one `Stream`, `diffSnapshot` of `@eltjs/elt`, and a `Gauge` for the change signal. The program loads into `SQLiteDestination` of `@eltjs/elt-sqlite`, which keeps its checkpoints in its file.
 
 ## The steps
 
-1. Declare the stream with `primaryKey`, `sourceDefinedCursor: true` and `supportedSyncModes: ['full_refresh', 'incremental']`. Declare `emitsDeletes: true` when the upstream deletes records. Thus the stream is a snapshot stream ([Snapshot streams](../../README.md#snapshot-streams)).
+1. Declare the stream with `primaryKey`, `sourceDefinedCursor: true` and `supportedSyncModes: ['full_refresh', 'incremental']`. Declare `emitsDeletes: true` when the upstream deletes records, and `listsEveryRow: true` when each scan lists every record ([ADR 0052](../adr/0052-a-stream-whose-every-sync-lists-every-row-declares-it-so-a-destination-can-load-it-again-from-its-upstream.md)). Thus the stream is a snapshot stream ([Snapshot streams](../../README.md#snapshot-streams)).
 2. Put the stream in a `Catalog`, and give the catalog as the `protected readonly catalog` of the source.
 3. In `open`, read the upstream one time for the full pass, and return it as the read context, an `AsyncDisposable` ([Read context](../../README.md#read-context)).
-4. In `extract`, give one complete scan and the map states of the extract to `diffSnapshot(configuration, records, states, { policy, signal })`. Give `new ClosedWorld()` as the deletion policy when the scan lists every record.
+4. In `extract`, give one complete scan and the map states of the extract to `diffSnapshot(configuration, records, states, { signal })`. A stream that declares `listsEveryRow` gives no deletion policy: the diff judges each vanished key with `ClosedWorld`.
 5. Implement `coverage(stream)`, `currentAsOf(stream)` and `changeSignals(streams, clock)`. A change signal is a gauge, the streams that it tells about, and the interval and timeout of its checks ([ADR 0020](../adr/0020-a-source-gives-its-change-signals-and-a-failed-signal-fails-only-its-streams.md)).
 6. Copy the stream with an `id`, `syncMode: 'incremental'` and `destinationSyncMode: 'append_dedup'`, and give the connection a destination, which keeps the checkpoints.
 
@@ -23,7 +23,6 @@ import { join } from 'node:path';
 
 import { SemaphoreSlim } from '@zukhruf/async';
 import { TemporaryFiles } from '@zukhruf/fs';
-import { ClosedWorld } from '@zukhruf/snapshot-differential';
 import { open } from '@zukhruf/sqlite-open';
 
 import {
@@ -97,6 +96,7 @@ class ReadingListSource extends Source<ReadingList> {
     primaryKey: ['id'],
     sourceDefinedCursor: true,
     emitsDeletes: true,
+    listsEveryRow: true,
     supportedSyncModes: ['full_refresh', 'incremental'],
   });
   protected readonly catalog = new Catalog([this.books]);
@@ -139,11 +139,9 @@ class ReadingListSource extends Source<ReadingList> {
     signal: AbortSignal | undefined,
     states: PartitionStates,
   ): AsyncGenerator<SourceMessage> {
-    // The scan lists every book, so a book that it does not list was deleted.
-    yield* diffSnapshot(configuration, list.books, states, {
-      policy: new ClosedWorld(),
-      signal,
-    });
+    // The stream declares listsEveryRow, so a book that the scan does not
+    // list was deleted.
+    yield* diffSnapshot(configuration, list.books, states, { signal });
   }
 }
 
@@ -256,7 +254,7 @@ Run 3, no change: { count: 0, deleted: 0 }
 ## What the output shows
 
 - **Run 1** has no checkpoint, so its snapshot is empty. The diff loads the three books and deletes nothing.
-- **Run 2** compares the new scan with the snapshot of run 1. Only `b1` changed, so `count` is 1. `b2` vanished, and `ClosedWorld` judges it deleted, so the diff emits a `DELETE` and `deleted` is 1. The row of `b2` goes from the target. `b3` did not change, and it makes no write.
+- **Run 2** compares the new scan with the snapshot of run 1. Only `b1` changed, so `count` is 1. `b2` vanished, and the stream declares `listsEveryRow`, so `ClosedWorld` judges it deleted, so the diff emits a `DELETE` and `deleted` is 1. The row of `b2` goes from the target. `b3` did not change, and it makes no write.
 - **Run 3** reads the same file again. Nothing changed, so the copy writes nothing.
 
 The test `snapshot diffs load only changes, delete vanished keys and survive replay` in [elt-sqlite's index.test.ts](../../../destinations/sqlite/src/index.test.ts) proves the same behavior.
@@ -270,5 +268,6 @@ The test `snapshot diffs load only changes, delete vanished keys and survive rep
 - **`changeSignals` is a declaration.** It does no I/O. The gauge opens what it reads in its first read. This program only runs and never watches, so no watch reads its gauge. Under `pipeline.watch()`, a changed modification time of the file starts a pass ([Watch for changes](../../README.md#watch-for-changes)).
 - **`currentAsOf` returns `null`** because the file is current each time that the source reads it. A store that its app writes only while the app runs returns the time of its last write ([How current a stream is](../../README.md#how-current-a-stream-is), [ADR 0014](../adr/0014-a-source-says-how-current-each-stream-s-upstream-is.md)).
 - **A full refresh uses the same `extract`.** In a full refresh, `diffSnapshot` emits each record of the scan and saves no state.
-- **Other upstreams need a different deletion policy.** An upstream that drops old records uses `Retention` ([Expiring upstreams](../../README.md#expiring-upstreams)). An upstream that holds only a part uses `Coverage` ([Partly held upstreams](../../README.md#partly-held-upstreams)). Inputs that the source can fingerprint without a read, such as files, use `diffGroupedSnapshot` ([Grouped snapshots](../../README.md#grouped-snapshots)).
+- **A stream that declares `listsEveryRow` gives no `policy`.** The diff throws a `TypeError` that names the stream when it gets one ([Snapshot streams](../../README.md#snapshot-streams)).
+- **Other upstreams need a different deletion policy.** Their streams do not declare `listsEveryRow`, and their extract gives the policy. An upstream that drops old records uses `Retention` ([Expiring upstreams](../../README.md#expiring-upstreams)). An upstream that holds only a part uses `Coverage` ([Partly held upstreams](../../README.md#partly-held-upstreams)). Inputs that the source can fingerprint without a read, such as files, use `diffGroupedSnapshot` ([Grouped snapshots](../../README.md#grouped-snapshots)).
 - **An error that the user must fix goes in `configErrors`.** The failure type of each other error is `system` ([Failure types](../../README.md#failure-types)).

@@ -1,5 +1,3 @@
-import { ClosedWorld } from '@zukhruf/snapshot-differential';
-
 import {
   type CopyConfiguration,
   type ExtractionCoverage,
@@ -27,6 +25,7 @@ export abstract class SQLiteStream {
       readonly primaryKey?: readonly string[];
       readonly sourceDefinedCursor?: true;
       readonly emitsDeletes?: true;
+      readonly listsEveryRow?: true;
     },
   ) {
     this.fields = fields;
@@ -93,6 +92,7 @@ export class SnapshotStream extends SQLiteStream {
       primaryKey: fields.primaryKey,
       sourceDefinedCursor: true,
       emitsDeletes: true,
+      listsEveryRow: true,
     });
   }
 
@@ -102,9 +102,6 @@ export class SnapshotStream extends SQLiteStream {
     states: PartitionStates,
     signal: AbortSignal | undefined,
   ): AsyncIterable<SourceMessage> {
-    return diffSnapshot(configuration, this.records(read), states, {
-      policy: new ClosedWorld(),
-      signal,
-    });
+    return diffSnapshot(configuration, this.records(read), states, { signal });
   }
 }

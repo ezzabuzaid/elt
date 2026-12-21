@@ -1,5 +1,3 @@
-import { ClosedWorld } from '@zukhruf/snapshot-differential';
-
 import type {
   ChangeSignal,
   CopyConfiguration,
@@ -108,7 +106,6 @@ export class AppleNotesSource extends Source<NotesScan> {
       throw new Error(`Apple Notes has no stream ${stream.name}`);
     const records = reader.read(scan);
     const messages = diffSnapshot(configuration, records, states, {
-      policy: new ClosedWorld(),
       signal,
     });
     for await (const message of messages) {

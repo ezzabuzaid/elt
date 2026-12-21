@@ -1,5 +1,3 @@
-import { ClosedWorld } from '@zukhruf/snapshot-differential';
-
 import type {
   ChangeSignal,
   CopyConfiguration,
@@ -104,7 +102,6 @@ export class AppleCallHistorySource extends Source<CallHistoryScan> {
       throw new Error(`Apple Call History has no stream ${stream.name}`);
     const records = reader.read(scan);
     yield* diffSnapshot(configuration, records, states, {
-      policy: new ClosedWorld(),
       signal,
     });
   }

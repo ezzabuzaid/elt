@@ -1,5 +1,3 @@
-import { ClosedWorld } from '@zukhruf/snapshot-differential';
-
 import { type SourceMessage, diffSnapshot } from '@eltjs/elt';
 import type { HighlightItems, Page } from '@eltjs/sdk-instagram-web';
 
@@ -44,6 +42,7 @@ export class HighlightItemsStream extends InstagramStream<typeof properties> {
   readonly name = 'highlight_items';
   readonly primaryKey = ['profileId', 'highlightId', 'id'];
   override readonly supportsFileTransfer = true;
+  readonly listsEveryRow = true;
   readonly jsonSchema = {
     type: 'object',
     description:
@@ -70,7 +69,6 @@ export class HighlightItemsStream extends InstagramStream<typeof properties> {
           this.validated(records),
           context.states,
           {
-            policy: new ClosedWorld(),
             continues: page.next !== null,
             signal,
           },

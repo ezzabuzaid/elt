@@ -1,5 +1,3 @@
-import { ClosedWorld } from '@zukhruf/snapshot-differential';
-
 import { Catalog } from './catalog.ts';
 import { type ChangeSignal, Gauge } from './change-signal.ts';
 import type { PipelineClock } from './clock.ts';
@@ -355,7 +353,9 @@ class SnapshotMember extends Member {
       primaryKey,
       supportedSyncModes: ['full_refresh', 'incremental'],
       sourceDefinedCursor: true,
-      ...(deletions === 'closed-world' ? { emitsDeletes: true } : {}),
+      ...(deletions === 'closed-world'
+        ? { emitsDeletes: true, listsEveryRow: true }
+        : {}),
     });
     this.declaration = declaration;
     this.#deduplication = new Deduplication(this.stream, primaryKey);
@@ -386,9 +386,6 @@ class SnapshotMember extends Member {
         : unrepeated(this.#deduplication, rows),
       states,
       {
-        ...(this.declaration.deletions === 'closed-world'
-          ? { policy: new ClosedWorld() }
-          : {}),
         signal,
         fingerprint:
           versions === undefined

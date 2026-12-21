@@ -1,7 +1,4 @@
-import {
-  ClosedWorld,
-  type DeletionPolicy,
-} from '@zukhruf/snapshot-differential';
+import type { DeletionPolicy } from '@zukhruf/snapshot-differential';
 
 import {
   type Properties,
@@ -26,17 +23,24 @@ export abstract class SnapshotStream<
 > extends InstagramStream<P> {
   protected abstract scan(context: ReadContext): Promise<Snapshot<P>>;
 
-  protected policy(_context: ReadContext): DeletionPolicy {
-    return new ClosedWorld();
+  // A read lists the whole of what the profile shows, so only a stream
+  // Instagram expires keeps rows its read no longer lists.
+  get listsEveryRow(): true | undefined {
+    return this.expiresBy === undefined ? true : undefined;
+  }
+
+  protected policy(_context: ReadContext): DeletionPolicy | undefined {
+    return undefined;
   }
 
   async *read(context: ReadContext): AsyncGenerator<SourceMessage> {
     const { records, images = new Map<string, string>() } =
       await this.scan(context);
     const valid = this.validated(records);
+    const policy = this.policy(context);
     yield* this.withImages(
       diffSnapshot(context.configuration, valid, context.states, {
-        policy: this.policy(context),
+        ...(policy === undefined ? {} : { policy }),
         signal: context.signal,
       }),
       images,

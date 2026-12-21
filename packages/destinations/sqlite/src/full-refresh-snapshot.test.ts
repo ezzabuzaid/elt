@@ -173,7 +173,7 @@ test('a full refresh checks a snapshot stream’s declaration as an incremental 
         'deleting',
         0,
         [
-          'Stream deleting emits deletions, so its snapshot diff needs a policy, such as ClosedWorld',
+          'Stream deleting emits deletions with no snapshot diff policy: a stream whose every read lists every row declares listsEveryRow, otherwise its diff takes Retention for an upstream that expires records, or ClosedWorld for reads that do not list every row each sync, such as a scan that continues across runs',
         ],
       ],
       [

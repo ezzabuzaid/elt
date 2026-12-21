@@ -1,5 +1,3 @@
-import { ClosedWorld } from '@zukhruf/snapshot-differential';
-
 import type {
   ChangeSignal,
   CopyConfiguration,
@@ -110,7 +108,6 @@ export class AppleAccountsSource extends Source<AccountsScan> {
       throw new Error(`Apple Accounts has no stream ${stream.name}`);
     const records = reader.read(scan);
     yield* diffSnapshot(configuration, records, states, {
-      policy: new ClosedWorld(),
       signal,
     });
   }

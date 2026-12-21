@@ -13,8 +13,7 @@
     "@eltjs/elt": "*",
     "@eltjs/sdk-apple-books": "0.0.1",
     "@eltjs/source-apple-macos": "0.0.1",
-    "@zukhruf/fs": "^0.8.687",
-    "@zukhruf/snapshot-differential": "^0.8.687"
+    "@zukhruf/fs": "^0.8.687"
   },
   "devDependencies": {
     "@eltjs/codec-apple-reference-date": "0.0.1",

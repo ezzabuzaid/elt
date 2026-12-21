@@ -142,7 +142,7 @@ Discovery selects how each table reads. Each table reads with the first strategy
 
 **Snapshot** is for a keyed table with no Change Tracking that the login can read and no `rowversion` column. It is a snapshot stream of [elt](../../../elt/CONTEXT.md):
 
-- Each read takes every row. The copy compares the rows with the snapshot in its checkpoint, writes each row that is new or changed, and deletes each row whose key the read did not give. The read gives every row, so a key that it does not give was deleted (the `ClosedWorld` deletion policy).
+- Each read takes every row. The copy compares the rows with the snapshot in its checkpoint, writes each row that is new or changed, and deletes each row whose key the read did not give. The read gives every row, so a key that it does not give was deleted: the stream declares `listsEveryRow`, and the diff judges under the `ClosedWorld` deletion policy.
 - A read that fails deletes nothing.
 - A full-refresh copy of the stream replaces its target with every row.
 

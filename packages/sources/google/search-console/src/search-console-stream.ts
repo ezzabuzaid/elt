@@ -80,6 +80,7 @@ export abstract class SearchConsoleStream {
       partitionKey,
     }: StreamDefinition,
     supportedSyncModes: readonly SyncMode[],
+    deletions: { readonly listsEveryRow?: true } = {},
   ) {
     this.stream = new Stream({
       name,
@@ -94,6 +95,7 @@ export abstract class SearchConsoleStream {
       sourceDefinedCursor: true,
       emitsDeletes: true,
       partitionKey,
+      ...deletions,
     });
   }
 

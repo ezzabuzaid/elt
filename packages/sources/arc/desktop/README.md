@@ -86,7 +86,7 @@ Both streams are snapshot streams with the primary key `id`.
 
 ## Sync
 
-The sidebar file is the whole sidebar now. Thus each pass reads it one time and compares it with the last snapshot under `ClosedWorld`. A removed item or space is deleted, and a rerun with no change writes nothing. See [ADR 0002](./docs/adr/0002-the-sidebar-file-is-the-whole-sidebar.md).
+The sidebar file is the whole sidebar now. Thus each pass reads it one time and compares it with the last snapshot: each stream declares `listsEveryRow`, so the diff judges under `ClosedWorld`. A removed item or space is deleted, and a rerun with no change writes nothing. See [ADR 0002](./docs/adr/0002-the-sidebar-file-is-the-whole-sidebar.md).
 
 - A pass holds the whole file in memory: about 2 MB for 900 items.
 - A watch reads the file stamp each second. A write of the file wakes both streams.

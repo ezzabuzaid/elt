@@ -12,8 +12,7 @@
   "dependencies": {
     "@eltjs/elt": "*",
     "@eltjs/sdk-arc-desktop": "0.0.1",
-    "@eltjs/source-apple-macos": "0.0.1",
-    "@zukhruf/snapshot-differential": "^0.8.687"
+    "@eltjs/source-apple-macos": "0.0.1"
   },
   "devDependencies": {
     "@eltjs/elt-sqlite": "*",

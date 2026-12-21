@@ -97,6 +97,7 @@ export abstract class CalendarStream<P extends Properties, Row> {
   // Every read is the whole window, so incremental copies diff snapshots.
   readonly sourceDefinedCursor = true;
   readonly emitsDeletes = true;
+  readonly listsEveryRow = true;
   // Whether a read must ask EventKit for the private ICS export.
   readonly requiresIcs: boolean = false;
   // Whether the stream reads events, which the event window limits; the

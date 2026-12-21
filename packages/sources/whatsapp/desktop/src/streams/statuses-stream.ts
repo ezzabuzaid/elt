@@ -208,7 +208,7 @@ export class StatusesStream extends WhatsAppStream<typeof properties, Status> {
   readonly store = 'statuses';
   readonly primaryKey = ['senderJid', 'uuid'];
   readonly supportsFileTransfer = true;
-  readonly expiresBy = 'timestamp';
+  override readonly expiresBy = 'timestamp';
   readonly jsonSchema = {
     type: 'object',
     description:

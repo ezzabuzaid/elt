@@ -41,7 +41,6 @@
     "@eltjs/sdk-microsoft-sql-server": "^0.12.0",
     "@types/mssql": "^12.3.2",
     "@zukhruf/async": "^0.8.687",
-    "@zukhruf/snapshot-differential": "^0.8.687",
     "@zukhruf/sql": "^0.8.687",
     "mssql": "^12.8.5"
   },

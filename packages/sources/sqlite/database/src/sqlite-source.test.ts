@@ -1126,6 +1126,30 @@ test('a table with a primary key is a stream keyed by it in key order, which loa
   );
 });
 
+test('the stream of a table with a primary key declares listsEveryRow, since each read lists every row, and the stream of a keyless table does not', async (t) => {
+  await using scratch = await new TemporaryFiles().directory('elt-sqlite-');
+  const path = join(scratch.path, 'upstream.db');
+  {
+    using upstream = open(path);
+    upstream.exec(
+      `CREATE TABLE "orders" ("id" INTEGER PRIMARY KEY, "total" REAL);
+       CREATE TABLE "notes" ("body" TEXT)`,
+    );
+  }
+
+  const { streams } = await new SQLiteSource({ path, name: 'shop' }).discover({
+    signal: t.signal,
+  });
+
+  assert.deepEqual(
+    streams.map(({ name, listsEveryRow }) => ({ name, listsEveryRow })),
+    [
+      { name: 'notes', listsEveryRow: undefined },
+      { name: 'orders', listsEveryRow: true },
+    ],
+  );
+});
+
 // A keyed table and what a sequence of changes does to it: the table's key
 // is an INTEGER PRIMARY KEY (its rowid), a TEXT key, or a composite key of a
 // table WITHOUT ROWID; its other columns hold any class.

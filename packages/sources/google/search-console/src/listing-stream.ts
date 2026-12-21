@@ -1,5 +1,3 @@
-import { ClosedWorld } from '@zukhruf/snapshot-differential';
-
 import {
   type CopyConfiguration,
   type Partition,
@@ -19,7 +17,7 @@ import {
 // each read with the previous snapshot and deletes the rows it lost.
 export abstract class ListingStream extends SearchConsoleStream {
   constructor(definition: StreamDefinition) {
-    super(definition, ['full_refresh', 'incremental']);
+    super(definition, ['full_refresh', 'incremental'], { listsEveryRow: true });
   }
 
   async *extract(
@@ -35,7 +33,7 @@ export abstract class ListingStream extends SearchConsoleStream {
       configuration,
       validateRecords(this.stream, rows, 'Search Console'),
       states,
-      { policy: new ClosedWorld(), signal },
+      { signal },
     );
   }
 

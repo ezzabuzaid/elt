@@ -451,21 +451,28 @@ A source with no change feed can still load incrementally with `diffSnapshot(con
 
 `SnapshotDifferential` of `@zukhruf/snapshot-differential` compares one scan with the earlier snapshot, and gives the inserts, the updates, the deletions and the new state. It knows nothing of a copy. `diffSnapshot` and `diffGroupedSnapshot` of elt use it, and add what a copy needs (`src/core/snapshot.ts`):
 
-- **The check of the copy.** The stream must declare `sourceDefinedCursor`. The key is the `primaryKey` of the stream, and each key value is checked as a deduplicating copy reads it. A stream that declares `emitsDeletes` must give a policy. A stream that does not declare it gives no policy, and each vanished key leaves the snapshot with no `DELETE`. A declaration that breaks these rules fails with a `TypeError` that names the stream, and a key value that is not valid fails with a `TypeError` that names the field.
+- **The check of the copy.** The stream must declare `sourceDefinedCursor`. The key is the `primaryKey` of the stream, and each key value is checked as a deduplicating copy reads it. A stream that declares `listsEveryRow` gives no policy: the diff judges with `ClosedWorld`, and refuses `rereads`. Any other stream that declares `emitsDeletes` must give a policy. A stream that does not declare it gives no policy, and each vanished key leaves the snapshot with no `DELETE`. A declaration that breaks these rules fails with a `TypeError` that names the stream, and a key value that is not valid fails with a `TypeError` that names the field.
 - **The full refresh.** A copy that is not incremental does not compare. The diff emits each record of the scan and saves no state.
 - **The messages of a source.** Each change becomes a record of the stream, a `DELETE` with the fields of the `primaryKey`, or the `STATE` of the stream.
 - **The stop.** The diff gives the event loop a turn and checks `signal`, so a cancelled run stops (see **Stop** below).
 
 - The stream declares `sourceDefinedCursor`. It declares `emitsDeletes` when its upstream deletes records. A [forgetting upstream](#forgetting-upstreams) does not declare it.
-- The source gives one complete scan, the map states of its extract, a deletion policy, and the signal of the run that its `extract` gets:
+- A stream whose every read lists every row that its upstream holds, or every row of each partition that it reads, also declares `listsEveryRow`: a key that the read does not list was deleted. The copy then holds no row that its upstream does not, so a destination can load the stream again from its upstream ([ADR 0052](./docs/adr/0052-a-stream-whose-every-sync-lists-every-row-declares-it-so-a-destination-can-load-it-again-from-its-upstream.md)). The constructor refuses it on a stream that does not declare `emitsDeletes` or that declares `expiresBy`.
+- The source gives one complete scan, the map states of its extract, the deletion policy of a stream that does not declare `listsEveryRow`, and the signal of the run that its `extract` gets:
 
 ```ts
-import { ClosedWorld } from '@zukhruf/snapshot-differential';
+new Stream({
+  name: 'tasks',
+  jsonSchema,
+  primaryKey: ['id'],
+  supportedSyncModes: ['full_refresh', 'incremental'],
+  sourceDefinedCursor: true,
+  emitsDeletes: true,
+  listsEveryRow: true,
+});
 
 protected override async *extract(configuration, state, partition, context, signal, states) {
-  // The scan lists every record, so a key it does not list was deleted.
   yield* diffSnapshot(configuration, this.scan(configuration.stream), states, {
-    policy: new ClosedWorld(),
     signal,
   });
 }
@@ -485,7 +492,7 @@ The policy is a `DeletionPolicy`. It is a Strategy that gives each vanished key 
 - `unknown`: the open-world assumption. The key stays in the snapshot, and the next run judges it again.
 - `expired`: a time to live. The key leaves the snapshot with no `DELETE`.
 
-`ClosedWorld` judges each vanished key deleted. `Retention(horizon)` is for [expiring upstreams](#expiring-upstreams). `Coverage(covers)` is for [partly held upstreams](#partly-held-upstreams). A source with a different rule writes its own subclass. A stream that declares `emitsDeletes` must give a policy. A stream that does not declare it gives no policy.
+`ClosedWorld` judges each vanished key deleted; the diff takes it from the `listsEveryRow` declaration of the stream. `Retention(horizon)` is for [expiring upstreams](#expiring-upstreams). `Coverage(covers)` is for [partly held upstreams](#partly-held-upstreams). A source with a different rule writes its own subclass. A stream that declares `emitsDeletes` and not `listsEveryRow` must give a policy. A stream that does not declare `emitsDeletes` gives no policy. A source still gives `ClosedWorld` to a stream whose scan spans runs (`continues`, see [scans in parts](#scans-in-parts)) or repeats only a window (`rereads`). Such a stream does not declare `listsEveryRow`, since one read does not list every row, and a destination treats its rows as rows that exist only in the copy.
 
 - **Replay:** when the checkpoint save fails after the data committed, the next run compares with the older snapshot. It applies the same upserts and deletions again and gets the same rows.
 - **Failures:** an empty scan deletes all rows. The source must throw on a failed read. It must never yield an empty collection in place of the read. The diff refuses a key that comes two times in one scan, so a source that reads windows that overlap must remove the duplicates first.
@@ -505,7 +512,7 @@ protected override async *extract(configuration, state, partition, context, sign
     configuration,
     this.files(configuration.stream),
     snapshot,
-    { policy: new ClosedWorld(), signal },
+    { signal }, // the stream declares listsEveryRow: the diff judges with ClosedWorld
   );
 }
 ```
@@ -2047,6 +2054,7 @@ class Stream {
     emitsDeletes?: true;
     partitionKey?: readonly string[];
     expiresBy?: string;
+    listsEveryRow?: true; // every read lists every row (of each partition): needs emitsDeletes, refuses expiresBy
   });
   get file(): FileReference;
 }
@@ -2100,7 +2108,7 @@ function diffGroupedSnapshot<Data extends Record<string, unknown>>(
 // Each StateMessage carries state.from, the last carries state.to, and with no
 // state each carries null; its changes are in the map states.
 type SnapshotDiffOptions = {
-  readonly policy?: DeletionPolicy; // of @zukhruf/snapshot-differential
+  readonly policy?: DeletionPolicy; // of @zukhruf/snapshot-differential; none for a listsEveryRow stream
   readonly continues?: boolean; // one part of a scan, one STATE; left out: a whole scan, a STATE every 10,000 changes
   readonly state?: { readonly from: unknown; readonly to: unknown }; // the source's state: the committed one, and the one after the scan
   readonly signal: AbortSignal | undefined;
@@ -2636,6 +2644,7 @@ One use case each, with a full program that you can run:
 - [ADR 0049](./docs/adr/0049-a-connection-keeps-each-snapshot-index-from-one-pass-to-the-next-while-it-equals-the-checkpoint.md): a connection keeps each snapshot index from one pass to the next while it equals the checkpoint.
 - [ADR 0050](./docs/adr/0050-a-destination-stops-its-statements-when-the-signal-of-the-pass-aborts.md): a destination stops its statements when the signal of the pass aborts.
 - [ADR 0051](./docs/adr/0051-a-computed-refresh-keeps-the-inputs-it-read-on-disk-so-its-heap-does-not-grow-with-them.md): a computed refresh keeps the inputs it read on disk, so its heap does not grow with them.
+- [ADR 0052](./docs/adr/0052-a-stream-whose-every-sync-lists-every-row-declares-it-so-a-destination-can-load-it-again-from-its-upstream.md): a stream whose every sync lists every row declares it, so a destination can load it again from its upstream.
 
 ## Development
 

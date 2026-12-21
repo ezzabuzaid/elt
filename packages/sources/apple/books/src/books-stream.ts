@@ -91,6 +91,7 @@ export abstract class BooksStream<P extends Properties, Row> {
   // Every read is the whole store, so incremental copies diff snapshots.
   readonly sourceDefinedCursor = true;
   readonly emitsDeletes = true;
+  readonly listsEveryRow = true;
   // A new Stream each call: the source asks once, for its catalog.
   describe(): Stream {
     return new Stream(this);

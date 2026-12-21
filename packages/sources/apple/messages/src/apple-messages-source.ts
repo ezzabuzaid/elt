@@ -1,5 +1,3 @@
-import { ClosedWorld } from '@zukhruf/snapshot-differential';
-
 import type {
   ChangeSignal,
   CopyConfiguration,
@@ -138,7 +136,6 @@ export class AppleMessagesSource extends Source<MessagesScan> {
       throw new TypeError(`Messages has no stream ${stream.name}`);
     const records = reader.read(scan);
     const messages = diffSnapshot(configuration, records, states, {
-      policy: new ClosedWorld(),
       signal,
     });
     for await (const message of messages) {

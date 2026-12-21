@@ -53,7 +53,7 @@ export const lastModifiedBy = {
 };
 
 // What one stream is: its family decides how it syncs.
-type StreamDefinition = {
+export type StreamDefinition = {
   readonly name: string;
   // What one record is, its primary key, and how it syncs.
   readonly description: string;
@@ -78,15 +78,18 @@ export abstract class SharePointStream {
   readonly covers: string;
   readonly restricted: boolean;
 
-  constructor({
-    name,
-    description,
-    properties,
-    primaryKey,
-    covers,
-    supportsFileTransfer,
-    restricted,
-  }: StreamDefinition) {
+  constructor(
+    {
+      name,
+      description,
+      properties,
+      primaryKey,
+      covers,
+      supportsFileTransfer,
+      restricted,
+    }: StreamDefinition,
+    deletions: { readonly listsEveryRow?: true } = {},
+  ) {
     this.stream = new Stream({
       name,
       jsonSchema: {
@@ -101,6 +104,7 @@ export abstract class SharePointStream {
       emitsDeletes: true,
       partitionKey: ['siteUrl'],
       supportsFileTransfer,
+      ...deletions,
     });
     this.covers = covers;
     this.restricted = restricted === true;

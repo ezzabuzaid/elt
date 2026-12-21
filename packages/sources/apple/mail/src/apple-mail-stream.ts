@@ -1,5 +1,3 @@
-import { ClosedWorld } from '@zukhruf/snapshot-differential';
-
 import {
   type CopyConfiguration,
   type FieldSchema,
@@ -60,6 +58,7 @@ export abstract class AppleMailStream {
   // Every read is the whole store, so incremental copies diff snapshots.
   readonly sourceDefinedCursor = true;
   readonly emitsDeletes = true;
+  readonly listsEveryRow = true;
   // A new Stream each call: the source asks once, for its catalog.
   describe(): Stream {
     return new Stream(this);
@@ -109,7 +108,6 @@ export abstract class AppleMailStream {
     states: PartitionStates,
   ): AsyncIterable<SourceMessage> {
     return diffSnapshot(configuration, records(this.entries(scan)), states, {
-      policy: new ClosedWorld(),
       signal,
     });
   }

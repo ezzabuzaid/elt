@@ -1,4 +1,4 @@
-import { ClosedWorld, Retention } from '@zukhruf/snapshot-differential';
+import { Retention } from '@zukhruf/snapshot-differential';
 
 import {
   type CopyConfiguration,
@@ -83,6 +83,13 @@ export abstract class WhatsAppStream<P extends Properties, Row> {
   // Every read is the whole store, so incremental copies diff snapshots.
   readonly sourceDefinedCursor = true;
   readonly emitsDeletes = true;
+  // The field of the stream's expiry, for streams WhatsApp expires.
+  readonly expiresBy: string | undefined = undefined;
+  // A read lists the whole store, so only an expiring stream keeps rows
+  // the store dropped.
+  get listsEveryRow(): true | undefined {
+    return this.expiresBy === undefined ? true : undefined;
+  }
   // A new Stream each call: the source asks once, for its catalog.
   describe(): Stream {
     return new Stream(this);
@@ -102,8 +109,7 @@ export abstract class WhatsAppStream<P extends Properties, Row> {
   ): ReturnType<typeof diffSnapshot<SchemaRecord<P>>> {
     const horizon = this.horizon(scan);
     return diffSnapshot(configuration, this.read(scan), states, {
-      policy:
-        horizon === undefined ? new ClosedWorld() : new Retention(horizon),
+      ...(horizon === undefined ? {} : { policy: new Retention(horizon) }),
       signal,
     });
   }

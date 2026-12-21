@@ -1,5 +1,3 @@
-import { ClosedWorld } from '@zukhruf/snapshot-differential';
-
 import {
   Catalog,
   type ChangeSignal,
@@ -117,7 +115,6 @@ export class ArcDesktopSource extends Source<SidebarRead> {
       configuration.stream,
     ).records(read.content, this.scope);
     yield* diffSnapshot(configuration, records, states, {
-      policy: new ClosedWorld(),
       signal,
     });
   }

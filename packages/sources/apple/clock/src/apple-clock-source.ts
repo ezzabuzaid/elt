@@ -1,5 +1,3 @@
-import { ClosedWorld } from '@zukhruf/snapshot-differential';
-
 import {
   Catalog,
   type CopyConfiguration,
@@ -102,7 +100,6 @@ export class AppleClockSource extends Source<ClockSnapshot> {
       configuration.stream,
     ).read(snapshot);
     yield* diffSnapshot(configuration, records, states, {
-      policy: new ClosedWorld(),
       signal,
     });
   }

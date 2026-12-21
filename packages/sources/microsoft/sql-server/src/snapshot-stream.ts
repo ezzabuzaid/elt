@@ -1,5 +1,3 @@
-import { ClosedWorld } from '@zukhruf/snapshot-differential';
-
 import {
   type CopyConfiguration,
   type ExtractionCoverage,
@@ -34,6 +32,7 @@ export class SnapshotStream extends SqlServerStream {
       supportedSyncModes: ['full_refresh', 'incremental'],
       sourceDefinedCursor: true,
       emitsDeletes: true,
+      listsEveryRow: true,
       strategy: `Read in full on every sync; new and changed rows and deletions apply.${hint}${whole.hint}`,
     });
     this.#whole = whole;
@@ -58,7 +57,6 @@ export class SnapshotStream extends SqlServerStream {
     states: PartitionStates,
   ): AsyncIterable<SourceMessage> {
     return diffSnapshot(configuration, this.records(session, read), states, {
-      policy: new ClosedWorld(),
       signal: read.signal,
     });
   }

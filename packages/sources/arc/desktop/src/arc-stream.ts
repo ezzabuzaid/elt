@@ -53,6 +53,7 @@ export abstract class ArcStream<P extends Properties> {
       supportedSyncModes: ['full_refresh', 'incremental'],
       sourceDefinedCursor: true,
       emitsDeletes: true,
+      listsEveryRow: true,
     });
   }
 

@@ -42,6 +42,7 @@ export abstract class ClockStream<P extends Properties> {
       supportedSyncModes: ['full_refresh', 'incremental'],
       sourceDefinedCursor: true,
       emitsDeletes: true,
+      listsEveryRow: true,
     });
   }
   read(snapshot: ClockSnapshot): SchemaRecord<P>[] {

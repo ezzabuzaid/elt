@@ -1,7 +1,4 @@
-import {
-  ClosedWorld,
-  type SnapshotGroup,
-} from '@zukhruf/snapshot-differential';
+import type { SnapshotGroup } from '@zukhruf/snapshot-differential';
 
 import type {
   CopyConfiguration,
@@ -64,7 +61,7 @@ export abstract class MailMessageStream extends AppleMailStream {
       configuration,
       this.#accepted(scan, records),
       snapshot,
-      { policy: new ClosedWorld(), signal },
+      { signal },
     );
   }
 
