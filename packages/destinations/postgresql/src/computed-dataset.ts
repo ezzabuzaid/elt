@@ -316,11 +316,13 @@ export class ComputedDataset<Input> extends DerivedDataset<PostgresTable> {
     readonly trigger: RefreshTrigger;
   }): Promise<void> {
     // Open from the start, so it closes a refresh that a process ended; with
-    // no commit it is no span, and leaves the positions as they are.
+    // no commit it is no span, and leaves the positions as they are. A
+    // refresh is no pass, so its statements take no signal (ADR 0050).
     await using load = await PostgresLoad.open(
       this.into.url,
       { dataset: this.name },
       { clock, retention: this.into.retention },
+      undefined,
     );
     const status = new PostgresDerivedStatus(
       load.sql,

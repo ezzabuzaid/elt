@@ -89,11 +89,13 @@ export class PostgresDestination extends Destination<
   override async load(owner: {
     clock: PipelineClock;
     connection: string;
+    signal: AbortSignal;
   }): Promise<Load<PostgresTable, 'postgres'>> {
     const load = await PostgresLoad.open(
       this.#url,
       { connector: owner.connection },
       { clock: owner.clock, retention: this.retention },
+      owner.signal,
     );
     return {
       checkpoints: new CheckpointStore(

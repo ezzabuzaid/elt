@@ -1,8 +1,9 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
-import { SemaphoreSlim } from '@zukhruf/async';
+import { SemaphoreSlim, untilAborted } from '@zukhruf/async';
 import { CheckpointFencedError } from '@zukhruf/checkpoint';
+import { waitFor } from '@zukhruf/testing/async';
 import { Postgres } from '@zukhruf/testing/postgres';
 import postgres from 'postgres';
 
@@ -100,7 +101,7 @@ class Notes extends Source {
   }
 }
 
-// A database of its own, a client of it, and the pipeline of a connection id
+// A database of its own, its URL, a client of it, and the pipeline of a connection id
 // with one incremental copy id of the notes into it, which keeps the copy's
 // checkpoint in _warehouse.
 async function notesDatabase() {
@@ -141,6 +142,7 @@ async function notesDatabase() {
   };
   const disposal = owned.move();
   return {
+    url,
     sql,
     pipeline,
     loaded,
@@ -293,4 +295,54 @@ test('a commit whose claim of the target fails on the server fails its copy with
       message: 'column "id" of relation "_warehouse.raw_notes" does not exist',
     },
   );
+});
+
+test('a run stopped while its commit waits for a lock on the table settles while the lock is still held: it rejects with the reason, the sync history records the attempt as cancelled, and the note and the checkpoint of the commit roll back', async (t) => {
+  await using database = await notesDatabase();
+  const { url, pipeline, loaded, position } = database;
+  await pipeline('notes', new Notes(notes, ['a'])).run();
+  const source = new Notes(notes, ['a', 'b']);
+  const held = holding(source, 'b');
+  const controller = new AbortController();
+  const reason = new Error('the Mac is about to sleep');
+  const running = rejection(
+    pipeline('notes', source).run({ signal: controller.signal }),
+  );
+  await held.held;
+  // Another session holds the table, so the commit of b waits for it.
+  await using client = postgres(url, { max: 1, onnotice: () => {} });
+  await using locker = await client.reserve();
+  await locker`BEGIN`;
+  await locker`LOCK TABLE _warehouse.raw_notes IN ACCESS EXCLUSIVE MODE`;
+  let settled: unknown;
+  try {
+    held.release();
+    await waitFor(
+      async () => {
+        const [row] = await database.sql<{ waiting: number }[]>`
+          SELECT count(*)::int AS waiting FROM pg_stat_activity
+          WHERE datname = current_database() AND application_name = 'elt'
+            AND wait_event_type = 'Lock'`;
+        assert.equal(row?.waiting, 1);
+      },
+      { signal: t.signal },
+    );
+
+    controller.abort(reason);
+    // Only a stop of the commit's statement settles the run before the
+    // lock goes; else the test's limit ends the wait.
+    settled = await untilAborted(running, t.signal);
+  } finally {
+    await locker`ROLLBACK`;
+    await running;
+  }
+
+  assert.equal(settled, reason);
+  const [attempt] = await database.sql<{ status: string }[]>`
+    SELECT status FROM _warehouse.sync_attempts ORDER BY id DESC LIMIT 1`;
+  assert.equal(attempt?.status, 'cancelled');
+  assert.deepEqual(await loaded(), ['a']);
+  assert.deepEqual(Reflect.get(Object(await position()), 'state'), {
+    read: 1,
+  });
 });

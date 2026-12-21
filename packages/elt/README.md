@@ -1284,7 +1284,7 @@ The destination contract:
 
 - Declarations are frozen, and you can use them again.
 - `Destination.createWriter(configuration, target)` selects a strategy of the storage with no I/O.
-- `Destination.load({ clock, connection })` opens the one hold of the pass on the storage. `connection` is the name of the connection whose pass opens it, so a destination that records its loads can name each one.
+- `Destination.load({ clock, connection, signal })` opens the one hold of the pass on the storage. `connection` is the name of the connection whose pass opens it, so a destination that records its loads can name each one. `signal` is the signal of the pass. When it aborts, the destination stops the statement that runs, so its transaction rolls back, and starts no other statement of the pass. The pass then rejects with the reason of the signal and records the copies as cancelled. See [ADR 0050](./docs/adr/0050-a-destination-stops-its-statements-when-the-signal-of-the-pass-aborts.md).
 - `load.prepare(configuration, target, { writer, reloading })` gives each stream its `Stage`. A `Stage` has `apply`, `commit` and `discard`. It also has `fresh`, which is true when the target holds none of the earlier rows of the copy, so the copy reads from no checkpoint; `reloading`, which is true while commits go to a hidden target; and `complete`, which puts that hidden target in the place of the target after the stream ends with no failure.
 - `Destination.failureType(error)` gives the [failure type](#failure-types) of each error that the destination raised. Each destination must implement it.
 - Each destination uses `reloadMode` to decide what to do with the target: load into it, make it, evolve a stored target that the stream does not fit now ([shape changes](#shape-changes)), open a reload for an overwrite whose stored target does not fit now, or continue the reload that the last run of the copy left open. A `RESET` of the full stream also opens a reload.
@@ -2163,6 +2163,7 @@ abstract class Destination<Target extends DestinationTarget, E extends Engine> {
   abstract load(options: {
     clock: PipelineClock;
     connection: string;
+    signal: AbortSignal;
   }): Promise<Load<Target, E>>;
   abstract checkpoints(options: {
     clock: PipelineClock;

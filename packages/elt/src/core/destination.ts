@@ -84,9 +84,15 @@ export abstract class Destination<
 
   // A destination that records the time of a load reads it from clock. One
   // that records which connection made a load reads its name from connection.
+  // signal is the pass's: once it aborts, the statement that the load or a
+  // stage runs stops, its transaction rolls back, and the call rejects with
+  // signal.reason, as Go's database/sql cancels a query on the context of
+  // QueryContext (ADR 0050). A statement of SQLite blocks the thread, so the
+  // signal cannot abort while it runs.
   abstract load(options: {
     clock: PipelineClock;
     connection: string;
+    signal: AbortSignal;
   }): Promise<Load<Target, E>>;
 
   // The copies' checkpoints on a connection of their own, for a reset or a
