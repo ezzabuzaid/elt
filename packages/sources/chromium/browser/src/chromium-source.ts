@@ -12,7 +12,6 @@ import {
   Source,
   type SourceMessage,
   type Stream,
-  diffSnapshot,
 } from '@eltjs/elt';
 import { ChromiumBookmarks } from '@eltjs/sdk-chromium-bookmarks';
 import type { ChromiumBrowser } from '@eltjs/sdk-chromium-browser';
@@ -202,12 +201,9 @@ export class ChromiumSource extends Source<ChromiumScan> {
     signal: AbortSignal | undefined,
     states: PartitionStates,
   ): AsyncGenerator<SourceMessage> {
-    const { stream } = configuration;
-    const reader = this.#streams.readerOf(stream);
-    yield* diffSnapshot(configuration, reader.read(stream, scan), states, {
-      policy: reader.policy(scan),
-      signal,
-    });
+    yield* this.#streams
+      .readerOf(configuration.stream)
+      .messages(configuration, scan, states, signal);
   }
 
   #stores(streams: readonly Stream[]): Set<ChromiumStore> {

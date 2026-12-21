@@ -5,7 +5,7 @@ import {
 } from '@eltjs/sdk-chromium-bookmarks';
 
 import type { ChromiumScan, Profiled } from '../chromium-scan.ts';
-import { ChromiumStream, chromiumFields } from '../chromium-stream.ts';
+import { WholeStoreStream, chromiumFields } from '../chromium-stream.ts';
 
 const properties = {
   profileId: chromiumFields.profileId,
@@ -73,7 +73,7 @@ const properties = {
   },
 } as const;
 
-export class BookmarksStream extends ChromiumStream<
+export class BookmarksStream extends WholeStoreStream<
   typeof properties,
   Profiled<ChromiumBookmark>
 > {

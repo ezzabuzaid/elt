@@ -2,7 +2,7 @@ import type { RecordDraft } from '@eltjs/elt';
 import type { HistoryUrl } from '@eltjs/sdk-chromium-history';
 
 import type { ChromiumScan, Profiled } from '../chromium-scan.ts';
-import { ChromiumStream, chromiumFields } from '../chromium-stream.ts';
+import { IdRangeStream, chromiumFields } from '../chromium-stream.ts';
 
 const properties = {
   profileId: chromiumFields.profileId,
@@ -38,9 +38,9 @@ const properties = {
   },
 } as const;
 
-export class HistoryItemsStream extends ChromiumStream<
+export class HistoryItemsStream extends IdRangeStream<
   typeof properties,
-  Profiled<HistoryUrl>
+  HistoryUrl
 > {
   readonly name = 'historyItems';
   readonly store = 'history';
@@ -54,8 +54,8 @@ export class HistoryItemsStream extends ChromiumStream<
     super(expires ? ({ row }) => row.expiresAt : undefined);
   }
 
-  protected rows(scan: ChromiumScan) {
-    return scan.history.urls();
+  protected ranges(scan: ChromiumScan) {
+    return scan.history.urlRanges();
   }
 
   protected record({

@@ -1,3 +1,4 @@
+import { hash } from 'node:crypto';
 import type { SQLOutputValue } from 'node:sqlite';
 
 import type { Snapshot } from '@zukhruf/sqlite-snapshot';
@@ -123,12 +124,26 @@ export type HistorySearchTerm = {
   readonly expiresAt: string | null;
 };
 
+// The ids from first to last, both included.
+export type IdRange = { readonly first: number; readonly last: number };
+
+// One range of a table's ids that holds rows, and a SHA-256 of every column
+// that the range's read gives, of each row in id order: it changes when a row
+// of the range is added, changed or removed, as pt-table-checksum's chunk
+// checksum does.
+export type IdRangeDigest = IdRange & { readonly digest: string };
+
 // One profile's History, at the last commit of the browser. The browser holds
 // the database with SQLite's exclusive locking mode while it runs, so the
 // reader reads a checked copy. Each read gives its rows one at a time.
+// urlRanges and visitRanges split their table into ranges of size ids, the
+// first at a multiple of size, so that a reader reads only the ranges whose
+// digest changed.
 export interface ChromiumHistory extends Disposable {
-  urls(): IteratorObject<HistoryUrl, undefined>;
-  visits(): IteratorObject<HistoryVisit, undefined>;
+  urlRanges(size: number): readonly IdRangeDigest[];
+  urls(range: IdRange): IteratorObject<HistoryUrl, undefined>;
+  visitRanges(size: number): readonly IdRangeDigest[];
+  visits(range: IdRange): IteratorObject<HistoryVisit, undefined>;
   downloads(): IteratorObject<HistoryDownload, undefined>;
   searchTerms(): IteratorObject<HistorySearchTerm, undefined>;
 }
@@ -160,8 +175,14 @@ export function chromiumHistoryLastWrite(path: string): Date {
 }
 
 class EmptyHistory implements ChromiumHistory {
+  urlRanges() {
+    return [];
+  }
   urls() {
     return Iterator.from<HistoryUrl>([]);
+  }
+  visitRanges() {
+    return [];
   }
   visits() {
     return Iterator.from<HistoryVisit>([]);
@@ -184,83 +205,63 @@ class StoredHistory implements ChromiumHistory {
     this.#expires = expires;
   }
 
-  urls() {
-    return this.#snapshot
-      .iterate(
-        `SELECT id, url, title, visit_count, typed_count,
-           CAST(last_visit_time AS TEXT) AS last_visit_time, hidden
-         FROM urls ORDER BY id`,
-      )
-      .map((row): HistoryUrl => ({
-        id: integer(row.id),
-        url: text(row.url),
-        title: text(row.title),
-        visitCount: integer(row.visit_count),
-        typedCount: integer(row.typed_count),
-        lastVisitedAt: instant(row.last_visit_time),
-        hidden: flag(row.hidden),
-        // A URL goes with its last visit, 87 days after it at the soonest.
-        expiresAt: this.#expiry(row.last_visit_time, keptDays - earlyDays),
-      }));
+  urlRanges(size: number): readonly IdRangeDigest[] {
+    return this.#ranges(urlRead, size);
   }
 
-  visits() {
-    return this.#snapshot
-      .iterate(
-        `SELECT v.id, v.url, CAST(v.visit_time AS TEXT) AS visit_time,
-           v.from_visit, v.external_referrer_url, v.transition, v.segment_id,
-           v.visit_duration, v.incremented_omnibox_typed_score, v.opener_visit,
-           v.originator_cache_guid, v.originator_visit_id,
-           v.originator_from_visit, v.originator_opener_visit,
-           v.is_known_to_sync, v.consider_for_ntp_most_visited,
-           v.visited_link_id, v.app_id, s.source,
-           c.visit_id AS context_visit_id, c.context_annotation_flags,
-           c.duration_since_last_visit, c.page_end_reason,
-           c.total_foreground_duration, c.browser_type, c.window_id, c.tab_id,
-           CAST(c.task_id AS TEXT) AS task_id,
-           CAST(c.root_task_id AS TEXT) AS root_task_id,
-           CAST(c.parent_task_id AS TEXT) AS parent_task_id, c.response_code
-         FROM visits v
-         LEFT JOIN visit_source s ON s.id = v.id
-         LEFT JOIN context_annotations c ON c.visit_id = v.id
-         ORDER BY v.id`,
-      )
-      .map((row): HistoryVisit => {
-        const transition = integer(row.transition);
-        const type = transitionType(transition);
-        return {
-          id: integer(row.id),
-          urlId: integer(row.url),
-          visitedAt: instant(row.visit_time),
-          fromVisitId: reference(row.from_visit),
-          externalReferrerUrl: optionalText(row.external_referrer_url),
-          transition,
-          transitionType: type,
-          transitionQualifiers: transitionQualifiers(transition),
-          segmentId: reference(row.segment_id),
-          durationMicros: integer(row.visit_duration),
-          incrementedOmniboxTypedScore: flag(
-            row.incremented_omnibox_typed_score,
-          ),
-          openerVisitId: reference(row.opener_visit),
-          originatorCacheGuid: optionalText(row.originator_cache_guid),
-          originatorVisitId: reference(row.originator_visit_id),
-          originatorFromVisitId: reference(row.originator_from_visit),
-          originatorOpenerVisitId: reference(row.originator_opener_visit),
-          knownToSync: flag(row.is_known_to_sync),
-          considerForNtpMostVisited: flag(row.consider_for_ntp_most_visited),
-          visitedLinkId: reference(row.visited_link_id),
-          appId: optionalText(row.app_id),
-          // Chromium writes a source only for a visit the user did not
-          // browse to on this device; a visit with none was browsed (1).
-          source: row.source === null ? 1 : integer(row.source),
-          context: row.context_visit_id === null ? null : context(row),
-          expiresAt: this.#expiry(
-            row.visit_time,
-            type === 'auto_subframe' ? keptDays - earlyDays : keptDays,
-          ),
-        };
-      });
+  urls(range: IdRange) {
+    return this.#rows(urlRead, range).map((row): HistoryUrl => ({
+      id: integer(row.id),
+      url: text(row.url),
+      title: text(row.title),
+      visitCount: integer(row.visit_count),
+      typedCount: integer(row.typed_count),
+      lastVisitedAt: instant(row.last_visit_time),
+      hidden: flag(row.hidden),
+      // A URL goes with its last visit, 87 days after it at the soonest.
+      expiresAt: this.#expiry(row.last_visit_time, keptDays - earlyDays),
+    }));
+  }
+
+  visitRanges(size: number): readonly IdRangeDigest[] {
+    return this.#ranges(visitRead, size);
+  }
+
+  visits(range: IdRange) {
+    return this.#rows(visitRead, range).map((row): HistoryVisit => {
+      const transition = integer(row.transition);
+      const type = transitionType(transition);
+      return {
+        id: integer(row.id),
+        urlId: integer(row.url),
+        visitedAt: instant(row.visit_time),
+        fromVisitId: reference(row.from_visit),
+        externalReferrerUrl: optionalText(row.external_referrer_url),
+        transition,
+        transitionType: type,
+        transitionQualifiers: transitionQualifiers(transition),
+        segmentId: reference(row.segment_id),
+        durationMicros: integer(row.visit_duration),
+        incrementedOmniboxTypedScore: flag(row.incremented_omnibox_typed_score),
+        openerVisitId: reference(row.opener_visit),
+        originatorCacheGuid: optionalText(row.originator_cache_guid),
+        originatorVisitId: reference(row.originator_visit_id),
+        originatorFromVisitId: reference(row.originator_from_visit),
+        originatorOpenerVisitId: reference(row.originator_opener_visit),
+        knownToSync: flag(row.is_known_to_sync),
+        considerForNtpMostVisited: flag(row.consider_for_ntp_most_visited),
+        visitedLinkId: reference(row.visited_link_id),
+        appId: optionalText(row.app_id),
+        // Chromium writes a source only for a visit the user did not
+        // browse to on this device; a visit with none was browsed (1).
+        source: row.source === null ? 1 : integer(row.source),
+        context: row.context_visit_id === null ? null : context(row),
+        expiresAt: this.#expiry(
+          row.visit_time,
+          type === 'auto_subframe' ? keptDays - earlyDays : keptDays,
+        ),
+      };
+    });
   }
 
   downloads() {
@@ -340,6 +341,46 @@ class StoredHistory implements ChromiumHistory {
       }));
   }
 
+  // The rows of the ids from first to last, in id order.
+  #rows({ columns, source }: IdRangeRead, { first, last }: IdRange) {
+    return this.#snapshot.iterate(
+      `SELECT ${Object.entries(columns)
+        .map(([name, value]) => `${value} AS ${name}`)
+        .join(', ')}
+       ${source} WHERE ${columns.id} BETWEEN ? AND ? ORDER BY ${columns.id}`,
+      first,
+      last,
+    );
+  }
+
+  // quote() keeps NULL, a number and its text apart in the digest.
+  #ranges({ columns, source }: IdRangeRead, size: number): IdRangeDigest[] {
+    if (!Number.isSafeInteger(size) || size < 1)
+      throw new RangeError(
+        `A History range holds a positive whole number of ids, not ${size}`,
+      );
+    return this.#snapshot
+      .iterate(
+        `SELECT ${columns.id} / ? AS bucket,
+           group_concat(concat_ws(char(31), ${Object.values(columns)
+             .map((value) => `quote(${value})`)
+             .join(', ')}), char(30) ORDER BY ${columns.id}) AS rows
+         ${source} GROUP BY 1 ORDER BY 1`,
+        // node:sqlite binds a number as a REAL, whose division keeps the
+        // fraction; a bigint binds as an INTEGER.
+        BigInt(size),
+      )
+      .map(({ bucket, rows }) => {
+        const first = integer(bucket) * size;
+        return {
+          first,
+          last: first + size - 1,
+          digest: hash('sha256', text(rows), 'base64url'),
+        };
+      })
+      .toArray();
+  }
+
   // When Chromium removes a row, days after time, to the millisecond; null
   // when the browser keeps every row. A row with no time, such as a search
   // term whose URL is gone, is past its removal time.
@@ -354,6 +395,67 @@ class StoredHistory implements ChromiumHistory {
     this.#snapshot[Symbol.dispose]();
   }
 }
+
+// A read by id range: each column it gives by name with the SQL that gives
+// it, id the row's id, and the FROM clause with its joins. A range's digest
+// covers the same columns, so a change that the read can see changes the
+// digest.
+type IdRangeRead = {
+  readonly columns: { readonly id: string } & Readonly<Record<string, string>>;
+  readonly source: string;
+};
+
+const urlRead: IdRangeRead = {
+  columns: {
+    id: 'id',
+    url: 'url',
+    title: 'title',
+    visit_count: 'visit_count',
+    typed_count: 'typed_count',
+    last_visit_time: 'CAST(last_visit_time AS TEXT)',
+    hidden: 'hidden',
+  },
+  source: 'FROM urls',
+};
+
+const visitRead: IdRangeRead = {
+  columns: {
+    id: 'v.id',
+    url: 'v.url',
+    visit_time: 'CAST(v.visit_time AS TEXT)',
+    from_visit: 'v.from_visit',
+    external_referrer_url: 'v.external_referrer_url',
+    transition: 'v.transition',
+    segment_id: 'v.segment_id',
+    visit_duration: 'v.visit_duration',
+    incremented_omnibox_typed_score: 'v.incremented_omnibox_typed_score',
+    opener_visit: 'v.opener_visit',
+    originator_cache_guid: 'v.originator_cache_guid',
+    originator_visit_id: 'v.originator_visit_id',
+    originator_from_visit: 'v.originator_from_visit',
+    originator_opener_visit: 'v.originator_opener_visit',
+    is_known_to_sync: 'v.is_known_to_sync',
+    consider_for_ntp_most_visited: 'v.consider_for_ntp_most_visited',
+    visited_link_id: 'v.visited_link_id',
+    app_id: 'v.app_id',
+    source: 's.source',
+    context_visit_id: 'c.visit_id',
+    context_annotation_flags: 'c.context_annotation_flags',
+    duration_since_last_visit: 'c.duration_since_last_visit',
+    page_end_reason: 'c.page_end_reason',
+    total_foreground_duration: 'c.total_foreground_duration',
+    browser_type: 'c.browser_type',
+    window_id: 'c.window_id',
+    tab_id: 'c.tab_id',
+    task_id: 'CAST(c.task_id AS TEXT)',
+    root_task_id: 'CAST(c.root_task_id AS TEXT)',
+    parent_task_id: 'CAST(c.parent_task_id AS TEXT)',
+    response_code: 'c.response_code',
+  },
+  source: `FROM visits v
+    LEFT JOIN visit_source s ON s.id = v.id
+    LEFT JOIN context_annotations c ON c.visit_id = v.id`,
+};
 
 function context(row: Row): VisitContext {
   return {

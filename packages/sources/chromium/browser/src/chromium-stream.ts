@@ -5,13 +5,24 @@ import {
 } from '@zukhruf/snapshot-differential';
 
 import {
+  type CopyConfiguration,
+  type PartitionStates,
   type Properties,
   type RecordDraft,
+  type SourceMessage,
   Stream,
+  diffGroupedSnapshot,
+  diffSnapshot,
+  resumeGroupedSnapshot,
   validateRecords,
 } from '@eltjs/elt';
 
-import type { ChromiumScan, ChromiumStore } from './chromium-scan.ts';
+import type {
+  ChromiumScan,
+  ChromiumStore,
+  HistoryRange,
+  Profiled,
+} from './chromium-scan.ts';
 
 export const chromiumFields = {
   profileId: {
@@ -37,20 +48,10 @@ const expiresAt = {
     'When the browser removes this record by age, as Chromium does: a visit 90 days after it happened, the visit of a frame that loaded on its own 3 days sooner, and a URL and its search terms with their last visit, 87 days after it at the soonest. A record that has no time is past it.',
 } as const;
 
-// What the source needs from any stream, whatever its record type.
-export type ChromiumReader = {
-  readonly name: string;
-  readonly store: ChromiumStore;
-  describe(): Stream;
-  read(stream: Stream, scan: ChromiumScan): Iterable<Record<string, unknown>>;
-  policy(scan: ChromiumScan): DeletionPolicy;
-};
-
-// A stream of one profile store: its description, and how its records come
-// out of a run's scan. Every read is the whole store, so incremental copies
-// diff snapshots. A stream that the browser expires, for a browser that
-// removes old history, has expiresAt and keeps a record that vanished past
-// it.
+// A stream of one profile store: its description, and how a row of a run's
+// scan becomes a record. Incremental copies diff snapshots. A stream that the
+// browser expires, for a browser that removes old history, has expiresAt and
+// keeps a record that vanished past it.
 export abstract class ChromiumStream<P extends Properties, Row> {
   abstract readonly name: string;
   abstract readonly store: ChromiumStore;
@@ -87,13 +88,20 @@ export abstract class ChromiumStream<P extends Properties, Row> {
     });
   }
 
-  // One record at a time, so a pass never holds a whole store's rows.
-  *read(
-    stream: Stream,
+  abstract messages(
+    configuration: CopyConfiguration,
     scan: ChromiumScan,
+    states: PartitionStates,
+    signal: AbortSignal | undefined,
+  ): AsyncGenerator<SourceMessage>;
+
+  // One record at a time, so a pass never holds a whole store's rows.
+  protected *records(
+    stream: Stream,
+    rows: Iterable<Row>,
   ): Generator<Record<string, unknown>> {
     const expiry = this.#expiry;
-    for (const row of this.rows(scan)) {
+    for (const row of rows) {
       const draft = this.record(row);
       yield* validateRecords(
         stream,
@@ -104,13 +112,75 @@ export abstract class ChromiumStream<P extends Properties, Row> {
   }
 
   // The browser removed what expired before the scan began.
-  policy(scan: ChromiumScan): DeletionPolicy {
+  protected policy(scan: ChromiumScan): DeletionPolicy {
     return this.#expiry === undefined
       ? new ClosedWorld()
       : new Retention(scan.startedAt);
   }
 
-  protected abstract rows(scan: ChromiumScan): Iterable<Row>;
-
   protected abstract record(row: Row): RecordDraft<P>;
+}
+
+// What the source needs from any stream, whatever its record type.
+export type ChromiumReader = Pick<
+  ChromiumStream<Properties, unknown>,
+  'name' | 'store' | 'describe' | 'messages'
+>;
+
+// A stream whose rows each pass reads whole from its store, and diffs record
+// by record.
+export abstract class WholeStoreStream<
+  P extends Properties,
+  Row,
+> extends ChromiumStream<P, Row> {
+  messages(
+    configuration: CopyConfiguration,
+    scan: ChromiumScan,
+    states: PartitionStates,
+    signal: AbortSignal | undefined,
+  ): AsyncGenerator<SourceMessage> {
+    return diffSnapshot(
+      configuration,
+      this.records(configuration.stream, this.rows(scan)),
+      states,
+      { policy: this.policy(scan), signal },
+    );
+  }
+
+  protected abstract rows(scan: ChromiumScan): Iterable<Row>;
+}
+
+// Bumped whenever record() or a range stream's fields change, so that every
+// range is read again.
+const recordVersion = 1;
+
+// A History stream whose table each pass reads by id range: only a range whose
+// digest changed is read again, validated and diffed, as pt-table-checksum
+// compares a table chunk by chunk. A key that no range holds any more is
+// judged by the policy. See ADR 0003.
+export abstract class IdRangeStream<
+  P extends Properties,
+  Row,
+> extends ChromiumStream<P, Profiled<Row>> {
+  async *messages(
+    configuration: CopyConfiguration,
+    scan: ChromiumScan,
+    states: PartitionStates,
+    signal: AbortSignal | undefined,
+  ): AsyncGenerator<SourceMessage> {
+    const groups = this.ranges(scan).map((range) => ({
+      key: `${range.profileId}/${range.first}`,
+      fingerprint: `${recordVersion}:${range.digest}`,
+      records: () => this.records(configuration.stream, range.rows()),
+    }));
+    await using snapshot = await resumeGroupedSnapshot(configuration, states);
+    yield* diffGroupedSnapshot(configuration, groups, snapshot, states, {
+      policy: this.policy(scan),
+      signal,
+    });
+  }
+
+  protected abstract ranges(
+    scan: ChromiumScan,
+  ): IteratorObject<HistoryRange<Row>, undefined>;
 }

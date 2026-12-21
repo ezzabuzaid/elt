@@ -2,7 +2,7 @@ import type { RecordDraft } from '@eltjs/elt';
 import type { HistoryDownload } from '@eltjs/sdk-chromium-history';
 
 import type { ChromiumScan, Profiled } from '../chromium-scan.ts';
-import { ChromiumStream, chromiumFields } from '../chromium-stream.ts';
+import { WholeStoreStream, chromiumFields } from '../chromium-stream.ts';
 
 const { nullableText } = chromiumFields;
 
@@ -134,7 +134,7 @@ const properties = {
   },
 } as const;
 
-export class DownloadsStream extends ChromiumStream<
+export class DownloadsStream extends WholeStoreStream<
   typeof properties,
   Profiled<HistoryDownload>
 > {
