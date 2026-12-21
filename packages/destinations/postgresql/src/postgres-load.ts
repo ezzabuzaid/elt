@@ -16,56 +16,13 @@ import {
   PostgresSession,
   type Queries,
   type Statement,
+  Stopping,
 } from './postgres-session.ts';
 import { warehouse } from './postgres-warehouse.ts';
 
 // The statements of a load on its one connection, inside one commit's
 // transaction or on their own.
 export type Transaction = Queries & Pick<postgres.ReservedSql, 'typed'>;
-
-// The rows of a statement whose caller names no type of them, as postgres.js
-// gives them.
-type Rows = (postgres.Row & Iterable<postgres.Row>)[];
-
-// The statements of a load that stop with the signal of its owner, as Go's
-// database/sql runs a statement of QueryContext (ADR 0050): once the signal
-// aborts, postgres.js cancels the statement that runs, so its transaction
-// rolls back, and fails each later one with 57014 before it is sent. None
-// throws at once, so a statement that fails never leaves the ones sent with
-// it unawaited.
-class Stopping implements Transaction {
-  readonly #sql: postgres.ReservedSql;
-  readonly #signal: AbortSignal | undefined;
-  readonly typed: postgres.ReservedSql['typed'];
-
-  constructor(sql: postgres.ReservedSql, signal: AbortSignal | undefined) {
-    this.#sql = sql;
-    this.#signal = signal;
-    this.typed = sql.typed;
-  }
-
-  unsafe<T extends postgres.MaybeRow[] = Rows>(
-    query: string,
-    parameters?: postgres.ParameterOrJSON<never>[],
-    options?: postgres.UnsafeQueryOptions,
-  ): postgres.PendingQuery<T>;
-  unsafe<T extends postgres.MaybeRow[] = Rows>(
-    query: string,
-    options: postgres.UnsafeQueryOptions,
-  ): postgres.PendingQuery<T>;
-  unsafe<T extends postgres.MaybeRow[]>(
-    query: string,
-    parameters?:
-      postgres.ParameterOrJSON<never>[] | postgres.UnsafeQueryOptions,
-    options?: postgres.UnsafeQueryOptions,
-  ): postgres.PendingQuery<T> {
-    const pending =
-      parameters === undefined || Array.isArray(parameters)
-        ? this.#sql.unsafe<T>(query, parameters, options)
-        : this.#sql.unsafe<T>(query, parameters);
-    return pending.signal(this.#signal);
-  }
-}
 
 // A run's one connection to the database, and its record in the numbering of the
 // database: open from the start of the load until it is disposed, with a

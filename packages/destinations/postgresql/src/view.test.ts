@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
-import { SemaphoreSlim } from '@zukhruf/async';
+import { SemaphoreSlim, untilAborted } from '@zukhruf/async';
+import { waitFor } from '@zukhruf/testing/async';
 import { Postgres } from '@zukhruf/testing/postgres';
 import postgres from 'postgres';
 
@@ -491,5 +492,150 @@ test('a changed declaration replaces the view, and a view that someone made over
       reports: [{ n: 2 }],
       comment: [{ d: 'What loaded.' }],
     },
+  );
+});
+
+test('a refresh stopped while its statement waits for a lock on a table its view reads settles while the lock is still held: the run ends as its passes did, the view and marts.derived_status stay as the refresh before it left them, and no session of the refresh stays in a transaction', async (t) => {
+  await using database = await databases.database();
+  await using clients = new AsyncDisposableStack();
+  const url = database.connectionString;
+  const sql = client(url, clients);
+  // A table that no copy writes, so a lock on it holds up the refresh of
+  // the view alone, not the pass.
+  await sql`CREATE TABLE public.factor (k int NOT NULL)`;
+  await sql`INSERT INTO public.factor VALUES (3)`;
+  const source = new Records(['r1', 'r2']);
+  const pipeline = recordsPipeline(url, source, (marts) => [
+    count(
+      marts,
+      'SELECT (count(*) * min(k))::int AS n FROM records CROSS JOIN public.factor',
+    ),
+  ]);
+  await pipeline.run();
+  const view = async () => [
+    ...(await sql`
+      SELECT 'marts.record_count'::regclass::oid AS oid,
+        pg_get_viewdef('marts.record_count'::regclass) AS definition`),
+  ];
+  const status = async () => [
+    ...(await sql`
+      SELECT state, as_of, refreshed_at, refreshing_since, error
+      FROM marts.derived_status WHERE dataset = 'marts.record_count'`),
+  ];
+  const before = { view: await view(), status: await status() };
+  source.ids = ['r1', 'r2', 'r3'];
+  // Another session holds the table, so the refresh after the pass waits
+  // for it when it compiles the view's query.
+  const locker = await client(url, clients).reserve();
+  clients.defer(() => locker.release());
+  await locker`BEGIN`;
+  await locker`LOCK TABLE public.factor IN ACCESS EXCLUSIVE MODE`;
+  const controller = new AbortController();
+  const running = pipeline.run({ signal: controller.signal });
+  let settled: Awaited<typeof running> | undefined;
+  try {
+    await waitFor(
+      async () => {
+        const [row] = await sql<{ waiting: number }[]>`
+          SELECT count(*)::int AS waiting FROM pg_stat_activity
+          WHERE datname = current_database()
+            AND application_name = 'elt-derived' AND wait_event_type = 'Lock'`;
+        assert.equal(row?.waiting, 1);
+      },
+      { signal: t.signal },
+    );
+
+    controller.abort(new Error('the Mac is about to sleep'));
+    // Only a stop of the refresh's statement settles the run before the
+    // lock goes; else the test's limit ends the wait.
+    settled = await untilAborted(running, t.signal);
+  } finally {
+    await locker`ROLLBACK`;
+    await running;
+  }
+
+  assert.deepEqual(
+    {
+      run: settled?.map(({ count }) => count),
+      view: await view(),
+      status: await status(),
+      transactions: [
+        ...(await sql`
+          SELECT count(*)::int AS n FROM pg_stat_activity
+          WHERE datname = current_database()
+            AND application_name = 'elt-derived'
+            AND state LIKE 'idle in transaction%'`),
+      ],
+    },
+    { run: [3], ...before, transactions: [{ n: 0 }] },
+  );
+});
+
+test('a refresh stopped while it waits for the DDL lock of marts settles while the lock is still held, and leaves the view and marts.derived_status as the refresh before it left them', async (t) => {
+  await using database = await databases.database();
+  await using clients = new AsyncDisposableStack();
+  const url = database.connectionString;
+  const sql = client(url, clients);
+  const source = new Records(['r1', 'r2']);
+  const pipeline = recordsPipeline(url, source, (marts) => [
+    count(marts, 'SELECT count(*)::int AS n FROM records'),
+  ]);
+  await pipeline.run();
+  const view = async () => [
+    ...(await sql`
+      SELECT 'marts.record_count'::regclass::oid AS oid,
+        pg_get_viewdef('marts.record_count'::regclass) AS definition`),
+  ];
+  const status = async () => [
+    ...(await sql`
+      SELECT state, as_of, refreshed_at, refreshing_since, error
+      FROM marts.derived_status WHERE dataset = 'marts.record_count'`),
+  ];
+  const before = { view: await view(), status: await status() };
+  source.ids = ['r1', 'r2', 'r3'];
+  // Another session holds the advisory lock that the DDL of marts takes, so
+  // the refresh after the pass waits for it before it publishes the view.
+  const locker = await client(url, clients).reserve();
+  clients.defer(() => locker.release());
+  await locker`BEGIN`;
+  await locker`SELECT pg_advisory_xact_lock(hashtextextended('elt:marts', 0))`;
+  const controller = new AbortController();
+  const running = pipeline.run({ signal: controller.signal });
+  let settled: Awaited<typeof running> | undefined;
+  try {
+    await waitFor(
+      async () => {
+        const [row] = await sql<{ waiting: number }[]>`
+          SELECT count(*)::int AS waiting FROM pg_stat_activity
+          WHERE datname = current_database()
+            AND application_name = 'elt-derived' AND wait_event = 'advisory'`;
+        assert.equal(row?.waiting, 1);
+      },
+      { signal: t.signal },
+    );
+
+    controller.abort(new Error('the Mac is about to sleep'));
+    // Only a stop of the wait for the lock settles the run before the lock
+    // goes; else the test's limit ends the wait.
+    settled = await untilAborted(running, t.signal);
+  } finally {
+    await locker`ROLLBACK`;
+    await running;
+  }
+
+  assert.deepEqual(
+    {
+      run: settled?.map(({ count }) => count),
+      view: await view(),
+      status: await status(),
+      transactions: [
+        ...(await sql`
+          SELECT count(*)::int AS n FROM pg_stat_activity
+          WHERE datname = current_database()
+            AND application_name = 'elt-derived'
+            AND state LIKE 'idle in transaction%'`),
+      ],
+    },
+    { run: [3], ...before, transactions: [{ n: 0 }] },
   );
 });

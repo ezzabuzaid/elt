@@ -31,6 +31,54 @@ export function statementLimit(url: string): number {
   return Number(new URL(url).searchParams.get('query_timeout') ?? 120);
 }
 
+// A session, a transaction of one or a reserved connection, whose
+// statements may name the types of their parameters.
+type Typed = Pick<postgres.Sql, 'unsafe' | 'typed'>;
+
+// The rows of a statement whose caller names no type of them, as postgres.js
+// gives them.
+type Rows = (postgres.Row & Iterable<postgres.Row>)[];
+
+// The statements of a load, or of a refresh of a view, that stop with the
+// signal of their owner, as Go's database/sql runs a statement of
+// QueryContext (ADR 0050): once the signal aborts, postgres.js cancels the
+// statement that runs, so its transaction rolls back, and fails each later
+// one with 57014 before it is sent. None throws at once, so a statement that
+// fails never leaves the ones sent with it unawaited.
+export class Stopping implements Queries {
+  readonly #sql: Typed;
+  readonly #signal: AbortSignal | undefined;
+  readonly typed: Typed['typed'];
+
+  constructor(sql: Typed, signal: AbortSignal | undefined) {
+    this.#sql = sql;
+    this.#signal = signal;
+    this.typed = sql.typed;
+  }
+
+  unsafe<T extends postgres.MaybeRow[] = Rows>(
+    query: string,
+    parameters?: postgres.ParameterOrJSON<never>[],
+    options?: postgres.UnsafeQueryOptions,
+  ): postgres.PendingQuery<T>;
+  unsafe<T extends postgres.MaybeRow[] = Rows>(
+    query: string,
+    options: postgres.UnsafeQueryOptions,
+  ): postgres.PendingQuery<T>;
+  unsafe<T extends postgres.MaybeRow[]>(
+    query: string,
+    parameters?:
+      postgres.ParameterOrJSON<never>[] | postgres.UnsafeQueryOptions,
+    options?: postgres.UnsafeQueryOptions,
+  ): postgres.PendingQuery<T> {
+    const pending =
+      parameters === undefined || Array.isArray(parameters)
+        ? this.#sql.unsafe<T>(query, parameters, options)
+        : this.#sql.unsafe<T>(query, parameters);
+    return pending.signal(this.#signal);
+  }
+}
+
 // One session, closed however the work using it ends.
 export class PostgresSession implements AsyncDisposable {
   readonly sql: postgres.Sql;
@@ -68,9 +116,11 @@ const schemaKey = (schema: string) => `elt:${schema}`;
 // Serializes, until the transaction ends, the DDL that makes a schema and the
 // objects its loads, views and checkpoints share: Postgres refuses a second
 // session's CREATE SCHEMA or CREATE TABLE of the same name with 23505.
-export async function lockSchema(
-  sql: postgres.ISql,
-  schema: string,
-): Promise<void> {
-  await sql`SELECT pg_advisory_xact_lock(hashtextextended(${schemaKey(schema)}, 0))`;
+export async function lockSchema(sql: Queries, schema: string): Promise<void> {
+  // Prepared, so each lock after the first takes one round trip.
+  await sql.unsafe(
+    'SELECT pg_advisory_xact_lock(hashtextextended($1, 0))',
+    [schemaKey(schema)],
+    fixedText,
+  );
 }
