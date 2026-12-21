@@ -32,3 +32,4 @@ Go's database/sql has the same problem and answer. `QueryContext` and `ExecConte
 ## Confirmation
 
 - `packages/destinations/postgresql/src/checkpoints.test.ts`, in a real `Pipeline` and Postgres: a run stopped while its commit waits for a lock on the table settles while the lock is still held. It rejects with the reason, the sync history records the attempt as cancelled, and the note and the checkpoint of the commit roll back. Without the signal on the statements of the load, the run does not settle until the lock goes.
+- In the same file: a run stopped while the claim of its checkpoint waits for a lock rejects with the reason, and the sync history records the attempt as cancelled, not failed. The claim and the prepare of a copy come before the read, so their failure is recorded apart from the failures of the read, and each records the abort as a cancel too.

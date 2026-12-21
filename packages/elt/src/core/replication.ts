@@ -240,8 +240,7 @@ export async function replicate<
   } catch (error) {
     for (const replication of replications)
       if (!replication.ended) {
-        replication.cancelled = cancelledBy(reading, error);
-        fail(replication, error);
+        fail(replication, error, reading);
       }
   }
   // The read ended, so no diff uses an index of a claim any more.
@@ -303,7 +302,7 @@ async function transfer<Target extends DestinationTarget, E extends Engine>(
         );
       reading.push(replication);
     } catch (error) {
-      fail(replication, error);
+      fail(replication, error, signal);
     }
   if (reading.length === 0) return;
   // Every target is prepared before anything is read; a copy whose target is
@@ -337,8 +336,9 @@ async function transfer<Target extends DestinationTarget, E extends Engine>(
       await replication.files.reconcile(replication.stage.values);
       prepared.push(replication);
     } catch (error) {
-      if (replication.stage !== undefined) await breakStage(replication, error);
-      else fail(replication, error);
+      if (replication.stage !== undefined)
+        await breakStage(replication, error, signal);
+      else fail(replication, error, signal);
     }
   if (prepared.length === 0) return;
   const resumed = new Map<string, readonly ResumedPartition[]>(
@@ -450,8 +450,8 @@ async function transfer<Target extends DestinationTarget, E extends Engine>(
           replication.report();
         }
       } catch (error) {
-        replication.cancelled = cancelledBy(signal, error) || fenced(error);
-        await breakStage(replication, error);
+        await breakStage(replication, error, signal);
+        replication.cancelled ||= fenced(error);
       }
     }
     for (const replication of prepared)
@@ -459,12 +459,12 @@ async function transfer<Target extends DestinationTarget, E extends Engine>(
         await breakStage(
           replication,
           new TypeError(`Source did not end stream ${replication.stream.name}`),
+          signal,
         );
   } catch (error) {
     for (const replication of prepared)
       if (!replication.ended && !replication.broken) {
-        replication.cancelled = cancelledBy(signal, error);
-        await breakStage(replication, error);
+        await breakStage(replication, error, signal);
       }
   }
 }
@@ -796,10 +796,14 @@ function committedRows<Target extends DestinationTarget, E extends Engine>(
   replication.pending.deleted = 0;
 }
 
+// Fails a stream that did not reach its stage; an error that is the abort of
+// signal cancels it instead.
 function fail<Target extends DestinationTarget, E extends Engine>(
   replication: Replicated<Target, E>,
   error: unknown,
+  signal: AbortSignal,
 ): void {
+  replication.cancelled = cancelledBy(signal, error);
   replication.recordFailure(null, error);
   replication.broken = true;
   replication.ended = true;
@@ -808,11 +812,14 @@ function fail<Target extends DestinationTarget, E extends Engine>(
 
 // Fails a stream whose stage or checkpoint failed: its uncommitted rows are
 // dropped with the stage, what it committed before stays, and its later
-// messages are ignored until the source ends it.
+// messages are ignored until the source ends it. An error that is the abort
+// of signal cancels it instead.
 async function breakStage<Target extends DestinationTarget, E extends Engine>(
   replication: Replicated<Target, E>,
   error: unknown,
+  signal: AbortSignal,
 ): Promise<void> {
+  replication.cancelled = cancelledBy(signal, error);
   replication.recordFailure(null, error);
   replication.broken = true;
   const { stage } = replication;

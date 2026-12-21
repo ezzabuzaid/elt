@@ -346,3 +346,52 @@ test('a run stopped while its commit waits for a lock on the table settles while
     read: 1,
   });
 });
+
+test('a run stopped while its copy claims its checkpoint rejects with the reason, and the sync history records the attempt as cancelled, not failed', async (t) => {
+  await using database = await notesDatabase();
+  const { url, pipeline, loaded } = database;
+  await pipeline('notes', new Notes(notes, ['a'])).run();
+  const controller = new AbortController();
+  const reason = new Error('the Mac is about to sleep');
+  // Another session holds the checkpoints, so the claim of the next run
+  // waits for them.
+  await using client = postgres(url, { max: 1, onnotice: () => {} });
+  await using locker = await client.reserve();
+  await locker`BEGIN`;
+  await locker`LOCK TABLE _warehouse.zukhruf_checkpoints IN ACCESS EXCLUSIVE MODE`;
+  const running = rejection(
+    pipeline('notes', new Notes(notes, ['a', 'b'])).run({
+      signal: controller.signal,
+    }),
+  );
+  let settled: unknown;
+  try {
+    await waitFor(
+      async () => {
+        const [row] = await database.sql<{ waiting: number }[]>`
+          SELECT count(*)::int AS waiting FROM pg_stat_activity
+          WHERE datname = current_database() AND application_name = 'elt'
+            AND wait_event_type = 'Lock'`;
+        assert.equal(row?.waiting, 1);
+      },
+      { signal: t.signal },
+    );
+
+    controller.abort(reason);
+    settled = await untilAborted(running, t.signal);
+  } finally {
+    await locker`ROLLBACK`;
+    await running;
+  }
+
+  const recorded = await database.sql<
+    { status: string; error: string | null }[]
+  >`SELECT status, error FROM _warehouse.sync_attempts ORDER BY id`;
+  assert.deepEqual(
+    recorded.map(({ status }) => status),
+    ['succeeded', 'cancelled'],
+    `the attempts recorded: ${JSON.stringify(recorded)}`,
+  );
+  assert.equal(settled, reason);
+  assert.deepEqual(await loaded(), ['a']);
+});
