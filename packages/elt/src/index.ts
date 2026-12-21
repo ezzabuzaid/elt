@@ -128,6 +128,7 @@ export {
   diffSnapshot,
   type FailedGroup,
   type KeptGroup,
+  type ResumedGroupedSnapshot,
   resumeGroupedSnapshot,
   type SnapshotDiffOptions,
 } from './core/snapshot.ts';

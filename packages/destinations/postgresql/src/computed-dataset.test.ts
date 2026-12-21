@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { basename, join } from 'node:path';
 
-import { Latch, SemaphoreSlim } from '@zukhruf/async';
+import { Latch, SemaphoreSlim, untilAborted } from '@zukhruf/async';
 import { TemporaryFiles } from '@zukhruf/fs';
 import { test } from '@zukhruf/parameterized-test';
 import { waitFor } from '@zukhruf/testing/async';
@@ -591,6 +591,176 @@ test('a parser that fails on every file leaves the dataset current in marts.deri
         pending: 0,
       },
     ],
+  );
+});
+
+test('a refresh stopped while its statement waits for a lock on the dataset table settles while the lock is still held: the run ends as its passes did, the transaction of the refresh rolls back, its load closes, and marts.derived_status keeps what the refresh before it left', async (t) => {
+  await using database = await databases.database();
+  await using scratch = await new TemporaryFiles().directory('elt-computed-');
+  await using clients = new AsyncDisposableStack();
+  const url = database.connectionString;
+  const sql = client(url, clients);
+  const files = await filesImport(url, scratch.path);
+  await files.file('a.txt', 'invoice');
+  await files.file('b.txt', 'receipt');
+  files.host.rows = [{ id: '1', ref: 'a.txt' }];
+  await files.pipeline.run();
+  const status = async () => [
+    ...(await sql`
+      SELECT state, as_of, refreshed_at, refreshing_since, error, inputs::int,
+        computed::int, failed::int, pending::int
+      FROM marts.derived_status WHERE dataset = 'marts.file_text'`),
+  ];
+  const before = await status();
+  files.host.rows = [
+    { id: '1', ref: 'a.txt' },
+    { id: '2', ref: 'b.txt' },
+  ];
+  // Another session holds the dataset's table, so the refresh that the
+  // commit of b asks for waits for it.
+  const locker = await client(url, clients).reserve();
+  clients.defer(() => locker.release());
+  await locker`BEGIN`;
+  await locker`LOCK TABLE _warehouse.raw_file_text IN ACCESS EXCLUSIVE MODE`;
+  const controller = new AbortController();
+  const running = files.pipeline.run({ signal: controller.signal });
+  let settled: Awaited<typeof running> | undefined;
+  try {
+    await waitFor(
+      async () => {
+        const [row] = await sql<{ waiting: number }[]>`
+          SELECT count(*)::int AS waiting FROM pg_stat_activity
+          WHERE datname = current_database() AND application_name = 'elt'
+            AND wait_event_type = 'Lock'`;
+        assert.equal(row?.waiting, 1);
+      },
+      { signal: t.signal },
+    );
+
+    controller.abort(new Error('the Mac is about to sleep'));
+    // Only a stop of the refresh's statement settles the run before the
+    // lock goes; else the test's limit ends the wait.
+    settled = await untilAborted(running, t.signal);
+  } finally {
+    await locker`ROLLBACK`;
+    await running;
+  }
+
+  assert.deepEqual(
+    {
+      rows: [...(await sql`SELECT ref FROM marts.file_text ORDER BY ref`)],
+      run: settled?.map(({ count }) => count),
+      parsed: files.parser().parsed,
+      status: await status(),
+      open: [
+        ...(await sql`
+          SELECT count(*)::int AS n FROM _warehouse._elt_loads
+          WHERE closed_at IS NULL`),
+      ],
+      transactions: [
+        ...(await sql`
+          SELECT count(*)::int AS n FROM pg_stat_activity
+          WHERE datname = current_database() AND application_name = 'elt'
+            AND state LIKE 'idle in transaction%'`),
+      ],
+    },
+    {
+      rows: [{ ref: 'a.txt' }],
+      run: [2, 0],
+      parsed: ['a.txt'],
+      status: before,
+      open: [{ n: 0 }],
+      transactions: [{ n: 0 }],
+    },
+  );
+});
+
+test('a refresh stopped while it reads a slow view settles before the read ends: the run ends as its passes did, and the dataset stores none of what the view gives', async (t) => {
+  await using database = await databases.database();
+  await using scratch = await new TemporaryFiles().directory('elt-computed-');
+  await using clients = new AsyncDisposableStack();
+  const url = database.connectionString;
+  const sql = client(url, clients);
+  const store = join(scratch.path, 'files');
+  await mkdir(store);
+  await writeFile(join(store, 'a.txt'), 'invoice');
+  await writeFile(join(store, 'slow.txt'), 'receipt');
+  const host = new FilesHost();
+  const destination = new PostgresDestination({ url });
+  const target = destination.table('files');
+  // Its read waits a minute on the row of slow.txt, longer than the test's
+  // limit and shorter than the statement limit.
+  const slow = new View({
+    into: destination,
+    name: 'slow_files',
+    description: 'The rows, read slowly at slow.txt.',
+    columns: { id: 'Row id.', ref: 'The stored file.' },
+    sql: "SELECT id, ref FROM files CROSS JOIN LATERAL (SELECT pg_sleep(CASE WHEN ref = 'slow.txt' THEN 60 ELSE 0 END)) AS waited",
+  });
+  const parser = new TextParser('text-v1');
+  const pipeline = new Pipeline({
+    clock: globalThis,
+    history: new PostgresSyncHistory({ url }),
+    connections: [
+      new Connection({
+        name: 'files',
+        source: host.source,
+        destination,
+        steps: [new Copy(host.source.streams.files, target)],
+      }),
+    ],
+    derived: [
+      slow,
+      new ComputedDataset({
+        into: destination,
+        name: 'file_text',
+        description: 'The text of each file a slow row names.',
+        from: [slow],
+        compute: new DocumentText({
+          parser: () => parser,
+          files: new LocalFiles({ directory: store }),
+          column: 'ref',
+        }),
+      }),
+    ],
+    admission: new SemaphoreSlim(1),
+  });
+  host.rows = [{ id: '1', ref: 'a.txt' }];
+  await pipeline.run();
+  host.rows = [
+    { id: '1', ref: 'a.txt' },
+    { id: '2', ref: 'slow.txt' },
+  ];
+  const controller = new AbortController();
+  const running = pipeline.run({ signal: controller.signal });
+  let settled: Awaited<typeof running> | undefined;
+  try {
+    await waitFor(
+      async () => {
+        const [row] = await sql<{ sleeping: number }[]>`
+          SELECT count(*)::int AS sleeping FROM pg_stat_activity
+          WHERE datname = current_database() AND application_name = 'elt'
+            AND wait_event = 'PgSleep'`;
+        assert.equal(row?.sleeping, 1);
+      },
+      { signal: t.signal },
+    );
+
+    controller.abort(new Error('the Mac is about to sleep'));
+    // Only a stop of the read settles the run before the sleep ends; else
+    // the test's limit ends the wait.
+    settled = await untilAborted(running, t.signal);
+  } finally {
+    await running;
+  }
+
+  assert.deepEqual(
+    {
+      rows: [...(await sql`SELECT ref FROM marts.file_text ORDER BY ref`)],
+      run: settled?.map(({ count }) => count),
+      parsed: parser.parsed,
+    },
+    { rows: [{ ref: 'a.txt' }], run: [2], parsed: ['a.txt'] },
   );
 });
 

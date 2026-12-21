@@ -6,7 +6,7 @@ import {
 } from '@eltjs/sdk-chromium-history';
 
 import type { ChromiumScan, Profiled } from '../chromium-scan.ts';
-import { ChromiumStream, chromiumFields } from '../chromium-stream.ts';
+import { IdRangeStream, chromiumFields } from '../chromium-stream.ts';
 
 const visitReference = (description: string) =>
   ({ ...chromiumFields.nullableInteger, description }) as const;
@@ -140,9 +140,9 @@ const properties = {
   contextResponseCode: context('The HTTP status code of the page.'),
 } as const;
 
-export class HistoryVisitsStream extends ChromiumStream<
+export class HistoryVisitsStream extends IdRangeStream<
   typeof properties,
-  Profiled<HistoryVisit>
+  HistoryVisit
 > {
   readonly name = 'historyVisits';
   readonly store = 'history';
@@ -156,8 +156,8 @@ export class HistoryVisitsStream extends ChromiumStream<
     super(expires ? ({ row }) => row.expiresAt : undefined);
   }
 
-  protected rows(scan: ChromiumScan) {
-    return scan.history.visits();
+  protected ranges(scan: ChromiumScan) {
+    return scan.history.visitRanges();
   }
 
   protected record({

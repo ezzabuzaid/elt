@@ -31,6 +31,19 @@ export const storeFiles = {
 // A row of one profile's store, with the profile it belongs to.
 export type Profiled<T> = { readonly profileId: string; readonly row: T };
 
+// One range of ids of a table in one profile's History, with a digest that
+// changes when a row the range reads changes, and the rows the import scope
+// keeps of it.
+export type HistoryRange<T> = {
+  readonly profileId: string;
+  readonly first: number;
+  readonly digest: string;
+  rows(): Iterable<Profiled<T>>;
+};
+
+// The ids of one History range: the default chunk of pt-table-checksum.
+const rangeSize = 1000;
+
 type ProfileHistory = {
   readonly profileId: string;
   readonly history: ChromiumHistory;
@@ -65,16 +78,37 @@ class ScopedHistory {
     this.#scope = scope;
   }
 
-  *urls(): Generator<Profiled<HistoryUrl>> {
+  *urlRanges(): Generator<HistoryRange<HistoryUrl>> {
     for (const { profileId, history } of this.#histories)
-      for (const url of history.urls()) yield { profileId, row: url };
+      for (const range of history.urlRanges(rangeSize))
+        yield {
+          profileId,
+          first: range.first,
+          digest: range.digest,
+          rows: () => history.urls(range).map((row) => ({ profileId, row })),
+        };
   }
 
-  *visits(): Generator<Profiled<HistoryVisit>> {
+  // The scope's dates select visits, so a visit range's digest names them.
+  *visitRanges(): Generator<HistoryRange<HistoryVisit>> {
+    const dates = JSON.stringify([
+      this.#scope.startAt ?? null,
+      this.#scope.endAt ?? null,
+    ]);
     for (const { profileId, history } of this.#histories)
-      for (const visit of history.visits())
-        if (withinDates(this.#scope, toMilliseconds(visit.visitedAt)))
-          yield { profileId, row: visit };
+      for (const range of history.visitRanges(rangeSize))
+        yield {
+          profileId,
+          first: range.first,
+          digest: `${dates}:${range.digest}`,
+          rows: () =>
+            history
+              .visits(range)
+              .filter((visit) =>
+                withinDates(this.#scope, toMilliseconds(visit.visitedAt)),
+              )
+              .map((row) => ({ profileId, row })),
+        };
   }
 
   *downloads(): Generator<Profiled<HistoryDownload>> {

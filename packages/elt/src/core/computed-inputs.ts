@@ -22,7 +22,7 @@ type Reads<Input> = {
 
 // The rows that one refresh read, by key, in a TEMP table of SQLite, which
 // SQLite keeps in an anonymous temporary file that the system removes when the
-// connection closes or the process dies (ADR 0050). The heap holds one row
+// connection closes or the process dies (ADR 0051). The heap holds one row
 // while the refresh reads, and the rows of the inputs that the rule computes
 // at once. Each row is kept as V8 serializes it, so the rule reads it again
 // as the relation gave it, Buffers and Dates too. A key read twice keeps its

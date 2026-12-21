@@ -739,7 +739,7 @@ export class ComputedDataset<Input> extends DerivedDataset<SqlServerTable> {
   // Gives take the rows of each relation of from that exists yet, as the
   // server sends them: what a copy into the database loaded, which validate
   // checked, through its reader view, or what a view before this dataset
-  // gives (ADR 0050 of @eltjs/elt). Each relation gives only the columns the
+  // gives (ADR 0051 of @eltjs/elt). Each relation gives only the columns the
   // rule reads that it has, so a row reads as the whole row would.
   // false while the reader view of a copy is gone, such as one a person
   // dropped by hand: its copy makes it again, and the dataset waits with

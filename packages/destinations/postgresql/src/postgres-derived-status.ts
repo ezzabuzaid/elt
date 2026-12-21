@@ -1,4 +1,4 @@
-import type postgres from 'postgres';
+import { quoteIdentifier } from '@zukhruf/sql/postgres';
 
 import { DerivedStatus, type PipelineClock } from '@eltjs/elt';
 
@@ -13,13 +13,13 @@ export const derivedStatus = `${warehouse}.derived_status`;
 // The derived_status of the database, where dataset is the view of the
 // dataset in marts, such as marts.lengths.
 export class PostgresDerivedStatus extends DerivedStatus {
-  readonly #sql: postgres.ISql;
+  readonly #sql: Queries;
   readonly #dataset: string;
   readonly #kind: 'view' | 'computed';
 
   // sql is a session outside any transaction, between the dataset's own.
   constructor(
-    sql: postgres.ISql,
+    sql: Queries,
     dataset: string,
     kind: 'view' | 'computed',
     clock: PipelineClock,
@@ -44,11 +44,14 @@ export class PostgresDerivedStatus extends DerivedStatus {
   protected override async write(
     values: Readonly<Record<string, string | number | null>>,
   ): Promise<void> {
-    const sql = this.#sql;
     const row = { dataset: this.#dataset, kind: this.#kind, ...values };
-    const assignments = Object.keys(row)
+    const columns = Object.keys(row).map(quoteIdentifier);
+    const assignments = columns
       .slice(1)
       .map((column) => `${column} = excluded.${column}`);
-    await sql`INSERT INTO ${sql.unsafe(derivedStatus)} ${sql(row)} ON CONFLICT (dataset) DO UPDATE SET ${sql.unsafe(assignments.join(', '))}`;
+    await this.#sql.unsafe(
+      `INSERT INTO ${derivedStatus} (${columns.join(', ')}) VALUES (${columns.map((_, index) => `$${index + 1}`).join(', ')}) ON CONFLICT (dataset) DO UPDATE SET ${assignments.join(', ')}`,
+      Object.values(row),
+    );
   }
 }

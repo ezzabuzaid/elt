@@ -12,7 +12,7 @@ import { postgresSession } from './postgres-checkpoint-session.ts';
 import { PostgresDerivedStatus } from './postgres-derived-status.ts';
 import { PostgresDestination } from './postgres-destination.ts';
 import { marts, warehouse } from './postgres-schemas.ts';
-import { PostgresSession } from './postgres-session.ts';
+import { PostgresSession, Stopping } from './postgres-session.ts';
 import type { PostgresTable } from './postgres-table.ts';
 import {
   type PostgresView,
@@ -74,19 +74,25 @@ export class View extends DerivedDataset<PostgresTable> {
     copies,
     earlier,
     clock,
+    signal,
   }: {
     readonly copies: readonly ConfiguredCopy<PostgresTable>[];
     readonly earlier: readonly DerivedDataset<PostgresTable>[];
     readonly clock: PipelineClock;
+    readonly signal?: AbortSignal;
   }): Promise<void> {
+    // Each statement of the refresh stops with its signal, as a pass's stops
+    // with the pass's (elt ADR 0050). The ROLLBACK that postgres.js sends
+    // after a stop, and the end of the session, run without it, so the
+    // session holds no transaction.
     await using session = new PostgresSession(this.into.url, 'elt-derived');
     // marts and derived_status are the warehouse declaration's, which the
     // host applied.
-    await declaration.check(postgresSession(session.sql));
+    await declaration.check(postgresSession(session.sql), { signal });
     await refreshView({
       publish: async () => {
         await session.sql.begin((transaction) =>
-          publishPostgresViews(transaction, [this.#view]),
+          publishPostgresViews(transaction, [this.#view], signal),
         );
       },
       missing: missingRelation,
@@ -96,11 +102,13 @@ export class View extends DerivedDataset<PostgresTable> {
       ]),
       withdraw: async () => {
         await session.sql.begin((transaction) =>
-          withdrawPostgresView(transaction, this.name),
+          withdrawPostgresView(transaction, this.name, signal),
         );
       },
+      // Its writes stop too, so a stopped refresh records no status (ADR
+      // 0025).
       status: new PostgresDerivedStatus(
-        session.sql,
+        new Stopping(session.sql, signal),
         this.qualifiedName,
         'view',
         clock,

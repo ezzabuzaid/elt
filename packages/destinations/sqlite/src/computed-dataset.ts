@@ -568,7 +568,7 @@ export class ComputedDataset<Input> extends DerivedDataset<SQLiteTable> {
   // them: what the copies loaded, or what a view before this dataset gives.
   // Each relation gives only the columns the rule reads that it has, so a
   // row reads as the whole row would. Each relation is read in one snapshot
-  // of its file, and its rows one at a time (ADR 0050 of @eltjs/elt).
+  // of its file, and its rows one at a time (ADR 0051 of @eltjs/elt).
   // false while a relation reads a table that is gone, such as one a person
   // dropped by hand: its copy loads it again, and the dataset waits with what it
   // made, as a view waits. Read as no rows, it would delete every output, and the

@@ -1,7 +1,7 @@
 import type { RecordDraft } from '@eltjs/elt';
 
 import type { ChromiumProfileEntry, ChromiumScan } from '../chromium-scan.ts';
-import { ChromiumStream, chromiumFields } from '../chromium-stream.ts';
+import { WholeStoreStream, chromiumFields } from '../chromium-stream.ts';
 
 const properties = {
   id: {
@@ -16,7 +16,7 @@ const properties = {
   },
 } as const;
 
-export class ProfilesStream extends ChromiumStream<
+export class ProfilesStream extends WholeStoreStream<
   typeof properties,
   ChromiumProfileEntry
 > {

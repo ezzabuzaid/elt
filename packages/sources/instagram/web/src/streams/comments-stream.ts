@@ -86,7 +86,7 @@ export class CommentsStream extends InstagramStream<typeof properties> {
     const scanned = saved.extra.scan ?? 0;
     if (typeof scanned !== 'number') throw foreign(this.name);
     let scan = scanned;
-    await using diff = await resumeGroupedSnapshot(configuration, states);
+    await using snapshot = await resumeGroupedSnapshot(configuration, states);
     const inRange = (item: TimelineMedia) =>
       within(range, instant(item.taken_at));
     const { startAt } = range;
@@ -108,8 +108,7 @@ export class CommentsStream extends InstagramStream<typeof properties> {
       for await (const message of diffGroupedSnapshot(
         configuration,
         groups,
-        diff,
-        states,
+        snapshot,
         {
           policy: new ClosedWorld(),
           continues: !part.ends,

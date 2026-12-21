@@ -12,11 +12,17 @@ import {
   openLoad,
   releaseGate,
 } from './postgres-numbering.ts';
-import { PostgresSession, type Statement } from './postgres-session.ts';
+import {
+  PostgresSession,
+  type Queries,
+  type Statement,
+  Stopping,
+} from './postgres-session.ts';
 import { warehouse } from './postgres-warehouse.ts';
 
-// The load's one connection, inside one commit's transaction or on its own.
-export type Transaction = postgres.ReservedSql;
+// The statements of a load on its one connection, inside one commit's
+// transaction or on their own.
+export type Transaction = Queries & Pick<postgres.ReservedSql, 'typed'>;
 
 // A run's one connection to the database, and its record in the numbering of the
 // database: open from the start of the load until it is disposed, with a
@@ -36,33 +42,56 @@ export class PostgresLoad implements AsyncDisposable {
   readonly #retention: Temporal.Duration;
   readonly #owner: LoadOwner;
   readonly #id: string;
+  // The signal of the load's owner, and the statements of the load, which
+  // stop with it.
+  readonly signal: AbortSignal | undefined;
   readonly sql: Transaction;
+  // The load's connection without the owner's signal, for what runs after
+  // it aborted: the ROLLBACK of the commit it stopped and the close of the
+  // load, so the session holds no transaction, the gate or an open load, and
+  // the drop of a stream's stages, which the end of the session would
+  // otherwise drop all at once (ADR 0002).
+  readonly closing: Queries;
   // The port of @zukhruf/sql on the load's connection, for the checkpoint
   // stores of the load: each call and each transaction runs on the
   // connection that holds the load's TEMP stages, so a stage's merge commits
-  // in the transaction of the checkpoint (ADR 0013). A transaction that fails
-  // lets go of the gate, as transaction does.
+  // in the transaction of the checkpoint (ADR 0013), and stops with the
+  // owner's signal. A transaction that fails lets go of the gate, as
+  // transaction does.
   readonly queryable: PostgresQueryable;
   // When the load began, which each row it writes keeps in loaded_at.
   readonly loadedAt: string;
 
   private constructor(
     connection: AsyncDisposableStack,
-    sql: Transaction,
+    sql: postgres.ReservedSql,
     owner: LoadOwner,
     { clock, retention }: Retaining,
     id: string,
     loadedAt: Date,
+    signal: AbortSignal | undefined,
   ) {
     this.#connection = connection;
-    this.sql = sql;
+    this.signal = signal;
+    this.sql = new Stopping(sql, signal);
+    this.closing = sql;
     const queryable = new PostgresJsReservedQueryable(sql);
+    const stopping = (caller: AbortSignal | undefined) =>
+      caller === undefined || signal === undefined
+        ? (caller ?? signal)
+        : AbortSignal.any([caller, signal]);
     this.queryable = {
       query: (text, parameters, options) =>
-        queryable.query(text, parameters, options),
+        queryable.query(text, parameters, {
+          ...options,
+          signal: stopping(options?.signal),
+        }),
       transaction: async (work, options) => {
         try {
-          return await queryable.transaction(work, options);
+          return await queryable.transaction(work, {
+            ...options,
+            signal: stopping(options?.signal),
+          });
         } catch (error) {
           await releaseGate(sql);
           throw error;
@@ -78,11 +107,14 @@ export class PostgresLoad implements AsyncDisposable {
 
   // The check and the record of the load run in sql.begin, which a reserved
   // connection does not have, on the session's one connection before the
-  // load reserves it; neither leaves anything on the session.
+  // load reserves it; neither leaves anything on the session. Each statement
+  // of the load stops once signal aborts; a load whose owner gives none, as
+  // a refresh of a computed dataset run without one, runs each to its end.
   static async open(
     url: string,
     owner: LoadOwner,
     retaining: Retaining,
+    signal: AbortSignal | undefined,
   ): Promise<PostgresLoad> {
     await using connection = new AsyncDisposableStack();
     const session = connection.use(new PostgresSession(url, 'elt'));
@@ -98,6 +130,7 @@ export class PostgresLoad implements AsyncDisposable {
       retaining,
       id,
       loadedAt,
+      signal,
     );
   }
 
@@ -122,8 +155,8 @@ export class PostgresLoad implements AsyncDisposable {
         throw new Error(`The transaction ended in ${command}, not COMMIT`);
       return result;
     } catch (error) {
-      await this.sql.unsafe('ROLLBACK');
-      await releaseGate(this.sql);
+      await this.closing.unsafe('ROLLBACK');
+      await releaseGate(this.closing);
       throw error;
     }
   }
@@ -160,7 +193,7 @@ export class PostgresLoad implements AsyncDisposable {
   // Releases the connection, then ends the session.
   async [Symbol.asyncDispose](): Promise<void> {
     await using _connection = this.#connection;
-    await closeLoad(this.sql, this.#id, new Date(this.clock.Date.now()));
+    await closeLoad(this.closing, this.#id, new Date(this.clock.Date.now()));
   }
 }
 

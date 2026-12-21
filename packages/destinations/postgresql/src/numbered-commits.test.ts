@@ -609,6 +609,7 @@ test('first loads of many connections into a new database can all open at once',
         await new PostgresDestination({ url }).load({
           clock: globalThis,
           connection,
+          signal: new AbortController().signal,
         }),
       ),
     ),

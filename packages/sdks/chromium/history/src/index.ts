@@ -5,6 +5,8 @@ export {
   type HistorySearchTerm,
   type HistoryUrl,
   type HistoryVisit,
+  type IdRange,
+  type IdRangeDigest,
   type VisitContext,
   chromiumHistoryLastWrite,
   chromiumHistoryVersion,

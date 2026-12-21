@@ -64,7 +64,6 @@ export abstract class MailMessageStream extends AppleMailStream {
       configuration,
       this.#accepted(scan, records),
       snapshot,
-      states,
       { policy: new ClosedWorld(), signal },
     );
   }

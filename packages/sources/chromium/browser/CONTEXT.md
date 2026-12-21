@@ -32,6 +32,10 @@ _Avoid_: Favorites
 The files that one group of streams reads: History (`historyItems`, `historyVisits`, `downloads`, `searchTerms`), Bookmarks (`bookmarks`), or Local State with the profile folders (`profiles`). Each store opens, fails and wakes a watch separately.
 _Avoid_: Database, file
 
+**Id range**:
+1,000 ids of the visits or the URLs of one History, from a multiple of 1,000, with a digest of the rows in it. `historyVisits` and `historyItems` read again only a range whose digest changed.
+_Avoid_: Chunk, page, batch
+
 **Expiry**:
 The time when a browser that removes old history removes a row: a visit 90 days after it occurred, a visit of a frame that loaded by itself 3 days earlier, and a URL and its searches with their last visit. Only a browser that removes old history gives its history streams `expiresAt`.
 _Avoid_: Retention (that is the deletion policy of elt), TTL

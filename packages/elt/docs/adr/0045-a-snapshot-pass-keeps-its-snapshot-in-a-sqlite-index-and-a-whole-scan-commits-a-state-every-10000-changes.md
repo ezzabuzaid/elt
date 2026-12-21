@@ -1,6 +1,6 @@
 # A snapshot pass keeps its snapshot in a SQLite index, and a whole scan commits a STATE every 10,000 changes
 
-Amended on 2026-12-19 (#7607) by [ADR 0049](./0049-a-connection-keeps-each-snapshot-index-from-one-pass-to-the-next-while-it-equals-the-checkpoint.md): the index of `diffSnapshot` no longer lives only for one extract. The passes of a connection in one run or one watch keep it, and a pass fills it from the map states only when the claim cannot prove that the kept index equals the checkpoint that it read: another claim or a reset came between, or the last commit is not the one that the index equals. So a pass of a watch no longer downloads the whole snapshot. The index of `diffGroupedSnapshot` still lives for one extract.
+Amended on 2026-12-19 (#7607) by [ADR 0049](./0049-a-connection-keeps-each-snapshot-index-from-one-pass-to-the-next-while-it-equals-the-checkpoint.md): the index of `diffSnapshot` no longer lives only for one extract. The passes of a connection in one run or one watch keep it, and a pass fills it from the map states only when the claim cannot prove that the kept index equals the checkpoint that it read: another claim or a reset came between, or the last commit is not the one that the index equals. So a pass of a watch no longer downloads the whole snapshot. Since 2026-12-21 (#9474) the index of `diffGroupedSnapshot` is kept in the same way.
 
 Status: Accepted 2026-12-10 (backlog #7611).
 

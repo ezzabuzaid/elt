@@ -26,7 +26,9 @@ import {
   Target,
   type WriteOperation,
   Writer,
+  diffGroupedSnapshot,
   diffSnapshot,
+  resumeGroupedSnapshot,
 } from './index.ts';
 
 const items = new Stream({
@@ -103,6 +105,32 @@ class Items extends Source {
       policy: new ClosedWorld(),
       signal,
     });
+  }
+}
+
+// The items of the upstream in one diffGroupedSnapshot scan, in groups by the
+// first letter of their id, each fingerprinted by its rows.
+class GroupedItems extends Items {
+  protected override async *extract(
+    configuration: CopyConfiguration,
+    _state: unknown,
+    _partition: unknown,
+    _context: AsyncDisposable,
+    signal: AbortSignal | undefined,
+    states: PartitionStates,
+  ): AsyncGenerator<SourceMessage> {
+    await using snapshot = await resumeGroupedSnapshot(configuration, states);
+    const groups = Map.groupBy(this.rows, ({ id }) => id.slice(0, 1));
+    yield* diffGroupedSnapshot(
+      configuration,
+      Array.from(groups, ([key, rows]) => ({
+        key,
+        fingerprint: JSON.stringify(rows),
+        records: () => rows,
+      })),
+      snapshot,
+      { policy: new ClosedWorld(), signal },
+    );
   }
 }
 
@@ -486,4 +514,144 @@ test('a pass that fails after its first STATE committed keeps the index of that 
       },
     ],
   );
+});
+
+test('a pass of a watch with nothing changed diffs its groups against the grouped snapshot index of the pass before it, and reads no snapshot from the store', async () => {
+  const destination = new Rows();
+  const source = new GroupedItems([
+    item('a1', 1),
+    item('a2', 1),
+    item('b1', 1),
+  ]);
+
+  const passes = await watched(source, destination, [() => {}, () => {}]);
+
+  assert.deepEqual(
+    passes.map(({ snapshot, count }) => ({ snapshot, count })),
+    [
+      { snapshot: 'read', count: 3 },
+      { snapshot: 'kept', count: 0 },
+      { snapshot: 'kept', count: 0 },
+    ],
+  );
+  assert.deepEqual(passes.at(-1)?.rows, { a1: 1, a2: 1, b1: 1 });
+});
+
+test('changes and deletions of groups across three passes of a watch load as they do from the store, against the kept grouped index', async () => {
+  const destination = new Rows();
+  const source = new GroupedItems([
+    item('a1', 1),
+    item('a2', 1),
+    item('b1', 1),
+  ]);
+
+  const passes = await watched(source, destination, [
+    () => {
+      source.rows = [item('a1', 2), item('b1', 1)];
+    },
+    () => {
+      source.rows = [item('a1', 2), item('c1', 1)];
+    },
+  ]);
+
+  assert.deepEqual(passes, [
+    {
+      count: 3,
+      deleted: 0,
+      failed: false,
+      snapshot: 'read',
+      rows: { a1: 1, a2: 1, b1: 1 },
+    },
+    {
+      count: 1,
+      deleted: 1,
+      failed: false,
+      snapshot: 'kept',
+      rows: { a1: 2, b1: 1 },
+    },
+    {
+      count: 1,
+      deleted: 1,
+      failed: false,
+      snapshot: 'kept',
+      rows: { a1: 2, c1: 1 },
+    },
+  ]);
+});
+
+test('a grouped pass after another pipeline committed the checkpoint, or reset it, reads the snapshot from the store again', async () => {
+  const destination = new Rows();
+  const source = new GroupedItems([item('a1', 1), item('b1', 1)]);
+  const other = new GroupedItems([item('a1', 2), item('b1', 1), item('c1', 1)]);
+
+  const passes = await watched(source, destination, [
+    async () => {
+      await itemsPipeline(other, destination).run();
+      source.rows = other.rows;
+    },
+    async () => {
+      await itemsPipeline(other, destination).reset();
+    },
+  ]);
+
+  assert.deepEqual(passes, [
+    {
+      count: 2,
+      deleted: 0,
+      failed: false,
+      snapshot: 'read',
+      rows: { a1: 1, b1: 1 },
+    },
+    {
+      count: 0,
+      deleted: 0,
+      failed: false,
+      snapshot: 'read',
+      rows: { a1: 2, b1: 1, c1: 1 },
+    },
+    {
+      count: 3,
+      deleted: 0,
+      failed: false,
+      snapshot: 'read',
+      rows: { a1: 2, b1: 1, c1: 1 },
+    },
+  ]);
+});
+
+test('a grouped pass whose commit the store refused leaves no index ahead of the checkpoint: the next pass reads the snapshot again and loads what the refused commit held', async () => {
+  const destination = new Rows();
+  const source = new GroupedItems([item('a1', 1), item('b1', 1)]);
+
+  const passes = await watched(source, destination, [
+    () => {
+      source.rows = [item('a1', 1), item('b1', 1), item('c1', 1)];
+      destination.refusals = 1;
+    },
+    () => {},
+  ]);
+
+  assert.deepEqual(passes, [
+    {
+      count: 2,
+      deleted: 0,
+      failed: false,
+      snapshot: 'read',
+      rows: { a1: 1, b1: 1 },
+    },
+    {
+      count: 0,
+      deleted: 0,
+      failed: true,
+      snapshot: 'kept',
+      rows: { a1: 1, b1: 1 },
+    },
+    {
+      count: 1,
+      deleted: 0,
+      failed: false,
+      snapshot: 'read',
+      rows: { a1: 1, b1: 1, c1: 1 },
+    },
+  ]);
 });

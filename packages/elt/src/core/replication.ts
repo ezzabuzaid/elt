@@ -240,8 +240,7 @@ export async function replicate<
   } catch (error) {
     for (const replication of replications)
       if (!replication.ended) {
-        replication.cancelled = cancelledBy(reading, error);
-        fail(replication, error);
+        fail(replication, error, reading);
       }
   }
   // The read ended, so no diff uses an index of a claim any more.
@@ -259,7 +258,7 @@ async function transfer<Target extends DestinationTarget, E extends Engine>(
   destination: Destinations<Target>[E],
   connection: Connection<Target>,
   replications: readonly Replicated<Target, E>[],
-  signal: AbortSignal | undefined,
+  signal: AbortSignal,
   clock: PipelineClock,
   snapshots: SnapshotIndexes,
 ): Promise<void> {
@@ -269,10 +268,11 @@ async function transfer<Target extends DestinationTarget, E extends Engine>(
   );
   const incremental = (replication: Replicated<Target, E>) =>
     replication.configured.configuration.syncMode === 'incremental';
-  signal?.throwIfAborted();
+  signal.throwIfAborted();
   await using load = await raisingLoad(destination, {
     clock,
     connection: connection.name,
+    signal,
   });
   // The connection is the consumer group of its copies' checkpoints, which
   // the load keeps (ADR 0038). A full refresh resumes nothing: its extracts
@@ -302,7 +302,7 @@ async function transfer<Target extends DestinationTarget, E extends Engine>(
         );
       reading.push(replication);
     } catch (error) {
-      fail(replication, error);
+      fail(replication, error, signal);
     }
   if (reading.length === 0) return;
   // Every target is prepared before anything is read; a copy whose target is
@@ -336,8 +336,9 @@ async function transfer<Target extends DestinationTarget, E extends Engine>(
       await replication.files.reconcile(replication.stage.values);
       prepared.push(replication);
     } catch (error) {
-      if (replication.stage !== undefined) await breakStage(replication, error);
-      else fail(replication, error);
+      if (replication.stage !== undefined)
+        await breakStage(replication, error, signal);
+      else fail(replication, error, signal);
     }
   if (prepared.length === 0) return;
   const resumed = new Map<string, readonly ResumedPartition[]>(
@@ -352,7 +353,7 @@ async function transfer<Target extends DestinationTarget, E extends Engine>(
       resumed,
       { signal, clock },
     )) {
-      signal?.throwIfAborted();
+      signal.throwIfAborted();
       const replication = byStream.get(validStream(message));
       if (replication === undefined || !prepared.includes(replication))
         throw new TypeError(
@@ -449,8 +450,8 @@ async function transfer<Target extends DestinationTarget, E extends Engine>(
           replication.report();
         }
       } catch (error) {
-        replication.cancelled = cancelledBy(signal, error) || fenced(error);
-        await breakStage(replication, error);
+        await breakStage(replication, error, signal);
+        replication.cancelled ||= fenced(error);
       }
     }
     for (const replication of prepared)
@@ -458,12 +459,12 @@ async function transfer<Target extends DestinationTarget, E extends Engine>(
         await breakStage(
           replication,
           new TypeError(`Source did not end stream ${replication.stream.name}`),
+          signal,
         );
   } catch (error) {
     for (const replication of prepared)
       if (!replication.ended && !replication.broken) {
-        replication.cancelled = cancelledBy(signal, error);
-        await breakStage(replication, error);
+        await breakStage(replication, error, signal);
       }
   }
 }
@@ -682,16 +683,31 @@ function fenced(error: unknown): boolean {
 }
 
 // The destination's load, whose calls and whose stages' calls throw what
-// fails as a RaisedFailure of the destination.
+// fails as a RaisedFailure of the destination. A call that fails once the
+// pass's signal aborted failed because the destination stopped its statement,
+// so it rejects with the signal's reason, as Go's database/sql gives ctx.Err()
+// (ADR 0050). The dispose of a stage or of the load runs after the abort too,
+// and what fails in it is its own failure.
 async function raisingLoad<Target extends DestinationTarget, E extends Engine>(
   destination: Destinations<Target>[E],
-  options: { clock: PipelineClock; connection: string },
+  options: { clock: PipelineClock; connection: string; signal: AbortSignal },
 ): Promise<Load<Target, E>> {
-  const load = await raised(destination, () => destination.load(options));
+  const { signal } = options;
+  const raisedUnlessStopped = async <T>(
+    call: () => PromiseLike<T>,
+  ): Promise<T> => {
+    try {
+      return await raised(destination, call);
+    } catch (error) {
+      signal.throwIfAborted();
+      throw error;
+    }
+  };
+  const load = await raisedUnlessStopped(() => destination.load(options));
   return {
     checkpoints: load.checkpoints,
     prepare: async (configuration, target, binding) => {
-      const stage = await raised(destination, () =>
+      const stage = await raisedUnlessStopped(() =>
         load.prepare(configuration, target, binding),
       );
       return {
@@ -705,15 +721,16 @@ async function raisingLoad<Target extends DestinationTarget, E extends Engine>(
           try {
             yield* stage.values(field);
           } catch (error) {
+            signal.throwIfAborted();
             throw raisedFrom(destination, error);
           }
         },
         complete: (checkpoint) =>
-          raised(destination, () => stage.complete(checkpoint)),
-        apply: (operation) => raised(destination, () => stage.apply(operation)),
+          raisedUnlessStopped(() => stage.complete(checkpoint)),
+        apply: (operation) => raisedUnlessStopped(() => stage.apply(operation)),
         commit: (checkpoint) =>
-          raised(destination, () => stage.commit(checkpoint)),
-        discard: () => raised(destination, () => stage.discard()),
+          raisedUnlessStopped(() => stage.commit(checkpoint)),
+        discard: () => raisedUnlessStopped(() => stage.discard()),
         [Symbol.asyncDispose]: () =>
           raised(destination, () => stage[Symbol.asyncDispose]()),
       };
@@ -723,9 +740,14 @@ async function raisingLoad<Target extends DestinationTarget, E extends Engine>(
   };
 }
 
-// Whether error is the abort of the run's signal, not a failure.
-function cancelledBy(signal: AbortSignal | undefined, error: unknown): boolean {
-  return signal?.aborted === true && error === signal.reason;
+// Whether error is the abort of the run's signal, not a failure: the reason
+// itself, or the reason that a side rejected with, as a destination's call
+// does once the pass's signal stops its statement (ADR 0050).
+function cancelledBy(signal: AbortSignal, error: unknown): boolean {
+  return (
+    signal.aborted &&
+    (error instanceof RaisedFailure ? error.error : error) === signal.reason
+  );
 }
 
 function started<Target extends DestinationTarget, E extends Engine>(
@@ -742,13 +764,13 @@ function started<Target extends DestinationTarget, E extends Engine>(
 // of the landing of the committed rows, when one commits with it.
 async function commit<Target extends DestinationTarget, E extends Engine>(
   replication: Replicated<Target, E>,
-  signal: AbortSignal | undefined,
+  signal: AbortSignal,
   checkpoint?: (
     land: () => Promise<void>,
   ) => (write: Write<E> | undefined) => Promise<void>,
 ): Promise<void> {
   await replication.files.flush();
-  signal?.throwIfAborted();
+  signal.throwIfAborted();
   const stage = started(replication);
   const land = once(async () => {
     committedRows(replication);
@@ -774,10 +796,14 @@ function committedRows<Target extends DestinationTarget, E extends Engine>(
   replication.pending.deleted = 0;
 }
 
+// Fails a stream that did not reach its stage; an error that is the abort of
+// signal cancels it instead.
 function fail<Target extends DestinationTarget, E extends Engine>(
   replication: Replicated<Target, E>,
   error: unknown,
+  signal: AbortSignal,
 ): void {
+  replication.cancelled = cancelledBy(signal, error);
   replication.recordFailure(null, error);
   replication.broken = true;
   replication.ended = true;
@@ -786,11 +812,14 @@ function fail<Target extends DestinationTarget, E extends Engine>(
 
 // Fails a stream whose stage or checkpoint failed: its uncommitted rows are
 // dropped with the stage, what it committed before stays, and its later
-// messages are ignored until the source ends it.
+// messages are ignored until the source ends it. An error that is the abort
+// of signal cancels it instead.
 async function breakStage<Target extends DestinationTarget, E extends Engine>(
   replication: Replicated<Target, E>,
   error: unknown,
+  signal: AbortSignal,
 ): Promise<void> {
+  replication.cancelled = cancelledBy(signal, error);
   replication.recordFailure(null, error);
   replication.broken = true;
   const { stage } = replication;

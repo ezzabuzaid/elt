@@ -100,7 +100,7 @@ The description of each field in the schema tells readers what the field holds. 
 
 ## Sync and deletions
 
-Each pass reads each selected store whole, and a snapshot diff writes only the rows that changed. A second pass with no change writes nothing.
+Each pass reads each selected Bookmarks, Local State, and the downloads and searches of each History whole, and a snapshot diff writes only the rows that changed. `historyVisits` and `historyItems` read their table by ranges of 1,000 ids. A pass reads again only a range whose digest changed: a range checksum, as pt-table-checksum compares a table chunk by chunk. A second pass with no change reads no range and writes nothing. See [ADR 0003](./docs/adr/0003-history-visits-and-urls-are-read-by-id-range.md).
 
 - A browser that removes old history (Chrome, Edge, Brave) gives `historyItems`, `historyVisits` and `searchTerms` an `expiresAt` field. A row that went after its expiry stays loaded, and a row that went before it is deleted. See [ADR 0001](./docs/adr/0001-history-expires-only-for-a-browser-that-removes-it.md).
 - A browser that keeps its history (Dia, Arc) has no `expiresAt`. Each row that went is deleted.
@@ -135,6 +135,6 @@ On 2026-11-02, on macOS 27, with Dia running, the source loaded each installed b
 
 ## Limits
 
-- A pass copies each selected History and reads it whole. The copy is an APFS clone, but the read grows with the History: 108,227 visits took 3.6 s.
+- A pass copies each selected History and computes the digest of each id range. The copy is an APFS clone, but the digests and the grouped snapshot grow with the History: with no change, Dia's 95,833 visits and 36,650 URLs took 0.9 s of CPU on 2026-12-21. In a watch, the grouped snapshot is kept from one pass to the next (elt ADR 0049), which halves that time; a first pass or a one-shot run fills it again.
 - The source reads only what the browser keeps on this Mac. Visits of other devices come only while the browser runs and syncs.
 - Dia keeps its tabs and other data in encrypted databases. This source does not read them.

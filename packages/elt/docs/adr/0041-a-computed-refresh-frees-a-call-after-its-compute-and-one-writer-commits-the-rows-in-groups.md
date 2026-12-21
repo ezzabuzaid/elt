@@ -4,7 +4,7 @@ Updated 2026-12-14 (ea0f5197, #8206): decision 5 and the consequence of a failed
 
 Status: Accepted 2026-12-08 (backlog #7681).
 
-Extended 2026-12-21 (#9403) by [ADR 0050](./0050-a-computed-refresh-keeps-the-inputs-it-read-on-disk-so-its-heap-does-not-grow-with-them.md): decision 3 bounded the rows that wait for a commit, while the refresh still held every input in its heap. A refresh now keeps the inputs that it read in a TEMP table of SQLite on disk, and a call reads the inputs of its batch from it, so the inputs in the heap are also bounded by the calls that run.
+Extended 2026-12-21 (#9403) by [ADR 0051](./0051-a-computed-refresh-keeps-the-inputs-it-read-on-disk-so-its-heap-does-not-grow-with-them.md): decision 3 bounded the rows that wait for a commit, while the refresh still held every input in its heap. A refresh now keeps the inputs that it read in a TEMP table of SQLite on disk, and a call reads the inputs of its batch from it, so the inputs in the heap are also bounded by the calls that run.
 
 Updated 2026-12-09 (#7681 M3, approved by Ezz): the rows of the inputs that the rule does not handle go before the calls start, in one commit through `outputs.storeAll`, not in one commit for each row. In Postgres, one `INSERT … SELECT … FROM jsonb_to_recordset` writes them all. A stop before that commit writes none of them, and the next refresh writes them.
 

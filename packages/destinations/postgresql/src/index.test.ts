@@ -143,10 +143,12 @@ test('two loads into one schema commit side by side across their commits, and re
   await using first = await destination.load({
     clock: globalThis,
     connection: 'docs',
+    signal: new AbortController().signal,
   });
   await using second = await destination.load({
     clock: globalThis,
     connection: 'notes',
+    signal: new AbortController().signal,
   });
   await using docsStage = await first.prepare(
     new CopyConfiguration(stream('docs'), {
@@ -4370,6 +4372,7 @@ test('a reader view shows exactly the loaded columns and their descriptions, fol
   await using load = await destination.load({
     clock: globalThis,
     connection: 'test',
+    signal: new AbortController().signal,
   });
 
   await using stage = await load.prepare(
@@ -5827,6 +5830,7 @@ test('a load’s transaction gives back the value of its work', async () => {
     database.connectionString,
     { connector: 'docs' },
     { clock: globalThis, retention: destination.retention },
+    undefined,
   );
 
   const value = await load.queryable.transaction(async () => 42);
@@ -5843,6 +5847,7 @@ test('a load’s transaction runs on the load’s own connection, so its next ca
     database.connectionString,
     { connector: 'docs' },
     { clock: globalThis, retention: destination.retention },
+    undefined,
   );
 
   await load.queryable.transaction(async (transaction) => {

@@ -59,7 +59,7 @@ const passes = `
       }
       if (grouped) {
         await using snapshot = await resumeGroupedSnapshot(configuration, states);
-        yield* diffGroupedSnapshot(configuration, groups(), snapshot, states, { policy: new ClosedWorld() });
+        yield* diffGroupedSnapshot(configuration, groups(), snapshot, { policy: new ClosedWorld() });
       } else yield* diffSnapshot(configuration, records(0, keys), states, { policy: new ClosedWorld() });
     }
   }

@@ -114,13 +114,7 @@ class Site extends Source {
     const options = { policy: new ClosedWorld(), signal };
     await using snapshot = await resumeGroupedSnapshot(configuration, states);
     if (!this.parts) {
-      yield* diffGroupedSnapshot(
-        configuration,
-        groups,
-        snapshot,
-        states,
-        options,
-      );
+      yield* diffGroupedSnapshot(configuration, groups, snapshot, options);
       return;
     }
     const from =
@@ -138,7 +132,6 @@ class Site extends Source {
         configuration,
         group === undefined ? [] : [group],
         snapshot,
-        states,
         { ...options, continues: group !== undefined },
       ))
         if ('type' in message && message.type === 'STATE') {

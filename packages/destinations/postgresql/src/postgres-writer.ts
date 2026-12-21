@@ -353,10 +353,12 @@ export abstract class PostgresWriter extends Writer {
   // The field's values in each of the tables and in the history: while a
   // reload is open, the rows of the target and of its hidden target both
   // still refer to files, and a row of the history keeps its file for a
-  // reading as of a position before the commit that replaced it.
+  // reading as of a position before the commit that replaced it. stop is
+  // the signal of the load's owner, which a clear does not have.
   private values(
     sql: Queries,
     clock: Clock,
+    stop: AbortSignal | undefined,
     tables: () => readonly string[],
   ): FieldValues {
     const { table } = this;
@@ -376,13 +378,18 @@ export abstract class PostgresWriter extends Writer {
         // (ADR 0019); the time between fetches, while the caller takes the
         // values, does not count. Copied to ComputedDataset's read of its
         // inputs (computed-dataset.ts), whose rule reads the rows between
-        // fetches; change both.
+        // fetches; change both. .signal() replaces the load's own signal on
+        // this statement, so it joins both (ADR 0050).
         const timedOut = new AbortController();
         const reading = sql
           .unsafe(
             `SELECT ${column.quotedName} AS value FROM ${inWarehouse(name)}`,
           )
-          .signal(timedOut.signal);
+          .signal(
+            stop === undefined
+              ? timedOut.signal
+              : AbortSignal.any([timedOut.signal, stop]),
+          );
         let fetching = clock.setTimeout(() => timedOut.abort(), limit);
         try {
           for await (const rows of reading.cursor(batchSize)) {
@@ -439,7 +446,7 @@ export abstract class PostgresWriter extends Writer {
       );
     });
     await committed?.(
-      this.values(connection.sql, clock, () => [
+      this.values(connection.sql, clock, undefined, () => [
         this.table.raw,
         this.#history.name,
       ]),
@@ -991,7 +998,7 @@ export abstract class PostgresWriter extends Writer {
       get reloading() {
         return open();
       },
-      values: this.values(sql, load.clock, () => [
+      values: this.values(sql, load.clock, load.signal, () => [
         ...(open() ? [this.table.raw, this.#hiddenName] : [this.table.raw]),
         this.#history.name,
       ]),
@@ -1187,7 +1194,7 @@ export abstract class PostgresWriter extends Writer {
       // a lock for each object, which ran out of shared memory at 4,000
       // tables (ADR 0002).
       [Symbol.asyncDispose]: async () => {
-        await sql.unsafe(
+        await load.closing.unsafe(
           `DROP TABLE pg_temp.${stage}; DROP TABLE pg_temp.${reloadStage}`,
         );
       },

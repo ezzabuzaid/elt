@@ -317,12 +317,16 @@ export class ComputedDataset<Input> extends DerivedDataset<PostgresTable> {
     readonly trigger: RefreshTrigger;
   }): Promise<void> {
     // Open from the start, so it closes a refresh that a process ended; with
-    // no commit it is no span, and leaves the positions as they are.
+    // no commit it is no span, and leaves the positions as they are. Each
+    // statement of the refresh stops with its signal, as a pass's stops with
+    // the pass's (ADR 0050).
     await using load = await PostgresLoad.open(
       this.into.url,
       { dataset: this.name },
       { clock, retention: this.into.retention },
+      signal,
     );
+    // On load.sql, so a stopped refresh records no status (ADR 0025).
     const status = new PostgresDerivedStatus(
       load.sql,
       this.qualifiedName,
@@ -733,7 +737,7 @@ export class ComputedDataset<Input> extends DerivedDataset<PostgresTable> {
 
   // Gives take the rows of each relation of from that exists yet, as the
   // cursor fetches them: what the copies loaded, through its reader view, or
-  // what a view before this dataset gives (ADR 0050 of @eltjs/elt). Each
+  // what a view before this dataset gives (ADR 0051 of @eltjs/elt). Each
   // relation gives only the columns the rule reads that it has, so a row
   // reads as the whole row would.
   // false while a relation reads a table that is gone, such as one a person
@@ -783,13 +787,18 @@ export class ComputedDataset<Input> extends DerivedDataset<PostgresTable> {
     // 0019); the time between fetches, while the refresh keeps the rows, does
     // not count. A copy of the bound of PostgresWriter's values
     // (postgres-writer.ts), which yields each row to its caller between
-    // fetches; change both.
-    const { clock } = load;
+    // fetches; change both. .signal() replaces the load's own signal on this
+    // statement, so it joins both (ADR 0050).
+    const { clock, signal } = load;
     const limit = statementLimit(this.into.url) * 1000;
     const timedOut = new AbortController();
     const reading = load.sql
       .unsafe(`SELECT ${selected.join(', ')} FROM ${reader}`)
-      .signal(timedOut.signal);
+      .signal(
+        signal === undefined
+          ? timedOut.signal
+          : AbortSignal.any([timedOut.signal, signal]),
+      );
     let fetching = clock.setTimeout(() => timedOut.abort(), limit);
     try {
       for await (const rows of reading.cursor(1000)) {

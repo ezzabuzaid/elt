@@ -278,7 +278,7 @@ type TableRuleRefresh<
 // the inputs, or gives false while a relation that the dataset reads is gone:
 // the dataset waits with what it made, as a view waits. The refresh keeps
 // what rows gave on disk, not in the heap, so its heap grows with the keys
-// of the inputs and the rule's batch, not with the inputs (ADR 0050). Each
+// of the inputs and the rule's batch, not with the inputs (ADR 0051). Each
 // other failure, also one of rows, is the dataset's own, which its status
 // records. A
 // value that does not fit its column, such as a vector of other dimensions,

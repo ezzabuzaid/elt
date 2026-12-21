@@ -121,7 +121,6 @@ test('a full refresh checks a snapshot stream’s declaration as an incremental 
           configuration,
           [{ key: 'g', fingerprint: '1', records: () => rows }],
           snapshot,
-          states,
           { policy: new ClosedWorld(), signal: undefined },
         );
       } else
@@ -336,7 +335,6 @@ test('a full refresh of a grouped snapshot stream reads every group, also one wh
           records: () => rows,
         })),
         snapshot,
-        states,
         { policy: new ClosedWorld(), signal: undefined },
       );
     }

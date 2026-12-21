@@ -1524,8 +1524,8 @@ void test.each(
       // pool lends a connection five times, and checks only its socket at
       // each lend: the version, the tables, the columns and the keys, which
       // run at once, and the last writes. Which of the three carries which
-      // query varies by run, but the last writes are the last request of
-      // the discovery, since they wait for every answer before them.
+      // query varies by run, but the last writes are the fifth query, since
+      // they wait for every answer before them.
       assert.equal(accepted.length, 4);
       const [tryConnection, ...queryConnections] = accepted;
       assert.ok(tryConnection);
@@ -1552,15 +1552,22 @@ void test.each(
         // proxy forwards the request. The toxic counts the bytes that reach
         // it after its add, and the client sends the last writes only after
         // it read every answer before them, so only the last writes count.
+        // A request is a query once its connection sent its login, so the
+        // last writes are found by their place among the queries, not among
+        // all requests: under load a login of another connection can end
+        // after them (backlog #9265).
         const ownFrom = accepted.length;
-        let begun = 0;
+        const sentOn = new Map<Socket, number>();
+        let queries = 0;
         const onRequest = (socket: Socket) => {
           if (accepted.indexOf(socket) < ownFrom) return;
-          begun += 1;
-          if (from === 'the last writes' && begun === discovered.length)
-            stalled.use(proxy.add(stall));
-          if (begun === discovered.length)
-            lastWritesSent.push([socket, socket.bytesWritten]);
+          const own = (sentOn.get(socket) ?? 0) + 1;
+          sentOn.set(socket, own);
+          if (own <= logins) return;
+          queries += 1;
+          if (queries !== 5) return;
+          if (from === 'the last writes') stalled.use(proxy.add(stall));
+          lastWritesSent.push([socket, socket.bytesWritten]);
         };
         requests.on('request', onRequest);
         stalled.defer(() => requests.off('request', onRequest));
@@ -1596,7 +1603,7 @@ void test.each(
         assert.deepEqual(
           sent,
           expected,
-          `sent ${JSON.stringify(sent)}, expected ${JSON.stringify(expected)}; request ${discovered.length} of the first discovery held; first discovery: ${perSocket(accepted.slice(0, ownFrom))}; this discovery (${begun} requests): ${perSocket(accepted.slice(ownFrom))}`,
+          `sent ${JSON.stringify(sent)}, expected ${JSON.stringify(expected)}; ${queries} queries of this discovery seen; first discovery: ${perSocket(accepted.slice(0, ownFrom))}; this discovery: ${perSocket(accepted.slice(ownFrom))}`,
         );
       }
       const catalog = await source.discover({ signal: t.signal });
@@ -1928,12 +1935,28 @@ test('an update of a column with no statistics waits for the hour, which wakes t
     'dbo.tracked_stamped',
   ]);
 
-  // Only the insert into dbo.other moves a count.
+  // Only the insert into dbo.other moves a count. On and off in CI this check
+  // also woke dbo.stamped (backlog #9436): the message names @@DBTS before
+  // and after, so a failure shows whether a row with a rowversion was
+  // written or the watch woke the stream by itself.
+  const lastRowversion = async () => {
+    const [row] = await admin.query(
+      'SELECT CAST(@@DBTS AS bigint) AS dbts',
+      {},
+    );
+    return String(row?.dbts);
+  };
+  const dbtsBefore = await lastRowversion();
   await admin.query(
     "UPDATE dbo.notes SET body = N'y' WHERE id = 1; INSERT dbo.other VALUES (2);",
     {},
   );
-  assert.deepEqual(await watch.woken(), ['dbo.other']);
+  const woken = await watch.woken();
+  assert.deepEqual(
+    woken,
+    ['dbo.other'],
+    `woke ${JSON.stringify(woken)}; @@DBTS ${dbtsBefore} before the writes, ${await lastRowversion()} after the check`,
+  );
   // The rowversion moves, which a table read by Change Tracking ignores.
   await admin.query('INSERT dbo.stamped (id) VALUES (1);', {});
   assert.deepEqual(await watch.woken(), ['dbo.stamped']);

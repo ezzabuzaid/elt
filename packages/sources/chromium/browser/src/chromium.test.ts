@@ -1078,6 +1078,157 @@ test('a Chromium browser that keeps its history deletes an old visit that is gon
   );
 });
 
+test('a Chromium History change loads in the id range it is in: an appended visit, an old visit the browser updated, and old visits that are gone', async (t) => {
+  await using scratch = await new TemporaryFiles().directory('chromium-');
+  // Visits in three ranges of 1,000 ids: 1 and 2, 1500, and 2500.
+  const path = await agedHistory(scratch.path, dia, [
+    { id: 1, days: 30 },
+    { id: 2, days: 29 },
+    { id: 1500, days: 20 },
+    { id: 2500, days: 10 },
+  ]);
+  const chromium = await chromiumImport(
+    new ChromiumSource({ browser: dia, home: scratch.path }),
+    join(scratch.path, 'import'),
+    t.signal,
+  );
+  await chromium.load();
+  {
+    using database = open(path, { journal: new RollbackJournal() });
+    addVisit(database, 3001, 2500, daysAgo(1));
+    database.exec(`UPDATE visits SET visit_duration = 4000000 WHERE id = 1;
+      DELETE FROM visits WHERE id IN (2, 1500);`);
+  }
+
+  const loaded = written(await chromium.load());
+
+  assert.deepEqual(loaded.historyVisits, { count: 2, deleted: 2 });
+  assert.deepEqual(
+    chromium.read(
+      'SELECT id, urlId, durationMicros FROM history_visits ORDER BY id',
+    ),
+    [
+      { id: 1, urlId: 1, durationMicros: 4_000_000 },
+      { id: 2500, urlId: 2500, durationMicros: 0 },
+      { id: 3001, urlId: 2500, durationMicros: 0 },
+    ],
+  );
+});
+
+test('a Chromium browser that removes old history keeps an expired visit of an old id range, and deletes one it removed before its expiry', async (t) => {
+  await using scratch = await new TemporaryFiles().directory('chromium-');
+  const path = await agedHistory(scratch.path, chrome, [
+    { id: 5, days: 91 },
+    { id: 1200, days: 10 },
+    { id: 2400, days: 10 },
+  ]);
+  const chromium = await chromiumImport(
+    new ChromiumSource({ browser: chrome, home: scratch.path }),
+    join(scratch.path, 'import'),
+    t.signal,
+  );
+  await chromium.load();
+  {
+    using database = open(path, { journal: new RollbackJournal() });
+    database.exec('DELETE FROM visits WHERE id IN (5, 1200)');
+  }
+
+  const loaded = written(await chromium.load());
+
+  assert.deepEqual(loaded.historyVisits, { count: 0, deleted: 1 });
+  assert.deepEqual(chromium.read('SELECT id FROM history_visits ORDER BY id'), [
+    { id: 5 },
+    { id: 2400 },
+  ]);
+});
+
+test('a Chromium History that the user cleared, whose new visits reuse the old ids, deletes the old visits and loads the new ones', async (t) => {
+  await using scratch = await new TemporaryFiles().directory('chromium-');
+  const path = await agedHistory(scratch.path, dia, [
+    { id: 1, days: 5 },
+    { id: 2, days: 4 },
+    { id: 3, days: 3 },
+  ]);
+  const chromium = await chromiumImport(
+    new ChromiumSource({ browser: dia, home: scratch.path }),
+    join(scratch.path, 'import'),
+    t.signal,
+  );
+  await chromium.load();
+  {
+    // Clear all history drops the visits table and creates it again, so
+    // its ids start at 1 again.
+    using database = open(path, { journal: new RollbackJournal() });
+    const sql = database
+      .prepare("SELECT sql FROM sqlite_schema WHERE name = 'visits'")
+      .get()?.sql;
+    assert.ok(typeof sql === 'string');
+    database.exec(`DROP TABLE visits; ${sql}`);
+    addVisit(database, 1, 3, daysAgo(0));
+    addVisit(database, 2, 3, daysAgo(0));
+  }
+
+  const loaded = written(await chromium.load());
+
+  assert.deepEqual(loaded.historyVisits, { count: 2, deleted: 1 });
+  assert.deepEqual(
+    chromium.read('SELECT id, urlId FROM history_visits ORDER BY id'),
+    [
+      { id: 1, urlId: 3 },
+      { id: 2, urlId: 3 },
+    ],
+  );
+});
+
+test('a Chromium pass with no History change reads no id range again, which costs a fraction of a pass that reads every range', async (t) => {
+  await using scratch = await new TemporaryFiles().directory('chromium-');
+  const folder = join(dia.root(scratch.path), 'Default');
+  await mkdir(folder, { recursive: true });
+  const path = join(folder, 'History');
+  {
+    // 20 ranges of 1,000 visits, each with a 1 KB referrer, so that reading
+    // a range costs far more than its digest.
+    using database = createHistory(path);
+    addUrl(database, 1, 'https://example.com/', t1);
+    database.exec(
+      `WITH RECURSIVE visit(n) AS (
+         SELECT 1 UNION ALL SELECT n + 1 FROM visit WHERE n < 20000
+       )
+       INSERT INTO visits (id, url, visit_time, from_visit, external_referrer_url)
+         SELECT n, 1, ${t1} - n, 0, 'https://referrer.example/' || hex(randomblob(500))
+         FROM visit;`,
+    );
+  }
+  const chromium = await chromiumImport(
+    new ChromiumSource({ browser: dia, home: scratch.path }),
+    join(scratch.path, 'import'),
+    t.signal,
+  );
+  await chromium.load();
+  const timed = async () => {
+    const started = process.cpuUsage();
+    const loaded = written(await chromium.load());
+    const { user, system } = process.cpuUsage(started);
+    return { visits: loaded.historyVisits, cpu: user + system };
+  };
+
+  const unchanged = await timed();
+  {
+    // Chromium writes 0 or NULL for no visit: the stored rows change in
+    // every range, and the records stay the same.
+    using database = open(path, { journal: new RollbackJournal() });
+    database.exec('UPDATE visits SET from_visit = NULL');
+  }
+  const reread = await timed();
+
+  assert.deepEqual(unchanged.visits, { count: 0, deleted: 0 });
+  assert.deepEqual(reread.visits, { count: 0, deleted: 0 });
+  assert.ok(
+    unchanged.cpu * 2 < reread.cpu,
+    `${unchanged.cpu} µs with no change, ${reread.cpu} µs reading every range`,
+  );
+});
+
 test('a Chromium import scope selects profiles for every stream, and dates for visits only', async (t) => {
   await using scratch = await new TemporaryFiles().directory('chromium-');
   const { profile } = await browserFixture(scratch.path, dia);

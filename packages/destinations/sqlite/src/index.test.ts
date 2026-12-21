@@ -2049,7 +2049,6 @@ test('a grouped snapshot stream that emits no deletions keeps the rows of a grou
           records: () => rows,
         })),
         snapshot,
-        states,
         { signal: undefined },
       );
     }
@@ -2161,7 +2160,6 @@ test('grouped snapshot diffs keep unchanged groups without reading them, and sti
           },
         })),
         snapshot,
-        states,
         { policy: new ClosedWorld(), signal: undefined },
       );
     }
@@ -2472,7 +2470,7 @@ test('a grouped pass whose groups are all unchanged, stopped by the host partway
         }
       }
       await using snapshot = await resumeGroupedSnapshot(configuration, states);
-      yield* diffGroupedSnapshot(configuration, files(), snapshot, states, {
+      yield* diffGroupedSnapshot(configuration, files(), snapshot, {
         policy: new ClosedWorld(),
         signal,
       });
@@ -2600,7 +2598,6 @@ test('an expiring stream keeps the rows its upstream expired and deletes only wh
             records: () => rows,
           })),
           snapshot,
-          states,
           { policy: new Retention(scan.horizon), signal: undefined },
         );
       }
@@ -2853,7 +2850,6 @@ test('a read that covers part of a stream deletes the vanished rows it covers, k
             }),
           ),
           snapshot,
-          states,
           { policy: coverage, signal: undefined },
         );
       }

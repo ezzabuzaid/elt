@@ -197,32 +197,63 @@ const groupedSnapshotStates = {
 } as const;
 
 // The grouped snapshot that the last STATE of the stream, or of the
-// partition, committed in its map states, in a SQLite index on disk, so the
-// heap of a pass does not grow with the keys of the stream (ADR 0045). It is
-// empty before the first scan, and in a full refresh, which compares
-// nothing. Each diff leaves in it the snapshot of its scan, which the next
-// diff, such as the next part of a scan in parts, compares with. The caller
-// disposes of it.
+// partition, committed in its map states, with the map states it was resumed
+// from, which each diff of it writes its changes into. One value holds both,
+// so a diff cannot pair an index with map states of another snapshot (#9487).
+export class ResumedGroupedSnapshot implements AsyncDisposable {
+  // The snapshot in a SQLite index on disk, so the heap of a pass does not
+  // grow with the keys of the stream (ADR 0045). It is empty before the
+  // first scan, and in a full refresh, which compares nothing. Each diff
+  // leaves in it the snapshot of its scan, which the next diff, such as the
+  // next part of a scan in parts, compares with.
+  readonly index: GroupedSnapshotIndex;
+  readonly states: PartitionStates;
+
+  constructor(index: GroupedSnapshotIndex, states: PartitionStates) {
+    this.index = index;
+    this.states = states;
+  }
+
+  // The claim of a pipeline's pass holds the index, and its next pass diffs
+  // against it with no read of the store while it equals the stored snapshot
+  // (ADR 0049); the disposal leaves that one open.
+  async [Symbol.asyncDispose](): Promise<void> {
+    await this.index[Symbol.asyncDispose]();
+  }
+}
+
+// The grouped snapshot of the extract whose map states are states. The
+// caller disposes of it.
 export async function resumeGroupedSnapshot(
   { syncMode }: CopyConfiguration,
   states: PartitionStates,
-): Promise<GroupedSnapshotIndex> {
+): Promise<ResumedGroupedSnapshot> {
+  if (syncMode !== 'incremental')
+    return new ResumedGroupedSnapshot(new SqliteGroupedSnapshotIndex(), states);
+  if (states instanceof ClaimedStates)
+    return new ResumedGroupedSnapshot(
+      await states.groupedSnapshotIndex((index) => fillGrouped(index, states)),
+      states,
+    );
   await using stack = new AsyncDisposableStack();
   const index = stack.use(new SqliteGroupedSnapshotIndex());
-  if (syncMode === 'incremental')
-    await index.fill({
-      groups: states
-        .state(groupedSnapshotStates.groups, snapshotValue)
-        .entries(),
-      unknown: states
-        .state(groupedSnapshotStates.unknown, snapshotValue)
-        .entries(),
-      listed: states
-        .state(groupedSnapshotStates.listed, snapshotValue)
-        .entries(),
-    });
+  await fillGrouped(index, states);
   stack.move();
-  return index;
+  return new ResumedGroupedSnapshot(index, states);
+}
+
+// Fills index with the grouped snapshot in the map states of states.
+async function fillGrouped(
+  index: SqliteGroupedSnapshotIndex,
+  states: PartitionStates,
+): Promise<void> {
+  await index.fill({
+    groups: states.state(groupedSnapshotStates.groups, snapshotValue).entries(),
+    unknown: states
+      .state(groupedSnapshotStates.unknown, snapshotValue)
+      .entries(),
+    listed: states.state(groupedSnapshotStates.listed, snapshotValue).entries(),
+  });
 }
 
 // diffSnapshot for a scan whose records come from inputs the source can
@@ -238,8 +269,7 @@ export async function* diffGroupedSnapshot<
   groups:
     | AsyncIterable<SnapshotGroup<Data> | KeptGroup | FailedGroup>
     | Iterable<SnapshotGroup<Data> | KeptGroup | FailedGroup>,
-  snapshot: GroupedSnapshotIndex,
-  states: PartitionStates,
+  { index, states }: ResumedGroupedSnapshot,
   options: SnapshotDiffOptions,
 ): AsyncGenerator<SnapshotMessage<Data>> {
   const deduplication = deduplicationOf(stream);
@@ -265,13 +295,14 @@ export async function* diffGroupedSnapshot<
   const { continues, state = { from: null, to: null } } = options;
   for await (const change of differential.diffGroups(
     untilStopped(groups, options.signal),
-    snapshot,
+    index,
     continues === undefined ? { stateEvery } : { continues },
   )) {
     if (!('state' in change)) {
       yield messageOf(deduplication, change);
       continue;
     }
+    if (states instanceof ClaimedStates) states.advanced();
     writeChanges(states, groupedSnapshotStates.groups, change.state.groups);
     writeChanges(states, groupedSnapshotStates.unknown, change.state.unknown);
     writeListed(states, groupedSnapshotStates.listed, change.state.listed);
