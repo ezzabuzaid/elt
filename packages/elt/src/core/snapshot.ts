@@ -132,7 +132,7 @@ export async function* diffVersionedSnapshot<
       yield messageOf(deduplication, change);
       continue;
     }
-    if (states instanceof ClaimedStates) states.advanced();
+    if (states instanceof ClaimedStates) states.advanced(index);
     writeChanges(states, snapshotStates.snapshot, change.state.snapshot);
     writeListed(states, snapshotStates.listed, change.state.listed);
     // Only the finish ends the diff, so only it carries the state after it.
@@ -202,27 +202,35 @@ const groupedSnapshotStates = {
 // empty before the first scan, and in a full refresh, which compares
 // nothing. Each diff leaves in it the snapshot of its scan, which the next
 // diff, such as the next part of a scan in parts, compares with. The caller
-// disposes of it.
+// disposes of it. The claim of a pipeline's pass holds it, and its next pass
+// diffs against it with no read of the store while it equals the stored
+// snapshot (ADR 0049); the caller's disposal leaves that one open.
 export async function resumeGroupedSnapshot(
   { syncMode }: CopyConfiguration,
   states: PartitionStates,
 ): Promise<GroupedSnapshotIndex> {
+  if (syncMode !== 'incremental') return new SqliteGroupedSnapshotIndex();
+  if (states instanceof ClaimedStates)
+    return states.groupedSnapshotIndex((index) => fillGrouped(index, states));
   await using stack = new AsyncDisposableStack();
   const index = stack.use(new SqliteGroupedSnapshotIndex());
-  if (syncMode === 'incremental')
-    await index.fill({
-      groups: states
-        .state(groupedSnapshotStates.groups, snapshotValue)
-        .entries(),
-      unknown: states
-        .state(groupedSnapshotStates.unknown, snapshotValue)
-        .entries(),
-      listed: states
-        .state(groupedSnapshotStates.listed, snapshotValue)
-        .entries(),
-    });
+  await fillGrouped(index, states);
   stack.move();
   return index;
+}
+
+// Fills index with the grouped snapshot in the map states of states.
+async function fillGrouped(
+  index: SqliteGroupedSnapshotIndex,
+  states: PartitionStates,
+): Promise<void> {
+  await index.fill({
+    groups: states.state(groupedSnapshotStates.groups, snapshotValue).entries(),
+    unknown: states
+      .state(groupedSnapshotStates.unknown, snapshotValue)
+      .entries(),
+    listed: states.state(groupedSnapshotStates.listed, snapshotValue).entries(),
+  });
 }
 
 // diffSnapshot for a scan whose records come from inputs the source can
@@ -272,6 +280,7 @@ export async function* diffGroupedSnapshot<
       yield messageOf(deduplication, change);
       continue;
     }
+    if (states instanceof ClaimedStates) states.advanced(snapshot);
     writeChanges(states, groupedSnapshotStates.groups, change.state.groups);
     writeChanges(states, groupedSnapshotStates.unknown, change.state.unknown);
     writeListed(states, groupedSnapshotStates.listed, change.state.listed);
