@@ -1,8 +1,11 @@
 import assert from 'node:assert/strict';
+import { join } from 'node:path';
+import { pathToFileURL } from 'node:url';
 
 import { TcpEndpoint } from '@zukhruf/net';
 import { HttpServer } from '@zukhruf/net/http';
 import { test } from '@zukhruf/parameterized-test';
+import { Command } from '@zukhruf/process';
 import got, { HTTPError } from 'got';
 import { JSDOM } from 'jsdom';
 
@@ -57,18 +60,34 @@ test('native Markdown with a stylesheet jsdom cannot parse writes nothing to the
       );
     }
   }).serve(new TcpEndpoint());
-  const errors = t.mock.method(console, 'error', () => {});
 
-  const article = await new WebArticle(
-    [new MarkdownExtraction(), new HTMLExtraction()],
-    got,
-  ).fetch(upstream.origin, t.signal);
+  // The fetch runs in a process of its own, so its console is its stderr.
+  const { exitCode, stdout, stderr } = await new Command(
+    process.execPath,
+    [
+      '--input-type=module',
+      '-e',
+      `import got from 'got';
+      const { HTMLExtraction, MarkdownExtraction, WebArticle } = await import(process.env.ARTICLE);
+      const article = await new WebArticle([new MarkdownExtraction(), new HTMLExtraction()], got)
+        .fetch(process.argv[1], new AbortController().signal);
+      process.stdout.write(article?.markdown ?? '');`,
+      upstream.origin,
+    ],
+    {
+      // The package's own folder, where its dependencies resolve.
+      cwd: join(import.meta.dirname, '..'),
+      env: {
+        ...process.env,
+        ARTICLE: pathToFileURL(join(import.meta.dirname, 'index.ts')).href,
+      },
+      clock: globalThis,
+    },
+  ).run({ signal: t.signal });
 
-  assert.match(article?.markdown ?? '', /\$100,000 in credits/);
-  assert.deepEqual(
-    errors.mock.calls.map(({ arguments: [message] }) => message),
-    [],
-  );
+  assert.equal(exitCode, 0, stderr);
+  assert.match(stdout, /\$100,000 in credits/);
+  assert.equal(stderr, '');
 });
 
 test('native Markdown retains its source, tables, linked prose and code while producing safe HTML', async (t) => {

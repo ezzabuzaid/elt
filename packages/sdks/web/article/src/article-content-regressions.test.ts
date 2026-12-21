@@ -1,8 +1,11 @@
 import assert from 'node:assert/strict';
+import { join } from 'node:path';
 import { test } from 'node:test';
+import { pathToFileURL } from 'node:url';
 
 import { TcpEndpoint } from '@zukhruf/net';
 import { HttpServer } from '@zukhruf/net/http';
+import { Command } from '@zukhruf/process';
 import got from 'got';
 
 import {
@@ -13,7 +16,7 @@ import {
   PaginationReader,
 } from '@eltjs/sdk-web-crawler';
 
-import { HTMLExtraction, MarkdownExtraction, WebArticle } from './index.ts';
+import { HTMLExtraction, WebArticle } from './index.ts';
 
 test('a page whose stylesheet jsdom cannot parse writes nothing to the console', async (t) => {
   // A stray closing brace, as minified stylesheets on startup program pages
@@ -25,18 +28,34 @@ test('a page whose stylesheet jsdom cannot parse writes nothing to the console',
   <main><h1>Startups</h1><p>Get up to $100,000 in credits for your first year, with support from our team and partners.</p>
   <p>Apply with your company details, and we answer within two weeks with the credits and the next steps.</p></main></body></html>`);
   }).serve(new TcpEndpoint());
-  const errors = t.mock.method(console, 'error', () => {});
 
-  const article = await new WebArticle(
-    [new MarkdownExtraction(), new HTMLExtraction()],
-    got,
-  ).fetch(`${upstream.origin}/startups`, t.signal);
+  // The fetch runs in a process of its own, so its console is its stderr.
+  const { exitCode, stdout, stderr } = await new Command(
+    process.execPath,
+    [
+      '--input-type=module',
+      '-e',
+      `import got from 'got';
+      const { HTMLExtraction, MarkdownExtraction, WebArticle } = await import(process.env.ARTICLE);
+      const article = await new WebArticle([new MarkdownExtraction(), new HTMLExtraction()], got)
+        .fetch(process.argv[1], new AbortController().signal);
+      process.stdout.write(article?.textContent ?? '');`,
+      `${upstream.origin}/startups`,
+    ],
+    {
+      // The package's own folder, where its dependencies resolve.
+      cwd: join(import.meta.dirname, '..'),
+      env: {
+        ...process.env,
+        ARTICLE: pathToFileURL(join(import.meta.dirname, 'index.ts')).href,
+      },
+      clock: globalThis,
+    },
+  ).run({ signal: t.signal });
 
-  assert.match(article?.textContent ?? '', /\$100,000 in credits/);
-  assert.deepEqual(
-    errors.mock.calls.map(({ arguments: [message] }) => message),
-    [],
-  );
+  assert.equal(exitCode, 0, stderr);
+  assert.match(stdout, /\$100,000 in credits/);
+  assert.equal(stderr, '');
 });
 
 test('a page with an apostrophe inside a single-quoted attribute keeps its article', async (t) => {

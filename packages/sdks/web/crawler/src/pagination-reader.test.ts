@@ -1,8 +1,11 @@
 import assert from 'node:assert/strict';
+import { join } from 'node:path';
+import { pathToFileURL } from 'node:url';
 
 import { TcpEndpoint } from '@zukhruf/net';
 import { HttpServer } from '@zukhruf/net/http';
 import { test } from '@zukhruf/parameterized-test';
+import { Command } from '@zukhruf/process';
 import got from 'got';
 
 import {
@@ -889,26 +892,41 @@ test('a list whose stylesheet jsdom cannot parse writes nothing to the console',
       );
     else response.end('<p>An item.</p>');
   }).serve(new TcpEndpoint());
-  const errors = t.mock.method(console, 'error', () => {});
 
-  const pages = await crawl(
-    new Origins(noRetries, null, globalThis).crawler(
-      noRetries,
-      [new ArchiveReader(), new PaginationReader()],
-      new AdaptiveRevisit(),
-    ),
-    `${upstream.origin}/category`,
-    t.signal,
-  );
+  // The crawl runs in a process of its own, so its console is its stderr.
+  const { exitCode, stdout, stderr } = await new Command(
+    process.execPath,
+    [
+      '--input-type=module',
+      '-e',
+      `import got from 'got';
+      const { AdaptiveRevisit, ArchiveReader, Origins, PaginationReader } = await import(process.env.CRAWLER);
+      const noRetries = got.extend({ retry: { limit: 0 } });
+      const crawler = new Origins(noRetries, null, globalThis).crawler(
+        noRetries, [new ArchiveReader(), new PaginationReader()], new AdaptiveRevisit());
+      const pages = [];
+      for await (const entry of crawler.crawl([process.argv[1]], null, { signal: new AbortController().signal })) {
+        if ('error' in entry) throw entry.error;
+        if ('progress' in entry || 'deferred' in entry || 'gone' in entry) continue;
+        pages.push(entry.url);
+      }
+      process.stdout.write(JSON.stringify(pages));`,
+      `${upstream.origin}/category`,
+    ],
+    {
+      // The package's own folder, where its dependencies resolve.
+      cwd: join(import.meta.dirname, '..'),
+      env: {
+        ...process.env,
+        CRAWLER: pathToFileURL(join(import.meta.dirname, 'index.ts')).href,
+      },
+      clock: globalThis,
+    },
+  ).run({ signal: t.signal });
 
-  assert.deepEqual(
-    pages.map(location).map((page) => page.url),
-    [`${upstream.origin}/item/1`],
-  );
-  assert.deepEqual(
-    errors.mock.calls.map(({ arguments: [message] }) => message),
-    [],
-  );
+  assert.equal(exitCode, 0, stderr);
+  assert.deepEqual(JSON.parse(stdout), [`${upstream.origin}/item/1`]);
+  assert.equal(stderr, '');
 });
 
 test('a starting page without pagination hands back the pages it lists outside navigation', async (t) => {
