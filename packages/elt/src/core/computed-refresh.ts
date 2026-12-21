@@ -5,6 +5,7 @@ import type { Engine } from '@zukhruf/checkpoint';
 import { Vector } from '@zukhruf/vectors';
 
 import { errorMessage } from '../state/sync-history.ts';
+import { type InputRows, ReadInputs } from './computed-inputs.ts';
 import {
   type ChangeLog,
   type InputLog,
@@ -235,9 +236,9 @@ type PrepareOutputs<Row> = (
   reuse: (stored: ReadonlyMap<string, StoredOutput>) => ReadonlySet<string>,
 ) => Promise<PreparedOutputs<Row>>;
 
-type Refresh<Input, Compute, Row, Logged extends InputLog, E extends Engine> = {
+type Refresh<Compute, Row, Logged extends InputLog, E extends Engine> = {
   readonly rule: Compute;
-  readonly inputs: () => Promise<ReadonlyMap<string, Input> | null>;
+  readonly rows: InputRows;
   readonly prepare: PrepareOutputs<Row>;
   readonly status: DerivedStatus;
   readonly trigger: RefreshTrigger;
@@ -250,7 +251,6 @@ type Refresh<Input, Compute, Row, Logged extends InputLog, E extends Engine> = {
 };
 
 type RuleRefresh<Input, Logged extends InputLog, E extends Engine> = Refresh<
-  Input,
   Rule<Input, RuleColumns, readonly string[]>,
   OutputRow,
   Logged,
@@ -262,7 +262,6 @@ type TableRuleRefresh<
   Logged extends InputLog,
   E extends Engine,
 > = Refresh<
-  Input,
   TableRule<Input, RuleColumns, RuleColumns, readonly string[]>,
   TableOutputRow,
   Logged,
@@ -275,10 +274,13 @@ type TableRuleRefresh<
 // others; then the rule makes each row whose input or rule changed, and a
 // refresh after the passes also tries failed rows again. The passes try each
 // input at most once, so a failing rule is asked once a pass. A rule's
-// failure on one input is that row's; it never fails the load. inputs reads
-// the inputs, or gives null while a relation that the dataset reads is gone:
-// the dataset waits with what it made, as a view waits. Each other failure,
-// also one of inputs, is the dataset's own, which its status records. A
+// failure on one input is that row's; it never fails the load. rows reads
+// the inputs, or gives false while a relation that the dataset reads is gone:
+// the dataset waits with what it made, as a view waits. The refresh keeps
+// what rows gave on disk, not in the heap, so its heap grows with the keys
+// of the inputs and the rule's batch, not with the inputs (ADR 0050). Each
+// other failure, also one of rows, is the dataset's own, which its status
+// records. A
 // value that does not fit its column, such as a vector of other dimensions,
 // fails its row, and so does a value that the store refuses, such as a NUL
 // in a key of Postgres. The kind of the rule sets what a computed row holds: the
@@ -319,8 +321,8 @@ async function compare<Input, Logged extends InputLog, E extends Engine>(
 ): Promise<boolean> {
   const { status, signal } = refresh;
   try {
-    const inputs = await refresh.inputs();
-    if (inputs === null) {
+    using inputs = new ReadInputs<Input>(refresh.rule);
+    if (!(await inputs.fill(refresh.rows))) {
       await status.waiting();
       return false;
     }
@@ -375,8 +377,8 @@ function address(inputHash: string, rule: string): string {
   return `${inputHash}\0${rule}`;
 }
 
-// An input that the rule makes again: its key, and the head of its row.
-type Due<Input> = OutputHead & { readonly input: Input };
+// The head of the row of an input that the rule makes again.
+type Due = OutputHead;
 
 async function update<Input, Result, Row extends OutputHead>(
   {
@@ -392,85 +394,90 @@ async function update<Input, Result, Row extends OutputHead>(
     readonly trigger: RefreshTrigger;
     readonly signal: AbortSignal | undefined;
   },
-  inputs: ReadonlyMap<string, Input>,
+  inputs: ReadInputs<Input>,
   made: (head: OutputHead, result: Result | { readonly error: string }) => Row,
 ): Promise<void> {
   // The identity of each input, in the order of the inputs. The rule reads
   // rule.concurrency of them at a time, as it computes, so a rule that reads
   // a stored file's head waits one round trip for a group of files, not one
   // for each file. A failed read stops the group taking more, and the refresh
-  // fails with the first failure once the reads in flight end.
+  // fails with the first failure once the reads in flight end. Each input
+  // leaves the heap once its identity is read: a call reads its input again.
   const addressed: {
     readonly key: string;
-    readonly input: Input;
     readonly inputHash: string;
     readonly identity: string | null;
   }[] = [];
   await ErrGroup.run(
     { limit: rule.concurrency, signal: undefined },
     async (reads) => {
-      for (const [index, [key, input]] of [...inputs].entries())
+      for (const [index, { key, input }] of inputs
+        .entries()
+        .map((entry, index) => [index, entry] as const))
         await reads.go(async () => {
           // The caller's stop can come while the read waits for a place.
           if (signal?.aborted === true) return;
           const inputHash = hash('sha256', JSON.stringify(input));
           const identity = await rule.identity(input);
-          addressed[index] = { key, input, inputHash, identity };
+          addressed[index] = { key, inputHash, identity };
         });
     },
   );
   if (signal?.aborted) return;
   const unsupported: UnmadeRow[] = [];
-  const due: Due<Input>[] = [];
+  const due: Due[] = [];
   // The key of a stored row that holds each address, computed or empty. A
   // failed row says nothing of what the rule makes, and a row of an input
   // that the rule does not handle was made by no rule.
   const holders = new Map<string, string>();
-  const outputs = await prepare(new Set(inputs.keys()), (stored) => {
-    for (const [key, row] of stored)
-      if (
-        (row.status === 'computed' || row.status === 'empty') &&
-        row.rule !== 'unsupported'
-      )
-        holders.set(address(row.inputHash, row.rule), key);
-    for (const { key, input, inputHash, identity } of addressed) {
-      const before = stored.get(key);
-      // A rule that does not handle the input keeps what it made before.
-      if (identity === null) {
-        if (before?.status === 'computed') continue;
-        if (before?.rule === 'unsupported' && before.inputHash === inputHash)
+  const outputs = await prepare(
+    new Set(addressed.map(({ key }) => key)),
+    (stored) => {
+      for (const [key, row] of stored)
+        if (
+          (row.status === 'computed' || row.status === 'empty') &&
+          row.rule !== 'unsupported'
+        )
+          holders.set(address(row.inputHash, row.rule), key);
+      for (const { key, inputHash, identity } of addressed) {
+        const before = stored.get(key);
+        // A rule that does not handle the input keeps what it made before.
+        if (identity === null) {
+          if (before?.status === 'computed') continue;
+          if (before?.rule === 'unsupported' && before.inputHash === inputHash)
+            continue;
+          unsupported.push({
+            key,
+            inputHash,
+            rule: 'unsupported',
+            status: 'empty',
+            error: null,
+          });
           continue;
-        unsupported.push({
-          key,
-          inputHash,
-          rule: 'unsupported',
-          status: 'empty',
-          error: null,
-        });
-        continue;
+        }
+        if (
+          before !== undefined &&
+          before.inputHash === inputHash &&
+          before.rule === identity
+        ) {
+          // A failed input waits for the refresh after the passes.
+          if (before.status !== 'failed' || trigger.kind === 'commit') continue;
+        }
+        // The passes try each input, as it is now, at most once: the refresh
+        // after them leaves what a commit refresh of the same passes tried.
+        const attempt = `${key}\0${inputHash}\0${identity}`;
+        if (trigger.tried.has(attempt)) continue;
+        if (trigger.kind === 'commit') trigger.tried.add(attempt);
+        due.push({ key, inputHash, rule: identity });
       }
-      if (
-        before !== undefined &&
-        before.inputHash === inputHash &&
-        before.rule === identity
-      ) {
-        // A failed input waits for the refresh after the passes.
-        if (before.status !== 'failed' || trigger.kind === 'commit') continue;
-      }
-      // The passes try each input, as it is now, at most once: the refresh
-      // after them leaves what a commit refresh of the same passes tried.
-      const attempt = `${key}\0${inputHash}\0${identity}`;
-      if (trigger.tried.has(attempt)) continue;
-      if (trigger.kind === 'commit') trigger.tried.add(attempt);
-      due.push({ key, input, inputHash, rule: identity });
-    }
-    return new Set(
-      due.flatMap(({ inputHash, rule: identity }) => {
-        const holder = holders.get(address(inputHash, identity));
-        return holder === undefined ? [] : [holder];
-      }),
-    );
-  });
+      return new Set(
+        due.flatMap(({ inputHash, rule: identity }) => {
+          const holder = holders.get(address(inputHash, identity));
+          return holder === undefined ? [] : [holder];
+        }),
+      );
+    },
+  );
   // The rows of the inputs that the rule does not handle go in one commit, so
   // a refresh waits for one commit, not one for each row. A stop before it
   // writes none of them, and the next refresh writes them.
@@ -483,7 +490,7 @@ async function update<Input, Result, Row extends OutputHead>(
     failed: (head, error) => unmade(head, { error }),
   });
   await status.refreshing({
-    ...counts(await outputs.counts(), inputs),
+    ...counts(await outputs.counts(), addressed.length),
     pending: due.length,
   });
   // An input whose address a stored row holds takes that row under its own
@@ -492,7 +499,7 @@ async function update<Input, Result, Row extends OutputHead>(
   // the group.
   const reused: Row[] = [];
   // A group holds every due key of one address, so it has at least one.
-  const groups = new Map<string, [Due<Input>, ...Due<Input>[]]>();
+  const groups = new Map<string, [Due, ...Due[]]>();
   for (const entry of due) {
     const at = address(entry.inputHash, entry.rule);
     const holder = holders.get(at);
@@ -545,7 +552,7 @@ async function update<Input, Result, Row extends OutputHead>(
           if (signal?.aborted === true) return;
           try {
             const results = await rule.compute(
-              batch.map(([{ input }]) => input),
+              batch.map(([{ key }]) => inputs.input(key)),
               signal,
             );
             await writer.hand(
@@ -580,7 +587,7 @@ async function update<Input, Result, Row extends OutputHead>(
     );
   if (signal?.aborted === true) return;
   await status.current({
-    ...counts(await outputs.counts(), inputs),
+    ...counts(await outputs.counts(), addressed.length),
     pending: 0,
   });
 }
@@ -789,10 +796,10 @@ function misfits(
 // status that no row has is absent from the counts that a GROUP BY gives.
 function counts(
   byStatus: ReadonlyMap<string, number>,
-  inputs: ReadonlyMap<string, unknown>,
+  inputs: number,
 ): { inputs: number; computed: number; empty: number; failed: number } {
   return {
-    inputs: inputs.size,
+    inputs,
     computed: byStatus.get('computed') ?? 0,
     empty: byStatus.get('empty') ?? 0,
     failed: byStatus.get('failed') ?? 0,

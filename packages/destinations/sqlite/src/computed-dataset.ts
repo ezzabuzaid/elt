@@ -11,6 +11,7 @@ import {
   type ConfiguredCopy,
   DerivedDataset,
   type FailureType,
+  type LoadedRow,
   type OutputRow,
   type PipelineClock,
   type PreparedOutputs,
@@ -292,7 +293,8 @@ export class ComputedDataset<Input> extends DerivedDataset<SQLiteTable> {
     },
   ): Promise<void> {
     const refresh = {
-      inputs: async () => this.#inputs(inputs),
+      rows: async (take: (row: LoadedRow<string>) => void) =>
+        this.#rows(inputs, take),
       status,
       trigger,
       signal,
@@ -449,7 +451,7 @@ export class ComputedDataset<Input> extends DerivedDataset<SQLiteTable> {
           .prepare(
             `SELECT ${quoteIdentifier(key)} AS "key", "input_hash", "rule", "status" FROM ${table}`,
           )
-          .all())
+          .iterate())
           rows.set(String(row.key), {
             inputHash: String(row.input_hash),
             rule: String(row.rule),
@@ -562,17 +564,19 @@ export class ComputedDataset<Input> extends DerivedDataset<SQLiteTable> {
     };
   }
 
-  // Each input by key, from the rows of each relation of from that exists
-  // yet: what the copies loaded, or what a view before this dataset gives. A
-  // key read twice keeps its first input. Each relation gives only the
-  // columns the rule reads that it has, so a row reads as the whole row
-  // would. Each relation is read in one snapshot of its file.
-  // null while a relation reads a table that is gone, such as one a person
+  // Gives take the rows of each relation of from that exists yet, as it reads
+  // them: what the copies loaded, or what a view before this dataset gives.
+  // Each relation gives only the columns the rule reads that it has, so a
+  // row reads as the whole row would. Each relation is read in one snapshot
+  // of its file, and its rows one at a time (ADR 0050 of @eltjs/elt).
+  // false while a relation reads a table that is gone, such as one a person
   // dropped by hand: its copy loads it again, and the dataset waits with what it
   // made, as a view waits. Read as no rows, it would delete every output, and the
   // reload would pay the rule for each again.
-  #inputs(relations: readonly InputRelation[]): Map<string, Input> | null {
-    const inputs = new Map<string, Input>();
+  #rows(
+    relations: readonly InputRelation[],
+    take: (row: LoadedRow<string>) => void,
+  ): boolean {
     const rule = this.#compute.rule;
     for (const relation of relations) {
       using database = open(relation.file, {
@@ -589,7 +593,7 @@ export class ComputedDataset<Input> extends DerivedDataset<SQLiteTable> {
               )
               .get(relation.name) === undefined
           )
-            return [];
+            return true;
           const from = quoteIdentifier(relation.name);
           let all: StatementSync;
           try {
@@ -599,7 +603,7 @@ export class ComputedDataset<Input> extends DerivedDataset<SQLiteTable> {
               Error.isError(error) &&
               error.message.startsWith('no such table: ')
             )
-              return null;
+              return false;
             throw error;
           }
           const columns = all.columns().map(({ name }) => name);
@@ -608,27 +612,21 @@ export class ComputedDataset<Input> extends DerivedDataset<SQLiteTable> {
             .map(quoteIdentifier);
           // SQLite selects at least one column; a relation with none of the
           // rule's gives each of its rows as one with no column.
-          const rows: Record<string, SQLOutputValue>[] =
-            selected.length === 0
-              ? database
-                  .prepare(`SELECT 1 FROM ${from}`)
-                  .all()
-                  .map(() => ({}))
-              : database
-                  .prepare(`SELECT ${selected.join(', ')} FROM ${from}`)
-                  .all();
-          return rows;
+          if (selected.length === 0)
+            for (const _ of database.prepare(`SELECT 1 FROM ${from}`).iterate())
+              take({});
+          else
+            for (const row of database
+              .prepare(`SELECT ${selected.join(', ')} FROM ${from}`)
+              .iterate())
+              take(row);
+          return true;
         },
         { mode: 'deferred' },
       );
-      if (read === null) return null;
-      for (const row of read) {
-        const input = rule.read(row);
-        if (input !== null && !inputs.has(input.key))
-          inputs.set(input.key, input.input);
-      }
+      if (!read) return false;
     }
-    return inputs;
+    return true;
   }
 
   // The relations of from that a refresh reads, each in its file: each view,

@@ -10,6 +10,7 @@ import {
   type ConfiguredCopy,
   DerivedDataset,
   type FailureType,
+  type LoadedRow,
   type OutputRow,
   type PipelineClock,
   type PreparedOutputs,
@@ -369,7 +370,8 @@ export class ComputedDataset<Input> extends DerivedDataset<PostgresTable> {
     },
   ): Promise<void> {
     const refresh = {
-      inputs: () => this.#inputs(load, inputs),
+      rows: (take: (row: LoadedRow<string>) => void) =>
+        this.#rows(load, inputs, take),
       status,
       trigger,
       signal,
@@ -729,21 +731,21 @@ export class ComputedDataset<Input> extends DerivedDataset<PostgresTable> {
     await sql.unsafe(statement);
   }
 
-  // Each input by key, from the rows of each relation of from that exists
-  // yet: what the copies loaded, through its reader view, or what a view
-  // before this dataset gives. A key read twice keeps
-  // its first input. Each relation gives only the columns the rule reads
-  // that it has, so a row reads as the whole row would.
-  // null while a relation reads a table that is gone, such as one a person
+  // Gives take the rows of each relation of from that exists yet, as the
+  // cursor fetches them: what the copies loaded, through its reader view, or
+  // what a view before this dataset gives (ADR 0050 of @eltjs/elt). Each
+  // relation gives only the columns the rule reads that it has, so a row
+  // reads as the whole row would.
+  // false while a relation reads a table that is gone, such as one a person
   // dropped by hand: its copy loads it again, and the dataset waits with what
   // it made, as a view waits. Read as no rows, it would delete every output,
   // and the reload would pay the rule for each again. The catalog gives the
   // columns of each relation; the read itself tells that a relation is gone.
-  async #inputs(
+  async #rows(
     load: PostgresLoad,
     from: readonly InputRelation[],
-  ): Promise<Map<string, Input> | null> {
-    const inputs = new Map<string, Input>();
+    take: (row: LoadedRow<string>) => void,
+  ): Promise<boolean> {
     const found = await relations(
       load.sql,
       from.map(({ reader }) => reader),
@@ -753,24 +755,24 @@ export class ComputedDataset<Input> extends DerivedDataset<PostgresTable> {
       if (
         reader !== undefined &&
         reader.oid !== null &&
-        (await this.#read(load, relation.reader, reader.columns, inputs))
+        (await this.#read(load, relation.reader, reader.columns, take))
       )
         continue;
       if (relation.kind === 'view') continue;
-      return null;
+      return false;
     }
-    return inputs;
+    return true;
   }
 
-  // Adds the input of each row of reader to inputs, from the columns of
-  // reader that the rule reads. Gives false when reader is gone: a person
+  // Gives take each row of reader, of the columns of reader that the rule
+  // reads. Gives false when reader is gone: a person
   // dropped it after the catalog gave its columns, and the read fails with
   // undefined_table (42P01).
   async #read(
     load: PostgresLoad,
     reader: string,
     columns: readonly string[],
-    inputs: Map<string, Input>,
+    take: (row: LoadedRow<string>) => void,
   ): Promise<boolean> {
     const rule = this.#compute.rule;
     const selected = rule.reads
@@ -778,7 +780,7 @@ export class ComputedDataset<Input> extends DerivedDataset<PostgresTable> {
       .map(quoteIdentifier);
     // Each fetch of the cursor is canceled once it takes longer than the
     // statement limit, which postgres.js does not count for a cursor (ADR
-    // 0019); the time between fetches, while the rule reads the rows, does
+    // 0019); the time between fetches, while the refresh keeps the rows, does
     // not count. A copy of the bound of PostgresWriter's values
     // (postgres-writer.ts), which yields each row to its caller between
     // fetches; change both.
@@ -792,11 +794,7 @@ export class ComputedDataset<Input> extends DerivedDataset<PostgresTable> {
     try {
       for await (const rows of reading.cursor(1000)) {
         clock.clearTimeout(fetching);
-        for (const row of rows) {
-          const read = rule.read(row);
-          if (read !== null && !inputs.has(read.key))
-            inputs.set(read.key, read.input);
-        }
+        for (const row of rows) take(row);
         fetching = clock.setTimeout(() => timedOut.abort(), limit);
       }
       return true;

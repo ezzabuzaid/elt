@@ -3,6 +3,7 @@ import { hash } from 'node:crypto';
 import { Lock } from '@zukhruf/async';
 import { CheckpointStore } from '@zukhruf/checkpoint';
 import { SqlServerDatabase } from '@zukhruf/database/sqlserver';
+import type { MssqlDataSource } from '@zukhruf/sql/mssql';
 import {
   type SqlServerQueryable,
   SqlServerTableDoesNotExistError,
@@ -12,6 +13,7 @@ import {
   type ConfiguredCopy,
   DerivedDataset,
   type FailureType,
+  type LoadedRow,
   type OutputRow,
   type PipelineClock,
   type PreparedOutputs,
@@ -371,7 +373,8 @@ export class ComputedDataset<Input> extends DerivedDataset<SqlServerTable> {
     },
   ): Promise<void> {
     const refresh = {
-      inputs: () => this.#inputs(load.dataSource, inputs),
+      rows: (take: (row: LoadedRow<string>) => void) =>
+        this.#rows(load.dataSource, inputs, take),
       status,
       trigger,
       signal,
@@ -733,23 +736,22 @@ export class ComputedDataset<Input> extends DerivedDataset<SqlServerTable> {
     );
   }
 
-  // Each input by key, from the rows of each relation of from that exists
-  // yet: what a copy into the database loaded,
-  // which validate checked, through its reader view, or what a view before
-  // this dataset gives. A key read twice keeps its first input. Each
-  // relation gives only the columns the rule reads that it has, so a row
-  // reads as the whole row would.
-  // null while the reader view of a copy is gone, such as one a person
+  // Gives take the rows of each relation of from that exists yet, as the
+  // server sends them: what a copy into the database loaded, which validate
+  // checked, through its reader view, or what a view before this dataset
+  // gives (ADR 0050 of @eltjs/elt). Each relation gives only the columns the
+  // rule reads that it has, so a row reads as the whole row would.
+  // false while the reader view of a copy is gone, such as one a person
   // dropped by hand: its copy makes it again, and the dataset waits with
   // what it made, as a view waits. Read as no rows, it would delete every
   // output, and the next refresh would pay the rule for each again. The
   // catalog gives the columns of each relation; the read itself tells that a
   // relation is gone.
-  async #inputs(
-    connection: SqlServerQueryable,
+  async #rows(
+    connection: MssqlDataSource,
     from: readonly InputRelation[],
-  ): Promise<Map<string, Input> | null> {
-    const inputs = new Map<string, Input>();
+    take: (row: LoadedRow<string>) => void,
+  ): Promise<boolean> {
     const rule = this.#compute.rule;
     const found = await relations(
       connection,
@@ -757,24 +759,18 @@ export class ComputedDataset<Input> extends DerivedDataset<SqlServerTable> {
     );
     for (const relation of from) {
       const reader = found.get(relation.reader);
-      const rows =
-        reader === undefined || reader.identity === null
-          ? null
-          : await selectRows(connection, relation.reader, {
-              columns: reader.columns,
-              reads: rule.reads,
-            });
-      if (rows === null) {
-        if (relation.kind === 'view') continue;
-        return null;
-      }
-      for (const row of rows) {
-        const read = rule.read(row);
-        if (read !== null && !inputs.has(read.key))
-          inputs.set(read.key, read.input);
-      }
+      const read =
+        reader !== undefined &&
+        reader.identity !== null &&
+        (await streamRows(connection, relation.reader, {
+          columns: reader.columns,
+          reads: rule.reads,
+          take,
+        }));
+      if (read || relation.kind === 'view') continue;
+      return false;
     }
-    return inputs;
+    return true;
   }
 
   // The relations of from that a refresh reads: each view, and each table
@@ -831,33 +827,43 @@ async function reusedParts(
   return reused;
 }
 
-// The rows of reader, of its columns that the rule reads. T-SQL selects at
-// least one column, so a reader with none of the rule's gives each of its rows
-// as one with no column. null when reader is gone: a person dropped it after
-// the catalog gave its columns, and the read fails with Invalid object name
-// (208).
-async function selectRows(
-  connection: SqlServerQueryable,
+// Gives take each row of reader, of its columns that the rule reads, as the
+// server sends it. T-SQL selects at least one column, so a reader with none of
+// the rule's gives each of its rows as one with no column. false when reader
+// is gone: a person dropped it after the catalog gave its columns, and the
+// read fails with Invalid object name (208).
+async function streamRows(
+  connection: MssqlDataSource,
   reader: string,
   {
     columns,
     reads,
-  }: { readonly columns: readonly string[]; readonly reads: readonly string[] },
-): Promise<readonly Readonly<Record<string, unknown>>[] | null> {
+    take,
+  }: {
+    readonly columns: readonly string[];
+    readonly reads: readonly string[];
+    readonly take: (row: LoadedRow<string>) => void;
+  },
+): Promise<boolean> {
   const selected = reads
     .filter((column) => columns.includes(column))
     .map(quote);
   try {
-    return selected.length === 0
-      ? (await connection.query(`SELECT 1 AS [_] FROM ${reader}`, {})).map(
-          () => ({}),
-        )
-      : await connection.query(
-          `SELECT ${selected.join(', ')} FROM ${reader}`,
-          {},
-        );
+    if (selected.length === 0)
+      for await (const _ of connection.stream(
+        `SELECT 1 AS [_] FROM ${reader}`,
+        {},
+      ))
+        take({});
+    else
+      for await (const row of connection.stream(
+        `SELECT ${selected.join(', ')} FROM ${reader}`,
+        {},
+      ))
+        take(row);
+    return true;
   } catch (error) {
-    if (error instanceof SqlServerTableDoesNotExistError) return null;
+    if (error instanceof SqlServerTableDoesNotExistError) return false;
     throw error;
   }
 }

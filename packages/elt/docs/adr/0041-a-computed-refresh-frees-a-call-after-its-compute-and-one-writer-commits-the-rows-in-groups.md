@@ -4,6 +4,8 @@ Updated 2026-12-14 (ea0f5197, #8206): decision 5 and the consequence of a failed
 
 Status: Accepted 2026-12-08 (backlog #7681).
 
+Extended 2026-12-21 (#9403) by [ADR 0050](./0050-a-computed-refresh-keeps-the-inputs-it-read-on-disk-so-its-heap-does-not-grow-with-them.md): decision 3 bounded the rows that wait for a commit, while the refresh still held every input in its heap. A refresh now keeps the inputs that it read in a TEMP table of SQLite on disk, and a call reads the inputs of its batch from it, so the inputs in the heap are also bounded by the calls that run.
+
 Updated 2026-12-09 (#7681 M3, approved by Ezz): the rows of the inputs that the rule does not handle go before the calls start, in one commit through `outputs.storeAll`, not in one commit for each row. In Postgres, one `INSERT … SELECT … FROM jsonb_to_recordset` writes them all. A stop before that commit writes none of them, and the next refresh writes them.
 
 Updated 2026-12-09 (#7681, elt aad74b23): the consequence that the statements of each row in a commit do not change no longer holds for elt-postgresql. A group commit writes its rows through the same path as `storeAll`: one `jsonb_to_recordset` read of the stored row hashes and one multi-row `INSERT … SELECT … ON CONFLICT`, in place of a read and an upsert for each row. Parts of a table rule are still written for each row, and the parts of its unmade rows are removed in one `parts.remove`. On the 45 ms harness the first refresh went from 72.9 s to 14.1 s. M5, the remaining Describes, was measured and not built: they are a few waits for each refresh, not for each file.
