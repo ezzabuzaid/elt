@@ -1,7 +1,9 @@
 import assert from 'node:assert/strict';
-import { type TestContext, test } from 'node:test';
+import { type KeyObject, generateKeyPairSync, sign } from 'node:crypto';
+import { test } from 'node:test';
 
-import { LoginTicket, OAuth2Client } from 'google-auth-library';
+import { Msw } from '@zukhruf/testing/msw';
+import { HttpResponse, http } from 'msw';
 
 import { GoogleOAuthApp } from './app.ts';
 import { GoogleConsent } from './consent.ts';
@@ -17,6 +19,9 @@ const APP = new GoogleOAuthApp({
 });
 const REDIRECT_URI = 'http://127.0.0.1:49152/oauth/callback';
 const USER = 'user-1';
+const TOKEN_URL = 'https://oauth2.googleapis.com/token';
+const CERTS_URL = 'https://www.googleapis.com/oauth2/v1/certs';
+const KEY_ID = 'signing-key';
 
 const STORED: GoogleDataGrantCredential = {
   clientId: 'client-id',
@@ -47,30 +52,51 @@ function consent(stored?: GoogleDataGrantCredential) {
   return { consent: new GoogleConsent({ app: APP, vault }), ready, rows };
 }
 
-function answerGoogle(t: TestContext, scope: string): void {
-  t.mock.method(OAuth2Client.prototype, 'getToken', async () => ({
-    res: null,
-    tokens: {
-      access_token: 'fresh',
-      expiry_date: 2_000_000_000_000,
-      id_token: 'id-token',
-      refresh_token: 'refresh-2',
-      scope,
-    },
-  }));
-  t.mock.method(
-    OAuth2Client.prototype,
-    'verifyIdToken',
-    async () =>
-      new LoginTicket('id-token', {
-        aud: 'client-id',
-        email: 'owner@acme.example',
-        exp: 2_000_000_000,
-        iat: 1_900_000_000,
-        iss: 'https://accounts.google.com',
-        sub: 'google-1',
+/**
+ * Google's side of the code exchange, at the wire: the token endpoint answers
+ * `scope` with an ID token for the stored account, signed by a fresh key
+ * whose public half the certificates endpoint serves, so `verifyIdToken`
+ * checks a real signature, audience, issuer and expiry.
+ * Copy (strike 2): app.test.ts `answerGoogle` holds the same answer and takes
+ * the token and the account as arguments; mirror every fix in both.
+ */
+function answerGoogle(scope: string): AsyncDisposable {
+  const { privateKey, publicKey } = generateKeyPairSync('rsa', {
+    modulusLength: 2048,
+  });
+  const now = Math.floor(Date.now() / 1000);
+  const idToken = signedJwt(privateKey, {
+    aud: 'client-id',
+    email: 'owner@acme.example',
+    exp: now + 3600,
+    iat: now,
+    iss: 'https://accounts.google.com',
+    sub: 'google-1',
+  });
+  return new Msw().intercept(
+    http.post(TOKEN_URL, () =>
+      HttpResponse.json({
+        access_token: 'fresh',
+        expires_in: 3599,
+        id_token: idToken,
+        refresh_token: 'refresh-2',
+        scope,
+        token_type: 'Bearer',
       }),
+    ),
+    http.get(CERTS_URL, () =>
+      HttpResponse.json({
+        [KEY_ID]: publicKey.export({ format: 'pem', type: 'spki' }),
+      }),
+    ),
   );
+}
+
+function signedJwt(privateKey: KeyObject, claims: object): string {
+  const part = (value: object) =>
+    Buffer.from(JSON.stringify(value)).toString('base64url');
+  const signed = `${part({ alg: 'RS256', kid: KEY_ID, typ: 'JWT' })}.${part(claims)}`;
+  return `${signed}.${sign('sha256', Buffer.from(signed), privateKey).toString('base64url')}`;
 }
 
 test('current answers only when the grant covers the scopes and the account is kept', async () => {
@@ -165,13 +191,13 @@ test('begin for a different account starts from the data scopes and lets the use
   assert.equal(params.get('login_hint'), null);
 });
 
-test('finish saves the grant, makes it active, and the ticket survives JSON', async (t) => {
+test('finish saves the grant, makes it active, and the ticket survives JSON', async () => {
   const { consent: c, rows } = consent();
   const { ticket, url } = await c.begin(USER, [GOOGLE_ANALYTICS_SCOPE], {
     differentAccount: false,
     redirectUri: REDIRECT_URI,
   });
-  answerGoogle(t, `openid email ${GOOGLE_ANALYTICS_SCOPE}`);
+  await using _google = answerGoogle(`openid email ${GOOGLE_ANALYTICS_SCOPE}`);
   const state = new URL(url).searchParams.get('state');
 
   const finished = await c.finish(
@@ -205,7 +231,7 @@ test('a refused consent rejects and writes nothing', async () => {
   assert.equal(rows.size, 0);
 });
 
-test('partial data consent preserves the previous grant', async (t) => {
+test('partial data consent preserves the previous grant', async () => {
   const { consent: c, ready, rows } = consent(STORED);
   await ready;
   const before = new Map(rows);
@@ -213,7 +239,7 @@ test('partial data consent preserves the previous grant', async (t) => {
     differentAccount: false,
     redirectUri: REDIRECT_URI,
   });
-  answerGoogle(t, 'openid email profile');
+  await using _google = answerGoogle('openid email profile');
 
   await assert.rejects(
     c.finish(ticket, `${REDIRECT_URI}?code=code&state=${ticket.flow.state}`),

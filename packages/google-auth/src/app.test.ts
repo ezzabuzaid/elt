@@ -1,8 +1,9 @@
 import assert from 'node:assert/strict';
+import { type KeyObject, generateKeyPairSync, sign } from 'node:crypto';
 import { test } from 'node:test';
 
 import { Msw } from '@zukhruf/testing/msw';
-import { LoginTicket, OAuth2Client } from 'google-auth-library';
+import { OAuth2Client } from 'google-auth-library';
 import { HttpResponse, http } from 'msw';
 
 import { GoogleOAuthApp } from './app.ts';
@@ -16,6 +17,9 @@ const APP = new GoogleOAuthApp({
   clientSecret: 'client-secret',
 });
 const REVOKE_URL = 'https://oauth2.googleapis.com/revoke';
+const TOKEN_URL = 'https://oauth2.googleapis.com/token';
+const CERTS_URL = 'https://www.googleapis.com/oauth2/v1/certs';
+const KEY_ID = 'signing-key';
 
 const CREDENTIAL: GoogleOAuthCredential = {
   clientId: 'client-id',
@@ -23,6 +27,59 @@ const CREDENTIAL: GoogleOAuthCredential = {
   refreshToken: 'refresh-token',
   scope: 'openid email',
 };
+
+/**
+ * Google's side of the code exchange, at the wire: the token endpoint answers
+ * `token` with an ID token for `account`, signed by a fresh key whose public
+ * half the certificates endpoint serves, so `verifyIdToken` checks a real
+ * signature, audience, issuer and expiry.
+ * Copy (strike 2): consent.test.ts `answerGoogle` holds the same answer with
+ * a fixed account; mirror every fix in both.
+ */
+function answerGoogle(
+  token: { readonly refresh_token?: string; readonly scope: string },
+  account: { readonly email: string; readonly sub: string },
+) {
+  const { privateKey, publicKey } = generateKeyPairSync('rsa', {
+    modulusLength: 2048,
+  });
+  const now = Math.floor(Date.now() / 1000);
+  const idToken = signedJwt(privateKey, {
+    aud: 'client-id',
+    email: account.email,
+    exp: now + 3600,
+    iat: now,
+    iss: 'https://accounts.google.com',
+    sub: account.sub,
+  });
+  const google = new Msw().intercept(
+    http.post(TOKEN_URL, () =>
+      HttpResponse.json({
+        ...token,
+        access_token: 'access-token',
+        expires_in: 3599,
+        id_token: idToken,
+        token_type: 'Bearer',
+      }),
+    ),
+    http.get(CERTS_URL, () =>
+      HttpResponse.json({
+        [KEY_ID]: publicKey.export({ format: 'pem', type: 'spki' }),
+      }),
+    ),
+  );
+  return {
+    idToken,
+    [Symbol.asyncDispose]: () => google[Symbol.asyncDispose](),
+  };
+}
+
+function signedJwt(privateKey: KeyObject, claims: object): string {
+  const part = (value: object) =>
+    Buffer.from(JSON.stringify(value)).toString('base64url');
+  const signed = `${part({ alg: 'RS256', kid: KEY_ID, typ: 'JWT' })}.${part(claims)}`;
+  return `${signed}.${sign('sha256', Buffer.from(signed), privateKey).toString('base64url')}`;
+}
 
 test('the client over a grant satisfies the requester contract', () => {
   // The annotation is the assertion: this file stops compiling the day
@@ -35,7 +92,7 @@ test('the client over a grant satisfies the requester contract', () => {
   assert.equal(typeof requester.request, 'function');
 });
 
-test('accepts the canonical Google email scope', async (t) => {
+test('accepts the canonical Google email scope', async () => {
   const redirectUri = 'http://127.0.0.1:49152/oauth/callback';
   const { flow, url } = await APP.authorize(
     redirectUri,
@@ -45,30 +102,13 @@ test('accepts the canonical Google email scope', async (t) => {
   const state = new URL(url).searchParams.get('state');
   assert.ok(state);
 
-  t.mock.method(OAuth2Client.prototype, 'getToken', async () => ({
-    res: null,
-    tokens: {
-      access_token: 'access-token',
-      expiry_date: 2_000_000_000_000,
-      id_token: 'id-token',
+  await using google = answerGoogle(
+    {
       refresh_token: 'refresh-token',
       scope: `openid https://www.googleapis.com/auth/userinfo.email ${GOOGLE_BIGQUERY_SCOPE}`,
     },
-  }));
-  t.mock.method(
-    OAuth2Client.prototype,
-    'verifyIdToken',
-    async () =>
-      new LoginTicket('id-token', {
-        aud: 'client-id',
-        email: 'person@example.test',
-        exp: 2_000_000_000,
-        iat: 1_900_000_000,
-        iss: 'https://accounts.google.com',
-        sub: 'google-account-id',
-      }),
+    { email: 'person@example.test', sub: 'google-account-id' },
   );
-
   const { grant, idToken } = await APP.complete(
     `${redirectUri}?code=authorization-code&state=${state}`,
     flow,
@@ -82,7 +122,7 @@ test('accepts the canonical Google email scope', async (t) => {
     refreshToken: 'refresh-token',
     scope: `openid https://www.googleapis.com/auth/userinfo.email ${GOOGLE_BIGQUERY_SCOPE}`,
   });
-  assert.equal(idToken, 'id-token');
+  assert.equal(idToken, google.idToken);
   assert.deepEqual(grant.account, {
     email: 'person@example.test',
     id: 'google-account-id',
@@ -106,7 +146,7 @@ test('the consent URL asks for identity plus the data scopes, once each', async 
   assert.equal(params.get('code_challenge_method'), 'S256');
 });
 
-test('a grant without a refresh token is refused', async (t) => {
+test('a grant without a refresh token is refused', async () => {
   const redirectUri = 'http://127.0.0.1:49152/oauth/callback';
   const { flow, url } = await APP.authorize(
     redirectUri,
@@ -114,15 +154,10 @@ test('a grant without a refresh token is refused', async (t) => {
     { kind: 'initial' },
   );
   const state = new URL(url).searchParams.get('state');
-  t.mock.method(OAuth2Client.prototype, 'getToken', async () => ({
-    res: null,
-    tokens: {
-      access_token: 'access-token',
-      expiry_date: 2_000_000_000_000,
-      id_token: 'id-token',
-      scope: 'openid email',
-    },
-  }));
+  await using _google = answerGoogle(
+    { scope: 'openid email' },
+    { email: 'person@example.test', sub: 'google-account-id' },
+  );
 
   await assert.rejects(
     APP.complete(`${redirectUri}?code=authorization-code&state=${state}`, flow),
