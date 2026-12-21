@@ -1,5 +1,7 @@
 # A status that WhatsApp removes after a day stays loaded
 
+Amended on 2026-12-22 (#9543): the two copies of `policyFor(horizon)` named below no longer exist. Safari's went with elt ADR 0052, so backlog #2620 is closed; `statuses` still passes its `Retention` policy itself.
+
 WhatsApp keeps a contact's status for one day after it is posted. Then its sweep deletes the row, with its media, thumbnails and files. A contact can also withdraw a status before the day ends. Both make the status disappear from `Status.sqlite`, and the store does not tell which one applies. Every other WhatsApp stream compares a full read of its store with the previous read, and deletes what WhatsApp no longer holds.
 
 Thus `statuses` expires by `timestamp`. The snapshot differential gives a vanished status a `Retention` verdict with a horizon: the start of the scan, less the lifetime of one day, plus a margin of one hour. A status older than the horizon expired: it leaves the snapshot, and its row stays. A status younger than the horizon was withdrawn, and the source deletes it. The margin of one hour absorbs a WhatsApp clock that is different from the clock of this Mac. Thus a status that disappeared more than 23 hours after it was posted stays.
