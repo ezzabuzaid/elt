@@ -1859,7 +1859,10 @@ class Connection<Target extends DestinationTarget> {
     steps: readonly Copy<NoInfer<Target>>[];
   });
   readonly steps: readonly Copy<Target>[];
-  configure(catalog: Catalog): readonly ConfiguredCopy<Target>[]; // at the start of each run and watch
+  configure(catalog: Catalog): {
+    readonly configured: readonly ConfiguredCopy<Target>[];
+    readonly unconfigured: readonly Unconfigured<Target>[];
+  }; // at the start of each run and watch
 }
 
 class Copy<Target extends DestinationTarget> {
@@ -2651,7 +2654,7 @@ The files of the pipeline:
 src/core/
   pipeline.ts           Pipeline: run, watch, retries, and the refreshes at each commit
   replication.ts        one pass: checkpoints, the load and its stages
-  connection.ts         Connection, and configure(catalog): each copy with its configuration for one run, and the copies whose stream is missing
+  connection.ts         Connection, and configure(catalog): each copy with its configuration for one run, and the unconfigured copies: no stream of its name, or a stream that does not support its sync mode
   copy.ts               Copy, its outcome and its progress
   copy-configuration.ts the modes, keys, cursor and dedup policy of a copy, resolved against its stream
   configured-copy.ts    ConfiguredCopy: the checkpoint stream, the reset and the clear of a copy
