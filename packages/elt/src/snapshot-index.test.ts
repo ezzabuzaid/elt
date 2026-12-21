@@ -129,7 +129,6 @@ class GroupedItems extends Items {
         records: () => rows,
       })),
       snapshot,
-      states,
       { policy: new ClosedWorld(), signal },
     );
   }

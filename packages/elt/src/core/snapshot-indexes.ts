@@ -151,7 +151,8 @@ export class ClaimedStates<E extends Engine>
 
   // The index of the snapshot of diffSnapshot in the map states: the one
   // kept from the last pass, or the one an earlier diff of this claim used,
-  // else the one that fill makes from the map states.
+  // else the one that fill makes from the map states. groupedSnapshotIndex
+  // holds a copy of this rule (docs/copied-reuse-or-fill.md).
   async snapshotIndex(
     fill: () => Promise<SnapshotIndex>,
   ): Promise<SnapshotIndex> {
@@ -167,7 +168,8 @@ export class ClaimedStates<E extends Engine>
 
   // The index of the grouped snapshot in the map states, as snapshotIndex
   // gives the one of diffSnapshot; fill fills a new one from the map states.
-  // The claim lends it: the caller's disposal leaves it open.
+  // The claim lends it: the caller's disposal leaves it open. A copy of the
+  // rule of snapshotIndex (docs/copied-reuse-or-fill.md).
   async groupedSnapshotIndex(
     fill: (index: SqliteGroupedSnapshotIndex) => Promise<void>,
   ): Promise<GroupedSnapshotIndex> {
@@ -189,13 +191,9 @@ export class ClaimedStates<E extends Engine>
     return this.#snapshot.kind === 'unfilled' ? none : this.#snapshot.indexes;
   }
 
-  // The diff of index made a new state of it, which the next commit saves.
-  advanced(index: SnapshotIndex | GroupedSnapshotIndex): void {
-    const { flat, grouped } = this.#current;
-    if (index !== flat && index !== grouped)
-      throw new TypeError(
-        'A diff advanced a snapshot index that its claim did not give',
-      );
+  // A diff made a new state of an index of the claim, which the next commit
+  // saves.
+  advanced(): void {
     this.#snapshot = { kind: 'ahead', indexes: this.#current };
   }
 

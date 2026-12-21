@@ -117,7 +117,7 @@ export abstract class BiomeActivityStream<P extends Properties, E> {
       })),
     );
     await using snapshot = await resumeGroupedSnapshot(configuration, states);
-    yield* diffGroupedSnapshot(configuration, groups, snapshot, states, {
+    yield* diffGroupedSnapshot(configuration, groups, snapshot, {
       policy: new Retention(retainedSince(scan.startedAt, this.retentionDays)),
       signal,
     });

@@ -8,10 +8,6 @@ import { SqliteDatabase } from '@zukhruf/database/sqlite';
 import { TemporaryFiles } from '@zukhruf/fs';
 import { TcpEndpoint } from '@zukhruf/net';
 import { HttpServer } from '@zukhruf/net/http';
-import {
-  type GroupedSnapshotIndex,
-  MemoryGroupedSnapshotIndex,
-} from '@zukhruf/snapshot-differential';
 import { open } from '@zukhruf/sqlite-open';
 import { Sqlite } from '@zukhruf/testing/sqlite';
 import got, { type Got } from 'got';
@@ -89,23 +85,21 @@ test('committed groups skip extraction after 304 and identical 200, but fresh an
     headers: { 'cache-control': 'no-cache' },
   });
   const signal = t.signal;
-  // The stream's checkpoint in a memory store: each scan claims it, and a
-  // scan's STATE commits its map states.
-  const group = new ConsumerGroup(
-    'test',
-    new CheckpointStore(new SqliteDatabase(open(':memory:'))),
-  );
-  const claim = () =>
-    group.claim(
+  // The stream's checkpoint in a memory store: each scan claims it, resumes
+  // its snapshot from the map states the last STATE committed, and a scan's
+  // STATE commits its map states.
+  const checkpoints = () =>
+    new ConsumerGroup(
+      'test',
+      new CheckpointStore(new SqliteDatabase(open(':memory:'))),
+    );
+  const group = checkpoints();
+  async function scan(configuration = incremental, client = http, at = group) {
+    const states = await at.claim(
       { stream: 'articles', partition: '0' },
       { version: 1, encode: () => null, decode: () => null },
     );
-  async function scan(
-    snapshot: GroupedSnapshotIndex,
-    configuration = incremental,
-    client = http,
-  ) {
-    const states = await claim();
+    await using snapshot = await resumeGroupedSnapshot(configuration, states);
     const download = await new WebArticle([new CountedHTML()], client).download(
       upstream.origin,
       signal,
@@ -131,7 +125,6 @@ test('committed groups skip extraction after 304 and identical 200, but fresh an
         },
       ],
       snapshot,
-      states,
       // The web stream emits deletions, with the policy its source gives.
       { signal, policy: new ListedPages() },
     )) {
@@ -143,28 +136,25 @@ test('committed groups skip extraction after 304 and identical 200, but fresh an
     }
     return { committed, records };
   }
-  await using empty = new MemoryGroupedSnapshotIndex();
-  const first = await scan(empty);
+  const first = await scan();
   assert.equal(first.records, 1);
   assert.equal(extractions, 1);
   assert.ok(first.committed);
-  // The map states that the first STATE committed, read back from the store.
-  await using resumed = await resumeGroupedSnapshot(incremental, await claim());
-  const unchanged = await scan(resumed);
+  const unchanged = await scan();
   assert.equal(unchanged.records, 0);
   assert.equal(extractions, 1);
   assert.equal(revalidated, 1);
-  // Each diff leaves the snapshot of its scan in the index it was given.
-  assert.equal((await scan(resumed, incremental, got)).records, 0);
+  // Each diff commits the snapshot of its scan, which the next one resumes.
+  assert.equal((await scan(incremental, got)).records, 0);
   assert.equal(extractions, 1);
   revision++;
-  const edited = await scan(resumed);
+  const edited = await scan();
   assert.equal(edited.records, 1);
   assert.equal(extractions, 2);
-  await using another = new MemoryGroupedSnapshotIndex();
-  assert.equal((await scan(another)).records, 1);
+  // A checkpoint with no snapshot extracts the page.
+  assert.equal((await scan(incremental, http, checkpoints())).records, 1);
   assert.equal(extractions, 3);
-  assert.equal((await scan(resumed, full)).records, 1);
+  assert.equal((await scan(full)).records, 1);
   assert.equal(extractions, 4);
 });
 

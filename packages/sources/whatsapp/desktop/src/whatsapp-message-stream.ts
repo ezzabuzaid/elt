@@ -37,9 +37,11 @@ export abstract class WhatsAppMessageStream<
       configuration,
       // A snapshot with no group, also the empty one of a full refresh,
       // needs every payload. Before its diff, every group is unread.
-      this.#groups(scan, !Iterator.from(snapshot.unread()).some(() => true)),
+      this.#groups(
+        scan,
+        !Iterator.from(snapshot.index.unread()).some(() => true),
+      ),
       snapshot,
-      states,
       {
         policy: new ClosedWorld(),
         signal,

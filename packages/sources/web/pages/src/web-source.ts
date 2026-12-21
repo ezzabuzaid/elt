@@ -558,7 +558,7 @@ export class WebSource extends Source<WebRead> {
     try {
       const previous = state === null ? null : saved.parse(state);
       // The snapshot of the pages the scan diffed, as the last STATE left it.
-      await using diff = await resumeGroupedSnapshot(configuration, states);
+      await using snapshot = await resumeGroupedSnapshot(configuration, states);
       // A read without the routes stream keeps the outbox as it is, and adds
       // nothing. A read with it deletes the groups that the routes stream
       // committed, and numbers new groups after every group it knows, so a
@@ -631,8 +631,7 @@ export class WebSource extends Source<WebRead> {
         for await (const message of diffGroupedSnapshot(
           configuration,
           groups,
-          diff,
-          states,
+          snapshot,
           { continues: !last, signal, policy },
         ))
           if ('type' in message && message.type === 'STATE') {

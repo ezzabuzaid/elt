@@ -496,7 +496,7 @@ The policy is a `DeletionPolicy`. It is a Strategy that gives each vanished key 
 
 ### Grouped snapshots
 
-Some records come from inputs that the source can fingerprint and not read, such as files whose stat identifies their content. For them, `diffGroupedSnapshot(configuration, groups, snapshot, states, { policy, signal })` does not read the unchanged inputs:
+Some records come from inputs that the source can fingerprint and not read, such as files whose stat identifies their content. For them, `diffGroupedSnapshot(configuration, groups, snapshot, { policy, signal })`, with the snapshot that `resumeGroupedSnapshot(configuration, states)` gives, does not read the unchanged inputs:
 
 ```ts
 protected override async *extract(configuration, state, partition, context, signal, states) {
@@ -505,7 +505,6 @@ protected override async *extract(configuration, state, partition, context, sign
     configuration,
     this.files(configuration.stream),
     snapshot,
-    states,
     { policy: new ClosedWorld(), signal },
   );
 }
@@ -2089,14 +2088,13 @@ function diffSnapshot<Data extends Record<string, unknown>>(
 function resumeGroupedSnapshot(
   configuration: CopyConfiguration,
   states: PartitionStates,
-): Promise<GroupedSnapshotIndex>; // of @zukhruf/snapshot-differential; filled from the map states, or kept from the last pass of a pipeline (ADR 0049); empty in a full refresh
+): Promise<ResumedGroupedSnapshot>; // its index, a GroupedSnapshotIndex of @zukhruf/snapshot-differential, with the map states it was resumed from; the index is filled from the map states, or kept from the last pass of a pipeline (ADR 0049); empty in a full refresh
 function diffGroupedSnapshot<Data extends Record<string, unknown>>(
   configuration: CopyConfiguration,
   groups:
     | AsyncIterable<SnapshotGroup<Data> | KeptGroup | FailedGroup>
     | Iterable<SnapshotGroup<Data> | KeptGroup | FailedGroup>,
-  snapshot: GroupedSnapshotIndex,
-  states: PartitionStates,
+  snapshot: ResumedGroupedSnapshot,
   options: SnapshotDiffOptions,
 ): AsyncGenerator<RecordMessage | DeleteMessage | StateMessage>;
 // Each StateMessage carries state.from, the last carries state.to, and with no

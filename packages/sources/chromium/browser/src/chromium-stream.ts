@@ -174,7 +174,7 @@ export abstract class IdRangeStream<
       records: () => this.records(configuration.stream, range.rows()),
     }));
     await using snapshot = await resumeGroupedSnapshot(configuration, states);
-    yield* diffGroupedSnapshot(configuration, groups, snapshot, states, {
+    yield* diffGroupedSnapshot(configuration, groups, snapshot, {
       policy: this.policy(scan),
       signal,
     });

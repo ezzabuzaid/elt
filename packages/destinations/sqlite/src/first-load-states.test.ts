@@ -114,7 +114,6 @@ class Items extends Source {
             records: () => [{ id }],
           })),
           snapshot,
-          states,
           options,
         )
       : diffSnapshot(
