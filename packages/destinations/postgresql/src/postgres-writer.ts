@@ -378,8 +378,8 @@ export abstract class PostgresWriter extends Writer {
         // (ADR 0019); the time between fetches, while the caller takes the
         // values, does not count. Copied to ComputedDataset's read of its
         // inputs (computed-dataset.ts), whose rule reads the rows between
-        // fetches; change both. A load's read stops with the pass's signal
-        // too (ADR 0050).
+        // fetches; change both. .signal() replaces the load's own signal on
+        // this statement, so it joins both (ADR 0050).
         const timedOut = new AbortController();
         const reading = sql
           .unsafe(

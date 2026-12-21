@@ -316,14 +316,16 @@ export class ComputedDataset<Input> extends DerivedDataset<PostgresTable> {
     readonly trigger: RefreshTrigger;
   }): Promise<void> {
     // Open from the start, so it closes a refresh that a process ended; with
-    // no commit it is no span, and leaves the positions as they are. A
-    // refresh is no pass, so its statements take no signal (ADR 0050).
+    // no commit it is no span, and leaves the positions as they are. Each
+    // statement of the refresh stops with its signal, as a pass's stops with
+    // the pass's (ADR 0050).
     await using load = await PostgresLoad.open(
       this.into.url,
       { dataset: this.name },
       { clock, retention: this.into.retention },
-      undefined,
+      signal,
     );
+    // On load.sql, so a stopped refresh records no status (ADR 0025).
     const status = new PostgresDerivedStatus(
       load.sql,
       this.qualifiedName,
@@ -783,13 +785,18 @@ export class ComputedDataset<Input> extends DerivedDataset<PostgresTable> {
     // 0019); the time between fetches, while the rule reads the rows, does
     // not count. A copy of the bound of PostgresWriter's values
     // (postgres-writer.ts), which yields each row to its caller between
-    // fetches; change both.
-    const { clock } = load;
+    // fetches; change both. .signal() replaces the load's own signal on this
+    // statement, so it joins both (ADR 0050).
+    const { clock, signal } = load;
     const limit = statementLimit(this.into.url) * 1000;
     const timedOut = new AbortController();
     const reading = load.sql
       .unsafe(`SELECT ${selected.join(', ')} FROM ${reader}`)
-      .signal(timedOut.signal);
+      .signal(
+        signal === undefined
+          ? timedOut.signal
+          : AbortSignal.any([timedOut.signal, signal]),
+      );
     let fetching = clock.setTimeout(() => timedOut.abort(), limit);
     try {
       for await (const rows of reading.cursor(1000)) {

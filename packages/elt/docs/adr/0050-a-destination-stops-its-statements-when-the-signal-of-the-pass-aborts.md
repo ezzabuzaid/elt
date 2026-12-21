@@ -27,9 +27,10 @@ Go's database/sql has the same problem and answer. `QueryContext` and `ExecConte
 - A pass whose commit waits for a lock that another session holds stops at once when its signal aborts, while the lock is still held. It rejects with the reason, the sync history records it as `cancelled`, and the rows and the checkpoint of the stopped commit roll back.
 - The statement time limit of elt-postgresql (its ADR 0019) stays. It ends a statement whose network path went silent, which no signal of a host may stop.
 - The SQL Server destination takes the signal, but its statements do not stop on it yet (backlog #9468).
-- A refresh of a computed dataset of elt-postgresql is not a pass, and its statements take no signal (backlog #9469).
+- A refresh of a computed dataset of elt-postgresql is not a pass, but its statements stop on the signal of the refresh in the same way (backlog #9469): its load takes that signal, its ROLLBACK and the close of its load run after the abort, and its status writes stop with it, so a stopped refresh records no status (ADR 0025).
 
 ## Confirmation
 
 - `packages/destinations/postgresql/src/checkpoints.test.ts`, in a real `Pipeline` and Postgres: a run stopped while its commit waits for a lock on the table settles while the lock is still held. It rejects with the reason, the sync history records the attempt as cancelled, and the note and the checkpoint of the commit roll back. Without the signal on the statements of the load, the run does not settle until the lock goes.
 - In the same file: a run stopped while the claim of its checkpoint waits for a lock rejects with the reason, and the sync history records the attempt as cancelled, not failed. The claim and the prepare of a copy come before the read, so their failure is recorded apart from the failures of the read, and each records the abort as a cancel too.
+- `packages/destinations/postgresql/src/computed-dataset.test.ts`, in a real `Pipeline` and Postgres: a refresh stopped while its statement waits for a lock on the table of the dataset settles while the lock is still held. Its transaction rolls back, its load closes, and `marts.derived_status` keeps what the refresh before it left. A refresh stopped while it reads a slow view settles before the read ends.
