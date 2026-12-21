@@ -1,15 +1,23 @@
 import assert from 'node:assert/strict';
 import { join } from 'node:path';
-import { type TestContext, test } from 'node:test';
+import { test } from 'node:test';
+import { pathToFileURL } from 'node:url';
 
 import { SemaphoreSlim } from '@zukhruf/async';
 import { TemporaryFiles } from '@zukhruf/fs';
 import { TcpEndpoint } from '@zukhruf/net';
 import { HttpServer } from '@zukhruf/net/http';
+import { Command } from '@zukhruf/process';
 import { open } from '@zukhruf/sqlite-open';
 import { Sqlite } from '@zukhruf/testing/sqlite';
 
-import { Connection, Copy, Pipeline, PipelineError } from '@eltjs/elt';
+import {
+  Connection,
+  Copy,
+  Pipeline,
+  type PipelineClock,
+  PipelineError,
+} from '@eltjs/elt';
 import {
   SQLiteDestination,
   SQLiteSyncHistory,
@@ -223,11 +231,16 @@ async function category(pages: Record<string, () => object[]>) {
   return Object.assign(upstream, { requests });
 }
 
-async function pipeline(source: WebSource, path: string, signal: AbortSignal) {
+async function pipeline(
+  source: WebSource,
+  path: string,
+  signal: AbortSignal,
+  clock: PipelineClock = globalThis,
+) {
   const destination = withWarehouse(new SQLiteDestination({ path }));
   const history = new SQLiteSyncHistory();
   return new Pipeline({
-    clock: globalThis,
+    clock,
     history,
     connections: [
       new Connection({
@@ -248,6 +261,48 @@ async function pipeline(source: WebSource, path: string, signal: AbortSignal) {
   });
 }
 
+// One run of the listings of INPUT into DATABASE in a process of its own, so
+// what the run writes to the console reaches its own stderr. It writes the
+// count of the stream to stdout.
+const run = `
+  const { SemaphoreSlim } = await import('@zukhruf/async');
+  const { open } = await import('@zukhruf/sqlite-open');
+  const { Connection, Copy, Pipeline } = await import('@eltjs/elt');
+  const { SQLiteDestination, SQLiteSyncHistory, warehouse } = await import('@eltjs/elt-sqlite');
+  const { WebSource } = await import('@eltjs/source-web-pages/web-source');
+  const { listings } = await import(process.env.LISTINGS);
+  const destination = new SQLiteDestination({ path: process.env.DATABASE });
+  const database = open(destination.path);
+  warehouse.apply(database, { rows: 'keep' });
+  database.close();
+  const source = new WebSource({
+    cachePath: process.env.CACHE,
+    userAgent: 'elt-test/1.0',
+    streams: [{ stream: listings, inputs: [process.env.INPUT] }],
+  });
+  const pipeline = new Pipeline({
+    clock: globalThis,
+    history: new SQLiteSyncHistory(),
+    connections: [
+      new Connection({
+        name: 'opensooq',
+        source,
+        destination,
+        steps: (await source.discover({ signal: new AbortController().signal })).streams.map(
+          (stream) =>
+            new Copy(stream, destination.table(stream.name), {
+              id: 'opensooq:' + stream.name,
+              syncMode: 'incremental',
+              destinationSyncMode: 'append_dedup',
+            }),
+        ),
+      }),
+    ],
+    admission: new SemaphoreSlim(1),
+  });
+  process.stdout.write(String((await pipeline.run())[0].count));
+`;
+
 test('a listing whose stylesheet jsdom cannot parse is stored, and nothing is written to the console', async (t) => {
   await using cache = await new TemporaryFiles().directory('web-cache-');
   // A stray closing brace; jsdom reports it as "Could not parse CSS stylesheet".
@@ -256,27 +311,31 @@ test('a listing whose stylesheet jsdom cannot parse is stored, and nothing is wr
     price: '4499',
   });
   await using database = await new Sqlite().database();
-  const errors = t.mock.method(console, 'error', () => {});
-  const ingestion = await pipeline(
-    new WebSource({
-      cachePath: join(cache.path, 'web-http.sqlite'),
-      userAgent: 'elt-test/1.0',
-      streams: [
-        {
-          stream: listings,
-          inputs: [`${upstream.origin}/en/cars/motorcycles`],
-        },
-      ],
-    }),
-    database.path,
-    t.signal,
-  );
 
-  assert.equal((await ingestion.run())[0]?.count, 3);
+  const ingestion = await new Command(
+    process.execPath,
+    ['--no-warnings', '--input-type=module', '-e', run],
+    {
+      // The package's own folder, where its dependencies resolve.
+      cwd: join(import.meta.dirname, '..'),
+      env: {
+        ...process.env,
+        LISTINGS: pathToFileURL(join(import.meta.dirname, 'listings.ts')).href,
+        DATABASE: database.path,
+        CACHE: join(cache.path, 'web-http.sqlite'),
+        INPUT: `${upstream.origin}/en/cars/motorcycles`,
+      },
+      clock: globalThis,
+    },
+  ).run({ signal: t.signal });
 
   assert.deepEqual(
-    errors.mock.calls.map(({ arguments: [message] }) => message),
-    [],
+    {
+      exitCode: ingestion.exitCode,
+      stdout: ingestion.stdout,
+      stderr: ingestion.stderr,
+    },
+    { exitCode: 0, stdout: '3', stderr: '' },
   );
 });
 
@@ -570,7 +629,7 @@ test('listings of every real schema.org shape are stored with their mapped field
 
 test('a listing page without an object for its listing fails, and the next run tries it again', async (t) => {
   await using cache = await new TemporaryFiles().directory('web-cache-');
-  const later = shiftedClock(t);
+  const clock = shiftedClock();
   let broken = true;
   await using upstream = await category({
     '287909010': () => [motorcycle('287909010', '4499')],
@@ -587,7 +646,7 @@ test('a listing page without an object for its listing fails, and the next run t
         { stream: listings, inputs: [`${upstream.origin}/en/category`] },
       ],
     });
-  const ingestion = await pipeline(source(), database.path, t.signal);
+  const ingestion = await pipeline(source(), database.path, t.signal, clock);
 
   await assert.rejects(ingestion.run(), (error) => {
     assert(error instanceof PipelineError);
@@ -609,8 +668,8 @@ test('a listing page without an object for its listing fails, and the next run t
   upstream.requests.length = 0;
 
   // A failed listing is due again two hours later.
-  later(2 * hour);
-  const retry = await pipeline(source(), database.path, t.signal);
+  clock.later(2 * hour);
+  const retry = await pipeline(source(), database.path, t.signal, clock);
   assert.equal((await retry.run())[0]?.count, 1);
 
   assert(upstream.requests.includes('/en/search/287909011'));
@@ -625,7 +684,7 @@ test('a listing page without an object for its listing fails, and the next run t
 
 test('a listing whose offer has no price fails, and the next run tries it again', async (t) => {
   await using cache = await new TemporaryFiles().directory('web-cache-');
-  const later = shiftedClock(t);
+  const clock = shiftedClock();
   let broken = true;
   await using upstream = await category({
     '287909010': () => [motorcycle('287909010', '4499')],
@@ -645,7 +704,7 @@ test('a listing whose offer has no price fails, and the next run tries it again'
         { stream: listings, inputs: [`${upstream.origin}/en/category`] },
       ],
     });
-  const ingestion = await pipeline(source(), database.path, t.signal);
+  const ingestion = await pipeline(source(), database.path, t.signal, clock);
 
   await assert.rejects(ingestion.run(), (error) => {
     assert(error instanceof PipelineError);
@@ -667,8 +726,8 @@ test('a listing whose offer has no price fails, and the next run tries it again'
   upstream.requests.length = 0;
 
   // A failed listing is due again two hours later.
-  later(2 * hour);
-  const retry = await pipeline(source(), database.path, t.signal);
+  clock.later(2 * hour);
+  const retry = await pipeline(source(), database.path, t.signal, clock);
   assert.equal((await retry.run())[0]?.count, 1);
 
   assert(upstream.requests.includes('/en/search/287909011'));
@@ -684,7 +743,7 @@ test('a listing whose offer has no price fails, and the next run tries it again'
 
 test('an unchanged rerun writes nothing', async (t) => {
   await using cache = await new TemporaryFiles().directory('web-cache-');
-  const later = shiftedClock(t);
+  const clock = shiftedClock();
   await using upstream = await market({ ad: 'Sponsored', price: '4499' });
   await using database = await new Sqlite().database();
   const ingestion = await pipeline(
@@ -700,11 +759,12 @@ test('an unchanged rerun writes nothing', async (t) => {
     }),
     database.path,
     t.signal,
+    clock,
   );
   assert.equal((await ingestion.run())[0]?.count, 3);
 
   // A day later the category is read again; its listings are read once.
-  later(day);
+  clock.later(day);
   const rerun = await ingestion.run();
 
   assert.equal(rerun[0]?.count, 0);
@@ -712,7 +772,7 @@ test('an unchanged rerun writes nothing', async (t) => {
 
 test('a listing whose JSON-LD changes after it is stored keeps its first values, and its page is not requested again', async (t) => {
   await using cache = await new TemporaryFiles().directory('web-cache-');
-  const later = shiftedClock(t);
+  const clock = shiftedClock();
   const page = { ad: 'Sponsored', price: '4499' };
   await using upstream = await market(page);
   await using database = await new Sqlite().database();
@@ -729,13 +789,14 @@ test('a listing whose JSON-LD changes after it is stored keeps its first values,
     }),
     database.path,
     t.signal,
+    clock,
   );
   assert.equal((await ingestion.run())[0]?.count, 3);
   page.price = '4299';
   upstream.requests.splice(0);
 
   // Past the longest interval of every other policy.
-  later(30 * day);
+  clock.later(30 * day);
   const rerun = await ingestion.run();
 
   assert.equal(rerun[0]?.count, 0);
@@ -759,7 +820,7 @@ test('a listing whose JSON-LD changes after it is stored keeps its first values,
 
 test('a rerun an hour later requests the category again and only the listings that are new', async (t) => {
   await using cache = await new TemporaryFiles().directory('web-cache-');
-  const later = shiftedClock(t);
+  const clock = shiftedClock();
   const pages: Record<string, () => object[]> = {
     '287909010': () => [motorcycle('287909010', '4499')],
     '287909011': () => [motorcycle('287909011', '3999')],
@@ -776,13 +837,14 @@ test('a rerun an hour later requests the category again and only the listings th
     }),
     database.path,
     t.signal,
+    clock,
   );
   assert.equal((await ingestion.run())[0]?.count, 2);
   pages['287909012'] = () => [motorcycle('287909012', '2999')];
   upstream.requests.splice(0);
 
   // A category page is read in every run, an hour later too.
-  later(hour);
+  clock.later(hour);
   const rerun = await ingestion.run();
 
   assert.equal(rerun[0]?.count, 1);
@@ -825,13 +887,18 @@ test('the listing stored is the JSON-LD object whose url has the listing id of t
   );
 });
 
-// Revisits wait hours or days, so a test moves Date.now forward; it keeps ticking, as the HTTP rate limit needs.
-function shiftedClock(t: TestContext) {
-  const now = Date.now.bind(Date);
+// Revisits wait hours or days, so a test moves the wall time of its pipeline
+// forward; it keeps ticking, as the HTTP rate limit needs.
+function shiftedClock() {
   let shift = 0;
-  t.mock.method(Date, 'now', () => now() + shift);
-  return (ms: number) => {
-    shift += ms;
+  return {
+    setTimeout: globalThis.setTimeout,
+    clearTimeout: globalThis.clearTimeout,
+    performance: globalThis.performance,
+    Date: { now: () => Date.now() + shift },
+    later(ms: number) {
+      shift += ms;
+    },
   };
 }
 

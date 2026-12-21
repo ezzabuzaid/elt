@@ -2,6 +2,7 @@
 // through the store and the retrievers of @zukhruf/retrieval, as a host reads
 // it. The embedding model is the one stand-in (LetterModel).
 import assert from 'node:assert/strict';
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 
@@ -1229,38 +1230,48 @@ test('another model embeds the passages again in place: while it embeds, the sta
   );
 });
 
+// A string model id resolves through AI_SDK_DEFAULT_PROVIDER, one object for
+// the whole process, so it is installed once: its embedding models are those
+// that the running Act gives with embeddingModels.run.
+const embeddingModels = new AsyncLocalStorage<Record<string, LetterModel>>();
+globalThis.AI_SDK_DEFAULT_PROVIDER = scopedProvider();
+
+function scopedProvider() {
+  return {
+    ...customProvider({}),
+    embeddingModel: (modelId: string) =>
+      customProvider({
+        embeddingModels: embeddingModels.getStore() ?? {},
+      }).embeddingModel(modelId),
+  };
+}
+
 test('a string model id and the provider model write one model identity, which a search with the provider model reads', async () => {
   await using scratch = await new TemporaryFiles().directory('vectorizer-');
   const model = new LetterModel('letters');
-  const saved = globalThis.AI_SDK_DEFAULT_PROVIDER;
-  globalThis.AI_SDK_DEFAULT_PROVIDER = customProvider({
-    embeddingModels: { 'test/letters': model },
+  const tasks = tasksPipeline({
+    directory: scratch.path,
+    rows: () => [task('a', 'string model')],
+    model: 'test/letters',
   });
-  try {
-    const tasks = tasksPipeline({
-      directory: scratch.path,
-      rows: () => [task('a', 'string model')],
-      model: 'test/letters',
-    });
-    await tasks.pipeline.run();
+  await embeddingModels.run({ 'test/letters': model }, () =>
+    tasks.pipeline.run(),
+  );
 
-    assert.deepEqual(
-      rowsOf(
-        tasks.path,
-        'SELECT DISTINCT "model" FROM "docs_passage_vectors"',
-      ).map(({ model: identity }) => identity),
-      ['test/letters (26 dimensions)'],
-    );
-    using search = retrieval(tasks.path, tasks.vectorizer, model);
-    assert.deepEqual(
-      (await search.embedding.retrieve('string model')).passages.map(
-        ({ passage }) => passage.id,
-      ),
-      ['a:0'],
-    );
-  } finally {
-    globalThis.AI_SDK_DEFAULT_PROVIDER = saved;
-  }
+  assert.deepEqual(
+    rowsOf(
+      tasks.path,
+      'SELECT DISTINCT "model" FROM "docs_passage_vectors"',
+    ).map(({ model: identity }) => identity),
+    ['test/letters (26 dimensions)'],
+  );
+  using search = retrieval(tasks.path, tasks.vectorizer, model);
+  assert.deepEqual(
+    (await search.embedding.retrieve('string model')).passages.map(
+      ({ passage }) => passage.id,
+    ),
+    ['a:0'],
+  );
 });
 
 void test.each(
