@@ -1928,12 +1928,28 @@ test('an update of a column with no statistics waits for the hour, which wakes t
     'dbo.tracked_stamped',
   ]);
 
-  // Only the insert into dbo.other moves a count.
+  // Only the insert into dbo.other moves a count. On and off in CI this check
+  // also woke dbo.stamped (backlog #9436): the message names @@DBTS before
+  // and after, so a failure shows whether a row with a rowversion was
+  // written or the watch woke the stream by itself.
+  const lastRowversion = async () => {
+    const [row] = await admin.query(
+      'SELECT CAST(@@DBTS AS bigint) AS dbts',
+      {},
+    );
+    return String(row?.dbts);
+  };
+  const dbtsBefore = await lastRowversion();
   await admin.query(
     "UPDATE dbo.notes SET body = N'y' WHERE id = 1; INSERT dbo.other VALUES (2);",
     {},
   );
-  assert.deepEqual(await watch.woken(), ['dbo.other']);
+  const woken = await watch.woken();
+  assert.deepEqual(
+    woken,
+    ['dbo.other'],
+    `woke ${JSON.stringify(woken)}; @@DBTS ${dbtsBefore} before the writes, ${await lastRowversion()} after the check`,
+  );
   // The rowversion moves, which a table read by Change Tracking ignores.
   await admin.query('INSERT dbo.stamped (id) VALUES (1);', {});
   assert.deepEqual(await watch.woken(), ['dbo.stamped']);
