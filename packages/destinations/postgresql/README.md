@@ -503,7 +503,7 @@ Each [view](#declare-a-view) and [computed dataset](#declare-a-computed-dataset)
 - A refresh that ends with no failure of the dataset writes `current`, with `as_of`, when it began to read, and `refreshed_at`. A refresh that fails writes `failed`, with `error`. A rule that fails on one input is not a failure of the dataset: `failed` counts its rows.
 - `computed`, `empty` and `failed` count the output rows when the refresh began and when it ended.
 - A dataset is caught up when its `state` is `current`, its `pending` is 0, and its `as_of` is at or after the start of the last pass of the connections that it reads. This is the frontier of Materialize and the `DATA_TIMESTAMP` of a Snowflake dynamic table, with the pending items of a pgai vectorizer.
-- A refresh that a stopped process left stays `refreshing` until the next refresh. The status keeps no row versions, so a reading as of a position fails the view, as it fails the other views of the sync history.
+- A refresh that a stopped process left, or that its signal stopped (elt ADR 0050), stays `refreshing` until the next refresh. The status keeps no row versions, so a reading as of a position fails the view, as it fails the other views of the sync history.
 - A status write takes no commit number: it is not data of a position.
 
 ## When something fails

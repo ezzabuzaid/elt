@@ -44,5 +44,6 @@ So each change gets to the warehouse:
 ## Consequences
 
 - On 2026-12-21, a pass with no change over APFS clones of Dia's five History files (95,833 visits, 36,650 URLs) took 0.90 s of CPU, against 2.47 s before.
-- The digests take about 0.2 s of that time. `resumeGroupedSnapshot` fills the grouped index from the checkpoint at each pass, and `diffGroupedSnapshot` marks each key of a group that did not change. These take most of the rest.
+- The digests take about 0.2 s of that time. `resumeGroupedSnapshot` filled the grouped index from the checkpoint at each pass, and `diffGroupedSnapshot` marks each key of a group that did not change. These took most of the rest.
+- Amended 2026-12-21: a watch keeps the grouped index from one pass to the next while it equals the checkpoint (elt ADR 0049, b5b38889). A no-change watch pass over a synthetic History of 95,000 visits and 30,000 URLs then took about 0.4 s of CPU, against 0.8 s. A pass with no kept index, such as the first pass or a one-shot `run()`, still fills it.
 - A range that changes is read whole, up to 1,000 rows.
