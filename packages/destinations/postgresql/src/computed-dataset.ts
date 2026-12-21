@@ -30,6 +30,7 @@ import {
 import { identifier } from './identifier.ts';
 import { PostgresChangeLog } from './postgres-change-log.ts';
 import { TargetComments } from './postgres-comments.ts';
+import { boundedCursor } from './postgres-cursor.ts';
 import { rebindDependents } from './postgres-dependents.ts';
 import { PostgresDerivedStatus } from './postgres-derived-status.ts';
 import { PostgresDestination } from './postgres-destination.ts';
@@ -47,7 +48,6 @@ import {
   storedRuleValues,
 } from './postgres-rule-columns.ts';
 import { inMarts, inWarehouse, marts, warehouse } from './postgres-schemas.ts';
-import { statementLimit } from './postgres-session.ts';
 import { PostgresSetupError } from './postgres-setup-error.ts';
 import type { PostgresTable } from './postgres-table.ts';
 import { storedText } from './postgres-text.ts';
@@ -439,14 +439,20 @@ export class ComputedDataset<Input> extends DerivedDataset<PostgresTable> {
       await this.#declare(sql, commit);
       await this.#indexes.reconcile(sql);
       const rows = new Map<string, StoredOutput>();
-      for (const row of await sql.unsafe<
-        { key: string; input_hash: string; rule: string; status: string }[]
-      >(`SELECT ${key} AS "key", "input_hash", "rule", "status" FROM ${table}`))
-        rows.set(row.key, {
-          inputHash: row.input_hash,
-          rule: row.rule,
-          status: row.status,
-        });
+      for await (const batch of boundedCursor(
+        sql.unsafe<
+          { key: string; input_hash: string; rule: string; status: string }[]
+        >(
+          `SELECT ${key} AS "key", "input_hash", "rule", "status" FROM ${table}`,
+        ),
+        { url: this.into.url, clock: load.clock, signal: load.signal },
+      ))
+        for (const row of batch)
+          rows.set(row.key, {
+            inputHash: row.input_hash,
+            rule: row.rule,
+            status: row.status,
+          });
       const taken = await reused(sql, rows, [...reuse(rows)]);
       // A failed row has the key of its input as rowKey stores it.
       const failed = new Set([...keys].map(storedText));
@@ -782,37 +788,17 @@ export class ComputedDataset<Input> extends DerivedDataset<PostgresTable> {
     const selected = rule.reads
       .filter((column) => columns.includes(column))
       .map(quoteIdentifier);
-    // Each fetch of the cursor is canceled once it takes longer than the
-    // statement limit, which postgres.js does not count for a cursor (ADR
-    // 0019); the time between fetches, while the refresh keeps the rows, does
-    // not count. A copy of the bound of PostgresWriter's values
-    // (postgres-writer.ts), which yields each row to its caller between
-    // fetches; change both. .signal() replaces the load's own signal on this
-    // statement, so it joins both (ADR 0050).
-    const { clock, signal } = load;
-    const limit = statementLimit(this.into.url) * 1000;
-    const timedOut = new AbortController();
-    const reading = load.sql
-      .unsafe(`SELECT ${selected.join(', ')} FROM ${reader}`)
-      .signal(
-        signal === undefined
-          ? timedOut.signal
-          : AbortSignal.any([timedOut.signal, signal]),
-      );
-    let fetching = clock.setTimeout(() => timedOut.abort(), limit);
     try {
-      for await (const rows of reading.cursor(1000)) {
-        clock.clearTimeout(fetching);
+      for await (const rows of boundedCursor(
+        load.sql.unsafe(`SELECT ${selected.join(', ')} FROM ${reader}`),
+        { url: this.into.url, clock: load.clock, signal: load.signal },
+      ))
         for (const row of rows) take(row);
-        fetching = clock.setTimeout(() => timedOut.abort(), limit);
-      }
       return true;
     } catch (error) {
       if (error instanceof postgres.PostgresError && error.code === '42P01')
         return false;
       throw error;
-    } finally {
-      clock.clearTimeout(fetching);
     }
   }
 

@@ -1,5 +1,7 @@
 # A statement ends within a time limit, so a silent network path fails the pass
 
+Superseded in part on 2026-12-21 (#9414) for the two copies of the bound. A third cursor read, the stored outputs that a computed refresh compares (`#prepare` of `computed-dataset.ts`), made the Rule of Three extract it: each of the three reads now takes its rows from `boundedCursor` (`postgres-cursor.ts`), which bounds each fetch by the statement limit of the URL on the clock of the pipeline and joins the signal of the read's owner. The decision stays as it is.
+
 Status: Accepted 2026-12-19 (backlog #7605).
 
 Decision-makers: Ezz, who decided on 2026-12-18 to measure the longest statement and then ship a time limit on `PostgresSession`, with `QUERY_TIMEOUT` as `transient`; the elt-postgresql implementer session of 2026-12-19 on the bound of the cursors.

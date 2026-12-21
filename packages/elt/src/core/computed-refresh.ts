@@ -280,11 +280,10 @@ type TableRuleRefresh<
 // what rows gave on disk, not in the heap, so its heap grows with the keys
 // of the inputs and the rule's batch, not with the inputs (ADR 0051). Each
 // other failure, also one of rows, is the dataset's own, which its status
-// records. A
-// value that does not fit its column, such as a vector of other dimensions,
-// fails its row, and so does a value that the store refuses, such as a NUL
-// in a key of Postgres. The kind of the rule sets what a computed row holds: the
-// values of a Rule, or the parts of a TableRule. With a change log, a
+// records. A value that does not fit its column, such as a vector of other
+// dimensions, fails its row, and so does a value that the store refuses, such
+// as a NUL in a key of Postgres. The kind of the rule sets what a computed row
+// holds: the values of a Rule, or the parts of a TableRule. With a change log, a
 // refresh keeps its position after it ends current, and the next one ends
 // current at once while no input changed since (ADR 0046).
 // An output is a function of its input hash and its rule identity, so a key
@@ -377,9 +376,6 @@ function address(inputHash: string, rule: string): string {
   return `${inputHash}\0${rule}`;
 }
 
-// The head of the row of an input that the rule makes again.
-type Due = OutputHead;
-
 async function update<Input, Result, Row extends OutputHead>(
   {
     rule,
@@ -413,7 +409,8 @@ async function update<Input, Result, Row extends OutputHead>(
     async (reads) => {
       for (const [index, { key, input }] of inputs
         .entries()
-        .map((entry, index) => [index, entry] as const))
+        .map((entry, index) => [index, entry] as const)) {
+        if (signal?.aborted === true) break;
         await reads.go(async () => {
           // The caller's stop can come while the read waits for a place.
           if (signal?.aborted === true) return;
@@ -421,11 +418,12 @@ async function update<Input, Result, Row extends OutputHead>(
           const identity = await rule.identity(input);
           addressed[index] = { key, inputHash, identity };
         });
+      }
     },
   );
   if (signal?.aborted) return;
   const unsupported: UnmadeRow[] = [];
-  const due: Due[] = [];
+  const due: OutputHead[] = [];
   // The key of a stored row that holds each address, computed or empty. A
   // failed row says nothing of what the rule makes, and a row of an input
   // that the rule does not handle was made by no rule.
@@ -499,7 +497,7 @@ async function update<Input, Result, Row extends OutputHead>(
   // the group.
   const reused: Row[] = [];
   // A group holds every due key of one address, so it has at least one.
-  const groups = new Map<string, [Due, ...Due[]]>();
+  const groups = new Map<string, [OutputHead, ...OutputHead[]]>();
   for (const entry of due) {
     const at = address(entry.inputHash, entry.rule);
     const holder = holders.get(at);

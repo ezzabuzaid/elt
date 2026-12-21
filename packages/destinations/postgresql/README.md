@@ -700,7 +700,6 @@ function inWarehouse(name: string): string; // "_warehouse"."<name>"
 **Copied code**
 
 - [Code copied from elt-sqlite](./docs/copied-from-elt-sqlite.md): the copies of elt-sqlite code that this package keeps, by the Rule of Three.
-- [The statement limit of a cursor fetch, copied](./docs/copied-cursor-bound.md): the two cursor reads that bound each fetch themselves, by the Rule of Three.
 
 ## Development
 

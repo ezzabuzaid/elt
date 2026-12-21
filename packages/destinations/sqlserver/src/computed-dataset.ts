@@ -374,7 +374,7 @@ export class ComputedDataset<Input> extends DerivedDataset<SqlServerTable> {
   ): Promise<void> {
     const refresh = {
       rows: (take: (row: LoadedRow<string>) => void) =>
-        this.#rows(load.dataSource, inputs, take),
+        this.#rows(load.dataSource, inputs, take, signal),
       status,
       trigger,
       signal,
@@ -449,9 +449,10 @@ export class ComputedDataset<Input> extends DerivedDataset<SqlServerTable> {
       const commit = commits(connection);
       await this.#declare(connection, commit);
       const rows = new Map<string, StoredOutput>();
-      for (const row of await connection.query(
+      for await (const row of connection.stream(
         `SELECT ${quote(this.#compute.rule.key.name)} AS [key], [input_hash], [rule], [status] FROM ${table}`,
         {},
+        { signal },
       ))
         rows.set(String(row.key), {
           inputHash: String(row.input_hash),
@@ -751,11 +752,13 @@ export class ComputedDataset<Input> extends DerivedDataset<SqlServerTable> {
     connection: MssqlDataSource,
     from: readonly InputRelation[],
     take: (row: LoadedRow<string>) => void,
+    signal: AbortSignal | undefined,
   ): Promise<boolean> {
     const rule = this.#compute.rule;
     const found = await relations(
       connection,
       from.map(({ reader }) => reader),
+      { signal },
     );
     for (const relation of from) {
       const reader = found.get(relation.reader);
@@ -766,6 +769,7 @@ export class ComputedDataset<Input> extends DerivedDataset<SqlServerTable> {
           columns: reader.columns,
           reads: rule.reads,
           take,
+          signal,
         }));
       if (read || relation.kind === 'view') continue;
       return false;
@@ -839,10 +843,12 @@ async function streamRows(
     columns,
     reads,
     take,
+    signal,
   }: {
     readonly columns: readonly string[];
     readonly reads: readonly string[];
     readonly take: (row: LoadedRow<string>) => void;
+    readonly signal: AbortSignal | undefined;
   },
 ): Promise<boolean> {
   const selected = reads
@@ -853,12 +859,14 @@ async function streamRows(
       for await (const _ of connection.stream(
         `SELECT 1 AS [_] FROM ${reader}`,
         {},
+        { signal },
       ))
         take({});
     else
       for await (const row of connection.stream(
         `SELECT ${selected.join(', ')} FROM ${reader}`,
         {},
+        { signal },
       ))
         take(row);
     return true;

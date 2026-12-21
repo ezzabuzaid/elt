@@ -26,6 +26,7 @@ import {
 import { postgresSession } from './postgres-checkpoint-session.ts';
 import type { EncodedValue, PostgresColumn } from './postgres-column.ts';
 import { TargetComments } from './postgres-comments.ts';
+import { boundedCursor } from './postgres-cursor.ts';
 import { rebindDependents } from './postgres-dependents.ts';
 import {
   type StoredColumn,
@@ -50,7 +51,6 @@ import {
   type Queries,
   type Statement,
   fixedText,
-  statementLimit,
 } from './postgres-session.ts';
 import type { PostgresTable } from './postgres-table.ts';
 import {
@@ -361,8 +361,7 @@ export abstract class PostgresWriter extends Writer {
     stop: AbortSignal | undefined,
     tables: () => readonly string[],
   ): FieldValues {
-    const { table } = this;
-    const limit = statementLimit(this.url) * 1000;
+    const { table, url } = this;
     return async function* (field) {
       const column = table.columns.find((column) => column.field === field);
       if (column === undefined)
@@ -373,33 +372,13 @@ export abstract class PostgresWriter extends Writer {
           [warehouse, name, column.name],
         );
         if (present.length === 0) continue;
-        // Each fetch of the cursor is canceled once it takes longer than the
-        // statement limit, which postgres.js does not count for a cursor
-        // (ADR 0019); the time between fetches, while the caller takes the
-        // values, does not count. Copied to ComputedDataset's read of its
-        // inputs (computed-dataset.ts), whose rule reads the rows between
-        // fetches; change both. .signal() replaces the load's own signal on
-        // this statement, so it joins both (ADR 0050).
-        const timedOut = new AbortController();
-        const reading = sql
-          .unsafe(
+        for await (const rows of boundedCursor(
+          sql.unsafe(
             `SELECT ${column.quotedName} AS value FROM ${inWarehouse(name)}`,
-          )
-          .signal(
-            stop === undefined
-              ? timedOut.signal
-              : AbortSignal.any([timedOut.signal, stop]),
-          );
-        let fetching = clock.setTimeout(() => timedOut.abort(), limit);
-        try {
-          for await (const rows of reading.cursor(batchSize)) {
-            clock.clearTimeout(fetching);
-            for (const row of rows) yield row.value;
-            fetching = clock.setTimeout(() => timedOut.abort(), limit);
-          }
-        } finally {
-          clock.clearTimeout(fetching);
-        }
+          ),
+          { url, clock, signal: stop },
+        ))
+          for (const row of rows) yield row.value;
       }
     };
   }

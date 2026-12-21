@@ -64,7 +64,8 @@ export class ReadInputs<Input> implements Disposable {
       this.#database.exec(read ? 'COMMIT' : 'ROLLBACK');
       return read;
     } catch (error) {
-      this.#database.exec('ROLLBACK');
+      // SQLite ends the transaction itself on some errors, as on a full disk.
+      if (this.#database.isTransaction) this.#database.exec('ROLLBACK');
       throw error;
     }
   }

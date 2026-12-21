@@ -114,6 +114,95 @@ test('a computed refresh keeps the inputs it read on disk, so it computes inputs
   );
 });
 
+// One run of 50 notes into OUT, a view that gives each note a body of 200 KB,
+// and a computed dataset of the size of each body.
+const bodies = `
+  const { SemaphoreSlim } = await import('@zukhruf/async');
+  const { Connection, Copy, IterableSource, Pipeline, UniformRule } = await import('@eltjs/elt');
+  const { ComputedDataset, SQLiteDestination, SQLiteSyncHistory, View, warehouse } = await import(process.env.DESTINATION);
+  const { open } = await import('@zukhruf/sqlite-open');
+  const source = new IterableSource({
+    identity: 'notes',
+    streams: {
+      notes: {
+        description: 'Notes.',
+        jsonSchema: { type: 'object', description: 'A note.', properties: { id: { type: 'string', description: 'Note id.' } }, required: ['id'] },
+        primaryKey: ['id'],
+        snapshot: function* () { for (let id = 0; id < 50; id++) yield { id: String(id) }; },
+      },
+    },
+  });
+  class Size extends UniformRule {
+    key = { name: 'id', description: 'Note id.' };
+    output = { size: { type: 'integer', description: 'The size of the body.' } };
+    batch = 10;
+    concurrency = 1;
+    reads = ['id', 'body'];
+    read(row) { return { key: String(row.id), input: row.body }; }
+    async madeBy() { return 'size-v1'; }
+    async compute(inputs) { return inputs.map((body) => ({ value: { size: body.length } })); }
+  }
+  const destination = new SQLiteDestination({ path: process.env.OUT + '/data.sqlite' });
+  { using database = open(destination.path); warehouse.apply(database, { rows: 'keep' }); }
+  const target = destination.table('notes');
+  const view = new View({ into: destination, name: 'bodies', description: 'Each note with a body.', columns: { id: 'Note id.', body: 'A body of 200 KB.' }, sql: 'SELECT id, zeroblob(200000) AS body FROM notes' });
+  const pipeline = new Pipeline({
+    admission: new SemaphoreSlim(1),
+    clock: globalThis,
+    history: new SQLiteSyncHistory(),
+    connections: [new Connection({ name: 'notes', source, destination, steps: [new Copy(source.streams.notes, target)] })],
+    derived: [view, new ComputedDataset({ into: destination, name: 'sizes', description: 'The size of each body.', from: [view], compute: new Size() })],
+  });
+  await pipeline.run();
+`;
+
+test('a refresh whose temp file cannot grow records the failed write of SQLite as its failure', async (t) => {
+  await using directory = await new TemporaryFiles().directory(
+    'elt-computed-memory-',
+  );
+
+  // The shell caps each file that the process writes at a few MB, which only
+  // the temp file of the refresh outgrows, with its 10 MB of bodies.
+  const run = await new Command(
+    '/bin/sh',
+    [
+      '-c',
+      'ulimit -f 4096 && exec "$@"',
+      'sh',
+      process.execPath,
+      '--input-type=module',
+      '-e',
+      bodies,
+    ],
+    {
+      cwd: join(import.meta.dirname, '..'),
+      env: {
+        ...process.env,
+        DESTINATION: pathToFileURL(join(import.meta.dirname, 'index.ts')).href,
+        OUT: directory.path,
+      },
+      clock: globalThis,
+    },
+  ).run({ signal: t.signal });
+
+  // The run rejects with the failure of the dataset.
+  assert.equal(run.exitCode, 1, run.stderr.slice(0, 1000));
+  const statuses = storedRows(
+    join(directory.path, 'data.sqlite'),
+    `SELECT state, error FROM derived_status WHERE dataset = 'sizes'`,
+  );
+  assert.deepEqual(
+    statuses.map(({ state }) => state),
+    ['failed'],
+  );
+  // A write past the cap fails as an I/O error on Linux and as a full disk on
+  // macOS.
+  assert.match(
+    String(statuses[0]?.error),
+    /^(?:disk I\/O error|database or disk is full)$/,
+  );
+});
+
 // The upstream of the test source, which the test fills before it reads.
 class Filled extends Gauge<number> {
   protected async read(): Promise<number> {

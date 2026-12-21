@@ -13,6 +13,7 @@ type Relations = ReadonlyMap<
 export async function relations(
   connection: SqlServerQueryable,
   names: readonly string[],
+  options: { readonly signal?: AbortSignal | undefined } = {},
 ): Promise<Relations> {
   const found = new Map<
     string,
@@ -25,6 +26,7 @@ export async function relations(
      LEFT JOIN sys.columns AS c ON c.[object_id] = o.[object_id]
      ORDER BY CAST(r.[key] AS int), c.[column_id]`,
     { names: JSON.stringify(names) },
+    options,
   )) {
     const name = String(row.name);
     const relation = found.get(name) ?? {
