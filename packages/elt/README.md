@@ -1279,6 +1279,7 @@ try {
 - The [sync history](#sync-history) records the pass as `cancelled`, with the reason of the signal as its error. Then `run()` rejects with `signal.reason`, as `fetch` does.
 - `Source.read(catalog, states, signal)` gives the signal to `open(streams, signal, states)` and to each `extract` after its context. Thus a source that waits for its upstream can stop at once. A source that ignores it stops at its next message.
 - A [snapshot diff](#snapshot-streams) yields no message while it finds no change, so it stops itself at the next record or group.
+- The destination stops the statement that runs, also one that waits for a lock, so its transaction rolls back, and it starts no other statement of the pass. See [ADR 0050](./docs/adr/0050-a-destination-stops-its-statements-when-the-signal-of-the-pass-aborts.md).
 
 The destination contract:
 
@@ -1429,7 +1430,7 @@ await scope.run('mail', () => pipeline.run());
 Each failure tells whose it is to fix, as the `failure_type` of Airbyte does (`AirbyteTracedException`, `airbyte-python-cdk` `utils/traced_exception.py`). See [ADR 0012](./docs/adr/0012-every-failure-says-whose-it-is-to-fix.md) and [ADR 0029](./docs/adr/0029-the-side-that-raised-a-failure-names-its-type.md).
 
 - Each `LoadFailure` has a `failureType`. The side that raised the error decides it with `failureType(error): FailureType`.
-- The destination decides for each error that a call into it throws: its `load`, the `prepare` and the dispose of its `Load`, and each call of a `Stage`.
+- The destination decides for each error that a call into it throws: its `load`, the `prepare` and the dispose of its `Load`, and each call of a `Stage`. A call of the load or of a stage that fails after the signal of the pass aborted is no failure of the destination: it rejects with the reason of the signal, and the copy ends `cancelled` ([ADR 0050](./docs/adr/0050-a-destination-stops-its-statements-when-the-signal-of-the-pass-aborts.md)).
 - The destination also decides for each error of its checkpoints: a claim, a read and a commit.
 - A file storage decides for each error that its `save`, `flush` or `retain` throws. A read of the file content of the source inside a `save` stays the source's.
 - The sync history decides for each error that its `install`, `begin` or `checked` throws, and each error of a `RecordedPass`. A watch stops only at a `config` failure of the history. See [ADR 0042](./docs/adr/0042-a-system-failure-of-the-sync-history-fails-the-pass-that-met-it-not-the-watch.md).
@@ -2632,6 +2633,7 @@ One use case each, with a full program that you can run:
 - [ADR 0047](./docs/adr/0047-a-copy-is-a-declaration-and-the-pipeline-configures-it-at-the-start-of-each-run.md): a copy is a declaration, and the pipeline configures it at the start of each run.
 - [ADR 0048](./docs/adr/0048-a-copy-names-its-stream-and-the-pipeline-discovers-each-source-at-the-start-of-each-run-within-a-limit.md): a copy names its stream, and the pipeline discovers each source at the start of each run, within a limit.
 - [ADR 0049](./docs/adr/0049-a-connection-keeps-each-snapshot-index-from-one-pass-to-the-next-while-it-equals-the-checkpoint.md): a connection keeps each snapshot index from one pass to the next while it equals the checkpoint.
+- [ADR 0050](./docs/adr/0050-a-destination-stops-its-statements-when-the-signal-of-the-pass-aborts.md): a destination stops its statements when the signal of the pass aborts.
 
 ## Development
 
