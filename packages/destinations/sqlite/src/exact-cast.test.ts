@@ -649,7 +649,7 @@ test('a stream that lists every row fails its copy, keeping its checkpoint, when
   assert.deepEqual(states, [null]);
 });
 
-test('a host column named _rowid_, which the rebuild copies as the rowid of each row, fails the evolve of a stream that lists every row with the error of SQLite, no refusal of its rows, and the table and checkpoint stay as they were', async () => {
+test('a host table made again WITHOUT ROWID, which has no rowid for the rebuild to copy, fails the evolve of a stream that lists every row with the error of SQLite, no refusal of its rows, and the table and checkpoint stay as they were', async () => {
   await using scratch = await new TemporaryFiles().directory('exact-cast-');
   const states: unknown[] = [];
   await pipeline(
@@ -661,8 +661,12 @@ test('a host column named _rowid_, which the rebuild copies as the rowid of each
   ).run();
   {
     using database = open(join(scratch.path, 'data.sqlite'));
+    const created = database
+      .prepare(`SELECT "sql" FROM sqlite_schema WHERE "name" = 'raw_measures'`)
+      .get();
+    if (created === undefined) assert.fail('measures has no table');
     database.exec(
-      `ALTER TABLE raw_measures ADD COLUMN _rowid_ TEXT; UPDATE raw_measures SET _rowid_ = 'x'`,
+      `CREATE TEMP TABLE kept AS SELECT * FROM raw_measures; DROP TABLE raw_measures; ${String(created.sql).replace(/\) STRICT$/, ', PRIMARY KEY ("id")) STRICT, WITHOUT ROWID')}; INSERT INTO raw_measures SELECT * FROM temp.kept`,
     );
   }
 
@@ -683,7 +687,7 @@ test('a host column named _rowid_, which the rebuild copies as the rowid of each
     );
 
   assert.ok(!(first instanceof StoredRowsRefusedError), String(first));
-  assert.match(String(first), /datatype mismatch/);
+  assert.match(String(first), /no such column: _rowid_/);
   assert.deepEqual(stored(scratch.path), [
     { id: 'a', amount: 1.5, type: 'real' },
   ]);

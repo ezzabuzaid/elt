@@ -65,8 +65,8 @@ const typeRefusals: ReadonlySet<number> = new Set([
 // key, which a reload would meet again. An INTEGER key column is the alias of
 // the rowid, which skips the STRICT check, so SQLite refuses a value of
 // another type there as a datatype mismatch. Any other error refuses no stored
-// row, such as a datatype mismatch of a host column named _rowid_, and is
-// thrown as it is.
+// row, such as a host table made again WITHOUT ROWID, which has no rowid for
+// the rebuild to copy, and is thrown as it is.
 const refusalOf = (cause: unknown, table: SQLiteTable): 'type' | 'conflict' => {
   const result = sqliteResultCode(cause);
   if (result !== undefined) {
