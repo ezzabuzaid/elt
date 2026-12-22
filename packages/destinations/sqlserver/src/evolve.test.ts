@@ -1081,6 +1081,66 @@ test(
 );
 
 test(
+  'a host CHECK on a column whose type a stream which lists every row changes stays, and fails the copy with the error of SQL Server that names it, no refusal of its rows, keeping its rows and checkpoint',
+  { skip: emulation },
+  async () => {
+    await using database = await scratch();
+    const states: unknown[] = [];
+    await run(database.login, {
+      properties: { amount: { type: 'string' } },
+      records: [{ id: 'a', amount: '7' }],
+      number: 1,
+      states,
+      listed: true,
+    });
+    await database.admin.query(
+      `ALTER TABLE _warehouse.raw_measures ADD CONSTRAINT [not_one] CHECK (CAST(amount AS nvarchar(30)) <> N'1')`,
+      {},
+    );
+
+    const first = await run(database.login, {
+      properties: { amount: { type: 'integer' } },
+      records: [{ id: 'a', amount: 7 }],
+      number: 2,
+      states,
+      listed: true,
+    }).then(
+      () => assert.fail('the run fails'),
+      (error: unknown) => {
+        assert.ok(error instanceof PipelineError);
+        return error.errors[0];
+      },
+    );
+
+    assert.ok(first instanceof SqlServerError, String(first));
+    assert.ok(!(first instanceof StoredRowsRefusedError), String(first));
+    assert.deepEqual(
+      [first.number, /not_one/.test(first.message)],
+      [5074, true],
+    );
+    assert.deepEqual(
+      {
+        checks: await database.admin.query(
+          `SELECT [name] FROM sys.check_constraints WHERE parent_object_id = OBJECT_ID(N'_warehouse.raw_measures')`,
+          {},
+        ),
+        type: await typeOf(database.admin, 'amount'),
+        rows: await database.admin.query(
+          'SELECT id, amount FROM marts.measures',
+          {},
+        ),
+      },
+      {
+        checks: [{ name: 'not_one' }],
+        type: 'nvarchar',
+        rows: [{ id: 'a', amount: '7' }],
+      },
+    );
+    assert.deepEqual(states, [null]);
+  },
+);
+
+test(
   'a stream that lists every row and drops a column a view of its reader view reads fails its swap with an error that names the view, and the table and the view stay as they were',
   { skip: emulation },
   async () => {

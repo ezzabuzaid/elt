@@ -99,7 +99,8 @@ const checkConflict = 547;
 // #refuseInexactCast or the CHECK of an array column already raised, or an
 // error that refuses no stored row, such as a TypeError that names a view, a
 // reader that holds the table past swapTimeout (1222), a deadlock (1205) or
-// an index of the host on a column that the change drops (5074).
+// an index or a CHECK of the host on a column that the change drops or
+// converts (5074).
 const refusalOf = (cause: unknown): 'type' | 'conflict' => {
   if (cause instanceof SqlServerError) {
     if (typeRefusals.has(cause.number)) return 'type';
@@ -653,15 +654,19 @@ export abstract class SqlServerWriter extends Writer {
       );
   }
 
-  // Drops the CHECK constraints on a column of the target, such as the one of
-  // an array column, which stop an ALTER or a DROP of the column.
+  // Drops the CHECK that the destination gives an array column, which stops
+  // an ALTER or a DROP of the column. SQL Server names it, so it is found by
+  // the definition that SQL Server stores for it. A CHECK of the host stays
+  // and stops the ALTER or the DROP with its own error (5074), as
+  // elt-postgresql keeps it.
   async #dropChecks(
     connection: SqlServerQueryable,
     column: string,
   ): Promise<void> {
     const checks = await connection.query(
       `SELECT k.[name] FROM sys.check_constraints AS k JOIN sys.columns AS c ON c.[object_id] = k.[parent_object_id] AND c.[column_id] = k.[parent_column_id]
-       WHERE k.[parent_object_id] = OBJECT_ID(@table) AND c.[name] = @column`,
+       WHERE k.[parent_object_id] = OBJECT_ID(@table) AND c.[name] = @column AND k.[is_system_named] = 1
+         AND k.[definition] = CONCAT(N'(isjson(', QUOTENAME(c.[name]), N',ARRAY)=(1))')`,
       { table: this.qualifiedName, column },
     );
     for (const { name } of checks)

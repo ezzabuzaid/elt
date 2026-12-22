@@ -37,7 +37,7 @@ export async function refreshDependents(
   const bound = await connection.query(
     `SELECT DISTINCT QUOTENAME(OBJECT_SCHEMA_NAME(d.[referencing_id])) + N'.' + QUOTENAME(OBJECT_NAME(d.[referencing_id])) AS [view]
      FROM sys.sql_expression_dependencies AS d
-     WHERE d.[is_schema_bound_reference] = 1 AND d.[referenced_id] IN (SELECT OBJECT_ID([value]) FROM OPENJSON(@roots))
+     WHERE d.[is_schema_bound_reference] = 1 AND OBJECTPROPERTY(d.[referencing_id], 'IsView') = 1 AND d.[referenced_id] IN (SELECT OBJECT_ID([value]) FROM OPENJSON(@roots))
      ORDER BY [view]`,
     { roots: JSON.stringify(roots) },
   );
