@@ -15,7 +15,15 @@ The destination keeps `_elt/state.sqlite` in the lake folder. It holds the check
 - **JSON files, as dlt writes.** They have no transaction, which ADR 0002 needs.
 - **A database that the host gives.** The host then keeps two things together that are wrong apart.
 
+- **The sync history as Parquet files too.** One tool could then read the data and the history, but DuckDB already reads the SQLite views, and each pass would add files that need the crash handling of ADR 0002. dlt also keeps its load records beside the tables, in a format of their own (`_dlt_loads/*.jsonl`).
+
 ## Consequences
+
+- A table cannot be named `_elt`.
 
 - The lake folder must be on a local disk, since SQLite does not lock safely on a network share.
 - An object store needs another home for the state. That is a decision for the version that adds one.
+
+## Confirmation
+
+2026-12-22, on a file that elt-sqlite wrote with one complete and one failed pass: DuckDB 2.0.1 read `sync_status` through `sqlite_query`. A plain `SELECT` read `sync_attempts` and `stream_status`, and failed on `sync_status` and `extraction_coverage`.

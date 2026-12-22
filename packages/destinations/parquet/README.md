@@ -102,15 +102,24 @@ The passes are in the state file, under the same names as in the other destinati
 sqlite3 -readonly lake/_elt/state.sqlite "SELECT * FROM sync_status"
 ```
 
+DuckDB reads them beside the tables, with its SQLite extension:
+
+```sql
+ATTACH 'lake/_elt/state.sqlite' AS state (TYPE sqlite, READ_ONLY);
+SELECT * FROM sqlite_query('state', 'SELECT * FROM sync_status');
+```
+
+Use `sqlite_query`. A plain `SELECT * FROM state.sync_status` fails in DuckDB 2.0.1 with `no such function: count_star`, because DuckDB parses the view itself.
+
 There is no `derived_status`, because this destination has no derived datasets.
 
 ## Errors
 
-| Error                    | When                                                                |
-| ------------------------ | ------------------------------------------------------------------- |
-| `TypeError`              | The copy asks for a dedup mode, or the `url` is not a local folder. |
-| `TargetOwnedError`       | Another copy writes the table. The class is elt's.                  |
-| `StoredRowsRefusedError` | A column of an appended table changed its type. The class is elt's. |
+| Error                    | When                                                                                                                  |
+| ------------------------ | --------------------------------------------------------------------------------------------------------------------- |
+| `TypeError`              | The copy asks for a dedup mode, the `url` is not a local folder, or a table is named `_elt`, the folder of the state. |
+| `TargetOwnedError`       | Another copy writes the table. The class is elt's.                                                                    |
+| `StoredRowsRefusedError` | A column of an appended table changed its type. The class is elt's.                                                   |
 
 ## What the package does not do
 
