@@ -14,15 +14,15 @@
     "@eltjs/elt": "*",
     "@eltjs/sdk-apple-contacts": "0.0.1",
     "@eltjs/source-apple-macos": "0.0.1",
-    "@zukhruf/fs": "^0.8.703",
+    "@zukhruf/fs": "^0.8.704",
     "libphonenumber-js": "^1.13.15"
   },
   "devDependencies": {
     "@eltjs/elt-sqlite": "*",
     "@sinonjs/fake-timers": "15.4.0",
-    "@zukhruf/database": "^0.8.703",
-    "@zukhruf/sqlite-open": "^0.8.703",
-    "@zukhruf/tcc": "^0.8.703",
-    "@zukhruf/testing": "^0.8.703"
+    "@zukhruf/database": "^0.8.704",
+    "@zukhruf/sqlite-open": "^0.8.704",
+    "@zukhruf/tcc": "^0.8.704",
+    "@zukhruf/testing": "^0.8.704"
   }
 }
