@@ -2,7 +2,12 @@ import { hash, randomUUID } from 'node:crypto';
 import type { DatabaseSync, SQLInputValue } from 'node:sqlite';
 
 import { quoteIdentifier } from '@zukhruf/sql/sqlite';
-import { open } from '@zukhruf/sqlite-open';
+import {
+  SQLITE_CONSTRAINT_CHECK,
+  SQLITE_CONSTRAINT_DATATYPE,
+  open,
+  sqliteResultCode,
+} from '@zukhruf/sqlite-open';
 import { transaction } from '@zukhruf/sqlite-transaction';
 
 import type {
@@ -19,10 +24,11 @@ import type {
 } from '@eltjs/elt';
 import {
   SomePartitions,
+  StoredRowsRefusedError,
   TargetOwnedError,
   Writer,
+  afterRefusal,
   describeTarget,
-  errorMessage,
   readPartitions,
   reloadMode,
   wholeStream,
@@ -37,7 +43,20 @@ import { identifiers } from './sqlite-identifiers.ts';
 import { SQLiteLoad, expire } from './sqlite-loads.ts';
 import { SQLiteReaderView } from './sqlite-reader-view.ts';
 import type { SQLiteTable } from './sqlite-table.ts';
-import { reloadsTable, warehouse, writersTable } from './sqlite-warehouse.ts';
+import {
+  derivedStatus,
+  reloadsTable,
+  warehouse,
+  writersTable,
+} from './sqlite-warehouse.ts';
+
+// The codes of a value a column's kind refuses: a STRICT column's type, or the
+// CHECK that keeps a boolean, date or time canonical. A UNIQUE, NOT NULL or
+// key conflict is no type refusal, and a reload would meet it again.
+const typeRefusals = new Set<number | undefined>([
+  SQLITE_CONSTRAINT_DATATYPE,
+  SQLITE_CONSTRAINT_CHECK,
+]);
 
 export const seq = '"_elt_seq"';
 export const op = '"_elt_op"';
@@ -501,22 +520,9 @@ export abstract class SQLiteWriter extends Writer {
   // columns both have are copied by name with the rowid of each row, and the
   // old table is dropped. With legacy_alter_table on, the rename leaves each
   // view that names the table naming the new one; a view that compiled before
-  // and does not now fails the rebuild. SQLite keeps the pragma after a
-  // rollback, so its old value comes back in any case.
+  // and does not now fails the caller's #keepingViews. SQLite keeps the
+  // pragma after a rollback, so its old value comes back in any case.
   #rebuild(database: DatabaseSync): void {
-    const views = database
-      .prepare(`SELECT "name" FROM sqlite_schema WHERE "type" = 'view'`)
-      .all()
-      .map(({ name }) => String(name))
-      .filter((view) => {
-        try {
-          database.prepare(`SELECT * FROM ${quoteIdentifier(view)} WHERE 0`);
-          return true;
-        } catch {
-          // The view was broken before the rebuild.
-          return false;
-        }
-      });
     const old = `${this.table.raw}_${randomUUID().replaceAll('-', '')}`;
     const legacy = Number(
       database.prepare('PRAGMA legacy_alter_table').get()?.legacy_alter_table,
@@ -550,11 +556,57 @@ export abstract class SQLiteWriter extends Writer {
       `INSERT INTO ${this.table.quotedRaw} (${shared}) SELECT ${shared} FROM ${quoteIdentifier(old)}`,
     );
     database.exec(`DROP TABLE ${quoteIdentifier(old)}`);
+  }
+
+  // Changes the table with the reader view dropped, then installs the reader
+  // view of the new shape and fails, naming the view, on the first view that
+  // compiled before the change and does not now, over the table or over its
+  // reader view, so the caller's transaction rolls everything back.
+  #keepingViews(
+    database: DatabaseSync,
+    change: 'rebuild' | 'swap',
+    alter: () => void,
+  ): void {
+    const views = this.#compiling(database);
+    this.#view.drop(database);
+    alter();
+    this.#view.install(database);
+    this.#stillCompile(database, views, change);
+  }
+
+  // The views of the database that compile, so a change of the table can
+  // tell a view it breaks from one that was broken before it. A View of the
+  // pipeline, which derived_status records, is left out: the pipeline
+  // publishes it again from its current SQL after the pass.
+  #compiling(database: DatabaseSync): string[] {
+    return database
+      .prepare(
+        `SELECT "name" FROM sqlite_schema WHERE "type" = 'view' AND lower("name") NOT IN (SELECT lower("dataset") FROM ${derivedStatus} WHERE "kind" = 'view')`,
+      )
+      .all()
+      .map(({ name }) => String(name))
+      .filter((view) => {
+        try {
+          database.prepare(`SELECT * FROM ${quoteIdentifier(view)} WHERE 0`);
+          return true;
+        } catch {
+          return false;
+        }
+      });
+  }
+
+  // Fails, naming the first view the change broke, so its transaction rolls
+  // the table back to what the view reads.
+  #stillCompile(
+    database: DatabaseSync,
+    views: readonly string[],
+    change: 'rebuild' | 'swap',
+  ): void {
     for (const view of views)
       try {
         database.prepare(`SELECT * FROM ${quoteIdentifier(view)} WHERE 0`);
       } catch (error) {
-        throw new Error(`The rebuild breaks the view ${view}.`, {
+        throw new Error(`The ${change} breaks the view ${view}.`, {
           cause: error,
         });
       }
@@ -634,30 +686,52 @@ export abstract class SQLiteWriter extends Writer {
   // every row: the rebuild makes it from the new definition and copies the
   // columns both have, by name, a column the stream added taking its default
   // (NULL) and one it dropped left behind. A value the new definition refuses
-  // fails the load, naming the column, and the transaction leaves the table as
-  // it was. The reader view selects the stored columns, and the mode index
-  // can cover a dropped key, so both are made again for the new shape.
-  #evolve(database: DatabaseSync, load: SQLiteLoad): void {
-    this.#view.drop(database);
-    this.dropDedupIndexes(database, null);
-    const changedIn = this.#keepChanged(database, load);
+  // fails the load, naming the column, and the savepoint leaves the table as
+  // it was, unless afterRefusal reloads the stream from its upstream instead,
+  // into a hidden table that complete() swaps in (ADR 0052). The reader view
+  // selects the stored columns, and the mode index can cover a dropped key,
+  // so both are made again for the new shape.
+  #evolve(database: DatabaseSync, load: SQLiteLoad): 'load' | 'reload' {
     try {
-      this.#rebuild(database);
-    } catch (cause) {
-      throw new TypeError(
-        `The rows stored in ${this.table.quotedRaw} do not fit the new shape of stream ${this.stream.name}: ${errorMessage(cause)}. Clear the copy to load it again, or change the stream so they fit.`,
-        { cause },
+      transaction(
+        database,
+        () => {
+          this.#keepingViews(database, 'rebuild', () => {
+            this.dropDedupIndexes(database, null);
+            const changedIn = this.#keepChanged(database, load);
+            try {
+              this.#rebuild(database);
+            } catch (cause) {
+              throw new StoredRowsRefusedError(
+                this.table.quotedRaw,
+                this.stream.name,
+                typeRefusals.has(sqliteResultCode(cause)?.extendedCode)
+                  ? 'type'
+                  : 'conflict',
+                cause,
+              );
+            }
+            if (changedIn !== undefined)
+              database
+                .prepare(
+                  `UPDATE ${this.table.quotedRaw} SET ${version} = NULL WHERE "committed_in" = ?`,
+                )
+                .run(changedIn);
+            this.initialize(database, false);
+          });
+          this.describe(database);
+        },
+        { mode: 'immediate' },
       );
+      return 'load';
+    } catch (error) {
+      if (!(error instanceof StoredRowsRefusedError)) throw error;
+      return afterRefusal({
+        error,
+        stream: this.stream,
+        destinationSyncMode: this.configuration.destinationSyncMode,
+      });
     }
-    if (changedIn !== undefined)
-      database
-        .prepare(
-          `UPDATE ${this.table.quotedRaw} SET ${version} = NULL WHERE "committed_in" = ?`,
-        )
-        .run(changedIn);
-    this.initialize(database, false);
-    this.#view.install(database);
-    this.describe(database);
   }
 
   // Replaces the rows of the target with the rows of the hidden target, by
@@ -706,24 +780,47 @@ export abstract class SQLiteWriter extends Writer {
   }
 
   // Replaces the target with the hidden target, whose rows readers see from
-  // this commit on, once the history keeps every row of the target.
+  // this commit on, once the history keeps every row of the target. These
+  // are steps 6 and 7 of https://www.sqlite.org/lang_altertable.html (Making
+  // Other Kinds Of Table Schema Changes): drop the table, then rename the new
+  // one into its name. Since SQLite 3.25 that rename parses every view to
+  // rewrite its references, and fails on a view that reads the reader view,
+  // which is dropped until the caller installs it again (#7550). Nothing
+  // names the hidden target, so the rename has no reference to rewrite: with
+  // legacy_alter_table on, as that page's compatibility note gives, it
+  // renames the table, its indexes and its triggers only. SQLite keeps the
+  // pragma after a rollback, so its old value comes back in any case. The
+  // legacy rename checks no view, so #keepingViews checks them.
   #swap(database: DatabaseSync, hidden: string, committedIn: number): void {
     database
       .prepare(`UPDATE ${hidden} SET "committed_in" = ?`)
       .run(committedIn);
-    this.#view.drop(database);
-    if (this.exists(database, this.table.location))
-      this.#keepRows(database, committedIn);
-    database.exec(`DROP TABLE IF EXISTS ${this.table.quotedRaw}`);
-    database.exec(`ALTER TABLE ${hidden} RENAME TO ${this.table.quotedRaw}`);
+    this.#keepingViews(database, 'swap', () => {
+      if (this.exists(database, this.table.location))
+        this.#keepRows(database, committedIn);
+      database.exec(`DROP TABLE IF EXISTS ${this.table.quotedRaw}`);
+      const legacy = Number(
+        database.prepare('PRAGMA legacy_alter_table').get()?.legacy_alter_table,
+      );
+      database.exec('PRAGMA legacy_alter_table = ON');
+      try {
+        database.exec(
+          `ALTER TABLE ${hidden} RENAME TO ${this.table.quotedRaw}`,
+        );
+      } finally {
+        database.exec(`PRAGMA legacy_alter_table = ${legacy}`);
+      }
+    });
     this.adopt(database);
   }
 
   // Refuses, in one short transaction, a target another writer owns, a
   // reader view not its own and stored rows it cannot keep, evolves a stored
-  // table the stream no longer fits unless the load overwrites it, and stages
-  // in TEMP. Nothing else reaches the database until a commit. A load into the
-  // target creates it, or adopts the stored one, at its first commit; a reload
+  // table the stream no longer fits unless the load overwrites it, or the
+  // stream lists every row, its load keeps no past sync's rows (not append)
+  // and the new type refuses its rows, which reload, and stages in TEMP.
+  // Nothing else reaches the database until a commit. A load into the target
+  // creates it, or adopts the stored one, at its first commit; a reload
   // leaves it to readers as it is, merges into a hidden target from its first
   // commit, and gives its rows to the target at complete().
   prepare(
@@ -767,10 +864,7 @@ export abstract class SQLiteWriter extends Writer {
           this.#reloaded(database);
         }
         if (!open(next)) this.#view.refuse(database, target === 'stale');
-        if (next === 'evolve') {
-          this.#evolve(database, load);
-          next = 'load';
-        }
+        if (next === 'evolve') next = this.#evolve(database, load);
         if (next === 'load' && !this.replaces) this.inspect(database);
         database.exec(`DROP TABLE IF EXISTS ${stage}`);
         database.exec(staging(name));

@@ -16,10 +16,10 @@
   "dependencies": {
     "@eltjs/codec-chromium-time": "0.0.1",
     "@eltjs/sdk-chromium-browser": "0.0.1",
-    "@zukhruf/sqlite-open": "^0.8.687"
+    "@zukhruf/sqlite-open": "^0.8.688"
   },
   "devDependencies": {
-    "@zukhruf/fs": "^0.8.687",
-    "@zukhruf/process": "^0.8.687"
+    "@zukhruf/fs": "^0.8.688",
+    "@zukhruf/process": "^0.8.688"
   }
 }

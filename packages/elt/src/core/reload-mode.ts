@@ -1,4 +1,6 @@
+import { errorMessage } from '../state/sync-history.ts';
 import type { DestinationSyncMode } from './destination.ts';
+import type { Stream } from './stream.ts';
 
 // How a stored table compares with the one a stream needs.
 export type StoredFit = 'missing' | 'stale' | 'fits';
@@ -15,7 +17,8 @@ export type ReloadMode = 'load' | 'create' | 'evolve' | 'reload' | 'continue';
 // target that still fits, or starts over in a new one, and a stored target
 // that no longer fits the stream evolves to it. An overwrite keeps none of
 // the stored rows, so it reloads that target instead, as Airbyte's truncate
-// syncs load a new table and swap it in.
+// syncs load a new table and swap it in. Only the evolve learns whether the
+// stored values fit, so afterRefusal decides what follows its refusal.
 export function reloadMode({
   reloading,
   destinationSyncMode,
@@ -36,4 +39,48 @@ export function reloadMode({
     return overwrites ? 'reload' : 'evolve';
   }
   return 'load';
+}
+
+// The evolve of a stored target failed on its stored rows (ADR 0006). A
+// 'type' refusal is the engine refusing a stored value's type; a 'conflict'
+// is any other failure of the change, such as a key or NOT NULL conflict,
+// which a reload would meet again.
+export class StoredRowsRefusedError extends TypeError {
+  override name = 'StoredRowsRefusedError';
+  readonly refusal: 'type' | 'conflict';
+  constructor(
+    table: string,
+    stream: string,
+    refusal: 'type' | 'conflict',
+    cause: unknown,
+  ) {
+    super(
+      `The rows stored in ${table} do not fit the new shape of stream ${stream}: ${errorMessage(cause)}. Clear the copy to load it again, or change the stream so they fit.`,
+      { cause },
+    );
+    this.refusal = refusal;
+  }
+}
+
+// What a destination does when the evolve refuses the stored rows: it
+// reloads a stream that lists every row, since its upstream holds every row
+// the target keeps, where the engine refused a stored value's type and the
+// load keeps no past sync's rows (ADR 0052). An append keeps the rows of
+// past syncs, which the upstream may no longer hold, so it keeps the failure.
+export function afterRefusal({
+  error,
+  stream,
+  destinationSyncMode,
+}: {
+  readonly error: StoredRowsRefusedError;
+  readonly stream: Stream;
+  readonly destinationSyncMode: DestinationSyncMode;
+}): Extract<ReloadMode, 'reload'> {
+  if (
+    error.refusal === 'type' &&
+    stream.listsEveryRow === true &&
+    destinationSyncMode !== 'append'
+  )
+    return 'reload';
+  throw error;
 }

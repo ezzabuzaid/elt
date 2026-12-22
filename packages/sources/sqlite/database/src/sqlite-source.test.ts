@@ -1857,6 +1857,38 @@ test('after any sequence of added, dropped and renamed columns and changed rows,
   );
 });
 
+test('a column dropped and added again with another type between two syncs of a keyed table loads equal to the table, though its stored text does not fit the new type', async (t) => {
+  await using scratch = await new TemporaryFiles().directory('elt-sqlite-');
+  const path = join(scratch.path, 'upstream.db');
+  using writer = open(path);
+  writer.exec(
+    'PRAGMA journal_mode = delete; CREATE TABLE "t" ("k" INTEGER PRIMARY KEY, "B" , "a" VARCHAR(5))',
+  );
+  const columns = [
+    { name: 'B', declaredType: '', notNull: false },
+    { name: 'a', declaredType: 'VARCHAR(5)', notNull: false },
+  ];
+  const table = new Migrating({
+    keyed: true,
+    writer,
+    path,
+    directory: scratch.path,
+    loading: await pipeline(
+      new SQLiteSource({ path, name: 'shop' }),
+      scratch.path,
+      t.signal,
+      snapshot,
+    ),
+    columns,
+  });
+  table.write(1n, [null, 1.5], [true, false]);
+  await table.sync();
+  table.drop('a');
+  table.add({ name: 'a', declaredType: 'INTEGER', notNull: false }, null);
+
+  await table.sync();
+});
+
 test('a table dropped between syncs fails its copy alone as config, and the copy of a table that stays loads', async (t) => {
   await using scratch = await new TemporaryFiles().directory('elt-sqlite-');
   const path = join(scratch.path, 'upstream.db');

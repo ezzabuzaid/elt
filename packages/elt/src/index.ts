@@ -106,6 +106,8 @@ export { type ReaderRelation, readerCatalog } from './core/reader-relation.ts';
 export {
   type ReloadMode,
   type StoredFit,
+  StoredRowsRefusedError,
+  afterRefusal,
   reloadMode,
 } from './core/reload-mode.ts';
 export {

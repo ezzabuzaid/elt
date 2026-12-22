@@ -1295,6 +1295,7 @@ The destination contract:
 - `load.prepare(configuration, target, { writer, reloading })` gives each stream its `Stage`. A `Stage` has `apply`, `commit` and `discard`. It also has `fresh`, which is true when the target holds none of the earlier rows of the copy, so the copy reads from no checkpoint; `reloading`, which is true while commits go to a hidden target; and `complete`, which puts that hidden target in the place of the target after the stream ends with no failure.
 - `Destination.failureType(error)` gives the [failure type](#failure-types) of each error that the destination raised. Each destination must implement it.
 - Each destination uses `reloadMode` to decide what to do with the target: load into it, make it, evolve a stored target that the stream does not fit now ([shape changes](#shape-changes)), open a reload for an overwrite whose stored target does not fit now, or continue the reload that the last run of the copy left open. A `RESET` of the full stream also opens a reload.
+- When an evolve fails on the stored rows, the destination throws `StoredRowsRefusedError`. Its `refusal` is `'type'` when the engine refused a stored value's type, and `'conflict'` for any other failure, such as a key or NOT NULL conflict. `afterRefusal` then gives `'reload'` for a stream that declares `listsEveryRow`, after a `'type'` refusal, in a mode other than `append`, and throws the error in every other case. See [ADR 0052](./docs/adr/0052-a-stream-whose-every-sync-lists-every-row-declares-it-so-a-destination-can-load-it-again-from-its-upstream.md).
 - Destinations own connections, files and publication. `Copy` and `Pipeline` have no SQL or file system code of a load.
 - `Source.identity` and `Destination.location(target)` give stable checkpoint streams. The scope of a stored file is the location of the target, the writer of the copy and the file field.
 - The identity of a source names what it reads, its kind and what changes which records exist (`sql-server:<database>`). It never names where its store is. Thus a store that moves to a different Mac or home folder keeps its checkpoints. A host that reads a second store of one kind keeps it apart with a connection of its own, whose name is the consumer group of its checkpoints.
@@ -1770,6 +1771,7 @@ The `readPassStatus` of a destination reads its sync history and gives a `PassSt
 | `PipelineError`, an `AggregateError`        | `run()` rejects with it after each pass ends, when a copy did not load completely. `errors` holds each failure, `results` holds the committed counts and the failures of each copy, and `cause` is the first failure. See [Run and failures](#run-and-failures).                                                                                                                                                                                                                                      |
 | `StreamChangeError`, a `TypeError`          | A failure of a copy, in `PipelineError.errors`: the stream of the copy changed a declaration since its checkpoint was saved. The message names the declarations. Reset the copy to keep its rows, or clear it to drop them. See [Shape changes](#shape-changes).                                                                                                                                                                                                                                      |
 | `TargetOwnedError`, a `TypeError`           | A copy or a clear of a target that a different writer owns. The copy fails and reads nothing, and `pipeline.clear()` rejects. A copy that loaded at the same time as the writer that committed first fails at its first commit, which leaves neither its rows nor its checkpoint. The message names the two writers. Clear the target with the copy that owns it. See [Target ownership](#target-ownership).                                                                                          |
+| `StoredRowsRefusedError`, a `TypeError`     | A failure of a copy, in `PipelineError.errors`: the stored rows do not fit the new shape of the stream, and the stream does not reload (see [Shape changes](#shape-changes)). `refusal` says whether the engine refused a value's type or the change met another conflict. The copy keeps its rows and its checkpoint. Clear the copy to load it again, or change the stream so the rows fit.                                                                                                         |
 | `WatchError`, an `AggregateError`           | `watch()` rejects with it when each connection stopped, or the signal aborted, and connections stopped. Each error has the error that stopped its connection as its `cause`. See [Watch for changes](#watch-for-changes).                                                                                                                                                                                                                                                                             |
 | `DerivedDatasetError`                       | `run()` rejects with it when the last refresh of one derived dataset failed, also when copies failed. `dataset` names the dataset, and `cause` is its own error, such as the error of the store. A watch does not reject: it yields a `DatasetFailure`. See [When a derived dataset fails](#when-a-derived-dataset-fails).                                                                                                                                                                            |
 | `EscalatedFailure`                          | `run()` and `watch()` reject with it as itself when a side, such as a document parser, escalated a failure. `cause` is the error of the side. No row, dataset or copy records it as failed. See [When a failure escalates](#when-a-failure-escalates).                                                                                                                                                                                                                                                |
@@ -2243,6 +2245,15 @@ abstract class Writer {
 }
 class TargetOwnedError extends TypeError {}
 class StreamChangeError extends TypeError {}
+class StoredRowsRefusedError extends TypeError {
+  constructor(
+    table: string,
+    stream: string,
+    refusal: 'type' | 'conflict',
+    cause: unknown,
+  );
+  readonly refusal: 'type' | 'conflict';
+}
 
 // Checkpoints (ConsumerGroup, CheckpointStore and Format are of
 // @zukhruf/checkpoint)
@@ -2554,6 +2565,11 @@ function reloadMode(options: {
   readonly target: StoredFit;
   readonly hidden: StoredFit;
 }): ReloadMode;
+function afterRefusal(options: {
+  readonly error: StoredRowsRefusedError;
+  readonly stream: Stream;
+  readonly destinationSyncMode: DestinationSyncMode;
+}): 'reload';
 type Reloads = WholeStream | SomePartitions;
 class WholeStream {}
 class SomePartitions {
@@ -2669,7 +2685,7 @@ src/core/
   source.ts             Source: read, watch, coverage, currentAsOf, failureType
   stream.ts             Stream: the metadata of one stream
   destination.ts        Destination and Load: the port of each destination
-  reload-mode.ts        reloadMode: load, make, evolve or reload a target
+  reload-mode.ts        reloadMode: load, make, evolve or reload a target; afterRefusal: reload or fail after an evolve refuses the stored rows
   reloads.ts            Reloads: what an open reload reloads, the whole stream or some partitions
   snapshot.ts           diffSnapshot and diffGroupedSnapshot
   iterable-source.ts    IterableSource: the rows that a host holds, with no Source subclass

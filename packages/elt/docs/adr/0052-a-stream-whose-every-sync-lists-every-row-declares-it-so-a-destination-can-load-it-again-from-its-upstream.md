@@ -2,6 +2,11 @@
 
 Status: Accepted 2026-12-22 (backlog #9543, step 1 of 3).
 
+Amended on 2026-12-22 (#9543, step 2), when elt-sqlite started to reload. A destination reloads a declared stream only where the evolve of ADR 0006 refuses a stored value, not on every change of the shape. The trial evolve runs in a savepoint and costs one rebuild, while a reload sends every row and file again and gives every row a new commit. Thus `reloadMode()` still gives `evolve`, and the destination turns a refused evolve into a reload where `afterRefusal()` says so: the evolve throws a `StoredRowsRefusedError` whose `refusal` tells a refused type from a conflict, which a reload would meet again. It does so only where the table holds exactly the rows the upstream lists now: in an `append_dedup` load, where each key keeps one row and the diff deletes every key the sync no longer lists. `overwrite` and `overwrite_dedup` reload on any change of the shape already. An `append` copy, which a `full_refresh` read may use, keeps the rows of every past sync, which its upstream may no longer hold, so a reload would drop them from the table: it keeps the failure of ADR 0006. The swap renames the hidden table into its name with `legacy_alter_table` on, so a view that reads the reader view does not fail it (#7550), unless it selects a column the new shape drops, which fails the swap naming the view. The two points the Consequences left open are decided:
+
+- The rows of a partition the source no longer lists leave the live table at the swap, and the history keeps them. Their stored values can be the ones the new shape refuses, and no read sends them again, so the new table cannot take them. Before this change the copy failed in that case.
+- A stream that transfers files transfers each file again on a reload. This is accepted, since the reload runs only where the copy would otherwise fail.
+
 Decision-makers: Ezz chose option E on 2026-12-22 (decision #5037), after the leaders' research, an architect's plan for D (widen, never narrow) and a critique that found D does not converge. He approved the new stream declaration in elt's API.
 
 ## Context and Problem Statement
