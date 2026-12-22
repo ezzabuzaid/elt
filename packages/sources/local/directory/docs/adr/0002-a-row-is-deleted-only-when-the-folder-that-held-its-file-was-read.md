@@ -1,6 +1,6 @@
 # A row is deleted only when the folder that held its file was read
 
-Status: Proposed 2026-12-22 (backlog #7168).
+Status: Accepted 2026-12-22 (backlog #7168).
 
 Decision-makers: the elt session of #7168, from measurements.
 
@@ -11,6 +11,8 @@ A file that is not in the listing was deleted, or the source could not see it. `
 The source walks folder by folder and notes each unread entry. The diff judges a vanished file with `Coverage`: deleted when its folder was read, unknown when it is below an unread entry. The pass loads and commits everything else, and then fails with an `UnreadEntriesError` that names each unread entry, so the rows that can be old are never silent.
 
 A folder that went away between the listing of its parent and its own listing was deleted, and is no unread entry.
+
+A file that this process may not read is an unread entry of a copy that reads files. Its row loads with no file, and each pass names it. The source asks for the permission and does not open the file, because an open of an iCloud file can download it.
 
 ## Considered Options
 

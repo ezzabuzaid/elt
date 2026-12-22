@@ -1,6 +1,6 @@
 # A ref to an original names the state of the file
 
-Status: Proposed 2026-12-22 (backlog #7169).
+Status: Accepted 2026-12-22 (backlog #7169).
 
 Decision-makers: the elt session of #7169, from a prototype. Ezz chose to build it with the source.
 

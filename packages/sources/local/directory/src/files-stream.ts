@@ -1,0 +1,85 @@
+import type { BigIntStats } from 'node:fs';
+
+import { type SchemaRecord, Stream, validateRecords } from '@eltjs/elt';
+
+const time = { type: 'string', format: 'date-time', precision: 9 } as const;
+
+const name = 'files';
+const jsonSchema = {
+  type: 'object',
+  description:
+    'The files in folders on this machine: one row for each file, as the last pass found it.',
+  properties: {
+    directory: {
+      type: 'string',
+      description:
+        'The absolute path of the folder that the user chose, which holds the file at any depth.',
+    },
+    path: {
+      type: 'string',
+      description:
+        'The path of the file in directory, with / between the names. A file that moves gets a new row.',
+    },
+    size: {
+      type: 'integer',
+      description: 'The size of the file in bytes.',
+    },
+    mtime: {
+      ...time,
+      description:
+        'When the content of the file was last written, in UTC. A program can set it back, for example when it unpacks an archive.',
+    },
+    ctime: {
+      ...time,
+      description:
+        'When the file or its record last changed, in UTC: a write, a rename or a new permission. The system sets it. It is not the creation time.',
+    },
+  },
+  required: ['directory', 'path', 'size', 'mtime', 'ctime'],
+} as const;
+
+export type FileRecord = SchemaRecord<typeof jsonSchema.properties>;
+
+export const filesStream = new Stream({
+  name,
+  jsonSchema,
+  primaryKey: ['directory', 'path'],
+  partitionKey: ['directory'],
+  supportedSyncModes: ['full_refresh', 'incremental'],
+  sourceDefinedCursor: true,
+  emitsDeletes: true,
+  supportsFileTransfer: true,
+});
+
+export type ListedFile = { readonly path: string; readonly stat: BigIntStats };
+
+export function fileRecords(
+  directory: string,
+  files: readonly ListedFile[],
+): FileRecord[] {
+  return validateRecords(
+    { name, jsonSchema },
+    files.map(({ path, stat }) => ({
+      directory,
+      path,
+      size: Number(stat.size),
+      mtime: timestamp(stat.mtimeNs),
+      ctime: timestamp(stat.ctimeNs),
+    })),
+    'The file system',
+  );
+}
+
+const nanosecondsPerSecond = 1_000_000_000n;
+
+// A Date holds milliseconds, so the fraction is written beside it. It counts
+// up from the second before, also for a time before 1970.
+function timestamp(nanoseconds: bigint): string {
+  const fraction =
+    ((nanoseconds % nanosecondsPerSecond) + nanosecondsPerSecond) %
+    nanosecondsPerSecond;
+  const second = new Date(Number((nanoseconds - fraction) / 1_000_000n));
+  return second
+    .toISOString()
+    .replace('.000Z', `.${String(fraction).padStart(9, '0')}Z`);
+}

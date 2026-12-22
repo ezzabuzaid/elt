@@ -1,6 +1,6 @@
 # Each folder is a partition, and a file is keyed by its path
 
-Status: Proposed 2026-12-22 (backlog #7168).
+Status: Accepted 2026-12-22 (backlog #7168).
 
 Decision-makers: the elt session of #7168.
 

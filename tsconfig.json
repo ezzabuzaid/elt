@@ -274,6 +274,9 @@
     },
     {
       "path": "./packages/sdks/sqlite/database"
+    },
+    {
+      "path": "./packages/sources/local/directory"
     }
   ]
 }

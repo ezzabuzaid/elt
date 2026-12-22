@@ -1,6 +1,6 @@
 # @eltjs/source-local-directory
 
-> Design for review (2026-12-22, backlog #7168 and #7169). No code exists yet. Each name, option and error below can still change.
+> Accepted design (2026-12-22, backlog #7168 and #7169). `originals` and `availableLocally` are not built yet.
 
 The source of the files in folders on this machine. Each file becomes one row with its path, its size and its times, and a copy can take the file itself, as text or as a stored file. The source lists each folder in full on each pass, loads what changed, and deletes the rows of the files that are gone. It runs on macOS and Linux.
 
@@ -61,13 +61,14 @@ WHERE directory = '/Users/me/papers' ORDER BY mtime DESC LIMIT 10;
 
 ## The files stream
 
-| Field       | Holds                                                                               |
-| ----------- | ----------------------------------------------------------------------------------- |
-| `directory` | The folder of `directories` that holds the file. It is the partition.               |
-| `path`      | The path in that folder, with `/`.                                                  |
-| `size`      | The bytes of the file.                                                              |
-| `mtime`     | When the content was last written, to the nanosecond. A program can set it back.    |
-| `ctime`     | When the file or its record last changed, to the nanosecond. No program can set it. |
+| Field              | Holds                                                                                                 |
+| ------------------ | ----------------------------------------------------------------------------------------------------- |
+| `directory`        | The folder of `directories` that holds the file. It is the partition.                                 |
+| `path`             | The path in that folder, with `/`.                                                                    |
+| `size`             | The bytes of the file.                                                                                |
+| `mtime`            | When the content was last written, to the nanosecond. A program can set it back.                      |
+| `ctime`            | When the file or its record last changed, to the nanosecond. No program can set it.                   |
+| `availableLocally` | False for an iCloud file that macOS has not downloaded. Such a file gives no text and no stored file. |
 
 The primary key is `directory` and `path` ([ADR 0004](./docs/adr/0004-each-folder-is-a-partition-and-a-file-is-keyed-by-its-path.md)). A file that moves is a deletion and a new row.
 
@@ -115,12 +116,12 @@ An event only starts a pass. The pass lists the folders, so a lost event delays 
 
 ## Errors
 
-| Error                       | When                                                                                                          | Type                           |
-| --------------------------- | ------------------------------------------------------------------------------------------------------------- | ------------------------------ |
-| `DirectoryUnavailableError` | A folder of `directories` is missing or refused, or an empty folder took its place. None of its rows change.  | `config`                       |
-| `UnreadEntriesError`        | The pass could not read some folders, or a file name is not UTF-8. The rest loaded. The error names each one. | `config`                       |
-| `ENOENT` of Node            | A file went away between its listing and its read. The next try loads the rest.                               | `transient`                    |
-| `TypeError`                 | A folder is not an absolute path, is given two times, or is in another one.                                   | thrown when the source is made |
+| Error                       | When                                                                                                                                        | Type                           |
+| --------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------ |
+| `DirectoryUnavailableError` | A folder of `directories` is missing or refused, or an empty folder took its place. None of its rows change.                                | `config`                       |
+| `UnreadEntriesError`        | The pass could not read some folders, or files that the copy reads, or a file name is not UTF-8. The rest loaded. The error names each one. | `config`                       |
+| `ENOENT` of Node            | A file of a folder went away between its listing and its read. The next try loads the rest.                                                 | `transient`                    |
+| `TypeError`                 | A folder is not an absolute path, is given two times, or is in another one.                                                                 | thrown when the source is made |
 
 A failure is of one folder of `directories`. The others load. To make a pass complete again, give access to the folder that the error names, or exclude it.
 
@@ -131,7 +132,7 @@ A failure is of one folder of `directories`. The others load. To make a pass com
 - **It does not read the change journal of the system.** The journal lost changes with no error ([ADR 0001](./docs/adr/0001-each-pass-lists-the-whole-folder-and-an-event-only-starts-a-pass.md)).
 - **It does not suit a whole home folder that changes all the time.** A pass with no change took 1.4 s for 53,000 files, 5 to 11 s for 300,000 and about 20 s for 813,000 (Linux, local disk, warm cache, 2026-12-22).
 - **It does not remove the rows of a folder that you take out of `directories`.** They stay until you clear the copy, as for each partition of elt.
-- **It does not download from iCloud.** A file whose bytes are not on this Mac gives its row and no file. This is still to be proven on a real placeholder.
+- **It does not download from iCloud.** A file whose bytes are not on this Mac gives its row and no file ([ADR 0006](./docs/adr/0006-an-icloud-file-that-is-not-on-this-mac-gives-its-row-and-no-file.md)).
 - **It does not run on Windows.**
 
 ## The same concepts in other systems
@@ -174,3 +175,4 @@ class UnreadEntriesError extends Error {
 - [ADR 0003](./docs/adr/0003-an-empty-folder-in-the-place-of-the-last-one-fails-its-partition.md): an empty folder in the place of the last one fails its partition.
 - [ADR 0004](./docs/adr/0004-each-folder-is-a-partition-and-a-file-is-keyed-by-its-path.md): each folder is a partition, and a file is keyed by its path.
 - [ADR 0005](./docs/adr/0005-a-ref-to-an-original-names-the-state-of-the-file.md): a ref to an original names the state of the file.
+- [ADR 0006](./docs/adr/0006-an-icloud-file-that-is-not-on-this-mac-gives-its-row-and-no-file.md): an iCloud file that is not on this Mac gives its row and no file.

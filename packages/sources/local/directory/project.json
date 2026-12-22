@@ -1,0 +1,6 @@
+{
+  "name": "source-local-directory",
+  "sourceRoot": "packages/sources/local/directory/src",
+  "projectType": "library",
+  "tags": ["layer:island"]
+}

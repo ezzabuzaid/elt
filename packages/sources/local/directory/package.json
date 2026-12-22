@@ -1,0 +1,27 @@
+{
+  "name": "@eltjs/source-local-directory",
+  "version": "0.0.1",
+  "private": true,
+  "description": "An elt source for the files in folders on this machine: one row for each file, with the file itself.",
+  "type": "module",
+  "exports": {
+    "./package.json": "./package.json",
+    "./directory-source": {
+      "types": "./dist/directory-source.d.ts",
+      "default": "./dist/directory-source.js"
+    }
+  },
+  "dependencies": {
+    "@eltjs/elt": "*",
+    "@zukhruf/fs": "^0.8.703",
+    "@zukhruf/snapshot-differential": "^0.8.703"
+  },
+  "devDependencies": {
+    "@eltjs/elt-sqlite": "*",
+    "@sinonjs/fake-timers": "15.4.0",
+    "@zukhruf/async": "^0.8.703",
+    "@zukhruf/parameterized-test": "^0.8.703",
+    "@zukhruf/sqlite-open": "^0.8.703",
+    "@zukhruf/testing": "^0.8.703"
+  }
+}

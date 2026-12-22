@@ -1,6 +1,6 @@
 # Each pass lists the whole folder, and an event only starts a pass
 
-Status: Proposed 2026-12-22 (backlog #7168).
+Status: Accepted 2026-12-22 (backlog #7168).
 
 Decision-makers: the elt session of #7168, from measurements. Ezz chose macOS and Linux.
 
