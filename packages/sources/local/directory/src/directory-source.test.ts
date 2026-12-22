@@ -899,7 +899,7 @@ test(
 );
 
 test(
-  'on macOS a watch loads a change after its event, before the hour',
+  'on macOS a watch loads a change made as it starts, and a later one after its event, before the hour',
   { skip: process.platform !== 'darwin' && 'only macOS gives change events' },
   async (t) => {
     await using folder = await new TemporaryFiles().directory('folder-', {
@@ -911,19 +911,23 @@ test(
       .pipeline(new DirectorySource({ directories: [folder.path] }))
       .watch({ signal: AbortSignal.any([stop.signal, t.signal]) });
     try {
+      // The next pass that loads a file: an event of the files that the test
+      // made before the watch can start a pass of its own.
+      const nextLoad = async () => {
+        for (;;) {
+          const { value } = await passes.next();
+          assert.equal(value?.kind, 'pass');
+          const count = value.outcomes[0]?.count ?? 0;
+          if (count > 0) return count;
+        }
+      };
       await passes.next();
       await writeFile(join(folder.path, 'x/b.md'), '1');
+      const atStart = await nextLoad();
+      await writeFile(join(folder.path, 'x/c.md'), '1');
+      const later = await nextLoad();
 
-      // An event of the files that the test made before the watch can start a
-      // pass of its own.
-      let loaded = 0;
-      while (loaded === 0) {
-        const { value } = await passes.next();
-        assert.equal(value?.kind, 'pass');
-        loaded = value.outcomes[0]?.count ?? 0;
-      }
-
-      assert.equal(loaded, 1);
+      assert.deepEqual([atStart, later], [1, 1]);
     } finally {
       stop.abort();
       await passes.return(undefined);

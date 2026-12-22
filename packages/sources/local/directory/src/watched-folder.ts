@@ -28,17 +28,20 @@ export class WatchedFolder implements Disposable {
 
   #unwatched(): Unwatched {
     return new Unwatched((presence) => {
-      const watcher = watch(this.#folder.path, { recursive: true }, () => {
+      const changed = () => {
         this.#events += 1;
-      });
+      };
+      const watcher = watch(this.#folder.path, { recursive: true }, changed);
       const watching = new Watching(watcher, presence, () => this.#unwatched());
+      const opened = new Opened(watching, changed);
       // Events can be lost with the watcher, so its failure is a change too.
       watcher.on('error', () => {
-        this.#events += 1;
+        changed();
         watching.close();
-        if (this.#state === watching) this.#state = this.#unwatched();
+        if (this.#state === opened || this.#state === watching)
+          this.#state = this.#unwatched();
       });
-      return watching;
+      return opened;
     });
   }
 }
@@ -50,9 +53,9 @@ interface WatchState {
 }
 
 class Unwatched implements WatchState {
-  readonly #open: (presence: string) => Watching;
+  readonly #open: (presence: string) => WatchState;
 
-  constructor(open: (presence: string) => Watching) {
+  constructor(open: (presence: string) => WatchState) {
     this.#open = open;
   }
 
@@ -61,6 +64,28 @@ class Unwatched implements WatchState {
   }
 
   close(): void {}
+}
+
+// A watcher that no check has read since it opened. macOS starts to watch
+// some time after watch() returns, and does not say when. A change before that
+// gives no event, so the first check counts one.
+class Opened implements WatchState {
+  readonly #watching: Watching;
+  readonly #changed: () => void;
+
+  constructor(watching: Watching, changed: () => void) {
+    this.#watching = watching;
+    this.#changed = changed;
+  }
+
+  at(presence: string): WatchState {
+    this.#changed();
+    return this.#watching.at(presence);
+  }
+
+  close(): void {
+    this.#watching.close();
+  }
 }
 
 class Watching implements WatchState {

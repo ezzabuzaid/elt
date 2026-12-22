@@ -8,7 +8,7 @@ Backlog #7168 proposed to keep the last FSEvents event ID as the checkpoint and 
 
 ## Decision
 
-A pass lists every file and its stat, and `diffSnapshot` finds what changed. The change signal is a number that moves with each change event and with a timer. On macOS the events come from `fs.watch` with `recursive`, and the timer moves every hour. On Linux only the timer moves, every minute. A folder that is missing reads as unavailable and does not fail the signal, so its return is a change.
+A pass lists every file and its stat, and `diffSnapshot` finds what changed. The change signal is a number that moves with each change event and with a timer. On macOS the events come from `fs.watch` with `recursive`, and the timer moves every hour. On Linux only the timer moves, every minute. macOS starts to watch some time after `fs.watch` returns and does not say when, so the first check after a watcher opens counts as a change: the pass that follows finds what changed in between. A folder that is missing reads as unavailable and does not fail the signal, so its return is a change.
 
 ## Considered Options
 
@@ -26,12 +26,13 @@ A pass lists every file and its stat, and `diffSnapshot` finds what changed. The
 
 Measured on 2026-12-22 (Linux 6.18, ext4, Node 26.15.0; macOS 27.2.1, APFS, Node 26.12.1; warm cache):
 
-| Probe                                            | Result                                        |
-| ------------------------------------------------ | --------------------------------------------- |
-| List and stat, Linux                             | 2,037,066 files in 5.9 s                      |
-| List and stat, macOS                             | 282,638 files in 4.9 s                        |
-| A pass with no change through elt, Linux         | 300,000 files in 5.4 s and 11.0 s             |
-| macOS journal, from an old event ID              | 64 events for more than 4,000 files, no error |
-| macOS journal, from an event ID of the future    | 0 events, no error                            |
-| `fs.watch` on Linux, a folder becomes unreadable | uncaught `EACCES`                             |
-| An event dropped on purpose, then the timer      | the file loaded at the next tick              |
+| Probe                                            | Result                                                                             |
+| ------------------------------------------------ | ---------------------------------------------------------------------------------- |
+| List and stat, Linux                             | 2,037,066 files in 5.9 s                                                           |
+| List and stat, macOS                             | 282,638 files in 4.9 s                                                             |
+| A pass with no change through elt, Linux         | 300,000 files in 5.4 s and 11.0 s                                                  |
+| macOS journal, from an old event ID              | 64 events for more than 4,000 files, no error                                      |
+| macOS journal, from an event ID of the future    | 0 events, no error                                                                 |
+| `fs.watch` on Linux, a folder becomes unreadable | uncaught `EACCES`                                                                  |
+| macOS, an edit at once after `fs.watch` returns  | no event in 33 of 40 tries, and in 40 of 40 on a busy Mac; none missed after 20 ms |
+| An event dropped on purpose, then the timer      | the file loaded at the next tick                                                   |
