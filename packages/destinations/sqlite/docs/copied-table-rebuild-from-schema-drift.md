@@ -8,23 +8,25 @@ The source is `packages/schema-drift/src/sqlite/sqlite-declaration.ts` in zukhru
 
 ## The rebuild
 
-**`SqliteDeclaration#keep` and `#rebuild`, and `compiled` and `verify` → `SQLiteWriter#rebuild` in `sqlite-writer.ts`.**
+**`SqliteDeclaration#keep` and `#rebuild` → `SQLiteWriter#rebuild`, and `compiled` and `verify` → `SQLiteWriter#compiling` and `#stillCompile`, which `#keepingViews` runs around the rebuild, in `sqlite-writer.ts`.**
 
 The steps are the same:
 
-1. Find each view that compiles before the rebuild.
+1. Find each view that compiles before the rebuild (`#compiling`).
 2. Turn `legacy_alter_table` on, and rename the stored table to `<name>_<uuid>`. With the pragma on, the views and triggers that name the table keep that name, so they read the new table.
 3. Give `legacy_alter_table` its old value back. SQLite keeps the pragma after a rollback, so this happens in any case.
 4. Create the new table under the name, from its definition.
 5. Copy the rowid and the columns that both tables have. Names compare after `toLowerCase()`. A new column gets its default, and a dropped column is left behind.
 6. Drop the old table. Its indexes and triggers go with it.
-7. Fail when a view that compiled before no longer compiles: `The rebuild breaks the view <name>.`
+7. Fail when a view that compiled before no longer compiles (`#stillCompile`): `The rebuild breaks the view <name>.`
 
 The order is that of schema-drift, not the order on the SQLite page (create the new table under another name, copy, drop, rename). In schema-drift's order, the copy writes into the table under its own name. Thus a value that the new definition refuses fails with SQLite's text for that table, such as `cannot store TEXT value in INTEGER column raw_items.at`. The writer puts that text into its error, which names the stream. In the order on the SQLite page, the text would name the temporary table. Also, without `legacy_alter_table`, the rename at the end fails when a view names the table: SQLite checks each view after a rename, and finds that the dropped table is gone.
 
 These parts differ:
 
-- **One table, in the writer's transaction.** The writer calls the rebuild for its raw table, inside the transaction of `prepare`. There is no ledger, and no check of which declaration owns the table.
+- **One table, in a savepoint of the writer's transaction.** The writer calls the rebuild for its raw table in a savepoint (a nested `transaction()`) inside the transaction of `prepare`, so a refusal of the stored rows rolls back only the evolve, and the stream can reload in the same transaction. There is no ledger, and no check of which declaration owns the table.
+- **The view checks are apart from the rebuild.** `#keepingViews` finds the compiling views, drops the reader view, runs the change, installs the reader view of the new shape again, and only then checks the views, so a view over the reader view counts too. It wraps `#swap`, the rename that puts a reload's hidden target in the place of the target, in the same way: `The swap breaks the view <name>.` Schema-drift checks the views of its rebuild only.
+- **The pipeline's own views are left out.** A `View` of the pipeline, which `derived_status` records, is not checked: the pipeline publishes it again from its current SQL after the pass. Schema-drift checks every view that compiled.
 - **The rowid is `_rowid_`.** The naming rule of the destination keeps the name `_rowid_` from every column, and a raw table always has a rowid. Schema-drift takes the first of `rowid`, `_rowid_` and `oid` that no column has, and copies no rowid for a `WITHOUT ROWID` table.
 - **No `AUTOINCREMENT`.** A raw table has no `AUTOINCREMENT` column, so `sqlite_sequence` needs no row.
 - **No foreign keys.** A raw table has no foreign key, and no table refers to it. Thus the copy does not turn foreign keys off and does not run `PRAGMA foreign_key_check`.

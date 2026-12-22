@@ -1,8 +1,11 @@
 import assert from 'node:assert/strict';
-import { test } from 'node:test';
 
 import { SemaphoreSlim } from '@zukhruf/async';
-import type { SqlServerQueryable } from '@zukhruf/sql/sqlserver';
+import { test } from '@zukhruf/parameterized-test';
+import {
+  SqlServerError,
+  type SqlServerQueryable,
+} from '@zukhruf/sql/sqlserver';
 import { SqlServer } from '@zukhruf/testing/sqlserver';
 
 import {
@@ -15,6 +18,7 @@ import {
   Pipeline,
   PipelineError,
   Source,
+  StoredRowsRefusedError,
   Stream,
 } from '@eltjs/elt';
 import { SqlServerDatabase } from '@eltjs/sdk-microsoft-sql-server';
@@ -56,6 +60,7 @@ async function scratch() {
   return {
     login,
     admin,
+    handle: database,
     async [Symbol.asyncDispose]() {
       await admin[Symbol.asyncDispose]();
       await database[Symbol.asyncDispose]();
@@ -63,8 +68,9 @@ async function scratch() {
   };
 }
 
-// Measures keyed by id, with the fields that a run declares.
-function measures(properties: Record<string, FieldSchema>) {
+// Measures keyed by id, with the fields that a run declares, which a listed
+// run declares lists every row.
+function measures(properties: Record<string, FieldSchema>, listed: boolean) {
   const fields: Record<string, FieldSchema> = {
     id: { type: 'string' },
     ...properties,
@@ -85,6 +91,7 @@ function measures(properties: Record<string, FieldSchema>) {
     primaryKey: ['id'],
     supportedSyncModes: ['full_refresh', 'incremental'],
     sourceDefinedCursor: true,
+    ...(listed && { emitsDeletes: true, listsEveryRow: true }),
   });
 }
 
@@ -147,17 +154,21 @@ function run(
     number,
     states = [],
     mode = 'append_dedup',
+    listed,
   }: {
     properties: Record<string, FieldSchema>;
     records: readonly object[];
     number: number;
     states?: unknown[];
     mode?: DestinationSyncMode;
+    listed: boolean;
   },
 ) {
-  const stream = measures(properties);
+  const stream = measures(properties, listed);
   const destination = new SqlServerDestination({ login });
-  const overwrites = mode === 'overwrite' || mode === 'overwrite_dedup';
+  // An append of a stream that emits deletions reads it in full.
+  const full =
+    mode === 'overwrite' || mode === 'overwrite_dedup' || mode === 'append';
   return new Pipeline({
     clock: globalThis,
     history: new SqlServerSyncHistory({ login }),
@@ -169,7 +180,7 @@ function run(
         steps: [
           new Copy(stream, destination.table('measures'), {
             id: 'measures',
-            syncMode: overwrites ? 'full_refresh' : 'incremental',
+            syncMode: full ? 'full_refresh' : 'incremental',
             destinationSyncMode: mode,
           }),
         ],
@@ -254,6 +265,7 @@ test(
       records: [{ id: 'a', amount: 1.5 }],
       number: 1,
       states,
+      listed: false,
     });
 
     const message = await failure(
@@ -262,6 +274,7 @@ test(
         records: [],
         number: 2,
         states,
+        listed: false,
       }),
     );
 
@@ -276,6 +289,7 @@ test(
       records: [],
       number: 3,
       states,
+      listed: false,
     });
     assert.deepEqual(states, [null, { run: 1 }]);
   },
@@ -292,6 +306,7 @@ test(
       records: [{ id: 'a', amount: 2 }],
       number: 1,
       states,
+      listed: false,
     });
     const before = await newest(database.login);
 
@@ -300,6 +315,7 @@ test(
       records: [{ id: 'b', amount: 3 }],
       number: 2,
       states,
+      listed: false,
     });
 
     assert.deepEqual(
@@ -334,11 +350,13 @@ test(
       properties: { amount: { type: 'integer' }, note: { type: 'string' } },
       records: [{ id: 'a', amount: 7, note: 'first' }],
       number: 1,
+      listed: false,
     });
     await run(database.login, {
       properties: { amount: { type: 'integer' }, note: { type: 'string' } },
       records: [{ id: 'a', amount: 8, note: 'second' }],
       number: 2,
+      listed: false,
     });
     const [first, second] = (await positionsOf(database.login)).map(String);
     assert.ok(first !== undefined && second !== undefined);
@@ -347,11 +365,13 @@ test(
       properties: { amount: { type: 'string' } },
       records: [{ id: 'b', amount: 'x' }],
       number: 3,
+      listed: false,
     });
     await run(database.login, {
       properties: { amount: { type: 'string' }, note: { type: 'string' } },
       records: [],
       number: 4,
+      listed: false,
     });
 
     const read = (position: string) =>
@@ -396,6 +416,7 @@ test(
       records: [{ id: 'a', tags: ['x'] }],
       number: 1,
       states,
+      listed: false,
     });
     const before = await newest(database.login);
 
@@ -404,6 +425,7 @@ test(
       records: [{ id: 'b', size: 4 }],
       number: 2,
       states,
+      listed: false,
     });
 
     assert.deepEqual(
@@ -443,6 +465,7 @@ test(
       records: [{ id: 'a', amount: 7 }],
       number: 1,
       mode: 'overwrite',
+      listed: false,
     });
     const before = await newest(database.login);
 
@@ -451,6 +474,7 @@ test(
       records: [{ id: 'b', amount: 'x' }],
       number: 2,
       mode: 'overwrite',
+      listed: false,
     });
 
     assert.deepEqual(
@@ -486,11 +510,13 @@ test(
       records: [{ id: 'a', amount: 7 }],
       number: 1,
       states,
+      listed: false,
     });
     const reshaped = {
       properties: { amount: { type: 'string' } },
       records: [],
       states,
+      listed: false,
     } as const;
     {
       await using readers = new SqlServerDatabase(database.login).dataSource();
@@ -576,7 +602,10 @@ test(
       once(keyed({ type: 'string' }), [{ id: '1' }]),
     );
 
-    assert.match(message, /clear the copy/);
+    assert.equal(
+      message,
+      'StoredRowsRefusedError: The rows stored in [_warehouse].[raw_measures] do not fit the new shape of stream measures: its stored key hashes are of another key or of key values of another type. Clear the copy to load it again, or change the stream so they fit.',
+    );
     assert.equal(await typeOf(database.admin, 'id'), 'bigint');
   },
 );
@@ -590,6 +619,7 @@ test(
       properties: { amount: { type: 'integer' } },
       records: [{ id: 'a', amount: 7 }],
       number: 1,
+      listed: false,
     });
     await database.admin.query(
       'CREATE VIEW dbo.bound WITH SCHEMABINDING AS SELECT id, amount FROM _warehouse.raw_measures',
@@ -601,10 +631,834 @@ test(
         properties: { amount: { type: 'string' } },
         records: [],
         number: 2,
+        listed: false,
       }),
     );
 
     assert.match(message, /\[dbo\]\.\[bound\] WITH SCHEMABINDING/);
     assert.equal(await typeOf(database.admin, 'amount'), 'bigint');
+  },
+);
+
+// The refusal of the first error of a failed run, which must be the evolve's.
+async function refusal(running: Promise<unknown>) {
+  try {
+    await running;
+  } catch (error) {
+    assert.ok(error instanceof PipelineError, 'the run fails');
+    const [first] = error.errors;
+    assert.ok(first instanceof StoredRowsRefusedError, String(first));
+    return {
+      refusal: first.refusal,
+      message: first.message,
+      cause: first.cause,
+    };
+  }
+  assert.fail('the run fails');
+}
+
+// The number of the SqlServerError that caused error.
+function errorNumber(error: unknown): number {
+  for (let at = error; Error.isError(at); at = at.cause)
+    if (at instanceof SqlServerError) return at.number;
+  assert.fail(`${String(error)} has no SqlServerError for its cause`);
+}
+
+void test.each(
+  [
+    {
+      number: 8115,
+      from: { type: 'string' },
+      value: '99999999999999999999',
+      to: { type: 'integer' },
+    },
+    {
+      number: 241,
+      from: { type: 'string' },
+      value: 'later',
+      to: { type: 'string', format: 'date-time' },
+    },
+    {
+      number: 245,
+      from: { type: 'string' },
+      value: 'maybe',
+      to: { type: 'boolean' },
+    },
+    {
+      number: 547,
+      from: { type: 'string' },
+      value: '{"a":1}',
+      to: { type: 'array', items: { type: 'string' } },
+    },
+  ] satisfies {
+    number: number;
+    from: FieldSchema;
+    value: unknown;
+    to: FieldSchema;
+  }[],
+  ({ number, from, value, to }) =>
+    test(
+      `a stream whose new shape converts a stored value ${JSON.stringify(value)} from ${JSON.stringify(from)} to ${JSON.stringify(to)} fails its copy with a type refusal of number ${number}`,
+      { skip: emulation },
+      async () => {
+        await using database = await scratch();
+        const states: unknown[] = [];
+        await run(database.login, {
+          properties: { amount: from },
+          records: [{ id: 'a', amount: value }],
+          number: 1,
+          states,
+          listed: false,
+        });
+
+        const failed = await refusal(
+          run(database.login, {
+            properties: { amount: to },
+            records: [],
+            number: 2,
+            states,
+            listed: false,
+          }),
+        );
+
+        assert.deepEqual(
+          [failed.refusal, errorNumber(failed.cause)],
+          ['type', number],
+        );
+        assert.deepEqual(states, [null]);
+      },
+    ),
+);
+
+test(
+  'a number field of a stream that lists every row becomes an integer while a stored value has a fraction, and the copy loads again from its upstream and swaps the rows in',
+  { skip: emulation },
+  async () => {
+    await using database = await scratch();
+    const states: unknown[] = [];
+    await run(database.login, {
+      properties: { amount: { type: 'number' } },
+      records: [{ id: 'a', amount: 1.5 }],
+      number: 1,
+      states,
+      listed: true,
+    });
+
+    await run(database.login, {
+      properties: { amount: { type: 'integer' } },
+      records: [{ id: 'a', amount: 2 }],
+      number: 2,
+      states,
+      listed: true,
+    });
+    await run(database.login, {
+      properties: { amount: { type: 'integer' } },
+      records: [],
+      number: 3,
+      states,
+      listed: true,
+    });
+
+    assert.deepEqual(
+      {
+        type: await typeOf(database.admin, 'amount'),
+        rows: await database.admin.query(
+          'SELECT id, amount FROM marts.measures ORDER BY id',
+          {},
+        ),
+        states,
+      },
+      {
+        type: 'bigint',
+        rows: [{ id: 'a', amount: '2' }],
+        states: [null, null, { run: 2 }],
+      },
+    );
+  },
+);
+
+test(
+  'a string field of a stream that lists every row becomes an integer while a stored value does not parse as one, and the copy loads again from its upstream and swaps the rows in',
+  { skip: emulation },
+  async () => {
+    await using database = await scratch();
+    const states: unknown[] = [];
+    await run(database.login, {
+      properties: { amount: { type: 'string' } },
+      records: [{ id: 'a', amount: '1.5' }],
+      number: 1,
+      states,
+      listed: true,
+    });
+
+    await run(database.login, {
+      properties: { amount: { type: 'integer' } },
+      records: [{ id: 'a', amount: 2 }],
+      number: 2,
+      states,
+      listed: true,
+    });
+
+    assert.deepEqual(
+      {
+        type: await typeOf(database.admin, 'amount'),
+        rows: await database.admin.query(
+          'SELECT id, amount FROM marts.measures ORDER BY id',
+          {},
+        ),
+        states,
+      },
+      {
+        type: 'bigint',
+        rows: [{ id: 'a', amount: '2' }],
+        states: [null, null],
+      },
+    );
+  },
+);
+
+test(
+  'a number field of a stream that lists every row becomes an integer in place, keeping its checkpoint, when each stored value is whole',
+  { skip: emulation },
+  async () => {
+    await using database = await scratch();
+    const states: unknown[] = [];
+    await run(database.login, {
+      properties: { amount: { type: 'number' } },
+      records: [{ id: 'a', amount: 2 }],
+      number: 1,
+      states,
+      listed: true,
+    });
+
+    await run(database.login, {
+      properties: { amount: { type: 'integer' } },
+      records: [],
+      number: 2,
+      states,
+      listed: true,
+    });
+
+    assert.deepEqual(
+      {
+        type: await typeOf(database.admin, 'amount'),
+        rows: await database.admin.query(
+          'SELECT id, amount FROM marts.measures ORDER BY id',
+          {},
+        ),
+        states,
+      },
+      {
+        type: 'bigint',
+        rows: [{ id: 'a', amount: '2' }],
+        states: [null, { run: 1 }],
+      },
+    );
+  },
+);
+
+test(
+  'a stream that does not list every row fails its copy with a type refusal when the new shape refuses a stored value, and the table stays as it was',
+  { skip: emulation },
+  async () => {
+    await using database = await scratch();
+    const states: unknown[] = [];
+    await run(database.login, {
+      properties: { amount: { type: 'string' } },
+      records: [{ id: 'a', amount: '1.5' }],
+      number: 1,
+      states,
+      listed: false,
+    });
+
+    const failed = await refusal(
+      run(database.login, {
+        properties: { amount: { type: 'integer' } },
+        records: [{ id: 'a', amount: 2 }],
+        number: 2,
+        states,
+        listed: false,
+      }),
+    );
+
+    assert.equal(failed.refusal, 'type');
+    assert.match(failed.message, /Clear the copy/);
+    assert.equal(await typeOf(database.admin, 'amount'), 'nvarchar');
+    assert.deepEqual(states, [null]);
+  },
+);
+
+test(
+  'an append copy of a stream that lists every row fails with a type refusal, naming the column, when the new shape refuses a stored value, and keeps the rows of its past syncs',
+  { skip: emulation },
+  async () => {
+    await using database = await scratch();
+    const appended = {
+      mode: 'append',
+      listed: true,
+    } as const;
+    await run(database.login, {
+      ...appended,
+      properties: { amount: { type: 'number' } },
+      records: [{ id: 'a', amount: 1.5 }],
+      number: 1,
+      listed: false,
+    });
+    await run(database.login, {
+      ...appended,
+      properties: { amount: { type: 'number' } },
+      records: [{ id: 'b', amount: 2.5 }],
+      number: 2,
+      listed: false,
+    });
+
+    const failed = await refusal(
+      run(database.login, {
+        ...appended,
+        properties: { amount: { type: 'integer' } },
+        records: [{ id: 'c', amount: 3 }],
+        number: 3,
+        listed: false,
+      }),
+    );
+
+    assert.equal(failed.refusal, 'type');
+    assert.match(failed.message, /\[amount\]/);
+    assert.match(failed.message, /Clear the copy/);
+    assert.deepEqual(
+      await database.admin.query(
+        'SELECT id, amount FROM marts.measures ORDER BY id',
+        {},
+      ),
+      [
+        { id: 'a', amount: 1.5 },
+        { id: 'b', amount: 2.5 },
+      ],
+    );
+  },
+);
+
+test(
+  'a stream that lists every row fails its copy with a conflict, keeping its checkpoint, when the host table declares a primary key on a column a stored row leaves null, and loads nothing again',
+  { skip: emulation },
+  async () => {
+    await using database = await scratch();
+    const named = new Stream({
+      name: 'measures',
+      jsonSchema: {
+        type: 'object',
+        description: 'Measures.',
+        properties: {
+          id: { type: 'string', description: 'The id of the measure.' },
+          name: { type: 'string', description: 'The name of the measure.' },
+        },
+        required: ['id'],
+      },
+      primaryKey: ['id'],
+      supportedSyncModes: ['incremental'],
+      sourceDefinedCursor: true,
+      emitsDeletes: true,
+      listsEveryRow: true,
+    });
+    const states: unknown[] = [];
+    const rows = [{ id: 'a', name: 'x' }, { id: 'b' }];
+    const keyedSync = (number: number, keyed: boolean) => {
+      const destination = new SqlServerDestination({ login: database.login });
+      const table = keyed
+        ? destination.table('measures', (columns) => [
+            columns.text('id'),
+            columns.text('name').primaryKey(),
+          ])
+        : destination.table('measures');
+      return new Pipeline({
+        clock: globalThis,
+        history: new SqlServerSyncHistory({ login: database.login }),
+        connections: [
+          new Connection({
+            name: 'raw',
+            source: new Measured(named, rows, number, states),
+            destination,
+            steps: [
+              new Copy(named, table, {
+                id: 'measures',
+                syncMode: 'incremental',
+                destinationSyncMode: 'append_dedup',
+              }),
+            ],
+          }),
+        ],
+        admission: new SemaphoreSlim(1),
+      }).run();
+    };
+    await keyedSync(1, false);
+
+    const first = await refusal(keyedSync(2, true));
+    const second = await refusal(keyedSync(3, true));
+
+    assert.deepEqual([first.refusal, second.refusal], ['conflict', 'conflict']);
+    assert.deepEqual(states, [null]);
+  },
+);
+
+test(
+  'a host index on a column that a stream which lists every row drops fails the copy with the error of the drop, no refusal of its rows, and the table stays as it was',
+  { skip: emulation },
+  async () => {
+    await using database = await scratch();
+    const states: unknown[] = [];
+    await run(database.login, {
+      properties: { amount: { type: 'integer' }, rank: { type: 'integer' } },
+      records: [{ id: 'a', amount: 7, rank: 1 }],
+      number: 1,
+      states,
+      listed: true,
+    });
+    await database.admin.query(
+      'CREATE INDEX [by_rank] ON _warehouse.raw_measures ([rank])',
+      {},
+    );
+
+    const first = await run(database.login, {
+      properties: { amount: { type: 'integer' } },
+      records: [],
+      number: 2,
+      states,
+      listed: true,
+    }).then(
+      () => assert.fail('the run fails'),
+      (error: unknown) => {
+        assert.ok(error instanceof PipelineError);
+        return error.errors[0];
+      },
+    );
+
+    assert.ok(first instanceof SqlServerError, String(first));
+    assert.ok(!(first instanceof StoredRowsRefusedError), String(first));
+    assert.match(first.message, /by_rank/);
+    assert.equal(await typeOf(database.admin, 'rank'), 'bigint');
+    assert.deepEqual(states, [null]);
+  },
+);
+
+test(
+  'a host CHECK that the evolve of a stream which lists every row breaks fails the copy with the error of SQL Server, no refusal of its rows, and does not load again',
+  { skip: emulation },
+  async () => {
+    await using database = await scratch();
+    const states: unknown[] = [];
+    await run(database.login, {
+      properties: { amount: { type: 'string' } },
+      records: [{ id: 'a', amount: '7' }],
+      number: 1,
+      states,
+      listed: true,
+    });
+    await database.admin.query(
+      'ALTER TABLE _warehouse.raw_measures ADD CONSTRAINT [hashed] CHECK ([_elt_row_hash] IS NOT NULL)',
+      {},
+    );
+
+    const first = await run(database.login, {
+      properties: { amount: { type: 'integer' } },
+      records: [{ id: 'a', amount: 7 }],
+      number: 2,
+      states,
+      listed: true,
+    }).then(
+      () => assert.fail('the run fails'),
+      (error: unknown) => {
+        assert.ok(error instanceof PipelineError);
+        return error.errors[0];
+      },
+    );
+
+    assert.ok(first instanceof SqlServerError, String(first));
+    assert.ok(!(first instanceof StoredRowsRefusedError), String(first));
+    assert.deepEqual([first.number, /hashed/.test(first.message)], [547, true]);
+    assert.equal(await typeOf(database.admin, 'amount'), 'nvarchar');
+    assert.deepEqual(states, [null]);
+  },
+);
+
+test(
+  'a stream that lists every row and drops a column a view of its reader view reads fails its swap with an error that names the view, and the table and the view stay as they were',
+  { skip: emulation },
+  async () => {
+    await using database = await scratch();
+    await run(database.login, {
+      properties: { amount: { type: 'number' }, note: { type: 'string' } },
+      records: [{ id: 'a', amount: 1.5, note: 'x' }],
+      number: 1,
+      listed: true,
+    });
+    await database.admin.query(
+      'CREATE VIEW dbo.notes AS SELECT note FROM marts.measures',
+      {},
+    );
+
+    const message = await failure(
+      run(database.login, {
+        properties: { amount: { type: 'integer' } },
+        records: [{ id: 'a', amount: 2 }],
+        number: 2,
+        listed: true,
+      }),
+    );
+
+    assert.match(message, /\[dbo\]\.\[notes\]/);
+    assert.match(message, /does not fit its change/);
+    assert.deepEqual(
+      {
+        rows: await database.admin.query(
+          'SELECT id, amount FROM marts.measures',
+          {},
+        ),
+        notes: await database.admin.query('SELECT note FROM dbo.notes', {}),
+      },
+      { rows: [{ id: 'a', amount: 1.5 }], notes: [{ note: 'x' }] },
+    );
+  },
+);
+
+test(
+  'a key field of a stream that lists every row changes its type, and the copy loads again from its upstream and swaps the rows in, since the stored key hashes are of the old values',
+  { skip: emulation },
+  async () => {
+    await using database = await scratch();
+    const keyed = (id: FieldSchema) =>
+      new Stream({
+        name: 'measures',
+        jsonSchema: {
+          type: 'object',
+          description: 'Measures.',
+          properties: {
+            id: { ...id, description: 'The id of the measure.' },
+          },
+          required: ['id'],
+        },
+        primaryKey: ['id'],
+        supportedSyncModes: ['incremental'],
+        sourceDefinedCursor: true,
+        emitsDeletes: true,
+        listsEveryRow: true,
+      });
+    const states: unknown[] = [];
+    const once = (
+      stream: Stream,
+      records: readonly object[],
+      number: number,
+    ) => {
+      const destination = new SqlServerDestination({ login: database.login });
+      return new Pipeline({
+        clock: globalThis,
+        history: new SqlServerSyncHistory({ login: database.login }),
+        connections: [
+          new Connection({
+            name: 'raw',
+            source: new Measured(stream, records, number, states),
+            destination,
+            steps: [
+              new Copy(stream, destination.table('measures'), {
+                id: 'measures',
+                syncMode: 'incremental',
+                destinationSyncMode: 'append_dedup',
+              }),
+            ],
+          }),
+        ],
+        admission: new SemaphoreSlim(1),
+      }).run();
+    };
+    await once(keyed({ type: 'integer' }), [{ id: 1 }], 1);
+
+    await once(keyed({ type: 'string' }), [{ id: '1' }], 2);
+
+    assert.deepEqual(
+      {
+        type: await typeOf(database.admin, 'id'),
+        rows: await database.admin.query('SELECT id FROM marts.measures', {}),
+        states,
+      },
+      { type: 'nvarchar', rows: [{ id: '1' }], states: [null, null] },
+    );
+  },
+);
+
+test(
+  'a string field of a stream that lists every row becomes base64 bytes, which SQL Server converts no text to, and the copy loads again from its upstream and swaps the rows in',
+  { skip: emulation },
+  async () => {
+    await using database = await scratch();
+    const states: unknown[] = [];
+    await run(database.login, {
+      properties: { amount: { type: 'string' } },
+      records: [{ id: 'a', amount: 'abc' }],
+      number: 1,
+      states,
+      listed: true,
+    });
+
+    await run(database.login, {
+      properties: { amount: { type: 'string', contentEncoding: 'base64' } },
+      records: [{ id: 'a', amount: 'AAE=' }],
+      number: 2,
+      states,
+      listed: true,
+    });
+
+    assert.deepEqual(
+      {
+        type: await typeOf(database.admin, 'amount'),
+        rows: await database.admin.query(
+          'SELECT id, CONVERT(varchar(max), amount, 2) AS amount FROM _warehouse.raw_measures',
+          {},
+        ),
+        states,
+      },
+      {
+        type: 'varbinary',
+        rows: [{ id: 'a', amount: '0001' }],
+        states: [null, null],
+      },
+    );
+  },
+);
+
+test(
+  'an array field of a stream that lists every row becomes an integer, which SQL Server converts no JSON to, and the copy loads again from its upstream and swaps the rows in',
+  { skip: emulation },
+  async () => {
+    await using database = await scratch();
+    const states: unknown[] = [];
+    await run(database.login, {
+      properties: { amount: { type: 'array', items: { type: 'string' } } },
+      records: [{ id: 'a', amount: ['x'] }],
+      number: 1,
+      states,
+      listed: true,
+    });
+
+    await run(database.login, {
+      properties: { amount: { type: 'integer' } },
+      records: [{ id: 'a', amount: 2 }],
+      number: 2,
+      states,
+      listed: true,
+    });
+
+    assert.deepEqual(
+      {
+        type: await typeOf(database.admin, 'amount'),
+        rows: await database.admin.query(
+          'SELECT id, amount FROM marts.measures',
+          {},
+        ),
+        states,
+      },
+      {
+        type: 'bigint',
+        rows: [{ id: 'a', amount: '2' }],
+        states: [null, null],
+      },
+    );
+  },
+);
+
+test(
+  'a string field of a stream that lists every row becomes an array while a stored value is no JSON, and the copy loads again from its upstream and swaps the rows in',
+  { skip: emulation },
+  async () => {
+    await using database = await scratch();
+    const states: unknown[] = [];
+    await run(database.login, {
+      properties: { amount: { type: 'string' } },
+      records: [{ id: 'a', amount: 'abc' }],
+      number: 1,
+      states,
+      listed: true,
+    });
+
+    await run(database.login, {
+      properties: { amount: { type: 'array', items: { type: 'string' } } },
+      records: [{ id: 'a', amount: ['x'] }],
+      number: 2,
+      states,
+      listed: true,
+    });
+
+    assert.deepEqual(
+      {
+        type: await typeOf(database.admin, 'amount'),
+        rows: await database.admin.query(
+          'SELECT id, CAST(amount AS nvarchar(max)) AS amount FROM _warehouse.raw_measures',
+          {},
+        ),
+        states,
+      },
+      {
+        type: 'json',
+        rows: [{ id: 'a', amount: '["x"]' }],
+        states: [null, null],
+      },
+    );
+  },
+);
+
+test(
+  'a stream that lists every row and drops a column a host view over its table reads fails its copy with an error that names the view, keeping its rows and checkpoint',
+  { skip: emulation },
+  async () => {
+    await using database = await scratch();
+    const states: unknown[] = [];
+    await run(database.login, {
+      properties: { amount: { type: 'string' }, note: { type: 'string' } },
+      records: [{ id: 'a', amount: '7', note: 'x' }],
+      number: 1,
+      states,
+      listed: true,
+    });
+    await database.admin.query(
+      'CREATE VIEW dbo.notes AS SELECT note FROM _warehouse.raw_measures',
+      {},
+    );
+
+    const message = await failure(
+      run(database.login, {
+        properties: { amount: { type: 'string' } },
+        records: [],
+        number: 2,
+        states,
+        listed: true,
+      }),
+    );
+    const rows = await database.admin.query(
+      'SELECT id, amount, note FROM _warehouse.raw_measures',
+      {},
+    );
+    await run(database.login, {
+      properties: { amount: { type: 'string' }, note: { type: 'string' } },
+      records: [],
+      number: 3,
+      states,
+      listed: true,
+    });
+
+    assert.match(message, /\[dbo\]\.\[notes\] reads/);
+    assert.match(message, /does not fit its change/);
+    assert.deepEqual(
+      { rows, states },
+      {
+        rows: [{ id: 'a', amount: '7', note: 'x' }],
+        states: [null, { run: 1 }],
+      },
+    );
+  },
+);
+
+test(
+  'a stream that lists every row and converts a column that a host view over its table compares to a type the new one does not compare to fails its copy with an error that names the view, keeping its rows and checkpoint',
+  { skip: emulation },
+  async () => {
+    await using database = await scratch();
+    const states: unknown[] = [];
+    await run(database.login, {
+      properties: { amount: { type: 'string' } },
+      records: [{ id: 'a', amount: '7' }],
+      number: 1,
+      states,
+      listed: true,
+    });
+    await database.admin.query(
+      'CREATE VIEW dbo.recent AS SELECT id FROM _warehouse.raw_measures WHERE amount <> SYSDATETIMEOFFSET()',
+      {},
+    );
+
+    const message = await failure(
+      run(database.login, {
+        properties: { amount: { type: 'integer' } },
+        records: [{ id: 'a', amount: 7 }],
+        number: 2,
+        states,
+        listed: true,
+      }),
+    );
+    const type = await typeOf(database.admin, 'amount');
+    await run(database.login, {
+      properties: { amount: { type: 'string' } },
+      records: [],
+      number: 3,
+      states,
+      listed: true,
+    });
+
+    assert.match(message, /\[dbo\]\.\[recent\] reads/);
+    assert.match(message, /does not fit its change/);
+    assert.deepEqual(
+      {
+        type,
+        rows: await database.admin.query(
+          'SELECT id, amount FROM _warehouse.raw_measures',
+          {},
+        ),
+        states,
+      },
+      {
+        type: 'nvarchar',
+        rows: [{ id: 'a', amount: '7' }],
+        states: [null, { run: 1 }],
+      },
+    );
+  },
+);
+
+test(
+  'a host view that the login of a copy may not alter fails the copy of a stream that lists every row with the permission error of SQL Server, not as a view that does not fit, and the table stays as it was',
+  { skip: emulation },
+  async () => {
+    await using database = await scratch();
+    await using restricted = await database.handle.login();
+    const states: unknown[] = [];
+    await run(database.login, {
+      properties: { amount: { type: 'string' } },
+      records: [{ id: 'a', amount: '7' }],
+      number: 1,
+      states,
+      listed: true,
+    });
+    await database.admin.query('CREATE SCHEMA reports', {});
+    await database.admin.query(
+      'CREATE VIEW reports.amounts AS SELECT id, amount FROM _warehouse.raw_measures',
+      {},
+    );
+    await database.admin.query(
+      `ALTER ROLE db_owner ADD MEMBER [${restricted.user}]; DENY ALTER ON SCHEMA::reports TO [${restricted.user}]`,
+      {},
+    );
+
+    const first = await run(
+      {
+        ...database.login,
+        user: restricted.user,
+        password: restricted.password,
+      },
+      {
+        properties: { amount: { type: 'string' }, note: { type: 'string' } },
+        records: [],
+        number: 2,
+        states,
+        listed: true,
+      },
+    ).then(
+      () => assert.fail('the run fails'),
+      (error: unknown) => {
+        assert.ok(error instanceof PipelineError);
+        return error.errors[0];
+      },
+    );
+
+    assert.ok(first instanceof SqlServerError, String(first));
+    assert.equal(first.number, 297);
+    assert.equal(await typeOf(database.admin, 'note'), undefined);
+    assert.deepEqual(states, [null]);
   },
 );

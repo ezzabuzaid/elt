@@ -1,7 +1,7 @@
 import { hash } from 'node:crypto';
 
 import {
-  SqlServerLockTimeoutError,
+  SqlServerError,
   type SqlServerQueryable,
 } from '@zukhruf/sql/sqlserver';
 
@@ -15,9 +15,12 @@ import {
   type Reloads,
   SomePartitions,
   type Stage,
+  StoredRowsRefusedError,
   TargetOwnedError,
   Writer,
+  afterRefusal,
   describeTarget,
+  errorMessage,
   readPartitions,
   reloadMode,
   wholeStream,
@@ -74,6 +77,36 @@ type Side = {
 // How long the swap of a reload waits for a reader of the target before the
 // copy fails until its next run.
 const swapTimeout = 3000;
+
+// The numbers that a conversion of a stored value raises, in the check of
+// #refuseInexactCast or in the ALTER of a column's type: text that does not
+// convert (8114, 245) or that is no date or time (241), a number out of the
+// new type's range (8115), a type with no conversion from the old one (257
+// implicit, 529 explicit), and text that is no JSON (13609).
+const typeRefusals: ReadonlySet<number> = new Set([
+  8114, 8115, 241, 245, 257, 529, 13609,
+]);
+
+// The number of stored rows that break a constraint of the change, which a
+// reload would meet again: a null in a column that becomes NOT NULL (515).
+const conflicts: ReadonlySet<number> = new Set([515]);
+
+// The number of a CHECK that a stored value breaks when an ALTER adds it.
+const checkConflict = 547;
+
+// How the stored rows refused the evolve, on a value's type or on a
+// conflict. Any other error is thrown as it is: a refusal that the check of
+// #refuseInexactCast or the CHECK of an array column already raised, or an
+// error that refuses no stored row, such as a TypeError that names a view, a
+// reader that holds the table past swapTimeout (1222), a deadlock (1205) or
+// an index of the host on a column that the change drops (5074).
+const refusalOf = (cause: unknown): 'type' | 'conflict' => {
+  if (cause instanceof SqlServerError) {
+    if (typeRefusals.has(cause.number)) return 'type';
+    if (conflicts.has(cause.number)) return 'conflict';
+  }
+  throw cause;
+};
 
 // The columns of a raw table that the destination writes for itself, which no
 // stream declares.
@@ -599,14 +632,24 @@ export abstract class SqlServerWriter extends Writer {
         {},
       );
     } catch (cause) {
-      throw new TypeError(
-        `column ${name} does not convert to ${to}: ${Error.isError(cause) ? cause.message : String(cause)}`,
-        { cause },
+      throw new StoredRowsRefusedError(
+        this.qualifiedName,
+        this.stream.name,
+        refusalOf(cause),
+        new TypeError(
+          `column ${name} does not convert to ${to}: ${errorMessage(cause)}`,
+          { cause },
+        ),
       );
     }
     if (changes.length > 0)
-      throw new TypeError(
-        `column ${name} holds a value that a conversion to ${to} would change`,
+      throw new StoredRowsRefusedError(
+        this.qualifiedName,
+        this.stream.name,
+        'type',
+        new TypeError(
+          `column ${name} holds a value that a conversion to ${to} would change`,
+        ),
       );
   }
 
@@ -644,8 +687,29 @@ export abstract class SqlServerWriter extends Writer {
   // each position before the commit. A commit that kept no row and expired
   // no position takes back its commit row. The key hashes cannot be made
   // again from the stored rows, so a table whose key index is of another key
-  // fails the copy.
-  async #evolve(load: SqlServerLoad, stage: string): Promise<void> {
+  // refuses its stored rows' type. A refusal fails the copy, unless
+  // afterRefusal reloads the stream from its upstream instead, into a hidden
+  // target that complete() swaps in (ADR 0052).
+  async #evolve(
+    load: SqlServerLoad,
+    stage: string,
+  ): Promise<'load' | 'reload'> {
+    try {
+      await this.#change(load, stage);
+      return 'load';
+    } catch (error) {
+      if (!(error instanceof StoredRowsRefusedError)) throw error;
+      return afterRefusal({
+        error,
+        stream: this.stream,
+        destinationSyncMode: this.configuration.destinationSyncMode,
+      });
+    }
+  }
+
+  // The change of #evolve, which fails with a StoredRowsRefusedError when the
+  // stored rows do not fit it.
+  async #change(load: SqlServerLoad, stage: string): Promise<void> {
     const connection = load.dataSource;
     const keyIndex = this.#keyIndex;
     const table = this.qualifiedName;
@@ -660,8 +724,13 @@ export abstract class SqlServerWriter extends Writer {
             { table, index: keyIndex },
           );
     if (hashes?.fit !== 1)
-      throw new TypeError(
-        `${table} no longer has the shape of stream ${this.stream.name}, and its stored key hashes are of another key or of key values of another type; clear the copy to load it again`,
+      throw new StoredRowsRefusedError(
+        table,
+        this.stream.name,
+        'type',
+        new TypeError(
+          'its stored key hashes are of another key or of key values of another type',
+        ),
       );
     await load.commit(async (transaction, committedIn) => {
       const connection = waitingAtMost(swapTimeout, transaction);
@@ -695,9 +764,9 @@ export abstract class SqlServerWriter extends Writer {
               writtenParameters({ loadedAt: load.loadedAt, committedIn }),
             );
       let retyped = false;
-      // refreshDependents names the schema-bound views that stop the
-      // change; any other error that is not the wait for a reader is a
-      // stored value that the new shape refuses.
+      // refreshDependents fails with a TypeError that names a view that
+      // stops the change or no longer fits it, which refusalOf throws as it
+      // is.
       try {
         await refreshDependents(
           connection,
@@ -727,14 +796,11 @@ export abstract class SqlServerWriter extends Writer {
           },
         );
       } catch (cause) {
-        if (
-          cause instanceof TypeError ||
-          cause instanceof SqlServerLockTimeoutError
-        )
-          throw cause;
-        throw new TypeError(
-          `The rows stored in ${table} do not fit the new shape of stream ${this.stream.name}: ${Error.isError(cause) ? cause.message : String(cause)}. Clear the copy to load it again, or change the stream so they fit.`,
-          { cause },
+        throw new StoredRowsRefusedError(
+          table,
+          this.stream.name,
+          refusalOf(cause),
+          cause,
         );
       }
       if (kept === 0 && !retyped) await forgetCommit(connection, committedIn);
@@ -768,7 +834,23 @@ export abstract class SqlServerWriter extends Writer {
         `ALTER COLUMN ${column.quotedName} ${column.storageType} ${column.isPrimaryKey ? 'NOT NULL' : 'NULL'}`,
       );
       if (column.array)
-        await alter(`ADD CHECK (ISJSON(${column.quotedName}, ARRAY) = 1)`);
+        try {
+          await alter(`ADD CHECK (ISJSON(${column.quotedName}, ARRAY) = 1)`);
+        } catch (cause) {
+          // The CHECK that this statement adds is the one a 547 names: a
+          // stored value that is no JSON array.
+          if (
+            !(cause instanceof SqlServerError) ||
+            cause.number !== checkConflict
+          )
+            throw cause;
+          throw new StoredRowsRefusedError(
+            this.qualifiedName,
+            this.stream.name,
+            'type',
+            cause,
+          );
+        }
     }
     const declared = new Set(this.table.columns.map(({ name }) => name));
     for (const name of stored.keys())
@@ -913,9 +995,9 @@ export abstract class SqlServerWriter extends Writer {
       return decided;
     });
     if (mode === 'evolve') {
-      await this.#evolve(load, stage);
-      await connection.transaction((inside) => this.inspect(inside));
-      mode = 'load';
+      mode = await this.#evolve(load, stage);
+      if (mode === 'load')
+        await connection.transaction((inside) => this.inspect(inside));
     }
     const fresh = mode === 'create' || mode === 'reload';
     // The reload as the last commit left it, which a discard goes back to.

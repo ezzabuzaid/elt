@@ -1,5 +1,4 @@
 import {
-  SqlServerColumnNotFoundError,
   SqlServerError,
   type SqlServerQueryable,
 } from '@zukhruf/sql/sqlserver';
@@ -9,6 +8,14 @@ import {
 // column it reads (4922, which the server sends after 5074, "The object is
 // dependent on column", the number that @zukhruf/sql gives) (ADR 0006).
 const boundNumbers = new Set([15336, 3729, 4922, 5074]);
+
+// The errors of sp_refreshview for a view that no longer compiles over a
+// change: a column it reads that the change dropped (207), a column it compares
+// or passes that the change converted to a type the comparison (206), the
+// operator (402) or the function (8116) does not take, and a column the change
+// added under a name that another table of the view has, which the view reads
+// (209) or lists (4506).
+const compileNumbers = new Set([206, 207, 209, 402, 4506, 8116]);
 
 // Runs change, which replaces or changes the roots, and then refreshes each
 // view that reads one of them, directly or through other views, the
@@ -68,8 +75,13 @@ export async function refreshDependents(
         view: String(view),
       });
     } catch (error) {
-      // sp_refreshview of a view that reads a column that the change dropped.
-      if (!(error instanceof SqlServerColumnNotFoundError)) throw error;
+      // An error that is no fault of the view's SQL, such as a permission the
+      // login lacks on the view (297) or a lock that outlasts the wait, is
+      // thrown as it is.
+      if (!(
+        error instanceof SqlServerError && compileNumbers.has(error.number)
+      ))
+        throw error;
       throw new TypeError(
         `${String(view)} reads ${changed} and does not fit its change: ${Error.isError(error) ? error.message : String(error)}`,
         { cause: error },

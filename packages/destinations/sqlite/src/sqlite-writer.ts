@@ -3,8 +3,10 @@ import type { DatabaseSync, SQLInputValue } from 'node:sqlite';
 
 import { quoteIdentifier } from '@zukhruf/sql/sqlite';
 import {
+  SQLITE_CONSTRAINT,
   SQLITE_CONSTRAINT_CHECK,
   SQLITE_CONSTRAINT_DATATYPE,
+  SQLITE_MISMATCH,
   open,
   sqliteResultCode,
 } from '@zukhruf/sqlite-open';
@@ -50,13 +52,36 @@ import {
   writersTable,
 } from './sqlite-warehouse.ts';
 
-// The codes of a value a column's kind refuses: a STRICT column's type, or the
-// CHECK that keeps a boolean, date or time canonical. A UNIQUE, NOT NULL or
-// key conflict is no type refusal, and a reload would meet it again.
-const typeRefusals = new Set<number | undefined>([
+// The extended codes of a value a column's kind refuses: a STRICT column's
+// type, or the CHECK that keeps a boolean, date or time canonical, the only
+// CHECKs of the table that the rebuild makes.
+const typeRefusals: ReadonlySet<number> = new Set([
   SQLITE_CONSTRAINT_DATATYPE,
   SQLITE_CONSTRAINT_CHECK,
 ]);
+
+// How the stored rows refused the rebuild of table: on a value's type, or on
+// any other constraint of the new table, such as the UNIQUE or NOT NULL of a
+// key, which a reload would meet again. An INTEGER key column is the alias of
+// the rowid, which skips the STRICT check, so SQLite refuses a value of
+// another type there as a datatype mismatch. Any other error refuses no stored
+// row, such as a datatype mismatch of a host column named _rowid_, and is
+// thrown as it is.
+const refusalOf = (cause: unknown, table: SQLiteTable): 'type' | 'conflict' => {
+  const result = sqliteResultCode(cause);
+  if (result !== undefined) {
+    if (typeRefusals.has(result.extendedCode)) return 'type';
+    if (
+      result.code === SQLITE_MISMATCH &&
+      table.columns.some(
+        (column) => column.isPrimaryKey && column.storageType === 'INTEGER',
+      )
+    )
+      return 'type';
+    if (result.code === SQLITE_CONSTRAINT) return 'conflict';
+  }
+  throw cause;
+};
 
 export const seq = '"_elt_seq"';
 export const op = '"_elt_op"';
@@ -705,9 +730,7 @@ export abstract class SQLiteWriter extends Writer {
               throw new StoredRowsRefusedError(
                 this.table.quotedRaw,
                 this.stream.name,
-                typeRefusals.has(sqliteResultCode(cause)?.extendedCode)
-                  ? 'type'
-                  : 'conflict',
+                refusalOf(cause, this.table),
                 cause,
               );
             }

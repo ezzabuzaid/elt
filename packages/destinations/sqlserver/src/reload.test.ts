@@ -293,6 +293,40 @@ test(
 );
 
 test(
+  'a swap that converts a column a view compares to a type the new one does not compare to fails with an error that names the view, and the table stays as it was',
+  { skip: emulation },
+  async () => {
+    await using database = await scratch();
+    let source = notesOf(
+      described({ id: { type: 'string' }, title: { type: 'string' } }),
+      [{ id: '1', title: '7' }],
+    );
+    await overwrite(database.login, source);
+    await database.admin.query('CREATE SCHEMA reports', {});
+    await database.admin.query(
+      'CREATE VIEW reports.recent AS SELECT id FROM marts.notes WHERE title <> SYSDATETIMEOFFSET()',
+      {},
+    );
+    source = notesOf(
+      described({ id: { type: 'string' }, title: { type: 'integer' } }),
+      [{ id: '2', title: 8 }],
+    );
+
+    await assert.rejects(overwrite(database.login, source), (error: unknown) =>
+      failedWith(
+        error,
+        /^\[reports\]\.\[recent\] reads \[_warehouse\]\.\[raw_notes\] and does not fit its change: Operand type clash/,
+      ),
+    );
+
+    assert.deepEqual(
+      await database.admin.query('SELECT id, title FROM marts.notes', {}),
+      [{ id: '1', title: '7' }],
+    );
+  },
+);
+
+test(
   'a swap that changes the type of a column expires each position before it, since the history holds one type for each column, and readers see the new rows',
   { skip: emulation },
   async () => {

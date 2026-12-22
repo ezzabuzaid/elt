@@ -3,6 +3,7 @@ import { isDeepStrictEqual } from 'node:util';
 
 import type { Clock } from '@zukhruf/async';
 import { quoteIdentifier } from '@zukhruf/sql/postgres';
+import postgres from 'postgres';
 
 import {
   type Clearing,
@@ -14,8 +15,10 @@ import {
   type Reloads,
   SomePartitions,
   type Stage,
+  StoredRowsRefusedError,
   TargetOwnedError,
   Writer,
+  afterRefusal,
   describeTarget,
   errorMessage,
   readPartitions,
@@ -73,6 +76,47 @@ export const op = '"_elt_op"';
 // copy fails with lock_not_available (55P03), a system failure: the swap
 // waits for the next run, and a reader is never blocked behind it.
 const swapTimeout = '3s';
+
+// The SQLSTATEs that a cast of a stored value raises, in the check of
+// #refuseInexactCast or in the ALTER of a column's type: text that does not
+// parse (22P02) or a datetime that does not (22007, 22008), a time zone
+// offset out of range (22009), a value the new type cannot read, such as a
+// time zone Postgres does not know or hex of bytea with an odd number of
+// digits (22023), a number out of its range (22003), and a type with no cast
+// from the old one (42846).
+const typeRefusals: ReadonlySet<string> = new Set([
+  '22P02',
+  '22003',
+  '22007',
+  '22008',
+  '22009',
+  '22023',
+  '42846',
+]);
+
+// The SQLSTATEs of stored rows that break a constraint of the change, which
+// a reload would meet again: a null in a column that becomes NOT NULL
+// (23502), a repeated key (23505), and a value that a host's CHECK refuses
+// once the ALTER of its column's type checks it again (23514).
+const conflicts: ReadonlySet<string> = new Set(['23502', '23505', '23514']);
+
+// How the stored rows refused a statement of the change that casts none of
+// their values: on a conflict. Any other error is no refusal of the stored
+// rows, such as a reader that holds the table past swapTimeout (55P03), an
+// object of the host that the change cannot drop (2BP01) or a refusal that a
+// cast already raised, and is thrown as it is.
+const conflictOf = (cause: unknown): 'conflict' => {
+  if (cause instanceof postgres.PostgresError && conflicts.has(cause.code))
+    return 'conflict';
+  throw cause;
+};
+
+// How the stored rows refused a cast of their values: on a value's type, or
+// on a conflict as conflictOf gives it.
+const refusalOf = (cause: unknown): 'type' | 'conflict' =>
+  cause instanceof postgres.PostgresError && typeRefusals.has(cause.code)
+    ? 'type'
+    : conflictOf(cause);
 
 // One side of a difference: a table, what tells its rows apart, and which
 // of its rows count, all of them when rows is undefined.
@@ -587,14 +631,24 @@ export abstract class PostgresWriter extends Writer {
         `SELECT 1 FROM ${this.qualifiedName} WHERE ${name} IS NOT NULL AND ${name}::${to}::${from} IS DISTINCT FROM ${name} LIMIT 1`,
       );
     } catch (cause) {
-      throw new TypeError(
-        `column ${name} does not cast to ${to}: ${errorMessage(cause)}`,
-        { cause },
+      throw new StoredRowsRefusedError(
+        this.qualifiedName,
+        this.stream.name,
+        refusalOf(cause),
+        new TypeError(
+          `column ${name} does not cast to ${to}: ${errorMessage(cause)}`,
+          { cause },
+        ),
       );
     }
     if (changes.length > 0)
-      throw new TypeError(
-        `column ${name} holds a value that a cast to ${to} would change`,
+      throw new StoredRowsRefusedError(
+        this.qualifiedName,
+        this.stream.name,
+        'type',
+        new TypeError(
+          `column ${name} holds a value that a cast to ${to} would change`,
+        ),
       );
   }
 
@@ -603,10 +657,12 @@ export abstract class PostgresWriter extends Writer {
   // stream added is added nullable, one it dropped is dropped, a changed type
   // is cast, and NOT NULL and the primary key follow the target's explicit
   // key columns. A value that will not cast exactly, or rows that repeat a
-  // new key, fail the load, naming the column, and the transaction leaves the
-  // table as it was. Readers wait for the change as they wait for a swap, and
-  // the views that read the target, its history or its reader view read it
-  // again after the change.
+  // new key, fail the load, naming the column, and the savepoint leaves the
+  // table as it was, unless afterRefusal reloads the stream from its upstream
+  // instead, into a hidden target that complete() swaps in (ADR 0052).
+  // Readers wait for the change as they wait for a swap, and the views that
+  // read the target, its history or its reader view read it again after the
+  // change.
   // A row with a value in a column that the change drops or casts loses or
   // changes the value, so it is a new version, in a commit of the load of its
   // own: the history keeps the row as it was. Its row hash counted the old
@@ -616,6 +672,30 @@ export abstract class PostgresWriter extends Writer {
   // A change of type that the history cannot follow by a widening makes the
   // change a commit too, which expires each position before it.
   async #evolve(
+    sql: Transaction,
+    stage: string,
+    load: PostgresLoad,
+  ): Promise<'load' | 'reload'> {
+    await sql.unsafe('SAVEPOINT elt_evolve');
+    try {
+      await this.#change(sql, stage, load);
+      await sql.unsafe('RELEASE SAVEPOINT elt_evolve');
+      return 'load';
+    } catch (error) {
+      if (!(error instanceof StoredRowsRefusedError)) throw error;
+      const reload = afterRefusal({
+        error,
+        stream: this.stream,
+        destinationSyncMode: this.configuration.destinationSyncMode,
+      });
+      await sql.unsafe('ROLLBACK TO SAVEPOINT elt_evolve');
+      return reload;
+    }
+  }
+
+  // The change of #evolve, which fails with a StoredRowsRefusedError when the
+  // stored rows do not fit it.
+  async #change(
     sql: Transaction,
     stage: string,
     load: PostgresLoad,
@@ -688,9 +768,18 @@ export abstract class PostgresWriter extends Writer {
           }
           if (existing.type !== type) {
             await this.#refuseInexactCast(sql, column, existing.type);
-            await sql.unsafe(
-              `ALTER TABLE ${this.qualifiedName} ALTER COLUMN ${column.quotedName} TYPE ${type} USING ${column.quotedName}::${type}`,
-            );
+            try {
+              await sql.unsafe(
+                `ALTER TABLE ${this.qualifiedName} ALTER COLUMN ${column.quotedName} TYPE ${type} USING ${column.quotedName}::${type}`,
+              );
+            } catch (cause) {
+              throw new StoredRowsRefusedError(
+                this.qualifiedName,
+                this.stream.name,
+                refusalOf(cause),
+                cause,
+              );
+            }
           }
           if (existing.required !== column.isPrimaryKey)
             await sql.unsafe(
@@ -707,9 +796,11 @@ export abstract class PostgresWriter extends Writer {
             `ALTER TABLE ${this.qualifiedName} ADD PRIMARY KEY (${key.map(({ quotedName }) => quotedName).join(', ')})`,
           );
       } catch (cause) {
-        throw new TypeError(
-          `The rows stored in ${this.qualifiedName} do not fit the new shape of stream ${this.stream.name}: ${errorMessage(cause)}. Clear the copy to load it again, or change the stream so they fit.`,
-          { cause },
+        throw new StoredRowsRefusedError(
+          this.qualifiedName,
+          this.stream.name,
+          conflictOf(cause),
+          cause,
         );
       }
       await this.#describe(sql, change);
@@ -805,8 +896,10 @@ export abstract class PostgresWriter extends Writer {
   // One stream's load. Operations wait in a session-private TEMP stage, so no
   // other session sees them and a crash leaves nothing behind. prepare only
   // refuses, evolves a stored table the stream no longer fits unless the load
-  // overwrites it, and stages, so a run that fails before a commit leaves no
-  // rows behind.
+  // overwrites it, or the stream lists every row, its load keeps no past
+  // sync's rows (not append) and the new type refuses its rows, which
+  // reload, and stages, so a run that fails before a commit leaves no rows
+  // behind.
   // Each commit is one transaction that merges the stage, with the result of
   // applying its operations one at a time, into the target, or into a
   // reload's hidden target until complete() gives its rows to the target.
@@ -885,20 +978,21 @@ export abstract class PostgresWriter extends Writer {
           this.#reloaded(sql),
         ]);
       if (decided === 'evolve') {
-        await this.#evolve(sql, stage, load);
-        // Evolving made the history follow the target, made the view again
+        decided = await this.#evolve(sql, stage, load);
+        // An evolve made the history follow the target, made the view again
         // and dropped the indexes of the columns it dropped.
-        const [history, indexes] = await Promise.all([
-          storedColumns(sql, this.#history.qualifiedName),
-          this.#dedupIndexes(sql),
-        ]);
-        found = {
-          ...found,
-          history,
-          indexes: indexes.map(({ indexname }) => indexname),
-          view: { ...found.view, exists: true },
-        };
-        decided = 'load';
+        if (decided === 'load') {
+          const [history, indexes] = await Promise.all([
+            storedColumns(sql, this.#history.qualifiedName),
+            this.#dedupIndexes(sql),
+          ]);
+          found = {
+            ...found,
+            history,
+            indexes: indexes.map(({ indexname }) => indexname),
+            view: { ...found.view, exists: true },
+          };
+        }
       }
       if (decided === 'load' && !this.replaces) await this.inspect(sql);
       return decided;

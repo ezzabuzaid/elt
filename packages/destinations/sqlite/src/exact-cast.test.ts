@@ -16,6 +16,7 @@ import {
   Pipeline,
   PipelineError,
   Source,
+  StoredRowsRefusedError,
   Stream,
 } from '@eltjs/elt';
 
@@ -633,11 +634,181 @@ test('a stream that lists every row fails its copy, keeping its checkpoint, when
     }).run();
   };
   await sync(1, false);
+  const conflicts = (error: unknown) => {
+    assert.ok(error instanceof PipelineError);
+    const [first] = error.errors;
+    assert.ok(first instanceof StoredRowsRefusedError, String(first));
+    assert.equal(first.refusal, 'conflict');
+    assert.match(first.message, /UNIQUE constraint failed/);
+    return true;
+  };
 
-  await assert.rejects(sync(2, true), /UNIQUE constraint failed/);
-  await assert.rejects(sync(3, true), /UNIQUE constraint failed/);
+  await assert.rejects(sync(2, true), conflicts);
+  await assert.rejects(sync(3, true), conflicts);
 
   assert.deepEqual(states, [null]);
+});
+
+test('a host column named _rowid_, which the rebuild copies as the rowid of each row, fails the evolve of a stream that lists every row with the error of SQLite, no refusal of its rows, and the table and checkpoint stay as they were', async () => {
+  await using scratch = await new TemporaryFiles().directory('exact-cast-');
+  const states: unknown[] = [];
+  await pipeline(
+    scratch.path,
+    measures('number', true),
+    [{ id: 'a', amount: 1.5 }],
+    1,
+    states,
+  ).run();
+  {
+    using database = open(join(scratch.path, 'data.sqlite'));
+    database.exec(
+      `ALTER TABLE raw_measures ADD COLUMN _rowid_ TEXT; UPDATE raw_measures SET _rowid_ = 'x'`,
+    );
+  }
+
+  const first = await pipeline(
+    scratch.path,
+    measures('number', true),
+    [],
+    2,
+    states,
+  )
+    .run()
+    .then(
+      () => assert.fail('the run fails'),
+      (error: unknown) => {
+        assert.ok(error instanceof PipelineError);
+        return error.errors[0];
+      },
+    );
+
+  assert.ok(!(first instanceof StoredRowsRefusedError), String(first));
+  assert.match(String(first), /datatype mismatch/);
+  assert.deepEqual(stored(scratch.path), [
+    { id: 'a', amount: 1.5, type: 'real' },
+  ]);
+  assert.deepEqual(states, [null]);
+});
+
+test('a host key column that becomes an INTEGER primary key, the alias of the rowid, while a stored value is no integer, which SQLite refuses as a datatype mismatch, loads the stream that lists every row again from its upstream', async () => {
+  await using scratch = await new TemporaryFiles().directory('exact-cast-');
+  const keyed = (amount: 'number' | 'integer') =>
+    new Stream({
+      name: 'measures',
+      jsonSchema: {
+        description: 'One measures record.',
+        type: 'object',
+        properties: {
+          id: { description: 'Id of the record.', type: 'string' },
+          amount: { description: 'Amount of the record.', type: amount },
+        },
+        required: ['id', 'amount'],
+      },
+      primaryKey: ['id'],
+      supportedSyncModes: ['full_refresh', 'incremental'],
+      sourceDefinedCursor: true,
+      emitsDeletes: true,
+      listsEveryRow: true,
+    });
+  const states: unknown[] = [];
+  const sync = (
+    amount: 'number' | 'integer',
+    records: readonly object[],
+    number: number,
+  ) => {
+    const stream = keyed(amount);
+    const destination = withWarehouse(
+      new SQLiteDestination({ path: join(scratch.path, 'data.sqlite') }),
+    );
+    return new Pipeline({
+      clock: globalThis,
+      history: new SQLiteSyncHistory(),
+      connections: [
+        new Connection({
+          name: 'measured',
+          source: new Measured(stream, records, number, states),
+          destination,
+          steps: [
+            new Copy(
+              stream,
+              destination.table('measures', (c) => [
+                c.text('id'),
+                amount === 'number'
+                  ? c.real('amount').primaryKey()
+                  : c.integer('amount').primaryKey(),
+              ]),
+              {
+                id: 'measures',
+                syncMode: 'incremental',
+                destinationSyncMode: 'append_dedup',
+              },
+            ),
+          ],
+        }),
+      ],
+      admission: new SemaphoreSlim(1),
+    }).run();
+  };
+  await sync('number', [{ id: 'a', amount: 1.5 }], 1);
+
+  await sync('integer', [{ id: 'a', amount: 2 }], 2);
+
+  assert.deepEqual(stored(scratch.path), [
+    { id: 'a', amount: 2, type: 'integer' },
+  ]);
+  assert.deepEqual(states, [null, null]);
+});
+
+test('a string field of a stream that lists every row becomes a date-time while a stored value is none, which the CHECK of the new column refuses, and the copy loads again from its upstream and swaps the rows in', async () => {
+  await using scratch = await new TemporaryFiles().directory('exact-cast-');
+  const stamped = (dated: boolean) =>
+    new Stream({
+      name: 'measures',
+      jsonSchema: {
+        description: 'One measures record.',
+        type: 'object',
+        properties: {
+          id: { description: 'Id of the record.', type: 'string' },
+          taken: {
+            description: 'When it was taken.',
+            type: 'string',
+            ...(dated && { format: 'date-time' }),
+          },
+        },
+        required: ['id', 'taken'],
+      },
+      primaryKey: ['id'],
+      supportedSyncModes: ['full_refresh', 'incremental'],
+      sourceDefinedCursor: true,
+      emitsDeletes: true,
+      listsEveryRow: true,
+    });
+  const states: unknown[] = [];
+  await pipeline(
+    scratch.path,
+    stamped(false),
+    [{ id: 'a', taken: 'later' }],
+    1,
+    states,
+  ).run();
+
+  await pipeline(
+    scratch.path,
+    stamped(true),
+    [{ id: 'a', taken: '2024-01-01T10:00:00.000Z' }],
+    2,
+    states,
+  ).run();
+
+  using database = open(join(scratch.path, 'data.sqlite'));
+  assert.deepEqual(
+    database
+      .prepare('SELECT id, taken FROM measures')
+      .all()
+      .map((row) => ({ ...row })),
+    [{ id: 'a', taken: '2024-01-01T10:00:00.000Z' }],
+  );
+  assert.deepEqual(states, [null, null]);
 });
 
 test('a stream that drops a column a view of the pipeline reads loads, keeping its checkpoint, when the view stops reading it in the same run', async () => {

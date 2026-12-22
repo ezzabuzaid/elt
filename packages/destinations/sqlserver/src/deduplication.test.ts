@@ -879,7 +879,7 @@ test(
 
     assert.match(
       inspect(failure),
-      /no longer has the shape of stream notes.*clear the copy to load it again/,
+      /do not fit the new shape of stream notes: its stored key hashes are of another key or of key values of another type\. Clear the copy to load it again/,
     );
     assert.deepEqual(await notesOf(database.admin, 'notes'), ['n1:1:first']);
   },

@@ -43,8 +43,9 @@ export function reloadMode({
 
 // The evolve of a stored target failed on its stored rows (ADR 0006). A
 // 'type' refusal is the engine refusing a stored value's type; a 'conflict'
-// is any other failure of the change, such as a key or NOT NULL conflict,
-// which a reload would meet again.
+// is stored rows that break a constraint of the target, a key, NOT NULL,
+// CHECK or foreign key, which a reload would meet again. Any other error of
+// the evolve is no StoredRowsRefusedError and keeps its own class.
 export class StoredRowsRefusedError extends TypeError {
   override name = 'StoredRowsRefusedError';
   readonly refusal: 'type' | 'conflict';
