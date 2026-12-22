@@ -6,6 +6,9 @@
       "path": "./packages/sdks/apple/accounts"
     },
     {
+      "path": "./packages/destinations/parquet"
+    },
+    {
       "path": "./packages/destinations/postgresql"
     },
     {

@@ -66,6 +66,8 @@ Give `union_by_name`. Without it, DuckDB takes the columns of the first file, an
 | `full_refresh` | `append`    | One new file for each run.                  | Sees the new file whole or not yet. |
 | `incremental`  | `append`    | One new file for each commit that has rows. | Sees the new file whole or not yet. |
 
+Two rare loads change several files, so a reader can fail or see old and new rows for a moment: a reload of an appended table, and the first overwrite of a table that an append wrote ([ADR 0001](./docs/adr/0001-an-overwritten-table-is-one-file-that-a-rename-replaces.md), [ADR 0002](./docs/adr/0002-a-commit-saves-its-checkpoint-and-the-name-of-its-file-before-the-file-appears.md)). A crash there is repaired by the next load.
+
 `append_dedup` and `overwrite_dedup` are refused when the copy is declared ([ADR 0004](./docs/adr/0004-the-destination-appends-and-overwrites-and-refuses-to-deduplicate.md)).
 
 ## Columns

@@ -1,0 +1,17 @@
+{
+  "name": "@eltjs/elt-parquet",
+  "version": "0.0.1",
+  "private": true,
+  "description": "The Parquet destination of elt: each stream is a folder of plain Parquet files that any Parquet reader can open.",
+  "type": "module",
+  "exports": {
+    "./package.json": "./package.json",
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    }
+  },
+  "dependencies": {
+    "@eltjs/elt": "*"
+  }
+}
