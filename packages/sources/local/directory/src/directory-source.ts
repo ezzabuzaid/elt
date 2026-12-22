@@ -7,6 +7,7 @@ import {
   type CopyConfiguration,
   type ExtractionCoverage,
   type FailureType,
+  type FileStorage,
   type Partition,
   type PartitionStates,
   type PipelineClock,
@@ -24,6 +25,7 @@ import { type FolderState, parseFolderState } from './folder-state.ts';
 import { FolderTimer } from './folder-timer.ts';
 import { Folder } from './folder.ts';
 import { Listing } from './listing.ts';
+import { OriginalFiles } from './original-files.ts';
 import { UnreadEntriesError } from './unread-entries-error.ts';
 
 export { DirectoryUnavailableError, UnreadEntriesError };
@@ -39,6 +41,7 @@ export type DirectorySourceOptions = {
 export class DirectorySource extends Source {
   readonly identity = 'local-directory';
   readonly files = filesStream;
+  readonly originals: FileStorage;
   protected readonly catalog = new Catalog([filesStream]);
   protected override readonly configErrors = [
     DirectoryUnavailableError,
@@ -63,6 +66,7 @@ export class DirectorySource extends Source {
             `The folder ${path} is given two times or is in another one: ${folder.path}`,
           );
     this.#selection = new FileSelection(globs, exclude);
+    this.originals = new OriginalFiles(this.#folders);
   }
 
   protected override partitions(): readonly Partition[] {

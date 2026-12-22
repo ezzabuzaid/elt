@@ -1,6 +1,6 @@
 # @eltjs/source-local-directory
 
-> Accepted design (2026-12-22, backlog #7168 and #7169). `originals` and `availableLocally` are not built yet.
+> Accepted design (2026-12-22, backlog #7168 and #7169). `availableLocally` is not built yet.
 
 The source of the files in folders on this machine. Each file becomes one row with its path, its size and its times, and a copy can take the file itself, as text or as a stored file. The source lists each folder in full on each pass, loads what changed, and deletes the rows of the files that are gone. It runs on macOS and Linux.
 
@@ -176,3 +176,4 @@ class UnreadEntriesError extends Error {
 - [ADR 0004](./docs/adr/0004-each-folder-is-a-partition-and-a-file-is-keyed-by-its-path.md): each folder is a partition, and a file is keyed by its path.
 - [ADR 0005](./docs/adr/0005-a-ref-to-an-original-names-the-state-of-the-file.md): a ref to an original names the state of the file.
 - [ADR 0006](./docs/adr/0006-an-icloud-file-that-is-not-on-this-mac-gives-its-row-and-no-file.md): an iCloud file that is not on this Mac gives its row and no file.
+- [Code copied between packages](./docs/copied-code.md).

@@ -8,7 +8,7 @@ A copy that stores files copies their bytes, so an index of a whole disk would n
 
 ## Decision
 
-`originals` of the source is a `FileStorage` that saves no bytes. The ref is the file state and the absolute path. `open` and `head` compare the state again: a file that changed or went away is not the file of the ref, so they throw a `StoredFileMissingError`, which fails only the row of that ref until the next pass gives the new one. `retain` removes nothing. `save` refuses a path outside the folders of the source, such as a staged file of another source, which its owner removes.
+`originals` of the source is a `FileStorage` that saves no bytes. The ref is the file state and the absolute path. `open` and `head` compare the state again: a file that changed or went away is not the file of the ref, so they throw a `StoredFileMissingError`, which fails only the row of that ref until the next pass gives the new one. A file that this process may not read any more throws the same error. `retain` removes nothing. `save` refuses a path outside the folders of the source, such as a staged file of another source, which its owner removes.
 
 It is in this package, not in elt. This source is its first user, and only a source knows that the path it gives is the original.
 
