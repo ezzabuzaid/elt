@@ -15,16 +15,16 @@
     "@eltjs/sdk-apple-accounts": "0.0.1",
     "@eltjs/sdk-apple-mail": "0.0.1",
     "@eltjs/source-apple-macos": "0.0.1",
-    "@zukhruf/fs": "^0.8.692",
-    "@zukhruf/snapshot-differential": "^0.8.692"
+    "@zukhruf/fs": "^0.8.693",
+    "@zukhruf/snapshot-differential": "^0.8.693"
   },
   "devDependencies": {
     "@eltjs/elt-sqlite": "*",
     "@sinonjs/fake-timers": "15.4.0",
-    "@zukhruf/database": "^0.8.692",
-    "@zukhruf/parameterized-test": "^0.8.692",
-    "@zukhruf/pool": "^0.8.692",
-    "@zukhruf/sqlite-open": "^0.8.692",
-    "@zukhruf/testing": "^0.8.692"
+    "@zukhruf/database": "^0.8.693",
+    "@zukhruf/parameterized-test": "^0.8.693",
+    "@zukhruf/pool": "^0.8.693",
+    "@zukhruf/sqlite-open": "^0.8.693",
+    "@zukhruf/testing": "^0.8.693"
   }
 }
