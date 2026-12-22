@@ -17,9 +17,9 @@
   "devDependencies": {
     "@eltjs/elt-sqlite": "*",
     "@sinonjs/fake-timers": "15.4.0",
-    "@zukhruf/fs": "^0.8.695",
-    "@zukhruf/parameterized-test": "^0.8.695",
-    "@zukhruf/sqlite-open": "^0.8.695",
-    "@zukhruf/testing": "^0.8.695"
+    "@zukhruf/fs": "^0.8.700",
+    "@zukhruf/parameterized-test": "^0.8.700",
+    "@zukhruf/sqlite-open": "^0.8.700",
+    "@zukhruf/testing": "^0.8.700"
   }
 }
