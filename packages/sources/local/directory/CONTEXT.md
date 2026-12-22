@@ -13,7 +13,7 @@ The names and the stat of every file of a folder that the options take, read on 
 _Avoid_: Crawl (the web source crawls), index
 
 **Unread entry**:
-A folder below the listed one that the system refused, or a name that is not UTF-8. The listing says nothing about what is in it, so its rows stay.
+What a pass could not read below the listed folder, which the pass names. A folder that the system refused: the listing says nothing about what is in it, so its rows stay. A name that is not UTF-8: it gets no row. A file that this process may not read, in a copy that reads files: its row loads with no file.
 _Avoid_: Skipped file, missing file
 
 **Original**:
