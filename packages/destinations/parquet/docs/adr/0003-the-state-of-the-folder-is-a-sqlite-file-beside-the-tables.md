@@ -10,6 +10,8 @@ The checkpoint store of `@zukhruf/checkpoint` needs a database, and a folder has
 
 The destination keeps `_elt/state.sqlite` in the lake folder. It holds the checkpoints, the pending files, the writer of each table, and the passes that `ParquetSyncHistory` records. Readers of the tables never need it. A person who wants to know whether a load failed reads the views of the sync history there, which have the names and columns that elt gives every destination (`syncHistoryRelations`). Whoever copies the lake folder also copies its state, so another machine can resume.
 
+The package makes the tables and views of the state itself, so a host of a lake folder applies no declaration, as a host of elt-sqlite does. `ParquetSyncHistory` has no option for a sole writer either. Each pass holds a `Presence` of `@zukhruf/fs` in `_elt/passes`, and the next start of a run, a watch or a pass of the same connection records as failed each pass whose presence has ended. elt-sqlserver does the same with a session lock.
+
 ## Considered Options
 
 - **JSON files, as dlt writes.** They have no transaction, which ADR 0002 needs.

@@ -1,12 +1,12 @@
 # @eltjs/elt-parquet
 
-> In progress (backlog #9651). Built: `overwrite`, `append` and `clear`, with every column type below. Accepted, but not built yet: `ParquetSyncHistory`.
-
 The Parquet destination of elt. It keeps the stream of each copy as plain Parquet files in one folder, so any tool that reads Parquet can read the table, for example DuckDB, with no driver and no server. It appends to a table or replaces it. It does not update or delete a row by key: a Parquet file is written once.
 
 The words in these documents have one meaning each. See the glossary in [CONTEXT.md](./CONTEXT.md), and the glossary of [elt](../../elt/CONTEXT.md) for the words of all of elt.
 
 ## Use it
+
+The package is private: it is not on npm. In this workspace, ask for `"@eltjs/elt-parquet": "*"`. `shop` is a source of elt; the [recipe](./docs/recipes/keep-the-current-orders-and-every-state-they-had.md) has a whole program that runs.
 
 ```ts
 import { SemaphoreSlim } from '@zukhruf/async';
@@ -47,7 +47,8 @@ lake/
   products/data.parquet          replaced by each run
   events/000000000001.parquet    one file for each commit
   events/000000000002.parquet
-  _elt/state.sqlite              checkpoints, pending files, sync history
+  _elt/state.sqlite              checkpoints, file log, sync history
+  _elt/drafts, _elt/passes       files of the loads and passes that run now
 ```
 
 ## Read a table
@@ -102,7 +103,7 @@ The passes are in the state file, under the same names as in the other destinati
 sqlite3 -readonly lake/_elt/state.sqlite "SELECT * FROM sync_status"
 ```
 
-DuckDB reads them beside the tables, with its SQLite extension:
+DuckDB reads them beside the tables, with its SQLite extension, which it downloads at the first use:
 
 ```sql
 ATTACH 'lake/_elt/state.sqlite' AS state (TYPE sqlite, READ_ONLY);
@@ -111,16 +112,18 @@ SELECT * FROM sqlite_query('state', 'SELECT * FROM sync_status');
 
 Use `sqlite_query`. A plain `SELECT * FROM state.sync_status` fails in DuckDB 2.0.1 with `no such function: count_star`, because DuckDB parses the view itself.
 
-There is no `derived_status`, because this destination has no derived datasets.
+A pass whose process was killed shows as `running` until the next pass of its connection starts, which records it as `failed`. The history knows by itself: each pass holds a lock that the operating system frees when its process dies. A pass that still runs in another process stays `running`.
+
+`extraction_coverage.target_exists` says whether the table has files now. There is no `derived_status`, because this destination has no derived datasets.
 
 ## Errors
 
-| Error                    | When                                                                                                                  |
-| ------------------------ | --------------------------------------------------------------------------------------------------------------------- |
-| `TypeError`              | The copy asks for a dedup mode, the `url` is not a local folder, or a table is named `_elt`, the folder of the state. |
-| `TargetOwnedError`       | Another copy writes the table. The class is elt's.                                                                    |
-| `StoredRowsRefusedError` | A column of an appended table changed its type. The class is elt's.                                                   |
-| `Error`                  | A person removed the files of a table while a copy appended rows to it. The next run loads the table again.           |
+| Error                    | When                                                                                                                       |
+| ------------------------ | -------------------------------------------------------------------------------------------------------------------------- |
+| `TypeError`              | The copy asks for a dedup mode, the `url` is not a local folder, or a table is named `_elt`, the folder of the state.      |
+| `TargetOwnedError`       | Another copy writes the table. Clear that copy to free it. The class is elt's.                                             |
+| `StoredRowsRefusedError` | A column of an appended table changed its type. Clear the copy to load it again, or change the stream. The class is elt's. |
+| `Error`                  | A person removed the files of a table while a copy appended rows to it. The next run loads the table again.                |
 
 ## What the package does not do
 
@@ -152,14 +155,25 @@ class ParquetTable extends Target {
   readonly name: string;
 }
 
-class ParquetSyncHistory extends SyncHistory<ParquetTable> {}
+class ParquetSyncHistory extends SyncHistory<ParquetTable> {
+  constructor();
+}
 ```
 
 ## Documentation
+
+**Recipes**
+
+- [Keep the current orders, and every state that they had](./docs/recipes/keep-the-current-orders-and-every-state-they-had.md)
+
+**Decisions**
 
 - [ADR 0001](./docs/adr/0001-an-overwritten-table-is-one-file-that-a-rename-replaces.md): an overwritten table is one file that a rename replaces.
 - [ADR 0002](./docs/adr/0002-a-commit-saves-its-checkpoint-and-the-name-of-its-file-before-the-file-appears.md): a commit saves its checkpoint and the name of its file before the file appears.
 - [ADR 0003](./docs/adr/0003-the-state-of-the-folder-is-a-sqlite-file-beside-the-tables.md): the state of the folder is a SQLite file beside the tables.
 - [ADR 0004](./docs/adr/0004-the-destination-appends-and-overwrites-and-refuses-to-deduplicate.md): the destination appends and overwrites, and refuses to deduplicate.
 - [ADR 0005](./docs/adr/0005-each-file-keeps-the-columns-it-was-written-with.md): each file keeps the columns it was written with.
-- [Code copied from elt-sqlite](./docs/copied-from-elt-sqlite.md).
+
+**Copies**
+
+- [Code copied from elt-sqlite](./docs/copied-from-elt-sqlite.md)

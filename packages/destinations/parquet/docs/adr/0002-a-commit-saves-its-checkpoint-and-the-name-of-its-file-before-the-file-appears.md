@@ -32,7 +32,7 @@ An append target is fresh, so that elt starts its copy over, when the copy never
 ## Consequences
 
 - After a crash between steps 2 and 3, readers do not see the last file until the next load.
-- There is no reload. elt sends a RESET only for a stream that emits deletions, and refuses to append such a stream.
+- There is no reload. elt sends a RESET only for a stream that emits deletions, and refuses an `incremental` append of such a stream; a `full_refresh` sends none.
 - When a person removes the files of a table while a copy appends rows to it, the commit fails, since its checkpoint would skip the removed rows. The next run starts over.
 - One case of a power loss is open, on a file system that tells letter case apart: a clear dies before its sync, the next overwrite spells the table in another case, and then the power fails. The old file can come back in the old folder. The log forgets the removal by the name of the file, since the two spellings are one folder on a Mac, where a later removal would take the new file.
 - A table that no copy loads again keeps its last file pending, and readers do not see it.

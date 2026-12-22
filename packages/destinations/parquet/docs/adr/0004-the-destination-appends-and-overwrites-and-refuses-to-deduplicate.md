@@ -8,7 +8,7 @@ A Parquet file is written once. To change one row, a writer makes the whole file
 
 ## Decision
 
-`supportedDestinationSyncModes` is `overwrite` and `append`. A copy that asks for a dedup mode is refused when it is declared, before anything is read. A stream that emits deletions cannot use `append`: elt's core already refuses that copy.
+`supportedDestinationSyncModes` is `overwrite` and `append`. A copy that asks for a dedup mode is refused when it is declared, before anything is read. An `incremental` copy of a stream that emits deletions cannot use `append`: elt's core already refuses it. A `full_refresh` of such a stream can, since it gives every row again; a deletion that a source sends in it fails the copy.
 
 ## Considered Options
 

@@ -1,0 +1,254 @@
+import type { DatabaseSync } from 'node:sqlite';
+
+import { SQLITE_ERROR, sqliteResultCode } from '@zukhruf/sqlite-open';
+
+import {
+  type Connection,
+  type CopyOutcome,
+  type DeclaredCopy,
+  type FailureType,
+  type RecordedPass,
+  type StreamCheck,
+  SyncHistory,
+  copyStatus,
+  errorMessage,
+  passError,
+  passFailureType,
+  passStatus,
+  recordedFailure,
+} from '@eltjs/elt';
+
+import { failureType } from './failure-type.ts';
+import type { LakeFolder } from './lake-folder.ts';
+import { LakeState } from './lake-state.ts';
+import { lakes } from './parquet-destination.ts';
+import type { ParquetTable } from './parquet-table.ts';
+import {
+  attempts,
+  checks,
+  coverage,
+  provisionSyncHistory,
+} from './sync-history-schema.ts';
+
+// Records every pass in the state file of the lake folder that its connection
+// loads, and shows readers that history through views there (ADR 0003). Copied
+// from packages/destinations/sqlite/src/sqlite-sync-history.ts, the first copy:
+// mirror every fix in both files, and name both in the commit, until a third
+// sync history in a SQLite file extracts it. docs/copied-from-elt-sqlite.md has
+// the differences.
+export class ParquetSyncHistory extends SyncHistory<ParquetTable> {
+  override validate(connection: Connection<ParquetTable>): void {
+    lakeOfConnection(connection);
+  }
+
+  // What the destination calls config, and SQLite's ERROR (1), such as a
+  // table or a column of the history that is not there: the history runs
+  // only its own statements on the tables it declares, so only its next
+  // install brings them back. Every other error is what the destination
+  // calls it, such as transient for a state file that stays locked.
+  override failureType(error: unknown): FailureType {
+    return sqliteResultCode(error)?.extendedCode === SQLITE_ERROR
+      ? 'config'
+      : failureType(error);
+  }
+
+  protected override async recordChecks(
+    connection: Connection<ParquetTable>,
+    streamChecks: readonly StreamCheck[],
+  ): Promise<void> {
+    write(lakeOfConnection(connection), (database) => {
+      const check = database.prepare(
+        `INSERT INTO ${checks} ("connector", "stream", "checked_at") VALUES (?, ?, ?) ON CONFLICT DO UPDATE SET "checked_at" = excluded."checked_at"`,
+      );
+      for (const { stream, at } of streamChecks)
+        check.run(connection.name, stream, at.toISOString());
+    });
+  }
+
+  // Every selected stream is declared before reading, even if it produces no
+  // rows or the process dies: an unfinished attempt stays running, never
+  // success. The presence of the pass is held before its attempt is recorded,
+  // so no install and no other begin sees the attempt without it. An earlier
+  // pass of the connection that ended with no outcome, such as one whose
+  // finish failed under a watch, is recorded as failed here too: a watch
+  // installs only once.
+  override async begin(
+    connection: Connection<ParquetTable>,
+    copies: readonly DeclaredCopy<ParquetTable>[],
+    at: Date,
+  ): Promise<RecordedPass<ParquetTable>> {
+    const lake = lakeOfConnection(connection);
+    await using opened = new AsyncDisposableStack();
+    const pass = opened.use(await lake.passes.start());
+    const id = write(lake, (database) => {
+      failEnded(database, lake, connection.name, at);
+      const attempt = database
+        .prepare(
+          `INSERT INTO ${attempts} ("presence", "connector", "source", "started_at") VALUES (?, ?, ?, ?) RETURNING "id"`,
+        )
+        .get(
+          pass.name,
+          connection.name,
+          connection.source.identity,
+          at.toISOString(),
+        );
+      if (attempt === undefined)
+        throw new Error('Sync attempt was not recorded');
+      const id = Number(attempt.id);
+      const declare = database.prepare(
+        `INSERT INTO ${coverage} ("attempt_id", "stream", "target", "target_table", "sync_mode", "destination_sync_mode", "description", "selection") VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+      );
+      // A copy whose stream the run never described has no coverage.
+      for (const declared of copies)
+        declare.run(
+          id,
+          declared.copy.from.name,
+          declared.copy.to.location,
+          declared.copy.to.name,
+          declared.copy.modes.syncMode,
+          declared.copy.modes.destinationSyncMode,
+          'coverage' in declared ? declared.coverage.description : null,
+          'coverage' in declared
+            ? JSON.stringify(declared.coverage.selection)
+            : null,
+        );
+      return id;
+    });
+    const held = opened.move();
+    return {
+      finish: async (outcomes, upstream, ended) =>
+        write(lake, (database) =>
+          finish(database, id, outcomes, upstream, ended),
+        ),
+      fail: async (error, failureType, ended) =>
+        write(lake, (database) =>
+          fail(database, id, error, failureType, ended),
+        ),
+      [Symbol.asyncDispose]: () => held.disposeAsync(),
+    };
+  }
+
+  // Makes the tables and the views of the history in the state file of each
+  // connection. Then it records as failed every pass of the connections that
+  // began and never ended, and whose process no longer holds its presence: no
+  // outcome will come, as Airbyte fails a connection's unfinished jobs before
+  // it starts the next. A pass that another process still runs stays running.
+  override async install(
+    connections: readonly Connection<ParquetTable>[],
+    at: Date,
+  ): Promise<void> {
+    for (const connection of connections) {
+      const lake = lakeOfConnection(connection);
+      {
+        using state = new LakeState(lake);
+        provisionSyncHistory(state.database);
+      }
+      write(lake, (database) => failEnded(database, lake, connection.name, at));
+      await lake.passes.sweep();
+    }
+  }
+}
+
+function lakeOfConnection({
+  name,
+  destination,
+}: Connection<ParquetTable>): LakeFolder {
+  const lake = lakes.get(destination);
+  if (lake === undefined)
+    throw new TypeError(
+      `Connection ${name}: Parquet sync history records Parquet destinations only`,
+    );
+  return lake;
+}
+
+// A pass records its outcome before it gives up its presence, and this runs in
+// a transaction that keeps every such record out. So a running attempt whose
+// presence is not held, or is gone, gets no outcome.
+function failEnded(
+  database: DatabaseSync,
+  lake: LakeFolder,
+  connector: string,
+  at: Date,
+): void {
+  const error = new Error(
+    'The process running this pass ended before the pass did',
+  );
+  const running = database
+    .prepare(
+      `SELECT "id", "presence" FROM ${attempts} WHERE "connector" = ? AND "status" = 'running'`,
+    )
+    .all(connector);
+  for (const { id, presence } of running)
+    if (!lake.passes.runs(String(presence)))
+      fail(database, Number(id), error, 'system', at);
+}
+
+function finish(
+  database: DatabaseSync,
+  id: number,
+  outcomes: readonly CopyOutcome<ParquetTable>[],
+  upstream: ReadonlyMap<string, Date>,
+  ended: Date,
+): void {
+  const record = database.prepare(
+    `UPDATE ${coverage} SET "status" = ?, "written_count" = ?, "deleted_count" = ?, "failures" = ? WHERE "attempt_id" = ? AND "stream" = ?`,
+  );
+  for (const outcome of outcomes)
+    record.run(
+      copyStatus(outcome),
+      outcome.count,
+      outcome.deleted,
+      JSON.stringify(outcome.failures.map(recordedFailure)),
+      id,
+      outcome.copy.from.name,
+    );
+  const bound = database.prepare(
+    `UPDATE ${coverage} SET "upstream_current_as_of" = ? WHERE "attempt_id" = ? AND "stream" = ?`,
+  );
+  for (const [stream, at] of upstream) bound.run(at.toISOString(), id, stream);
+  database
+    .prepare(
+      `UPDATE ${attempts} SET "completed_at" = ?, "status" = ?, "error" = ?, "failure_type" = ? WHERE "id" = ?`,
+    )
+    .run(
+      ended.toISOString(),
+      passStatus(outcomes),
+      passError(outcomes),
+      passFailureType(outcomes),
+      id,
+    );
+}
+
+// A pass that produced no outcomes, so what it committed is unknown.
+function fail(
+  database: DatabaseSync,
+  id: number,
+  error: unknown,
+  failureType: FailureType,
+  at: Date,
+): void {
+  database
+    .prepare(
+      `UPDATE ${coverage} SET "status" = 'failed', "failures" = ? WHERE "attempt_id" = ?`,
+    )
+    .run(
+      JSON.stringify([
+        recordedFailure({ partition: null, error, failureType }),
+      ]),
+      id,
+    );
+  database
+    .prepare(
+      `UPDATE ${attempts} SET "status" = 'failed', "completed_at" = ?, "error" = ?, "failure_type" = ? WHERE "id" = ?`,
+    )
+    .run(at.toISOString(), errorMessage(error), failureType, id);
+}
+
+// Each write opens the state file and closes it.
+function write<T>(
+  lake: LakeFolder,
+  work: (database: DatabaseSync) => T extends PromiseLike<unknown> ? never : T,
+): T {
+  using state = new LakeState(lake);
+  return state.database.transaction(({ connection }) => work(connection));
+}

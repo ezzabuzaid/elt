@@ -16,6 +16,10 @@ import { OverwriteWriter } from './overwrite-writer.ts';
 import { ParquetTable } from './parquet-table.ts';
 import type { ParquetWriter } from './parquet-writer.ts';
 
+// The lake folder of each Parquet destination. Only ParquetSyncHistory asks:
+// the package does not export it.
+export const lakes = new WeakMap<object, LakeFolder>();
+
 // Tables as plain Parquet files in one local folder, whose state is a SQLite
 // file beside them (ADR 0003).
 export class ParquetDestination extends Destination<ParquetTable, 'sqlite'> {
@@ -28,6 +32,7 @@ export class ParquetDestination extends Destination<ParquetTable, 'sqlite'> {
   constructor({ url }: { url: string | URL }) {
     super();
     this.#lake = new LakeFolder(url);
+    lakes.set(this, this.#lake);
     Object.freeze(this);
   }
 

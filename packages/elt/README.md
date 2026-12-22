@@ -164,7 +164,7 @@ const results = await pipeline.run(); // [{ copy, count, deleted }, ...] in decl
 
 ## Sync modes
 
-`syncMode` selects how the source extracts. `destinationSyncMode` selects how the destination loads. The SQLite, Postgres and SQL Server destinations have these five pairs:
+`syncMode` selects how the source extracts. `destinationSyncMode` selects how the destination loads. The SQLite, Postgres and SQL Server destinations have these five pairs, and the Parquet destination has the three with `append` and `overwrite`:
 
 | Extraction     | Loading           | Result                                                                        |
 | -------------- | ----------------- | ----------------------------------------------------------------------------- |
@@ -198,7 +198,7 @@ The pairs are the [sync modes of Airbyte](https://docs.airbyte.com/platform/usin
 
 - A deduplicating copy with no `dedupPolicy` uses `cursor_newer`. For a stream with `sourceDefinedCursor`, it uses `replace`.
 - Under `cursor_newer`, a [deletion](#deletions) has a guard too: `WHERE <deletion cursor> > target.<cursor>`. On a tie, the stored row stays, as it stays for a record.
-- The three destinations apply the policy. SQLite applies it as the guard of the upsert. Postgres and SQL Server apply it when they merge each staged commit into their table.
+- The three SQL destinations apply the policy. SQLite applies it as the guard of the upsert. Postgres and SQL Server apply it when they merge each staged commit into their table.
 - The copy refuses `cursor_newer` when the cursor is a field of the key. A conflict on that key has an equal cursor, so the guard never applies, and a restated record loads as a no-op that counts but changes no row. The error names the field and tells you to use `replace`.
 
 ```ts
@@ -367,7 +367,7 @@ A SQL destination gives each column, table and reader view a name that it can ho
 6. A name that starts with a digit gets a `_` in front (`1st` becomes `_1st`).
 
 - Columns get their names in the order of the fields. When an earlier column has the name, the field gets `_1`, then `_2` and so on, after it (`a b` becomes `a_b`, and a later `a_b` becomes `a_b_1`).
-- The names that the destination writes come first. In the three destinations they are `loaded_at`, `committed_in`, `_elt_row_hash` and `replaced_in`. SQLite also has `_rowid_`, Postgres has the system column names `xmin`, `xmax`, `cmin`, `cmax`, `ctid` and `tableoid`, and SQL Server has `_elt_row` and `_elt_key_hash` (`packages/destinations/sqlserver/src/sql-server-identifiers.ts`). Thus a field `loaded_at` becomes `loaded_at_1`.
+- The names that the destination writes come first. In the three SQL destinations they are `loaded_at`, `committed_in`, `_elt_row_hash` and `replaced_in`. SQLite also has `_rowid_`, Postgres has the system column names `xmin`, `xmax`, `cmin`, `cmax`, `ctid` and `tableoid`, and SQL Server has `_elt_row` and `_elt_key_hash` (`packages/destinations/sqlserver/src/sql-server-identifiers.ts`). Thus a field `loaded_at` becomes `loaded_at_1`.
 - Postgres compares names with their case. SQLite compares names without ASCII case, so `Foo` and `foo` become `Foo` and `foo_1`.
 - A table or view does not see the names of other tables. When the rule changes its name, the name gets `_` and the first 8 hex digits of the SHA-256 of the requested name (`dbo.a b` becomes `dbo_a_b_<hash>`). Thus two requested names never share a table.
 - Postgres keeps only 63 bytes of a name. A longer name keeps its first 54 bytes, then `_` and the first 8 hex digits of the SHA-256 of the field or the requested name. SQLite has no length limit.
@@ -425,7 +425,7 @@ await pipeline.run();
 
 Delivery is **exactly once** in the destinations of this repository:
 
-- The SQLite, Postgres and SQL Server destinations commit a stage's rows in the transaction of the checkpoint commit.
+- The SQLite, Postgres and SQL Server destinations commit a stage's rows in the transaction of the checkpoint commit. The Parquet destination commits the name of the file there, and puts the file in place after it, so each row also arrives exactly once ([its ADR 0002](../destinations/parquet/docs/adr/0002-a-commit-saves-its-checkpoint-and-the-name-of-its-file-before-the-file-appears.md)).
 - A destination whose checkpoints are elsewhere than its rows commits the rows first and the checkpoint after. When the checkpoint commit then fails, the copy reports "Checkpoint <id> was not saved after the destination committed; the next run replays from the last saved checkpoint" with the committed counts: at least once.
 - elt has no full refresh that resumes.
 

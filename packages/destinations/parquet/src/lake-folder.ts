@@ -6,6 +6,7 @@ import { isErrno, syncDirectory } from '@zukhruf/fs';
 
 import { type DraftFile, DraftsFolder } from './drafts-folder.ts';
 import { stateFolder } from './parquet-table.ts';
+import { PassesFolder } from './passes-folder.ts';
 import { fileNumber, overwrittenFile } from './table-files.ts';
 
 // A scheme has two letters or more, so the drive of a Windows path is none.
@@ -32,15 +33,18 @@ export class LakeFolder {
   // The drafts of every load. They are on the file system of the tables, so a
   // rename moves one into a table, and no Parquet glob matches one.
   readonly loads: DraftsFolder;
+  // The passes that ParquetSyncHistory records, while they run.
+  readonly passes: PassesFolder;
 
   constructor(url: string | URL) {
     const path = localPath(url);
-    // The folder is made at the first load, so only a look finds a file here
-    // when the destination is declared.
+    // The first pipeline that uses the folder makes it, so only a look finds a
+    // file here when the destination is declared.
     if (statSync(path, { throwIfNoEntry: false })?.isDirectory() === false)
       throw new TypeError(`Parquet requires a folder, and ${path} is a file`);
     this.#path = path;
     this.loads = new DraftsFolder(join(path, stateFolder, 'drafts'));
+    this.passes = new PassesFolder(join(path, stateFolder, 'passes'));
   }
 
   get state(): string {

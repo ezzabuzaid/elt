@@ -17,11 +17,11 @@ A file that is being written, under a name that no Parquet glob matches.
 _Avoid_: Temporary file
 
 **Pending file**:
-A finished draft whose checkpoint is saved and whose rename may not have happened yet. The next load finishes it.
+A finished draft whose checkpoint is saved and whose rename may not have happened yet. The next load of the table finishes it.
 _Avoid_: Staged file (a stage is elt's word for the open load of a target)
 
 **State file**:
-The SQLite file `_elt/state.sqlite` with the checkpoints, the pending files, the owner of each table and the sync history.
+The SQLite file `_elt/state.sqlite` with the checkpoints, the pending files, the files to remove, the owner of each table and the sync history.
 _Avoid_: Catalog (a table format keeps its list of live files there, and readers must ask it)
 
 **Table format**:
