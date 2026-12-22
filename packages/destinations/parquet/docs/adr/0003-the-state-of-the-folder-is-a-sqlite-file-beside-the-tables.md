@@ -8,7 +8,7 @@ The checkpoint store of `@zukhruf/checkpoint` needs a database, and a folder has
 
 ## Decision
 
-The destination keeps `_elt/state.sqlite` in the lake folder. It holds the checkpoints, the pending files, the writer of each table, and the passes that `ParquetSyncHistory` records. Readers of the tables never need it. Whoever copies the lake folder also copies its state, so another machine can resume.
+The destination keeps `_elt/state.sqlite` in the lake folder. It holds the checkpoints, the pending files, the writer of each table, and the passes that `ParquetSyncHistory` records. Readers of the tables never need it. A person who wants to know whether a load failed reads the views of the sync history there, which have the names and columns that elt gives every destination (`syncHistoryRelations`). Whoever copies the lake folder also copies its state, so another machine can resume.
 
 ## Considered Options
 

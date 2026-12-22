@@ -94,6 +94,16 @@ A time is in microseconds. A field that declares 7 to 9 digits for the fraction 
 
 A Parquet DECIMAL needs a precision and a scale, so a decimal that declares none is its exact text, as in elt-sqlite.
 
+## Read the sync history
+
+The passes are in the state file, under the same names as in the other destinations of elt: the views `sync_attempts`, `extraction_coverage`, `sync_status` and `stream_status`.
+
+```sh
+sqlite3 -readonly lake/_elt/state.sqlite "SELECT * FROM sync_status"
+```
+
+There is no `derived_status`, because this destination has no derived datasets.
+
 ## Errors
 
 | Error                    | When                                                                |
