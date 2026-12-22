@@ -1,0 +1,176 @@
+# @eltjs/source-local-directory
+
+> Design for review (2026-12-22, backlog #7168 and #7169). No code exists yet. Each name, option and error below can still change.
+
+The source of the files in folders on this machine. Each file becomes one row with its path, its size and its times, and a copy can take the file itself, as text or as a stored file. The source lists each folder in full on each pass, loads what changed, and deletes the rows of the files that are gone. It runs on macOS and Linux.
+
+The words in these documents have one meaning each. See the glossary in [CONTEXT.md](./CONTEXT.md), and the glossary of [elt](../../../elt/CONTEXT.md) for the words of all of elt.
+
+## Use it
+
+```ts
+import { SemaphoreSlim } from '@zukhruf/async';
+
+import { Connection, Copy, Pipeline } from '@eltjs/elt';
+import { SQLiteDestination, SQLiteSyncHistory } from '@eltjs/elt-sqlite';
+import { DirectorySource } from '@eltjs/source-local-directory/directory-source';
+
+const folders = new DirectorySource({
+  directories: ['/Users/me/notes', '/Users/me/papers'],
+  exclude: ['**/node_modules'],
+});
+const sqlite = new SQLiteDestination({ path: './device.sqlite' });
+const pipeline = new Pipeline({
+  history: new SQLiteSyncHistory(),
+  clock: globalThis,
+  admission: new SemaphoreSlim(1),
+  connections: [
+    new Connection({
+      name: 'folders',
+      source: folders,
+      destination: sqlite,
+      steps: [
+        new Copy(folders.files, sqlite.table('files'), {
+          id: 'files',
+          syncMode: 'incremental',
+          destinationSyncMode: 'append_dedup',
+        }),
+      ],
+    }),
+  ],
+});
+await pipeline.run();
+```
+
+```sql
+SELECT path, size, mtime FROM files
+WHERE directory = '/Users/me/papers' ORDER BY mtime DESC LIMIT 10;
+```
+
+## Choose the files
+
+| Option        | Takes                                                                          | Default  |
+| ------------- | ------------------------------------------------------------------------------ | -------- |
+| `directories` | The absolute path of each folder. No folder is in another.                     | required |
+| `globs`       | The files to list, by their path in the folder.                                | `['**']` |
+| `exclude`     | The files and folders to leave out. The source never lists an excluded folder. | none     |
+
+- The patterns are those of `path.matchesGlob` of Node. A name that starts with a dot matches only a pattern that has the dot, so `**` takes no `.git` and no `.env`.
+- The source follows no symbolic link and gives no row for one.
+- It does not read `.gitignore`.
+
+## The files stream
+
+| Field       | Holds                                                                               |
+| ----------- | ----------------------------------------------------------------------------------- |
+| `directory` | The folder of `directories` that holds the file. It is the partition.               |
+| `path`      | The path in that folder, with `/`.                                                  |
+| `size`      | The bytes of the file.                                                              |
+| `mtime`     | When the content was last written, to the nanosecond. A program can set it back.    |
+| `ctime`     | When the file or its record last changed, to the nanosecond. No program can set it. |
+
+The primary key is `directory` and `path` ([ADR 0004](./docs/adr/0004-each-folder-is-a-partition-and-a-file-is-keyed-by-its-path.md)). A file that moves is a deletion and a new row.
+
+## Read the text of the files
+
+`folders.originals` is a file storage that copies no bytes. The stored ref names the original, so text extraction reads the file where it is ([ADR 0005](./docs/adr/0005-a-ref-to-an-original-names-the-state-of-the-file.md)):
+
+```ts
+const parser = new OfficeDocumentParser();
+const files = sqlite.table('files', (c) => [
+  c.text('directory'),
+  c.text('path'),
+  c
+    .text('ref')
+    .from(folders.files.file.accepting(parser).store(folders.originals)),
+]);
+const text = new ComputedDataset({
+  into: sqlite,
+  name: 'file_text',
+  description: 'The text of each file.',
+  from: [files],
+  compute: new DocumentText({
+    parser: () => parser,
+    files: folders.originals,
+    column: 'ref',
+  }),
+});
+```
+
+```sql
+SELECT f.path FROM files f JOIN file_text t ON t.ref = f.ref
+WHERE t.content LIKE '%invoice%';
+```
+
+To keep the files when the originals go, store them with `LocalFiles` or the file storage of the destination.
+
+## Watch the folders
+
+| System | What starts a pass                                              | A change loads within                         |
+| ------ | --------------------------------------------------------------- | --------------------------------------------- |
+| macOS  | Change events, checked every 10 seconds, and a timer every hour | 10 seconds and one pass; a lost event, 1 hour |
+| Linux  | A timer every minute                                            | 1 minute and one pass                         |
+
+An event only starts a pass. The pass lists the folders, so a lost event delays a change and never loses it ([ADR 0001](./docs/adr/0001-each-pass-lists-the-whole-folder-and-an-event-only-starts-a-pass.md)).
+
+## Errors
+
+| Error                       | When                                                                                                          | Type                           |
+| --------------------------- | ------------------------------------------------------------------------------------------------------------- | ------------------------------ |
+| `DirectoryUnavailableError` | A folder of `directories` is missing or refused, or an empty folder took its place. None of its rows change.  | `config`                       |
+| `UnreadEntriesError`        | The pass could not read some folders, or a file name is not UTF-8. The rest loaded. The error names each one. | `config`                       |
+| `ENOENT` of Node            | A file went away between its listing and its read. The next try loads the rest.                               | `transient`                    |
+| `TypeError`                 | A folder is not an absolute path, is given two times, or is in another one.                                   | thrown when the source is made |
+
+A failure is of one folder of `directories`. The others load. To make a pass complete again, give access to the folder that the error names, or exclude it.
+
+## What the package does not do
+
+- **It does not read the rows inside a file.** A CSV or Parquet file is one row here.
+- **It has no parser.** `OfficeDocumentParser` reads PDF and Office files, not `.md` or `.txt`. On Linux no parser of elt reads plain text yet (backlog #9673).
+- **It does not read the change journal of the system.** The journal lost changes with no error ([ADR 0001](./docs/adr/0001-each-pass-lists-the-whole-folder-and-an-event-only-starts-a-pass.md)).
+- **It does not suit a whole home folder that changes all the time.** A pass with no change took 1.4 s for 53,000 files, 5 to 11 s for 300,000 and about 20 s for 813,000 (Linux, local disk, warm cache, 2026-12-22).
+- **It does not remove the rows of a folder that you take out of `directories`.** They stay until you clear the copy, as for each partition of elt.
+- **It does not download from iCloud.** A file whose bytes are not on this Mac gives its row and no file. This is still to be proven on a real placeholder.
+- **It does not run on Windows.**
+
+## The same concepts in other systems
+
+| Concept                                       | Other systems                                                                                 |
+| --------------------------------------------- | --------------------------------------------------------------------------------------------- |
+| A row for each file, and the file by transfer | Airbyte's file-based sources with file transfer; dlt's `filesystem` source gives a `FileItem` |
+| `globs`                                       | `globs` of a stream of Airbyte's file-based CDK, with the same default                        |
+| Deletions                                     | None in Airbyte's file-based sources or dlt's `filesystem`. Syncthing and rsync delete        |
+| A full scan, with events as a hint            | Syncthing: a scan 10 s after an event, and every hour                                         |
+| `ctime` in the comparison                     | restic and git                                                                                |
+
+## API
+
+```ts
+class DirectorySource extends Source {
+  constructor(options: {
+    directories: readonly string[];
+    globs?: readonly string[];
+    exclude?: readonly string[];
+  });
+  readonly files: Stream;
+  readonly originals: FileStorage;
+}
+
+class DirectoryUnavailableError extends Error {
+  readonly directory: string;
+}
+
+class UnreadEntriesError extends Error {
+  readonly directory: string;
+  readonly paths: readonly string[];
+}
+```
+
+## Documentation
+
+- [ADR 0001](./docs/adr/0001-each-pass-lists-the-whole-folder-and-an-event-only-starts-a-pass.md): each pass lists the whole folder, and an event only starts a pass.
+- [ADR 0002](./docs/adr/0002-a-row-is-deleted-only-when-the-folder-that-held-its-file-was-read.md): a row is deleted only when the folder that held its file was read.
+- [ADR 0003](./docs/adr/0003-an-empty-folder-in-the-place-of-the-last-one-fails-its-partition.md): an empty folder in the place of the last one fails its partition.
+- [ADR 0004](./docs/adr/0004-each-folder-is-a-partition-and-a-file-is-keyed-by-its-path.md): each folder is a partition, and a file is keyed by its path.
+- [ADR 0005](./docs/adr/0005-a-ref-to-an-original-names-the-state-of-the-file.md): a ref to an original names the state of the file.
