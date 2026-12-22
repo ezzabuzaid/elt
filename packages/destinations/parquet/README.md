@@ -1,6 +1,6 @@
 # @eltjs/elt-parquet
 
-> Design for review (2026-12-22, backlog #9651). No code exists yet. Each name, option and error below can still change.
+> Accepted design (2026-12-22, backlog #9651). The code is not built yet.
 
 The Parquet destination of elt. It keeps the stream of each copy as plain Parquet files in one folder, so any tool that reads Parquet can read the table, for example DuckDB, with no driver and no server. It appends to a table or replaces it. It does not update or delete a row by key: a Parquet file is written once.
 

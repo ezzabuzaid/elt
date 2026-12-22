@@ -1,6 +1,6 @@
 # An overwritten table is one file that a rename replaces
 
-Status: Proposed 2026-12-22 (backlog #9651).
+Status: Accepted 2026-12-22 (backlog #9651).
 
 Decision-makers: the elt session of #9651, from a measurement. Ezz chose the local folder.
 

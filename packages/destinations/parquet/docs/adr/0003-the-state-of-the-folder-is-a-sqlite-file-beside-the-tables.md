@@ -1,6 +1,6 @@
 # The state of the folder is a SQLite file beside the tables
 
-Status: Proposed 2026-12-22 (backlog #9651).
+Status: Accepted 2026-12-22 (backlog #9651).
 
 Decision-makers: the elt session of #9651.
 

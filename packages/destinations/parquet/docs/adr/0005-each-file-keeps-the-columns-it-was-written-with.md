@@ -1,6 +1,6 @@
 # Each file keeps the columns it was written with
 
-Status: Proposed 2026-12-22 (backlog #9651).
+Status: Accepted 2026-12-22 (backlog #9651).
 
 Decision-makers: the elt session of #9651, from the leading tools and a probe.
 

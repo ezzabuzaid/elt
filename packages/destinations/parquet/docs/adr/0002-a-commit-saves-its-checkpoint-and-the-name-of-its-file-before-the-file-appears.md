@@ -1,6 +1,6 @@
 # A commit saves its checkpoint and the name of its file before the file appears
 
-Status: Proposed 2026-12-22 (backlog #9651).
+Status: Accepted 2026-12-22 (backlog #9651).
 
 Decision-makers: the elt session of #9651, from the source of Estuary and Kafka Connect.
 

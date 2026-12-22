@@ -1,6 +1,6 @@
 # The destination appends and overwrites, and refuses to deduplicate
 
-Status: Proposed 2026-12-22 (backlog #9651).
+Status: Accepted 2026-12-22 (backlog #9651).
 
 Decision-makers: Ezz, who chose to follow the leading tools; the elt session of #9651 for the refusal.
 
