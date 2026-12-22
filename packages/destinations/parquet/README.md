@@ -69,7 +69,7 @@ Give `union_by_name`. Without it, DuckDB takes the columns of the first file, an
 
 One rare load changes several files, so a reader can fail or see old and new rows for a moment: the first overwrite of a table that an append wrote ([ADR 0001](./docs/adr/0001-an-overwritten-table-is-one-file-that-a-rename-replaces.md)). A crash there is repaired by the next load of the table.
 
-`append_dedup` and `overwrite_dedup` are refused when the copy is declared ([ADR 0004](./docs/adr/0004-the-destination-appends-and-overwrites-and-refuses-to-deduplicate.md)).
+`append_dedup` and `overwrite_dedup` are refused when the pipeline runs, before the source is read ([ADR 0004](./docs/adr/0004-the-destination-appends-and-overwrites-and-refuses-to-deduplicate.md)).
 
 ## Columns
 
@@ -114,7 +114,7 @@ Use `sqlite_query`. A plain `SELECT * FROM state.sync_status` fails in DuckDB 2.
 
 A pass whose process was killed shows as `running` until the next pass of its connection starts, which records it as `failed`. The history knows by itself: each pass holds a lock that the operating system frees when its process dies. A pass that still runs in another process stays `running`.
 
-`extraction_coverage.target_exists` says whether the table has files now. There is no `derived_status`, because this destination has no derived datasets.
+`extraction_coverage.target_exists` says whether the commits gave the table files. It reads the state and not the folder: files that a person removed count until the next load of the table. There is no `derived_status`, because this destination has no derived datasets.
 
 ## Errors
 

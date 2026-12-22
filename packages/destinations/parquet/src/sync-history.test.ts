@@ -887,7 +887,7 @@ test('processes that start at once on a lake folder with no history all make it 
   );
 });
 
-test('target_exists says whether the table has files now, for each pass that declared it', async () => {
+test('target_exists says whether the commits gave the table files, for each pass that declared it', async () => {
   await using scratch = await new TemporaryFiles().directory('elt-parquet-');
   const lake = new Lake(scratch.path);
   const source = new Shop({ products: failing(new Error('broken')) });

@@ -291,22 +291,22 @@ No package does all six. The cut is the knowledge of this package. The count is 
 | ------------------------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | datahub, `packages/semantic-layer/elt` (backlog #4740) | the 256/64 cl100k chunks of its `sharepoint_document` Vectorizer of `@eltjs/vectorizer` (datahub e40e4377), and `Chunking` itself in its chunk-size eval (`eval/proposal-chunks`) |
 | `@eltjs/elt`                                           | gives `UniformTableRule`, `TableRuleResult`, `LoadedRow` and `RuleColumn`, with its `integer` kind                                                                                |
-| each destination                                       | keeps the parts of a `TableRule` (ADR 0026 of elt)                                                                                                                                |
+| each SQL destination                                   | keeps the parts of a `TableRule` (ADR 0026 of elt)                                                                                                                                |
 | `gpt-tokenizer`                                        | taken by the host, not by this package, for a `Tokenizer` of OpenAI's vocabularies                                                                                                |
 
 ## Who owns each job
 
-| Job                                                                     | Who can know it                         | Owner                                        |
-| ----------------------------------------------------------------------- | --------------------------------------- | -------------------------------------------- |
-| Which columns hold the key and the text                                 | the host                                | the host: `key`, `fields`                    |
-| Which tokenizer the model uses, and its limit                           | the host, which picks the model         | the host: `tokenizer`, `maxTokens`           |
-| How many tokens a text counts                                           | the tokenizer library                   | `gpt-tokenizer`, behind the `Tokenizer` port |
-| Where to cut, how to pack, the overlap, the fit                         | the domain of chunking                  | `@eltjs/chunking`                            |
-| The rule identity of the chunks                                         | this package: its version and its sizes | `@eltjs/chunking`                            |
-| One input to many parts: store, replace, history, positions             | the engine and each destination         | `@eltjs/elt` and each destination (ADR 0026) |
-| Which part columns go to the model, a filter, a title before each chunk | the host                                | the host's `View` (ADR 0027)                 |
-| The vector of each chunk                                                | the embedding model                     | `@eltjs/embedding`, unchanged                |
-| The rank of a document from its chunks, such as its best chunk (MaxP)   | the host                                | the host's search                            |
+| Job                                                                     | Who can know it                         | Owner                                            |
+| ----------------------------------------------------------------------- | --------------------------------------- | ------------------------------------------------ |
+| Which columns hold the key and the text                                 | the host                                | the host: `key`, `fields`                        |
+| Which tokenizer the model uses, and its limit                           | the host, which picks the model         | the host: `tokenizer`, `maxTokens`               |
+| How many tokens a text counts                                           | the tokenizer library                   | `gpt-tokenizer`, behind the `Tokenizer` port     |
+| Where to cut, how to pack, the overlap, the fit                         | the domain of chunking                  | `@eltjs/chunking`                                |
+| The rule identity of the chunks                                         | this package: its version and its sizes | `@eltjs/chunking`                                |
+| One input to many parts: store, replace, history, positions             | the engine and each SQL destination     | `@eltjs/elt` and each SQL destination (ADR 0026) |
+| Which part columns go to the model, a filter, a title before each chunk | the host                                | the host's `View` (ADR 0027)                     |
+| The vector of each chunk                                                | the embedding model                     | `@eltjs/embedding`, unchanged                    |
+| The rank of a document from its chunks, such as its best chunk (MaxP)   | the host                                | the host's search                                |
 
 ## Ezz's rulings
 
