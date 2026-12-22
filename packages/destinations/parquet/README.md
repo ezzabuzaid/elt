@@ -1,6 +1,6 @@
 # @eltjs/elt-parquet
 
-> Accepted design (2026-12-22, backlog #9651). The code is not built yet.
+> In progress (backlog #9651). Built: `full_refresh` with `overwrite`, with every column type below. Accepted, but not built yet: `append`, reloads and `ParquetSyncHistory`.
 
 The Parquet destination of elt. It keeps the stream of each copy as plain Parquet files in one folder, so any tool that reads Parquet can read the table, for example DuckDB, with no driver and no server. It appends to a table or replaces it. It does not update or delete a row by key: a Parquet file is written once.
 
@@ -90,7 +90,7 @@ The destination infers the columns from the JSON Schema of the stream.
 | an array                            | LIST                                | `VARCHAR[]`, for example   |
 | an array of objects                 | LIST of a group                     | `STRUCT(…)[]`              |
 
-A time is in microseconds. A field that declares 7 to 9 digits for the fraction of a second is in nanoseconds, so no digit is lost; DuckDB then gives its `_NS` type. Nanoseconds reach only from the year 1677 to 2262, and a value outside fails the copy.
+A time is in microseconds. A field that declares 7 to 9 digits for the fraction of a second is in nanoseconds, so no digit is lost; DuckDB then gives its `_NS` type. Nanoseconds reach only from the year 1677 to 2262, and a value outside fails the copy. DuckDB 2.0.1 shows two instants at those limits as `infinity` and `-infinity`: `2262-04-11T23:47:16.854775807Z` and `1677-09-21T00:12:43.145224193Z`. The file holds them exactly, and pyarrow reads them.
 
 A Parquet DECIMAL needs a precision and a scale, so a decimal that declares none is its exact text, as in elt-sqlite.
 
@@ -161,3 +161,4 @@ class ParquetSyncHistory extends SyncHistory<ParquetTable> {}
 - [ADR 0003](./docs/adr/0003-the-state-of-the-folder-is-a-sqlite-file-beside-the-tables.md): the state of the folder is a SQLite file beside the tables.
 - [ADR 0004](./docs/adr/0004-the-destination-appends-and-overwrites-and-refuses-to-deduplicate.md): the destination appends and overwrites, and refuses to deduplicate.
 - [ADR 0005](./docs/adr/0005-each-file-keeps-the-columns-it-was-written-with.md): each file keeps the columns it was written with.
+- [Code copied from elt-sqlite](./docs/copied-from-elt-sqlite.md).

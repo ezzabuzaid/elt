@@ -2,6 +2,9 @@ import { Target } from '@eltjs/elt';
 
 import { identifiers } from './parquet-identifiers.ts';
 
+// The folder of the state, beside the table folders.
+export const stateFolder = '_elt';
+
 // A table folder: the Parquet files in it together are the table.
 export class ParquetTable extends Target {
   // The name of the folder, under elt's naming rule.
@@ -10,6 +13,10 @@ export class ParquetTable extends Target {
   constructor(name: string) {
     super();
     this.name = identifiers.reader(name);
+    if (this.location === stateFolder)
+      throw new TypeError(
+        `A table cannot be named ${name}: the folder ${stateFolder} holds the state`,
+      );
     Object.freeze(this);
   }
 
