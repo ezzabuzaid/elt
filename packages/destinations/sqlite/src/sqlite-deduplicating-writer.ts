@@ -38,6 +38,14 @@ export class SQLiteDeduplicatingWriter extends SQLiteWriter {
       SQLiteColumns.fromSchema(configuration.stream.jsonSchema),
       (column) => column.dataType,
     ));
+    // SQLite matches no ON CONFLICT target that names the rowid alias beside
+    // other columns (upsert.c, sqlite3UpsertAnalyzeTarget), and the rowid
+    // refuses two records of the key that share the alias.
+    const alias = this.keys.find((column) => column.isRowidAlias);
+    if (alias !== undefined && this.keys.length > 1)
+      throw new TypeError(
+        `Deduplication key (${this.keys.map((column) => column.name).join(', ')}) holds column ${alias.name}, an INTEGER primary key, which SQLite keeps as the rowid: the table holds one row per ${alias.name}, a narrower key than the stream. Key the stream on ${alias.name} alone, or drop the primary key from ${alias.name}.`,
+      );
     Object.freeze(this);
   }
 
@@ -135,22 +143,17 @@ export class SQLiteDeduplicatingWriter extends SQLiteWriter {
     this.#index(database);
   }
 
-  // SQLite matches a key that is the alias of the rowid, a host's INTEGER
-  // primary key, only when the target names its column alone: COLLATE makes
-  // it match neither the rowid nor the key's index (upsert.c,
-  // sqlite3UpsertAnalyzeTarget). Copy of the alias test in sqlite-writer.ts
-  // refusalOf.
+  // SQLite matches a key that is the alias of the rowid, which the constructor
+  // allows only alone, when the target names its column without COLLATE:
+  // COLLATE makes it match neither the rowid nor the key's index (upsert.c,
+  // sqlite3UpsertAnalyzeTarget).
   get #conflictTarget(): string {
-    const [key, ...rest] = this.keys;
-    if (
-      key !== undefined &&
-      rest.length === 0 &&
-      key.isPrimaryKey &&
-      key.storageType === 'INTEGER'
-    )
-      return key.quotedName;
     return this.keys
-      .map((column) => `${column.quotedName} COLLATE BINARY`)
+      .map((column) =>
+        column.isRowidAlias
+          ? column.quotedName
+          : `${column.quotedName} COLLATE BINARY`,
+      )
       .join(', ');
   }
 

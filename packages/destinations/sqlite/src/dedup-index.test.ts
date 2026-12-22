@@ -286,3 +286,42 @@ test('an overwrite_dedup stage keyed on a host INTEGER primary key, the alias of
     [{ id: 1, body: 'second' }],
   );
 });
+
+test('an append_dedup copy whose key holds a host INTEGER primary key, the alias of the rowid, beside other columns is refused when it is declared', () => {
+  const stream = new Stream({
+    name: 'records',
+    jsonSchema: {
+      description: 'One records record.',
+      type: 'object',
+      properties: {
+        account: { description: 'Account of the record.', type: 'string' },
+        id: { description: 'Id of the record.', type: 'integer' },
+        body: { description: 'Body of the record.', type: 'string' },
+      },
+      required: ['account', 'id', 'body'],
+    },
+    primaryKey: ['account', 'id'],
+    supportedSyncModes: ['incremental'],
+    sourceDefinedCursor: true,
+  });
+  const destination = new SQLiteDestination({ path: 'data.sqlite' });
+
+  const declare = () =>
+    destination.validate(
+      new CopyConfiguration(stream, {
+        syncMode: 'incremental',
+        destinationSyncMode: 'append_dedup',
+      }),
+      destination.table('records', (c) => [
+        c.text('account'),
+        c.integer('id').primaryKey(),
+        c.text('body'),
+      ]),
+    );
+
+  assert.throws(declare, {
+    name: 'TypeError',
+    message:
+      'Deduplication key (account, id) holds column id, an INTEGER primary key, which SQLite keeps as the rowid: the table holds one row per id, a narrower key than the stream. Key the stream on id alone, or drop the primary key from id.',
+  });
+});

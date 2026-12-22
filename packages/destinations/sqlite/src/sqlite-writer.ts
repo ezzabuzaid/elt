@@ -73,9 +73,7 @@ const refusalOf = (cause: unknown, table: SQLiteTable): 'type' | 'conflict' => {
     if (typeRefusals.has(result.extendedCode)) return 'type';
     if (
       result.code === SQLITE_MISMATCH &&
-      table.columns.some(
-        (column) => column.isPrimaryKey && column.storageType === 'INTEGER',
-      )
+      table.columns.some((column) => column.isRowidAlias)
     )
       return 'type';
     if (result.code === SQLITE_CONSTRAINT) return 'conflict';

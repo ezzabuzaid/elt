@@ -223,6 +223,14 @@ export class SQLiteColumn {
     return storageTypes[this.kind];
   }
 
+  // Whether SQLite keeps this column as the rowid of its table: the one
+  // PRIMARY KEY of a rowid table, declared INTEGER and not DESC
+  // (https://www.sqlite.org/lang_createtable.html#rowid), as definition
+  // declares a key stored as INTEGER.
+  get isRowidAlias(): boolean {
+    return this.isPrimaryKey && this.storageType === 'INTEGER';
+  }
+
   // The column's type as readers see it in the catalog.
   get dataType(): string {
     return this.array ? `${this.#typeName}[]` : this.#typeName;
