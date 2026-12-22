@@ -39,10 +39,10 @@
     "@eltjs/sdk-web-crawler": "0.0.1",
     "@eltjs/sdk-web-product": "0.0.1",
     "@keyv/sqlite": "6.1.0",
-    "@zukhruf/async": "^0.8.693",
-    "@zukhruf/checkpoint": "^0.8.693",
-    "@zukhruf/database": "^0.8.693",
-    "@zukhruf/snapshot-differential": "^0.8.693",
+    "@zukhruf/async": "^0.8.694",
+    "@zukhruf/checkpoint": "^0.8.694",
+    "@zukhruf/database": "^0.8.694",
+    "@zukhruf/snapshot-differential": "^0.8.694",
     "got": "16.1.0",
     "keyv": "6.1.0",
     "zod": "4.6.7"
@@ -50,10 +50,10 @@
   "devDependencies": {
     "@eltjs/elt-sqlite": "*",
     "@sinonjs/fake-timers": "15.4.0",
-    "@zukhruf/fs": "^0.8.693",
-    "@zukhruf/net": "^0.8.693",
-    "@zukhruf/parameterized-test": "^0.8.693",
-    "@zukhruf/sqlite-open": "^0.8.693",
-    "@zukhruf/testing": "^0.8.693"
+    "@zukhruf/fs": "^0.8.694",
+    "@zukhruf/net": "^0.8.694",
+    "@zukhruf/parameterized-test": "^0.8.694",
+    "@zukhruf/sqlite-open": "^0.8.694",
+    "@zukhruf/testing": "^0.8.694"
   }
 }

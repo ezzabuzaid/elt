@@ -20,13 +20,13 @@
   },
   "dependencies": {
     "@ai-sdk/provider": "^4.0.37",
-    "@zukhruf/async": "^0.8.693",
-    "@zukhruf/fs": "^0.8.693",
-    "@zukhruf/pool": "^0.8.693",
-    "@zukhruf/process": "^0.8.693",
+    "@zukhruf/async": "^0.8.694",
+    "@zukhruf/fs": "^0.8.694",
+    "@zukhruf/pool": "^0.8.694",
+    "@zukhruf/process": "^0.8.694",
     "zod": "^4.3.6"
   },
   "devDependencies": {
-    "@zukhruf/testing": "^0.8.693"
+    "@zukhruf/testing": "^0.8.694"
   }
 }

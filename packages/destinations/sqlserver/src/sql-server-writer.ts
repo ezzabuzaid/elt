@@ -1,7 +1,10 @@
 import { hash } from 'node:crypto';
 
 import {
+  SqlServerCheckConstraintViolationError,
   SqlServerError,
+  SqlServerInvalidInputValueError,
+  SqlServerNullConstraintViolationError,
   type SqlServerQueryable,
 } from '@zukhruf/sql/sqlserver';
 
@@ -78,34 +81,27 @@ type Side = {
 // copy fails until its next run.
 const swapTimeout = 3000;
 
-// The numbers that a conversion of a stored value raises, in the check of
-// #refuseInexactCast or in the ALTER of a column's type: text that does not
-// convert (8114, 245) or that is no date or time (241), a number out of the
-// new type's range (8115), a type with no conversion from the old one (257
-// implicit, 529 explicit), and text that is no JSON (13609).
-const typeRefusals: ReadonlySet<number> = new Set([
-  8114, 8115, 241, 245, 257, 529, 13609,
-]);
+// The numbers of a conversion of a stored value, in the check of
+// #refuseInexactCast or in the ALTER of a column's type, that @zukhruf/sql
+// gives no class of their own: a number out of the new type's range (8115,
+// whose SqlServerValueOutOfRangeError also takes 56 other numbers), a type
+// with no conversion from the old one (257 implicit, 529 explicit), and text
+// that is no JSON (13609).
+const typeRefusals: ReadonlySet<number> = new Set([8115, 257, 529, 13609]);
 
-// The number of stored rows that break a constraint of the change, which a
-// reload would meet again: a null in a column that becomes NOT NULL (515).
-const conflicts: ReadonlySet<number> = new Set([515]);
-
-// The number of a CHECK that a stored value breaks when an ALTER adds it.
-const checkConflict = 547;
-
-// How the stored rows refused the evolve, on a value's type or on a
-// conflict. Any other error is thrown as it is: a refusal that the check of
-// #refuseInexactCast or the CHECK of an array column already raised, or an
-// error that refuses no stored row, such as a TypeError that names a view, a
-// reader that holds the table past swapTimeout (1222), a deadlock (1205) or
-// an index or a CHECK of the host on a column that the change drops or
-// converts (5074).
+// How the stored rows refused the evolve: on a value's type, text that does
+// not convert or that is no date or time, or on a conflict that a reload
+// would meet again, a null in a column that becomes NOT NULL. Any other error
+// is thrown as it is: a refusal that the check of #refuseInexactCast or the
+// CHECK of an array column already raised, or an error that refuses no stored
+// row, such as a TypeError that names a view, a reader that holds the table
+// past swapTimeout (1222), a deadlock (1205) or an index or a CHECK of the
+// host on a column that the change drops or converts (5074).
 const refusalOf = (cause: unknown): 'type' | 'conflict' => {
-  if (cause instanceof SqlServerError) {
-    if (typeRefusals.has(cause.number)) return 'type';
-    if (conflicts.has(cause.number)) return 'conflict';
-  }
+  if (cause instanceof SqlServerInvalidInputValueError) return 'type';
+  if (cause instanceof SqlServerNullConstraintViolationError) return 'conflict';
+  if (cause instanceof SqlServerError && typeRefusals.has(cause.number))
+    return 'type';
   throw cause;
 };
 
@@ -842,12 +838,9 @@ export abstract class SqlServerWriter extends Writer {
         try {
           await alter(`ADD CHECK (ISJSON(${column.quotedName}, ARRAY) = 1)`);
         } catch (cause) {
-          // The CHECK that this statement adds is the one a 547 names: a
-          // stored value that is no JSON array.
-          if (
-            !(cause instanceof SqlServerError) ||
-            cause.number !== checkConflict
-          )
+          // The CHECK that this statement adds is the one that a CHECK
+          // violation names: a stored value that is no JSON array.
+          if (!(cause instanceof SqlServerCheckConstraintViolationError))
             throw cause;
           throw new StoredRowsRefusedError(
             this.qualifiedName,
