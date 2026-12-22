@@ -26,9 +26,9 @@
   "devDependencies": {
     "@eltjs/elt-sqlite": "*",
     "@types/html-to-text": "9.0.4",
-    "@zukhruf/fs": "^0.8.688",
-    "@zukhruf/net": "^0.8.688",
-    "@zukhruf/sqlite-open": "^0.8.688",
-    "@zukhruf/testing": "^0.8.688"
+    "@zukhruf/fs": "^0.8.689",
+    "@zukhruf/net": "^0.8.689",
+    "@zukhruf/sqlite-open": "^0.8.689",
+    "@zukhruf/testing": "^0.8.689"
   }
 }

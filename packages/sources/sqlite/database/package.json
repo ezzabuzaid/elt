@@ -41,13 +41,13 @@
   "devDependencies": {
     "@eltjs/elt-sqlite": "^0.12.0",
     "@sinonjs/fake-timers": "15.4.0",
-    "@zukhruf/async": "^0.8.688",
-    "@zukhruf/checkpoint": "^0.8.688",
-    "@zukhruf/database": "^0.8.688",
-    "@zukhruf/fs": "^0.8.688",
-    "@zukhruf/sql": "^0.8.688",
-    "@zukhruf/sqlite-open": "^0.8.688",
-    "@zukhruf/testing": "^0.8.688",
+    "@zukhruf/async": "^0.8.689",
+    "@zukhruf/checkpoint": "^0.8.689",
+    "@zukhruf/database": "^0.8.689",
+    "@zukhruf/fs": "^0.8.689",
+    "@zukhruf/sql": "^0.8.689",
+    "@zukhruf/sqlite-open": "^0.8.689",
+    "@zukhruf/testing": "^0.8.689",
     "fast-check": "^5.0.1"
   }
 }

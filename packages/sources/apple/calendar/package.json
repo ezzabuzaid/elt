@@ -18,14 +18,14 @@
     "@eltjs/google-auth": "0.0.1",
     "@eltjs/sdk-apple-eventkit": "0.0.1",
     "@eltjs/source-apple-macos": "0.0.1",
-    "@zukhruf/fs": "^0.8.688"
+    "@zukhruf/fs": "^0.8.689"
   },
   "devDependencies": {
     "@eltjs/elt-sqlite": "*",
-    "@zukhruf/async": "^0.8.688",
-    "@zukhruf/database": "^0.8.688",
-    "@zukhruf/parameterized-test": "^0.8.688",
-    "@zukhruf/sqlite-open": "^0.8.688",
-    "@zukhruf/testing": "^0.8.688"
+    "@zukhruf/async": "^0.8.689",
+    "@zukhruf/database": "^0.8.689",
+    "@zukhruf/parameterized-test": "^0.8.689",
+    "@zukhruf/sqlite-open": "^0.8.689",
+    "@zukhruf/testing": "^0.8.689"
   }
 }
