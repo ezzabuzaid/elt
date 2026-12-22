@@ -13,15 +13,15 @@
   },
   "dependencies": {
     "@eltjs/elt": "*",
-    "@zukhruf/fs": "^0.8.704",
-    "@zukhruf/snapshot-differential": "^0.8.704"
+    "@zukhruf/fs": "^0.8.705",
+    "@zukhruf/snapshot-differential": "^0.8.705"
   },
   "devDependencies": {
     "@eltjs/elt-sqlite": "*",
     "@sinonjs/fake-timers": "15.4.0",
-    "@zukhruf/async": "^0.8.704",
-    "@zukhruf/parameterized-test": "^0.8.704",
-    "@zukhruf/sqlite-open": "^0.8.704",
-    "@zukhruf/testing": "^0.8.704"
+    "@zukhruf/async": "^0.8.705",
+    "@zukhruf/parameterized-test": "^0.8.705",
+    "@zukhruf/sqlite-open": "^0.8.705",
+    "@zukhruf/testing": "^0.8.705"
   }
 }
