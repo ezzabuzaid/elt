@@ -135,6 +135,25 @@ export class SQLiteDeduplicatingWriter extends SQLiteWriter {
     this.#index(database);
   }
 
+  // SQLite matches a key that is the alias of the rowid, a host's INTEGER
+  // primary key, only when the target names its column alone: COLLATE makes
+  // it match neither the rowid nor the key's index (upsert.c,
+  // sqlite3UpsertAnalyzeTarget). Copy of the alias test in sqlite-writer.ts
+  // refusalOf.
+  get #conflictTarget(): string {
+    const [key, ...rest] = this.keys;
+    if (
+      key !== undefined &&
+      rest.length === 0 &&
+      key.isPrimaryKey &&
+      key.storageType === 'INTEGER'
+    )
+      return key.quotedName;
+    return this.keys
+      .map((column) => `${column.quotedName} COLLATE BINARY`)
+      .join(', ');
+  }
+
   #same(left: string, right: string): string {
     return this.keys
       .map(({ quotedName }) => `${left}.${quotedName} = ${right}.${quotedName}`)
@@ -193,7 +212,6 @@ export class SQLiteDeduplicatingWriter extends SQLiteWriter {
     into: string,
     history: SQLiteHistory | null,
   ): void {
-    const keys = this.keys.map((column) => column.quotedName);
     const deleted = this.#deleted(stage, '"_elt_old"');
     history?.keep(
       database,
@@ -216,7 +234,7 @@ export class SQLiteDeduplicatingWriter extends SQLiteWriter {
     database
       .prepare(
         `INSERT INTO ${into} AS "_elt_target" (${this.written.join(', ')}) SELECT ${columns.join(', ')}, ?, ?, ${version} FROM ${stage} WHERE ${seq} IN (${accepted}) ORDER BY ${seq} ` +
-          `ON CONFLICT (${keys.map((key) => `${key} COLLATE BINARY`).join(', ')}) DO UPDATE SET ${this.written.map((field) => `${field} = excluded.${field}`).join(', ')} WHERE ${replaces('excluded', '"_elt_target"')}`,
+          `ON CONFLICT (${this.#conflictTarget}) DO UPDATE SET ${this.written.map((field) => `${field} = excluded.${field}`).join(', ')} WHERE ${replaces('excluded', '"_elt_target"')}`,
       )
       .run(loadedAt, committedIn);
   }

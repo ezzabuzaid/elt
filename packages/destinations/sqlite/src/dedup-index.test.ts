@@ -172,3 +172,117 @@ test('an overwrite_dedup stage that commits again after the commit that replaced
     [{ id: 1, body: 'second' }],
   );
 });
+
+test('an append_dedup copy keyed on a host INTEGER primary key, the alias of the rowid, updates the row of its key on a later load', async () => {
+  await using scratch = await new TemporaryFiles().directory('dedup-index-');
+  const stream = new Stream({
+    name: 'records',
+    jsonSchema: {
+      description: 'One records record.',
+      type: 'object',
+      properties: {
+        id: { description: 'Id of the record.', type: 'integer' },
+        body: { description: 'Body of the record.', type: 'string' },
+      },
+      required: ['id', 'body'],
+    },
+    primaryKey: ['id'],
+    supportedSyncModes: ['incremental'],
+    sourceDefinedCursor: true,
+  });
+  const destination = withWarehouse(
+    new SQLiteDestination({
+      path: join(scratch.path, 'data.sqlite'),
+    }),
+  );
+  const sync = async (body: string) => {
+    await using load = await destination.load({
+      clock: globalThis,
+      connection: 'records',
+    });
+    await using stage = await load.prepare(
+      new CopyConfiguration(stream, {
+        syncMode: 'incremental',
+        destinationSyncMode: 'append_dedup',
+      }),
+      destination.table('records', (c) => [
+        c.integer('id').primaryKey(),
+        c.text('body'),
+      ]),
+      {
+        writer: 'records',
+        reloading: false,
+      },
+    );
+    await stage.apply({ type: 'RECORD', data: { id: 1, body } });
+    await stage.commit();
+  };
+  await sync('first');
+
+  await sync('second');
+
+  using data = open(destination.path, { readOnly: true });
+  assert.deepEqual(
+    data
+      .prepare('SELECT id, body FROM records')
+      .all()
+      .map((row) => ({ ...row })),
+    [{ id: 1, body: 'second' }],
+  );
+});
+
+test('an overwrite_dedup stage keyed on a host INTEGER primary key, the alias of the rowid, merges on the key when it commits again after the commit that replaced its rows', async () => {
+  await using scratch = await new TemporaryFiles().directory('dedup-index-');
+  const stream = new Stream({
+    name: 'records',
+    jsonSchema: {
+      description: 'One records record.',
+      type: 'object',
+      properties: {
+        id: { description: 'Id of the record.', type: 'integer' },
+        body: { description: 'Body of the record.', type: 'string' },
+      },
+      required: ['id', 'body'],
+    },
+    primaryKey: ['id'],
+    supportedSyncModes: ['full_refresh'],
+  });
+  const destination = withWarehouse(
+    new SQLiteDestination({
+      path: join(scratch.path, 'data.sqlite'),
+    }),
+  );
+  await using load = await destination.load({
+    clock: globalThis,
+    connection: 'records',
+  });
+  await using stage = await load.prepare(
+    new CopyConfiguration(stream, {
+      syncMode: 'full_refresh',
+      destinationSyncMode: 'overwrite_dedup',
+      dedupPolicy: 'replace',
+    }),
+    destination.table('records', (c) => [
+      c.integer('id').primaryKey(),
+      c.text('body'),
+    ]),
+    {
+      writer: 'records',
+      reloading: false,
+    },
+  );
+
+  await stage.apply({ type: 'RECORD', data: { id: 1, body: 'first' } });
+  await stage.commit();
+  await stage.apply({ type: 'RECORD', data: { id: 1, body: 'second' } });
+  await stage.commit();
+
+  using data = open(destination.path, { readOnly: true });
+  assert.deepEqual(
+    data
+      .prepare('SELECT id, body FROM records')
+      .all()
+      .map((row) => ({ ...row })),
+    [{ id: 1, body: 'second' }],
+  );
+});
