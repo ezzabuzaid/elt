@@ -1,19 +1,27 @@
 import { CheckpointStore } from '@zukhruf/checkpoint';
 
-import type { CopyConfiguration, FailureType, Load } from '@eltjs/elt';
+import type {
+  CopyConfiguration,
+  FailureType,
+  Load,
+  PipelineClock,
+} from '@eltjs/elt';
 import { Destination } from '@eltjs/elt';
 
+import { AppendWriter } from './append-writer.ts';
 import { failureType } from './failure-type.ts';
 import { LakeFolder } from './lake-folder.ts';
 import { LakeState } from './lake-state.ts';
 import { OverwriteWriter } from './overwrite-writer.ts';
 import { ParquetTable } from './parquet-table.ts';
+import type { ParquetWriter } from './parquet-writer.ts';
 
 // Tables as plain Parquet files in one local folder, whose state is a SQLite
 // file beside them (ADR 0003).
 export class ParquetDestination extends Destination<ParquetTable, 'sqlite'> {
   readonly supportedDestinationSyncModes = Object.freeze([
     'overwrite',
+    'append',
   ] as const);
   readonly #lake: LakeFolder;
 
@@ -34,20 +42,33 @@ export class ParquetDestination extends Destination<ParquetTable, 'sqlite'> {
   override createWriter(
     configuration: CopyConfiguration,
     target: ParquetTable,
-  ): OverwriteWriter {
+  ): ParquetWriter {
     this.validateConfiguration(configuration, target);
     if (!(target instanceof ParquetTable))
       throw new TypeError('Parquet requires Parquet table targets');
-    return new OverwriteWriter(configuration, this.#lake, target);
+    return configuration.destinationSyncMode === 'append'
+      ? new AppendWriter(configuration, this.#lake, target)
+      : new OverwriteWriter(configuration, this.#lake, target);
   }
 
-  override async load(): Promise<Load<ParquetTable, 'sqlite'>> {
-    const state = new LakeState(this.#lake);
+  override async load({
+    clock,
+  }: {
+    clock: PipelineClock;
+  }): Promise<Load<ParquetTable, 'sqlite'>> {
+    await using opened = new AsyncDisposableStack();
+    const state = opened.use(new LakeState(this.#lake));
+    const drafts = opened.use(await this.#lake.loads.open(clock));
+    await state.sweep(clock);
+    const resources = opened.move();
     return {
       checkpoints: new CheckpointStore(state.database),
-      prepare: async (configuration, target, { writer }) =>
-        this.createWriter(configuration, target).prepare(state, writer),
-      [Symbol.asyncDispose]: async () => state[Symbol.dispose](),
+      prepare: async (configuration, target, { writer }) => {
+        const tableWriter = this.createWriter(configuration, target);
+        await state.finish(target, clock);
+        return tableWriter.prepare(state, drafts, writer);
+      },
+      [Symbol.asyncDispose]: () => resources.disposeAsync(),
     };
   }
 

@@ -12,11 +12,17 @@ The commit of an append is a write-ahead log of one entry:
 
 1. Finish the draft and sync it to the disk.
 2. In one transaction of the state file, save the checkpoint and the name of the file as pending. This is the `write` that elt's stage gives its checkpoint ([elt ADR 0038](../../../../elt/docs/adr/0038-a-copys-checkpoint-is-a-partition-of-a-consumer-group-kept-by-the-destination-and-a-commit-writes-the-stage-in-its-transaction.md)).
-3. Rename the draft to its number, and mark it done.
+3. Rename the draft to its number, and sync the folder.
 
-A load first finishes each pending file, and removes each draft that is not pending. A pending file whose rename already happened is only marked done. So each row is in the table exactly once.
+No step marks the file as done. The next commit of the table, or its next load, forgets a pending name whose file is in place, so a process cannot die between the rename and the mark.
 
-A reload of an appended table writes drafts only. Its completion saves the new files and the old files as one pending change, adds the new ones, and then removes the old ones.
+The next load of a table first finishes the files that an ended load left pending for it: it renames the draft, or only forgets the name when the file is already there. So each row is in the table exactly once. A table that cannot be finished, such as one in a folder without write permission, fails alone, and the other tables of the lake folder load.
+
+Each load keeps its drafts in a folder of its own and holds a `Presence` of `@zukhruf/fs` for it, a file lock that the operating system frees when the process dies, also after a `SIGKILL`. A free lock means that the load has ended. A load that still runs finishes its own files, and no other load touches its folder.
+
+An overwrite and a clear go through the same log: one transaction records the draft that becomes `data.parquet` and the files to remove, then the rename happens, then the removals. The state file is written with `synchronous = FULL`, since a power loss could otherwise take back a commit whose rename is already on the disk. The log forgets a removal only after the folder of the file is synced, or a power loss could bring the old file back for good.
+
+An append target is fresh, so that elt starts its copy over, when the copy never committed to it since the last clear, or when a person removed its files. A table to which the copy committed no rows is not fresh: its checkpoint counts, or a source that reads changes from now on would lose those between two runs.
 
 ## Considered Options
 
@@ -26,9 +32,14 @@ A reload of an appended table writes drafts only. Its completion saves the new f
 ## Consequences
 
 - After a crash between steps 2 and 3, readers do not see the last file until the next load.
-- A reader that reads while a reload completes can fail or see old and new rows, as ADR 0001 measured. A crash there is repaired by the next load.
+- There is no reload. elt sends a RESET only for a stream that emits deletions, and refuses to append such a stream.
+- When a person removes the files of a table while a copy appends rows to it, the commit fails, since its checkpoint would skip the removed rows. The next run starts over.
+- One case of a power loss is open, on a file system that tells letter case apart: a clear dies before its sync, the next overwrite spells the table in another case, and then the power fails. The old file can come back in the old folder. The log forgets the removal by the name of the file, since the two spellings are one folder on a Mac, where a later removal would take the new file.
+- A table that no copy loads again keeps its last file pending, and readers do not see it.
 - No change to elt's core is needed.
 
 ## Confirmation
 
-Estuary completes its uploads only after the checkpoint is saved ([filesink.go](https://github.com/estuary/connectors/blob/8e1ea1bb5fa5267fb09d0f46993090839287f388/filesink/filesink.go#L41-L59)). The build must add a test that kills the process after each step and then loads again.
+Estuary completes its uploads only after the checkpoint is saved ([filesink.go](https://github.com/estuary/connectors/blob/8e1ea1bb5fa5267fb09d0f46993090839287f388/filesink/filesink.go#L41-L59)).
+
+`src/append.test.ts` stops a child process inside its commit, with no seam in the source: it holds the lock of the state file, sends SIGSTOP between the transaction and the rename, and then SIGKILL. The next run shows each row once. Each step of the commit was also broken on purpose, and a test caught each break. No test can show a power loss: the order of the syncs rests on the code and on one trace of the system calls of a clear.

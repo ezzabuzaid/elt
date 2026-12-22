@@ -283,8 +283,7 @@ test('a reader in another process always finds the file and counts every row of 
     const looked = once(looking, 'message');
     Atomics.store(ended, 0, 1);
     const [{ found, missing }] = await looked;
-    console.log(JSON.stringify({ right, wrong, versions: versions.size, found, missing }));
-    process.exit(0);
+    console.log(JSON.stringify({ right, wrong: wrong.slice(0, 20), versions: versions.size, found, missing }));
   `;
   await using reader = await new Command(
     process.execPath,

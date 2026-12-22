@@ -1,94 +1,318 @@
 import { SqliteDatabase } from '@zukhruf/database/sqlite';
-import { open } from '@zukhruf/sqlite-open';
+import { WriteAheadLog, open } from '@zukhruf/sqlite-open';
 
-import { TargetOwnedError } from '@eltjs/elt';
+import type { PipelineClock } from '@eltjs/elt';
+import { StoredRowsRefusedError } from '@eltjs/elt';
 
+import type { DraftFile } from './drafts-folder.ts';
+import { FileLog, type PendingFile, type Removal } from './file-log.ts';
 import type { LakeFolder } from './lake-folder.ts';
 import type { ParquetTable } from './parquet-table.ts';
+import { StoredTable } from './stored-table.ts';
+import { fileNumber, numberedFile, overwrittenFile } from './table-files.ts';
 
 // How long a connection waits for the commit of another connection, in
 // milliseconds.
 const busyTimeout = 30_000;
 
-// The writer of each table, by its location. folder is the name that the
-// table folder has on the disk: Linux tells two names that differ in case
-// apart, and one location names both. The checkpoint store makes its own
-// tables beside this one.
-const writers = {
-  name: '@eltjs/elt-parquet/writers',
+// By the location of a table: the copy that committed to it (Owner), which a
+// clear forgets; the number of its last file, which a clear keeps, so no
+// number is used twice; and the type of every column that a file of the table
+// ever had (columnTypes), so a column that comes back keeps its type. The
+// checkpoint store makes its own tables beside these.
+const tables = {
+  name: '@eltjs/elt-parquet/tables',
   statements: [
-    `CREATE TABLE "_elt_writers" ("target" TEXT PRIMARY KEY, "folder" TEXT NOT NULL, "writer" TEXT NOT NULL) STRICT`,
+    `CREATE TABLE "_elt_writers" ("target" TEXT PRIMARY KEY, "folder" TEXT NOT NULL, "writer" TEXT NOT NULL, "has_files" INTEGER NOT NULL) STRICT`,
+    `CREATE TABLE "_elt_numbers" ("target" TEXT PRIMARY KEY, "last" INTEGER NOT NULL) STRICT`,
+    `CREATE TABLE "_elt_columns" ("target" TEXT NOT NULL, "column" TEXT NOT NULL, "type" TEXT NOT NULL, PRIMARY KEY ("target", "column")) STRICT`,
+    // The two tables of FileLog.
+    `CREATE TABLE "_elt_pending" ("draft" TEXT PRIMARY KEY, "load" TEXT NOT NULL, "target" TEXT NOT NULL, "folder" TEXT NOT NULL, "file" TEXT NOT NULL) STRICT`,
+    `CREATE TABLE "_elt_removals" ("id" INTEGER PRIMARY KEY AUTOINCREMENT, "target" TEXT NOT NULL, "folder" TEXT NOT NULL, "file" TEXT NOT NULL) STRICT`,
   ],
 };
 
-// A connection to the state file of a lake folder, which says who writes each
-// table.
+// What one copy writes into a table: who writes it, the stream that it loads,
+// and the type of each column (columnTypes).
+export type TableWrite = {
+  readonly table: ParquetTable;
+  readonly writer: string;
+  readonly stream: string;
+  readonly types: ReadonlyMap<string, string>;
+};
+
+// A connection to the state file of a lake folder. A commit records what it
+// does to the files in one transaction, and then changes them (ADR 0002).
 export class LakeState implements Disposable {
   readonly database: SqliteDatabase;
   readonly #lake: LakeFolder;
+  readonly #log: FileLog;
 
   constructor(lake: LakeFolder) {
-    lake.create();
+    // Makes the folder of the state too, which the state file needs.
+    lake.loads.create();
     this.#lake = lake;
-    const connection = open(lake.state, { timeout: busyTimeout });
+    // The log must be on the disk before the change that it describes. With
+    // the default, NORMAL, a power loss can take back a commit
+    // (https://sqlite.org/pragma.html#pragma_synchronous).
+    const connection = open(lake.state, {
+      timeout: busyTimeout,
+      journal: new WriteAheadLog({ synchronous: 'full' }),
+    });
     this.database = new SqliteDatabase(connection);
+    this.#log = new FileLog(connection, lake);
     try {
-      this.database.provision(writers, { rows: 'keep' });
+      this.database.provision(tables, { rows: 'keep' });
     } catch (error) {
       connection.close();
       throw error;
     }
   }
 
-  // Refuses a table that another writer owns. A table whose file is gone has
-  // no owner, since nothing that the writer wrote remains. Returns the folder
-  // that the table's writer is recorded with, if any.
-  refuse(table: ParquetTable, writer: string): string | undefined {
-    const owner = this.#owner(table);
-    if (
-      owner !== undefined &&
-      owner.writer !== writer &&
-      this.#lake.holds(owner.folder)
-    )
-      throw new TargetOwnedError(table.name, owner.writer, writer);
-    return owner?.folder;
+  // Removes the drafts folders of the loads that ended and that no table waits
+  // for. A load that ends meanwhile is not among ended, so its folder stays
+  // for the next load.
+  async sweep(clock: PipelineClock): Promise<void> {
+    const { loads } = this.#lake;
+    const ended = loads.ended();
+    const awaited = new Set(this.#log.pending().map(({ load }) => load));
+    await loads.remove(
+      ended.filter((load) => !awaited.has(load)),
+      clock,
+    );
   }
 
-  // Replaces a table with a finished draft. The transaction holds the write
-  // lock of the state, so of two writers that load one table at once, the
-  // second finds the first as its owner.
-  replace(table: ParquetTable, writer: string, draft: string): void {
-    this.database.transaction(({ connection }) => {
-      this.refuse(table, writer);
-      connection
-        .prepare(
-          'INSERT INTO "_elt_writers" ("target", "folder", "writer") VALUES (?, ?, ?) ON CONFLICT ("target") DO UPDATE SET "folder" = excluded."folder", "writer" = excluded."writer"',
-        )
-        .run(table.location, table.name, writer);
-      this.#lake.replace(table.name, draft);
+  // Finishes what ended loads left of a table: the drafts that wait for their
+  // rename, and then the files to remove. A load that still runs finishes its
+  // own.
+  async finish(
+    { location }: ParquetTable,
+    clock: PipelineClock,
+  ): Promise<void> {
+    const { pending, removals } = this.database.transaction(() => {
+      const pending = this.#log
+        .pending(location)
+        .filter(({ load }) => !this.#lake.loads.runs(load));
+      for (const file of pending) this.#lake.place(file);
+      return { pending, removals: this.#log.remove(location) };
     });
-  }
-
-  // Removes the file of a table, which leaves the table with no owner.
-  clear(table: ParquetTable, writer: string): void {
+    if (pending.length === 0 && removals.length === 0) return;
+    await this.#settle(pending, removals);
     this.database.transaction(() => {
-      const folder = this.refuse(table, writer);
-      this.#lake.empty(folder ?? table.name);
+      for (const file of pending) this.#log.forgetPending(file);
     });
+    await this.sweep(clock);
+  }
+
+  // Puts the renames and the removals of files on the disk, and only then
+  // forgets the removals.
+  async #settle(
+    placed: readonly PendingFile[],
+    removals: readonly Removal[],
+  ): Promise<void> {
+    const folders = [...placed, ...removals].map(({ folder }) => folder);
+    for (const folder of new Set(folders)) await this.#lake.sync(folder);
+    if (removals.length === 0) return;
+    this.database.transaction(() => {
+      for (const removal of removals) this.#log.forgetRemoval(removal);
+    });
+  }
+
+  // Refuses an overwrite that cannot commit.
+  overwriting({ table, writer }: TableWrite): void {
+    this.database.transaction(() => {
+      this.#stored(table).refuse(writer);
+    });
+  }
+
+  // Refuses an append that cannot commit, and gives the table that it adds to.
+  // A fresh table forgets the files that a person removed, so the copy starts
+  // over once, also when it then has no rows.
+  appending(write: TableWrite): Pick<StoredTable, 'fresh'> {
+    return this.database.transaction(() => {
+      const stored = this.#appendable(write);
+      if (stored.fresh) this.#disown(write.table);
+      return stored;
+    });
+  }
+
+  // Records, in the open transaction, that a draft replaces every file of a
+  // table.
+  overwrite(write: TableWrite, draft: DraftFile): void {
+    const stored = this.#stored(write.table);
+    stored.refuse(write.writer);
+    this.#discard(
+      write.table,
+      stored,
+      stored.files.filter((file) => file !== overwrittenFile),
+    );
+    this.#record(write, stored, { ...draft, file: overwrittenFile });
+  }
+
+  // Records, in the open transaction, that a draft becomes the next file of a
+  // table.
+  append(write: TableWrite, draft: DraftFile): void {
+    const stored = this.#appendable(write);
+    // This commit would save a checkpoint past rows that are gone. Without it,
+    // the next load finds a fresh table and starts over.
+    if (stored.removed)
+      throw new Error(
+        `The files of table ${write.table.name} were removed while the copy loaded; the next run loads the table again`,
+      );
+    if (!stored.holdsRows) this.#discard(write.table, stored, []);
+    // The files that this load renamed before are on the disk.
+    for (const file of this.#log.pending(write.table.location))
+      if (file.load === draft.load && !this.#lake.loads.holds(file))
+        this.#log.forgetPending(file);
+    this.#record(write, stored, {
+      ...draft,
+      file: numberedFile(stored.last + 1),
+    });
+  }
+
+  // Records, in the open transaction, that a copy had no rows to append. When
+  // a person removed the files since the copy prepared, the table still has to
+  // have files, so the next load starts over.
+  appendNothing(write: TableWrite): void {
+    const stored = this.#appendable(write);
+    this.#own(write, stored, { hasFiles: stored.hadFiles });
+  }
+
+  // Renames a draft whose commit is saved into its table, and removes the
+  // files that it replaces. A clear or an overwrite that came between forgot
+  // the draft, and its rows are then no longer part of the table.
+  async place({ draft }: DraftFile): Promise<void> {
+    const { placed, removals } = this.database.transaction(() => {
+      const placed = this.#log.pending().filter((file) => file.draft === draft);
+      for (const file of placed) this.#lake.place(file);
+      return {
+        placed,
+        removals: placed.flatMap(({ target }) => this.#log.remove(target)),
+      };
+    });
+    await this.#settle(placed, removals);
+  }
+
+  // Removes every file of a table, which leaves it with no owner. The first
+  // transaction decides it, so a crash after it leaves no part of the table:
+  // the next load of the table removes the rest.
+  async empty(table: ParquetTable, writer: string): Promise<void> {
+    this.database.transaction(() => {
+      const stored = this.#stored(table);
+      stored.refuse(writer);
+      this.#discard(table, stored, stored.files);
+      this.#disown(table);
+    });
+    const removals = this.database.transaction(() =>
+      this.#log.remove(table.location),
+    );
+    await this.#settle([], removals);
   }
 
   [Symbol.dispose](): void {
     this.database.connection.close();
   }
 
-  #owner(table: ParquetTable) {
-    const row = this.database.connection
+  // The table as it is now. Its removals happen first, so that no file which
+  // is to go counts as one of the table. The log keeps them until their
+  // folder is synced, which an open transaction cannot wait for.
+  #stored(table: ParquetTable): StoredTable {
+    this.#log.remove(table.location);
+    const { connection } = this.database;
+    const owner = connection
       .prepare(
-        'SELECT "folder", "writer" FROM "_elt_writers" WHERE "target" = ?',
+        'SELECT "folder", "writer", "has_files" FROM "_elt_writers" WHERE "target" = ?',
       )
       .get(table.location);
-    return row === undefined
-      ? undefined
-      : { folder: String(row.folder), writer: String(row.writer) };
+    const number = connection
+      .prepare('SELECT "last" FROM "_elt_numbers" WHERE "target" = ?')
+      .get(table.location);
+    return new StoredTable(this.#lake, this.#log, table, {
+      owner: owner && {
+        folder: String(owner.folder),
+        writer: String(owner.writer),
+        hasFiles: owner.has_files === 1,
+      },
+      last: Number(number?.last ?? 0),
+    });
+  }
+
+  // The table that an append adds to: of the writer, and with no column of
+  // another type. The types of a table that holds no rows bind nobody.
+  #appendable({ table, writer, stream, types }: TableWrite): StoredTable {
+    const stored = this.#stored(table);
+    stored.refuse(writer);
+    if (!stored.holdsRows) return stored;
+    for (const { column, type } of this.database.connection
+      .prepare('SELECT "column", "type" FROM "_elt_columns" WHERE "target" = ?')
+      .all(table.location)) {
+      const next = types.get(String(column));
+      if (next !== undefined && next !== type)
+        throw new StoredRowsRefusedError(
+          table.name,
+          stream,
+          'type',
+          new TypeError(
+            `column ${String(column)} is ${String(type)} in the files of the table, and ${next} in the stream`,
+          ),
+        );
+    }
+    return stored;
+  }
+
+  // Forgets what a table held: its columns, the drafts that wait for it, and
+  // files, which are to be removed.
+  #discard(
+    { location }: ParquetTable,
+    { folder }: StoredTable,
+    files: readonly string[],
+  ): void {
+    this.database.connection
+      .prepare('DELETE FROM "_elt_columns" WHERE "target" = ?')
+      .run(location);
+    for (const file of this.#log.pending(location))
+      this.#log.forgetPending(file);
+    for (const file of files)
+      this.#log.addRemoval({ target: location, folder, file });
+  }
+
+  #disown({ location }: ParquetTable): void {
+    this.database.connection
+      .prepare('DELETE FROM "_elt_writers" WHERE "target" = ?')
+      .run(location);
+  }
+
+  #own(
+    { table, writer }: TableWrite,
+    { folder }: StoredTable,
+    { hasFiles }: { hasFiles: boolean },
+  ): void {
+    this.database.connection
+      .prepare(
+        'INSERT INTO "_elt_writers" ("target", "folder", "writer", "has_files") VALUES (?, ?, ?, ?) ON CONFLICT ("target") DO UPDATE SET "folder" = excluded."folder", "writer" = excluded."writer", "has_files" = excluded."has_files"',
+      )
+      .run(table.location, folder, writer, Number(hasFiles));
+  }
+
+  // Records the writer of a table, its columns, and the file that a draft
+  // becomes.
+  #record(
+    write: TableWrite,
+    stored: StoredTable,
+    { load, draft, file }: DraftFile & { readonly file: string },
+  ): void {
+    const { connection } = this.database;
+    const { location: target } = write.table;
+    this.#own(write, stored, { hasFiles: true });
+    connection
+      .prepare(
+        'INSERT INTO "_elt_numbers" ("target", "last") VALUES (?, ?) ON CONFLICT ("target") DO UPDATE SET "last" = excluded."last"',
+      )
+      .run(target, Math.max(stored.last, fileNumber(file) ?? 0));
+    const column = connection.prepare(
+      'INSERT INTO "_elt_columns" ("target", "column", "type") VALUES (?, ?, ?) ON CONFLICT ("target", "column") DO NOTHING',
+    );
+    for (const [path, type] of write.types) column.run(target, path, type);
+    this.#log.addPending({ target, folder: stored.folder, file, load, draft });
   }
 }

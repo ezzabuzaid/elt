@@ -1,6 +1,6 @@
 # @eltjs/elt-parquet
 
-> In progress (backlog #9651). Built: `full_refresh` with `overwrite`, with every column type below. Accepted, but not built yet: `append`, reloads and `ParquetSyncHistory`.
+> In progress (backlog #9651). Built: `overwrite`, `append` and `clear`, with every column type below. Accepted, but not built yet: `ParquetSyncHistory`.
 
 The Parquet destination of elt. It keeps the stream of each copy as plain Parquet files in one folder, so any tool that reads Parquet can read the table, for example DuckDB, with no driver and no server. It appends to a table or replaces it. It does not update or delete a row by key: a Parquet file is written once.
 
@@ -66,7 +66,7 @@ Give `union_by_name`. Without it, DuckDB takes the columns of the first file, an
 | `full_refresh` | `append`    | One new file for each run.                  | Sees the new file whole or not yet. |
 | `incremental`  | `append`    | One new file for each commit that has rows. | Sees the new file whole or not yet. |
 
-Two rare loads change several files, so a reader can fail or see old and new rows for a moment: a reload of an appended table, and the first overwrite of a table that an append wrote ([ADR 0001](./docs/adr/0001-an-overwritten-table-is-one-file-that-a-rename-replaces.md), [ADR 0002](./docs/adr/0002-a-commit-saves-its-checkpoint-and-the-name-of-its-file-before-the-file-appears.md)). A crash there is repaired by the next load.
+One rare load changes several files, so a reader can fail or see old and new rows for a moment: the first overwrite of a table that an append wrote ([ADR 0001](./docs/adr/0001-an-overwritten-table-is-one-file-that-a-rename-replaces.md)). A crash there is repaired by the next load of the table.
 
 `append_dedup` and `overwrite_dedup` are refused when the copy is declared ([ADR 0004](./docs/adr/0004-the-destination-appends-and-overwrites-and-refuses-to-deduplicate.md)).
 
@@ -120,6 +120,7 @@ There is no `derived_status`, because this destination has no derived datasets.
 | `TypeError`              | The copy asks for a dedup mode, the `url` is not a local folder, or a table is named `_elt`, the folder of the state. |
 | `TargetOwnedError`       | Another copy writes the table. The class is elt's.                                                                    |
 | `StoredRowsRefusedError` | A column of an appended table changed its type. The class is elt's.                                                   |
+| `Error`                  | A person removed the files of a table while a copy appended rows to it. The next run loads the table again.           |
 
 ## What the package does not do
 
