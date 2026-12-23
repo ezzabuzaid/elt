@@ -10,7 +10,7 @@
     }
   },
   "dependencies": {
-    "@eltjs/codec-sitemap": "0.0.1",
+    "@eltjs/codec-sitemap": "*",
     "@eltjs/google-auth": "0.0.1",
     "@zukhruf/async": "^0.8.714",
     "zod": "4.6.7"

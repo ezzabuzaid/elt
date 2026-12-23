@@ -42,6 +42,7 @@ const crawl = crawler.crawl(['https://example.com/news'], saved, {
 for await (const entry of crawl) {
   if ('progress' in entry) continue; // a URL read for the readers, with its routes
   if ('deferred' in entry) continue; // a known page that is not due
+  if ('gone' in entry) continue; // a page that its site removed
   if ('error' in entry)
     console.error(entry.error); // CrawlError: url, cause
   else console.log(entry.url, entry.change, entry.response.statusCode);

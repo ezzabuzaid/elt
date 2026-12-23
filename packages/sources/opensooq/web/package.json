@@ -19,7 +19,7 @@
   },
   "dependencies": {
     "@eltjs/elt": "*",
-    "@eltjs/sdk-web-crawler": "0.0.1",
+    "@eltjs/sdk-web-crawler": "*",
     "@eltjs/source-web-pages": "0.0.1",
     "got": "16.1.0",
     "jsdom": "30.1.3",

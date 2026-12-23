@@ -1,16 +1,45 @@
 {
   "name": "@eltjs/sdk-web-article",
-  "version": "0.0.1",
-  "private": true,
+  "version": "0.12.0",
+  "description": "Reads a web page as an article: its main content as clean HTML, Markdown and plain text, with its metadata, and a site's own Markdown first.",
+  "license": "Apache-2.0",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/ezzabuzaid/elt",
+    "directory": "packages/sdks/web/article"
+  },
+  "bugs": {
+    "url": "https://github.com/ezzabuzaid/elt/issues"
+  },
+  "homepage": "https://github.com/ezzabuzaid/elt/tree/main/packages/sdks/web/article#readme",
+  "keywords": [
+    "article",
+    "readability",
+    "markdown",
+    "html-to-markdown",
+    "content-extraction",
+    "sdk"
+  ],
   "type": "module",
   "exports": {
+    "./package.json": "./package.json",
     ".": {
       "types": "./dist/index.d.ts",
       "default": "./dist/index.js"
     }
   },
+  "files": [
+    "dist",
+    "!dist/spec/**",
+    "!**/*.tsbuildinfo",
+    "!**/*.test.*"
+  ],
+  "publishConfig": {
+    "access": "public"
+  },
   "dependencies": {
     "@mozilla/readability": "0.6.0",
+    "@types/jsdom": "^28.0.3",
     "defuddle": "0.19.5",
     "dompurify": "3.4.17",
     "feedscout": "2.2.1",
@@ -25,10 +54,9 @@
     "yaml": "2.9.0"
   },
   "devDependencies": {
-    "@eltjs/sdk-web-crawler": "0.0.1",
+    "@eltjs/sdk-web-crawler": "^0.12.0",
     "@types/html-to-text": "9.0.4",
     "@types/http-link-header": "1.0.7",
-    "@types/jsdom": "^28.0.3",
     "@zukhruf/net": "^0.8.714",
     "@zukhruf/parameterized-test": "^0.8.714",
     "@zukhruf/process": "^0.8.714"

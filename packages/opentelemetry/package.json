@@ -13,7 +13,7 @@
     "@opentelemetry/api": "1.10.0",
     "@opentelemetry/instrumentation": "0.300.0",
     "@eltjs/elt": "*",
-    "@eltjs/sdk-web-crawler": "0.0.1",
+    "@eltjs/sdk-web-crawler": "*",
     "@eltjs/source-web-pages": "0.0.1"
   },
   "devDependencies": {

@@ -46,7 +46,7 @@ for await (const entry of crawler.crawl(['https://www.anthropic.com/'], null, {
   signal,
   include: [new URLPattern('https://www.anthropic.com/news/*')],
 })) {
-  if ('error' in entry || 'progress' in entry || 'deferred' in entry) continue;
+  if (!('response' in entry)) continue; // only a downloaded page has a response
   const article = await (await reader.read(entry.response, signal)).extract();
   // article.content: sanitized HTML; article.markdown: Markdown
   // article.textContent: readable plain text

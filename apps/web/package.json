@@ -5,7 +5,7 @@
   "dependencies": {
     "@eltjs/elt": "*",
     "@eltjs/elt-sqlite": "*",
-    "@eltjs/sdk-web-crawler": "0.0.1",
+    "@eltjs/sdk-web-crawler": "*",
     "@eltjs/source-web-pages": "0.0.1",
     "@fontsource-variable/geist": "5.3.0",
     "@fontsource-variable/newsreader": "5.3.0",

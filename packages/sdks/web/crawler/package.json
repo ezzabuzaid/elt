@@ -1,9 +1,28 @@
 {
   "name": "@eltjs/sdk-web-crawler",
-  "version": "0.0.1",
-  "private": true,
+  "version": "0.12.0",
+  "description": "A web crawler that finds pages from sitemaps, feeds and links. It obeys robots.txt, waits between two requests to one origin and continues an interrupted crawl.",
+  "license": "Apache-2.0",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/ezzabuzaid/elt",
+    "directory": "packages/sdks/web/crawler"
+  },
+  "bugs": {
+    "url": "https://github.com/ezzabuzaid/elt/issues"
+  },
+  "homepage": "https://github.com/ezzabuzaid/elt/tree/main/packages/sdks/web/crawler#readme",
+  "keywords": [
+    "crawler",
+    "web-crawler",
+    "sitemap",
+    "rss",
+    "robots-txt",
+    "sdk"
+  ],
   "type": "module",
   "exports": {
+    "./package.json": "./package.json",
     ".": {
       "types": "./dist/index.d.ts",
       "default": "./dist/index.js"
@@ -13,9 +32,18 @@
       "default": "./dist/testing/instant-clock.js"
     }
   },
+  "files": [
+    "dist",
+    "!dist/spec/**",
+    "!**/*.tsbuildinfo",
+    "!**/*.test.*"
+  ],
+  "publishConfig": {
+    "access": "public"
+  },
   "dependencies": {
     "@crawlee/utils": "3.18.2",
-    "@eltjs/codec-sitemap": "0.0.1",
+    "@eltjs/codec-sitemap": "^0.12.0",
     "@zukhruf/async": "^0.8.714",
     "fast-xml-parser": "^5.12.1",
     "fast-xml-validator": "^1.4.2",
