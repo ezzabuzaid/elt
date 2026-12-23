@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import type { SocketAddress } from 'node:net';
+import type { TestContext } from 'node:test';
 
 import { TcpEndpoint } from '@zukhruf/net';
 import { HttpServer, type HttpServing } from '@zukhruf/net/http';
@@ -532,12 +533,18 @@ test('a crawl stopped at any entry and resumed from its snapshot expands the sam
   }
 });
 
-test('a gone page that a list on another origin names after its download, which adds the step role, is downloaded again and handed out as gone once', async (t) => {
+// A sitemap names the company's home page, and the second page of a list on
+// another origin names it after that download, as a one-step page, so the crawl
+// downloads it again. Gives what the crawl handed out for it, in order.
+async function namedAgain(
+  t: TestContext,
+  home: (downloads: number) => Record<string, string>,
+) {
   const company: string[] = [];
-  // The company's website answers every path with 404.
-  await using site = await new HttpServer(website(company, () => ({}))).serve(
-    new TcpEndpoint(),
-  );
+  const downloads = () => company.filter((path) => path === '/').length;
+  await using site = await new HttpServer(
+    website(company, () => home(downloads())),
+  ).serve(new TcpEndpoint());
   await using list = await new HttpServer(
     website([], () => ({
       '/sitemap.xml': xml(
@@ -548,30 +555,43 @@ test('a gone page that a list on another origin names after its download, which 
     })),
   ).serve(new TcpEndpoint());
   await using clock = new TestClock(t, now);
+  const handedOut: string[] = [];
+  const read = async () => {
+    const crawl = programs(clock, { maxDepth: 0, maxPages: 0 }).crawl(
+      [`${list.origin}/sitemap.xml`, `${list.origin}/programs`],
+      null,
+      {
+        signal: t.signal,
+        include: [new URLPattern(`${site.origin}/*`)],
+        expand,
+      },
+    );
+    for await (const entry of crawl) {
+      if ('error' in entry) handedOut.push(`failure ${entry.error.url}`);
+      else if ('gone' in entry) handedOut.push(`gone ${entry.gone.url}`);
+      else if ('response' in entry) handedOut.push(`page ${entry.url}`);
+    }
+  };
+  await clock.until(read());
+  return {
+    handedOut: handedOut.map((line) => line.replace(site.origin, '')),
+    downloads: downloads(),
+  };
+}
 
-  const gone: string[] = [];
-  await clock.until(
-    (async () => {
-      for await (const entry of programs(clock, {
-        maxDepth: 0,
-        maxPages: 0,
-      }).crawl(
-        [`${list.origin}/sitemap.xml`, `${list.origin}/programs`],
-        null,
-        {
-          signal: t.signal,
-          include: [new URLPattern(`${site.origin}/*`)],
-          expand,
-        },
-      ))
-        if ('gone' in entry) gone.push(entry.gone.url);
-    })(),
-  );
+test('a gone page that a list on another origin names after its download, which adds the step role, is downloaded again and handed out as gone once, and never as a failure', async (t) => {
+  assert.deepEqual(await namedAgain(t, () => ({})), {
+    handedOut: ['gone /'],
+    downloads: 2,
+  });
+});
 
-  // The sitemap's page is downloaded first; the list's second page names it
-  // after that download, as a one-step page, so it is downloaded again.
-  assert.deepEqual(
-    { gone, downloads: company.filter((path) => path === '/') },
-    { gone: [`${site.origin}/`], downloads: ['/', '/'] },
-  );
+test('a page that is gone when the crawl downloads it again for a role it adds, after it handed the page back, is no failure', async (t) => {
+  const home = (downloads: number): Record<string, string> =>
+    downloads === 1 ? { '/': '<p>The company.</p>' } : {};
+
+  assert.deepEqual(await namedAgain(t, home), {
+    handedOut: ['page /'],
+    downloads: 2,
+  });
 });

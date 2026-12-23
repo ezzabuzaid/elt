@@ -1233,19 +1233,24 @@ class CrawlRun implements Crawl {
     );
   }
 
-  // Whether a failed visit hands its page out as gone: a page the crawl
-  // hands back, not handed out yet in this run, whose visit was gone.
+  // Whether the failed visit of a page that the crawl hands back was gone. Such a
+  // visit is never a failure.
   #gone(entry: Entry, visit: KnownUrl) {
     return (
       visit.last.kind === 'failed' &&
       visit.last.goneVisit &&
-      this.#handedBack(entry) &&
-      !this.#handed.has(entry.url)
+      this.#handedBack(entry)
     );
   }
 
-  // A gone page as the crawl hands it out, once in a run, as a page is.
-  #goneEntry(entry: Entry, routes: readonly ListingRoutes[]): CrawlGone {
+  // A gone page as the crawl hands it out: as gone, once in a run, as a page
+  // is. A page that the run handed out before, and that a role it adds asks
+  // for again, gives only progress.
+  #goneEntry(
+    entry: Entry,
+    routes: readonly ListingRoutes[],
+  ): CrawlGone | CrawlProgress {
+    if (this.#handed.has(entry.url)) return { progress: entry.url, routes };
     this.#turn = { ...this.#turn, hand: entry.url };
     return { gone: this.#location(entry), routes };
   }
