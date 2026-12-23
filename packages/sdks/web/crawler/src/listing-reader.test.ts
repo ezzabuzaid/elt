@@ -4,6 +4,7 @@ import { gzipSync } from 'node:zlib';
 import { TcpEndpoint } from '@zukhruf/net';
 import { HttpServer } from '@zukhruf/net/http';
 import { test } from '@zukhruf/parameterized-test';
+import { TestClock } from '@zukhruf/testing/clock';
 import { Msw } from '@zukhruf/testing/msw';
 import got from 'got';
 import { type HttpHandler, HttpResponse, http } from 'msw';
@@ -20,6 +21,8 @@ import {
   type WebCrawler,
 } from './index.ts';
 
+const start = Date.UTC(2026, 0, 1);
+
 // Got retries no network error, so a test's failure is its first answer.
 const noRetries = got.extend({ retry: { limit: 0 } });
 
@@ -33,16 +36,19 @@ function site(...handlers: HttpHandler[]) {
   );
 }
 
-function listings() {
-  return new Origins(noRetries, null, globalThis).crawler(
+function listings(clock: TestClock) {
+  return new Origins(noRetries, null, clock).crawler(
     noRetries,
     [new ListingReader(), new ArchiveReader()],
     new AdaptiveRevisit(),
   );
 }
 
-function allReaders(limits: { maxDepth: number; maxPages: number }) {
-  return new Origins(noRetries, null, globalThis).crawler(
+function allReaders(
+  clock: TestClock,
+  limits: { maxDepth: number; maxPages: number },
+) {
+  return new Origins(noRetries, null, clock).crawler(
     noRetries,
     [new ListingReader(), new ArchiveReader(), new LinkReader(limits)],
     new AdaptiveRevisit(),
@@ -114,8 +120,9 @@ test('HTML sitemap declarations discover older pages when robots is absent', asy
         response.writeHead(404).end();
     }
   }).serve(new TcpEndpoint());
+  await using clock = new TestClock(t, start);
   assert.deepEqual(
-    (await crawl(listings(), upstream.origin, t.signal))
+    (await clock.until(crawl(listings(clock), upstream.origin, t.signal)))
       .map(location)
       .toSorted((a, b) => a.url.localeCompare(b.url)),
     [
@@ -169,11 +176,10 @@ test("a sitemap's xhtml:link language copies of a page are the page's localized 
         response.writeHead(404).end();
     }
   }).serve(new TcpEndpoint());
+  await using clock = new TestClock(t, start);
 
-  const pages = await crawl(
-    listings(),
-    `${upstream.origin}/sitemap.xml`,
-    t.signal,
+  const pages = await clock.until(
+    crawl(listings(clock), `${upstream.origin}/sitemap.xml`, t.signal),
   );
 
   assert.deepEqual(
@@ -236,9 +242,12 @@ void test.each(
             response.writeHead(404).end();
         }
       }).serve(new TcpEndpoint());
+      await using clock = new TestClock(t, start);
 
       const found = (
-        await crawl(listings(), `${upstream.origin}${input}`, t.signal)
+        await clock.until(
+          crawl(listings(clock), `${upstream.origin}${input}`, t.signal),
+        )
       ).map(location);
 
       assert.deepEqual(
@@ -322,8 +331,13 @@ void test.each(
   ({ name, input }) =>
     test(`the JSON alternates that ${name} declares are validated, and the JSON Feed and the RSS feed among them are read`, async (t) => {
       await using upstream = await jsonAlternates();
+      await using clock = new TestClock(t, start);
       assert.deepEqual(
-        (await crawl(listings(), `${upstream.origin}${input}`, t.signal))
+        (
+          await clock.until(
+            crawl(listings(clock), `${upstream.origin}${input}`, t.signal),
+          )
+        )
           .map(location)
           .toSorted((a, b) => a.url.localeCompare(b.url)),
         [
@@ -351,10 +365,9 @@ void test.each(
   ({ name, input }) =>
     test(`${name} is handed out as a listing error, not hidden`, async (t) => {
       await using upstream = await jsonAlternates();
-      const entries = await crawl(
-        listings(),
-        `${upstream.origin}${input}`,
-        t.signal,
+      await using clock = new TestClock(t, start);
+      const entries = await clock.until(
+        crawl(listings(clock), `${upstream.origin}${input}`, t.signal),
       );
       assert.deepEqual(pages(entries), [], input);
       assert.deepEqual(
@@ -421,6 +434,7 @@ test('labeled feed anchors discover pages without accepting ordinary navigation'
         response.writeHead(404).end();
     }
   }).serve(new TcpEndpoint());
+  await using clock = new TestClock(t, start);
   const fallback = {
     url: `${upstream.origin}/fallback-story`,
     lastModified: null,
@@ -430,7 +444,9 @@ test('labeled feed anchors discover pages without accepting ordinary navigation'
   // The feed that /exports/updates redirects to is a request of its own,
   // after the feeds that the page names.
   assert.deepEqual(
-    (await crawl(listings(), upstream.origin, t.signal)).map(location),
+    (await clock.until(crawl(listings(clock), upstream.origin, t.signal))).map(
+      location,
+    ),
     [
       {
         url: `${upstream.origin}/attribute-story`,
@@ -445,15 +461,19 @@ test('labeled feed anchors discover pages without accepting ordinary navigation'
     ],
   );
   assert.deepEqual(
-    (await crawl(listings(), `${upstream.origin}/empty-only`, t.signal)).map(
-      location,
-    ),
+    (
+      await clock.until(
+        crawl(listings(clock), `${upstream.origin}/empty-only`, t.signal),
+      )
+    ).map(location),
     [],
   );
   assert.deepEqual(
-    (await crawl(listings(), `${upstream.origin}/false-only`, t.signal)).map(
-      location,
-    ),
+    (
+      await clock.until(
+        crawl(listings(clock), `${upstream.origin}/false-only`, t.signal),
+      )
+    ).map(location),
     [fallback],
   );
 });
@@ -536,7 +556,10 @@ void test.each(
         ),
         http.get(story.url, () => HttpResponse.html(article)),
       );
-      const entries = await crawl(listings(), publisherIndex, t.signal);
+      await using clock = new TestClock(t, start);
+      const entries = await clock.until(
+        crawl(listings(clock), publisherIndex, t.signal),
+      );
       const [error, ...others] = failures(entries);
       assert.equal(others.length, 0);
       assert.equal(error?.url, failure.url);
@@ -551,7 +574,7 @@ void test.each(
 );
 
 void test.each(['before', 'input', 'child'], (stage) =>
-  test(`cancellation at the ${stage} stage stops requests and preserves the caller reason`, async () => {
+  test(`cancellation at the ${stage} stage stops requests and preserves the caller reason`, async (t) => {
     const index = 'https://cancel.example/index.xml';
     const child = 'https://cancel.example/child.xml';
     const controller = new AbortController();
@@ -571,10 +594,13 @@ void test.each(['before', 'input', 'child'], (stage) =>
         return new Response('<urlset/>');
       }),
     );
+    await using clock = new TestClock(t, start);
     if (stage === 'before') controller.abort(reason);
     await assert.rejects(
-      Array.fromAsync(
-        listings().crawl([index], null, { signal: controller.signal }),
+      clock.until(
+        Array.fromAsync(
+          listings(clock).crawl([index], null, { signal: controller.signal }),
+        ),
       ),
       (error: unknown) => error === reason,
     );
@@ -626,8 +652,11 @@ void test.each(['https://biology.example', 'https://city.example'], (origin) =>
         HttpResponse.html(article),
       ),
     );
+    await using clock = new TestClock(t, start);
     assert.deepEqual(
-      (await crawl(listings(), `${origin}/`, t.signal)).map(location),
+      (await clock.until(crawl(listings(clock), `${origin}/`, t.signal))).map(
+        location,
+      ),
       [
         // The origins take turns, and biology.example waits out its delay
         // after the sitemap, so archive.example goes first.
@@ -701,10 +730,13 @@ void test.each(
           HttpResponse.html(article),
         ),
       );
+      await using clock = new TestClock(t, start);
       assert.deepEqual(
-        (await crawl(listings(), 'https://feeds.example/start', t.signal)).map(
-          location,
-        ),
+        (
+          await clock.until(
+            crawl(listings(clock), 'https://feeds.example/start', t.signal),
+          )
+        ).map(location),
         [
           {
             url: 'https://feeds.example/paper',
@@ -770,10 +802,13 @@ void test.each([404, 410], (status) =>
         HttpResponse.html(article),
       ),
     );
+    await using clock = new TestClock(t, start);
     assert.deepEqual(
-      (await crawl(listings(), 'https://start.example/blog', t.signal)).map(
-        location,
-      ),
+      (
+        await clock.until(
+          crawl(listings(clock), 'https://start.example/blog', t.signal),
+        )
+      ).map(location),
       [
         {
           url: 'https://journal.example/from-html',
@@ -818,10 +853,9 @@ void test.each(
         ),
         http.get('https://bare.example/page', () => HttpResponse.html(article)),
       );
-      const entries = await crawl(
-        listings(),
-        'https://bare.example/',
-        t.signal,
+      await using clock = new TestClock(t, start);
+      const entries = await clock.until(
+        crawl(listings(clock), 'https://bare.example/', t.signal),
       );
       if (mapExists)
         assert.deepEqual(entries.map(location), [
@@ -847,8 +881,11 @@ test('an unreadable /sitemap.xml guess, such as a soft 404 page, is ignored', as
       HttpResponse.html('<p>Page not found</p>'),
     ),
   );
+  await using clock = new TestClock(t, start);
   assert.deepEqual(
-    await crawl(listings(), 'https://soft.example/', t.signal),
+    await clock.until(
+      crawl(listings(clock), 'https://soft.example/', t.signal),
+    ),
     [],
   );
 });
@@ -883,10 +920,13 @@ test('traversal follows nested gzip maps, deduplicates candidates and terminates
     }),
     http.get('https://maps.example/page', () => HttpResponse.html(article)),
   );
+  await using clock = new TestClock(t, start);
   assert.deepEqual(
-    (await crawl(listings(), 'https://maps.example/index.xml', t.signal)).map(
-      location,
-    ),
+    (
+      await clock.until(
+        crawl(listings(clock), 'https://maps.example/index.xml', t.signal),
+      )
+    ).map(location),
     [
       {
         url: 'https://maps.example/page',
@@ -930,10 +970,13 @@ void test.each(['json', 'atom', 'rss'], (format) =>
           `<rss xmlns:atom="http://www.w3.org/2005/Atom"><channel><atom:link rel="next" href="${next}"/><item><link>${page}</link></item></channel></rss>`,
         );
     }).serve(new TcpEndpoint());
+    await using clock = new TestClock(t, start);
     assert.deepEqual(
-      (await crawl(listings(), `${upstream.origin}/first`, t.signal)).map(
-        location,
-      ),
+      (
+        await clock.until(
+          crawl(listings(clock), `${upstream.origin}/first`, t.signal),
+        )
+      ).map(location),
       [
         {
           url: `${upstream.origin}/recent`,
@@ -1013,10 +1056,13 @@ test('feeds declared on crawled pages are read completely, and each page is down
       response.writeHead(200, { 'content-type': 'text/html' }).end(article);
     else response.writeHead(404).end();
   }).serve(new TcpEndpoint());
-  const entries = await crawl(
-    allReaders({ maxDepth: 3, maxPages: 100 }),
-    upstream.origin,
-    t.signal,
+  await using clock = new TestClock(t, start);
+  const entries = await clock.until(
+    crawl(
+      allReaders(clock, { maxDepth: 3, maxPages: 100 }),
+      upstream.origin,
+      t.signal,
+    ),
   );
   assert.deepEqual(
     entries.map((entry) => pathOf(location(entry).url)).toSorted(),
@@ -1077,11 +1123,14 @@ test('feeds and sitemaps a starting page declares are read completely, and a lis
       return HttpResponse.html('<p>Page</p>');
     }),
   );
+  await using clock = new TestClock(t, start);
   const found = (
-    await crawl(
-      allReaders({ maxDepth: 3, maxPages: 100 }),
-      'https://site.test/',
-      t.signal,
+    await clock.until(
+      crawl(
+        allReaders(clock, { maxDepth: 3, maxPages: 100 }),
+        'https://site.test/',
+        t.signal,
+      ),
     )
   ).map(location);
   assert.deepEqual(
@@ -1144,11 +1193,14 @@ test('reads Atom, RDF and gzip sitemaps declared in headers, following their pag
       return HttpResponse.html('<p>Page</p>');
     }),
   );
+  await using clock = new TestClock(t, start);
   const found = (
-    await crawl(
-      allReaders({ maxDepth: 1, maxPages: 100 }),
-      'https://site.test/',
-      t.signal,
+    await clock.until(
+      crawl(
+        allReaders(clock, { maxDepth: 1, maxPages: 100 }),
+        'https://site.test/',
+        t.signal,
+      ),
     )
   ).map(location);
   assert.deepEqual(found.map((page) => new URL(page.url).pathname).toSorted(), [
@@ -1183,11 +1235,14 @@ test('a URL declared as both a page and a feed is fetched once and serves both r
       return HttpResponse.html('<p>Article</p>');
     }),
   );
+  await using clock = new TestClock(t, start);
   const found = (
-    await crawl(
-      allReaders({ maxDepth: 1, maxPages: 100 }),
-      'https://site.test/',
-      t.signal,
+    await clock.until(
+      crawl(
+        allReaders(clock, { maxDepth: 1, maxPages: 100 }),
+        'https://site.test/',
+        t.signal,
+      ),
     )
   ).map(location);
   // The crawl reads the origin's rules first; that one download gives ListingReader the sitemaps too.
@@ -1216,11 +1271,14 @@ test('an invalid feed hint still remains an ordinary linked page', async (t) => 
       return HttpResponse.html('<a href="/too-deep">Too deep</a>');
     }),
   );
+  await using clock = new TestClock(t, start);
   const found = (
-    await crawl(
-      allReaders({ maxDepth: 1, maxPages: 100 }),
-      'https://site.test/',
-      t.signal,
+    await clock.until(
+      crawl(
+        allReaders(clock, { maxDepth: 1, maxPages: 100 }),
+        'https://site.test/',
+        t.signal,
+      ),
     )
   ).map(location);
   // /about is one hop away: /leaf is two hops away, past maxDepth, so its links are not read.
@@ -1260,11 +1318,14 @@ test('declared remote feeds contribute pages without expanding the remote origin
       return HttpResponse.html('<a href="/unrelated">Unrelated</a>');
     }),
   );
+  await using clock = new TestClock(t, start);
   const found = (
-    await crawl(
-      allReaders({ maxDepth: 3, maxPages: 100 }),
-      'https://site.test/',
-      t.signal,
+    await clock.until(
+      crawl(
+        allReaders(clock, { maxDepth: 3, maxPages: 100 }),
+        'https://site.test/',
+        t.signal,
+      ),
     )
   ).map(location);
   // A starting page's labeled anchors are possible feeds on any origin; Feedscout rejects the wiki page.
@@ -1312,10 +1373,13 @@ test('cross-origin feeds on crawled pages need a declaration or a feed-path hint
         );
     else response.writeHead(404).end();
   }).serve(new TcpEndpoint());
-  const entries = await crawl(
-    allReaders({ maxDepth: 3, maxPages: 1 }),
-    upstream.origin,
-    t.signal,
+  await using clock = new TestClock(t, start);
+  const entries = await clock.until(
+    crawl(
+      allReaders(clock, { maxDepth: 3, maxPages: 1 }),
+      upstream.origin,
+      t.signal,
+    ),
   );
   // /published is on a remote origin, so its links are not followed.
   assert.deepEqual(remoteRequests, [
@@ -1339,7 +1403,7 @@ test('cross-origin feeds on crawled pages need a declaration or a feed-path hint
   assert.deepEqual(failures(entries), []);
 });
 
-test('a feed on a crawled page keeps the caller reason on cancellation', async () => {
+test('a feed on a crawled page keeps the caller reason on cancellation', async (t) => {
   const entered = Promise.withResolvers<void>();
   const closed = Promise.withResolvers<void>();
   await using upstream = await new HttpServer((request, response) => {
@@ -1358,12 +1422,19 @@ test('a feed on a crawled page keeps the caller reason on cancellation', async (
       response.on('close', () => closed.resolve());
     } else response.writeHead(404).end();
   }).serve(new TcpEndpoint());
+  await using clock = new TestClock(t, start);
   const stop = new AbortController(),
     reason = new Error('stop feed');
-  const result = Array.fromAsync(
-    allReaders({ maxDepth: 3, maxPages: 100 }).crawl([upstream.origin], null, {
-      signal: stop.signal,
-    }),
+  const result = clock.until(
+    Array.fromAsync(
+      allReaders(clock, { maxDepth: 3, maxPages: 100 }).crawl(
+        [upstream.origin],
+        null,
+        {
+          signal: stop.signal,
+        },
+      ),
+    ),
   );
   try {
     // A crawl that fails before it requests the feed ends the test with its failure.
@@ -1401,10 +1472,13 @@ void test.each(['missing', 'malformed'], (listing) =>
         });
       }),
     );
-    const entries = await crawl(
-      allReaders({ maxDepth: 1, maxPages: 100 }),
-      'https://site.test/',
-      t.signal,
+    await using clock = new TestClock(t, start);
+    const entries = await clock.until(
+      crawl(
+        allReaders(clock, { maxDepth: 1, maxPages: 100 }),
+        'https://site.test/',
+        t.signal,
+      ),
     );
     const [failure, ...others] = failures(entries);
     assert.equal(others.length, 0);

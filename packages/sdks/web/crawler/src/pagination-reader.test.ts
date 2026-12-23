@@ -6,6 +6,7 @@ import { TcpEndpoint } from '@zukhruf/net';
 import { HttpServer } from '@zukhruf/net/http';
 import { test } from '@zukhruf/parameterized-test';
 import { Command } from '@zukhruf/process';
+import { TestClock } from '@zukhruf/testing/clock';
 import got from 'got';
 
 import {
@@ -21,11 +22,13 @@ import {
   applySnapshot,
 } from './index.ts';
 
+const start = Date.UTC(2026, 0, 1);
+
 // Got retries no network error, so a test's failure is its first answer.
 const noRetries = got.extend({ retry: { limit: 0 } });
 
-function pagination() {
-  return new Origins(noRetries, null, globalThis).crawler(
+function pagination(clock: TestClock) {
+  return new Origins(noRetries, null, clock).crawler(
     noRetries,
     [new PaginationReader()],
     new AdaptiveRevisit(),
@@ -65,11 +68,10 @@ void test.each([500, 404], (status) =>
         response.writeHead(status).end();
       else response.end('<p>An item.</p>');
     }).serve(new TcpEndpoint());
+    await using clock = new TestClock(t, start);
 
-    const entries = await crawl(
-      pagination(),
-      `${upstream.origin}/category`,
-      t.signal,
+    const entries = await clock.until(
+      crawl(pagination(clock), `${upstream.origin}/category`, t.signal),
     );
 
     assert.deepEqual(
@@ -103,11 +105,10 @@ test('a declared next page of a JSON list that fails is handed out as a failure,
         })
         .end('[{"id":1}]');
   }).serve(new TcpEndpoint());
+  await using clock = new TestClock(t, start);
 
-  const entries = await crawl(
-    pagination(),
-    `${upstream.origin}/products?page=1`,
-    t.signal,
+  const entries = await clock.until(
+    crawl(pagination(clock), `${upstream.origin}/products?page=1`, t.signal),
   );
 
   assert.deepEqual(
@@ -153,10 +154,11 @@ test('a JSON list is read to its end through the pages its Link header declares,
       })
       .end(JSON.stringify([{ id: page * 2 - 1 }, { id: page * 2 }]));
   }).serve(new TcpEndpoint());
+  await using clock = new TestClock(t, start);
   const page = (n: number) =>
     `${upstream.origin}/wp-json/wc/store/v1/products?per_page=2&page=${n}`;
 
-  const pages = await crawl(pagination(), page(1), t.signal);
+  const pages = await clock.until(crawl(pagination(clock), page(1), t.signal));
 
   assert.deepEqual(
     pages.map(location).toSorted((a, b) => a.url.localeCompare(b.url)),
@@ -182,11 +184,10 @@ test('a JSON list follows no next page on another origin', async (t) => {
       })
       .end('[{"id":1}]');
   }).serve(new TcpEndpoint());
+  await using clock = new TestClock(t, start);
 
-  const pages = await crawl(
-    pagination(),
-    `${upstream.origin}/products?page=1`,
-    t.signal,
+  const pages = await clock.until(
+    crawl(pagination(clock), `${upstream.origin}/products?page=1`, t.signal),
   );
 
   assert.deepEqual(
@@ -210,15 +211,18 @@ test('a JSON Feed served as application/json is a feed, not a JSON list, so the 
         .writeHead(200, { 'content-type': 'text/html' })
         .end('<p>A post.</p>');
   }).serve(new TcpEndpoint());
+  await using clock = new TestClock(t, start);
 
-  const pages = await crawl(
-    new Origins(noRetries, null, globalThis).crawler(
-      noRetries,
-      [new ListingReader(), new PaginationReader()],
-      new AdaptiveRevisit(),
+  const pages = await clock.until(
+    crawl(
+      new Origins(noRetries, null, clock).crawler(
+        noRetries,
+        [new ListingReader(), new PaginationReader()],
+        new AdaptiveRevisit(),
+      ),
+      `${upstream.origin}/feed.json`,
+      t.signal,
     ),
-    `${upstream.origin}/feed.json`,
-    t.signal,
   );
 
   assert.deepEqual(
@@ -237,11 +241,10 @@ test("a list served as a JSON format of the +json suffix, such as JSON:API's, is
     });
     response.end('{"data":[]}');
   }).serve(new TcpEndpoint());
+  await using clock = new TestClock(t, start);
 
-  const pages = await crawl(
-    pagination(),
-    `${upstream.origin}/articles?page=1`,
-    t.signal,
+  const pages = await clock.until(
+    crawl(pagination(clock), `${upstream.origin}/articles?page=1`, t.signal),
   );
 
   assert.deepEqual(
@@ -269,16 +272,20 @@ test('a listed page that is gone is handed out as gone, not as a failure', async
     else if (request.url === '/item/removed') response.writeHead(410).end();
     else response.end('<p>An item.</p>');
   }).serve(new TcpEndpoint());
+  await using clock = new TestClock(t, start);
 
-  const crawl = pagination().crawl([`${upstream.origin}/category`], null, {
+  const crawl = pagination(clock).crawl([`${upstream.origin}/category`], null, {
     signal: t.signal,
   });
   const entries: (CrawledPage | CrawlFailure)[] = [];
   const gone: string[] = [];
-  for await (const entry of crawl)
-    if ('gone' in entry) gone.push(entry.gone.url);
-    else if (!('progress' in entry) && !('deferred' in entry))
-      entries.push(entry);
+  const read = async () => {
+    for await (const entry of crawl)
+      if ('gone' in entry) gone.push(entry.gone.url);
+      else if (!('progress' in entry) && !('deferred' in entry))
+        entries.push(entry);
+  };
+  await clock.until(read());
 
   assert.deepEqual(entries.map(location), [
     {
@@ -310,15 +317,18 @@ test('a /sitemap.xml guess answered by a soft 404 page is not read as a list', a
       );
     else response.end('<p>A page.</p>');
   }).serve(new TcpEndpoint());
+  await using clock = new TestClock(t, start);
 
-  const pages = await crawl(
-    new Origins(noRetries, null, globalThis).crawler(
-      noRetries,
-      [new ListingReader(), new PaginationReader()],
-      new AdaptiveRevisit(),
+  const pages = await clock.until(
+    crawl(
+      new Origins(noRetries, null, clock).crawler(
+        noRetries,
+        [new ListingReader(), new PaginationReader()],
+        new AdaptiveRevisit(),
+      ),
+      `${upstream.origin}/`,
+      t.signal,
     ),
-    `${upstream.origin}/`,
-    t.signal,
   );
 
   assert.deepEqual(
@@ -354,16 +364,19 @@ void test.each(
           );
         else response.end('<p>A post.</p>');
       }).serve(new TcpEndpoint());
+      await using clock = new TestClock(t, start);
 
-      const pages = await crawl(
-        new Origins(noRetries, null, globalThis).crawler(
-          noRetries,
-          readers,
-          new AdaptiveRevisit(),
+      const pages = await clock.until(
+        crawl(
+          new Origins(noRetries, null, clock).crawler(
+            noRetries,
+            readers,
+            new AdaptiveRevisit(),
+          ),
+          `${upstream.origin}/`,
+          t.signal,
+          [new URLPattern({ pathname: '/posts/*' })],
         ),
-        `${upstream.origin}/`,
-        t.signal,
-        [new URLPattern({ pathname: '/posts/*' })],
       );
 
       assert.deepEqual(
@@ -396,19 +409,22 @@ test('an archive that a later page of a list declares is no hop, so link limits 
       );
     else response.end('<p>A page.</p>');
   }).serve(new TcpEndpoint());
+  await using clock = new TestClock(t, start);
 
-  const pages = await crawl(
-    new Origins(noRetries, null, globalThis).crawler(
-      noRetries,
-      [
-        new PaginationReader(),
-        new ArchiveReader(),
-        new LinkReader({ maxDepth: 0, maxPages: 100 }),
-      ],
-      new AdaptiveRevisit(),
+  const pages = await clock.until(
+    crawl(
+      new Origins(noRetries, null, clock).crawler(
+        noRetries,
+        [
+          new PaginationReader(),
+          new ArchiveReader(),
+          new LinkReader({ maxDepth: 0, maxPages: 100 }),
+        ],
+        new AdaptiveRevisit(),
+      ),
+      `${upstream.origin}/category`,
+      t.signal,
     ),
-    `${upstream.origin}/category`,
-    t.signal,
   );
 
   assert.deepEqual(
@@ -441,11 +457,10 @@ test('pagination on a listed page is not followed, and neither are its other lin
     else if (request.url === '/robots.txt') response.writeHead(404).end();
     else response.end('<main><a href="/item/9">Another item</a></main>');
   }).serve(new TcpEndpoint());
+  await using clock = new TestClock(t, start);
 
-  const pages = await crawl(
-    pagination(),
-    `${upstream.origin}/category`,
-    t.signal,
+  const pages = await clock.until(
+    crawl(pagination(clock), `${upstream.origin}/category`, t.signal),
   );
 
   assert.deepEqual(
@@ -477,20 +492,31 @@ test('a crawl stopped inside the pagination and resumed from its snapshot reads 
       response.end('<main><a href="/item/3">Three</a></main>');
     else response.end('<p>An item.</p>');
   }).serve(new TcpEndpoint());
-  const crawler = pagination();
+  await using clock = new TestClock(t, start);
+  const crawler = pagination(clock);
   const first = crawler.crawl([`${upstream.origin}/category`], null, {
     signal: t.signal,
   });
-  for await (const entry of first) if (!('progress' in entry)) break;
+  const stopped = async () => {
+    for await (const entry of first) if (!('progress' in entry)) break;
+  };
+  await clock.until(stopped());
   const snapshot = applySnapshot(null, first.snapshot());
   requests.length = 0;
 
   const resumed: (CrawledPage | CrawlFailure)[] = [];
-  for await (const entry of crawler.crawl([], snapshot, {
-    signal: t.signal,
-  }))
-    if (!('progress' in entry) && !('deferred' in entry) && !('gone' in entry))
-      resumed.push(entry);
+  const read = async () => {
+    for await (const entry of crawler.crawl([], snapshot, {
+      signal: t.signal,
+    }))
+      if (
+        !('progress' in entry) &&
+        !('deferred' in entry) &&
+        !('gone' in entry)
+      )
+        resumed.push(entry);
+  };
+  await clock.until(read());
 
   assert.deepEqual(
     resumed
@@ -529,11 +555,10 @@ test('the pagination of a starting page is read to its end, both ways, from link
         response.end('<p>An item.</p>');
     }
   }).serve(new TcpEndpoint());
+  await using clock = new TestClock(t, start);
 
-  const pages = await crawl(
-    pagination(),
-    `${upstream.origin}/category/2`,
-    t.signal,
+  const pages = await clock.until(
+    crawl(pagination(clock), `${upstream.origin}/category/2`, t.signal),
   );
 
   assert.deepEqual(
@@ -596,11 +621,10 @@ void test.each(
             response.end('<p>An item.</p>');
         }
       }).serve(new TcpEndpoint());
+      await using clock = new TestClock(t, start);
 
-      const pages = await crawl(
-        pagination(),
-        `${upstream.origin}${at(1)}`,
-        t.signal,
+      const pages = await clock.until(
+        crawl(pagination(clock), `${upstream.origin}${at(1)}`, t.signal),
       );
 
       assert.deepEqual(
@@ -634,11 +658,10 @@ test('a year, a filter, the pages of another list and the list without its slash
       response.end('<main><a href="/item/from-self">Self</a></main>');
     else response.end('<p>An item.</p>');
   }).serve(new TcpEndpoint());
+  await using clock = new TestClock(t, start);
 
-  const pages = await crawl(
-    pagination(),
-    `${upstream.origin}/tag/x/`,
-    t.signal,
+  const pages = await clock.until(
+    crawl(pagination(clock), `${upstream.origin}/tag/x/`, t.signal),
   );
 
   assert.deepEqual(
@@ -680,12 +703,12 @@ test('a list that links itself and its first page is downloaded once when the UR
       );
     else response.end('<p>An item.</p>');
   }).serve(new TcpEndpoint());
+  await using clock = new TestClock(t, start);
 
-  const pages = await crawl(
-    pagination(),
-    `${upstream.origin}/tag/x/`,
-    t.signal,
-    [new URLPattern({ pathname: '/item/*' })],
+  const pages = await clock.until(
+    crawl(pagination(clock), `${upstream.origin}/tag/x/`, t.signal, [
+      new URLPattern({ pathname: '/item/*' }),
+    ]),
   );
 
   assert.deepEqual(
@@ -714,19 +737,22 @@ test('a declared pagination form is followed in place of the page-number rule', 
       response.end('<main><a href="/item/from-rule">Nine</a></main>');
     else response.end('<p>An item.</p>');
   }).serve(new TcpEndpoint());
+  await using clock = new TestClock(t, start);
 
-  const pages = await crawl(
-    new Origins(noRetries, null, globalThis).crawler(
-      noRetries,
-      [
-        new PaginationReader({
-          pagination: [new URLPattern({ pathname: '/tag/:tag/page:n/' })],
-        }),
-      ],
-      new AdaptiveRevisit(),
+  const pages = await clock.until(
+    crawl(
+      new Origins(noRetries, null, clock).crawler(
+        noRetries,
+        [
+          new PaginationReader({
+            pagination: [new URLPattern({ pathname: '/tag/:tag/page:n/' })],
+          }),
+        ],
+        new AdaptiveRevisit(),
+      ),
+      `${upstream.origin}/tag/x/`,
+      t.signal,
     ),
-    `${upstream.origin}/tag/x/`,
-    t.signal,
   );
 
   assert.deepEqual(
@@ -757,13 +783,13 @@ test('a list hands back only the pages on its own origin by default, also when t
       );
     else response.end('<p>A post.</p>');
   }).serve(new TcpEndpoint());
+  await using clock = new TestClock(t, start);
 
   // As OpenSooq's pattern, which names a path on any host.
-  const pages = await crawl(
-    pagination(),
-    `${upstream.origin}/blog/`,
-    t.signal,
-    [new URLPattern({ pathname: '/:section/:slug' })],
+  const pages = await clock.until(
+    crawl(pagination(clock), `${upstream.origin}/blog/`, t.signal, [
+      new URLPattern({ pathname: '/:section/:slug' }),
+    ]),
   );
 
   assert.deepEqual(
@@ -794,19 +820,22 @@ test('a list with the strategy all hands back the pages on other origins that th
       );
     else response.end('<p>A post.</p>');
   }).serve(new TcpEndpoint());
+  await using clock = new TestClock(t, start);
 
-  const pages = await crawl(
-    new Origins(noRetries, null, globalThis).crawler(
-      noRetries,
-      [new PaginationReader({ strategy: 'all' })],
-      new AdaptiveRevisit(),
+  const pages = await clock.until(
+    crawl(
+      new Origins(noRetries, null, clock).crawler(
+        noRetries,
+        [new PaginationReader({ strategy: 'all' })],
+        new AdaptiveRevisit(),
+      ),
+      `${upstream.origin}/blog/`,
+      t.signal,
+      [
+        new URLPattern(`${upstream.origin}/blog/*`),
+        new URLPattern(`${blog.origin}/post/*`),
+      ],
     ),
-    `${upstream.origin}/blog/`,
-    t.signal,
-    [
-      new URLPattern(`${upstream.origin}/blog/*`),
-      new URLPattern(`${blog.origin}/post/*`),
-    ],
   );
 
   assert.deepEqual(
@@ -823,7 +852,8 @@ test('a list with the strategy all hands back the pages on other origins that th
   assert.deepEqual(other, []);
 });
 
-test('a reader takes the strategy same-origin or all and no origins, and no list of URL patterns is empty', (t) => {
+test('a reader takes the strategy same-origin or all and no origins, and no list of URL patterns is empty', async (t) => {
+  await using clock = new TestClock(t, start);
   // The type checker proves this test: each line it expects an error on must not compile.
   new PaginationReader({ strategy: 'same-origin' });
   new PaginationReader({ strategy: 'all' });
@@ -833,7 +863,7 @@ test('a reader takes the strategy same-origin or all and no origins, and no list
   new PaginationReader({ origins: ['https://blog.google'] });
   // @ts-expect-error -- an empty list of pagination forms would turn the page-number rule off and declare none
   new PaginationReader({ pagination: [] });
-  pagination().crawl([], null, {
+  pagination(clock).crawl([], null, {
     signal: t.signal,
     // @ts-expect-error -- an empty list of URL patterns would hand back no page
     include: [],
@@ -861,19 +891,22 @@ test('a list with the strategy all follows no pagination to another origin', asy
       );
     } else response.end('<p>An item.</p>');
   }).serve(new TcpEndpoint());
+  await using clock = new TestClock(t, start);
 
-  const pages = await crawl(
-    new Origins(noRetries, null, globalThis).crawler(
-      noRetries,
-      [new PaginationReader({ strategy: 'all' })],
-      new AdaptiveRevisit(),
+  const pages = await clock.until(
+    crawl(
+      new Origins(noRetries, null, clock).crawler(
+        noRetries,
+        [new PaginationReader({ strategy: 'all' })],
+        new AdaptiveRevisit(),
+      ),
+      `${upstream.origin}/tag/x/`,
+      t.signal,
+      [
+        new URLPattern(`${upstream.origin}/item/*`),
+        new URLPattern(`${elsewhere.origin}/item/*`),
+      ],
     ),
-    `${upstream.origin}/tag/x/`,
-    t.signal,
-    [
-      new URLPattern(`${upstream.origin}/item/*`),
-      new URLPattern(`${elsewhere.origin}/item/*`),
-    ],
   );
 
   assert.deepEqual(
@@ -938,11 +971,10 @@ test('a starting page without pagination hands back the pages it lists outside n
       );
     else response.end('<p>An item.</p>');
   }).serve(new TcpEndpoint());
+  await using clock = new TestClock(t, start);
 
-  const pages = await crawl(
-    pagination(),
-    `${upstream.origin}/category`,
-    t.signal,
+  const pages = await clock.until(
+    crawl(pagination(clock), `${upstream.origin}/category`, t.signal),
   );
 
   assert.deepEqual(

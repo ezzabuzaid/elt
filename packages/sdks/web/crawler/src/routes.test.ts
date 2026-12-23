@@ -5,6 +5,7 @@ import { test } from 'node:test';
 
 import { TcpEndpoint } from '@zukhruf/net';
 import { HttpServer, type HttpServing } from '@zukhruf/net/http';
+import { TestClock } from '@zukhruf/testing/clock';
 import got from 'got';
 
 import {
@@ -22,13 +23,15 @@ import {
   day,
 } from './index.ts';
 
+const start = Date.UTC(2026, 0, 1);
+
 // Got retries no network error, so a test's failure is its first answer.
 const noRetries = got.extend({ retry: { limit: 0 } });
 
 // As the startup-credits app: a list of programs links the home page of each
 // company, and the crawl searches the home page one step for a program page.
-function programs(revisit: RevisitPolicy<unknown>) {
-  return new Origins(noRetries, null, globalThis).crawler(
+function programs(clock: TestClock, revisit: RevisitPolicy<unknown>) {
+  return new Origins(noRetries, null, clock).crawler(
     noRetries,
     [
       new PaginationReader({ strategy: 'all' }),
@@ -116,13 +119,20 @@ test('the routes connect a list to the program page that the home page it links 
       Startups</a> <a href="/LICENSE">License</a></main>`,
     })),
   ).serve(new TcpEndpoint());
+  await using clock = new TestClock(t, start);
 
-  const lines = await routes(
-    programs(new AdaptiveRevisit()).crawl([`${list.origin}/programs`], null, {
-      signal: t.signal,
-      include: [new URLPattern(`${site.origin}/*`)],
-      expand,
-    }),
+  const lines = await clock.until(
+    routes(
+      programs(clock, new AdaptiveRevisit()).crawl(
+        [`${list.origin}/programs`],
+        null,
+        {
+          signal: t.signal,
+          include: [new URLPattern(`${site.origin}/*`)],
+          expand,
+        },
+      ),
+    ),
   );
 
   assert.deepEqual(
@@ -152,13 +162,20 @@ test('a list that links one page twice names it at each link, with the text of e
       '/programs': `<main><a href="${site.origin}/startups">Vercel for Startups</a> <a href="${site.origin}/startups">Apply</a></main>`,
     })),
   ).serve(new TcpEndpoint());
+  await using clock = new TestClock(t, start);
 
-  const lines = await routes(
-    programs(new AdaptiveRevisit()).crawl([`${list.origin}/programs`], null, {
-      signal: t.signal,
-      include: [new URLPattern(`${site.origin}/*`)],
-      expand,
-    }),
+  const lines = await clock.until(
+    routes(
+      programs(clock, new AdaptiveRevisit()).crawl(
+        [`${list.origin}/programs`],
+        null,
+        {
+          signal: t.signal,
+          include: [new URLPattern(`${site.origin}/*`)],
+          expand,
+        },
+      ),
+    ),
   );
 
   assert.deepEqual(
@@ -191,13 +208,20 @@ test('a program page that the list also links keeps the routes from the home pag
       '/programs': `<main><a href="${site.origin}/">Vercel</a><a href="${site.origin}/startups">Vercel for Startups</a></main>`,
     })),
   ).serve(new TcpEndpoint());
+  await using clock = new TestClock(t, start);
 
-  const lines = await routes(
-    programs(new AdaptiveRevisit()).crawl([`${list.origin}/programs`], null, {
-      signal: t.signal,
-      include: [new URLPattern(`${site.origin}/*`)],
-      expand,
-    }),
+  const lines = await clock.until(
+    routes(
+      programs(clock, new AdaptiveRevisit()).crawl(
+        [`${list.origin}/programs`],
+        null,
+        {
+          signal: t.signal,
+          include: [new URLPattern(`${site.origin}/*`)],
+          expand,
+        },
+      ),
+    ),
   );
 
   assert.deepEqual(
@@ -256,23 +280,36 @@ test('every page expanded on one origin has a route to its robots.txt, which the
       '/programs': `<main><a href="${alone.origin}/">Alone</a></main>`,
     })),
   ).serve(new TcpEndpoint());
-  await routes(
-    programs(new AdaptiveRevisit()).crawl([`${single.origin}/programs`], null, {
-      signal: t.signal,
-      include: [new URLPattern(`${alone.origin}/*`)],
-      expand,
-    }),
+  await using clock = new TestClock(t, start);
+  await clock.until(
+    routes(
+      programs(clock, new AdaptiveRevisit()).crawl(
+        [`${single.origin}/programs`],
+        null,
+        {
+          signal: t.signal,
+          include: [new URLPattern(`${alone.origin}/*`)],
+          expand,
+        },
+      ),
+    ),
   );
 
-  const lines = await routes(
-    programs(new AdaptiveRevisit()).crawl([`${list.origin}/programs`], null, {
-      signal: t.signal,
-      include: [
-        new URLPattern(`${site.origin}/*`),
-        new URLPattern(`${showcase.origin}/*`),
-      ],
-      expand,
-    }),
+  const lines = await clock.until(
+    routes(
+      programs(clock, new AdaptiveRevisit()).crawl(
+        [`${list.origin}/programs`],
+        null,
+        {
+          signal: t.signal,
+          include: [
+            new URLPattern(`${site.origin}/*`),
+            new URLPattern(`${showcase.origin}/*`),
+          ],
+          expand,
+        },
+      ),
+    ),
   );
 
   assert.deepEqual(
@@ -307,13 +344,20 @@ test('a URL that a list names and that redirects names the URL it was redirected
       '/programs': `<main><a href="${site.origin}/old">Company</a></main>`,
     })),
   ).serve(new TcpEndpoint());
+  await using clock = new TestClock(t, start);
 
-  const lines = await routes(
-    programs(new AdaptiveRevisit()).crawl([`${list.origin}/programs`], null, {
-      signal: t.signal,
-      include: [new URLPattern(`${site.origin}/*`)],
-      expand,
-    }),
+  const lines = await clock.until(
+    routes(
+      programs(clock, new AdaptiveRevisit()).crawl(
+        [`${list.origin}/programs`],
+        null,
+        {
+          signal: t.signal,
+          include: [new URLPattern(`${site.origin}/*`)],
+          expand,
+        },
+      ),
+    ),
   );
 
   assert.deepEqual(
@@ -350,19 +394,22 @@ test('a feed names each item with its title, and a sitemap names its pages and i
       '/robots.txt': { type: 'text/plain', body: '' },
     })),
   ).serve(new TcpEndpoint());
+  await using clock = new TestClock(t, start);
 
-  const lines = await routes(
-    new Origins(noRetries, null, globalThis)
-      .crawler(noRetries, [new ListingReader()], new AdaptiveRevisit())
-      .crawl(
-        [
-          `${site.origin}/feed.xml`,
-          `${site.origin}/atom.xml`,
-          `${site.origin}/index.xml`,
-        ],
-        null,
-        { signal: t.signal },
-      ),
+  const lines = await clock.until(
+    routes(
+      new Origins(noRetries, null, clock)
+        .crawler(noRetries, [new ListingReader()], new AdaptiveRevisit())
+        .crawl(
+          [
+            `${site.origin}/feed.xml`,
+            `${site.origin}/atom.xml`,
+            `${site.origin}/index.xml`,
+          ],
+          null,
+          { signal: t.signal },
+        ),
+    ),
   );
 
   assert.deepEqual(
@@ -389,8 +436,10 @@ test('a list read again in a later crawl names a page that is known and not due,
       '/programs': `<main><a href="${site.origin}/startups">Startups</a></main>`,
     })),
   ).serve(new TcpEndpoint());
+  await using clock = new TestClock(t, start);
   // The list is due in every crawl; the page only the next day.
   const crawler = programs(
+    clock,
     new CompositeRevisit(
       [[new URLPattern(`${list.origin}/programs`), new AlwaysRevisit()]],
       new FixedRevisit({ every: day }),
@@ -401,11 +450,11 @@ test('a list read again in a later crawl names a page that is known and not due,
     include: [new URLPattern(`${site.origin}/*`)] as const,
   };
   const first = crawler.crawl([`${list.origin}/programs`], null, options);
-  await routes(first);
+  await clock.until(routes(first));
   const kept = applySnapshot(null, first.snapshot());
 
-  const lines = await routes(
-    crawler.crawl([`${list.origin}/programs`], kept, options),
+  const lines = await clock.until(
+    routes(crawler.crawl([`${list.origin}/programs`], kept, options)),
   );
 
   assert.ok(
@@ -429,18 +478,22 @@ test('a crawl that stops after it hands back the routes of a list gives them aga
       '/programs': `<main><a href="${site.origin}/startups">Startups</a></main>`,
     })),
   ).serve(new TcpEndpoint());
-  const crawler = programs(new AdaptiveRevisit());
+  await using clock = new TestClock(t, start);
+  const crawler = programs(clock, new AdaptiveRevisit());
   const options = {
     signal: t.signal,
     include: [new URLPattern(`${site.origin}/*`)] as const,
   };
   const first = crawler.crawl([`${list.origin}/programs`], null, options);
-  for await (const entry of first)
-    if ('routes' in entry && entry.routes.length > 0) break;
+  const stopped = async () => {
+    for await (const entry of first)
+      if ('routes' in entry && entry.routes.length > 0) break;
+  };
+  await clock.until(stopped());
   const kept = applySnapshot(null, first.snapshot());
 
-  const lines = await routes(
-    crawler.crawl([`${list.origin}/programs`], kept, options),
+  const lines = await clock.until(
+    routes(crawler.crawl([`${list.origin}/programs`], kept, options)),
   );
 
   assert.ok(
@@ -468,19 +521,23 @@ test('a failure says whether its URL is a page or a document, such as a broken s
       '/programs': `<main><a href="${site.origin}/">Company</a><a href="${site.origin}/startups">Startups</a></main>`,
     })),
   ).serve(new TcpEndpoint());
+  await using clock = new TestClock(t, start);
 
   const failures: [string, boolean][] = [];
-  for await (const entry of programs(new AdaptiveRevisit()).crawl(
-    [`${list.origin}/programs`],
-    null,
-    {
-      signal: t.signal,
-      include: [new URLPattern(`${site.origin}/*`)],
-      expand,
-    },
-  ))
-    if ('error' in entry)
-      failures.push([new URL(entry.error.url).pathname, entry.error.page]);
+  const read = async () => {
+    for await (const entry of programs(clock, new AdaptiveRevisit()).crawl(
+      [`${list.origin}/programs`],
+      null,
+      {
+        signal: t.signal,
+        include: [new URLPattern(`${site.origin}/*`)],
+        expand,
+      },
+    ))
+      if ('error' in entry)
+        failures.push([new URL(entry.error.url).pathname, entry.error.page]);
+  };
+  await clock.until(read());
 
   assert.deepEqual(failures.toSorted(), [
     ['/broken.xml', false],
@@ -499,9 +556,10 @@ test('a page that LinkReader does not admit in a later crawl gives null for Link
       '/robots.txt': { type: 'text/plain', body: '' },
     })),
   ).serve(new TcpEndpoint());
+  await using clock = new TestClock(t, start);
   // One admitted page for each crawl; every page is handed back, so a page
   // that LinkReader does not admit is still downloaded and read.
-  const crawler = new Origins(noRetries, null, globalThis).crawler(
+  const crawler = new Origins(noRetries, null, clock).crawler(
     noRetries,
     [new LinkReader({ maxDepth: 2, maxPages: 1 })],
     new FixedRevisit({ every: 0 }),
@@ -521,12 +579,14 @@ test('a page that LinkReader does not admit in a later crawl gives null for Link
     return lines.toSorted();
   };
   const first = crawler.crawl([`${site.origin}/`], null, options);
-  assert.ok((await groups(first)).includes('/listed /deep'));
+  assert.ok((await clock.until(groups(first))).includes('/listed /deep'));
   const kept = applySnapshot(null, first.snapshot());
   // The home page now links another page first, which takes the budget.
   pages = '<a href="/first">First</a><a href="/listed">Listed</a>';
 
-  const lines = await groups(crawler.crawl([`${site.origin}/`], kept, options));
+  const lines = await clock.until(
+    groups(crawler.crawl([`${site.origin}/`], kept, options)),
+  );
 
   assert.ok(lines.includes('/listed -'), lines.join('\n'));
 });
@@ -540,19 +600,22 @@ test('a page that the crawl downloaded keeps its routes after the budget of Link
       '/robots.txt': { type: 'text/plain', body: '' },
     })),
   ).serve(new TcpEndpoint());
+  await using clock = new TestClock(t, start);
 
-  const lines = await routes(
-    new Origins(noRetries, null, globalThis)
-      .crawler(
-        noRetries,
-        [new LinkReader({ maxDepth: 2, maxPages: 2 })],
-        new AdaptiveRevisit(),
-      )
-      .crawl([`${site.origin}/`], null, {
-        signal: t.signal,
-        // No page is handed back: LinkReader admits each page that it reads.
-        include: [new URLPattern({ pathname: '/none' })],
-      }),
+  const lines = await clock.until(
+    routes(
+      new Origins(noRetries, null, clock)
+        .crawler(
+          noRetries,
+          [new LinkReader({ maxDepth: 2, maxPages: 2 })],
+          new AdaptiveRevisit(),
+        )
+        .crawl([`${site.origin}/`], null, {
+          signal: t.signal,
+          // No page is handed back: LinkReader admits each page that it reads.
+          include: [new URLPattern({ pathname: '/none' })],
+        }),
+    ),
   );
 
   assert.ok(

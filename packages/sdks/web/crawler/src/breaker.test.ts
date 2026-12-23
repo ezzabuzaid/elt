@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
+import { TestClock } from '@zukhruf/testing/clock';
 import { Msw } from '@zukhruf/testing/msw';
 import got from 'got';
 import { HttpResponse, http } from 'msw';
@@ -15,19 +16,6 @@ import {
   applySnapshot,
   hour,
 } from './index.ts';
-
-// The real timers and a wall time of the test's own, which the test moves.
-// The tests of one file run at the same time, so none mocks the global Date.
-function wallClock(time = 0) {
-  const clock = {
-    time,
-    Date: { now: () => clock.time },
-    performance,
-    setTimeout,
-    clearTimeout,
-  };
-  return clock;
-}
 
 // Got retries no network error, so a test's failure is its first answer.
 const noRetries = got.extend({ retry: { limit: 0 } });
@@ -108,7 +96,6 @@ async function crawled(crawl: Crawl, before: SavedCrawl | null = null) {
 }
 
 test('a 429 with Retry-After stops requests to its origin, reports the block once and makes the crawl due when the block ends', async (t) => {
-  const clock = wallClock();
   const requests: string[] = [];
   await using server = new Msw().intercept(
     sites(requests, {
@@ -117,11 +104,16 @@ test('a 429 with Retry-After stops requests to its origin, reports the block onc
       headers: { 'retry-after': '120' },
     }),
   );
+  // The 429 answers the fourth request to site.test, three delays of one second
+  // after the start of the crawl, so it comes at the wall time 0.
+  await using clock = new TestClock(t, -3000);
 
-  const first = await crawled(
-    crawler(new Origins(noRetries, null, clock)).crawl(starts, null, {
-      signal: t.signal,
-    }),
+  const first = await clock.until(
+    crawled(
+      crawler(new Origins(noRetries, null, clock)).crawl(starts, null, {
+        signal: t.signal,
+      }),
+    ),
   );
   const firstRequests = pagesOf(requests.splice(0));
   // A read after the block, when /b answers, starts with no record of the
@@ -129,11 +121,13 @@ test('a 429 with Retry-After stops requests to its origin, reports the block onc
   server.server.use(
     http.get('https://site.test/b', () => HttpResponse.html('<p>/b</p>')),
   );
-  const resumed = await crawled(
-    crawler(new Origins(noRetries, null, clock)).crawl(starts, first.kept, {
-      signal: t.signal,
-    }),
-    first.kept,
+  const resumed = await clock.until(
+    crawled(
+      crawler(new Origins(noRetries, null, clock)).crawl(starts, first.kept, {
+        signal: t.signal,
+      }),
+      first.kept,
+    ),
   );
 
   // The origins take turns.
@@ -156,7 +150,6 @@ test('a 429 with Retry-After stops requests to its origin, reports the block onc
 });
 
 test('a crawl resumed before its block ends requests nothing there, and one resumed after requests the rest and completes', async (t) => {
-  const clock = wallClock();
   const requests: string[] = [];
   let blocking = true;
   await using _server = new Msw().intercept(
@@ -170,29 +163,36 @@ test('a crawl resumed before its block ends requests nothing there, and one resu
     }),
     sites(requests, { path: '', status: 200 }),
   );
+  // The 429 answers the fourth request to site.test, three delays of one second
+  // after the start of the crawl, so it comes at the wall time 0.
+  await using clock = new TestClock(t, -3000);
   // Each run is a read of its own, whose origins' records start from the last read's.
   const firstOrigins = new Origins(noRetries, null, clock);
-  const first = await crawled(
-    crawler(firstOrigins).crawl(starts, null, { signal: t.signal }),
+  const first = await clock.until(
+    crawled(crawler(firstOrigins).crawl(starts, null, { signal: t.signal })),
   );
-  clock.time = 60_000;
+  await clock.setSystemTime(60_000);
   requests.length = 0;
 
   const earlyOrigins = new Origins(noRetries, firstOrigins.snapshot(), clock);
-  const early = await crawled(
-    crawler(earlyOrigins).crawl(starts, first.kept, { signal: t.signal }),
-    first.kept,
+  const early = await clock.until(
+    crawled(
+      crawler(earlyOrigins).crawl(starts, first.kept, { signal: t.signal }),
+      first.kept,
+    ),
   );
   const earlyRequests = requests.splice(0);
-  clock.time = 120_000;
+  await clock.setSystemTime(120_000);
   blocking = false;
-  const late = await crawled(
-    crawler(new Origins(noRetries, earlyOrigins.snapshot(), clock)).crawl(
-      starts,
+  const late = await clock.until(
+    crawled(
+      crawler(new Origins(noRetries, earlyOrigins.snapshot(), clock)).crawl(
+        starts,
+        early.kept,
+        { signal: t.signal },
+      ),
       early.kept,
-      { signal: t.signal },
     ),
-    early.kept,
   );
 
   assert.deepEqual(earlyRequests, []);
@@ -207,7 +207,6 @@ test('a crawl resumed before its block ends requests nothing there, and one resu
 });
 
 test('three 403s in a row without Retry-After block their origin for an hour', async (t) => {
-  const clock = wallClock();
   const requests: string[] = [];
   await using _server = new Msw().intercept(
     http.get('https://site.test/*', ({ request }) => {
@@ -222,12 +221,17 @@ test('three 403s in a row without Retry-After block their origin for an hour', a
       return new HttpResponse(null, { status: 403 });
     }),
   );
+  // The third 403 answers the fifth request, four delays of one second after
+  // the start of the crawl, so it comes at the wall time 0.
+  await using clock = new TestClock(t, -4000);
 
-  const first = await crawled(
-    crawler(new Origins(noRetries, null, clock)).crawl(
-      ['https://site.test/sitemap.xml'],
-      null,
-      { signal: t.signal },
+  const first = await clock.until(
+    crawled(
+      crawler(new Origins(noRetries, null, clock)).crawl(
+        ['https://site.test/sitemap.xml'],
+        null,
+        { signal: t.signal },
+      ),
     ),
   );
 
@@ -241,16 +245,18 @@ test('three 403s in a row without Retry-After block their origin for an hour', a
 });
 
 test('a single 403 is a failure of its page, not a block, so the rest of its origin still downloads', async (t) => {
-  const clock = wallClock();
   const requests: string[] = [];
   await using _server = new Msw().intercept(
     sites(requests, { path: 'site.test/a', status: 403 }),
   );
+  await using clock = new TestClock(t, 0);
 
-  const first = await crawled(
-    crawler(new Origins(noRetries, null, clock)).crawl(starts, null, {
-      signal: t.signal,
-    }),
+  const first = await clock.until(
+    crawled(
+      crawler(new Origins(noRetries, null, clock)).crawl(starts, null, {
+        signal: t.signal,
+      }),
+    ),
   );
 
   // The origins take turns.
@@ -269,7 +275,6 @@ test('a single 403 is a failure of its page, not a block, so the rest of its ori
 });
 
 test('a 429 with an HTTP-date Retry-After blocks its origin until that date', async (t) => {
-  const clock = wallClock();
   const requests: string[] = [];
   await using _server = new Msw().intercept(
     sites(requests, {
@@ -278,11 +283,14 @@ test('a 429 with an HTTP-date Retry-After blocks its origin until that date', as
       headers: { 'retry-after': new Date(300_000).toUTCString() },
     }),
   );
+  await using clock = new TestClock(t, 0);
 
-  const first = await crawled(
-    crawler(new Origins(noRetries, null, clock)).crawl(starts, null, {
-      signal: t.signal,
-    }),
+  const first = await clock.until(
+    crawled(
+      crawler(new Origins(noRetries, null, clock)).crawl(starts, null, {
+        signal: t.signal,
+      }),
+    ),
   );
 
   assert.equal(first.nextDue, 300_000);
@@ -290,7 +298,6 @@ test('a 429 with an HTTP-date Retry-After blocks its origin until that date', as
 });
 
 test('a block reached through a redirect stops requests to the origin that answered, and not to the origin that redirected', async (t) => {
-  const clock = wallClock();
   const requests: string[] = [];
   await using server = new Msw().intercept(
     http.get('http://site.test/*', ({ request }) => {
@@ -317,12 +324,15 @@ test('a block reached through a redirect stops requests to the origin that answe
       });
     }),
   );
+  await using clock = new TestClock(t, 0);
 
-  const first = await crawled(
-    crawler(new Origins(noRetries, null, clock)).crawl(
-      ['http://site.test/sitemap.xml'],
-      null,
-      { signal: t.signal },
+  const first = await clock.until(
+    crawled(
+      crawler(new Origins(noRetries, null, clock)).crawl(
+        ['http://site.test/sitemap.xml'],
+        null,
+        { signal: t.signal },
+      ),
     ),
   );
   const firstRequests = requests.splice(0);
@@ -336,13 +346,15 @@ test('a block reached through a redirect stops requests to the origin that answe
         : HttpResponse.html('<p>page</p>');
     }),
   );
-  await crawled(
-    crawler(new Origins(noRetries, null, clock)).crawl(
-      ['http://site.test/sitemap.xml'],
+  await clock.until(
+    crawled(
+      crawler(new Origins(noRetries, null, clock)).crawl(
+        ['http://site.test/sitemap.xml'],
+        first.kept,
+        { signal: t.signal },
+      ),
       first.kept,
-      { signal: t.signal },
     ),
-    first.kept,
   );
 
   // Each redirect is a request of its own origin: https://site.test is
@@ -369,7 +381,6 @@ test('a block reached through a redirect stops requests to the origin that answe
 });
 
 test('a tolerated 404 opens no breaker, so the rest of its origin still downloads', async (t) => {
-  const clock = wallClock();
   const requests: string[] = [];
   await using _server = new Msw().intercept(
     http.get('https://site.test/*', ({ request }) => {
@@ -384,15 +395,18 @@ test('a tolerated 404 opens no breaker, so the rest of its origin still download
       return HttpResponse.html('<p>Page</p>');
     }),
   );
+  await using clock = new TestClock(t, 0);
 
-  const first = await crawled(
-    new Origins(noRetries, null, clock)
-      .crawler(
-        noRetries,
-        [new LinkReader({ maxDepth: 1, maxPages: 100 })],
-        new AdaptiveRevisit(),
-      )
-      .crawl(['https://site.test/'], null, { signal: t.signal }),
+  const first = await clock.until(
+    crawled(
+      new Origins(noRetries, null, clock)
+        .crawler(
+          noRetries,
+          [new LinkReader({ maxDepth: 1, maxPages: 100 })],
+          new AdaptiveRevisit(),
+        )
+        .crawl(['https://site.test/'], null, { signal: t.signal }),
+    ),
   );
 
   assert.deepEqual(requests, [

@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
+import { TestClock } from '@zukhruf/testing/clock';
 import { Msw } from '@zukhruf/testing/msw';
 import got from 'got';
 import { type HttpHandler, HttpResponse, http } from 'msw';
@@ -27,7 +28,6 @@ import {
   day,
   hour,
 } from './index.ts';
-import { InstantClock } from './testing/instant-clock.ts';
 
 // The real timers and a wall time of the test's own, which the test moves.
 // The tests of one file run at the same time, so none mocks the global Date.
@@ -111,7 +111,6 @@ const request: CrawlRequest = {
 };
 
 test('a page that is not due is not requested and comes out as deferred after the pages, and it is requested again once due', async (t) => {
-  const clock = wallClock();
   const requests: string[] = [];
   await using _server = mockWeb(
     http.get('https://site.test/*', ({ request }) => {
@@ -121,22 +120,27 @@ test('a page that is not due is not requested and comes out as deferred after th
         : HttpResponse.html('<p>A</p>');
     }),
   );
+  await using clock = new TestClock(t, 0);
   const crawler = siteCrawler(clock, new AdaptiveRevisit());
 
-  const first = await crawled(
-    crawler.crawl(['https://site.test/'], null, { signal: t.signal }),
+  const first = await clock.until(
+    crawled(crawler.crawl(['https://site.test/'], null, { signal: t.signal })),
   );
-  clock.time = hour;
+  await clock.setSystemTime(hour);
   requests.length = 0;
-  const early = await crawled(
-    crawler.crawl(['https://site.test/'], first.kept, { signal: t.signal }),
-    first.kept,
+  const early = await clock.until(
+    crawled(
+      crawler.crawl(['https://site.test/'], first.kept, { signal: t.signal }),
+      first.kept,
+    ),
   );
-  clock.time = day;
+  await clock.setSystemTime(day);
   requests.length = 0;
-  const due = await crawled(
-    crawler.crawl(['https://site.test/'], early.kept, { signal: t.signal }),
-    early.kept,
+  const due = await clock.until(
+    crawled(
+      crawler.crawl(['https://site.test/'], early.kept, { signal: t.signal }),
+      early.kept,
+    ),
   );
 
   assert.deepEqual(first.pages, [{ path: '/a', change: 'unknown' }]);
@@ -156,13 +160,14 @@ test('a caller that keeps no memento gets every page on every crawl', async (t) 
       return HttpResponse.html('<a href="/a">A</a>');
     }),
   );
-  const crawler = siteCrawler(globalThis, new AdaptiveRevisit());
+  await using clock = new TestClock(t, Date.UTC(2026, 0, 1));
+  const crawler = siteCrawler(clock, new AdaptiveRevisit());
 
-  await crawled(
-    crawler.crawl(['https://site.test/'], null, { signal: t.signal }),
+  await clock.until(
+    crawled(crawler.crawl(['https://site.test/'], null, { signal: t.signal })),
   );
-  const again = await crawled(
-    crawler.crawl(['https://site.test/'], null, { signal: t.signal }),
+  const again = await clock.until(
+    crawled(crawler.crawl(['https://site.test/'], null, { signal: t.signal })),
   );
 
   assert.deepEqual(again.pages, [{ path: '/a', change: 'unknown' }]);
@@ -170,7 +175,6 @@ test('a caller that keeps no memento gets every page on every crawl', async (t) 
 });
 
 test('a page whose body changed is handed back as modified', async (t) => {
-  const clock = wallClock();
   let body = '<p>First</p>';
   await using _server = mockWeb(
     http.get('https://site.test/*', ({ request }) =>
@@ -179,16 +183,19 @@ test('a page whose body changed is handed back as modified', async (t) => {
         : HttpResponse.html(body),
     ),
   );
+  await using clock = new TestClock(t, 0);
   const crawler = siteCrawler(clock, new FixedRevisit({ every: hour }));
 
-  const first = await crawled(
-    crawler.crawl(['https://site.test/'], null, { signal: t.signal }),
+  const first = await clock.until(
+    crawled(crawler.crawl(['https://site.test/'], null, { signal: t.signal })),
   );
   body = '<p>Second</p>';
-  clock.time = hour;
-  const changed = await crawled(
-    crawler.crawl(['https://site.test/'], first.kept, { signal: t.signal }),
-    first.kept,
+  await clock.setSystemTime(hour);
+  const changed = await clock.until(
+    crawled(
+      crawler.crawl(['https://site.test/'], first.kept, { signal: t.signal }),
+      first.kept,
+    ),
   );
 
   assert.deepEqual(changed.pages, [{ path: '/a', change: 'modified' }]);
@@ -220,7 +227,6 @@ test('a visit is timed at the start of its crawl, so a page due one interval lat
 });
 
 test('a failed page is due again two hours later even when nothing lists it, and is not deferred before then', async (t) => {
-  const clock = wallClock();
   let listed = true;
   let broken = true;
   const requests: string[] = [];
@@ -234,25 +240,30 @@ test('a failed page is due again two hours later even when nothing lists it, and
         : HttpResponse.html('<p>A</p>');
     }),
   );
+  await using clock = new TestClock(t, 0);
   const crawler = siteCrawler(clock, new AdaptiveRevisit());
 
-  const first = await crawled(
-    crawler.crawl(['https://site.test/'], null, { signal: t.signal }),
+  const first = await clock.until(
+    crawled(crawler.crawl(['https://site.test/'], null, { signal: t.signal })),
   );
-  clock.time = hour;
-  const waiting = await crawled(
-    crawler.crawl(['https://site.test/'], first.kept, { signal: t.signal }),
-    first.kept,
+  await clock.setSystemTime(hour);
+  const waiting = await clock.until(
+    crawled(
+      crawler.crawl(['https://site.test/'], first.kept, { signal: t.signal }),
+      first.kept,
+    ),
   );
   listed = false;
   broken = false;
-  clock.time = 2 * hour;
+  await clock.setSystemTime(2 * hour);
   requests.length = 0;
-  const retried = await crawled(
-    crawler.crawl(['https://site.test/'], waiting.kept, {
-      signal: t.signal,
-    }),
-    waiting.kept,
+  const retried = await clock.until(
+    crawled(
+      crawler.crawl(['https://site.test/'], waiting.kept, {
+        signal: t.signal,
+      }),
+      waiting.kept,
+    ),
   );
 
   assert.deepEqual(first.failed, ['/a']);
@@ -263,7 +274,6 @@ test('a failed page is due again two hours later even when nothing lists it, and
 });
 
 test('a gone page waits a day, is not deferred meanwhile, and is handed back once it returns', async (t) => {
-  const clock = wallClock();
   let gone = true;
   const requests: string[] = [];
   await using _server = mockWeb(
@@ -276,25 +286,30 @@ test('a gone page waits a day, is not deferred meanwhile, and is handed back onc
         : HttpResponse.html('<p>A</p>');
     }),
   );
+  await using clock = new TestClock(t, 0);
   const crawler = siteCrawler(clock, new AdaptiveRevisit());
 
-  const first = await crawled(
-    crawler.crawl(['https://site.test/'], null, { signal: t.signal }),
+  const first = await clock.until(
+    crawled(crawler.crawl(['https://site.test/'], null, { signal: t.signal })),
   );
-  clock.time = hour;
+  await clock.setSystemTime(hour);
   requests.length = 0;
-  const waiting = await crawled(
-    crawler.crawl(['https://site.test/'], first.kept, { signal: t.signal }),
-    first.kept,
+  const waiting = await clock.until(
+    crawled(
+      crawler.crawl(['https://site.test/'], first.kept, { signal: t.signal }),
+      first.kept,
+    ),
   );
   const waitingRequests = requests.splice(0);
   gone = false;
-  clock.time = day;
-  const back = await crawled(
-    crawler.crawl(['https://site.test/'], waiting.kept, {
-      signal: t.signal,
-    }),
-    waiting.kept,
+  await clock.setSystemTime(day);
+  const back = await clock.until(
+    crawled(
+      crawler.crawl(['https://site.test/'], waiting.kept, {
+        signal: t.signal,
+      }),
+      waiting.kept,
+    ),
   );
 
   assert.deepEqual(waitingRequests, ['/']);
@@ -303,7 +318,6 @@ test('a gone page waits a day, is not deferred meanwhile, and is handed back onc
 });
 
 test('a page that fails three visits in a row is gone: it waits a day, then half again as long at each gone visit, and a visit that succeeds starts the count again', async (t) => {
-  const clock = wallClock();
   let broken = true;
   await using _server = mockWeb(
     http.get('https://site.test/*', ({ request }) => {
@@ -314,7 +328,8 @@ test('a page that fails three visits in a row is gone: it waits a day, then half
         : HttpResponse.html('<p>A</p>');
     }),
   );
-  const crawler = new Origins(got, null, new InstantClock(clock.Date)).crawler(
+  await using clock = new TestClock(t, 0);
+  const crawler = new Origins(got, null, clock).crawler(
     got,
     [new LinkReader({ maxDepth: 1, maxPages: 100 })],
     everyCrawl('https://site.test/', new FixedRevisit({ every: 30 * day })),
@@ -322,15 +337,15 @@ test('a page that fails three visits in a row is gone: it waits a day, then half
   let kept: SavedCrawl | null = null;
   const waits: number[] = [];
   const visit = async () => {
-    const at = clock.time;
+    const at = clock.Date.now();
     const crawl = crawler.crawl(['https://site.test/'], kept, {
       signal: t.signal,
     });
-    ({ kept } = await crawled(crawl, kept));
+    ({ kept } = await clock.until(crawled(crawl, kept)));
     const next = crawl.nextDue();
     assert.ok(next !== null);
     waits.push((next - at) / hour);
-    clock.time = Math.ceil(next);
+    await clock.setSystemTime(Math.ceil(next));
   };
 
   for (let failure = 0; failure < 4; failure++) await visit();
@@ -343,7 +358,6 @@ test('a page that fails three visits in a row is gone: it waits a day, then half
 });
 
 test('a gone page waits half again as long at each gone visit, up to ninety days', async (t) => {
-  const clock = wallClock();
   await using _server = mockWeb(
     http.get('https://site.test/*', ({ request }) =>
       pathOf(request.url) === '/'
@@ -351,7 +365,8 @@ test('a gone page waits half again as long at each gone visit, up to ninety days
         : new HttpResponse(null, { status: 410 }),
     ),
   );
-  const crawler = new Origins(got, null, new InstantClock(clock.Date)).crawler(
+  await using clock = new TestClock(t, 0);
+  const crawler = new Origins(got, null, clock).crawler(
     got,
     [new LinkReader({ maxDepth: 1, maxPages: 100 })],
     everyCrawl('https://site.test/', new FixedRevisit({ every: day })),
@@ -360,15 +375,15 @@ test('a gone page waits half again as long at each gone visit, up to ninety days
   const waits: number[] = [];
 
   for (let visit = 0; visit < 14; visit++) {
-    const at = clock.time;
+    const at = clock.Date.now();
     const crawl = crawler.crawl(['https://site.test/'], kept, {
       signal: t.signal,
     });
-    ({ kept } = await crawled(crawl, kept));
+    ({ kept } = await clock.until(crawled(crawl, kept)));
     const next = crawl.nextDue();
     assert.ok(next !== null);
     waits.push((next - at) / day);
-    clock.time = Math.ceil(next);
+    await clock.setSystemTime(Math.ceil(next));
   }
 
   assert.deepEqual(
@@ -381,7 +396,6 @@ test('a gone page waits half again as long at each gone visit, up to ninety days
 });
 
 test('a page that failed keeps the body digest of its last download, so the download after the failure compares with it', async (t) => {
-  const clock = wallClock();
   let broken = false;
   await using _server = mockWeb(
     http.get('https://site.test/*', ({ request }) => {
@@ -392,22 +406,27 @@ test('a page that failed keeps the body digest of its last download, so the down
         : HttpResponse.html('<p>A</p>');
     }),
   );
+  await using clock = new TestClock(t, 0);
   const crawler = siteCrawler(clock, new FixedRevisit({ every: hour }));
 
-  const first = await crawled(
-    crawler.crawl(['https://site.test/'], null, { signal: t.signal }),
+  const first = await clock.until(
+    crawled(crawler.crawl(['https://site.test/'], null, { signal: t.signal })),
   );
   broken = true;
-  clock.time = hour;
-  const failed = await crawled(
-    crawler.crawl(['https://site.test/'], first.kept, { signal: t.signal }),
-    first.kept,
+  await clock.setSystemTime(hour);
+  const failed = await clock.until(
+    crawled(
+      crawler.crawl(['https://site.test/'], first.kept, { signal: t.signal }),
+      first.kept,
+    ),
   );
   broken = false;
-  clock.time = 3 * hour;
-  const back = await crawled(
-    crawler.crawl(['https://site.test/'], failed.kept, { signal: t.signal }),
-    failed.kept,
+  await clock.setSystemTime(3 * hour);
+  const back = await clock.until(
+    crawled(
+      crawler.crawl(['https://site.test/'], failed.kept, { signal: t.signal }),
+      failed.kept,
+    ),
   );
 
   assert.deepEqual(failed.failed, ['/a']);
@@ -415,7 +434,6 @@ test('a page that failed keeps the body digest of its last download, so the down
 });
 
 test('a page that answers 304 is unmodified: no failure, it is deferred, it is due by its policy, and its next download compares with the body before', async (t) => {
-  const clock = wallClock();
   let status = 200;
   await using _server = mockWeb(
     http.get('https://site.test/*', ({ request }) => {
@@ -426,25 +444,28 @@ test('a page that answers 304 is unmodified: no failure, it is deferred, it is d
         : HttpResponse.html('<p>A</p>');
     }),
   );
+  await using clock = new TestClock(t, 0);
   const crawler = siteCrawler(clock, new FixedRevisit({ every: hour }));
 
-  const first = await crawled(
-    crawler.crawl(['https://site.test/'], null, { signal: t.signal }),
+  const first = await clock.until(
+    crawled(crawler.crawl(['https://site.test/'], null, { signal: t.signal })),
   );
   status = 304;
-  clock.time = hour;
+  await clock.setSystemTime(hour);
   const crawl = crawler.crawl(['https://site.test/'], first.kept, {
     signal: t.signal,
   });
-  const unmodified = await crawled(crawl, first.kept);
+  const unmodified = await clock.until(crawled(crawl, first.kept));
   const due = crawl.nextDue();
   status = 200;
-  clock.time = 2 * hour;
-  const next = await crawled(
-    crawler.crawl(['https://site.test/'], unmodified.kept, {
-      signal: t.signal,
-    }),
-    unmodified.kept,
+  await clock.setSystemTime(2 * hour);
+  const next = await clock.until(
+    crawled(
+      crawler.crawl(['https://site.test/'], unmodified.kept, {
+        signal: t.signal,
+      }),
+      unmodified.kept,
+    ),
   );
 
   assert.deepEqual(unmodified.failed, []);
@@ -457,7 +478,6 @@ test('a page that answers 304 is unmodified: no failure, it is deferred, it is d
 
 test('a listing that gives a page another lastModified makes it due at once, and the page carries the new hint', async (t) => {
   const now = Date.parse('2026-11-01T00:00:00Z');
-  const clock = wallClock(now);
   let lastModified = '2026-10-01';
   await using _server = mockWeb(
     http.get('https://site.test/*', ({ request }) =>
@@ -468,6 +488,7 @@ test('a listing that gives a page another lastModified makes it due at once, and
         : HttpResponse.html('<p>A</p>'),
     ),
   );
+  await using clock = new TestClock(t, now);
   const crawler = new Origins(got, null, clock).crawler(
     got,
     [new ListingReader()],
@@ -483,11 +504,11 @@ test('a listing that gives a page another lastModified makes it due at once, and
     return { hints, kept: applySnapshot(before, crawl.snapshot()) };
   };
 
-  const first = await hinted(null);
-  clock.time = now + hour;
-  const same = await hinted(first.kept);
+  const first = await clock.until(hinted(null));
+  await clock.setSystemTime(now + hour);
+  const same = await clock.until(hinted(first.kept));
   lastModified = '2026-10-02';
-  const changed = await hinted(same.kept);
+  const changed = await clock.until(hinted(same.kept));
 
   assert.deepEqual(first.hints, ['2026-10-01']);
   assert.deepEqual(same.hints, []);
@@ -495,7 +516,6 @@ test('a listing that gives a page another lastModified makes it due at once, and
 });
 
 test('a known page that is due and that no listing names goes after the pages this crawl lists', async (t) => {
-  const clock = wallClock();
   let items = ['/a'];
   const requests: string[] = [];
   await using _server = mockWeb(
@@ -513,30 +533,36 @@ test('a known page that is due and that no listing names goes after the pages th
         : HttpResponse.html('<p>Page</p>');
     }),
   );
+  await using clock = new TestClock(t, 0);
   const crawler = new Origins(got, null, clock).crawler(
     got,
     [new ListingReader()],
     new AlwaysRevisit(),
   );
 
-  const first = await crawled(
-    crawler.crawl(['https://site.test/feed.json'], null, { signal: t.signal }),
+  const first = await clock.until(
+    crawled(
+      crawler.crawl(['https://site.test/feed.json'], null, {
+        signal: t.signal,
+      }),
+    ),
   );
   items = ['/b'];
-  clock.time = 1;
+  await clock.setSystemTime(1);
   requests.length = 0;
-  await crawled(
-    crawler.crawl(['https://site.test/feed.json'], first.kept, {
-      signal: t.signal,
-    }),
-    first.kept,
+  await clock.until(
+    crawled(
+      crawler.crawl(['https://site.test/feed.json'], first.kept, {
+        signal: t.signal,
+      }),
+      first.kept,
+    ),
   );
 
   assert.deepEqual(requests, ['/feed.json', '/b', '/a']);
 });
 
 test('fail makes a handed-back page due as a failed one: it is not deferred, and its next download has no body to compare', async (t) => {
-  const clock = wallClock();
   await using _server = mockWeb(
     http.get('https://site.test/*', ({ request }) =>
       pathOf(request.url) === '/'
@@ -544,25 +570,33 @@ test('fail makes a handed-back page due as a failed one: it is not deferred, and
         : HttpResponse.html('<p>A</p>'),
     ),
   );
+  await using clock = new TestClock(t, 0);
   const crawler = siteCrawler(clock, new AdaptiveRevisit());
   const crawl = crawler.crawl(['https://site.test/'], null, {
     signal: t.signal,
   });
-  for await (const entry of crawl)
-    if ('response' in entry) crawl.fail(entry.url);
+  const read = async () => {
+    for await (const entry of crawl)
+      if ('response' in entry) crawl.fail(entry.url);
+  };
+  await clock.until(read());
   const kept = applySnapshot(null, crawl.snapshot());
 
-  clock.time = hour;
-  const waiting = await crawled(
-    crawler.crawl(['https://site.test/'], kept, { signal: t.signal }),
-    kept,
+  await clock.setSystemTime(hour);
+  const waiting = await clock.until(
+    crawled(
+      crawler.crawl(['https://site.test/'], kept, { signal: t.signal }),
+      kept,
+    ),
   );
-  clock.time = 2 * hour;
-  const retried = await crawled(
-    crawler.crawl(['https://site.test/'], waiting.kept, {
-      signal: t.signal,
-    }),
-    waiting.kept,
+  await clock.setSystemTime(2 * hour);
+  const retried = await clock.until(
+    crawled(
+      crawler.crawl(['https://site.test/'], waiting.kept, {
+        signal: t.signal,
+      }),
+      waiting.kept,
+    ),
   );
 
   assert.deepEqual(waiting.pages, []);
@@ -575,7 +609,6 @@ test('fail makes a handed-back page due as a failed one: it is not deferred, and
 });
 
 test('a linked page that is not due spends no LinkReader budget, so the budget reaches a page the last crawl could not', async (t) => {
-  const clock = wallClock();
   const requests: string[] = [];
   await using _server = mockWeb(
     http.get('https://site.test/*', ({ request }) => {
@@ -585,6 +618,7 @@ test('a linked page that is not due spends no LinkReader budget, so the budget r
         : HttpResponse.html('<p>Page</p>');
     }),
   );
+  await using clock = new TestClock(t, 0);
   const crawler = new Origins(got, null, clock).crawler(
     got,
     [new LinkReader({ maxDepth: 1, maxPages: 1 })],
@@ -596,14 +630,16 @@ test('a linked page that is not due spends no LinkReader budget, so the budget r
     include: [new URLPattern({ pathname: '/nothing' })],
   });
 
-  const first = await crawled(
-    crawler.crawl(['https://site.test/'], null, linksOnly()),
+  const first = await clock.until(
+    crawled(crawler.crawl(['https://site.test/'], null, linksOnly())),
   );
   const firstRequests = requests.splice(0);
-  clock.time = hour;
-  await crawled(
-    crawler.crawl(['https://site.test/'], first.kept, linksOnly()),
-    first.kept,
+  await clock.setSystemTime(hour);
+  await clock.until(
+    crawled(
+      crawler.crawl(['https://site.test/'], first.kept, linksOnly()),
+      first.kept,
+    ),
   );
 
   assert.deepEqual(firstRequests, ['/', '/a']);
@@ -611,7 +647,6 @@ test('a linked page that is not due spends no LinkReader budget, so the budget r
 });
 
 test('AlwaysRevisit makes every visited URL due in the next crawl, failed and gone ones too', async (t) => {
-  const clock = wallClock();
   const requests: string[] = [];
   await using _server = mockWeb(
     http.get('https://site.test/*', ({ request }) => {
@@ -626,16 +661,19 @@ test('AlwaysRevisit makes every visited URL due in the next crawl, failed and go
       return HttpResponse.html('<p>A</p>');
     }),
   );
+  await using clock = new TestClock(t, 0);
   const crawler = siteCrawler(clock, new AlwaysRevisit());
 
-  const first = await crawled(
-    crawler.crawl(['https://site.test/'], null, { signal: t.signal }),
+  const first = await clock.until(
+    crawled(crawler.crawl(['https://site.test/'], null, { signal: t.signal })),
   );
-  clock.time = 1;
+  await clock.setSystemTime(1);
   requests.length = 0;
-  await crawled(
-    crawler.crawl(['https://site.test/'], first.kept, { signal: t.signal }),
-    first.kept,
+  await clock.until(
+    crawled(
+      crawler.crawl(['https://site.test/'], first.kept, { signal: t.signal }),
+      first.kept,
+    ),
   );
 
   assert.deepEqual(requests.sort(), ['/', '/a', '/broken', '/gone']);
@@ -755,7 +793,6 @@ test('CompositeRevisit routes a URL to the first matching policy or the fallback
 });
 
 test('nextDue gives when the next crawl has a known URL due, starting URLs included, and null before any visit', async (t) => {
-  const clock = wallClock();
   await using _server = mockWeb(
     http.get('https://site.test/*', ({ request }) =>
       pathOf(request.url) === '/'
@@ -763,6 +800,7 @@ test('nextDue gives when the next crawl has a known URL due, starting URLs inclu
         : new HttpResponse(null, { status: 400 }),
     ),
   );
+  await using clock = new TestClock(t, 0);
   const crawl = new Origins(got, null, clock)
     .crawler(
       got,
@@ -772,7 +810,7 @@ test('nextDue gives when the next crawl has a known URL due, starting URLs inclu
     .crawl(['https://site.test/'], null, { signal: t.signal });
   const before = crawl.nextDue();
 
-  await crawled(crawl);
+  await clock.until(crawled(crawl));
 
   assert.equal(before, null);
   // The start is due a day later; /a failed, so it is due two hours later.
@@ -780,7 +818,6 @@ test('nextDue gives when the next crawl has a known URL due, starting URLs inclu
 });
 
 test('a feed is due again within half the time its items cover, whatever the policy, so it rolls no item off unseen', async (t) => {
-  const clock = wallClock();
   let dated = true;
   await using _server = mockWeb(
     http.get('https://site.test/*', ({ request }) =>
@@ -796,6 +833,7 @@ test('a feed is due again within half the time its items cover, whatever the pol
         : HttpResponse.html('<p>Page</p>'),
     ),
   );
+  await using clock = new TestClock(t, 0);
   const crawler = new Origins(got, null, clock).crawler(
     got,
     [new ListingReader()],
@@ -805,12 +843,13 @@ test('a feed is due again within half the time its items cover, whatever the pol
   const crawl = crawler.crawl(['https://site.test/feed.xml'], null, {
     signal: t.signal,
   });
-  await crawled(crawl);
+  await clock.until(crawled(crawl));
   dated = false;
+  await clock.setSystemTime(0);
   const undated = crawler.crawl(['https://site.test/feed.xml'], null, {
     signal: t.signal,
   });
-  await crawled(undated);
+  await clock.until(crawled(undated));
 
   // The items cover four hours, so the feed is due within two; its pages a day later.
   assert.equal(crawl.nextDue(), 2 * hour);
@@ -879,7 +918,6 @@ test('OnceRevisit never makes a page that loaded due again, and asks a failed or
 });
 
 test('under an include that selects more pages, a known page that LinkReader read for its links is requested at once and handed back, not deferred (#3541)', async (t) => {
-  const clock = wallClock();
   const requests: string[] = [];
   await using _server = mockWeb(
     http.get('https://site.test/*', ({ request }) => {
@@ -889,27 +927,32 @@ test('under an include that selects more pages, a known page that LinkReader rea
         : HttpResponse.html('<p>Page</p>');
     }),
   );
-  const crawler = new Origins(got, null, new InstantClock(clock.Date)).crawler(
+  await using clock = new TestClock(t, 0);
+  const crawler = new Origins(got, null, clock).crawler(
     got,
     [new LinkReader({ maxDepth: 1, maxPages: 100 })],
     new AdaptiveRevisit(),
   );
   const a = new URLPattern('https://site.test/a/*');
 
-  const first = await crawled(
-    crawler.crawl(['https://site.test/'], null, {
-      signal: t.signal,
-      include: [a],
-    }),
+  const first = await clock.until(
+    crawled(
+      crawler.crawl(['https://site.test/'], null, {
+        signal: t.signal,
+        include: [a],
+      }),
+    ),
   );
-  clock.time = hour;
+  await clock.setSystemTime(hour);
   requests.length = 0;
-  const widened = await crawled(
-    crawler.crawl(['https://site.test/'], first.kept, {
-      signal: t.signal,
-      include: [a, new URLPattern('https://site.test/b/*')],
-    }),
-    first.kept,
+  const widened = await clock.until(
+    crawled(
+      crawler.crawl(['https://site.test/'], first.kept, {
+        signal: t.signal,
+        include: [a, new URLPattern('https://site.test/b/*')],
+      }),
+      first.kept,
+    ),
   );
 
   assert.deepEqual(first.pages, [{ path: '/a/1', change: 'unknown' }]);
@@ -924,7 +967,6 @@ test('under an include that selects more pages, a known page that LinkReader rea
 });
 
 test('under expand patterns that keep more, the page on another website that a list hands back is read again at once, and the page it links that the new pattern keeps is handed back (#3541)', async (t) => {
-  const clock = wallClock();
   await using _server = mockWeb(
     http.get('https://list.test/programs', () =>
       HttpResponse.html(
@@ -938,7 +980,8 @@ test('under expand patterns that keep more, the page on another website that a l
     ),
     http.get('https://company.test/*', () => HttpResponse.html('<p>Page</p>')),
   );
-  const crawler = new Origins(got, null, new InstantClock(clock.Date)).crawler(
+  await using clock = new TestClock(t, 0);
+  const crawler = new Origins(got, null, clock).crawler(
     got,
     [
       new PaginationReader({ strategy: 'all' }),
@@ -949,19 +992,23 @@ test('under expand patterns that keep more, the page on another website that a l
   );
   const startups = new URLPattern({ pathname: '*start*' });
 
-  const first = await crawled(
-    crawler.crawl(['https://list.test/programs'], null, {
-      signal: t.signal,
-      expand: [startups],
-    }),
+  const first = await clock.until(
+    crawled(
+      crawler.crawl(['https://list.test/programs'], null, {
+        signal: t.signal,
+        expand: [startups],
+      }),
+    ),
   );
-  clock.time = hour;
-  const widened = await crawled(
-    crawler.crawl(['https://list.test/programs'], first.kept, {
-      signal: t.signal,
-      expand: [startups, new URLPattern({ pathname: '*credit*' })],
-    }),
-    first.kept,
+  await clock.setSystemTime(hour);
+  const widened = await clock.until(
+    crawled(
+      crawler.crawl(['https://list.test/programs'], first.kept, {
+        signal: t.signal,
+        expand: [startups, new URLPattern({ pathname: '*credit*' })],
+      }),
+      first.kept,
+    ),
   );
 
   assert.deepEqual(first.pages.map(({ path }) => path).toSorted(), [
@@ -976,7 +1023,6 @@ test('under expand patterns that keep more, the page on another website that a l
 });
 
 test('a saved crawl whose memento records no scope, as one saved before the crawl kept its scope, reads its listings once, then as its revisit policy says (#3541)', async (t) => {
-  const clock = wallClock();
   const requests: string[] = [];
   await using _server = mockWeb(
     http.get('https://site.test/*', ({ request }) => {
@@ -988,29 +1034,34 @@ test('a saved crawl whose memento records no scope, as one saved before the craw
         : HttpResponse.html('<p>A</p>');
     }),
   );
-  const crawler = new Origins(got, null, new InstantClock(clock.Date)).crawler(
+  await using clock = new TestClock(t, 0);
+  const crawler = new Origins(got, null, clock).crawler(
     got,
     [new ListingReader()],
     new AdaptiveRevisit(),
   );
   const options = { signal: t.signal };
-  const first = await crawled(
-    crawler.crawl(['https://site.test/sitemap.xml'], null, options),
+  const first = await clock.until(
+    crawled(crawler.crawl(['https://site.test/sitemap.xml'], null, options)),
   );
   // The memento as the crawler saved it before #3541: no scope.
   const { crawl, pages } = first.kept.memento;
   const saved = { memento: { crawl, pages }, urls: first.kept.urls };
-  clock.time = hour;
+  await clock.setSystemTime(hour);
   requests.length = 0;
-  const unscoped = await crawled(
-    crawler.crawl(['https://site.test/sitemap.xml'], saved, options),
-    saved,
+  const unscoped = await clock.until(
+    crawled(
+      crawler.crawl(['https://site.test/sitemap.xml'], saved, options),
+      saved,
+    ),
   );
   const unscopedRequests = requests.splice(0);
-  clock.time = 2 * hour;
-  const resumed = await crawled(
-    crawler.crawl(['https://site.test/sitemap.xml'], unscoped.kept, options),
-    unscoped.kept,
+  await clock.setSystemTime(2 * hour);
+  const resumed = await clock.until(
+    crawled(
+      crawler.crawl(['https://site.test/sitemap.xml'], unscoped.kept, options),
+      unscoped.kept,
+    ),
   );
 
   assert.deepEqual(unscopedRequests, ['/sitemap.xml']);
@@ -1020,7 +1071,6 @@ test('a saved crawl whose memento records no scope, as one saved before the craw
 });
 
 test('a run under a new include that stops early leaves the listings it did not read due, so the next run reads them, also one that no listing names any more (#3541)', async (t) => {
-  const clock = wallClock();
   let sitemaps = ['/s1.xml', '/s2.xml'];
   await using _server = mockWeb(
     http.get('https://site.test/*', ({ request }) => {
@@ -1036,40 +1086,48 @@ test('a run under a new include that stops early leaves the listings it did not 
       return HttpResponse.html('<p>Page</p>');
     }),
   );
-  const crawler = new Origins(got, null, new InstantClock(clock.Date)).crawler(
+  await using clock = new TestClock(t, 0);
+  const crawler = new Origins(got, null, clock).crawler(
     got,
     [new ListingReader()],
     new AdaptiveRevisit(),
   );
   const a = new URLPattern('https://site.test/a/*');
   const both = [a, new URLPattern('https://site.test/b/*')] as const;
-  const first = await crawled(
-    crawler.crawl(['https://site.test/sitemap.xml'], null, {
-      signal: t.signal,
-      include: [a],
-    }),
+  const first = await clock.until(
+    crawled(
+      crawler.crawl(['https://site.test/sitemap.xml'], null, {
+        signal: t.signal,
+        include: [a],
+      }),
+    ),
   );
   // The index names /s2.xml no more: only the crawl's record of it is left.
   sitemaps = ['/s1.xml'];
-  clock.time = hour;
+  await clock.setSystemTime(hour);
   const stopped = crawler.crawl(['https://site.test/sitemap.xml'], first.kept, {
     signal: t.signal,
     include: both,
   });
   // The host stops after the first entry, the index's progress.
-  for await (const entry of stopped) {
-    assert.ok('progress' in entry);
-    break;
-  }
+  const progressed = async () => {
+    for await (const entry of stopped) {
+      assert.ok('progress' in entry);
+      break;
+    }
+  };
+  await clock.until(progressed());
   const kept = applySnapshot(first.kept, stopped.snapshot());
-  clock.time = 2 * hour;
+  await clock.setSystemTime(2 * hour);
 
-  const next = await crawled(
-    crawler.crawl(['https://site.test/sitemap.xml'], kept, {
-      signal: t.signal,
-      include: both,
-    }),
-    kept,
+  const next = await clock.until(
+    crawled(
+      crawler.crawl(['https://site.test/sitemap.xml'], kept, {
+        signal: t.signal,
+        include: both,
+      }),
+      kept,
+    ),
   );
 
   assert.deepEqual(first.pages, [{ path: '/a/1', change: 'unknown' }]);
@@ -1077,7 +1135,6 @@ test('a run under a new include that stops early leaves the listings it did not 
 });
 
 test('under an include that selects more pages, a page of a JSON list that the crawl handed back is read again at once, and the next page that the new include selects is handed back (#3541)', async (t) => {
-  const clock = wallClock();
   // Each page of the Store API holds its records and declares the next page.
   const page = (next: number) =>
     HttpResponse.json([], {
@@ -1095,30 +1152,35 @@ test('under an include that selects more pages, a page of a JSON list that the c
       ),
     ),
   );
-  const crawler = new Origins(got, null, new InstantClock(clock.Date)).crawler(
+  await using clock = new TestClock(t, 0);
+  const crawler = new Origins(got, null, clock).crawler(
     got,
     [new PaginationReader()],
     new AdaptiveRevisit(),
   );
   const second = new URLPattern({ pathname: '/products', search: 'page=2' });
-  const first = await crawled(
-    crawler.crawl(['https://shop.test/products'], null, {
-      signal: t.signal,
-      include: [second],
-    }),
+  const first = await clock.until(
+    crawled(
+      crawler.crawl(['https://shop.test/products'], null, {
+        signal: t.signal,
+        include: [second],
+      }),
+    ),
   );
-  clock.time = hour;
+  await clock.setSystemTime(hour);
   requests.length = 0;
 
-  const widened = await crawled(
-    crawler.crawl(['https://shop.test/products'], first.kept, {
-      signal: t.signal,
-      include: [
-        second,
-        new URLPattern({ pathname: '/products', search: 'page=3' }),
-      ],
-    }),
-    first.kept,
+  const widened = await clock.until(
+    crawled(
+      crawler.crawl(['https://shop.test/products'], first.kept, {
+        signal: t.signal,
+        include: [
+          second,
+          new URLPattern({ pathname: '/products', search: 'page=3' }),
+        ],
+      }),
+      first.kept,
+    ),
   );
 
   assert.equal(first.pages.length, 1);

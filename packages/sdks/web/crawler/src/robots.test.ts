@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
+import { TestClock } from '@zukhruf/testing/clock';
 import { Msw } from '@zukhruf/testing/msw';
 import got from 'got';
 import { HttpResponse, http } from 'msw';
@@ -14,20 +15,8 @@ import {
   PaginationReader,
   applySnapshot,
 } from './index.ts';
-import { InstantClock } from './testing/instant-clock.ts';
 
-// The real timers and a wall time of the test's own, which the test moves.
-// The tests of one file run at the same time, so none mocks the global Date.
-function wallClock(time = 0) {
-  const clock = {
-    time,
-    Date: { now: () => clock.time },
-    performance,
-    setTimeout,
-    clearTimeout,
-  };
-  return clock;
-}
+const start = Date.UTC(2026, 0, 1);
 
 // Got retries no network error, so a test's failure is its first answer.
 const noRetries = got.extend({ retry: { limit: 0 } });
@@ -48,10 +37,7 @@ function site(requests: string[], robots: () => Response) {
   });
 }
 
-function crawler(
-  clock: ConstructorParameters<typeof Origins>[2],
-  headers: Record<string, string> = {},
-) {
+function crawler(clock: TestClock, headers: Record<string, string> = {}) {
   const http = got.extend({ retry: { limit: 0 }, headers });
   return new Origins(http, null, clock).crawler(
     http,
@@ -87,9 +73,10 @@ test('a URL that robots.txt disallows is not requested, and the other pages are 
       HttpResponse.text('User-agent: *\nDisallow: /private/\n'),
     ),
   );
+  await using clock = new TestClock(t, start);
 
-  const result = await crawled(
-    crawler(globalThis).crawl(starts, null, { signal: t.signal }),
+  const result = await clock.until(
+    crawled(crawler(clock).crawl(starts, null, { signal: t.signal })),
   );
 
   assert.equal(requests[0], '/robots.txt');
@@ -108,11 +95,14 @@ test("one download of a starting page's robots.txt gives both its rules and its 
       ),
     ),
   );
+  await using clock = new TestClock(t, start);
 
-  const result = await crawled(
-    crawler(globalThis).crawl(['https://site.test/'], null, {
-      signal: t.signal,
-    }),
+  const result = await clock.until(
+    crawled(
+      crawler(clock).crawl(['https://site.test/'], null, {
+        signal: t.signal,
+      }),
+    ),
   );
 
   assert.deepEqual(result.pages.filter((page) => page !== '/').toSorted(), [
@@ -135,18 +125,24 @@ test('a read whose rules an earlier read left downloads robots.txt once for its 
       ),
     ),
   );
+  await using clock = new TestClock(t, start);
   const http = got.extend({ retry: { limit: 0 } });
   // An earlier read crawled the site, so its memento holds the rules.
-  const earlier = new Origins(http, null, globalThis);
-  for await (const _ of earlier
-    .crawler(http, [new ListingReader()], new AdaptiveRevisit())
-    .crawl(['https://site.test/'], null, { signal: t.signal }));
+  const earlier = new Origins(http, null, clock);
+  const read = async () => {
+    for await (const _ of earlier
+      .crawler(http, [new ListingReader()], new AdaptiveRevisit())
+      .crawl(['https://site.test/'], null, { signal: t.signal }));
+  };
+  await clock.until(read());
   requests.length = 0;
 
-  const result = await crawled(
-    new Origins(http, earlier.snapshot(), globalThis)
-      .crawler(http, [new ListingReader()], new AdaptiveRevisit())
-      .crawl(['https://site.test/'], null, { signal: t.signal }),
+  const result = await clock.until(
+    crawled(
+      new Origins(http, earlier.snapshot(), clock)
+        .crawler(http, [new ListingReader()], new AdaptiveRevisit())
+        .crawl(['https://site.test/'], null, { signal: t.signal }),
+    ),
   );
 
   assert.deepEqual(result.pages.filter((page) => page !== '/').toSorted(), [
@@ -169,8 +165,9 @@ test('two crawls of one read on one website read its one robots.txt download', a
       ),
     ),
   );
+  await using clock = new TestClock(t, start);
   const http = got.extend({ retry: { limit: 0 } });
-  const origins = new Origins(http, null, globalThis);
+  const origins = new Origins(http, null, clock);
   const crawl = (start: string) =>
     crawled(
       origins
@@ -178,10 +175,9 @@ test('two crawls of one read on one website read its one robots.txt download', a
         .crawl([start], null, { signal: t.signal }),
     );
 
-  const [first, second] = await Promise.all([
-    crawl('https://site.test/'),
-    crawl('https://site.test/home'),
-  ]);
+  const [first, second] = await clock.until(
+    Promise.all([crawl('https://site.test/'), crawl('https://site.test/home')]),
+  );
 
   for (const result of [first, second])
     assert.deepEqual(
@@ -202,14 +198,13 @@ test('rules for another user agent do not apply, and rules for the client user a
     );
   const requests: string[] = [];
   await using _server = new Msw().intercept(site(requests, robots));
+  await using clock = new TestClock(t, start);
 
-  const result = await crawled(
-    crawler(globalThis, { 'user-agent': 'ExampleBot/1.0' }).crawl(
-      starts,
-      null,
-      {
+  const result = await clock.until(
+    crawled(
+      crawler(clock, { 'user-agent': 'ExampleBot/1.0' }).crawl(starts, null, {
         signal: t.signal,
-      },
+      }),
     ),
   );
 
@@ -222,9 +217,10 @@ test('a robots.txt that answers 404 allows every URL', async (t) => {
   await using _server = new Msw().intercept(
     site(requests, () => new HttpResponse(null, { status: 404 })),
   );
+  await using clock = new TestClock(t, start);
 
-  const result = await crawled(
-    crawler(globalThis).crawl(starts, null, { signal: t.signal }),
+  const result = await clock.until(
+    crawled(crawler(clock).crawl(starts, null, { signal: t.signal })),
   );
 
   assert.deepEqual(result.pages, ['/a', '/private/b', '/c']);
@@ -232,7 +228,6 @@ test('a robots.txt that answers 404 allows every URL', async (t) => {
 });
 
 test('a robots.txt that answers 503 holds its origin until Retry-After, and the crawl ends unfinished', async (t) => {
-  const clock = wallClock();
   const requests: string[] = [];
   await using _server = new Msw().intercept(
     site(
@@ -244,9 +239,10 @@ test('a robots.txt that answers 503 holds its origin until Retry-After, and the 
         }),
     ),
   );
+  await using clock = new TestClock(t, 0);
 
-  const result = await crawled(
-    crawler(clock).crawl(starts, null, { signal: t.signal }),
+  const result = await clock.until(
+    crawled(crawler(clock).crawl(starts, null, { signal: t.signal })),
   );
 
   assert.deepEqual(requests, ['/robots.txt']);
@@ -273,19 +269,22 @@ test('a link that robots.txt disallows spends no LinkReader budget', async (t) =
       return HttpResponse.html(`<p>${pathname}</p>`);
     }),
   );
+  await using clock = new TestClock(t, start);
 
   // No page links /nothing, so a linked page downloads only when LinkReader admits it.
-  await crawled(
-    new Origins(noRetries, null, globalThis)
-      .crawler(
-        noRetries,
-        [new LinkReader({ maxDepth: 1, maxPages: 1 })],
-        new AdaptiveRevisit(),
-      )
-      .crawl(['https://site.test/'], null, {
-        ...{ signal: t.signal },
-        include: [new URLPattern({ pathname: '/nothing' })],
-      }),
+  await clock.until(
+    crawled(
+      new Origins(noRetries, null, clock)
+        .crawler(
+          noRetries,
+          [new LinkReader({ maxDepth: 1, maxPages: 1 })],
+          new AdaptiveRevisit(),
+        )
+        .crawl(['https://site.test/'], null, {
+          ...{ signal: t.signal },
+          include: [new URLPattern({ pathname: '/nothing' })],
+        }),
+    ),
   );
 
   assert.deepEqual(requests, ['/robots.txt', '/', '/b']);
@@ -316,19 +315,22 @@ test('a start that redirects to another origin spends no LinkReader budget on a 
       return HttpResponse.html(`<p>${pathname}</p>`);
     }),
   );
+  await using clock = new TestClock(t, start);
 
   // No page links /nothing, so a linked page downloads only when LinkReader admits it.
-  await crawled(
-    new Origins(noRetries, null, globalThis)
-      .crawler(
-        noRetries,
-        [new LinkReader({ maxDepth: 1, maxPages: 1 })],
-        new AdaptiveRevisit(),
-      )
-      .crawl(['https://a.test/'], null, {
-        ...{ signal: t.signal },
-        include: [new URLPattern({ pathname: '/nothing' })],
-      }),
+  await clock.until(
+    crawled(
+      new Origins(noRetries, null, clock)
+        .crawler(
+          noRetries,
+          [new LinkReader({ maxDepth: 1, maxPages: 1 })],
+          new AdaptiveRevisit(),
+        )
+        .crawl(['https://a.test/'], null, {
+          ...{ signal: t.signal },
+          include: [new URLPattern({ pathname: '/nothing' })],
+        }),
+    ),
   );
 
   assert.ok(requests.includes('b.test/b'), requests.join(' '));
@@ -350,18 +352,21 @@ test('a link that the crawl does not select is dropped, not held, on a website w
       () => new HttpResponse(null, { status: 503 }),
     ),
   );
+  await using clock = new TestClock(t, start);
 
-  const result = await crawled(
-    new Origins(noRetries, null, globalThis)
-      .crawler(
-        noRetries,
-        [new PaginationReader({ strategy: 'all' })],
-        new AdaptiveRevisit(),
-      )
-      .crawl(['https://list.test/list'], null, {
-        ...{ signal: t.signal },
-        include: [new URLPattern('https://flaky.test/post/2')],
-      }),
+  const result = await clock.until(
+    crawled(
+      new Origins(noRetries, null, clock)
+        .crawler(
+          noRetries,
+          [new PaginationReader({ strategy: 'all' })],
+          new AdaptiveRevisit(),
+        )
+        .crawl(['https://list.test/list'], null, {
+          ...{ signal: t.signal },
+          include: [new URLPattern('https://flaky.test/post/2')],
+        }),
+    ),
   );
 
   assert.deepEqual(
@@ -395,18 +400,21 @@ test('a link that the crawl does not select asks its website nothing, so a websi
       return new HttpResponse(null, { status: 503 });
     }),
   );
+  await using clock = new TestClock(t, start);
 
-  const result = await crawled(
-    new Origins(noRetries, null, globalThis)
-      .crawler(
-        noRetries,
-        [new PaginationReader({ strategy: 'all' })],
-        new AdaptiveRevisit(),
-      )
-      .crawl(['https://list.test/list'], null, {
-        ...{ signal: t.signal },
-        include: [new URLPattern('https://list.test/post/*')],
-      }),
+  const result = await clock.until(
+    crawled(
+      new Origins(noRetries, null, clock)
+        .crawler(
+          noRetries,
+          [new PaginationReader({ strategy: 'all' })],
+          new AdaptiveRevisit(),
+        )
+        .crawl(['https://list.test/list'], null, {
+          ...{ signal: t.signal },
+          include: [new URLPattern('https://list.test/post/*')],
+        }),
+    ),
   );
 
   assert.deepEqual(result.pages, ['/post/1']);
@@ -416,7 +424,6 @@ test('a link that the crawl does not select asks its website nothing, so a websi
 });
 
 test('a robots.txt that answers 429 holds its origin as a 5xx does, not allowing everything as other 4xx answers do', async (t) => {
-  const clock = wallClock();
   const requests: string[] = [];
   await using _server = new Msw().intercept(
     site(
@@ -428,9 +435,10 @@ test('a robots.txt that answers 429 holds its origin as a 5xx does, not allowing
         }),
     ),
   );
+  await using clock = new TestClock(t, 0);
 
-  const result = await crawled(
-    crawler(clock).crawl(starts, null, { signal: t.signal }),
+  const result = await clock.until(
+    crawled(crawler(clock).crawl(starts, null, { signal: t.signal })),
   );
 
   assert.deepEqual(requests, ['/robots.txt']);
@@ -439,10 +447,9 @@ test('a robots.txt that answers 429 holds its origin as a 5xx does, not allowing
 });
 
 test('Crawl-delay spaces the requests to its origin', async (t) => {
-  // The crawler's own clock, whose time moves only by the crawler's waits, so
-  // each request is seen at the moment the crawler started it. A Crawl-delay
-  // of 3 seconds differs from the one second an origin without one gets.
-  const clock = new InstantClock(Date);
+  // The clock's time moves only by the crawler's waits, so each request is seen
+  // at the moment the crawler started it. A Crawl-delay of 3 seconds differs
+  // from the one second an origin without one gets.
   const started: Record<string, number> = {};
   await using _server = new Msw().intercept(
     http.get('https://site.test/*', ({ request }) => {
@@ -457,9 +464,10 @@ test('Crawl-delay spaces the requests to its origin', async (t) => {
       return HttpResponse.html('<p>A</p>');
     }),
   );
+  await using clock = new TestClock(t, start);
 
-  const result = await crawled(
-    crawler(clock).crawl(starts, null, { signal: t.signal }),
+  const result = await clock.until(
+    crawled(crawler(clock).crawl(starts, null, { signal: t.signal })),
   );
 
   assert.deepEqual(result.pages, ['/a']);

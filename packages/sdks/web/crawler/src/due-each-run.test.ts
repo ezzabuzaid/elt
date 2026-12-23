@@ -5,6 +5,7 @@ import { test } from 'node:test';
 
 import { TcpEndpoint } from '@zukhruf/net';
 import { HttpServer, type HttpServing } from '@zukhruf/net/http';
+import { TestClock } from '@zukhruf/testing/clock';
 import got from 'got';
 
 import {
@@ -19,18 +20,7 @@ import {
   hour,
 } from './index.ts';
 
-// The real timers and a wall time of the test's own, which the test moves.
-// The tests of one file run at the same time, so none mocks the global Date.
-function wallClock(time = 0) {
-  const clock = {
-    time,
-    Date: { now: () => clock.time },
-    performance,
-    setTimeout,
-    clearTimeout,
-  };
-  return clock;
-}
+const start = Date.UTC(2026, 0, 1);
 
 // Got retries no network error, so a test's failure is its first answer.
 const noRetries = got.extend({ retry: { limit: 0 } });
@@ -59,7 +49,6 @@ async function drain(crawl: Crawl) {
 }
 
 test('a page that is due every hour is requested again in the next run while the expansion budget keeps the crawl unfinished', async (t) => {
-  const clock = wallClock(Date.now());
   const log: string[] = [];
   // A large site whose robots.txt names 40 child sitemaps.
   await using microsoft = await new HttpServer(
@@ -87,6 +76,7 @@ test('a page that is due every hour is requested again in the next run while the
       '/programs': `<main><a href="${microsoft.origin}/">Microsoft</a><a href="${news.origin}/credits">Credits</a></main>`,
     })),
   ).serve(new TcpEndpoint());
+  await using clock = new TestClock(t, start);
   const crawler = new Origins(noRetries, null, clock).crawler(
     noRetries,
     [
@@ -105,9 +95,9 @@ test('a page that is due every hour is requested again in the next run while the
     expand: [new URLPattern({ pathname: '*startup*' })] as const,
   };
   const first = crawler.crawl([`${list.origin}/programs`], null, options);
-  await drain(first);
+  await clock.until(drain(first));
   assert.equal(first.complete, false);
-  clock.time += hour;
+  await clock.setSystemTime(clock.Date.now() + hour);
   log.length = 0;
 
   const second = crawler.crawl(
@@ -115,7 +105,7 @@ test('a page that is due every hour is requested again in the next run while the
     applySnapshot(null, first.snapshot()),
     options,
   );
-  await drain(second);
+  await clock.until(drain(second));
 
   assert.ok(
     log.includes(`${new URL(news.origin).host} /credits`),
@@ -136,22 +126,25 @@ test('a new crawl does not request a starting URL that is not due', async (t) =>
       '/post': '<p>A post.</p>',
     })),
   ).serve(new TcpEndpoint());
-  const crawler = new Origins(noRetries, null, globalThis).crawler(
+  await using clock = new TestClock(t, start);
+  const crawler = new Origins(noRetries, null, clock).crawler(
     noRetries,
     [new ListingReader()],
     new FixedRevisit({ every: day }),
   );
   const options = { signal: t.signal };
   const first = crawler.crawl([`${site.origin}/sitemap.xml`], null, options);
-  await drain(first);
+  await clock.until(drain(first));
   assert.equal(first.complete, true);
   log.length = 0;
 
-  await drain(
-    crawler.crawl(
-      [`${site.origin}/sitemap.xml`],
-      applySnapshot(null, first.snapshot()),
-      options,
+  await clock.until(
+    drain(
+      crawler.crawl(
+        [`${site.origin}/sitemap.xml`],
+        applySnapshot(null, first.snapshot()),
+        options,
+      ),
     ),
   );
 

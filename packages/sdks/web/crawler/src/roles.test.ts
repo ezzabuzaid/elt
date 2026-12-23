@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
+import { TestClock } from '@zukhruf/testing/clock';
 import { Msw } from '@zukhruf/testing/msw';
 import got from 'got';
 import { type HttpHandler, HttpResponse, http } from 'msw';
@@ -16,9 +17,10 @@ import {
   ListingReader,
   Origins,
   PaginationReader,
-  type SavedCrawl,
   applySnapshot,
 } from './index.ts';
+
+const start = Date.UTC(2026, 0, 1);
 
 // Got retries no network error, so a test's failure is its first answer.
 const noRetries = got.extend({ retry: { limit: 0 } });
@@ -79,8 +81,8 @@ function blog(requests: string[]) {
   });
 }
 
-function blogCrawler() {
-  return new Origins(noRetries, null, globalThis).crawler(
+function blogCrawler(clock: TestClock) {
+  return new Origins(noRetries, null, clock).crawler(
     noRetries,
     [new ListingReader(), new ArchiveReader(), new PaginationReader()],
     new AdaptiveRevisit(),
@@ -105,13 +107,16 @@ test('a starting page that its sitemap lists as a page is handed back once, with
       return new HttpResponse(null, { status: 404 });
     }),
   );
+  await using clock = new TestClock(t, start);
 
-  const handed = await pages(
-    new Origins(noRetries, null, globalThis)
-      .crawler(noRetries, [new ListingReader()], new AdaptiveRevisit())
-      .crawl(['https://site.test/'], null, {
-        signal: t.signal,
-      }),
+  const handed = await clock.until(
+    pages(
+      new Origins(noRetries, null, clock)
+        .crawler(noRetries, [new ListingReader()], new AdaptiveRevisit())
+        .crawl(['https://site.test/'], null, {
+          signal: t.signal,
+        }),
+    ),
   );
 
   assert.deepEqual(handed, [
@@ -127,11 +132,14 @@ test('a starting page that its sitemap lists as a page is handed back once, with
 test('a feed item that is also an archive is read as a list, and handed back as a page once', async (t) => {
   const requests: string[] = [];
   await using _server = mockWeb(blog(requests));
+  await using clock = new TestClock(t, start);
 
-  const handed = await pages(
-    blogCrawler().crawl(['https://site.test/'], null, {
-      signal: t.signal,
-    }),
+  const handed = await clock.until(
+    pages(
+      blogCrawler(clock).crawl(['https://site.test/'], null, {
+        signal: t.signal,
+      }),
+    ),
   );
 
   assert.deepEqual(handed, [
@@ -148,22 +156,27 @@ test('a feed item that is also an archive is read as a list, and handed back as 
 test('a run that continues a crawl hands back again a page that it reads for another role, as each run hands back each page once', async (t) => {
   const requests: string[] = [];
   await using _server = mockWeb(blog(requests));
-  const crawler = blogCrawler();
+  await using clock = new TestClock(t, start);
+  const crawler = blogCrawler(clock);
   const signal = t.signal;
   const first = crawler.crawl(['https://site.test/'], null, { signal });
   const before: string[] = [];
-  let snapshot: SavedCrawl | null = null;
-  for await (const entry of first) {
-    // The entry after /2026/'s hand-back: /2026/ is finished, so the snapshot keeps it as handed back.
-    if (before.includes('/2026/')) {
-      snapshot = applySnapshot(null, first.snapshot());
-      break;
+  const stopped = async () => {
+    for await (const entry of first) {
+      // The entry after /2026/'s hand-back: /2026/ is finished, so the snapshot keeps it as handed back.
+      if (before.includes('/2026/')) {
+        return applySnapshot(null, first.snapshot());
+      }
+      if ('url' in entry && !('error' in entry)) before.push(pathOf(entry.url));
     }
-    if ('url' in entry && !('error' in entry)) before.push(pathOf(entry.url));
-  }
+    return null;
+  };
+  const snapshot = await clock.until(stopped());
   assert.deepEqual(before, ['/2026/']);
 
-  const resumed = await pages(crawler.crawl([], snapshot, { signal }));
+  const resumed = await clock.until(
+    pages(crawler.crawl([], snapshot, { signal })),
+  );
 
   // The run counts only its own hand-backs, so /2026/, read again as a list, is handed back again.
   assert.deepEqual(
@@ -185,7 +198,8 @@ test('a URL downloaded again for a role it adds is not admitted again, so it spe
       return HttpResponse.html('<p>X</p>');
     }),
   );
-  const crawl = new Origins(got, null, globalThis)
+  await using clock = new TestClock(t, start);
+  const crawl = new Origins(got, null, clock)
     .crawler(
       got,
       [new LinkReader({ maxDepth: 1, maxPages: 100 }), new ArchiveReader()],
@@ -195,8 +209,11 @@ test('a URL downloaded again for a role it adds is not admitted again, so it spe
       signal: t.signal,
     });
   let last: CrawlSnapshot | undefined;
-  for await (const entry of crawl)
-    if (!('deferred' in entry)) last = crawl.snapshot();
+  const read = async () => {
+    for await (const entry of crawl)
+      if (!('deferred' in entry)) last = crawl.snapshot();
+  };
+  await clock.until(read());
 
   // /x is downloaded again as an archive list, but LinkReader admitted only /x and /b.
   assert.deepEqual(requests, ['/', '/x', '/b', '/x']);

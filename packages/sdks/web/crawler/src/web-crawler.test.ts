@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
+import { TestClock } from '@zukhruf/testing/clock';
 import { Msw } from '@zukhruf/testing/msw';
 import got, { HTTPError, type Response } from 'got';
 import { HttpResponse, http } from 'msw';
@@ -21,6 +22,8 @@ import {
   Reader,
   applySnapshot,
 } from './index.ts';
+
+const start = Date.UTC(2026, 0, 1);
 
 // Got retries no network error, so a test's failure is its first answer.
 const noRetries = got.extend({ retry: { limit: 0 } });
@@ -82,6 +85,7 @@ test('crawls links itself and preserves URL identity, provenance and Got respons
       return HttpResponse.html('<p>Page</p>');
     }),
   );
+  await using clock = new TestClock(t, start);
   const client = got.extend({
     headers: { 'x-crawl': 'configured' },
     hooks: {
@@ -94,16 +98,18 @@ test('crawls links itself and preserves URL identity, provenance and Got respons
     },
   });
   const pages = (
-    await results(
-      new Origins(client, null, globalThis)
-        .crawler(
-          client,
-          [new LinkReader({ maxDepth: 3, maxPages: 100 })],
-          new AdaptiveRevisit(),
-        )
-        .crawl(['https://site.test/'], null, {
-          signal: t.signal,
-        }),
+    await clock.until(
+      results(
+        new Origins(client, null, clock)
+          .crawler(
+            client,
+            [new LinkReader({ maxDepth: 3, maxPages: 100 })],
+            new AdaptiveRevisit(),
+          )
+          .crawl(['https://site.test/'], null, {
+            signal: t.signal,
+          }),
+      ),
     )
   ).map(pageOf);
   // /docs/one links the starting page, so the start is a page too and comes back last; link elements and Link headers belong to ArchiveReader.
@@ -159,17 +165,20 @@ test('each found URL is requested once for each role it adds, and a redirect is 
       HttpResponse.html('<a href="/no">Outside</a>'),
     ),
   );
+  await using clock = new TestClock(t, start);
   const pages = (
-    await results(
-      new Origins(got, null, globalThis)
-        .crawler(
-          got,
-          [new LinkReader({ maxDepth: 3, maxPages: 100 })],
-          new AdaptiveRevisit(),
-        )
-        .crawl(['https://site.test/'], null, {
-          signal: t.signal,
-        }),
+    await clock.until(
+      results(
+        new Origins(got, null, clock)
+          .crawler(
+            got,
+            [new LinkReader({ maxDepth: 3, maxPages: 100 })],
+            new AdaptiveRevisit(),
+          )
+          .crawl(['https://site.test/'], null, {
+            signal: t.signal,
+          }),
+      ),
     )
   ).map(pageOf);
   // The alias's redirect names /target, which the start also links, so
@@ -205,15 +214,18 @@ test('failures are handed out with their URL while independent pages continue, a
       return HttpResponse.html('<p>Good</p>');
     }),
   );
-  const crawler = new Origins(noRetries, null, globalThis).crawler(
+  await using clock = new TestClock(t, start);
+  const crawler = new Origins(noRetries, null, clock).crawler(
     noRetries,
     [new LinkReader({ maxDepth: 3, maxPages: 100 })],
     new AdaptiveRevisit(),
   );
-  const entries = await results(
-    crawler.crawl(['https://site.test/'], null, {
-      signal: t.signal,
-    }),
+  const entries = await clock.until(
+    results(
+      crawler.crawl(['https://site.test/'], null, {
+        signal: t.signal,
+      }),
+    ),
   );
   assert.equal(entries.length, 2);
   const [failure, good] = entries;
@@ -226,10 +238,12 @@ test('failures are handed out with their URL while independent pages continue, a
   assert.equal(good && pageOf(good).url, 'https://site.test/good');
   broken = false;
   const retried = (
-    await results(
-      crawler.crawl(['https://site.test/'], null, {
-        signal: t.signal,
-      }),
+    await clock.until(
+      results(
+        crawler.crawl(['https://site.test/'], null, {
+          signal: t.signal,
+        }),
+      ),
     )
   ).map(pageOf);
   assert.deepEqual(
@@ -247,16 +261,19 @@ test('a failed starting URL is handed out as a failure', async (t) => {
       () => new HttpResponse(null, { status: 404 }),
     ),
   );
-  const entries = await results(
-    new Origins(noRetries, null, globalThis)
-      .crawler(
-        noRetries,
-        [new LinkReader({ maxDepth: 3, maxPages: 100 })],
-        new AdaptiveRevisit(),
-      )
-      .crawl(['https://site.test/missing'], null, {
-        signal: t.signal,
-      }),
+  await using clock = new TestClock(t, start);
+  const entries = await clock.until(
+    results(
+      new Origins(noRetries, null, clock)
+        .crawler(
+          noRetries,
+          [new LinkReader({ maxDepth: 3, maxPages: 100 })],
+          new AdaptiveRevisit(),
+        )
+        .crawl(['https://site.test/missing'], null, {
+          signal: t.signal,
+        }),
+    ),
   );
   assert.equal(entries.length, 1);
   const [failure] = entries;
@@ -278,32 +295,40 @@ test('consumer backpressure and early break stop fetching, and crawls remain iso
       );
     }),
   );
-  const crawler = new Origins(got, null, globalThis).crawler(
+  await using clock = new TestClock(t, start);
+  const crawler = new Origins(got, null, clock).crawler(
     got,
     [new LinkReader({ maxDepth: 3, maxPages: 100 })],
     new AdaptiveRevisit(),
   );
-  for await (const entry of crawler.crawl(['https://site.test/'], null, {
-    signal: t.signal,
-  })) {
-    if ('progress' in entry || 'deferred' in entry || 'gone' in entry) continue;
-    assert.equal(pageOf(entry).url, 'https://site.test/child');
-    assert.deepEqual(requests, ['/', '/child']);
-    break;
-  }
+  await clock.until(
+    (async () => {
+      for await (const entry of crawler.crawl(['https://site.test/'], null, {
+        signal: t.signal,
+      })) {
+        if ('progress' in entry || 'deferred' in entry || 'gone' in entry)
+          continue;
+        assert.equal(pageOf(entry).url, 'https://site.test/child');
+        assert.deepEqual(requests, ['/', '/child']);
+        break;
+      }
+    })(),
+  );
   assert.deepEqual(requests, ['/', '/child']);
-  const [first, second] = await Promise.all([
-    results(
-      crawler.crawl(['https://site.test/'], null, {
-        signal: t.signal,
-      }),
-    ),
-    results(
-      crawler.crawl(['https://site.test/'], null, {
-        signal: t.signal,
-      }),
-    ),
-  ]);
+  const [first, second] = await clock.until(
+    Promise.all([
+      results(
+        crawler.crawl(['https://site.test/'], null, {
+          signal: t.signal,
+        }),
+      ),
+      results(
+        crawler.crawl(['https://site.test/'], null, {
+          signal: t.signal,
+        }),
+      ),
+    ]),
+  );
   assert.deepEqual(
     first.map((entry) => pageOf(entry).url),
     ['https://site.test/child', 'https://site.test/second'],
@@ -327,27 +352,32 @@ test('cancellation interrupts an in-flight request with the exact reason', async
       return HttpResponse.html('<p>Stopped</p>');
     }),
   );
+  await using clock = new TestClock(t, start);
   const stop = new AbortController();
   const reason = new Error('stop this crawl');
-  const crawler = new Origins(got, null, globalThis).crawler(
+  const crawler = new Origins(got, null, clock).crawler(
     got,
     [new LinkReader({ maxDepth: 3, maxPages: 100 })],
     new AdaptiveRevisit(),
   );
-  const run = Array.fromAsync(
-    crawler.crawl(['https://site.test/slow'], null, {
-      signal: AbortSignal.any([stop.signal, t.signal]),
-    }),
+  const run = clock.until(
+    Array.fromAsync(
+      crawler.crawl(['https://site.test/slow'], null, {
+        signal: AbortSignal.any([stop.signal, t.signal]),
+      }),
+    ),
   );
   try {
     await entered.promise;
     stop.abort(reason);
     await assert.rejects(run, (error) => error === reason);
     await assert.rejects(
-      Array.fromAsync(
-        crawler.crawl(['https://site.test/unused'], null, {
-          signal: stop.signal,
-        }),
+      clock.until(
+        Array.fromAsync(
+          crawler.crawl(['https://site.test/unused'], null, {
+            signal: stop.signal,
+          }),
+        ),
       ),
       (error) => error === reason,
     );
@@ -358,22 +388,20 @@ test('cancellation interrupts an in-flight request with the exact reason', async
 });
 
 test('validates readers and starting URLs and accepts an empty crawl', async (t) => {
+  await using clock = new TestClock(t, start);
   assert.throws(
-    () =>
-      new Origins(got, null, globalThis).crawler(
-        got,
-        [],
-        new AdaptiveRevisit(),
-      ),
+    () => new Origins(got, null, clock).crawler(got, [], new AdaptiveRevisit()),
     TypeError,
   );
-  const crawler = new Origins(got, null, globalThis).crawler(
+  const crawler = new Origins(got, null, clock).crawler(
     got,
     [new LinkReader({ maxDepth: 0, maxPages: 0 })],
     new AdaptiveRevisit(),
   );
   assert.deepEqual(
-    await Array.fromAsync(crawler.crawl([], null, { signal: t.signal })),
+    await clock.until(
+      Array.fromAsync(crawler.crawl([], null, { signal: t.signal })),
+    ),
     [],
   );
   for (const input of ['relative', 'file:///etc/hosts', 'ftp://site.test/feed'])
@@ -394,18 +422,21 @@ test('include hands back only matching pages and never requests non-matching pag
       return HttpResponse.html(`<a href="${path}/child">Child</a>`);
     }),
   );
+  await using clock = new TestClock(t, start);
   const pages = (
-    await results(
-      new Origins(got, null, globalThis)
-        .crawler(
-          got,
-          [new LinkReader({ maxDepth: 1, maxPages: 1 })],
-          new AdaptiveRevisit(),
-        )
-        .crawl(['https://site.test/'], null, {
-          signal: t.signal,
-          include: [new URLPattern({ pathname: '/keep/*' })],
-        }),
+    await clock.until(
+      results(
+        new Origins(got, null, clock)
+          .crawler(
+            got,
+            [new LinkReader({ maxDepth: 1, maxPages: 1 })],
+            new AdaptiveRevisit(),
+          )
+          .crawl(['https://site.test/'], null, {
+            signal: t.signal,
+            include: [new URLPattern({ pathname: '/keep/*' })],
+          }),
+      ),
     )
   ).map(pageOf);
   assert.deepEqual(
@@ -433,6 +464,7 @@ test('Got hooks see options.context.page only for handed-back pages that no read
       return HttpResponse.html('<p>Page</p>');
     }),
   );
+  await using clock = new TestClock(t, start);
   const seen = new Map<string, unknown>();
   const client = got.extend({
     hooks: {
@@ -444,17 +476,22 @@ test('Got hooks see options.context.page only for handed-back pages that no read
     },
   });
   const pages = (
-    await results(
-      new Origins(client, null, globalThis)
-        .crawler(
-          client,
-          [new ListingReader(), new LinkReader({ maxDepth: 1, maxPages: 100 })],
-          new AdaptiveRevisit(),
-        )
-        .crawl(['https://site.test/'], null, {
-          signal: t.signal,
-          include: [new URLPattern({ pathname: '/keep/*' })],
-        }),
+    await clock.until(
+      results(
+        new Origins(client, null, clock)
+          .crawler(
+            client,
+            [
+              new ListingReader(),
+              new LinkReader({ maxDepth: 1, maxPages: 100 }),
+            ],
+            new AdaptiveRevisit(),
+          )
+          .crawl(['https://site.test/'], null, {
+            signal: t.signal,
+            include: [new URLPattern({ pathname: '/keep/*' })],
+          }),
+      ),
     )
   ).map(pageOf);
   assert.deepEqual(pages.map((page) => pathOf(page.url)).toSorted(), [
@@ -488,7 +525,8 @@ test('a snapshot resumes the crawl without repeating finished work and hands out
       return HttpResponse.html('<p>Page</p>');
     }),
   );
-  const crawler = new Origins(got, null, globalThis).crawler(
+  await using clock = new TestClock(t, start);
+  const crawler = new Origins(got, null, clock).crawler(
     got,
     [new LinkReader({ maxDepth: 3, maxPages: 100 })],
     new AdaptiveRevisit(),
@@ -497,19 +535,26 @@ test('a snapshot resumes the crawl without repeating finished work and hands out
     signal: t.signal,
   });
   const handed: string[] = [];
-  for await (const entry of first) {
-    if ('progress' in entry || 'deferred' in entry || 'gone' in entry) continue;
-    handed.push(pathOf(pageOf(entry).url));
-    if (handed.length === 2) break;
-  }
+  await clock.until(
+    (async () => {
+      for await (const entry of first) {
+        if ('progress' in entry || 'deferred' in entry || 'gone' in entry)
+          continue;
+        handed.push(pathOf(pageOf(entry).url));
+        if (handed.length === 2) break;
+      }
+    })(),
+  );
   assert.deepEqual(handed, ['/p1', '/p2']);
   const snapshot = applySnapshot(null, first.snapshot());
   requests.length = 0;
   const resumed = (
-    await results(
-      crawler.crawl(['https://site.test/'], snapshot, {
-        signal: t.signal,
-      }),
+    await clock.until(
+      results(
+        crawler.crawl(['https://site.test/'], snapshot, {
+          signal: t.signal,
+        }),
+      ),
     )
   ).map(pageOf);
   assert.deepEqual(
@@ -534,17 +579,20 @@ test('a failure is marked as a page only for a page include matches, not for a s
       return new HttpResponse(null, { status: 404 });
     }),
   );
-  const entries = await results(
-    new Origins(noRetries, null, globalThis)
-      .crawler(
-        noRetries,
-        [new ListingReader(), new LinkReader({ maxDepth: 1, maxPages: 100 })],
-        new AdaptiveRevisit(),
-      )
-      .crawl(['https://site.test/', 'https://site.test/missing'], null, {
-        signal: t.signal,
-        include: [new URLPattern({ pathname: '/keep/*' })],
-      }),
+  await using clock = new TestClock(t, start);
+  const entries = await clock.until(
+    results(
+      new Origins(noRetries, null, clock)
+        .crawler(
+          noRetries,
+          [new ListingReader(), new LinkReader({ maxDepth: 1, maxPages: 100 })],
+          new AdaptiveRevisit(),
+        )
+        .crawl(['https://site.test/', 'https://site.test/missing'], null, {
+          signal: t.signal,
+          include: [new URLPattern({ pathname: '/keep/*' })],
+        }),
+    ),
   );
   const failures = entries.map((entry) => {
     assert.ok('error' in entry);
@@ -594,14 +642,17 @@ function progressCrawler(origins: Origins) {
 test('every downloaded URL that is not handed back as a page or failure is handed out once as progress', async (t) => {
   const requests: string[] = [];
   await using _server = progressSite(requests);
-  const entries = await Array.fromAsync(
-    progressCrawler(new Origins(noRetries, null, globalThis)).crawl(
-      ['https://site.test/'],
-      null,
-      {
-        signal: t.signal,
-        include: [new URLPattern({ pathname: '/keep/*' })],
-      },
+  await using clock = new TestClock(t, start);
+  const entries = await clock.until(
+    Array.fromAsync(
+      progressCrawler(new Origins(noRetries, null, clock)).crawl(
+        ['https://site.test/'],
+        null,
+        {
+          signal: t.signal,
+          include: [new URLPattern({ pathname: '/keep/*' })],
+        },
+      ),
     ),
   );
   const progress = entries.flatMap((entry) =>
@@ -629,26 +680,36 @@ test('every downloaded URL that is not handed back as a page or failure is hande
 test('a snapshot taken at a progress entry resumes without downloading the documents read before it', async (t) => {
   const requests: string[] = [];
   await using _server = progressSite(requests);
+  await using clock = new TestClock(t, start);
   const options: CrawlOptions = {
     signal: t.signal,
     include: [new URLPattern({ pathname: '/keep/*' })],
   };
-  const origins = new Origins(noRetries, null, globalThis);
+  const origins = new Origins(noRetries, null, clock);
   const first = progressCrawler(origins).crawl(
     ['https://site.test/'],
     null,
     options,
   );
-  for await (const entry of first)
-    if ('progress' in entry && pathOf(entry.progress) === '/robots.txt') break;
+  await clock.until(
+    (async () => {
+      for await (const entry of first)
+        if ('progress' in entry && pathOf(entry.progress) === '/robots.txt')
+          break;
+    })(),
+  );
   assert.deepEqual(requests, ['/robots.txt', '/', '/feed.xml']);
   const snapshot = applySnapshot(null, first.snapshot());
   requests.length = 0;
   // The resumed crawl is a read of its own, whose origins' records start from the last read's.
-  const resumed = await results(
-    progressCrawler(
-      new Origins(noRetries, origins.snapshot(), globalThis),
-    ).crawl(['https://site.test/'], snapshot, options),
+  const resumed = await clock.until(
+    results(
+      progressCrawler(new Origins(noRetries, origins.snapshot(), clock)).crawl(
+        ['https://site.test/'],
+        snapshot,
+        options,
+      ),
+    ),
   );
   // The starting page is not due, so it is not read again. The progress
   // entry's own URL is unfinished until the next entry is requested, so it is
@@ -698,21 +759,24 @@ test('a page labeled Latin-1 in its Content-Type is handed back, and every reade
       return HttpResponse.html('<p>Page</p>');
     }),
   );
-  const entries = await results(
-    new Origins(got, null, globalThis)
-      .crawler(
-        got,
-        [
-          new ListingReader(),
-          new ArchiveReader(),
-          new PaginationReader(),
-          new LinkReader({ maxDepth: 2, maxPages: 10 }),
-        ],
-        new AdaptiveRevisit(),
-      )
-      .crawl(['https://site.test/'], null, {
-        signal: t.signal,
-      }),
+  await using clock = new TestClock(t, start);
+  const entries = await clock.until(
+    results(
+      new Origins(got, null, clock)
+        .crawler(
+          got,
+          [
+            new ListingReader(),
+            new ArchiveReader(),
+            new PaginationReader(),
+            new LinkReader({ maxDepth: 2, maxPages: 10 }),
+          ],
+          new AdaptiveRevisit(),
+        )
+        .crawl(['https://site.test/'], null, {
+          signal: t.signal,
+        }),
+    ),
   );
   assert.deepEqual(
     entries.filter((entry) => 'error' in entry),
@@ -746,16 +810,19 @@ test('a page labeled only by its <meta charset> is read by that charset', async 
       return HttpResponse.html('<p>Page</p>');
     }),
   );
-  await results(
-    new Origins(got, null, globalThis)
-      .crawler(
-        got,
-        [new LinkReader({ maxDepth: 2, maxPages: 10 })],
-        new AdaptiveRevisit(),
-      )
-      .crawl(['https://site.test/'], null, {
-        signal: t.signal,
-      }),
+  await using clock = new TestClock(t, start);
+  await clock.until(
+    results(
+      new Origins(got, null, clock)
+        .crawler(
+          got,
+          [new LinkReader({ maxDepth: 2, maxPages: 10 })],
+          new AdaptiveRevisit(),
+        )
+        .crawl(['https://site.test/'], null, {
+          signal: t.signal,
+        }),
+    ),
   );
   assert.ok(requests.includes('/caf%C3%A9'), requests.join(' '));
 });
@@ -780,16 +847,19 @@ test('an unlabeled page is read as UTF-8, and one that is not valid UTF-8 is sti
       return HttpResponse.html('<p>Page</p>');
     }),
   );
-  const entries = await results(
-    new Origins(got, null, globalThis)
-      .crawler(
-        got,
-        [new LinkReader({ maxDepth: 2, maxPages: 10 })],
-        new AdaptiveRevisit(),
-      )
-      .crawl(['https://site.test/'], null, {
-        signal: t.signal,
-      }),
+  await using clock = new TestClock(t, start);
+  const entries = await clock.until(
+    results(
+      new Origins(got, null, clock)
+        .crawler(
+          got,
+          [new LinkReader({ maxDepth: 2, maxPages: 10 })],
+          new AdaptiveRevisit(),
+        )
+        .crawl(['https://site.test/'], null, {
+          signal: t.signal,
+        }),
+    ),
   );
   assert.deepEqual(
     entries.map((entry) =>
@@ -823,16 +893,19 @@ test('a reader that throws on a response does not stop the readers after it or d
       return HttpResponse.html('<p>Leaf</p>');
     }),
   );
-  const entries = await results(
-    new Origins(got, null, globalThis)
-      .crawler(
-        got,
-        [new BrokenReader(), new LinkReader({ maxDepth: 2, maxPages: 10 })],
-        new AdaptiveRevisit(),
-      )
-      .crawl(['https://site.test/'], null, {
-        signal: t.signal,
-      }),
+  await using clock = new TestClock(t, start);
+  const entries = await clock.until(
+    results(
+      new Origins(got, null, clock)
+        .crawler(
+          got,
+          [new BrokenReader(), new LinkReader({ maxDepth: 2, maxPages: 10 })],
+          new AdaptiveRevisit(),
+        )
+        .crawl(['https://site.test/'], null, {
+          signal: t.signal,
+        }),
+    ),
   );
   assert.deepEqual(
     entries.flatMap((entry) => ('error' in entry ? [] : [pathOf(entry.url)])),
@@ -871,16 +944,19 @@ test('a declared listing that one reader cannot read keeps what the other reader
       return HttpResponse.html('<p>Leaf</p>');
     }),
   );
-  const entries = await results(
-    new Origins(got, null, globalThis)
-      .crawler(
-        got,
-        [new ListingReader(), new LinkReader({ maxDepth: 2, maxPages: 10 })],
-        new AdaptiveRevisit(),
-      )
-      .crawl(['https://site.test/'], null, {
-        signal: t.signal,
-      }),
+  await using clock = new TestClock(t, start);
+  const entries = await clock.until(
+    results(
+      new Origins(got, null, clock)
+        .crawler(
+          got,
+          [new ListingReader(), new LinkReader({ maxDepth: 2, maxPages: 10 })],
+          new AdaptiveRevisit(),
+        )
+        .crawl(['https://site.test/'], null, {
+          signal: t.signal,
+        }),
+    ),
   );
   assert.deepEqual(
     entries.map((entry) =>

@@ -5,6 +5,7 @@ import type { SocketAddress } from 'node:net';
 import { TcpEndpoint } from '@zukhruf/net';
 import { HttpServer, type HttpServing } from '@zukhruf/net/http';
 import { test } from '@zukhruf/parameterized-test';
+import { TestClock } from '@zukhruf/testing/clock';
 import got from 'got';
 
 import {
@@ -18,16 +19,21 @@ import {
   applySnapshot,
 } from './index.ts';
 
+const now = Date.UTC(2026, 0, 1);
+
 // Got retries no network error, so a test's failure is its first answer.
 const noRetries = got.extend({ retry: { limit: 0 } });
 
 // As the startup-credits app: a list of programs links the home page of each
 // company, and the program page is elsewhere on that website or on another one.
-function programs(link: {
-  readonly maxDepth: number;
-  readonly maxPages: number;
-}) {
-  return new Origins(noRetries, null, globalThis).crawler(
+function programs(
+  clock: TestClock,
+  link: {
+    readonly maxDepth: number;
+    readonly maxPages: number;
+  },
+) {
+  return new Origins(noRetries, null, clock).crawler(
     noRetries,
     [
       new PaginationReader({ strategy: 'all' }),
@@ -90,19 +96,22 @@ test('the home page that a list links on another website gives its links on ever
       '/programs': `<main><a href="${site.origin}/">Company</a></main>`,
     })),
   ).serve(new TcpEndpoint());
+  await using clock = new TestClock(t, now);
 
-  const pages = await handed(
-    programs({ maxDepth: 0, maxPages: 0 }).crawl(
-      [`${list.origin}/programs`],
-      null,
-      {
-        signal: t.signal,
-        include: [
-          new URLPattern(`${site.origin}/*`),
-          new URLPattern(`${elsewhere.origin}/*`),
-        ],
-        expand,
-      },
+  const pages = await clock.until(
+    handed(
+      programs(clock, { maxDepth: 0, maxPages: 0 }).crawl(
+        [`${list.origin}/programs`],
+        null,
+        {
+          signal: t.signal,
+          include: [
+            new URLPattern(`${site.origin}/*`),
+            new URLPattern(`${elsewhere.origin}/*`),
+          ],
+          expand,
+        },
+      ),
     ),
   );
 
@@ -144,16 +153,19 @@ test('the sitemaps that the robots.txt of a linked home page declares give only 
       '/programs': `<main><a href="${site.origin}/">Company</a></main>`,
     })),
   ).serve(new TcpEndpoint());
+  await using clock = new TestClock(t, now);
 
-  const pages = await handed(
-    programs({ maxDepth: 0, maxPages: 0 }).crawl(
-      [`${list.origin}/programs`],
-      null,
-      {
-        signal: t.signal,
-        include: [new URLPattern(`${site.origin}/*`)],
-        expand,
-      },
+  const pages = await clock.until(
+    handed(
+      programs(clock, { maxDepth: 0, maxPages: 0 }).crawl(
+        [`${list.origin}/programs`],
+        null,
+        {
+          signal: t.signal,
+          include: [new URLPattern(`${site.origin}/*`)],
+          expand,
+        },
+      ),
     ),
   );
 
@@ -193,21 +205,24 @@ test('a page that an expansion finds is not expanded again: its links and the si
       '/programs': `<main><a href="${site.origin}/">Company</a></main>`,
     })),
   ).serve(new TcpEndpoint());
+  await using clock = new TestClock(t, now);
 
   // LinkReader follows links three hops deep on the starting website, so a
   // website that the crawl expanded whole would give the apply pages.
-  const pages = await handed(
-    programs({ maxDepth: 3, maxPages: 100 }).crawl(
-      [`${list.origin}/programs`],
-      null,
-      {
-        signal: t.signal,
-        include: [
-          new URLPattern(`${site.origin}/*`),
-          new URLPattern(`${elsewhere.origin}/*`),
-        ],
-        expand,
-      },
+  const pages = await clock.until(
+    handed(
+      programs(clock, { maxDepth: 3, maxPages: 100 }).crawl(
+        [`${list.origin}/programs`],
+        null,
+        {
+          signal: t.signal,
+          include: [
+            new URLPattern(`${site.origin}/*`),
+            new URLPattern(`${elsewhere.origin}/*`),
+          ],
+          expand,
+        },
+      ),
     ),
   );
 
@@ -245,27 +260,30 @@ test('a list that an expansion finds hands back only the pages that match, and e
       '/programs': `<main><a href="${site.origin}/">Company</a></main>`,
     })),
   ).serve(new TcpEndpoint());
+  await using clock = new TestClock(t, now);
 
-  const pages = await handed(
-    new Origins(noRetries, null, globalThis)
-      .crawler(
-        noRetries,
-        [
-          new PaginationReader({ strategy: 'all' }),
-          new ArchiveReader(),
-          new ListingReader(),
-          new LinkReader({ maxDepth: 0, maxPages: 0 }),
-        ],
-        new AdaptiveRevisit(),
-      )
-      .crawl([`${list.origin}/programs`], null, {
-        signal: t.signal,
-        include: [
-          new URLPattern(`${site.origin}/*`),
-          new URLPattern(`${elsewhere.origin}/*`),
-        ],
-        expand,
-      }),
+  const pages = await clock.until(
+    handed(
+      new Origins(noRetries, null, clock)
+        .crawler(
+          noRetries,
+          [
+            new PaginationReader({ strategy: 'all' }),
+            new ArchiveReader(),
+            new ListingReader(),
+            new LinkReader({ maxDepth: 0, maxPages: 0 }),
+          ],
+          new AdaptiveRevisit(),
+        )
+        .crawl([`${list.origin}/programs`], null, {
+          signal: t.signal,
+          include: [
+            new URLPattern(`${site.origin}/*`),
+            new URLPattern(`${elsewhere.origin}/*`),
+          ],
+          expand,
+        }),
+    ),
   );
 
   assert.deepEqual(
@@ -314,16 +332,19 @@ void test.each(
           },
         })),
       ).serve(new TcpEndpoint());
+      await using clock = new TestClock(t, now);
 
-      const pages = await handed(
-        programs({ maxDepth: 0, maxPages: 0 }).crawl(
-          [`${listing.origin}${start}`],
-          null,
-          {
-            signal: t.signal,
-            include: [new URLPattern(`${site.origin}/*`)],
-            expand,
-          },
+      const pages = await clock.until(
+        handed(
+          programs(clock, { maxDepth: 0, maxPages: 0 }).crawl(
+            [`${listing.origin}${start}`],
+            null,
+            {
+              signal: t.signal,
+              include: [new URLPattern(`${site.origin}/*`)],
+              expand,
+            },
+          ),
         ),
       );
 
@@ -359,16 +380,19 @@ void test.each(
           '/programs?page=2': `<main><a href="${site.origin}/">Company</a></main>`,
         })),
       ).serve(new TcpEndpoint());
+      await using clock = new TestClock(t, now);
 
-      const pages = await handed(
-        programs({ maxDepth: 0, maxPages: 0 }).crawl(
-          [`${list.origin}/sitemap.xml`, `${list.origin}/programs`],
-          null,
-          {
-            signal: t.signal,
-            include: [new URLPattern(`${site.origin}/*`)],
-            expand,
-          },
+      const pages = await clock.until(
+        handed(
+          programs(clock, { maxDepth: 0, maxPages: 0 }).crawl(
+            [`${list.origin}/sitemap.xml`, `${list.origin}/programs`],
+            null,
+            {
+              signal: t.signal,
+              include: [new URLPattern(`${site.origin}/*`)],
+              expand,
+            },
+          ),
         ),
       );
 
@@ -400,15 +424,18 @@ test('without expand patterns, the home page that a list links on another websit
       '/programs': `<main><a href="${site.origin}/">Company</a></main>`,
     })),
   ).serve(new TcpEndpoint());
+  await using clock = new TestClock(t, now);
 
-  const pages = await handed(
-    programs({ maxDepth: 3, maxPages: 100 }).crawl(
-      [`${list.origin}/programs`],
-      null,
-      {
-        signal: t.signal,
-        include: [new URLPattern(`${site.origin}/*`)],
-      },
+  const pages = await clock.until(
+    handed(
+      programs(clock, { maxDepth: 3, maxPages: 100 }).crawl(
+        [`${list.origin}/programs`],
+        null,
+        {
+          signal: t.signal,
+          include: [new URLPattern(`${site.origin}/*`)],
+        },
+      ),
     ),
   );
 
@@ -446,8 +473,9 @@ test('a crawl stopped at any entry and resumed from its snapshot expands the sam
       '/own': `<a href="${site.origin}/startups-from-own">Startups</a>`,
     })),
   ).serve(new TcpEndpoint());
+  await using clock = new TestClock(t, now);
   // Each crawl is a read of its own, with its own origins' records.
-  const crawler = () => programs({ maxDepth: 0, maxPages: 0 });
+  const crawler = () => programs(clock, { maxDepth: 0, maxPages: 0 });
   const options = {
     include: [
       new URLPattern(`${site.origin}/*`),
@@ -461,11 +489,13 @@ test('a crawl stopped at any entry and resumed from its snapshot expands the sam
     `${site.origin}/startup-program/`,
     `${list.origin}/own`,
   ].toSorted();
-  const whole = await handed(
-    crawler().crawl([`${list.origin}/programs`], null, {
-      ...options,
-      signal: t.signal,
-    }),
+  const whole = await clock.until(
+    handed(
+      crawler().crawl([`${list.origin}/programs`], null, {
+        ...options,
+        signal: t.signal,
+      }),
+    ),
   );
   assert.deepEqual(whole, expected);
 
@@ -477,21 +507,24 @@ test('a crawl stopped at any entry and resumed from its snapshot expands the sam
       signal: t.signal,
     });
     const pages = new Set<string>();
-    let seen = 0;
-    stopped = false;
-    for await (const entry of first) {
-      if ('response' in entry) pages.add(entry.url);
-      if (++seen === stop) {
-        stopped = true;
-        break;
-      }
-    }
+    stopped = await clock.until(
+      (async () => {
+        let seen = 0;
+        for await (const entry of first) {
+          if ('response' in entry) pages.add(entry.url);
+          if (++seen === stop) return true;
+        }
+        return false;
+      })(),
+    );
     const snapshot = applySnapshot(null, first.snapshot());
-    for (const url of await handed(
-      crawler().crawl([], snapshot, {
-        ...options,
-        signal: t.signal,
-      }),
+    for (const url of await clock.until(
+      handed(
+        crawler().crawl([], snapshot, {
+          ...options,
+          signal: t.signal,
+        }),
+      ),
     ))
       pages.add(url);
 
@@ -514,18 +547,26 @@ test('a gone page that a list on another origin names after its download, which 
       '/programs?page=2': `<main><a href="${site.origin}/">Company</a></main>`,
     })),
   ).serve(new TcpEndpoint());
+  await using clock = new TestClock(t, now);
 
   const gone: string[] = [];
-  for await (const entry of programs({ maxDepth: 0, maxPages: 0 }).crawl(
-    [`${list.origin}/sitemap.xml`, `${list.origin}/programs`],
-    null,
-    {
-      signal: t.signal,
-      include: [new URLPattern(`${site.origin}/*`)],
-      expand,
-    },
-  ))
-    if ('gone' in entry) gone.push(entry.gone.url);
+  await clock.until(
+    (async () => {
+      for await (const entry of programs(clock, {
+        maxDepth: 0,
+        maxPages: 0,
+      }).crawl(
+        [`${list.origin}/sitemap.xml`, `${list.origin}/programs`],
+        null,
+        {
+          signal: t.signal,
+          include: [new URLPattern(`${site.origin}/*`)],
+          expand,
+        },
+      ))
+        if ('gone' in entry) gone.push(entry.gone.url);
+    })(),
+  );
 
   // The sitemap's page is downloaded first; the list's second page names it
   // after that download, as a one-step page, so it is downloaded again.

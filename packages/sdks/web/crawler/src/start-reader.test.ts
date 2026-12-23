@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
+import { TestClock } from '@zukhruf/testing/clock';
 import { Msw } from '@zukhruf/testing/msw';
 import got from 'got';
 import { type HttpHandler, HttpResponse, http } from 'msw';
@@ -13,6 +14,8 @@ import {
   Origins,
   StartReader,
 } from './index.ts';
+
+const start = Date.UTC(2026, 0, 1);
 
 // Got retries no network error, so a test's failure is its first answer.
 const noRetries = got.extend({ retry: { limit: 0 } });
@@ -60,13 +63,16 @@ function marketplace(requests: string[]) {
 test('a crawl that only reads its starting pages requests none of the pages they link', async (t) => {
   const requests: string[] = [];
   await using _server = mockWeb(marketplace(requests));
+  await using clock = new TestClock(t, start);
 
-  const handed = await pages(
-    new Origins(noRetries, null, globalThis)
-      .crawler(noRetries, [new StartReader()], new AdaptiveRevisit())
-      .crawl(['https://site.test/en'], null, {
-        signal: t.signal,
-      }),
+  const handed = await clock.until(
+    pages(
+      new Origins(noRetries, null, clock)
+        .crawler(noRetries, [new StartReader()], new AdaptiveRevisit())
+        .crawl(['https://site.test/en'], null, {
+          signal: t.signal,
+        }),
+    ),
   );
 
   assert.deepEqual(
@@ -82,13 +88,16 @@ test('a crawl that only reads its starting pages requests none of the pages they
 test('each starting page is handed back as a page of its own provenance', async (t) => {
   const requests: string[] = [];
   await using _server = mockWeb(marketplace(requests));
+  await using clock = new TestClock(t, start);
 
-  const handed = await pages(
-    new Origins(noRetries, null, globalThis)
-      .crawler(noRetries, [new StartReader()], new AdaptiveRevisit())
-      .crawl(['https://site.test/en', 'https://site.test/ar'], null, {
-        signal: t.signal,
-      }),
+  const handed = await clock.until(
+    pages(
+      new Origins(noRetries, null, clock)
+        .crawler(noRetries, [new StartReader()], new AdaptiveRevisit())
+        .crawl(['https://site.test/en', 'https://site.test/ar'], null, {
+          signal: t.signal,
+        }),
+    ),
   );
 
   assert.deepEqual(

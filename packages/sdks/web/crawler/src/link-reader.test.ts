@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { TcpEndpoint } from '@zukhruf/net';
 import { HttpServer } from '@zukhruf/net/http';
 import { test } from '@zukhruf/parameterized-test';
+import { TestClock } from '@zukhruf/testing/clock';
 import { Msw } from '@zukhruf/testing/msw';
 import got from 'got';
 import { type HttpHandler, HttpResponse, http } from 'msw';
@@ -18,6 +19,8 @@ import {
   Origins,
   PaginationReader,
 } from './index.ts';
+
+const start = Date.UTC(2026, 0, 1);
 
 // Got retries no network error, so a test's failure is its first answer.
 const noRetries = got.extend({ retry: { limit: 0 } });
@@ -64,12 +67,15 @@ void test.each(
           return HttpResponse.html(`<a href="${path}/child">Child</a>`);
         }),
       );
-      const pages = await results(
-        new Origins(got, null, globalThis)
-          .crawler(got, [new LinkReader(limits)], new AdaptiveRevisit())
-          .crawl(['https://site.test/'], null, {
-            signal: t.signal,
-          }),
+      await using clock = new TestClock(t, start);
+      const pages = await clock.until(
+        results(
+          new Origins(got, null, clock)
+            .crawler(got, [new LinkReader(limits)], new AdaptiveRevisit())
+            .crawl(['https://site.test/'], null, {
+              signal: t.signal,
+            }),
+        ),
       );
       assert.deepEqual(pages.map(pathOf), paths, JSON.stringify(limits));
       assert.deepEqual(requests, ['/', ...paths], JSON.stringify(limits));
@@ -108,16 +114,19 @@ test('Markdown pages contribute their links on the starting origin', async (t) =
       return markdown('# Deeper\n');
     }),
   );
-  const pages = await results(
-    new Origins(got, null, globalThis)
-      .crawler(
-        got,
-        [new LinkReader({ maxDepth: 2, maxPages: 100 })],
-        new AdaptiveRevisit(),
-      )
-      .crawl(['https://site.test/'], null, {
-        signal: t.signal,
-      }),
+  await using clock = new TestClock(t, start);
+  const pages = await clock.until(
+    results(
+      new Origins(got, null, clock)
+        .crawler(
+          got,
+          [new LinkReader({ maxDepth: 2, maxPages: 100 })],
+          new AdaptiveRevisit(),
+        )
+        .crawl(['https://site.test/'], null, {
+          signal: t.signal,
+        }),
+    ),
   );
   assert.deepEqual(pages.map(pathOf), ['/guide.md', '/deeper.md']);
   assert.deepEqual(requests, ['/', '/guide.md', '/deeper.md']);
@@ -140,21 +149,24 @@ test('feed-only starts do not turn their articles into new link roots', async (t
         .writeHead(200, { 'content-type': 'text/html' })
         .end('<a href="/unrelated">More</a>');
   }).serve(new TcpEndpoint());
-  const pages = await results(
-    new Origins(got, null, globalThis)
-      .crawler(
-        got,
-        [
-          new ListingReader(),
-          new ArchiveReader(),
-          new PaginationReader(),
-          new LinkReader({ maxDepth: 3, maxPages: 100 }),
-        ],
-        new AdaptiveRevisit(),
-      )
-      .crawl([`${upstream.origin}/feed`], null, {
-        signal: t.signal,
-      }),
+  await using clock = new TestClock(t, start);
+  const pages = await clock.until(
+    results(
+      new Origins(got, null, clock)
+        .crawler(
+          got,
+          [
+            new ListingReader(),
+            new ArchiveReader(),
+            new PaginationReader(),
+            new LinkReader({ maxDepth: 3, maxPages: 100 }),
+          ],
+          new AdaptiveRevisit(),
+        )
+        .crawl([`${upstream.origin}/feed`], null, {
+          signal: t.signal,
+        }),
+    ),
   );
   assert.deepEqual(pages.map(pathOf), ['/article']);
   assert.deepEqual(requests, ['/robots.txt', '/feed', '/article']);
@@ -178,19 +190,22 @@ test('archive pages contribute their links, and declarations with non-HTTP URLs 
         .end('<p>An article.</p>');
     else response.writeHead(404).end();
   }).serve(new TcpEndpoint());
-  const pages = await results(
-    new Origins(noRetries, null, globalThis)
-      .crawler(
-        noRetries,
-        [
-          new ListingReader(),
-          new ArchiveReader(),
-          new PaginationReader(),
-          new LinkReader({ maxDepth: 3, maxPages: 100 }),
-        ],
-        new AdaptiveRevisit(),
-      )
-      .crawl([upstream.origin], null, { signal: t.signal }),
+  await using clock = new TestClock(t, start);
+  const pages = await clock.until(
+    results(
+      new Origins(noRetries, null, clock)
+        .crawler(
+          noRetries,
+          [
+            new ListingReader(),
+            new ArchiveReader(),
+            new PaginationReader(),
+            new LinkReader({ maxDepth: 3, maxPages: 100 }),
+          ],
+          new AdaptiveRevisit(),
+        )
+        .crawl([upstream.origin], null, { signal: t.signal }),
+    ),
   );
   assert.deepEqual(pages.map(pathOf), ['/archive/', '/article']);
 });

@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { TcpEndpoint } from '@zukhruf/net';
 import { HttpServer } from '@zukhruf/net/http';
 import { test } from '@zukhruf/parameterized-test';
+import { TestClock } from '@zukhruf/testing/clock';
 import got from 'got';
 
 import {
@@ -17,11 +18,13 @@ import {
   type WebCrawler,
 } from './index.ts';
 
+const start = Date.UTC(2026, 0, 1);
+
 // Got retries no network error, so a test's failure is its first answer.
 const noRetries = got.extend({ retry: { limit: 0 } });
 
-function listings() {
-  return new Origins(noRetries, null, globalThis).crawler(
+function listings(clock: TestClock) {
+  return new Origins(noRetries, null, clock).crawler(
     noRetries,
     [new ListingReader(), new ArchiveReader(), new PaginationReader()],
     new AdaptiveRevisit(),
@@ -84,8 +87,11 @@ test('website archives discover older posts beyond the feed, following paginatio
         response.writeHead(500).end('Unexpected download');
     }
   }).serve(new TcpEndpoint());
+  await using clock = new TestClock(t, start);
   assert.deepEqual(
-    (await crawl(listings(), upstream.origin, t.signal)).map(location),
+    (await clock.until(crawl(listings(clock), upstream.origin, t.signal))).map(
+      location,
+    ),
     [
       // The starting page is a list, and an archive it links is one of its pages too.
       {
@@ -117,7 +123,7 @@ test('website archives discover older posts beyond the feed, following paginatio
 });
 
 void test.each([false, true], (cancel) =>
-  test(`archive failures remain attributable, archives do not suppress the sitemap guess, and cancellation stops a paginated scan: ${cancel ? 'cancelled scan' : 'complete scan'}`, async () => {
+  test(`archive failures remain attributable, archives do not suppress the sitemap guess, and cancellation stops a paginated scan: ${cancel ? 'cancelled scan' : 'complete scan'}`, async (t) => {
     const controller = new AbortController();
     const reason = new Error('Stop the archive scan');
     const requests: unknown[] = [];
@@ -131,7 +137,10 @@ void test.each([false, true], (cancel) =>
         response.writeHead(503).end('Archive unavailable');
       } else response.writeHead(404).end();
     }).serve(new TcpEndpoint());
-    const result = crawl(listings(), upstream.origin, controller.signal);
+    await using clock = new TestClock(t, start);
+    const result = clock.until(
+      crawl(listings(clock), upstream.origin, controller.signal),
+    );
     if (cancel) await assert.rejects(result, (error) => error === reason);
     else {
       assert.deepEqual(
@@ -158,10 +167,11 @@ test('dead discovered archive links do not discard history, while a dead startin
     else if (request.url === '/old-story') response.end('<p>A story.</p>');
     else response.writeHead(request.url === '/archives/' ? 410 : 404).end();
   }).serve(new TcpEndpoint());
+  await using clock = new TestClock(t, start);
   // A missing /sitemap.xml guess is an ordinary answer.
   assert.deepEqual(
-    (await crawl(listings(), upstream.origin, t.signal)).map((entry) =>
-      'error' in entry ? entry.error.url : location(entry),
+    (await clock.until(crawl(listings(clock), upstream.origin, t.signal))).map(
+      (entry) => ('error' in entry ? entry.error.url : location(entry)),
     ),
     [
       // The starting page lists its archives; the dead ones are skipped as pages too.
@@ -178,9 +188,11 @@ test('dead discovered archive links do not discard history, while a dead startin
     ],
   );
   assert.deepEqual(
-    (await crawl(listings(), `${upstream.origin}/archive/`, t.signal)).map(
-      (entry) => ('error' in entry ? entry.error.url : entry.url),
-    ),
+    (
+      await clock.until(
+        crawl(listings(clock), `${upstream.origin}/archive/`, t.signal),
+      )
+    ).map((entry) => ('error' in entry ? entry.error.url : entry.url)),
     [`${upstream.origin}/archive/`],
   );
 });
@@ -196,9 +208,10 @@ test('advertised content indexes work without archive-shaped URLs', async (t) =>
     else if (request.url === '/early-report') response.end('<p>A report.</p>');
     else response.writeHead(404).end();
   }).serve(new TcpEndpoint());
+  await using clock = new TestClock(t, start);
   assert.deepEqual(
-    (await crawl(listings(), upstream.origin, t.signal)).map((entry) =>
-      'error' in entry ? entry.error.url : location(entry),
+    (await clock.until(crawl(listings(clock), upstream.origin, t.signal))).map(
+      (entry) => ('error' in entry ? entry.error.url : location(entry)),
     ),
     [
       // The starting page is a list, and the content index it links is one of its pages too.
@@ -239,10 +252,13 @@ test('a starting HTML archive follows HTTP pagination links and resolves redirec
         response.writeHead(404).end();
     }
   }).serve(new TcpEndpoint());
+  await using clock = new TestClock(t, start);
   assert.deepEqual(
-    (await crawl(listings(), `${upstream.origin}/history`, t.signal)).map(
-      location,
-    ),
+    (
+      await clock.until(
+        crawl(listings(clock), `${upstream.origin}/history`, t.signal),
+      )
+    ).map(location),
     [
       {
         url: `${upstream.origin}/first`,
@@ -305,7 +321,10 @@ test('a self-linked archive and calendar indexes expose the full history', async
         response.writeHead(404).end();
     }
   }).serve(new TcpEndpoint());
-  const pages = await crawl(listings(), upstream.origin, t.signal);
+  await using clock = new TestClock(t, start);
+  const pages = await clock.until(
+    crawl(listings(clock), upstream.origin, t.signal),
+  );
   assert.deepEqual(
     pages.map((page) => location(page).url).sort(),
     [
@@ -353,19 +372,22 @@ void test.each([200, 503], (historyStatus) =>
           .end('<p>Listed.</p>');
       else response.writeHead(request.url === '/broken-feed' ? 503 : 404).end();
     }).serve(new TcpEndpoint());
-    const entries = await crawl(
-      new Origins(noRetries, null, globalThis).crawler(
-        noRetries,
-        [
-          new ListingReader(),
-          new ArchiveReader(),
-          new PaginationReader(),
-          new LinkReader({ maxDepth: 3, maxPages: 100 }),
-        ],
-        new AdaptiveRevisit(),
+    await using clock = new TestClock(t, start);
+    const entries = await clock.until(
+      crawl(
+        new Origins(noRetries, null, clock).crawler(
+          noRetries,
+          [
+            new ListingReader(),
+            new ArchiveReader(),
+            new PaginationReader(),
+            new LinkReader({ maxDepth: 3, maxPages: 100 }),
+          ],
+          new AdaptiveRevisit(),
+        ),
+        upstream.origin,
+        t.signal,
       ),
-      upstream.origin,
-      t.signal,
     );
     const failures = entries.flatMap((entry) =>
       'error' in entry
@@ -412,7 +434,10 @@ test('an archive that returns a feed is not read as a listing', async (t) => {
         .end('<rss><channel><item><link>/item</link></item></channel></rss>');
     else response.writeHead(404).end();
   }).serve(new TcpEndpoint());
-  const entries = await crawl(listings(), upstream.origin, t.signal);
+  await using clock = new TestClock(t, start);
+  const entries = await clock.until(
+    crawl(listings(clock), upstream.origin, t.signal),
+  );
   assert.ok(!requests.includes('/item'));
   assert.ok(entries.every((entry) => !entry.url.endsWith('/item')));
 });
@@ -437,17 +462,22 @@ test('links nobody downloads do not use up turns, so listings are not starved be
       );
     else response.end('<p>A listing.</p>');
   }).serve(new TcpEndpoint());
-  for await (const entry of new Origins(got, null, globalThis)
-    .crawler(
-      got,
-      [new ArchiveReader(), new PaginationReader()],
-      new AdaptiveRevisit(),
-    )
-    .crawl([`${upstream.origin}/m`], null, {
-      signal: t.signal,
-      include: [new URLPattern({ pathname: '/search/*' })],
-    }))
-    assert.ok(!('error' in entry));
+  await using clock = new TestClock(t, start);
+  await clock.until(
+    (async () => {
+      for await (const entry of new Origins(got, null, clock)
+        .crawler(
+          got,
+          [new ArchiveReader(), new PaginationReader()],
+          new AdaptiveRevisit(),
+        )
+        .crawl([`${upstream.origin}/m`], null, {
+          signal: t.signal,
+          include: [new URLPattern({ pathname: '/search/*' })],
+        }))
+        assert.ok(!('error' in entry));
+    })(),
+  );
   // Without the fix, the 40 skipped tags use 40 page turns, so ten archive pages download first.
   assert.ok(
     ['/search/1', '/search/2', '/search/3'].every(
@@ -485,13 +515,22 @@ test('new feed pages are handed back before a long archive chain finishes, and t
       );
     } else response.writeHead(404).end();
   }).serve(new TcpEndpoint());
+  await using clock = new TestClock(t, start);
   const handed: string[] = [];
-  for await (const entry of listings().crawl([upstream.origin], null, {
-    signal: t.signal,
-    include: [new URLPattern({ pathname: '/new/*' })],
-  }))
-    if (!('progress' in entry) && !('deferred' in entry) && !('gone' in entry))
-      handed.push(location(entry).url);
+  await clock.until(
+    (async () => {
+      for await (const entry of listings(clock).crawl([upstream.origin], null, {
+        signal: t.signal,
+        include: [new URLPattern({ pathname: '/new/*' })],
+      }))
+        if (
+          !('progress' in entry) &&
+          !('deferred' in entry) &&
+          !('gone' in entry)
+        )
+          handed.push(location(entry).url);
+    })(),
+  );
   assert.deepEqual(
     handed,
     Array.from(
@@ -541,13 +580,22 @@ test('archive backfill keeps progressing while many listed pages wait', async (t
       );
     } else response.writeHead(404).end();
   }).serve(new TcpEndpoint());
+  await using clock = new TestClock(t, start);
   const handed: string[] = [];
-  for await (const entry of listings().crawl([upstream.origin], null, {
-    signal: t.signal,
-    include: [new URLPattern({ pathname: '/new/*' })],
-  }))
-    if (!('progress' in entry) && !('deferred' in entry) && !('gone' in entry))
-      handed.push(location(entry).url);
+  await clock.until(
+    (async () => {
+      for await (const entry of listings(clock).crawl([upstream.origin], null, {
+        signal: t.signal,
+        include: [new URLPattern({ pathname: '/new/*' })],
+      }))
+        if (
+          !('progress' in entry) &&
+          !('deferred' in entry) &&
+          !('gone' in entry)
+        )
+          handed.push(location(entry).url);
+    })(),
+  );
   assert.equal(handed.length, 30);
   const waiting = requests.slice(0, requests.lastIndexOf('/new/30'));
   // Pages weigh 4 and backfill 1: one archive page in every five downloads,
@@ -582,12 +630,21 @@ test('a URL found as an archive and then listed as a page downloads in the page 
     } else if (/^\/\d{4}\/$/.test(request.url)) response.end('<p>A year.</p>');
     else response.writeHead(404).end();
   }).serve(new TcpEndpoint());
+  await using clock = new TestClock(t, start);
   const handed: string[] = [];
-  for await (const entry of listings().crawl([upstream.origin], null, {
-    signal: t.signal,
-  }))
-    if (!('progress' in entry) && !('deferred' in entry) && !('gone' in entry))
-      handed.push(location(entry).url);
+  await clock.until(
+    (async () => {
+      for await (const entry of listings(clock).crawl([upstream.origin], null, {
+        signal: t.signal,
+      }))
+        if (
+          !('progress' in entry) &&
+          !('deferred' in entry) &&
+          !('gone' in entry)
+        )
+          handed.push(location(entry).url);
+    })(),
+  );
   assert.deepEqual(handed, [`${upstream.origin}/2020/`]);
   // As backfill, /2020/ would wait behind the nineteen years found before it.
   // The crawl reads the origin's rules first; that one download gives ListingReader the sitemaps too.
@@ -620,10 +677,11 @@ test('a calendar archive is a real year at the start of the path, so numeric ids
       response.writeHead(404).end();
     else response.end(list ?? '<main><p>A page</p></main>');
   }).serve(new TcpEndpoint());
+  await using clock = new TestClock(t, start);
 
-  const pages = (await crawl(listings(), `${upstream.origin}/`, t.signal)).map(
-    (entry) => new URL(location(entry).url).pathname,
-  );
+  const pages = (
+    await clock.until(crawl(listings(clock), `${upstream.origin}/`, t.signal))
+  ).map((entry) => new URL(location(entry).url).pathname);
 
   // The three archives are read as lists, so their pages come back.
   for (const path of [

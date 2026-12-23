@@ -1,13 +1,15 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { setTimeout as sleep } from 'node:timers/promises';
 
+import { delay } from '@zukhruf/async';
+import { TestClock } from '@zukhruf/testing/clock';
 import { Msw } from '@zukhruf/testing/msw';
 import got from 'got';
 import { HttpResponse, http } from 'msw';
 
 import {
   AdaptiveRevisit,
+  type Crawl,
   CrawlEnded,
   CrawlHandedOff,
   CrawlRequested,
@@ -17,6 +19,8 @@ import {
   Origins,
   crawlChannels,
 } from './index.ts';
+
+const start = Date.UTC(2026, 0, 1);
 
 // Synthetic upstream sites make what a crawl publishes reproducible offline.
 
@@ -61,23 +65,28 @@ const site = (page: (path: string) => Response | undefined = () => undefined) =>
     return page(pathname) ?? HttpResponse.html(`<p>${pathname}</p>`);
   });
 
-function crawler() {
+function crawler(clock: TestClock) {
   const http = got.extend({ retry: { limit: 0 } });
-  return new Origins(http, null, globalThis).crawler(
+  return new Origins(http, null, clock).crawler(
     http,
     [new ListingReader()],
     new AdaptiveRevisit(),
   );
 }
 
+async function drained(crawl: Crawl) {
+  for await (const _ of crawl);
+}
+
 test('a crawl publishes its start, each URL it requested with its lane, roles and listing, and its end', async (t) => {
   await using _server = new Msw().intercept(site());
-  const crawl = crawler().crawl(['https://site.test/'], null, {
+  await using clock = new TestClock(t, start);
+  const crawl = crawler(clock).crawl(['https://site.test/'], null, {
     signal: t.signal,
   });
   using listened = listen(crawl);
 
-  for await (const _ of crawl);
+  await clock.until(drained(crawl));
 
   const [started] = listened.heard;
   assert.ok(started instanceof CrawlStarted);
@@ -114,12 +123,13 @@ test('a crawl publishes its start, each URL it requested with its lane, roles an
 
 test("a request publishes how long the crawl waited for its origin's delay", async (t) => {
   await using _server = new Msw().intercept(site());
-  const crawl = crawler().crawl(['https://site.test/'], null, {
+  await using clock = new TestClock(t, start);
+  const crawl = crawler(clock).crawl(['https://site.test/'], null, {
     signal: t.signal,
   });
   using listened = listen(crawl);
 
-  for await (const _ of crawl);
+  await clock.until(drained(crawl));
 
   const waits = listened.heard.flatMap((message) =>
     message instanceof CrawlRequested && message.served === 'network'
@@ -138,14 +148,18 @@ test("a request publishes how long the crawl waited for its origin's delay", asy
 
 test("a crawl publishes its consumer's time with each entry as the entry's hand-off", async (t) => {
   await using _server = new Msw().intercept(site());
-  const crawl = crawler().crawl(['https://site.test/'], null, {
+  await using clock = new TestClock(t, start);
+  const crawl = crawler(clock).crawl(['https://site.test/'], null, {
     signal: t.signal,
   });
   using listened = listen(crawl);
 
-  for await (const entry of crawl)
-    if ('response' in entry && entry.url === 'https://site.test/a')
-      await sleep(200);
+  const read = async () => {
+    for await (const entry of crawl)
+      if ('response' in entry && entry.url === 'https://site.test/a')
+        await delay(200, { clock, signal: t.signal });
+  };
+  await clock.until(read());
 
   const handOffs = listened.heard.flatMap((message) =>
     message instanceof CrawlHandedOff && message.kind === 'page'
@@ -171,19 +185,24 @@ test('an origin that answers 429 publishes its block until its Retry-After', asy
         : undefined,
     ),
   );
+  await using clock = new TestClock(t, start);
   // A block names only its origin, not a crawl; no other test of this file
   // blocks site.test.
   const blocks: OriginBlocked[] = [];
   const hear = (message: unknown) => {
     if (message instanceof OriginBlocked) blocks.push(message);
   };
-  const before = Date.now();
+  const before = clock.Date.now();
   crawlChannels.block.subscribe(hear);
 
   try {
-    for await (const _ of crawler().crawl(['https://site.test/'], null, {
-      signal: t.signal,
-    }));
+    await clock.until(
+      drained(
+        crawler(clock).crawl(['https://site.test/'], null, {
+          signal: t.signal,
+        }),
+      ),
+    );
   } finally {
     crawlChannels.block.unsubscribe(hear);
   }
@@ -197,12 +216,13 @@ test('a request that gets no answer publishes its error', async (t) => {
   await using _server = new Msw().intercept(
     site((path) => (path === '/b' ? HttpResponse.error() : undefined)),
   );
-  const crawl = crawler().crawl(['https://site.test/'], null, {
+  await using clock = new TestClock(t, start);
+  const crawl = crawler(clock).crawl(['https://site.test/'], null, {
     signal: t.signal,
   });
   using listened = listen(crawl);
 
-  for await (const _ of crawl);
+  await clock.until(drained(crawl));
 
   const failed = listened.heard.flatMap((message) =>
     message instanceof CrawlRequested && 'error' in message.outcome
@@ -221,8 +241,9 @@ test('two crawls of one read that run at the same time put their own crawl on ev
         : HttpResponse.html('<p>other</p>'),
     ),
   );
+  await using clock = new TestClock(t, start);
   const client = got.extend({ retry: { limit: 0 } });
-  const origins = new Origins(client, null, globalThis);
+  const origins = new Origins(client, null, clock);
   const crawl = (start: string) =>
     origins
       .crawler(client, [new ListingReader()], new AdaptiveRevisit())
@@ -232,11 +253,7 @@ test('two crawls of one read that run at the same time put their own crawl on ev
   using onSiteHeard = listen(onSite);
   using onOtherHeard = listen(onOther);
 
-  await Promise.all(
-    [onSite, onOther].map(async (each) => {
-      for await (const _ of each);
-    }),
-  );
+  await clock.until(Promise.all([onSite, onOther].map(drained)));
 
   for (const [{ heard: own }, host] of [
     [onSiteHeard, 'site.test'],

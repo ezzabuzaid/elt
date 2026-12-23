@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
+import { TestClock } from '@zukhruf/testing/clock';
 import { Msw } from '@zukhruf/testing/msw';
 import got from 'got';
 import { type HttpHandler, HttpResponse, http } from 'msw';
@@ -10,26 +11,15 @@ import {
   type Crawl,
   LinkReader,
   ListingReader,
+  type ListingRoutes,
   Origins,
   PaginationReader,
   type SavedCrawl,
   applySnapshot,
   hour,
 } from './index.ts';
-import { InstantClock } from './testing/instant-clock.ts';
 
-// The real timers and a wall time of the test's own, which the test moves.
-// The tests of one file run at the same time, so none mocks the global Date.
-function wallClock(time = 0) {
-  const clock = {
-    time,
-    Date: { now: () => clock.time },
-    performance,
-    setTimeout,
-    clearTimeout,
-  };
-  return clock;
-}
+const start = Date.UTC(2026, 0, 1);
 
 // Got retries no failure, so each visit is one answer.
 const noRetries = got.extend({ retry: { limit: 0 } });
@@ -78,17 +68,20 @@ test('a page that the crawl would hand back and that answers 404 or 410 is hande
       () => new HttpResponse(null, { status: 404 }),
     ),
   );
-  const crawler = new Origins(noRetries, null, globalThis).crawler(
+  await using clock = new TestClock(t, start);
+  const crawler = new Origins(noRetries, null, clock).crawler(
     noRetries,
     [new ListingReader(), new PaginationReader()],
     new AlwaysRevisit(),
   );
 
-  const result = await crawled(
-    crawler.crawl(
-      ['https://shop.test/sitemap.xml', 'https://shop.test/list'],
-      null,
-      { signal: t.signal },
+  const result = await clock.until(
+    crawled(
+      crawler.crawl(
+        ['https://shop.test/sitemap.xml', 'https://shop.test/list'],
+        null,
+        { signal: t.signal },
+      ),
     ),
   );
 
@@ -99,7 +92,6 @@ test('a page that the crawl would hand back and that answers 404 or 410 is hande
 });
 
 test("a page's third failed visit in a row is gone: the two visits before are failures, and the third hands it out as gone and takes it out of the failures", async (t) => {
-  const clock = wallClock();
   await using _server = shop(
     http.get('https://shop.test/sitemap.xml', () =>
       HttpResponse.xml(
@@ -111,20 +103,23 @@ test("a page's third failed visit in a row is gone: the two visits before are fa
       () => new HttpResponse(null, { status: 503 }),
     ),
   );
-  const crawler = new Origins(
+  await using clock = new TestClock(t, 0);
+  const crawler = new Origins(noRetries, null, clock).crawler(
     noRetries,
-    null,
-    new InstantClock(clock.Date),
-  ).crawler(noRetries, [new ListingReader()], new AlwaysRevisit());
+    [new ListingReader()],
+    new AlwaysRevisit(),
+  );
   const visits = [];
   let kept: SavedCrawl | null = null;
   for (const time of [0, 3 * hour, 6 * hour]) {
-    clock.time = time;
-    const visit = await crawled(
-      crawler.crawl(['https://shop.test/sitemap.xml'], kept, {
-        signal: t.signal,
-      }),
-      kept,
+    await clock.setSystemTime(time);
+    const visit: Awaited<ReturnType<typeof crawled>> = await clock.until(
+      crawled(
+        crawler.crawl(['https://shop.test/sitemap.xml'], kept, {
+          signal: t.signal,
+        }),
+        kept,
+      ),
     );
     kept = visit.kept;
     visits.push({
@@ -155,25 +150,31 @@ test('a gone page that answers again in a later crawl is handed back as a page',
         : new HttpResponse(null, { status }),
     ),
   );
-  const crawler = new Origins(noRetries, null, globalThis).crawler(
+  await using clock = new TestClock(t, start);
+  const crawler = new Origins(noRetries, null, clock).crawler(
     noRetries,
     [new ListingReader()],
     new AlwaysRevisit(),
   );
-  const gone = await crawled(
-    crawler.crawl(['https://shop.test/sitemap.xml'], null, {
-      signal: t.signal,
-    }),
+  const gone = await clock.until(
+    crawled(
+      crawler.crawl(['https://shop.test/sitemap.xml'], null, {
+        signal: t.signal,
+      }),
+    ),
   );
   status = 200;
 
   const handed: string[] = [];
-  for await (const entry of crawler.crawl(
-    ['https://shop.test/sitemap.xml'],
-    gone.kept,
-    { signal: t.signal },
-  ))
-    if ('response' in entry) handed.push(new URL(entry.url).pathname);
+  const read = async () => {
+    for await (const entry of crawler.crawl(
+      ['https://shop.test/sitemap.xml'],
+      gone.kept,
+      { signal: t.signal },
+    ))
+      if ('response' in entry) handed.push(new URL(entry.url).pathname);
+  };
+  await clock.until(read());
 
   assert.deepEqual(
     { gone: gone.gone, handed },
@@ -191,17 +192,20 @@ test('a URL that answers 404 and that the crawl would not hand back is not hande
       () => new HttpResponse(null, { status: 404 }),
     ),
   );
-  const crawler = new Origins(noRetries, null, globalThis).crawler(
+  await using clock = new TestClock(t, start);
+  const crawler = new Origins(noRetries, null, clock).crawler(
     noRetries,
     [new LinkReader({ maxDepth: 1, maxPages: 100 })],
     new AlwaysRevisit(),
   );
 
-  const result = await crawled(
-    crawler.crawl(['https://shop.test/'], null, {
-      signal: t.signal,
-      include: [new URLPattern({ pathname: '/p/*' })],
-    }),
+  const result = await clock.until(
+    crawled(
+      crawler.crawl(['https://shop.test/'], null, {
+        signal: t.signal,
+        include: [new URLPattern({ pathname: '/p/*' })],
+      }),
+    ),
   );
 
   assert.deepEqual(result.gone, ['/p/1']);
@@ -222,17 +226,21 @@ test("a gone page whose finding tolerates its status is read by the readers, and
         }),
     ),
   );
-  const crawler = new Origins(noRetries, null, globalThis).crawler(
+  await using clock = new TestClock(t, start);
+  const crawler = new Origins(noRetries, null, clock).crawler(
     noRetries,
     [new LinkReader({ maxDepth: 2, maxPages: 100 })],
     new AlwaysRevisit(),
   );
 
-  const routes = [];
-  for await (const entry of crawler.crawl(['https://shop.test/'], null, {
-    signal: t.signal,
-  }))
-    if ('gone' in entry) routes.push(...entry.routes);
+  const routes: ListingRoutes[] = [];
+  const read = async () => {
+    for await (const entry of crawler.crawl(['https://shop.test/'], null, {
+      signal: t.signal,
+    }))
+      if ('gone' in entry) routes.push(...entry.routes);
+  };
+  await clock.until(read());
 
   assert.deepEqual(routes, [
     // LinkReader read the 404 page and named nothing in it.

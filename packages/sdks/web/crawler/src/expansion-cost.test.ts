@@ -5,6 +5,7 @@ import { test } from 'node:test';
 
 import { TcpEndpoint } from '@zukhruf/net';
 import { HttpServer, type HttpServing } from '@zukhruf/net/http';
+import { TestClock } from '@zukhruf/testing/clock';
 import got from 'got';
 
 import {
@@ -20,18 +21,7 @@ import {
   hour,
 } from './index.ts';
 
-// The real timers and a wall time of the test's own, which the test moves.
-// The tests of one file run at the same time, so none mocks the global Date.
-function wallClock(time = 0) {
-  const clock = {
-    time,
-    Date: { now: () => clock.time },
-    performance,
-    setTimeout,
-    clearTimeout,
-  };
-  return clock;
-}
+const start = Date.UTC(2026, 0, 1);
 
 // Got retries no network error, so a test's failure is its first answer.
 const noRetries = got.extend({ retry: { limit: 0 } });
@@ -139,21 +129,24 @@ test("a small site's program page comes back in the first run, before the large 
       '/programs': `<main><a href="${microsoft.origin}/">Microsoft</a><a href="${vercel.origin}/">Vercel</a></main>`,
     })),
   ).serve(new TcpEndpoint());
+  await using clock = new TestClock(t, start);
 
-  const pages = await run(
-    programs(new Origins(noRetries, null, globalThis)).crawl(
-      [`${list.origin}/programs`],
-      null,
-      {
-        signal: t.signal,
-        include: [
-          new URLPattern(`${microsoft.origin}/*`),
-          new URLPattern(`${vercel.origin}/*`),
-        ],
-        expand,
-      },
+  const pages = await clock.until(
+    run(
+      programs(new Origins(noRetries, null, clock)).crawl(
+        [`${list.origin}/programs`],
+        null,
+        {
+          signal: t.signal,
+          include: [
+            new URLPattern(`${microsoft.origin}/*`),
+            new URLPattern(`${vercel.origin}/*`),
+          ],
+          expand,
+        },
+      ),
+      log,
     ),
-    log,
   );
 
   assert.ok(pages.includes(`${vercel.origin}/startup-program`), pages.join());
@@ -171,6 +164,7 @@ test("the large site's other child sitemaps are read in later runs, each once, u
       '/programs': `<main><a href="${microsoft.origin}/">Microsoft</a></main>`,
     })),
   ).serve(new TcpEndpoint());
+  await using clock = new TestClock(t, start);
   const options = {
     signal: t.signal,
     include: [new URLPattern(`${microsoft.origin}/*`)] as const,
@@ -183,33 +177,37 @@ test("the large site's other child sitemaps are read in later runs, each once, u
   let runs = 0;
   // Each run is a read of its own: its origins' records start from the last
   // read's, and each read spends a new expansion budget.
-  let origins = new Origins(noRetries, null, globalThis);
+  let origins = new Origins(noRetries, null, clock);
   do {
-    origins = new Origins(noRetries, origins.snapshot(), globalThis);
+    origins = new Origins(noRetries, origins.snapshot(), clock);
     const crawl = programs(origins).crawl(
       [`${list.origin}/programs`],
       kept,
       options,
     );
-    for await (const entry of crawl) {
-      if ('error' in entry) throw entry.error;
-      if ('response' in entry) pages.push(entry.url);
-      if ('routes' in entry)
-        for (const { listingUrl, readers } of entry.routes) {
-          assert.ok(!readers.includes(null), listingUrl);
-          for (const { url } of readers.flatMap((named) => named ?? []))
-            routes.push(
-              `${new URL(listingUrl).pathname} ${new URL(url).pathname}`,
-            );
+    await clock.until(
+      (async () => {
+        for await (const entry of crawl) {
+          if ('error' in entry) throw entry.error;
+          if ('response' in entry) pages.push(entry.url);
+          if ('routes' in entry)
+            for (const { listingUrl, readers } of entry.routes) {
+              assert.ok(!readers.includes(null), listingUrl);
+              for (const { url } of readers.flatMap((named) => named ?? []))
+                routes.push(
+                  `${new URL(listingUrl).pathname} ${new URL(url).pathname}`,
+                );
+            }
         }
-    }
+      })(),
+    );
     kept = applySnapshot(kept, crawl.snapshot());
     ({ complete } = crawl);
     runs++;
     // A crawl that the budget left unfinished is due again at once.
     if (!complete) {
       const due = crawl.nextDue();
-      assert.ok(due !== null && due <= Date.now(), `due at ${due}`);
+      assert.ok(due !== null && due <= clock.Date.now(), `due at ${due}`);
     }
     // Each run requests each child sitemap at most once.
     const children = log.filter((line) => line.includes(' /sitemaps/'));
@@ -244,24 +242,27 @@ test("origins take turns: one starting site's many child sitemaps do not hold up
       '/startups': '<p>Credits.</p>',
     })),
   ).serve(new TcpEndpoint());
+  await using clock = new TestClock(t, start);
 
   // Starting origins are not budgeted, so the large site's index is read
   // whole in this run.
-  await run(
-    new Origins(noRetries, null, globalThis)
-      .crawler(noRetries, [new ListingReader()], new AdaptiveRevisit())
-      .crawl(
-        [
-          `${microsoft.origin}/sitemap-index.xml`,
-          `${vercel.origin}/sitemap-index.xml`,
-        ],
-        null,
-        {
-          signal: t.signal,
-          include: [new URLPattern(`${vercel.origin}/*`)],
-        },
-      ),
-    log,
+  await clock.until(
+    run(
+      new Origins(noRetries, null, clock)
+        .crawler(noRetries, [new ListingReader()], new AdaptiveRevisit())
+        .crawl(
+          [
+            `${microsoft.origin}/sitemap-index.xml`,
+            `${vercel.origin}/sitemap-index.xml`,
+          ],
+          null,
+          {
+            signal: t.signal,
+            include: [new URLPattern(`${vercel.origin}/*`)],
+          },
+        ),
+      log,
+    ),
   );
 
   const handed = log.indexOf(`page ${vercel.origin}/startups`);
@@ -291,21 +292,24 @@ test('a second expanded site whose robots.txt names no sitemap gets its /sitemap
       '/programs': `<main><a href="${vercel.origin}/">Vercel</a><a href="${pinecone.origin}/">Pinecone</a></main>`,
     })),
   ).serve(new TcpEndpoint());
+  await using clock = new TestClock(t, start);
 
-  const pages = await run(
-    programs(new Origins(noRetries, null, globalThis)).crawl(
-      [`${list.origin}/programs`],
-      null,
-      {
-        signal: t.signal,
-        include: [
-          new URLPattern(`${vercel.origin}/*`),
-          new URLPattern(`${pinecone.origin}/*`),
-        ],
-        expand,
-      },
+  const pages = await clock.until(
+    run(
+      programs(new Origins(noRetries, null, clock)).crawl(
+        [`${list.origin}/programs`],
+        null,
+        {
+          signal: t.signal,
+          include: [
+            new URLPattern(`${vercel.origin}/*`),
+            new URLPattern(`${pinecone.origin}/*`),
+          ],
+          expand,
+        },
+      ),
+      [],
     ),
-    [],
   );
 
   assert.ok(
@@ -315,7 +319,6 @@ test('a second expanded site whose robots.txt names no sitemap gets its /sitemap
 });
 
 test('a run that continues a crawl held back by the budget reads its list again when the list is due, and the new row comes back before the held sitemaps are read', async (t) => {
-  const clock = wallClock(Date.now());
   const log: string[] = [];
   await using microsoft: HttpServing<SocketAddress> = await new HttpServer(
     website(log, () => large(() => microsoft.origin, 40)),
@@ -327,6 +330,7 @@ test('a run that continues a crawl held back by the budget reads its list again 
   await using list = await new HttpServer(
     website(log, () => ({ '/programs': `<main>${rows}</main>` })),
   ).serve(new TcpEndpoint());
+  await using clock = new TestClock(t, start);
   // The list is due every hour, as the startup-credits app reads its lists.
   const crawler = new Origins(noRetries, null, clock).crawler(
     noRetries,
@@ -346,30 +350,32 @@ test('a run that continues a crawl held back by the budget reads its list again 
     expand,
   };
   const first = crawler.crawl([`${list.origin}/programs`], null, options);
-  await run(first, log);
+  await clock.until(run(first, log));
   const kept = applySnapshot(null, first.snapshot());
   assert.equal(first.complete, false);
   // An hour later, the list has a new row.
-  clock.time += hour;
+  await clock.setSystemTime(clock.Date.now() + hour);
   rows += `<a href="${vercel.origin}/">Vercel</a>`;
   log.length = 0;
 
   const second = crawler.crawl([`${list.origin}/programs`], kept, options);
-  const pages = await run(second, log);
+  const pages = await clock.until(run(second, log));
 
   assert.ok(pages.includes(`${vercel.origin}/startup-program`), pages.join());
   assert.equal(second.complete, false, 'the held sitemaps remain');
   // The list is due again an hour after the run that read it, not after the
   // run that started the crawl.
-  clock.time += 60_000;
+  await clock.setSystemTime(clock.Date.now() + 60_000);
   log.length = 0;
-  await run(
-    crawler.crawl(
-      [`${list.origin}/programs`],
-      applySnapshot(kept, second.snapshot()),
-      options,
+  await clock.until(
+    run(
+      crawler.crawl(
+        [`${list.origin}/programs`],
+        applySnapshot(kept, second.snapshot()),
+        options,
+      ),
+      log,
     ),
-    log,
   );
   assert.ok(!log.some((line) => line.endsWith(' /programs')), log.join('\n'));
 });
@@ -384,7 +390,8 @@ test('a run that continues a crawl at once does not read its list again before t
       '/programs': `<main><a href="${microsoft.origin}/">Microsoft</a></main>`,
     })),
   ).serve(new TcpEndpoint());
-  const crawler = new Origins(noRetries, null, globalThis).crawler(
+  await using clock = new TestClock(t, start);
+  const crawler = new Origins(noRetries, null, clock).crawler(
     noRetries,
     [
       new PaginationReader({ strategy: 'all' }),
@@ -399,16 +406,18 @@ test('a run that continues a crawl at once does not read its list again before t
     expand,
   };
   const first = crawler.crawl([`${list.origin}/programs`], null, options);
-  await run(first, log);
+  await clock.until(run(first, log));
   log.length = 0;
 
-  await run(
-    crawler.crawl(
-      [`${list.origin}/programs`],
-      applySnapshot(null, first.snapshot()),
-      options,
+  await clock.until(
+    run(
+      crawler.crawl(
+        [`${list.origin}/programs`],
+        applySnapshot(null, first.snapshot()),
+        options,
+      ),
+      log,
     ),
-    log,
   );
 
   assert.ok(!log.some((line) => line.endsWith(' /programs')), log.join('\n'));
