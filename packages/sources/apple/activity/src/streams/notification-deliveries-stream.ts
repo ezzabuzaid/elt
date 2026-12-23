@@ -33,6 +33,7 @@ export class NotificationDeliveriesStream extends BiomeActivityStream<
 > {
   readonly name = 'notificationDeliveries';
   readonly biome = new NotificationDelivery();
+  readonly browsing = false;
   readonly jsonSchema = {
     type: 'object',
     description:

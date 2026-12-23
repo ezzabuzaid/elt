@@ -72,6 +72,7 @@ export class FocusSuggestionsStream extends BiomeActivityStream<
 > {
   readonly name = 'focusSuggestions';
   readonly biome = new UserFocusInferredMode();
+  readonly browsing = false;
   readonly jsonSchema = {
     type: 'object',
     description:

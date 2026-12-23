@@ -38,6 +38,7 @@ export class DocumentInteractionsStream extends BiomeActivityStream<
 > {
   readonly name = 'documentInteractions';
   readonly biome = new AppDocumentInteraction();
+  readonly browsing = false;
   readonly jsonSchema = {
     type: 'object',
     description:

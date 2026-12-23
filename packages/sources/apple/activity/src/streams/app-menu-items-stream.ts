@@ -23,6 +23,7 @@ export class AppMenuItemsStream extends BiomeActivityStream<
 > {
   readonly name = 'appMenuItems';
   readonly biome = new AppMenuItem();
+  readonly browsing = false;
   readonly jsonSchema = {
     type: 'object',
     description:

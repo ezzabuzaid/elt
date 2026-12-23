@@ -40,6 +40,7 @@ export class ScreenshotsStream extends BiomeActivityStream<
 > {
   readonly name = 'screenshots';
   readonly biome = new ScreenshotsScreenshot();
+  readonly browsing = false;
   readonly jsonSchema = {
     type: 'object',
     description:

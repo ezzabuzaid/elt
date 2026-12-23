@@ -150,9 +150,19 @@ Biome never compacts a segment. Thus `(origin, segment, slot)` identifies a reco
 
 A Biome stream diffs one [group](../../../elt/README.md#grouped-snapshots) for each segment. The fingerprint of a group is a hash of the trailer of its segment. Thus a run reads only the segments to which Biome added records or from which it deleted records ([ADR 0002](./docs/adr/0002-a-biome-segment-is-one-group-fingerprinted-by-its-trailer.md)). The size and the modification time cannot do this: Biome writes preallocated files in place, and the modification time was up to 236 hours older than the newest record. The deletion counter of the header cannot do this either: it did not agree with the deleted slots in 9 of 417 files.
 
-Every stream [expires](../../../elt/README.md#expiring-upstreams) by `recordedAt` (`startedAt` for knowledgeC) at its maximum age, less one hour ([ADR 0001](./docs/adr/0001-a-record-older-than-its-maximum-age-expires-and-keeps-its-row.md)). Biome does not prune a record before that age: each of the 18,305 age-pruning tombstones of the week before 2026-10-05 was 28.000–29.03 days after a 28-day record. The sync daemon of Biome also removes synced copies, with an explicit-deletion reason, 28.6–29.0 days after the record. Those copies expire too. A record that goes away before its age is deleted: when the user cleared the Safari history, and when Screen Time ran `delete-web-history`, `webUsage` and `safariNavigations` records only minutes old went away. `devices` diffs as a plain snapshot.
+Every stream [expires](../../../elt/README.md#expiring-upstreams) by `recordedAt` (`startedAt` for knowledgeC) at its maximum age, less one hour ([ADR 0001](./docs/adr/0001-a-record-older-than-its-maximum-age-expires-and-keeps-its-row.md)). Biome does not prune a record before that age: each of the 18,305 age-pruning tombstones of the week before 2026-10-05 was 28.000–29.03 days after a 28-day record. The sync daemon of Biome also removes synced copies, with an explicit-deletion reason, 28.6–29.0 days after the record. Those copies expire too. `devices` diffs as a plain snapshot.
 
-- **Limits:** each stream also has a maximum number of events and a maximum size. `App.InFocus` keeps a maximum of 75,000 records, `Notification.Usage` 30,000, and Bluetooth, Safari navigations and the two Focus streams 10,000. A stream that gets to its maximum prunes records that are younger than its maximum age, and the source deletes their rows (backlog item 2243). The examined Mac held 31,772 `App.InFocus` records. Biome prunes once a day as a maintenance task. Thus records can stay after their maximum age until it runs.
+A record that goes away before its maximum age is deleted or expires ([ADR 0003](./docs/adr/0003-a-record-of-another-device-expires-at-any-age-except-browsing-history.md)):
+
+| Record                                                   | Its row |
+| -------------------------------------------------------- | ------- |
+| of this Mac (`origin` is `local`), or of knowledgeC      | deleted |
+| of another device, in `safariNavigations` and `webUsage` | deleted |
+| of another device, in each other Biome stream            | stays   |
+
+- **Another device:** the sync daemon can remove its copies early and does not say whether the user deleted them. On 2026-12-10 it removed 6,149 records of the iPhone that were less than 28 days old. The rows also stay when a segment file or the whole folder of the device goes away. A record that comes back loads onto its own row.
+- **Browsing:** to clear the browsing history is to delete it. When the user cleared the Safari history, and when Screen Time ran `delete-web-history`, `webUsage` and `safariNavigations` records only minutes old went away.
+- **Limits:** each stream also has a maximum number of events and a maximum size. `App.InFocus` keeps a maximum of 75,000 records, `Notification.Usage` 30,000, and Bluetooth, Safari navigations and the two Focus streams 10,000. A stream that gets to its maximum prunes records that are younger than its maximum age, and the table above says which rows go away. On 2026-12-24 the examined Mac held 44,187 `App.InFocus` records. Biome prunes once a day as a maintenance task. Thus records can stay after their maximum age until it runs.
 - **Rebuilding:** the rows of records that macOS dropped are only in the destination. If you clear a copy, rebuild the import, or turn the connector off, you lose them permanently. A change of the fields of a stream keeps them ([shape changes](../../../elt/README.md#shape-changes)).
 - **Cost:** the first load of this Mac (about 100,000 records) took 4.4 s. A second run with no new records took 0.7 s. The checkpoint held 12 MB of snapshot state.
 
@@ -180,14 +190,16 @@ Not verified: reading without Full Disk Access (backlog item 2248); what macOS s
 ## Limitations
 
 - macOS deletes records after their maximum age. The destination keeps the rows of those records. Thus these rows are only in the destination: if you clear a copy or do a full-refresh overwrite, you lose them permanently.
-- If a record goes away before its maximum age, the source deletes its row. For example, when you clear the Safari history, the `webUsage` and `safariNavigations` rows go away.
-- A Biome stream that gets to its maximum number of records loses records before their maximum age, and the source deletes their rows.
+- If a record of this Mac goes away before its maximum age, the source deletes its row. In `webUsage` and `safariNavigations` it does so for each device. For example, when you clear the Safari history, these rows go away.
+- If a record of another device goes away before its maximum age, its row stays, except in `webUsage` and `safariNavigations`. Thus a deletion that you make on that device does not reach the destination.
+- A Biome stream that gets to its maximum number of records loses records before their maximum age. The source deletes the rows of this Mac's records, and in `webUsage` and `safariNavigations` the rows of each device.
 - A watch examines the stores every minute (`pollIntervalMs`).
 
 ## Decisions
 
-- [ADR 0001](./docs/adr/0001-a-record-older-than-its-maximum-age-expires-and-keeps-its-row.md): a record older than its maximum age expires and keeps its row.
+- [ADR 0001](./docs/adr/0001-a-record-older-than-its-maximum-age-expires-and-keeps-its-row.md): a record older than its maximum age expires and keeps its row (superseded in part by ADR 0003).
 - [ADR 0002](./docs/adr/0002-a-biome-segment-is-one-group-fingerprinted-by-its-trailer.md): a Biome segment is one group, fingerprinted by its trailer.
+- [ADR 0003](./docs/adr/0003-a-record-of-another-device-expires-at-any-age-except-browsing-history.md): a record of another device expires at any age, except browsing history.
 
 ## Development
 

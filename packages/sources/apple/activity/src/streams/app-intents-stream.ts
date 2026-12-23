@@ -67,6 +67,7 @@ export class AppIntentsStream extends BiomeActivityStream<
 > {
   readonly name = 'appIntents';
   readonly biome = new AppIntent();
+  readonly browsing = false;
   readonly jsonSchema = {
     type: 'object',
     description:

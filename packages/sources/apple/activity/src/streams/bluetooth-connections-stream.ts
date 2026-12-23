@@ -62,6 +62,7 @@ export class BluetoothConnectionsStream extends BiomeActivityStream<
 > {
   readonly name = 'bluetoothConnections';
   readonly biome = new DeviceWirelessBluetooth();
+  readonly browsing = false;
   readonly jsonSchema = {
     type: 'object',
     description:

@@ -48,6 +48,7 @@ export class WebUsageStream extends BiomeActivityStream<
 > {
   readonly name = 'webUsage';
   readonly biome = new AppWebUsage();
+  readonly browsing = true;
   readonly jsonSchema = {
     type: 'object',
     description:

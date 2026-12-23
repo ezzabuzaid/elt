@@ -186,7 +186,7 @@ function segb(slots: readonly Slot[]): Uint8Array {
   const view = new DataView(file.buffer);
   file.set(new TextEncoder().encode('SEGB'), 0);
   view.setInt32(4, slots.length, true);
-  view.setFloat64(8, appleSeconds(slots[0]?.at ?? new Date()), true);
+  view.setFloat64(8, appleSeconds(slots[0]?.at ?? new Date(appleEpoch)), true);
   view.setInt32(16, 10, true);
   file.set(body, 32);
   trailer.forEach(({ end, state, at }, slot) => {
@@ -1096,6 +1096,177 @@ test('Activity keeps the rows of records macOS expired, deletes what was removed
   );
 });
 
+// A Now Playing record of an app, written so many days ago.
+const played = (
+  bundleId: string,
+  days: number,
+  state?: 'written' | 'deleted',
+): Slot => ({
+  at: daysAgo(days),
+  payload: protobuf([
+    [2, 'double', appleSeconds(daysAgo(days))],
+    [3, 'varint', 1],
+    [13, 'varint', 0],
+    [15, 'string', bundleId],
+  ]),
+  state,
+});
+
+test('a young record of another device that disappears keeps its row, also when its segment or its whole device leaves Biome, and a young record of this Mac loses its row', async (t) => {
+  await using scratch = await new TemporaryFiles().directory('activity-');
+  const location = await activityFixture(scratch.path);
+  const write = (origin: string, name: string, slots: readonly Slot[]) =>
+    writeSegment(scratch.path, 'Media.NowPlaying', origin, name, slots);
+  await write('local', '810000000000000', [
+    played('mac.removed', 10),
+    played('mac.kept', 1),
+  ]);
+  await write('local', '811000000000000', [played('mac.segment', 5)]);
+  await write('PHONE-1', '810000000000000', [
+    played('phone.removed', 10),
+    played('phone.kept', 1),
+  ]);
+  await write('PHONE-1', '811000000000000', [played('phone.segment', 5)]);
+  await write('WATCH-1', '810000000000000', [played('watch.device', 5)]);
+  const activity = await appleImport(
+    new AppleActivitySource(location),
+    join(scratch.path, 'import'),
+    t.signal,
+  );
+  const first = await activity.load();
+
+  await write('local', '810000000000000', [
+    played('mac.removed', 10, 'deleted'),
+    played('mac.kept', 1),
+  ]);
+  await write('PHONE-1', '810000000000000', [
+    played('phone.removed', 10, 'deleted'),
+    played('phone.kept', 1),
+  ]);
+  const stream = join(location.biome, 'streams/restricted/Media.NowPlaying');
+  await rm(join(stream, 'local/811000000000000'));
+  await rm(join(stream, 'remote/PHONE-1/811000000000000'));
+  await rm(join(stream, 'remote/WATCH-1'), { recursive: true });
+  const second = await activity.load();
+
+  assert.equal(first.nowPlaying?.count, 7);
+  assert.deepEqual(
+    activity
+      .read('SELECT "bundleId" FROM now_playing ORDER BY "bundleId"')
+      .map(({ bundleId }) => bundleId),
+    [
+      'mac.kept',
+      'phone.kept',
+      'phone.removed',
+      'phone.segment',
+      'watch.device',
+    ],
+  );
+  assert.equal(second.nowPlaying?.deleted, 2);
+});
+
+test('a record of another device that comes back after it expired loads onto its own row', async (t) => {
+  await using scratch = await new TemporaryFiles().directory('activity-');
+  const location = await activityFixture(scratch.path);
+  const slot = played('phone.app', 10);
+  const write = (state: 'written' | 'deleted') =>
+    writeSegment(
+      scratch.path,
+      'Media.NowPlaying',
+      'PHONE-1',
+      '810000000000000',
+      [{ ...slot, state }],
+    );
+  await write('written');
+  const activity = await appleImport(
+    new AppleActivitySource(location),
+    join(scratch.path, 'import'),
+    t.signal,
+  );
+  await activity.load();
+  await write('deleted');
+  const gone = await activity.load();
+
+  await write('written');
+  const back = await activity.load();
+
+  assert.deepEqual(gone.nowPlaying, { count: 0, deleted: 0 });
+  assert.deepEqual(back.nowPlaying, { count: 1, deleted: 0 });
+  assert.deepEqual(
+    activity.read('SELECT origin, segment, slot, "bundleId" FROM now_playing'),
+    [
+      {
+        origin: 'PHONE-1',
+        segment: '810000000000000',
+        slot: 0,
+        bundleId: 'phone.app',
+      },
+    ],
+  );
+});
+
+test('a young browsing record of another device that disappears loses its row, as browsing history that the user cleared', async (t) => {
+  await using scratch = await new TemporaryFiles().directory('activity-');
+  const location = await activityFixture(scratch.path);
+  const at = daysAgo(1);
+  const write = async (state: 'written' | 'deleted') => {
+    await writeSegment(
+      scratch.path,
+      'Safari.Navigations',
+      'PHONE-1',
+      '810000000000000',
+      [
+        {
+          at,
+          state,
+          payload: protobuf([
+            [1, 'string', 'example.com'],
+            [2, 'double', unixSeconds(at)],
+            [5, 'string', 'AE'],
+            [8, 'string', 'https://example.com/page'],
+          ]),
+        },
+      ],
+    );
+    await writeSegment(
+      scratch.path,
+      'App.WebUsage',
+      'PHONE-1',
+      '810000000000000',
+      [
+        {
+          at,
+          state,
+          payload: protobuf([
+            [1, 'string', 'VISIT-1'],
+            [2, 'double', appleSeconds(at)],
+            [3, 'varint', 2],
+            [4, 'string', 'https://example.com/page'],
+            [5, 'string', 'example.com'],
+            [6, 'string', 'com.apple.Safari'],
+            [8, 'varint', 1],
+          ]),
+        },
+      ],
+    );
+  };
+  await write('written');
+  const activity = await appleImport(
+    new AppleActivitySource(location),
+    join(scratch.path, 'import'),
+    t.signal,
+  );
+  const first = await activity.load();
+
+  await write('deleted');
+  await activity.load();
+
+  assert.equal(first.safariNavigations?.count, 1);
+  assert.equal(first.webUsage?.count, 1);
+  assert.deepEqual(activity.read('SELECT url FROM safari_navigations'), []);
+  assert.deepEqual(activity.read('SELECT url FROM web_usage'), []);
+});
+
 test('Activity names Full Disk Access for unreadable Biome folders, refuses an unknown knowledgeC layout, and fails only their streams', async (t) => {
   await using scratch = await new TemporaryFiles().directory('activity-');
   const location = await activityFixture(scratch.path);
@@ -1629,11 +1800,14 @@ test('Activity reads this Mac’s activity into SQLite', async (t) => {
   let kept = 0;
   for (const [index, segment] of segments.entries()) {
     const next = segments[index + 1];
-    const end = next === undefined ? Date.now() : started(next.name);
     for (const { slot, writtenAt } of await segment.records()) {
       const address = `${segment.name}/${slot}`;
       const at = writtenAt.getTime();
-      if (at < Math.floor(started(segment.name)) || at > Math.ceil(end))
+      const late =
+        next === undefined
+          ? at > Date.now()
+          : at > Math.ceil(started(next.name));
+      if (at < Math.floor(started(segment.name)) || late)
         wrong.push(`${address} written outside its segment`);
       if (at >= startedAt) continue;
       kept += 1;
