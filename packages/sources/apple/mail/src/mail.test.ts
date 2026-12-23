@@ -1527,6 +1527,42 @@ test('A message file rewritten mid-read fails only messageFiles, even once its r
   });
 });
 
+test('A property list that Mail writes again after the listing loads as it stands when it is read', async (t) => {
+  await using dir = await new TemporaryFiles().directory('elt-mail-');
+  const store = await fixture(join(dir.path, 'Mail'));
+  const source = new AppleMailSource({
+    path: store.root,
+    accounts: store.accounts,
+  });
+  const { streams } = await source.discover({ signal: t.signal });
+
+  // Each file changes as the stream that reads it starts, after the listing.
+  const { failed, records } = await readAll(source, t.signal, {
+    streams,
+    during: async (message) => {
+      if (
+        message instanceof StreamStatus &&
+        message.stream === source.mailboxProperties.name &&
+        message.status === 'STARTED'
+      )
+        await writeFile(
+          join(store.root, 'V10/ACCOUNT/Inbox.mbox/Info.plist'),
+          xml(
+            '<dict><key>written</key><string>while Mail was open</string></dict>',
+          ),
+        );
+    },
+  });
+
+  assertFailed(failed, {});
+  assert.deepEqual(
+    values(records, 'mailboxProperties', 'properties').map((properties) =>
+      JSON.parse(String(properties)),
+    ),
+    [{ written: 'while Mail was open' }],
+  );
+});
+
 test('A detached file removed mid-read fails only messageParts and attachments, and a removed configuration file only configuration', async (t) => {
   await using dir = await new TemporaryFiles().directory('elt-mail-');
   const store = await fixture(join(dir.path, 'Mail'));
@@ -1572,20 +1608,20 @@ const skippingRetryWaits: PipelineClock = {
   clearTimeout: globalThis.clearTimeout,
 };
 
-test('A run whose read meets a file Mail rewrites reads it again and loads it', async () => {
+test('A run whose read meets a message file Mail rewrites reads it again and loads it', async () => {
   await using dir = await new TemporaryFiles().directory('elt-mail-changing-');
   const store = await fixture(join(dir.path, 'Mail'));
-  const rules = join(store.root, 'V10/MailData/SyncedRules.plist');
-  const unchanged = await readFile(rules);
+  const message = join(store.data, 'Messages/1.partial.emlx');
+  const unchanged = await readFile(message);
   // Mail writes its store only while it runs, so the first open of the
   // Accounts store, which comes after the pass listed Mail's files and
-  // before it reads rules, rewrites the rules file as Mail would.
+  // before it reads message files, rewrites one as Mail would.
   const accounts = new (class extends AccountsStore {
     #rewrites = 1;
     override open() {
       if (this.#rewrites > 0) {
         this.#rewrites -= 1;
-        writeFileSync(rules, unchanged);
+        writeFileSync(message, unchanged);
       }
       return super.open();
     }
@@ -1603,7 +1639,7 @@ test('A run whose read meets a file Mail rewrites reads it again and loads it', 
         name: 'test',
         source,
         destination,
-        steps: [source.accounts, source.rules].map(
+        steps: [source.accounts, source.messageFiles].map(
           (stream) => new Copy(stream, destination.table(stream.name)),
         ),
       }),
@@ -1623,8 +1659,10 @@ test('A run whose read meets a file Mail rewrites reads it again and loads it', 
   );
   assert.ok(
     Number(
-      rows(join(dir.path, 'out.sqlite'), 'SELECT count(*) AS n FROM rules')[0]
-        ?.n,
+      rows(
+        join(dir.path, 'out.sqlite'),
+        'SELECT count(*) AS n FROM "messageFiles"',
+      )[0]?.n,
     ) > 0,
   );
 });

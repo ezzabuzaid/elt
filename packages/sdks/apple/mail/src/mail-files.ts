@@ -12,8 +12,8 @@ import { MailChangingError, MailSchemaError } from './errors.ts';
 import { plistList, plistObject, requiredString } from './mail-plists.ts';
 
 // One file of Mail's store as it stood when the store was listed. Every read
-// compares the file's stamp before and after, so a file Mail changes or
-// removes while it is read fails the read. Its fingerprint is what a copy of
+// of a message or an attachment compares the file's stamp before and after, so
+// a file Mail changes or removes while it is read fails the read. Its fingerprint is what a copy of
 // the store on another disk or Mac keeps: size and mtime, as rsync's quick
 // check and git's core.checkStat=minimal compare files. A stamp holds the
 // device, inode and ctime too, which a copy changes.
@@ -75,6 +75,34 @@ export class MailFile {
     await this.assertUnchanged();
     await copyFile(this.path, target);
     await this.assertUnchanged();
+  }
+}
+
+// What read makes of the file as it stands now, not as it was listed: a
+// property list or a signature stands alone, so a newer version is as good,
+// and while Mail is open it often writes the Info.plist of a mailbox again. A
+// file that changes while it is read, which can also give read half a file, is
+// read again; one that changes in each of three reads fails.
+async function readCurrent<T>(
+  path: string,
+  read: (path: string) => Promise<T>,
+): Promise<T> {
+  for (let attempt = 1; ; attempt++) {
+    const before = await FileStamp.read(path);
+    if (before.modifiedAt === undefined)
+      throw new MailChangingError(
+        `Mail removed a file during extraction: ${path}`,
+      );
+    const [result] = await Promise.allSettled([read(path)]);
+    const after = await FileStamp.read(path);
+    if (after.equals(before)) {
+      if (result.status === 'rejected') throw result.reason;
+      return result.value;
+    }
+    if (attempt === 3)
+      throw new MailChangingError(
+        `Mail changed a file during each of ${attempt} reads: ${path}`,
+      );
   }
 }
 
@@ -239,16 +267,13 @@ export class MailFiles {
   }
 
   async plist(file: MailFile): Promise<PlistValue> {
-    await file.assertUnchanged();
-    const value = await readPlist(file.path);
-    await file.assertUnchanged();
-    return value;
+    return readCurrent(file.path, readPlist);
   }
 
   async signature(file: MailFile): Promise<MailSignature> {
-    await file.assertUnchanged();
-    const content = await readFile(file.path, 'utf8');
-    await file.assertUnchanged();
+    const content = await readCurrent(file.path, (path) =>
+      readFile(path, 'utf8'),
+    );
     return { name: basename(file.path, '.mailsignature'), content };
   }
 
