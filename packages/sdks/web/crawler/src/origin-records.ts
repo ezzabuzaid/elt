@@ -124,9 +124,21 @@ export class OriginRecords {
   readonly #retried: readonly number[];
   readonly #origins: Map<string, Origin>;
   readonly #clock: CrawlClock;
+  // The delay of an origin that asks for no Crawl-delay, in milliseconds.
+  readonly #delay: number;
 
   /** A null memento knows no origin. */
-  constructor(http: Got, memento: unknown, clock: CrawlClock) {
+  constructor(
+    http: Got,
+    memento: unknown,
+    clock: CrawlClock,
+    options: { readonly delay?: number },
+  ) {
+    this.#delay = options.delay ?? defaultDelay;
+    if (!Number.isFinite(this.#delay) || this.#delay < 0)
+      throw new RangeError(
+        'The delay must be a non-negative finite number of milliseconds',
+      );
     this.#clock = clock;
     const agent = http.defaults.options.headers['user-agent'];
     this.#agent = typeof agent === 'string' ? agent : '*';
@@ -352,7 +364,7 @@ export class OriginRecords {
   // started, plus its slowdown, as Nutch adds its exception back-off to a
   // queue's next fetch time (FetchItemQueues.java:331). The delay is its
   // Crawl-delay, which Bing and Yandex honor and RFC 9309 does not define, or
-  // one second without one, as StormCrawler's fetcher.server.delay.
+  // the host's delay without one, as StormCrawler's fetcher.server.delay.
   #askable(record: Origin) {
     const crawlDelay =
       record.robots instanceof Read
@@ -360,7 +372,7 @@ export class OriginRecords {
         : 0;
     return (
       record.started +
-      (crawlDelay > 0 ? crawlDelay * 1000 : defaultDelay) +
+      (crawlDelay > 0 ? crawlDelay * 1000 : this.#delay) +
       record.saved.slowdown
     );
   }
@@ -502,7 +514,8 @@ function blockedUntil(retryAfter: string | null, now: number) {
 }
 
 // The time between the starts of two requests to one origin without a
-// Crawl-delay: one second, as StormCrawler's fetcher.server.delay. Nutch
+// Crawl-delay, in milliseconds, when the host sets none: one second, as the
+// default of StormCrawler's fetcher.server.delay. Nutch
 // waits 5 seconds and Heritrix at least 3; one second keeps one origin at
 // one request a second, the rate a host that names no Crawl-delay is assumed
 // to bear, while a crawl of many origins still moves.
@@ -530,7 +543,7 @@ const forbiddenRun = 3;
 // A refused origin's first slowdown, its longest, and the shortest one it
 // keeps, in milliseconds. Each refusal doubles it, as TCP doubles its
 // back-off; one minute is the longest Crawl-delay honored; under 100 ms the
-// wait no longer slows a crawl that waits a second anyway.
+// wait no longer slows a crawl that waits the default delay of a second anyway.
 const firstSlowdown = 1000;
 const longestSlowdown = 60_000;
 const shortestSlowdown = 100;

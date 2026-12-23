@@ -17,7 +17,7 @@ The work of a host that one `Origins` serves, such as one read of the web source
 _Avoid_: Session, batch
 
 **Delay**:
-The time between the starts of two requests to one origin: its `Crawl-delay`, or one second without one. The slowdown adds to it.
+The time between the starts of two requests to one origin: its `Crawl-delay`, or without one the delay that the host sets for the read, one second when it sets none. The slowdown adds to it.
 _Avoid_: Rate limit, throttle
 
 **Block**:

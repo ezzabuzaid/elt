@@ -1,5 +1,7 @@
 # Every crawl of a read asks one record of each origin
 
+Superseded in part on 2026-12-23 (#9762) for the fixed second of decision 3. The host can set the delay of a read, and one second is the delay without a setting ([ADR 0013](./0013-the-host-can-set-the-delay-of-a-read.md)).
+
 A host such as the web source gives each of its inputs its own crawl, because each input has its own memento: an interrupted crawl continues from it. Each crawl kept the manners of each origin too: the `robots.txt` rules, the breaker, the slowdown, the run of 403 answers and the start of the last request. Thus two inputs on one origin asked it twice for its `robots.txt`, and the second input requested an origin that had blocked the first one a moment before. On 2026-10-29, context-compiler's what-is-going-on app read `https://www.anthropic.com/news`, `/research` and `/engineering` as three inputs of one stream, so each paid its own 429 (backlog items 3256 and 3505). No origin had a delay of its own: two requests to one origin waited only for a `Crawl-delay` or a slowdown. Got followed redirects inside one request, so the origin that a redirect led to was asked without its `robots.txt`, its delay or its breaker (backlog item 3504), and Got retried refusals inside one request, so the crawl had to count the retries in two copied counters.
 
 Politeness is a property of the host, not of a crawl (_Introduction to Information Retrieval_ §20.2.3: one back queue for each host). The established crawlers keep one record for each host and route every request through it:

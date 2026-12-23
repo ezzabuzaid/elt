@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict';
-import { test } from 'node:test';
 import { setImmediate } from 'node:timers/promises';
 
 import { type TimerId, createClock } from '@sinonjs/fake-timers';
+import { test } from '@zukhruf/parameterized-test';
 import { Msw } from '@zukhruf/testing/msw';
 import got from 'got';
 import { HttpResponse, http } from 'msw';
@@ -201,6 +201,91 @@ test('without a Crawl-delay, two requests to one origin start one second apart',
   const [a = 0, b = 0] = started;
   assert.equal(b - a, 1000);
 });
+
+test('the delay that the host sets spaces the requests of a crawl to one origin', async (t) => {
+  const time = clock(0);
+  const started: number[] = [];
+  await using _server = new Msw().intercept(
+    http.get('https://site.test/*', ({ request }) => {
+      started.push(time.performance.now());
+      const { pathname } = new URL(request.url);
+      if (pathname === '/robots.txt')
+        return new HttpResponse(null, { status: 404 });
+      if (pathname === '/sitemap.xml')
+        return sitemap(['https://site.test/a', 'https://site.test/b']);
+      return HttpResponse.html(`<p>${pathname}</p>`);
+    }),
+  );
+
+  await crawled(
+    new Origins(noRetries, null, time, { delay: 250 })
+      .crawler(noRetries, [new ListingReader()], new AdaptiveRevisit())
+      .crawl(['https://site.test/sitemap.xml'], null, { signal: t.signal }),
+    time,
+  );
+
+  // robots.txt, the sitemap, /a and /b.
+  assert.deepEqual(started, [0, 250, 500, 750]);
+});
+
+test('the delay that the host sets spaces the requests of Origins.http', async (t) => {
+  const time = clock(0);
+  const started: number[] = [];
+  await using _server = new Msw().intercept(
+    http.get('https://site.test/*', ({ request }) => {
+      started.push(time.performance.now());
+      return new URL(request.url).pathname === '/robots.txt'
+        ? new HttpResponse(null, { status: 404 })
+        : HttpResponse.html('<p>page</p>');
+    }),
+  );
+  const origins = new Origins(noRetries, null, time, { delay: 250 });
+
+  const requested = (async () => {
+    await origins.http('https://site.test/a', { signal: t.signal });
+    await origins.http('https://site.test/b', { signal: t.signal });
+  })();
+  while (!(await settled(requested)))
+    if (time.fake.countTimers() > 0) time.fake.next();
+
+  // robots.txt, /a and /b.
+  assert.deepEqual(started, [0, 250, 500]);
+});
+
+test('a Crawl-delay replaces a shorter delay that the host sets', async (t) => {
+  const time = clock(0);
+  const started: number[] = [];
+  await using _server = new Msw().intercept(
+    http.get('https://site.test/*', ({ request }) => {
+      started.push(time.performance.now());
+      const { pathname } = new URL(request.url);
+      if (pathname === '/robots.txt')
+        return HttpResponse.text('User-agent: *\nCrawl-delay: 2\n');
+      if (pathname === '/sitemap.xml')
+        return sitemap(['https://site.test/a', 'https://site.test/b']);
+      return HttpResponse.html(`<p>${pathname}</p>`);
+    }),
+  );
+
+  await crawled(
+    new Origins(noRetries, null, time, { delay: 250 })
+      .crawler(noRetries, [new ListingReader()], new AdaptiveRevisit())
+      .crawl(['https://site.test/sitemap.xml'], null, { signal: t.signal }),
+    time,
+  );
+
+  // The Crawl-delay is known once robots.txt answered: the sitemap, /a and /b each wait it.
+  assert.deepEqual(started, [0, 2000, 4000, 6000]);
+});
+
+void test.each([-1, Number.NaN], (delay) =>
+  test(`the invalid delay ${delay} fails on construction`, () => {
+    assert.throws(
+      () => new Origins(noRetries, null, clock(0), { delay }),
+      RangeError,
+    );
+  }),
+);
 
 test('the rules of robots.txt are read again 24 hours after they were read, and not before', async (t) => {
   const time = clock(10 * day);

@@ -29,11 +29,19 @@ export class Origins {
 
   /**
    * A null memento knows no origin. The read waits and reads the time on
-   * clock: a host gives globalThis, a test a fake clock that it moves.
+   * clock: a host gives globalThis, a test a fake clock that it moves. delay
+   * is the time between the starts of two requests to one origin, in
+   * milliseconds: one second when left out. A positive Crawl-delay of an
+   * origin's robots.txt replaces it, and the origin's slowdown adds to it.
    */
-  constructor(http: Got, memento: unknown, clock: CrawlClock) {
+  constructor(
+    http: Got,
+    memento: unknown,
+    clock: CrawlClock,
+    options: { readonly delay?: number } = {},
+  ) {
     this.#clock = clock;
-    this.#records = new OriginRecords(http, memento, clock);
+    this.#records = new OriginRecords(http, memento, clock, options);
     this.http = this.#records.http;
   }
 
