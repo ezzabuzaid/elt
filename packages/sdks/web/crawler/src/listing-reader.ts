@@ -1,4 +1,3 @@
-import { RobotsTxtFile } from '@crawlee/utils';
 import {
   anchorAttributes,
   anchorLabels,
@@ -25,6 +24,7 @@ import {
   isHtml,
   pageText,
 } from './reader.ts';
+import { robotsSitemaps } from './robots-rules.ts';
 import { httpUrl, webUrl } from './web-url.ts';
 
 // candidate: a possible feed, read only if Feedscout validates it.
@@ -81,10 +81,7 @@ export class ListingReader extends Reader<Note, State> {
   ): Promise<readonly Finding<Note>[]> {
     if (note?.kind === 'robots') {
       const sitemaps = response.ok
-        ? RobotsTxtFile.from(
-            response.url,
-            decodeSitemap(response.rawBody),
-          ).getSitemaps({ enqueueStrategy: 'all' })
+        ? robotsSitemaps(response.url, decodeSitemap(response.rawBody))
         : [];
       if (sitemaps.length > 0)
         return sitemaps.map((url) =>

@@ -42,7 +42,6 @@
     "access": "public"
   },
   "dependencies": {
-    "@crawlee/utils": "3.18.2",
     "@eltjs/codec-sitemap": "^0.12.0",
     "@zukhruf/async": "^0.8.716",
     "fast-xml-parser": "^5.12.1",

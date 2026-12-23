@@ -185,18 +185,17 @@ One use case each, with a full program that you can run.
 
 ## Package ownership
 
-| Public API                       | Responsibility                                                                              |
-| -------------------------------- | ------------------------------------------------------------------------------------------- |
-| Got                              | HTTP, decompression, retries of network errors, timeouts, caching, cancellation             |
-| `@eltjs/codec-sitemap`           | Gzip and text decoding, XML url sets and indexes, RSS and Atom items and titles, text lists |
-| `@crawlee/utils` `RobotsTxtFile` | `robots.txt` sitemap declarations                                                           |
-| `robots-parser`                  | `robots.txt` rules and `Crawl-delay` for the engine                                         |
-| `feedscout`                      | Feed and sitemap declarations, anchors, HTTP `Link` headers, feed validation                |
-| Feedsmith, `fast-xml-parser`     | JSON Feed and RDF items, feed pagination, strict RDF validation                             |
-| jsdom                            | List, archive and link HTML, with anchor text                                               |
-| `html-encoding-sniffer`          | Page encoding: byte order mark, transport charset, `<meta>` prescan                         |
-| `marked`                         | Markdown links                                                                              |
-| zod                              | Snapshot validation                                                                         |
+| Public API                   | Responsibility                                                                              |
+| ---------------------------- | ------------------------------------------------------------------------------------------- |
+| Got                          | HTTP, decompression, retries of network errors, timeouts, caching, cancellation             |
+| `@eltjs/codec-sitemap`       | Gzip and text decoding, XML url sets and indexes, RSS and Atom items and titles, text lists |
+| `robots-parser`              | `robots.txt` rules, `Crawl-delay` and sitemap declarations                                  |
+| `feedscout`                  | Feed and sitemap declarations, anchors, HTTP `Link` headers, feed validation                |
+| Feedsmith, `fast-xml-parser` | JSON Feed and RDF items, feed pagination, strict RDF validation                             |
+| jsdom                        | List, archive and link HTML, with anchor text                                               |
+| `html-encoding-sniffer`      | Page encoding: byte order mark, transport charset, `<meta>` prescan                         |
+| `marked`                     | Markdown links                                                                              |
+| zod                          | Snapshot validation                                                                         |
 
 Crawlee's `RequestQueue` is not used: it cannot list pending requests without taking them, so it cannot give a snapshot.
 

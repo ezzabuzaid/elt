@@ -19,6 +19,8 @@ import {
   ListingReader,
   Origins,
   type WebCrawler,
+  day,
+  hour,
 } from './index.ts';
 
 const start = Date.UTC(2026, 0, 1);
@@ -486,6 +488,124 @@ test('the crawl of a podcast feed hands back every page of the feed, with an <it
     ],
   );
 });
+
+void test.each(
+  [
+    {
+      name: 'within half the time that its items cover, also the items with no link',
+      feed: `<rss version="2.0"><channel><title>Podcast</title>
+        <item><link>https://roll.test/1</link><pubDate>Tue, 01 Dec 2026 10:00:00 GMT</pubDate></item>
+        <item><guid isPermaLink="false">2</guid><pubDate>Tue, 01 Dec 2026 08:00:00 GMT</pubDate></item>
+        <item><guid isPermaLink="false">3</guid><pubDate>Tue, 01 Dec 2026 06:00:00 GMT</pubDate></item></channel></rss>`,
+      due: 2 * hour,
+    },
+    {
+      name: 'as the policy says when it has one item, which links two copies of its page',
+      feed: `<feed xmlns="http://www.w3.org/2005/Atom"><title>Journal</title>
+        <entry><link hreflang="en" href="https://roll.test/en"/><link hreflang="de" href="https://roll.test/de"/><published>2026-12-01T10:00:00Z</published></entry></feed>`,
+      due: day,
+    },
+    {
+      name: 'within half the time that its Atom 0.3 entries cover, which have the dates <issued>, <created> and <modified>',
+      feed: `<feed version="0.3" xmlns="http://purl.org/atom/ns#"><title>Journal</title>
+        <entry><link rel="alternate" href="https://roll.test/1"/><modified>2026-12-05T10:00:00Z</modified><issued>2026-12-01T10:00:00Z</issued></entry>
+        <entry><link rel="alternate" href="https://roll.test/2"/><modified>2026-12-05T10:00:00Z</modified><created>2026-12-01T08:00:00Z</created></entry>
+        <entry><link rel="alternate" href="https://roll.test/3"/><modified>2026-12-01T06:00:00Z</modified></entry></feed>`,
+      due: 2 * hour,
+    },
+  ],
+  ({ name, feed, due }) =>
+    test(`a feed is due again ${name}`, async (t) => {
+      await using _server = site(
+        http.get('https://roll.test/feed', () => HttpResponse.xml(feed)),
+        http.get('https://roll.test/*', () => HttpResponse.html(article)),
+      );
+      await using clock = new TestClock(t, start);
+      const crawling = listings(clock).crawl(['https://roll.test/feed'], null, {
+        signal: t.signal,
+      });
+
+      await clock.until(Array.fromAsync(crawling));
+
+      assert.equal(crawling.nextDue(), start + due);
+    }),
+);
+
+void test.each(
+  [
+    {
+      name: 'an atom:link of an RSS feed with its URL as text, not in href',
+      feed: '<rss version="2.0" xmlns:atom="http://www.w3.org/2005/Atom"><channel><title>Journal</title><atom:link rel="next">https://next.test/2.xml</atom:link></channel></rss>',
+    },
+    {
+      name: 'an atom:link of an Atom feed that declares the prefix and no default namespace',
+      feed: '<feed xmlns:atom="http://www.w3.org/2005/Atom"><title>Journal</title><atom:link rel="next" href="https://next.test/2.xml"/></feed>',
+    },
+  ],
+  ({ name, feed }) =>
+    test(`the crawl reads the next page of a feed from ${name}`, async (t) => {
+      await using _server = site(
+        http.get('https://next.test/feed', () => HttpResponse.xml(feed)),
+        http.get('https://next.test/2.xml', () =>
+          HttpResponse.xml(
+            '<rss version="2.0"><channel><item><link>https://next.test/older</link></item></channel></rss>',
+          ),
+        ),
+        http.get('https://next.test/older', () => HttpResponse.html(article)),
+      );
+      await using clock = new TestClock(t, start);
+
+      const entries = await clock.until(
+        crawl(listings(clock), 'https://next.test/feed', t.signal),
+      );
+
+      assert.deepEqual(failures(entries), []);
+      assert.deepEqual(
+        pages(entries).map(({ url }) => url),
+        ['https://next.test/older'],
+      );
+    }),
+);
+
+void test.each(
+  [
+    {
+      name: 'an RSS channel with nothing in it',
+      feed: '<rss version="2.0"><channel></channel></rss>',
+      found: [],
+    },
+    {
+      name: 'an Atom feed with nothing in it',
+      feed: '<feed xmlns="http://www.w3.org/2005/Atom"></feed>',
+      found: [],
+    },
+    {
+      name: 'an RSS feed whose root has the URI of Atom as its default namespace',
+      feed: '<rss version="2.0" xmlns="http://www.w3.org/2005/Atom"><channel><title>Journal</title><item><link>https://odd.test/1</link></item><item><link>https://odd.test/2</link></item></channel></rss>',
+      found: ['https://odd.test/1', 'https://odd.test/2'],
+    },
+  ],
+  ({ name, feed, found }) =>
+    test(`the crawl of ${name} gives its pages and no error`, async (t) => {
+      await using _server = site(
+        http.get('https://odd.test/feed', () => HttpResponse.xml(feed)),
+        http.get('https://odd.test/*', () => HttpResponse.html(article)),
+      );
+      await using clock = new TestClock(t, start);
+
+      const entries = await clock.until(
+        crawl(listings(clock), 'https://odd.test/feed', t.signal),
+      );
+
+      assert.deepEqual(failures(entries), []);
+      assert.deepEqual(
+        pages(entries)
+          .map(({ url }) => url)
+          .sort(),
+        found,
+      );
+    }),
+);
 
 test('labeled feed anchors discover pages without accepting ordinary navigation', async (t) => {
   await using upstream = await new HttpServer((request, response) => {
@@ -976,6 +1096,55 @@ void test.each(
         ]);
       // A missing guess is an ordinary answer, so a site with nothing to list yields an empty crawl.
       else assert.deepEqual(entries, []);
+    }),
+);
+
+void test.each(
+  [
+    {
+      name: 'reads each absolute HTTP(S) one once, on another host too, and leaves out a relative one, one that is no URL and one of another scheme',
+      lines: [
+        '/relative.xml',
+        'not a URL',
+        'ftp://robots.example/ftp.xml',
+        'https://robots.example/own.xml',
+        'https://other.example/other.xml',
+        'https://robots.example/own.xml',
+      ],
+      read: [
+        'https://other.example/other.xml',
+        'https://robots.example/own.xml',
+      ],
+    },
+    {
+      name: 'guesses /sitemap.xml when it leaves out every one',
+      lines: ['/relative.xml', 'not a URL', 'ftp://robots.example/ftp.xml'],
+      read: ['https://robots.example/sitemap.xml'],
+    },
+  ],
+  ({ name, lines, read }) =>
+    test(`of the Sitemap lines of a robots.txt, the crawl ${name}`, async (t) => {
+      const requests: string[] = [];
+      await using _server = site(
+        http.get('https://robots.example/', () =>
+          HttpResponse.html('<p>Home</p>'),
+        ),
+        http.get('https://robots.example/robots.txt', () =>
+          HttpResponse.text(lines.map((line) => `Sitemap: ${line}`).join('\n')),
+        ),
+        http.get(/\.xml$/, ({ request }) => {
+          requests.push(request.url);
+          return HttpResponse.xml('<urlset/>');
+        }),
+      );
+      await using clock = new TestClock(t, start);
+
+      const entries = await clock.until(
+        crawl(listings(clock), 'https://robots.example/', t.signal),
+      );
+
+      assert.deepEqual(failures(entries), []);
+      assert.deepEqual(requests.toSorted(), read);
     }),
 );
 

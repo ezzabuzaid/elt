@@ -1,5 +1,7 @@
 import * as robots from 'robots-parser';
 
+import { httpUrl } from './web-url.ts';
+
 // robots-parser 3.0.1 (its latest release) is CommonJS, but its index.d.ts
 // declares `export default` over `module.exports = function` ("masquerading
 // as ESM"), so TypeScript types the namespace's default as the module. Node
@@ -42,6 +44,18 @@ export class RobotsRules {
   crawlDelay() {
     return this.#rules.getCrawlDelay(this.#agent) ?? 0;
   }
+}
+
+/**
+ * The sitemaps that a robots.txt names, in its order. sitemaps.org asks for
+ * the full URL, so a relative one is left out, and so is one that is not HTTP(S).
+ */
+export function robotsSitemaps(url: string, body: string) {
+  return robotsParser(url, body)
+    .getSitemaps()
+    .filter(
+      (sitemap) => URL.canParse(sitemap) && httpUrl(sitemap, url) !== null,
+    );
 }
 
 // Cloudflare's Content Signals (blog.cloudflare.com/content-signals-policy):

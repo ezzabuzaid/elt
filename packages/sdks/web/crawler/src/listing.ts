@@ -1,5 +1,6 @@
 import { SyntaxValidator } from 'fast-xml-validator';
 import {
+  ParseError,
   detectAtomFeed,
   detectJsonFeed,
   detectRdfFeed,
@@ -82,9 +83,11 @@ export function readListing(text: string): Listing {
     };
   }
   const listing = parseSitemap(text);
-  const atom = detectAtomFeed(text) ? parseAtomFeed(text) : undefined;
+  const isAtom = detectAtomFeed(text);
+  const isRss = detectRssFeed(text);
+  const atom = isAtom ? parsed(parseAtomFeed, text) : undefined;
   const rss =
-    atom === undefined && detectRssFeed(text) ? parseRssFeed(text) : undefined;
+    atom === undefined && isRss ? parsed(parseRssFeed, text) : undefined;
   const links = atom?.links ?? rss?.atom?.links;
   return {
     ...listing,
@@ -95,13 +98,28 @@ export function readListing(text: string): Listing {
         ? [link.href]
         : [],
     ),
-    feed: atom !== undefined || rss !== undefined,
+    feed: isAtom || isRss,
     span: span(
       atom
         ? (atom.entries ?? []).map((entry) => entry.published ?? entry.updated)
         : (rss?.items ?? []).map((item) => item.pubDate),
     ),
   };
+}
+
+// Feedsmith refuses a feed with no items, and one whose root has the wrong
+// namespace. parseSitemap read its pages, so it only tells no pagination and
+// no dates.
+function parsed<Feed>(
+  parse: (text: string) => Feed,
+  text: string,
+): Feed | undefined {
+  try {
+    return parse(text);
+  } catch (error) {
+    if (error instanceof ParseError) return undefined;
+    throw error;
+  }
 }
 
 // From the oldest publication date to the newest; null with fewer than two dates, as a sitemap has.
