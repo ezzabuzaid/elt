@@ -1655,6 +1655,25 @@ A computed dataset gives each input to its rule. A rule is a class that extends 
 
 Most rules make every output the same way, for example with one model and one prompt. Such a rule extends `UniformRule<Input, Columns, Reads>` and gives its one rule identity in `madeBy()`; the class gives `identity(input)` and `fingerprint()` from it. A rule whose identity depends on its input, such as `DocumentText`, extends `Rule` and gives both.
 
+A rule that makes each output from one row with a plain synchronous function is a `RowRule`, which needs no class of its own, no batch and no `read`:
+
+```ts
+const lengths = new RowRule({
+  madeBy: 'lengths@1',
+  key: { name: 'note', description: 'The note.', columns: ['id'] },
+  reads: { id: 'integer', text: 'text' },
+  output: {
+    length: { type: 'integer', description: 'The length of the note.' },
+  },
+  compute: ({ text }) =>
+    text === '' ? { empty: true } : { value: { length: text.length } },
+});
+```
+
+- `reads` gives the kind of each column: `text` is a `string` in `compute`, and `integer` a `number` that is a safe integer, also where the driver gives a `bigint` as text, as those of Postgres and SQL Server do. A `NULL`, a missing column or a value of another type throws an error that names the column and the kind, and the dataset fails.
+- `key.columns` names one or more columns of `reads`. The key is the value of one column as text, or the JSON array of the values of several, in the order of the list: `["call-1","--json"]`.
+- `compute` gives the output of its row. A function that returns a promise does not compile: a rule that waits, such as for a model or a file, needs a `batch` and a `concurrency`, so it extends `UniformRule`. A `compute` that throws fails the dataset. To fail only its row, give `{ error }`.
+
 A rule that cannot identify an input now, such as a file on an unplugged disk, gives `new UnidentifiedInput({ identity })`. A stored `computed` or `empty` output of the same input then stays, and `compute` does not run for it, while the `fingerprint()` is that of the last refresh that ended `current`. In every other case the refresh computes the input, and `identity` names its row. A dataset that reads a `View` keeps no position, so it computes the input each time that `identity` is not the stored one. See [ADR 0053](./docs/adr/0053-a-computed-refresh-keeps-an-output-whose-input-its-rule-cannot-identify-now.md).
 
 The dataset makes an output again when its input or its rule identity changes. See [ADR 0005](./docs/adr/0005-an-output-is-made-again-when-its-rule-identity-changes.md). An output is a function of its input hash and its rule identity, so a key whose input and rule identity a stored `computed` or `empty` row of another key already has takes that row, and the rule makes each input once for all the keys that share it; a `failed` row is never reused. See [ADR 0039](./docs/adr/0039-a-stored-output-answers-every-key-of-its-input-hash-and-rule-identity.md). The recipe [Write a rule and a table rule, and compute a dataset with them](./docs/recipes/write-a-rule-for-a-computed-dataset.md) gives a full program.
@@ -2570,6 +2589,26 @@ abstract class UniformRule<Input, Columns, Reads> extends Rule<
   identity(): Promise<string>; // madeBy()
   fingerprint(): Promise<string>; // madeBy()
 }
+class RowRule<
+  Reads extends Readonly<Record<string, 'text' | 'integer'>>,
+  Columns extends RuleColumns,
+> extends UniformRule<Row, Columns, readonly string[]> {
+  // Row: each column of reads, a string or a number by its kind.
+  constructor(options: {
+    madeBy: string;
+    key: {
+      name: string;
+      description: string;
+      columns: readonly [keyof Reads, ...(keyof Reads)[]];
+    };
+    reads: Reads;
+    output: Columns;
+    // { value }, { empty: true } or { error }
+    compute: (
+      row: Row,
+    ) => Exclude<RuleResult<RuleValues<Columns>>, { gone: true }>;
+  });
+}
 abstract class TableRule<
   Input,
   Columns extends RuleColumns,
@@ -2829,6 +2868,7 @@ src/core/
   composite-dataset.ts  CompositeDataset: many derived datasets of one declaration
   derived-refreshes.ts  the refreshes of a watch, one at a time
   rule.ts               Rule, UniformRule, RuleResult, LoadedRow, RuleColumn, rowText
+  row-rule.ts           RowRule: a rule of one row and a plain function
   table-rule.ts         TableRule, UniformTableRule, TableRuleResult
   unidentified.ts       UnidentifiedInput: a rule cannot identify the input now
   computed-refresh.ts   refreshComputed: what is due, and the pool of rule calls

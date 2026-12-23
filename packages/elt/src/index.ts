@@ -63,6 +63,7 @@ export {
   type TableRuleResult,
   UniformTableRule,
 } from './core/table-rule.ts';
+export { RowRule } from './core/row-rule.ts';
 export { UnidentifiedInput } from './core/unidentified.ts';
 export {
   CopyProgress,

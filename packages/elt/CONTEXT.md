@@ -300,6 +300,10 @@ _Avoid_: Cache key, fingerprint
 A rule that failed on one input, or a value of one output that the store refuses, for example a NUL in a key of Postgres. The output records why, and the load continues.
 _Avoid_: Dataset failure, dead letter, error row
 
+**Row rule**:
+A rule that makes the output of one loaded row from that row alone, with a plain synchronous function, of the class `RowRule`. It names the kind of each column that it reads, and the columns that make the key.
+_Avoid_: Map function, one-row rule, scalar function (a function of SQL)
+
 **Table rule**:
 A rule that gives one or more parts for one input, for example the chunks of a text, as a table function of SQL gives rows. The dataset keeps one output for each key, and the parts of the output beside it.
 _Avoid_: Splitter, set-returning function (a function of Postgres), multi-output rule

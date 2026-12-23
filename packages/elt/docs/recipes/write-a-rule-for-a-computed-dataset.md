@@ -2,19 +2,19 @@
 
 **Use case.** A host loads the texts that a bank sends. It wants the amount that each text charges, and the sentences of each text with where each one starts and ends, as tables that it can query with SQL. A rule gives one output for each text. A table rule gives one or more parts for each text. Without a computed dataset, the host must find by itself which texts changed, and which outputs to make again or to delete.
 
-**What you need.** `@eltjs/elt` for `UniformRule`, `UniformTableRule` and `IterableSource`, and `@eltjs/elt-sqlite` for `ComputedDataset`. No server and no model: the destination is a SQLite file.
+**What you need.** `@eltjs/elt` for `RowRule`, `UniformTableRule` and `IterableSource`, and `@eltjs/elt-sqlite` for `ComputedDataset`. No server and no model: the destination is a SQLite file.
 
 ## The steps
 
 1. Declare the rule columns of the rule in an object `as const`. Give each column its kind and a description.
-2. Write a class that extends `UniformRule<Input, Columns, Reads>`, where `Reads` is the tuple of the columns that `read` looks at, such as `readonly ['id', 'text']`, and `reads` is that list. Give it `key`, `output`, `batch`, `concurrency`, `reads`, `read(row)`, `madeBy()` and `compute(inputs, signal)`. `madeBy()` names what makes every output, and the class gives `identity(input)` and `fingerprint()` from it. A rule whose identity depends on its input extends `Rule` and gives `identity(input)` and `fingerprint()` itself.
-3. For parts, write a class that extends `UniformTableRule<Input, Columns, Place, Reads>`. Give it the same members, and `place` for the place columns of each part.
+2. Make a `RowRule` for a rule that makes each output from one row with a plain synchronous function. Give it `madeBy`, which names what makes every output, `key` with the columns that make the key, `reads` with the kind of each column, `output`, and the function `compute`. A rule that waits, such as for a model, extends `UniformRule` ([Write a rule](../../README.md#write-a-rule)).
+3. For parts, write a class that extends `UniformTableRule<Input, Columns, Place, Reads>`, where `Reads` is the tuple of the columns that `read` looks at, such as `readonly ['id', 'text']`, and `reads` is that list. Give it `key`, `output`, `place` for the place columns of each part, `batch`, `concurrency`, `reads`, `read(row)`, `madeBy()` and `compute(inputs, signal)`.
 4. Declare a `ComputedDataset` for each rule in `derived` of the pipeline. Give it the target of the copy in `from`, and the rule in `compute`.
 5. Run the pipeline. Query the view `<name>` for the output rows, and the view `<name>_parts` for the parts of a table rule.
 
 ## The program
 
-The program loads three bank texts with an `IterableSource` ([ADR 0033](../adr/0033-a-host-loads-the-rows-it-holds-through-an-iterable-source.md)). The rule `Charges` reads the amount of each text, and the table rule `Sentences` cuts each text into sentences. Then the host changes one text, and the program runs the pipeline again. This program ran as a temporary file in `packages/elt`, as rule 7 of the docs guide says.
+The program loads three bank texts with an `IterableSource` ([ADR 0033](../adr/0033-a-host-loads-the-rows-it-holds-through-an-iterable-source.md)). The rule `charges` reads the amount of each text, and the table rule `Sentences` cuts each text into sentences. Then the host changes one text, and the program runs the pipeline again. This program ran as a temporary file in `packages/elt`, as rule 7 of the docs guide says.
 
 ```ts title="bank-texts.ts"
 import { join } from 'node:path';
@@ -30,10 +30,9 @@ import {
   IterableSource,
   type LoadedRow,
   Pipeline,
-  type RuleResult,
+  RowRule,
   type RuleValues,
   type TableRuleResult,
-  UniformRule,
   UniformTableRule,
 } from '@eltjs/elt';
 import {
@@ -43,55 +42,26 @@ import {
   warehouse,
 } from '@eltjs/elt-sqlite';
 
-// The input of both rules: the text of one loaded row.
-function readText(row: LoadedRow<'id' | 'text'>) {
-  const { id, text } = row;
-  return typeof id === 'string' && typeof text === 'string'
-    ? { key: id, input: text }
-    : null;
-}
-
-const charge = {
-  amount: { type: 'text', description: 'The amount, as a decimal number.' },
-  currency: { type: 'text', description: 'The ISO 4217 code of the amount.' },
-} as const;
-
 // The amount that each bank text charges. A text with no amount, such as a
 // one-time code, has no charge.
-class Charges extends UniformRule<
-  string,
-  typeof charge,
-  readonly ['id', 'text']
-> {
-  override readonly key = { name: 'id', description: 'The id of the text.' };
-  override readonly output = charge;
-  // Reading a text takes microseconds: one call takes many texts.
-  override readonly batch = 100;
-  override readonly concurrency = 1;
-  override readonly reads = ['id', 'text'] as const;
-
-  override read(row: LoadedRow<'id' | 'text'>) {
-    return readText(row);
-  }
-
-  override async madeBy() {
-    return 'charges@1';
-  }
-
-  override async compute(
-    texts: readonly string[],
-  ): Promise<readonly RuleResult<RuleValues<typeof charge>>[]> {
-    console.log(`Charges: ${texts.length} input(s)`);
-    return texts.map((text) => {
-      const found = /(\d+\.\d{2}) ([A-Z]{3})/.exec(text);
-      if (found === null) return { empty: true };
-      const [, amount, currency] = found;
-      if (currency !== 'JOD' && currency !== 'USD')
-        return { error: `The currency ${currency} is not JOD or USD.` };
-      return { value: { amount, currency } };
-    });
-  }
-}
+const charges = new RowRule({
+  madeBy: 'charges@1',
+  key: { name: 'id', description: 'The id of the text.', columns: ['id'] },
+  reads: { id: 'text', text: 'text' },
+  output: {
+    amount: { type: 'text', description: 'The amount, as a decimal number.' },
+    currency: { type: 'text', description: 'The ISO 4217 code of the amount.' },
+  },
+  compute: ({ id, text }) => {
+    console.log(`charges: ${id}`);
+    const found = /(\d+\.\d{2}) ([A-Z]{3})/.exec(text);
+    if (found === null) return { empty: true };
+    const [, amount, currency] = found;
+    if (currency !== 'JOD' && currency !== 'USD')
+      return { error: `The currency ${currency} is not JOD or USD.` };
+    return { value: { amount, currency } };
+  },
+});
 
 const sentence = {
   text: { type: 'text', description: 'The text of the sentence.' },
@@ -122,8 +92,10 @@ class Sentences extends UniformTableRule<
   override readonly reads = ['id', 'text'] as const;
   readonly #segmenter = new Intl.Segmenter('en', { granularity: 'sentence' });
 
-  override read(row: LoadedRow<'id' | 'text'>) {
-    return readText(row);
+  override read({ id, text }: LoadedRow<'id' | 'text'>) {
+    return typeof id === 'string' && typeof text === 'string'
+      ? { key: id, input: text }
+      : null;
   }
 
   override async madeBy() {
@@ -213,7 +185,7 @@ const pipeline = new Pipeline({
       name: 'charges',
       description: 'The amount that each bank text charges.',
       from: [table],
-      compute: new Charges(),
+      compute: charges,
     }),
     new ComputedDataset({
       into: sqlite,
@@ -261,7 +233,9 @@ show();
 Output:
 
 ```
-Charges: 3 input(s)
+charges: m1
+charges: m2
+charges: m3
 Sentences: 3 input(s)
 [
   {
@@ -305,9 +279,9 @@ Sentences: 3 input(s)
     end: 32
   }
 ]
-Charges: 1 input(s)
+charges: m2
 Sentences: 1 input(s)
-Charges: 1 input(s)
+charges: m3
 [
   {
     id: 'm1',
@@ -362,11 +336,12 @@ Charges: 1 input(s)
 - **One output row for each key.** `charges` has one row for each text, with its status. The text `m1` gives a value. The one-time code `m2` gives `{ empty: true }`, so its row is `empty` and has no amount. The text `m3` gives `{ error }`: a rule failure is the output of its input, and the run continues ([ADR 0004](../adr/0004-a-rule-failure-stays-on-its-output.md)).
 - **One row for each part.** `sentences_parts` has the parts of each text, in order: `seq` from 0, the content column `text`, and the place columns `start` and `end`. The view `sentences` has one output row for each text, with no rule column ([ADR 0026](../adr/0026-a-rule-can-give-many-parts-for-one-input.md), [elt-sqlite: The parts table](../../../destinations/sqlite/README.md#the-parts-table)).
 - **A refresh makes again only what changed.** In the second run, each rule computes one input: the text `m2`, whose input changed. The output of `m1` stays as it was. The input of `m2` now has one sentence, so its part with `seq` 1 is deleted ([elt-sqlite ADR 0002](../../../destinations/sqlite/docs/adr/0002-a-computed-dataset-keeps-one-output-row-for-each-key.md)).
-- **A failed input is tried again once for each pass.** The second `Charges: 1 input(s)` is the text `m3`. The refresh after the passes tries each `failed` row again, at most once for each pass, so the first run did not try it again ([elt-sqlite ADR 0007](../../../destinations/sqlite/docs/adr/0007-each-pass-tries-an-input-at-most-once.md)). It fails again with the same error, so its row stays as it is.
+- **A failed input is tried again once for each pass.** The line `charges: m3` of the second run is the text `m3`. The refresh after the passes tries each `failed` row again, at most once for each pass, so the first run did not try it again ([elt-sqlite ADR 0007](../../../destinations/sqlite/docs/adr/0007-each-pass-tries-an-input-at-most-once.md)). It fails again with the same error, so its row stays as it is.
 
 ## Things to know
 
 - **The host applies the warehouse declaration before the first pass.** `warehouse.apply(database, { rows: 'keep' })` of elt-sqlite makes the fixed tables and views of the file: the commit numbering, the sync history and the catalog. The checkpoint store makes its own two tables at the first load. A load, the sync history and the refresh of a view or computed dataset only check them, and throw `SchemaDriftError` when one is missing or stale ([elt-sqlite](../../../destinations/sqlite/README.md#checkpoints)).
+- **A `RowRule` checks each value that it reads.** `reads` gives each column the kind `text`, a `string` in `compute`, or `integer`, a `number` that is a safe integer. A `NULL`, a missing column or a value of another type throws an error that names the column and the kind, and the dataset fails. The key is the value of the column in `key.columns` as text, or the JSON array of the values when there are several columns.
 - **`read(row)` takes only the columns in `reads`.** Its row is a `LoadedRow<Reads[number]>`, typed by the list itself, so a `read` that looks at a column outside `reads` does not compile, and a `reads` that leaves out a column of `Reads` does not compile either. The destination selects only those columns.
 - **`read(row)` gives the key and the input of one loaded row, or `null`.** A row with no input, such as an attachment row with no stored file, has no output row. `key` names the key column of the output and describes it. The key is the input's own key, such as the `guid` of a bank text in the rule `BankCharges` of ipay, a host in context-compiler (`apps/ipay/src/rules/bank-charges.ts`).
 - **`madeBy()` of a `UniformRule` names what makes every output; `identity(input)` of a `Rule` names what makes the output of its input.** When it changes, the dataset makes the output again ([ADR 0005](../adr/0005-an-output-is-made-again-when-its-rule-identity-changes.md)). The dataset also gives a stored output to every other key whose input and identity are the same, without a call, so the identity must name everything but the input that changes the output ([ADR 0039](../adr/0039-a-stored-output-answers-every-key-of-its-input-hash-and-rule-identity.md)). Name each thing that makes the output: `Chunking` names its package version, its tokenizer and its sizes (`packages/chunking/src/chunking.ts`). A rule that calls a model names the model, its instructions, the schema and the settings, as `InvoicePayments` of ipay does (`apps/ipay/src/rules/invoice-payments.ts`). `null` means that the rule does not handle the input: an output made before stays, and a missing one is stored `empty` with the rule identity `unsupported`. When a `Rule` cannot tell now, for example because the file of the input is on an unplugged disk, `identity(input)` gives an `UnidentifiedInput`, and an output that is still right stays ([ADR 0053](../adr/0053-a-computed-refresh-keeps-an-output-whose-input-its-rule-cannot-identify-now.md)).
