@@ -11,7 +11,7 @@
 3. In `failureType(error)`, give the [failure type](../../README.md#failure-types) of an error of the refresh. A dataset that writes into a destination answers as that destination does: `this.#into.failureType(error)`.
 4. In `refresh({ clock, signal })`, open the file with `open(path, { timeout: 30_000 })`, so that the refresh waits for the commit of a load, and make a `SQLiteDerivedStatus` for the dataset.
 5. Read the inputs and write the output in one `immediate` transaction. Write only the rows that changed, and delete the rows that no input gives any more.
-6. Write the derived status: `current(counts)` when the refresh ends, `waiting()` when an input table is not there yet, and `failed(error)` before you throw a dataset failure.
+6. Write the derived status: `current({ ...counts, rule })` when the refresh ends, with the fingerprint of the rule, or `null` when no `Rule` makes the rows, `waiting()` when an input table is not there yet, and `failed(error)` before you throw a dataset failure.
 7. Declare the dataset in `derived` of the `Pipeline`.
 
 ## The program
@@ -152,7 +152,13 @@ class WordCounts extends DerivedDataset<SQLiteTable> {
       if (signal?.aborted !== true) await status.failed(errorMessage(error));
       throw error;
     }
-    await status.current({ ...counts, empty: 0, failed: 0, pending: 0 });
+    await status.current({
+      ...counts,
+      empty: 0,
+      failed: 0,
+      pending: 0,
+      rule: null,
+    });
   }
 }
 
