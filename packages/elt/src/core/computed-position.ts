@@ -146,12 +146,18 @@ export async function fromPosition<Input extends InputLog, E extends Engine>(
   },
   compare: (sameRule: boolean) => Promise<boolean>,
 ): Promise<void> {
-  const [claimed, fingerprint, inputs, outputs] = await Promise.all([
-    claim(log),
-    rule.fingerprint(),
-    log.inputs(),
-    log.outputs(),
-  ]);
+  // First, so a fingerprint that throws at once leaves no read of the log.
+  const identified = rule.fingerprint();
+  const logged = [claim(log), log.inputs(), log.outputs()] as const;
+  const [fingerprint, claimed, inputs, outputs] = await Promise.all([
+    identified,
+    ...logged,
+  ]).catch(async (error: unknown) => {
+    // The claim can hold a transaction open on the connection that the caller
+    // writes the failure on, and closes after it.
+    await Promise.allSettled(logged);
+    throw error;
+  });
   const position = claimed.checkpoint?.position;
   const kept =
     position === undefined ||

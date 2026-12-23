@@ -280,13 +280,14 @@ type TableRuleRefresh<
 // the dataset waits with what it made, as a view waits. The refresh keeps
 // what rows gave on disk, not in the heap, so its heap grows with the keys
 // of the inputs and the rule's batch, not with the inputs (ADR 0051). Each
-// other failure, also one of rows, is the dataset's own, which its status
-// records. A value that does not fit its column, such as a vector of other
-// dimensions, fails its row, and so does a value that the store refuses, such
-// as a NUL in a key of Postgres. The kind of the rule sets what a computed row
-// holds: the values of a Rule, or the parts of a TableRule. With a change log, a
-// refresh keeps its position after it ends current, and the next one ends
-// current at once while no input changed since (ADR 0046).
+// other failure, also one of rows or of the rule's fingerprint, is the
+// dataset's own, which its status records. A value that does not fit its
+// column, such as a vector of other dimensions, fails its row, and so does a
+// value that the store refuses, such as a NUL in a key of Postgres. The kind
+// of the rule sets what a computed row holds: the values of a Rule, or the
+// parts of a TableRule. With a change log, a refresh keeps its position after
+// it ends current, and the next one ends current at once while no input
+// changed since (ADR 0046).
 // An output is a function of its input hash and its rule identity, so a key
 // whose input a stored computed or empty row of another key already holds
 // takes that row, also when that key's input is gone or changes in the same
@@ -309,13 +310,31 @@ export async function refreshComputed<
 >(
   refresh: RuleRefresh<Input, Logged, E> | TableRuleRefresh<Input, Logged, E>,
 ): Promise<void> {
-  const { log } = refresh;
-  // With no change log, no position says that the rule is still the same.
-  if (log === null) await compare(refresh, false);
-  else
-    await fromPosition({ ...refresh, log }, (sameRule) =>
-      compare(refresh, sameRule),
-    );
+  const { log, status, signal } = refresh;
+  try {
+    // With no change log, no position says that the rule is still the same.
+    if (log === null) await compare(refresh, false);
+    else
+      await fromPosition({ ...refresh, log }, (sameRule) =>
+        compare(refresh, sameRule),
+      );
+  } catch (error) {
+    // A stop is not the dataset's failure, and neither is an escalated
+    // failure (ADR 0037). A status that cannot be written, such as on a lost
+    // connection, does not hide why the refresh failed.
+    if (signal?.aborted !== true && !(error instanceof EscalatedFailure))
+      await status.failed(errorMessage(error)).catch((unrecorded: unknown) =>
+        process.emitWarning(
+          'derived_status could not record a failed refresh',
+          {
+            type: 'UnrecordedRefreshWarning',
+            code: 'ELT_UNRECORDED_REFRESH',
+            detail: errorMessage(unrecorded),
+          },
+        ),
+      );
+    throw error;
+  }
 }
 
 // Compares the outputs with every input. Gives whether it read the inputs,
@@ -326,36 +345,27 @@ async function compare<Input, Logged extends InputLog, E extends Engine>(
   refresh: RuleRefresh<Input, Logged, E> | TableRuleRefresh<Input, Logged, E>,
   sameRule: boolean,
 ): Promise<boolean> {
-  const { status, signal } = refresh;
-  try {
-    using inputs = new ReadInputs<Input>(refresh.rule);
-    if (!(await inputs.fill(refresh.rows))) {
-      await status.waiting();
-      return false;
-    }
-    if (ofTableRule(refresh)) {
-      const { rule } = refresh;
-      await update({ ...refresh, sameRule }, inputs, (head, result) =>
-        'parts' in result
-          ? partsRow(rule, head, result.parts)
-          : unmade(head, result),
-      );
-    } else {
-      const { rule } = refresh;
-      await update({ ...refresh, sameRule }, inputs, (head, result) =>
-        'value' in result
-          ? valuesRow(rule.output, head, result.value)
-          : unmade(head, result),
-      );
-    }
-    return true;
-  } catch (error) {
-    // A stop is not the dataset's failure, and neither is an escalated
-    // failure (ADR 0037).
-    if (signal?.aborted !== true && !(error instanceof EscalatedFailure))
-      await status.failed(errorMessage(error));
-    throw error;
+  using inputs = new ReadInputs<Input>(refresh.rule);
+  if (!(await inputs.fill(refresh.rows))) {
+    await refresh.status.waiting();
+    return false;
   }
+  if (ofTableRule(refresh)) {
+    const { rule } = refresh;
+    await update({ ...refresh, sameRule }, inputs, (head, result) =>
+      'parts' in result
+        ? partsRow(rule, head, result.parts)
+        : unmade(head, result),
+    );
+  } else {
+    const { rule } = refresh;
+    await update({ ...refresh, sameRule }, inputs, (head, result) =>
+      'value' in result
+        ? valuesRow(rule.output, head, result.value)
+        : unmade(head, result),
+    );
+  }
+  return true;
 }
 
 // A TableRule is no Rule, so the kind of the rule gives the kind of the rows
