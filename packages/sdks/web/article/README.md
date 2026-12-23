@@ -33,9 +33,10 @@ const crawler = origins.crawler(
         (options) => {
           // Pages the crawl hands back ask for the reader's preferred format.
           if (options.context.page === true)
-            options.headers.accept = reader.accept;
+            options.headers.accept = reader.negotiation.accept;
         },
       ],
+      afterResponse: [reader.negotiation.afterResponse],
     },
   }),
   [new ListingReader()],
