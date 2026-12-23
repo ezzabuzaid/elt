@@ -13,19 +13,19 @@
   },
   "dependencies": {
     "@eltjs/elt": "*",
-    "@zukhruf/checkpoint": "^0.8.715",
-    "@zukhruf/database": "^0.8.715",
-    "@zukhruf/fs": "^0.8.715",
-    "@zukhruf/schema-drift": "^0.8.715",
-    "@zukhruf/sqlite-open": "^0.8.715",
+    "@zukhruf/checkpoint": "^0.8.716",
+    "@zukhruf/database": "^0.8.716",
+    "@zukhruf/fs": "^0.8.716",
+    "@zukhruf/schema-drift": "^0.8.716",
+    "@zukhruf/sqlite-open": "^0.8.716",
     "hyparquet": "^1.35.3",
     "hyparquet-writer": "^0.18.12"
   },
   "devDependencies": {
     "@duckdb/node-api": "^2.0.1-r.1",
-    "@zukhruf/async": "^0.8.715",
-    "@zukhruf/parameterized-test": "^0.8.715",
-    "@zukhruf/process": "^0.8.715",
-    "@zukhruf/testing": "^0.8.715"
+    "@zukhruf/async": "^0.8.716",
+    "@zukhruf/parameterized-test": "^0.8.716",
+    "@zukhruf/process": "^0.8.716",
+    "@zukhruf/testing": "^0.8.716"
   }
 }
