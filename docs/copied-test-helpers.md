@@ -109,18 +109,18 @@ The stand-in is an executable that replaces the codex CLI in a test, because the
 
 The recipes of `packages/chunking` and `packages/destinations/sqlserver` have their own letter model, since a recipe is a full program that imports no test file.
 
-## Vectorizer notes and text parser
+## Vectorizer notes
 
-`Notes` is a `Source` that gives one row with a stored file for each file of a folder, and `TextParser` is a `DocumentParser` that reads a plain text file. A vectorizer test with `loading: { file }` needs both, through a real `Pipeline`.
+`Notes` is a `Source` that gives one row with a stored file for each file of a folder. A vectorizer test with `loading: { file }` needs it, through a real `Pipeline`. `TextDocumentParser` of elt reads the files.
 
 ### Copied, two places in one package (strike 2)
 
-| Package               | File                     | What differs                                                                              |
-| --------------------- | ------------------------ | ----------------------------------------------------------------------------------------- |
-| `packages/vectorizer` | `src/sqlite.test.ts`     | The source                                                                                |
-| `packages/vectorizer` | `src/postgresql.test.ts` | Nothing; the test that uses them builds its `PostgresDestination` pipeline inline (#5685) |
+| Package               | File                     | What differs                                                                            |
+| --------------------- | ------------------------ | --------------------------------------------------------------------------------------- |
+| `packages/vectorizer` | `src/sqlite.test.ts`     | The source                                                                              |
+| `packages/vectorizer` | `src/postgresql.test.ts` | Nothing; the test that uses it builds its `PostgresDestination` pipeline inline (#5685) |
 
-A third place in the package moves both into `src/testing/`. Until then, mirror each fix in both files and name both in the commit.
+A third place in the package moves it into `src/testing/`. Until then, mirror each fix in both files and name both in the commit.
 
 ## Shifted clock
 
