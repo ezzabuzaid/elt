@@ -65,8 +65,5 @@
   "sync": {
     "applyChanges": true
   },
-  "affected": {
-    "legacy": true
-  },
   "maxCacheSize": "1GB"
 }
