@@ -107,7 +107,7 @@ const queries: Readonly<Record<keyof typeof syncHistoryRelations, string>> = {
       FROM "declared" d LEFT JOIN "success" s ON s."connector" = d."connector" AND s."stream" = d."stream" AND s."rank" = 1
       LEFT JOIN "currency" c ON c."connector" = d."connector" AND c."stream" = d."stream"
       WHERE d."rank" = 1 ORDER BY d."connector", d."stream"`,
-  derived_status: `SELECT "dataset", "kind", "state", "as_of", "refreshed_at", "refreshing_since", "error", "inputs", "computed", "empty", "failed", "pending" FROM ${derivedStatus} ORDER BY "dataset"`,
+  derived_status: `SELECT "dataset", "kind", "state", "as_of", "refreshed_at", "refreshing_since", "error", "inputs", "computed", "empty", "failed", "pending", "rule" FROM ${derivedStatus} ORDER BY "dataset"`,
 };
 
 // How readers see the sync history: what each pass declared and loaded.
@@ -153,7 +153,8 @@ export const syncHistory = new SqliteDeclaration(
     "kind" TEXT NOT NULL CHECK ("kind" IN ('view', 'computed')),
     "state" TEXT NOT NULL CHECK ("state" IN ('waiting', 'refreshing', 'current', 'failed')),
     "as_of" TEXT, "refreshed_at" TEXT, "refreshing_since" TEXT, "error" TEXT,
-    "inputs" INTEGER, "computed" INTEGER, "empty" INTEGER, "failed" INTEGER, "pending" INTEGER
+    "inputs" INTEGER, "computed" INTEGER, "empty" INTEGER, "failed" INTEGER, "pending" INTEGER,
+    "rule" TEXT
   ) STRICT`,
     ...syncHistoryViews.map(viewDefinition),
   ],

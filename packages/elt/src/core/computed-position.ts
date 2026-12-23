@@ -119,17 +119,25 @@ function isIdentities(json: Json | undefined): json is Record<string, string> {
   );
 }
 
-// Ends the refresh current at once, with no counts, so the stored counts
-// stay, when the position of the last refresh that ended current is still
+// The rule of a refresh as the refresh found it at its start: its
+// fingerprint, and whether that is the one of the last refresh that ended
+// current; same is false also when that is unknown.
+export type IdentifiedRule = {
+  readonly fingerprint: string;
+  readonly same: boolean;
+};
+
+// Ends the refresh current at once, with no counts and no rule, so the stored
+// ones stay, when the position of the last refresh that ended current is still
 // where the inputs are: the rule's fingerprint, each input's identity and
 // epoch and each relation of the dataset are the same, no mark is before its
 // min_valid, no input committed or replaced a row after its mark, and it is
 // no refresh after the passes with a failed row to try again (ADR 0046).
-// Otherwise compare reads every input, told whether the position has the rule's
-// fingerprint of now (ADR 0053); once it gives that it ended current, and the
-// caller did not stop the refresh, the refresh keeps a new position, with the
-// marks taken before compare. A position that a later refresh claimed stays
-// that refresh's.
+// Otherwise compare reads every input, told the rule's fingerprint of now and
+// whether the position has it (ADR 0053); once it gives that it ended
+// current, and the caller did not stop the refresh, the refresh keeps a new
+// position, with the marks taken before compare. A position that a later
+// refresh claimed stays that refresh's.
 export async function fromPosition<Input extends InputLog, E extends Engine>(
   {
     log,
@@ -144,7 +152,7 @@ export async function fromPosition<Input extends InputLog, E extends Engine>(
     readonly trigger: RefreshTrigger;
     readonly signal: AbortSignal | undefined;
   },
-  compare: (sameRule: boolean) => Promise<boolean>,
+  compare: (rule: IdentifiedRule) => Promise<boolean>,
 ): Promise<void> {
   // First, so a fingerprint that throws at once leaves no read of the log.
   const identified = rule.fingerprint();
@@ -171,8 +179,9 @@ export async function fromPosition<Input extends InputLog, E extends Engine>(
     return;
   }
   const marked = inputs === null ? null : await marks(inputs);
-  const sameRule = position?.fingerprint === fingerprint;
-  if (!(await compare(sameRule)) || signal?.aborted === true) return;
+  const same = position?.fingerprint === fingerprint;
+  if (!(await compare({ fingerprint, same })) || signal?.aborted === true)
+    return;
   if (marked === null) return;
   const written = await log.outputs();
   if (written === null) return;

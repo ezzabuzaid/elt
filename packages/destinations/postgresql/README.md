@@ -456,7 +456,7 @@ See [ADR 0011](./docs/adr/0011-a-vector-column-is-a-pgvector-vector-with-declare
 
 A package can declare its own kind of derived dataset for a Postgres database, for example the keyword index of [`@eltjs/vectorizer`](../../vectorizer/README.md). elt-postgresql gives it the parts that its own kinds use:
 
-- `new PostgresDerivedStatus(sql, dataset, kind, clock)` writes the row of the dataset in `_warehouse.derived_status`, on a postgres.js session outside a transaction. `dataset` is the relation that the dataset makes, schema-qualified, and `kind` is `'view'` or `'computed'`. Call `refreshing(counts)`, `current(counts)`, `waiting()` or `failed(error)`, as `View` and `ComputedDataset` do.
+- `new PostgresDerivedStatus(sql, dataset, kind, clock)` writes the row of the dataset in `_warehouse.derived_status`, on a postgres.js session outside a transaction. `dataset` is the relation that the dataset makes, schema-qualified, and `kind` is `'view'` or `'computed'`. Call `refreshing(counts)`, `current({ ...counts, rule })`, `waiting()` or `failed(error)`, as `View` and `ComputedDataset` do. `rule` is the fingerprint of the rule that made the rows, or null when no rule makes them.
 - `rawTable(name)` gives the name of the table in `_warehouse` of the relation `name` under the naming rule, for example `raw_docs_chunks_parts` for the parts of the computed dataset `docs_chunks`.
 - `marts` and `warehouse` are the names of the two schemas (`'marts'` and `'_warehouse'`). `inMarts(name)` and `inWarehouse(name)` give the quoted, schema-qualified name of a relation in each, for example `"_warehouse"."raw_docs_keywords"`.
 
@@ -474,6 +474,7 @@ A package can declare its own kind of derived dataset for a Postgres database, f
 - Each attempt has a session of its own until its pass ends, and that session holds a lock on the attempt. A pass whose process stopped, for example a container restart, stays `running` until the next attempt of its connection begins. That attempt records it as `failed`, because no session holds its lock. The pipeline records a failed change signal while a pass of the same connection runs, and the running pass stays `running`. No host option is necessary, because Postgres knows which sessions are alive. See [ADR 0009](./docs/adr/0009-a-running-attempt-holds-a-lock-of-its-session.md).
 - That session is a reserved connection of postgres.js, which postgres.js does not replace. When the session ends while the pass runs, the record of the outcome fails with `57P01` or `CONNECTION_CLOSED`, which are `transient`, and the next attempt of the connection records the pass as `failed`. `run()` and a watch make that next attempt ([elt ADR 0043](../../elt/docs/adr/0043-a-transient-failure-is-retried-by-run-and-by-a-watch-and-a-system-failure-fails-at-once.md)). See [ADR 0016](./docs/adr/0016-a-pass-holds-one-reserved-connection-so-a-lost-session-fails-the-pass.md).
 - `readPassStatus(url)` gives the latest pass of the database and the latest outcome of each stream, as `readPassStatus(path)` of elt-sqlite gives them for a file. The latest passes of the connections show as one pass. It is `running` when one connection runs. Else it is `cancelled` when one pass stopped, `succeeded` when all passes succeeded, `failed` when all passes failed, and `partial` in all other cases. It starts with the first pass and completes with the last. Its error has the error of each pass that did not succeed, one on each line. Its failure type is `config` when one pass has a `config` failure. Its last success and its `current_as_of` are the earliest of the passes, or null when one pass has no value. Each stream has the error of its latest attempt when its copy failed or was partial in that attempt: the error of each failure, one on each line. Times are ISO text. A database with no sync history gives no pass and no streams. It reads `marts`, so a reader role that may read `marts` can call it with its own URL.
+- `readDerivedStatus(url)` gives the status of each view and computed dataset of the database, as `readDerivedStatus(path)` of [elt-sqlite](../sqlite/README.md#sync-history) gives them for a file: `{ complete, datasets }`, with `complete`, the counts and the `rule` of each dataset. A dataset is named with its schema, such as `marts.lengths`. A database with no sync history, or with one of a version whose `derived_status` has no `rule`, gives `{ complete: false, datasets: [] }`. It reads `marts`, so a reader role that may read `marts` can call it with its own URL.
 
 The relations in `marts`:
 
@@ -504,6 +505,7 @@ Each [view](#declare-a-view) and [computed dataset](#declare-a-computed-dataset)
 - A refresh writes `waiting` when a relation that the dataset reads is not made yet, and `refreshing` when it begins, with `refreshing_since`. A computed dataset also writes how many inputs it read and how many it has still to compute (`pending`). Each commit of the refresh lowers `pending` in its own transaction, so a reader sees it fall while the rows land.
 - A refresh that ends with no failure of the dataset writes `current`, with `as_of`, when it began to read, and `refreshed_at`. A refresh that fails writes `failed`, with `error`. A rule that fails on one input is not a failure of the dataset: `failed` counts its rows.
 - `computed`, `empty` and `failed` count the output rows when the refresh began and when it ended.
+- `rule` is the `fingerprint()` of the rule in the last refresh that ended `current` and compared the rows. A refresh that finds no change keeps it, and it is null for a view and for a dataset that no rule makes.
 - A dataset is caught up when its `state` is `current`, its `pending` is 0, and its `as_of` is at or after the start of the last pass of the connections that it reads. This is the frontier of Materialize and the `DATA_TIMESTAMP` of a Snowflake dynamic table, with the pending items of a pgai vectorizer.
 - A refresh that a stopped process left, or that its signal stopped (elt ADR 0050), stays `refreshing` until the next refresh. The status keeps no row versions, so a reading as of a position fails the view, as it fails the other views of the sync history.
 - A status write takes no commit number: it is not data of a position.
@@ -647,11 +649,12 @@ type PostgresReading = {
   readonly at: Temporal.Instant; // when the commit of the position was made
 } & AsyncDisposable;
 
-// PassState, PassStatus and StreamPassStatus are of @eltjs/elt, exported again here.
+// PassState, PassStatus, StreamPassStatus, DerivedDatasetStatus and DerivedStatuses are of @eltjs/elt, exported again here.
 function readPassStatus(url: string): Promise<{
   readonly pass: PassStatus | null;
   readonly streams: readonly StreamPassStatus[];
 }>;
+function readDerivedStatus(url: string): Promise<DerivedStatuses>;
 
 class PostgresSetupError extends Error {} // failure type config
 
@@ -663,7 +666,7 @@ class PostgresDerivedStatus extends DerivedStatus {
     kind: 'view' | 'computed',
     clock: PipelineClock,
   );
-  // of DerivedStatus: waiting(), refreshing(counts), current(counts?), failed(error)
+  // of DerivedStatus: waiting(), refreshing(counts), current({ ...counts, rule }?), failed(error)
 }
 function rawTable(name: string): string; // raw_<name>, under the naming rule
 const marts = 'marts';
@@ -749,7 +752,7 @@ src/
   postgres-checkpoint-session.ts  postgresSession, the port of @zukhruf/sql over a session
   postgres-sync-history.ts        PostgresSyncHistory and the catalog
   postgres-sync-history-schema.ts the tables and views of the history
-  postgres-passes.ts              readPassStatus
+  postgres-passes.ts              readPassStatus and readDerivedStatus
   postgres-failure-type.ts        the failure type of an error: config, system or transient
   postgres-setup-error.ts         PostgresSetupError
 ```

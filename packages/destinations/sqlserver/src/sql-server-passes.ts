@@ -1,9 +1,14 @@
-import { SqlServerTableDoesNotExistError } from '@zukhruf/sql/sqlserver';
+import {
+  SqlServerColumnNotFoundError,
+  SqlServerTableDoesNotExistError,
+} from '@zukhruf/sql/sqlserver';
 
 import {
+  type DerivedStatuses,
   type PassStatus,
   type StreamPassStatus,
   combinedPass,
+  recordedDerivedStatuses,
   recordedPassStatus,
   recordedStreamStatus,
 } from '@eltjs/elt';
@@ -76,6 +81,52 @@ export async function readPassStatus(login: SqlServerLogin): Promise<{
         }),
       ),
   };
+}
+
+// The collation of the name of a relation can differ from the one of the
+// database, which the dataset column has.
+const derived = `SELECT d.[dataset], d.[kind], d.[state], d.[as_of], d.[error], d.[inputs], d.[computed], d.[empty], d.[failed], d.[pending], d.[rule],
+    IIF(EXISTS (SELECT 1 FROM sys.objects AS r
+      WHERE CONCAT(SCHEMA_NAME(r.[schema_id]), N'.', r.[name]) COLLATE DATABASE_DEFAULT = d.[dataset]), 1, 0) AS [relation_exists]
+  FROM ${inMarts('derived_status')} AS d
+  ORDER BY d.[dataset] COLLATE Latin1_General_100_BIN2`;
+
+// What the refreshes of each derived dataset of a database left, by the name
+// of the dataset, which has its schema, such as marts.lengths; not complete,
+// with no datasets, while no history is installed, or one whose derived_status
+// has no rule, which an older version installed (error 207, an invalid column
+// name).
+export async function readDerivedStatus(
+  login: SqlServerLogin,
+): Promise<DerivedStatuses> {
+  await using dataSource = new SqlServerDatabase(login).dataSource();
+  let rows;
+  try {
+    rows = await dataSource.query(derived, {});
+  } catch (error) {
+    if (
+      error instanceof SqlServerTableDoesNotExistError ||
+      error instanceof SqlServerColumnNotFoundError
+    )
+      return recordedDerivedStatuses([]);
+    throw error;
+  }
+  return recordedDerivedStatuses(
+    rows.map((row) => ({
+      dataset: row.dataset,
+      kind: row.kind,
+      state: row.state,
+      asOf: optionalInstant(row.as_of),
+      error: row.error,
+      inputs: row.inputs,
+      computed: row.computed,
+      empty: row.empty,
+      failed: row.failed,
+      pending: row.pending,
+      rule: row.rule,
+      relationExists: Number(row.relation_exists) === 1,
+    })),
+  );
 }
 
 // A datetimeoffset as the ISO text that elt-sqlite stores and gives.

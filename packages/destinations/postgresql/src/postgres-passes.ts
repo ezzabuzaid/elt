@@ -1,9 +1,11 @@
 import type postgres from 'postgres';
 
 import {
+  type DerivedStatuses,
   type PassStatus,
   type StreamPassStatus,
   combinedPass,
+  recordedDerivedStatuses,
   recordedPassStatus,
   recordedStreamStatus,
 } from '@eltjs/elt';
@@ -53,6 +55,44 @@ export async function readPassStatus(url: string): Promise<{
     );
   } catch (error) {
     if (Object(error).code === '42P01') return { pass: null, streams: [] };
+    throw error;
+  }
+}
+
+// What the refreshes of each derived dataset of a database left, by the name
+// of the dataset, which has its schema, such as marts.lengths; not complete,
+// with no datasets, while no history is installed, or one whose derived_status
+// has no rule, which an older version installed (42703, an undefined column).
+export async function readDerivedStatus(url: string): Promise<DerivedStatuses> {
+  await using session = new PostgresSession(url, 'elt-derived-status');
+  try {
+    const rows = await session.sql<Row[]>`
+      SELECT d.dataset, d.kind, d.state, d.as_of, d.error, d.inputs, d.computed,
+        d.empty, d.failed, d.pending, d.rule,
+        EXISTS (SELECT FROM pg_class r JOIN pg_namespace n ON n.oid = r.relnamespace
+          WHERE n.nspname || '.' || r.relname = d.dataset) AS relation_exists
+      FROM ${session.sql.unsafe(inMarts('derived_status'))} d
+      ORDER BY d.dataset COLLATE "C"`;
+    return recordedDerivedStatuses(
+      rows.map((row) => ({
+        dataset: row.dataset,
+        kind: row.kind,
+        state: row.state,
+        asOf: optionalInstant(row.as_of),
+        error: row.error,
+        inputs: row.inputs,
+        computed: row.computed,
+        empty: row.empty,
+        failed: row.failed,
+        pending: row.pending,
+        rule: row.rule,
+        relationExists: row.relation_exists === true,
+      })),
+    );
+  } catch (error) {
+    const { code } = Object(error);
+    if (code === '42P01' || code === '42703')
+      return recordedDerivedStatuses([]);
     throw error;
   }
 }

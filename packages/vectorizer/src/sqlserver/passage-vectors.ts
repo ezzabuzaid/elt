@@ -177,7 +177,13 @@ export class PassageVectors extends DerivedDataset<SqlServerTable> {
       await this.#declare(dataSource);
       await this.#index(dataSource);
       const counts = await this.#write(dataSource);
-      await status.current({ ...counts, empty: 0, failed: 0, pending: 0 });
+      await status.current({
+        ...counts,
+        empty: 0,
+        failed: 0,
+        pending: 0,
+        rule: null,
+      });
     } catch (error) {
       // A stop is not the dataset's failure.
       if (signal?.aborted !== true) await status.failed(errorMessage(error));

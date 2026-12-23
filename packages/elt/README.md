@@ -1767,7 +1767,7 @@ Each SQL destination keeps its own `View` and `ComputedDataset`, and drives thre
 - `refreshComputed({ rule, rows, prepare, status, trigger, signal, log })` brings the outputs of a computed dataset in step with its inputs. The destination gives `rows(take)`, which streams each row of each relation that the dataset reads to `take`, with the columns that the rule reads, and gives `false` while a relation that the dataset reads is gone. The refresh calls `rule.read` on each row, keeps the first row of each key in a TEMP table of SQLite in an anonymous temporary file, and reads a row again from that file when a call computes it. So its heap holds the key, the input hash and the rule identity of each input, and the inputs of the calls that run, not every input. See [ADR 0051](./docs/adr/0051-a-computed-refresh-keeps-the-inputs-it-read-on-disk-so-its-heap-does-not-grow-with-them.md). The destination also gives `prepare(keys, reuse)`, which makes the table match its declaration, gives `reuse` every stored row, reads the rows of the keys that `reuse` gives with their values or parts, then removes each row whose key has no input, and gives those rows as `reused` with `storeAll`, `settle`, `counts` and `refused`; `reusedRow` builds each of them from what the destination read. Each write is one commit. `refused(error)` gives the store's reason when the error of a failed write is one that a value of a row can cause, and `null` for each other error. When it gives a reason, the refresh writes the rows of that write one at a time. A row that the store still refuses is stored `failed`, with the store's error. Each other error fails the refresh. The rule decides what is due: an input whose hash or rule identity changed, an input that the rule cannot identify now and that has no output to keep ([ADR 0053](./docs/adr/0053-a-computed-refresh-keeps-an-output-whose-input-its-rule-cannot-identify-now.md)), or a failed row on the refresh after the passes, each input at most once for each pass. A due input whose input hash and rule identity a stored computed or empty row holds takes that row; the rule gets each other input hash and rule identity once. It runs `rule.concurrency` calls of `rule.batch` inputs. A call gives its rows to one writer and frees its place, so the next call computes while the rows commit. The writer runs one commit at a time, and each commit has the rows of every call that ended while the commit before it ran (group commit). A call waits only while the rows of `rule.concurrency` calls already wait for the next commit, and the refresh ends once every row is committed. See [ADR 0041](./docs/adr/0041-a-computed-refresh-frees-a-call-after-its-compute-and-one-writer-commits-the-rows-in-groups.md). It fails each output whose value does not fit its rule column, so a destination gets only values that fit: it keeps each kind in its own form. The kind of the rule sets the rows that `prepare` takes: an `OutputRow` with the values of a `Rule`, or a `TableOutputRow` of a `TableRule`, whose computed row has its parts, each with the values of its content and place columns. An empty or failed row has no values and no parts. The destination writes the output row and its parts in one commit.
 - `refreshComputed` also takes `log`, the `ChangeLog` of the inputs, or `null` while an input keeps no log of its changes, such as a view. With a log, a refresh that read the inputs and ended `current` commits a position `{ fingerprint, inputs, outputs }` to the destination's checkpoint store, in the consumer group of the dataset's name, the stream of its declaration and the partition `'0'`. The next refresh ends `current` at once, with no counts, while the fingerprint, the identity of each relation of the dataset, and the identity and epoch of each input are the same, no mark is before its `min_valid`, no input committed or replaced a row after its mark, and it is no refresh after the passes with a failed row. The destination gives only the facts of its storage, as a `ChangeLog<Input>`: `store`, `inputs()`, `outputs()`, `changedSince(marked)` and `failed()`. Each `InputLog` of `inputs()` gives its own `mark()`, taken before the reads, and `changedSince` takes an `InputMark` for each input: the input with the mark that the position kept for it. See [ADR 0046](./docs/adr/0046-a-computed-refresh-keeps-a-consumer-position-over-the-change-log-of-its-inputs.md).
 - `refreshView({ publish, missing, awaited, withdraw, status })` publishes a view, or lets it wait while the relation that the store's error names is one that a copy or an earlier derived dataset makes. While it waits, `withdraw` removes the view of its name that an earlier declaration made, as dbt drops a model's relation, so a view after it that reads it waits too. Any other error is the view's own failure.
-- `DerivedStatus` gives the states of a row of `derived_status`: `waiting`, `refreshing` with counts, `current` with `as_of`, and `failed`. A destination writes the values in its `write`, and takes settled inputs off `pending` inside its own commit.
+- `DerivedStatus` gives the states of a row of `derived_status`: `waiting`, `refreshing` with counts, `current` with `as_of`, the counts and the fingerprint of the rule, which is null when no rule makes the rows, and `failed`. A destination writes the values in its `write`, and takes settled inputs off `pending` inside its own commit.
 - `computedColumns` names the columns that each output row keeps beside the rule's own, with their descriptions.
 - `DatasetIndex<Ordinary, Build>` is the type of an index that a computed dataset declares on one of its tables, which its destination makes at each refresh and drops when the declaration no longer has it: `{ type: Ordinary, columns }`, an ordinary index over key columns, or `{ type: 'vector', column, metric } & Build`, the index of the approximate search of one vector column. `metric` is a `VectorMetric`: `cosine`, `euclidean` or `dot`. Each destination gives the name of its ordinary index and the options of the build of its vector index: elt-sqlserver's computed dataset takes `SqlServerIndex`, ordinary indexes only, while a vector index with `diskAnn()` as its build (`SqlServerTableIndex = DatasetIndex<'nonclustered', { build: DiskAnn }>`) is kept on a base table in `marts` by its owner through `TableIndexes` ([elt-sqlserver ADR 0019](../destinations/sqlserver/docs/adr/0019-a-vector-index-is-kept-on-a-base-table-in-marts-by-its-owner.md)), and elt-postgresql takes `DatasetIndex<'btree', { build: Hnsw }>`. Each destination refuses, names and reconciles its indexes itself ([elt-sqlserver ADR 0013](../destinations/sqlserver/docs/adr/0013-a-computed-dataset-declares-its-indexes-and-the-destination-reconciles-them.md), [elt-postgresql ADR 0011](../destinations/postgresql/docs/adr/0011-a-vector-column-is-a-pgvector-vector-with-declared-indexes.md)).
 - `partsView({ dataset, description, rule })` gives the view that readers query the parts of a table rule through: its name `<dataset>_parts`, its description, and each column in table order with its description: the key, `seq`, the content columns and the place columns.
@@ -1837,6 +1837,8 @@ Airbyte has no step after a load. elt has one, because its hosts have no orchest
 The public types of `src/index.ts`. Each `abstract` member is one that a subclass gives. The types of a destination's own work, at the end, are for the authors of a destination.
 
 ```ts
+The `readDerivedStatus` of a destination gives a `DerivedStatuses`: `datasets`, a `DerivedDatasetStatus` for each view and computed dataset, by name, and `complete`, which is true only when there is at least one dataset and each one is complete. A destination that no run built gives `{ complete: false, datasets: [] }`, so a host that asks `complete` never takes a search index that was not built for a complete one. A dataset is `complete` when every derived row is made: it is `current`, and for a computed one no row failed and none is pending. A view has no counts, a computed dataset has them once a refresh counted its inputs, and only a failed dataset has an error. `rule` is the `fingerprint()` of the rule in the last refresh that ended `current` and compared the rows, or null. `recordedDerivedStatuses` gives the `DerivedStatuses` of the rows of `derived_status`. It leaves out a row whose relation is gone, unless the dataset waits or failed.
+
 // @eltjs/elt
 
 // The pipeline
@@ -2409,6 +2411,17 @@ abstract class DerivedDataset<Target extends DestinationTarget> {
   abstract readonly name: string;
   validate(options: {
     readonly copies: readonly ConnectionCopy<Target>[];
+// DerivedDatasetStatus: dataset, kind, state, complete, asOf and error; for kind
+//   'computed' also rule, and the DerivedCounts once a refresh counted.
+// DerivedStatusRow: a row of derived_status, and whether its relation exists.
+type DerivedStatuses = {
+  readonly complete: boolean; // there is a dataset, and each one is complete
+  readonly datasets: readonly DerivedDatasetStatus[];
+};
+function recordedDerivedStatuses(
+  rows: readonly DerivedStatusRow[],
+): DerivedStatuses;
+
     readonly configured: readonly ConfiguredCopy<Target>[];
   }): void;
   abstract refresh(options: {
@@ -2556,7 +2569,9 @@ abstract class DerivedStatus {
   constructor(clock: PipelineClock);
   waiting(): Promise<void>;
   refreshing(counts: DerivedCounts): Promise<void>;
-  current(counts?: DerivedCounts): Promise<void>;
+  current(
+    refreshed?: DerivedCounts & { readonly rule: string | null },
+  ): Promise<void>;
   failed(error: string): Promise<void>;
   protected abstract write(
     values: Readonly<Record<string, string | number | null>>,
@@ -2749,3 +2764,5 @@ src/core/
   derived-status.ts     DerivedStatus: the states of derived_status
   document-text.ts      DocumentText: the text of each stored file
 ```
+
+derived-dataset-status.ts DerivedStatuses and the rows that give it: what the refreshes of the derived datasets left

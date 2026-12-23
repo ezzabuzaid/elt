@@ -36,15 +36,20 @@ export abstract class DerivedStatus {
     });
   }
 
-  // A view has no counts.
-  current(counts?: DerivedCounts): Promise<void> {
+  // refreshed: the counts of a computed dataset that compared its rows, and
+  // the fingerprint of the rule that it compared them by; a rule of null is a
+  // dataset that no Rule makes. Without it the stored counts and rule stay: a
+  // view has none, and a refresh that finds no change counts nothing.
+  current(
+    refreshed?: DerivedCounts & { readonly rule: string | null },
+  ): Promise<void> {
     return this.write({
       state: 'current',
       as_of: this.#since,
       refreshed_at: this.#now(),
       refreshing_since: null,
       error: null,
-      ...counts,
+      ...refreshed,
     });
   }
 

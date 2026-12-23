@@ -204,7 +204,13 @@ export class Passages extends DerivedDataset<SqlServerTable> {
       const counts = await this.#write(dataSource);
       await status.refreshing({ ...counts, empty: 0, failed: 0, pending: 0 });
       await this.#populated(dataSource, clock, signal);
-      await status.current({ ...counts, empty: 0, failed: 0, pending: 0 });
+      await status.current({
+        ...counts,
+        empty: 0,
+        failed: 0,
+        pending: 0,
+        rule: null,
+      });
     } catch (error) {
       // A stop is not the dataset's failure.
       if (signal?.aborted !== true) await status.failed(errorMessage(error));

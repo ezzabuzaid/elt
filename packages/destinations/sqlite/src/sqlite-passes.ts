@@ -3,9 +3,11 @@ import type { DatabaseSync, SQLOutputValue } from 'node:sqlite';
 import { UnavailableError, open } from '@zukhruf/sqlite-open';
 
 import {
+  type DerivedStatuses,
   type PassStatus,
   type StreamPassStatus,
   combinedPass,
+  recordedDerivedStatuses,
   recordedPassStatus,
   recordedStreamStatus,
 } from '@eltjs/elt';
@@ -64,6 +66,38 @@ export function readPassStatus(path: string): {
         }),
       ),
   };
+}
+
+// What the refreshes of each derived dataset of a SQLite destination file left,
+// by the name of the dataset; not complete, with no datasets, when
+// readPassStatus reads no pass.
+export function readDerivedStatus(path: string): DerivedStatuses {
+  using data = reader(path);
+  if (data === null || syncHistory.drift(data).drift !== 'fits')
+    return recordedDerivedStatuses([]);
+  return recordedDerivedStatuses(
+    data
+      .prepare(
+        `SELECT d.*, EXISTS (SELECT 1 FROM sqlite_schema r
+          WHERE r.type IN ('table', 'view') AND lower(r.name) = lower(d.dataset)) AS relation_exists
+        FROM derived_status d ORDER BY d.dataset`,
+      )
+      .all()
+      .map((row) => ({
+        dataset: row.dataset,
+        kind: row.kind,
+        state: row.state,
+        asOf: text(row.as_of),
+        error: row.error,
+        inputs: row.inputs,
+        computed: row.computed,
+        empty: row.empty,
+        failed: row.failed,
+        pending: row.pending,
+        rule: row.rule,
+        relationExists: row.relation_exists === 1,
+      })),
+  );
 }
 
 // A reader of the file, or null while no file is at the path.

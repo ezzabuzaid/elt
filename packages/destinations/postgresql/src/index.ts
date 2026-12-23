@@ -7,10 +7,16 @@ export { PostgresDestination } from './postgres-destination.ts';
 export { rawTable } from './postgres-identifiers.ts';
 export { type Hnsw, type PostgresIndex, hnsw } from './postgres-indexes.ts';
 export { PostgresSetupError } from './postgres-setup-error.ts';
-export type { PassState, PassStatus, StreamPassStatus } from '@eltjs/elt';
+export type {
+  DerivedDatasetStatus,
+  DerivedStatuses,
+  PassState,
+  PassStatus,
+  StreamPassStatus,
+} from '@eltjs/elt';
 export { postgresSession } from './postgres-checkpoint-session.ts';
 export { grantReading } from './postgres-numbering.ts';
-export { readPassStatus } from './postgres-passes.ts';
+export { readDerivedStatus, readPassStatus } from './postgres-passes.ts';
 export {
   inMarts,
   inWarehouse,

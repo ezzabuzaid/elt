@@ -1,3 +1,4 @@
+export type { DerivedDatasetStatus, DerivedStatuses } from '@eltjs/elt';
 export { ComputedDataset } from './computed-dataset.ts';
 export type { SqlServerReading } from './sql-server-as-of.ts';
 export { SqlServerColumn } from './sql-server-column.ts';
@@ -18,7 +19,7 @@ export {
   diskAnn,
 } from './sql-server-indexes.ts';
 export { grantReading } from './sql-server-numbering.ts';
-export { readPassStatus } from './sql-server-passes.ts';
+export { readDerivedStatus, readPassStatus } from './sql-server-passes.ts';
 export {
   inMarts,
   inWarehouse,

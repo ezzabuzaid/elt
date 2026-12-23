@@ -181,7 +181,13 @@ export class KeywordIndex extends DerivedDataset<SQLiteTable> {
       if (signal?.aborted !== true) await status.failed(errorMessage(error));
       throw error;
     }
-    await status.current({ ...counts, empty: 0, failed: 0, pending: 0 });
+    await status.current({
+      ...counts,
+      empty: 0,
+      failed: 0,
+      pending: 0,
+      rule: null,
+    });
   }
 
   #make(database: DatabaseSync): void {

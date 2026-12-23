@@ -8,6 +8,7 @@ import { errorMessage } from '../state/sync-history.ts';
 import { type InputRows, ReadInputs } from './computed-inputs.ts';
 import {
   type ChangeLog,
+  type IdentifiedRule,
   type InputLog,
   fromPosition,
 } from './computed-position.ts';
@@ -310,13 +311,17 @@ export async function refreshComputed<
 >(
   refresh: RuleRefresh<Input, Logged, E> | TableRuleRefresh<Input, Logged, E>,
 ): Promise<void> {
-  const { log, status, signal } = refresh;
+  const { log, rule, status, signal } = refresh;
   try {
     // With no change log, no position says that the rule is still the same.
-    if (log === null) await compare(refresh, false);
+    if (log === null)
+      await compare(refresh, {
+        fingerprint: await rule.fingerprint(),
+        same: false,
+      });
     else
-      await fromPosition({ ...refresh, log }, (sameRule) =>
-        compare(refresh, sameRule),
+      await fromPosition({ ...refresh, log }, (identified) =>
+        compare(refresh, identified),
       );
   } catch (error) {
     // A stop is not the dataset's failure, and neither is an escalated
@@ -338,12 +343,10 @@ export async function refreshComputed<
 }
 
 // Compares the outputs with every input. Gives whether it read the inputs,
-// which it does not while a relation that the dataset reads is gone. sameRule:
-// the rule did not change since the last refresh that ended current; false
-// also when that is unknown.
+// which it does not while a relation that the dataset reads is gone.
 async function compare<Input, Logged extends InputLog, E extends Engine>(
   refresh: RuleRefresh<Input, Logged, E> | TableRuleRefresh<Input, Logged, E>,
-  sameRule: boolean,
+  identified: IdentifiedRule,
 ): Promise<boolean> {
   using inputs = new ReadInputs<Input>(refresh.rule);
   if (!(await inputs.fill(refresh.rows))) {
@@ -352,14 +355,14 @@ async function compare<Input, Logged extends InputLog, E extends Engine>(
   }
   if (ofTableRule(refresh)) {
     const { rule } = refresh;
-    await update({ ...refresh, sameRule }, inputs, (head, result) =>
+    await update({ ...refresh, identified }, inputs, (head, result) =>
       'parts' in result
         ? partsRow(rule, head, result.parts)
         : unmade(head, result),
     );
   } else {
     const { rule } = refresh;
-    await update({ ...refresh, sameRule }, inputs, (head, result) =>
+    await update({ ...refresh, identified }, inputs, (head, result) =>
       'value' in result
         ? valuesRow(rule.output, head, result.value)
         : unmade(head, result),
@@ -401,14 +404,14 @@ async function update<Input, Result, Row extends OutputHead>(
     status,
     trigger,
     signal,
-    sameRule,
+    identified,
   }: {
     readonly rule: Computes<Input, Result>;
     readonly prepare: PrepareOutputs<Row>;
     readonly status: DerivedStatus;
     readonly trigger: RefreshTrigger;
     readonly signal: AbortSignal | undefined;
-    readonly sameRule: boolean;
+    readonly identified: IdentifiedRule;
   },
   inputs: ReadInputs<Input>,
   made: (head: OutputHead, result: Result | { readonly error: string }) => Row,
@@ -464,7 +467,7 @@ async function update<Input, Result, Row extends OutputHead>(
         // holds, also while the rule cannot identify the input (ADR 0053).
         if (
           unidentified &&
-          sameRule &&
+          identified.same &&
           before?.inputHash === inputHash &&
           (before.status === 'computed' || before.status === 'empty')
         )
@@ -618,6 +621,7 @@ async function update<Input, Result, Row extends OutputHead>(
   await status.current({
     ...counts(await outputs.counts(), addressed.length),
     pending: 0,
+    rule: identified.fingerprint,
   });
 }
 

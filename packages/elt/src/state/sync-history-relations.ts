@@ -132,6 +132,7 @@ export const syncHistoryRelations = {
         'How many output rows had status failed when the refresh that runs began, or when the last refresh ended; the next refresh after a pass tries each of them again. NULL for a view.',
       pending:
         'How many inputs the computed dataset has still to compute in the refresh that runs, or that a stopped refresh left; each commit of the refresh lowers it, and it is 0 once a refresh ends. NULL for a view.',
+      rule: 'Which rule made the rows, as the fingerprint of the rule in the last refresh that ended with no failure and compared the rows with the inputs; each output row names what made it in its own rule. NULL for a view, for a dataset that no rule makes, such as a keyword index, and until such a refresh ended.',
     },
   },
 } as const satisfies Record<string, ReaderRelation>;

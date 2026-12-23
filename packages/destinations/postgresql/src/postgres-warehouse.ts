@@ -99,7 +99,8 @@ export const warehouse = new PostgresDeclaration(
       kind text NOT NULL CHECK (kind IN ('view', 'computed')),
       state text NOT NULL CHECK (state IN ('waiting', 'refreshing', 'current', 'failed')),
       as_of timestamptz, refreshed_at timestamptz, refreshing_since timestamptz, error text,
-      inputs bigint, computed bigint, empty bigint, failed bigint, pending bigint
+      inputs bigint, computed bigint, empty bigint, failed bigint, pending bigint,
+      rule text
     )`,
     // How the database numbers its commits. The epoch names the numbering:
     // the first load of a database writes its row, so a database made again

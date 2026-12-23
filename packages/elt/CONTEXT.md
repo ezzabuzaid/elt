@@ -249,7 +249,7 @@ The pipeline brings one derived dataset in step with the commits. Each commit of
 _Avoid_: Rebuild, recompute, sync, update
 
 **Derived status**:
-What the refreshes of one derived dataset left, which readers see in `derived_status`: `waiting`, while a relation that it reads is not there, `refreshing`, `current` or `failed`, with `as_of`, the time that the last refresh which ended began to read, and the counts of a computed dataset.
+What the refreshes of one derived dataset left, which readers see in `derived_status`: `waiting`, while a relation that it reads is not there, `refreshing`, `current` or `failed`, with `as_of`, the time that the last refresh which ended began to read, and the counts and the rule of a computed dataset. A dataset is complete when it is current and, for a computed dataset, no row failed and none is pending. The datasets of a store are complete when there is at least one and each one is complete, so a store with nothing built is not complete.
 _Avoid_: Health, freshness (freshness is how current a stream is)
 
 **Dataset failure**:

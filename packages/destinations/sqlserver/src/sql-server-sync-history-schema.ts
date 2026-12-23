@@ -63,7 +63,7 @@ const queries: Readonly<Record<keyof typeof syncHistoryRelations, string>> = {
       WHERE s.[connector] = a.[connector] AND sc.[stream] = c.[stream] AND sc.[status] = N'succeeded'
       ORDER BY s.[completed_at] DESC, s.[id] DESC) AS success
     WHERE c.[latest] = 1`,
-  derived_status: `SELECT [dataset], [kind], [state], [as_of], [refreshed_at], [refreshing_since], [error], [inputs], [computed], [empty], [failed], [pending] FROM ${derivedStatus}`,
+  derived_status: `SELECT [dataset], [kind], [state], [as_of], [refreshed_at], [refreshing_since], [error], [inputs], [computed], [empty], [failed], [pending], [rule] FROM ${derivedStatus}`,
 };
 
 // How readers see the sync history: what each pass declared and loaded.
