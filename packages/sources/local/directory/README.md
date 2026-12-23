@@ -6,11 +6,20 @@ The words in these documents have one meaning each. See the glossary in [CONTEXT
 
 ## Use it
 
+```sh
+npm install @eltjs/source-local-directory @eltjs/elt @eltjs/elt-sqlite @zukhruf/async @zukhruf/sqlite-open
+```
+
 ```ts
 import { SemaphoreSlim } from '@zukhruf/async';
+import { open } from '@zukhruf/sqlite-open';
 
 import { Connection, Copy, Pipeline } from '@eltjs/elt';
-import { SQLiteDestination, SQLiteSyncHistory } from '@eltjs/elt-sqlite';
+import {
+  SQLiteDestination,
+  SQLiteSyncHistory,
+  warehouse,
+} from '@eltjs/elt-sqlite';
 import { DirectorySource } from '@eltjs/source-local-directory/directory-source';
 
 const folders = new DirectorySource({
@@ -18,6 +27,11 @@ const folders = new DirectorySource({
   exclude: ['**/node_modules'],
 });
 const sqlite = new SQLiteDestination({ path: './device.sqlite' });
+{
+  // The tables that elt keeps in the file.
+  using database = open(sqlite.path);
+  warehouse.apply(database, { rows: 'keep' });
+}
 const pipeline = new Pipeline({
   history: new SQLiteSyncHistory(),
   clock: globalThis,

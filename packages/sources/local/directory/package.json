@@ -1,8 +1,24 @@
 {
   "name": "@eltjs/source-local-directory",
-  "version": "0.0.1",
-  "private": true,
+  "version": "0.12.0",
   "description": "An elt source for the files in folders on this machine: one row for each file, with the file itself.",
+  "license": "Apache-2.0",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/ezzabuzaid/elt",
+    "directory": "packages/sources/local/directory"
+  },
+  "bugs": {
+    "url": "https://github.com/ezzabuzaid/elt/issues"
+  },
+  "homepage": "https://github.com/ezzabuzaid/elt/tree/main/packages/sources/local/directory#readme",
+  "keywords": [
+    "elt",
+    "file-system",
+    "files",
+    "folders",
+    "source"
+  ],
   "type": "module",
   "exports": {
     "./package.json": "./package.json",
@@ -11,15 +27,24 @@
       "default": "./dist/directory-source.js"
     }
   },
+  "files": [
+    "dist",
+    "!dist/spec/**",
+    "!**/*.tsbuildinfo",
+    "!**/*.test.*"
+  ],
+  "publishConfig": {
+    "access": "public"
+  },
   "dependencies": {
-    "@eltjs/elt": "*",
+    "@eltjs/elt": "^0.12.0",
     "@zukhruf/fs": "^0.8.714",
     "@zukhruf/process": "^0.8.714",
     "@zukhruf/snapshot-differential": "^0.8.714",
     "p-memoize": "^8.0.0"
   },
   "devDependencies": {
-    "@eltjs/elt-sqlite": "*",
+    "@eltjs/elt-sqlite": "^0.12.0",
     "@sinonjs/fake-timers": "15.4.0",
     "@zukhruf/async": "^0.8.714",
     "@zukhruf/parameterized-test": "^0.8.714",
