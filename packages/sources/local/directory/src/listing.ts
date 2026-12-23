@@ -76,7 +76,7 @@ export class Listing {
     this.#availability = availability;
     this.#root = root;
     this.#last = last;
-    this.#disks = new Disks(folder, selection, last?.disks ?? []);
+    this.#disks = new Disks(folder, root, selection, last?.disks ?? []);
     this.#readsFile = readsFile;
     this.#signal = signal;
   }
@@ -157,7 +157,6 @@ export class Listing {
       }
     }
     await this.#assertSameFolder();
-    await this.#disks.settle((path) => this.#isUnread(path));
   }
 
   // The device of folder. It is not the one of the folder above when a disk

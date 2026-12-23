@@ -133,6 +133,7 @@ Each failure of a pass is of one folder of `directories`. In an incremental copy
 - **It does not wait less for a folder that never answers.** Such a network folder does not hold back the change signals of the others, but a pass that comes to it waits.
 - **It does not ask again for the change signal of a folder that never answered.** The signal of that folder stays without an answer until the process starts again, also when you detach the folder (`umount -l`) and a healthy one is at the path. Each check of it fails, and a pass that you start still works.
 - **It can keep the row of a deleted file on an automounted folder.** When the system mounts the folder only as the pass lists it, the pass cannot tell that the disk is the same one, so it deletes nothing on it and the error names it. Keep the folder mounted.
+- **It can miss a disk that comes and goes within one pass.** The rows below its path can then go. They load again with the next pass that finds their files.
 - **It does not keep the rows of a disk that is away in a full refresh.** A full refresh keeps no state, so it replaces the table without these rows and gives no error. Use an incremental copy for a folder with disks in it.
 - **It does not know that two paths are one folder.** A folder and a symbolic link to it, both in `directories`, give each file two rows.
 - **It can miss an edit on a disk with coarse times.** FAT keeps the write time in steps of 2 seconds. An edit of the same size in the step that the pass read loads with the next change of the file.

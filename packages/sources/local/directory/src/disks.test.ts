@@ -824,6 +824,44 @@ test(
 );
 
 test(
+  'an empty disk that covers a folder during a run, after the run read a file of it, deletes no rows and is named',
+  mounts,
+  async () => {
+    await using scratch = await new TemporaryFiles().directory('host-', {
+      files: { 'f/usb/a.md': 'a', 'f/usb/x/b.md': 'b' },
+    });
+    await using machine = await openMounts(scratch.path);
+    const usb = join(machine.path, 'f/usb');
+    const disk = machine.disk('usb');
+    // Mounts the disk once it reads the edited file, before the run lists the
+    // folder x.
+    class MountingParser extends TextParser {
+      override async parse(path: string): Promise<string> {
+        const text = await super.parse(path);
+        if (text === 'edited') disk.mount('f/usb');
+        return text;
+      }
+    }
+    const host = new Host(scratch.path);
+    const source = new DirectorySource({
+      directories: [join(machine.path, 'f')],
+    });
+    await host.load(source);
+    writeFileSync(join(usb, 'a.md'), 'edited');
+
+    const during = await host.load(source, new MountingParser());
+    const covered = await host.load(source);
+    disk.unmount('f/usb');
+    const back = await host.load(source);
+
+    assert.deepEqual(during, { count: 1, deleted: 0, failed: [['usb']] });
+    assert.deepEqual(covered, { ...nothing, failed: [['usb']] });
+    assert.deepEqual(back, nothing);
+    assert.deepEqual(host.texts(), { 'usb/a.md': 'edited', 'usb/x/b.md': 'b' });
+  },
+);
+
+test(
   'a disk that goes away during a run, after the run read its files, deletes no rows',
   mounts,
   async () => {

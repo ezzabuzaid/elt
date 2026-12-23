@@ -1,4 +1,4 @@
-import { lstat } from 'node:fs/promises';
+import { type BigIntStats, lstatSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 
 import type { FileSelection } from './file-selection.ts';
@@ -20,15 +20,19 @@ export class Disks {
   // Those at whose path the listing found files, and '' for the source's
   // folder itself.
   readonly #withFiles = new Set<string>();
-  readonly #hiding = new Set<string>();
   readonly #missed = new Set<string>();
+  // The folders above the vanished files as they are now, by their path.
+  readonly #now: Map<string, BigIntStats | undefined>;
 
   constructor(
     folder: Folder,
+    // The folder at the path when the pass started.
+    root: BigIntStats,
     selection: FileSelection,
     saved: readonly Disk[],
   ) {
     this.#folder = folder;
+    this.#now = new Map([['.', root]]);
     this.#selection = selection;
     this.#saved = new Map(saved.map(({ path, identity }) => [path, identity]));
   }
@@ -42,7 +46,8 @@ export class Disks {
   // What a STATE saves at this moment. A disk counts from when the listing
   // finds files at its path, which are then what the rows follow.
   get state(): readonly Disk[] {
-    return this.#paths().flatMap((path) => {
+    const paths = new Set([...this.#saved.keys(), ...this.#found.keys()]);
+    return [...paths].flatMap((path) => {
       const identity = this.#withFiles.has(path)
         ? this.#found.get(path)
         : this.#saved.get(path);
@@ -56,11 +61,11 @@ export class Disks {
   // file that the options no longer take goes.
   hides(path: string): boolean {
     const nearest = upward(dirname(path)).find(
-      (at) => this.#hiding.has(at) || this.#found.has(at),
+      (at) => this.#found.has(at) || this.#hidesFiles(at),
     );
     if (
       nearest === undefined ||
-      !this.#hiding.has(nearest) ||
+      !this.#hidesFiles(nearest) ||
       !this.#selection.reachesFile(path)
     )
       return false;
@@ -88,35 +93,40 @@ export class Disks {
     return this.#withFiles.has('');
   }
 
-  // Decides, once the walk has ended, which disks hide files. unseen tells
-  // whether a path is in an unread entry, which then stands for its disks.
-  async settle(unseen: (path: string) => boolean): Promise<void> {
-    for (const path of this.#paths())
-      if (!unseen(path) && (await this.#hidesFiles(path)))
-        this.#hiding.add(path);
-  }
-
-  // The files of a disk were deleted only when the same disk is still there.
-  async #hidesFiles(path: string): Promise<boolean> {
+  // The files at path were deleted only when the disk there, or no disk, is
+  // what this pass found and what the last STATE saved. A disk can come or go
+  // after the pass listed the folder.
+  #hidesFiles(path: string): boolean {
     const found = this.#found.get(path);
-    if (found !== undefined && found !== (await this.#identityNow(path)))
-      return true;
-    return !this.#withFiles.has(path) && found !== this.#saved.get(path);
+    return (
+      found !== this.#mountedNow(path) ||
+      (!this.#withFiles.has(path) && found !== this.#saved.get(path))
+    );
   }
 
-  // undefined for a disk that the system does not show any more.
-  async #identityNow(path: string): Promise<string | undefined> {
-    try {
-      return folderIdentity(
-        await lstat(join(this.#folder.path, path), { bigint: true }),
-      );
-    } catch (error) {
-      if (!(Error.isError(error) && 'syscall' in error)) throw error;
-      return undefined;
-    }
+  #mountedNow(path: string): string | undefined {
+    const stat = this.#statNow(path);
+    return stat === undefined || stat.dev === this.#statNow(dirname(path))?.dev
+      ? undefined
+      : folderIdentity(stat);
   }
 
-  #paths(): string[] {
-    return [...new Set([...this.#saved.keys(), ...this.#found.keys()])];
+  // undefined for a folder that the system does not show any more. What is
+  // below it is gone too, so a deleted tree costs one question.
+  #statNow(path: string): BigIntStats | undefined {
+    return this.#now.getOrInsertComputed(
+      path,
+      () =>
+        this.#statNow(dirname(path)) && shown(join(this.#folder.path, path)),
+    );
+  }
+}
+
+function shown(path: string): BigIntStats | undefined {
+  try {
+    return lstatSync(path, { bigint: true });
+  } catch (error) {
+    if (!(Error.isError(error) && 'syscall' in error)) throw error;
+    return undefined;
   }
 }
