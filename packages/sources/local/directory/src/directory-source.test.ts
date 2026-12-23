@@ -30,6 +30,7 @@ import {
   Pipeline,
   type PipelineClock,
   PipelineError,
+  TextDocumentParser,
 } from '@eltjs/elt';
 import {
   SQLiteDestination,
@@ -52,17 +53,6 @@ const fullRefresh = {
   syncMode: 'full_refresh',
   destinationSyncMode: 'overwrite',
 } as const;
-
-// Reads a file as text.
-class TextParser extends DocumentParser {
-  constructor() {
-    super('test:text');
-  }
-
-  parse(path: string): Promise<string> {
-    return readFile(path, 'utf8');
-  }
-}
 
 // A folder of the host beside the folders that the source reads, with the
 // database that the files stream loads into.
@@ -107,7 +97,7 @@ class Host {
   // A copy that also reads each file as text.
   textPipeline(
     source: DirectorySource,
-    parser = new TextParser(),
+    parser = new TextDocumentParser(),
   ): Pipeline<SQLiteTable> {
     return this.pipeline(source, {
       target: this.destination.table('files', (c) => [
@@ -394,7 +384,7 @@ test('a copy loads the row of a refused file whose name its parser does not acce
   });
   await using scratch = await new TemporaryFiles().directory('host-');
   const host = new Host(scratch.path);
-  class MarkdownParser extends TextParser {
+  class MarkdownParser extends TextDocumentParser {
     override accepts(name: string): boolean {
       return name.endsWith('.md');
     }
@@ -434,22 +424,17 @@ test('a copy that takes no file loads the row of a file that this process may no
 // One pass over FOLDER, in a process of its own, whose user can differ from
 // the one of the test. It writes what the run did and the text of each file.
 const onePass = `
-  const { readFile } = await import('node:fs/promises');
   const { SemaphoreSlim } = await import('@zukhruf/async');
-  const { Connection, Copy, DocumentParser, Pipeline } = await import('@eltjs/elt');
+  const { Connection, Copy, Pipeline, TextDocumentParser } = await import('@eltjs/elt');
   const { SQLiteDestination, SQLiteSyncHistory, warehouse } = await import('@eltjs/elt-sqlite');
   const { open } = await import('@zukhruf/sqlite-open');
   const { DirectorySource } = await import(process.env.SOURCE);
-  class TextParser extends DocumentParser {
-    constructor() { super('test:text'); }
-    parse(path) { return readFile(path, 'utf8'); }
-  }
   const source = new DirectorySource({ directories: [process.env.FOLDER] });
   const destination = new SQLiteDestination({ path: process.env.OUT + '/out.sqlite' });
   { using database = open(destination.path); warehouse.apply(database, { rows: 'keep' }); }
   const files = destination.table('files', (c) => [
     c.text('directory'), c.text('path'),
-    c.text('content').from(source.files.file).parse(new TextParser()),
+    c.text('content').from(source.files.file).parse(new TextDocumentParser()),
   ]);
   const pipeline = new Pipeline({
     history: new SQLiteSyncHistory(), clock: globalThis, admission: new SemaphoreSlim(1),

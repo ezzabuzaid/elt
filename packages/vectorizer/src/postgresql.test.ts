@@ -3,7 +3,7 @@
 // host reads it. The embedding model is the one stand-in (LetterModel).
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
-import { mkdir, readFile, writeFile } from 'node:fs/promises';
+import { mkdir, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 
 import { SemaphoreSlim } from '@zukhruf/async';
@@ -44,6 +44,7 @@ import {
   Source,
   Stream,
   type StreamSchema,
+  TextDocumentParser,
 } from '@eltjs/elt';
 import {
   type Hnsw,
@@ -1110,18 +1111,6 @@ test('the vectorizer refuses a metadata column named keywords, the tsvector colu
   );
 });
 
-// Copied from src/sqlite.test.ts (docs/copied-test-helpers.md): the text of
-// a plain text file.
-class TextParser extends DocumentParser {
-  constructor() {
-    super('text/plain');
-  }
-
-  override async parse(path: string) {
-    return readFile(path, 'utf8');
-  }
-}
-
 // Copied from src/sqlite.test.ts (docs/copied-test-helpers.md): files of a
 // folder, each with the name the test gives it.
 class Notes extends Source {
@@ -1176,10 +1165,10 @@ test('the status view counts the files whose text the parser failed, and the nex
   await mkdir(folder);
   await writeFile(join(folder, 'good.txt'), 'call the cooperative');
   await writeFile(join(folder, 'bad.txt'), 'renew the lease');
-  const refusing = new (class extends TextParser {
+  const refusing = new (class extends TextDocumentParser {
     override async parse(path: string) {
       const text = await super.parse(path);
-      if (text.includes('lease')) throw new Error('the parser refuses');
+      if (text?.includes('lease')) throw new Error('the parser refuses');
       return text;
     }
   })();
@@ -1237,7 +1226,7 @@ test('the status view counts the files whose text the parser failed, and the nex
     { state: 'current', pending_files: 0, failed_files: 1, failed_sources: 0 },
   ]);
 
-  await run(new TextParser());
+  await run(new TextDocumentParser());
 
   assert.deepEqual(await status(), [
     { state: 'current', pending_files: 0, failed_files: 0, failed_sources: 0 },

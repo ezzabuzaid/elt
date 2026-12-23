@@ -137,7 +137,7 @@ Each failure of a pass is of one folder of `directories`. In an incremental copy
 - **It does not keep the rows of a disk that is away in a full refresh.** A full refresh keeps no state, so it replaces the table without these rows and gives no error. Use an incremental copy for a folder with disks in it.
 - **It does not know that two paths are one folder.** A folder and a symbolic link to it, both in `directories`, give each file two rows.
 - **It can miss an edit on a disk with coarse times.** FAT keeps the write time in steps of 2 seconds. An edit of the same size in the step that the pass read loads with the next change of the file.
-- **It has no parser.** `OfficeDocumentParser` reads PDF and Office files, not `.md` or `.txt`. On Linux no parser of elt reads plain text yet (backlog #9673).
+- **It has no parser.** `TextDocumentParser` of elt reads plain text, such as `.md` and `.txt`, and `OfficeDocumentParser` reads PDF and Office files. For a folder with both, declare one dataset for each ([Read plain text](../../../elt/README.md#read-plain-text)).
 - **It does not read the change journal of the system.** The journal lost changes with no error ([ADR 0001](./docs/adr/0001-each-pass-lists-the-whole-folder-and-an-event-only-starts-a-pass.md)).
 - **It does not suit a whole home folder that changes all the time.** A pass with no change took about 2 s for 53,000 files and 6.5 s for 300,000 (Linux, local disk, warm cache, a busy machine, 2026-12-23). A prototype with fewer checks took about 20 s for 813,000.
 - **It does not remove the rows of a folder that you take out of `directories`.** They stay until you clear the copy, as for each partition of elt.

@@ -46,64 +46,13 @@ test('a calendar invite, a CSV and a JSON file read as their text', async () => 
   );
 });
 
-test('a file with no extension that holds UTF-8 text reads as its text, its byte order mark left out', async () => {
+test('a file that no format claims and that is not text has no text', async () => {
   await using scratch = await new TemporaryFiles().directory('macos-plain-');
-  await writeFile(
-    join(scratch.path, 'pluginPayloadAttachment'),
-    '﻿مرحبا\tworld\f\n',
-  );
+  await writeFile(join(scratch.path, 'payload'), 'words\u0000more words');
 
   assert.equal(
-    await new MacOSDocumentParser().parse(
-      join(scratch.path, 'pluginPayloadAttachment'),
-    ),
-    'مرحبا\tworld\f\n',
-  );
-});
-
-test('a file with a NUL or another control byte, or whose head is not UTF-8, has no text', async () => {
-  await using scratch = await new TemporaryFiles().directory('macos-plain-');
-  await writeFile(join(scratch.path, 'nul'), 'words\u0000more words');
-  await writeFile(join(scratch.path, 'escape'), 'words\u001bmore words');
-  await writeFile(
-    join(scratch.path, 'latin1'),
-    new Uint8Array([0x63, 0x61, 0x66, 0xe9]),
-  );
-  const parser = new MacOSDocumentParser();
-
-  assert.deepEqual(
-    [
-      await parser.parse(join(scratch.path, 'nul')),
-      await parser.parse(join(scratch.path, 'escape')),
-      await parser.parse(join(scratch.path, 'latin1')),
-    ],
-    [null, null, null],
-  );
-});
-
-test('a text file that holds only whitespace has no text', async () => {
-  await using scratch = await new TemporaryFiles().directory('macos-plain-');
-  await writeFile(join(scratch.path, 'blank.csv'), ' \n\t\r\n');
-
-  assert.equal(
-    await new MacOSDocumentParser().parse(join(scratch.path, 'blank.csv')),
+    await new MacOSDocumentParser().parse(join(scratch.path, 'payload')),
     null,
-  );
-});
-
-test('a file whose head is text but whose rest is not UTF-8 fails, naming the encoding', async () => {
-  await using scratch = await new TemporaryFiles().directory('macos-plain-');
-  await writeFile(
-    join(scratch.path, 'log.csv'),
-    Buffer.concat([
-      Buffer.from('a,b\n'.repeat(2000)),
-      Buffer.from([0xff, 0xfe]),
-    ]),
-  );
-
-  await assert.rejects(
-    new MacOSDocumentParser().parse(join(scratch.path, 'log.csv')),
-    { message: 'The encoded data was not valid for encoding utf-8' },
   );
 });
 

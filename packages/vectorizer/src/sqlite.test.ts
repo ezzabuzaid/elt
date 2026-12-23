@@ -3,7 +3,7 @@
 // it. The embedding model is the one stand-in (LetterModel).
 import assert from 'node:assert/strict';
 import { AsyncLocalStorage } from 'node:async_hooks';
-import { mkdir, readFile, writeFile } from 'node:fs/promises';
+import { mkdir, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 
 import { SemaphoreSlim } from '@zukhruf/async';
@@ -47,6 +47,7 @@ import {
   PipelineError,
   Source,
   Stream,
+  TextDocumentParser,
 } from '@eltjs/elt';
 import {
   SQLiteDestination,
@@ -1434,17 +1435,6 @@ test('a run whose source cannot describe the stream of a vectorizer fails the co
   });
 });
 
-// The text of a plain text file.
-class TextParser extends DocumentParser {
-  constructor() {
-    super('text/plain');
-  }
-
-  override async parse(path: string) {
-    return readFile(path, 'utf8');
-  }
-}
-
 // Files of a folder, each with the name the test gives it.
 class Notes extends Source {
   readonly identity = 'notes';
@@ -1529,7 +1519,11 @@ test('two rows that share one stored file give two sources with the text of the 
         name: 'docs',
         description: 'The notes.',
         key: 'name',
-        loading: { file: 'noteRef', files, parser: () => new TextParser() },
+        loading: {
+          file: 'noteRef',
+          files,
+          parser: () => new TextDocumentParser(),
+        },
         chunking: 'none',
         embedding: {
           model: new LetterModel(),
@@ -1618,10 +1612,10 @@ test('the status view counts the files whose text the parser failed, and the nex
     { name: 'good', file: join(folder, 'good.txt') },
     { name: 'bad', file: join(folder, 'bad.txt') },
   ];
-  const refusing = new (class extends TextParser {
+  const refusing = new (class extends TextDocumentParser {
     override async parse(path: string) {
       const text = await super.parse(path);
-      if (text.includes('lease')) throw new Error('the parser refuses');
+      if (text?.includes('lease')) throw new Error('the parser refuses');
       return text;
     }
   })();
@@ -1644,7 +1638,7 @@ test('the status view counts the files whose text the parser failed, and the nex
   await notesPipeline({
     directory: scratch.path,
     rows,
-    parser: new TextParser(),
+    parser: new TextDocumentParser(),
   }).run();
 
   assert.deepEqual(status(), [
@@ -1665,16 +1659,16 @@ test('while the parser reads a file, the status view counts it in pending_files'
   await notesPipeline({
     directory: scratch.path,
     rows,
-    parser: new TextParser(),
+    parser: new TextDocumentParser(),
   }).run();
   // A new text is a new stored file, which the next refresh reads.
   await writeFile(join(folder, 'slow.txt'), 'renew the lease');
   const reading = Promise.withResolvers<void>();
   // The parser never ends on the new file, until the run stops.
-  const hanging = new (class extends TextParser {
+  const hanging = new (class extends TextDocumentParser {
     override async parse(path: string, signal?: AbortSignal) {
       const text = await super.parse(path);
-      if (!text.includes('lease')) return text;
+      if (!text?.includes('lease')) return text;
       reading.resolve();
       return new Promise<string>((_, reject) =>
         signal?.addEventListener('abort', () => reject(signal.reason)),

@@ -8,17 +8,14 @@ import {
   type DocumentFile,
   DocumentParser,
   EscalatedFailure,
+  TextDocumentParser,
 } from '@eltjs/elt';
 
 import { ArchiveFormat } from './document-formats/archive-format.ts';
-import {
-  ContainerFormat,
-  type PartFormat,
-} from './document-formats/container-format.ts';
+import { ContainerFormat } from './document-formats/container-format.ts';
 import type { DocumentFormat } from './document-formats/document-format.ts';
 import { FileHead } from './document-formats/file-head.ts';
 import { PdfFormat } from './document-formats/pdf-format.ts';
-import { PlainTextFormat } from './document-formats/plain-text-format.ts';
 import { PresentationFormat } from './document-formats/presentation-format.ts';
 import { TextFormat } from './document-formats/text-format.ts';
 import { VCardFormat } from './document-formats/vcard-format.ts';
@@ -34,11 +31,12 @@ const deepest = 8;
 // parsed file, empty for the parsed file itself.
 type Part = { readonly path: string; readonly text: string };
 
+// Text known by its content alone, as libmagic and Apache Tika fall back to
+// text/plain: asked only when no format claims a file.
+const fallback = new TextDocumentParser();
+
 export class MacOSDocumentParser extends DocumentParser {
   readonly #formats: readonly (DocumentFormat | ContainerFormat)[];
-  // Text known by its content alone, as libmagic and Apache Tika fall back to
-  // text/plain: asked only when no format claims a file.
-  readonly #fallback = new PlainTextFormat();
 
   constructor(additionalFormats: readonly DocumentFormat[] = []) {
     const formats = [
@@ -56,7 +54,7 @@ export class MacOSDocumentParser extends DocumentParser {
       JSON.stringify([
         'macos-document',
         ...formats.map(({ identity }) => identity),
-        new PlainTextFormat().identity,
+        fallback.identity,
       ]),
     );
     this.#formats = formats;
@@ -92,7 +90,7 @@ export class MacOSDocumentParser extends DocumentParser {
   override async identityFor(file: DocumentFile): Promise<string | null> {
     const head = new FileHead(await file.head(FileHead.length));
     const format = await this.#format(file.name, head);
-    if (format === undefined) return null;
+    if (format === undefined) return fallback.identityFor(file);
     return format instanceof ContainerFormat ? this.identity : format.identity;
   }
 
@@ -106,9 +104,9 @@ export class MacOSDocumentParser extends DocumentParser {
     signal?.throwIfAborted();
     const format = await this.#format(path, await FileHead.read(path));
     signal?.throwIfAborted();
-    if (format === undefined) return [];
+    if (format === undefined) return whole(await fallback.parse(path, signal));
     if (!(format instanceof ContainerFormat))
-      return this.#text(format, path, signal);
+      return whole(await format.text(path, signal));
     if (depth === deepest)
       throw new Error(
         `${name} holds archives nested more than ${deepest} deep.`,
@@ -134,7 +132,7 @@ export class MacOSDocumentParser extends DocumentParser {
       const read =
         reader === 'found'
           ? await this.#parts(file, name, depth + 1, signal)
-          : await this.#text(reader, file, signal);
+          : whole(await reader.text(file, signal));
       for (const part of read)
         parts.push({
           path: part.path === '' ? inside : join(inside, part.path),
@@ -142,15 +140,6 @@ export class MacOSDocumentParser extends DocumentParser {
         });
     }
     return parts;
-  }
-
-  async #text(
-    format: PartFormat,
-    path: string,
-    signal?: AbortSignal,
-  ): Promise<Part[]> {
-    const text = await format.text(path, signal);
-    return text === null ? [] : [{ path: '', text }];
   }
 
   async #format(
@@ -164,6 +153,10 @@ export class MacOSDocumentParser extends DocumentParser {
     if (named !== undefined) return named;
     for (const format of this.#formats)
       if (await format.recognizes(head)) return format;
-    return (await this.#fallback.recognizes(head)) ? this.#fallback : undefined;
+    return undefined;
   }
+}
+
+function whole(text: string | null): Part[] {
+  return text === null ? [] : [{ path: '', text }];
 }

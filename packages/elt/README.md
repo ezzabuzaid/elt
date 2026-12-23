@@ -1083,6 +1083,68 @@ For a different storage, extend the exported `FileStorage`:
 - `DocumentText` keeps the text of a file that its storage does not hold now, such as a file on an unplugged disk, while the parser is the same. With a new parser, or with no text to keep, the row fails with the message of the storage. A computed dataset over a `View` cannot tell that the parser is the same, so there the row fails when the parser reads `head` to identify the file. See [ADR 0053](./docs/adr/0053-a-computed-refresh-keeps-an-output-whose-input-its-rule-cannot-identify-now.md).
 - `LocalFiles` calls an error of the file system `config` when a person must change the folder: `EACCES` and `EPERM` (this process may not write it) and `EROFS` (a read-only file system). Each other error is `system`.
 
+### Read plain text
+
+`TextDocumentParser` reads each file whose bytes are UTF-8 text, whatever its name: `.md`, `.txt`, `.csv`, `.json`, `.ics`. It needs only Node, so it runs on each platform. Use it for a folder of notes or data files. On a Mac, `MacOSDocumentParser` reads these files too.
+
+- It knows text by its content. The first 4100 bytes are valid UTF-8, after an optional byte order mark, and hold no NUL and no control byte other than tab, line feed, form feed and carriage return.
+- A binary file, such as a photo, gives `null`, and the parser reads only its first 4100 bytes. A file of only white space gives `null` too.
+- A file that starts as text and is not UTF-8 later fails. The parser does not guess an encoding.
+- The text is the whole file as it is. HTML and RTF come out with their marks.
+
+A folder can hold notes and PDFs. `TextDocumentParser` reads the notes, and `OfficeDocumentParser` of `@eltjs/parser-office` reads the PDFs. Store each file in one column, and declare one `DocumentText` dataset for each parser:
+
+```ts
+const files = sqlite.table('files', (c) => [
+  c.text('directory'),
+  c.text('path'),
+  c.text('ref').from(folders.files.file.store(folders.originals)),
+]);
+const plainText = new ComputedDataset({
+  into: sqlite,
+  name: 'plain_text',
+  description: 'The text of each plain text file.',
+  from: [files],
+  compute: new DocumentText({
+    parser: () => new TextDocumentParser(),
+    files: folders.originals,
+    column: 'ref',
+  }),
+});
+const officeText = new ComputedDataset({
+  into: sqlite,
+  name: 'office_text',
+  description: 'The text of each PDF and Office file.',
+  from: [files],
+  compute: new DocumentText({
+    parser: () => new OfficeDocumentParser(),
+    files: folders.originals,
+    column: 'ref',
+  }),
+});
+```
+
+`folders` is the `DirectorySource` of [source-local-directory](../sources/local/directory/README.md#read-the-text-of-the-files). Each dataset has a row for each file. The row of a file that its parser does not read has the status `empty` and no content:
+
+```sql
+SELECT f.path, p.status AS plain, o.status AS office,
+  coalesce(o.content, p.content) AS content
+FROM files f
+JOIN plain_text p ON p.ref = f.ref
+JOIN office_text o ON o.ref = f.ref
+ORDER BY f.path;
+```
+
+```json
+{"path":"lease.pdf","plain":"empty","office":"computed","content":"Lease contract"}
+{"path":"memo.rtf","plain":"computed","office":"computed","content":"Rent memo"}
+{"path":"note.md","plain":"computed","office":"empty","content":"# Rent\n\nDue on the 1st.\n"}
+{"path":"page.html","plain":"computed","office":"empty","content":"<p>Rent is due</p>\n"}
+{"path":"photo.png","plain":"empty","office":"empty","content":null}
+```
+
+Both parsers read `memo.rtf`, because RTF is also UTF-8 text. A PDF with no binary bytes is too. A PDF whose first binary byte comes after the first 4100 bytes has the status `failed` in `plain_text`. Thus take the text of `office_text` first, as the query does.
+
 ### Write a document parser
 
 Extend `DocumentParser` with `parse(path, signal?): Promise<string | null>`.
@@ -2412,6 +2474,9 @@ abstract class DocumentParser {
   accepts(fileName: string): boolean;
   identityFor(file: DocumentFile): Promise<string | null>;
 }
+class TextDocumentParser extends DocumentParser {
+  constructor();
+}
 type DocumentFile = {
   readonly name: string;
   head(length: number): Promise<Uint8Array>;
@@ -2738,6 +2803,7 @@ src/core/
   file-transfer.ts      the save, flush and retain of stored files around each commit
   file-storage.ts       FileStorage: the port of each file storage
   document-parser.ts    DocumentParser: the port of each parser
+  text-document-parser.ts  TextDocumentParser: the parser of UTF-8 text
   position.ts           Position, Numbering and the rules of positions that each destination applies
   formats/              the string formats
 src/storage/

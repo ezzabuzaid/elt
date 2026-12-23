@@ -239,7 +239,7 @@ fix-git:2 software-engineering 0.0159
 With `loading: { file }`, the passages cut the text of the file that a column names. The vectorizer reads each file once with a `DocumentParser`, as `DocumentText` of elt does, and keys the passages by the source key, so two rows that share one file each have their passages.
 
 ```ts
-import { mkdir, readFile, readdir, writeFile } from 'node:fs/promises';
+import { mkdir, readdir, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 
 import type {
@@ -262,12 +262,12 @@ import {
   Connection,
   Copy,
   type CopyConfiguration,
-  DocumentParser,
   Gauge,
   LocalFiles,
   Pipeline,
   Source,
   Stream,
+  TextDocumentParser,
 } from '@eltjs/elt';
 import {
   SQLiteDestination,
@@ -357,17 +357,6 @@ class NotesFolder extends Source {
   }
 }
 
-// The text of a plain text file.
-class TextParser extends DocumentParser {
-  constructor() {
-    super('text/plain');
-  }
-
-  override async parse(path: string) {
-    return readFile(path, 'utf8');
-  }
-}
-
 await using directory = await new TemporaryFiles().directory('vectorizer-');
 const folder = join(directory.path, 'Notes');
 await mkdir(folder);
@@ -399,7 +388,7 @@ const vectorizer = new Vectorizer({
   name: 'notes_search',
   description: 'The notes in the folder.',
   key: 'name',
-  loading: { file: 'noteRef', files, parser: () => new TextParser() },
+  loading: { file: 'noteRef', files, parser: () => new TextDocumentParser() },
   chunking: 'none',
   embedding: { model: new LetterModel(), dimensions: 26, clock: globalThis },
 });

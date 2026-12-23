@@ -8,7 +8,7 @@ import {
   utimesSync,
   writeFileSync,
 } from 'node:fs';
-import { readFile, rm } from 'node:fs/promises';
+import { rm } from 'node:fs/promises';
 import { join } from 'node:path';
 
 import { SemaphoreSlim } from '@zukhruf/async';
@@ -22,6 +22,7 @@ import {
   DocumentParser,
   Pipeline,
   PipelineError,
+  TextDocumentParser,
 } from '@eltjs/elt';
 import {
   SQLiteDestination,
@@ -165,17 +166,6 @@ const linuxOnly = {
 };
 const mounts = process.platform === 'darwin' ? {} : linuxOnly;
 
-// Reads a file as text.
-class TextParser extends DocumentParser {
-  constructor() {
-    super('test:text');
-  }
-
-  parse(path: string): Promise<string> {
-    return readFile(path, 'utf8');
-  }
-}
-
 // The database that the files load into, each with its text.
 class Host {
   readonly #destination: SQLiteDestination;
@@ -190,7 +180,7 @@ class Host {
 
   // What a run committed, and what failed: the paths of the unread entries,
   // or the name of another error.
-  async load(source: DirectorySource, parser = new TextParser()) {
+  async load(source: DirectorySource, parser = new TextDocumentParser()) {
     const target = this.#destination.table('files', (c) => [
       c.text('directory'),
       c.text('path'),
@@ -835,8 +825,8 @@ test(
     const disk = machine.disk('usb');
     // Mounts the disk once it reads the edited file, before the run lists the
     // folder x.
-    class MountingParser extends TextParser {
-      override async parse(path: string): Promise<string> {
+    class MountingParser extends TextDocumentParser {
+      override async parse(path: string): Promise<string | null> {
         const text = await super.parse(path);
         if (text === 'edited') disk.mount('f/usb');
         return text;
@@ -876,8 +866,8 @@ test(
     writeFileSync(join(usb, 'x/b.md'), 'b');
     // Takes the disk away once it reads the edited file, before the run lists
     // the folder x.
-    class UnmountingParser extends TextParser {
-      override async parse(path: string): Promise<string> {
+    class UnmountingParser extends TextDocumentParser {
+      override async parse(path: string): Promise<string | null> {
         const text = await super.parse(path);
         if (text === 'edited') disk.unmount('f/usb');
         return text;
