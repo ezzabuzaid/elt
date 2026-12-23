@@ -35,9 +35,9 @@
     "access": "public"
   },
   "dependencies": {
-    "@zukhruf/async": "^0.8.717",
-    "@zukhruf/sql": "^0.8.717",
-    "@zukhruf/sqlite-data-version": "^0.8.717",
-    "@zukhruf/sqlite-snapshot": "^0.8.717"
+    "@zukhruf/async": "^0.8.718",
+    "@zukhruf/sql": "^0.8.718",
+    "@zukhruf/sqlite-data-version": "^0.8.718",
+    "@zukhruf/sqlite-snapshot": "^0.8.718"
   }
 }
