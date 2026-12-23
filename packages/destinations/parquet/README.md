@@ -132,6 +132,7 @@ A pass whose process was killed shows as `running` until the next pass of its co
 - **It does not merge small files.** No leader does on plain Parquet. A copy that commits often makes many files.
 - **It has no derived datasets.** A view or a computed dataset needs a SQL engine.
 - **It does not write a Hugging Face dataset folder.** That layout is backlog #9310.
+- **It is not tested on Windows.** Its tests run on Linux and macOS.
 
 ## The same concepts in other systems
 
