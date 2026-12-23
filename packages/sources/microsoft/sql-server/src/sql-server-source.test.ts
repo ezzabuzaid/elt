@@ -2781,8 +2781,21 @@ test('a login refused at a new connection during a watch fails its streams as co
     {},
   );
   await using reader = await readOnlyLogin(server, admin, '');
+  await using proxy = new Proxy(
+    { host: server.host, port: server.port },
+    { clock: globalThis },
+  );
+  const { accepted, handler } = recordAccepts(proxy.forward);
+  await using hop = await new Server(handler, {
+    allowHalfOpen: true,
+  }).serve(new TcpEndpoint());
   const source = new SqlServerSource(
-    new SqlServerDatabase(reader.connectionString),
+    new SqlServerDatabase(
+      reader.connectionString.replace(
+        `Server=${server.host},${server.port}`,
+        `Server=${hop.address.address},${hop.address.port}`,
+      ),
+    ),
   );
   using signals = signalFailures(source);
   await using watch = await watcher(t, source, warehouse.connectionString);
@@ -2795,45 +2808,35 @@ test('a login refused at a new connection during a watch fails its streams as co
       {},
     );
     for (const { id } of sessions) await kill(admin, Number(id));
+    const closed = () => assert.ok(accepted.every((socket) => socket.closed));
+    // The server can answer a KILL before the client reads the end of the
+    // session, and a check that meets such a session fails as transient.
+    await waitFor(closed, { signal: t.signal });
+    const before = accepted.length;
     await watch.check();
-    await waitFor(() => assert.ok(signals.failures.length > 0), {
-      signal: t.signal,
-    });
-    // The server can answer the KILL before the client reads the end of a
-    // killed session, so the first check can meet that session and fail
-    // transient; the next check logs in again and is refused (ADR 0043,
-    // amendment 2026-12-12). After a refused login the check reads nothing.
-    await watch.check();
+    // The check runs the two queries of the table at once, each on a new
+    // connection, and fails at the first refused login, while the other login
+    // can still be on its way.
     await waitFor(
-      () =>
-        assert.ok(
-          signals.failures.some(({ failureType }) => failureType === 'config'),
-        ),
+      () => {
+        assert.equal(accepted.length, before + 2);
+        closed();
+        assert.ok(signals.failures.length > 0);
+      },
       { signal: t.signal },
     );
-    const failedLogins = async () =>
-      (
-        await admin.query(
-          "EXEC sp_readerrorlog 0, 1, N'Login failed', @login",
-          { login: reader.login },
-        )
-      ).length;
-    const refused = await failedLogins();
     for (let check = 0; check < 3; check += 1) await watch.check();
-    // A login that a check tried would be refused in milliseconds.
+    // A login that a check tried would connect in milliseconds.
     await sleep(2000);
-    const failures = signals.failures.map(({ error, failureType }) => [
-      error instanceof SqlServerAuthenticationFailedError,
-      failureType,
-    ]);
 
-    assert.deepEqual(failures.at(-1), [true, 'config']);
     assert.deepEqual(
-      failures.filter(([, failureType]) => failureType !== 'transient'),
+      signals.failures.map(({ error, failureType }) => [
+        error instanceof SqlServerAuthenticationFailedError,
+        failureType,
+      ]),
       [[true, 'config']],
     );
-    assert.ok(refused > 0);
-    assert.equal(await failedLogins(), refused);
+    assert.equal(accepted.length, before + 2);
   } finally {
     await admin.query(`ALTER LOGIN ${reader.user} ENABLE;`, {});
   }
