@@ -33,7 +33,7 @@ A derived dataset that SQLite computes on each read, from its SQL. It names no i
 _Avoid_: Reader view, materialized view
 
 **Wait**:
-A view waits while its SQL reads a raw table or a reader view that a copy of the pipeline has not made yet. The refresh then makes no view, and it does not fail.
+A derived dataset waits while a relation that it reads is not there, and its refresh does not fail. A view waits for what a copy of the pipeline, or a derived dataset before it, has not made yet: a reader view, a raw table, or a relation of the parts of a computed dataset. The refresh then makes no view. A computed dataset waits for each table and view of its `from`, and keeps the output rows that it made.
 _Avoid_: Skip (a view that waits appears at a later refresh), pending
 
 **Computed dataset**:
