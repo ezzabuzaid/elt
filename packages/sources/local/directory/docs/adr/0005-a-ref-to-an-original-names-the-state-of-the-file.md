@@ -2,6 +2,8 @@
 
 Status: Accepted 2026-12-22 (backlog #7169).
 
+Amended on 2026-12-22 (#9688) by [elt ADR 0053](../../../../../elt/docs/adr/0053-a-computed-refresh-keeps-an-output-whose-input-its-rule-cannot-identify-now.md): a text that the same parser made stays while its original is out of reach. The row fails only when it has no text to keep or the parser changed.
+
 Decision-makers: the elt session of #7169, from a prototype. Ezz chose to build it with the source.
 
 A copy that stores files copies their bytes, so an index of a whole disk would need a second disk. A file storage must never give new content under an old ref, and a user edits an original in place.
