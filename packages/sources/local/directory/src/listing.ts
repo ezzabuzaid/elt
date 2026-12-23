@@ -243,8 +243,8 @@ export class Listing {
     }
   }
 
-  // Whether the system still shows a folder that it could not list. autofs of
-  // Linux answers ENOENT for a mount whose server is down.
+  // Whether the system still shows a folder whose listing gave ENOENT. Then the
+  // folder was not deleted (ADR 0003).
   async #isShown(folder: string): Promise<boolean> {
     try {
       await lstat(join(this.#folder.path, folder));
