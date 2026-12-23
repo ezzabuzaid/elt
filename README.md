@@ -52,7 +52,7 @@ See the READMEs for [Mail streams](packages/sources/apple/mail/README.md), [Cont
 
 Use **Node.js 26** and npm. The Apple sources require macOS; Calendar and Reminders require **macOS 27**, the release the EventKit helper is built for.
 
-The packages are currently private npm workspaces. Use this checkout; the examples import its local `elt` package.
+The public packages are on npm as `@eltjs/*`, such as `@eltjs/elt`. The Apple sources are private npm workspaces, so this section uses a checkout; its examples import the local `elt` package.
 
 ```sh
 git clone https://github.com/ezzabuzaid/elt.git
