@@ -433,7 +433,7 @@ import {
 } from '@eltjs/sdk-web-crawler';
 
 // One read: the record of each origin, which makes the read's crawlers.
-const origins = new Origins(got, null);
+const origins = new Origins(got, null, globalThis);
 const crawler = origins.crawler(
   got,
   [
@@ -448,11 +448,11 @@ const crawl = crawler.crawl(['https://www.anthropic.com/'], null, {
   signal: AbortSignal.timeout(600_000),
 });
 for await (const entry of crawl) {
-  // { url, listingUrl, lastModified, response }, { url, ..., error }, { progress } or { deferred }
+  // { url, listingUrl, lastModified, response }, { url, ..., error }, { progress }, { deferred } or { gone }
 }
 ```
 
-The crawler hands back pages without publisher-specific filters. It reads sitemaps, feeds and archives completely and follows links within limits; article extraction and destination loading are separate steps. `crawl.snapshot()`, given to the next `crawler.crawl(starts, memento, options)`, continues an interrupted crawl. See the [engine, readers and formats](packages/sdks/web/crawler/README.md).
+The crawler hands back pages without publisher-specific filters. It reads sitemaps, feeds and archives completely and follows links within limits; article extraction and destination loading are separate steps. `applySnapshot(saved, crawl.snapshot())` gives the state that the next `crawler.crawl(starts, saved, options)` continues from. See the [engine, readers and formats](packages/sdks/web/crawler/README.md).
 
 Pass a crawled page's response to `new WebArticle([new MarkdownExtraction(), new HTMLExtraction()], got).read(entry.response, signal)`, or a URL to `fetch(url, signal)`, from `@eltjs/sdk-web-article` to read its content and extract sanitized HTML, readable text, metadata and its declared canonical URL. It prefers native Markdown and falls back to HTML, using Marked, Defuddle, Mozilla Readability, jsdom, DOMPurify and html-to-text. See the [article API, public tests and live quality findings](packages/sdks/web/article/README.md).
 
