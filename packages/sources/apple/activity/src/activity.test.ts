@@ -1394,6 +1394,35 @@ test('Activity loads an app intent Biome stored without a verb, such as Clock’
   );
 });
 
+test('Activity loads the use of a menu of a program without a bundle identifier, with bundleId NULL', async (t) => {
+  await using scratch = await new TemporaryFiles().directory('activity-');
+  const location = await activityFixture(scratch.path);
+  // Laid out as this Mac's Biome stored the tray menu of an app started from
+  // a bare executable on 2026-12-22: only field 3, the item's title.
+  await writeSegment(scratch.path, 'App.MenuItem', 'local', '810000000000000', [
+    { at: daysAgo(2), payload: protobuf([[3, 'string', 'Open Window']]) },
+    {
+      at: daysAgo(1),
+      payload: protobuf([
+        [1, 'string', 'com.apple.Notes'],
+        [3, 'string', 'New Note'],
+      ]),
+    },
+  ]);
+  const activity = await appleImport(
+    new AppleActivitySource(location),
+    join(scratch.path, 'import'),
+    t.signal,
+  );
+
+  await activity.load();
+
+  assert.deepEqual(
+    activity.read('SELECT "bundleId" FROM app_menu_items ORDER BY "slot"'),
+    [{ bundleId: null }, { bundleId: 'com.apple.Notes' }],
+  );
+});
+
 test('Activity loads a Bluetooth event whose product ID Biome stored as -1, as it does for a device with no name, with productId -1', async (t) => {
   await using scratch = await new TemporaryFiles().directory('activity-');
   const location = await activityFixture(scratch.path);

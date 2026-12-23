@@ -93,7 +93,7 @@ Every store needs [Full Disk Access](../messages/README.md#full-disk-access) for
 | ------------------------ | ------------------------------------- | -------- | ----------------------------------------------------------------------------- |
 | `appFocus`               | Biome `App.InFocus`                   | 28 days  | app that comes into or leaves the foreground, on this Mac and synced devices  |
 | `screenTimeAppUsage`     | Biome `ScreenTime.AppUsage`           | 28 days  | start or end of usage that Screen Time counts, without the system interface   |
-| `appMenuItems`           | Biome `App.MenuItem`                  | 28 days  | use of the menu bar of an app (which app, not which item)                     |
+| `appMenuItems`           | Biome `App.MenuItem`                  | 28 days  | use of the menu bar of an app (the app; the item's title is in `payload`)     |
 | `appIntents`             | Biome `App.Intent`                    | 28 days  | interaction that an app donated, with its decoded `INInteraction`             |
 | `webUsage`               | Biome `App.WebUsage`                  | 28 days  | change of the usage of a page that Screen Time counts                         |
 | `safariNavigations`      | Biome `Safari.Navigations`            | 28 days  | navigation that Safari reports, with its time rounded up to the half hour     |
