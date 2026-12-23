@@ -1,4 +1,4 @@
-import { readdir, stat } from 'node:fs/promises';
+import { type Dirent, readdirSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 
 import { Gauge } from '@zukhruf/async';
@@ -12,27 +12,23 @@ import { appDatabase } from './app-database.ts';
 import { type SafariLocation, storeFiles } from './safari-location.ts';
 
 // Every History.db: the default profile's, and each other profile's, so a
-// profile created while watching is picked up.
-async function historyFiles(location: SafariLocation): Promise<string[]> {
+// profile created while watching is picked up. Listed synchronously, for the
+// reason AppFilesVersion gives.
+function historyFiles(location: SafariLocation): string[] {
   const profiles = join(location.container, 'Profiles');
-  const found = await readdir(profiles, { withFileTypes: true }).catch(
-    (error: unknown) => {
-      if (Error.isError(error) && 'code' in error && error.code === 'ENOENT')
-        return [];
+  let found: Dirent[];
+  try {
+    found = readdirSync(profiles, { withFileTypes: true });
+  } catch (error) {
+    if (!(Error.isError(error) && 'code' in error && error.code === 'ENOENT'))
       throw error;
-    },
-  );
-  const others = await Promise.all(
-    found
-      .filter((entry) => entry.isDirectory())
-      .map(async (entry) => {
-        const path = join(profiles, entry.name, 'History.db');
-        return (await stat(path, { throwIfNoEntry: false })) === undefined
-          ? []
-          : [path];
-      }),
-  );
-  return [storeFiles(location).history, ...others.flat()];
+    found = [];
+  }
+  const others = found
+    .filter((entry) => entry.isDirectory())
+    .map((entry) => join(profiles, entry.name, 'History.db'))
+    .filter((path) => statSync(path, { throwIfNoEntry: false }) !== undefined);
+  return [storeFiles(location).history, ...others];
 }
 
 // What changes when one Safari store does. Databases report commits through
@@ -54,7 +50,7 @@ export class SafariHistoryVersion extends Gauge<string> implements Disposable {
   }
 
   protected async read(): Promise<string> {
-    const paths = await historyFiles(this.#location);
+    const paths = historyFiles(this.#location);
     for (const [path, version] of this.#databases)
       if (!paths.includes(path)) {
         version[Symbol.dispose]();

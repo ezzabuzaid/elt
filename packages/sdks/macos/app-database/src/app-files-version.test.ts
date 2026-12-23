@@ -1,8 +1,10 @@
 import assert from 'node:assert/strict';
-import { readdirSync } from 'node:fs';
-import { chmod, mkdir, symlink, writeFile } from 'node:fs/promises';
+import { execFile } from 'node:child_process';
+import { closeSync, openSync, readdirSync } from 'node:fs';
+import { chmod, mkdir, open, symlink, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { test } from 'node:test';
+import { promisify } from 'node:util';
 
 import { ChangeWatcher, type Outcome } from '@zukhruf/async';
 import { TemporaryFiles } from '@zukhruf/fs';
@@ -101,4 +103,27 @@ test('a store file that the file system cannot stat for another reason fails the
 
   assert.ok(outcome?.state === 'failed');
   assert.match(String(outcome.error), /^Error: ELOOP: /);
+});
+
+test('a check answers while other work of the process holds every thread of the pool', async () => {
+  await using dir = await new TemporaryFiles().directory('app-files-');
+  const path = join(dir.path, 'store.plist');
+  await writeFile(path, 'stored');
+  // An open of a FIFO for reading holds its thread until a writer opens it,
+  // and 16 of them are more than the pool has.
+  const fifo = join(dir.path, 'held');
+  await promisify(execFile)('/usr/bin/mkfifo', [fifo]);
+  const held = Array.from({ length: 16 }, () => open(fifo, 'r'));
+  let outcomes: Outcome[];
+  try {
+    outcomes = await checked(new AppFilesVersion(() => [path]), [
+      async () => {},
+    ]);
+  } finally {
+    const writer = openSync(fifo, 'r+');
+    for (const file of await Promise.all(held)) await file.close();
+    closeSync(writer);
+  }
+
+  assert.deepEqual(outcomes, [{ state: 'changed' }]);
 });
