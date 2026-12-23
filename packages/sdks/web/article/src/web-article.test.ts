@@ -257,7 +257,7 @@ test('reading an article never executes its scripts or fetches embedded resource
   assert.deepEqual(resourceRequests, []);
 });
 
-test('injected request deadlines close an unfinished response and preserve the timeout cause', async (t) => {
+test('an injected read deadline closes an unfinished response and preserves the timeout cause', async (t) => {
   const closed = Promise.withResolvers<void>();
   let streaming = false;
   await using upstream = await new HttpServer((_request, response) => {
@@ -268,7 +268,9 @@ test('injected request deadlines close an unfinished response and preserve the t
   }).serve(new TcpEndpoint());
   const reader = new WebArticle(
     [new HTMLExtraction()],
-    got.extend({ timeout: { request: 250 }, retry: { limit: 0 } }),
+    // Got counts a read deadline from the arrival of the headers, so a slow
+    // connect cannot end the request before its body.
+    got.extend({ timeout: { read: 250 }, retry: { limit: 0 } }),
   );
   await assert.rejects(
     reader.fetch(upstream.origin, t.signal),
