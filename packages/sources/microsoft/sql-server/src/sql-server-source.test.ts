@@ -1829,6 +1829,49 @@ test('a watch wakes only the streams whose change counter moved', async () => {
   }
 });
 
+test('a watch checks again one poll interval after a check, when the host gives the interval', async (t) => {
+  await using server = await sqlServer.database();
+  await using clients = new AsyncDisposableStack();
+  const admin = clients.use(
+    new MssqlDataSource({ connectionString: server.connectionString }),
+  );
+  await admin.query(
+    'CREATE TABLE dbo.stamped (id int PRIMARY KEY, stamp rowversion);',
+    {},
+  );
+  await using reader = await readOnlyLogin(server, admin, '');
+  const source = new SqlServerSource(
+    new SqlServerDatabase(reader.connectionString),
+    { pollIntervalMs: 1000 },
+  );
+  await using warehouse = await postgresServer.database();
+  const clock = createClock(Date.UTC(2026, 10, 6, 7, 12));
+  const controller = new AbortController();
+  const watch = await watchSqlServer(
+    source,
+    warehouse.connectionString,
+    clock,
+    controller.signal,
+  );
+  try {
+    assert.deepEqual(loadedBy(await watch.next()), ['dbo.stamped']);
+    await admin.query('INSERT dbo.stamped (id) VALUES (1);', {});
+
+    const next = watch.next();
+    await waitFor(() => assert.ok(clock.countTimers() > 0), {
+      signal: t.signal,
+    });
+    const waited = clock.now;
+    await clock.nextAsync();
+
+    assert.equal(clock.now - waited, 1000);
+    assert.deepEqual(loadedBy(await next), ['dbo.stamped']);
+  } finally {
+    controller.abort();
+    await watch.return(undefined);
+  }
+});
+
 test('a watch wakes a keyed table with no change feed within one check of an insert, an update of a column with statistics, a statistics refresh, or a truncate, with a login that reads nothing more', async (t) => {
   await using server = await sqlServer.database();
   await using clients = new AsyncDisposableStack();

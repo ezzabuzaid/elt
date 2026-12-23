@@ -22,6 +22,25 @@ test('a source whose address names no database is refused when it is built, sinc
   );
 });
 
+void test.each([0, -1, 1.5, Number.NaN, Infinity], (pollIntervalMs) =>
+  test(`a source whose poll interval is not a whole number of milliseconds of at least one, here ${pollIntervalMs}, is refused when it is built`, () => {
+    assert.throws(
+      () =>
+        new SqlServerSource(
+          new SqlServerDatabase(
+            'Server=localhost,1433;Database=shop;User Id=sa;Password=p',
+          ),
+          { pollIntervalMs },
+        ),
+      {
+        name: 'TypeError',
+        message:
+          'pollIntervalMs must be a whole number of milliseconds of at least one',
+      },
+    );
+  }),
+);
+
 test('a source whose address names its database in another letter case than DB_NAME() fails its discovery for a config reason, so no copy id changes in silence', async (t) => {
   await using server = await sqlServer.database();
   // SQL Server finds a database whatever the case of its name, so the login

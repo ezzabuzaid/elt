@@ -2,6 +2,8 @@
 
 Status: accepted (2026-11-25, datahub #5380).
 
+Changed on 2026-12-23 (#9691): the poll interval is the source's `pollIntervalMs` option, 30 s by default; "30 seconds later" below means one interval later.
+
 The queries of the statistics, the row counts and the last writes read the metadata of every table (`sys.stats` and `sys.dm_db_stats_properties`, `sys.partitions`, `sys.dm_db_index_usage_stats`). A schema lock on any table blocks them, for example the lock of an open `TRUNCATE` or `ALTER`. `READ UNCOMMITTED` does not help. The query of the database version takes no such lock.
 
 On production's Central database of datahub, a job of another team rewrites the `CMAP_*_LIVE` tables at about one minute after each hour, and every third hour for about 13 minutes. While it holds its schema locks, the queries of a check waited until the limit of the check, 10 seconds, and each stream of the check recorded a failed attempt, `timed out in statistics after 10000 ms` (ADR 0007). In one night there were 228 such attempts. No data was lost: the first check after the lock read the gauges again and woke the streams that changed. Thus the failures were false: the database was not broken, it was busy.

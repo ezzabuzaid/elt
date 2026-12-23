@@ -31,14 +31,18 @@ import type { SqlServerStream } from './sql-server-stream.ts';
 import { WatchGauges } from './watch-gauges.ts';
 import { WholeTableGauges } from './whole-table-gauges.ts';
 
-// How often a watch asks the database whether anything changed.
-const pollIntervalMs = 30_000;
+// How often a watch asks the database whether anything changed, when the
+// host does not say. Each check runs up to four queries, and three of them
+// read the metadata of every table, so a watch finds a change within half a
+// minute and leaves the server alone for the rest of it.
+const defaultPollIntervalMs = 30_000;
 
 // How long the queries of one check can take. Each query took 160 to 300 ms
 // on Azure SQL Database, and a check runs at most four at once, one on each
-// connection of the session. A check that takes a third of the interval is
-// stuck: its gauges fail, as a system failure, and the next check reads them
-// again.
+// connection of the session. A check that takes 10 s is stuck: its gauges
+// fail, as a system failure, and the next check reads them again. The limit
+// does not depend on the poll interval: the watch waits the interval after a
+// check ends, so two checks never overlap, also when the interval is shorter.
 const checkTimeoutMs = 10_000;
 
 // What the streams of one read share: its session, and the clock a read waits
@@ -120,18 +124,31 @@ export class SqlServerSource extends Source<OpenRead> {
   readonly identity: string;
   readonly #database: SqlServerDatabase;
   readonly #name: string;
+  readonly #pollIntervalMs: number;
   // Nothing before the first discovery.
   #discovered: Discovered = { catalog: new Catalog([]), streams: new Map() };
 
-  constructor(database: SqlServerDatabase) {
+  // pollIntervalMs is the time from the end of one check of a watch to the
+  // start of the next, 30 s when the host does not give it.
+  constructor(
+    database: SqlServerDatabase,
+    {
+      pollIntervalMs = defaultPollIntervalMs,
+    }: { readonly pollIntervalMs?: number } = {},
+  ) {
     super();
     if (database.name === undefined)
       throw new TypeError(
         'A SqlServerSource requires an address that names its database, its identity',
       );
+    if (!Number.isSafeInteger(pollIntervalMs) || pollIntervalMs < 1)
+      throw new TypeError(
+        'pollIntervalMs must be a whole number of milliseconds of at least one',
+      );
     this.identity = `sql-server:${database.name}`;
     this.#database = database;
     this.#name = database.name;
+    this.#pollIntervalMs = pollIntervalMs;
     Object.freeze(this);
   }
 
@@ -198,7 +215,7 @@ export class SqlServerSource extends Source<OpenRead> {
     return null;
   }
 
-  // Checks the gauges of the streams every 30 s. A refused login fails
+  // Checks the gauges of the streams every poll interval. A refused login fails
   // every stream as config, and the pipeline reads its gauges no more in
   // this watch.
   override changeSignals(streams: readonly Stream[], clock: PipelineClock) {
@@ -206,7 +223,7 @@ export class SqlServerSource extends Source<OpenRead> {
     return streams.map((stream) => ({
       gauge: new StreamGroup(this.#reader(stream).gauges(gauges), gauges),
       streams: [stream],
-      interval: pollIntervalMs,
+      interval: this.#pollIntervalMs,
       timeout: checkTimeoutMs,
     }));
   }

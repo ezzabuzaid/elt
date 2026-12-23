@@ -22,7 +22,7 @@ type TableQuery = 'statistics' | 'rowCounts' | 'lastWrites';
 
 // How long a query of a check waits for a lock that another session holds,
 // such as the schema lock of an open TRUNCATE of any table: a check has 10 s,
-// and the next check, 30 s later, reads again.
+// and the next check, one poll interval later, reads again.
 const lockTimeoutMs = 2_000;
 
 // A value of each table, by its quoted name, from one query, which a check
