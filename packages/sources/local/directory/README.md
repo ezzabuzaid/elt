@@ -105,23 +105,24 @@ To keep the files when the originals go, store them with `LocalFiles` or the fil
 
 ## Watch the folders
 
-| System | What starts a pass                                              | A change loads within                         |
-| ------ | --------------------------------------------------------------- | --------------------------------------------- |
-| macOS  | Change events, checked every 10 seconds, and a timer every hour | 10 seconds and one pass; a lost event, 1 hour |
-| Linux  | A timer every minute                                            | 1 minute and one pass                         |
+| System | What starts a pass                                                                                      | A change loads within                         |
+| ------ | ------------------------------------------------------------------------------------------------------- | --------------------------------------------- |
+| macOS  | Change events, checked every 10 seconds, the first check after the watch starts, and a timer every hour | 10 seconds and one pass; a lost event, 1 hour |
+| Linux  | A timer every minute                                                                                    | 1 minute and one pass                         |
 
 An event only starts a pass. The pass lists the folders, so a lost event delays a change and never loses it ([ADR 0001](./docs/adr/0001-each-pass-lists-the-whole-folder-and-an-event-only-starts-a-pass.md)).
 
 ## Errors
 
-| Error                       | When                                                                                                                                        | Type                           |
-| --------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------ |
-| `DirectoryUnavailableError` | A folder of `directories` is missing or refused, or an empty folder took its place. None of its rows change.                                | `config`                       |
-| `UnreadEntriesError`        | The pass could not read some folders, or files that the copy reads, or a file name is not UTF-8. The rest loaded. The error names each one. | `config`                       |
-| `ENOENT` of Node            | A file of a folder went away between its listing and its read. The next try loads the rest.                                                 | `transient`                    |
-| `TypeError`                 | A folder is not an absolute path, is given two times, or is in another one.                                                                 | thrown when the source is made |
+| Error                           | When                                                                                                                                                   | Type                           |
+| ------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------ | ------------------------------ |
+| `DirectoryUnavailableError`     | A folder of `directories` is missing or refused, or an empty folder took its place. None of its rows change.                                           | `config`                       |
+| `UnreadEntriesError`            | The pass could not read some folders, or files that the copy reads, or a file name is not UTF-8. The rest loaded. The error names each one.            | `config`                       |
+| `ENOENT` of Node                | A file of a folder went away between its listing and its read. The next try loads the rest.                                                            | `transient`                    |
+| `TypeError`                     | A folder is not an absolute path, is given two times, or is in another one.                                                                            | thrown when the source is made |
+| `StoredFileMissingError` of elt | `originals` is asked for a file that changed, went away or is refused since its row was loaded. Only the text of that file fails, until the next pass. | only its row fails             |
 
-A failure is of one folder of `directories`. The others load. To make a pass complete again, give access to the folder that the error names, or exclude it.
+Each failure of a pass is of one folder of `directories`. The others load. To make a pass complete again, give access to the folder that the error names, or exclude it.
 
 ## What the package does not do
 

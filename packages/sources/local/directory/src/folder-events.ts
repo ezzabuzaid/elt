@@ -5,8 +5,9 @@ import { WatchedFolder } from './watched-folder.ts';
 
 const hour = 3_600_000;
 
-// The change signal of macOS: its value moves with each change event, when a
-// folder goes away or comes back, and every hour, for an event that was lost.
+// The change signal of macOS: its value moves with each change event, at the
+// first check after a watch opens, when a folder goes away or comes back, and
+// every hour, for an event that was lost.
 export class FolderEvents extends Gauge<string> implements Disposable {
   // Holds many events of one burst for one pass.
   readonly interval = 10_000;

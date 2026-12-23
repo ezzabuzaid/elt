@@ -1,4 +1,4 @@
-import { execFile } from 'node:child_process';
+import { Command } from '@zukhruf/process';
 
 import type { Availability } from './listing.ts';
 
@@ -10,8 +10,7 @@ export class ICloudFiles implements Availability {
     folders: readonly string[],
     signal: AbortSignal | undefined,
   ): Promise<ReadonlySet<string>> {
-    const { promise, resolve, reject } = Promise.withResolvers<Buffer>();
-    execFile(
+    const find = new Command(
       '/usr/bin/find',
       [
         // The user can choose a folder through a symbolic link.
@@ -20,15 +19,13 @@ export class ICloudFiles implements Availability {
         ...['-mindepth', '1', '-maxdepth', '1'],
         ...['-flags', '+dataless', '-print0'],
       ],
-      { encoding: 'buffer', maxBuffer: Infinity, signal },
-      (error, stdout) => {
-        // The exit code is 1 when a folder is refused or went away. find
-        // still prints the rest, and the listing meets that folder itself.
-        if (error === null || error.code === 1) resolve(stdout);
-        else reject(signal?.aborted === true ? signal.reason : error);
-      },
+      { env: {}, clock: globalThis },
     );
-    const paths = (await promise).toString().split('\0');
-    return new Set(paths.filter((path) => path !== ''));
+    const { exitCode, stdout, stderr } = await find.run({ signal });
+    // The exit code is 1 when a folder is refused or went away. find still
+    // prints the rest, and the listing meets that folder itself.
+    if (exitCode !== 0 && exitCode !== 1)
+      throw new Error(`find could not look for iCloud files: ${stderr}`);
+    return new Set(stdout.split('\0').filter((path) => path !== ''));
   }
 }

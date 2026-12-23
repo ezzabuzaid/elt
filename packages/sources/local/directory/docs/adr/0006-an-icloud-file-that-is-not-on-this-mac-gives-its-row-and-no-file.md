@@ -31,6 +31,6 @@ When macOS downloads the file, `availableLocally` changes, so the row loads agai
 
 ## Confirmation
 
-The Books source proved the flag on real placeholders on macOS 27 (2026-10-01): two loads changed the flag of no item. For this source, a live test loads the iCloud Drive of the Mac that runs it. On the Mac mini (2026-12-23) each of the 265 files that were not on the Mac gave its row with no ref, and the count of placeholders was the same after the run.
+The Books source proved the flag on real placeholders on macOS 27 (2026-10-01): two loads changed the flag of no item. For this source, a live test loads the iCloud Drive of the Mac that runs it. On the Mac mini (2026-12-23) 265 files were not on the Mac. 41 of them have a dot name in their path, which `**` does not take. Each of the other 224 gave its row with no ref, and all 269 placeholders were still placeholders after three passes.
 
 A probe of the amended form on the Mac mini (macOS 27.2.1, 2026-12-22) listed 64,597 files in 8,791 folders in 1.8 s with 40 processes. In its iCloud Drive it found 265 files and 4 folders that were not on the Mac, and after two walks all 269 were still placeholders, so a listing downloads nothing.

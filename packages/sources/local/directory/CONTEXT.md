@@ -9,7 +9,7 @@ One path of `directories`, with everything below it. It is one partition of the 
 _Avoid_: Root (the root of the file system), workspace, library
 
 **Listing**:
-The names and the stat of every file of a folder that the options take, read on each pass.
+The names and the stat of every file of a folder that the options take, read on each pass. On macOS it leaves out the files below an iCloud folder that is not on this Mac, and their rows stay.
 _Avoid_: Crawl (the web source crawls), index
 
 **Unread entry**:

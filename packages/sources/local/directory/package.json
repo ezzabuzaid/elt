@@ -14,6 +14,7 @@
   "dependencies": {
     "@eltjs/elt": "*",
     "@zukhruf/fs": "^0.8.705",
+    "@zukhruf/process": "^0.8.705",
     "@zukhruf/snapshot-differential": "^0.8.705"
   },
   "devDependencies": {
