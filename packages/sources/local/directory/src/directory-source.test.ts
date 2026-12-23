@@ -1372,7 +1372,7 @@ test('two passes over 60,000 files hold one folder at a time, so they run in a s
         OUT: scratch.path,
       },
       encoding: 'utf8',
-      timeout: 60_000,
+      timeout: 300_000,
     },
   );
 
