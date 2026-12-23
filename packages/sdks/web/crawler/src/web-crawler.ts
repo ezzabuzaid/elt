@@ -789,6 +789,9 @@ class CrawlRun implements Crawl {
       ),
     );
     try {
+      // The generator owns the handle: however the crawl ends, also when its
+      // consumer leaves it early, the clock holds nothing of it.
+      await using _attached = await this.#origins.activity.attach(this.#clock);
       for await (const entry of this.#visits()) {
         const handed = this.#clock.performance.now();
         yield entry;
@@ -854,21 +857,23 @@ class CrawlRun implements Crawl {
         await this.#origins.pace(origin, signal);
         const waited = this.#clock.performance.now() - paced;
         try {
-          response = await this.#http(entry.url, {
-            signal,
-            responseType: 'buffer',
-            throwHttpErrors: false,
-            // A redirect is a request of its own, which passes the record of
-            // its own origin, as Heritrix and StormCrawler make the Location
-            // an outlink rather than follow it.
-            followRedirect: false,
-            retry: this.#origins.retry,
-            // Lets the caller's Got hooks tell pages it reads from documents readers read.
-            context:
-              entry.redirect === null
-                ? { page }
-                : { ...entry.redirect.context, page },
-          });
+          response = await this.#origins.activity.run(() =>
+            this.#http(entry.url, {
+              signal,
+              responseType: 'buffer',
+              throwHttpErrors: false,
+              // A redirect is a request of its own, which passes the record of
+              // its own origin, as Heritrix and StormCrawler make the Location
+              // an outlink rather than follow it.
+              followRedirect: false,
+              retry: this.#origins.retry,
+              // Lets the caller's Got hooks tell pages it reads from documents readers read.
+              context:
+                entry.redirect === null
+                  ? { page }
+                  : { ...entry.redirect.context, page },
+            }),
+          );
         } catch (cause) {
           signal.throwIfAborted();
           this.#requested(entry, 'network', waited, { error: cause });
@@ -1024,18 +1029,20 @@ class CrawlRun implements Crawl {
       // for it, and the others still read it. The page itself did not fail.
       for (const [index, reader] of this.#readers.entries()) {
         try {
-          const findings = await reader.read(
-            {
-              response,
-              headers,
-              type,
-              request: this.#request(entry),
-              note: entry.notes[index],
-              wanted: wanted[index] === true,
-              at: this.#at,
-              revisitWithin,
-            },
-            this.#states[index],
+          const findings = await this.#origins.activity.run(() =>
+            reader.read(
+              {
+                response,
+                headers,
+                type,
+                request: this.#request(entry),
+                note: entry.notes[index],
+                wanted: wanted[index] === true,
+                at: this.#at,
+                revisitWithin,
+              },
+              this.#states[index],
+            ),
           );
           if (findings === null) {
             named.push(null);

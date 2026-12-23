@@ -8,6 +8,7 @@ import {
 } from 'got';
 import { z } from 'zod';
 
+import { Activity } from './activity.ts';
 import { OriginBlocked, crawlChannels } from './crawl-channels.ts';
 import { day, hour } from './revisit-policy.ts';
 import { RobotsRules } from './robots-rules.ts';
@@ -113,6 +114,8 @@ export class OriginRecords {
    * its delay. Each answer counts as a crawl's does.
    */
   readonly http: Got;
+  /** What the crawls of the read have in flight: their page requests, their readers' reads and the robots.txt requests of the records. */
+  readonly activity = new Activity();
   // The caller's client, for robots.txt.
   readonly #http: Got;
   // The client's user agent, which robots.txt groups name.
@@ -372,15 +375,17 @@ export class OriginRecords {
     let body = '';
     let answer: Response | null = null;
     try {
-      const response = await this.#http(url, {
-        signal,
-        responseType: 'text',
-        throwHttpErrors: false,
-        maxRedirects: 5,
-        context: { page: false },
-        retry: { statusCodes: [...this.#retried] },
-        hooks: { beforeRedirect: [this.#hop] },
-      });
+      const response = await this.activity.run(() =>
+        this.#http(url, {
+          signal,
+          responseType: 'text',
+          throwHttpErrors: false,
+          maxRedirects: 5,
+          context: { page: false },
+          retry: { statusCodes: [...this.#retried] },
+          hooks: { beforeRedirect: [this.#hop] },
+        }),
+      );
       this.#slow(
         this.#record(new URL(response.url).origin),
         response.statusCode,
@@ -423,7 +428,7 @@ export class OriginRecords {
       throw new RefusedRequest(
         `${origin} is blocked until ${new Date(until).toISOString()}`,
       );
-    await this.pace(origin, options.signal);
+    await this.activity.aside(() => this.pace(origin, options.signal));
   };
 
   // A request outside a crawl's frontier waits for the block, the rules and
