@@ -1,4 +1,3 @@
-import { errorMessage } from '../state/sync-history.ts';
 import type { DerivedStatus } from './derived-status.ts';
 
 // Publishes a view, which appears once its query compiles, so a reader never
@@ -10,31 +9,36 @@ import type { DerivedStatus } from './derived-status.ts';
 // both as the store names them. While it waits, withdraw removes the view of
 // its name that an earlier declaration made, as dbt drops a model's relation,
 // so a view after it that reads it waits too, never reads the old one. Any
-// other error is the view's own failure.
+// other error, also one of withdraw, is the view's own failure, which its
+// status records.
 export async function refreshView({
   publish,
   missing,
   awaited,
   withdraw,
   status,
+  signal,
 }: {
   readonly publish: () => Promise<void>;
   readonly missing: (error: unknown) => string | undefined;
   readonly awaited: ReadonlySet<string>;
   readonly withdraw: () => Promise<void>;
   readonly status: DerivedStatus;
+  readonly signal: AbortSignal | undefined;
 }): Promise<void> {
-  try {
-    await publish();
-  } catch (error) {
-    const relation = missing(error);
-    if (relation !== undefined && awaited.has(relation)) {
-      await withdraw();
-      await status.waiting();
-      return;
-    }
-    await status.failed(errorMessage(error));
-    throw error;
-  }
-  await status.current();
+  await status.record(
+    async () => {
+      try {
+        await publish();
+      } catch (error) {
+        const relation = missing(error);
+        if (relation === undefined || !awaited.has(relation)) throw error;
+        await withdraw();
+        await status.waiting();
+        return;
+      }
+      await status.current();
+    },
+    { signal },
+  );
 }

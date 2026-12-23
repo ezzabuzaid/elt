@@ -1,4 +1,6 @@
+import { errorMessage } from '../state/sync-history.ts';
 import type { PipelineClock } from './clock.ts';
+import { EscalatedFailure } from './escalated-failure.ts';
 
 // The counts of a computed dataset's rows, as its refresh tells them.
 export type DerivedCounts = {
@@ -53,7 +55,37 @@ export abstract class DerivedStatus {
     });
   }
 
-  failed(error: string): Promise<void> {
+  // Runs the refresh of the dataset and records its failure, and rejects with
+  // that failure whatever the record does. A stop is not the dataset's failure,
+  // and neither is an escalated failure (ADR 0037). A status that cannot be
+  // written, such as on a lost connection, does not hide why the refresh
+  // failed. signal is a required key, so a kind of dataset cannot forget that
+  // its refresh stops.
+  async record(
+    refresh: () => Promise<void>,
+    { signal }: { readonly signal: AbortSignal | undefined },
+  ): Promise<void> {
+    try {
+      await refresh();
+    } catch (error) {
+      if (signal?.aborted !== true && !(error instanceof EscalatedFailure))
+        try {
+          await this.#failed(errorMessage(error));
+        } catch (unrecorded) {
+          process.emitWarning(
+            'derived_status could not record a failed refresh',
+            {
+              type: 'UnrecordedRefreshWarning',
+              code: 'ELT_UNRECORDED_REFRESH',
+              detail: errorMessage(unrecorded),
+            },
+          );
+        }
+      throw error;
+    }
+  }
+
+  #failed(error: string): Promise<void> {
     return this.write({ state: 'failed', refreshing_since: null, error });
   }
 

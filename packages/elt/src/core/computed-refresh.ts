@@ -4,7 +4,6 @@ import { Cond, ErrGroup } from '@zukhruf/async';
 import type { Engine } from '@zukhruf/checkpoint';
 import { Vector } from '@zukhruf/vectors';
 
-import { errorMessage } from '../state/sync-history.ts';
 import { type InputRows, ReadInputs } from './computed-inputs.ts';
 import {
   type ChangeLog,
@@ -312,34 +311,21 @@ export async function refreshComputed<
   refresh: RuleRefresh<Input, Logged, E> | TableRuleRefresh<Input, Logged, E>,
 ): Promise<void> {
   const { log, rule, status, signal } = refresh;
-  try {
-    // With no change log, no position says that the rule is still the same.
-    if (log === null)
-      await compare(refresh, {
-        fingerprint: await rule.fingerprint(),
-        same: false,
-      });
-    else
-      await fromPosition({ ...refresh, log }, (identified) =>
-        compare(refresh, identified),
-      );
-  } catch (error) {
-    // A stop is not the dataset's failure, and neither is an escalated
-    // failure (ADR 0037). A status that cannot be written, such as on a lost
-    // connection, does not hide why the refresh failed.
-    if (signal?.aborted !== true && !(error instanceof EscalatedFailure))
-      await status.failed(errorMessage(error)).catch((unrecorded: unknown) =>
-        process.emitWarning(
-          'derived_status could not record a failed refresh',
-          {
-            type: 'UnrecordedRefreshWarning',
-            code: 'ELT_UNRECORDED_REFRESH',
-            detail: errorMessage(unrecorded),
-          },
-        ),
-      );
-    throw error;
-  }
+  await status.record(
+    async () => {
+      // With no change log, no position says that the rule is still the same.
+      if (log === null)
+        await compare(refresh, {
+          fingerprint: await rule.fingerprint(),
+          same: false,
+        });
+      else
+        await fromPosition({ ...refresh, log }, (identified) =>
+          compare(refresh, identified),
+        );
+    },
+    { signal },
+  );
 }
 
 // Compares the outputs with every input. Gives whether it read the inputs,

@@ -69,10 +69,12 @@ export class View extends DerivedDataset<SQLiteTable> {
     copies,
     earlier,
     clock,
+    signal,
   }: {
     readonly copies: readonly ConnectionCopy<SQLiteTable>[];
     readonly earlier: readonly DerivedDataset<SQLiteTable>[];
     readonly clock: PipelineClock;
+    readonly signal?: AbortSignal;
   }): Promise<void> {
     using database = open(this.into.path, { timeout: busyTimeout });
     await refreshView({
@@ -92,6 +94,7 @@ export class View extends DerivedDataset<SQLiteTable> {
       ]),
       withdraw: async () => withdrawSQLiteView(database, this.name),
       status: new SQLiteDerivedStatus(database, this.name, 'view', clock),
+      signal,
     });
   }
 

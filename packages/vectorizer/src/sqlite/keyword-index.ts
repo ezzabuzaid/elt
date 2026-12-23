@@ -9,7 +9,6 @@ import {
   DerivedDataset,
   type FailureType,
   type PipelineClock,
-  errorMessage,
 } from '@eltjs/elt';
 import {
   SQLiteDerivedStatus,
@@ -140,54 +139,55 @@ export class KeywordIndex extends DerivedDataset<SQLiteTable> {
     );
     const table = quoteIdentifier(this.name);
     const parts = quoteIdentifier(this.#parts);
-    let counts: { readonly inputs: number; readonly computed: number };
-    try {
-      counts = transaction(
-        database,
-        () => {
-          this.#make(database);
-          // SQLite parses the ON CONFLICT of an INSERT of a SELECT only after
-          // a WHERE.
-          database
-            .prepare(
-              `INSERT INTO ${table} ("id", "source", "seq", "text") SELECT p."source" || ':' || p."seq", p."source", p."seq", p."text" FROM ${parts} AS p WHERE true ON CONFLICT ("id") DO UPDATE SET "text" = excluded."text" WHERE ${table}."text" IS NOT excluded."text"`,
-            )
-            .run();
-          database
-            .prepare(
-              `DELETE FROM ${table} WHERE NOT EXISTS (SELECT 1 FROM ${parts} AS p WHERE p."source" = ${table}."source" AND p."seq" = ${table}."seq")`,
-            )
-            .run();
-          const row = database
-            .prepare(
-              `SELECT (SELECT count(*) FROM ${parts}) AS "inputs", (SELECT count(*) FROM ${table}) AS "computed"`,
-            )
-            .get();
-          return {
-            inputs: Number(row?.inputs),
-            computed: Number(row?.computed),
-          };
-        },
-        { mode: 'immediate' },
-      );
-    } catch (error) {
-      // The chunks have no parts table yet while they wait for their input,
-      // so the index waits with them.
-      if (this.#missingParts(error)) {
-        await status.waiting();
-        return;
-      }
-      // A stop is not the dataset's failure.
-      if (signal?.aborted !== true) await status.failed(errorMessage(error));
-      throw error;
-    }
-    await status.current({
-      ...counts,
-      empty: 0,
-      failed: 0,
-      pending: 0,
-      rule: null,
-    });
+    await status.record(
+      async () => {
+        let counts: { readonly inputs: number; readonly computed: number };
+        try {
+          counts = transaction(
+            database,
+            () => {
+              this.#make(database);
+              // SQLite parses the ON CONFLICT of an INSERT of a SELECT only after
+              // a WHERE.
+              database
+                .prepare(
+                  `INSERT INTO ${table} ("id", "source", "seq", "text") SELECT p."source" || ':' || p."seq", p."source", p."seq", p."text" FROM ${parts} AS p WHERE true ON CONFLICT ("id") DO UPDATE SET "text" = excluded."text" WHERE ${table}."text" IS NOT excluded."text"`,
+                )
+                .run();
+              database
+                .prepare(
+                  `DELETE FROM ${table} WHERE NOT EXISTS (SELECT 1 FROM ${parts} AS p WHERE p."source" = ${table}."source" AND p."seq" = ${table}."seq")`,
+                )
+                .run();
+              const row = database
+                .prepare(
+                  `SELECT (SELECT count(*) FROM ${parts}) AS "inputs", (SELECT count(*) FROM ${table}) AS "computed"`,
+                )
+                .get();
+              return {
+                inputs: Number(row?.inputs),
+                computed: Number(row?.computed),
+              };
+            },
+            { mode: 'immediate' },
+          );
+        } catch (error) {
+          // The chunks have no parts table yet while they wait for their input,
+          // so the index waits with them.
+          if (!this.#missingParts(error)) throw error;
+          await status.waiting();
+          return;
+        }
+        await status.current({
+          ...counts,
+          empty: 0,
+          failed: 0,
+          pending: 0,
+          rule: null,
+        });
+      },
+      { signal },
+    );
   }
 
   #make(database: DatabaseSync): void {

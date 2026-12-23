@@ -7,7 +7,6 @@ import {
   DerivedDataset,
   type FailureType,
   type PipelineClock,
-  errorMessage,
 } from '@eltjs/elt';
 import {
   SqlServerDerivedStatus,
@@ -170,52 +169,51 @@ export class Passages extends DerivedDataset<SqlServerTable> {
       'computed',
       clock,
     );
-    try {
-      // The chunks have no parts table yet while they wait for their first
-      // input, and the source is not there while it is a view that waits or a
-      // table that a person dropped. The passages then wait with what they
-      // made. This read comes first, since the description of the metadata
-      // columns does not fail for a missing source: it gives a row with no
-      // name, which would count as another declaration and drop the passages.
-      try {
+    await status.record(
+      async () => {
+        // The chunks have no parts table yet while they wait for their first
+        // input, and the source is not there while it is a view that waits or a
+        // table that a person dropped. The passages then wait with what they
+        // made. This read comes first, since the description of the metadata
+        // columns does not fail for a missing source: it gives a row with no
+        // name, which would count as another declaration and drop the passages.
+        try {
+          await dataSource.query(
+            `SELECT TOP (0) 1 AS [part] FROM ${this.#parts}; SELECT TOP (0) 1 AS [row] FROM ${this.#source}`,
+            {},
+          );
+        } catch (error) {
+          if (!this.#missingInput(error)) throw error;
+          await status.waiting();
+          return;
+        }
+        // Two refreshes of one table take turns, so neither makes the table
+        // while the other makes it. The lock is the session's, since the
+        // full-text statements run outside a transaction. The refresh runs one
+        // call at a time, and the pool of the data source lends the connection
+        // that it freed last (tarn's free.pop()), so each call runs on the
+        // session that holds the lock; the lock ends when the refresh disposes
+        // the data source, which closes that session.
         await dataSource.query(
-          `SELECT TOP (0) 1 AS [part] FROM ${this.#parts}; SELECT TOP (0) 1 AS [row] FROM ${this.#source}`,
-          {},
-        );
-      } catch (error) {
-        if (!this.#missingInput(error)) throw error;
-        await status.waiting();
-        return;
-      }
-      // Two refreshes of one table take turns, so neither makes the table
-      // while the other makes it. The lock is the session's, since the
-      // full-text statements run outside a transaction. The refresh runs one
-      // call at a time, and the pool of the data source lends the connection
-      // that it freed last (tarn's free.pop()), so each call runs on the
-      // session that holds the lock; the lock ends when the refresh disposes
-      // the data source, which closes that session.
-      await dataSource.query(
-        `DECLARE @result int;
+          `DECLARE @result int;
          EXEC @result = sp_getapplock @Resource = @resource, @LockMode = N'Exclusive', @LockOwner = N'Session', @LockTimeout = -1;
          IF @result < 0 THROW 50000, N'The lock was not granted', 1;`,
-        { resource: `elt:${this.qualifiedName}` },
-      );
-      await this.#declare(dataSource, await this.#declaration(dataSource));
-      const counts = await this.#write(dataSource);
-      await status.refreshing({ ...counts, empty: 0, failed: 0, pending: 0 });
-      await this.#populated(dataSource, clock, signal);
-      await status.current({
-        ...counts,
-        empty: 0,
-        failed: 0,
-        pending: 0,
-        rule: null,
-      });
-    } catch (error) {
-      // A stop is not the dataset's failure.
-      if (signal?.aborted !== true) await status.failed(errorMessage(error));
-      throw error;
-    }
+          { resource: `elt:${this.qualifiedName}` },
+        );
+        await this.#declare(dataSource, await this.#declaration(dataSource));
+        const counts = await this.#write(dataSource);
+        await status.refreshing({ ...counts, empty: 0, failed: 0, pending: 0 });
+        await this.#populated(dataSource, clock, signal);
+        await status.current({
+          ...counts,
+          empty: 0,
+          failed: 0,
+          pending: 0,
+          rule: null,
+        });
+      },
+      { signal },
+    );
   }
 
   // The statements that make the table and its full-text index. A metadata

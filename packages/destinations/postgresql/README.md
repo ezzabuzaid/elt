@@ -456,7 +456,7 @@ See [ADR 0011](./docs/adr/0011-a-vector-column-is-a-pgvector-vector-with-declare
 
 A package can declare its own kind of derived dataset for a Postgres database, for example the keyword index of [`@eltjs/vectorizer`](../../vectorizer/README.md). elt-postgresql gives it the parts that its own kinds use:
 
-- `new PostgresDerivedStatus(sql, dataset, kind, clock)` writes the row of the dataset in `_warehouse.derived_status`, on a postgres.js session outside a transaction. `dataset` is the relation that the dataset makes, schema-qualified, and `kind` is `'view'` or `'computed'`. Call `refreshing(counts)`, `current({ ...counts, rule })`, `waiting()` or `failed(error)`, as `View` and `ComputedDataset` do. `rule` is the fingerprint of the rule that made the rows, or null when no rule makes them.
+- `new PostgresDerivedStatus(sql, dataset, kind, clock)` writes the row of the dataset in `_warehouse.derived_status`, on a postgres.js session outside a transaction. `dataset` is the relation that the dataset makes, schema-qualified, and `kind` is `'view'` or `'computed'`. Run the whole refresh in `record(refresh, { signal })`, as `View` and `ComputedDataset` do: when the refresh rejects, it writes `failed` with the error and rejects with that same error, and it records nothing for a stop. Inside it, call `refreshing(counts)`, `current({ ...counts, rule })` or `waiting()`. `rule` is the fingerprint of the rule that made the rows, or null when no rule makes them.
 - `rawTable(name)` gives the name of the table in `_warehouse` of the relation `name` under the naming rule, for example `raw_docs_chunks_parts` for the parts of the computed dataset `docs_chunks`.
 - `marts` and `warehouse` are the names of the two schemas (`'marts'` and `'_warehouse'`). `inMarts(name)` and `inWarehouse(name)` give the quoted, schema-qualified name of a relation in each, for example `"_warehouse"."raw_docs_keywords"`.
 
@@ -666,7 +666,7 @@ class PostgresDerivedStatus extends DerivedStatus {
     kind: 'view' | 'computed',
     clock: PipelineClock,
   );
-  // of DerivedStatus: waiting(), refreshing(counts), current({ ...counts, rule }?), failed(error)
+  // of DerivedStatus: record(refresh, { signal }), waiting(), refreshing(counts), current({ ...counts, rule }?)
 }
 function rawTable(name: string): string; // raw_<name>, under the naming rule
 const marts = 'marts';

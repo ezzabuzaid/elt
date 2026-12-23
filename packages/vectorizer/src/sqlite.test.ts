@@ -5,6 +5,7 @@ import assert from 'node:assert/strict';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { mkdir, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
+import { setImmediate } from 'node:timers/promises';
 
 import { SemaphoreSlim } from '@zukhruf/async';
 import { TemporaryFiles } from '@zukhruf/fs';
@@ -541,6 +542,40 @@ test('a keyword index with the tokenize trigram finds the passage that holds a p
     ),
     ['a:0'],
   );
+});
+
+test('a run rejects with the error of a keyword index whose tokenizer SQLite does not have, not of the status, when derived_status cannot record it, and a warning says why it could not', async () => {
+  await using scratch = await new TemporaryFiles().directory('vectorizer-');
+  const tasks = tasksPipeline({
+    directory: scratch.path,
+    rows: () => [task('a', 'paint the fence')],
+    keywords: { tokenize: 'nosuchtokenizer' },
+  });
+  {
+    using database = open(tasks.path);
+    database.exec(
+      `CREATE TRIGGER refuse BEFORE INSERT ON "_elt_derived_status" WHEN NEW."state" = 'failed' BEGIN SELECT RAISE(ABORT, 'the status is refused'); END`,
+    );
+  }
+
+  const refused = new Set<string | undefined>();
+  const warned = (warning: Error & { code?: string; detail?: string }) => {
+    if (warning.code === 'ELT_UNRECORDED_REFRESH') refused.add(warning.detail);
+  };
+  process.on('warning', warned);
+
+  try {
+    await assert.rejects(tasks.pipeline.run(), {
+      name: DerivedDatasetError.name,
+      message: /no such tokenizer: nosuchtokenizer$/,
+    });
+    // Node emits a warning on the tick after it.
+    await setImmediate();
+  } finally {
+    process.off('warning', warned);
+  }
+
+  assert.deepEqual([...refused], ['the status is refused']);
 });
 
 test("a tokenize with a quote, unicode61 tokenchars '-', is one SQL text, and the index keeps a word with a hyphen whole, so the query follow finds only the passage that holds follow alone", async () => {

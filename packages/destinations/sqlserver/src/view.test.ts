@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import { setImmediate } from 'node:timers/promises';
 
 import { SemaphoreSlim } from '@zukhruf/async';
 import type { SqlServerQueryable } from '@zukhruf/sql/sqlserver';
@@ -980,5 +981,43 @@ test(
       { then: await read(before), now: await read() },
       { then: [{ n: 2 }], now: [{ n: 1 }] },
     );
+  },
+);
+
+test(
+  'a run rejects with the error of a view whose SQL names a column that is not there, not of the status, when marts.derived_status cannot record it, and a warning says why it could not',
+  { skip: emulation },
+  async () => {
+    await using database = await scratch();
+    await database.admin.query(
+      `CREATE TRIGGER [_warehouse].[refuse] ON [_warehouse].[derived_status] AFTER INSERT, UPDATE AS IF EXISTS (SELECT 1 FROM inserted WHERE [state] = N'failed') THROW 50000, N'the status is refused', 1;`,
+      {},
+    );
+    const { pipeline } = recordsPipeline(
+      database.login,
+      new Records(['r1']),
+      (marts) => [count(marts, 'SELECT typo AS n FROM records')],
+    );
+
+    const refused = new Set<string | undefined>();
+    const warned = (warning: Error & { code?: string; detail?: string }) => {
+      if (warning.code === 'ELT_UNRECORDED_REFRESH')
+        refused.add(warning.detail);
+    };
+    process.on('warning', warned);
+
+    try {
+      await assert.rejects(pipeline.run(), {
+        name: DerivedDatasetError.name,
+        message:
+          "Derived dataset record_count failed: Invalid column name 'typo'.",
+      });
+      // Node emits a warning on the tick after it.
+      await setImmediate();
+    } finally {
+      process.off('warning', warned);
+    }
+
+    assert.deepEqual([...refused], ['the status is refused']);
   },
 );

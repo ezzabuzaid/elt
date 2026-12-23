@@ -81,10 +81,12 @@ export class View extends DerivedDataset<SqlServerTable> {
     copies,
     earlier,
     clock,
+    signal,
   }: {
     readonly copies: readonly ConnectionCopy<SqlServerTable>[];
     readonly earlier: readonly DerivedDataset<SqlServerTable>[];
     readonly clock: PipelineClock;
+    readonly signal?: AbortSignal;
   }): Promise<void> {
     await using dataSource = this.into[database].dataSource();
     await declaration.check(dataSource);
@@ -105,6 +107,7 @@ export class View extends DerivedDataset<SqlServerTable> {
         'view',
         clock,
       ),
+      signal,
     });
   }
 }

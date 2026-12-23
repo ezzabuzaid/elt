@@ -11,7 +11,7 @@
 3. In `failureType(error)`, give the [failure type](../../README.md#failure-types) of an error of the refresh. A dataset that writes into a destination answers as that destination does: `this.#into.failureType(error)`.
 4. In `refresh({ clock, signal })`, open the file with `open(path, { timeout: 30_000 })`, so that the refresh waits for the commit of a load, and make a `SQLiteDerivedStatus` for the dataset.
 5. Read the inputs and write the output in one `immediate` transaction. Write only the rows that changed, and delete the rows that no input gives any more.
-6. Write the derived status: `current({ ...counts, rule })` when the refresh ends, with the fingerprint of the rule, or `null` when no `Rule` makes the rows, `waiting()` when an input table is not there yet, and `failed(error)` before you throw a dataset failure.
+6. Run the refresh in `record(refresh, { signal })` of the derived status. It writes `failed` when the refresh throws, and the run rejects with that error. Inside it, write `current({ ...counts, rule })` when the refresh ends, with the fingerprint of the rule, or `null` when no `Rule` makes the rows, and `waiting()` when an input table is not there yet.
 7. Declare the dataset in `derived` of the `Pipeline`.
 
 ## The program
@@ -36,7 +36,6 @@ import {
   IterableSource,
   Pipeline,
   type PipelineClock,
-  errorMessage,
 } from '@eltjs/elt';
 import {
   SQLiteDerivedStatus,
@@ -103,62 +102,67 @@ class WordCounts extends DerivedDataset<SQLiteTable> {
       clock,
     );
     const table = quoteIdentifier(this.name);
-    let counts: { readonly inputs: number; readonly computed: number };
-    try {
-      counts = transaction(
-        database,
-        () => {
-          database.exec(
-            `CREATE TABLE IF NOT EXISTS ${table} ("word" TEXT PRIMARY KEY, "notes" INTEGER NOT NULL) STRICT`,
+    await status.record(
+      async () => {
+        let counts: { readonly inputs: number; readonly computed: number };
+        try {
+          counts = transaction(
+            database,
+            () => {
+              database.exec(
+                `CREATE TABLE IF NOT EXISTS ${table} ("word" TEXT PRIMARY KEY, "notes" INTEGER NOT NULL) STRICT`,
+              );
+              const notes = database
+                .prepare(
+                  `SELECT "text" FROM ${quoteIdentifier(this.#from.name)}`,
+                )
+                .all();
+              const words = new Map<string, number>();
+              for (const { text } of notes)
+                for (const word of new Set(
+                  String(text)
+                    .toLowerCase()
+                    .match(/\p{L}+/gu),
+                ))
+                  words.set(word, (words.get(word) ?? 0) + 1);
+              const upsert = database.prepare(
+                `INSERT INTO ${table} ("word", "notes") VALUES (?, ?) ON CONFLICT ("word") DO UPDATE SET "notes" = excluded."notes" WHERE "notes" IS NOT excluded."notes"`,
+              );
+              for (const [word, count] of words) upsert.run(word, count);
+              const remove = database.prepare(
+                `DELETE FROM ${table} WHERE "word" = ?`,
+              );
+              for (const { word } of database
+                .prepare(`SELECT "word" FROM ${table}`)
+                .all())
+                if (!words.has(String(word))) remove.run(word);
+              return { inputs: notes.length, computed: words.size };
+            },
+            { mode: 'immediate' },
           );
-          const notes = database
-            .prepare(`SELECT "text" FROM ${quoteIdentifier(this.#from.name)}`)
-            .all();
-          const words = new Map<string, number>();
-          for (const { text } of notes)
-            for (const word of new Set(
-              String(text)
-                .toLowerCase()
-                .match(/\p{L}+/gu),
-            ))
-              words.set(word, (words.get(word) ?? 0) + 1);
-          const upsert = database.prepare(
-            `INSERT INTO ${table} ("word", "notes") VALUES (?, ?) ON CONFLICT ("word") DO UPDATE SET "notes" = excluded."notes" WHERE "notes" IS NOT excluded."notes"`,
-          );
-          for (const [word, count] of words) upsert.run(word, count);
-          const remove = database.prepare(
-            `DELETE FROM ${table} WHERE "word" = ?`,
-          );
-          for (const { word } of database
-            .prepare(`SELECT "word" FROM ${table}`)
-            .all())
-            if (!words.has(String(word))) remove.run(word);
-          return { inputs: notes.length, computed: words.size };
-        },
-        { mode: 'immediate' },
-      );
-    } catch (error) {
-      // The copy makes its table in its first commit; until then, wait.
-      if (
-        Error.isError(error) &&
-        /^no such table: (?:main\.)?(.+)$/
-          .exec(error.message)?.[1]
-          ?.toLowerCase() === this.#from.name.toLowerCase()
-      ) {
-        await status.waiting();
-        return;
-      }
-      // A stop is not the dataset's failure.
-      if (signal?.aborted !== true) await status.failed(errorMessage(error));
-      throw error;
-    }
-    await status.current({
-      ...counts,
-      empty: 0,
-      failed: 0,
-      pending: 0,
-      rule: null,
-    });
+        } catch (error) {
+          // The copy makes its table in its first commit; until then, wait.
+          if (
+            Error.isError(error) &&
+            /^no such table: (?:main\.)?(.+)$/
+              .exec(error.message)?.[1]
+              ?.toLowerCase() === this.#from.name.toLowerCase()
+          ) {
+            await status.waiting();
+            return;
+          }
+          throw error;
+        }
+        await status.current({
+          ...counts,
+          empty: 0,
+          failed: 0,
+          pending: 0,
+          rule: null,
+        });
+      },
+      { signal },
+    );
   }
 }
 
@@ -302,7 +306,7 @@ refused TypeError: Word counts notes has the name of a table that a copy makes
 
 - **The host applies the warehouse declaration before the first pass.** `warehouse.apply(database, { rows: 'keep' })` of elt-sqlite makes the fixed tables and views of the file: the commit numbering, the sync history and the catalog. The checkpoint store makes its own two tables at the first load. A load, the sync history and the refresh of a view or computed dataset only check them, and throw `SchemaDriftError` when one is missing or stale ([elt-sqlite](../../../destinations/sqlite/README.md#checkpoints)).
 - **A table that is not there yet is no failure.** The copy makes its table in its first commit. Until then, the read fails with `no such table`, and the dataset writes `waiting()`. The keyword index waits for its parts table in the same way.
-- **Any other error is a dataset failure.** Write `failed(errorMessage(error))`, then throw the error. The pipeline gives it as a `DerivedDatasetError`. When `failureType` says `transient`, for example a file that another writer held past the busy timeout, the run and the watch try the dataset again after a backoff; otherwise the refresh after the next pass tries it again ([ADR 0043](../adr/0043-a-transient-failure-is-retried-by-run-and-by-a-watch-and-a-system-failure-fails-at-once.md)). Do not write `failed` when `signal` aborted, because a stop is not a failure of the dataset. See [ADR 0031](../adr/0031-a-dataset-failure-fails-only-its-dataset-and-a-watch-gives-it-beside-its-passes.md).
+- **Any other error is a dataset failure.** Throw it: `record` writes `failed` with its message and rejects with the same error. When the status cannot be written, for example on a full disk, the process warning `ELT_UNRECORDED_REFRESH` says why. The pipeline gives the error as a `DerivedDatasetError`. When `failureType` says `transient`, for example a file that another writer held past the busy timeout, the run and the watch try the dataset again after a backoff; otherwise the refresh after the next pass tries it again ([ADR 0043](../adr/0043-a-transient-failure-is-retried-by-run-and-by-a-watch-and-a-system-failure-fails-at-once.md)). `record` writes nothing when `signal` aborted, because a stop is not a failure of the dataset. See [ADR 0031](../adr/0031-a-dataset-failure-fails-only-its-dataset-and-a-watch-gives-it-beside-its-passes.md).
 - **`refresh` also gets `copies`, `earlier` and `trigger`.** Read the tables of the copies from `copies` when the dataset does not take them in its constructor, as `Reports` of what-is-going-on, a host in context-compiler, does (`apps/what-is-going-on/src/reports.ts`). `earlier` holds the derived datasets that this refresh follows, so a dataset that reads one of them can wait while it waits, as `View` of elt-sqlite does. `trigger` says whether a commit or the end of the passes asks for the refresh. `ComputedDataset` uses it to try a failed input at most once for each pass.
 - **Write only what changed.** The upsert changes a row only when its count is different, and the delete removes only the words that are gone. A refresh makes again only what changed, as the glossary says for [Refresh](../../CONTEXT.md).
 - **The commits of this dataset take no commit number.** elt-sqlite does not export its load in `_elt_loads`; only its own `ComputedDataset` makes one (`packages/destinations/sqlite/src/computed-dataset.ts`). Thus a [position](../../../destinations/sqlite/README.md#commit-numbers-and-positions) of the file numbers no commit of `word_counts`.

@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { join } from 'node:path';
 import { test } from 'node:test';
+import { setImmediate } from 'node:timers/promises';
 
 import { createClock } from '@sinonjs/fake-timers';
 import { SemaphoreSlim } from '@zukhruf/async';
@@ -276,6 +277,41 @@ test('derived_status says that a view waits while its input has not loaded, that
       ],
     },
   );
+});
+
+test('a run rejects with the error of a view whose SQL names a column that is not there, not of the status, when derived_status cannot record it, and a warning says why it could not', async () => {
+  await using scratch = await new TemporaryFiles().directory('elt-view-');
+  const path = join(scratch.path, 'data.sqlite');
+  const pipeline = recordsPipeline(
+    path,
+    new Records(['r1']),
+    'SELECT typo AS n FROM records',
+  );
+  {
+    using database = open(path);
+    database.exec(
+      `CREATE TRIGGER refuse BEFORE INSERT ON "_elt_derived_status" WHEN NEW."state" = 'failed' BEGIN SELECT RAISE(ABORT, 'the status is refused'); END`,
+    );
+  }
+
+  const refused = new Set<string | undefined>();
+  const warned = (warning: Error & { code?: string; detail?: string }) => {
+    if (warning.code === 'ELT_UNRECORDED_REFRESH') refused.add(warning.detail);
+  };
+  process.on('warning', warned);
+
+  try {
+    await assert.rejects(pipeline.run(), {
+      name: DerivedDatasetError.name,
+      message: 'Derived dataset record_count failed: no such column: typo',
+    });
+    // Node emits a warning on the tick after it.
+    await setImmediate();
+  } finally {
+    process.off('warning', warned);
+  }
+
+  assert.deepEqual([...refused], ['the status is refused']);
 });
 
 test('a run refreshes the views beside two views that SQLite refuses, and then rejects with both dataset failures, in declared order', async (t) => {

@@ -118,6 +118,7 @@ export class View extends DerivedDataset<PostgresTable> {
         'view',
         clock,
       ),
+      signal,
     });
   }
 }

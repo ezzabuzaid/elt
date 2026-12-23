@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import { setImmediate } from 'node:timers/promises';
 
 import { SemaphoreSlim, untilAborted } from '@zukhruf/async';
 import { waitFor } from '@zukhruf/testing/async';
@@ -278,6 +279,39 @@ test('marts.derived_status says that a view waits while its input has not loaded
       ],
     },
   );
+});
+
+test('a run rejects with the error of a view whose SQL names a column that is not there, not of the status, when marts.derived_status cannot record it, and a warning says why it could not', async () => {
+  await using database = await databases.database();
+  await using clients = new AsyncDisposableStack();
+  const url = database.connectionString;
+  const sql = client(url, clients);
+  await sql.unsafe(`
+    CREATE FUNCTION public.refuse() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'the status is refused'; END $$;
+    CREATE TRIGGER refuse BEFORE INSERT ON _warehouse.derived_status FOR EACH ROW WHEN (NEW.state = 'failed') EXECUTE FUNCTION public.refuse()`);
+  const pipeline = recordsPipeline(url, new Records(['r1']), (marts) => [
+    count(marts, 'SELECT typo AS n FROM records'),
+  ]);
+
+  const refused = new Set<string | undefined>();
+  const warned = (warning: Error & { code?: string; detail?: string }) => {
+    if (warning.code === 'ELT_UNRECORDED_REFRESH') refused.add(warning.detail);
+  };
+  process.on('warning', warned);
+
+  try {
+    await assert.rejects(pipeline.run(), {
+      name: DerivedDatasetError.name,
+      message:
+        'Derived dataset record_count failed: column "typo" does not exist',
+    });
+    // Node emits a warning on the tick after it.
+    await setImmediate();
+  } finally {
+    process.off('warning', warned);
+  }
+
+  assert.deepEqual([...refused], ['the status is refused']);
 });
 
 test('a view that reads a view still waiting for its copy waits too, and both appear with the run that loads the copy', async () => {

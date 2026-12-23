@@ -5,7 +5,6 @@ import {
   DerivedDataset,
   type FailureType,
   type PipelineClock,
-  errorMessage,
 } from '@eltjs/elt';
 import {
   type DiskAnn,
@@ -150,45 +149,44 @@ export class PassageVectors extends DerivedDataset<SqlServerTable> {
       'computed',
       clock,
     );
-    try {
-      // The embeddings have no table yet while they wait for their input, so
-      // the vectors wait with them, and make nothing.
-      try {
+    await status.record(
+      async () => {
+        // The embeddings have no table yet while they wait for their input, so
+        // the vectors wait with them, and make nothing.
+        try {
+          await dataSource.query(
+            `SELECT TOP (0) 1 AS [embedding] FROM ${this.#embeddings}`,
+            {},
+          );
+        } catch (error) {
+          if (!this.#missingEmbeddings(error)) throw error;
+          await status.waiting();
+          return;
+        }
+        // Two refreshes of one table take turns, so neither makes the table or
+        // its index while the other makes them. The lock is the session's,
+        // since a vector index is made only outside a transaction (error 574).
+        // The lock ends when the refresh disposes the data source, which closes
+        // the session that holds it (see Passages).
         await dataSource.query(
-          `SELECT TOP (0) 1 AS [embedding] FROM ${this.#embeddings}`,
-          {},
-        );
-      } catch (error) {
-        if (!this.#missingEmbeddings(error)) throw error;
-        await status.waiting();
-        return;
-      }
-      // Two refreshes of one table take turns, so neither makes the table or
-      // its index while the other makes them. The lock is the session's,
-      // since a vector index is made only outside a transaction (error 574).
-      // The lock ends when the refresh disposes the data source, which closes
-      // the session that holds it (see Passages).
-      await dataSource.query(
-        `DECLARE @result int;
+          `DECLARE @result int;
          EXEC @result = sp_getapplock @Resource = @resource, @LockMode = N'Exclusive', @LockOwner = N'Session', @LockTimeout = -1;
          IF @result < 0 THROW 50000, N'The lock was not granted', 1;`,
-        { resource: `elt:${this.qualifiedName}` },
-      );
-      await this.#declare(dataSource);
-      await this.#index(dataSource);
-      const counts = await this.#write(dataSource);
-      await status.current({
-        ...counts,
-        empty: 0,
-        failed: 0,
-        pending: 0,
-        rule: null,
-      });
-    } catch (error) {
-      // A stop is not the dataset's failure.
-      if (signal?.aborted !== true) await status.failed(errorMessage(error));
-      throw error;
-    }
+          { resource: `elt:${this.qualifiedName}` },
+        );
+        await this.#declare(dataSource);
+        await this.#index(dataSource);
+        const counts = await this.#write(dataSource);
+        await status.current({
+          ...counts,
+          empty: 0,
+          failed: 0,
+          pending: 0,
+          rule: null,
+        });
+      },
+      { signal },
+    );
   }
 
   // Makes the table again when it does not keep the hash of this

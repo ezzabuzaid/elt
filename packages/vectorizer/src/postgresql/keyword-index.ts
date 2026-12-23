@@ -8,7 +8,6 @@ import {
   DerivedDataset,
   type FailureType,
   type PipelineClock,
-  errorMessage,
 } from '@eltjs/elt';
 import {
   PostgresDerivedStatus,
@@ -124,53 +123,57 @@ export class KeywordIndex extends DerivedDataset<PostgresTable> {
     );
     const table = inWarehouse(this.#table);
     const parts = this.#parts;
-    let counts: { readonly inputs: number; readonly computed: number };
-    try {
-      counts = await sql.begin(async (transaction) => {
-        // Two refreshes of one index take turns, so neither makes the table
-        // while the other makes it.
-        await transaction`SELECT pg_advisory_xact_lock(hashtextextended(${`elt:${this.qualifiedName}`}, 0))`;
-        const [stored] = await transaction<{ declared: string | null }[]>`
+    await status.record(
+      async () => {
+        let counts: { readonly inputs: number; readonly computed: number };
+        try {
+          counts = await sql.begin(async (transaction) => {
+            // Two refreshes of one index take turns, so neither makes the table
+            // while the other makes it.
+            await transaction`SELECT pg_advisory_xact_lock(hashtextextended(${`elt:${this.qualifiedName}`}, 0))`;
+            const [stored] = await transaction<{ declared: string | null }[]>`
           SELECT obj_description(to_regclass(${this.qualifiedName}), 'pg_class') AS "declared"`;
-        if (stored?.declared !== this.#declared) {
-          await transaction.unsafe(`DROP TABLE IF EXISTS ${table} CASCADE`);
-          for (const statement of this.#declaration)
-            await transaction.unsafe(statement);
-          await transaction.unsafe(
-            `COMMENT ON TABLE ${table} IS '${this.#declared}'`,
-          );
+            if (stored?.declared !== this.#declared) {
+              await transaction.unsafe(`DROP TABLE IF EXISTS ${table} CASCADE`);
+              for (const statement of this.#declaration)
+                await transaction.unsafe(statement);
+              await transaction.unsafe(
+                `COMMENT ON TABLE ${table} IS '${this.#declared}'`,
+              );
+            }
+            await transaction.unsafe(
+              `INSERT INTO ${table} ("id", "source", "seq", "text") SELECT p."source" || ':' || p."seq", p."source", p."seq", p."text" FROM ${parts} AS p ON CONFLICT ("id") DO UPDATE SET "text" = excluded."text" WHERE ${table}."text" IS DISTINCT FROM excluded."text"`,
+            );
+            await transaction.unsafe(
+              `DELETE FROM ${table} AS k WHERE NOT EXISTS (SELECT 1 FROM ${parts} AS p WHERE p."source" = k."source" AND p."seq" = k."seq")`,
+            );
+            const [row] = await transaction.unsafe<
+              { inputs: number; computed: number }[]
+            >(
+              `SELECT (SELECT count(*) FROM ${parts})::int AS "inputs", (SELECT count(*) FROM ${table})::int AS "computed"`,
+            );
+            return {
+              inputs: Number(row?.inputs),
+              computed: Number(row?.computed),
+            };
+          });
+        } catch (error) {
+          // The chunks have no parts table yet while they wait for their input,
+          // so the index waits with them.
+          if (!this.#missingParts(error)) throw error;
+          await status.waiting();
+          return;
         }
-        await transaction.unsafe(
-          `INSERT INTO ${table} ("id", "source", "seq", "text") SELECT p."source" || ':' || p."seq", p."source", p."seq", p."text" FROM ${parts} AS p ON CONFLICT ("id") DO UPDATE SET "text" = excluded."text" WHERE ${table}."text" IS DISTINCT FROM excluded."text"`,
-        );
-        await transaction.unsafe(
-          `DELETE FROM ${table} AS k WHERE NOT EXISTS (SELECT 1 FROM ${parts} AS p WHERE p."source" = k."source" AND p."seq" = k."seq")`,
-        );
-        const [row] = await transaction.unsafe<
-          { inputs: number; computed: number }[]
-        >(
-          `SELECT (SELECT count(*) FROM ${parts})::int AS "inputs", (SELECT count(*) FROM ${table})::int AS "computed"`,
-        );
-        return { inputs: Number(row?.inputs), computed: Number(row?.computed) };
-      });
-    } catch (error) {
-      // The chunks have no parts table yet while they wait for their input,
-      // so the index waits with them.
-      if (this.#missingParts(error)) {
-        await status.waiting();
-        return;
-      }
-      // A stop is not the dataset's failure.
-      if (signal?.aborted !== true) await status.failed(errorMessage(error));
-      throw error;
-    }
-    await status.current({
-      ...counts,
-      empty: 0,
-      failed: 0,
-      pending: 0,
-      rule: null,
-    });
+        await status.current({
+          ...counts,
+          empty: 0,
+          failed: 0,
+          pending: 0,
+          rule: null,
+        });
+      },
+      { signal },
+    );
   }
 
   #missingParts(error: unknown): boolean {
