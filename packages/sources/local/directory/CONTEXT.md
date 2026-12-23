@@ -21,7 +21,7 @@ A folder below the listed one that is on another device than the folder above it
 _Avoid_: Volume, mount, drive
 
 **Identity**:
-Which folder is at a path: its inode with its birth time. A folder that is made again, and another disk at the same path, have another identity. So does the folder of an SMB share whose server gives a birth time that moves with each change in the folder.
+Which folder is at a path: its inode with its birth time. A folder that is made again, and another disk at the same path, have another identity. So does the folder of an SMB share whose server gives a birth time that moves with each change in the folder. Two ExFAT or FAT disks, or two NFS 3 shares, can have one identity, since they have no birth time.
 _Avoid_: Inode (a new folder can get the one of a deleted folder), id
 
 **Original**:
