@@ -129,6 +129,6 @@ The block is data in the origins' memento, not a timer. A process that starts ag
 - **A `robots.txt` that the crawl cannot read also blocks the origin**: a 429, a 5xx or a network error.
 - **A reader can accept a status for a URL.** A 429 that the reader accepts does not block the origin.
 - **A `Retry-After` longer than one day ends after one day**, as StormCrawler caps the `Retry-After` it honors.
-- **Every origin has a delay.** Two requests to one origin start at least one second apart, or its `Crawl-delay` apart, as StormCrawler's `fetcher.server.delay`. A slowdown adds to the delay, as Nutch adds its back-off to the server delay.
+- **Every origin has a delay.** Two requests to one origin start at least one second apart, or the delay that the host sets with `new Origins(http, memento, clock, { delay })` ([ADR 0013](../adr/0013-the-host-can-set-the-delay-of-a-read.md)); a `Crawl-delay` of the origin replaces either, as StormCrawler's `fetcher.server.delay`. A slowdown adds to the delay, as Nutch adds its back-off to the server delay.
 - **The slowdown carries over.** The origins' memento keeps it, so tomorrow's crawl of a website that refused today starts slowly.
 - **The crawler starts no crawl.** Your host starts the next crawl at `crawl.nextDue()`. `Pipeline.watch()` of elt does this. A host that only has a Sync button starts the next crawl when the user presses it.
