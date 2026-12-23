@@ -129,7 +129,7 @@ export abstract class TableRule<
   abstract read(
     row: LoadedRow<Reads[number]>, // only the columns in reads
   ): { readonly key: string; readonly input: Input } | null;
-  abstract identity(input: Input): Promise<string | null>;
+  abstract identity(input: Input): Promise<string | UnidentifiedInput | null>;
   abstract fingerprint(): Promise<string>; // changes whenever identity could
   abstract compute(
     inputs: readonly Input[],

@@ -114,13 +114,13 @@ An event only starts a pass. The pass lists the folders, so a lost event delays 
 
 ## Errors
 
-| Error                           | When                                                                                                                                                   | Type                           |
-| ------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------ | ------------------------------ |
-| `DirectoryUnavailableError`     | A folder of `directories` is missing or refused, or an empty folder took its place. None of its rows change.                                           | `config`                       |
-| `UnreadEntriesError`            | The pass could not read some folders, or files that the copy reads, or a file name is not UTF-8. The rest loaded. The error names each one.            | `config`                       |
-| `ENOENT` of Node                | A file of a folder went away between its listing and its read. The next try loads the rest.                                                            | `transient`                    |
-| `TypeError`                     | A folder is not an absolute path, is given two times, or is in another one.                                                                            | thrown when the source is made |
-| `StoredFileMissingError` of elt | `originals` is asked for a file that changed, went away or is refused since its row was loaded. Only the text of that file fails, until the next pass. | only its row fails             |
+| Error                           | When                                                                                                                                                                                                                                       | Type                           |
+| ------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ------------------------------ |
+| `DirectoryUnavailableError`     | A folder of `directories` is missing or refused, or an empty folder took its place. None of its rows change.                                                                                                                               | `config`                       |
+| `UnreadEntriesError`            | The pass could not read some folders, or files that the copy reads, or a file name is not UTF-8. The rest loaded. The error names each one.                                                                                                | `config`                       |
+| `ENOENT` of Node                | A file of a folder went away between its listing and its read. The next try loads the rest.                                                                                                                                                | `transient`                    |
+| `TypeError`                     | A folder is not an absolute path, is given two times, or is in another one.                                                                                                                                                                | thrown when the source is made |
+| `StoredFileMissingError` of elt | `originals` is asked for a file that changed, went away or is refused since its row was loaded. A text that the same parser made stays. With no text to keep, or with a new parser, only the text of that file fails, until the next pass. | only its row fails             |
 
 Each failure of a pass is of one folder of `directories`. The others load. To make a pass complete again, give access to the folder that the error names, or exclude it.
 

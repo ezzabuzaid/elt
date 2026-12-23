@@ -2454,12 +2454,16 @@ abstract class Rule<
   abstract read(
     row: LoadedRow<Reads[number]>,
   ): { readonly key: string; readonly input: Input } | null;
-  abstract identity(input: Input): Promise<string | null>;
+  abstract identity(input: Input): Promise<string | UnidentifiedInput | null>;
   abstract fingerprint(): Promise<string>;
   abstract compute(
     inputs: readonly Input[],
     signal?: AbortSignal,
   ): Promise<readonly RuleResult<RuleValues<Columns>>[]>;
+}
+class UnidentifiedInput {
+  readonly identity: string;
+  constructor(options: { readonly identity: string });
 }
 abstract class UniformRule<Input, Columns, Reads> extends Rule<
   Input,
@@ -2722,6 +2726,7 @@ src/core/
   derived-refreshes.ts  the refreshes of a watch, one at a time
   rule.ts               Rule, UniformRule, RuleResult, LoadedRow, RuleColumn, rowText
   table-rule.ts         TableRule, UniformTableRule, TableRuleResult
+  unidentified.ts       UnidentifiedInput: a rule cannot identify the input now
   computed-refresh.ts   refreshComputed: what is due, and the pool of rule calls
   computed-position.ts  the position of a computed refresh, and when it skips
   view-refresh.ts       refreshView: when a view waits
