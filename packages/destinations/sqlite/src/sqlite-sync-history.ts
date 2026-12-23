@@ -54,8 +54,8 @@ export class SQLiteSyncHistory extends SyncHistory<SQLiteTable> {
   // What the destination calls config, and SQLite's ERROR (1), such as a
   // table or a column of the history that is not there: the history runs
   // only its own statements on the tables it declares, so only its next
-  // install brings them back. Every other error is system, such as a file
-  // that another process holds locked.
+  // install brings them back. Every other error is what the destination
+  // calls it, such as transient for a file that stays locked.
   override failureType(error: unknown): FailureType {
     return Error.isError(error) && 'errcode' in error && error.errcode === 1
       ? 'config'
