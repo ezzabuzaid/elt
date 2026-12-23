@@ -37,22 +37,22 @@
   },
   "dependencies": {
     "@eltjs/elt": "^0.12.0",
-    "@zukhruf/checkpoint": "^0.8.709",
-    "@zukhruf/database": "^0.8.709",
-    "@zukhruf/schema-drift": "^0.8.709",
-    "@zukhruf/sql": "^0.8.709",
-    "@zukhruf/sqlite-open": "^0.8.709",
-    "@zukhruf/sqlite-transaction": "^0.8.709",
-    "@zukhruf/vectors": "^0.8.709"
+    "@zukhruf/checkpoint": "^0.8.710",
+    "@zukhruf/database": "^0.8.710",
+    "@zukhruf/schema-drift": "^0.8.710",
+    "@zukhruf/sql": "^0.8.710",
+    "@zukhruf/sqlite-open": "^0.8.710",
+    "@zukhruf/sqlite-transaction": "^0.8.710",
+    "@zukhruf/vectors": "^0.8.710"
   },
   "devDependencies": {
     "@sinonjs/fake-timers": "15.4.0",
-    "@zukhruf/async": "^0.8.709",
-    "@zukhruf/fs": "^0.8.709",
-    "@zukhruf/net": "^0.8.709",
-    "@zukhruf/parameterized-test": "^0.8.709",
-    "@zukhruf/process": "^0.8.709",
-    "@zukhruf/snapshot-differential": "^0.8.709",
-    "@zukhruf/testing": "^0.8.709"
+    "@zukhruf/async": "^0.8.710",
+    "@zukhruf/fs": "^0.8.710",
+    "@zukhruf/net": "^0.8.710",
+    "@zukhruf/parameterized-test": "^0.8.710",
+    "@zukhruf/process": "^0.8.710",
+    "@zukhruf/snapshot-differential": "^0.8.710",
+    "@zukhruf/testing": "^0.8.710"
   }
 }
