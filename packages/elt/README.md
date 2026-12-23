@@ -1775,6 +1775,8 @@ Each SQL destination keeps its own `View` and `ComputedDataset`, and drives thre
 
 The `readPassStatus` of a destination reads its sync history and gives a `PassStatus` of `@eltjs/elt`, with a `StreamPassStatus` for each stream. `combinedPass` shows the latest passes of several connections as one pass: it runs while one of them runs, and it is only as current as the least current one. `recordedPassStatus` gives the `PassStatus` of a row of the `sync_status` view, and `recordedStreamStatus` the `StreamPassStatus` of a row of `stream_status`; the destination gives each time as ISO text, and an unknown status or failure type is a `TypeError`.
 
+The `readDerivedStatus` of a destination gives a `DerivedStatuses`: `datasets`, a `DerivedDatasetStatus` for each view and computed dataset, by name, and `complete`, which is true only when there is at least one dataset and each one is complete. A destination that no run built gives `{ complete: false, datasets: [] }`, so a host that asks `complete` never takes a search index that was not built for a complete one. A dataset is `complete` when every derived row is made: it is `current`, and for a computed one no row failed and none is pending. A view has no counts, a computed dataset has them once a refresh counted its inputs, and only a failed dataset has an error. `rule` is the `fingerprint()` of the rule in the last refresh that ended `current` and compared the rows, or null. `recordedDerivedStatuses` gives the `DerivedStatuses` of the rows of `derived_status`. It leaves out a row whose relation is gone, unless the dataset waits or failed.
+
 ## Errors
 
 | Error                                       | When                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
@@ -1837,8 +1839,6 @@ Airbyte has no step after a load. elt has one, because its hosts have no orchest
 The public types of `src/index.ts`. Each `abstract` member is one that a subclass gives. The types of a destination's own work, at the end, are for the authors of a destination.
 
 ```ts
-The `readDerivedStatus` of a destination gives a `DerivedStatuses`: `datasets`, a `DerivedDatasetStatus` for each view and computed dataset, by name, and `complete`, which is true only when there is at least one dataset and each one is complete. A destination that no run built gives `{ complete: false, datasets: [] }`, so a host that asks `complete` never takes a search index that was not built for a complete one. A dataset is `complete` when every derived row is made: it is `current`, and for a computed one no row failed and none is pending. A view has no counts, a computed dataset has them once a refresh counted its inputs, and only a failed dataset has an error. `rule` is the `fingerprint()` of the rule in the last refresh that ended `current` and compared the rows, or null. `recordedDerivedStatuses` gives the `DerivedStatuses` of the rows of `derived_status`. It leaves out a row whose relation is gone, unless the dataset waits or failed.
-
 // @eltjs/elt
 
 // The pipeline
@@ -2346,6 +2346,17 @@ function combinedPass(
 function recordedPassStatus(row: SyncStatusRow): PassStatus;
 function recordedStreamStatus(row: StreamStatusRow): StreamPassStatus;
 
+// DerivedDatasetStatus: dataset, kind, state, complete, asOf and error; for kind
+//   'computed' also rule, and the DerivedCounts once a refresh counted.
+// DerivedStatusRow: a row of derived_status, and whether its relation exists.
+type DerivedStatuses = {
+  readonly complete: boolean; // there is a dataset, and each one is complete
+  readonly datasets: readonly DerivedDatasetStatus[];
+};
+function recordedDerivedStatuses(
+  rows: readonly DerivedStatusRow[],
+): DerivedStatuses;
+
 // Files
 class FileReference {
   readonly stream: Stream;
@@ -2411,17 +2422,6 @@ abstract class DerivedDataset<Target extends DestinationTarget> {
   abstract readonly name: string;
   validate(options: {
     readonly copies: readonly ConnectionCopy<Target>[];
-// DerivedDatasetStatus: dataset, kind, state, complete, asOf and error; for kind
-//   'computed' also rule, and the DerivedCounts once a refresh counted.
-// DerivedStatusRow: a row of derived_status, and whether its relation exists.
-type DerivedStatuses = {
-  readonly complete: boolean; // there is a dataset, and each one is complete
-  readonly datasets: readonly DerivedDatasetStatus[];
-};
-function recordedDerivedStatuses(
-  rows: readonly DerivedStatusRow[],
-): DerivedStatuses;
-
     readonly configured: readonly ConfiguredCopy<Target>[];
   }): void;
   abstract refresh(options: {
@@ -2746,6 +2746,7 @@ src/state/
   sync-history.ts       SyncHistory and its helpers
   sync-history-relations.ts  the descriptions of the history views
   pass-status.ts        PassStatus, combinedPass and the rows that give them: the latest pass that a history records
+  derived-dataset-status.ts  DerivedStatuses and the rows that give it: what the refreshes of the derived datasets left
 ```
 
 The files of derived data:
@@ -2764,5 +2765,3 @@ src/core/
   derived-status.ts     DerivedStatus: the states of derived_status
   document-text.ts      DocumentText: the text of each stored file
 ```
-
-derived-dataset-status.ts DerivedStatuses and the rows that give it: what the refreshes of the derived datasets left
