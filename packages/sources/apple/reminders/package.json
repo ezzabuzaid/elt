@@ -16,11 +16,11 @@
   },
   "devDependencies": {
     "@eltjs/elt-sqlite": "*",
-    "@zukhruf/async": "^0.8.705",
-    "@zukhruf/database": "^0.8.705",
-    "@zukhruf/fs": "^0.8.705",
-    "@zukhruf/parameterized-test": "^0.8.705",
-    "@zukhruf/sqlite-open": "^0.8.705",
-    "@zukhruf/testing": "^0.8.705"
+    "@zukhruf/async": "^0.8.706",
+    "@zukhruf/database": "^0.8.706",
+    "@zukhruf/fs": "^0.8.706",
+    "@zukhruf/parameterized-test": "^0.8.706",
+    "@zukhruf/sqlite-open": "^0.8.706",
+    "@zukhruf/testing": "^0.8.706"
   }
 }
