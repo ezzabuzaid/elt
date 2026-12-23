@@ -105,7 +105,7 @@ type Side = {
 // only refuses and stages, and each commit is one transaction that merges the
 // stage with the result of applying its operations one at a time, the first
 // also creating the target.
-export abstract class SQLiteWriter extends Writer {
+export abstract class SQLiteWriter extends Writer<'sqlite'> {
   readonly configuration: CopyConfiguration;
   readonly destination: SQLiteDestination;
   readonly table: SQLiteTable;
@@ -358,40 +358,43 @@ export abstract class SQLiteWriter extends Writer {
   // A clear that empties a table is a change readers see, so it is a load of
   // one numbered commit. It forgets the rows it removes: the history keeps
   // none of them, and each position before the clear expires, as no reading
-  // can read it exactly.
+  // can read it exactly. It empties the table in the transaction that resets
+  // the copy's checkpoint, on the connection of that transaction (elt ADR
+  // 0054).
   override async clear(
-    { writer, clock, connection }: Clearing,
+    { writer, clock, connection, reset }: Clearing<'sqlite'>,
     committed?: (values: FieldValues) => Promise<void>,
   ): Promise<void> {
     using database = open(this.destination.path, { timeout: busyTimeout });
     // The host applied the warehouse declaration; a clear only checks it.
     warehouse.check(database);
-    database.exec('BEGIN IMMEDIATE');
-    try {
-      const owner = database
+    await reset(({ connection: transaction }) => {
+      const owner = transaction
         .prepare(`SELECT "writer" FROM ${writersTable} WHERE "target" = ?`)
         .get(this.table.location)?.writer;
       if (owner !== undefined && owner !== writer)
         throw new TargetOwnedError(this.table.name, String(owner), writer);
       // Emptied, not dropped: views built on the table keep working.
-      if (this.exists(database, this.table.location)) {
-        const cleared = SQLiteLoad.once(database, connection, {
+      if (this.exists(transaction, this.table.location)) {
+        const cleared = SQLiteLoad.once(transaction, connection, {
           clock,
           retention: this.destination.retention,
         });
-        database.exec(`DELETE FROM ${this.table.quotedRaw}`);
-        expire(database, cleared, 'clear');
+        transaction.exec(`DELETE FROM ${this.table.quotedRaw}`);
+        expire(transaction, cleared, 'clear');
         // Clearing a copy also abandons the reload it left open.
-        database.exec(
+        transaction.exec(
           `DROP TABLE IF EXISTS ${quoteIdentifier(this.#hiddenName)}`,
         );
-        this.#reloaded(database);
+        this.#reloaded(transaction);
       }
-      database
+      transaction
         .prepare(`DELETE FROM ${writersTable} WHERE "target" = ?`)
         .run(this.table.location);
-      database.exec('COMMIT');
-      database.exec('BEGIN IMMEDIATE');
+      return undefined;
+    });
+    database.exec('BEGIN IMMEDIATE');
+    try {
       await committed?.(this.values(database, () => [this.table.raw]));
       database.exec('ROLLBACK');
     } catch (error) {

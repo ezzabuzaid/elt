@@ -15,7 +15,7 @@ import { parquetColumns } from './parquet-columns.ts';
 import type { ParquetTable } from './parquet-table.ts';
 
 // How a copy loads a table, whatever its loading mode.
-export abstract class ParquetWriter extends Writer {
+export abstract class ParquetWriter extends Writer<'sqlite'> {
   protected readonly columns: readonly ParquetColumn[];
   readonly #lake: LakeFolder;
   readonly #table: ParquetTable;
@@ -51,11 +51,11 @@ export abstract class ParquetWriter extends Writer {
   }
 
   override async clear(
-    { writer }: Clearing,
+    { writer, reset }: Clearing<'sqlite'>,
     committed?: (values: FieldValues) => Promise<void>,
   ): Promise<void> {
     using state = new LakeState(this.#lake);
-    await state.empty(this.#table, writer);
+    await state.empty(this.#table, writer, reset);
     await committed?.(async function* () {});
   }
 }

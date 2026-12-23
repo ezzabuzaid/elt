@@ -203,9 +203,12 @@ export class TargetHistory {
   // retention or a change of type left, once the history exists. One
   // statement, so a commit sends it with its others.
   expire(sql: Queries): Statement {
-    return sql.unsafe(
-      `DO $$BEGIN IF to_regclass(${literal(this.qualifiedName)}) IS NOT NULL THEN DELETE FROM ${this.qualifiedName} WHERE "replaced_in" <= coalesce((SELECT "min_valid" FROM ${epochs}), 0); END IF; END$$`,
-    );
+    return sql.unsafe(this.expiry);
+  }
+
+  // The text of the statement of expire, which takes no parameters.
+  get expiry(): string {
+    return `DO $$BEGIN IF to_regclass(${literal(this.qualifiedName)}) IS NOT NULL THEN DELETE FROM ${this.qualifiedName} WHERE "replaced_in" <= coalesce((SELECT "min_valid" FROM ${epochs}), 0); END IF; END$$`;
   }
 
   // Copies the rows of the target that rows selects into the history, as

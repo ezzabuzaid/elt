@@ -72,6 +72,9 @@ const rowBytes = 2 ** 30 - 2 ** 20;
 export const seq = '"_elt_seq"';
 export const op = '"_elt_op"';
 
+// Forgets the open reload of a target.
+const endReload = `DELETE FROM ${reloadsTable} WHERE "target" = $1`;
+
 // How long swapping in a rebuilt target waits for its readers before the
 // copy fails with lock_not_available (55P03), a system failure: the swap
 // waits for the next run, and a reader is never blocked behind it.
@@ -126,7 +129,7 @@ type Side = {
   readonly rows?: string;
 };
 
-export abstract class PostgresWriter extends Writer {
+export abstract class PostgresWriter extends Writer<'postgres'> {
   readonly configuration: CopyConfiguration;
   protected readonly url: string;
   readonly table: PostgresTable;
@@ -427,16 +430,17 @@ export abstract class PostgresWriter extends Writer {
     };
   }
 
-  // A clear of a stored table is a load of one commit of its connection.
+  // A clear of a stored table is a load of one commit of its connection, in
+  // the transaction that resets the copy's checkpoint (elt ADR 0054).
   override async clear(
-    { writer, clock, connection: connector }: Clearing,
+    { writer, clock, connection: connector, reset }: Clearing<'postgres'>,
     committed?: (values: FieldValues) => Promise<void>,
   ): Promise<void> {
     await using connection = new PostgresSession(this.url, 'elt');
     // The host applied the warehouse declaration; a clear only checks it.
     await declaration.check(postgresSession(connection.sql));
-    await connection.sql.begin(async (transaction) => {
-      const [row] = await transaction.unsafe(
+    await reset(async ({ queryable }) => {
+      const [row] = await queryable.query(
         `SELECT "writer" FROM ${writersTable} WHERE "target" = $1`,
         [this.table.raw],
       );
@@ -445,28 +449,27 @@ export abstract class PostgresWriter extends Writer {
       // Emptied, not dropped: the views built on the table keep working.
       // The rows it removes are forgotten: each position before the
       // clear expires, so the history keeps none of them.
-      const [table] = await transaction.unsafe(
+      const [table] = await queryable.query(
         'SELECT to_regclass($1) IS NOT NULL AS "exists"',
         [this.qualifiedName],
       );
       if (table?.exists === true) {
         const committedIn = await commitOnce(
-          transaction,
+          queryable,
           connector,
           new Date(clock.Date.now()),
           this.#retention,
         );
-        await transaction.unsafe(`DELETE FROM ${this.qualifiedName}`);
-        await expireBefore(transaction, committedIn, 'clear');
-        await this.#history.expire(transaction);
+        await queryable.query(`DELETE FROM ${this.qualifiedName}`, []);
+        await expireBefore(queryable, committedIn, 'clear');
+        await queryable.query(this.#history.expiry, []);
       }
       // Clearing a copy also abandons the reload it left open.
-      await transaction.unsafe(`DROP TABLE IF EXISTS ${this.#hidden}`);
-      await this.#reloaded(transaction);
-      await transaction.unsafe(
-        `DELETE FROM ${writersTable} WHERE "target" = $1`,
-        [this.table.raw],
-      );
+      await queryable.query(`DROP TABLE IF EXISTS ${this.#hidden}`, []);
+      await queryable.query(endReload, [this.table.raw]);
+      await queryable.query(`DELETE FROM ${writersTable} WHERE "target" = $1`, [
+        this.table.raw,
+      ]);
     });
     await committed?.(
       this.values(connection.sql, clock, undefined, () => [
@@ -886,11 +889,7 @@ export abstract class PostgresWriter extends Writer {
   }
 
   async #reloaded(sql: Queries): Promise<void> {
-    await sql.unsafe(
-      `DELETE FROM ${reloadsTable} WHERE "target" = $1`,
-      [this.table.raw],
-      fixedText,
-    );
+    await sql.unsafe(endReload, [this.table.raw], fixedText);
   }
 
   // One stream's load. Operations wait in a session-private TEMP stage, so no

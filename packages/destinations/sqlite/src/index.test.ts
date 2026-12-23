@@ -4145,6 +4145,7 @@ test('a clear waits for a reader in another process instead of failing', async (
     await stage.commit();
   }
   await using _reader = await readerInAnotherProcess(destination.path);
+  await using checkpoints = await destination.checkpoints();
 
   await destination.clear(
     new CopyConfiguration(docs, copy.modes, copy.to.fileReads),
@@ -4153,6 +4154,11 @@ test('a clear waits for a reader in another process instead of failing', async (
       writer: 'writer',
       clock: globalThis,
       connection: 'docs',
+      reset: (write) =>
+        new ConsumerGroup('docs', checkpoints.store).reset(
+          { stream: 'docs' },
+          { write },
+        ),
     },
   );
 

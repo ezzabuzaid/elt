@@ -13,6 +13,7 @@ import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 
 import { SemaphoreSlim, poll } from '@zukhruf/async';
+import { CheckpointFencedError } from '@zukhruf/checkpoint';
 import { TemporaryFiles } from '@zukhruf/fs';
 import { test } from '@zukhruf/parameterized-test';
 import { Command } from '@zukhruf/process';
@@ -1375,6 +1376,200 @@ test('an overwrite that commits after a clear could not remove the old file keep
 
   assert.deepEqual(replaced, [2]);
   assert.deepEqual(await lake.ids(), [2, 3]);
+});
+
+// Clears the append copy that Lake.pipeline makes, in a process of its own.
+// With stop a number, the process sends itself SIGKILL in place of that COMMIT
+// of the clear, counted from 0. With stop 'emptied', the COMMIT of the
+// transaction that leaves the table with no owner fails, as on a full disk.
+const clearing = `
+  import { DatabaseSync } from 'node:sqlite';
+  import { SemaphoreSlim } from '@zukhruf/async';
+  import { Catalog, Connection, Copy, Pipeline, Source, Stream, SyncHistory } from '@eltjs/elt';
+  const { ParquetDestination } = await import(process.env.DESTINATION);
+  const { lake, stop } = JSON.parse(process.env.JOB);
+  console.log('clearing');
+  let commits = 0;
+  const { exec } = DatabaseSync.prototype;
+  DatabaseSync.prototype.exec = function (sql) {
+    if (sql === 'COMMIT') {
+      if (commits++ === stop) process.kill(process.pid, 'SIGKILL');
+      if (stop === 'emptied' && this.prepare('SELECT 1 FROM "_elt_writers"').get() === undefined)
+        throw new Error('disk full');
+    }
+    exec.call(this, sql);
+  };
+  class Events extends Source {
+    identity = 'events';
+    stream = new Stream({
+      name: 'events',
+      jsonSchema: { type: 'object', properties: { id: { type: 'integer' } }, required: ['id'] },
+      supportedSyncModes: ['full_refresh', 'incremental'],
+      sourceDefinedCursor: true,
+    });
+    catalog = new Catalog([this.stream]);
+    coverage() { return { description: 'test', selection: {} }; }
+    async currentAsOf() { return null; }
+    async open() { return new AsyncDisposableStack(); }
+    changeSignals() { return []; }
+    async *extract() {}
+  }
+  class Unrecorded extends SyncHistory {
+    async recordChecks() {}
+    async install() {}
+    failureType() { return 'config'; }
+    async begin() { return { finish: async () => {}, fail: async () => {}, [Symbol.asyncDispose]: async () => {} }; }
+  }
+  const source = new Events();
+  const destination = new ParquetDestination({ url: lake });
+  await new Pipeline({
+    clock: globalThis,
+    history: new Unrecorded(),
+    admission: new SemaphoreSlim(1),
+    connections: [new Connection({ name: 'events', source, destination, steps: [
+      new Copy(source.stream, destination.table('events'), { id: 'events', syncMode: 'incremental', destinationSyncMode: 'append' }),
+    ] })],
+  }).clear().then(() => console.log('cleared'), (error) => console.log(error.message));
+`;
+
+// The lines that the process tells: how the clear ended, or none when it was
+// killed.
+const clearStoppedAt = async (lake: Lake, stop: number | 'emptied') => {
+  await using clear = await new Command(
+    process.execPath,
+    ['--input-type=module', '-e', clearing],
+    {
+      cwd: import.meta.dirname,
+      env: {
+        ...process.env,
+        DESTINATION: pathToFileURL(join(import.meta.dirname, 'index.ts')).href,
+        JOB: JSON.stringify({ lake: lake.path, stop }),
+      },
+      clock: globalThis,
+    },
+  ).start({ stderr: 'inherit', ready: { line: 'clearing' } });
+  const lines = await Array.fromAsync(clear.lines());
+  return lines.filter((line) => line !== 'clearing');
+};
+
+test('a clear that is killed at any of its commits leaves an append copy that the next run brings to each row once', async () => {
+  await using scratch = await new TemporaryFiles().directory('elt-parquet-');
+  const batches = [[{ id: 1 }], [{ id: 2 }], [{ id: 3 }]];
+  const kills: { ids: unknown[]; drafts: string[] }[] = [];
+
+  for (let stop = 0; ; stop += 1) {
+    const lake = new Lake(join(scratch.path, String(stop)));
+    await lake.pipeline(new Events(batches)).run();
+    const told = await clearStoppedAt(lake, stop);
+    if (told.length > 0) {
+      assert.deepEqual(told, ['cleared']);
+      break;
+    }
+    await lake.pipeline(new Events(batches)).run();
+    kills.push({ ids: await lake.ids(), drafts: await lake.drafts() });
+  }
+
+  assert.notEqual(kills.length, 0);
+  assert.deepEqual(
+    kills,
+    kills.map(() => ({ ids: [1, 2, 3], drafts: [] })),
+  );
+});
+
+test('a clear that fails after it emptied the table, at its commit, keeps the rows and the checkpoint, so the next run of an append copy adds nothing', async () => {
+  await using scratch = await new TemporaryFiles().directory('elt-parquet-');
+  const lake = new Lake(scratch.path);
+  const source = new Events([[{ id: 1 }], [{ id: 2 }]]);
+  await lake.pipeline(source).run();
+
+  const told = await clearStoppedAt(lake, 'emptied');
+  const kept = await lake.ids();
+  await lake.pipeline(source).run();
+
+  assert.deepEqual(told, ['disk full']);
+  assert.deepEqual(kept, [1, 2]);
+  assert.deepEqual(source.resumed, [null, { read: 2 }]);
+  assert.deepEqual(await lake.ids(), [1, 2]);
+});
+
+test('a run after a clear loads each row of an append copy once, from no checkpoint', async () => {
+  await using scratch = await new TemporaryFiles().directory('elt-parquet-');
+  const lake = new Lake(scratch.path);
+  const source = new Events([[{ id: 1 }], [{ id: 2 }]]);
+  await lake.pipeline(source).run();
+
+  await lake.pipeline(source).clear();
+  await lake.pipeline(source).run();
+
+  assert.deepEqual(source.resumed, [null, null]);
+  assert.deepEqual(await lake.ids(), [1, 2]);
+});
+
+test('a clear that is refused, as another copy owns the table, keeps the checkpoint of the copy', async () => {
+  await using scratch = await new TemporaryFiles().directory('elt-parquet-');
+  const lake = new Lake(scratch.path);
+  const checkpoints = () => {
+    using state = open(join(lake.path, '_elt/state.sqlite'), {
+      readOnly: true,
+    });
+    return state
+      .prepare(
+        'SELECT consumer_group, position FROM zukhruf_checkpoints WHERE position IS NOT NULL ORDER BY consumer_group',
+      )
+      .all();
+  };
+  const first = new Events([[{ id: 1 }]]);
+  await lake.pipeline(first, { id: 'first' }).run();
+  // Files that a person removed release the owner, so another copy can take
+  // the table.
+  await rm(join(lake.path, 'events'), { recursive: true });
+  await lake.pipeline(new Events([[{ id: 2 }]]), { id: 'second' }).run();
+  const saved = checkpoints();
+
+  await assert.rejects(
+    lake.pipeline(first, { id: 'first' }).clear(),
+    TargetOwnedError,
+  );
+
+  assert.deepEqual(
+    saved.map(({ consumer_group }) => consumer_group),
+    ['first', 'second'],
+  );
+  assert.deepEqual(checkpoints(), saved);
+  assert.deepEqual(await lake.ids(), [2]);
+});
+
+test('a clear while a run of the copy is live fences that run: nothing it commits lands in the emptied table, and the next run loads each row once', async () => {
+  await using scratch = await new TemporaryFiles().directory('elt-parquet-');
+  const lake = new Lake(scratch.path);
+  const held = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  const live = rejection(
+    lake
+      .pipeline(
+        new Events([[{ id: 1 }], [{ id: 2 }]], {
+          beforeState: async (batch) => {
+            if (batch !== 1) return;
+            held.resolve();
+            await release.promise;
+          },
+        }),
+      )
+      .run(),
+  );
+  await Promise.race([held.promise, live]);
+
+  await lake.pipeline(new Events([])).clear();
+  release.resolve();
+  const [error] = await live;
+  const cleared = await lake.files('events/*');
+  const next = new Events([[{ id: 1 }], [{ id: 2 }]]);
+  await lake.pipeline(next).run();
+
+  assert.ok(error instanceof CheckpointFencedError, String(error));
+  assert.deepEqual(cleared, []);
+  assert.deepEqual(next.resumed, [null]);
+  assert.deepEqual(await lake.ids(), [1, 2]);
 });
 
 test('a clear that is repeated after it could not remove the files removes them, also by the name of the table in another case', async () => {

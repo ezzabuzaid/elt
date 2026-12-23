@@ -1095,6 +1095,152 @@ test(
 );
 
 test(
+  'a clear that fails after it emptied the table keeps the rows and the checkpoint, so the next run of an append copy adds nothing',
+  { skip: emulation },
+  async () => {
+    await using database = await scratch();
+    const source = new Notes();
+    source.upstream = [
+      { n: 1, text: 'first' },
+      { n: 2, text: 'second' },
+    ];
+    const { pipeline: run } = pipeline(database.login, source);
+    const stored = async () => ({
+      rows: await database.admin.query(
+        'SELECT text FROM marts.notes ORDER BY n',
+        {},
+      ),
+      checkpoints: await database.admin.query(
+        'SELECT position FROM _warehouse.zukhruf_checkpoints WHERE position IS NOT NULL',
+        {},
+      ),
+    });
+    await run.run();
+    const saved = await stored();
+    await database.admin.query(
+      `CREATE TRIGGER _warehouse.refuse ON _warehouse.raw_notes AFTER DELETE AS THROW 50001, N'disk full', 1;`,
+      {},
+    );
+
+    await assert.rejects(run.clear(), /disk full/);
+    const kept = await stored();
+    await database.admin.query('DROP TRIGGER _warehouse.refuse', {});
+    await run.run();
+
+    assert.equal(saved.checkpoints.length, 1);
+    assert.deepEqual(kept, saved);
+    assert.deepEqual(source.states, [null, { after: 2 }]);
+    assert.deepEqual((await stored()).rows, [
+      { text: 'first' },
+      { text: 'second' },
+    ]);
+  },
+);
+
+test(
+  'a clear that is refused, as another copy owns the target, keeps the checkpoint of the copy',
+  { skip: emulation },
+  async () => {
+    await using database = await scratch();
+    const destination = new SqlServerDestination({ login: database.login });
+    const copying = (id: string) => {
+      const source = new Notes();
+      source.upstream = [{ n: 1, text: id }];
+      return new Pipeline({
+        clock: globalThis,
+        history: new SqlServerSyncHistory({ login: database.login }),
+        connections: [
+          new Connection({
+            name: id,
+            source,
+            destination,
+            steps: [
+              new Copy(source.stream, destination.table('notes'), {
+                id,
+                syncMode: 'incremental',
+                destinationSyncMode: 'append',
+              }),
+            ],
+          }),
+        ],
+        admission: new SemaphoreSlim(1),
+      });
+    };
+    const checkpoints = () =>
+      database.admin.query(
+        'SELECT consumer_group, position FROM _warehouse.zukhruf_checkpoints WHERE position IS NOT NULL ORDER BY consumer_group',
+        {},
+      );
+    await copying('first').run();
+    // A dropped table releases its owner, so another copy can take it.
+    await database.admin.query(
+      'DROP VIEW marts.notes; DROP TABLE _warehouse.raw_notes',
+      {},
+    );
+    await copying('second').run();
+    const saved = await checkpoints();
+
+    await assert.rejects(copying('first').clear(), TargetOwnedError);
+
+    assert.deepEqual(
+      saved.map(({ consumer_group }) => consumer_group),
+      ['first', 'second'],
+    );
+    assert.deepEqual(await checkpoints(), saved);
+    assert.deepEqual(
+      await database.admin.query('SELECT text FROM marts.notes', {}),
+      [{ text: 'second' }],
+    );
+  },
+);
+
+test(
+  'a clear while a run of the copy is live fences that run, which ends cancelled: nothing it commits lands in the emptied target, and the next run loads each row once',
+  { skip: emulation },
+  async () => {
+    await using database = await scratch();
+    const source = new Notes();
+    source.upstream = [{ n: 1, text: 'first' }];
+    const { pipeline: run } = pipeline(database.login, source);
+    await run.run();
+    const live = new Notes();
+    live.upstream = [...source.upstream, { n: 2, text: 'second' }];
+    const held = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    live.waits = async () => {
+      held.resolve();
+      await release.promise;
+    };
+    const running = pipeline(database.login, live)
+      .pipeline.run()
+      .then(
+        () => assert.fail('the run succeeded'),
+        (error: unknown) => error,
+      );
+    await held.promise;
+
+    await run.clear();
+    release.resolve();
+    const error = await running;
+    const cleared = await database.admin.query('SELECT n FROM marts.notes', {});
+    await run.run();
+
+    assert.ok(error instanceof PipelineError, String(error));
+    assert.equal(error.results[0]?.cancelled, true);
+    assert.ok(
+      error.results[0]?.failures[0]?.error instanceof CheckpointFencedError,
+      String(error.results[0]?.failures[0]?.error),
+    );
+    assert.deepEqual(cleared, []);
+    assert.deepEqual(source.states, [null, null]);
+    assert.deepEqual(
+      await database.admin.query('SELECT text FROM marts.notes', {}),
+      [{ text: 'first' }],
+    );
+  },
+);
+
+test(
   'a database restored from a backup gives numbers again, so its next load starts a new epoch and a position from before the restore is expired',
   { skip: emulation },
   async () => {

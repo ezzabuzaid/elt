@@ -246,6 +246,98 @@ test('two connections whose copies load one table at once both prepare it, and o
   );
 });
 
+test('a clear that fails after it emptied the table, at its commit, keeps the rows and the checkpoint, so the next run of an append copy adds nothing', async () => {
+  await using database = await notesDatabase();
+  const { sql, pipeline, loaded, position } = database;
+  const source = new Notes(notes, ['a', 'b']);
+  await pipeline('notes', source).run();
+  const saved = await position();
+  await sql`
+    CREATE FUNCTION refuse() RETURNS trigger LANGUAGE plpgsql
+    AS $$BEGIN RAISE EXCEPTION 'disk full'; END$$`;
+  // A deferred trigger runs at the COMMIT of the transaction that deleted.
+  await sql`
+    CREATE CONSTRAINT TRIGGER refuse AFTER DELETE ON _warehouse.raw_notes
+    DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION refuse()`;
+
+  await assert.rejects(pipeline('notes', source).clear(), /disk full/);
+  const kept = { loaded: await loaded(), position: await position() };
+  await sql`DROP TRIGGER refuse ON _warehouse.raw_notes`;
+  await pipeline('notes', source).run();
+
+  assert.deepEqual(kept, { loaded: ['a', 'b'], position: saved });
+  assert.deepEqual(source.resumed, [null, { read: 2 }]);
+  assert.deepEqual(await loaded(), ['a', 'b']);
+});
+
+test('a run after a clear loads each row of an append copy once, from no checkpoint', async () => {
+  await using database = await notesDatabase();
+  const { pipeline, loaded, position } = database;
+  const source = new Notes(notes, ['a', 'b']);
+  await pipeline('notes', source).run();
+
+  await pipeline('notes', source).clear();
+  const cleared = { loaded: await loaded(), position: await position() };
+  await pipeline('notes', source).run();
+
+  assert.deepEqual(cleared, { loaded: [], position: undefined });
+  assert.deepEqual(source.resumed, [null, null]);
+  assert.deepEqual(await loaded(), ['a', 'b']);
+});
+
+test('a clear that is refused, as another copy owns the target, keeps the checkpoint of the copy', async () => {
+  await using database = await notesDatabase();
+  const { sql, pipeline, loaded } = database;
+  const checkpoints = async () => [
+    ...(await sql`
+      SELECT consumer_group, position FROM _warehouse.zukhruf_checkpoints
+      WHERE position IS NOT NULL ORDER BY consumer_group`),
+  ];
+  await pipeline('first', new Notes(notes, ['a'])).run();
+  // A dropped table releases its owner, so another copy can take it.
+  await sql`DROP TABLE _warehouse.raw_notes CASCADE`;
+  await pipeline('second', new Notes(notes, ['b'])).run();
+  const saved = await checkpoints();
+
+  await assert.rejects(
+    pipeline('first', new Notes(notes, ['a'])).clear(),
+    TargetOwnedError,
+  );
+
+  assert.deepEqual(
+    saved.map(({ consumer_group }) => consumer_group),
+    ['first', 'second'],
+  );
+  assert.deepEqual(await checkpoints(), saved);
+  assert.deepEqual(await loaded(), ['b']);
+});
+
+test('a clear while a run of the copy is live fences that run, which ends cancelled: nothing it commits lands in the emptied target, and the next run reads from no checkpoint', async () => {
+  await using database = await notesDatabase();
+  const { pipeline, loaded, position } = database;
+  const live = new Notes(notes, ['a', 'b']);
+  const liveHeld = holding(live, 'b');
+  const running = rejection(pipeline('notes', live).run());
+  await liveHeld.held;
+
+  await pipeline('notes', new Notes(notes, [])).clear();
+  liveHeld.release();
+  const error = await running;
+  const cleared = { loaded: await loaded(), position: await position() };
+  const next = new Notes(notes, ['a', 'b']);
+  await pipeline('notes', next).run();
+
+  assert.ok(error instanceof PipelineError, String(error));
+  assert.equal(error.results[0]?.cancelled, true);
+  assert.ok(
+    error.results[0]?.failures[0]?.error instanceof CheckpointFencedError,
+    String(error.results[0]?.failures[0]?.error),
+  );
+  assert.deepEqual(cleared, { loaded: [], position: undefined });
+  assert.deepEqual(next.resumed, [null]);
+  assert.deepEqual(await loaded(), ['a', 'b']);
+});
+
 test('a checkpoint state that holds U+0000, which JSONB would refuse, resumes as it was committed', async () => {
   await using database = await notesDatabase();
   const state = { read: 1, text: 'a\u0000b', 'key\u0000': 'c' };

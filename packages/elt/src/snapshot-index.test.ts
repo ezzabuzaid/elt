@@ -136,7 +136,7 @@ class GroupedItems extends Items {
 
 class Named extends Target {}
 
-class Rowless extends Writer {
+class Rowless extends Writer<'sqlite'> {
   async clear(): Promise<void> {}
 }
 

@@ -533,6 +533,109 @@ test('a clear while a run of the copy is live fences that run, which ends cancel
   assert.deepEqual(loaded(), ['a', 'b']);
 });
 
+test('a clear that fails after it emptied the table keeps the rows and the checkpoint, so the next run of an append copy adds nothing', async () => {
+  await using scratch = await new TemporaryFiles().directory('elt-clear-');
+  const { destination, pipeline, loaded, position } = notesFile(
+    scratch.path,
+    notes,
+    'append',
+  );
+  const source = new Notes(notes, ['a', 'b']);
+  await pipeline(source).run();
+  const saved = position();
+  {
+    using database = open(destination.path);
+    database.exec(
+      `CREATE TRIGGER refuse AFTER DELETE ON raw_notes WHEN NOT EXISTS (SELECT 1 FROM raw_notes) BEGIN SELECT RAISE(ABORT, 'disk full'); END`,
+    );
+  }
+
+  await assert.rejects(pipeline(source).clear(), /disk full/);
+  const kept = { loaded: loaded(), position: position() };
+  {
+    using database = open(destination.path);
+    database.exec('DROP TRIGGER refuse');
+  }
+  await pipeline(source).run();
+
+  assert.deepEqual(kept, { loaded: ['a', 'b'], position: saved });
+  assert.deepEqual(source.resumed, [null, { read: 2 }]);
+  assert.deepEqual(loaded(), ['a', 'b']);
+});
+
+test('a run after a clear loads each row of an append copy once, from no checkpoint', async () => {
+  await using scratch = await new TemporaryFiles().directory('elt-clear-');
+  const { pipeline, loaded, position } = notesFile(
+    scratch.path,
+    notes,
+    'append',
+  );
+  const source = new Notes(notes, ['a', 'b']);
+  await pipeline(source).run();
+
+  await pipeline(source).clear();
+  const cleared = { loaded: loaded(), position: position() };
+  await pipeline(source).run();
+
+  assert.deepEqual(cleared, { loaded: [], position: undefined });
+  assert.deepEqual(source.resumed, [null, null]);
+  assert.deepEqual(loaded(), ['a', 'b']);
+});
+
+test('a clear that is refused, as another copy owns the target, keeps the checkpoint of the copy', async () => {
+  await using scratch = await new TemporaryFiles().directory('elt-clear-');
+  const destination = withWarehouse(
+    new SQLiteDestination({ path: join(scratch.path, 'data.sqlite') }),
+  );
+  const pipeline = (id: string) => {
+    const source = new Notes(notes, [id]);
+    return new Pipeline({
+      clock: globalThis,
+      history: new SQLiteSyncHistory(),
+      connections: [
+        new Connection({
+          name: id,
+          source,
+          destination,
+          steps: [
+            new Copy(notes, destination.table('notes'), {
+              id,
+              syncMode: 'incremental',
+              destinationSyncMode: 'append',
+            }),
+          ],
+        }),
+      ],
+      admission: new SemaphoreSlim(1),
+    });
+  };
+  const checkpoints = () =>
+    storedRows(
+      destination.path,
+      'SELECT consumer_group, position FROM zukhruf_checkpoints WHERE position IS NOT NULL ORDER BY consumer_group',
+    );
+  await pipeline('first').run();
+  // A dropped table releases its owner, so another copy can take it.
+  {
+    using database = open(destination.path);
+    database.exec('DROP TABLE raw_notes');
+  }
+  await pipeline('second').run();
+  const saved = checkpoints();
+
+  await assert.rejects(pipeline('first').clear(), TargetOwnedError);
+
+  assert.deepEqual(
+    saved.map(({ consumer_group }) => consumer_group),
+    ['first', 'second'],
+  );
+  assert.deepEqual(checkpoints(), saved);
+  assert.deepEqual(
+    storedRows(destination.path, 'SELECT id FROM notes').map(({ id }) => id),
+    ['second'],
+  );
+});
+
 test('a checkpoint whose position another version of its format wrote fails the copy with IncompatibleCheckpointError, and leaves its rows', async () => {
   await using scratch = await new TemporaryFiles().directory('elt-format-');
   const { destination, pipeline, loaded } = notesFile(

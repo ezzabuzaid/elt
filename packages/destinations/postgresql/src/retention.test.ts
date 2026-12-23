@@ -468,3 +468,53 @@ test('a clear expires more than the retention: the positions start at the clear,
   );
   assert.deepEqual(await destination.positions(), [await newest(destination)]);
 });
+
+test('a clear dates its load and its commit on the clock of the pipeline, to the millisecond, prunes the commits older than the window, and expires each position before its number', async () => {
+  await using database = await databases.database();
+  await using clients = new AsyncDisposableStack();
+  const sql = client(database.connectionString, clients);
+  const { pass, clock, elapse } = warehouse(
+    database.connectionString,
+    Temporal.Duration.from({ seconds: 1 }),
+  );
+  await pass({ notes: [note('n1', 1, 'first'), checkpoint('notes', 1)] }).run();
+  const pipeline = pass({
+    notes: [note('n1', 2, 'second'), checkpoint('notes', 2)],
+  });
+  await pipeline.run();
+  elapse({ milliseconds: 1500 });
+  const at = new Date(clock.Date.now());
+
+  await pipeline.clear();
+
+  assert.deepEqual(
+    [
+      ...(await sql`
+        SELECT c.number, c.committed_at, l.connector, l.opened_at, l.closed_at
+        FROM _warehouse._elt_commits AS c
+        JOIN _warehouse._elt_loads AS l ON l.id = c.load ORDER BY c.number`),
+    ].map((row) => ({ ...row })),
+    [
+      {
+        number: 2,
+        committed_at: new Date(at.getTime() - 1500),
+        connector: 'raw',
+        opened_at: new Date(at.getTime() - 1500),
+        closed_at: new Date(at.getTime() - 1500),
+      },
+      {
+        number: 3,
+        committed_at: at,
+        connector: 'raw',
+        opened_at: at,
+        closed_at: at,
+      },
+    ],
+  );
+  assert.deepEqual(
+    [
+      ...(await sql`SELECT min_valid, expired_by FROM _warehouse._elt_epoch`),
+    ].map((row) => ({ ...row })),
+    [{ min_valid: 3, expired_by: 'clear' }],
+  );
+});

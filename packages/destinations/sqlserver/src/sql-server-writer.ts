@@ -119,7 +119,7 @@ const internalColumns: ReadonlySet<string> = new Set([
 // target, the stage of each commit, and the clear. Each mode merges the stage
 // into the table in its own way. Each row is told apart by _elt_row, its
 // identity number, the clustered key of the table (ADR 0003).
-export abstract class SqlServerWriter extends Writer {
+export abstract class SqlServerWriter extends Writer<'sqlserver'> {
   readonly configuration: CopyConfiguration;
   readonly table: SqlServerTable;
   // The columns whose values the key hash of a row hashes, in this order;
@@ -885,16 +885,18 @@ export abstract class SqlServerWriter extends Writer {
 
   // A clear of a stored table is a load of one commit of its connection. It
   // empties the table, not drops it, so the views built on it keep working,
-  // and it forgets the rows it removes: each position before it expires.
+  // and it forgets the rows it removes: each position before it expires. It
+  // does so in the transaction that resets the copy's checkpoint (elt ADR
+  // 0054).
   override async clear(
-    { writer, clock, connection: connector }: Clearing,
+    { writer, clock, connection: connector, reset }: Clearing<'sqlserver'>,
     committed?: (values: FieldValues) => Promise<void>,
   ): Promise<void> {
     await using dataSource = this.#database.dataSource();
     const mark = await databaseCopy(dataSource);
     await declaration.check(dataSource);
     await giveEpoch(dataSource, mark);
-    await dataSource.transaction(async (connection) => {
+    await reset(async ({ queryable: connection }) => {
       const [row] = await connection.query(
         `SELECT [writer] FROM ${writersTable} WHERE [target] = @target`,
         { target: this.table.raw },

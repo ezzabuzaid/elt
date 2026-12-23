@@ -8,6 +8,7 @@ import type { Destinations } from './destination.ts';
 import { FileTransfer } from './file-transfer.ts';
 import { RaisedFailure } from './raised-failure.ts';
 import type { Target as DestinationTarget } from './target.ts';
+import type { Clearing, FieldValues } from './writer.ts';
 
 // A copy with the connection that declares it: what a pipeline knows of the
 // copy before its source describes a stream.
@@ -60,16 +61,16 @@ export async function resetCopy<Target extends DestinationTarget>(
   );
 }
 
-// Airbyte's Clear: forgets the copy's checkpoint, then empties the target,
-// so the next run reloads from scratch. The reset comes first: it fences a
-// live run, whose commits then land nothing, and a crash between the two
-// leaves rows with no checkpoint, which the next run reads again.
+// Airbyte's Clear: forgets the copy's checkpoint and empties the target in
+// one transaction, so the next run reloads from scratch (ADR 0054). The reset
+// fences a live run, whose commits then land nothing. A full refresh keeps no
+// checkpoint, so its reset only runs the write.
 export async function clearCopy<Target extends DestinationTarget>(
   configured: ConfiguredCopy<Target>,
   clock: PipelineClock,
 ): Promise<void> {
   const {
-    connection: { name, source, destination },
+    connection: { source, destination },
     copy,
     configuration,
   } = configured;
@@ -83,12 +84,8 @@ export async function clearCopy<Target extends DestinationTarget>(
   // A clear records no failure, so it throws what a file storage raised as
   // the storage threw it.
   try {
-    await resetCopy(configured, clock);
-    await destination.clear(
-      configuration,
-      copy.to,
-      { writer, clock, connection: name },
-      (values) => files.reconcile(values),
+    await emptyTarget(destination, configured, { writer, clock }, (values) =>
+      files.reconcile(values),
     );
   } catch (error) {
     throw error instanceof RaisedFailure ? error.error : error;
@@ -108,6 +105,35 @@ async function resetCheckpoints<
 ): Promise<void> {
   await using checkpoints = await destination.checkpoints({ clock });
   await new ConsumerGroup(group, checkpoints.store).reset({ stream });
+}
+
+// Empties the target of a copy, with the reset of its checkpoint in a store of
+// the destination's own engine.
+async function emptyTarget<Target extends DestinationTarget, E extends Engine>(
+  destination: Destinations<Target>[E],
+  configured: ConfiguredCopy<Target>,
+  { writer, clock }: Pick<Clearing<E>, 'writer' | 'clock'>,
+  committed: (values: FieldValues) => Promise<void>,
+): Promise<void> {
+  const {
+    connection: { name },
+    copy,
+    configuration,
+  } = configured;
+  await using checkpoints = await destination.checkpoints({ clock });
+  const group = new ConsumerGroup(name, checkpoints.store);
+  const stream = checkpointStream(configured);
+  await destination.clear(
+    configuration,
+    copy.to,
+    {
+      writer,
+      clock,
+      connection: name,
+      reset: (write) => group.reset({ stream }, { write }),
+    },
+    committed,
+  );
 }
 
 // What a copy selects of its stream, apart from the stream's shape: a change

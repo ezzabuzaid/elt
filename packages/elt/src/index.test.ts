@@ -822,7 +822,7 @@ class NamedTarget extends Target {
 
 // Logs each step of the load protocol and keeps no rows, so these tests
 // observe only what the engine asks of a destination.
-class RecordingWriter extends Writer {
+class RecordingWriter extends Writer<'sqlite'> {
   readonly log: string[];
   readonly refusal?: Error;
 

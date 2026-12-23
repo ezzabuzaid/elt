@@ -80,7 +80,7 @@ export abstract class Destination<
   abstract createWriter(
     configuration: CopyConfiguration,
     target: Target,
-  ): Writer;
+  ): Writer<E>;
 
   // A destination that records the time of a load reads it from clock. One
   // that records which connection made a load reads its name from connection.
@@ -111,7 +111,7 @@ export abstract class Destination<
   async clear(
     configuration: CopyConfiguration,
     target: Target,
-    clearing: Clearing,
+    clearing: Clearing<E>,
     committed?: (values: FieldValues) => Promise<void>,
   ): Promise<void> {
     await this.createWriter(configuration, target).clear(clearing, committed);

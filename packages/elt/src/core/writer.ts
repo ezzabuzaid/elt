@@ -97,7 +97,7 @@ export type Stage<E extends Engine> = AsyncDisposable & {
 
 // A destination's loading strategy for one stream; its Load prepares the
 // stream's Stage.
-export abstract class Writer {
+export abstract class Writer<E extends Engine> {
   readonly stream: Stream;
 
   constructor(stream: Stream) {
@@ -107,7 +107,7 @@ export abstract class Writer {
   // Empties the target and releases its owner, refusing another writer's target.
   // Acknowledges the committed result while holding the target's write lock.
   abstract clear(
-    clearing: Clearing,
+    clearing: Clearing<E>,
     committed?: (values: FieldValues) => Promise<void>,
   ): Promise<void>;
 }
@@ -115,8 +115,13 @@ export abstract class Writer {
 // Who clears a target: writer names the copy, as in a load. A destination
 // that records each change of its rows dates the clear on clock, and names
 // it by connection, as it records a load (Destination.load).
-export type Clearing = {
+export type Clearing<E extends Engine> = {
   readonly writer: string;
   readonly clock: PipelineClock;
   readonly connection: string;
+  // Resets the checkpoint of the copy, which fences a live run of it, in the
+  // transaction that write gets, as the checkpoint of a Stage commits. The
+  // clear empties the target and refuses another writer's in write, so the
+  // rows and the checkpoint go together or both stay (ADR 0054).
+  readonly reset: (write: Write<E>) => Promise<void>;
 };

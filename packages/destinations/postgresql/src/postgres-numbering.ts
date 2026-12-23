@@ -1,4 +1,8 @@
-import { type PostgresQueryable, quoteIdentifier } from '@zukhruf/sql/postgres';
+import {
+  type PostgresQueryable,
+  type PostgresRow,
+  quoteIdentifier,
+} from '@zukhruf/sql/postgres';
 import type postgres from 'postgres';
 
 import { type NumberedStore, type Numbering, numbering } from '@eltjs/elt';
@@ -10,6 +14,21 @@ import { type Queries, fixedText } from './postgres-session.ts';
 // A session, a transaction of one, or a connection reserved from one, with
 // its tagged templates.
 type Tagged = postgres.ISql;
+
+// Sends one statement and gives its rows: the numbering of a commit runs on
+// the postgres.js connection of a load, or in the transaction of @zukhruf/sql
+// that a clear gets.
+type Run = (
+  text: string,
+  parameters: readonly (string | number | Date)[],
+) => Promise<readonly PostgresRow[]>;
+
+// The statements of postgres.js go out as the caller awaits them, so those of
+// one Promise.all take one round trip (see Statement).
+const prepared =
+  (sql: Queries): Run =>
+  (text, parameters) =>
+    sql.unsafe(text, [...parameters], fixedText);
 
 // In _warehouse, beside the sync history, so one numbering orders the commits
 // of every load of the database. Their statements are in the warehouse
@@ -33,15 +52,19 @@ const numberLock = `hashtext('elt:commit')`;
 // two steps, so no commit waits for another.
 const gate = `hashtextextended('elt:commit-gate', 0)`;
 
+const letGo = `SELECT pg_advisory_unlock_shared(${gate})`;
+
 // Gives the database its epoch, unless it has one: a declaration holds no
 // rows, so the first load writes it, as Delta Lake writes the id of a table
 // in the metaData of its first commit. Before it, the database has no
 // numbering, as readNumbering tells. Two first loads at once both try; the
 // key keeps one row.
-async function giveEpoch(sql: Tagged): Promise<void> {
-  await sql`
-    INSERT INTO ${sql.unsafe(epochs)} ("id", "epoch")
-    VALUES (1, gen_random_uuid()::text) ON CONFLICT ("id") DO NOTHING`;
+async function giveEpoch(run: Run): Promise<void> {
+  await run(
+    `INSERT INTO ${epochs} ("id", "epoch")
+    VALUES (1, gen_random_uuid()::text) ON CONFLICT ("id") DO NOTHING`,
+    [],
+  );
 }
 
 // How a Postgres database names itself in the reasons of its positions.
@@ -96,7 +119,7 @@ export async function openLoad(
 ): Promise<string> {
   const [column, name] = owned(owner);
   return sql.begin(async (transaction) => {
-    await giveEpoch(transaction);
+    await giveEpoch(prepared(transaction));
     const [load] = await transaction<{ id: string }[]>`
       INSERT INTO ${transaction.unsafe(loads)} (${transaction(column)}, "opened_at")
       VALUES (${name}, ${openedAt}) RETURNING "id"`;
@@ -113,10 +136,13 @@ export async function closeLoad(
   load: string,
   closedAt: Date,
 ): Promise<void> {
-  await sql.unsafe(
+  await close(prepared(sql), load, closedAt);
+}
+
+async function close(run: Run, load: string, closedAt: Date): Promise<void> {
+  await run(
     `UPDATE ${loads} SET "closed_at" = $1 WHERE "id" = $2 AND "closed_at" IS NULL`,
     [closedAt, load],
-    fixedText,
   );
 }
 
@@ -129,9 +155,21 @@ export async function closeLoad(
 // trip, and gives what they read. The numbering's answers are checked first,
 // so a closed load is refused before an error of alongside's statements; and
 // alongside sends nothing once its statements answer.
-export async function commitNumber<T>(
+export function commitNumber<T>(
   sql: Queries,
-  { load, owner }: { load: string; owner: LoadOwner },
+  load: OwnedLoad,
+  committedAt: Date,
+  retention: Temporal.Duration,
+  alongside: () => Promise<T>,
+): Promise<[number, T]> {
+  return takeNumber(prepared(sql), load, committedAt, retention, alongside);
+}
+
+type OwnedLoad = { readonly load: string; readonly owner: LoadOwner };
+
+async function takeNumber<T>(
+  run: Run,
+  { load, owner }: OwnedLoad,
   committedAt: Date,
   retention: Temporal.Duration,
   alongside: () => Promise<T>,
@@ -142,27 +180,24 @@ export async function commitNumber<T>(
   // no answer first, and it is written only for an open load, so a closed
   // one gets the refusal below rather than the error of its foreign key.
   const numbering = Promise.all([
-    sql.unsafe(`SELECT pg_advisory_lock_shared(${gate})`, [], fixedText),
-    sql.unsafe<{ number: number }[]>(
+    run(`SELECT pg_advisory_lock_shared(${gate})`, []),
+    run(
       `SELECT "number", pg_advisory_xact_lock(${numberLock}, "number")
       FROM (SELECT nextval(${literal(numbers)})::integer AS "number") AS "next"`,
       [],
-      fixedText,
     ),
-    sql.unsafe(`SELECT pg_advisory_unlock_shared(${gate})`, [], fixedText),
-    sql.unsafe(
+    run(letGo, []),
+    run(
       `SELECT 1 FROM ${loads} WHERE "id" = $1 AND "closed_at" IS NULL FOR SHARE`,
       [load],
-      fixedText,
     ),
-    sql.unsafe(
+    run(
       `INSERT INTO ${commits} ("number", "load", "committed_at")
       SELECT currval(${literal(numbers)}), "id", $1::timestamptz FROM ${loads}
       WHERE "id" = $2 AND "closed_at" IS NULL`,
       [committedAt, load],
-      fixedText,
     ),
-    retained(sql, committedAt, retention),
+    retained(run, committedAt, retention),
   ]);
   // alongside's statements answer after the numbering's, so a refusal of a
   // closed load comes before any failure of theirs, such as DDL that a later
@@ -179,19 +214,18 @@ export async function commitNumber<T>(
         : `A later refresh of dataset ${owner.dataset} closed this one, so it cannot commit; a dataset refreshes one at a time`,
     );
   const read = await reading;
-  await retain(sql, epoch);
-  return [taken.number, read];
+  await retain(run, epoch);
+  return [Number(taken.number), read];
 }
 
 // The newest commit older than the retention window at at, and min_valid,
 // which retain decides from.
-function retained(sql: Queries, at: Date, retention: Temporal.Duration) {
+function retained(run: Run, at: Date, retention: Temporal.Duration) {
   const cutoff = new Date(at.getTime() - retention.total('milliseconds'));
-  return sql.unsafe<{ older: number; min_valid: number }[]>(
+  return run(
     `SELECT (SELECT coalesce(max("number"), 0) FROM ${commits} WHERE "committed_at" < $1) AS "older", "min_valid"
     FROM ${epochs}`,
     [cutoff],
-    fixedText,
   );
 }
 
@@ -212,32 +246,26 @@ function retained(sql: Queries, at: Date, retention: Temporal.Duration) {
 // connectors run at the same time, so min_valid only moves forward: the row
 // of the epoch is locked until the commit that moved it ends, and a commit
 // that read an older min_valid before that finds it moved and deletes nothing.
-async function retain(
-  sql: Queries,
-  row: { older: number; min_valid: number } | undefined,
-): Promise<void> {
-  if (row === undefined || row.older <= row.min_valid) return;
-  const numbered = await numberingIn(sql, row.older);
+async function retain(run: Run, row: PostgresRow | undefined): Promise<void> {
+  if (row === undefined) return;
+  const older = Number(row.older);
+  const minValid = Number(row.min_valid);
+  if (older <= minValid) return;
+  const numbered = await numberingThrough(run, older);
   const expired = numbered?.ends.at(-1);
-  if (expired === undefined || expired <= row.min_valid) return;
-  const moved = await sql.unsafe(
+  if (expired === undefined || expired <= minValid) return;
+  const moved = await run(
     `UPDATE ${epochs} SET "min_valid" = $1, "expired_by" = 'retention'
     WHERE "min_valid" < $1 RETURNING 1`,
     [expired],
-    fixedText,
   );
   if (moved.length === 0) return;
-  await sql.unsafe(
-    `DELETE FROM ${commits} WHERE "number" < $1`,
-    [expired],
-    fixedText,
-  );
-  await sql.unsafe(
+  await run(`DELETE FROM ${commits} WHERE "number" < $1`, [expired]);
+  await run(
     `DELETE FROM ${loads} AS l
     WHERE l."closed_at" IS NOT NULL
       AND NOT EXISTS (SELECT 1 FROM ${commits} AS c WHERE c."load" = l."id")`,
     [],
-    fixedText,
   );
 }
 
@@ -246,31 +274,35 @@ async function retain(
 // session, which outlives the transaction; letting go of a lock the session
 // does not hold only warns.
 export async function releaseGate(sql: Queries): Promise<void> {
-  await sql.unsafe(`SELECT pg_advisory_unlock_shared(${gate})`, [], fixedText);
+  await sql.unsafe(letGo, [], fixedText);
 }
 
 // The number of a change that is a load of one commit, such as a clear,
 // taken inside the caller's transaction: the load opens, commits and closes
 // in it. It is not a pass, so it leaves the open loads of its connector open.
 export async function commitOnce(
-  sql: Tagged,
+  transaction: PostgresQueryable,
   connector: string,
   at: Date,
   retention: Temporal.Duration,
 ): Promise<number> {
-  await giveEpoch(sql);
-  const [load] = await sql<{ id: string }[]>`
-    INSERT INTO ${sql.unsafe(loads)} ("connector", "opened_at")
-    VALUES (${connector}, ${at}) RETURNING "id"`;
-  if (load === undefined) throw new Error('The load was not recorded');
-  const [number] = await commitNumber(
-    sql,
-    { load: load.id, owner: { connector } },
+  const run: Run = (text, parameters) => transaction.query(text, parameters);
+  await giveEpoch(run);
+  const [opened] = await run(
+    `INSERT INTO ${loads} ("connector", "opened_at")
+    VALUES ($1, $2) RETURNING "id"`,
+    [connector, at],
+  );
+  if (opened === undefined) throw new Error('The load was not recorded');
+  const load = String(opened.id);
+  const [number] = await takeNumber(
+    run,
+    { load, owner: { connector } },
     at,
     retention,
     async () => undefined,
   );
-  await closeLoad(sql, load.id, at);
+  await close(run, load, at);
   return number;
 }
 
@@ -278,11 +310,11 @@ export async function commitOnce(
 // commit, for by: a change of type that is not a widening, or a clear that
 // forgets the rows it removes.
 export async function expireBefore(
-  sql: Pick<postgres.Sql, 'unsafe'>,
+  transaction: PostgresQueryable,
   changedIn: number,
   by: 'type' | 'clear',
 ): Promise<void> {
-  await sql.unsafe(expiring(String(Math.trunc(changedIn)), by));
+  await transaction.query(expiring(String(Math.trunc(changedIn)), by), []);
 }
 
 // As expireBefore, as the text of a statement, with changedIn an integer
@@ -328,33 +360,42 @@ export async function settledIn(sql: Queries): Promise<number> {
 // The numbering as the snapshot of the transaction sql runs in sees it, with
 // settled taken before the snapshot. Commits past the mark that the snapshot
 // sees still reach across the ends before them.
-export async function numberingIn(
+export function numberingIn(
   sql: Queries,
   settled: number,
 ): Promise<Numbering | null> {
-  const [row] = await sql.unsafe<
-    {
-      epoch: string;
-      min_valid: number;
-      expired_by: 'retention' | 'type' | 'clear' | null;
-    }[]
-  >(`SELECT "epoch", "min_valid", "expired_by" FROM ${epochs}`, [], fixedText);
+  return numberingThrough(prepared(sql), settled);
+}
+
+// What can make a position expire, as expired_by of the epoch names it.
+const expirations = ['retention', 'type', 'clear'] as const;
+
+async function numberingThrough(
+  run: Run,
+  settled: number,
+): Promise<Numbering | null> {
+  const [row] = await run(
+    `SELECT "epoch", "min_valid", "expired_by" FROM ${epochs}`,
+    [],
+  );
   if (row === undefined) return null;
-  const spans = await sql.unsafe<{ first: number; last: number | null }[]>(
+  const spans = await run(
     `SELECT min(c."number") AS "first",
       CASE WHEN l."closed_at" IS NULL THEN NULL ELSE max(c."number") END AS "last"
     FROM ${commits} AS c
     JOIN ${loads} AS l ON l."id" = c."load"
     GROUP BY l."id"`,
     [],
-    fixedText,
   );
   return numbering({
-    epoch: row.epoch,
-    minValid: row.min_valid,
-    expiredBy: row.expired_by,
+    epoch: String(row.epoch),
+    minValid: Number(row.min_valid),
+    expiredBy: expirations.find((by) => by === row.expired_by) ?? null,
     settled,
-    spans,
+    spans: spans.map(({ first, last }) => ({
+      first: Number(first),
+      last: last === null ? null : Number(last),
+    })),
   });
 }
 

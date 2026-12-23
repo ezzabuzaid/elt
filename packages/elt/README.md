@@ -291,10 +291,10 @@ A target has one writer. Airbyte has the same rule: one stream owns one table, a
 To reset or reassign a target, clear it with the copy that owns it, as the Clear of Airbyte does:
 
 - `pipeline.clear()` clears every copy. `pipeline.clear([copy])` sends each copy to its connection, so `pipeline.clear(connection.steps)` clears the copies of one connection.
-- A clear first resets the checkpoint of the copy, which fences a live run of it, and then empties each target and releases its writer. The next run loads again from the start.
+- A clear resets the checkpoint of the copy, which fences a live run of it, empties the target and releases its writer, all in one transaction. The next run loads again from the start. When a clear fails or its process stops before the commit, the rows and the checkpoint both stay, so the next run of an append adds no row a second time ([ADR 0054](./docs/adr/0054-a-clear-empties-the-target-in-the-transaction-that-resets-its-checkpoint.md)).
 - A clear empties a table. It does not drop it. Thus views over the table, such as the [warehouse](../../infra/README.md) views, continue to work.
 - A clear forgets the rows that it removes, as Delta Lake's `VACUUM` after a `DELETE` does: the history of the table keeps none of them, their stored files go, and each position before the clear expires, because no reading can read it exactly. Thus a host that must keep nothing of a scope, such as data that it no longer may hold, clears the copy and loads it again ([ADR 0023](./docs/adr/0023-a-clear-forgets-the-rows-it-removes.md)).
-- A clear refuses a target that a different writer owns.
+- A clear refuses a target that a different writer owns, and then the checkpoint of the copy stays.
 - A target that a person dropped by hand also releases its writer. Its copy loads it again from no checkpoint, because a resume would load only what changed since the checkpoint.
 
 Several properties or accounts share tables through one [partitioned stream](#partitioned-streams), which is one writer.
@@ -2248,7 +2248,7 @@ abstract class Destination<Target extends DestinationTarget, E extends Engine> {
   abstract createWriter(
     configuration: CopyConfiguration,
     target: Target,
-  ): Writer;
+  ): Writer<E>;
   abstract load(options: {
     clock: PipelineClock;
     connection: string;
@@ -2261,7 +2261,7 @@ abstract class Destination<Target extends DestinationTarget, E extends Engine> {
   clear(
     configuration: CopyConfiguration,
     target: Target,
-    clearing: Clearing,
+    clearing: Clearing<E>,
     committed?: (values: FieldValues) => Promise<void>,
   ): Promise<void>;
 }
@@ -2307,16 +2307,19 @@ type WriteOperation =
   | { readonly type: 'RESET'; readonly partition: Partition | null };
 type DeleteOperation = Extract<WriteOperation, { readonly type: 'DELETE' }>;
 type FieldValues = (field: string) => AsyncIterable<unknown>;
-type Clearing = {
+type Clearing<E extends Engine> = {
   readonly writer: string;
   readonly clock: PipelineClock;
   readonly connection: string;
+  // Resets the checkpoint of the copy in the transaction that write gets; the
+  // clear empties the target in write (ADR 0054).
+  readonly reset: (write: Write<E>) => Promise<void>;
 };
-abstract class Writer {
+abstract class Writer<E extends Engine> {
   constructor(stream: Stream);
   readonly stream: Stream;
   abstract clear(
-    clearing: Clearing,
+    clearing: Clearing<E>,
     committed?: (values: FieldValues) => Promise<void>,
   ): Promise<void>;
 }
