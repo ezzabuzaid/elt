@@ -35,21 +35,37 @@ export type SitemapListing = {
 // The protocol's ceiling for one sitemap file, uncompressed.
 const MAX_BYTES = 50 * 1024 * 1024;
 
-const parser = new XMLParser({
+// Numeric references (&#38;) and HTML's named entities, which feeds put in
+// titles. A DOCTYPE's own entities are blocked: no sitemap or feed format
+// declares one, and expanding them is the billion-laughs attack.
+const entityDecoder = new EntityDecoder({
+  namedEntities: { ...COMMON_HTML, ...CURRENCY },
+  onInputEntity: () => ENTITY_ACTION.BLOCK,
+});
+
+const sitemapParser = new XMLParser({
   removeNSPrefix: true,
   ignoreAttributes: false,
   attributeNamePrefix: '@',
   parseTagValue: false,
-  // Numeric references (&#38;) and HTML's named entities, which feeds put in
-  // titles. A DOCTYPE's own entities are blocked: no sitemap or feed format
-  // declares one, and expanding them is the billion-laughs attack.
-  entityDecoder: new EntityDecoder({
-    namedEntities: { ...COMMON_HTML, ...CURRENCY },
-    onInputEntity: () => ENTITY_ACTION.BLOCK,
-  }),
+  entityDecoder,
   ignoreDeclaration: true,
   ignorePiTags: true,
-  isArray: (name) => ['url', 'sitemap', 'item', 'entry', 'link'].includes(name),
+  isArray: (name) => ['url', 'sitemap', 'link'].includes(name),
+});
+
+// A feed mixes the elements of its format with those of other namespaces, such
+// as <title> and <itunes:title>, so each name keeps its prefix here. The nodes
+// keep the order of the document, for the text of a title that has markup.
+const feedParser = new XMLParser({
+  preserveOrder: true,
+  ignoreAttributes: false,
+  attributeNamePrefix: '@',
+  parseTagValue: false,
+  trimValues: false,
+  entityDecoder,
+  ignoreDeclaration: true,
+  ignorePiTags: true,
 });
 
 /**
@@ -70,7 +86,6 @@ export function decodeSitemap(bytes: Uint8Array): string {
 // prefixes removed, attributes under @, the elements isArray names always
 // arrays, a repeated element it does not name an array, and an element with
 // neither children nor attributes ''.
-const empty = z.literal('');
 const entry = z.object({ loc: z.string(), lastmod: z.string().optional() });
 const alternate = z.object({
   '@rel': z.string().optional(),
@@ -83,53 +98,6 @@ const urlset = z.object({
     .optional(),
 });
 const sitemapindex = z.object({ sitemap: z.array(entry).optional() });
-// RSS 2.0 makes every element of an item optional, so an item may name no page.
-const rss = z.object({
-  channel: z
-    .union([
-      empty,
-      z.object({
-        item: z
-          .array(
-            z.union([
-              empty,
-              z.object({
-                link: z.array(z.string()).optional(),
-                pubDate: z.string().optional(),
-                title: z.string().optional(),
-              }),
-            ]),
-          )
-          .optional(),
-      }),
-    ])
-    .optional(),
-});
-const feed = z.object({
-  entry: z
-    .array(
-      z.union([
-        empty,
-        z.object({
-          link: z
-            .array(
-              z.object({
-                '@href': z.string().optional(),
-                '@rel': z.string().optional(),
-              }),
-            )
-            .optional(),
-          published: z.string().optional(),
-          updated: z.string().optional(),
-          // A title with a type attribute, such as type="html", has its text under #text.
-          title: z
-            .union([z.string(), z.object({ '#text': z.string().optional() })])
-            .optional(),
-        }),
-      ]),
-    )
-    .optional(),
-});
 
 // The document under its root element, or every way it breaks the format,
 // such as a <url> without exactly one <loc>. An empty root lists nothing.
@@ -144,6 +112,109 @@ function parseRoot<Schema extends z.ZodType>(
   throw new SitemapFormatError(
     `<${root}> ${parsed.error.issues.map(({ path, message }) => `${path.join('.')}: ${message}`).join('; ')}`,
   );
+}
+
+// A node of a feed, as fast-xml-parser shapes it with preserveOrder: the text
+// under #text, or the children under the element's name as the document writes
+// it, with the attributes under :@.
+type FeedNode = {
+  readonly ':@'?: Readonly<Record<string, string>>;
+  readonly '#text'?: string;
+} & Readonly<Record<string, unknown>>;
+
+type FeedElement = {
+  readonly prefix: string;
+  readonly local: string;
+  readonly attributes: Readonly<Record<string, string>>;
+  /** The namespace of each prefix in scope, under the attribute that binds it, such as @xmlns:atom. */
+  readonly scope: Readonly<Record<string, string>>;
+  readonly children: readonly FeedNode[];
+};
+
+function elementsOf(
+  nodes: readonly FeedNode[],
+  outer: FeedElement['scope'] = {},
+): FeedElement[] {
+  return nodes.flatMap(({ ':@': attributes = {}, ...node }) =>
+    Object.entries(node).flatMap(([name, children]) => {
+      if (!Array.isArray(children)) return [];
+      const colon = name.indexOf(':');
+      return [
+        {
+          prefix: name.slice(0, Math.max(colon, 0)),
+          local: name.slice(colon + 1),
+          attributes,
+          scope: { ...outer, ...attributes },
+          children,
+        },
+      ];
+    }),
+  );
+}
+
+// An undeclared prefix is its own namespace.
+function namespaceOf({ prefix, scope }: FeedElement): string {
+  return scope[prefix === '' ? '@xmlns' : `@xmlns:${prefix}`]?.trim() ?? prefix;
+}
+
+function textOf(nodes: readonly FeedNode[]): string {
+  return nodes
+    .map(
+      (node) =>
+        node['#text'] ??
+        elementsOf([node])
+          .map(({ children }) => textOf(children))
+          .join(''),
+    )
+    .join('');
+}
+
+// The pages of an RSS 2.0 or Atom feed that sitemapParser read without an error.
+// Both formats let an item name no page.
+function feedPages(text: string): SitemapListing['pages'] {
+  const nodes: readonly FeedNode[] = feedParser.parse(text);
+  return elementsOf(nodes).flatMap((root) => {
+    // An element belongs to the format when it has the root's prefix, mostly
+    // none, or another prefix of the root's namespace.
+    const all = (parent: FeedElement, local: string) =>
+      elementsOf(parent.children, parent.scope).filter(
+        (element) =>
+          element.local === local &&
+          (element.prefix === root.prefix ||
+            namespaceOf(element) === namespaceOf(root)),
+      );
+    const first = (parent: FeedElement, local: string) =>
+      textOf(all(parent, local)[0]?.children ?? []).trim() || null;
+    if (root.local === 'feed')
+      return all(root, 'entry').flatMap((entry) =>
+        all(entry, 'link')
+          .filter(
+            ({ attributes }) =>
+              (attributes['@rel']?.trim() ?? 'alternate') === 'alternate',
+          )
+          .flatMap(({ attributes }) => attributes['@href']?.trim() || [])
+          .map((url) => ({
+            url,
+            lastModified: first(entry, 'updated'),
+            published: first(entry, 'published'),
+            title: first(entry, 'title'),
+            localizedVersions: [],
+          })),
+      );
+    return all(root, 'channel')
+      .flatMap((channel) => all(channel, 'item'))
+      .flatMap((item) =>
+        all(item, 'link')
+          .flatMap(({ children }) => textOf(children).trim() || [])
+          .map((url) => ({
+            url,
+            lastModified: null,
+            published: first(item, 'pubDate'),
+            title: first(item, 'title'),
+            localizedVersions: [],
+          })),
+      );
+  });
 }
 
 /**
@@ -175,7 +246,7 @@ export function parseSitemap(text: string): SitemapListing {
   let document: unknown;
   try {
     SyntaxValidator.validate(text);
-    document = parser.parse(text);
+    document = sitemapParser.parse(text);
   } catch (error) {
     // fast-xml-validator and fast-xml-parser throw an Error whose message
     // names the fault.
@@ -215,50 +286,8 @@ export function parseSitemap(text: string): SitemapListing {
         sitemaps: (index?.sitemap ?? []).map(loc),
       };
     }
-    if ('rss' in document) {
-      const channel = parseRoot('rss', rss, document.rss)?.channel;
-      return {
-        pages:
-          channel === undefined || channel === ''
-            ? []
-            : (channel.item ?? []).flatMap((item) =>
-                item === ''
-                  ? []
-                  : (item.link ?? []).map((url) => ({
-                      url,
-                      lastModified: null,
-                      published: hint(item.pubDate),
-                      title: hint(item.title),
-                      localizedVersions: [],
-                    })),
-              ),
-        sitemaps: [],
-      };
-    }
-    if ('feed' in document) {
-      const atom = parseRoot('feed', feed, document.feed);
-      return {
-        pages: (atom?.entry ?? []).flatMap((item) =>
-          item === ''
-            ? []
-            : (item.link ?? [])
-                .filter((link) => (link['@rel'] ?? 'alternate') === 'alternate')
-                .flatMap((link) => link['@href'] ?? [])
-                .map((url) => ({
-                  url,
-                  lastModified: hint(item.updated),
-                  published: hint(item.published),
-                  title: hint(
-                    typeof item.title === 'object'
-                      ? item.title['#text']
-                      : item.title,
-                  ),
-                  localizedVersions: [],
-                })),
-        ),
-        sitemaps: [],
-      };
-    }
+    if ('rss' in document || 'feed' in document)
+      return { pages: feedPages(text), sitemaps: [] };
   }
   throw new SitemapFormatError(
     'not a sitemap, sitemap index, RSS or Atom document',

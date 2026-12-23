@@ -451,6 +451,42 @@ void test.each(
     }),
 );
 
+test('the crawl of a podcast feed hands back every page of the feed, with an <itunes:title>, an <atom:link> or a <media:title> in its items', async (t) => {
+  await using _server = site(
+    http.get(
+      'https://podcast.test/feed.xml',
+      () =>
+        new HttpResponse(
+          `<rss version="2.0" xmlns:itunes="http://www.itunes.com/dtds/podcast-1.0.dtd" xmlns:atom="http://www.w3.org/2005/Atom" xmlns:media="http://search.yahoo.com/mrss/"><channel><title>Podcast</title>
+            <item><title>One</title><link>https://podcast.test/1</link></item>
+            <item><title>Two</title><itunes:title>Two</itunes:title><link>https://podcast.test/2</link></item>
+            <item><title>Three</title><link>https://podcast.test/3</link><atom:link rel="self" href="https://podcast.test/3.xml"/></item>
+            <item><title>Four</title><media:title>Cover</media:title><link>https://podcast.test/4</link></item></channel></rss>`,
+          { headers: { 'content-type': 'application/rss+xml' } },
+        ),
+    ),
+    http.get('https://podcast.test/*', () => HttpResponse.html(article)),
+  );
+  await using clock = new TestClock(t, start);
+
+  const entries = await clock.until(
+    crawl(listings(clock), 'https://podcast.test/feed.xml', t.signal),
+  );
+
+  assert.deepEqual(failures(entries), []);
+  assert.deepEqual(
+    pages(entries)
+      .map(({ url }) => url)
+      .sort(),
+    [
+      'https://podcast.test/1',
+      'https://podcast.test/2',
+      'https://podcast.test/3',
+      'https://podcast.test/4',
+    ],
+  );
+});
+
 test('labeled feed anchors discover pages without accepting ordinary navigation', async (t) => {
   await using upstream = await new HttpServer((request, response) => {
     switch (request.url) {
