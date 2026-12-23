@@ -265,9 +265,10 @@ export class Pipeline<Target extends DestinationTarget> {
       await resetCopy(copy, this.#clock);
   }
 
-  // Airbyte's Clear for these copies: removes each checkpoint, then empties
-  // each target. The reset fences a live run of a copy, so nothing that run
-  // commits lands in the emptied target.
+  // Airbyte's Clear for these copies: empties each target in the transaction
+  // that resets its checkpoint, so both go or both stay (ADR 0054). The reset
+  // fences a live run of a copy, so nothing that run commits lands in the
+  // emptied target.
   async clear(
     steps: readonly Copy<Target>[] = this.connections.flatMap(
       (connection) => connection.steps,
