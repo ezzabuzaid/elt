@@ -11,13 +11,12 @@ import {
 } from 'node:fs/promises';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { isDeepStrictEqual } from 'node:util';
 
 import { SemaphoreSlim, poll } from '@zukhruf/async';
 import { TemporaryFiles } from '@zukhruf/fs';
 import { test } from '@zukhruf/parameterized-test';
 import { Command } from '@zukhruf/process';
-import { SQLITE_BUSY, open, sqliteResultCode } from '@zukhruf/sqlite-open';
+import { open } from '@zukhruf/sqlite-open';
 import { DuckDB } from '@zukhruf/testing/duckdb';
 
 import {
@@ -241,18 +240,41 @@ const rejection = async (running: Promise<unknown>) =>
 // thread that tells 'blocked' when a commit keeps its event loop from turning
 // for a second, as SQLite does while it waits for a lock. Each step of async
 // code waits a millisecond, so a test has time between two steps of a commit.
+// After the line 'stop', the load stops itself with SIGSTOP inside the exec that
+// commits the next change of the state file, and tells 'stopping' just before.
 const loading = `
   import { createHook } from 'node:async_hooks';
+  import { writeSync } from 'node:fs';
+  import { join } from 'node:path';
   import { createInterface } from 'node:readline';
+  import { DatabaseSync } from 'node:sqlite';
   import { Worker } from 'node:worker_threads';
   import { SemaphoreSlim } from '@zukhruf/async';
+  import { open } from '@zukhruf/sqlite-open';
   import { Catalog, Connection, Copy, Pipeline, Source, Stream, SyncHistory } from '@eltjs/elt';
   const { ParquetDestination } = await import(process.env.DESTINATION);
   const { lake, loads, watched } = JSON.parse(process.env.JOB);
   const lines = createInterface({ input: process.stdin })[Symbol.asyncIterator]();
-  const tell = async (line) => { console.log(line); await lines.next(); };
+  let changed = () => false;
+  const tell = async (line) => {
+    console.log(line);
+    if ((await lines.next()).value !== 'stop') return;
+    const version = open(join(lake, '_elt/state.sqlite')).prepare('PRAGMA data_version');
+    const before = version.get().data_version;
+    changed = () => version.get().data_version !== before;
+  };
   const pause = new Int32Array(new SharedArrayBuffer(4));
   createHook({ before() { Atomics.wait(pause, 0, 0, 1); } }).enable();
+  const { exec } = DatabaseSync.prototype;
+  DatabaseSync.prototype.exec = function (sql) {
+    exec.call(this, sql);
+    if (!changed()) return;
+    changed = () => false;
+    writeSync(1, 'stopping\\n');
+    process.kill(process.pid, 'SIGSTOP');
+    // The signal can take a moment to stop every thread.
+    Atomics.wait(pause, 0, 0, 1000);
+  };
   const watch = () => {
     const turns = new Int32Array(new SharedArrayBuffer(4));
     setInterval(() => { Atomics.add(turns, 0, 1); Atomics.notify(turns, 0); }, 10);
@@ -358,72 +380,40 @@ const finishedDraft = async (lake: Lake) => {
   return undefined;
 };
 
-// Stops a load between the transaction of a commit and its rename, and gives
-// the number of that commit, from 0. A load that tells 'committing' waits, so
-// the next change of the state file is the transaction of that commit. The
-// rename needs the lock of the state file, so whoever takes the lock first
-// holds the load there: while the files are the same, the rename did not
-// happen. SIGSTOP then keeps the load there without the lock. When the load is
-// faster, its next commit is tried; tries says which commits can be.
-const stopBeforeRename = async (
-  lake: Lake,
-  load: Load,
-  tries: (commit: number) => boolean = () => true,
-) => {
-  const late = new AbortController();
-  void load.ended.then(() =>
-    late.abort(new Error('the load ended before it was stopped in a commit')),
-  );
-  using state = open(join(lake.path, '_elt/state.sqlite'), { timeout: 0 });
-  const version = state.prepare('PRAGMA data_version');
-  const locked = () => {
-    try {
-      state.exec('BEGIN IMMEDIATE');
-      return true;
-    } catch (error) {
-      if (sqliteResultCode(error)?.code === SQLITE_BUSY) return false;
-      throw error;
-    }
+// Stops a load between the transaction of a commit and its rename. The commits
+// are counted from 0. A load that tells 'committing' waits, so the next change
+// of the state file is the transaction of that commit. The load looks for the
+// change itself, before the exec that commits it returns, so it stops there
+// however slow the machine is, also when more synchronous code follows.
+const stopBeforeRename = async (lake: Lake, load: Load, commit = 0) => {
+  const lines = load.lines()[Symbol.asyncIterator]();
+  const tells = async (line: string) => {
+    const { value } = await lines.next();
+    assert.equal(value, line, `the load was not stopped in commit ${commit}`);
   };
-  let commit = 0;
-  for await (const line of load.lines()) {
-    if (line !== 'committing') break;
-    const files = await lake.files('events/*');
-    const before = version.get()?.data_version;
+  for (let earlier = 0; earlier < commit; earlier += 1) {
+    await tells('committing');
     load.stdin.write('go\n');
-    if (tries(commit)) {
-      await poll(
-        async () => {
-          // Looks without a pause for some milliseconds: the time to take the
-          // lock is short. The change shows a moment before the lock is free.
-          for (let look = 0; look < 5000; look += 1)
-            if (version.get()?.data_version !== before && locked()) return true;
-          return undefined;
-        },
-        { interval: 0, clock: globalThis, signal: late.signal },
-      );
-      if (isDeepStrictEqual(await lake.files('events/*'), files)) {
-        load.signal('SIGSTOP');
-        await poll(
-          async () => {
-            const { stdout } = await new Command(
-              'ps',
-              ['-o', 'state=', '-p', String(load.pid)],
-              { env: process.env, clock: globalThis },
-            ).run();
-            return stdout.trim().startsWith('T') || undefined;
-          },
-          { interval: 5, clock: globalThis, signal: late.signal },
-        );
-        state.exec('ROLLBACK');
-        return commit;
-      }
-      state.exec('ROLLBACK');
-    }
-    commit += 1;
   }
-  return assert.fail(
-    `the load made ${commit} commits and was not stopped in one`,
+  await tells('committing');
+  const files = await lake.files('events/*');
+  load.stdin.write('stop\n');
+  await tells('stopping');
+  await poll(
+    async () => {
+      const { stdout } = await new Command(
+        'ps',
+        ['-o', 'state=', '-p', String(load.pid)],
+        { env: process.env, clock: globalThis },
+      ).run();
+      return stdout.trim().startsWith('T') || undefined;
+    },
+    { interval: 5, clock: globalThis, signal: undefined },
+  );
+  assert.deepEqual(
+    await lake.files('events/*'),
+    files,
+    `the load was stopped after the rename of commit ${commit}`,
   );
 };
 
@@ -452,25 +442,20 @@ const assertBetween = async (lake: Lake, copy: string) => {
 };
 
 // Stops a process between the commit and the rename of an overwrite of a table
-// that has an appended file. The process appends the next number and then
-// overwrites the table with the one after it, again and again. Gives the
-// process, the ids that the table holds, and the number that the overwrite
-// loads.
+// that has an appended file. Gives the process, the ids that the table holds,
+// and the number that the overwrite loads.
 const stopOverwrite = async (lake: Lake) => {
   await using started = new AsyncDisposableStack();
   const load = started.use(
-    await startAll(
-      lake.path,
-      Array.from({ length: 20 }, (_, index) => ({
-        batches: [[index]],
-        modes: index % 2 === 0 ? appendAll : overwrite,
-      })),
-    ),
+    await startAll(lake.path, [
+      { batches: [[0]], modes: appendAll },
+      { batches: [[1]], modes: overwrite },
+    ]),
   );
-  const next = await stopBeforeRename(lake, load, (commit) => commit % 2 === 1);
+  await stopBeforeRename(lake, load, 1);
   const ids = await lake.ids();
   started.move();
-  return { load, ids, next };
+  return { load, ids, next: 1 };
 };
 
 const singles = (count: number) =>
