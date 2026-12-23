@@ -1,6 +1,6 @@
 import { errorMessage } from '../state/sync-history.ts';
 import type { PipelineClock } from './clock.ts';
-import type { ConfiguredCopy } from './configured-copy.ts';
+import type { ConfiguredCopy, ConnectionCopy } from './configured-copy.ts';
 import type { FailureType } from './source.ts';
 import type { Target as DestinationTarget } from './target.ts';
 
@@ -66,21 +66,29 @@ export class DerivedDatasetsError extends AggregateError {
 export abstract class DerivedDataset<Target extends DestinationTarget> {
   abstract readonly name: string;
 
-  // Refuses, without I/O, a declaration the pipeline's copies, as the run
-  // configured them, cannot feed.
-  validate(_copies: readonly ConfiguredCopy<Target>[]): void {}
+  // Refuses, without I/O, a declaration that the pipeline's copies cannot
+  // feed. copies holds each copy that the pipeline declares, and configured
+  // those whose streams this run knows: a copy that is only in copies fails
+  // alone, so its absence from configured refuses nothing (ADR 0048).
+  validate(_options: {
+    readonly copies: readonly ConnectionCopy<Target>[];
+    readonly configured: readonly ConfiguredCopy<Target>[];
+  }): void {}
 
   // Brings the data in step with what the copies committed; safe to repeat.
   // A failure here is the dataset's own, such as SQL its store refuses, which
   // the dataset records as failed in its derived status; a rule that fails on
   // one input records that on the input's row instead.
+  // copies holds each copy that the pipeline declares, in declared order,
+  // also one that this run could not configure: its table keeps what earlier
+  // runs loaded, or is not there yet.
   // earlier holds the derived datasets that this refresh follows, in their
   // declared order, so a dataset that reads one of them can tell an input
   // that is still waiting from one the pipeline never makes. trigger says why
   // the pipeline refreshes. clock is the pipeline's, which tells the time
   // of each change the refresh makes.
   abstract refresh(options: {
-    readonly copies: readonly ConfiguredCopy<Target>[];
+    readonly copies: readonly ConnectionCopy<Target>[];
     readonly clock: PipelineClock;
     readonly earlier: readonly DerivedDataset<Target>[];
     readonly signal?: AbortSignal;

@@ -21,7 +21,7 @@ One stream of a source into one target of a destination, as a host declares it: 
 _Avoid_: Sync, job, replication
 
 **Copy configuration**:
-A copy's modes resolved against the stream of its name that the source discovers at the start of a run, the configured stream of Airbyte, of the type `CopyConfiguration`: a key, a cursor or a dedup policy that the copy leaves out takes the stream's own. The read and the load take it. `Connection.configure(catalog)` gives each copy of a connection with its configuration, a `ConfiguredCopy`, and lists apart each unconfigured copy, whose stream the catalog does not have or does not support its sync mode: that copy fails alone, as config.
+A copy's modes resolved against the stream of its name that the source discovers at the start of a run, the configured stream of Airbyte, of the type `CopyConfiguration`: a key, a cursor or a dedup policy that the copy leaves out takes the stream's own. The read and the load take it. `Connection.configure(catalog)` gives each copy of a connection with its configuration, a `ConfiguredCopy`, and lists apart each unconfigured copy, whose stream the catalog does not have or does not support its sync mode: that copy fails alone, as config. A `ConnectionCopy` is a copy with its connection, before any configuration: derived datasets find in these the copies that make what they read.
 _Avoid_: Bound copy, resolved copy
 
 **Sync mode**:
@@ -249,7 +249,7 @@ The pipeline brings one derived dataset in step with the commits. Each commit of
 _Avoid_: Rebuild, recompute, sync, update
 
 **Derived status**:
-What the refreshes of one derived dataset left, which readers see in `derived_status`: `waiting`, `refreshing`, `current` or `failed`, with `as_of`, the time that the last refresh which ended began to read, and the counts of a computed dataset.
+What the refreshes of one derived dataset left, which readers see in `derived_status`: `waiting`, while a relation that it reads is not there, `refreshing`, `current` or `failed`, with `as_of`, the time that the last refresh which ended began to read, and the counts of a computed dataset.
 _Avoid_: Health, freshness (freshness is how current a stream is)
 
 **Dataset failure**:

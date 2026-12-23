@@ -1,6 +1,6 @@
 export { Catalog } from './core/catalog.ts';
 export type { PipelineClock } from './core/clock.ts';
-export type { ConfiguredCopy } from './core/configured-copy.ts';
+export type { ConfiguredCopy, ConnectionCopy } from './core/configured-copy.ts';
 export { Connection } from './core/connection.ts';
 export { Copy, type CopyOutcome, type CopyResult } from './core/copy.ts';
 export {

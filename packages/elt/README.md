@@ -1238,6 +1238,7 @@ Before a read, each source discovers its streams, and `run()` and `watch()` vali
 - A declaration that is not valid is a wiring mistake. It stops the full pipeline before it extracts or makes storage. Its [sync history](#sync-history) records a failed attempt for that connection.
 - A copy whose stream the source does not have fails alone, as config, with `Unknown stream: <name>`. A copy whose stream does not support its sync mode fails alone, as config, with `Stream <name> does not support <mode>`: a source describes its streams again each run, so a stream can lose its key as its upstream changes. The other copies of its connection read.
 - A discovery that fails, or that takes more than 10 minutes, fails only its connection, as a read does. Each of its copies gets the failure with its failure type. `run()` tries a transient failure again with a new discovery and then rejects with a `PipelineError`. `watch()` tries it again on the back-off of its retries while the other connections watch.
+- Each derived dataset is checked against the copies that the pipeline declares, also when a discovery failed. A copy that fails alone stops no other connection because a dataset reads its table.
 - The validation uses metadata. The run checks storage permissions, existing constraints, target ownership and record values when it executes.
 
 `run()` then makes one pass for each connection, side by side, as many at once as the [admission](#admission) has permits, so a slow source never holds back a different source while a permit is free:
@@ -1555,11 +1556,11 @@ const pipeline = new Pipeline({
 
 A `CompositeDataset` is one declaration that makes many derived datasets, its members, for one job. For example, the `Vectorizer` of [`@eltjs/vectorizer`](../vectorizer/README.md) makes the chunks, the keyword index, the passages and the vectors of a table. A class that extends `CompositeDataset` gives:
 
-| Member             | Gives                                                                                                 |
-| ------------------ | ----------------------------------------------------------------------------------------------------- |
-| `name`             | the name of the composite, which a failure gives                                                      |
-| `members`          | one or more derived datasets, in the order they refresh in. A member reads only the members before it |
-| `validate(copies)` | optional: refuses, with no I/O, a declaration that the configured copies of the run cannot feed       |
+| Member                             | Gives                                                                                                 |
+| ---------------------------------- | ----------------------------------------------------------------------------------------------------- |
+| `name`                             | the name of the composite, which a failure gives                                                      |
+| `members`                          | one or more derived datasets, in the order they refresh in. A member reads only the members before it |
+| `validate({ copies, configured })` | optional: refuses, with no I/O, a declaration that the copies of the pipeline cannot feed             |
 
 The pipeline takes a composite in `derived`, beside other derived datasets:
 
@@ -1684,16 +1685,21 @@ The `ComputedDataset` of elt-sqlite, elt-postgresql and elt-sqlserver takes a `R
 
 A rule gives one output row for each key. When the output of a dataset is not one row for each key, write a kind of derived dataset that makes its data itself. For example, the `KeywordIndex` of [`@eltjs/vectorizer`](../vectorizer/README.md) keeps an FTS5 index of the passages in one transaction (`packages/vectorizer/src/sqlite/keyword-index.ts`), and the `Reports` of what-is-going-on put each crawled article in an event again at each refresh. A kind is a class that extends `DerivedDataset<Target>` (`src/core/derived-dataset.ts`):
 
-| Member                                                 | Gives                                                                                           |
-| ------------------------------------------------------ | ----------------------------------------------------------------------------------------------- |
-| `name`                                                 | the name of the dataset, which a failure gives                                                  |
-| `validate(copies)`                                     | optional: refuses, with no I/O, a declaration that the configured copies of the run cannot feed |
-| `refresh({ copies, clock, earlier, signal, trigger })` | brings the data in step with what the copies committed. It is safe to repeat                    |
-| `failureType(error)`                                   | the [failure type](#failure-types) of an error of `refresh`, as the store it writes tells       |
+| Member                                                 | Gives                                                                                     |
+| ------------------------------------------------------ | ----------------------------------------------------------------------------------------- |
+| `name`                                                 | the name of the dataset, which a failure gives                                            |
+| `validate({ copies, configured })`                     | optional: refuses, with no I/O, a declaration that the copies of the pipeline cannot feed |
+| `refresh({ copies, clock, earlier, signal, trigger })` | brings the data in step with what the copies committed. It is safe to repeat              |
+| `failureType(error)`                                   | the [failure type](#failure-types) of an error of `refresh`, as the store it writes tells |
+
+The pipeline calls `validate` at the start of each run and each watch, also when a source cannot describe its streams:
+
+- `copies` holds every copy that the pipeline declares, in declared order: each `ConnectionCopy` has its `connection` and its `copy`. Use it to check which table a copy loads and which names the copies make.
+- `configured` holds the copies whose streams this run knows: each `ConfiguredCopy` also has its `configuration`. Use it only for a check that needs the schema of a stream. A copy that is not in it fails alone, so do not refuse the dataset for it.
 
 The arguments of `refresh`:
 
-- `copies` are the copies of the pipeline as the run configured them: each `ConfiguredCopy` has its `connection`, its `copy` and its `configuration`. A kind finds in them the copies that make the relations that it reads.
+- `copies` is the same list of every declared copy. A kind finds in it the copies that make the relations that it reads. A copy that failed, or that the run could not configure, is in it too: its table keeps what earlier runs loaded, or is not there yet.
 - `clock` is the clock of the pipeline. It gives the time of each change that the refresh makes.
 - `earlier` holds the derived datasets that this refresh follows, in the order of the list. Thus a dataset that reads one of them can tell an input that still waits from an input that the pipeline never makes.
 - `signal` is the signal of the run or the watch. A refresh that a stop ended is not a failure.
@@ -1701,6 +1707,7 @@ The arguments of `refresh`:
 
 The rules of a kind:
 
+- When a relation that the kind reads is not there, the dataset waits and keeps what it made. If the kind reads it as no rows, it deletes its outputs, and the next refresh pays for each of them again.
 - A refresh can run while a copy loads, so it reads only what committed.
 - An error that `refresh` throws is a [dataset failure](#when-a-derived-dataset-fails). The kind writes its own row of `derived_status`: `refreshing`, `current`, `waiting` or `failed`. Each destination gives the parts that its own kinds use, such as the writer of that row: see [elt-sqlite](../destinations/sqlite/README.md#write-a-kind-of-derived-dataset-in-another-package), [elt-postgresql](../destinations/postgresql/README.md#write-a-kind-of-derived-dataset-in-another-package) and [elt-sqlserver](../destinations/sqlserver/README.md#write-a-kind-of-derived-dataset-in-another-package).
 - The pipeline takes a kind in `derived`, beside views, computed datasets and composite datasets. The type of each item of `derived` is `DeclaredDataset<Target>`: a `DerivedDataset` or a `CompositeDataset`.
@@ -1895,9 +1902,11 @@ type CopyModes = {
   readonly primaryKey?: readonly string[];
   readonly dedupPolicy?: DedupPolicy;
 };
-type ConfiguredCopy<Target> = {
+type ConnectionCopy<Target> = {
   readonly connection: Connection<Target>;
   readonly copy: Copy<Target>;
+};
+type ConfiguredCopy<Target> = ConnectionCopy<Target> & {
   readonly configuration: CopyConfiguration;
 };
 type WriteCount = { readonly count: number; readonly deleted: number };
@@ -2398,9 +2407,12 @@ type DocumentFile = {
 // Derived datasets
 abstract class DerivedDataset<Target extends DestinationTarget> {
   abstract readonly name: string;
-  validate(copies: readonly ConfiguredCopy<Target>[]): void;
+  validate(options: {
+    readonly copies: readonly ConnectionCopy<Target>[];
+    readonly configured: readonly ConfiguredCopy<Target>[];
+  }): void;
   abstract refresh(options: {
-    readonly copies: readonly ConfiguredCopy<Target>[];
+    readonly copies: readonly ConnectionCopy<Target>[];
     readonly clock: PipelineClock;
     readonly earlier: readonly DerivedDataset<Target>[];
     readonly signal?: AbortSignal;
@@ -2414,7 +2426,10 @@ abstract class CompositeDataset<Target extends DestinationTarget> {
     DerivedDataset<Target>,
     ...DerivedDataset<Target>[],
   ];
-  validate(copies: readonly ConfiguredCopy<Target>[]): void;
+  validate(options: {
+    readonly copies: readonly ConnectionCopy<Target>[];
+    readonly configured: readonly ConfiguredCopy<Target>[];
+  }): void;
 }
 type DeclaredDataset<Target> =
   DerivedDataset<Target> | CompositeDataset<Target>;
@@ -2690,7 +2705,7 @@ src/core/
   connection.ts         Connection, and configure(catalog): each copy with its configuration for one run, and the unconfigured copies: no stream of its name, or a stream that does not support its sync mode
   copy.ts               Copy, its outcome and its progress
   copy-configuration.ts the modes, keys, cursor and dedup policy of a copy, resolved against its stream
-  configured-copy.ts    ConfiguredCopy: the checkpoint stream, the reset and the clear of a copy
+  configured-copy.ts    ConnectionCopy, a copy with its connection, and ConfiguredCopy: the checkpoint stream, the reset and the clear of a copy
   source.ts             Source: read, watch, coverage, currentAsOf, failureType
   stream.ts             Stream: the metadata of one stream
   destination.ts        Destination and Load: the port of each destination

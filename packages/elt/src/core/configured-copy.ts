@@ -9,15 +9,19 @@ import { FileTransfer } from './file-transfer.ts';
 import { RaisedFailure } from './raised-failure.ts';
 import type { Target as DestinationTarget } from './target.ts';
 
+// A copy with the connection that declares it: what a pipeline knows of the
+// copy before its source describes a stream.
+export type ConnectionCopy<Target extends DestinationTarget> = {
+  readonly connection: Connection<Target>;
+  readonly copy: Copy<Target>;
+};
+
 // A copy of a connection as one run configured it: the host's declaration
 // and its configuration against the stream that the source describes at the
 // start of the run, as Airbyte's platform pairs each stream that a connection
 // selects with its configured stream for one job (Connection.configure).
-export type ConfiguredCopy<Target extends DestinationTarget> = {
-  readonly connection: Connection<Target>;
-  readonly copy: Copy<Target>;
-  readonly configuration: CopyConfiguration;
-};
+export type ConfiguredCopy<Target extends DestinationTarget> =
+  ConnectionCopy<Target> & { readonly configuration: CopyConfiguration };
 
 // The stream of the copy's checkpoints in its connection's consumer group:
 // the copy, its source, its target's location and its selection, so a copy

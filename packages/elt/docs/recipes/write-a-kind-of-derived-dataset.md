@@ -7,7 +7,7 @@
 ## The steps
 
 1. Extend `DerivedDataset<SQLiteTable>`. Give it a `name`, the destination whose file holds its table, and the tables that it reads.
-2. In `validate(copies)`, refuse with no I/O a declaration that the configured copies of the run cannot feed, for example a name that a copy of the same file makes.
+2. In `validate({ copies, configured })`, refuse with no I/O a declaration that the copies of the pipeline cannot feed, for example a name that a copy of the same file makes. `copies` holds every declared copy. Use `configured` only for a check that needs the schema of a stream.
 3. In `failureType(error)`, give the [failure type](../../README.md#failure-types) of an error of the refresh. A dataset that writes into a destination answers as that destination does: `this.#into.failureType(error)`.
 4. In `refresh({ clock, signal })`, open the file with `open(path, { timeout: 30_000 })`, so that the refresh waits for the commit of a load, and make a `SQLiteDerivedStatus` for the dataset.
 5. Read the inputs and write the output in one `immediate` transaction. Write only the rows that changed, and delete the rows that no input gives any more.
@@ -29,8 +29,8 @@ import { open } from '@zukhruf/sqlite-open';
 import { transaction } from '@zukhruf/sqlite-transaction';
 
 import {
-  type ConfiguredCopy,
   Connection,
+  type ConnectionCopy,
   Copy,
   DerivedDataset,
   IterableSource,
@@ -65,7 +65,11 @@ class WordCounts extends DerivedDataset<SQLiteTable> {
     this.#from = options.from;
   }
 
-  override validate(copies: readonly ConfiguredCopy<SQLiteTable>[]): void {
+  override validate({
+    copies,
+  }: {
+    readonly copies: readonly ConnectionCopy<SQLiteTable>[];
+  }): void {
     const made = copies
       .filter(
         ({ connection: { destination } }) =>
