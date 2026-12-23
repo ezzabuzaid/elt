@@ -385,6 +385,101 @@ test("a crawl resumed from URL records that its host's store gives back in the o
   assert.deepEqual(third.entries, ['page /c', 'page /a', 'page /b', 'page /z']);
 });
 
+// A synthetic docs site with no robots.txt that answers each path given with
+// its Markdown, and records the paths that a crawl requests.
+function docsSite(
+  requests: string[],
+  pages: Readonly<Partial<Record<string, string>>>,
+) {
+  return new Msw().intercept(
+    http.get(
+      'https://site.test/robots.txt',
+      () => new HttpResponse(null, { status: 404 }),
+    ),
+    http.get('https://site.test/*', ({ request }) => {
+      const path = pathOf(request.url);
+      requests.push(path);
+      return new HttpResponse(pages[path], {
+        headers: { 'content-type': 'text/markdown' },
+      });
+    }),
+  );
+}
+
+const twoPages = {
+  '/': '[A](/docs/a) [B](/docs/b)',
+  '/docs/a': '[B](/docs/b.md)',
+  '/docs/b': '[A](/docs/a.md)',
+};
+
+test('a page.md that the crawl left out for the page it knows leaves what the host keeps, and a second crawl from it, with every page due, neither requests it nor hands it out', async (t) => {
+  const requests: string[] = [];
+  await using _server = docsSite(requests, twoPages);
+  await using clock = new TestClock(t, 0);
+  const options = { signal: t.signal };
+  const first = await clock.until(
+    crawled(crawler(clock).crawl([start], null, options), null),
+  );
+  await clock.setSystemTime(Date.UTC(1971, 0, 1));
+
+  const second = await clock.until(
+    crawled(crawler(clock).crawl([start], first.kept, options), first.kept),
+  );
+
+  const entries = ['progress /', 'page /docs/a', 'page /docs/b'];
+  assert.deepEqual(first.entries, entries);
+  assert.deepEqual(second.entries, entries);
+  const paths = ['/', '/docs/a', '/docs/b'];
+  assert.deepEqual(requests, [...paths, ...paths]);
+  assert.deepEqual([...second.kept.urls.keys()].map(pathOf).toSorted(), paths);
+});
+
+test('a crawl stopped while a page.md waits in the frontier, and resumed from what its host kept, leaves the page.md out for the page it knows', async (t) => {
+  const requests: string[] = [];
+  await using _server = docsSite(requests, twoPages);
+  await using clock = new TestClock(t, 0);
+  const options = { signal: t.signal };
+  // The host stops at /docs/b, after /docs/a named /docs/b.md.
+  const first = await clock.until(
+    crawled(crawler(clock).crawl([start], null, options), null, 3),
+  );
+
+  const rest = await clock.until(
+    crawled(crawler(clock).crawl([start], first.kept, options), first.kept),
+  );
+
+  assert.ok(first.kept.urls.has('https://site.test/docs/b.md'));
+  assert.deepEqual(rest.entries, ['page /docs/b', 'deferred /docs/a']);
+  assert.deepEqual(requests, ['/', '/docs/a', '/docs/b', '/docs/b']);
+});
+
+test('a page.md that the crawl handed back before it knew the page stays a page of the next crawl', async (t) => {
+  const pages = {
+    '/': '[A](/docs/a.md)',
+    '/docs/a': 'The page.',
+    '/docs/a.md': 'The page.',
+  };
+  await using _server = docsSite([], pages);
+  await using clock = new TestClock(t, 0);
+  const options = { signal: t.signal };
+  const first = await clock.until(
+    crawled(crawler(clock).crawl([start], null, options), null),
+  );
+  await clock.setSystemTime(Date.UTC(1971, 0, 1));
+  pages['/'] = '[A](/docs/a) [A](/docs/a.md)';
+
+  const second = await clock.until(
+    crawled(crawler(clock).crawl([start], first.kept, options), first.kept),
+  );
+
+  assert.deepEqual(first.entries, ['progress /', 'page /docs/a.md']);
+  assert.deepEqual(second.entries, [
+    'progress /',
+    'page /docs/a',
+    'page /docs/a.md',
+  ]);
+});
+
 void test.each(
   [
     {

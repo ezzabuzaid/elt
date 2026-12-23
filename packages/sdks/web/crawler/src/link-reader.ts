@@ -94,6 +94,8 @@ export class LinkReader extends Reader<never, State> {
       page: true,
       list: false,
       linked: true,
+      secondAddressOf:
+        markdown && new URL(url).origin === origin ? pageUrls(url) : undefined,
       tolerate: [404, 410],
       note: null,
       priority: 'link' as const,
@@ -102,6 +104,21 @@ export class LinkReader extends Reader<never, State> {
 }
 
 type Link = { readonly href: string; readonly text: string | null };
+
+// The URLs that a docs site can list the page of a Markdown file by: page.md
+// is page or page/, and page/index.md is also page/index. Undefined for a URL
+// that names no Markdown file.
+function pageUrls(url: string) {
+  const { pathname } = new URL(url);
+  if (!pathname.endsWith('.md')) return undefined;
+  const file = pathname.slice(0, -'.md'.length);
+  const page = file.replace(/\/index$/, '');
+  return [file, page, `${page}/`].map((path) => {
+    const target = new URL(url);
+    target.pathname = path;
+    return target.href;
+  });
+}
 
 function markdownLinks(text: string) {
   const links: Link[] = [];

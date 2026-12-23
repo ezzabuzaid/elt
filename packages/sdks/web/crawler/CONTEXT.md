@@ -92,6 +92,10 @@ _Avoid_: Allowed origin, seeded origin
 A URL that a reader marks as a page. The crawl hands it back when it matches `include`, or always when the host gives no `include`.
 _Avoid_: Article, record
 
+**Second address**:
+A URL that gives a page which has another URL, such as the `page.md` that a Markdown page links for `page`. The reader that finds it names the page's own URLs, and the crawl leaves it out when it knows the page by one of them ([ADR 0014](./docs/adr/0014-a-second-address-of-a-page-is-left-out-when-the-crawl-knows-the-page.md)).
+_Avoid_: Twin, alias, duplicate, canonical URL (that is what a page declares)
+
 **Document**:
 A URL that only a reader reads, such as `robots.txt` or a sitemap. The crawl does not hand it back.
 _Avoid_: Page, file
@@ -153,7 +157,7 @@ The reader of lists. It reads the starting URLs and the URLs that another reader
 _Avoid_: Archive reader, link reader
 
 **`LinkReader`**:
-The reader of ordinary links. It follows the links of pages on the starting origins, within `maxDepth` hops and `maxPages` admitted pages. It also finds the links of a one-step page, on every origin.
+The reader of ordinary links. It follows the links of pages on the starting origins, within `maxDepth` hops and `maxPages` admitted pages. It also finds the links of a one-step page, on every origin. It names the `page.md` links of a Markdown page as second addresses.
 _Avoid_: Spider, link follower
 
 **`StartReader`**:

@@ -148,6 +148,10 @@ const entrySchema = z.object({
   priority: z.enum(priorities),
   // Its provenance came from a link, so a listing's provenance replaces it.
   linked: z.boolean(),
+  // The page's own URLs, when every finding of the URL says that it is a
+  // second address of a page. No key for a URL that is a page of its own: a
+  // host's store refuses an undefined value.
+  secondAddressOf: z.array(z.string()).readonly().optional(),
   tolerate: z.union([z.array(z.number().int()).readonly(), z.literal('any')]),
   notes: z.array(z.unknown()),
   // The request that a redirect of another request makes, which continues
@@ -1294,6 +1298,10 @@ class CrawlRun implements Crawl {
           entry;
           entry = lane.take(this.#ready)
         ) {
+          if (this.#knownByAnother(entry)) {
+            this.#drop(entry);
+            continue;
+          }
           const { origin } = new URL(entry.url);
           const included = this.#hands(entry);
           const needed = entry.start !== null || entry.document || included;
@@ -1364,6 +1372,24 @@ class CrawlRun implements Crawl {
     }
     this.#turn = { ...this.#turn, current: null };
     return undefined;
+  }
+
+  // Whether the entry is a second address of a page that the crawl knows by
+  // its own URL (ADR 0014). A URL that a redirect led to is not the address
+  // that a link named, and a URL that the crawl visited stays: a known URL is
+  // never removed. A page that include does not select does not stand in for
+  // an address that include selects, or the host would get neither.
+  #knownByAnother(entry: Entry) {
+    if (
+      entry.secondAddressOf === undefined ||
+      entry.redirect !== null ||
+      this.#urls.has(entry.url)
+    )
+      return false;
+    return entry.secondAddressOf.some((url) => {
+      const page = this.#pending(url) ?? this.#urls.get(url)?.entry;
+      return page !== undefined && (this.#hands(page) || !this.#hands(entry));
+    });
   }
 
   #requested(
@@ -1595,6 +1621,9 @@ class CrawlRun implements Crawl {
       within: expansion,
       priority: finding.priority,
       linked: finding.linked,
+      ...(finding.secondAddressOf && {
+        secondAddressOf: finding.secondAddressOf,
+      }),
       tolerate: finding.tolerate,
       notes,
       redirect: null,
@@ -1733,6 +1762,7 @@ function merge(pending: Entry, next: Entry) {
   // The most urgent finding decides when the URL downloads.
   if (priorities.indexOf(next.priority) < priorities.indexOf(pending.priority))
     pending.priority = next.priority;
+  if (next.secondAddressOf === undefined) delete pending.secondAddressOf;
   const { tolerate } = next;
   if (pending.tolerate === 'any') pending.tolerate = tolerate;
   else if (tolerate !== 'any')

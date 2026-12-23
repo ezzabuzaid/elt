@@ -109,6 +109,12 @@ export type Finding<Note> = {
   readonly list: boolean;
   /** Found through a link: one more hop, and a listing's provenance replaces it. */
   readonly linked: boolean;
+  /**
+   * The page's own URLs, when the URL is a second address of a page, such as
+   * the page.md that a Markdown page links: the crawl leaves it out when it
+   * knows the page by one of them. Absent for a URL that is a page of its own.
+   */
+  readonly secondAddressOf?: readonly string[];
   /** Failure statuses that are ordinary answers rather than errors. */
   readonly tolerate: readonly number[] | 'any';
   /** The finding reader's own record of why it wants the response. */
