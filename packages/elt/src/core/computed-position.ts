@@ -125,10 +125,11 @@ function isIdentities(json: Json | undefined): json is Record<string, string> {
 // epoch and each relation of the dataset are the same, no mark is before its
 // min_valid, no input committed or replaced a row after its mark, and it is
 // no refresh after the passes with a failed row to try again (ADR 0046).
-// Otherwise compare reads every input; once it gives that it ended current,
-// and the caller did not stop the refresh, the refresh keeps a new position,
-// with the marks taken before compare. A position that a later refresh
-// claimed stays that refresh's.
+// Otherwise compare reads every input, told whether the position has the rule's
+// fingerprint of now (ADR 0053); once it gives that it ended current, and the
+// caller did not stop the refresh, the refresh keeps a new position, with the
+// marks taken before compare. A position that a later refresh claimed stays
+// that refresh's.
 export async function fromPosition<Input extends InputLog, E extends Engine>(
   {
     log,
@@ -143,7 +144,7 @@ export async function fromPosition<Input extends InputLog, E extends Engine>(
     readonly trigger: RefreshTrigger;
     readonly signal: AbortSignal | undefined;
   },
-  compare: () => Promise<boolean>,
+  compare: (sameRule: boolean) => Promise<boolean>,
 ): Promise<void> {
   const [claimed, fingerprint, inputs, outputs] = await Promise.all([
     claim(log),
@@ -164,7 +165,8 @@ export async function fromPosition<Input extends InputLog, E extends Engine>(
     return;
   }
   const marked = inputs === null ? null : await marks(inputs);
-  if (!(await compare()) || signal?.aborted === true) return;
+  const sameRule = position?.fingerprint === fingerprint;
+  if (!(await compare(sameRule)) || signal?.aborted === true) return;
   if (marked === null) return;
   const written = await log.outputs();
   if (written === null) return;

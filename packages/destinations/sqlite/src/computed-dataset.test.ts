@@ -40,6 +40,7 @@ import {
   type RuleColumns,
   type RuleResult,
   type RuleValues,
+  UnidentifiedInput,
   UniformRule,
 } from '@eltjs/elt';
 
@@ -821,6 +822,225 @@ test('a parser that identifies a file by its first bytes fails only the row of a
     { ref: 'a.txt', status: 'failed', content: null, error: missing('a.txt') },
     { ref: 'b.txt', status: 'computed', content: 'receipt', error: null },
     { ref: 'c.txt', status: 'failed', content: null, error: missing('c.txt') },
+  ]);
+});
+
+// A parser whose identity for a file names the format that the first bytes of
+// the file tell, as MacOSDocumentParser's does, so it differs from the
+// identity of the parser.
+class FormatParser extends TextParser {
+  override async identityFor(file: DocumentFile): Promise<string | null> {
+    const format = new TextDecoder().decode(await file.head(3));
+    return `${this.identity}:${format}`;
+  }
+}
+
+test('a file that goes out of reach keeps its text while the parser is the same: a run after a change of another input reads only that input, and nothing is read again once the file is back', async (t) => {
+  await using scratch = await new TemporaryFiles().directory('elt-computed-');
+  const files = await filesImport(scratch.path);
+  const parser = new FormatParser('text-v1');
+  files.replaceParser(parser);
+  await files.file('a.txt', 'invoice 123');
+  files.host.rows = [{ id: '1', ref: 'a.txt' }];
+  await files.pipeline.run();
+  await rm(join(scratch.path, 'files', 'a.txt'));
+  await files.file('b.txt', 'receipt');
+  files.host.rows = [
+    { id: '1', ref: 'a.txt' },
+    { id: '2', ref: 'b.txt' },
+  ];
+
+  await files.pipeline.run();
+  const away = {
+    rows: await files.read(
+      'SELECT ref, rule, status, content, error FROM file_text ORDER BY ref',
+      t.signal,
+    ),
+    status: await files.read(
+      "SELECT state, computed, failed, error FROM derived_status WHERE dataset = 'file_text'",
+      t.signal,
+    ),
+    parsed: [...parser.parsed],
+  };
+  await files.file('a.txt', 'invoice 123');
+  await files.file('c.txt', 'contract');
+  files.host.rows = [
+    { id: '1', ref: 'a.txt' },
+    { id: '2', ref: 'b.txt' },
+    { id: '3', ref: 'c.txt' },
+  ];
+  await files.pipeline.run();
+
+  assert.deepEqual(away, {
+    rows: [
+      {
+        ref: 'a.txt',
+        rule: 'text-v1:inv',
+        status: 'computed',
+        content: 'invoice 123',
+        error: null,
+      },
+      {
+        ref: 'b.txt',
+        rule: 'text-v1:rec',
+        status: 'computed',
+        content: 'receipt',
+        error: null,
+      },
+    ],
+    status: [{ state: 'current', computed: 2, failed: 0, error: null }],
+    parsed: ['a.txt', 'b.txt'],
+  });
+  assert.deepEqual(parser.parsed, ['a.txt', 'b.txt', 'c.txt']);
+});
+
+test('a file out of reach loses its text to a new parser: its row fails with how to store the file again', async (t) => {
+  await using scratch = await new TemporaryFiles().directory('elt-computed-');
+  const files = await filesImport(scratch.path);
+  files.replaceParser(new FormatParser('text-v1'));
+  await files.file('a.txt', 'invoice 123');
+  files.host.rows = [{ id: '1', ref: 'a.txt' }];
+  await files.pipeline.run();
+  await rm(join(scratch.path, 'files', 'a.txt'));
+  files.replaceParser(new FormatParser('text-v2'));
+
+  await files.pipeline.run();
+
+  assert.deepEqual(await files.read(text, t.signal), [
+    {
+      ref: 'a.txt',
+      status: 'failed',
+      content: null,
+      error: `The files folder ${join(scratch.path, 'files')} has no file a.txt. Reload the copy that stored it to store the file again.`,
+    },
+  ]);
+});
+
+test('a file that a view names, out of reach, loses its text to a new parser: its row fails with how to store the file again', async (t) => {
+  await using scratch = await new TemporaryFiles().directory('elt-computed-');
+  const store = join(scratch.path, 'files');
+  await mkdir(store);
+  await writeFile(join(store, 'a.txt'), 'invoice 123');
+  const host = new FilesHost();
+  const destination = withWarehouse(
+    new SQLiteDestination({ path: join(scratch.path, 'data.sqlite') }),
+  );
+  const target = destination.table('files');
+  const named = new View({
+    into: destination,
+    name: 'text_files',
+    description: 'The rows that name a text file.',
+    columns: { id: 'Row id.', ref: 'The stored file.' },
+    sql: "SELECT id, ref FROM files WHERE ref LIKE '%.txt'",
+  });
+  let parser = new FormatParser('text-v1');
+  const pipeline = new Pipeline({
+    clock: globalThis,
+    history: new SQLiteSyncHistory(),
+    connections: [
+      new Connection({
+        name: 'files',
+        source: host.source,
+        destination,
+        steps: [new Copy(host.source.streams.files, target)],
+      }),
+    ],
+    derived: [
+      named,
+      new ComputedDataset({
+        into: destination,
+        name: 'file_text',
+        description: 'The text of each file a text row names.',
+        from: [named],
+        compute: new DocumentText({
+          parser: () => parser,
+          files: new LocalFiles({ directory: store }),
+          column: 'ref',
+        }),
+      }),
+    ],
+    admission: new SemaphoreSlim(1),
+  });
+  host.rows = [{ id: '1', ref: 'a.txt' }];
+  await pipeline.run();
+  await rm(join(store, 'a.txt'));
+  parser = new FormatParser('text-v2');
+
+  await pipeline.run();
+
+  assert.deepEqual((await shell(destination.path, text, t.signal)).rows, [
+    {
+      ref: 'a.txt',
+      status: 'failed',
+      content: null,
+      error: `The files folder ${store} has no file a.txt. Reload the copy that stored it to store the file again.`,
+    },
+  ]);
+});
+
+test('a file out of reach that has no text to keep fails its row with how to store it again, also while the parser is the same: a file that was never stored, and one whose read failed before', async (t) => {
+  await using scratch = await new TemporaryFiles().directory('elt-computed-');
+  const files = await filesImport(scratch.path);
+  const parser = new FormatParser('text-v1');
+  parser.failing.add('bad.txt');
+  files.replaceParser(parser);
+  await files.file('bad.txt', 'invoice 123');
+  files.host.rows = [{ id: '1', ref: 'bad.txt' }];
+  await files.pipeline.run();
+  const before = await files.read(text, t.signal);
+  await rm(join(scratch.path, 'files', 'bad.txt'));
+  files.host.rows = [
+    { id: '1', ref: 'bad.txt' },
+    { id: '2', ref: 'never.txt' },
+  ];
+
+  await files.pipeline.run();
+
+  const missing = (ref: string) =>
+    `The files folder ${join(scratch.path, 'files')} has no file ${ref}. Reload the copy that stored it to store the file again.`;
+  assert.deepEqual(before, [
+    {
+      ref: 'bad.txt',
+      status: 'failed',
+      content: null,
+      error: 'bad.txt is damaged',
+    },
+  ]);
+  assert.deepEqual(await files.read(text, t.signal), [
+    {
+      ref: 'bad.txt',
+      status: 'failed',
+      content: null,
+      error: missing('bad.txt'),
+    },
+    {
+      ref: 'never.txt',
+      status: 'failed',
+      content: null,
+      error: missing('never.txt'),
+    },
+  ]);
+});
+
+test('a file with no text that goes out of reach stays empty while the parser is the same', async (t) => {
+  await using scratch = await new TemporaryFiles().directory('elt-computed-');
+  const files = await filesImport(scratch.path);
+  files.replaceParser(new FormatParser('text-v1'));
+  await files.file('photo.txt', '   ');
+  files.host.rows = [{ id: '1', ref: 'photo.txt' }];
+  await files.pipeline.run();
+  await rm(join(scratch.path, 'files', 'photo.txt'));
+  await files.file('b.txt', 'receipt');
+  files.host.rows = [
+    { id: '1', ref: 'photo.txt' },
+    { id: '2', ref: 'b.txt' },
+  ];
+
+  await files.pipeline.run();
+
+  assert.deepEqual(await files.read(text, t.signal), [
+    { ref: 'b.txt', status: 'computed', content: 'receipt', error: null },
+    { ref: 'photo.txt', status: 'empty', content: null, error: null },
   ]);
 });
 
@@ -2110,5 +2330,65 @@ test('the rows of the inputs that the rule stops handling commit in one commit, 
       version:
         '3509587b4f151120f99f6d24391be86a6689b35c9301217a5ad11724b1fab846',
     },
+  );
+});
+
+// A rule whose key is the id of a row and whose input is its ref, and which
+// identifies no input while away is set.
+class Shouted extends Rule<string, typeof answered, readonly ['id', 'ref']> {
+  override readonly key = { name: 'id', description: 'The row.' };
+  override readonly output = answered;
+  override readonly batch = 1;
+  override readonly concurrency = 1;
+  override readonly reads = ['id', 'ref'] as const;
+  away = false;
+
+  override read(row: LoadedRow<'id' | 'ref'>) {
+    return typeof row.id === 'string' && typeof row.ref === 'string'
+      ? { key: row.id, input: row.ref }
+      : null;
+  }
+
+  override async identity(ref: string) {
+    return this.away
+      ? new UnidentifiedInput({ identity: 'shout' })
+      : `shout:${ref}`;
+  }
+
+  override async fingerprint() {
+    return 'shout';
+  }
+
+  override async compute(refs: readonly string[]) {
+    return refs.map((ref) => ({ value: { answer: ref.toUpperCase() } }));
+  }
+}
+
+test('while a rule identifies no input, a key whose input changed is computed under the identity that the rule gave for that case, and a key with the same input keeps its output', async (t) => {
+  await using scratch = await new TemporaryFiles().directory('elt-computed-');
+  const rule = new Shouted();
+  const answers = modelImport(scratch.path, rule);
+  answers.host.rows = [
+    { id: '1', ref: 'old' },
+    { id: '2', ref: 'same' },
+  ];
+  await answers.pipeline.run();
+  rule.away = true;
+  answers.host.rows = [
+    { id: '1', ref: 'new' },
+    { id: '2', ref: 'same' },
+  ];
+
+  await answers.pipeline.run();
+
+  assert.deepEqual(
+    await answers.read(
+      'SELECT id, rule, status, answer FROM answers ORDER BY id',
+      t.signal,
+    ),
+    [
+      { id: '1', rule: 'shout', status: 'computed', answer: 'NEW' },
+      { id: '2', rule: 'shout:same', status: 'computed', answer: 'SAME' },
+    ],
   );
 });

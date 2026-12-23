@@ -213,11 +213,11 @@ Whose a failure is to fix: `config` when only the user can fix it, `transient` w
 _Avoid_: Error class, severity
 
 **Stored file**:
-A copy of a source's file that a copy kept in a file storage, for example `LocalFiles`. A row names it by its ref, and a reader opens it through that storage.
+A source's file that a copy gave to a file storage. The storage keeps the bytes, as `LocalFiles` does, or only names the original where it is. A row names it by its ref, and a reader opens it through that storage.
 _Avoid_: Attachment (an app's word; a stored file can be any file), blob
 
 **Ref**:
-The text that names a stored file in its file storage. Only that storage resolves it: `open(ref)` gives a path, and `head(ref, length)` gives the first bytes. For `LocalFiles`, it is the path of the file relative to its folder. For a database file storage, it is the SHA-256 of the scope, a slash, and the name of the file. In both, the SHA-256 of the bytes and the short source extension name the file.
+The text that names a stored file in its file storage. Only that storage resolves it: `open(ref)` gives a path, and `head(ref, length)` gives the first bytes. For `LocalFiles`, it is the path of the file relative to its folder. For a database file storage, it is the SHA-256 of the scope, a slash, and the name of the file. In both, the SHA-256 of the bytes and the short source extension name the file. A storage that leaves the originals in place has no copy to name, so its ref names the state and the path of the original.
 _Avoid_: Path (a ref is not a path that a reader can open itself), id
 
 **Database file storage**:
@@ -287,6 +287,10 @@ _Avoid_: Result, row (the dataset keeps the output in a row)
 **Rule identity**:
 What made an output, for example the parser of a format or the model. The dataset makes an output again when its rule identity changes.
 _Avoid_: Version
+
+**Unidentified input**:
+An input whose rule identity the rule cannot tell now, for example a file on an unplugged disk whose format its first bytes name. The rule answers with an `UnidentifiedInput`. A stored computed or empty output of the same input stays while the rule did not change.
+_Avoid_: Missing input (an input that is gone has no row), unsupported input (the rule does not handle it)
 
 **Output address**:
 The input hash and the rule identity of an output. An output is a function of its address, so a stored computed or empty output answers every key whose input has that address; a failed one answers none.

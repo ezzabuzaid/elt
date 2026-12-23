@@ -16,6 +16,7 @@ import type { DerivedStatus } from './derived-status.ts';
 import { EscalatedFailure } from './escalated-failure.ts';
 import type { Rule, RuleColumns, RuleValues } from './rule.ts';
 import { TableRule } from './table-rule.ts';
+import { UnidentifiedInput } from './unidentified.ts';
 
 // The columns a computed dataset keeps on every output row beside its rule's
 // own, with what readers read of each.
@@ -309,14 +310,21 @@ export async function refreshComputed<
   refresh: RuleRefresh<Input, Logged, E> | TableRuleRefresh<Input, Logged, E>,
 ): Promise<void> {
   const { log } = refresh;
-  if (log === null) await compare(refresh);
-  else await fromPosition({ ...refresh, log }, () => compare(refresh));
+  // With no change log, no position says that the rule is still the same.
+  if (log === null) await compare(refresh, false);
+  else
+    await fromPosition({ ...refresh, log }, (sameRule) =>
+      compare(refresh, sameRule),
+    );
 }
 
 // Compares the outputs with every input. Gives whether it read the inputs,
-// which it does not while a relation that the dataset reads is gone.
+// which it does not while a relation that the dataset reads is gone. sameRule:
+// the rule did not change since the last refresh that ended current; false
+// also when that is unknown.
 async function compare<Input, Logged extends InputLog, E extends Engine>(
   refresh: RuleRefresh<Input, Logged, E> | TableRuleRefresh<Input, Logged, E>,
+  sameRule: boolean,
 ): Promise<boolean> {
   const { status, signal } = refresh;
   try {
@@ -327,14 +335,14 @@ async function compare<Input, Logged extends InputLog, E extends Engine>(
     }
     if (ofTableRule(refresh)) {
       const { rule } = refresh;
-      await update(refresh, inputs, (head, result) =>
+      await update({ ...refresh, sameRule }, inputs, (head, result) =>
         'parts' in result
           ? partsRow(rule, head, result.parts)
           : unmade(head, result),
       );
     } else {
       const { rule } = refresh;
-      await update(refresh, inputs, (head, result) =>
+      await update({ ...refresh, sameRule }, inputs, (head, result) =>
         'value' in result
           ? valuesRow(rule.output, head, result.value)
           : unmade(head, result),
@@ -362,7 +370,7 @@ function ofTableRule<Input, Logged extends InputLog, E extends Engine>(
 type Computes<Input, Result> = {
   readonly batch: number;
   readonly concurrency: number;
-  identity(input: Input): Promise<string | null>;
+  identity(input: Input): Promise<string | UnidentifiedInput | null>;
   compute(
     inputs: readonly Input[],
     signal?: AbortSignal,
@@ -383,12 +391,14 @@ async function update<Input, Result, Row extends OutputHead>(
     status,
     trigger,
     signal,
+    sameRule,
   }: {
     readonly rule: Computes<Input, Result>;
     readonly prepare: PrepareOutputs<Row>;
     readonly status: DerivedStatus;
     readonly trigger: RefreshTrigger;
     readonly signal: AbortSignal | undefined;
+    readonly sameRule: boolean;
   },
   inputs: ReadInputs<Input>,
   made: (head: OutputHead, result: Result | { readonly error: string }) => Row,
@@ -402,7 +412,7 @@ async function update<Input, Result, Row extends OutputHead>(
   const addressed: {
     readonly key: string;
     readonly inputHash: string;
-    readonly identity: string | null;
+    readonly answer: string | UnidentifiedInput | null;
   }[] = [];
   await ErrGroup.run(
     { limit: rule.concurrency, signal: undefined },
@@ -415,8 +425,8 @@ async function update<Input, Result, Row extends OutputHead>(
           // The caller's stop can come while the read waits for a place.
           if (signal?.aborted === true) return;
           const inputHash = hash('sha256', JSON.stringify(input));
-          const identity = await rule.identity(input);
-          addressed[index] = { key, inputHash, identity };
+          const answer = await rule.identity(input);
+          addressed[index] = { key, inputHash, answer };
         });
       }
     },
@@ -437,8 +447,19 @@ async function update<Input, Result, Row extends OutputHead>(
           row.rule !== 'unsupported'
         )
           holders.set(address(row.inputHash, row.rule), key);
-      for (const { key, inputHash, identity } of addressed) {
+      for (const { key, inputHash, answer } of addressed) {
         const before = stored.get(key);
+        const unidentified = answer instanceof UnidentifiedInput;
+        // The same input and the same rule still make the output that the row
+        // holds, also while the rule cannot identify the input (ADR 0053).
+        if (
+          unidentified &&
+          sameRule &&
+          before?.inputHash === inputHash &&
+          (before.status === 'computed' || before.status === 'empty')
+        )
+          continue;
+        const identity = unidentified ? answer.identity : answer;
         // A rule that does not handle the input keeps what it made before.
         if (identity === null) {
           if (before?.status === 'computed') continue;

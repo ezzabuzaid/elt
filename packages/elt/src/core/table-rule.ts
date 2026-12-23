@@ -1,4 +1,5 @@
 import type { LoadedRow, RuleColumns, RuleValues } from './rule.ts';
+import type { UnidentifiedInput } from './unidentified.ts';
 
 // What a table rule made of one input: its parts in order, nothing to store,
 // its own failure, or the input was gone before the rule read it. An input
@@ -44,7 +45,8 @@ export abstract class TableRule<
 
   // What would make the parts of input. null means the rule does not handle
   // the input: an output made before stays, and a missing one is stored empty.
-  abstract identity(input: Input): Promise<string | null>;
+  // As for a Rule, an UnidentifiedInput means the rule cannot tell now.
+  abstract identity(input: Input): Promise<string | UnidentifiedInput | null>;
 
   // As for a Rule: a value that changes whenever identity could change for
   // some input; it only tells a refresh whether it may skip. A table rule

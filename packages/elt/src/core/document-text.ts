@@ -11,6 +11,7 @@ import {
   type RuleResult,
   type RuleValues,
 } from './rule.ts';
+import { UnidentifiedInput } from './unidentified.ts';
 
 const columns = {
   content: {
@@ -22,9 +23,8 @@ const columns = {
 
 // The text of each file a copy stored, read by a DocumentParser through the
 // file storage that holds it, so readers can search attachments with SQL. A
-// stored file's ref names its copy by the SHA-256 of its bytes, so the ref is
-// both the key and the input, and rows of different tables that hold one file
-// share its text.
+// ref changes with the content of its file, so the ref is both the key and the
+// input, and rows of different tables that hold one ref share its text.
 export class DocumentText<Column extends string> extends Rule<
   string,
   typeof columns,
@@ -76,10 +76,13 @@ export class DocumentText<Column extends string> extends Rule<
     return Promise.resolve(this.#parser().identity);
   }
 
-  // A file that the storage does not hold has no first bytes to identify it
-  // by, so the parser itself names its row, and compute fails that row with
-  // the storage's message.
-  override async identity(ref: string): Promise<string | null> {
+  // A file that the storage does not hold now, such as one on an unplugged
+  // disk, has no first bytes to identify it by, so its text stays while the
+  // parser is the same. With no text to keep, the parser itself names the row,
+  // and compute fails that row with the storage's message.
+  override async identity(
+    ref: string,
+  ): Promise<string | UnidentifiedInput | null> {
     const parser = this.#parser();
     try {
       return await parser.identityFor({
@@ -87,7 +90,8 @@ export class DocumentText<Column extends string> extends Rule<
         head: (length) => this.#files.head(ref, length),
       });
     } catch (failure) {
-      if (failure instanceof StoredFileMissingError) return parser.identity;
+      if (failure instanceof StoredFileMissingError)
+        return new UnidentifiedInput({ identity: parser.identity });
       throw failure;
     }
   }

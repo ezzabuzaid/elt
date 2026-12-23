@@ -9,7 +9,8 @@ export class StoredFileMissingError extends Error {
   override readonly name = 'StoredFileMissingError';
 }
 
-// Owns attachment bytes, independently of the destination that holds references.
+// Holds the files of a copy, or names the originals where they are,
+// independently of the destination that holds references.
 // Each scope belongs to one target field. Never remove another scope's objects.
 // A ref is text that only its storage resolves, so a reader of a stored file
 // reads it through the storage, never through a folder of its own.
@@ -36,8 +37,8 @@ export abstract class FileStorage implements AsyncDisposable {
   ): Promise<void>;
 
   // A path to the stored file of ref that stays readable until it is
-  // disposed: the storage's own file, or a temporary copy that the dispose
-  // removes. A ref that this storage does not hold throws a
+  // disposed: the storage's own file, the original where it is, or a temporary
+  // copy that the dispose removes. A ref that this storage does not hold throws a
   // StoredFileMissingError.
   abstract open(
     ref: string,

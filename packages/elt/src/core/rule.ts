@@ -1,5 +1,7 @@
 import type { Vector } from '@zukhruf/vectors';
 
+import type { UnidentifiedInput } from './unidentified.ts';
+
 // One row a copy loaded, as its destination reads it back: the columns a
 // rule reads, each that its relation has. A relation without a column, such
 // as a view that gives only some of them, gives its rows without it.
@@ -102,7 +104,9 @@ export abstract class Rule<
 
   // What would make the output of input. null means the rule does not handle
   // the input: an output made before stays, and a missing one is stored empty.
-  abstract identity(input: Input): Promise<string | null>;
+  // An UnidentifiedInput means the rule cannot tell now: an output made before
+  // stays while the rule did not change, and each other input is computed.
+  abstract identity(input: Input): Promise<string | UnidentifiedInput | null>;
 
   // A value that changes whenever identity could change for some input, such
   // as after a new parser, model or prompt, made from what identity reads. A
