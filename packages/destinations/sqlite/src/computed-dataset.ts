@@ -8,7 +8,7 @@ import { open } from '@zukhruf/sqlite-open';
 import { transaction } from '@zukhruf/sqlite-transaction';
 
 import {
-  type ConfiguredCopy,
+  type ConnectionCopy,
   DerivedDataset,
   type FailureType,
   type LoadedRow,
@@ -202,24 +202,28 @@ export class ComputedDataset<Input> extends DerivedDataset<SQLiteTable> {
     Object.freeze(this);
   }
 
-  override validate(copies: readonly ConfiguredCopy<SQLiteTable>[]): void {
-    for (const target of this.#from)
-      if (
-        !(target instanceof View) &&
-        this.#source(copies, target) === undefined
-      )
-        throw new TypeError(
-          `Computed dataset ${this.name} reads ${target.name}, which no copy of the pipeline loads`,
-        );
+  // The relations that a refresh makes for readers and for a View after the
+  // dataset, which waits while they are not there.
+  get relations(): readonly string[] {
+    return [
+      this.name,
+      this.#table,
+      ...('parts' in this.#compute ? this.#compute.parts.names : []),
+    ];
+  }
+
+  override validate({
+    copies,
+  }: {
+    readonly copies: readonly ConnectionCopy<SQLiteTable>[];
+  }): void {
+    // Refuses a table that no copy loads.
+    this.#inputRelations(copies);
     const made = copies
       .filter(({ connection }) => this.#same(connection.destination))
       .flatMap(({ copy: { to } }) => [to.name, to.raw])
       .map((name) => name.toLowerCase());
-    for (const name of [
-      this.name,
-      this.#table,
-      ...('parts' in this.#compute ? this.#compute.parts.names : []),
-    ])
+    for (const name of this.relations)
       if (made.includes(name.toLowerCase()))
         throw new TypeError(
           `Computed dataset ${this.name} needs ${name}, which a copy of the pipeline makes`,
@@ -236,7 +240,7 @@ export class ComputedDataset<Input> extends DerivedDataset<SQLiteTable> {
     signal,
     trigger,
   }: {
-    readonly copies: readonly ConfiguredCopy<SQLiteTable>[];
+    readonly copies: readonly ConnectionCopy<SQLiteTable>[];
     readonly clock: PipelineClock;
     readonly signal?: AbortSignal;
     readonly trigger: RefreshTrigger;
@@ -564,15 +568,16 @@ export class ComputedDataset<Input> extends DerivedDataset<SQLiteTable> {
     };
   }
 
-  // Gives take the rows of each relation of from that exists yet, as it reads
-  // them: what the copies loaded, or what a view before this dataset gives.
+  // Gives take the rows of each relation of from, as it reads them: what the
+  // copies loaded, or what a view before this dataset gives.
   // Each relation gives only the columns the rule reads that it has, so a
   // row reads as the whole row would. Each relation is read in one snapshot
   // of its file, and its rows one at a time (ADR 0051 of @eltjs/elt).
-  // false while a relation reads a table that is gone, such as one a person
-  // dropped by hand: its copy loads it again, and the dataset waits with what it
-  // made, as a view waits. Read as no rows, it would delete every output, and the
-  // reload would pay the rule for each again.
+  // false while a relation is not there, or reads a table that is not: its
+  // copy did not load it yet, a person dropped it, or it is a view that waits.
+  // The dataset then waits with what it made, as a view waits. Read as no
+  // rows, it would delete every output, and the next refresh would pay the
+  // rule for each again.
   #rows(
     relations: readonly InputRelation[],
     take: (row: LoadedRow<string>) => void,
@@ -586,14 +591,6 @@ export class ComputedDataset<Input> extends DerivedDataset<SQLiteTable> {
       const read = transaction(
         database,
         () => {
-          if (
-            database
-              .prepare(
-                'SELECT 1 FROM sqlite_schema WHERE lower("name") = lower(?)',
-              )
-              .get(relation.name) === undefined
-          )
-            return true;
           const from = quoteIdentifier(relation.name);
           let all: StatementSync;
           try {
@@ -629,31 +626,32 @@ export class ComputedDataset<Input> extends DerivedDataset<SQLiteTable> {
     return true;
   }
 
-  // The relations of from that a refresh reads, each in its file: each view,
-  // and each table that a copy of the pipeline loads into a SQLite file.
+  // The relations of from, each in its file. It refuses a table that no copy
+  // of the pipeline loads into a SQLite file, since no file holds it.
   #inputRelations(
-    copies: readonly ConfiguredCopy<SQLiteTable>[],
+    copies: readonly ConnectionCopy<SQLiteTable>[],
   ): InputRelation[] {
-    return this.#from.flatMap((target): InputRelation[] => {
+    return this.#from.map((target): InputRelation => {
       if (target instanceof View)
-        return [{ kind: 'view', file: target.into.path, name: target.name }];
+        return { kind: 'view', file: target.into.path, name: target.name };
       const file = this.#source(copies, target);
-      if (file === undefined) return [];
-      return [
-        {
-          kind: 'table',
-          file,
-          name: target.name,
-          raw: target.raw,
-          history: new SQLiteHistory(target).name,
-        },
-      ];
+      if (file === undefined)
+        throw new TypeError(
+          `Computed dataset ${this.name} reads ${target.name}, which no copy of the pipeline loads`,
+        );
+      return {
+        kind: 'table',
+        file,
+        name: target.name,
+        raw: target.raw,
+        history: new SQLiteHistory(target).name,
+      };
     });
   }
 
   // The file of the copy of the pipeline that loads target.
   #source(
-    copies: readonly ConfiguredCopy<SQLiteTable>[],
+    copies: readonly ConnectionCopy<SQLiteTable>[],
     target: SQLiteTable,
   ): string | undefined {
     const destination = copies.find(({ copy }) => copy.to === target)

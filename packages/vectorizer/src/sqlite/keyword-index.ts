@@ -5,7 +5,7 @@ import { open } from '@zukhruf/sqlite-open';
 import { transaction } from '@zukhruf/sqlite-transaction';
 
 import {
-  type ConfiguredCopy,
+  type ConnectionCopy,
   DerivedDataset,
   type FailureType,
   type PipelineClock,
@@ -100,7 +100,11 @@ export class KeywordIndex extends DerivedDataset<SQLiteTable> {
     Object.freeze(this);
   }
 
-  override validate(copies: readonly ConfiguredCopy<SQLiteTable>[]): void {
+  override validate({
+    copies,
+  }: {
+    readonly copies: readonly ConnectionCopy<SQLiteTable>[];
+  }): void {
     const made = copiesInto(
       copies,
       (destination) =>

@@ -1,13 +1,14 @@
 import postgres from 'postgres';
 
 import {
-  type ConfiguredCopy,
+  type ConnectionCopy,
   DerivedDataset,
   type FailureType,
   type PipelineClock,
   refreshView,
 } from '@eltjs/elt';
 
+import { ComputedDataset } from './computed-dataset.ts';
 import { postgresSession } from './postgres-checkpoint-session.ts';
 import { PostgresDerivedStatus } from './postgres-derived-status.ts';
 import { PostgresDestination } from './postgres-destination.ts';
@@ -59,7 +60,11 @@ export class View extends DerivedDataset<PostgresTable> {
     return `${marts}.${this.name}`;
   }
 
-  override validate(copies: readonly ConfiguredCopy<PostgresTable>[]): void {
+  override validate({
+    copies,
+  }: {
+    readonly copies: readonly ConnectionCopy<PostgresTable>[];
+  }): void {
     if (made(copies, this.into).has(this.qualifiedName))
       throw new TypeError(
         `View ${this.qualifiedName} has the name of a table or reader view a copy makes`,
@@ -76,7 +81,7 @@ export class View extends DerivedDataset<PostgresTable> {
     clock,
     signal,
   }: {
-    readonly copies: readonly ConfiguredCopy<PostgresTable>[];
+    readonly copies: readonly ConnectionCopy<PostgresTable>[];
     readonly earlier: readonly DerivedDataset<PostgresTable>[];
     readonly clock: PipelineClock;
     readonly signal?: AbortSignal;
@@ -98,7 +103,7 @@ export class View extends DerivedDataset<PostgresTable> {
       missing: missingRelation,
       awaited: new Set([
         ...made(copies, this.into),
-        ...earlier.flatMap((dataset) => derivedRelation(dataset) ?? []),
+        ...earlier.flatMap(derivedRelations),
       ]),
       withdraw: async () => {
         await session.sql.begin((transaction) =>
@@ -130,7 +135,7 @@ function missingRelation(error: unknown): string | undefined {
 // The reader views in marts and the raw tables in _warehouse that the
 // pipeline's copies make in the database of into, schema-qualified.
 export function made(
-  copies: readonly ConfiguredCopy<PostgresTable>[],
+  copies: readonly ConnectionCopy<PostgresTable>[],
   into: PostgresDestination,
 ): Set<string> {
   return new Set(
@@ -142,11 +147,13 @@ export function made(
   );
 }
 
-// The relation that a derived dataset of this package makes for readers.
-function derivedRelation(
+// The relations that a derived dataset makes, schema-qualified: each one of a
+// computed dataset, else the one that a kind names.
+function derivedRelations(
   dataset: DerivedDataset<PostgresTable>,
-): string | undefined {
+): readonly string[] {
+  if (dataset instanceof ComputedDataset) return dataset.relations;
   return 'qualifiedName' in dataset && typeof dataset.qualifiedName === 'string'
-    ? dataset.qualifiedName
-    : undefined;
+    ? [dataset.qualifiedName]
+    : [];
 }

@@ -29,6 +29,7 @@ import {
   DerivedDatasetError,
   IterableSource,
   Pipeline,
+  PipelineError,
 } from '@eltjs/elt';
 import {
   ComputedDataset,
@@ -308,6 +309,117 @@ test(
           ['b:0', 'dev'],
           ['c:0', 'docs'],
         ],
+      },
+    );
+  },
+);
+
+test(
+  'a vectorizer over a view that waits again keeps its passages and their vectors while it waits, and embeds nothing again once the view is back',
+  { skip: emulation },
+  async () => {
+    await using database = await scratch();
+    const { login } = database;
+    const model = new LetterModel();
+    let gone = true;
+    const stream = (snapshot: () => readonly Task[]) => ({
+      description: 'The tasks that the test gives.',
+      jsonSchema: tasksSchema,
+      primaryKey: ['name'] as const,
+      snapshot,
+    });
+    const source = new IterableSource({
+      identity: 'tasks',
+      streams: {
+        tasks: stream(() => [deploy, build]),
+        extras: stream(() => {
+          if (gone) throw new Error('the store is gone');
+          return [notes];
+        }),
+      },
+    });
+    const destination = new SqlServerDestination({ login });
+    // A new declaration of the view reads a table that no pass loaded yet.
+    const reading = (condition: string) => {
+      const view = new View({
+        into: destination,
+        name: 'chosen',
+        description: 'The chosen tasks.',
+        columns: {
+          name: 'Name of the task.',
+          title: 'Title of the task.',
+          category: 'Kind of task.',
+        },
+        sql: `SELECT name, title, category FROM tasks ${condition}`,
+      });
+      return new Pipeline({
+        clock: globalThis,
+        history: new SqlServerSyncHistory({ login }),
+        connections: [
+          new Connection({
+            name: 'tasks',
+            source,
+            destination,
+            steps: [
+              new Copy(source.streams.tasks, destination.table('tasks')),
+              new Copy(source.streams.extras, destination.table('extras')),
+            ],
+          }),
+        ],
+        derived: [
+          view,
+          new Vectorizer({
+            from: view,
+            name: 'docs',
+            description: 'The chosen tasks.',
+            key: 'name',
+            loading: { columns: ['title'] },
+            chunking: sizes,
+            embedding: { model, dimensions: 26, clock: globalThis },
+            metadata: ['category'],
+            indexing: { vectors: 'none' },
+          }),
+        ],
+        admission: new SemaphoreSlim(1),
+      });
+    };
+    const stored = async () => ({
+      passages: (
+        await database.rows(
+          `SELECT p.[id], p.[category] FROM marts.docs_passages AS p JOIN marts.docs_passage_vectors AS v ON v.[id] = p.[id] ORDER BY p.[id]`,
+        )
+      ).map((row) => ({ ...row })),
+      state: (
+        await database.rows(
+          `SELECT [state] FROM marts.derived_status WHERE [dataset] = N'marts.docs_passages'`,
+        )
+      )[0]?.state,
+    });
+    await assert.rejects(reading('').run(), PipelineError);
+    const embedded = model.embedded.length;
+    const joined = reading('WHERE EXISTS (SELECT 1 FROM extras)');
+
+    await assert.rejects(joined.run(), PipelineError);
+    const meanwhile = await stored();
+    gone = false;
+    await joined.run();
+
+    const passages = [
+      { id: 'a:0', category: 'ops' },
+      { id: 'b:0', category: 'dev' },
+    ];
+    assert.deepEqual(
+      {
+        meanwhile,
+        after: await stored(),
+        embedded,
+        again: model.embedded.length,
+      },
+      {
+        meanwhile: { passages, state: 'waiting' },
+        after: { passages, state: 'current' },
+        embedded: 2,
+        again: 2,
       },
     );
   },

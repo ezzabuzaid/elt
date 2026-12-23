@@ -1,6 +1,7 @@
 import {
   CompositeDataset,
   type ConfiguredCopy,
+  type ConnectionCopy,
   type DerivedDataset,
   DocumentText,
 } from '@eltjs/elt';
@@ -17,6 +18,7 @@ import {
   quote,
   rawTable,
   sameDatabase,
+  warehouseSchema,
 } from '@eltjs/elt-sqlserver';
 import { Embedding } from '@eltjs/embedding';
 
@@ -232,6 +234,10 @@ export class Vectorizer extends CompositeDataset<SqlServerTable> {
       name: names.passages,
       parts: rawParts,
       source,
+      sourceName:
+        options.from instanceof SqlServerTable
+          ? `${warehouseSchema}.${options.from.raw}`
+          : options.from.qualifiedName,
       join,
       metadata,
       language: options.keywords?.language ?? english,
@@ -320,9 +326,15 @@ export class Vectorizer extends CompositeDataset<SqlServerTable> {
 
   // A source table must be one that a copy loads into the database of the
   // vectorizer, and the copy's stream must declare each column that the
-  // vectorizer reads. A View's columns are its own SQL's, so its first
-  // refresh tells, as for any view.
-  override validate(copies: readonly ConfiguredCopy<SqlServerTable>[]): void {
+  // vectorizer reads, once a run knows that stream. A View's columns are its
+  // own SQL's, so its first refresh tells, as for any view.
+  override validate({
+    copies,
+    configured,
+  }: {
+    readonly copies: readonly ConnectionCopy<SqlServerTable>[];
+    readonly configured: readonly ConfiguredCopy<SqlServerTable>[];
+  }): void {
     const from = this.#from;
     if (!(from instanceof SqlServerTable)) return;
     refuseUndeclaredColumns({
@@ -332,6 +344,7 @@ export class Vectorizer extends CompositeDataset<SqlServerTable> {
         sameDatabase(destination, this.into),
       ),
       destination: 'its database',
+      configured,
       key: this.#key,
       metadata: this.#metadata,
       loading: this.#loading,

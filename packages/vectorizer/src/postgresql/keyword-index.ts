@@ -4,7 +4,7 @@ import { quoteIdentifier } from '@zukhruf/sql/postgres';
 import postgres from 'postgres';
 
 import {
-  type ConfiguredCopy,
+  type ConnectionCopy,
   DerivedDataset,
   type FailureType,
   type PipelineClock,
@@ -79,7 +79,11 @@ export class KeywordIndex extends DerivedDataset<PostgresTable> {
     Object.freeze(this);
   }
 
-  override validate(copies: readonly ConfiguredCopy<PostgresTable>[]): void {
+  override validate({
+    copies,
+  }: {
+    readonly copies: readonly ConnectionCopy<PostgresTable>[];
+  }): void {
     const made = copiesInto(
       copies,
       (destination) =>

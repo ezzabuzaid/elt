@@ -1,13 +1,14 @@
 import { SqlServerTableDoesNotExistError } from '@zukhruf/sql/sqlserver';
 
 import {
-  type ConfiguredCopy,
+  type ConnectionCopy,
   DerivedDataset,
   type FailureType,
   type PipelineClock,
   refreshView,
 } from '@eltjs/elt';
 
+import { ComputedDataset } from './computed-dataset.ts';
 import { SqlServerDerivedStatus } from './sql-server-derived-status.ts';
 import {
   SqlServerDestination,
@@ -61,7 +62,11 @@ export class View extends DerivedDataset<SqlServerTable> {
     return `${marts}.${this.name}`;
   }
 
-  override validate(copies: readonly ConfiguredCopy<SqlServerTable>[]): void {
+  override validate({
+    copies,
+  }: {
+    readonly copies: readonly ConnectionCopy<SqlServerTable>[];
+  }): void {
     if (made(copies, this.into).has(identifiers.key(this.qualifiedName)))
       throw new TypeError(
         `View ${this.qualifiedName} has the name of a table or reader view a copy makes`,
@@ -77,7 +82,7 @@ export class View extends DerivedDataset<SqlServerTable> {
     earlier,
     clock,
   }: {
-    readonly copies: readonly ConfiguredCopy<SqlServerTable>[];
+    readonly copies: readonly ConnectionCopy<SqlServerTable>[];
     readonly earlier: readonly DerivedDataset<SqlServerTable>[];
     readonly clock: PipelineClock;
   }): Promise<void> {
@@ -91,7 +96,7 @@ export class View extends DerivedDataset<SqlServerTable> {
       missing: missingRelation,
       awaited: new Set([
         ...made(copies, this.into),
-        ...earlier.flatMap((dataset) => derivedRelation(dataset) ?? []),
+        ...earlier.flatMap(derivedRelations).map(identifiers.key),
       ]),
       withdraw: () => withdrawView(dataSource, this.name),
       status: new SqlServerDerivedStatus(
@@ -123,7 +128,7 @@ function missingRelation(error: unknown): string | undefined {
 // pipeline's copies make in the database of into, schema-qualified and in
 // lower case.
 export function made(
-  copies: readonly ConfiguredCopy<SqlServerTable>[],
+  copies: readonly ConnectionCopy<SqlServerTable>[],
   into: SqlServerDestination,
 ): Set<string> {
   return new Set(
@@ -135,12 +140,13 @@ export function made(
   );
 }
 
-// The relation that a derived dataset of this package makes for readers, in
-// lower case.
-function derivedRelation(
+// The relations that a derived dataset makes, schema-qualified: each one of a
+// computed dataset, else the one that a kind names.
+function derivedRelations(
   dataset: DerivedDataset<SqlServerTable>,
-): string | undefined {
+): readonly string[] {
+  if (dataset instanceof ComputedDataset) return dataset.relations;
   return 'qualifiedName' in dataset && typeof dataset.qualifiedName === 'string'
-    ? identifiers.key(dataset.qualifiedName)
-    : undefined;
+    ? [dataset.qualifiedName]
+    : [];
 }

@@ -1362,6 +1362,78 @@ void test.each(
     }),
 );
 
+test('a run refuses a vectorizer whose table no copy of the pipeline loads', async () => {
+  await using scratch = await new TemporaryFiles().directory('vectorizer-');
+  const { vectorizer } = tasksPipeline({
+    directory: scratch.path,
+    rows: () => [],
+  });
+  const pipeline = new Pipeline({
+    clock: globalThis,
+    history: new SQLiteSyncHistory(),
+    connections: [],
+    derived: [vectorizer],
+    admission: new SemaphoreSlim(1),
+  });
+
+  await assert.rejects(pipeline.run(), {
+    name: 'TypeError',
+    message: /reads tasks, which no copy of the pipeline loads/,
+  });
+});
+
+test('a run whose source cannot describe the stream of a vectorizer fails the copy, not the columns of the vectorizer, which the first run that knows the stream refuses', async () => {
+  await using scratch = await new TemporaryFiles().directory('vectorizer-');
+  class Tasks extends IterableSource<{ tasks: typeof tasksSchema }> {
+    down = true;
+
+    override async discover(options: { readonly signal: AbortSignal }) {
+      if (this.down) throw new Error('the store is not there');
+      return super.discover(options);
+    }
+  }
+  const { vectorizer, destination, target } = tasksPipeline({
+    directory: scratch.path,
+    rows: () => [],
+    metadata: ['owner'],
+  });
+  const source = new Tasks({
+    identity: 'tasks',
+    streams: {
+      tasks: {
+        description: 'No task.',
+        jsonSchema: tasksSchema,
+        primaryKey: ['name'],
+        snapshot: () => [],
+      },
+    },
+  });
+  const pipeline = new Pipeline({
+    clock: globalThis,
+    history: new SQLiteSyncHistory(),
+    connections: [
+      new Connection({
+        name: 'tasks',
+        source,
+        destination,
+        steps: [new Copy(source.streams.tasks, target)],
+      }),
+    ],
+    derived: [vectorizer],
+    admission: new SemaphoreSlim(1),
+  });
+
+  await assert.rejects(pipeline.run(), {
+    name: 'PipelineError',
+    message: /the store is not there/,
+  });
+  source.down = false;
+  await assert.rejects(pipeline.run(), {
+    name: 'TypeError',
+    message: /the column owner of tasks/,
+  });
+});
+
 // The text of a plain text file.
 class TextParser extends DocumentParser {
   constructor() {

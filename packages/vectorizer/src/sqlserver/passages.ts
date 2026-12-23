@@ -3,7 +3,7 @@ import { hash } from 'node:crypto';
 import { poll } from '@zukhruf/async';
 
 import {
-  type ConfiguredCopy,
+  type ConnectionCopy,
   DerivedDataset,
   type FailureType,
   type PipelineClock,
@@ -84,20 +84,24 @@ export class Passages extends DerivedDataset<SqlServerTable> {
   readonly #catalog: string;
   readonly #language: number;
   readonly #source: string;
+  readonly #sourceName: string;
   readonly #join: string;
   readonly #metadata: readonly string[];
 
   // name: the table of the passages in marts. parts: the raw parts table of
   // the chunks in _warehouse, which keeps source, seq, start, end and text.
-  // source: the relation of the source rows, s in join. join: the condition
-  // that joins a part p to its source row s. metadata: the columns of the
-  // source row that each passage gives beside its text. language: the LCID
-  // of the word breaker of the full-text index, such as 1033 for English.
+  // source: the relation of the source rows, s in join, quoted, and
+  // sourceName its name with its schema, as an error of SQL Server gives it.
+  // join: the condition that joins a part p to its source row s. metadata:
+  // the columns of the source row that each passage gives beside its text.
+  // language: the LCID of the word breaker of the full-text index, such as
+  // 1033 for English.
   constructor({
     into,
     name,
     parts,
     source,
+    sourceName,
     join,
     metadata,
     language,
@@ -106,6 +110,7 @@ export class Passages extends DerivedDataset<SqlServerTable> {
     name: string;
     parts: string;
     source: string;
+    sourceName: string;
     join: string;
     metadata: readonly string[];
     language: number;
@@ -127,12 +132,17 @@ export class Passages extends DerivedDataset<SqlServerTable> {
     this.#catalog = quote(name);
     this.#language = language;
     this.#source = source;
+    this.#sourceName = sourceName;
     this.#join = join;
     this.#metadata = Object.freeze([...metadata]);
     Object.freeze(this);
   }
 
-  override validate(copies: readonly ConfiguredCopy<SqlServerTable>[]): void {
+  override validate({
+    copies,
+  }: {
+    readonly copies: readonly ConnectionCopy<SqlServerTable>[];
+  }): void {
     const made = copiesInto(copies, (destination) =>
       sameDatabase(destination, this.#into),
     ).map(({ copy: { to } }) => `${marts}.${to.name}`.toLowerCase());
@@ -161,15 +171,19 @@ export class Passages extends DerivedDataset<SqlServerTable> {
       clock,
     );
     try {
-      // The chunks have no parts table yet while they wait for their input,
-      // so the passages wait with them, and make nothing.
+      // The chunks have no parts table yet while they wait for their first
+      // input, and the source is not there while it is a view that waits or a
+      // table that a person dropped. The passages then wait with what they
+      // made. This read comes first, since the description of the metadata
+      // columns does not fail for a missing source: it gives a row with no
+      // name, which would count as another declaration and drop the passages.
       try {
         await dataSource.query(
-          `SELECT TOP (0) 1 AS [part] FROM ${this.#parts}`,
+          `SELECT TOP (0) 1 AS [part] FROM ${this.#parts}; SELECT TOP (0) 1 AS [row] FROM ${this.#source}`,
           {},
         );
       } catch (error) {
-        if (!this.#missingParts(error)) throw error;
+        if (!this.#missingInput(error)) throw error;
         await status.waiting();
         return;
       }
@@ -340,12 +354,12 @@ export class Passages extends DerivedDataset<SqlServerTable> {
     );
   }
 
-  #missingParts(error: unknown): boolean {
-    return (
-      numberOf(error) === invalidObject &&
-      Error.isError(error) &&
-      error.message.toLowerCase() ===
-        `invalid object name '${this.#partsName}'.`.toLowerCase()
+  #missingInput(error: unknown): boolean {
+    if (numberOf(error) !== invalidObject || !Error.isError(error))
+      return false;
+    const message = error.message.toLowerCase();
+    return [this.#partsName, this.#sourceName].some(
+      (name) => message === `invalid object name '${name}'.`.toLowerCase(),
     );
   }
 }

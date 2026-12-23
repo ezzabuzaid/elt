@@ -7,7 +7,7 @@ import { quoteIdentifier } from '@zukhruf/sql/postgres';
 import postgres from 'postgres';
 
 import {
-  type ConfiguredCopy,
+  type ConnectionCopy,
   DerivedDataset,
   type FailureType,
   type LoadedRow,
@@ -264,6 +264,16 @@ export class ComputedDataset<Input> extends DerivedDataset<PostgresTable> {
     return `${marts}.${this.name}`;
   }
 
+  // The relations that a refresh makes for readers and for a View after the
+  // dataset, which waits while they are not there.
+  get relations(): readonly string[] {
+    return [
+      this.qualifiedName,
+      `${warehouse}.${this.#table}`,
+      ...('parts' in this.#compute ? this.#compute.parts.names : []),
+    ];
+  }
+
   // The key, the engine columns and the rule's, which readers see.
   get #columns(): string[] {
     return [
@@ -280,21 +290,18 @@ export class ComputedDataset<Input> extends DerivedDataset<PostgresTable> {
       : [this.#output];
   }
 
-  override validate(copies: readonly ConfiguredCopy<PostgresTable>[]): void {
+  override validate({
+    copies,
+  }: {
+    readonly copies: readonly ConnectionCopy<PostgresTable>[];
+  }): void {
     for (const target of this.#from)
-      if (
-        !(target instanceof View) &&
-        this.#source(copies, target) === undefined
-      )
+      if (!(target instanceof View) && !loads(copies, target))
         throw new TypeError(
           `Computed dataset ${this.name} reads ${target.name}, which no copy of the pipeline loads`,
         );
     const relations = made(copies, this.into);
-    for (const relation of [
-      this.qualifiedName,
-      `${warehouse}.${this.#table}`,
-      ...('parts' in this.#compute ? this.#compute.parts.names : []),
-    ])
+    for (const relation of this.relations)
       if (relations.has(relation))
         throw new TypeError(
           `Computed dataset ${this.name} needs ${relation}, which a copy of the pipeline makes`,
@@ -306,12 +313,11 @@ export class ComputedDataset<Input> extends DerivedDataset<PostgresTable> {
   }
 
   override async refresh({
-    copies,
     clock,
     signal,
     trigger,
   }: {
-    readonly copies: readonly ConfiguredCopy<PostgresTable>[];
+    readonly copies: readonly ConnectionCopy<PostgresTable>[];
     readonly clock: PipelineClock;
     readonly signal?: AbortSignal;
     readonly trigger: RefreshTrigger;
@@ -333,7 +339,7 @@ export class ComputedDataset<Input> extends DerivedDataset<PostgresTable> {
       'computed',
       clock,
     );
-    const inputs = this.#inputRelations(copies);
+    const inputs = this.#inputRelations;
     const tables = inputs.filter(
       (input): input is TableInput => input.kind === 'table',
     );
@@ -741,16 +747,17 @@ export class ComputedDataset<Input> extends DerivedDataset<PostgresTable> {
     await sql.unsafe(statement);
   }
 
-  // Gives take the rows of each relation of from that exists yet, as the
-  // cursor fetches them: what the copies loaded, through its reader view, or
+  // Gives take the rows of each relation of from, as the cursor fetches
+  // them: what the copies loaded, through its reader view, or
   // what a view before this dataset gives (ADR 0051 of @eltjs/elt). Each
   // relation gives only the columns the rule reads that it has, so a row
   // reads as the whole row would.
-  // false while a relation reads a table that is gone, such as one a person
-  // dropped by hand: its copy loads it again, and the dataset waits with what
-  // it made, as a view waits. Read as no rows, it would delete every output,
-  // and the reload would pay the rule for each again. The catalog gives the
-  // columns of each relation; the read itself tells that a relation is gone.
+  // false while a relation is not there: its copy did not load it yet, a
+  // person dropped it, or it is a view that waits. The dataset then waits
+  // with what it made, as a view waits. Read as no rows, it would delete
+  // every output, and the next refresh would pay the rule for each again.
+  // The catalog gives the columns of each relation; the read itself tells
+  // that a relation is gone.
   async #rows(
     load: PostgresLoad,
     from: readonly InputRelation[],
@@ -763,13 +770,11 @@ export class ComputedDataset<Input> extends DerivedDataset<PostgresTable> {
     for (const relation of from) {
       const reader = found.get(relation.reader);
       if (
-        reader !== undefined &&
-        reader.oid !== null &&
-        (await this.#read(load, relation.reader, reader.columns, take))
+        reader === undefined ||
+        reader.oid === null ||
+        !(await this.#read(load, relation.reader, reader.columns, take))
       )
-        continue;
-      if (relation.kind === 'view') continue;
-      return false;
+        return false;
     }
     return true;
   }
@@ -802,48 +807,32 @@ export class ComputedDataset<Input> extends DerivedDataset<PostgresTable> {
     }
   }
 
-  // The relations of from that a refresh reads: each view, and each table
-  // that a copy of the pipeline loads into a Postgres database.
-  #inputRelations(
-    copies: readonly ConfiguredCopy<PostgresTable>[],
-  ): InputRelation[] {
-    return this.#from.flatMap((target): InputRelation[] => {
-      if (target instanceof View)
-        return [{ kind: 'view', reader: inMarts(target.name) }];
-      const reader = this.#loaded(copies, target);
-      if (reader === undefined) return [];
+  // The relations of from: each view, and each table that a copy of the
+  // pipeline loads into a Postgres database, which validate checked.
+  get #inputRelations(): InputRelation[] {
+    return this.#from.map((target): InputRelation => {
+      const reader = inMarts(target.name);
+      if (target instanceof View) return { kind: 'view', reader };
       const raw = inWarehouse(target.raw);
-      return [
-        {
-          kind: 'table',
-          reader,
-          raw,
-          history: new TargetHistory(raw).qualifiedName,
-        },
-      ];
+      return {
+        kind: 'table',
+        reader,
+        raw,
+        history: new TargetHistory(raw).qualifiedName,
+      };
     });
   }
+}
 
-  // The reader view of a target a copy of the pipeline loads; undefined
-  // while no copy of the pipeline loads it into a Postgres database.
-  #loaded(
-    copies: readonly ConfiguredCopy<PostgresTable>[],
-    target: PostgresTable,
-  ): string | undefined {
-    return this.#source(copies, target) === undefined
-      ? undefined
-      : inMarts(target.name);
-  }
-
-  // The destination of the copy of the pipeline that loads target.
-  #source(
-    copies: readonly ConfiguredCopy<PostgresTable>[],
-    target: PostgresTable,
-  ): PostgresDestination | undefined {
-    const destination = copies.find(({ copy }) => copy.to === target)
-      ?.connection.destination;
-    return destination instanceof PostgresDestination ? destination : undefined;
-  }
+// Whether a copy of the pipeline loads target into a Postgres database.
+function loads(
+  copies: readonly ConnectionCopy<PostgresTable>[],
+  target: PostgresTable,
+): boolean {
+  return copies.some(
+    ({ connection: { destination }, copy }) =>
+      copy.to === target && destination instanceof PostgresDestination,
+  );
 }
 
 // A value of a row as the JSON array of a write carries it to

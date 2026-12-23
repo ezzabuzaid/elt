@@ -10,7 +10,7 @@ import {
 } from '@zukhruf/sql/sqlserver';
 
 import {
-  type ConfiguredCopy,
+  type ConnectionCopy,
   DerivedDataset,
   type FailureType,
   type LoadedRow,
@@ -270,6 +270,16 @@ export class ComputedDataset<Input> extends DerivedDataset<SqlServerTable> {
     return `${marts}.${this.name}`;
   }
 
+  // The relations that a refresh makes for readers and for a View after the
+  // dataset, which waits while they are not there.
+  get relations(): readonly string[] {
+    return [
+      this.qualifiedName,
+      `${warehouse}.${rawTable(this.name)}`,
+      ...('parts' in this.#compute ? this.#compute.parts.names : []),
+    ];
+  }
+
   // The key, the engine columns and the rule's, which readers see and the
   // row hash counts.
   get #columns(): string[] {
@@ -287,18 +297,18 @@ export class ComputedDataset<Input> extends DerivedDataset<SqlServerTable> {
       : [this.#output];
   }
 
-  override validate(copies: readonly ConfiguredCopy<SqlServerTable>[]): void {
+  override validate({
+    copies,
+  }: {
+    readonly copies: readonly ConnectionCopy<SqlServerTable>[];
+  }): void {
     for (const target of this.#from)
       if (!(target instanceof View) && !this.#loads(copies, target))
         throw new TypeError(
           `Computed dataset ${this.name} reads ${target.name}, which no copy of the pipeline loads into its database`,
         );
     const relations = made(copies, this.into);
-    for (const relation of [
-      this.qualifiedName,
-      `${warehouse}.${rawTable(this.name)}`,
-      ...('parts' in this.#compute ? this.#compute.parts.names : []),
-    ])
+    for (const relation of this.relations)
       if (relations.has(identifiers.key(relation)))
         throw new TypeError(
           `Computed dataset ${this.name} needs ${relation}, which a copy of the pipeline makes`,
@@ -314,7 +324,7 @@ export class ComputedDataset<Input> extends DerivedDataset<SqlServerTable> {
     signal,
     trigger,
   }: {
-    readonly copies: readonly ConfiguredCopy<SqlServerTable>[];
+    readonly copies: readonly ConnectionCopy<SqlServerTable>[];
     readonly clock: PipelineClock;
     readonly signal?: AbortSignal;
     readonly trigger: RefreshTrigger;
@@ -737,17 +747,17 @@ export class ComputedDataset<Input> extends DerivedDataset<SqlServerTable> {
     );
   }
 
-  // Gives take the rows of each relation of from that exists yet, as the
-  // server sends them: what a copy into the database loaded, which validate
-  // checked, through its reader view, or what a view before this dataset
-  // gives (ADR 0051 of @eltjs/elt). Each relation gives only the columns the
-  // rule reads that it has, so a row reads as the whole row would.
-  // false while the reader view of a copy is gone, such as one a person
-  // dropped by hand: its copy makes it again, and the dataset waits with
-  // what it made, as a view waits. Read as no rows, it would delete every
-  // output, and the next refresh would pay the rule for each again. The
-  // catalog gives the columns of each relation; the read itself tells that a
-  // relation is gone.
+  // Gives take the rows of each relation of from, as the server sends them:
+  // what a copy into the database loaded, which validate checked, through its
+  // reader view, or what a view before this dataset gives (ADR 0051 of
+  // @eltjs/elt). Each relation gives only the columns the rule reads that it
+  // has, so a row reads as the whole row would.
+  // false while a relation is not there: its copy did not load it yet, a
+  // person dropped it, or it is a view that waits. The dataset then waits
+  // with what it made, as a view waits. Read as no rows, it would delete
+  // every output, and the next refresh would pay the rule for each again.
+  // The catalog gives the columns of each relation; the read itself tells
+  // that a relation is gone.
   async #rows(
     connection: MssqlDataSource,
     from: readonly InputRelation[],
@@ -762,23 +772,23 @@ export class ComputedDataset<Input> extends DerivedDataset<SqlServerTable> {
     );
     for (const relation of from) {
       const reader = found.get(relation.reader);
-      const read =
-        reader !== undefined &&
-        reader.identity !== null &&
-        (await streamRows(connection, relation.reader, {
+      if (
+        reader === undefined ||
+        reader.identity === null ||
+        !(await streamRows(connection, relation.reader, {
           columns: reader.columns,
           reads: rule.reads,
           take,
           signal,
-        }));
-      if (read || relation.kind === 'view') continue;
-      return false;
+        }))
+      )
+        return false;
     }
     return true;
   }
 
-  // The relations of from that a refresh reads: each view, and each table
-  // that a copy loads into the database, which validate checked.
+  // The relations of from: each view, and each table that a copy loads into
+  // the database, which validate checked.
   get #inputRelations(): InputRelation[] {
     return this.#from.map((target): InputRelation => {
       const reader = inMarts(target.name);
@@ -796,7 +806,7 @@ export class ComputedDataset<Input> extends DerivedDataset<SqlServerTable> {
   // Whether a copy of the pipeline loads target into the database of the
   // dataset.
   #loads(
-    copies: readonly ConfiguredCopy<SqlServerTable>[],
+    copies: readonly ConnectionCopy<SqlServerTable>[],
     target: SqlServerTable,
   ): boolean {
     return copies.some(

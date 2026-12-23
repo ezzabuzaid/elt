@@ -3,6 +3,7 @@ import { quoteIdentifier } from '@zukhruf/sql/sqlite';
 import {
   CompositeDataset,
   type ConfiguredCopy,
+  type ConnectionCopy,
   type DerivedDataset,
   DocumentText,
 } from '@eltjs/elt';
@@ -311,9 +312,15 @@ export class Vectorizer extends CompositeDataset<SQLiteTable> {
 
   // A source table must be one that a copy loads into the file of the
   // vectorizer, and the copy's stream must declare each column that the
-  // vectorizer reads. A View's columns are its own SQL's, so its first
-  // refresh tells, as for any view.
-  override validate(copies: readonly ConfiguredCopy<SQLiteTable>[]): void {
+  // vectorizer reads, once a run knows that stream. A View's columns are its
+  // own SQL's, so its first refresh tells, as for any view.
+  override validate({
+    copies,
+    configured,
+  }: {
+    readonly copies: readonly ConnectionCopy<SQLiteTable>[];
+    readonly configured: readonly ConfiguredCopy<SQLiteTable>[];
+  }): void {
     const from = this.#from;
     if (!(from instanceof SQLiteTable)) return;
     refuseUndeclaredColumns({
@@ -326,6 +333,7 @@ export class Vectorizer extends CompositeDataset<SQLiteTable> {
           destination.path === this.into.path,
       ),
       destination: this.into.path,
+      configured,
       key: this.#key,
       metadata: this.#metadata,
       loading: this.#loading,

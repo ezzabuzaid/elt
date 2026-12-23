@@ -12,14 +12,17 @@ import {
   type CopyConfiguration,
   type DerivedDataset,
   DerivedDatasetError,
+  type LoadedRow,
   Pipeline,
   PipelineError,
   Source,
   Stream,
+  UniformRule,
 } from '@eltjs/elt';
 import { SqlServerDatabase } from '@eltjs/sdk-microsoft-sql-server';
 
 import {
+  ComputedDataset,
   SqlServerDestination,
   type SqlServerLogin,
   SqlServerSyncHistory,
@@ -596,6 +599,196 @@ test(
         status: [
           { dataset: 'marts.candidates', state: 'waiting' },
           { dataset: 'marts.judgment_inputs', state: 'waiting' },
+        ],
+      },
+    );
+  },
+);
+
+const loud = { loud: { type: 'text', description: 'The id, loud.' } } as const;
+
+// A rule that a call pays for: it keeps each input it was asked for.
+class Shout extends UniformRule<string, typeof loud, readonly ['id']> {
+  readonly paid: string[] = [];
+  override readonly key = { name: 'id', description: 'The record.' };
+  override readonly output = loud;
+  override readonly batch = 10;
+  override readonly concurrency = 1;
+  override readonly reads = ['id'] as const;
+
+  override read({ id }: LoadedRow<'id'>) {
+    return { key: String(id), input: String(id) };
+  }
+
+  override async madeBy() {
+    return 'shout';
+  }
+
+  override async compute(inputs: readonly string[]) {
+    this.paid.push(...inputs);
+    return inputs.map((id) => ({ value: { loud: id.toUpperCase() } }));
+  }
+}
+
+test(
+  'a computed dataset over a view that waits again waits with the outputs it made, and pays no rule again once the view is back',
+  { skip: emulation },
+  async () => {
+    await using database = await scratch();
+    const { login, admin } = database;
+    const records = new Records(['a', 'b']);
+    const inputs = new Inputs(['x']);
+    const marts = new SqlServerDestination({ login });
+    const connections = [
+      new Connection({
+        name: 'records',
+        source: records,
+        destination: marts,
+        steps: [new Copy(records.records, marts.table('records'))],
+      }),
+      new Connection({
+        name: 'inputs',
+        source: inputs,
+        destination: marts,
+        steps: [new Copy(inputs.records, marts.table('dataset_inputs'))],
+      }),
+    ];
+    const compute = new Shout();
+    // A new declaration of the view reads a table that no pass loaded yet.
+    const reading = (sql: string) => {
+      const view = new View({
+        into: marts,
+        name: 'candidates',
+        description: 'The records to shout.',
+        columns: { id: 'Record id.' },
+        sql,
+      });
+      return new Pipeline({
+        clock: globalThis,
+        history: new SqlServerSyncHistory({ login }),
+        connections,
+        derived: [
+          view,
+          new ComputedDataset({
+            into: marts,
+            name: 'shouted',
+            description: 'Each candidate, loud.',
+            from: [view],
+            compute,
+          }),
+        ],
+        admission: new SemaphoreSlim(1),
+      });
+    };
+    const stored = async () => ({
+      outputs: plain(
+        await admin.query(
+          'SELECT [loud] FROM marts.shouted ORDER BY [loud]',
+          {},
+        ),
+      ),
+      states: plain(
+        await admin.query(
+          'SELECT [dataset], [state] FROM marts.derived_status ORDER BY [dataset]',
+          {},
+        ),
+      ),
+    });
+    inputs.failing = true;
+    const first = await rejection(reading('SELECT id FROM records').run());
+    assert.ok(first instanceof PipelineError, String(first));
+    const joined = reading(
+      'SELECT id FROM records WHERE EXISTS (SELECT 1 FROM dataset_inputs)',
+    );
+
+    const error = await rejection(joined.run());
+    const meanwhile = await stored();
+    inputs.failing = false;
+    await joined.run();
+
+    assert.ok(error instanceof PipelineError, String(error));
+    const outputs = [{ loud: 'A' }, { loud: 'B' }];
+    assert.deepEqual(
+      { meanwhile, after: await stored(), paid: compute.paid },
+      {
+        meanwhile: {
+          outputs,
+          states: [
+            { dataset: 'marts.candidates', state: 'waiting' },
+            { dataset: 'marts.shouted', state: 'waiting' },
+          ],
+        },
+        after: {
+          outputs,
+          states: [
+            { dataset: 'marts.candidates', state: 'current' },
+            { dataset: 'marts.shouted', state: 'current' },
+          ],
+        },
+        paid: ['a', 'b'],
+      },
+    );
+  },
+);
+
+test(
+  'a view over the raw table of a computed dataset that waits for its first input waits too, and the run rejects with the PipelineError that names the copy',
+  { skip: emulation },
+  async () => {
+    await using database = await scratch();
+    const { login, admin } = database;
+    const source = new Records(['a']);
+    const marts = new SqlServerDestination({ login });
+    const table = marts.table('records');
+    source.failing = true;
+    const pipeline = new Pipeline({
+      clock: globalThis,
+      history: new SqlServerSyncHistory({ login }),
+      connections: [
+        new Connection({
+          name: 'records',
+          source,
+          destination: marts,
+          steps: [new Copy(source.records, table)],
+        }),
+      ],
+      derived: [
+        new ComputedDataset({
+          into: marts,
+          name: 'shouted',
+          description: 'Each record, loud.',
+          from: [table],
+          compute: new Shout(),
+        }),
+        new View({
+          into: marts,
+          name: 'candidates',
+          description: 'The loud records.',
+          columns: { loud: 'The id, loud.' },
+          sql: 'SELECT loud FROM _warehouse.raw_shouted',
+        }),
+      ],
+      admission: new SemaphoreSlim(1),
+    });
+
+    const error = await rejection(pipeline.run());
+
+    assert.ok(error instanceof PipelineError, String(error));
+    assert.deepEqual(
+      {
+        errors: error.errors.map(({ message }: Error) => message),
+        states: plain(
+          await admin.query(
+            'SELECT [dataset], [state] FROM marts.derived_status ORDER BY [dataset]',
+            {},
+          ),
+        ),
+      },
+      {
+        errors: ['the store is gone'],
+        states: [
+          { dataset: 'marts.candidates', state: 'waiting' },
+          { dataset: 'marts.shouted', state: 'waiting' },
         ],
       },
     );

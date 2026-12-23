@@ -1,7 +1,7 @@
 import { open } from '@zukhruf/sqlite-open';
 
 import {
-  type ConfiguredCopy,
+  type ConnectionCopy,
   DerivedDataset,
   type FailureType,
   type PipelineClock,
@@ -9,6 +9,7 @@ import {
 } from '@eltjs/elt';
 
 import { busyTimeout } from './busy-timeout.ts';
+import { ComputedDataset } from './computed-dataset.ts';
 import { SQLiteDerivedStatus } from './sqlite-derived-status.ts';
 import { SQLiteDestination } from './sqlite-destination.ts';
 import type { SQLiteTable } from './sqlite-table.ts';
@@ -49,7 +50,11 @@ export class View extends DerivedDataset<SQLiteTable> {
     Object.freeze(this);
   }
 
-  override validate(copies: readonly ConfiguredCopy<SQLiteTable>[]): void {
+  override validate({
+    copies,
+  }: {
+    readonly copies: readonly ConnectionCopy<SQLiteTable>[];
+  }): void {
     if (this.#made(copies).has(this.name.toLowerCase()))
       throw new TypeError(
         `View ${this.name} has the name of a relation a copy makes`,
@@ -65,7 +70,7 @@ export class View extends DerivedDataset<SQLiteTable> {
     earlier,
     clock,
   }: {
-    readonly copies: readonly ConfiguredCopy<SQLiteTable>[];
+    readonly copies: readonly ConnectionCopy<SQLiteTable>[];
     readonly earlier: readonly DerivedDataset<SQLiteTable>[];
     readonly clock: PipelineClock;
   }): Promise<void> {
@@ -83,7 +88,7 @@ export class View extends DerivedDataset<SQLiteTable> {
           : undefined,
       awaited: new Set([
         ...this.#made(copies),
-        ...earlier.map(({ name }) => name.toLowerCase()),
+        ...earlier.flatMap(derivedRelations).map((name) => name.toLowerCase()),
       ]),
       withdraw: async () => withdrawSQLiteView(database, this.name),
       status: new SQLiteDerivedStatus(database, this.name, 'view', clock),
@@ -92,7 +97,7 @@ export class View extends DerivedDataset<SQLiteTable> {
 
   // The reader views and raw tables the pipeline's copies make in this view's
   // file, in lower case, as SQLite compares names.
-  #made(copies: readonly ConfiguredCopy<SQLiteTable>[]): Set<string> {
+  #made(copies: readonly ConnectionCopy<SQLiteTable>[]): Set<string> {
     return new Set(
       copies
         .filter(
@@ -104,4 +109,14 @@ export class View extends DerivedDataset<SQLiteTable> {
         .map((name) => name.toLowerCase()),
     );
   }
+}
+
+// The relations that a derived dataset makes: each one of a computed dataset,
+// else the one that it is named after.
+function derivedRelations(
+  dataset: DerivedDataset<SQLiteTable>,
+): readonly string[] {
+  return dataset instanceof ComputedDataset
+    ? dataset.relations
+    : [dataset.name];
 }
