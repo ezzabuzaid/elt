@@ -24,8 +24,11 @@ The package makes the tables and views of the state itself, so a host of a lake 
 - A table cannot be named `_elt`.
 
 - The lake folder must be on a local disk, since SQLite does not lock safely on a network share.
+- A load waits up to 30 seconds for a state file that another process keeps locked. After that it fails as `transient`, and elt tries it again.
 - An object store needs another home for the state. That is a decision for the version that adds one.
 
 ## Confirmation
 
 2026-12-22, on a file that elt-sqlite wrote with one complete and one failed pass: DuckDB 2.0.1 read `sync_status` through `sqlite_query`. A plain `SELECT` read `sync_attempts` and `stream_status`, and failed on `sync_status` and `extraction_coverage`.
+
+2026-12-23, with the state file locked by another process: a load waited out a lock of 20 seconds. A lock of 40 seconds made a load that had not begun fail after 30.0 seconds. A load in the middle recorded a `transient` failure, ran again by itself and succeeded. Each row was there once, for an append and an overwrite.
