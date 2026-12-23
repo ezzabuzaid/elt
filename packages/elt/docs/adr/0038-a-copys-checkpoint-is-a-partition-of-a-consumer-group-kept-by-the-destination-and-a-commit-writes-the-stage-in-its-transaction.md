@@ -2,6 +2,8 @@
 
 Status: Accepted 2026-11-28 (backlog #6281, #5599, #2015).
 
+Amended on 2026-12-23 (#9700) by [ADR 0054](./0054-a-clear-empties-the-target-in-the-transaction-that-resets-its-checkpoint.md): a clear resets the checkpoint and empties the target in one transaction, so the last sentence of point 6 no longer holds.
+
 Decision-makers: the zukhruf session mutex-8c decided the six points below from the evidence of the leaders; Ezz gave the go for the move ("Yes, for sure and use remove code") and ruled on the data: "Remember, no backward compatibility. Don't do any legacy work. Don't keep legacy stuff." and "No need to migrate anything. Consider there is no data. Let the host fail and the host should repair."
 
 elt kept its checkpoints in a `CheckpointStore` of its own, with a SQLite, a Postgres and a SQL Server store. Each store kept a binding beside each checkpoint, a lock or a lease for each copy, and the keyed entries of a STATE in spaces (ADRs 0035 and 0036). A copy committed its rows in the destination first and saved its checkpoint after, so a crash between the two replayed the rows: at least once (#2015). A second run of a copy failed with "Checkpoint <id> is in use by another run", and a lease of a dead holder kept a copy for minutes (#5599). `@zukhruf/checkpoint` now owns this domain (its ADR 0001: "these move in"): a `ConsumerGroup` claims each partition, a newer claim fences an older one, map states keep keyed state, and a commit can run the output's write in its own transaction.

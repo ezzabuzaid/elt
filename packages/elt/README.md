@@ -2685,6 +2685,7 @@ One use case each, with a full program that you can run:
 - [ADR 0051](./docs/adr/0051-a-computed-refresh-keeps-the-inputs-it-read-on-disk-so-its-heap-does-not-grow-with-them.md): a computed refresh keeps the inputs it read on disk, so its heap does not grow with them.
 - [ADR 0052](./docs/adr/0052-a-stream-whose-every-sync-lists-every-row-declares-it-so-a-destination-can-load-it-again-from-its-upstream.md): a stream whose every sync lists every row declares it, so a destination can load it again from its upstream.
 - [ADR 0053](./docs/adr/0053-a-computed-refresh-keeps-an-output-whose-input-its-rule-cannot-identify-now.md): a computed refresh keeps an output whose input its rule cannot identify now.
+- [ADR 0054](./docs/adr/0054-a-clear-empties-the-target-in-the-transaction-that-resets-its-checkpoint.md): a clear empties the target in the transaction that resets its checkpoint.
 
 ## Development
 
