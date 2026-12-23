@@ -378,6 +378,79 @@ void test.each(
     }),
 );
 
+void test.each(
+  [
+    {
+      name: 'RSS',
+      type: 'application/rss+xml',
+      feed: `<rss version="2.0"><channel><title>Journal</title><link>https://feed.test/</link><description>Updates</description>
+        <item><title>A</title><link>https://feed.test/dated</link><pubDate>Tue, 01 Dec 2026 08:30:00 +0300</pubDate></item>
+        <item><title>B</title><link>https://feed.test/undated</link></item>
+        <item><title>C</title><link>https://feed.test/no-date</link><pubDate>soon</pubDate></item></channel></rss>`,
+    },
+    {
+      name: 'Atom',
+      type: 'application/atom+xml',
+      feed: `<feed xmlns="http://www.w3.org/2005/Atom"><title>Journal</title><id>https://feed.test/</id><updated>2026-12-02T00:00:00Z</updated>
+        <entry><title>A</title><id>a</id><link href="https://feed.test/dated"/><published>2026-12-01T08:30:00+03:00</published></entry>
+        <entry><title>B</title><id>b</id><link href="https://feed.test/undated"/></entry>
+        <entry><title>C</title><id>c</id><link href="https://feed.test/no-date"/><published>soon</published></entry></feed>`,
+    },
+    {
+      name: 'JSON Feed',
+      type: 'application/feed+json',
+      feed: JSON.stringify({
+        version: 'https://jsonfeed.org/version/1.1',
+        title: 'Journal',
+        items: [
+          {
+            id: 'a',
+            url: 'https://feed.test/dated',
+            date_published: '2026-12-01T08:30:00+03:00',
+          },
+          { id: 'b', url: 'https://feed.test/undated' },
+          {
+            id: 'c',
+            url: 'https://feed.test/no-date',
+            date_published: 'soon',
+          },
+        ],
+      }),
+    },
+  ],
+  ({ name, type, feed }) =>
+    test(`an item of ${name} gives its page the date it was published, in UTC, and none when the item has no date or a text that is no date`, async (t) => {
+      await using _server = site(
+        http.get(
+          'https://feed.test/feed',
+          () => new HttpResponse(feed, { headers: { 'content-type': type } }),
+        ),
+        http.get('https://feed.test/*', () =>
+          HttpResponse.html('<p>Item.</p>'),
+        ),
+      );
+      await using clock = new TestClock(t, start);
+
+      const entries = await clock.until(
+        crawl(listings(clock), 'https://feed.test/feed', t.signal),
+      );
+
+      assert.deepEqual(failures(entries), []);
+      assert.deepEqual(
+        Object.fromEntries(
+          entries.flatMap((entry) =>
+            'error' in entry ? [] : [[entry.url, entry.published]],
+          ),
+        ),
+        {
+          'https://feed.test/dated': '2026-12-01T05:30:00.000Z',
+          'https://feed.test/undated': null,
+          'https://feed.test/no-date': null,
+        },
+      );
+    }),
+);
+
 test('labeled feed anchors discover pages without accepting ordinary navigation', async (t) => {
   await using upstream = await new HttpServer((request, response) => {
     switch (request.url) {
