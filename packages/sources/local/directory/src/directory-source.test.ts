@@ -53,6 +53,17 @@ const fullRefresh = {
   destinationSyncMode: 'overwrite',
 } as const;
 
+// Reads a file as text.
+class TextParser extends DocumentParser {
+  constructor() {
+    super('test:text');
+  }
+
+  parse(path: string): Promise<string> {
+    return readFile(path, 'utf8');
+  }
+}
+
 // A folder of the host beside the folders that the source reads, with the
 // database that the files stream loads into.
 class Host {
@@ -91,6 +102,28 @@ class Host {
         }),
       ],
     });
+  }
+
+  // A copy that also reads each file as text.
+  textPipeline(source: DirectorySource): Pipeline<SQLiteTable> {
+    return this.pipeline(source, {
+      target: this.destination.table('files', (c) => [
+        c.text('directory'),
+        c.text('path'),
+        c.text('content').from(source.files.file).parse(new TextParser()),
+      ]),
+    });
+  }
+
+  // The text of each loaded file, by its path in its folder.
+  texts(): Record<string, unknown> {
+    using database = open(this.destination.path, { readOnly: true });
+    return Object.fromEntries(
+      database
+        .prepare('SELECT "path", "content" FROM "files"')
+        .all()
+        .map(({ path, content }) => [String(path), content]),
+    );
   }
 
   // The loaded files, each by its path on the machine.
@@ -290,62 +323,69 @@ test('a folder that gives its names and refuses its files keeps their rows', asy
   }
 });
 
-// Reads a file as text.
-class TextParser extends DocumentParser {
-  constructor() {
-    super('test:text');
-  }
-
-  parse(path: string): Promise<string> {
-    return readFile(path, 'utf8');
-  }
-}
-
-test('a file that this process may not read keeps its row with no text and is named by each run, while the others load, and it loads with access', async () => {
+test('a file that is refused from the start has no row and is named by each run, while the others load, and it loads with access', async () => {
   await using folder = await new TemporaryFiles().directory('folder-', {
     files: { 'a.md': 'one', 'secret.md': 'two', 'x/b.md': 'three' },
   });
   await using scratch = await new TemporaryFiles().directory('host-');
   const host = new Host(scratch.path);
-  const source = new DirectorySource({ directories: [folder.path] });
-  const pipeline = host.pipeline(source, {
-    target: host.destination.table('files', (c) => [
-      c.text('directory'),
-      c.text('path'),
-      c.text('content').from(source.files.file).parse(new TextParser()),
-    ]),
-  });
-  const contents = () => {
-    using database = open(host.destination.path, { readOnly: true });
-    return database
-      .prepare('SELECT "content" FROM "files" ORDER BY "path"')
-      .all()
-      .map(({ content }) => content);
-  };
+  const pipeline = host.textPipeline(
+    new DirectorySource({ directories: [folder.path] }),
+  );
   const secret = join(folder.path, 'secret.md');
   await chmod(secret, 0o000);
 
   const first = await load(pipeline);
   const second = await load(pipeline);
+  const refused = host.texts();
+  await chmod(secret, 0o600);
+  const allowed = await load(pipeline);
 
   for (const { failures } of [first, second]) {
+    assert.equal(failures.length, 1);
     assert.equal(failures[0]?.failureType, 'config');
     assert.ok(failures[0].error instanceof UnreadEntriesError);
     assert.deepEqual(failures[0].error.paths, ['secret.md']);
   }
-  assert.equal(first.count, 3);
+  assert.equal(first.count, 2);
   assert.equal(second.count, 0);
-  assert.deepEqual(contents(), ['one', null, 'three']);
-  await chmod(secret, 0o600);
-  assert.deepEqual(await load(pipeline), {
-    count: 1,
-    deleted: 0,
-    failures: [],
+  assert.deepEqual(refused, { 'a.md': 'one', 'x/b.md': 'three' });
+  assert.deepEqual(allowed, { count: 1, deleted: 0, failures: [] });
+  assert.deepEqual(host.texts(), {
+    'a.md': 'one',
+    'secret.md': 'two',
+    'x/b.md': 'three',
   });
-  assert.deepEqual(contents(), ['one', 'two', 'three']);
 });
 
-test('a copy that takes no file tells which files this process may read, and names none that it may not', async () => {
+test('a loaded file that is refused and edited keeps its old row and text, and loads the new text with access', async () => {
+  await using folder = await new TemporaryFiles().directory('folder-', {
+    files: { 'a.md': 'one', 'secret.md': 'old' },
+  });
+  await using scratch = await new TemporaryFiles().directory('host-');
+  const host = new Host(scratch.path);
+  const pipeline = host.textPipeline(
+    new DirectorySource({ directories: [folder.path] }),
+  );
+  const secret = join(folder.path, 'secret.md');
+  await load(pipeline);
+  await chmod(secret, 0o200);
+  await writeFile(secret, 'longer');
+
+  const { count, deleted, failures } = await load(pipeline);
+  const refused = host.texts();
+  await chmod(secret, 0o600);
+  const allowed = await load(pipeline);
+
+  assert.deepEqual({ count, deleted }, { count: 0, deleted: 0 });
+  assert.ok(failures[0]?.error instanceof UnreadEntriesError);
+  assert.deepEqual(failures[0].error.paths, ['secret.md']);
+  assert.deepEqual(refused, { 'a.md': 'one', 'secret.md': 'old' });
+  assert.deepEqual(allowed, { count: 1, deleted: 0, failures: [] });
+  assert.deepEqual(host.texts(), { 'a.md': 'one', 'secret.md': 'longer' });
+});
+
+test('a copy that takes no file loads the row of a file that this process may not read, and names none', async () => {
   await using folder = await new TemporaryFiles().directory('folder-', {
     files: { 'a.md': '1', 'secret.md': '1' },
   });
@@ -354,45 +394,36 @@ test('a copy that takes no file tells which files this process may read, and nam
   const pipeline = host.pipeline(
     new DirectorySource({ directories: [folder.path] }),
   );
-  const readable = () => {
-    using database = open(host.destination.path, { readOnly: true });
-    return database
-      .prepare('SELECT "path", "readable" FROM "files" ORDER BY "path"')
-      .all()
-      .map(({ path, readable }) => [path, readable]);
-  };
   await chmod(join(folder.path, 'secret.md'), 0o000);
 
-  const refused = await load(pipeline);
-  const before = readable();
-  await chmod(join(folder.path, 'secret.md'), 0o600);
-  await load(pipeline);
+  const result = await load(pipeline);
 
-  assert.deepEqual(refused, { count: 2, deleted: 0, failures: [] });
-  assert.deepEqual(before, [
-    ['a.md', 1],
-    ['secret.md', 0],
-  ]);
-  assert.deepEqual(readable(), [
-    ['a.md', 1],
-    ['secret.md', 1],
+  assert.deepEqual(result, { count: 2, deleted: 0, failures: [] });
+  assert.deepEqual(host.files(), [
+    join(folder.path, 'a.md'),
+    join(folder.path, 'secret.md'),
   ]);
 });
 
 // One pass over FOLDER, in a process of its own, whose user can differ from
-// the one of the test. It writes the refs and the unread entries.
+// the one of the test. It writes what the run did and the text of each file.
 const onePass = `
+  const { readFile } = await import('node:fs/promises');
   const { SemaphoreSlim } = await import('@zukhruf/async');
-  const { Connection, Copy, Pipeline } = await import('@eltjs/elt');
+  const { Connection, Copy, DocumentParser, Pipeline } = await import('@eltjs/elt');
   const { SQLiteDestination, SQLiteSyncHistory, warehouse } = await import('@eltjs/elt-sqlite');
   const { open } = await import('@zukhruf/sqlite-open');
   const { DirectorySource } = await import(process.env.SOURCE);
+  class TextParser extends DocumentParser {
+    constructor() { super('test:text'); }
+    parse(path) { return readFile(path, 'utf8'); }
+  }
   const source = new DirectorySource({ directories: [process.env.FOLDER] });
   const destination = new SQLiteDestination({ path: process.env.OUT + '/out.sqlite' });
   { using database = open(destination.path); warehouse.apply(database, { rows: 'keep' }); }
   const files = destination.table('files', (c) => [
     c.text('directory'), c.text('path'),
-    c.text('ref').from(source.files.file.store(source.originals)),
+    c.text('content').from(source.files.file).parse(new TextParser()),
   ]);
   const pipeline = new Pipeline({
     history: new SQLiteSyncHistory(), clock: globalThis, admission: new SemaphoreSlim(1),
@@ -402,55 +433,103 @@ const onePass = `
       }),
     ] })],
   });
-  let unread = [];
-  try { await pipeline.run(); } catch (error) {
-    unread = error.results[0].failures.flatMap((failure) => failure.error.paths);
+  let results, unread = [];
+  try { results = await pipeline.run(); } catch (error) {
+    results = error.results;
+    unread = results[0].failures.flatMap((failure) => failure.error.paths);
   }
+  const [{ count, deleted }] = results;
   using database = open(destination.path, { readOnly: true });
-  const stored = database.prepare('SELECT "path" FROM "files" WHERE "ref" IS NOT NULL ORDER BY "path"').all();
-  process.stdout.write(JSON.stringify({ stored: stored.map(({ path }) => path), unread }));
+  const rows = database.prepare('SELECT "path", "content" FROM "files"').all();
+  const texts = Object.fromEntries(rows.map(({ path, content }) => [path, content]));
+  process.stdout.write(JSON.stringify({ count, deleted, unread, texts }));
 `;
 
+// The root of a user namespace may read each file of the user of the test. So
+// a file gets and loses access with no chmod, which would move its ctime.
+const asRoot = ['unshare', '-Ur'] as const;
+const skipWithoutNamespace =
+  spawnSync('unshare', ['-Ur', 'true']).status !== 0 &&
+  'it needs a user namespace of Linux, whose root may read the file';
+
+function runOnePass(
+  folder: string,
+  out: string,
+  user: readonly string[] = [],
+): unknown {
+  const [command = process.execPath, ...args] = [
+    ...user,
+    ...[process.execPath, '--input-type=module', '-e', onePass],
+  ];
+  const { status, stdout, stderr } = spawnSync(command, args, {
+    cwd: join(import.meta.dirname, '..'),
+    env: {
+      ...process.env,
+      SOURCE: pathToFileURL(join(import.meta.dirname, 'directory-source.ts'))
+        .href,
+      FOLDER: folder,
+      OUT: out,
+    },
+    encoding: 'utf8',
+    timeout: 60_000,
+  });
+  assert.equal(status, 0, stderr.slice(0, 1000));
+  return JSON.parse(stdout);
+}
+
 test(
-  'a file that this process may read again loads, also when the file did not change',
-  {
-    skip:
-      spawnSync('unshare', ['-Ur', 'true']).status !== 0 &&
-      'it needs a user namespace of Linux, whose root may read the file',
-  },
+  'a file that is refused from the start loads with access, also when the file did not change',
+  { skip: skipWithoutNamespace },
   async () => {
     await using folder = await new TemporaryFiles().directory('folder-', {
-      files: { 'a.md': '1', 'secret.md': '1' },
+      files: { 'a.md': 'one', 'secret.md': 'two' },
     });
     await using scratch = await new TemporaryFiles().directory('host-');
     await chmod(join(folder.path, 'secret.md'), 0o000);
-    const pass = (...user: string[]): unknown => {
-      const [command = process.execPath, ...args] = [
-        ...user,
-        ...[process.execPath, '--input-type=module', '-e', onePass],
-      ];
-      const { status, stdout, stderr } = spawnSync(command, args, {
-        cwd: join(import.meta.dirname, '..'),
-        env: {
-          ...process.env,
-          SOURCE: pathToFileURL(
-            join(import.meta.dirname, 'directory-source.ts'),
-          ).href,
-          FOLDER: folder.path,
-          OUT: scratch.path,
-        },
-        encoding: 'utf8',
-        timeout: 60_000,
-      });
-      assert.equal(status, 0, stderr.slice(0, 1000));
-      return JSON.parse(stdout);
+
+    const refused = runOnePass(folder.path, scratch.path);
+    const again = runOnePass(folder.path, scratch.path);
+    const allowed = runOnePass(folder.path, scratch.path, asRoot);
+
+    const named = {
+      deleted: 0,
+      unread: ['secret.md'],
+      texts: { 'a.md': 'one' },
     };
+    assert.deepEqual(refused, { count: 1, ...named });
+    assert.deepEqual(again, { count: 0, ...named });
+    assert.deepEqual(allowed, {
+      count: 1,
+      deleted: 0,
+      unread: [],
+      texts: { 'a.md': 'one', 'secret.md': 'two' },
+    });
+  },
+);
 
-    const refused = pass();
-    const allowed = pass('unshare', '-Ur');
+test(
+  'a loaded file that this process may no longer read keeps its row and its text and is named, and a run with access writes nothing',
+  { skip: skipWithoutNamespace },
+  async () => {
+    await using folder = await new TemporaryFiles().directory('folder-', {
+      files: { 'a.md': 'one', 'secret.md': 'two' },
+    });
+    await using scratch = await new TemporaryFiles().directory('host-');
+    await chmod(join(folder.path, 'secret.md'), 0o000);
+    const texts = { 'a.md': 'one', 'secret.md': 'two' };
 
-    assert.deepEqual(refused, { stored: ['a.md'], unread: ['secret.md'] });
-    assert.deepEqual(allowed, { stored: ['a.md', 'secret.md'], unread: [] });
+    const loaded = runOnePass(folder.path, scratch.path, asRoot);
+    const refused = runOnePass(folder.path, scratch.path);
+    const allowed = runOnePass(folder.path, scratch.path, asRoot);
+
+    assert.deepEqual(loaded, { count: 2, deleted: 0, unread: [], texts });
+    assert.deepEqual(refused, {
+      count: 0,
+      deleted: 0,
+      unread: ['secret.md'],
+      texts,
+    });
+    assert.deepEqual(allowed, { count: 0, deleted: 0, unread: [], texts });
   },
 );
 

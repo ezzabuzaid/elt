@@ -2,9 +2,11 @@
 export type Disk = { readonly path: string; readonly identity: string };
 
 // What a STATE saves of a folder beside the snapshot: which folder was at the
-// path when the pass listed it, and which disks were below it (ADR 0003).
+// path when the pass listed it, and which disks were below it (ADR 0003). The
+// identity is null until a listing finds a file of the folder's own, one that
+// is on no disk below it.
 export type FolderState = {
-  readonly identity: string;
+  readonly identity: string | null;
   readonly disks: readonly Disk[];
 };
 
@@ -14,7 +16,7 @@ export function parseFolderState(state: unknown): FolderState | null {
   if (
     typeof state === 'object' &&
     'identity' in state &&
-    typeof state.identity === 'string' &&
+    (state.identity === null || typeof state.identity === 'string') &&
     'disks' in state &&
     isDisks(state.disks)
   )

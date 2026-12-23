@@ -1,7 +1,13 @@
 import assert from 'node:assert/strict';
 import { type ChildProcess, spawn, spawnSync } from 'node:child_process';
 import { once } from 'node:events';
-import { mkdirSync, rmdirSync, utimesSync, writeFileSync } from 'node:fs';
+import {
+  chmodSync,
+  mkdirSync,
+  rmdirSync,
+  utimesSync,
+  writeFileSync,
+} from 'node:fs';
 import { readFile, rm } from 'node:fs/promises';
 import { join } from 'node:path';
 
@@ -305,11 +311,13 @@ test(
 
     const covered = await host.load(source);
     const stillCovered = await host.load(source);
+    const coveredAgain = await host.load(source);
     disk.unmount('f/usb');
     const back = await host.load(source);
 
     assert.deepEqual(covered, { ...nothing, failed: [['usb']] });
     assert.deepEqual(stillCovered, covered);
+    assert.deepEqual(coveredAgain, covered);
     assert.deepEqual(back, nothing);
     assert.deepEqual(host.texts(), { 'home.md': 'home', 'usb/a.md': 'a' });
   },
@@ -546,6 +554,173 @@ test(
     assert.deepEqual(bothAway, { ...nothing, failed: [['usb']] });
     assert.deepEqual(innerAway, { ...nothing, failed: [['usb/card']] });
     assert.deepEqual(host.texts(), { 'usb/a.md': 'a', 'usb/card/b.md': 'b' });
+  },
+);
+
+// The inner disk is mounted only once the outer one is away, as when the
+// system made the mount point of the inner one again in a plain folder.
+test(
+  'a disk that is away keeps its rows and is named while another disk is mounted below its path, whose files load and lose their rows as on any disk',
+  mounts,
+  async () => {
+    await using scratch = await new TemporaryFiles().directory('host-');
+    mkdirSync(join(scratch.path, 'f/data'), { recursive: true });
+    await using machine = await openMounts(scratch.path);
+    const cache = join(machine.path, 'f/data/cache');
+    const outer = machine.disk('outer');
+    const inner = machine.disk('inner');
+    outer.mount('f/data');
+    writeFileSync(join(machine.path, 'f/data/a.md'), 'a');
+    const host = new Host(scratch.path);
+    const source = new DirectorySource({
+      directories: [join(machine.path, 'f')],
+    });
+    await host.load(source);
+    outer.unmount('f/data');
+    mkdirSync(cache);
+    inner.mount('f/data/cache');
+    writeFileSync(join(cache, 'b.md'), 'b');
+    writeFileSync(join(cache, 'c.md'), 'c');
+
+    const added = await host.load(source);
+    writeFileSync(join(cache, 'b.md'), 'edited');
+    const edited = await host.load(source);
+    await rm(join(cache, 'c.md'));
+    const deleted = await host.load(source);
+
+    const failed = [['data']];
+    assert.deepEqual(added, { count: 2, deleted: 0, failed });
+    assert.deepEqual(edited, { count: 1, deleted: 0, failed });
+    assert.deepEqual(deleted, { count: 0, deleted: 1, failed });
+    assert.deepEqual(host.texts(), {
+      'data/a.md': 'a',
+      'data/cache/b.md': 'edited',
+    });
+  },
+);
+
+test(
+  'a folder that is itself a disk that went away fails and deletes nothing while another disk is mounted below its path',
+  mounts,
+  async () => {
+    await using scratch = await new TemporaryFiles().directory('host-');
+    mkdirSync(join(scratch.path, 'f'));
+    await using machine = await openMounts(scratch.path);
+    const folder = join(machine.path, 'f');
+    const itself = machine.disk('itself');
+    const inner = machine.disk('inner');
+    itself.mount('f');
+    writeFileSync(join(folder, 'a.md'), 'a');
+    const host = new Host(scratch.path);
+    const source = new DirectorySource({ directories: [folder] });
+    await host.load(source);
+    itself.unmount('f');
+    mkdirSync(join(folder, 'cache'));
+    inner.mount('f/cache');
+    writeFileSync(join(folder, 'cache/b.md'), 'b');
+
+    const away = await host.load(source);
+    const stillAway = await host.load(source);
+
+    for (const { deleted, failed } of [away, stillAway]) {
+      assert.equal(deleted, 0);
+      assert.match(String(failed), /DirectoryUnavailableError/);
+    }
+    assert.equal(host.texts()['a.md'], 'a');
+  },
+);
+
+test(
+  'a folder that only holds disks can be made again: a disk that is not there yet is named, and a run writes nothing once it is back',
+  mounts,
+  async () => {
+    await using scratch = await new TemporaryFiles().directory('host-');
+    mkdirSync(join(scratch.path, 'media/usb'), { recursive: true });
+    await using machine = await openMounts(scratch.path);
+    const folder = join(machine.path, 'media');
+    const usb = join(folder, 'usb');
+    const disk = machine.disk('usb');
+    disk.mount('media/usb');
+    writeFileSync(join(usb, 'a.md'), 'a');
+    const host = new Host(scratch.path);
+    const source = new DirectorySource({ directories: [folder] });
+    const first = await host.load(source);
+    disk.unmount('media/usb');
+    rmdirSync(usb);
+    rmdirSync(folder);
+    mkdirSync(folder);
+
+    const notYet = await host.load(source);
+    mkdirSync(usb);
+    disk.mount('media/usb');
+    const back = await host.load(source);
+
+    assert.deepEqual(first, { count: 1, deleted: 0, failed: [] });
+    assert.deepEqual(notYet, { ...nothing, failed: [['usb']] });
+    assert.deepEqual(back, nothing);
+    assert.deepEqual(host.texts(), { 'usb/a.md': 'a' });
+  },
+);
+
+// macOS lets only root mount a disk on a disk.
+test(
+  'a disk that goes away from a disk with no file of its own is named, and not the outer one',
+  linuxOnly,
+  async () => {
+    await using scratch = await new TemporaryFiles().directory('host-');
+    mkdirSync(join(scratch.path, 'f/usb'), { recursive: true });
+    await using machine = await openMounts(scratch.path);
+    const card = join(machine.path, 'f/usb/card');
+    const outer = machine.disk('outer');
+    const inner = machine.disk('inner');
+    outer.mount('f/usb');
+    mkdirSync(card);
+    inner.mount('f/usb/card');
+    writeFileSync(join(card, 'a.md'), 'a');
+    const host = new Host(scratch.path);
+    const source = new DirectorySource({
+      directories: [join(machine.path, 'f')],
+    });
+    const first = await host.load(source);
+    inner.unmount('f/usb/card');
+
+    const innerAway = await host.load(source);
+    outer.unmount('f/usb');
+    const bothAway = await host.load(source);
+
+    assert.deepEqual(first, { count: 1, deleted: 0, failed: [] });
+    assert.deepEqual(innerAway, { ...nothing, failed: [['usb/card']] });
+    assert.deepEqual(bothAway, { ...nothing, failed: [['usb']] });
+    assert.deepEqual(host.texts(), { 'usb/card/a.md': 'a' });
+  },
+);
+
+test(
+  'a disk that covers a folder with files keeps their rows also after a run that could not read a folder on it',
+  mounts,
+  async () => {
+    await using scratch = await new TemporaryFiles().directory('host-', {
+      files: { 'f/usb/x/a.md': 'a' },
+    });
+    await using machine = await openMounts(scratch.path);
+    const refused = join(machine.path, 'f/usb/x');
+    const disk = machine.disk('usb');
+    const host = new Host(scratch.path);
+    const source = new DirectorySource({
+      directories: [join(machine.path, 'f')],
+    });
+    await host.load(source);
+    disk.mount('f/usb');
+    mkdirSync(refused);
+    chmodSync(refused, 0o000);
+
+    const unread = await host.load(source);
+    chmodSync(refused, 0o755);
+    const read = await host.load(source);
+
+    assert.deepEqual(unread, { ...nothing, failed: [['usb/x', 'usb']] });
+    assert.deepEqual(read, { ...nothing, failed: [['usb']] });
+    assert.deepEqual(host.texts(), { 'usb/x/a.md': 'a' });
   },
 );
 

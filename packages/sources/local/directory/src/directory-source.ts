@@ -169,10 +169,10 @@ export class DirectorySource extends Source {
         yield message;
         continue;
       }
-      const { path, availableLocally, readable } = message.data;
+      const { path, availableLocally } = message.data;
       yield {
         ...message,
-        file: availableLocally && readable ? join(folder.path, path) : null,
+        file: availableLocally ? join(folder.path, path) : null,
       };
     }
     if (listing.unread.length > 0)

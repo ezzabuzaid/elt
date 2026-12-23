@@ -39,21 +39,8 @@ const jsonSchema = {
       description:
         'Whether the content of the file is on this machine. False for an iCloud file that macOS has not downloaded, which has a row and no text or stored file.',
     },
-    readable: {
-      type: 'boolean',
-      description:
-        'Whether this process may read the file. False for a file that the system refuses to it, which has a row and no text or stored file until the process gets access.',
-    },
   },
-  required: [
-    'directory',
-    'path',
-    'size',
-    'mtime',
-    'ctime',
-    'availableLocally',
-    'readable',
-  ],
+  required: ['directory', 'path', 'size', 'mtime', 'ctime', 'availableLocally'],
 } as const;
 
 export type FileRecord = SchemaRecord<typeof jsonSchema.properties>;
@@ -73,7 +60,6 @@ export type ListedFile = {
   readonly path: string;
   readonly stat: BigIntStats;
   readonly availableLocally: boolean;
-  readonly readable: boolean;
 };
 
 export function fileRecords(
@@ -82,14 +68,13 @@ export function fileRecords(
 ): FileRecord[] {
   return validateRecords(
     { name, jsonSchema },
-    files.map(({ path, stat, availableLocally, readable }) => ({
+    files.map(({ path, stat, availableLocally }) => ({
       directory,
       path,
       size: Number(stat.size),
       mtime: timestamp(stat.mtimeNs),
       ctime: timestamp(stat.ctimeNs),
       availableLocally,
-      readable,
     })),
     'The file system',
   );

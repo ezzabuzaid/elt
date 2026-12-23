@@ -10,12 +10,15 @@ import { upward } from './upward.ts';
 // The disks below a folder: those that the last STATE saved, and those that
 // this pass finds. A disk that is not mounted leaves an empty folder in its
 // place, or nothing, and an empty disk can cover a folder that has files. Each
-// looks as if the user deleted the files, so the disk hides them.
+// looks as if the user deleted the files, so the disk hides them. A file is
+// only on the nearest disk that is mounted above it.
 export class Disks {
   readonly #folder: Folder;
   readonly #selection: FileSelection;
   readonly #saved: Map<string, string>;
   readonly #found = new Map<string, string>();
+  // Those at whose path the listing found files, and '' for the source's
+  // folder itself.
   readonly #withFiles = new Set<string>();
   readonly #hiding = new Set<string>();
   readonly #missed = new Set<string>();
@@ -36,26 +39,42 @@ export class Disks {
     return this.#missed;
   }
 
-  // What a STATE saves at this moment. A disk counts from when the listing
-  // finds files at its path, which are then what the rows follow.
+  // What a STATE saves at this moment: what this pass finds at the path of a
+  // disk once the rows follow it, else what the last STATE saved.
   get state(): readonly Disk[] {
     return this.#paths().flatMap((path) => {
-      const identity = this.#withFiles.has(path)
+      const identity = this.#isFollowed(path)
         ? this.#found.get(path)
         : this.#saved.get(path);
       return identity === undefined ? [] : [{ path, identity }];
     });
   }
 
-  // Whether folder is below a disk that hides its files.
-  isHidden(folder: string): boolean {
-    return upward(folder).some((path) => this.#hiding.has(path));
+  // The rows follow the files that the listing finds at path. With no file
+  // there, they follow once the pass hid no row because of it. Only the last
+  // STATE comes after settle, and by then the diff judged each vanished file.
+  #isFollowed(path: string): boolean {
+    return (
+      this.#withFiles.has(path) ||
+      (this.#hiding.has(path) && !this.#missed.has(path))
+    );
+  }
+
+  // The disk that hides what was in folder, if any. The nearest disk that is
+  // mounted above it answers for it, also when one further up hides files.
+  #hidingDisk(folder: string): string | undefined {
+    const nearest = upward(folder).find(
+      (path) => this.#hiding.has(path) || this.#found.has(path),
+    );
+    return nearest !== undefined && this.#hiding.has(nearest)
+      ? nearest
+      : undefined;
   }
 
   // Whether a disk hides the vanished file of path, whose row then stays. The
   // disk becomes an unread entry.
   hides(path: string): boolean {
-    const disk = upward(dirname(path)).find((at) => this.#hiding.has(at));
+    const disk = this.#hidingDisk(dirname(path));
     if (disk === undefined) return false;
     this.#missed.add(disk);
     return true;
@@ -67,16 +86,26 @@ export class Disks {
 
   // Takes a folder in which the listing found files.
   holdFiles(folder: string): void {
-    for (const path of upward(folder))
-      if (this.#saved.has(path) || this.#found.has(path))
-        this.#withFiles.add(path);
+    for (const path of upward(folder)) {
+      const mounted = this.#found.has(path);
+      if (mounted || this.#saved.has(path)) this.#withFiles.add(path);
+      if (mounted) return;
+    }
+    this.#withFiles.add('');
+  }
+
+  // Whether the listing found a file of the source's folder itself, one that
+  // is on no disk below it.
+  get folderHasFile(): boolean {
+    return this.#withFiles.has('');
   }
 
   // Decides, once the walk has ended, which disks hide files. unseen tells
-  // whether a path is in an unread entry, which then stands for its disks.
+  // whether a path is in an unread entry, which then stands for its disks, as
+  // a disk that hides files does for the disks below it that are not mounted.
   async settle(unseen: (path: string) => boolean): Promise<void> {
     for (const path of this.#paths()) {
-      if (unseen(path)) continue;
+      if (unseen(path) || this.#hidingDisk(path) !== undefined) continue;
       if (!this.#selection.reaches(path)) this.#saved.delete(path);
       else if (await this.#hidesFiles(path)) this.#hiding.add(path);
     }

@@ -57,7 +57,6 @@ export class Listing {
   readonly #unreadNames: string[] = [];
   readonly #awayFolders = new Set<string>();
   readonly #unreadFiles = new Set<string>();
-  readonly #refusedFiles: string[] = [];
   readonly #readsFiles: boolean;
 
   constructor(
@@ -89,26 +88,30 @@ export class Listing {
       ...this.#disks.unread,
       ...this.#unreadNames,
       ...this.#unreadFiles,
-      ...(this.#readsFiles ? this.#refusedFiles : []),
     ];
   }
 
   // What a STATE saves of the folder at this moment. A STATE before the end
   // commits files that were found in the folder, so it names the folder too.
+  // A folder that only holds disks, such as /run/media/<user>, can be made
+  // again at each boot, so its identity counts from its first own file.
   get state(): FolderState {
     return {
-      identity: folderIdentity(this.#root),
+      identity: this.#disks.folderHasFile
+        ? folderIdentity(this.#root)
+        : (this.#last?.identity ?? null),
       disks: this.#disks.state,
     };
   }
 
   // Whether the listing tells that a file it does not have is gone: it read
-  // the folder that held the file.
+  // the folder that held the file. The disks come first, because a disk has to
+  // know each row that it hides, also one that is in another unread entry.
   covers(path: string): boolean {
     return (
+      !this.#disks.hides(path) &&
       !this.#unreadFiles.has(path) &&
-      !this.#isUnread(dirname(path)) &&
-      !this.#disks.hides(path)
+      !this.#isUnread(dirname(path))
     );
   }
 
@@ -121,7 +124,6 @@ export class Listing {
   }
 
   async *records(): AsyncGenerator<FileRecord> {
-    let empty = true;
     const waiting: WaitingFolder[] = [{ path: '', above: this.#root.dev }];
     while (waiting.length > 0) {
       const batch = waiting.splice(-foldersAtOnce);
@@ -146,10 +148,7 @@ export class Listing {
             this.#folder.path,
             listed.filter((file) => file !== undefined),
           );
-          if (records.length > 0) {
-            empty = false;
-            this.#disks.holdFiles(folder);
-          }
+          if (records.length > 0) this.#disks.holdFiles(folder);
           yield* records;
           if (this.#unreadFolders.has(folder)) break;
         }
@@ -158,10 +157,8 @@ export class Listing {
         for (const path of folders) waiting.push({ path, above: device });
       }
     }
-    await this.#assertSameFolder(empty);
-    await this.#disks.settle(
-      (path) => this.#isUnread(path) || this.#disks.isHidden(path),
-    );
+    await this.#assertSameFolder();
+    await this.#disks.settle((path) => this.#isUnread(path));
   }
 
   // The device of folder. It is not the one of the folder above when a disk
@@ -184,18 +181,20 @@ export class Listing {
   // A disk that is not mounted leaves an empty folder in its place, and one
   // that goes away during the pass takes the folders below it with it. Both
   // look as if the user deleted the files, so the listing fails before the
-  // diff judges the files that it does not have.
-  async #assertSameFolder(empty: boolean): Promise<void> {
+  // diff judges the files that it does not have. A file on a disk below does
+  // not tell that the folder itself is the same.
+  async #assertSameFolder(): Promise<void> {
     const identity = folderIdentity(this.#root);
+    const saved = this.#last?.identity ?? null;
     if (folderIdentity(await this.#folder.stat()) !== identity)
       throw new DirectoryUnavailableError(
         this.#folder.path,
         'another folder took its place during the pass',
       );
-    if (empty && this.#last !== null && this.#last.identity !== identity)
+    if (!this.#disks.folderHasFile && saved !== null && saved !== identity)
       throw new DirectoryUnavailableError(
         this.#folder.path,
-        'an empty folder took the place of the one that the last pass read',
+        'another folder took the place of the one that the last pass read, and the pass could load no file of its own from it',
       );
   }
 
@@ -236,14 +235,30 @@ export class Listing {
         encoding: 'buffer',
       });
     } catch (error) {
-      if (folder === '' || !isErrno(error, 'ENOENT'))
+      if (
+        folder === '' ||
+        !isErrno(error, 'ENOENT') ||
+        (await this.#isShown(folder))
+      )
         this.#refused(folder, error);
       return [];
     }
   }
 
+  // Whether the system still shows a folder that it could not list. autofs of
+  // Linux answers ENOENT for a mount whose server is down.
+  async #isShown(folder: string): Promise<boolean> {
+    try {
+      await lstat(join(this.#folder.path, folder));
+      return true;
+    } catch (error) {
+      return !isErrno(error, 'ENOENT');
+    }
+  }
+
   // undefined for a file that went away after its folder was listed, that the
-  // system does not answer for, or whose times a row cannot hold.
+  // system does not answer for, that it refuses to a copy that reads files, or
+  // whose times a row cannot hold.
   async #file(
     folder: string,
     { path, availableLocally }: Entry,
@@ -254,17 +269,16 @@ export class Listing {
     try {
       stat = await lstat(original, { bigint: true });
       if (!stat.isFile()) return undefined;
-      readable = await isReadable(original);
+      readable = !this.#readsFiles || (await isReadable(original));
     } catch (error) {
       if (!isErrno(error, 'ENOENT')) this.#refused(folder, error);
       return undefined;
     }
-    if (!hasDateTimes(stat)) {
+    if (!readable || !hasDateTimes(stat)) {
       this.#unreadFiles.add(path);
       return undefined;
     }
-    if (!readable) this.#refusedFiles.push(path);
-    return { path, stat, availableLocally, readable };
+    return { path, stat, availableLocally };
   }
 
   // A folder whose names or files the system refuses is unread. The folder of
@@ -276,8 +290,8 @@ export class Listing {
   }
 }
 
-// Asks and does not open the file: each pass asks for each file, and an open
-// of an iCloud file can download it.
+// Asks and does not open the file: a pass asks for each file, and an open of an
+// iCloud file can download it.
 async function isReadable(path: string): Promise<boolean> {
   try {
     await access(path, constants.R_OK);
