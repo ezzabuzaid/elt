@@ -40,16 +40,16 @@
     "@eltjs/elt": "^0.12.0",
     "@eltjs/sdk-microsoft-sql-server": "^0.12.0",
     "@types/mssql": "^12.3.2",
-    "@zukhruf/async": "^0.8.710",
-    "@zukhruf/checkpoint": "^0.8.710",
-    "@zukhruf/database": "^0.8.710",
-    "@zukhruf/schema-drift": "^0.8.710",
-    "@zukhruf/sql": "^0.8.710",
-    "@zukhruf/vectors": "^0.8.710",
+    "@zukhruf/async": "^0.8.711",
+    "@zukhruf/checkpoint": "^0.8.711",
+    "@zukhruf/database": "^0.8.711",
+    "@zukhruf/schema-drift": "^0.8.711",
+    "@zukhruf/sql": "^0.8.711",
+    "@zukhruf/vectors": "^0.8.711",
     "mssql": "^12.8.5"
   },
   "devDependencies": {
-    "@zukhruf/parameterized-test": "^0.8.710",
-    "@zukhruf/testing": "^0.8.710"
+    "@zukhruf/parameterized-test": "^0.8.711",
+    "@zukhruf/testing": "^0.8.711"
   }
 }
