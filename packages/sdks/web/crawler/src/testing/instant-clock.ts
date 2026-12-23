@@ -1,12 +1,12 @@
 import type { CrawlClock } from '../origin-records.ts';
 
 /**
- * A clock whose waits take no real time, for a test of many requests. Each
- * wait moves `performance.now()` by its length and ends in the next turn of
- * the event loop, so the delays of the origins pass on their own while a
- * mocked server answers; a fake clock such as `@sinonjs/fake-timers` moves
- * only when the test ticks it. The wall time comes from `wall`, such as a
- * test's mocked `Date`.
+ * A clock whose waits take no real time, for a test that runs a crawl inside a
+ * longer read, whose file I/O gives a `TestClock` of `@zukhruf/testing/clock`
+ * no `idle()`; every other test of a crawl steps a `TestClock`. Each wait moves
+ * `performance.now()` by its length and ends in the next turn of the event
+ * loop, so the delays of the origins pass on their own while a mocked server
+ * answers. The wall time comes from `wall`.
  */
 export class InstantClock implements CrawlClock {
   #now = 0;

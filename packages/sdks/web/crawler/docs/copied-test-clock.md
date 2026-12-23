@@ -1,8 +1,8 @@
 # Test code copied between test files
 
-Five test files run their crawls on a fake clock: `src/slowdown.test.ts` and `src/origins.test.ts` of this package, and `src/origins.test.ts`, `src/web-source.test.ts` and `src/link-discovery.test.ts` of `packages/sources/web/pages`. Each file keeps its own copy of the clock code.
+Most crawl tests give the crawl `TestClock` of `@zukhruf/testing/clock` and hold no clock code of their own. Five test files step a `createClock()` of `@sinonjs/fake-timers` in place of it: `src/slowdown.test.ts` and `src/origins.test.ts` of this package, and `src/origins.test.ts`, `src/web-source.test.ts` and `src/link-discovery.test.ts` of `packages/sources/web/pages`. Each file keeps its own copy of the clock code.
 
-The copies stay. A test clock is not a fake of a boundary that the package owns, so no package exports it (`AGENTS.md`, "Fake only what cannot run for real"; backlog #3978, closed). Make each fix in each copy, and name the files in the commit.
+The copies stay until their files move onto `TestClock`. The clock is not a fake of a boundary that this package owns, so this package does not export it (`AGENTS.md`, "Fake only what cannot run for real"; backlog #3978, closed). Make each fix in each copy, and name the files in the commit.
 
 ## Copied from `src/slowdown.test.ts` to `src/origins.test.ts`
 
