@@ -71,6 +71,15 @@ jobs:
           advanced-security: false
           annotations: true
 
+      # The tests of source-local-directory mount disks in a user namespace,
+      # which Ubuntu refuses by default. They were skipped here until
+      # 2026-12-23, so two of them failed on main while this job was green.
+      # The mount fails the job when a runner stops allowing it.
+      - name: Let the tests mount disks
+        run: |
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          unshare -Urm mount -t tmpfs none /mnt
+
       # The projects tagged platform:darwin run in the darwin job. elt-sqlite's
       # tests read the destination with sqlite3, which the runner image has. The
       # profile goes to .nx, which git ignores, so the formatting check never
@@ -141,8 +150,9 @@ jobs:
   # A project that reads a facility of macOS (its databases, plutil, osascript,
   # a Swift helper that swiftc builds) runs on a macOS runner, and so does a
   # project that depends on one with a Swift helper, because it cannot build
-  # elsewhere. proactive needs macOS and Docker at once, and no GitHub runner
-  # has both, so neither job runs it.
+  # elsewhere. source-local-directory runs here and in the ci job, since it
+  # works differently on each system. proactive needs macOS and Docker at once,
+  # and no GitHub runner has both, so neither job runs it.
   darwin:
     runs-on: macos-latest
     # The longest green darwin job took 17 minutes in the same runs (#6924).
@@ -167,7 +177,7 @@ jobs:
           tested-tags: ''
 
       - name: Lint, type check, test and build what changed
-        run: npx nx "$SELECTION" -t lint typecheck test build --exclude='*,!tag:platform:darwin,proactive'
+        run: npx nx "$SELECTION" -t lint typecheck test build --exclude='*,!tag:platform:darwin,!source-local-directory,proactive'
         env:
           NX_PROFILE: .nx/nx-profile.json
 

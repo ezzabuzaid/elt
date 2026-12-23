@@ -57,18 +57,16 @@ export class Disks {
 
   // Whether a disk hides the vanished file of path, whose row then stays. The
   // disk becomes an unread entry. The nearest disk that is mounted, or that
-  // hides files, answers, also when one further up hides files. The row of a
-  // file that the options no longer take goes.
+  // hides files, answers, also when one further up hides files.
   hides(path: string): boolean {
+    // The row of a file that the options no longer take goes. This comes
+    // first: a user excludes a disk that never answers, and a question to it
+    // stops the process.
+    if (!this.#selection.reachesFile(path)) return false;
     const nearest = upward(dirname(path)).find(
       (at) => this.#found.has(at) || this.#hidesFiles(at),
     );
-    if (
-      nearest === undefined ||
-      !this.#hidesFiles(nearest) ||
-      !this.#selection.reachesFile(path)
-    )
-      return false;
+    if (nearest === undefined || !this.#hidesFiles(nearest)) return false;
     this.#missed.add(nearest);
     return true;
   }

@@ -343,7 +343,8 @@ class FailingParser extends DocumentParser {
   #left: number;
 
   constructor(reads: number) {
-    super('test:text');
+    // The parser of the other loads, so all of them are one copy.
+    super(new TextDocumentParser().identity);
     this.#left = reads;
   }
 

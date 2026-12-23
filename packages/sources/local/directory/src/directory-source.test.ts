@@ -429,7 +429,9 @@ const onePass = `
   const { SQLiteDestination, SQLiteSyncHistory, warehouse } = await import('@eltjs/elt-sqlite');
   const { open } = await import('@zukhruf/sqlite-open');
   const { DirectorySource } = await import(process.env.SOURCE);
-  const source = new DirectorySource({ directories: [process.env.FOLDER] });
+  const source = new DirectorySource({
+    directories: [process.env.FOLDER], exclude: JSON.parse(process.env.EXCLUDE),
+  });
   const destination = new SQLiteDestination({ path: process.env.OUT + '/out.sqlite' });
   { using database = open(destination.path); warehouse.apply(database, { rows: 'keep' }); }
   const files = destination.table('files', (c) => [
@@ -463,13 +465,22 @@ const skipWithoutNamespace =
   spawnSync('unshare', ['-Ur', 'true']).status !== 0 &&
   'it needs a user namespace of Linux, whose root may read the file';
 
+// A user namespace in which FOLDER/nas is a FUSE mount that no program serves,
+// as a network disk whose server is gone.
+const withHungNas = [
+  ...['unshare', '-Urm', 'sh', '-c'],
+  'exec 3<>/dev/fuse && mount -i -t fuse -o fd=3,rootmode=40000,user_id=0,group_id=0 none "$FOLDER/nas" && exec "$@"',
+  'sh',
+] as const;
+
 function runOnePass(
   folder: string,
   out: string,
-  user: readonly string[] = [],
+  inside: readonly string[] = [],
+  exclude: readonly string[] = [],
 ): unknown {
   const [command = process.execPath, ...args] = [
-    ...user,
+    ...inside,
     ...[process.execPath, '--input-type=module', '-e', onePass],
   ];
   const { status, stdout, stderr } = spawnSync(command, args, {
@@ -480,9 +491,12 @@ function runOnePass(
         .href,
       FOLDER: folder,
       OUT: out,
+      EXCLUDE: JSON.stringify(exclude),
     },
     encoding: 'utf8',
     timeout: 60_000,
+    // A process that waits for a hung mount ends by no other signal.
+    killSignal: 'SIGKILL',
   });
   assert.equal(status, 0, stderr.slice(0, 1000));
   return JSON.parse(stdout);
@@ -541,6 +555,29 @@ test(
       texts,
     });
     assert.deepEqual(allowed, { count: 0, deleted: 0, unread: [], texts });
+  },
+);
+
+test(
+  'an excluded folder whose disk never answers loses its rows, and the run ends',
+  { skip: skipWithoutNamespace },
+  async () => {
+    await using folder = await new TemporaryFiles().directory('folder-', {
+      files: { 'home.md': 'home', 'nas/a.md': 'a' },
+    });
+    await using scratch = await new TemporaryFiles().directory('host-');
+    runOnePass(folder.path, scratch.path);
+
+    const excluded = runOnePass(folder.path, scratch.path, withHungNas, [
+      'nas',
+    ]);
+
+    assert.deepEqual(excluded, {
+      count: 0,
+      deleted: 1,
+      unread: [],
+      texts: { 'home.md': 'home' },
+    });
   },
 );
 

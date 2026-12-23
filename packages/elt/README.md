@@ -1089,7 +1089,7 @@ For a different storage, extend the exported `FileStorage`:
 
 - It knows text by its content. The first 4100 bytes are valid UTF-8, after an optional byte order mark, and hold no NUL and no control byte other than tab, line feed, form feed and carriage return.
 - A binary file, such as a photo, gives `null`, and the parser reads only its first 4100 bytes. A file of only white space gives `null` too.
-- A file that starts as text and is not UTF-8 later fails. The parser does not guess an encoding.
+- The parser does not guess an encoding. A text file in another one, such as UTF-16 or Latin-1, gives `null` when its first 4100 bytes show it, and fails when only a later part does. Convert it to UTF-8.
 - The text is the whole file as it is. HTML and RTF come out with their marks.
 
 A folder can hold notes and PDFs. `TextDocumentParser` reads the notes, and `OfficeDocumentParser` of `@eltjs/parser-office` reads the PDFs. Store each file in one column, and declare one `DocumentText` dataset for each parser:
@@ -1124,14 +1124,14 @@ const officeText = new ComputedDataset({
 });
 ```
 
-`folders` is the `DirectorySource` of [source-local-directory](../sources/local/directory/README.md#read-the-text-of-the-files). Each dataset has a row for each file. The row of a file that its parser does not read has the status `empty` and no content:
+`folders` is the `DirectorySource` of [source-local-directory](../sources/local/directory/README.md#read-the-text-of-the-files). Each dataset has a row for each stored file. The row of a file that its parser does not read has the status `empty` and no content. A file with no ref, such as an iCloud file that is not on the Mac, is in neither dataset, so the query takes a left join:
 
 ```sql
 SELECT f.path, p.status AS plain, o.status AS office,
   coalesce(o.content, p.content) AS content
 FROM files f
-JOIN plain_text p ON p.ref = f.ref
-JOIN office_text o ON o.ref = f.ref
+LEFT JOIN plain_text p ON p.ref = f.ref
+LEFT JOIN office_text o ON o.ref = f.ref
 ORDER BY f.path;
 ```
 
