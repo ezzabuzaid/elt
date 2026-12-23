@@ -10,6 +10,7 @@ import { HttpResponse, http } from 'msw';
 import {
   AdaptiveRevisit,
   type Crawl,
+  CrawlDisallowed,
   CrawlEnded,
   CrawlHandedOff,
   CrawlRequested,
@@ -28,12 +29,18 @@ const start = Date.UTC(2026, 0, 1);
 // scope. The channels are process-wide and the tests of one file run at the
 // same time, so a listener matches its own crawl object.
 function listen(crawl: CrawlStarted['crawl']) {
-  const heard: (CrawlStarted | CrawlRequested | CrawlHandedOff | CrawlEnded)[] =
-    [];
+  const heard: (
+    | CrawlStarted
+    | CrawlRequested
+    | CrawlDisallowed
+    | CrawlHandedOff
+    | CrawlEnded
+  )[] = [];
   const hear = (message: unknown) => {
     if (
       (message instanceof CrawlStarted ||
         message instanceof CrawlRequested ||
+        message instanceof CrawlDisallowed ||
         message instanceof CrawlHandedOff ||
         message instanceof CrawlEnded) &&
       message.crawl === crawl
@@ -77,6 +84,57 @@ function crawler(clock: TestClock) {
 async function drained(crawl: Crawl) {
   for await (const _ of crawl);
 }
+
+test('a crawl publishes each URL that it leaves out because robots.txt disallows it, and requests none', async (t) => {
+  const requested: string[] = [];
+  await using _server = new Msw().intercept(
+    http.get('https://site.test/*', ({ request }) => {
+      const { pathname } = new URL(request.url);
+      requested.push(pathname);
+      if (pathname === '/robots.txt')
+        return HttpResponse.text(
+          'User-agent: *\nDisallow: /private\nSitemap: https://site.test/sitemap.xml\n',
+        );
+      if (pathname === '/sitemap.xml')
+        return HttpResponse.xml(
+          '<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9"><url><loc>https://site.test/a</loc></url><url><loc>https://site.test/private/b</loc></url></urlset>',
+        );
+      return HttpResponse.html(`<p>${pathname}</p>`);
+    }),
+  );
+  await using clock = new TestClock(t, start);
+  const crawl = crawler(clock).crawl(
+    ['https://site.test/', 'https://site.test/private/start'],
+    null,
+    { signal: t.signal },
+  );
+  using listened = listen(crawl);
+
+  await clock.until(drained(crawl));
+
+  assert.deepEqual(
+    listened.heard
+      .filter((message) => message instanceof CrawlDisallowed)
+      .map(({ url, listingUrl, page }) => ({ url, listingUrl, page }))
+      .toSorted((a, b) => a.url.localeCompare(b.url)),
+    [
+      {
+        url: 'https://site.test/private/b',
+        listingUrl: 'https://site.test/sitemap.xml',
+        page: true,
+      },
+      {
+        url: 'https://site.test/private/start',
+        listingUrl: 'https://site.test/private/start',
+        page: false,
+      },
+    ],
+  );
+  assert.deepEqual(
+    requested.filter((path) => path.startsWith('/private')),
+    [],
+  );
+});
 
 test('a crawl publishes its start, each URL it requested with its lane, roles and listing, and its end', async (t) => {
   await using _server = new Msw().intercept(site());

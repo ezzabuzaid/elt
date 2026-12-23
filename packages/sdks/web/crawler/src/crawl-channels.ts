@@ -17,6 +17,7 @@ import type { Crawl } from './web-crawler.ts';
 export const crawlChannels = {
   start: channel('elt:crawl.start'),
   request: channel('elt:crawl.request'),
+  disallow: channel('elt:crawl.disallow'),
   handOff: channel('elt:crawl.handOff'),
   end: channel('elt:crawl.end'),
   block: channel('elt:origin.block'),
@@ -101,6 +102,24 @@ export class CrawlRequested {
     this.outcome = request.outcome;
     this.pending = request.pending;
     this.held = request.held;
+  }
+}
+
+/**
+ * A URL that the crawl left out without a request, because the robots.txt of
+ * its origin disallows it, as Heritrix's crawl.log gives such a URI a line with
+ * a status of its own. page tells whether a reader found it as a page.
+ */
+export class CrawlDisallowed {
+  readonly crawl: Crawl;
+  readonly url: string;
+  readonly listingUrl: string;
+  readonly page: boolean;
+  constructor(crawl: Crawl, url: string, listingUrl: string, page: boolean) {
+    this.crawl = crawl;
+    this.url = url;
+    this.listingUrl = listingUrl;
+    this.page = page;
   }
 }
 

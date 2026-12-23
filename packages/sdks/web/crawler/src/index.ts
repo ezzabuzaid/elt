@@ -5,6 +5,7 @@ export { ChangeRateRevisit } from './change-rate-revisit.ts';
 export { CompositeRevisit } from './composite-revisit.ts';
 export {
   type Answered,
+  CrawlDisallowed,
   CrawlEnded,
   CrawlHandedOff,
   CrawlRequested,

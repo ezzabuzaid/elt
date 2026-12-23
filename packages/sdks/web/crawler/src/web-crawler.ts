@@ -5,6 +5,7 @@ import { z } from 'zod';
 
 import {
   type Answered,
+  CrawlDisallowed,
   CrawlEnded,
   CrawlHandedOff,
   CrawlRequested,
@@ -1338,6 +1339,14 @@ class CrawlRun implements Crawl {
             // revisit policy does not schedule it.
             if (!rules.allows(entry.url)) {
               this.#dirty.add(entry.url);
+              crawlChannels.disallow.publish(
+                new CrawlDisallowed(
+                  this,
+                  entry.url,
+                  entry.listingUrl,
+                  entry.page,
+                ),
+              );
               continue;
             }
           } else {
