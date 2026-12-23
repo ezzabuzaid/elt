@@ -7,6 +7,7 @@ import {
   readFile,
   rename,
   rm,
+  stat,
   symlink,
   utimes,
   writeFile,
@@ -344,6 +345,115 @@ test('a file that this process may not read keeps its row with no text and is na
   assert.deepEqual(contents(), ['one', 'two', 'three']);
 });
 
+test('a copy that takes no file tells which files this process may read, and names none that it may not', async () => {
+  await using folder = await new TemporaryFiles().directory('folder-', {
+    files: { 'a.md': '1', 'secret.md': '1' },
+  });
+  await using scratch = await new TemporaryFiles().directory('host-');
+  const host = new Host(scratch.path);
+  const pipeline = host.pipeline(
+    new DirectorySource({ directories: [folder.path] }),
+  );
+  const readable = () => {
+    using database = open(host.destination.path, { readOnly: true });
+    return database
+      .prepare('SELECT "path", "readable" FROM "files" ORDER BY "path"')
+      .all()
+      .map(({ path, readable }) => [path, readable]);
+  };
+  await chmod(join(folder.path, 'secret.md'), 0o000);
+
+  const refused = await load(pipeline);
+  const before = readable();
+  await chmod(join(folder.path, 'secret.md'), 0o600);
+  await load(pipeline);
+
+  assert.deepEqual(refused, { count: 2, deleted: 0, failures: [] });
+  assert.deepEqual(before, [
+    ['a.md', 1],
+    ['secret.md', 0],
+  ]);
+  assert.deepEqual(readable(), [
+    ['a.md', 1],
+    ['secret.md', 1],
+  ]);
+});
+
+// One pass over FOLDER, in a process of its own, whose user can differ from
+// the one of the test. It writes the refs and the unread entries.
+const onePass = `
+  const { SemaphoreSlim } = await import('@zukhruf/async');
+  const { Connection, Copy, Pipeline } = await import('@eltjs/elt');
+  const { SQLiteDestination, SQLiteSyncHistory, warehouse } = await import('@eltjs/elt-sqlite');
+  const { open } = await import('@zukhruf/sqlite-open');
+  const { DirectorySource } = await import(process.env.SOURCE);
+  const source = new DirectorySource({ directories: [process.env.FOLDER] });
+  const destination = new SQLiteDestination({ path: process.env.OUT + '/out.sqlite' });
+  { using database = open(destination.path); warehouse.apply(database, { rows: 'keep' }); }
+  const files = destination.table('files', (c) => [
+    c.text('directory'), c.text('path'),
+    c.text('ref').from(source.files.file.store(source.originals)),
+  ]);
+  const pipeline = new Pipeline({
+    history: new SQLiteSyncHistory(), clock: globalThis, admission: new SemaphoreSlim(1),
+    connections: [new Connection({ name: 'folders', source, destination, steps: [
+      new Copy(source.files, files, {
+        id: 'files', syncMode: 'incremental', destinationSyncMode: 'append_dedup',
+      }),
+    ] })],
+  });
+  let unread = [];
+  try { await pipeline.run(); } catch (error) {
+    unread = error.results[0].failures.flatMap((failure) => failure.error.paths);
+  }
+  using database = open(destination.path, { readOnly: true });
+  const stored = database.prepare('SELECT "path" FROM "files" WHERE "ref" IS NOT NULL ORDER BY "path"').all();
+  process.stdout.write(JSON.stringify({ stored: stored.map(({ path }) => path), unread }));
+`;
+
+test(
+  'a file that this process may read again loads, also when the file did not change',
+  {
+    skip:
+      spawnSync('unshare', ['-Ur', 'true']).status !== 0 &&
+      'it needs a user namespace of Linux, whose root may read the file',
+  },
+  async () => {
+    await using folder = await new TemporaryFiles().directory('folder-', {
+      files: { 'a.md': '1', 'secret.md': '1' },
+    });
+    await using scratch = await new TemporaryFiles().directory('host-');
+    await chmod(join(folder.path, 'secret.md'), 0o000);
+    const pass = (...user: string[]): unknown => {
+      const [command = process.execPath, ...args] = [
+        ...user,
+        ...[process.execPath, '--input-type=module', '-e', onePass],
+      ];
+      const { status, stdout, stderr } = spawnSync(command, args, {
+        cwd: join(import.meta.dirname, '..'),
+        env: {
+          ...process.env,
+          SOURCE: pathToFileURL(
+            join(import.meta.dirname, 'directory-source.ts'),
+          ).href,
+          FOLDER: folder.path,
+          OUT: scratch.path,
+        },
+        encoding: 'utf8',
+        timeout: 60_000,
+      });
+      assert.equal(status, 0, stderr.slice(0, 1000));
+      return JSON.parse(stdout);
+    };
+
+    const refused = pass();
+    const allowed = pass('unshare', '-Ur');
+
+    assert.deepEqual(refused, { stored: ['a.md'], unread: ['secret.md'] });
+    assert.deepEqual(allowed, { stored: ['a.md', 'secret.md'], unread: [] });
+  },
+);
+
 test('a full refresh with an unreadable folder fails and keeps the last complete load', async () => {
   await using folder = await new TemporaryFiles().directory('folder-', {
     files: { 'a.md': '1', 'x/1.md': '1' },
@@ -425,6 +535,54 @@ test('a folder that the user empties in place loses its rows', async () => {
 
   assert.deepEqual(result, { count: 0, deleted: 2, failures: [] });
   assert.deepEqual(host.files(), []);
+});
+
+test('a folder that is deleted, made again at the same path and left empty deletes nothing', async () => {
+  await using scratch = await new TemporaryFiles().directory('host-', {
+    files: { 'folder/a.md': '1' },
+  });
+  const folder = join(scratch.path, 'folder');
+  const host = new Host(scratch.path);
+  const pipeline = host.pipeline(
+    new DirectorySource({ directories: [folder] }),
+  );
+  await load(pipeline);
+  const { ino } = await stat(folder);
+  await rm(folder, { recursive: true });
+  // ext4 gives the inode of the deleted folder to one of the next new ones.
+  let made = '';
+  for (let index = 0; index < 100; index += 1) {
+    made = join(scratch.path, `made-${index}`);
+    await mkdir(made);
+    if ((await stat(made)).ino === ino) break;
+  }
+  await rename(made, folder);
+
+  const { deleted, failures } = await load(pipeline);
+
+  assert.equal(deleted, 0);
+  assert.ok(failures[0]?.error instanceof DirectoryUnavailableError);
+  assert.deepEqual(host.files(), [join(folder, 'a.md')]);
+});
+
+test('a folder has the same rows for each spelling of its path', async () => {
+  await using folder = await new TemporaryFiles().directory('folder-', {
+    files: { 'a.md': '1' },
+  });
+  await using scratch = await new TemporaryFiles().directory('host-');
+  const host = new Host(scratch.path);
+  const pass = (directory: string) =>
+    load(host.pipeline(new DirectorySource({ directories: [directory] })));
+  await pass(folder.path);
+
+  const results = [
+    await pass(`${folder.path}/`),
+    await pass(`${folder.path}/x/..`),
+  ];
+
+  const nothing = { count: 0, deleted: 0, failures: [] };
+  assert.deepEqual(results, [nothing, nothing]);
+  assert.deepEqual(host.files(), [join(folder.path, 'a.md')]);
 });
 
 test('another folder with files at the path replaces the rows, and is then the one that an empty folder cannot replace', async () => {

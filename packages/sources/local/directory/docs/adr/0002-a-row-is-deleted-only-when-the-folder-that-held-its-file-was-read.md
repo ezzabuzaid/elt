@@ -1,5 +1,7 @@
 # A row is deleted only when the folder that held its file was read
 
+Amended on 2026-12-23 (#7168), after a review: each row has a column `readable`, so a file whose text did not load loads again when the process gets access, also when the file itself did not change. Ezz chose the column. A file with a time that a row cannot hold, such as the year 10000, is an unread entry, and the row that it has stays.
+
 Status: Accepted 2026-12-22 (backlog #7168).
 
 Decision-makers: the elt session of #7168, from measurements.

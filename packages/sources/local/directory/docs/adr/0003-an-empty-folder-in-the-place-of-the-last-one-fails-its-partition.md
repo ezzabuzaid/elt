@@ -1,5 +1,13 @@
 # An empty folder in the place of the last one fails its partition
 
+Amended on 2026-12-23 (#7168), after a review found that a disk below a folder of `directories` lost its rows when it was unmounted:
+
+- The state keeps an identity in place of the inode: the inode with the birth time. ext4 gave a folder that was made again the inode of the deleted one, and the roots of two APFS disks both have inode 2.
+- The state also keeps the identity of each disk below the folder that held files. A disk that is gone, or that an empty folder or another empty disk replaced, hides its files: the rows stay, and the pass names the disk while a row is on it. A new empty disk that covers a folder with files hides them in the same way. To end the error, mount the disk or exclude its folder.
+- Files at the path of a disk replace its rows, whatever is mounted there.
+
+Measured on the Mac mini (macOS 27.2.1, 2026-12-23): an APFS disk has one identity in each mount, and another disk has another one. ExFAT and FAT32 disks have no birth time, so two of them have one identity. An empty mount point differs from each of them.
+
 Status: Accepted 2026-12-22 (backlog #7168).
 
 Decision-makers: the elt session of #7168, from measurements.

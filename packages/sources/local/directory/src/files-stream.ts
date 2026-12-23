@@ -39,8 +39,21 @@ const jsonSchema = {
       description:
         'Whether the content of the file is on this machine. False for an iCloud file that macOS has not downloaded, which has a row and no text or stored file.',
     },
+    readable: {
+      type: 'boolean',
+      description:
+        'Whether this process may read the file. False for a file that the system refuses to it, which has a row and no text or stored file until the process gets access.',
+    },
   },
-  required: ['directory', 'path', 'size', 'mtime', 'ctime', 'availableLocally'],
+  required: [
+    'directory',
+    'path',
+    'size',
+    'mtime',
+    'ctime',
+    'availableLocally',
+    'readable',
+  ],
 } as const;
 
 export type FileRecord = SchemaRecord<typeof jsonSchema.properties>;
@@ -60,6 +73,7 @@ export type ListedFile = {
   readonly path: string;
   readonly stat: BigIntStats;
   readonly availableLocally: boolean;
+  readonly readable: boolean;
 };
 
 export function fileRecords(
@@ -68,15 +82,32 @@ export function fileRecords(
 ): FileRecord[] {
   return validateRecords(
     { name, jsonSchema },
-    files.map(({ path, stat, availableLocally }) => ({
+    files.map(({ path, stat, availableLocally, readable }) => ({
       directory,
       path,
       size: Number(stat.size),
       mtime: timestamp(stat.mtimeNs),
       ctime: timestamp(stat.ctimeNs),
       availableLocally,
+      readable,
     })),
     'The file system',
+  );
+}
+
+// The date-time format has the years 0000 to 9999.
+const { epochNanoseconds: firstTime } = Temporal.Instant.from(
+  '0000-01-01T00:00:00Z',
+);
+const { epochNanoseconds: lastTime } = Temporal.Instant.from(
+  '9999-12-31T23:59:59.999999999Z',
+);
+
+// Whether a row can hold the times of a file. A file system can keep a time
+// that the date-time format cannot write.
+export function hasDateTimes({ mtimeNs, ctimeNs }: BigIntStats): boolean {
+  return [mtimeNs, ctimeNs].every(
+    (nanoseconds) => nanoseconds >= firstTime && nanoseconds <= lastTime,
   );
 }
 

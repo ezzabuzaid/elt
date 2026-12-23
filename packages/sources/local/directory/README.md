@@ -56,17 +56,19 @@ WHERE directory = '/Users/me/papers' ORDER BY mtime DESC LIMIT 10;
 - The patterns are those of `path.matchesGlob` of Node. A name that starts with a dot matches only a pattern that has the dot, so `**` takes no `.git` and no `.env`.
 - The source follows no symbolic link and gives no row for one.
 - It does not read `.gitignore`.
+- To leave out a disk that is not there any more, exclude its folder itself: `usb`, not `usb/**`.
 
 ## The files stream
 
-| Field              | Holds                                                                                                 |
-| ------------------ | ----------------------------------------------------------------------------------------------------- |
-| `directory`        | The folder of `directories` that holds the file. It is the partition.                                 |
-| `path`             | The path in that folder, with `/`.                                                                    |
-| `size`             | The bytes of the file.                                                                                |
-| `mtime`            | When the content was last written, to the nanosecond. A program can set it back.                      |
-| `ctime`            | When the file or its record last changed, to the nanosecond. No program can set it.                   |
-| `availableLocally` | False for an iCloud file that macOS has not downloaded. Such a file gives no text and no stored file. |
+| Field              | Holds                                                                                                                                        |
+| ------------------ | -------------------------------------------------------------------------------------------------------------------------------------------- |
+| `directory`        | The folder of `directories` that holds the file. It is the partition.                                                                        |
+| `path`             | The path in that folder, with `/`.                                                                                                           |
+| `size`             | The bytes of the file.                                                                                                                       |
+| `mtime`            | When the content was last written, to the nanosecond. A program can set it back.                                                             |
+| `ctime`            | When the file or its record last changed, to the nanosecond. No program can set it.                                                          |
+| `availableLocally` | False for an iCloud file that macOS has not downloaded. Such a file gives no text and no stored file.                                        |
+| `readable`         | False for a file that the system does not let this process read. Such a file gives no text and no stored file until the process gets access. |
 
 The primary key is `directory` and `path` ([ADR 0004](./docs/adr/0004-each-folder-is-a-partition-and-a-file-is-keyed-by-its-path.md)). A file that moves is a deletion and a new row.
 
@@ -114,23 +116,27 @@ An event only starts a pass. The pass lists the folders, so a lost event delays 
 
 ## Errors
 
-| Error                           | When                                                                                                                                                                                                                                       | Type                           |
-| ------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ------------------------------ |
-| `DirectoryUnavailableError`     | A folder of `directories` is missing or refused, or an empty folder took its place. None of its rows change.                                                                                                                               | `config`                       |
-| `UnreadEntriesError`            | The pass could not read some folders, or files that the copy reads, or a file name is not UTF-8. The rest loaded. The error names each one.                                                                                                | `config`                       |
-| `ENOENT` of Node                | A file of a folder went away between its listing and its read. The next try loads the rest.                                                                                                                                                | `transient`                    |
-| `TypeError`                     | A folder is not an absolute path, is given two times, or is in another one.                                                                                                                                                                | thrown when the source is made |
-| `StoredFileMissingError` of elt | `originals` is asked for a file that changed, went away or is refused since its row was loaded. A text that the same parser made stays. With no text to keep, or with a new parser, only the text of that file fails, until the next pass. | only its row fails             |
+| Error                           | When                                                                                                                                                                                                                                                                  | Type                           |
+| ------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------ |
+| `DirectoryUnavailableError`     | A folder of `directories` is missing or refused, or an empty folder took its place. None of its rows change.                                                                                                                                                          | `config`                       |
+| `UnreadEntriesError`            | The pass could not read some folders, or files that the copy reads, or a name is not UTF-8, or a row cannot hold the time of a file, or a disk below the folder is not there. The rest loaded, and the rows of what it could not read stay. The error names each one. | `config`                       |
+| `ENOENT` of Node                | A file of a folder went away between its listing and its read. The next try loads the rest.                                                                                                                                                                           | `transient`                    |
+| `TypeError`                     | A folder is not an absolute path, is given two times, or is in another one.                                                                                                                                                                                           | thrown when the source is made |
+| `StoredFileMissingError` of elt | `originals` is asked for a file that changed, went away or is refused since its row was loaded. A text that the same parser made stays. With no text to keep, or with a new parser, only the text of that file fails, until the next pass.                            | only its row fails             |
 
-Each failure of a pass is of one folder of `directories`. The others load. To make a pass complete again, give access to the folder that the error names, or exclude it.
+Each failure of a pass is of one folder of `directories`. In an incremental copy the others load. A full refresh replaces the table only when every folder loads. To make a pass complete again, give access to the folder that the error names, or exclude it.
 
 ## What the package does not do
 
 - **It does not read the rows inside a file.** A CSV or Parquet file is one row here.
 - **It gives no rows for the files in an iCloud folder that is not on this Mac.** To list such a folder, macOS downloads it. The files get their rows when macOS has the folder.
+- **It cannot tell each disk from another.** An empty ExFAT or FAT disk in the place of another one deletes the rows, since these disks have no birth time. So does a bind mount of the same disk on Linux that goes away, since it looks like a plain folder.
+- **It does not wait less for a folder that never answers.** Such a network folder does not hold back the change signals of the others, but a pass that comes to it waits.
+- **It does not know that two paths are one folder.** A folder and a symbolic link to it, both in `directories`, give each file two rows.
+- **It can miss an edit on a disk with coarse times.** FAT keeps the write time in steps of 2 seconds. An edit of the same size in the step that the pass read loads with the next change of the file.
 - **It has no parser.** `OfficeDocumentParser` reads PDF and Office files, not `.md` or `.txt`. On Linux no parser of elt reads plain text yet (backlog #9673).
 - **It does not read the change journal of the system.** The journal lost changes with no error ([ADR 0001](./docs/adr/0001-each-pass-lists-the-whole-folder-and-an-event-only-starts-a-pass.md)).
-- **It does not suit a whole home folder that changes all the time.** A pass with no change took 1.4 s for 53,000 files, 5 to 11 s for 300,000 and about 20 s for 813,000 (Linux, local disk, warm cache, 2026-12-22).
+- **It does not suit a whole home folder that changes all the time.** A pass with no change took about 2 s for 53,000 files and 6.5 s for 300,000 (Linux, local disk, warm cache, a busy machine, 2026-12-23). A prototype with fewer checks took about 20 s for 813,000.
 - **It does not remove the rows of a folder that you take out of `directories`.** They stay until you clear the copy, as for each partition of elt.
 - **It does not download from iCloud.** A file whose bytes are not on this Mac gives its row and no file ([ADR 0006](./docs/adr/0006-an-icloud-file-that-is-not-on-this-mac-gives-its-row-and-no-file.md)).
 - **It does not run on Windows.**

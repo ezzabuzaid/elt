@@ -1,15 +1,38 @@
+// A disk that is mounted below a folder, by its path in the folder.
+export type Disk = { readonly path: string; readonly identity: string };
+
 // What a STATE saves of a folder beside the snapshot: which folder was at the
-// path when the pass listed it (ADR 0003).
-export type FolderState = { readonly inode: string };
+// path when the pass listed it, and which disks were below it (ADR 0003).
+export type FolderState = {
+  readonly identity: string;
+  readonly disks: readonly Disk[];
+};
 
 // null before the first STATE.
 export function parseFolderState(state: unknown): FolderState | null {
   if (state === null) return null;
   if (
     typeof state === 'object' &&
-    'inode' in state &&
-    typeof state.inode === 'string'
+    'identity' in state &&
+    typeof state.identity === 'string' &&
+    'disks' in state &&
+    isDisks(state.disks)
   )
-    return { inode: state.inode };
-  throw new TypeError('The saved state of a folder has no inode');
+    return { identity: state.identity, disks: state.disks };
+  throw new TypeError('The saved state of a folder has no identity and disks');
+}
+
+function isDisks(value: unknown): value is readonly Disk[] {
+  return Array.isArray(value) && value.every(isDisk);
+}
+
+function isDisk(value: unknown): value is Disk {
+  return (
+    typeof value === 'object' &&
+    value !== null &&
+    'path' in value &&
+    typeof value.path === 'string' &&
+    'identity' in value &&
+    typeof value.identity === 'string'
+  );
 }

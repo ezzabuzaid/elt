@@ -1,5 +1,7 @@
 # Each folder is a partition, and a file is keyed by its path
 
+Amended on 2026-12-23 (#7168): each spelling of a path, such as one with a slash at the end, is one folder. The constructor does no I/O, so it does not see that a symbolic link in `directories` leads to another folder of the list: each file then has two rows.
+
 Status: Accepted 2026-12-22 (backlog #7168).
 
 Decision-makers: the elt session of #7168.

@@ -6,14 +6,18 @@ import { dirname, join, resolve } from 'node:path';
 import { isErrno } from '@zukhruf/fs';
 
 import { DirectoryUnavailableError } from './directory-unavailable-error.ts';
+import { Disks } from './disks.ts';
 import type { FileSelection } from './file-selection.ts';
 import {
   type FileRecord,
   type ListedFile,
   fileRecords,
+  hasDateTimes,
 } from './files-stream.ts';
+import { folderIdentity } from './folder-identity.ts';
 import type { FolderState } from './folder-state.ts';
 import type { Folder } from './folder.ts';
+import { upward } from './upward.ts';
 
 // The most files whose stat is read before their records go on, so the time
 // from the stat of a file to its read stays short.
@@ -36,28 +40,34 @@ export interface Availability {
 
 type Entry = Pick<ListedFile, 'path' | 'availableLocally'>;
 
+// A folder to list, with the device of the folder that holds it.
+type WaitingFolder = { readonly path: string; readonly above: bigint };
+
 // One pass over the files of a folder that the options take. It holds the
 // names of one folder at a time, and the placeholders of one batch of folders.
 export class Listing {
   readonly #folder: Folder;
   readonly #selection: FileSelection;
   readonly #availability: Availability;
-  readonly #now: FolderState;
+  readonly #root: BigIntStats;
   readonly #last: FolderState | null;
   readonly #signal: AbortSignal | undefined;
+  readonly #disks: Disks;
   readonly #unreadFolders = new Set<string>();
   readonly #unreadNames: string[] = [];
   readonly #awayFolders = new Set<string>();
-  readonly #refusedFiles = new Set<string>();
+  readonly #unreadFiles = new Set<string>();
+  readonly #refusedFiles: string[] = [];
   readonly #readsFiles: boolean;
 
   constructor(
     folder: Folder,
     selection: FileSelection,
     availability: Availability,
-    // The folder at the path when the pass started, and the one that the last
-    // STATE saved.
-    states: { readonly now: FolderState; readonly last: FolderState | null },
+    // The folder at the path when the pass started.
+    root: BigIntStats,
+    // What the last STATE saved.
+    last: FolderState | null,
     // Whether the copy also reads the files, not only their rows.
     readsFiles: boolean,
     signal: AbortSignal | undefined,
@@ -65,8 +75,9 @@ export class Listing {
     this.#folder = folder;
     this.#selection = selection;
     this.#availability = availability;
-    this.#now = states.now;
-    this.#last = states.last;
+    this.#root = root;
+    this.#last = last;
+    this.#disks = new Disks(folder, selection, last?.disks ?? []);
     this.#readsFiles = readsFiles;
     this.#signal = signal;
   }
@@ -75,38 +86,54 @@ export class Listing {
   get unread(): readonly string[] {
     return [
       ...this.#unreadFolders,
+      ...this.#disks.unread,
       ...this.#unreadNames,
-      ...this.#refusedFiles,
+      ...this.#unreadFiles,
+      ...(this.#readsFiles ? this.#refusedFiles : []),
     ];
   }
 
-  // The path on this machine of a listed file, or null for one that this
-  // process may not read.
-  original(path: string): string | null {
-    return this.#refusedFiles.has(path) ? null : join(this.#folder.path, path);
+  // What a STATE saves of the folder at this moment. A STATE before the end
+  // commits files that were found in the folder, so it names the folder too.
+  get state(): FolderState {
+    return {
+      identity: folderIdentity(this.#root),
+      disks: this.#disks.state,
+    };
   }
 
   // Whether the listing tells that a file it does not have is gone: it read
   // the folder that held the file.
   covers(path: string): boolean {
-    for (let above = dirname(path); above !== '.'; above = dirname(above))
-      if (this.#unreadFolders.has(above) || this.#awayFolders.has(above))
-        return false;
-    return true;
+    return (
+      !this.#unreadFiles.has(path) &&
+      !this.#isUnread(dirname(path)) &&
+      !this.#disks.hides(path)
+    );
+  }
+
+  // Whether the folder of path was not read, or is in one that was not.
+  #isUnread(path: string): boolean {
+    return upward(path).some(
+      (folder) =>
+        this.#unreadFolders.has(folder) || this.#awayFolders.has(folder),
+    );
   }
 
   async *records(): AsyncGenerator<FileRecord> {
     let empty = true;
-    const waiting = [''];
+    const waiting: WaitingFolder[] = [{ path: '', above: this.#root.dev }];
     while (waiting.length > 0) {
       const batch = waiting.splice(-foldersAtOnce);
       // The question comes before the listing of a folder, because macOS
       // downloads a folder that is away when a process lists it.
       const away = await this.#availability.away(
-        batch.map((folder) => resolve(this.#folder.path, folder)),
+        batch.map(({ path }) => resolve(this.#folder.path, path)),
         this.#signal,
       );
-      for (const folder of batch) {
+      for (const { path: folder, above } of batch) {
+        const device = await this.#device(folder, above);
+        if (device === null) continue;
         const { files, folders } = await this.#entries(folder, away);
         for (let start = 0; start < files.length; start += statsAtOnce) {
           this.#signal?.throwIfAborted();
@@ -115,21 +142,43 @@ export class Listing {
               .slice(start, start + statsAtOnce)
               .map((entry) => this.#file(folder, entry)),
           );
-          for (const record of fileRecords(
+          const records = fileRecords(
             this.#folder.path,
             listed.filter((file) => file !== undefined),
-          )) {
+          );
+          if (records.length > 0) {
             empty = false;
-            yield record;
+            this.#disks.holdFiles(folder);
           }
+          yield* records;
           if (this.#unreadFolders.has(folder)) break;
         }
         if (this.#unreadFolders.has(folder)) continue;
         // One push with every path overflows the stack for a very wide folder.
-        for (const path of folders) waiting.push(path);
+        for (const path of folders) waiting.push({ path, above: device });
       }
     }
     await this.#assertSameFolder(empty);
+    await this.#disks.settle(
+      (path) => this.#isUnread(path) || this.#disks.isHidden(path),
+    );
+  }
+
+  // The device of folder. It is not the one of the folder above when a disk
+  // is mounted there. null for a folder that went away after its parent was
+  // listed, or that the system refused.
+  async #device(folder: string, above: bigint): Promise<bigint | null> {
+    if (folder === '') return this.#root.dev;
+    let stat: BigIntStats;
+    try {
+      stat = await lstat(join(this.#folder.path, folder), { bigint: true });
+    } catch (error) {
+      if (!isErrno(error, 'ENOENT')) this.#refused(folder, error);
+      return null;
+    }
+    if (!stat.isDirectory()) return null;
+    if (stat.dev !== above) this.#disks.addFound(folder, folderIdentity(stat));
+    return stat.dev;
   }
 
   // A disk that is not mounted leaves an empty folder in its place, and one
@@ -137,12 +186,13 @@ export class Listing {
   // look as if the user deleted the files, so the listing fails before the
   // diff judges the files that it does not have.
   async #assertSameFolder(empty: boolean): Promise<void> {
-    if ((await this.#folder.inode()) !== this.#now.inode)
+    const identity = folderIdentity(this.#root);
+    if (folderIdentity(await this.#folder.stat()) !== identity)
       throw new DirectoryUnavailableError(
         this.#folder.path,
         'another folder took its place during the pass',
       );
-    if (empty && this.#last !== null && this.#last.inode !== this.#now.inode)
+    if (empty && this.#last !== null && this.#last.identity !== identity)
       throw new DirectoryUnavailableError(
         this.#folder.path,
         'an empty folder took the place of the one that the last pass read',
@@ -192,34 +242,29 @@ export class Listing {
     }
   }
 
-  // undefined for a file that went away after its folder was listed, or that
-  // the system refused.
+  // undefined for a file that went away after its folder was listed, that the
+  // system does not answer for, or whose times a row cannot hold.
   async #file(
     folder: string,
     { path, availableLocally }: Entry,
   ): Promise<ListedFile | undefined> {
+    const original = join(this.#folder.path, path);
     let stat: BigIntStats;
+    let readable: boolean;
     try {
-      stat = await lstat(join(this.#folder.path, path), { bigint: true });
+      stat = await lstat(original, { bigint: true });
+      if (!stat.isFile()) return undefined;
+      readable = await isReadable(original);
     } catch (error) {
       if (!isErrno(error, 'ENOENT')) this.#refused(folder, error);
       return undefined;
     }
-    if (!stat.isFile()) return undefined;
-    if (this.#readsFiles && availableLocally) await this.#checkAccess(path);
-    return { path, stat, availableLocally };
-  }
-
-  // Asks and does not open the file: each pass names every refused file, so
-  // it asks for each file, and an open of an iCloud file can download it.
-  async #checkAccess(path: string): Promise<void> {
-    try {
-      await access(join(this.#folder.path, path), constants.R_OK);
-    } catch (error) {
-      if (isErrno(error, 'EACCES') || isErrno(error, 'EPERM'))
-        this.#refusedFiles.add(path);
-      else if (!isErrno(error, 'ENOENT')) throw error;
+    if (!hasDateTimes(stat)) {
+      this.#unreadFiles.add(path);
+      return undefined;
     }
+    if (!readable) this.#refusedFiles.push(path);
+    return { path, stat, availableLocally, readable };
   }
 
   // A folder whose names or files the system refuses is unread. The folder of
@@ -228,6 +273,18 @@ export class Listing {
     if (!(Error.isError(error) && 'syscall' in error)) throw error;
     if (folder === '') throw this.#folder.unavailable(error);
     this.#unreadFolders.add(folder);
+  }
+}
+
+// Asks and does not open the file: each pass asks for each file, and an open
+// of an iCloud file can download it.
+async function isReadable(path: string): Promise<boolean> {
+  try {
+    await access(path, constants.R_OK);
+    return true;
+  } catch (error) {
+    if (isErrno(error, 'EACCES') || isErrno(error, 'EPERM')) return false;
+    throw error;
   }
 }
 

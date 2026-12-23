@@ -1,3 +1,5 @@
+import { join } from 'node:path';
+
 import { isErrno } from '@zukhruf/fs';
 import { Coverage } from '@zukhruf/snapshot-differential';
 
@@ -21,7 +23,7 @@ import { DirectoryUnavailableError } from './directory-unavailable-error.ts';
 import { FileSelection } from './file-selection.ts';
 import { filesStream } from './files-stream.ts';
 import { FolderEvents } from './folder-events.ts';
-import { type FolderState, parseFolderState } from './folder-state.ts';
+import { parseFolderState } from './folder-state.ts';
 import { FolderTimer } from './folder-timer.ts';
 import { Folder } from './folder.ts';
 import { ICloudFiles } from './icloud-files.ts';
@@ -106,18 +108,23 @@ export class DirectorySource extends Source {
       : super.failureType(error);
   }
 
+  // One signal for each folder, so a folder that does not answer fails only
+  // its own.
+  //
   // The watcher of Node on Linux throws an error that no listener gets when a
   // folder becomes unreadable (ADR 0001).
   override changeSignals(
     streams: readonly Stream[],
     clock: PipelineClock,
   ): Iterable<ChangeSignal> {
-    const gauge =
-      process.platform === 'darwin'
-        ? new FolderEvents(this.#folders, clock)
-        : new FolderTimer(this.#folders, clock);
-    const { interval, timeout } = gauge;
-    return [{ gauge, streams, interval, timeout }];
+    return this.#folders.map((folder) => {
+      const gauge =
+        process.platform === 'darwin'
+          ? new FolderEvents(folder, clock)
+          : new FolderTimer(folder, clock);
+      const { interval, timeout } = gauge;
+      return { gauge, streams, interval, timeout };
+    });
   }
 
   protected override async open() {
@@ -137,32 +144,35 @@ export class DirectorySource extends Source {
     );
     if (folder === undefined)
       throw new TypeError('The files stream is read once for each folder');
-    const now: FolderState = { inode: await folder.inode() };
     const readsFiles = configuration.fileReads.length > 0;
     const listing = new Listing(
       folder,
       this.#selection,
       this.#availability,
-      { now, last: parseFolderState(state) },
+      await folder.stat(),
+      parseFolderState(state),
       readsFiles,
       signal,
     );
-    // A STATE before the end commits files that were found in this folder, so
-    // it names this folder too.
     const messages = diffSnapshot(configuration, listing.records(), states, {
       policy: new Coverage(({ key }) => listing.covers(String(key.path))),
-      state: { from: now, to: now },
       signal,
     });
     for await (const message of messages) {
-      if (!readsFiles || 'type' in message) {
+      if ('type' in message) {
+        yield message.type === 'STATE'
+          ? { ...message, state: listing.state }
+          : message;
+        continue;
+      }
+      if (!readsFiles) {
         yield message;
         continue;
       }
-      const { path, availableLocally } = message.data;
+      const { path, availableLocally, readable } = message.data;
       yield {
         ...message,
-        file: availableLocally ? listing.original(path) : null,
+        file: availableLocally && readable ? join(folder.path, path) : null,
       };
     }
     if (listing.unread.length > 0)

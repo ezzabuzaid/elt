@@ -1,5 +1,7 @@
 # Each pass lists the whole folder, and an event only starts a pass
 
+Amended on 2026-12-23 (#7168): each folder has a change signal of its own, and a folder that did not answer yet is not asked again. One folder that hangs, such as a network folder, thus holds one of the 4 threads of Node, and the others keep their signals.
+
 Status: Accepted 2026-12-22 (backlog #7168).
 
 Decision-makers: the elt session of #7168, from measurements. Ezz chose macOS and Linux.

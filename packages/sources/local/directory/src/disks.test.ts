@@ -1,0 +1,660 @@
+import assert from 'node:assert/strict';
+import { type ChildProcess, spawn, spawnSync } from 'node:child_process';
+import { once } from 'node:events';
+import { mkdirSync, rmdirSync, utimesSync, writeFileSync } from 'node:fs';
+import { readFile, rm } from 'node:fs/promises';
+import { join } from 'node:path';
+
+import { SemaphoreSlim } from '@zukhruf/async';
+import { TemporaryFiles } from '@zukhruf/fs';
+import { test } from '@zukhruf/parameterized-test';
+import { open } from '@zukhruf/sqlite-open';
+
+import {
+  Connection,
+  Copy,
+  DocumentParser,
+  Pipeline,
+  PipelineError,
+} from '@eltjs/elt';
+import {
+  SQLiteDestination,
+  SQLiteSyncHistory,
+  warehouse,
+} from '@eltjs/elt-sqlite';
+
+import { DirectorySource, UnreadEntriesError } from './directory-source.ts';
+
+function run(command: string, ...args: string[]): void {
+  const { status, stderr, error } = spawnSync(command, args, {
+    encoding: 'utf8',
+  });
+  assert.equal(status, 0, `${command}: ${error?.message ?? stderr}`);
+}
+
+// A disk that a test mounts at a path in the directory of its Mounts.
+type Disk = { mount(at: string): void; unmount(at: string): void };
+
+// Mounts disks in one directory, and unmounts what is left at its disposal.
+interface Mounts extends AsyncDisposable {
+  // The directory, as this process sees it with the disks in it.
+  readonly path: string;
+  disk(name: string): Disk;
+}
+
+// Mounts of a user namespace, which needs no root and ends with its process.
+class LinuxMounts implements Mounts {
+  readonly path: string;
+  readonly #directory: string;
+  readonly #holder: ChildProcess;
+
+  // holder is the process that keeps the namespace.
+  constructor(directory: string, holder: ChildProcess) {
+    this.path = `/proc/${holder.pid}/root${directory}`;
+    this.#directory = directory;
+    this.#holder = holder;
+  }
+
+  disk(name: string): Disk {
+    const storage = join(this.#directory, `storage-${name}`);
+    mkdirSync(storage);
+    this.#enter('mount', '-t', 'tmpfs', 'none', storage);
+    return {
+      mount: (at) => {
+        this.#enter('mount', '--bind', storage, join(this.#directory, at));
+      },
+      unmount: (at) => {
+        this.#enter('umount', join(this.#directory, at));
+      },
+    };
+  }
+
+  #enter(...command: string[]): void {
+    const target = ['--target', String(this.#holder.pid)];
+    run(
+      'nsenter',
+      ...[...target, '--user', '--mount', '--preserve-credentials', '--'],
+      ...command,
+    );
+  }
+
+  async [Symbol.asyncDispose](): Promise<void> {
+    const ended = once(this.#holder, 'exit');
+    this.#holder.kill();
+    await ended;
+  }
+}
+
+// prepare is a shell command that the process of the namespace runs first,
+// with directory as $0.
+async function openLinuxMounts(
+  directory: string,
+  prepare = 'true',
+): Promise<LinuxMounts> {
+  const holder = spawn(
+    'unshare',
+    ['-Urm', 'sh', '-c', `${prepare} && echo ready && exec cat`, directory],
+    { stdio: ['pipe', 'pipe', 'inherit'] },
+  );
+  const [first] = await Promise.race([
+    once(holder.stdout, 'data'),
+    once(holder, 'exit'),
+  ]);
+  assert.equal(String(first), 'ready\n');
+  return new LinuxMounts(directory, holder);
+}
+
+class MacMounts implements Mounts {
+  readonly path: string;
+  readonly #mounted = new Set<string>();
+
+  constructor(directory: string) {
+    this.path = directory;
+  }
+
+  disk(name: string): Disk {
+    const image = join(this.path, `${name}.dmg`);
+    run(
+      'hdiutil',
+      ...['create', '-quiet', '-size', '50m', '-fs', 'APFS'],
+      ...['-volname', name, image],
+    );
+    return {
+      mount: (at) => {
+        const point = join(this.path, at);
+        run(
+          'hdiutil',
+          ...['attach', '-quiet', '-nobrowse', '-mountpoint', point, image],
+        );
+        this.#mounted.add(at);
+      },
+      unmount: (at) => {
+        this.#detach(at);
+      },
+    };
+  }
+
+  #detach(at: string): void {
+    run('hdiutil', 'detach', '-quiet', '-force', join(this.path, at));
+    this.#mounted.delete(at);
+  }
+
+  async [Symbol.asyncDispose](): Promise<void> {
+    for (const at of [...this.#mounted].toReversed()) this.#detach(at);
+  }
+}
+
+async function openMounts(directory: string): Promise<Mounts> {
+  return process.platform === 'darwin'
+    ? new MacMounts(directory)
+    : openLinuxMounts(directory);
+}
+
+const namespaces =
+  process.platform === 'linux' &&
+  spawnSync('unshare', ['-Urm', 'mount', '-t', 'tmpfs', 'none', '/tmp'])
+    .status === 0;
+const linuxOnly = {
+  skip: !namespaces && 'it needs a mount in a user namespace of Linux',
+};
+const mounts = process.platform === 'darwin' ? {} : linuxOnly;
+
+// Reads a file as text.
+class TextParser extends DocumentParser {
+  constructor() {
+    super('test:text');
+  }
+
+  parse(path: string): Promise<string> {
+    return readFile(path, 'utf8');
+  }
+}
+
+// The database that the files load into, each with its text.
+class Host {
+  readonly #destination: SQLiteDestination;
+
+  constructor(directory: string) {
+    this.#destination = new SQLiteDestination({
+      path: join(directory, 'out.sqlite'),
+    });
+    using database = open(this.#destination.path);
+    warehouse.apply(database, { rows: 'keep' });
+  }
+
+  // What a run committed, and what failed: the paths of the unread entries,
+  // or the name of another error.
+  async load(source: DirectorySource, parser = new TextParser()) {
+    const target = this.#destination.table('files', (c) => [
+      c.text('directory'),
+      c.text('path'),
+      c.text('content').from(source.files.file).parse(parser),
+    ]);
+    const pipeline = new Pipeline({
+      history: new SQLiteSyncHistory(),
+      clock: globalThis,
+      admission: new SemaphoreSlim(1),
+      connections: [
+        new Connection({
+          name: 'folders',
+          source,
+          destination: this.#destination,
+          steps: [
+            new Copy(source.files, target, {
+              id: 'files',
+              syncMode: 'incremental',
+              destinationSyncMode: 'append_dedup',
+            }),
+          ],
+        }),
+      ],
+    });
+    try {
+      const [result] = await pipeline.run();
+      return { count: result?.count, deleted: result?.deleted, failed: [] };
+    } catch (error) {
+      if (!(error instanceof PipelineError)) throw error;
+      const [result] = error.results;
+      return {
+        count: result?.count,
+        deleted: result?.deleted,
+        failed: result?.failures.map((failure) =>
+          failure.error instanceof UnreadEntriesError
+            ? failure.error.paths
+            : String(failure.error),
+        ),
+      };
+    }
+  }
+
+  // The text of each loaded file, by its path.
+  texts(): Record<string, unknown> {
+    using database = open(this.#destination.path, { readOnly: true });
+    return Object.fromEntries(
+      database
+        .prepare('SELECT "path", "content" FROM "files" ORDER BY "path"')
+        .all()
+        .map(({ path, content }) => [String(path), content]),
+    );
+  }
+}
+
+const nothing = { count: 0, deleted: 0, failed: [] };
+
+void test.each(
+  [
+    { name: 'leaves an empty folder', leaves: true },
+    { name: 'takes its mount point with it', leaves: false },
+  ],
+  ({ name, leaves }) =>
+    test(
+      `a disk below a folder that ${name} keeps its rows and is named, and a run writes nothing once it is back`,
+      mounts,
+      async () => {
+        await using scratch = await new TemporaryFiles().directory('host-', {
+          files: { 'f/home.md': 'home' },
+        });
+        await using machine = await openMounts(scratch.path);
+        const folder = join(machine.path, 'f');
+        const usb = join(folder, 'usb');
+        const disk = machine.disk('usb');
+        mkdirSync(usb);
+        disk.mount('f/usb');
+        writeFileSync(join(usb, 'a.md'), 'a');
+        const host = new Host(scratch.path);
+        const source = new DirectorySource({ directories: [folder] });
+        await host.load(source);
+        disk.unmount('f/usb');
+        if (!leaves) rmdirSync(usb);
+        writeFileSync(join(folder, 'new.md'), 'new');
+
+        const away = await host.load(source);
+        const stillAway = await host.load(source);
+        const kept = host.texts();
+        if (!leaves) mkdirSync(usb);
+        disk.mount('f/usb');
+        const back = await host.load(source);
+
+        assert.deepEqual(away, { count: 1, deleted: 0, failed: [['usb']] });
+        assert.deepEqual(stillAway, { ...nothing, failed: [['usb']] });
+        assert.deepEqual(kept, {
+          'home.md': 'home',
+          'new.md': 'new',
+          'usb/a.md': 'a',
+        });
+        assert.deepEqual(back, nothing);
+      },
+    ),
+);
+
+test(
+  'an empty disk that covers a folder with files keeps their rows and is named, and a run writes nothing once it is gone',
+  mounts,
+  async () => {
+    await using scratch = await new TemporaryFiles().directory('host-', {
+      files: { 'f/home.md': 'home', 'f/usb/a.md': 'a' },
+    });
+    await using machine = await openMounts(scratch.path);
+    const disk = machine.disk('usb');
+    const host = new Host(scratch.path);
+    const source = new DirectorySource({
+      directories: [join(machine.path, 'f')],
+    });
+    await host.load(source);
+    disk.mount('f/usb');
+
+    const covered = await host.load(source);
+    const stillCovered = await host.load(source);
+    disk.unmount('f/usb');
+    const back = await host.load(source);
+
+    assert.deepEqual(covered, { ...nothing, failed: [['usb']] });
+    assert.deepEqual(stillCovered, covered);
+    assert.deepEqual(back, nothing);
+    assert.deepEqual(host.texts(), { 'home.md': 'home', 'usb/a.md': 'a' });
+  },
+);
+
+test(
+  'a disk that never held a file is not named, neither while it is mounted nor once it is gone',
+  mounts,
+  async () => {
+    await using scratch = await new TemporaryFiles().directory('host-', {
+      files: { 'f/home.md': 'home' },
+    });
+    await using machine = await openMounts(scratch.path);
+    const folder = join(machine.path, 'f');
+    const disk = machine.disk('usb');
+    mkdirSync(join(folder, 'usb'));
+    disk.mount('f/usb');
+    const host = new Host(scratch.path);
+    const source = new DirectorySource({ directories: [folder] });
+
+    const mounted = await host.load(source);
+    disk.unmount('f/usb');
+    const gone = await host.load(source);
+
+    assert.deepEqual(mounted, { count: 1, deleted: 0, failed: [] });
+    assert.deepEqual(gone, nothing);
+  },
+);
+
+// Reads no text, and fails for good after a number of files, as a disk that
+// goes bad during a load.
+class FailingParser extends DocumentParser {
+  #left: number;
+
+  constructor(reads: number) {
+    super('test:text');
+    this.#left = reads;
+  }
+
+  parse(): Promise<string> {
+    this.#left -= 1;
+    return this.#left < 0
+      ? Promise.reject(new Error('The disk failed'))
+      : Promise.resolve('');
+  }
+}
+
+// More files than one STATE commits.
+function writeMany(folder: string): void {
+  for (let index = 0; index < 10_050; index += 1)
+    writeFileSync(join(folder, `${index}.md`), '');
+}
+
+test(
+  'a first load that stops after it committed some files of a disk knows the disk, so its rows stay when it goes away',
+  mounts,
+  async () => {
+    await using scratch = await new TemporaryFiles().directory('host-');
+    mkdirSync(join(scratch.path, 'f/usb'), { recursive: true });
+    await using machine = await openMounts(scratch.path);
+    const folder = join(machine.path, 'f');
+    const disk = machine.disk('usb');
+    disk.mount('f/usb');
+    writeMany(join(folder, 'usb'));
+    const host = new Host(scratch.path);
+    const source = new DirectorySource({ directories: [folder] });
+
+    const stopped = await host.load(source, new FailingParser(10_020));
+    disk.unmount('f/usb');
+    const away = await host.load(source);
+
+    assert.equal(stopped.count, 10_000);
+    assert.match(String(stopped.failed), /The disk failed/);
+    assert.deepEqual(away, { ...nothing, failed: [['usb']] });
+    assert.equal(Object.keys(host.texts()).length, 10_000);
+  },
+);
+
+test(
+  'a load that stops while a disk is away does not forget the disk',
+  mounts,
+  async () => {
+    await using scratch = await new TemporaryFiles().directory('host-');
+    mkdirSync(join(scratch.path, 'f/usb'), { recursive: true });
+    await using machine = await openMounts(scratch.path);
+    const folder = join(machine.path, 'f');
+    const disk = machine.disk('usb');
+    disk.mount('f/usb');
+    writeFileSync(join(folder, 'usb/a.md'), 'a');
+    const host = new Host(scratch.path);
+    const source = new DirectorySource({ directories: [folder] });
+    await host.load(source);
+    disk.unmount('f/usb');
+    writeMany(folder);
+
+    const stopped = await host.load(source, new FailingParser(10_020));
+    const away = await host.load(source);
+
+    assert.equal(stopped.count, 10_000);
+    assert.deepEqual(away, { count: 50, deleted: 0, failed: [['usb']] });
+    assert.equal(host.texts()['usb/a.md'], 'a');
+  },
+);
+
+test(
+  'a disk that is excluded after it went away loses its rows and is forgotten',
+  mounts,
+  async () => {
+    await using scratch = await new TemporaryFiles().directory('host-', {
+      files: { 'f/home.md': 'home' },
+    });
+    mkdirSync(join(scratch.path, 'f/usb'), { recursive: true });
+    await using machine = await openMounts(scratch.path);
+    const folder = join(machine.path, 'f');
+    const disk = machine.disk('usb');
+    disk.mount('f/usb');
+    writeFileSync(join(folder, 'usb/a.md'), 'a');
+    const host = new Host(scratch.path);
+    const source = new DirectorySource({ directories: [folder] });
+    await host.load(source);
+    disk.unmount('f/usb');
+
+    const excluded = await host.load(
+      new DirectorySource({ directories: [folder], exclude: ['usb'] }),
+    );
+    const included = await host.load(source);
+
+    assert.deepEqual(excluded, { count: 0, deleted: 1, failed: [] });
+    assert.deepEqual(host.texts(), { 'home.md': 'home' });
+    assert.deepEqual(included, nothing);
+  },
+);
+
+test(
+  'files in the empty mount point of a disk replace its rows, and the folder is then no disk',
+  mounts,
+  async () => {
+    await using scratch = await new TemporaryFiles().directory('host-');
+    mkdirSync(join(scratch.path, 'f/usb'), { recursive: true });
+    await using machine = await openMounts(scratch.path);
+    const usb = join(machine.path, 'f/usb');
+    const disk = machine.disk('usb');
+    disk.mount('f/usb');
+    writeFileSync(join(usb, 'a.md'), 'a');
+    const host = new Host(scratch.path);
+    const source = new DirectorySource({
+      directories: [join(machine.path, 'f')],
+    });
+    await host.load(source);
+    disk.unmount('f/usb');
+    writeFileSync(join(usb, 'b.md'), 'b');
+
+    const replaced = await host.load(source);
+    const texts = host.texts();
+    await rm(join(usb, 'b.md'));
+    const emptied = await host.load(source);
+
+    assert.deepEqual(replaced, { count: 1, deleted: 1, failed: [] });
+    assert.deepEqual(texts, { 'usb/b.md': 'b' });
+    assert.deepEqual(emptied, { count: 0, deleted: 1, failed: [] });
+  },
+);
+
+test(
+  'an empty disk in the place of another one, below a folder or as the folder itself, deletes nothing',
+  mounts,
+  async () => {
+    await using scratch = await new TemporaryFiles().directory('host-');
+    mkdirSync(join(scratch.path, 'f/usb'), { recursive: true });
+    mkdirSync(join(scratch.path, 'g'), { recursive: true });
+    await using machine = await openMounts(scratch.path);
+    const below = join(machine.path, 'f');
+    const itself = join(machine.path, 'g');
+    const places = ['f/usb', 'g'].map((at) => ({
+      at,
+      full: machine.disk(`full-${at.length}`),
+      empty: machine.disk(`empty-${at.length}`),
+    }));
+    for (const { at, full } of places) {
+      full.mount(at);
+      writeFileSync(join(machine.path, at, 'a.md'), at);
+    }
+    const host = new Host(scratch.path);
+    const source = new DirectorySource({ directories: [below] });
+    const sourceItself = new DirectorySource({ directories: [itself] });
+    await using beside = await new TemporaryFiles().directory('host-');
+    const other = new Host(beside.path);
+    await host.load(source);
+    await other.load(sourceItself);
+    for (const { at, full, empty } of places) {
+      full.unmount(at);
+      empty.mount(at);
+    }
+
+    const replacedBelow = await host.load(source);
+    const replacedItself = await other.load(sourceItself);
+
+    assert.deepEqual(replacedBelow, { ...nothing, failed: [['usb']] });
+    assert.deepEqual(host.texts(), { 'usb/a.md': 'f/usb' });
+    assert.equal(replacedItself.deleted, 0);
+    assert.match(String(replacedItself.failed), /DirectoryUnavailableError/);
+    assert.deepEqual(other.texts(), { 'a.md': 'g' });
+  },
+);
+
+// macOS lets only root mount a disk on a disk.
+test(
+  'a disk on a disk is named only when the outer one is there, and keeps its rows',
+  linuxOnly,
+  async () => {
+    await using scratch = await new TemporaryFiles().directory('host-');
+    mkdirSync(join(scratch.path, 'f/usb'), { recursive: true });
+    await using machine = await openMounts(scratch.path);
+    const usb = join(machine.path, 'f/usb');
+    const outer = machine.disk('outer');
+    const inner = machine.disk('inner');
+    outer.mount('f/usb');
+    mkdirSync(join(usb, 'card'));
+    writeFileSync(join(usb, 'a.md'), 'a');
+    inner.mount('f/usb/card');
+    writeFileSync(join(usb, 'card/b.md'), 'b');
+    const host = new Host(scratch.path);
+    const source = new DirectorySource({
+      directories: [join(machine.path, 'f')],
+    });
+    await host.load(source);
+    inner.unmount('f/usb/card');
+    outer.unmount('f/usb');
+
+    const bothAway = await host.load(source);
+    outer.mount('f/usb');
+    const innerAway = await host.load(source);
+
+    assert.deepEqual(bothAway, { ...nothing, failed: [['usb']] });
+    assert.deepEqual(innerAway, { ...nothing, failed: [['usb/card']] });
+    assert.deepEqual(host.texts(), { 'usb/a.md': 'a', 'usb/card/b.md': 'b' });
+  },
+);
+
+test(
+  'a disk that goes away during a run, after the run read its files, deletes no rows',
+  mounts,
+  async () => {
+    await using scratch = await new TemporaryFiles().directory('host-');
+    mkdirSync(join(scratch.path, 'f/usb'), { recursive: true });
+    await using machine = await openMounts(scratch.path);
+    const usb = join(machine.path, 'f/usb');
+    const disk = machine.disk('usb');
+    disk.mount('f/usb');
+    mkdirSync(join(usb, 'x'));
+    writeFileSync(join(usb, 'a.md'), 'a');
+    writeFileSync(join(usb, 'x/b.md'), 'b');
+    // Takes the disk away once it reads the edited file, before the run lists
+    // the folder x.
+    class UnmountingParser extends TextParser {
+      override async parse(path: string): Promise<string> {
+        const text = await super.parse(path);
+        if (text === 'edited') disk.unmount('f/usb');
+        return text;
+      }
+    }
+    const host = new Host(scratch.path);
+    const source = new DirectorySource({
+      directories: [join(machine.path, 'f')],
+    });
+    await host.load(source);
+    writeFileSync(join(usb, 'a.md'), 'edited');
+
+    const during = await host.load(source, new UnmountingParser());
+    const after = await host.load(source);
+
+    assert.deepEqual(during, { count: 1, deleted: 0, failed: [['usb']] });
+    assert.deepEqual(after, { ...nothing, failed: [['usb']] });
+    assert.deepEqual(host.texts(), { 'usb/a.md': 'edited', 'usb/x/b.md': 'b' });
+  },
+);
+
+// The file systems of macOS end before the year 9999, and tmpfs does not.
+test(
+  'a file with a time that no row can hold is named and keeps its row, and the others load',
+  linuxOnly,
+  async () => {
+    await using scratch = await new TemporaryFiles().directory('host-');
+    mkdirSync(join(scratch.path, 'f'), { recursive: true });
+    await using machine = await openMounts(scratch.path);
+    const folder = join(machine.path, 'f');
+    machine.disk('far').mount('f');
+    for (const name of ['later.md', 'too-late.md'])
+      writeFileSync(join(folder, name), name);
+    const host = new Host(scratch.path);
+    const source = new DirectorySource({ directories: [folder] });
+    await host.load(source);
+    const year10000 = 253_402_300_800;
+    utimesSync(join(folder, 'later.md'), year10000, year10000);
+    // More than a Date can hold.
+    utimesSync(join(folder, 'too-late.md'), 1e14, 1e14);
+    writeFileSync(join(folder, 'new.md'), 'new');
+
+    const { count, deleted, failed } = await host.load(source);
+
+    assert.deepEqual({ count, deleted }, { count: 1, deleted: 0 });
+    assert.deepEqual(failed?.flat().toSorted(), ['later.md', 'too-late.md']);
+    assert.deepEqual(host.texts(), {
+      'later.md': 'later.md',
+      'new.md': 'new',
+      'too-late.md': 'too-late.md',
+    });
+  },
+);
+
+// A FUSE mount that no program serves, so each open of it waits, as one of a
+// network disk whose server is gone.
+const hang =
+  'exec 3<>/dev/fuse && mount -i -t fuse -o fd=3,rootmode=40000,user_id=0,group_id=0 none "$0/hung"';
+
+test(
+  'a folder that never answers does not hold back the change signal of another one, check after check',
+  linuxOnly,
+  async (t) => {
+    await using scratch = await new TemporaryFiles().directory('host-');
+    mkdirSync(join(scratch.path, 'hung'), { recursive: true });
+    mkdirSync(join(scratch.path, 'answers'), { recursive: true });
+    await using machine = await openLinuxMounts(scratch.path, hang);
+    const source = new DirectorySource({
+      directories: ['hung', 'answers'].map((name) => join(machine.path, name)),
+    });
+    const [hung, answers] = [
+      ...source.changeSignals([source.files], globalThis),
+    ].map(({ gauge }) => gauge);
+    assert.ok(hung && answers);
+
+    // More checks than Node has threads that read files.
+    const outcomes = [];
+    for (let now = 0; now < 8; now += 1) {
+      const check = { watchStarted: 0, now, signal: t.signal };
+      outcomes.push(
+        await Promise.race(
+          [hung, answers].map(async (gauge) => {
+            await gauge.value(check);
+            return gauge === answers;
+          }),
+        ),
+      );
+    }
+
+    assert.deepEqual(outcomes, Array.from({ length: 8 }).fill(true));
+  },
+);

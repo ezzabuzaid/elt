@@ -1,5 +1,7 @@
 import { matchesGlob } from 'node:path';
 
+import { upward } from './upward.ts';
+
 // The files that the options take, by their path in the folder.
 export class FileSelection {
   readonly globs: readonly string[];
@@ -22,6 +24,12 @@ export class FileSelection {
       this.#enters.some((enters) => enters(path)) &&
       !matchesAny(path, this.exclude)
     );
+  }
+
+  // Whether a listing comes to the folder of path: it enters that folder and
+  // each one above it.
+  reaches(path: string): boolean {
+    return upward(path).every((folder) => this.entersFolder(folder));
   }
 }
 

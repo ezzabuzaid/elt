@@ -13,15 +13,23 @@ The names and the stat of every file of a folder that the options take, read on 
 _Avoid_: Crawl (the web source crawls), index
 
 **Unread entry**:
-What a pass could not read below the listed folder, which the pass names. A folder that the system refused: the listing says nothing about what is in it, so its rows stay. A name that is not UTF-8: it gets no row. A file that this process may not read, in a copy that reads files: its row loads with no file.
+What a pass could not read below the listed folder, which the pass names. Its rows stay. A folder that the system refused: the listing says nothing about what is in it, so its rows stay. A name that is not UTF-8: it gets no row. A file that this process may not read, in a copy that reads files: its row loads with no file. A file with a time that a row cannot hold. A disk that hides files.
 _Avoid_: Skipped file, missing file
+
+**Disk**:
+A folder below the listed one that is on another device than the folder above it, such as a USB disk or a network folder. It counts from when a listing finds files on it. A disk that went away, or an empty one that covers a folder, hides the files that have rows.
+_Avoid_: Volume, mount, drive
+
+**Identity**:
+Which folder is at a path: its inode with its birth time. A folder that is made again, and another disk at the same path, have another identity.
+_Avoid_: Inode (a new folder can get the one of a deleted folder), id
 
 **Original**:
 The file where the user keeps it, in contrast to a stored copy.
 _Avoid_: Source file (a source is the elt class)
 
 **File state**:
-The size, the write time and the change time of a file, to the nanosecond. Two equal states of one path mean the same content.
+The size, the write time and the change time of a file, to the nanosecond. Two equal states of one path mean the same content, except on a disk with coarse times, such as FAT.
 _Avoid_: Version, fingerprint (elt uses it for a group of a snapshot)
 
 **Change time**:
