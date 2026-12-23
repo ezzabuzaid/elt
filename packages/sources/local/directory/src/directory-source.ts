@@ -24,7 +24,9 @@ import { FolderEvents } from './folder-events.ts';
 import { type FolderState, parseFolderState } from './folder-state.ts';
 import { FolderTimer } from './folder-timer.ts';
 import { Folder } from './folder.ts';
-import { Listing } from './listing.ts';
+import { ICloudFiles } from './icloud-files.ts';
+import { type Availability, Listing } from './listing.ts';
+import { LocalFiles } from './local-files.ts';
 import { OriginalFiles } from './original-files.ts';
 import { UnreadEntriesError } from './unread-entries-error.ts';
 
@@ -49,6 +51,8 @@ export class DirectorySource extends Source {
   ];
   readonly #folders: readonly Folder[];
   readonly #selection: FileSelection;
+  readonly #availability: Availability =
+    process.platform === 'darwin' ? new ICloudFiles() : new LocalFiles();
 
   constructor({
     directories,
@@ -138,6 +142,7 @@ export class DirectorySource extends Source {
     const listing = new Listing(
       folder,
       this.#selection,
+      this.#availability,
       { now, last: parseFolderState(state) },
       readsFiles,
       signal,
@@ -149,10 +154,17 @@ export class DirectorySource extends Source {
       state: { from: now, to: now },
       signal,
     });
-    for await (const message of messages)
-      yield readsFiles && !('type' in message)
-        ? { ...message, file: listing.original(message.data.path) }
-        : message;
+    for await (const message of messages) {
+      if (!readsFiles || 'type' in message) {
+        yield message;
+        continue;
+      }
+      const { path, availableLocally } = message.data;
+      yield {
+        ...message,
+        file: availableLocally ? listing.original(path) : null,
+      };
+    }
     if (listing.unread.length > 0)
       throw new UnreadEntriesError(folder.path, listing.unread);
   }

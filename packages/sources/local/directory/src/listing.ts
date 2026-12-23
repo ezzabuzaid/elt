@@ -1,7 +1,7 @@
 import { isUtf8 } from 'node:buffer';
 import type { BigIntStats, Dirent } from 'node:fs';
 import { access, constants, lstat, readdir } from 'node:fs/promises';
-import { dirname, join } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 
 import { isErrno } from '@zukhruf/fs';
 
@@ -19,22 +19,42 @@ import type { Folder } from './folder.ts';
 // from the stat of a file to its read stays short.
 const statsAtOnce = 64;
 
+// The most folders in one question about availability. macOS answers each one
+// with a process, and the paths of so many folders fit in its arguments.
+const foldersAtOnce = 256;
+
+// Tells which files and folders have their content somewhere else, without a
+// download of it.
+export interface Availability {
+  // The absolute paths of the entries directly in folders whose content is
+  // not on this machine.
+  away(
+    folders: readonly string[],
+    signal: AbortSignal | undefined,
+  ): Promise<ReadonlySet<string>>;
+}
+
+type Entry = Pick<ListedFile, 'path' | 'availableLocally'>;
+
 // One pass over the files of a folder that the options take. It holds the
-// names of one folder at a time.
+// names of one folder at a time, and the placeholders of one batch of folders.
 export class Listing {
   readonly #folder: Folder;
   readonly #selection: FileSelection;
+  readonly #availability: Availability;
   readonly #now: FolderState;
   readonly #last: FolderState | null;
   readonly #signal: AbortSignal | undefined;
   readonly #unreadFolders = new Set<string>();
   readonly #unreadNames: string[] = [];
+  readonly #awayFolders = new Set<string>();
   readonly #refusedFiles = new Set<string>();
   readonly #readsFiles: boolean;
 
   constructor(
     folder: Folder,
     selection: FileSelection,
+    availability: Availability,
     // The folder at the path when the pass started, and the one that the last
     // STATE saved.
     states: { readonly now: FolderState; readonly last: FolderState | null },
@@ -44,6 +64,7 @@ export class Listing {
   ) {
     this.#folder = folder;
     this.#selection = selection;
+    this.#availability = availability;
     this.#now = states.now;
     this.#last = states.last;
     this.#readsFiles = readsFiles;
@@ -69,38 +90,44 @@ export class Listing {
   // the folder that held the file.
   covers(path: string): boolean {
     for (let above = dirname(path); above !== '.'; above = dirname(above))
-      if (this.#unreadFolders.has(above)) return false;
+      if (this.#unreadFolders.has(above) || this.#awayFolders.has(above))
+        return false;
     return true;
   }
 
   async *records(): AsyncGenerator<FileRecord> {
     let empty = true;
     const waiting = [''];
-    for (
-      let folder = waiting.pop();
-      folder !== undefined;
-      folder = waiting.pop()
-    ) {
-      const { files, folders } = await this.#entries(folder);
-      for (let start = 0; start < files.length; start += statsAtOnce) {
-        this.#signal?.throwIfAborted();
-        const listed = await Promise.all(
-          files
-            .slice(start, start + statsAtOnce)
-            .map((path) => this.#file(folder, path)),
-        );
-        for (const record of fileRecords(
-          this.#folder.path,
-          listed.filter((file) => file !== undefined),
-        )) {
-          empty = false;
-          yield record;
+    while (waiting.length > 0) {
+      const batch = waiting.splice(-foldersAtOnce);
+      // The question comes before the listing of a folder, because macOS
+      // downloads a folder that is away when a process lists it.
+      const away = await this.#availability.away(
+        batch.map((folder) => resolve(this.#folder.path, folder)),
+        this.#signal,
+      );
+      for (const folder of batch) {
+        const { files, folders } = await this.#entries(folder, away);
+        for (let start = 0; start < files.length; start += statsAtOnce) {
+          this.#signal?.throwIfAborted();
+          const listed = await Promise.all(
+            files
+              .slice(start, start + statsAtOnce)
+              .map((entry) => this.#file(folder, entry)),
+          );
+          for (const record of fileRecords(
+            this.#folder.path,
+            listed.filter((file) => file !== undefined),
+          )) {
+            empty = false;
+            yield record;
+          }
+          if (this.#unreadFolders.has(folder)) break;
         }
-        if (this.#unreadFolders.has(folder)) break;
+        if (this.#unreadFolders.has(folder)) continue;
+        // One push with every path overflows the stack for a very wide folder.
+        for (const path of folders) waiting.push(path);
       }
-      if (this.#unreadFolders.has(folder)) continue;
-      // One push with every path overflows the stack for a very wide folder.
-      for (const path of folders) waiting.push(path);
     }
     await this.#assertSameFolder(empty);
   }
@@ -124,12 +151,15 @@ export class Listing {
 
   // The paths of the files and the folders in folder that the options take:
   // none for a folder that went away after its parent was listed.
-  async #entries(folder: string): Promise<{
-    readonly files: readonly string[];
+  async #entries(
+    folder: string,
+    away: ReadonlySet<string>,
+  ): Promise<{
+    readonly files: readonly Entry[];
     readonly folders: readonly string[];
   }> {
     this.#signal?.throwIfAborted();
-    const files: string[] = [];
+    const files: Entry[] = [];
     const folders: string[] = [];
     for (const entry of await this.#names(folder)) {
       // The name of an unread entry is not exact, but the options can still
@@ -139,10 +169,12 @@ export class Listing {
         ? this.#selection.entersFolder(path)
         : entry.isFile() && this.#selection.takesFile(path);
       if (!taken) continue;
+      const availableLocally = !away.has(join(this.#folder.path, path));
       if (!isUtf8(entry.name))
         this.#unreadNames.push(below(folder, escaped(entry.name)));
-      else if (entry.isDirectory()) folders.push(path);
-      else files.push(path);
+      else if (entry.isFile()) files.push({ path, availableLocally });
+      else if (availableLocally) folders.push(path);
+      else this.#awayFolders.add(path);
     }
     return { files, folders };
   }
@@ -162,7 +194,10 @@ export class Listing {
 
   // undefined for a file that went away after its folder was listed, or that
   // the system refused.
-  async #file(folder: string, path: string): Promise<ListedFile | undefined> {
+  async #file(
+    folder: string,
+    { path, availableLocally }: Entry,
+  ): Promise<ListedFile | undefined> {
     let stat: BigIntStats;
     try {
       stat = await lstat(join(this.#folder.path, path), { bigint: true });
@@ -171,8 +206,8 @@ export class Listing {
       return undefined;
     }
     if (!stat.isFile()) return undefined;
-    if (this.#readsFiles) await this.#checkAccess(path);
-    return { path, stat };
+    if (this.#readsFiles && availableLocally) await this.#checkAccess(path);
+    return { path, stat, availableLocally };
   }
 
   // Asks and does not open the file: each pass names every refused file, so

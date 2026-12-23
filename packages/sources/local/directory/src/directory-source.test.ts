@@ -11,6 +11,7 @@ import {
   utimes,
   writeFile,
 } from 'node:fs/promises';
+import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 
@@ -141,7 +142,7 @@ test('a first run loads one row for each file, and a run with no change writes n
   assert.deepEqual(
     database
       .prepare(
-        'SELECT "directory", "path", "size", "mtime" FROM "files" ORDER BY "path"',
+        'SELECT "directory", "path", "size", "mtime", "availableLocally" FROM "files" ORDER BY "path"',
       )
       .all()
       .map((row) => ({ ...row })),
@@ -151,12 +152,14 @@ test('a first run loads one row for each file, and a run with no change writes n
         path: 'a.md',
         size: 4,
         mtime: '2023-11-14T22:13:20.000000000Z',
+        availableLocally: 1,
       },
       {
         directory: folder.path,
         path: 'x/y/b.md',
         size: 0,
         mtime: '1969-12-31T23:59:58.750000000Z',
+        availableLocally: 1,
       },
     ],
   );
@@ -971,6 +974,91 @@ test('a watch reports a folder that goes away, and loads it again when it comes 
     await passes.return(undefined);
   }
 });
+
+test('a folder with more folders than one batch gives each file one time', async () => {
+  const paths = Array.from({ length: 600 }, (_, index) => [
+    `${index}/a.md`,
+    `${index}/x/b.md`,
+  ]).flat();
+  await using folder = await new TemporaryFiles().directory('folder-', {
+    files: Object.fromEntries(paths.map((path) => [path, ''])),
+  });
+  await using scratch = await new TemporaryFiles().directory('host-');
+  const host = new Host(scratch.path);
+
+  const result = await load(
+    host.pipeline(new DirectorySource({ directories: [folder.path] }), {
+      modes: fullRefresh,
+    }),
+  );
+
+  assert.deepEqual(result, { count: 1200, deleted: 0, failures: [] });
+  assert.deepEqual(
+    host.files(),
+    paths.map((path) => join(folder.path, path)).toSorted(),
+  );
+});
+
+// The placeholders in folder that the source can meet: it takes no dot name.
+// The search does not go into a placeholder, which would download it.
+function countPlaceholders(folder: string, ...type: string[]): number {
+  const { stdout } = spawnSync(
+    '/usr/bin/find',
+    [folder, '-flags', '+dataless', '-prune', ...type, '-print0'],
+    { encoding: 'utf8', maxBuffer: Infinity },
+  );
+  return stdout
+    .split('\0')
+    .filter((path) => path !== '')
+    .filter((path) => !path.slice(folder.length).includes('/.')).length;
+}
+
+// It reads the iCloud Drive of the user, so it compares counts only: a
+// failure prints no name.
+test(
+  'on macOS each iCloud file that is not on the Mac gives its row with no file, and a run downloads none',
+  { skip: process.platform !== 'darwin' && 'only macOS has iCloud Drive' },
+  async (t) => {
+    const drive = join(
+      homedir(),
+      'Library/Mobile Documents/com~apple~CloudDocs',
+    );
+    const before = countPlaceholders(drive);
+    const files = countPlaceholders(drive, '-type', 'f');
+    if (files === 0) {
+      t.skip('iCloud Drive has no file that is not on this Mac');
+      return;
+    }
+    await using scratch = await new TemporaryFiles().directory('host-');
+    const host = new Host(scratch.path);
+    const source = new DirectorySource({ directories: [drive] });
+
+    const { failures } = await load(
+      host.pipeline(source, {
+        target: host.destination.table('files', (c) => [
+          c.text('directory'),
+          c.text('path'),
+          c.boolean('availableLocally'),
+          c.text('ref').from(source.files.file.store(source.originals)),
+        ]),
+      }),
+    );
+
+    // A file of the user that this process may not read is no failure here.
+    const others = failures.filter(
+      ({ error }) => !(error instanceof UnreadEntriesError),
+    );
+    assert.equal(others.length, 0);
+    using database = open(host.destination.path, { readOnly: true });
+    const away = database
+      .prepare(
+        'SELECT count(*) AS "rows", count("ref") AS "refs" FROM "files" WHERE "availableLocally" = 0',
+      )
+      .get();
+    assert.deepEqual({ ...away }, { rows: files, refs: 0 });
+    assert.equal(countPlaceholders(drive), before);
+  },
+);
 
 // A first pass and a pass with no change over FOLDER, in a process of its
 // own, which the test gives a small heap.

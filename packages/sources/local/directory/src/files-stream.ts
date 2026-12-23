@@ -34,8 +34,13 @@ const jsonSchema = {
       description:
         'When the file or its record last changed, in UTC: a write, a rename or a new permission. The system sets it. It is not the creation time.',
     },
+    availableLocally: {
+      type: 'boolean',
+      description:
+        'Whether the content of the file is on this machine. False for an iCloud file that macOS has not downloaded, which has a row and no text or stored file.',
+    },
   },
-  required: ['directory', 'path', 'size', 'mtime', 'ctime'],
+  required: ['directory', 'path', 'size', 'mtime', 'ctime', 'availableLocally'],
 } as const;
 
 export type FileRecord = SchemaRecord<typeof jsonSchema.properties>;
@@ -51,7 +56,11 @@ export const filesStream = new Stream({
   supportsFileTransfer: true,
 });
 
-export type ListedFile = { readonly path: string; readonly stat: BigIntStats };
+export type ListedFile = {
+  readonly path: string;
+  readonly stat: BigIntStats;
+  readonly availableLocally: boolean;
+};
 
 export function fileRecords(
   directory: string,
@@ -59,12 +68,13 @@ export function fileRecords(
 ): FileRecord[] {
   return validateRecords(
     { name, jsonSchema },
-    files.map(({ path, stat }) => ({
+    files.map(({ path, stat, availableLocally }) => ({
       directory,
       path,
       size: Number(stat.size),
       mtime: timestamp(stat.mtimeNs),
       ctime: timestamp(stat.ctimeNs),
+      availableLocally,
     })),
     'The file system',
   );

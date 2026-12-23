@@ -2,6 +2,8 @@
 
 Status: Accepted 2026-12-22 (backlog #7168).
 
+Amended 2026-12-22, before it was built: `find` asks only about the folders that the listing reads, 256 in one process, not about the whole tree. A `find` over the whole tree also walks the folders that `exclude` leaves out, which the source never lists.
+
 Decision-makers: Ezz chose to build it now, with the column. The elt session of #7168 proposed it from the Books source.
 
 macOS can keep only a placeholder of a file in iCloud Drive. A process that reads the placeholder, or that lists a folder that is one, makes macOS download it. A source that reads the text of `~/Documents` would thus download all of it.
@@ -21,9 +23,14 @@ When macOS downloads the file, `availableLocally` changes, so the row loads agai
 
 ## Consequences
 
-- The flag is known in two places, here and in `@eltjs/sdk-apple-books`. That is strike 2 of the Rule of Three.
+- The files in a folder with the flag have no rows until macOS downloads the folder. Rows that an earlier pass loaded stay in an incremental copy. A full refresh replaces the table, so it leaves them out.
+- A folder of `directories` that has the flag itself is listed, since the user chose it. macOS then downloads its list of names.
+- A file that macOS removes from the Mac between the question and the read is read, and so downloaded.
+- The flag is known in two places, here and in `@eltjs/sdk-apple-books`. That is strike 2 of the Rule of Three ([ledger](../copied-code.md)).
 - A file that macOS removes from the Mac to save space loses its text until it is downloaded again.
 
 ## Confirmation
 
-The Books source proved the flag on real placeholders on macOS 27 (2026-10-01): two loads changed the flag of no item. For this source the check is still to run: load the iCloud Drive of the Mac mini, which held 269 placeholders on 2026-12-22, and count them again.
+The Books source proved the flag on real placeholders on macOS 27 (2026-10-01): two loads changed the flag of no item. For this source, a live test loads the iCloud Drive of the Mac that runs it. On the Mac mini (2026-12-23) each of the 265 files that were not on the Mac gave its row with no ref, and the count of placeholders was the same after the run.
+
+A probe of the amended form on the Mac mini (macOS 27.2.1, 2026-12-22) listed 64,597 files in 8,791 folders in 1.8 s with 40 processes. In its iCloud Drive it found 265 files and 4 folders that were not on the Mac, and after two walks all 269 were still placeholders, so a listing downloads nothing.

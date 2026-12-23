@@ -1,7 +1,5 @@
 # @eltjs/source-local-directory
 
-> Accepted design (2026-12-22, backlog #7168 and #7169). `availableLocally` is not built yet.
-
 The source of the files in folders on this machine. Each file becomes one row with its path, its size and its times, and a copy can take the file itself, as text or as a stored file. The source lists each folder in full on each pass, loads what changed, and deletes the rows of the files that are gone. It runs on macOS and Linux.
 
 The words in these documents have one meaning each. See the glossary in [CONTEXT.md](./CONTEXT.md), and the glossary of [elt](../../../elt/CONTEXT.md) for the words of all of elt.
@@ -128,6 +126,7 @@ A failure is of one folder of `directories`. The others load. To make a pass com
 ## What the package does not do
 
 - **It does not read the rows inside a file.** A CSV or Parquet file is one row here.
+- **It gives no rows for the files in an iCloud folder that is not on this Mac.** To list such a folder, macOS downloads it. The files get their rows when macOS has the folder.
 - **It has no parser.** `OfficeDocumentParser` reads PDF and Office files, not `.md` or `.txt`. On Linux no parser of elt reads plain text yet (backlog #9673).
 - **It does not read the change journal of the system.** The journal lost changes with no error ([ADR 0001](./docs/adr/0001-each-pass-lists-the-whole-folder-and-an-event-only-starts-a-pass.md)).
 - **It does not suit a whole home folder that changes all the time.** A pass with no change took 1.4 s for 53,000 files, 5 to 11 s for 300,000 and about 20 s for 813,000 (Linux, local disk, warm cache, 2026-12-22).
