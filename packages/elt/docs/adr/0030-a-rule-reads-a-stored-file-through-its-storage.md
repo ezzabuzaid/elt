@@ -1,5 +1,7 @@
 # A rule reads a stored file through its storage
 
+Amended on 2026-12-22 (#9688) by [ADR 0053](./0053-a-computed-refresh-keeps-an-output-whose-input-its-rule-cannot-identify-now.md): a file that the storage does not hold fails its row only when the row has no text to keep or the parser changed. A text that the same parser made stays.
+
 `FileStorage` could only write: `save`, `flush` and `retain`. Thus `DocumentText` did not read through it. It took the folder of a `LocalFiles` (`files: files.directory`), and joined each ref to that folder to get a path for the parser. The ref is text that only its storage resolves (ADR 0015), so the folder join was a leaky abstraction: a reader knew the form of the refs of one storage.
 
 The leak blocks a storage that keeps no files on a disk. datahub runs its writer in an App Service container that gets a fresh disk at each deploy or restart, so its SharePoint documents must stay in the warehouse database (#5170, Ezz, 2026-11-21: "Keep files in SQL Server"). A folder join cannot read a file from a database.
