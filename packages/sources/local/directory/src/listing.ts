@@ -57,7 +57,7 @@ export class Listing {
   readonly #unreadNames: string[] = [];
   readonly #awayFolders = new Set<string>();
   readonly #unreadFiles = new Set<string>();
-  readonly #readsFiles: boolean;
+  readonly #readsFile: (path: string) => boolean;
 
   constructor(
     folder: Folder,
@@ -67,8 +67,8 @@ export class Listing {
     root: BigIntStats,
     // What the last STATE saved.
     last: FolderState | null,
-    // Whether the copy also reads the files, not only their rows.
-    readsFiles: boolean,
+    // Whether the copy reads the file of path, not only its row.
+    readsFile: (path: string) => boolean,
     signal: AbortSignal | undefined,
   ) {
     this.#folder = folder;
@@ -77,7 +77,7 @@ export class Listing {
     this.#root = root;
     this.#last = last;
     this.#disks = new Disks(folder, selection, last?.disks ?? []);
-    this.#readsFiles = readsFiles;
+    this.#readsFile = readsFile;
     this.#signal = signal;
   }
 
@@ -105,13 +105,12 @@ export class Listing {
   }
 
   // Whether the listing tells that a file it does not have is gone: it read
-  // the folder that held the file. The disks come first, because a disk has to
-  // know each row that it hides, also one that is in another unread entry.
+  // the folder that held the file.
   covers(path: string): boolean {
     return (
-      !this.#disks.hides(path) &&
       !this.#unreadFiles.has(path) &&
-      !this.#isUnread(dirname(path))
+      !this.#isUnread(dirname(path)) &&
+      !this.#disks.hides(path)
     );
   }
 
@@ -257,7 +256,7 @@ export class Listing {
   }
 
   // undefined for a file that went away after its folder was listed, that the
-  // system does not answer for, that it refuses to a copy that reads files, or
+  // system does not answer for, that it refuses to a copy that reads it, or
   // whose times a row cannot hold.
   async #file(
     folder: string,
@@ -269,7 +268,7 @@ export class Listing {
     try {
       stat = await lstat(original, { bigint: true });
       if (!stat.isFile()) return undefined;
-      readable = !this.#readsFiles || (await isReadable(original));
+      readable = !this.#readsFile(path) || (await isReadable(original));
     } catch (error) {
       if (!isErrno(error, 'ENOENT')) this.#refused(folder, error);
       return undefined;

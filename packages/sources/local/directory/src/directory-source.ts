@@ -1,4 +1,4 @@
-import { join } from 'node:path';
+import { basename, join } from 'node:path';
 
 import { isErrno } from '@zukhruf/fs';
 import { Coverage } from '@zukhruf/snapshot-differential';
@@ -144,14 +144,14 @@ export class DirectorySource extends Source {
     );
     if (folder === undefined)
       throw new TypeError('The files stream is read once for each folder');
-    const readsFiles = configuration.fileReads.length > 0;
+    const { fileReads } = configuration;
     const listing = new Listing(
       folder,
       this.#selection,
       this.#availability,
       await folder.stat(),
       parseFolderState(state),
-      readsFiles,
+      (path) => fileReads.some((read) => read.accepts(basename(path))),
       signal,
     );
     const messages = diffSnapshot(configuration, listing.records(), states, {
@@ -165,7 +165,7 @@ export class DirectorySource extends Source {
           : message;
         continue;
       }
-      if (!readsFiles) {
+      if (fileReads.length === 0) {
         yield message;
         continue;
       }

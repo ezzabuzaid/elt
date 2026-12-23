@@ -105,12 +105,15 @@ class Host {
   }
 
   // A copy that also reads each file as text.
-  textPipeline(source: DirectorySource): Pipeline<SQLiteTable> {
+  textPipeline(
+    source: DirectorySource,
+    parser = new TextParser(),
+  ): Pipeline<SQLiteTable> {
     return this.pipeline(source, {
       target: this.destination.table('files', (c) => [
         c.text('directory'),
         c.text('path'),
-        c.text('content').from(source.files.file).parse(new TextParser()),
+        c.text('content').from(source.files.file).parse(parser),
       ]),
     });
   }
@@ -383,6 +386,29 @@ test('a loaded file that is refused and edited keeps its old row and text, and l
   assert.deepEqual(refused, { 'a.md': 'one', 'secret.md': 'old' });
   assert.deepEqual(allowed, { count: 1, deleted: 0, failures: [] });
   assert.deepEqual(host.texts(), { 'a.md': 'one', 'secret.md': 'longer' });
+});
+
+test('a copy loads the row of a refused file whose name its parser does not accept, and names none', async () => {
+  await using folder = await new TemporaryFiles().directory('folder-', {
+    files: { 'a.md': 'one', 'root.log': 'two' },
+  });
+  await using scratch = await new TemporaryFiles().directory('host-');
+  const host = new Host(scratch.path);
+  class MarkdownParser extends TextParser {
+    override accepts(name: string): boolean {
+      return name.endsWith('.md');
+    }
+  }
+  const pipeline = host.textPipeline(
+    new DirectorySource({ directories: [folder.path] }),
+    new MarkdownParser(),
+  );
+  await chmod(join(folder.path, 'root.log'), 0o000);
+
+  const result = await load(pipeline);
+
+  assert.deepEqual(result, { count: 2, deleted: 0, failures: [] });
+  assert.deepEqual(host.texts(), { 'a.md': 'one', 'root.log': null });
 });
 
 test('a copy that takes no file loads the row of a file that this process may not read, and names none', async () => {

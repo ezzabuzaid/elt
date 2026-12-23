@@ -422,32 +422,63 @@ test(
   },
 );
 
+void test.each(['usb', 'usb/**'], (exclude) =>
+  test(
+    `a disk that went away and that ${exclude} excludes loses its rows and is not named, also once it is not excluded any more`,
+    mounts,
+    async () => {
+      await using scratch = await new TemporaryFiles().directory('host-', {
+        files: { 'f/home.md': 'home' },
+      });
+      mkdirSync(join(scratch.path, 'f/usb'), { recursive: true });
+      await using machine = await openMounts(scratch.path);
+      const folder = join(machine.path, 'f');
+      const disk = machine.disk('usb');
+      disk.mount('f/usb');
+      writeFileSync(join(folder, 'usb/a.md'), 'a');
+      const host = new Host(scratch.path);
+      const source = new DirectorySource({ directories: [folder] });
+      await host.load(source);
+      disk.unmount('f/usb');
+
+      const excluded = await host.load(
+        new DirectorySource({ directories: [folder], exclude: [exclude] }),
+      );
+      const included = await host.load(source);
+
+      assert.deepEqual(excluded, { count: 0, deleted: 1, failed: [] });
+      assert.deepEqual(host.texts(), { 'home.md': 'home' });
+      assert.deepEqual(included, nothing);
+    },
+  ),
+);
+
+// macOS lets only root mount a disk on a disk.
 test(
-  'a disk that is excluded after it went away loses its rows and is forgotten',
-  mounts,
+  'a disk that went away from a disk with no file of its own loses its rows once it is excluded, and no disk is named',
+  linuxOnly,
   async () => {
-    await using scratch = await new TemporaryFiles().directory('host-', {
-      files: { 'f/home.md': 'home' },
-    });
-    mkdirSync(join(scratch.path, 'f/usb'), { recursive: true });
+    await using scratch = await new TemporaryFiles().directory('host-');
+    mkdirSync(join(scratch.path, 'f/data'), { recursive: true });
     await using machine = await openMounts(scratch.path);
     const folder = join(machine.path, 'f');
-    const disk = machine.disk('usb');
-    disk.mount('f/usb');
-    writeFileSync(join(folder, 'usb/a.md'), 'a');
+    const cache = join(folder, 'data/cache');
+    const outer = machine.disk('outer');
+    const inner = machine.disk('inner');
+    outer.mount('f/data');
+    mkdirSync(cache);
+    inner.mount('f/data/cache');
+    writeFileSync(join(cache, 'a.md'), 'a');
     const host = new Host(scratch.path);
-    const source = new DirectorySource({ directories: [folder] });
-    await host.load(source);
-    disk.unmount('f/usb');
+    await host.load(new DirectorySource({ directories: [folder] }));
+    inner.unmount('f/data/cache');
 
     const excluded = await host.load(
-      new DirectorySource({ directories: [folder], exclude: ['usb'] }),
+      new DirectorySource({ directories: [folder], exclude: ['data/cache'] }),
     );
-    const included = await host.load(source);
 
     assert.deepEqual(excluded, { count: 0, deleted: 1, failed: [] });
-    assert.deepEqual(host.texts(), { 'home.md': 'home' });
-    assert.deepEqual(included, nothing);
+    assert.deepEqual(host.texts(), {});
   },
 );
 
@@ -525,7 +556,7 @@ test(
 
 // macOS lets only root mount a disk on a disk.
 test(
-  'a disk on a disk is named only when the outer one is there, and keeps its rows',
+  'two disks, one on the other, that are away keep their rows and are both named, and only the inner one once the outer one is back',
   linuxOnly,
   async () => {
     await using scratch = await new TemporaryFiles().directory('host-');
@@ -551,7 +582,7 @@ test(
     outer.mount('f/usb');
     const innerAway = await host.load(source);
 
-    assert.deepEqual(bothAway, { ...nothing, failed: [['usb']] });
+    assert.deepEqual(bothAway, { ...nothing, failed: [['usb', 'usb/card']] });
     assert.deepEqual(innerAway, { ...nothing, failed: [['usb/card']] });
     assert.deepEqual(host.texts(), { 'usb/a.md': 'a', 'usb/card/b.md': 'b' });
   },
@@ -690,8 +721,76 @@ test(
 
     assert.deepEqual(first, { count: 1, deleted: 0, failed: [] });
     assert.deepEqual(innerAway, { ...nothing, failed: [['usb/card']] });
-    assert.deepEqual(bothAway, { ...nothing, failed: [['usb']] });
+    assert.deepEqual(bothAway, innerAway);
     assert.deepEqual(host.texts(), { 'usb/card/a.md': 'a' });
+  },
+);
+
+test(
+  'a disk that is away keeps the rows that an empty disk below its path covered, once that disk is gone too',
+  mounts,
+  async () => {
+    await using scratch = await new TemporaryFiles().directory('host-');
+    mkdirSync(join(scratch.path, 'f/data'), { recursive: true });
+    await using machine = await openMounts(scratch.path);
+    const cache = join(machine.path, 'f/data/cache');
+    const outer = machine.disk('outer');
+    const empty = machine.disk('empty');
+    outer.mount('f/data');
+    mkdirSync(cache);
+    writeFileSync(join(cache, 'a.md'), 'a');
+    const host = new Host(scratch.path);
+    const source = new DirectorySource({
+      directories: [join(machine.path, 'f')],
+    });
+    await host.load(source);
+    outer.unmount('f/data');
+    mkdirSync(cache);
+    empty.mount('f/data/cache');
+
+    const covered = await host.load(source);
+    empty.unmount('f/data/cache');
+    const bothAway = await host.load(source);
+    outer.mount('f/data');
+    const back = await host.load(source);
+
+    assert.deepEqual(covered, { ...nothing, failed: [['data/cache']] });
+    assert.deepEqual(bothAway, { ...nothing, failed: [['data']] });
+    assert.deepEqual(back, nothing);
+    assert.deepEqual(host.texts(), { 'data/cache/a.md': 'a' });
+  },
+);
+
+// macOS lets only root mount a disk on a disk.
+test(
+  'an empty disk keeps the rows of the folder that it covers, once an empty disk on it is gone',
+  linuxOnly,
+  async () => {
+    await using scratch = await new TemporaryFiles().directory('host-', {
+      files: { 'f/data/cache/a.md': 'a' },
+    });
+    await using machine = await openMounts(scratch.path);
+    const outer = machine.disk('outer');
+    const inner = machine.disk('inner');
+    const host = new Host(scratch.path);
+    const source = new DirectorySource({
+      directories: [join(machine.path, 'f')],
+    });
+    await host.load(source);
+    outer.mount('f/data');
+    mkdirSync(join(machine.path, 'f/data/cache'));
+    inner.mount('f/data/cache');
+
+    const covered = await host.load(source);
+    inner.unmount('f/data/cache');
+    const innerGone = await host.load(source);
+    outer.unmount('f/data');
+    const back = await host.load(source);
+
+    assert.deepEqual(covered, { ...nothing, failed: [['data/cache']] });
+    assert.deepEqual(innerGone, { ...nothing, failed: [['data']] });
+    assert.deepEqual(back, nothing);
+    assert.deepEqual(host.texts(), { 'data/cache/a.md': 'a' });
   },
 );
 
@@ -718,7 +817,7 @@ test(
     chmodSync(refused, 0o755);
     const read = await host.load(source);
 
-    assert.deepEqual(unread, { ...nothing, failed: [['usb/x', 'usb']] });
+    assert.deepEqual(unread, { ...nothing, failed: [['usb/x']] });
     assert.deepEqual(read, { ...nothing, failed: [['usb']] });
     assert.deepEqual(host.texts(), { 'usb/x/a.md': 'a' });
   },

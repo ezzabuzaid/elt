@@ -1,4 +1,4 @@
-import { matchesGlob } from 'node:path';
+import { dirname, matchesGlob } from 'node:path';
 
 import { upward } from './upward.ts';
 
@@ -26,10 +26,13 @@ export class FileSelection {
     );
   }
 
-  // Whether a listing comes to the folder of path: it enters that folder and
-  // each one above it.
-  reaches(path: string): boolean {
-    return upward(path).every((folder) => this.entersFolder(folder));
+  // Whether a listing comes to the file of path: it enters each folder above
+  // the file, and takes it.
+  reachesFile(path: string): boolean {
+    return (
+      this.takesFile(path) &&
+      upward(dirname(path)).every((folder) => this.entersFolder(folder))
+    );
   }
 }
 

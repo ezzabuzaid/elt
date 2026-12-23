@@ -56,7 +56,6 @@ WHERE directory = '/Users/me/papers' ORDER BY mtime DESC LIMIT 10;
 - The patterns are those of `path.matchesGlob` of Node. A name that starts with a dot matches only a pattern that has the dot, so `**` takes no `.git` and no `.env`.
 - The source follows no symbolic link and gives no row for one.
 - It does not read `.gitignore`.
-- To leave out a disk that is not there any more, exclude its folder itself: `usb`, not `usb/**`.
 
 ## The files stream
 
@@ -128,11 +127,12 @@ Each failure of a pass is of one folder of `directories`. In an incremental copy
 ## What the package does not do
 
 - **It does not read the rows inside a file.** A CSV or Parquet file is one row here.
-- **A copy that reads files gives no row for a file that was refused from the start.** Only the error names the file. It loads when the process may read it, also when the file did not change ([ADR 0002](./docs/adr/0002-a-row-is-deleted-only-when-the-folder-that-held-its-file-was-read.md)). A copy that takes no file has the row.
+- **A copy that reads a file gives no row for it when the system refused it from the start.** Only the error names the file. It loads when the process may read it, also when the file did not change ([ADR 0002](./docs/adr/0002-a-row-is-deleted-only-when-the-folder-that-held-its-file-was-read.md)). A copy that does not read the file has the row, for example when its parser does not accept the name.
 - **It gives no rows for the files in an iCloud folder that is not on this Mac.** To list such a folder, macOS downloads it. The files get their rows when macOS has the folder.
 - **It cannot tell each disk from another.** An empty ExFAT or FAT disk in the place of another one deletes the rows, since these disks have no birth time. So does a bind mount of the same disk on Linux that goes away, since it looks like a plain folder.
 - **It does not wait less for a folder that never answers.** Such a network folder does not hold back the change signals of the others, but a pass that comes to it waits.
 - **It does not ask again for the change signal of a folder that never answered.** The signal of that folder stays without an answer until the process starts again, also when you detach the folder (`umount -l`) and a healthy one is at the path. Each check of it fails, and a pass that you start still works.
+- **It can keep the row of a deleted file on an automounted folder.** When the system mounts the folder only as the pass lists it, the pass cannot tell that the disk is the same one, so it deletes nothing on it and the error names it. Keep the folder mounted.
 - **It does not keep the rows of a disk that is away in a full refresh.** A full refresh keeps no state, so it replaces the table without these rows and gives no error. Use an incremental copy for a folder with disks in it.
 - **It does not know that two paths are one folder.** A folder and a symbolic link to it, both in `directories`, give each file two rows.
 - **It can miss an edit on a disk with coarse times.** FAT keeps the write time in steps of 2 seconds. An edit of the same size in the step that the pass read loads with the next change of the file.

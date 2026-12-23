@@ -1,8 +1,8 @@
 # A row is deleted only when the folder that held its file was read
 
-Amended on 2026-12-23 (#7168), after two reviews:
+Amended on 2026-12-23 (#7168), after three reviews:
 
-- A file that this process may not read is an unread entry of a copy that reads files, as a refused folder is. The source first got a column `readable` (793ddebb), so that a refused file loaded a row with no file, and loaded again with access. A review found that a file that lost access then lost its text. Ezz answered the choice with "learn from the leaders".
+- A file that this process may not read is an unread entry of a copy that reads that file, as a refused folder is. A file whose name the parser does not accept is not read, so it has its row. The source first got a column `readable` (793ddebb), so that a refused file loaded a row with no file, and loaded again with access. A review found that a file that lost access then lost its text. Ezz answered the choice with "learn from the leaders".
 - Of 14 tools read, 9 keep the stored content of a file that they may no longer read, and 11 add no entry for a file refused from the start. Syncthing does both and names the file on each scan (`newScanError` in `lib/model/folder.go`). rsync, rclone, Unison and Airbyte's file-based CDK keep the content too.
 - A file with a time that a row cannot hold, such as the year 10000, is an unread entry, and the row that it has stays.
 
@@ -18,7 +18,7 @@ The source walks folder by folder and notes each unread entry. The diff judges a
 
 A folder that went away between the listing of its parent and its own listing was deleted, and is no unread entry.
 
-A file that this process may not read is an unread entry of a copy that reads files. The pass gives no record for it and names it. The row and the text that it has stay, and a file that was refused from the start has no row until the process may read it. A copy that takes no file has the row of each file, and names none of them. The source asks for the permission and does not open the file, because an open of an iCloud file can download it.
+A file that this process may not read is an unread entry of a copy that reads that file. The pass gives no record for it and names it. The row and the text that it has stay, and a file that was refused from the start has no row until the process may read it. A copy that takes no file has the row of each file, and names none of them. The source asks for the permission and does not open the file, because an open of an iCloud file can download it.
 
 ## Considered Options
 
