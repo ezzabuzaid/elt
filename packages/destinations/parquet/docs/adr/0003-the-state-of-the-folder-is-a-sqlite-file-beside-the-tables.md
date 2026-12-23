@@ -2,6 +2,8 @@
 
 Status: Accepted 2026-12-22 (backlog #9651).
 
+Amended on 2026-12-23 (#9715): the passes that run are a `PresenceGroup` of `@zukhruf/fs`, which holds the `Presence` of each pass in `_elt/passes/<pass>.presence`. The rules below did not change.
+
 Decision-makers: the elt session of #9651.
 
 The checkpoint store of `@zukhruf/checkpoint` needs a database, and a folder has none. A pipeline also needs a sync history whose type fits the tables of its destination.

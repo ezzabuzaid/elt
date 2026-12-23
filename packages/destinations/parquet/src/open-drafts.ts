@@ -2,9 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { rmdir } from 'node:fs/promises';
 import { join } from 'node:path';
 
-import { type Presence, isErrno, syncDirectory } from '@zukhruf/fs';
-
-import type { PipelineClock } from '@eltjs/elt';
+import { isErrno, syncDirectory } from '@zukhruf/fs';
 
 import { Draft } from './draft.ts';
 import type { ParquetColumn } from './parquet-column.ts';
@@ -14,19 +12,12 @@ export class OpenDrafts implements AsyncDisposable {
   // The name of the load.
   readonly load: string;
   readonly #folder: string;
-  readonly #presence: Presence;
-  readonly #clock: PipelineClock;
+  readonly #member: AsyncDisposable;
 
-  constructor(
-    load: string,
-    folder: string,
-    presence: Presence,
-    clock: PipelineClock,
-  ) {
+  constructor(load: string, folder: string, member: AsyncDisposable) {
     this.load = load;
     this.#folder = folder;
-    this.#presence = presence;
-    this.#clock = clock;
+    this.#member = member;
   }
 
   create(columns: readonly ParquetColumn[]): Draft {
@@ -47,7 +38,7 @@ export class OpenDrafts implements AsyncDisposable {
       if (!isErrno(error, 'ENOTEMPTY') && !isErrno(error, 'ENOENT'))
         throw error;
     } finally {
-      await this.#presence.remove({ clock: this.#clock });
+      await this.#member[Symbol.asyncDispose]();
     }
   }
 }

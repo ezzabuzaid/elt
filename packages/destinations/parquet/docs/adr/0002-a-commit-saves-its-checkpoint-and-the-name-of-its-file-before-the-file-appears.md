@@ -2,6 +2,8 @@
 
 Status: Accepted 2026-12-22 (backlog #9651).
 
+Amended on 2026-12-23 (#9715): the loads that run are a `PresenceGroup` of `@zukhruf/fs`, which holds the `Presence` of each load in `_elt/drafts/<load>.presence`. The rules below did not change.
+
 Decision-makers: the elt session of #9651, from the source of Estuary and Kafka Connect.
 
 A file and a checkpoint cannot commit in one transaction. If the file appears first, a crash before the checkpoint makes the next run load the same rows again, and an append then holds them twice. If the checkpoint is saved first and nothing else is, a crash loses the file.

@@ -1,3 +1,5 @@
+import { mkdirSync } from 'node:fs';
+import { dirname } from 'node:path';
 import type { DatabaseSync } from 'node:sqlite';
 
 import { SqliteDatabase } from '@zukhruf/database/sqlite';
@@ -52,8 +54,7 @@ export class LakeState implements Disposable {
   readonly #tables: LakeTables;
 
   constructor(lake: LakeFolder) {
-    // Makes the folder of the state too, which the state file needs.
-    lake.loads.create();
+    mkdirSync(dirname(lake.state), { recursive: true });
     this.#lake = lake;
     // The log must be on the disk before the change that it describes. With
     // the default, NORMAL, a power loss can take back a commit

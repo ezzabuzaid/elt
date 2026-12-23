@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
 
 import { SQLITE_ERROR, sqliteResultCode } from '@zukhruf/sqlite-open';
@@ -29,6 +30,11 @@ import {
   coverage,
   provisionSyncHistory,
 } from './sync-history-schema.ts';
+
+// elt gives a history the time of each event and no clock. The waits of the
+// passes are for another process, for at most a second, so they are in real
+// time.
+const clock = globalThis;
 
 // Records every pass in the state file of the lake folder that its connection
 // loads, and shows readers that history through views there (ADR 0003). Copied
@@ -79,7 +85,8 @@ export class ParquetSyncHistory extends SyncHistory<ParquetTable> {
   ): Promise<RecordedPass<ParquetTable>> {
     const lake = lakeOfConnection(connection);
     await using opened = new AsyncDisposableStack();
-    const pass = opened.use(await lake.passes.start());
+    const pass = randomUUID();
+    opened.use(await lake.passes.join(pass, { clock }));
     const id = write(lake, (database) => {
       failEnded(database, lake, connection.name, at);
       const attempt = database
@@ -87,7 +94,7 @@ export class ParquetSyncHistory extends SyncHistory<ParquetTable> {
           `INSERT INTO ${attempts} ("presence", "connector", "source", "started_at") VALUES (?, ?, ?, ?) RETURNING "id"`,
         )
         .get(
-          pass.name,
+          pass,
           connection.name,
           connection.source.identity,
           at.toISOString(),
@@ -144,7 +151,7 @@ export class ParquetSyncHistory extends SyncHistory<ParquetTable> {
         provisionSyncHistory(state.database);
       }
       write(lake, (database) => failEnded(database, lake, connection.name, at));
-      await lake.passes.sweep();
+      await lake.passes.sweep({ clock });
     }
   }
 }
@@ -179,7 +186,7 @@ function failEnded(
     )
     .all(connector);
   for (const { id, presence } of running)
-    if (!lake.passes.runs(String(presence)))
+    if (!lake.passes.has(String(presence)))
       fail(database, Number(id), error, 'system', at);
 }
 

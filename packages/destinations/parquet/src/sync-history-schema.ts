@@ -71,8 +71,8 @@ const queries: Readonly<Record<View, string>> = {
 };
 
 // The passes, what each declared and loaded, and the views that show them.
-// presence is the name of a pass in PassesFolder, and target is the location
-// of a table.
+// presence is the name of a pass in LakeFolder.passes, and target is the
+// location of a table.
 const syncHistory = {
   name: '@eltjs/elt-parquet/sync-history',
   statements: [

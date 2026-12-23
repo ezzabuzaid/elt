@@ -2,11 +2,10 @@ import { mkdirSync, readdirSync, renameSync, rmSync, statSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-import { isErrno, syncDirectory } from '@zukhruf/fs';
+import { PresenceGroup, isErrno, syncDirectory } from '@zukhruf/fs';
 
 import { type DraftFile, DraftsFolder } from './drafts-folder.ts';
 import { stateFolder } from './parquet-table.ts';
-import { PassesFolder } from './passes-folder.ts';
 import { fileNumber, overwrittenFile } from './table-files.ts';
 
 // A scheme has two letters or more, so the drive of a Windows path is none.
@@ -34,7 +33,7 @@ export class LakeFolder {
   // rename moves one into a table, and no Parquet glob matches one.
   readonly loads: DraftsFolder;
   // The passes that ParquetSyncHistory records, while they run.
-  readonly passes: PassesFolder;
+  readonly passes: PresenceGroup;
 
   constructor(url: string | URL) {
     const path = localPath(url);
@@ -44,7 +43,7 @@ export class LakeFolder {
       throw new TypeError(`Parquet requires a folder, and ${path} is a file`);
     this.#path = path;
     this.loads = new DraftsFolder(join(path, stateFolder, 'drafts'));
-    this.passes = new PassesFolder(join(path, stateFolder, 'passes'));
+    this.passes = new PresenceGroup(join(path, stateFolder, 'passes'));
   }
 
   get state(): string {

@@ -3,7 +3,7 @@ import { existsSync, mkdirSync, readdirSync } from 'node:fs';
 import { rm } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 
-import { Presence, syncDirectory } from '@zukhruf/fs';
+import { PresenceGroup, syncDirectory } from '@zukhruf/fs';
 
 import type { PipelineClock } from '@eltjs/elt';
 
@@ -13,22 +13,18 @@ import { OpenDrafts } from './open-drafts.ts';
 // that wrote it, and its file in the folder of that load.
 export type DraftFile = { readonly load: string; readonly draft: string };
 
-const presenceSuffix = '.lock';
-
-// The folder with a drafts folder for each load. A Presence beside the folder
-// of a load tells other loads that it still runs, and the system ends it with
-// the process, also after a SIGKILL (ADR 0002). The folder is made only while
-// the presence is held, and no two loads take one name, so a folder whose
-// presence is not held belongs to a load that ended for good.
+// The folder with a drafts folder for each load. The loads that run are a
+// PresenceGroup in the same folder, which a load leaves with its process, also
+// after a SIGKILL (ADR 0002). A load joins before it makes its folder, and no
+// two loads take one name, so a folder whose load is no member belongs to a
+// load that ended for good.
 export class DraftsFolder {
   readonly #path: string;
+  readonly #running: PresenceGroup;
 
   constructor(path: string) {
     this.#path = path;
-  }
-
-  create(): void {
-    mkdirSync(this.#path, { recursive: true });
+    this.#running = new PresenceGroup(path);
   }
 
   draft({ load, draft }: DraftFile): string {
@@ -43,22 +39,18 @@ export class DraftsFolder {
   // Starts a load, which runs until the result is disposed.
   async open(clock: PipelineClock): Promise<OpenDrafts> {
     const load = randomUUID();
-    const lock = this.#presence(load);
-    const presence = await Presence.open(lock, { clock });
-    if (presence === undefined) throw new Error(`Another load holds ${lock}`);
-    using opened = new DisposableStack();
-    opened.use(presence);
+    await using joined = new AsyncDisposableStack();
+    joined.use(await this.#running.join(load, { clock }));
     const folder = join(this.#path, load);
     mkdirSync(folder);
     await syncDirectory(this.#path);
     await syncDirectory(dirname(this.#path));
-    opened.move();
-    return new OpenDrafts(load, folder, presence, clock);
+    return new OpenDrafts(load, folder, joined.move());
   }
 
   // Whether the load of a name still runs.
   runs(load: string): boolean {
-    return Presence.check(this.#presence(load)) === 'present';
+    return this.#running.has(load);
   }
 
   // The loads that ended and left their drafts folder.
@@ -68,17 +60,11 @@ export class DraftsFolder {
       .map(({ name }) => name);
   }
 
-  // Removes the drafts folders of loads that ended, and each presence that
-  // nobody holds.
+  // Removes the drafts folders of loads that ended, and then what the group
+  // keeps of every load that ended.
   async remove(ended: readonly string[], clock: PipelineClock): Promise<void> {
     for (const load of ended)
       await rm(join(this.#path, load), { recursive: true, force: true });
-    for (const name of readdirSync(this.#path))
-      if (name.endsWith(presenceSuffix))
-        await Presence.removeIfEnded(join(this.#path, name), { clock });
-  }
-
-  #presence(load: string): string {
-    return join(this.#path, `${load}${presenceSuffix}`);
+    await this.#running.sweep({ clock });
   }
 }
