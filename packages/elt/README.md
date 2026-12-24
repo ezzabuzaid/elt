@@ -2276,6 +2276,11 @@ abstract class Destination<Target extends DestinationTarget, E extends Engine> {
   abstract checkpoints(options: {
     clock: PipelineClock;
   }): Promise<AsyncDisposable & { readonly store: CheckpointStore<E> }>;
+  resetCheckpoints(options: {
+    group: string;
+    stream: string;
+    clock: PipelineClock;
+  }): Promise<void>;
   abstract failureType(error: unknown): FailureType;
   clear(
     configuration: CopyConfiguration,
@@ -2646,7 +2651,7 @@ type TableRuleResult<Part> =
   | { readonly empty: true }
   | { readonly error: string }
   | { readonly gone: true };
-type LoadedRow<Column extends string> = { readonly [Name in Column]?: unknown };
+type LoadedRow<Column extends string> = { readonly [Name in Column]: unknown };
 function rowText<Field extends string>(
   row: LoadedRow<Field>,
   fields: readonly Field[],
