@@ -50,18 +50,17 @@ function madeText(view: SQLiteView): string {
 }
 
 // Whether the text holds a statement. SQLite compiles no statement from a
-// text of spaces, comments and semicolons, and prepare then throws
-// ERR_INVALID_ARG_VALUE. Any other failure means that the text holds a
-// statement that does not compile.
+// text of spaces, comments and semicolons: Node then refuses the prepare, and
+// Bun gives a statement that fails when it is read. An error of SQLite means
+// that the text holds a statement that does not compile.
 function holds(database: DatabaseSync, text: string): boolean {
   try {
-    database.prepare(text);
-    return true;
+    return database.prepare(text).sourceSQL !== '';
   } catch (error) {
-    return !(
+    return (
       Error.isError(error) &&
       'code' in error &&
-      error.code === 'ERR_INVALID_ARG_VALUE'
+      error.code === 'ERR_SQLITE_ERROR'
     );
   }
 }
