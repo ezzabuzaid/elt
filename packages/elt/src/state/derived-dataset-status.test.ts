@@ -24,14 +24,15 @@ test('a view has no counts and no rule, and only a status that failed has an err
     { ...row, state: 'failed', error: 'no such column' },
   ]).datasets;
 
-  assert.ok(current?.kind === 'view' && current.state === 'current');
+  assert.strictEqual(current?.kind, 'view');
+  assert.strictEqual(current.state, 'current');
   // @ts-expect-error -- a view has no counts
   assert.equal(current.inputs, undefined);
   // @ts-expect-error -- a view has no rule
   assert.equal(current.rule, undefined);
   // @ts-expect-error -- the error of a current dataset is null
   assert.throws(() => current.error.length, TypeError);
-  assert.ok(failed?.state === 'failed');
+  assert.strictEqual(failed?.state, 'failed');
   assert.equal(failed.error.length, 'no such column'.length);
 });
 
@@ -40,7 +41,7 @@ test('the counts of a computed dataset are absent until a refresh counted them, 
     { ...row, kind: 'computed', state: 'waiting' },
   ]).datasets;
 
-  assert.ok(waiting?.kind === 'computed');
+  assert.strictEqual(waiting?.kind, 'computed');
   // @ts-expect-error -- a computed dataset that waits can have no counts
   assert.equal(waiting.inputs, undefined);
   assert.equal('inputs' in waiting, false);

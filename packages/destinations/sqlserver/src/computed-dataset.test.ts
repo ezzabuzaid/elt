@@ -398,7 +398,7 @@ test(
     const first = await commits();
     const positions = await destination.positions();
     const before = Array.isArray(positions) ? positions.at(-1) : undefined;
-    assert.ok(before !== undefined, 'the first run made no position');
+    assert.notStrictEqual(before, undefined, 'the first run made no position');
 
     await pipeline.run();
     const unchanged = await commits();
@@ -539,10 +539,8 @@ test(
     const bySize = second.find(
       ({ columns }) => columns === 'size,committed_in',
     );
-    assert.ok(
-      committedIn !== undefined && bySize !== undefined,
-      JSON.stringify(second),
-    );
+    assert.ok(committedIn, JSON.stringify(second));
+    assert.ok(bySize, JSON.stringify(second));
     assert.match(String(bySize.name), managedName);
     assert.deepEqual(
       { first, second, rows: await rowsOf(database.admin) },
@@ -807,7 +805,7 @@ void test.each(
     }),
 );
 
-// A claim of the type checker: the function is never called.
+// A claim of the type checker.
 test('a computed dataset declares no vector index on its tables, whose readers in marts could not search it', () => {
   const vector: SqlServerTableIndex = {
     type: 'vector',
@@ -815,23 +813,23 @@ test('a computed dataset declares no vector index on its tables, whose readers i
     metric: 'cosine',
     build: diskAnn(),
   };
-  void (() =>
-    new ComputedDataset({
-      into: new SqlServerDestination({ login: unreached }),
-      name: 'measures',
-      description: 'The measures of each record.',
-      from: [],
-      compute: new Measure(),
-      indexes: [
-        // @ts-expect-error: a computed dataset declares nonclustered indexes only.
-        vector,
-      ],
-    }));
+  const dataset = new ComputedDataset({
+    into: new SqlServerDestination({ login: unreached }),
+    name: 'measures',
+    description: 'The measures of each record.',
+    from: [],
+    compute: new Measure(),
+    indexes: [
+      // @ts-expect-error: a computed dataset declares nonclustered indexes only.
+      vector,
+    ],
+  });
+  assert.equal(dataset.name, 'measures');
 });
 
-// A claim of the type checker: the function is never called.
+// A claim of the type checker.
 test('a computed dataset of a rule takes no indexes of a parts table, which only a table rule has', () => {
-  void (() =>
+  const dataset =
     // @ts-expect-error: only a table rule has a parts table.
     new ComputedDataset({
       into: new SqlServerDestination({ login: unreached }),
@@ -840,7 +838,8 @@ test('a computed dataset of a rule takes no indexes of a parts table, which only
       from: [],
       compute: new Measure(),
       partIndexes: [{ type: 'nonclustered', columns: ['seq'] }],
-    }));
+    });
+  assert.equal(dataset.name, 'measures');
 });
 
 test(

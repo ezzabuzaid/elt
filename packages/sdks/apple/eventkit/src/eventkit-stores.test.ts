@@ -828,7 +828,10 @@ test('attendees come back in content order and alarms in firing order, whatever 
 });
 
 test('CalendarStore lists an occurrence that spans two of its read windows once', async (t) => {
-  if (process.platform !== 'darwin') return t.skip('EventKit requires macOS');
+  if (process.platform !== 'darwin') {
+    t.skip('EventKit requires macOS');
+    return;
+  }
   // The helper reads a year at a time from startAt, so this event crosses
   // from the first window into the second.
   await using calendar = await ScratchEventKit.unless(
@@ -842,7 +845,10 @@ test('CalendarStore lists an occurrence that spans two of its read windows once'
       },
     ]),
   );
-  if (calendar === null) return t.skip('no account accepts a new calendar');
+  if (calendar === null) {
+    t.skip('no account accepts a new calendar');
+    return;
+  }
 
   const { occurrences } = await new CalendarStore(helper, {
     env: process.env,
@@ -863,7 +869,10 @@ test('CalendarStore lists an occurrence that spans two of its read windows once'
 });
 
 test('CalendarStore reads the occurrences of a calendar on this Mac with their alarms and rules', async (t) => {
-  if (process.platform !== 'darwin') return t.skip('EventKit requires macOS');
+  if (process.platform !== 'darwin') {
+    t.skip('EventKit requires macOS');
+    return;
+  }
   await using calendar = await ScratchEventKit.unless(
     ScratchEventKit.events([
       {
@@ -875,7 +884,10 @@ test('CalendarStore reads the occurrences of a calendar on this Mac with their a
       },
     ]),
   );
-  if (calendar === null) return t.skip('no account accepts a new calendar');
+  if (calendar === null) {
+    t.skip('no account accepts a new calendar');
+    return;
+  }
 
   const { accounts, calendars, occurrences } = await new CalendarStore(helper, {
     env: process.env,
@@ -905,13 +917,19 @@ test('CalendarStore reads the occurrences of a calendar on this Mac with their a
 });
 
 test('RemindersStore reads the reminders of a list on this Mac with their due dates', async (t) => {
-  if (process.platform !== 'darwin') return t.skip('EventKit requires macOS');
+  if (process.platform !== 'darwin') {
+    t.skip('EventKit requires macOS');
+    return;
+  }
   await using list = await ScratchEventKit.unless(
     ScratchEventKit.reminders([
       { title: 'Store reminder', due: { year: 2025, month: 1, day: 3 } },
     ]),
   );
-  if (list === null) return t.skip('no account accepts a new list');
+  if (list === null) {
+    t.skip('no account accepts a new list');
+    return;
+  }
 
   const { calendars, reminders } = await new RemindersStore(helper, {
     env: process.env,
@@ -939,11 +957,17 @@ test('RemindersStore reads the reminders of a list on this Mac with their due da
 });
 
 test('a read of a list that changes all through it gives up, through the real helper', async (t) => {
-  if (process.platform !== 'darwin') return t.skip('EventKit requires macOS');
+  if (process.platform !== 'darwin') {
+    t.skip('EventKit requires macOS');
+    return;
+  }
   await using list = await ScratchEventKit.unless(
     ScratchEventKit.reminders([]),
   );
-  if (list === null) return t.skip('no account accepts a new list');
+  if (list === null) {
+    t.skip('no account accepts a new list');
+    return;
+  }
   await using _changing = await list.changing();
 
   await assert.rejects(

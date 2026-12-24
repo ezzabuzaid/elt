@@ -6677,7 +6677,7 @@ test('stored rows the new shape cannot hold fail the copy by column, leave the t
   await run(wider, rows);
 
   assert.deepEqual(loaded(), rows);
-  assert.deepEqual(received.at(-1), null);
+  assert.equal(received.at(-1), null);
 });
 
 test('a stale table whose reader view was replaced by another is refused before it evolves, and is left as it was', async () => {

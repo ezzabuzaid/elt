@@ -714,9 +714,15 @@ function failureTypes(error: {
 }
 
 test('Calendar extracts every scalar stream of a calendar on this Mac into SQLite', async (t) => {
-  if (process.platform !== 'darwin') return t.skip('EventKit requires macOS');
+  if (process.platform !== 'darwin') {
+    t.skip('EventKit requires macOS');
+    return;
+  }
   await using calendar = await ScratchCalendar.create();
-  if (calendar === null) return t.skip('no account accepts a new calendar');
+  if (calendar === null) {
+    t.skip('no account accepts a new calendar');
+    return;
+  }
   // The last day of each month: January holds one occurrence.
   const [itemId] = await calendar.add({
     title: 'Live standup',
@@ -783,7 +789,9 @@ test('Calendar extracts every scalar stream of a calendar on this Mac into SQLit
   const [account] = table(source.accounts);
   const [calendarRow] = table(source.calendars);
   const [event] = table(source.events);
-  assert.ok(account && calendarRow && event);
+  assert.ok(account);
+  assert.ok(calendarRow);
+  assert.ok(event);
   // Type, color and availability belong to whichever account took the
   // calendar; these values hold for every one.
   assert.deepEqual(calendarRow, {
@@ -1253,9 +1261,15 @@ test('Calendar rejects malformed records and preserves prior rows on native fail
 });
 
 test('Calendar snapshot incremental reconciles renamed, moved, added and removed events of a calendar on this Mac', async (t) => {
-  if (process.platform !== 'darwin') return t.skip('EventKit requires macOS');
+  if (process.platform !== 'darwin') {
+    t.skip('EventKit requires macOS');
+    return;
+  }
   await using calendar = await ScratchCalendar.create();
-  if (calendar === null) return t.skip('no account accepts a new calendar');
+  if (calendar === null) {
+    t.skip('no account accepts a new calendar');
+    return;
+  }
   const [standup, review] = await calendar.add(
     {
       title: 'Standup',
@@ -1268,7 +1282,8 @@ test('Calendar snapshot incremental reconciles renamed, moved, added and removed
       end: '2025-01-07T07:00:00.000Z',
     },
   );
-  assert.ok(standup && review);
+  assert.ok(standup);
+  assert.ok(review);
   const source = liveSource(calendar);
   await using scratch = await new TemporaryFiles().directory('elt-cal-');
   const sqlite = withWarehouse(
@@ -1391,9 +1406,15 @@ test('Calendar snapshot incremental reconciles attendees who join and leave, whi
 });
 
 test('Calendar loads an occurrence of a calendar on this Mac that spans two of the helper read windows once', async (t) => {
-  if (process.platform !== 'darwin') return t.skip('EventKit requires macOS');
+  if (process.platform !== 'darwin') {
+    t.skip('EventKit requires macOS');
+    return;
+  }
   await using calendar = await ScratchCalendar.create();
-  if (calendar === null) return t.skip('no account accepts a new calendar');
+  if (calendar === null) {
+    t.skip('no account accepts a new calendar');
+    return;
+  }
   const window = {
     startAt: '2024-01-01T00:00:00.000Z',
     endAt: '2026-01-01T00:00:00.000Z',
@@ -1412,7 +1433,8 @@ test('Calendar loads an occurrence of a calendar on this Mac that spans two of t
       end: '2025-06-02T07:00:00.000Z',
     },
   );
-  assert.ok(spanning && late);
+  assert.ok(spanning);
+  assert.ok(late);
   const source = liveSource(calendar, window);
   await using scratch = await new TemporaryFiles().directory('elt-cal-');
   const sqlite = withWarehouse(
@@ -1455,9 +1477,15 @@ test('Calendar loads an occurrence of a calendar on this Mac that spans two of t
 });
 
 test('Calendar links alarms, recurrence rules and rule values to their occurrence', async (t) => {
-  if (process.platform !== 'darwin') return t.skip('EventKit requires macOS');
+  if (process.platform !== 'darwin') {
+    t.skip('EventKit requires macOS');
+    return;
+  }
   await using calendar = await ScratchCalendar.create();
-  if (calendar === null) return t.skip('no account accepts a new calendar');
+  if (calendar === null) {
+    t.skip('no account accepts a new calendar');
+    return;
+  }
   await calendar.add({
     title: 'Month end',
     start: '2025-01-31T06:00:00.000Z',
@@ -1492,9 +1520,15 @@ test('Calendar links alarms, recurrence rules and rule values to their occurrenc
 });
 
 test('Calendar numbers alarms in firing order in every helper process, whatever order EventKit returns them in', async (t) => {
-  if (process.platform !== 'darwin') return t.skip('EventKit requires macOS');
+  if (process.platform !== 'darwin') {
+    t.skip('EventKit requires macOS');
+    return;
+  }
   await using calendar = await ScratchCalendar.create();
-  if (calendar === null) return t.skip('no account accepts a new calendar');
+  if (calendar === null) {
+    t.skip('no account accepts a new calendar');
+    return;
+  }
   await calendar.add({
     title: 'Alarmed',
     start: '2025-01-10T06:00:00.000Z',
@@ -1570,9 +1604,15 @@ test(
   // EventKit gives a moved (detached) occurrence its own
   // calendarItemIdentifier; its key still names the series' item.
   async (t) => {
-    if (process.platform !== 'darwin') return t.skip('EventKit requires macOS');
+    if (process.platform !== 'darwin') {
+      t.skip('EventKit requires macOS');
+      return;
+    }
     await using calendar = await ScratchCalendar.create();
-    if (calendar === null) return t.skip('no account accepts a new calendar');
+    if (calendar === null) {
+      t.skip('no account accepts a new calendar');
+      return;
+    }
     const [weekly] = await calendar.add({
       title: 'Weekly',
       start: '2025-01-04T06:00:00.000Z',
@@ -1645,9 +1685,15 @@ test(
 );
 
 test('Calendar keeps the local dates of an all-day series read in a time zone ahead of UTC', async (t) => {
-  if (process.platform !== 'darwin') return t.skip('EventKit requires macOS');
+  if (process.platform !== 'darwin') {
+    t.skip('EventKit requires macOS');
+    return;
+  }
   await using calendar = await ScratchCalendar.create();
-  if (calendar === null) return t.skip('no account accepts a new calendar');
+  if (calendar === null) {
+    t.skip('no account accepts a new calendar');
+    return;
+  }
   // An all-day series on Amman days (UTC+3): a day starts at 21:00Z the
   // day before.
   await calendar.add({
@@ -2021,9 +2067,15 @@ test('an unchanged Calendar item writes nothing when the export lists its except
 });
 
 test('Calendar ICS streams load a series with a moved and a deleted occurrence, and link a single event, from a calendar on this Mac', async (t) => {
-  if (process.platform !== 'darwin') return t.skip('EventKit requires macOS');
+  if (process.platform !== 'darwin') {
+    t.skip('EventKit requires macOS');
+    return;
+  }
   await using calendar = await ScratchCalendar.create();
-  if (calendar === null) return t.skip('no account accepts a new calendar');
+  if (calendar === null) {
+    t.skip('no account accepts a new calendar');
+    return;
+  }
   const [series, single] = await calendar.add(
     {
       title: 'Series',
@@ -2039,7 +2091,8 @@ test('Calendar ICS streams load a series with a moved and a deleted occurrence, 
       timeZone: 'Asia/Amman',
     },
   );
-  assert.ok(series && single);
+  assert.ok(series);
+  assert.ok(single);
   await calendar.detach(
     series,
     '2025-01-08T06:00:00.000Z',
@@ -3225,7 +3278,10 @@ async function stalledGoogle(answers: ReadonlyMap<string, GoogleAnswer>) {
   const stalled = Promise.withResolvers<void>();
   const server = createServer((request, response) => {
     const answer = answers.get(String(request.url));
-    if (answer === undefined) return stalled.resolve();
+    if (answer === undefined) {
+      stalled.resolve();
+      return;
+    }
     response
       .writeHead(answer.status, { 'content-type': 'application/json' })
       .end(JSON.stringify(answer.body));
@@ -3336,9 +3392,15 @@ void test.each(
 );
 
 test('Calendar reads as documented views where occurrences keep their own identity and series rows do not multiply them', async (t) => {
-  if (process.platform !== 'darwin') return t.skip('EventKit requires macOS');
+  if (process.platform !== 'darwin') {
+    t.skip('EventKit requires macOS');
+    return;
+  }
   await using calendar = await ScratchCalendar.create();
-  if (calendar === null) return t.skip('no account accepts a new calendar');
+  if (calendar === null) {
+    t.skip('no account accepts a new calendar');
+    return;
+  }
   const [series] = await calendar.add({
     title: 'Series',
     start: '2025-01-01T09:00:00.000Z',
@@ -3455,9 +3517,15 @@ test('Calendar views join each occurrence to its own attendees, which a test can
 });
 
 test('Calendar scope keeps only the chosen calendar of this Mac and its account', async (t) => {
-  if (process.platform !== 'darwin') return t.skip('EventKit requires macOS');
+  if (process.platform !== 'darwin') {
+    t.skip('EventKit requires macOS');
+    return;
+  }
   await using calendar = await ScratchCalendar.create();
-  if (calendar === null) return t.skip('no account accepts a new calendar');
+  if (calendar === null) {
+    t.skip('no account accepts a new calendar');
+    return;
+  }
   const scoped = liveSource(calendar);
   const missing = new AppleCalendarSource({
     store: new CalendarStore(helper, { env: process.env }),
@@ -3481,10 +3549,16 @@ test('Calendar scope keeps only the chosen calendar of this Mac and its account'
 });
 
 test('Calendar watch confirms its subscription through the native helper and stops it on abort or return', async (t) => {
-  if (process.platform !== 'darwin') return t.skip('EventKit requires macOS');
+  if (process.platform !== 'darwin') {
+    t.skip('EventKit requires macOS');
+    return;
+  }
   // Asked before the watch: without access the watch only records its
   // failed change signal in the sync history, so it has no failure to show.
-  if (!(await readable('events'))) return t.skip('no Calendar access');
+  if (!(await readable('events'))) {
+    t.skip('no Calendar access');
+    return;
+  }
   // The watch reads every calendar, so no other test may write the shared
   // one meanwhile. Null leaves nothing to hold: no test can write then.
   await using _calendar = await ScratchCalendar.create();
@@ -3562,8 +3636,14 @@ test('Calendar watch confirms its subscription through the native helper and sto
 });
 
 test('a Calendar watch whose helper is slow to start records no failed pass, through the native helper', async (t) => {
-  if (process.platform !== 'darwin') return t.skip('EventKit requires macOS');
-  if (!(await readable('events'))) return t.skip('no Calendar access');
+  if (process.platform !== 'darwin') {
+    t.skip('EventKit requires macOS');
+    return;
+  }
+  if (!(await readable('events'))) {
+    t.skip('no Calendar access');
+    return;
+  }
   await using dir = await new TemporaryFiles().directory('calendar-slow-');
   // The real helper, started 2 s late: a test cannot make the Mac slow on
   // demand, and 8 helpers that started at one time under load took up to
@@ -3610,8 +3690,14 @@ test('a Calendar watch whose helper is slow to start records no failed pass, thr
 });
 
 test('Calendar reads this Mac’s event store into SQLite through the native helper', async (t) => {
-  if (process.platform !== 'darwin') return t.skip('EventKit requires macOS');
-  if (!(await readable('events'))) return t.skip('no Calendar access');
+  if (process.platform !== 'darwin') {
+    t.skip('EventKit requires macOS');
+    return;
+  }
+  if (!(await readable('events'))) {
+    t.skip('no Calendar access');
+    return;
+  }
   // The read must see an event store that holds still, so no other test may
   // write the shared calendar meanwhile. Null leaves nothing to hold: no
   // test can write then.
@@ -3724,9 +3810,15 @@ void test.each(coverages, ({ stream, windowed }) =>
 );
 
 test('a Calendar watch keeps every stream current while EventKit reports no change', async (t) => {
-  if (process.platform !== 'darwin') return t.skip('EventKit requires macOS');
+  if (process.platform !== 'darwin') {
+    t.skip('EventKit requires macOS');
+    return;
+  }
   await using calendar = await ScratchCalendar.create();
-  if (calendar === null) return t.skip('no account accepts a new calendar');
+  if (calendar === null) {
+    t.skip('no account accepts a new calendar');
+    return;
+  }
   await using dir = await new TemporaryFiles().directory('calendar-current-');
   const source = liveSource(calendar);
   const data = join(dir.path, 'out.sqlite');

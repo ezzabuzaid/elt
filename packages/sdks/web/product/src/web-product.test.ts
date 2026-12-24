@@ -30,7 +30,7 @@ test('a JSON-LD block that JSON.parse refuses is read, when a trailing comma, a 
     offers: { '@type': 'Offer', price: '12.000', priceCurrency: 'JOD' },
   });
   for (const [form, blocks] of Object.entries({
-    'a trailing comma': [product.replace(/}$/, ',}')],
+    'a trailing comma': [product.replace(/\}$/, ',}')],
     'a CDATA frame': [`/*<![CDATA[*/${product}/*]]>*/`],
     'an HTML comment frame': [`<!--${product}-->`],
     'HTML entities': [product.replaceAll('"', '&quot;')],

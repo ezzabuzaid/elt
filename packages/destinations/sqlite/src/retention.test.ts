@@ -561,6 +561,6 @@ test('the select of a target as of a position, run on the file or on the file at
   assert.equal(read.length, 2);
   assert.deepEqual(fromFile, read);
   assert.deepEqual(fromAttached, read);
-  assert.ok(typeof expired !== 'string', 'the select is expired');
+  assert.ok(expired instanceof Object, 'the select is expired');
   assert.match(expired.expired, /retention/);
 });

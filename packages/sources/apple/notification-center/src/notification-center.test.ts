@@ -1095,8 +1095,10 @@ test('a Notification Center watch loads each commit while usernoted keeps its st
 });
 
 test('this Mac’s Notification Center loads every notification and app it holds, UUIDs as Biome writes them', async (t) => {
-  if (process.platform !== 'darwin')
-    return t.skip('Notification Center requires macOS');
+  if (process.platform !== 'darwin') {
+    t.skip('Notification Center requires macOS');
+    return;
+  }
   await using dir = await new TemporaryFiles().directory(
     'elt-notes-center-live-',
   );
@@ -1117,8 +1119,10 @@ test('this Mac’s Notification Center loads every notification and app it holds
     if (
       error instanceof PipelineError &&
       error.errors.every((cause) => cause instanceof StoreUnavailableError)
-    )
-      return t.skip('no Full Disk Access to the Notification Center store');
+    ) {
+      t.skip('no Full Disk Access to the Notification Center store');
+      return;
+    }
     throw error;
   }
 
@@ -1132,8 +1136,10 @@ test('this Mac’s Notification Center loads every notification and app it holds
     loaded('SELECT count(*) AS n FROM apps'),
     stored('SELECT count(*) AS n FROM app'),
   );
-  if (loaded('SELECT count(*) AS n FROM notifications') === 0)
-    return t.skip('Notification Center holds no notification to check');
+  if (loaded('SELECT count(*) AS n FROM notifications') === 0) {
+    t.skip('Notification Center holds no notification to check');
+    return;
+  }
   assert.equal(
     loaded(
       "SELECT count(*) AS n FROM notifications WHERE uuid NOT GLOB '[0-9A-F][0-9A-F][0-9A-F][0-9A-F][0-9A-F][0-9A-F][0-9A-F][0-9A-F]-[0-9A-F][0-9A-F][0-9A-F][0-9A-F]-[0-9A-F][0-9A-F][0-9A-F][0-9A-F]-[0-9A-F][0-9A-F][0-9A-F][0-9A-F]-[0-9A-F][0-9A-F][0-9A-F][0-9A-F][0-9A-F][0-9A-F][0-9A-F][0-9A-F][0-9A-F][0-9A-F][0-9A-F][0-9A-F]'",

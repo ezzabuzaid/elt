@@ -264,11 +264,9 @@ test('commit numbers rise in the order of the commits across two connections tha
     await sql`SELECT committed_in FROM _warehouse.raw_a_notes ORDER BY id`;
   const [b1] = await sql`SELECT committed_in FROM _warehouse.raw_b_notes`;
 
-  assert.ok(
-    Number(a1?.committed_in) < Number(b1?.committed_in) &&
-      Number(b1?.committed_in) < Number(a2?.committed_in),
-    JSON.stringify({ a1, b1, a2 }),
-  );
+  const numbers = JSON.stringify({ a1, b1, a2 });
+  assert.ok(Number(a1?.committed_in) < Number(b1?.committed_in), numbers);
+  assert.ok(Number(b1?.committed_in) < Number(a2?.committed_in), numbers);
   assert.deepEqual(during, []);
   assert.deepEqual(await walkable(a.destination), [Number(a2?.committed_in)]);
   assert.deepEqual(await walkable(b.destination), [Number(a2?.committed_in)]);
@@ -642,7 +640,8 @@ test('a position of another database is expired in a fresh one, which numbers it
   const positions = await again.destination.positions();
 
   assert.ok('expired' in after, JSON.stringify(after));
-  assert.ok(!('expired' in positions) && positions.length === 1);
+  assert.ok(!('expired' in positions));
+  assert.strictEqual(positions.length, 1);
   assert.notEqual(positions[0], listed[0]);
   assert.equal(positions[0]?.split(':')[1], listed[0].split(':')[1]);
 });

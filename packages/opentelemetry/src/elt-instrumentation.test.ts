@@ -861,7 +861,7 @@ test("requests are counted and timed in seconds by origin, lane and status, and 
     ]),
   );
   const durations = metric('elt.crawl.request.duration');
-  assert.ok(durations?.dataPointType === DataPointType.HISTOGRAM);
+  assert.strictEqual(durations?.dataPointType, DataPointType.HISTOGRAM);
   assert.equal(durations.descriptor.unit, 's');
   const boundaries = [
     0.005, 0.01, 0.025, 0.05, 0.075, 0.1, 0.25, 0.5, 0.75, 1, 2.5, 5, 7.5, 10,
@@ -902,7 +902,7 @@ test("requests are counted and timed in seconds by origin, lane and status, and 
       );
       assert.ok(exchange);
       const least = held.get(path);
-      assert.ok(least !== undefined);
+      if (least === undefined) throw new Error(`no answer of ${path} was held`);
       assert.ok((value.sum ?? 0) * 1000 >= least, `${path}: ${value.sum} s`);
       assert.ok(
         Math.abs((value.sum ?? 0) - seconds(exchange.duration)) < 1e-6,
@@ -910,7 +910,7 @@ test("requests are counted and timed in seconds by origin, lane and status, and 
       );
     }
   const waits = metric('elt.crawl.request.wait');
-  assert.ok(waits?.dataPointType === DataPointType.HISTOGRAM);
+  assert.strictEqual(waits?.dataPointType, DataPointType.HISTOGRAM);
   assert.equal(waits.descriptor.unit, 's');
   // Three requests of one origin, each after another request to it (the
   // feed after robots.txt), so each waited the origin's delay, the crawler's
@@ -1071,7 +1071,7 @@ test("a request that the origin's record served is internal, waited for nothing,
   const waits = (await telemetry.metrics()).find(
     ({ descriptor }) => descriptor.name === 'elt.crawl.request.wait',
   );
-  assert.ok(waits?.dataPointType === DataPointType.HISTOGRAM);
+  assert.strictEqual(waits?.dataPointType, DataPointType.HISTOGRAM);
   assert.deepEqual(
     waits.dataPoints
       .filter(of(upstream.origin))

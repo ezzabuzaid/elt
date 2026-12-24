@@ -387,7 +387,9 @@ test('an account answers its name, user, addresses and mail servers, through its
   using snapshot = new AccountsStore(store.path).open();
   const [, imap, smtp, exchange] = snapshot.accounts();
 
-  assert.ok(imap && smtp && exchange);
+  assert.ok(imap);
+  assert.ok(smtp);
+  assert.ok(exchange);
   assert.equal(imap.name, 'iCloud');
   assert.equal(imap.fullName, 'Ann Example');
   assert.equal(imap.userName, 'ann@example.com');
@@ -509,7 +511,10 @@ test('a table in a layout this reader does not know fails only its own reads, an
 });
 
 test('this Mac’s Accounts store reads as one consistent snapshot: accounts, their types and data classes, and access keys', (t) => {
-  if (process.platform !== 'darwin') return t.skip('Accounts requires macOS');
+  if (process.platform !== 'darwin') {
+    t.skip('Accounts requires macOS');
+    return;
+  }
   const store = new AccountsStore(accountsStorePath(homedir()));
 
   let read;
@@ -524,8 +529,10 @@ test('this Mac’s Accounts store reads as one consistent snapshot: accounts, th
       credentialItems: [...snapshot.credentialItems()],
     };
   } catch (error) {
-    if (error instanceof StoreUnavailableError)
-      return t.skip('no access to the Accounts store');
+    if (error instanceof StoreUnavailableError) {
+      t.skip('no access to the Accounts store');
+      return;
+    }
     throw error;
   }
 
@@ -542,7 +549,7 @@ test('this Mac’s Accounts store reads as one consistent snapshot: accounts, th
     assert.ok(account.parent === null || accounts.includes(account.parent));
     for (const { dataclassId, name } of account.dataclasses) {
       assert.ok(dataclassIds.has(dataclassId));
-      assert.ok(name !== null);
+      assert.notStrictEqual(name, null);
     }
   }
   for (const type of accountTypes)

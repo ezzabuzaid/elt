@@ -3239,8 +3239,10 @@ test('a Teams watch wakes every stream once, and again when the app writes its s
 });
 
 test('this Mac’s Teams app loads every account it keeps, and a second read with no write writes nothing', async (t) => {
-  if (process.platform !== 'darwin')
-    return t.skip('the Teams app’s store is on macOS');
+  if (process.platform !== 'darwin') {
+    t.skip('the Teams app’s store is on macOS');
+    return;
+  }
   await using dir = await new TemporaryFiles().directory('teams-live-');
   const out = join(dir.path, 'out.sqlite');
   const directory = teamsDirectory(homedir());
@@ -3253,10 +3255,12 @@ test('this Mac’s Teams app loads every account it keeps, and a second read wit
     if (
       error instanceof PipelineError &&
       error.errors.every((cause) => cause instanceof StoreUnavailableError)
-    )
-      return t.skip(
+    ) {
+      t.skip(
         'the Teams app is not installed, or this process lacks Full Disk Access',
       );
+      return;
+    }
     throw error;
   }
 
@@ -3266,15 +3270,20 @@ test('this Mac’s Teams app loads every account it keeps, and a second read wit
     'conversations',
     'messages',
   ].map((name) => rows(out, `SELECT count(*) AS n FROM ${name}`)[0]?.n);
-  if (accounts === 0) return t.skip('the Teams app keeps no signed-in account');
+  if (accounts === 0) {
+    t.skip('the Teams app keeps no signed-in account');
+    return;
+  }
   // Teams can start its cache over, as it did after a crash of its web view,
   // and fills it again as it syncs; until then it keeps only its own lists,
   // 48:<feed>, and no message.
   if (
     rows(out, `SELECT 1 FROM conversations WHERE id NOT LIKE '48:%'`).length ===
     0
-  )
-    return t.skip('the Teams app has cached no chat or channel yet');
+  ) {
+    t.skip('the Teams app has cached no chat or channel yet');
+    return;
+  }
   assert.ok(Number(conversations) > 0);
   assert.ok(Number(messages) > 0);
   assert.deepEqual(
@@ -3292,8 +3301,10 @@ test('this Mac’s Teams app loads every account it keeps, and a second read wit
   const store = new TeamsStore(directory);
   const before = store.lastWrite().getTime();
   const second = counts(await run.run());
-  if (store.lastWrite().getTime() !== before)
-    return t.skip('the Teams app wrote its store between the two reads');
+  if (store.lastWrite().getTime() !== before) {
+    t.skip('the Teams app wrote its store between the two reads');
+    return;
+  }
   assert.deepEqual(second, await unchanged(source, t.signal));
 });
 

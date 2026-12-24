@@ -355,7 +355,8 @@ test(
       listed: false,
     });
     const [first, second] = (await positionsOf(database.login)).map(String);
-    assert.ok(first !== undefined && second !== undefined);
+    if (first === undefined || second === undefined)
+      throw new Error('a load made no position');
 
     await run(database.login, {
       properties: { amount: { type: 'string' } },

@@ -613,7 +613,7 @@ test('an index of the parts table on a column that only the raw table has is ref
   );
 });
 
-// A claim of the type checker: the function is never called.
+// A claim of the type checker.
 test('a computed dataset declares no vector index on its parts table, whose readers in marts could not search it', () => {
   const vector: SqlServerTableIndex = {
     type: 'vector',
@@ -621,18 +621,27 @@ test('a computed dataset declares no vector index on its parts table, whose read
     metric: 'cosine',
     build: diskAnn(),
   };
-  void (() =>
-    new ComputedDataset({
-      into: new SqlServerDestination({ login: unreached }),
-      name: 'pieces',
-      description: 'The pieces of each note.',
-      from: [],
-      compute: new Pieces(),
-      partIndexes: [
-        // @ts-expect-error: a computed dataset declares nonclustered indexes only.
-        vector,
-      ],
-    }));
+  const dataset = new ComputedDataset({
+    into: new SqlServerDestination({ login: unreached }),
+    name: 'pieces',
+    description: 'The pieces of each note.',
+    from: [],
+    compute: new Pieces({
+      place: {
+        ...offsets,
+        vector: {
+          type: 'vector',
+          dimensions: 3,
+          description: 'The meaning of the piece.',
+        },
+      },
+    }),
+    partIndexes: [
+      // @ts-expect-error: a computed dataset declares nonclustered indexes only.
+      vector,
+    ],
+  });
+  assert.equal(dataset.name, 'pieces');
 });
 
 test(

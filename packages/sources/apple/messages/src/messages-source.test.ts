@@ -720,7 +720,8 @@ test('Messages scope filters chat and native dates before decoding attachments a
     ),
   );
   assert.ok(saved.includes('m-plain'));
-  assert.ok(!saved.includes('m-archived') && !saved.includes('att-local'));
+  assert.ok(!saved.includes('m-archived'));
+  assert.ok(!saved.includes('att-local'));
 });
 
 test('Messages exports every stream by guid, decodes archived text and streams local attachments', async (t) => {

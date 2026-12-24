@@ -814,11 +814,11 @@ test('a process killed in the middle of a reload leaves readers the whole table 
   assert.equal((await load({ LOAD: 'next' }).run()).exitCode, 0);
   const afterNext = seen();
 
-  assert.deepEqual(afterKill.integrity, 'ok');
+  assert.equal(afterKill.integrity, 'ok');
   assert.deepEqual(afterKill.loads, [
     { load: 'first', bookings: 1000, ids: 1000 },
   ]);
-  assert.deepEqual(afterNext.integrity, 'ok');
+  assert.equal(afterNext.integrity, 'ok');
   assert.deepEqual(afterNext.loads, [
     { load: 'next', bookings: 1000, ids: 1000 },
   ]);

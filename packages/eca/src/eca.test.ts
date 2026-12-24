@@ -438,9 +438,11 @@ test('each rule of an evaluation gives its own outcome, in order, and one whose 
     ],
   );
   const [failed, matched] = outcomes;
-  assert.ok(failed !== undefined && 'cursor' in failed);
+  assert.ok(failed);
+  assert.ok('cursor' in failed);
   assert.equal(failed.cursor, cursor);
-  assert.ok(matched !== undefined && 'matches' in matched);
+  assert.ok(matched);
+  assert.ok('matches' in matched);
   assert.deepEqual(matched.matches, ['t1']);
 });
 
@@ -497,7 +499,8 @@ test('a warehouse read that rejects at a position gives that rule the matches be
   assert.deepEqual(failed.matches, ['t1']);
   assert.match(String(failed.error), /the reader stopped/);
   assert.deepEqual(resumed.matches, ['t2', 't3']);
-  assert.ok(matched !== undefined && 'matches' in matched);
+  assert.ok(matched);
+  assert.ok('matches' in matched);
   assert.ok(!('error' in matched));
   assert.equal(matched.rule, other);
   assert.deepEqual(matched.matches, ['t1', 't2', 't3']);
@@ -539,7 +542,8 @@ test('a warehouse whose stable rejects gives that rule no matches, its own curso
   assert.deepEqual(failed.matches, []);
   assert.equal(failed.cursor, cursor);
   assert.match(String(failed.error), /the reader stopped/);
-  assert.ok(matched !== undefined && 'matches' in matched);
+  assert.ok(matched);
+  assert.ok('matches' in matched);
   assert.ok(!('error' in matched));
   assert.deepEqual(matched.matches, ['t1']);
 });

@@ -479,14 +479,18 @@ test('each chunk after the first starts with the last whole pieces of the chunk 
   ];
   const maxTokens = countTokens(`${birds} ${rain} ${farmer} `);
   const overlapTokens = countTokens(`${birds} ${rain} `);
+  const needed = 'the sizes of the text are as the test needs';
+  assert.ok(overlapTokens <= maxTokens / 2, needed);
+  assert.ok(countTokens(`${ship} ${birds} ${rain} `) <= maxTokens, needed);
   assert.ok(
-    overlapTokens <= maxTokens / 2 &&
-      countTokens(`${ship} ${birds} ${rain} `) <= maxTokens &&
-      countTokens(`${ship} ${birds} ${rain} ${farmer} `) > maxTokens &&
-      countTokens(`${birds} ${rain} ${farmer} ${wind}`) > maxTokens &&
-      countTokens(`${farmer} `) > overlapTokens,
-    'the sizes of the text are as the test needs',
+    countTokens(`${ship} ${birds} ${rain} ${farmer} `) > maxTokens,
+    needed,
   );
+  assert.ok(
+    countTokens(`${birds} ${rain} ${farmer} ${wind}`) > maxTokens,
+    needed,
+  );
+  assert.ok(countTokens(`${farmer} `) > overlapTokens, needed);
 
   const chunks = await chunksOf(
     sizes(maxTokens, overlapTokens),
@@ -505,12 +509,10 @@ test('the overlap keeps a piece only when it fits with the next piece and the wh
   const [last, next] = ['word\n \n', 'Birds sang  Rain\n \n'];
   const maxTokens = 7;
   const overlapTokens = 2;
-  assert.ok(
-    countTokens(last) <= overlapTokens &&
-      countTokens(`${last}${next}`) > maxTokens &&
-      countTokens(`${last}${next}`.trim()) <= maxTokens,
-    'the sizes of the text are as the test needs',
-  );
+  const needed = 'the sizes of the text are as the test needs';
+  assert.ok(countTokens(last) <= overlapTokens, needed);
+  assert.ok(countTokens(`${last}${next}`) > maxTokens, needed);
+  assert.ok(countTokens(`${last}${next}`.trim()) <= maxTokens, needed);
 
   const chunks = await chunksOf(
     sizes(maxTokens, overlapTokens),
@@ -539,7 +541,8 @@ test('in a long text in several scripts, no chunk counts more than maxTokens, a 
     assert.equal(tokens, countTokens(text ?? ''));
     assert.ok((tokens ?? Infinity) <= maxTokens, `${tokens} tokens: ${text}`);
     assert.equal(points.slice(start, end).join(''), text);
-    assert.ok(edges.has(start ?? -1) && edges.has(end ?? -1), `${text}`);
+    assert.ok(edges.has(start ?? -1), String(text));
+    assert.ok(edges.has(end ?? -1), String(text));
   }
   assert.equal(chunks[0]?.start, 0);
   assert.equal(chunks.at(-1)?.end, points.length);

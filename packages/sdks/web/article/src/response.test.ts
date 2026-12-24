@@ -81,7 +81,7 @@ test('a supplied Markdown response requests its HTML companion in read() and fin
   const fingerprints = new Set<string>();
   for (revision = 1; revision <= 2; revision++) {
     const download = await reader.read(response, signal);
-    assert(download.fingerprint);
+    assert.ok(download.fingerprint);
     fingerprints.add(download.fingerprint);
     assert.equal(requests.length, revision + 1);
     const article = await download.extract();
@@ -123,7 +123,7 @@ void test.each(['header', 'markup'], (declaration) =>
       [new MarkdownExtraction(), new HTMLExtraction()],
       got,
     ).read(response, signal);
-    assert(download.fingerprint);
+    assert.ok(download.fingerprint);
     assert.deepEqual(requests, ['/', '/native.md']);
     const article = await download.extract();
     assert.equal(article?.url, `${upstream.origin}/native.md`);

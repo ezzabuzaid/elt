@@ -55,7 +55,7 @@ test('a non-HTML extraction receives response bytes and returns its article unch
       signal.throwIfAborted();
       assert.equal(page.url, `${upstream.origin}/`);
       assert.equal(page.contentType, 'text/markdown; charset=utf-8');
-      assert(page.body instanceof Uint8Array);
+      assert.ok(page.body instanceof Uint8Array);
       assert.equal(
         new TextDecoder().decode(page.body),
         '# Café report\n\nA **short** post.',
@@ -169,7 +169,7 @@ test('extraction failures and cancellation stop the chain and preserve their cau
       ),
       (error: unknown) => {
         if (cancelled) return error === reason;
-        assert(error instanceof ArticleError);
+        assert.ok(error instanceof ArticleError);
         assert.equal(error.cause, reason);
         assert.equal(error.url, `${upstream.origin}/`);
         return true;

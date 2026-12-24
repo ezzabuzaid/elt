@@ -22,9 +22,14 @@ test('a missing Bookmarks file says it is not there and what makes the browser w
 });
 
 test('a Bookmarks file that the system denies says it cannot be read', async (t) => {
-  if (process.platform === 'win32')
-    return t.skip('chmod denies nothing on Windows');
-  if (process.getuid?.() === 0) return t.skip('chmod denies nothing to root');
+  if (process.platform === 'win32') {
+    t.skip('chmod denies nothing on Windows');
+    return;
+  }
+  if (process.getuid?.() === 0) {
+    t.skip('chmod denies nothing to root');
+    return;
+  }
   await using dir = await new TemporaryFiles().directory('bookmarks-');
   const path = join(dir.path, 'Bookmarks');
   await writeFile(path, '{"roots":{}}');

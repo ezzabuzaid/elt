@@ -127,14 +127,14 @@ test('a Graph call carries the bearer token that the client credentials of the a
   const token = microsoftSide.requests.find((request) =>
     request.url.startsWith('https://login.microsoftonline.com/'),
   );
-  assert.ok(token !== undefined);
+  assert.ok(token);
   const form = new URLSearchParams(await token.text());
   assert.equal(form.get('grant_type'), 'client_credentials');
   assert.equal(form.get('client_id'), 'client-id');
   assert.equal(form.get('client_secret'), 'client-secret');
   assert.equal(form.get('scope'), 'https://graph.microsoft.com/.default');
   const [call] = microsoftSide.graphRequests();
-  assert.ok(call !== undefined);
+  assert.ok(call);
   assert.equal(call.headers.get('authorization'), 'Bearer app-token');
   assert.equal(
     new URL(call.url).pathname,
@@ -431,8 +431,9 @@ void test.each(
       assert.equal(microsoftSide.graphRequests().length, 2);
       // No Retry-After: the first wait is a full jitter of 1 s.
       assert.equal(microsoftSide.waits.length, 1);
-      const [wait] = microsoftSide.waits;
-      assert.ok(wait !== undefined && wait >= 0 && wait <= 1000, `${wait}`);
+      const [wait = NaN] = microsoftSide.waits;
+      assert.ok(wait >= 0, `${wait}`);
+      assert.ok(wait <= 1000, `${wait}`);
     }),
 );
 
@@ -886,7 +887,7 @@ test('a download writes the bytes of the file to the path', async (t) => {
   const download = microsoftSide.requests.find(
     (request) => new URL(request.url).host === 'contoso.sharepoint.com',
   );
-  assert.ok(download !== undefined);
+  assert.ok(download);
   assert.equal(download.headers.get('authorization'), null);
 });
 

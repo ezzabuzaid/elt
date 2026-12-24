@@ -1001,7 +1001,7 @@ test('an edited caption updates its post when the scan reads the post again', as
   );
   await run.run();
   const edited = profile.posts[2];
-  assert.ok(edited !== undefined);
+  assert.ok(edited);
 
   profile.posts = profile.posts.map((post) =>
     post === edited ? { ...post, caption: 'Class moved to 18:00' } : post,
@@ -1910,7 +1910,8 @@ test('a grid page that lists one post twice fails the posts, media and comments 
   await using mac = await signedInMac();
   await using dir = await new TemporaryFiles().directory('instagram-load-');
   const [repeated, other] = posts(2);
-  assert.ok(repeated !== undefined && other !== undefined);
+  assert.ok(repeated);
+  assert.ok(other);
   await using _wire = instagram({
     profiles: [hive([repeated, repeated, other])],
     following: [],
@@ -2257,8 +2258,10 @@ test('a Mac where no browser is signed in to Instagram fails as the user’s to 
 });
 
 test('a Cookies file that is missing or that the process may not read fails every stream as the user’s to fix', async (t) => {
-  if (process.platform === 'win32' || process.getuid?.() === 0)
-    return t.skip('chmod does not deny this process');
+  if (process.platform === 'win32' || process.getuid?.() === 0) {
+    t.skip('chmod does not deny this process');
+    return;
+  }
   await using mac = await signedInMac();
   await using dir = await new TemporaryFiles().directory('instagram-load-');
   await using _wire = instagram({ profiles: [hive(posts(1))], following: [] });

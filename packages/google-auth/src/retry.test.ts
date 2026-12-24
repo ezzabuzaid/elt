@@ -85,7 +85,9 @@ test('a 429 on a POST is sent again once, after a wait on the clock of the calle
   assert.deepEqual(requests, ['POST /query', 'POST /query']);
   assert.equal(waits.length, 1);
   // Full jitter: any wait below the first ceiling of 1 s.
-  assert.ok(waits[0] !== undefined && waits[0] >= 0 && waits[0] < 1000);
+  const [wait = NaN] = waits;
+  assert.ok(wait >= 0);
+  assert.ok(wait < 1000);
 });
 
 test('Retry-After in seconds is the wait', async () => {
@@ -216,8 +218,10 @@ test('the fifth refusal is the error, and it counts five attempts', async () => 
   assert.equal(requests.length, 5);
   // The ceiling doubles from 1 s with each attempt.
   assert.equal(waits.length, 4);
-  for (const [index, wait] of waits.entries())
-    assert.ok(wait >= 0 && wait < 1000 * 2 ** index, `wait ${index}: ${wait}`);
+  for (const [index, wait] of waits.entries()) {
+    assert.ok(wait >= 0, `wait ${index}: ${wait}`);
+    assert.ok(wait < 1000 * 2 ** index, `wait ${index}: ${wait}`);
+  }
 });
 
 test('an abort during a wait rejects with the reason of the signal', async () => {

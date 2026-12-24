@@ -98,9 +98,7 @@ function settled(promise: Promise<unknown>) {
 // only on its clock, so a pending timer is the wait of the crawl, which ends
 // at once with the clock moved by its length.
 async function crawled(crawl: Crawl, time: Clock) {
-  const consumed = (async () => {
-    for await (const entry of crawl) void entry;
-  })();
+  const consumed = Array.fromAsync(crawl);
   while (!(await settled(consumed)))
     if (time.fake.countTimers() > 0) time.fake.next();
   return {

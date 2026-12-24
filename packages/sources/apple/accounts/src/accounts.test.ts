@@ -195,7 +195,11 @@ class ScratchAccountsStore implements Disposable {
     const found = this.#database
       .prepare('SELECT Z_PK FROM ZACCOUNTTYPE WHERE ZIDENTIFIER = ?')
       .get(identifier)?.Z_PK;
-    assert.ok(found !== undefined, `${identifier} is not a fixture type`);
+    assert.notStrictEqual(
+      found,
+      undefined,
+      `${identifier} is not a fixture type`,
+    );
     return Number(found);
   }
 
@@ -949,7 +953,10 @@ test('watching the Accounts store reports each commit to it', async (t) => {
 });
 
 test('this Mac’s Accounts store loads every stream, one row per stored record, without authentication material', async (t) => {
-  if (process.platform !== 'darwin') return t.skip('Accounts requires macOS');
+  if (process.platform !== 'darwin') {
+    t.skip('Accounts requires macOS');
+    return;
+  }
   await using dir = await new TemporaryFiles().directory('elt-accounts-live-');
   const source = new AppleAccountsSource({
     path: accountsStorePath(homedir()),
@@ -962,8 +969,10 @@ test('this Mac’s Accounts store loads every stream, one row per stored record,
     if (
       error instanceof PipelineError &&
       error.errors.every((cause) => cause instanceof StoreUnavailableError)
-    )
-      return t.skip('no access to the Accounts store');
+    ) {
+      t.skip('no access to the Accounts store');
+      return;
+    }
     throw error;
   }
 

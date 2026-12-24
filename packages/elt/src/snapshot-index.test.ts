@@ -300,7 +300,7 @@ async function watched(
   })) {
     if (event.kind !== 'pass') continue;
     const [outcome] = event.outcomes;
-    assert.ok(outcome !== undefined);
+    assert.ok(outcome);
     passes.push({
       count: outcome.count,
       deleted: outcome.deleted,

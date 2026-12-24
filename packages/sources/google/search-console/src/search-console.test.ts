@@ -1339,11 +1339,11 @@ test('inspection covers every sitemap and search URL once, shared by all three s
       verdict: 'PASS',
     })),
   );
-  for (const { inspectedAt } of rows)
-    assert.ok(
-      inspectedAt >= started && inspectedAt <= finished,
-      `inspected during the first run, at ${inspectedAt}`,
-    );
+  for (const { inspectedAt } of rows) {
+    const when = `inspected during the first run, at ${inspectedAt}`;
+    assert.ok(inspectedAt >= started, when);
+    assert.ok(inspectedAt <= finished, when);
+  }
   for (const table of ['urlInspectionSitemaps', 'urlInspectionReferrers']) {
     const [total] = await sql`SELECT count(*)::int AS count FROM ${sql(table)}`;
     assert.equal(total?.count, 3);

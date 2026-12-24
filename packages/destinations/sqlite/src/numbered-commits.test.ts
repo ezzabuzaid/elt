@@ -222,11 +222,9 @@ test('commit numbers rise in the order of the commits across two connections tha
   const [a1, a2] = committed(destination, 'a');
   const [b1] = committed(destination, 'b');
 
-  assert.ok(
-    Number(a1?.committed_in) < Number(b1?.committed_in) &&
-      Number(b1?.committed_in) < Number(a2?.committed_in),
-    JSON.stringify({ a1, b1, a2 }),
-  );
+  const numbers = JSON.stringify({ a1, b1, a2 });
+  assert.ok(Number(a1?.committed_in) < Number(b1?.committed_in), numbers);
+  assert.ok(Number(b1?.committed_in) < Number(a2?.committed_in), numbers);
 });
 
 test('no position falls inside two loads that overlap, and the end of the later one is a position', async () => {

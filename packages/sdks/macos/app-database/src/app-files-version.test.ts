@@ -29,7 +29,7 @@ async function checked(
       await step();
       const { value } = await checks.next();
       const outcome = value?.get(version);
-      assert.ok(outcome !== undefined);
+      assert.ok(outcome);
       outcomes.push(outcome);
     }
     return outcomes;
@@ -101,7 +101,7 @@ test('a store file that the file system cannot stat for another reason fails the
     async () => {},
   ]);
 
-  assert.ok(outcome?.state === 'failed');
+  assert.strictEqual(outcome?.state, 'failed');
   assert.match(String(outcome.error), /^Error: ELOOP: /);
 });
 

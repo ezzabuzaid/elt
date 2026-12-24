@@ -251,9 +251,8 @@ test(
     );
     const loaded = await readPassStatus(login);
 
-    assert.ok(
-      times?.started instanceof Date && times.completed instanceof Date,
-    );
+    assert.ok(times?.started instanceof Date);
+    assert.ok(times.completed instanceof Date);
     assert.deepEqual(
       { ...failed.pass, currentAsOf: undefined },
       {

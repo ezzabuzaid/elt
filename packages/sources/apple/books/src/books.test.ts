@@ -1170,9 +1170,10 @@ test('Books stores each book on this Mac as one file, packing an EPUB directory 
     ],
   );
   const [epub, , pdf, zipped] = files.map(({ attachmentRef }) => attachmentRef);
-  const at = (ref: string) => join(scratch.path, 'import', 'files', ref);
-  assert.ok(typeof epub === 'string');
-  assert.match(epub, /\.epub$/);
+  const at = (ref: unknown) =>
+    join(scratch.path, 'import', 'files', String(ref));
+  assert.strictEqual(typeof epub, 'string');
+  assert.match(String(epub), /\.epub$/);
   const listing = (await run('/usr/bin/unzip', ['-Z1', at(epub)])).stdout
     .trim()
     .split('\n');
@@ -1188,9 +1189,9 @@ test('Books stores each book on this Mac as one file, packing an EPUB directory 
     (await readFile(at(epub))).subarray(38, 58).toString(),
     'application/epub+zip',
   );
-  assert.ok(typeof pdf === 'string');
+  assert.strictEqual(typeof pdf, 'string');
   assert.equal(await readFile(at(pdf), 'utf8'), '%PDF-1.7\n%fixture\n');
-  assert.ok(typeof zipped === 'string');
+  assert.strictEqual(typeof zipped, 'string');
   assert.equal(await readFile(at(zipped), 'utf8'), 'PK zipped epub fixture');
   // The same package yields the same bytes, so a rerun keeps the same copy.
   assert.deepEqual(
@@ -3058,7 +3059,10 @@ test('Books classifies each book file by what is on disk', async (t) => {
 });
 
 test('Books reads this Mac’s stores into SQLite without opening iCloud placeholders', async (t) => {
-  if (process.platform !== 'darwin') return t.skip('Books requires macOS');
+  if (process.platform !== 'darwin') {
+    t.skip('Books requires macOS');
+    return;
+  }
   await using scratch = await new TemporaryFiles().directory('books-live-');
   const location = booksLocation(homedir());
   const source = new AppleBooksSource(location);
@@ -3114,10 +3118,10 @@ test('Books reads this Mac’s stores into SQLite without opening iCloud placeho
     JSON.stringify(outcome, Object.getOwnPropertyNames(outcome)).includes(
       StoreUnavailableError.name,
     )
-  )
-    return t.skip(
-      `no access to ${location.container} or ${location.groupContainer}`,
-    );
+  ) {
+    t.skip(`no access to ${location.container} or ${location.groupContainer}`);
+    return;
+  }
   assert.ok(Array.isArray(outcome), String(outcome));
 
   using database = open(destination.path, { readOnly: true });

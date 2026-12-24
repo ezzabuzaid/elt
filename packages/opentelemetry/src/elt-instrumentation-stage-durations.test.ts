@@ -209,7 +209,7 @@ test("the consumer's time with each entry, each page's extraction and each copy'
     milliseconds.reduce((sum, duration) => sum + duration / 1000, 0),
   ];
   const handOffs = metric('elt.crawl.handoff.duration');
-  assert.ok(handOffs?.dataPointType === DataPointType.HISTOGRAM);
+  assert.strictEqual(handOffs?.dataPointType, DataPointType.HISTOGRAM);
   assert.equal(handOffs.descriptor.unit, 's');
   // Each pass hands out the feed as progress and the article as a page.
   assert.deepEqual(
@@ -234,7 +234,7 @@ test("the consumer's time with each entry, each page's extraction and each copy'
   assert.equal(handedOff.length, 4);
   // A page's extraction is its reading and its extracting.
   const extractions = metric('elt.web.extract.duration');
-  assert.ok(extractions?.dataPointType === DataPointType.HISTOGRAM);
+  assert.strictEqual(extractions?.dataPointType, DataPointType.HISTOGRAM);
   assert.equal(extractions.descriptor.unit, 's');
   assert.deepEqual(
     extractions.dataPoints.map(({ attributes, value }) => [

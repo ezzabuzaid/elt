@@ -108,7 +108,8 @@ void test.each(['/', '/feed.xml'], (input) =>
       '/story/',
     ].entries()) {
       const result = results[index];
-      assert.ok(result?.status === 'fulfilled' && result.value);
+      assert.strictEqual(result?.status, 'fulfilled');
+      assert.ok(result.value);
       assert.equal(result.value.url, `${upstream.origin}${path}`);
       assert.equal(
         result.value.canonicalUrl,
@@ -277,7 +278,7 @@ test('an injected read deadline closes an unfinished response and preserves the 
     (error: unknown) =>
       error instanceof ArticleError && error.cause instanceof TimeoutError,
   );
-  assert(streaming, 'the deadline must interrupt body consumption');
+  assert.ok(streaming, 'the deadline must interrupt body consumption');
   await closed.promise;
 });
 
@@ -296,8 +297,8 @@ test('permanent HTTP and extraction failures do not repeat their downloads', asy
         t.signal,
       ),
       (error: unknown) => {
-        assert(error instanceof ArticleError);
-        if (path !== '/json') assert(error.cause instanceof HTTPError);
+        assert.ok(error instanceof ArticleError);
+        if (path !== '/json') assert.ok(error.cause instanceof HTTPError);
         return true;
       },
     );

@@ -438,7 +438,8 @@ void test.each(
       try {
         const pass = await passes.next();
 
-        assert.ok(!pass.done && pass.value.kind === 'pass');
+        assert.ok(!pass.done);
+        assert.strictEqual(pass.value.kind, 'pass');
         assert.deepEqual(
           pass.value.outcomes.flatMap(({ failures }) =>
             failures.map((failure) => failure.failureType),

@@ -745,12 +745,9 @@ test('an extract that changes a value it read from a map state reads the committ
       async (states) => {
         const crawl = states.state('crawl', json);
         const x = await crawl.get('x');
-        assert.ok(
-          typeof x === 'object' &&
-            x !== null &&
-            'due' in x &&
-            Array.isArray(x.due),
-        );
+        assert.ok(x instanceof Object);
+        assert.ok('due' in x);
+        assert.ok(Array.isArray(x.due));
         x.due.push(2);
         again = await crawl.get('x');
       },

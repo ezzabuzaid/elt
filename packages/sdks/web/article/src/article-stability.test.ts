@@ -21,7 +21,7 @@ test('article extraction preserves inline punctuation and preformatted spacing',
     upstream.origin,
     t.signal,
   );
-  assert(article);
+  assert.ok(article);
   const content = JSDOM.fragment(article.content);
   assert.match(content.textContent ?? '', /HKDF-SHA-256/);
   assert.match(content.textContent ?? '', /1\.44 : 1/);
@@ -45,7 +45,8 @@ test('ignored comments and insignificant whitespace do not change extracted HTML
   const first = await reader.fetch(upstream.origin, t.signal);
   spaces = 17;
   const second = await reader.fetch(upstream.origin, t.signal);
-  assert(first && second);
+  assert.ok(first);
+  assert.ok(second);
   assert.match(first.textContent, /The independent review found/);
   assert.equal(second.content, first.content);
   assert.equal(second.textContent, first.textContent);

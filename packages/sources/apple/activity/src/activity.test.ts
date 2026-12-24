@@ -1748,7 +1748,10 @@ test('an Activity watch wakes only the streams whose segments or database change
 });
 
 test('Activity reads this Mac’s activity into SQLite', async (t) => {
-  if (process.platform !== 'darwin') return t.skip('Activity requires macOS');
+  if (process.platform !== 'darwin') {
+    t.skip('Activity requires macOS');
+    return;
+  }
   await using scratch = await new TemporaryFiles().directory('activity-live-');
   const source = new AppleActivitySource({
     biome: biomeDirectory(homedir()),
@@ -1766,8 +1769,10 @@ test('Activity reads this Mac’s activity into SQLite', async (t) => {
     /(Biome|Knowledge)UnavailableError/.test(
       JSON.stringify(outcome, Object.getOwnPropertyNames(outcome)),
     )
-  )
-    return t.skip('no Full Disk Access to Biome and knowledgeC');
+  ) {
+    t.skip('no Full Disk Access to Biome and knowledgeC');
+    return;
+  }
   assert.ok(!Error.isError(outcome), String(outcome));
 
   // Every Mac has a device list naming itself.

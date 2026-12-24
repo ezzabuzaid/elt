@@ -282,12 +282,12 @@ test('under a watch, a pass whose load loses its session fails every copy as tra
 
     assert.equal(await ended.promise, 1);
     assert.equal(first.value?.kind, 'pass');
-    assert.ok(lost.value?.kind === 'pass', String(lost.value?.kind));
+    assert.strictEqual(lost.value?.kind, 'pass', String(lost.value?.kind));
     assert.ok(
       lostConnection(lost.value.outcomes),
       failures(lost.value.outcomes).join(' '),
     );
-    assert.ok(healed.value?.kind === 'pass', String(healed.value?.kind));
+    assert.strictEqual(healed.value?.kind, 'pass', String(healed.value?.kind));
     assert.deepEqual(failures(healed.value.outcomes), [
       ['alpha', []],
       ['beta', []],

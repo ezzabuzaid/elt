@@ -207,7 +207,8 @@ test("the large site's other child sitemaps are read in later runs, each once, u
     // A crawl that the budget left unfinished is due again at once.
     if (!complete) {
       const due = crawl.nextDue();
-      assert.ok(due !== null && due <= clock.Date.now(), `due at ${due}`);
+      if (due === null) throw new Error('an unfinished crawl is never due');
+      assert.ok(due <= clock.Date.now(), `due at ${due}`);
     }
     // Each run requests each child sitemap at most once.
     const children = log.filter((line) => line.includes(' /sitemaps/'));
@@ -269,7 +270,8 @@ test("origins take turns: one starting site's many child sitemaps do not hold up
   const lastChild = log.indexOf(
     `${new URL(microsoft.origin).host} /sitemaps/39.xml`,
   );
-  assert.ok(handed !== -1 && lastChild !== -1, log.join('\n'));
+  assert.notStrictEqual(handed, -1, log.join('\n'));
+  assert.notStrictEqual(lastChild, -1, log.join('\n'));
   assert.ok(handed < lastChild, log.join('\n'));
 });
 

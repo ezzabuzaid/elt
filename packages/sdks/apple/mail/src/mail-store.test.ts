@@ -172,7 +172,8 @@ void test.each(
 
       await assert.rejects(read(store), (error: unknown) => {
         assert.ok(!(error instanceof StoreUnavailableError));
-        assert.ok(Error.isError(error) && 'code' in error);
+        assert.ok(Error.isError(error));
+        assert.ok('code' in error);
         assert.equal(error.code, 'EISDIR');
         return true;
       });
@@ -294,12 +295,10 @@ test('a version whose watch of the store fails rejects the next read with the er
     // FSEvents thread reports then, through the callback of the store's own
     // watch handle, and Node closes the watch and emits its error.
     const [watch] = watches;
-    assert.ok(
-      watches.size === 1 &&
-        watch &&
-        'onchange' in watch &&
-        typeof watch.onchange === 'function',
-    );
+    assert.strictEqual(watches.size, 1);
+    assert.ok(watch);
+    assert.ok('onchange' in watch);
+    assert.ok(watch.onchange instanceof Function);
     Reflect.apply(watch.onchange, watch, [
       -constants.errno.EMFILE,
       'change',
@@ -307,7 +306,7 @@ test('a version whose watch of the store fails rejects the next read with the er
     ]);
 
     const failed = await outcome();
-    assert.ok(failed?.state === 'failed');
+    assert.strictEqual(failed?.state, 'failed');
     assert.ok(Error.isError(failed.error));
     assert.equal(failed.error.message, 'EMFILE: too many open files, watch');
     assert.notEqual((await outcome())?.state, 'failed');

@@ -112,7 +112,7 @@ test('production cache survives process restarts, revalidates fresh responses an
     else if (path !== '/unvalidated') response.setHeader('etag', etag);
     const conditional =
       request.headers['if-none-match'] ?? request.headers['if-modified-since'];
-    assert(!Array.isArray(conditional));
+    assert.ok(!Array.isArray(conditional));
     const unchanged =
       storable &&
       (path === '/modified' ? conditional === modified : conditional === etag);
@@ -164,7 +164,7 @@ test('production cache survives process restarts, revalidates fresh responses an
     return JSON.parse(result.stdout);
   }
   assert.deepEqual(await run(), [4]);
-  assert(
+  assert.ok(
     requests.every(
       (row) => row.status === 200 && row.conditional === undefined,
     ),
@@ -177,10 +177,11 @@ test('production cache survives process restarts, revalidates fresh responses an
   freshness = 7200;
   assert.deepEqual(await run(), [0]);
   for (const row of cache.prepare('SELECT value FROM keyv').all()) {
-    assert(typeof row.value === 'string');
+    assert.strictEqual(typeof row.value, 'string');
+    const value = String(row.value);
     // The rules of robots.txt last 24 hours, so this run does not revalidate it.
-    if (row.value.includes('/robots.txt"')) continue;
-    assert.match(row.value, /public, max-age=7200/);
+    if (value.includes('/robots.txt"')) continue;
+    assert.match(value, /public, max-age=7200/);
   }
   for (const path of ['/feed.xml', '/etag', '/modified', '/empty'])
     assert.equal(requests.find((row) => row.path === path)?.status, 304);
@@ -196,12 +197,12 @@ test('production cache survives process restarts, revalidates fresh responses an
   assert.deepEqual(await run(database.path, 'full_refresh'), [4]);
   revision++;
   assert.deepEqual(await run(), [4]);
-  assert(requests.every((row) => row.status === 200));
+  assert.ok(requests.every((row) => row.status === 200));
   for (const row of database.connection
     .prepare('SELECT textContent FROM articles')
     .all()) {
-    assert(typeof row.textContent === 'string');
-    assert.match(row.textContent, /Published report revision 2\.$/);
+    assert.strictEqual(typeof row.textContent, 'string');
+    assert.match(String(row.textContent), /Published report revision 2\.$/);
   }
   storable = false;
   assert.deepEqual(await run(), [0]);
@@ -215,7 +216,7 @@ test('production cache survives process restarts, revalidates fresh responses an
     0,
   );
   assert.deepEqual(await run(), [0]);
-  assert(
+  assert.ok(
     requests.every(
       (row) => row.status === 200 && row.conditional === undefined,
     ),

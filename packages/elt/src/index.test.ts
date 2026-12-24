@@ -1147,7 +1147,7 @@ test("a source's open reads the read's saved states, so a context can depend on 
     { clock: globalThis },
   );
 
-  for await (const message of read) void message;
+  await Array.fromAsync(read);
 
   assert.deepEqual(seen, [{ offset: 7 }]);
 });
@@ -1878,7 +1878,7 @@ test('a checkpoint that fails to save after the destination committed its rows l
     'commit',
     'close',
   ]);
-  assert.deepEqual(destination.store.saved.get('left'), '{"at":1}');
+  assert.equal(destination.store.saved.get('left'), '{"at":1}');
 });
 
 test('under a watch, a copy that a newer run of its checkpoint fenced is yielded cancelled with CheckpointFencedError and not loaded again by the retry of a system failure', async () => {
@@ -1943,7 +1943,7 @@ test('under a watch, a copy that a newer run of its checkpoint fenced is yielded
     const second = await watching.next();
 
     const pass = first.value;
-    assert.ok(pass?.kind === 'pass');
+    assert.strictEqual(pass?.kind, 'pass');
     const [left] = pass.outcomes;
     assert.equal(left?.copy.from.name, source.left.name);
     assert.equal(left?.cancelled, true);
@@ -1952,7 +1952,7 @@ test('under a watch, a copy that a newer run of its checkpoint fenced is yielded
       String(left?.failures[0]?.error),
     );
     const next = second.value;
-    assert.ok(next?.kind === 'pass');
+    assert.strictEqual(next?.kind, 'pass');
     const [right, ...others] = next.outcomes;
     assert.equal(right?.copy.from.name, source.right.name);
     assert.deepEqual(others, []);

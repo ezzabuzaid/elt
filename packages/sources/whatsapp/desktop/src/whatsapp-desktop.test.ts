@@ -3418,7 +3418,10 @@ test('a WhatsApp watch wakes each stream once, then only the streams of a store 
 // feeds, as many rows as the store holds. Nothing is kept outside a
 // temporary folder, and no content is printed: it is the user's.
 test('this Mac’s WhatsApp loads every stream of each store it holds', async (t) => {
-  if (process.platform !== 'darwin') return t.skip('WhatsApp runs on macOS');
+  if (process.platform !== 'darwin') {
+    t.skip('WhatsApp runs on macOS');
+    return;
+  }
   // What each stream should count, read straight from its store: the rows
   // the reader keeps, one per record.
   const expected: Record<Store, [string, string][]> = {
@@ -3531,16 +3534,20 @@ test('this Mac’s WhatsApp loads every stream of each store it holds', async (t
         if (
           errors.length > 0 &&
           errors.every((cause) => cause instanceof StoreUnavailableError)
-        )
-          return s.skip(`no access to ${stores[store].file}`);
+        ) {
+          s.skip(`no access to ${stores[store].file}`);
+          return;
+        }
         throw error;
       }
       const held = expected[store].map(([stream, sql]) => [
         stream,
         commits?.prepare(sql).get()?.n,
       ]);
-      if (version() !== before)
-        return s.skip('WhatsApp wrote while the store was read');
+      if (version() !== before) {
+        s.skip('WhatsApp wrote while the store was read');
+        return;
+      }
       assert.deepEqual(
         expected[store].map(([stream]) => [
           stream,

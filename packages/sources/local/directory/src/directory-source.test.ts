@@ -821,7 +821,8 @@ class SteppedClock {
       const waits = waitFor(
         () => {
           const { delay, due } = this.#timer;
-          assert.ok(delay >= step && due > this.clock.now);
+          assert.ok(delay >= step);
+          assert.ok(due > this.clock.now);
         },
         { signal, interval: 1 },
       );

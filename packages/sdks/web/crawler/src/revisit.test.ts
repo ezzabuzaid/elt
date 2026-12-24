@@ -343,7 +343,7 @@ test('a page that fails three visits in a row is gone: it waits a day, then half
     });
     ({ kept } = await clock.until(crawled(crawl, kept)));
     const next = crawl.nextDue();
-    assert.ok(next !== null);
+    if (next === null) throw new Error('no page is due');
     waits.push((next - at) / hour);
     await clock.setSystemTime(Math.ceil(next));
   };
@@ -381,7 +381,7 @@ test('a gone page waits half again as long at each gone visit, up to ninety days
     });
     ({ kept } = await clock.until(crawled(crawl, kept)));
     const next = crawl.nextDue();
-    assert.ok(next !== null);
+    if (next === null) throw new Error('no page is due');
     waits.push((next - at) / day);
     await clock.setSystemTime(Math.ceil(next));
   }
