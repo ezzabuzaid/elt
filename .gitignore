@@ -147,3 +147,4 @@ outputs/
 
 # Test reporter output
 test-results.xml
+test-cpu.jsonl
