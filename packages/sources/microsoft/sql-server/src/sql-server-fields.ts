@@ -76,7 +76,7 @@ function described(column: SqlServerColumn, sibling?: string): string {
       ? `SQL Server column ${column.name} (${type}).`
       : sentence(column.description);
   const notes = [
-    column.codec.value.kind === 'timestamp'
+    column.codec.value.kind === 'timestamp' && sibling !== undefined
       ? `The UTC instant; ${sibling} holds the offset it was written with.`
       : undefined,
     column.codec.value.kind === 'spatial'
@@ -180,12 +180,10 @@ export class TableFields {
   }
 
   record(row: SqlServerRow): Record<string, unknown> {
-    return Object.assign(
-      {},
-      ...this.#table.columns.map((column, index) =>
-        this.#plain(column, row.values[index] ?? null),
-      ),
-    );
+    const record: Record<string, unknown> = {};
+    for (const [index, column] of this.#table.columns.entries())
+      Object.assign(record, this.#plain(column, row.values[index] ?? null));
+    return record;
   }
 
   // A deleted row's key fields, from its primary key values in key order.

@@ -158,7 +158,7 @@ function compareTs(a: string, b: string): number {
 
 // A ts of zeros means none.
 function ts(value: string | null): string | null {
-  return value === null || /^0+(\.0+)?$/.test(value) ? null : value;
+  return value === null || /^0+(?:\.0+)?$/.test(value) ? null : value;
 }
 
 function note(fields: Fields | null): SlackChannelNote {

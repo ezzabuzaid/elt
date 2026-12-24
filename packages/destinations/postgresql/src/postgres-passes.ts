@@ -54,7 +54,8 @@ export async function readPassStatus(url: string): Promise<{
       },
     );
   } catch (error) {
-    if (Object(error).code === '42P01') return { pass: null, streams: [] };
+    if (Error.isError(error) && 'code' in error && error.code === '42P01')
+      return { pass: null, streams: [] };
     throw error;
   }
 }
@@ -90,8 +91,11 @@ export async function readDerivedStatus(url: string): Promise<DerivedStatuses> {
       })),
     );
   } catch (error) {
-    const { code } = Object(error);
-    if (code === '42P01' || code === '42703')
+    if (
+      Error.isError(error) &&
+      'code' in error &&
+      (error.code === '42P01' || error.code === '42703')
+    )
       return recordedDerivedStatuses([]);
     throw error;
   }

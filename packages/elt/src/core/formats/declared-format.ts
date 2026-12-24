@@ -27,14 +27,15 @@ export function declaredFormat(
       throw new TypeError('precision and scale refine a format');
     return null;
   }
+  const encoding: unknown = contentEncoding;
   const types = typeof schema.type === 'string' ? [schema.type] : schema.type;
   if (types.filter((type) => type !== 'null').join() !== 'string')
     throw new TypeError(
-      `${format === undefined ? `contentEncoding ${contentEncoding}` : format} spells a string`,
+      `${format === undefined ? `contentEncoding ${String(encoding)}` : format} spells a string`,
     );
-  if (contentEncoding !== undefined) {
+  if (encoding !== undefined) {
     if (
-      contentEncoding !== 'base64' ||
+      encoding !== 'base64' ||
       format !== undefined ||
       precision !== undefined ||
       scale !== undefined

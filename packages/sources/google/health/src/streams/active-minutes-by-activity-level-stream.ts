@@ -50,8 +50,8 @@ export class ActiveMinutesByActivityLevelStream extends ChildStream {
         ),
         activeMinutesEndTime: instant(point.activeMinutes?.interval?.endTime),
         position,
-        activeMinutes: entry?.activeMinutes ?? null,
-        activityLevel: entry?.activityLevel ?? null,
+        activeMinutes: entry.activeMinutes ?? null,
+        activityLevel: entry.activityLevel ?? null,
       }),
     );
   }

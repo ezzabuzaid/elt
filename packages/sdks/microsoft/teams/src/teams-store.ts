@@ -198,13 +198,15 @@ async function lastSynced(
   const states = database?.objectStores.find(
     ({ name }) => name === 'syncstates',
   );
+  if (database === undefined || states === undefined)
+    return Number.NEGATIVE_INFINITY;
   return Math.max(
     Number.NEGATIVE_INFINITY,
-    ...((await states?.records()) ?? []).map(
+    ...(await states.records()).map(
       ({ key, value }) =>
         new Fields(
           value,
-          `${database?.name}/syncstates`,
+          `${database.name}/syncstates`,
           JSON.stringify(key),
         ).number('lastSyncTime') ?? Number.NEGATIVE_INFINITY,
     ),
@@ -216,9 +218,9 @@ async function tenantDomains(
 ): Promise<string[]> {
   const store = database?.objectStores.find(({ name }) => name === 'tenant');
   const record = (await store?.records())?.find(({ key }) => key === 'domains');
-  return record === undefined
+  return database === undefined || record === undefined
     ? []
-    : new Fields(record.value, `${database?.name}/tenant`, 'domains').strings(
+    : new Fields(record.value, `${database.name}/tenant`, 'domains').strings(
         'value',
       );
 }

@@ -66,7 +66,7 @@ type Part = { -readonly [Key in keyof MimePart]: MimePart[Key] };
 const failure = (error: unknown) =>
   Error.isError(error) ? error : new Error(String(error), { cause: error });
 
-function partId(node: MimeNode): string {
+function partId(node: Pick<MimeNode, 'partNr' | 'multipart'>): string {
   if (node.partNr === false)
     throw new MailSchemaError('MIME parser returned an unresolved part number');
   // Apple numbers a single-part message's attachment as 1, even before its
@@ -143,7 +143,8 @@ export async function readMailMime(
     active = null;
     decoder.end();
     await finished;
-    if (textDecoder !== null) part.text += textDecoder.decode();
+    if (textDecoder !== null)
+      part.text = (part.text ?? '') + textDecoder.decode();
     if (
       part.decodedBytes === 0 &&
       part.declaredBytes !== null &&
@@ -252,9 +253,7 @@ export async function readMailMime(
         // Missing charset is MimeNode's documented false value; TextDecoder
         // owns the default. Keep text only when the caller requested bodies.
         const textDecoder =
-          stage === null &&
-          part.contentType !== null &&
-          part.contentType.startsWith('text/')
+          stage === null && part.contentType?.startsWith('text/') === true
             ? new TextDecoder(part.charset === null ? undefined : part.charset)
             : null;
         if (textDecoder !== null) part.text = '';
@@ -263,7 +262,8 @@ export async function readMailMime(
           hash.update(bytes);
           part.decodedBytes = (part.decodedBytes ?? 0) + bytes.length;
           if (textDecoder !== null)
-            part.text += textDecoder.decode(bytes, { stream: true });
+            part.text =
+              (part.text ?? '') + textDecoder.decode(bytes, { stream: true });
         });
         const finished =
           part.file === null
@@ -298,7 +298,8 @@ async function mailPartText(
   decoder: TextDecoder,
 ): Promise<string> {
   let text = '';
-  for await (const bytes of createReadStream(path))
+  const chunks: AsyncIterable<Buffer> = createReadStream(path);
+  for await (const bytes of chunks)
     text += decoder.decode(bytes, { stream: true });
   return text + decoder.decode();
 }

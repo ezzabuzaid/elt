@@ -232,8 +232,7 @@ export class DriveItemsStream extends DeltaStream<DriveItem> {
     // The scope folders as the checkpoint names them.
     const ids = folders.map((it) => `${it.driveId}/${it.item.id}`);
     const from =
-      saved !== null &&
-      saved.scope !== undefined &&
+      saved?.scope !== undefined &&
       sameMembers(saved.scope.folders, ids) &&
       !this.gained(saved.fields)
         ? saved
@@ -301,7 +300,7 @@ export class DriveItemsStream extends DeltaStream<DriveItem> {
       const roots = folders.filter((it) => it.driveId === driveId);
       const trees = new Subtrees(
         roots.map((it) => it.item.id),
-        items.get(driveId) ?? new Map(),
+        items.get(driveId) ?? new Map<string, string>(),
       );
       items.set(driveId, trees.items);
       let open = walks.get(driveId);

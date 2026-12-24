@@ -473,11 +473,7 @@ async function update<Input, Result, Row extends OutputHead>(
           });
           continue;
         }
-        if (
-          before !== undefined &&
-          before.inputHash === inputHash &&
-          before.rule === identity
-        ) {
+        if (before?.inputHash === inputHash && before.rule === identity) {
           // A failed input waits for the refresh after the passes.
           if (before.status !== 'failed' || trigger.kind === 'commit') continue;
         }
@@ -743,9 +739,7 @@ class GroupCommit<Row> {
 }
 
 // An input that was gone before the rule read it gets no row.
-function isGone<Result>(
-  result: Result | { readonly gone: true },
-): result is { readonly gone: true } {
+function isGone(result: unknown): result is { readonly gone: true } {
   return typeof result === 'object' && result !== null && 'gone' in result;
 }
 
@@ -800,7 +794,7 @@ function misfits(
     const value = values[name];
     if (value === undefined) continue;
     if (column.type === 'integer' && !Number.isSafeInteger(value))
-      return `The column ${name} takes a safe integer, and the rule gave ${String(value)}.`;
+      return `The column ${name} takes a safe integer, and the rule gave ${value instanceof Vector ? 'a vector' : String(value)}.`;
     if (
       column.type === 'vector' &&
       value instanceof Vector &&

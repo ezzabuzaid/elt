@@ -16,7 +16,8 @@ export function subMonths(date: string, months: number): string {
 
 // Temporal also reads a date with a time; Google's dates carry none.
 function calendarDate(date: string): Temporal.PlainDate {
-  if (!isCalendarDate(date)) throw new TypeError(`Invalid date: ${date}`);
+  if (!isCalendarDate(date))
+    throw new TypeError(`Invalid date: ${String(date)}`);
   return Temporal.PlainDate.from(date);
 }
 

@@ -267,7 +267,10 @@ export function readNumbering(
       )
       .get();
   } catch (error) {
-    if (Error.isError(error) && /^no such (table|column): /.test(error.message))
+    if (
+      Error.isError(error) &&
+      /^no such (?:table|column): /.test(error.message)
+    )
       return null;
     throw error;
   }

@@ -45,7 +45,7 @@ class Connecting<
     this.connection = connection;
   }
 
-  connecting(): Connecting<Connection> {
+  connecting(): this {
     return this;
   }
 
@@ -212,9 +212,10 @@ export abstract class DatabaseFiles<
       const obsolete: string[] = [];
       for (const name of await this.names(connection, key))
         if (!missing.delete(`${key}/${name}`)) obsolete.push(name);
-      if (missing.size > 0)
+      const [lost] = missing;
+      if (lost !== undefined)
         throw new Error(
-          `Stored attachment is missing or outside its scope: ${[...missing][0]}`,
+          `Stored attachment is missing or outside its scope: ${lost}`,
         );
       if (obsolete.length > 0) await this.remove(connection, key, obsolete);
     });

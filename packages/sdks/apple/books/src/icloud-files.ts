@@ -17,9 +17,14 @@ async function flags(paths: readonly string[]): Promise<Map<string, number>> {
     const batch = paths.slice(start, start + 256);
     const { stdout } = await run('/usr/bin/stat', ['-f', '%Xf %N', ...batch], {
       maxBuffer: 16 * 1024 * 1024,
-    }).catch((error: { stdout?: string }) => {
+    }).catch((error: unknown) => {
       // stat exits non-zero when any path is missing but still prints the rest.
-      if (typeof error.stdout === 'string') return { stdout: error.stdout };
+      if (
+        Error.isError(error) &&
+        'stdout' in error &&
+        typeof error.stdout === 'string'
+      )
+        return { stdout: error.stdout };
       throw error;
     });
     for (const line of stdout.split('\n')) {

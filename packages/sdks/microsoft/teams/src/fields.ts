@@ -109,12 +109,15 @@ export class Fields {
   instant(name: string, precision: number): string | null {
     const value = this.string(name);
     if (value === null) return null;
-    const parts =
+    const [, second, digits = '', offset] =
       /^(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d)(?:\.(\d+))?(Z|[+-]\d\d:\d\d)$/.exec(
         value,
-      );
-    const fraction = (parts?.[2] ?? '').replace(/0+$/, '');
-    const seconds = parts ? Date.parse(`${parts[1]}${parts[3]}`) : Number.NaN;
+      ) ?? [];
+    const fraction = digits.replace(/0+$/, '');
+    const seconds =
+      second === undefined || offset === undefined
+        ? Number.NaN
+        : Date.parse(`${second}${offset}`);
     if (Number.isNaN(seconds) || fraction.length > precision)
       return this.#fail(name, `an instant to ${precision} fraction digits`);
     const whole = new Date(seconds).toISOString().slice(0, 19);

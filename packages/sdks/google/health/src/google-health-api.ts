@@ -72,7 +72,12 @@ export class GoogleHealthApi {
   readonly #starts: number[] = [];
 
   constructor(requester: GoogleRequester) {
-    if (typeof requester?.request !== 'function')
+    const given: unknown = requester;
+    if (
+      !(given instanceof Object) ||
+      !('request' in given) ||
+      typeof given.request !== 'function'
+    )
       throw new TypeError('Google Health requires an authenticated requester');
     this.#requester = requester;
     Object.freeze(this);
@@ -108,7 +113,7 @@ export class GoogleHealthApi {
       );
       yield* page.pairedDevices ?? [];
       pageToken = page.nextPageToken;
-    } while (pageToken);
+    } while (pageToken !== undefined && pageToken !== '');
   }
 
   /**
@@ -138,7 +143,7 @@ export class GoogleHealthApi {
       );
       yield* page.dataPoints ?? [];
       pageToken = page.nextPageToken;
-    } while (pageToken);
+    } while (pageToken !== undefined && pageToken !== '');
   }
 
   /** The most recent point of a data type, or undefined when it has none. */

@@ -11,7 +11,7 @@ export class Int64Format extends FieldFormat {
   override readonly ordering = 'as 64-bit integers';
 
   accepts(value: string): boolean {
-    if (!/^-?(0|[1-9]\d*)$/.test(value) || value === '-0') return false;
+    if (!/^-?(?:0|[1-9]\d*)$/.test(value) || value === '-0') return false;
     const integer = BigInt(value);
     return integer >= min && integer <= max;
   }

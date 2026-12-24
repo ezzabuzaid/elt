@@ -227,8 +227,7 @@ function still<Input extends InputLog>(
   for (const [index, input] of inputs.entries()) {
     const position = kept[index];
     if (
-      position === undefined ||
-      position.identity !== input.identity ||
+      position?.identity !== input.identity ||
       position.epoch !== input.epoch ||
       position.mark < input.minValid
     )

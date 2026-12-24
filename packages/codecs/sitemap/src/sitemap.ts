@@ -122,6 +122,18 @@ type FeedNode = {
   readonly '#text'?: string;
 } & Readonly<Record<string, unknown>>;
 
+function isFeedNode(node: unknown): node is FeedNode {
+  if (typeof node !== 'object' || node === null) return false;
+  if ('#text' in node && typeof node['#text'] !== 'string') return false;
+  if (!(':@' in node)) return true;
+  const attributes = node[':@'];
+  return (
+    typeof attributes === 'object' &&
+    attributes !== null &&
+    Object.values(attributes).every((value) => typeof value === 'string')
+  );
+}
+
 type FeedElement = {
   readonly prefix: string;
   readonly local: string;
@@ -169,10 +181,18 @@ function textOf(nodes: readonly FeedNode[]): string {
     .join('');
 }
 
+// The text of an optional field, or null for one that holds only white space.
+function hint(value: string | undefined): string | null {
+  const text = value?.trim();
+  return text === undefined || text === '' ? null : text;
+}
+
 // The pages of an RSS 2.0 or Atom feed that sitemapParser read without an error.
 // Both formats let an item name no page.
 function feedPages(text: string): SitemapListing['pages'] {
-  const nodes: readonly FeedNode[] = feedParser.parse(text);
+  const nodes: unknown = feedParser.parse(text);
+  if (!Array.isArray(nodes) || !nodes.every(isFeedNode))
+    throw new SitemapFormatError('the parser gave no nodes');
   return elementsOf(nodes).flatMap((root) => {
     // An element belongs to the format when it has the root's prefix, mostly
     // none, or another prefix of the root's namespace.
@@ -192,7 +212,7 @@ function feedPages(text: string): SitemapListing['pages'] {
             ({ attributes }) =>
               (attributes['@rel']?.trim() ?? 'alternate') === 'alternate',
           )
-          .flatMap(({ attributes }) => attributes['@href']?.trim() || [])
+          .flatMap(({ attributes }) => hint(attributes['@href']) ?? [])
           .map((url) => ({
             url,
             lastModified: first(entry, 'updated'),
@@ -254,7 +274,6 @@ export function parseSitemap(text: string): SitemapListing {
     throw new SitemapFormatError(error.message);
   }
   const loc = ({ loc }: z.infer<typeof entry>) => loc.trim();
-  const hint = (value: string | undefined) => value?.trim() || null;
   if (typeof document === 'object' && document !== null) {
     if ('urlset' in document) {
       const set = parseRoot('urlset', urlset, document.urlset);
@@ -265,9 +284,11 @@ export function parseSitemap(text: string): SitemapListing {
           published: null,
           title: null,
           localizedVersions: (page.link ?? []).flatMap((link) => {
-            const language = link['@hreflang']?.trim().toLowerCase();
-            const url = link['@href']?.trim();
-            return link['@rel'] === 'alternate' && language && url
+            const language = hint(link['@hreflang']?.toLowerCase());
+            const url = hint(link['@href']);
+            return link['@rel'] === 'alternate' &&
+              language !== null &&
+              url !== null
               ? [{ language, url }]
               : [];
           }),

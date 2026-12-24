@@ -311,7 +311,7 @@ function escaped(name: Buffer): string {
   return name
     .toString('latin1')
     .replaceAll(
-      /[^ -~]/g,
+      /[^\x20-\x7e]/g,
       (byte) =>
         String.raw`\x${byte.charCodeAt(0).toString(16).padStart(2, '0')}`,
     );

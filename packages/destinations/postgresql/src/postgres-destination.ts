@@ -67,7 +67,9 @@ export class PostgresDestination extends Destination<
   }) {
     super();
     if (retention.sign < 0)
-      throw new RangeError(`Retention ${retention} must not be negative`);
+      throw new RangeError(
+        `Retention ${retention.toString()} must not be negative`,
+      );
     this.#url = connectionUrl(url);
     this.retention = retention;
     this.createExtension = createExtension;
@@ -197,7 +199,7 @@ export class PostgresDestination extends Destination<
         );
       default:
         throw new TypeError(
-          `Destination does not support ${configuration.destinationSyncMode}`,
+          `Destination does not support ${String(configuration.destinationSyncMode)}`,
         );
     }
   }

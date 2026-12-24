@@ -297,26 +297,27 @@ export class SqlServerSession implements AsyncDisposable {
       throw new TypeError(
         `${table.quoted} has no primary key a read can page by`,
       );
-    const keys = table.primaryKey;
-    const key = (index: number) => `t.${keys[index]?.quoted}`;
-    const cast = (index: number) => keys[index]?.codec.cast(`@p${index}`);
+    const keys = table.primaryKey.map((column, index) => ({
+      name: `t.${column.quoted}`,
+      cast: castTo(column, `@p${index}`),
+    }));
     const where =
       after === null
         ? ''
         : `WHERE ${keys
             .map(
-              (_, index) =>
+              ({ name, cast }, index) =>
                 `(${[
                   ...keys
                     .slice(0, index)
-                    .map((__, prior) => `${key(prior)} = ${cast(prior)}`),
-                  `${key(index)} > ${cast(index)}`,
+                    .map((prior) => `${prior.name} = ${prior.cast}`),
+                  `${name} > ${cast}`,
                 ].join(' AND ')})`,
             )
             .join(' OR ')}`;
     yield* this.#rows(
       table,
-      `SELECT TOP (${count(limit)}) ${named(selection(table))} FROM ${table.quoted} AS t ${where} ORDER BY ${keys.map((_, index) => key(index)).join(', ')}`,
+      `SELECT TOP (${count(limit)}) ${named(selection(table))} FROM ${table.quoted} AS t ${where} ORDER BY ${keys.map(({ name }) => name).join(', ')}`,
       after ?? [],
       read,
     );
@@ -337,7 +338,7 @@ export class SqlServerSession implements AsyncDisposable {
     const version = `t.${column.quoted}`;
     yield* this.#rows(
       table,
-      `SELECT TOP (${count(limit)}) ${named(selection(table))} FROM ${table.quoted} AS t WHERE ${version} > ${column.codec.cast('@p0')} AND ${version} < ${column.codec.cast('@p1')} ORDER BY ${version}`,
+      `SELECT TOP (${count(limit)}) ${named(selection(table))} FROM ${table.quoted} AS t WHERE ${version} > ${castTo(column, '@p0')} AND ${version} < ${castTo(column, '@p1')} ORDER BY ${version}`,
       [above, below],
       read,
     );
@@ -369,17 +370,18 @@ export class SqlServerSession implements AsyncDisposable {
     since: ChangePosition,
     read: SqlServerRead,
   ): Promise<ChangeSet> {
-    if (table.primaryKey.length === 0)
+    const keys = table.primaryKey;
+    const [first] = keys;
+    if (first === undefined)
       throw new TypeError(
         `${table.quoted} has no primary key to track changes by`,
       );
-    const keys = table.primaryKey;
     const changed = keys.flatMap((column) =>
       column.codec.select(`ct.${column.quoted}`),
     );
     const selected = selection(table);
     const text = `DECLARE @since bigint = CAST(@p0 AS bigint);
-SELECT ${named([`CASE WHEN t.${keys[0]?.quoted} IS NULL THEN 0 ELSE 1 END`, ...changed, ...selected])}
+SELECT ${named([`CASE WHEN t.${first.quoted} IS NULL THEN 0 ELSE 1 END`, ...changed, ...selected])}
 FROM CHANGETABLE(CHANGES ${table.quoted}, @since) AS ct
 LEFT JOIN ${table.quoted} AS t ON ${keys.map((column) => `t.${column.quoted} = ct.${column.quoted}`).join(' AND ')}`;
     const width = 1 + changed.length + selected.length;
@@ -423,7 +425,7 @@ LEFT JOIN ${table.quoted} AS t ON ${keys.map((column) => `t.${column.quoted} = c
       readonly version: string;
       readonly rows: AsyncGenerator<ResultRow>;
     }>();
-    const done = Promise.withResolvers<void>();
+    const done: PromiseWithResolvers<void> = Promise.withResolvers();
     const stopped = new Error('The reader stopped before the last change');
     const transaction = this.#dataSource.transaction(
       async (snapshot) => {
@@ -560,6 +562,14 @@ function count(limit: number): number {
   if (!Number.isSafeInteger(limit) || limit < 1)
     throw new TypeError(`A page holds at least one row, not ${limit}`);
   return limit;
+}
+
+// A parameter as the column's type, by which a read compares the column.
+function castTo(column: SqlServerColumn, parameter: string): string {
+  const cast = column.codec.cast(parameter);
+  if (cast === undefined)
+    throw new TypeError(`A read cannot compare column ${column.name}`);
+  return cast;
 }
 
 // The expressions that read every column exactly, in column order.

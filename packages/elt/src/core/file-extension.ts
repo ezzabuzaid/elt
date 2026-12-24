@@ -6,5 +6,5 @@ import { extname } from 'node:path';
 // fails the write; a parser still picks a file's format by a short extension.
 export function fileExtension(name: string): string {
   const extension = extname(name);
-  return /^\.[a-zA-Z0-9]{1,16}$/.test(extension) ? extension : '';
+  return /^\.[a-z0-9]{1,16}$/i.test(extension) ? extension : '';
 }

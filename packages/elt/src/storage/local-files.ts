@@ -2,7 +2,7 @@ import { createHash, hash, randomUUID } from 'node:crypto';
 import { link, lstat, mkdir, open, readdir, rm } from 'node:fs/promises';
 import { dirname, join, resolve } from 'node:path';
 
-import { syncDirectory } from '@zukhruf/fs';
+import { isErrno, syncDirectory } from '@zukhruf/fs';
 
 import type { FileContent } from '../core/file-content.ts';
 import { fileExtension } from '../core/file-extension.ts';
@@ -42,8 +42,8 @@ export class LocalFiles extends FileStorage {
   }
 
   private async inspect(path: string): Promise<boolean> {
-    const info = await lstat(path).catch((error: NodeJS.ErrnoException) => {
-      if (error.code !== 'ENOENT') throw error;
+    const info = await lstat(path).catch((error: unknown) => {
+      if (!isErrno(error, 'ENOENT')) throw error;
       return undefined;
     });
     if (info === undefined) return false;
@@ -82,15 +82,13 @@ export class LocalFiles extends FileStorage {
       }
       const name = hash.digest('hex') + fileExtension(content.path);
       const path = join(directory, name);
-      await link(temporary, path).catch(
-        async (error: NodeJS.ErrnoException) => {
-          if (error.code !== 'EEXIST') throw error;
-          if (!(await lstat(path)).isFile())
-            throw new TypeError(
-              `Attachment reference is not a regular file: ${path}`,
-            );
-        },
-      );
+      await link(temporary, path).catch(async (error: unknown) => {
+        if (!isErrno(error, 'EEXIST')) throw error;
+        if (!(await lstat(path)).isFile())
+          throw new TypeError(
+            `Attachment reference is not a regular file: ${path}`,
+          );
+      });
       return join(folder, name);
     } finally {
       await rm(temporary, { force: true });
@@ -100,14 +98,12 @@ export class LocalFiles extends FileStorage {
   // A file of ref, opened as a trial: a ref that names no file of the folder,
   // such as one on the disk of a new host, says how to store it again.
   async #file(ref: string) {
-    return open(join(this.directory, ref)).catch(
-      (error: NodeJS.ErrnoException) => {
-        if (error.code !== 'ENOENT') throw error;
-        throw new StoredFileMissingError(
-          `The files folder ${this.directory} has no file ${ref}. Reload the copy that stored it to store the file again.`,
-        );
-      },
-    );
+    return open(join(this.directory, ref)).catch((error: unknown) => {
+      if (!isErrno(error, 'ENOENT')) throw error;
+      throw new StoredFileMissingError(
+        `The files folder ${this.directory} has no file ${ref}. Reload the copy that stored it to store the file again.`,
+      );
+    });
   }
 
   // The stored file itself, so its dispose does nothing.
@@ -145,8 +141,8 @@ export class LocalFiles extends FileStorage {
 
   override async flush(scope: string): Promise<void> {
     await syncDirectory(join(this.directory, this.scopeFolder(scope))).catch(
-      (error: NodeJS.ErrnoException) => {
-        if (error.code !== 'ENOENT') throw error;
+      (error: unknown) => {
+        if (!isErrno(error, 'ENOENT')) throw error;
       },
     );
   }
@@ -179,9 +175,10 @@ export class LocalFiles extends FileStorage {
       if (references.has(reference)) missing.delete(reference);
       else obsolete.push(path);
     }
-    if (missing.size > 0)
+    const [lost] = missing;
+    if (lost !== undefined)
       throw new Error(
-        `Stored attachment is missing or outside its scope: ${[...missing][0]}`,
+        `Stored attachment is missing or outside its scope: ${lost}`,
       );
     for (const path of obsolete) await rm(path);
     await syncDirectory(directory);

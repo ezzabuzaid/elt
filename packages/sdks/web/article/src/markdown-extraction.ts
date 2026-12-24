@@ -19,8 +19,11 @@ export class MarkdownExtraction extends Extraction {
     signal: AbortSignal,
   ): Promise<Article | null> {
     signal.throwIfAborted();
-    const type = page.contentType ? new MIMEType(page.contentType) : null;
-    const file = /\.(md|markdown)$/i.test(new URL(page.url).pathname);
+    const type =
+      page.contentType === undefined || page.contentType === ''
+        ? null
+        : new MIMEType(page.contentType);
+    const file = /\.(?:md|markdown)$/i.test(new URL(page.url).pathname);
     if (
       !(type && this.mediaTypes.includes(type.essence)) &&
       !(file && (type === null || type.essence === 'text/plain'))
@@ -60,7 +63,7 @@ export class MarkdownExtraction extends Extraction {
       signal.throwIfAborted();
       const { document } = dom.window;
       createDOMPurify(dom.window).sanitize(document.body, { IN_PLACE: true });
-      if (!document.body.textContent?.trim()) return null;
+      if (!document.body.textContent.trim()) return null;
       for (const link of document.querySelectorAll<HTMLAnchorElement>(
         'a[href]',
       ))

@@ -25,7 +25,7 @@ type Building = {
   components: Building[];
 };
 
-const namePattern = /^[A-Za-z0-9-]+/;
+const namePattern = /^[a-z0-9-]+/i;
 
 export function parseICalendar(bytes: Uint8Array): ICalComponent {
   let text: string;
@@ -61,7 +61,7 @@ export function parseICalendar(bytes: Uint8Array): ICalComponent {
       stack.push(component);
     } else if (property.name === 'END') {
       const open = stack.pop();
-      if (open === undefined || open.name !== property.value.toUpperCase())
+      if (open?.name !== property.value.toUpperCase())
         throw fail(
           `END:${property.value} does not close ${open?.name ?? 'anything'}`,
         );
@@ -73,10 +73,9 @@ export function parseICalendar(bytes: Uint8Array): ICalComponent {
   }
   if (root === undefined)
     throw new TypeError('iCalendar data has no VCALENDAR');
-  if (stack.length > 0)
-    throw new TypeError(
-      `iCalendar component ${stack.at(-1)?.name} is not closed`,
-    );
+  const unclosed = stack.at(-1);
+  if (unclosed !== undefined)
+    throw new TypeError(`iCalendar component ${unclosed.name} is not closed`);
   return freeze(root);
 }
 

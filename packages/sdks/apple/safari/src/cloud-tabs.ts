@@ -47,6 +47,32 @@ export type SortValue = {
   readonly deviceIdentifier: string;
 };
 
+function isSortValue(entry: unknown): entry is SortValue {
+  return (
+    typeof entry === 'object' &&
+    entry !== null &&
+    'changeID' in entry &&
+    typeof entry.changeID === 'number' &&
+    'sortValue' in entry &&
+    typeof entry.sortValue === 'number' &&
+    'deviceIdentifier' in entry &&
+    typeof entry.deviceIdentifier === 'string'
+  );
+}
+
+function sortValues(json: string): SortValue[] {
+  const position: unknown = JSON.parse(json);
+  if (
+    typeof position !== 'object' ||
+    position === null ||
+    !('sortValues' in position) ||
+    !Array.isArray(position.sortValues) ||
+    !position.sortValues.every(isSortValue)
+  )
+    throw new TypeError('A Safari iCloud tab position has no sort values');
+  return position.sortValues;
+}
+
 export type CloudTabDevice = {
   readonly id: string | null;
   readonly name: string | null;
@@ -120,10 +146,7 @@ export class CloudTabs implements Disposable {
         positions: () => {
           if (!(row.position instanceof Uint8Array))
             throw new TypeError('A Safari iCloud tab has no position');
-          const { sortValues }: { sortValues: SortValue[] } = JSON.parse(
-            inflateSync(row.position).toString('utf8'),
-          );
-          return sortValues;
+          return sortValues(inflateSync(row.position).toString('utf8'));
         },
       }));
   }

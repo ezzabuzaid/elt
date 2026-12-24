@@ -39,13 +39,13 @@ const INSTANT = /^(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d)(?:\.(\d{1,9}))?Z$/;
  */
 function spelled(value: string | undefined, digits: 6 | 9): string | null {
   if (value === undefined) return null;
-  const match = INSTANT.exec(value);
-  const fraction = (match?.[2] ?? '').padEnd(9, '0');
-  if (!match || /[^0]/.test(fraction.slice(digits)))
+  const [, second, written = ''] = INSTANT.exec(value) ?? [];
+  const fraction = written.padEnd(9, '0');
+  if (second === undefined || /[^0]/.test(fraction.slice(digits)))
     throw new TypeError(
       `Google Health sent an instant finer than ${digits} fraction digits, or one it does not document: ${value}`,
     );
-  return `${match[1]}.${fraction.slice(0, digits)}Z`;
+  return `${second}.${fraction.slice(0, digits)}Z`;
 }
 
 /** A measured point's instant, to the microsecond. */
@@ -98,8 +98,11 @@ const two = (value: number | undefined) => String(value ?? 0).padStart(2, '0');
 
 /** A calendar date, or null when Google sent none or only part of one. */
 export function calendarDate(value: CalendarDate | undefined): string | null {
-  if (!value?.year || !value.month || !value.day) return null;
-  return `${String(value.year).padStart(4, '0')}-${two(value.month)}-${two(value.day)}`;
+  if (value === undefined) return null;
+  // proto3 omits a part of zero, which is a part that Google does not know.
+  const { year = 0, month = 0, day = 0 } = value;
+  if (year === 0 || month === 0 || day === 0) return null;
+  return `${String(year).padStart(4, '0')}-${two(month)}-${two(day)}`;
 }
 
 /**

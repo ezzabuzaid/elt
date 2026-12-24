@@ -56,7 +56,7 @@ export class MessageSelection {
         .map(({ attachmentGuid }) => attachmentGuid),
     );
     for (const { chatGuid, handle } of database.chatHandles())
-      if (this.#chats.has(chatGuid) && handle !== null)
+      if (this.#chats.has(chatGuid))
         handles.add(handleKey(handle.id, handle.service));
     this.#handles = handles;
   }

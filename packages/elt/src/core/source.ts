@@ -155,7 +155,7 @@ export class StreamStatus {
     stream: string,
     status: 'STARTED' | 'FAILED' | 'ENDED',
     partition: Partition | null = null,
-    error: unknown = undefined,
+    error?: unknown,
   ) {
     this.stream = stream;
     this.status = status;

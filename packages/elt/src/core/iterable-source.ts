@@ -341,11 +341,12 @@ class SnapshotMember extends Member {
     declaration: SnapshotStreamDeclaration<StreamSchema>,
   ) {
     super();
-    const { jsonSchema, primaryKey, deletions, rowVersion } = declaration;
+    const { jsonSchema, primaryKey, rowVersion } = declaration;
+    const deletions: unknown = declaration.deletions;
     requirePrimaryKey(name, primaryKey);
     if (deletions !== undefined && deletions !== 'closed-world')
       throw new TypeError(
-        `Stream ${name} declares deletions ${String(deletions)}; only closed-world is known`,
+        `Stream ${name} declares deletions ${String(declaration.deletions)}; only closed-world is known`,
       );
     this.stream = new Stream({
       name,

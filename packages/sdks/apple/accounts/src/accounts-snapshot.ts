@@ -419,7 +419,7 @@ export class AccountsSnapshot implements Disposable {
     return new Map(
       this.#database
         .all('SELECT Z_PK AS pk, ZNAME AS name FROM ZDATACLASS')
-        .map(({ pk, name }) => [Number(pk), String(decoded(name))]),
+        .map(({ pk, name }) => [Number(pk), String(string(decoded(name)))]),
     );
   }
 

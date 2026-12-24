@@ -30,9 +30,13 @@ export class OSA {
 // the "Error: " that JavaScript puts before the message of each Error, or
 // undefined when osascript gave none.
 function executionError(error: unknown): string | undefined {
-  const stderr: unknown = Object(error).stderr;
-  if (typeof stderr !== 'string') return undefined;
-  return /execution error: (?:Error: )*(.+)$/m.exec(stderr)?.[1]?.trim();
+  if (
+    !Error.isError(error) ||
+    !('stderr' in error) ||
+    typeof error.stderr !== 'string'
+  )
+    return undefined;
+  return /execution error: (?:Error: )*(.+)$/m.exec(error.stderr)?.[1]?.trim();
 }
 
 export default new OSA();

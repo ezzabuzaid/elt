@@ -42,7 +42,7 @@ export class RowversionStream extends SqlServerStream {
     super(table, {
       supportedSyncModes: ['full_refresh', 'incremental'],
       sourceDefinedCursor: true,
-      strategy: `Read by its rowversion column ${table.rowversion?.name}: inserts and updates apply; deletions are not seen.`,
+      strategy: `Read by its rowversion column ${String(table.rowversion?.name)}: inserts and updates apply; deletions are not seen.`,
     });
   }
 
@@ -82,7 +82,12 @@ export class RowversionStream extends SqlServerStream {
         read,
       )) {
         yield this.message(row);
-        above = String(row.value(column));
+        const version = row.value(column);
+        if (typeof version !== 'string')
+          throw new TypeError(
+            `${this.table.quoted} gave a row without its rowversion`,
+          );
+        above = version;
         count += 1;
       }
       if (count === 0) return;

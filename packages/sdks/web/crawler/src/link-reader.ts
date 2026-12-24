@@ -81,7 +81,7 @@ export class LinkReader extends Reader<never, State> {
     const pages = links.flatMap((link) => {
       const target = httpUrl(link.href, response.url);
       // The crawl keeps from a one-step expansion only the links that match its patterns.
-      return target && (step || new URL(target).origin === origin)
+      return target !== null && (step || new URL(target).origin === origin)
         ? [{ url: target, text: link.text }]
         : [];
     });
@@ -124,11 +124,13 @@ function markdownLinks(text: string) {
   const links: Link[] = [];
   // The callback is synchronous, so walkTokens returns no pending promise.
   void walkTokens(lexer(text), (token) => {
-    if (token.type === 'link')
-      links.push({
-        href: token.href,
-        text: token.text.replace(/\s+/g, ' ').trim() || null,
-      });
+    if (token.type !== 'link') return;
+    // An extension of marked can give a token any fields, so marked types them any.
+    const href: unknown = token.href;
+    const text: unknown = token.text;
+    if (typeof href !== 'string' || typeof text !== 'string')
+      throw new TypeError('marked gave a link without its URL or its text');
+    links.push({ href, text: text.replace(/\s+/g, ' ').trim() || null });
   });
   return links;
 }

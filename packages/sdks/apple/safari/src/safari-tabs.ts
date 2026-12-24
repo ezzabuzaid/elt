@@ -352,7 +352,8 @@ export class SafariTabs implements Disposable {
     const active = this.#database.all(
       select('windows_tab_groups', 'window_id, tab_group_id'),
     );
-    const key = (row: Row) => `${row.window_id}:${row.tab_group_id}`;
+    const key = (row: Row) =>
+      `${String(row.window_id)}:${String(row.tab_group_id)}`;
     const pairs = new Map<string, Row>();
     for (const row of active) pairs.set(key(row), { ...row, unnamed: 0 });
     for (const row of unnamed)
@@ -499,16 +500,32 @@ export class SafariTabs implements Disposable {
   #startPageSections(profile: Row): StartPageSection[] {
     const data = this.#attributesOf(profile)[0].StartPageSectionsData;
     if (!(data instanceof Uint8Array)) return [];
-    const {
-      Sections,
-    }: { Sections: { Identifier: string; IsEnabled: boolean }[] } = JSON.parse(
-      Buffer.from(data).toString('utf8'),
-    );
-    return Sections.map((section, position) => ({
-      position,
-      identifier: section.Identifier,
-      enabled: section.IsEnabled,
-    }));
+    const saved: unknown = JSON.parse(Buffer.from(data).toString('utf8'));
+    if (
+      typeof saved !== 'object' ||
+      saved === null ||
+      !('Sections' in saved) ||
+      !Array.isArray(saved.Sections)
+    )
+      throw new TypeError('Safari saved no list of Start Page sections');
+    return saved.Sections.map((section: unknown, position) => {
+      if (
+        typeof section !== 'object' ||
+        section === null ||
+        !('Identifier' in section) ||
+        typeof section.Identifier !== 'string' ||
+        !('IsEnabled' in section) ||
+        typeof section.IsEnabled !== 'boolean'
+      )
+        throw new TypeError(
+          'A Safari Start Page section has no identifier or no enabled state',
+        );
+      return {
+        position,
+        identifier: section.Identifier,
+        enabled: section.IsEnabled,
+      };
+    });
   }
 
   #window(id: unknown): Row | undefined {
@@ -552,9 +569,9 @@ export class SafariTabs implements Disposable {
       if (current.parent === rootId) return defaultProfile;
       const window = this.#windows.find(
         (window) =>
-          window.local_tab_group_id === current?.id ||
-          window.private_tab_group_id === current?.id ||
-          window.active_tab_group_id === current?.id,
+          window.local_tab_group_id === current.id ||
+          window.private_tab_group_id === current.id ||
+          window.active_tab_group_id === current.id,
       );
       if (window !== undefined) return this.#uuid(window.active_profile_id);
     }

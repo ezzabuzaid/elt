@@ -378,7 +378,7 @@ class V8Reader {
     this.#objects.push(undefined);
     let Prototype: ErrorConstructor = Error;
     let message: string | undefined;
-    let stack: unknown;
+    let stack: string | undefined;
     let cause: unknown;
     let hasCause = false;
     for (;;) {
@@ -396,7 +396,7 @@ class V8Reader {
       } else this.#fail(`error field '${tag}'`);
     }
     const error = new Prototype(message, hasCause ? { cause } : undefined);
-    if (stack !== undefined) error.stack = String(stack);
+    if (stack !== undefined) error.stack = stack;
     this.#objects[id] = error;
     return error;
   }

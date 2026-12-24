@@ -33,7 +33,7 @@ export class OriginLane<Item extends { readonly url: string }> {
   delete(url: string) {
     const { origin } = new URL(url);
     const items = this.#origins.get(origin);
-    if (items === undefined || !items.delete(url)) return;
+    if (items?.delete(url) !== true) return;
     this.#size--;
     if (items.size === 0) this.#origins.delete(origin);
   }

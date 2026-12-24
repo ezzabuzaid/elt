@@ -51,7 +51,9 @@ export class SQLiteDestination extends Destination<SQLiteTable, 'sqlite'> {
     super();
     if (!path) throw new TypeError('SQLite requires a database path');
     if (retention.sign < 0)
-      throw new RangeError(`Retention ${retention} must not be negative`);
+      throw new RangeError(
+        `Retention ${retention.toString()} must not be negative`,
+      );
     this.path = path === ':memory:' ? path : resolve(path);
     this.retention = retention;
     Object.freeze(this);
@@ -165,7 +167,7 @@ export class SQLiteDestination extends Destination<SQLiteTable, 'sqlite'> {
         return new SQLiteOverwriteWriter(configuration, this, table);
       default:
         throw new TypeError(
-          `Destination does not support ${configuration.destinationSyncMode}`,
+          `Destination does not support ${String(configuration.destinationSyncMode)}`,
         );
     }
   }

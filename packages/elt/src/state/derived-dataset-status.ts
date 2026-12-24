@@ -80,6 +80,12 @@ export function recordedDerivedStatuses(
   };
 }
 
+// The rule of a derived_status row, a nullable text column.
+function ruleFingerprint(rule: unknown): string | null {
+  if (rule === null || typeof rule === 'string') return rule;
+  throw new TypeError('derived_status gave a rule that is not text');
+}
+
 // A derived_status row as the status that it records; null for a row whose
 // relation is gone, such as one of a dataset that the pipeline no longer
 // declares. A dataset that waits or failed can have no relation yet, so its
@@ -127,7 +133,7 @@ function recordedDerivedStatus(
     empty: Number(row.empty),
     failed: Number(row.failed),
     pending: Number(row.pending),
-    rule: row.rule === null ? null : String(row.rule),
+    rule: ruleFingerprint(row.rule),
   };
   switch (state) {
     case 'failed':

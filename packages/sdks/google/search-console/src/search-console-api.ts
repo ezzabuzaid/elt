@@ -148,7 +148,12 @@ export class SearchConsoleApi {
   readonly #requester: GoogleRequester;
 
   constructor(requester: GoogleRequester) {
-    if (typeof requester?.request !== 'function')
+    const given: unknown = requester;
+    if (
+      !(given instanceof Object) ||
+      !('request' in given) ||
+      typeof given.request !== 'function'
+    )
       throw new TypeError('Search Console requires an authenticated requester');
     this.#requester = requester;
     Object.freeze(this);

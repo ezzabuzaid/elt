@@ -83,6 +83,6 @@ export function storedData(
     };
   }
   throw new TypeError(
-    `Contacts store ${path} holds data in an unknown encoding (first byte ${value[0]})`,
+    `Contacts store ${path} holds data in an unknown encoding (first byte ${value[0] ?? 'absent'})`,
   );
 }

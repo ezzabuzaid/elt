@@ -63,5 +63,10 @@ export async function readSearchAnalytics(
     if (pageRows.length < rowLimit) break;
     startRow += pageRows.length;
   }
-  return { rows, ...(firstIncompleteDate ? { firstIncompleteDate } : {}) };
+  return {
+    rows,
+    ...(firstIncompleteDate === undefined || firstIncompleteDate === ''
+      ? {}
+      : { firstIncompleteDate }),
+  };
 }

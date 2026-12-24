@@ -262,7 +262,7 @@ export class SQLiteRead implements Disposable, AsyncDisposable {
     } catch (error) {
       if (
         Error.isError(error) &&
-        /^no such (table|column): /.test(error.message)
+        /^no such (?:table|column): /.test(error.message)
       )
         throw new SQLiteChangedError(
           `The ${relation.kind} ${relation.name} changed since its discovery: ${error.message}`,

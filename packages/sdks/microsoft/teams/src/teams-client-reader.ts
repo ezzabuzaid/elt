@@ -106,7 +106,7 @@ export async function readTeamsClient(
     if (feeds.has(conversationId)) continue;
     for (const entry of ['lastMessage', 'lastNonTMMessage']) {
       const last = conversation.object(entry);
-      if (last === null || !last.has('messagetype')) continue;
+      if (last?.has('messagetype') !== true) continue;
       messages.push(
         readLastMessage(last, {
           store: 'conversation-manager/conversations',
@@ -215,9 +215,10 @@ async function stored(
   name: string,
 ): Promise<Fields[]> {
   const store = database?.objectStores.find((store) => store.name === name);
-  return ((await store?.records()) ?? []).map(
+  if (database === undefined || store === undefined) return [];
+  return (await store.records()).map(
     ({ key, value }: IndexedDBRecord) =>
-      new Fields(value, `${database?.name}/${name}`, JSON.stringify(key)),
+      new Fields(value, `${database.name}/${name}`, JSON.stringify(key)),
   );
 }
 

@@ -116,10 +116,13 @@ export class SearchConsoleSource extends Source<SearchConsoleScan> {
       streamConcurrency = 4,
       pollIntervalMs = 6 * 60 * 60 * 1000,
     } = options;
+    const declared: unknown = siteUrls;
     if (
-      !Array.isArray(siteUrls) ||
-      siteUrls.length === 0 ||
-      !siteUrls.every((siteUrl) => typeof siteUrl === 'string' && siteUrl) ||
+      !Array.isArray(declared) ||
+      declared.length === 0 ||
+      !declared.every(
+        (siteUrl) => typeof siteUrl === 'string' && siteUrl !== '',
+      ) ||
       new Set(siteUrls).size !== siteUrls.length
     )
       throw new TypeError(

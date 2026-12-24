@@ -137,8 +137,9 @@ function scalarSupported(field: {
 // Whether an object item declares scalar fields and names each one required.
 function objectSupported(items: ObjectItemSchema): boolean {
   const { properties, required } = items;
-  if (properties === null || typeof properties !== 'object') return false;
-  const names = Object.keys(properties);
+  const declared: unknown = properties;
+  if (declared === null || typeof declared !== 'object') return false;
+  const names = Object.keys(declared);
   return (
     names.length > 0 &&
     Array.isArray(required) &&
@@ -155,6 +156,7 @@ function supported(field: FieldSchema): boolean {
   if (!isArrayField(field)) return scalarSupported(field);
   const types = typesOf(field);
   const { items } = field;
+  const declared: unknown = items;
   return (
     types.every((type) => type === 'array' || type === 'null') &&
     // Constraints on an array field belong on its items.
@@ -166,8 +168,8 @@ function supported(field: FieldSchema): boolean {
     field.minimum === undefined &&
     field.maximum === undefined &&
     field.minLength === undefined &&
-    items !== null &&
-    typeof items === 'object' &&
+    declared !== null &&
+    typeof declared === 'object' &&
     (items.type === 'object'
       ? objectSupported(items)
       : itemTypes.has(items.type))

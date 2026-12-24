@@ -76,7 +76,9 @@ export class HTMLExtraction extends Extraction {
     const dom = new JSDOM(page.body, {
       url: page.url,
       virtualConsole: new VirtualConsole(),
-      ...(page.contentType ? { contentType: page.contentType } : {}),
+      ...(page.contentType === undefined || page.contentType === ''
+        ? {}
+        : { contentType: page.contentType }),
     });
     try {
       const selection = await this.select(dom, signal);
@@ -100,7 +102,7 @@ export class HTMLExtraction extends Extraction {
         'a[href]:not(article a, [role="article"] a, table a)',
       ))
         link.remove();
-      if (!prose.textContent?.trim()) return null;
+      if (!prose.textContent.trim()) return null;
       const shape = listsPages(content, page.url);
       const textContent = convert(content, {
         wordwrap: false,
@@ -233,7 +235,7 @@ export class HTMLExtraction extends Extraction {
         `[${attribute}*="dateline" i]`,
       )) {
         const value = element.getAttribute(attribute);
-        if (value)
+        if (value !== null)
           element.setAttribute(attribute, value.replace(/dateline/gi, ' '));
       }
     }
@@ -257,12 +259,17 @@ export class HTMLExtraction extends Extraction {
         URL.parse(dom.window.document.baseURI)
           ?.hostname.replace(/^www\./, '')
           .split('.')[0],
-      ].flatMap((name) => (name ? [letters(name)] : [])),
+      ].flatMap((name) =>
+        name === null || name === undefined || name === ''
+          ? []
+          : [letters(name)],
+      ),
     );
     const [heading] = headings;
     const title =
       headings.length === 1 &&
-      heading &&
+      heading !== undefined &&
+      heading !== '' &&
       typeof article.title === 'string' &&
       siteNames.has(letters(article.title))
         ? heading

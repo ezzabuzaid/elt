@@ -42,6 +42,10 @@ export abstract class SqlServerCodec<Value extends SqlServerValue> {
   }
 
   position(value: Value): string {
+    // Only a type that cast compares pages, and none of those leaves an
+    // object to this method.
+    if (typeof value === 'object')
+      throw new TypeError(`A read cannot page by a ${this.value.kind} value`);
     return String(value);
   }
 }

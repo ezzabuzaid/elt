@@ -612,7 +612,6 @@ export class Pipeline<Target extends DestinationTarget> {
     watching.addEventListener('abort', () => changed.broadcast(), {
       once: true,
     });
-    let finished = false;
     // Change signals that cannot be read as declared, which the history
     // records once the connection stopped, and an error that the history
     // raised for a config reason, which stops the whole watch.
@@ -742,7 +741,6 @@ export class Pipeline<Target extends DestinationTarget> {
         // The checks ended, so the connection stops watching: the loop of
         // passes below ends at once.
         controller.abort();
-        finished = true;
         changed.broadcast();
       }
     })();
@@ -752,12 +750,9 @@ export class Pipeline<Target extends DestinationTarget> {
         failure === undefined &&
         unrecorded === undefined
       ) {
-        // Retries end with the change signals, as their changes do.
-        if (!finished)
-          for (const [name, { at }] of retries)
-            if (at <= this.#clock.performance.now()) pending.add(name);
+        for (const [name, { at }] of retries)
+          if (at <= this.#clock.performance.now()) pending.add(name);
         if (pending.size === 0) {
-          if (finished) break;
           // Each thing that wakes the loop also shows in the checks above, so
           // a wake from before this wait has nothing to tell, and a retry
           // timer that ends before its retry is due makes the loop wait
@@ -1158,7 +1153,8 @@ export class Pipeline<Target extends DestinationTarget> {
   ): Promise<void> {
     for (let retries = 0; ; retries += 1)
       try {
-        return await this.#recordFailure(connection, failure, stopped);
+        await this.#recordFailure(connection, failure, stopped);
+        return;
       } catch (error) {
         if (this.history.failureType(error) === 'config')
           throw unrecordedFailure(connection, failure, error);

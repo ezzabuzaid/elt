@@ -239,7 +239,7 @@ export class Passages extends DerivedDataset<SqlServerTable> {
       '[text] NVARCHAR(MAX) NOT NULL',
       ...metadata.map(({ name, type, collation }) => {
         const collated =
-          collation === null ? '' : ` COLLATE ${String(collation)}`;
+          typeof collation === 'string' ? ` COLLATE ${collation}` : '';
         return `${quote(String(name))} ${String(type)}${collated} NULL`;
       }),
     ];

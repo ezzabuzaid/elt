@@ -101,7 +101,7 @@ function readArchives(
       HTMLAnchorElement | HTMLLinkElement
     >('a[href], link[href]')) {
       const target = URL.parse(link.href);
-      if (!target || target.origin !== origin) continue;
+      if (target?.origin !== origin) continue;
       if (
         link.relList.contains('archives') ||
         /\/archives?(?:\/|$)/i.test(target.pathname) ||

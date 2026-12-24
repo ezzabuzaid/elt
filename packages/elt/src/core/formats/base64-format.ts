@@ -9,7 +9,7 @@ export class Base64Format extends FieldFormat {
 
   accepts(value: string): boolean {
     return (
-      /^[A-Za-z0-9+/]*={0,2}$/.test(value) &&
+      /^[a-z0-9+/]*={0,2}$/i.test(value) &&
       value.length % 4 === 0 &&
       Buffer.from(value, 'base64').toString('base64') === value
     );

@@ -95,7 +95,8 @@ function folderState(value: unknown): FolderState | undefined {
   )
     return undefined;
   const items: Record<string, Record<string, string>> = {};
-  for (const [drive, parents] of Object.entries(value.items)) {
+  const drives: [string, unknown][] = Object.entries(value.items);
+  for (const [drive, parents] of drives) {
     if (typeof parents !== 'object' || parents === null) return undefined;
     const byItem: Record<string, string> = {};
     for (const [item, parent] of Object.entries(parents)) {

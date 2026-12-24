@@ -138,7 +138,7 @@ function originOf({ dataSource }: DataPoint) {
 
 /** The resource name of a point whose type Google names, which keys its children. */
 export function nameOf(point: DataPoint): string {
-  if (!point.name)
+  if (point.name === undefined || point.name === '')
     throw new TypeError(
       'Google Health sent a point without the name its type always has',
     );

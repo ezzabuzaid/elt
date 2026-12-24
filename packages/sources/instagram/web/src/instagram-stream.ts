@@ -83,7 +83,7 @@ export abstract class InstagramStream<P extends Properties> {
     if (typeof record !== 'object' || record === null)
       throw new TypeError(`Instagram ${this.name} record is not an object`);
     return JSON.stringify(
-      this.primaryKey.map((field) => Reflect.get(record, field)),
+      this.primaryKey.map((field): unknown => Reflect.get(record, field)),
     );
   }
 

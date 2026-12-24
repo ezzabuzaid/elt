@@ -54,7 +54,11 @@ export function watchSignals(
   const paces = new Map<string, Pace>();
   for (const { gauge, streams, interval, timeout } of signals) {
     const key = `${interval}/${timeout}`;
-    const pace = paces.get(key) ?? { interval, timeout, gauges: new Map() };
+    const pace: Pace = paces.get(key) ?? {
+      interval,
+      timeout,
+      gauges: new Map(),
+    };
     paces.set(key, pace);
     const read =
       pace.gauges.get(gauge) ?? new SignalGauge(gauge, options.failureType);

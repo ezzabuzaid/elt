@@ -128,57 +128,57 @@ export class ExerciseSplitSummariesStream extends ChildStream {
       exercise,
       position,
       ...session.row(entry),
-      activeSeconds: seconds(entry?.activeDuration),
+      activeSeconds: seconds(entry.activeDuration),
       metricsSummaryActiveZoneMinutes:
-        entry?.metricsSummary?.activeZoneMinutes ?? null,
+        entry.metricsSummary?.activeZoneMinutes ?? null,
       metricsSummaryAverageHeartRateBeatsPerMinute:
-        entry?.metricsSummary?.averageHeartRateBeatsPerMinute ?? null,
+        entry.metricsSummary?.averageHeartRateBeatsPerMinute ?? null,
       metricsSummaryAveragePaceSecondsPerMeter: finite(
-        entry?.metricsSummary?.averagePaceSecondsPerMeter,
+        entry.metricsSummary?.averagePaceSecondsPerMeter,
       ),
       metricsSummaryAverageSpeedMillimetersPerSecond: finite(
-        entry?.metricsSummary?.averageSpeedMillimetersPerSecond,
+        entry.metricsSummary?.averageSpeedMillimetersPerSecond,
       ),
-      metricsSummaryCaloriesKcal: finite(entry?.metricsSummary?.caloriesKcal),
+      metricsSummaryCaloriesKcal: finite(entry.metricsSummary?.caloriesKcal),
       metricsSummaryDistanceMillimeters: finite(
-        entry?.metricsSummary?.distanceMillimeters,
+        entry.metricsSummary?.distanceMillimeters,
       ),
       metricsSummaryElevationGainMillimeters: finite(
-        entry?.metricsSummary?.elevationGainMillimeters,
+        entry.metricsSummary?.elevationGainMillimeters,
       ),
       metricsSummaryHeartRateZoneDurationsLightTimeSeconds: seconds(
-        entry?.metricsSummary?.heartRateZoneDurations?.lightTime,
+        entry.metricsSummary?.heartRateZoneDurations?.lightTime,
       ),
       metricsSummaryHeartRateZoneDurationsModerateTimeSeconds: seconds(
-        entry?.metricsSummary?.heartRateZoneDurations?.moderateTime,
+        entry.metricsSummary?.heartRateZoneDurations?.moderateTime,
       ),
       metricsSummaryHeartRateZoneDurationsPeakTimeSeconds: seconds(
-        entry?.metricsSummary?.heartRateZoneDurations?.peakTime,
+        entry.metricsSummary?.heartRateZoneDurations?.peakTime,
       ),
       metricsSummaryHeartRateZoneDurationsVigorousTimeSeconds: seconds(
-        entry?.metricsSummary?.heartRateZoneDurations?.vigorousTime,
+        entry.metricsSummary?.heartRateZoneDurations?.vigorousTime,
       ),
       metricsSummaryMobilityMetricsAvgCadenceStepsPerMinute: finite(
-        entry?.metricsSummary?.mobilityMetrics?.avgCadenceStepsPerMinute,
+        entry.metricsSummary?.mobilityMetrics?.avgCadenceStepsPerMinute,
       ),
       metricsSummaryMobilityMetricsAvgGroundContactTimeSeconds: seconds(
-        entry?.metricsSummary?.mobilityMetrics?.avgGroundContactTimeDuration,
+        entry.metricsSummary?.mobilityMetrics?.avgGroundContactTimeDuration,
       ),
       metricsSummaryMobilityMetricsAvgStrideLengthMillimeters:
-        entry?.metricsSummary?.mobilityMetrics?.avgStrideLengthMillimeters ??
+        entry.metricsSummary?.mobilityMetrics?.avgStrideLengthMillimeters ??
         null,
       metricsSummaryMobilityMetricsAvgVerticalOscillationMillimeters:
-        entry?.metricsSummary?.mobilityMetrics
+        entry.metricsSummary?.mobilityMetrics
           ?.avgVerticalOscillationMillimeters ?? null,
       metricsSummaryMobilityMetricsAvgVerticalRatio: finite(
-        entry?.metricsSummary?.mobilityMetrics?.avgVerticalRatio,
+        entry.metricsSummary?.mobilityMetrics?.avgVerticalRatio,
       ),
-      metricsSummaryRunVo2Max: finite(entry?.metricsSummary?.runVo2Max),
-      metricsSummarySteps: entry?.metricsSummary?.steps ?? null,
+      metricsSummaryRunVo2Max: finite(entry.metricsSummary?.runVo2Max),
+      metricsSummarySteps: entry.metricsSummary?.steps ?? null,
       metricsSummaryTotalSwimLengths: finite(
-        entry?.metricsSummary?.totalSwimLengths,
+        entry.metricsSummary?.totalSwimLengths,
       ),
-      splitType: entry?.splitType ?? null,
+      splitType: entry.splitType ?? null,
     }));
   }
 }

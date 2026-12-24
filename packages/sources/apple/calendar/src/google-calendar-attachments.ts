@@ -94,7 +94,12 @@ function parseGoogleAttachment(uri: string): GoogleAttachment | undefined {
     const query = new URLSearchParams(uri.slice(1));
     const id = query.get('th');
     const attid = query.get('attid');
-    if (query.get('view') !== 'att' || !id || !attid?.startsWith('0.'))
+    if (
+      query.get('view') !== 'att' ||
+      id === null ||
+      id === '' ||
+      attid?.startsWith('0.') !== true
+    )
       return undefined;
     // Gmail numbers attachments from the message root "0"; the API omits it.
     return { kind: 'gmail', id, partId: attid.slice(2) };
@@ -104,12 +109,15 @@ function parseGoogleAttachment(uri: string): GoogleAttachment | undefined {
   if (url.hostname !== 'drive.google.com' && url.hostname !== 'docs.google.com')
     return undefined;
   const fileId =
-    /\/d\/([A-Za-z0-9_-]+)/.exec(url.pathname)?.[1] ??
-    url.searchParams.get('id');
-  if (!fileId) return undefined;
+    /\/d\/([\w-]+)/.exec(url.pathname)?.[1] ?? url.searchParams.get('id');
+  if (fileId === null || fileId === '') return undefined;
   // A link-shared file's URL carries the key Drive needs to open it.
   const resourceKey = url.searchParams.get('resourcekey');
-  return { kind: 'drive', fileId, ...(resourceKey ? { resourceKey } : {}) };
+  return {
+    kind: 'drive',
+    fileId,
+    ...(resourceKey === null || resourceKey === '' ? {} : { resourceKey }),
+  };
 }
 
 async function driveFile(
@@ -119,9 +127,10 @@ async function driveFile(
   signal: AbortSignal | undefined,
 ): Promise<void> {
   const file = `${DRIVE}/${encodeURIComponent(fileId)}`;
-  const headers = resourceKey
-    ? { 'X-Goog-Drive-Resource-Keys': `${fileId}/${resourceKey}` }
-    : undefined;
+  const headers =
+    resourceKey === undefined
+      ? undefined
+      : { 'X-Goog-Drive-Resource-Keys': `${fileId}/${resourceKey}` };
   const metadata = await requester.request({
     url: `${file}?fields=mimeType,shortcutDetails&supportsAllDrives=true`,
     signal,
@@ -207,7 +216,9 @@ async function gmailMessages(
       signal,
     });
     const messages = field(thread.data, 'messages');
-    return Array.isArray(messages) ? messages : [];
+    if (!Array.isArray(messages)) return [];
+    const list: unknown[] = messages;
+    return list;
   }
 }
 

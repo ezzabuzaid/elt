@@ -264,7 +264,7 @@ const properties = {
 
 // A person's JID, not a group's, channel's or broadcast's.
 const person = (jid: string | null) =>
-  jid !== null && /@(s\.whatsapp\.net|lid)$/.test(jid) ? jid : null;
+  jid !== null && /@(?:s\.whatsapp\.net|lid)$/.test(jid) ? jid : null;
 
 export class MessagesStream extends WhatsAppMessageStream<
   typeof properties,

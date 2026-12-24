@@ -87,9 +87,10 @@ export class FileRead {
       throw new TypeError(
         'Accepting parser identity changed after configuration',
       );
-    const { properties } = stream.jsonSchema;
+    const type: unknown = stream.jsonSchema.type;
+    const properties: unknown = stream.jsonSchema.properties;
     if (
-      stream.jsonSchema.type !== 'object' ||
+      type !== 'object' ||
       properties === null ||
       typeof properties !== 'object' ||
       Array.isArray(properties)

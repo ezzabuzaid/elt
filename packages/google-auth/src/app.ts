@@ -85,16 +85,18 @@ export class GoogleOAuthApp {
   ): Promise<{ grant: GoogleAccountGrant; idToken: string }> {
     const callback = new URL(callbackUrl);
     const oauthError = callback.searchParams.get('error');
-    if (oauthError) {
-      const detail =
-        callback.searchParams.get('error_description')?.trim() || oauthError;
-      throw new Error(`Google authorization failed: ${detail}`);
+    if (oauthError !== null && oauthError !== '') {
+      const detail = callback.searchParams.get('error_description')?.trim();
+      throw new Error(
+        `Google authorization failed: ${detail === undefined || detail === '' ? oauthError : detail}`,
+      );
     }
     if (callback.searchParams.get('state') !== flow.state) {
       throw new Error('Google authorization returned an invalid state.');
     }
     const code = callback.searchParams.get('code');
-    if (!code) throw new Error('Google authorization returned no code.');
+    if (code === null || code === '')
+      throw new Error('Google authorization returned no code.');
 
     const oauth = this.#oauth(flow.redirectUri);
     const { tokens } = await oauth.getToken({
@@ -105,13 +107,13 @@ export class GoogleOAuthApp {
     const refreshToken = tokens.refresh_token;
     const idToken = tokens.id_token;
     const scope = tokens.scope;
-    if (!refreshToken || !idToken || !scope) {
+    if (!hasText(refreshToken) || !hasText(idToken) || !hasText(scope)) {
       throw new Error('Google did not return durable authorization.');
     }
     const identity = (
       await oauth.verifyIdToken({ audience: this.#clientId, idToken })
     ).getPayload();
-    if (!identity?.sub || !identity.email) {
+    if (!hasText(identity?.sub) || !hasText(identity.email)) {
       throw new Error('Google did not return the authorized account identity.');
     }
 
@@ -169,7 +171,7 @@ export class GoogleOAuthApp {
         url: oauth.endpoints.oauth2TokenUrl.toString(),
       });
       if (
-        data.refresh_token &&
+        hasText(data.refresh_token) &&
         data.refresh_token !== credential.refreshToken
       ) {
         credential = { ...credential, refreshToken: data.refresh_token };
@@ -206,6 +208,11 @@ export class GoogleOAuthApp {
       redirectUri,
     });
   }
+}
+
+// Google leaves a value out, or sends it empty.
+function hasText(value: string | null | undefined): value is string {
+  return typeof value === 'string' && value !== '';
 }
 
 // When a token that expires in expiresIn seconds from now on clock expires.

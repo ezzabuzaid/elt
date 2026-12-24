@@ -148,9 +148,16 @@ class PassReader {
     const match = w3cDate.exec(text);
     if (match === null) throw this.#wrong(key, 'a W3C date with a time zone');
     // An absent part reads as '', which Number takes as 0.
-    const [year, month, day, hour, minute, second, fraction] = match
-      .slice(1, 8)
-      .map((part) => part ?? '');
+    const [
+      ,
+      year = '',
+      month = '',
+      day = '',
+      hour = '',
+      minute = '',
+      second = '',
+      fraction = '',
+    ] = match;
     const sign = match[8] === '-' ? -1 : 1;
     const offsetMinutes =
       match[8] === undefined
@@ -163,7 +170,7 @@ class PassReader {
       Number(hour),
       Number(minute),
       Number(second),
-      Number(fraction?.padEnd(3, '0')),
+      Number(fraction.padEnd(3, '0')),
     );
     // Date.UTC rolls an impossible day, such as February 30, into the next
     // month.

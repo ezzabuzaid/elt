@@ -48,9 +48,9 @@ export class NutritionLogNutrientsStream extends ChildStream {
     return (point.nutritionLog?.nutrients ?? []).map((entry, position) => ({
       nutritionLog,
       position,
-      nutrient: entry?.nutrient ?? null,
-      quantityGrams: finite(entry?.quantity?.grams),
-      quantityUserProvidedUnit: entry?.quantity?.userProvidedUnit ?? null,
+      nutrient: entry.nutrient ?? null,
+      quantityGrams: finite(entry.quantity?.grams),
+      quantityUserProvidedUnit: entry.quantity?.userProvidedUnit ?? null,
     }));
   }
 }

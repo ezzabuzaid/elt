@@ -37,7 +37,9 @@ export class EventKitChanges extends Gauge<number> implements AsyncDisposable {
         ? state
         : new Running(
             this.#watch,
-            () => this.#changes++,
+            () => {
+              this.#changes++;
+            },
             (error) => {
               this.#state = new Failed(error);
             },

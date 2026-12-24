@@ -332,7 +332,8 @@ export async function settledMark(sql: postgres.Sql): Promise<number | null> {
   try {
     return await sql.begin((transaction) => settledIn(transaction));
   } catch (error) {
-    if (Object(error).code === '42P01') return null;
+    if (Error.isError(error) && 'code' in error && error.code === '42P01')
+      return null;
     throw error;
   }
 }

@@ -104,7 +104,7 @@ export class InstagramWebSource extends Source<InstagramRun> {
     for (const instant of [startAt, endAt])
       if (instant !== undefined && !isTimestamp(instant))
         throw new TypeError(
-          `Instagram date range ${instant} is not a timestamp`,
+          `Instagram date range ${String(instant)} is not a timestamp`,
         );
     this.#home = home;
     // Instagram's following pages can overlap; each profile is one partition.

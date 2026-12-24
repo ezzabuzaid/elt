@@ -13,10 +13,11 @@ export function dictionary(value: unknown): { [key: string]: PlistValue } {
     throw new TypeError('Clock expected a property-list dictionary');
   return value;
 }
-export function array(value: unknown): PlistValue[] {
+export function array(value: unknown): unknown[] {
   if (!Array.isArray(value))
     throw new TypeError('Clock expected a property-list array');
-  return value;
+  const items: unknown[] = value;
+  return items;
 }
 export function text(value: unknown): string | null {
   if (value === null || value === undefined) return null;
@@ -25,7 +26,8 @@ export function text(value: unknown): string | null {
 }
 export function requiredText(value: unknown): string {
   const result = text(value);
-  if (!result) throw new TypeError('Clock record has no identifier');
+  if (result === null || result === '')
+    throw new TypeError('Clock record has no identifier');
   return result;
 }
 export function number(value: unknown): number | null {
@@ -76,7 +78,7 @@ export function timerTime(value: unknown): {
     remainingSeconds = number(decoded.MTTimerTimeInterval);
   } else
     throw new TypeError(
-      `Unknown Clock timer fire-time class ${text(decoded.$class)}`,
+      `Unknown Clock timer fire-time class ${String(text(decoded.$class))}`,
     );
   return {
     fireAt,

@@ -110,8 +110,10 @@ export class CopyConfiguration {
       primaryKey,
       dedupPolicy,
     } = this;
-    if (syncMode !== 'full_refresh' && syncMode !== 'incremental')
-      throw new TypeError(`Unsupported syncMode: ${syncMode}`);
+    // A host written in JavaScript can select any value.
+    const mode: unknown = syncMode;
+    if (mode !== 'full_refresh' && mode !== 'incremental')
+      throw new TypeError(`Unsupported syncMode: ${String(mode)}`);
     if (
       syncMode === 'incremental' &&
       (destinationSyncMode === 'overwrite' ||
@@ -152,12 +154,13 @@ export class CopyConfiguration {
       throw new TypeError(
         `Stream ${this.stream.name} emits deletions; incremental copies require append_dedup`,
       );
+    const policy: unknown = dedupPolicy;
     if (
-      dedupPolicy !== undefined &&
-      dedupPolicy !== 'cursor_newer' &&
-      dedupPolicy !== 'replace'
+      policy !== undefined &&
+      policy !== 'cursor_newer' &&
+      policy !== 'replace'
     )
-      throw new TypeError(`Unsupported dedupPolicy: ${dedupPolicy}`);
+      throw new TypeError(`Unsupported dedupPolicy: ${String(dedupPolicy)}`);
     if (
       destinationSyncMode === 'append_dedup' ||
       destinationSyncMode === 'overwrite_dedup'

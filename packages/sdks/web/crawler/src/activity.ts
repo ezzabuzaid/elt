@@ -50,7 +50,8 @@ export class Activity {
     for (;;) {
       if (this.#inFlight > 0) {
         waited = true;
-        const { promise, resolve } = Promise.withResolvers<void>();
+        const { promise, resolve }: PromiseWithResolvers<void> =
+          Promise.withResolvers();
         this.#waiters.push(resolve);
         await promise;
         continue;

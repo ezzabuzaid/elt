@@ -37,12 +37,11 @@ export async function bookFile(
   assetId: string | null,
   path: string,
 ): Promise<BookFile> {
-  const listed = await localFiles(path).catch(
-    (error: NodeJS.ErrnoException) => {
-      if (error.code === 'ENOENT') return null;
-      throw error;
-    },
-  );
+  const listed = await localFiles(path).catch((error: unknown) => {
+    if (Error.isError(error) && 'code' in error && error.code === 'ENOENT')
+      return null;
+    throw error;
+  });
   const files = exportable(path, listed);
   return {
     libraryAssetId,

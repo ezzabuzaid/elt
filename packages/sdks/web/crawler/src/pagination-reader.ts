@@ -133,7 +133,7 @@ export class PaginationReader extends Reader<null, null> {
         ),
       ].flatMap((link) => {
         const target = URL.parse(link.href);
-        return target && target.origin === origin
+        return target?.origin === origin
           ? [{ link, url: webUrl(target.href, url) }]
           : [];
       });

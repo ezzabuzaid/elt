@@ -165,19 +165,23 @@ function identify(occurrence: OccurrenceDocument): CalendarEvent {
 
 type IcsExport = IcsItem & { readonly ics: string };
 
+function isIcsExport(item: unknown): item is IcsExport {
+  return (
+    item !== null &&
+    typeof item === 'object' &&
+    'calendarId' in item &&
+    typeof item.calendarId === 'string' &&
+    'calendarItemId' in item &&
+    typeof item.calendarItemId === 'string' &&
+    'recurring' in item &&
+    typeof item.recurring === 'boolean' &&
+    'ics' in item &&
+    typeof item.ics === 'string'
+  );
+}
+
 function validateIcsExports(items: unknown): IcsExport[] {
-  if (
-    !Array.isArray(items) ||
-    !items.every(
-      (item) =>
-        item !== null &&
-        typeof item === 'object' &&
-        typeof item.calendarId === 'string' &&
-        typeof item.calendarItemId === 'string' &&
-        typeof item.recurring === 'boolean' &&
-        typeof item.ics === 'string',
-    )
-  )
+  if (!Array.isArray(items) || !items.every(isIcsExport))
     throw new TypeError('EventKit returned an invalid ICS export page');
   return items;
 }

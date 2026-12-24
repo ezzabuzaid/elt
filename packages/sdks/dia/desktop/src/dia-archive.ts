@@ -128,7 +128,7 @@ class ArchiveDecoder {
     if (archive.version !== knownVersion)
       throw this.#error(
         'version',
-        `is ${JSON.stringify(archive.version) ?? 'absent'}, not ${knownVersion}`,
+        `is ${archive.version === undefined ? 'absent' : JSON.stringify(archive.version)}, not ${knownVersion}`,
       );
     return this.#array(archive.containers, 'containers').flatMap(
       (value, index) => {

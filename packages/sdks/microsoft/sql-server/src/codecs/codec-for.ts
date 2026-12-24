@@ -60,12 +60,11 @@ export function codecFor(type: ColumnType): SqlServerCodec<SqlServerValue> {
     case 'nchar':
     case 'nvarchar':
       // Collated as the column, so a key compares as the column sorts.
-      return new TextCodec(
-        declared,
-        read,
-        (parameter) =>
-          `CAST(${parameter} COLLATE ${type.collation} AS ${declared})`,
-      );
+      return new TextCodec(declared, read, (parameter) => {
+        if (type.collation === null)
+          throw new TypeError(`A ${declared} column has no collation`);
+        return `CAST(${parameter} COLLATE ${type.collation} AS ${declared})`;
+      });
     case 'text':
     case 'ntext':
       return new TextCodec(declared, read);

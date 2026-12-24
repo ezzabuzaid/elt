@@ -33,6 +33,10 @@ import {
 
 type Versioned = { readonly target: string; readonly history: string };
 
+// The views give text for each argument that is one.
+const argumentText = (value: SQLInputValue) =>
+  ArrayBuffer.isView(value) ? 'a blob' : String(value);
+
 /**
  * The SQL functions that views of a position call to fail, by name: a host
  * registers each one on the connection that reads the views, as
@@ -42,7 +46,7 @@ type Versioned = { readonly target: string; readonly history: string };
  */
 export const asOfFunctions = {
   _elt_unversioned(reason: SQLInputValue): never {
-    throw new Error(String(reason));
+    throw new Error(argumentText(reason));
   },
   // The guard knows the epoch, min_valid and expired_by of the file only: a
   // file made again has another epoch.
@@ -53,10 +57,10 @@ export const asOfFunctions = {
     minValid: SQLInputValue,
     expiredBy: SQLInputValue,
   ): 1 {
-    const asked = parsePosition(String(position), sqliteFile);
+    const asked = parsePosition(argumentText(position), sqliteFile);
     const expired = staleness(
       {
-        epoch: String(epoch),
+        epoch: argumentText(epoch),
         minValid: Number(minValid),
         expiredBy:
           expiredBy === 'retention' || expiredBy === 'clear' ? expiredBy : null,
@@ -65,7 +69,9 @@ export const asOfFunctions = {
       sqliteFile,
     );
     if (expired === undefined) return 1;
-    throw new Error(`${expired} (the file attached as ${String(schema)})`);
+    throw new Error(
+      `${expired} (the file attached as ${argumentText(schema)})`,
+    );
   },
 };
 
@@ -137,7 +143,9 @@ function shadow(database: DatabaseSync, number: number, past: boolean): void {
   // At the newest commit, the views and the sync history read the file as
   // it is.
   if (!past) return;
-  database.function('_elt_unversioned', asOfFunctions._elt_unversioned);
+  database.function('_elt_unversioned', (reason) =>
+    asOfFunctions._elt_unversioned(reason),
+  );
   for (const view of syncHistoryViews(database, 'main', (table) => table))
     database.exec(view);
   const views = storedViews(database, 'main');

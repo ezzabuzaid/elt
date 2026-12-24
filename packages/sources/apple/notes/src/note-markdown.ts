@@ -94,7 +94,7 @@ function linePrefix(paragraph: Paragraph, number: number | undefined): string {
     case 'dash':
       return `${indent}- `;
     case 'numbered':
-      return `${indent}${number}. `;
+      return `${indent}${String(number)}. `;
     case 'checklist':
       return `${indent}- [${paragraph.todo?.done ? 'x' : ' '}] `;
     default:
@@ -114,8 +114,7 @@ const merge = (runs: readonly Run[]): Run[] =>
   runs.reduce<Run[]>((merged, run) => {
     const previous = merged.at(-1);
     if (
-      previous !== undefined &&
-      previous.attachment === null &&
+      previous?.attachment === null &&
       run.attachment === null &&
       previous.bold === run.bold &&
       previous.italic === run.italic &&

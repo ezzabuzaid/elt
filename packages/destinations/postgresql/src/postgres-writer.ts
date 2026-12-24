@@ -496,7 +496,7 @@ export abstract class PostgresWriter extends Writer<'postgres'> {
     if (text !== undefined && Buffer.byteLength(text) <= rowBytes) return text;
     const { columns } = this.table;
     const sizes = columns.map((column) => {
-      const value = Reflect.get(Object(record), column.field);
+      const value: unknown = Reflect.get(Object(record), column.field);
       return typeof value === 'string' ? Buffer.byteLength(value) : 0;
     });
     const largestSize = Math.max(...sizes);
@@ -508,7 +508,7 @@ export abstract class PostgresWriter extends Writer<'postgres'> {
       ]),
     );
     throw new RangeError(
-      `A record of ${this.qualifiedName} with key ${JSON.stringify(key)} is too large to stage: its largest value, in column ${largest?.name}, is ${largestSize} bytes, and Postgres takes at most 1 GB in one message`,
+      `A record of ${this.qualifiedName} with key ${JSON.stringify(key)} is too large to stage: its largest value, in column ${String(largest?.name)}, is ${largestSize} bytes, and Postgres takes at most 1 GB in one message`,
     );
   }
 
@@ -762,6 +762,10 @@ export abstract class PostgresWriter extends Writer<'postgres'> {
         for (const column of this.table.columns) {
           kept.add(column.name);
           const type = types.get(column.name);
+          if (type === undefined)
+            throw new TypeError(
+              `The stage of ${this.qualifiedName} has no column ${column.name}`,
+            );
           const existing = stored.get(column.name);
           if (existing === undefined) {
             await sql.unsafe(

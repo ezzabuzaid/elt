@@ -21,10 +21,10 @@ function sanitize(name: string): string {
     .normalize('NFKD')
     .replace(/\p{M}/gu, '')
     .replace(/\s+/gu, '_')
-    .replace(/[^A-Za-z0-9_]/gu, '_')
+    .replace(/\W/gu, '_')
     .replace(/^_(?=elt_)/i, '');
   if (clean === '') return '_';
-  return /^[0-9]/.test(clean) ? `_${clean}` : clean;
+  return /^\d/.test(clean) ? `_${clean}` : clean;
 }
 
 // How a destination names the columns, tables and views it creates from a

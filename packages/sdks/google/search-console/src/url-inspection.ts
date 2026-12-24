@@ -48,6 +48,8 @@ export async function inspectUrls(
   const results: (UrlInspection | undefined)[] = [];
   const starts: number[] = [];
   let exhausted = false;
+  // Another call can meet the quota while this one waits for its turn.
+  const isExhausted = () => exhausted;
 
   const pace = async (signal: AbortSignal) => {
     for (;;) {
@@ -72,9 +74,9 @@ export async function inspectUrls(
     for (const [index, inspectionUrl] of urls.entries()) {
       if (exhausted) return;
       await group.go(async (signal) => {
-        if (exhausted) return;
+        if (isExhausted()) return;
         await pace(signal);
-        if (exhausted) return;
+        if (isExhausted()) return;
         try {
           const { inspectionResult } = await api.inspect(
             siteUrl,

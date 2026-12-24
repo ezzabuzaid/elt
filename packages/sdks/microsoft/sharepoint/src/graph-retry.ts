@@ -45,7 +45,7 @@ export function retryWait(
 // 10.2.3), which counts from now.
 function retryAfterMs(header: string | null, now: number): number | undefined {
   const value = header?.trim();
-  if (!value) return undefined;
+  if (value === undefined || value === '') return undefined;
   if (/^\d+$/.test(value)) return Number(value) * 1000;
   const at = Date.parse(value);
   return Number.isFinite(at) ? Math.max(0, at - now) : undefined;

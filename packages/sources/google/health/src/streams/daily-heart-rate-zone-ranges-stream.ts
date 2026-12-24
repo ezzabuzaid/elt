@@ -46,9 +46,9 @@ export class DailyHeartRateZoneRangesStream extends ChildStream {
         ...pointOrigin.row(point),
         date: calendarDate(point.dailyHeartRateZones?.date),
         position,
-        heartRateZoneType: entry?.heartRateZoneType ?? null,
-        maxBeatsPerMinute: entry?.maxBeatsPerMinute ?? null,
-        minBeatsPerMinute: entry?.minBeatsPerMinute ?? null,
+        heartRateZoneType: entry.heartRateZoneType ?? null,
+        maxBeatsPerMinute: entry.maxBeatsPerMinute ?? null,
+        minBeatsPerMinute: entry.minBeatsPerMinute ?? null,
       }),
     );
   }

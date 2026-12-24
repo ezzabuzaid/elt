@@ -529,7 +529,9 @@ async function json(what: string, response: Response): Promise<unknown> {
 function describe(error: unknown): string {
   if (typeof error !== 'object' || error === null) return String(error);
   const parts = ['summary', 'message', 'description']
-    .map((field) => (field in error ? Reflect.get(error, field) : undefined))
+    .map((field): unknown =>
+      field in error ? Reflect.get(error, field) : undefined,
+    )
     .filter((part) => typeof part === 'string');
   return parts.join(': ');
 }

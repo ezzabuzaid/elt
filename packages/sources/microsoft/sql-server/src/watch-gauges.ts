@@ -226,7 +226,7 @@ class Opening implements SessionState {
     });
   }
 
-  open(): Opening {
+  open(): this {
     return this;
   }
 

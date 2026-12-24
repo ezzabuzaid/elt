@@ -73,7 +73,7 @@ export class ChromiumProfileFolders {
     const path = join(this.#root, folder);
     const stamp = folderStamp(path);
     if (stamp === undefined) return undefined;
-    if (before !== undefined && before.stamp === stamp) return before;
+    if (before?.stamp === stamp) return before;
     return {
       stamp,
       files: this.#files.filter((file) => existsSync(join(path, file))),

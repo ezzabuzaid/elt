@@ -49,7 +49,7 @@ export function fit(
   if (stored.length === 0) return 'missing';
   const spelled = (columns: readonly StoredColumn[]) =>
     columns
-      .map(({ name, type, required }) => `${name} ${type} ${required}`)
+      .map(({ name, type, required }) => `${name} ${type} ${String(required)}`)
       .sort()
       .join('\0');
   return spelled(fitting(target, staged)) === spelled(stored)

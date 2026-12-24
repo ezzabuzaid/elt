@@ -88,7 +88,7 @@ export function attemptsOf(error: unknown): number {
 function retryAfterMs(error: unknown, now: number): number | undefined {
   if (!(error instanceof GaxiosError)) return undefined;
   const value = error.response?.headers.get('retry-after')?.trim();
-  if (!value) return undefined;
+  if (value === undefined || value === '') return undefined;
   if (/^\d+$/.test(value)) return Number(value) * 1000;
   const at = Date.parse(value);
   return Number.isFinite(at) ? Math.max(0, at - now) : undefined;

@@ -1137,7 +1137,7 @@ class CrawlRun implements Crawl {
         redirect: location,
         permanent,
         change:
-          before === undefined || before.last.kind !== 'redirect'
+          before?.last.kind !== 'redirect'
             ? 'unknown'
             : before.last.target === location
               ? 'unmodified'
@@ -1517,8 +1517,7 @@ class CrawlRun implements Crawl {
   #hands(entry: Entry) {
     return (
       entry.page &&
-      (this.#includes(entry.url) ||
-        (entry.redirect !== null && entry.redirect.included))
+      (this.#includes(entry.url) || entry.redirect?.included === true)
     );
   }
 
@@ -1761,7 +1760,7 @@ function merge(pending: Entry, next: Entry) {
     pending.hops = next.hops;
     pending.page = true;
   }
-  if (pending.start === null) pending.start = next.start;
+  pending.start ??= next.start;
   pending.document ||= next.document;
   pending.list ||= next.list;
   if (pending.expand !== 'origin' && next.expand !== null)

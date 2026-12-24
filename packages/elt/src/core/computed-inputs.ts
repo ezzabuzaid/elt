@@ -91,7 +91,10 @@ export class ReadInputs<Input> implements Disposable {
   #input(row: unknown): Input {
     if (!(row instanceof Uint8Array))
       throw new TypeError('A kept row is not the bytes that fill wrote');
-    const loaded: LoadedRow<string> = deserialize(row);
+    const kept: unknown = deserialize(row);
+    if (typeof kept !== 'object' || kept === null)
+      throw new TypeError('A kept row is not the row that fill wrote');
+    const loaded: LoadedRow<string> = { ...kept };
     const input = this.#rule.read(loaded);
     // read gave an input for this row when fill kept it.
     if (input === null)

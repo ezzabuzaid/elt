@@ -540,6 +540,7 @@ export class WebSource extends Source<WebRead> {
     let due: number | null = null;
     // How the crawl ended; null until it begins.
     let ended: CrawlEnd | null = null;
+    const hasEnded = () => ended !== null;
     // A full refresh that failed reads no later input.
     let stopping = false;
     // The groups of the outbox that the routes stream was not given yet.
@@ -802,7 +803,7 @@ export class WebSource extends Source<WebRead> {
       // A read that failed before its crawl began, such as one whose
       // extractor did not open or whose saved state no longer parses, is due
       // again as a crawl that failed: a crawl that knows no URL is abandoned.
-      if (ended === null) {
+      if (!hasEnded()) {
         const abandoned = client
           .crawler(stream.readers, stream.revisit, null)
           .crawl([inputUrl], null, { signal: requestSignal });

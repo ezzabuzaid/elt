@@ -100,7 +100,7 @@ export async function rebindDependents<T>(
       await sql.unsafe(`DROP ${view.kind} ${view.relation}`);
     } catch (cause) {
       throw new TypeError(
-        `${view.relation} reads ${roots[0]}, and an object that elt cannot make again reads ${view.relation}: ${errorMessage(cause)}`,
+        `${view.relation} reads ${String(roots[0])}, and an object that elt cannot make again reads ${view.relation}: ${errorMessage(cause)}`,
         { cause },
       );
     }
@@ -111,7 +111,7 @@ export async function rebindDependents<T>(
       await make(sql, view);
     } catch (cause) {
       throw new TypeError(
-        `${view.relation} reads ${roots[0]} and does not fit its change: ${errorMessage(cause)}. Change the view, or drop it.`,
+        `${view.relation} reads ${String(roots[0])} and does not fit its change: ${errorMessage(cause)}. Change the view, or drop it.`,
         { cause },
       );
     }

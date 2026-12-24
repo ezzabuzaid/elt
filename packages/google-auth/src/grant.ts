@@ -33,7 +33,9 @@ export class GoogleGrant {
 
   get account(): { readonly email: string; readonly id: string } | undefined {
     const { googleAccountEmail: email, googleAccountId: id } = this.#credential;
-    return email && id ? { email, id } : undefined;
+    return email === undefined || email === '' || id === undefined || id === ''
+      ? undefined
+      : { email, id };
   }
 }
 

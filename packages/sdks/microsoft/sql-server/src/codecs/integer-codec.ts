@@ -14,11 +14,12 @@ export class IntegerCodec extends SqlServerCodec<number> {
     return [reference];
   }
 
-  decode([value]: readonly unknown[]): number | null {
+  decode(values: readonly unknown[]): number | null {
+    const [value] = values;
     if (value === null) return null;
     if (!Number.isSafeInteger(value))
       throw new TypeError(
-        `SQL Server returned ${String(value)} for ${this.#type}`,
+        `SQL Server returned ${String(values[0])} for ${this.#type}`,
       );
     return Number(value);
   }

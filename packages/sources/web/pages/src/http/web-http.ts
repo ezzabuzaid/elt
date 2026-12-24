@@ -87,6 +87,10 @@ export class WebClient implements AsyncDisposable {
       cache.off('error', onCacheError);
       store.off('error', onCacheError);
     });
+    // Got types retry as Partial, but its Options always hold errorCodes.
+    const { errorCodes: retriedErrors } = got.defaults.options.retry;
+    if (retriedErrors === undefined)
+      throw new TypeError('Got has no error codes to retry');
     const http = got.extend({
       cache,
       headers: { 'cache-control': 'no-cache', 'user-agent': userAgent },
@@ -97,10 +101,7 @@ export class WebClient implements AsyncDisposable {
       retry: {
         // A socket whose local address went away, as when the Mac sleeps, fails
         // with EADDRNOTAVAIL. Got retries its siblings, such as ENETUNREACH, but not it.
-        errorCodes: [
-          ...got.defaults.options.retry.errorCodes!,
-          'EADDRNOTAVAIL',
-        ],
+        errorCodes: [...retriedErrors, 'EADDRNOTAVAIL'],
       },
     });
     const stored: Record<string, unknown> = {};

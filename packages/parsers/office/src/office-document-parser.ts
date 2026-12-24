@@ -50,7 +50,9 @@ export class OfficeDocumentParser extends DocumentParser {
       const document = await parseOffice(bytes, {
         fileType,
         abortSignal: signal ?? null,
-        onWarning: (issue) => issues.push(issue),
+        onWarning: (issue) => {
+          issues.push(issue);
+        },
       });
       ({ value: text } = await document.to('text', { includeImages: false }));
     } catch (failure) {

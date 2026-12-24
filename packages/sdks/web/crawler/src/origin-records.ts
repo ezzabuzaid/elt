@@ -144,9 +144,10 @@ export class OriginRecords {
     this.#agent = typeof agent === 'string' ? agent : '*';
     this.#http = http;
     // Got types retry as Partial, but its Options always hold statusCodes (got 16.1.0 source/core/options.js:486).
-    this.#retried = http.defaults.options.retry.statusCodes!.filter(
-      (status) => !refused(status),
-    );
+    const { statusCodes } = http.defaults.options.retry;
+    if (statusCodes === undefined)
+      throw new TypeError('The Got client has no statuses to retry');
+    this.#retried = statusCodes.filter((status) => !refused(status));
     this.#origins = new Map(
       Object.entries(mementoSchema.nullable().parse(memento) ?? {}).map(
         ([origin, saved]) => [

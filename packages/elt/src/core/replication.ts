@@ -200,12 +200,9 @@ export type Replication<Target extends DestinationTarget> = {
 // context of the group (ADR 0037). committed is told each time a copy made
 // rows visible in its target: at each commit, and when a reload replaced the
 // target.
-export async function replicate<
-  Target extends DestinationTarget,
-  E extends Engine,
->(
+export async function replicate<Target extends DestinationTarget>(
   source: Source,
-  destination: Destinations<Target>[E],
+  destination: Destinations<Target>[Engine],
   copies: readonly ConfiguredCopy<Target>[],
   connection: Connection<Target>,
   committed: () => void,
@@ -831,10 +828,11 @@ async function breakStage<Target extends DestinationTarget, E extends Engine>(
   }
 }
 
-function validStream(message: ReadMessage): string {
+function validStream(message: unknown): string {
   if (
     message === null ||
     typeof message !== 'object' ||
+    !('stream' in message) ||
     typeof message.stream !== 'string'
   )
     throw new TypeError(

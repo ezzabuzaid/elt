@@ -48,9 +48,9 @@ export class SleepStagesStream extends ChildStream {
       sleep,
       position,
       ...session.row(entry),
-      createTime: sessionInstant(entry?.createTime),
-      type: entry?.type ?? null,
-      updateTime: sessionInstant(entry?.updateTime),
+      createTime: sessionInstant(entry.createTime),
+      type: entry.type ?? null,
+      updateTime: sessionInstant(entry.updateTime),
     }));
   }
 }

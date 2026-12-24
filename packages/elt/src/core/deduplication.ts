@@ -19,8 +19,9 @@ export class Deduplication {
   ) {
     this.stream = stream;
     this.cursorField = cursorField;
+    const fields: unknown = primaryKey;
     if (
-      !Array.isArray(primaryKey) ||
+      !Array.isArray(fields) ||
       primaryKey.length === 0 ||
       new Set(primaryKey).size !== primaryKey.length
     )
@@ -56,16 +57,17 @@ export class Deduplication {
   }
 
   type(field: string): 'string' | 'number' | 'integer' | 'boolean' {
-    const properties = this.stream.jsonSchema.properties;
+    const { properties } = this.stream.jsonSchema;
+    const declared: unknown = properties;
     if (
       typeof field !== 'string' ||
       !field ||
-      properties === null ||
-      typeof properties !== 'object' ||
-      !Object.hasOwn(properties, field)
+      declared === null ||
+      typeof declared !== 'object' ||
+      !Object.hasOwn(declared, field)
     )
       throw new TypeError(`Schema must describe key/cursor field ${field}`);
-    const type: unknown = properties[field]?.type;
+    const type: unknown = properties?.[field]?.type;
     if (
       type !== 'string' &&
       type !== 'number' &&

@@ -9,7 +9,7 @@
  * follows the data of a file skips these tables.
  */
 export function isReserved(name: string): boolean {
-  return /^(_elt_|zukhruf_checkpoints$|zukhruf_checkpoint_states$|zukhruf_schema_drift$)/i.test(
+  return /^(?:_elt_|zukhruf_checkpoints$|zukhruf_checkpoint_states$|zukhruf_schema_drift$)/i.test(
     name,
   );
 }

@@ -47,9 +47,9 @@ export class SleepStageSummariesStream extends ChildStream {
       (entry, position) => ({
         sleep,
         position,
-        count: entry?.count ?? null,
-        minutes: entry?.minutes ?? null,
-        type: entry?.type ?? null,
+        count: entry.count ?? null,
+        minutes: entry.minutes ?? null,
+        type: entry.type ?? null,
       }),
     );
   }

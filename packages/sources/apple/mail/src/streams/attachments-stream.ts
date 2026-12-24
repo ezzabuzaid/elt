@@ -31,9 +31,7 @@ import type { MailScan } from '../mail-scan.ts';
 function extension(part: MimePart): string {
   if (part.filename !== null) return fileExtension(part.filename);
   if (part.contentType === 'text/html') return '.html';
-  return part.contentType !== null && part.contentType.startsWith('text/')
-    ? '.txt'
-    : '';
+  return part.contentType?.startsWith('text/') === true ? '.txt' : '';
 }
 
 // Attachments the index knows before their message or MIME file arrives.

@@ -39,7 +39,9 @@ export class ArticleError extends Error {
 }
 
 function mediaType(contentType: string | undefined) {
-  return contentType ? new MIMEType(contentType).essence : null;
+  return contentType === undefined || contentType === ''
+    ? null
+    : new MIMEType(contentType).essence;
 }
 
 // Only a hook sees a redirect's headers, so it marks the request that a redirect chosen by Accept
@@ -372,13 +374,9 @@ export class WebArticle {
     const contentType = response.headers['content-type'];
     const linkSelectors = [{ rel: 'alternate', types: [...preferred] }];
     const headers = new Headers();
-    if (response.headers.link)
-      headers.set(
-        'link',
-        Array.isArray(response.headers.link)
-          ? response.headers.link.join(', ')
-          : response.headers.link,
-      );
+    const { link } = response.headers;
+    if (link !== undefined && link !== '')
+      headers.set('link', Array.isArray(link) ? link.join(', ') : link);
     const alternatives = discoverUrisFromHeaders(headers, { linkSelectors });
     if (isHtml(mediaType(contentType))) {
       // jsdom's own console writes its errors, such as a stylesheet it cannot

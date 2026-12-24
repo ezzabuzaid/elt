@@ -23,8 +23,10 @@ const { integer, text, nullableText } = eventKitFields;
 async function sha256(data: StoredData): Promise<string> {
   const hash = createHash('sha256');
   if (data.storage === 'inline') hash.update(data.bytes);
-  else
-    for await (const chunk of createReadStream(data.path)) hash.update(chunk);
+  else {
+    const chunks: AsyncIterable<Buffer> = createReadStream(data.path);
+    for await (const chunk of chunks) hash.update(chunk);
+  }
   return hash.digest('hex');
 }
 

@@ -49,7 +49,7 @@ class Opened implements Disposable {
     this.version = version;
   }
 
-  open(): Opened {
+  open(): this {
     return this;
   }
 

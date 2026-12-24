@@ -177,7 +177,7 @@ export class ProfileHistory implements Disposable {
         domainExpansion: text(row.domain_expansion),
         visitCount: storedNumber(row.visit_count),
         visitCountScore: storedNumber(row.visit_count_score),
-        statusCode: integer(row.status_code) || null,
+        statusCode: row.status_code === 0 ? null : integer(row.status_code),
         derivedCountsStale: flag(row.should_recompute_derived_visit_counts),
         lastVisitedAt: appleTime(row.last_visit_time),
         dailyVisitCounts: () => counts(row.daily_visit_counts),

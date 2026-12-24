@@ -4,6 +4,12 @@ import type { StreamSchema } from './record-validation.ts';
 
 export type SyncMode = 'full_refresh' | 'incremental';
 
+// The types say true, yet a source written in JavaScript can declare any value.
+function requireTrue(name: string, declared: unknown): void {
+  if (declared !== undefined && declared !== true)
+    throw new TypeError(`${name} must be true when declared`);
+}
+
 // A source's immutable description of a resource, without extraction behavior.
 export class Stream {
   readonly name: string;
@@ -59,23 +65,21 @@ export class Stream {
   }) {
     if (!name || name.includes('\0'))
       throw new TypeError('Invalid stream name');
+    const modes: unknown = supportedSyncModes;
     if (
-      !Array.isArray(supportedSyncModes) ||
+      !Array.isArray(modes) ||
       supportedSyncModes.length === 0 ||
-      !supportedSyncModes.every(
-        (mode) => mode === 'full_refresh' || mode === 'incremental',
+      !modes.every(
+        (mode: unknown) => mode === 'full_refresh' || mode === 'incremental',
       ) ||
       new Set(supportedSyncModes).size !== supportedSyncModes.length
     )
       throw new TypeError('A stream requires distinct supported sync modes');
     this.name = name;
-    if (supportsFileTransfer !== undefined && supportsFileTransfer !== true)
-      throw new TypeError('supportsFileTransfer must be true when declared');
+    requireTrue('supportsFileTransfer', supportsFileTransfer);
     this.supportsFileTransfer = supportsFileTransfer;
-    if (sourceDefinedCursor !== undefined && sourceDefinedCursor !== true)
-      throw new TypeError('sourceDefinedCursor must be true when declared');
-    if (emitsDeletes !== undefined && emitsDeletes !== true)
-      throw new TypeError('emitsDeletes must be true when declared');
+    requireTrue('sourceDefinedCursor', sourceDefinedCursor);
+    requireTrue('emitsDeletes', emitsDeletes);
     if (
       (sourceDefinedCursor || emitsDeletes) &&
       !supportedSyncModes.includes('incremental')
@@ -111,8 +115,9 @@ export class Stream {
     this.primaryKey = Object.freeze([...primaryKey]);
     this.supportedSyncModes = Object.freeze([...supportedSyncModes]);
     if (partitionKey !== undefined) {
+      const fields: unknown = partitionKey;
       if (
-        !Array.isArray(partitionKey) ||
+        !Array.isArray(fields) ||
         partitionKey.length === 0 ||
         new Set(partitionKey).size !== partitionKey.length ||
         !partitionKey.every((field) => primaryKey.includes(field))
@@ -127,8 +132,7 @@ export class Stream {
       const field = jsonSchema.properties?.[expiresBy];
       if (
         !emitsDeletes ||
-        field === undefined ||
-        field.type !== 'string' ||
+        field?.type !== 'string' ||
         field.format !== 'date-time'
       )
         throw new TypeError(
@@ -142,8 +146,7 @@ export class Stream {
       this.expiresBy = expiresBy;
     }
     if (listsEveryRow !== undefined) {
-      if (listsEveryRow !== true)
-        throw new TypeError('listsEveryRow must be true when declared');
+      requireTrue('listsEveryRow', listsEveryRow);
       // A scan deletes the keys it does not list, and an expiring upstream
       // drops rows the copy keeps.
       if (!emitsDeletes || expiresBy !== undefined)

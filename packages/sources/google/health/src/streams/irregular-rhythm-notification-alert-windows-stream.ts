@@ -50,7 +50,7 @@ export class IrregularRhythmNotificationAlertWindowsStream extends ChildStream {
         ),
         position,
         ...session.row(entry),
-        positive: entry?.positive ?? null,
+        positive: entry.positive ?? null,
       }),
     );
   }

@@ -134,6 +134,7 @@ export class InstagramRun implements AsyncDisposable {
 }
 
 function extension(url: string): string {
-  const match = /\.(jpe?g|png|webp|heic|mp4)$/i.exec(new URL(url).pathname);
-  return match === null ? '' : `.${match[1]?.toLowerCase()}`;
+  const [, suffix] =
+    /\.(jpe?g|png|webp|heic|mp4)$/i.exec(new URL(url).pathname) ?? [];
+  return suffix === undefined ? '' : `.${suffix.toLowerCase()}`;
 }

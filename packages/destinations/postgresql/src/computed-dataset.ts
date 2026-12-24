@@ -667,7 +667,7 @@ export class ComputedDataset<Input> extends DerivedDataset<PostgresTable> {
         stored[index]?.length === declared.length &&
         stored[index].every(
           ({ name, type }, column) =>
-            declared[column]?.name === name && declared[column]?.type === type,
+            declared[column]?.name === name && declared[column].type === type,
         ),
     );
     if (missing || fits) {

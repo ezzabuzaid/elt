@@ -39,7 +39,8 @@ const orderable = new Set([
 
 /** The schema.org name of a value, without the https://schema.org/, http://schema.org/ or schema: that a page can give it. */
 export function bareName(value: string | null) {
-  return value?.replace(/^(?:https?:\/\/schema\.org\/|schema:)/i, '') || null;
+  const name = value?.replace(/^(?:https?:\/\/schema\.org\/|schema:)/i, '');
+  return name === undefined || name === '' ? null : name;
 }
 
 /** The first text of a value: a string, a number or a microdata value. */
@@ -67,10 +68,14 @@ export function decimal(value: unknown): string | null {
         : null;
   if (written === null) return null;
   const digits = written
-    .replace(/[٠-٩]/g, (digit) => String(digit.charCodeAt(0) - 0x0660))
-    .replace(/[۰-۹]/g, (digit) => String(digit.charCodeAt(0) - 0x06f0))
+    .replace(/[\u0660-\u0669]/g, (digit) =>
+      String(digit.charCodeAt(0) - 0x0660),
+    )
+    .replace(/[\u06f0-\u06f9]/g, (digit) =>
+      String(digit.charCodeAt(0) - 0x06f0),
+    )
     .replace(/[,\s]/g, '');
-  const number = /^\D*?(\d+)(?:\.(\d+))?\D*$/.exec(digits);
+  const number = /^\D*(\d+)(?:\.(\d+))?\D*$/.exec(digits);
   if (number === null) return null;
   // One spelling for each value, as elt's decimal format asks: no leading
   // zero before the point, and no trailing zero after it.

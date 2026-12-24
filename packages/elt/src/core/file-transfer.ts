@@ -4,6 +4,20 @@ import { raised, raisedFrom } from './raised-failure.ts';
 import type { Source } from './source.ts';
 import type { FieldValues } from './writer.ts';
 
+// The content of a source's file, whose failed reads are failures of source.
+function raisingContent(source: Source, content: FileContent): FileContent {
+  class RaisingContent extends FileContent {
+    override async *chunks(size: number): AsyncGenerator<Uint8Array> {
+      try {
+        yield* content.chunks(size);
+      } catch (error) {
+        throw raisedFrom(source, error);
+      }
+    }
+  }
+  return new RaisingContent(content.path);
+}
+
 // The shared transfer owns coordination. Stores own bytes; destinations only
 // expose the scalar values their rows actually retain after deduplication.
 // What a call into a storage throws fails as a RaisedFailure of the storage;
@@ -45,16 +59,7 @@ export class FileTransfer {
         throw new TypeError('Stored files require source file content');
       const source = this.#source;
       const reference = await raised(storage, () =>
-        storage.save(this.scope(read), {
-          path: content.path,
-          chunks: async function* (size) {
-            try {
-              yield* content.chunks(size);
-            } catch (error) {
-              throw raisedFrom(source, error);
-            }
-          },
-        }),
+        storage.save(this.scope(read), raisingContent(source, content)),
       );
       if (
         typeof reference !== 'string' ||

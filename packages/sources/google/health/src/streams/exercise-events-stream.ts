@@ -46,9 +46,9 @@ export class ExerciseEventsStream extends ChildStream {
     return (point.exercise?.exerciseEvents ?? []).map((entry, position) => ({
       exercise,
       position,
-      eventTime: sessionInstant(entry?.eventTime),
-      eventUtcOffsetSeconds: seconds(entry?.eventUtcOffset),
-      exerciseEventType: entry?.exerciseEventType ?? null,
+      eventTime: sessionInstant(entry.eventTime),
+      eventUtcOffsetSeconds: seconds(entry.eventUtcOffset),
+      exerciseEventType: entry.exerciseEventType ?? null,
     }));
   }
 }

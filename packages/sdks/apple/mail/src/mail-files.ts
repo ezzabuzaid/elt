@@ -66,7 +66,8 @@ export class MailFile {
   async hash(): Promise<string> {
     await this.assertUnchanged();
     const hash = createHash('sha256');
-    for await (const chunk of createReadStream(this.path)) hash.update(chunk);
+    const chunks: AsyncIterable<Buffer> = createReadStream(this.path);
+    for await (const chunk of chunks) hash.update(chunk);
     await this.assertUnchanged();
     return hash.digest('hex');
   }
@@ -217,7 +218,7 @@ export class MailFiles {
       const filePath = join(entry.parentPath, entry.name);
       const segments = relative(directory, filePath).split(sep);
       const attachment = segments.indexOf('Attachments');
-      if (/^\d+(\.partial)?\.emlx$/.test(entry.name)) {
+      if (/^\d+(?:\.partial)?\.emlx$/.test(entry.name)) {
         const id = entry.name.slice(0, entry.name.indexOf('.'));
         if (messages.has(id))
           throw new MailSchemaError(
@@ -225,7 +226,7 @@ export class MailFiles {
           );
         messages.set(id, await MailFile.inspect(filePath));
       } else if (attachment !== -1 && segments.length >= attachment + 4) {
-        const key = `${segments[attachment + 1]}:${segments[attachment + 2]}`;
+        const key = segments.slice(attachment + 1, attachment + 3).join(':');
         const files = attachments.get(key);
         const file = await MailFile.inspect(filePath);
         if (files === undefined) attachments.set(key, [file]);
@@ -261,8 +262,8 @@ export class MailFiles {
   configuration(): MailFile[] {
     return this.#plistsWhere(
       (path) =>
-        /(^|\/)(Signatures|MailData)\//.test(path) &&
-        !/(RemoteContentURLCache|BiomeStream)\//.test(path),
+        /(?:^|\/)(?:Signatures|MailData)\//.test(path) &&
+        !/(?:RemoteContentURLCache|BiomeStream)\//.test(path),
     );
   }
 
@@ -280,12 +281,15 @@ export class MailFiles {
   // The file Mail downloaded for an attachment its index records, or
   // undefined before it arrives.
   indexedFile(attachment: IndexedAttachment): MailFile | undefined {
-    const key = `${attachment.message}:${attachment.attachmentId}`;
+    const { message, attachmentId } = attachment;
     if (
-      typeof attachment.attachmentId !== 'string' ||
-      !/^\d+(?:\.\d+)*$/.test(attachment.attachmentId)
+      typeof attachmentId !== 'string' ||
+      !/^\d+(?:\.\d+)*$/.test(attachmentId)
     )
-      throw new MailSchemaError(`Invalid indexed Mail attachment part ${key}`);
+      throw new MailSchemaError(
+        `Invalid indexed Mail attachment part ${message}:${String(attachmentId)}`,
+      );
+    const key = `${message}:${attachmentId}`;
     const candidates = this.attachments.get(key);
     if (candidates !== undefined && candidates.length !== 1)
       throw new MailSchemaError(`Ambiguous indexed Mail attachment ${key}`);
