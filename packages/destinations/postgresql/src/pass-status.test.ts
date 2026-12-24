@@ -96,7 +96,7 @@ const records = (name: string) =>
 
 const record = (stream: string, id: string) => ({ stream, data: { id } });
 
-// One connection that copies each stream into a table of its name.
+// One connection that copies each stream into a table of its own.
 function connection(
   url: string,
   name: string,
@@ -109,7 +109,7 @@ function connection(
     source: new Scripted(streams, steps),
     destination,
     steps: streams.map(
-      (stream) => new Copy(stream, destination.table(stream.name)),
+      (stream) => new Copy(stream, destination.table(`${name}_${stream.name}`)),
     ),
   });
 }
@@ -179,7 +179,10 @@ test('readPassStatus reads the latest passes of several connections as one pass,
   await using clients = new AsyncDisposableStack();
   const url = database.connectionString;
   const sql = client(url, clients);
-  const notes = connection(url, 'notes', { notes: [record('notes', 'n1')] });
+  const notes = connection(url, 'notes', {
+    inbox: [record('inbox', 'n0')],
+    notes: [record('notes', 'n1')],
+  });
   await assert.rejects(
     run(
       url,
@@ -219,16 +222,39 @@ test('readPassStatus reads the latest passes of several connections as one pass,
     },
   );
   assert.deepEqual(
-    failed.streams.map(({ stream, state, error, lastSucceededAt }) => [
-      stream,
-      state,
-      error,
-      lastSucceededAt === null,
-    ]),
+    failed.streams.map(({ lastSucceededAt, currentAsOf, ...outcome }) => ({
+      ...outcome,
+      loaded: lastSucceededAt !== null,
+    })),
     [
-      ['inbox', 'failed', 'The inbox broke', true],
-      ['notes', 'succeeded', null, false],
-      ['sent', 'succeeded', null, false],
+      {
+        connection: 'mail',
+        stream: 'inbox',
+        state: 'failed',
+        error: 'The inbox broke',
+        loaded: false,
+      },
+      {
+        connection: 'notes',
+        stream: 'inbox',
+        state: 'succeeded',
+        error: null,
+        loaded: true,
+      },
+      {
+        connection: 'notes',
+        stream: 'notes',
+        state: 'succeeded',
+        error: null,
+        loaded: true,
+      },
+      {
+        connection: 'mail',
+        stream: 'sent',
+        state: 'succeeded',
+        error: null,
+        loaded: true,
+      },
     ],
   );
   assert.equal(loaded.pass?.state, 'succeeded');
@@ -236,6 +262,7 @@ test('readPassStatus reads the latest passes of several connections as one pass,
   assert.deepEqual(
     loaded.streams.map(({ stream, state, error }) => [stream, state, error]),
     [
+      ['inbox', 'succeeded', null],
       ['inbox', 'succeeded', null],
       ['notes', 'succeeded', null],
       ['sent', 'succeeded', null],

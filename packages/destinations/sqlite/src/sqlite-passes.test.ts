@@ -870,6 +870,7 @@ test('a file that several connections load reads as one pass, which is only as g
 
   tasks.failing = new StoreDeniedError('Tasks are behind Full Disk Access.');
   const denied = await pass();
+  const deniedStreams = readPassStatus(destination.path).streams;
   const deniedRows = await attempts();
   tasks.failing = new Error('The tasks store is corrupt.');
   notes.failing = new Error('The notes store is corrupt.');
@@ -923,6 +924,28 @@ test('a file that several connections load reads as one pass, which is only as g
       'partial',
       'config',
       'The following copies did not load completely: records: Tasks are behind Full Disk Access.',
+    ],
+  );
+  assert.deepEqual(
+    deniedStreams.map(({ lastSucceededAt, currentAsOf, ...outcome }) => ({
+      ...outcome,
+      loaded: lastSucceededAt !== null,
+    })),
+    [
+      {
+        connection: 'notes',
+        stream: 'records',
+        state: 'succeeded',
+        error: null,
+        loaded: true,
+      },
+      {
+        connection: 'tasks',
+        stream: 'records',
+        state: 'failed',
+        error: 'Tasks are behind Full Disk Access.',
+        loaded: false,
+      },
     ],
   );
   // Tasks never loaded, so it is current as of no time.

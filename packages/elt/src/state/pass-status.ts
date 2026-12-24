@@ -44,6 +44,7 @@ export type PassStatus =
 
 // Only a stream whose copies failed in its latest attempt has an error.
 export type StreamPassStatus = {
+  readonly connection: string;
   readonly stream: string;
   readonly lastSucceededAt: string | null;
   readonly currentAsOf: string | null;
@@ -159,6 +160,7 @@ export type SyncStatusRow = {
 // A row of the stream_status view, with each time as ISO text, and the
 // errors of the stream's failures in its latest attempt.
 export type StreamStatusRow = {
+  readonly connection: unknown;
   readonly stream: unknown;
   readonly status: unknown;
   readonly error: unknown;
@@ -205,6 +207,7 @@ export function recordedPassStatus(row: SyncStatusRow): PassStatus {
 // failed has an error.
 export function recordedStreamStatus(row: StreamStatusRow): StreamPassStatus {
   const outcome = {
+    connection: String(row.connection),
     stream: String(row.stream),
     lastSucceededAt: row.lastSucceededAt,
     currentAsOf: row.currentAsOf,
