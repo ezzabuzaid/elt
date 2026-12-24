@@ -66,6 +66,7 @@ const hear = (message: unknown) => {
 for (const channel of [
   passChannels.progress,
   passChannels.finish,
+  passChannels.unrecorded,
   passChannels.failure,
   crawlChannels.request,
   crawlChannels.end,

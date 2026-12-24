@@ -70,7 +70,9 @@ export {
   PassFailed,
   PassFinished,
   PassStarted,
+  PassUnrecorded,
   passChannels,
+  type UnrecordedEnd,
 } from './core/pass-channels.ts';
 export { FileContent } from './core/file-content.ts';
 export { fileExtension } from './core/file-extension.ts';

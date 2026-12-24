@@ -2,6 +2,7 @@ import {
   CopyProgress,
   PassFailed,
   PassFinished,
+  PassUnrecorded,
   passError,
   passStatus,
 } from '@eltjs/elt';
@@ -59,6 +60,8 @@ export class RunProgress {
       this.#run.written = message.committed.count;
     } else if (message instanceof PassFinished) {
       this.#end(passStatus(message.outcomes), passError(message.outcomes));
+    } else if (message instanceof PassUnrecorded) {
+      this.#end('failed', reason(message.end.error));
     } else if (message instanceof PassFailed) {
       this.#end('failed', reason(message.error));
     }
@@ -66,7 +69,7 @@ export class RunProgress {
 
   // A Sync that failed before its pass, such as settings that could not be
   // read or a declaration that the pipeline refuses, ends here; a pass that
-  // ended keeps the status it recorded.
+  // ended keeps the status of its end.
   fail(error: unknown): void {
     if (this.running) {
       this.#end('failed', reason(error));

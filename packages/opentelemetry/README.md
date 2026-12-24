@@ -44,6 +44,7 @@ Each span is a child of the span above it, also when two passes or two crawls ru
 | Span                | From → to                         | Attributes                                                                                                                                                                                                            |
 | ------------------- | --------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `elt.pass`          | `PassStarted` → `PassFinished`    | `elt.connection`. An error when a copy did not load completely.                                                                                                                                                       |
+| `elt.pass`          | `PassStarted` → `PassUnrecorded`  | `elt.connection`, and `elt.failure_type` unless the pass itself threw. An error with the reason: the sync history has no record of how the pass ended.                                                                |
 | `elt.pass`          | `PassFailed`, no length           | `elt.connection`, `elt.failure_type`. An error with the reason.                                                                                                                                                       |
 | `elt.crawl`         | `CrawlStarted` → `CrawlEnded`     | `elt.crawl.starts`, `elt.crawl.resumed`, `elt.crawl.complete`                                                                                                                                                         |
 | `elt.crawl.request` | Got's timings of the exchange     | `url.full`, `server.address`, `server.port`, `http.response.status_code`, `http.response.body.size`, `error.type`, `elt.crawl.lane`, `.page`, `.document`, `.list`, `.listing_url`, `.hops`, `.served`, `.waited` (s) |
@@ -74,12 +75,13 @@ Each span is a child of the span above it, also when two passes or two crawls ru
 
 Each record is in the trace of its span, so a backend links the record and the span.
 
-| Severity | When                                            | Attributes                                              |
-| -------- | ----------------------------------------------- | ------------------------------------------------------- |
-| INFO     | a pass starts and ends; a crawl starts and ends | as on the span; a crawl's end also `elt.crawl.next_due` |
-| WARN     | a request got no answer                         | `url.full`, `elt.origin`, `error.type`                  |
-| WARN     | an origin blocked the crawls of a read          | `elt.origin`, `elt.origin.until`, in the pass's trace   |
-| ERROR    | a connection made no pass                       | `elt.connection`, `elt.failure_type`, `exception.*`     |
+| Severity | When                                            | Attributes                                                                       |
+| -------- | ----------------------------------------------- | -------------------------------------------------------------------------------- |
+| INFO     | a pass starts and ends; a crawl starts and ends | as on the span; a crawl's end also `elt.crawl.next_due`                          |
+| WARN     | a request got no answer                         | `url.full`, `elt.origin`, `error.type`                                           |
+| WARN     | an origin blocked the crawls of a read          | `elt.origin`, `elt.origin.until`, in the pass's trace                            |
+| ERROR    | a connection made no pass                       | `elt.connection`, `elt.failure_type`, `exception.*`                              |
+| ERROR    | a pass ended with no record in its sync history | `elt.connection`, `elt.failure_type` unless the pass itself threw, `exception.*` |
 
 ## The dashboard
 
