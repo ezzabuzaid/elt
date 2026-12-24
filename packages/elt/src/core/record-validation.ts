@@ -1,12 +1,14 @@
 import {
-  type DeclaredFormat,
-  declaredFormat,
-} from './formats/declared-format.ts';
+  type DeclaredField,
+  declaredFields,
+  isList,
+  isScalar,
+  isStruct,
+} from './shapes/declared-shape.ts';
+import type { JsonValue } from './source.ts';
 
-// The JSON Schema subset stream properties use: scalar types, optionally
-// nullable, with enum, range, length and string formats; or an array,
-// optionally nullable, whose items are one such scalar type, or objects whose
-// fields are such scalars, every field required, as a record's properties are.
+// The keywords of a scalar's JSON Schema beside its type: an enum, a range, a
+// length and the format of a string.
 export type ScalarSchema = {
   readonly description?: string;
   readonly format?:
@@ -28,36 +30,60 @@ export type ScalarSchema = {
   readonly enum?: readonly (string | number)[];
 };
 
-export type ScalarItemSchema = ScalarSchema & {
-  readonly type: Exclude<ScalarType, 'null'>;
+// One type, with 'null' beside it when the value may be null.
+type Nullable<T extends string> =
+  T | readonly [T] | readonly [T, 'null'] | readonly ['null', T];
+
+// TypeScript lets a member of a union hold a keyword of any other member, so
+// each member of FieldSchema names the keywords that it does not take.
+type Without<Keyword extends string> = {
+  readonly [K in Keyword]?: undefined;
 };
 
-// A field of an object item: a scalar, optionally nullable.
-export type ObjectFieldSchema = ScalarSchema & {
-  readonly type: ScalarType | readonly ScalarType[];
-};
+type ScalarKeyword = Exclude<keyof ScalarSchema, 'description'>;
 
-// An item that is an object of scalar fields, such as a page's language copy
-// { language, url }; it names every field as required. Airbyte's type system
-// nests objects in arrays the same way.
-export type ObjectItemSchema = {
-  readonly type: 'object';
+export type ScalarFieldSchema = ScalarSchema &
+  Without<'items' | 'properties' | 'required'> & {
+    readonly type:
+      | Nullable<'string'>
+      | Nullable<'integer'>
+      | Nullable<'number'>
+      | Nullable<'boolean'>;
+  };
+
+// A list of items of one schema, at any depth. A map is a list whose items
+// are objects of key and value.
+export type ListFieldSchema = Without<
+  ScalarKeyword | 'properties' | 'required'
+> & {
+  readonly type: Nullable<'array'>;
   readonly description?: string;
-  readonly properties: Readonly<Record<string, ObjectFieldSchema>>;
+  readonly items: FieldSchema;
+};
+
+// An object that has exactly its declared properties, such as a page's
+// language copy { language, url }: required names each of them, as a record
+// carries each of its fields.
+export type StructFieldSchema = Without<ScalarKeyword | 'items'> & {
+  readonly type: Nullable<'object'>;
+  readonly description?: string;
+  readonly properties: Readonly<Record<string, FieldSchema>>;
   readonly required: readonly string[];
 };
 
-export type ItemSchema = ScalarItemSchema | ObjectItemSchema;
-
-export type FieldSchema = ScalarSchema & {
-  readonly type: FieldType | readonly FieldType[];
-  // Required when type includes 'array': the schema of every element.
-  readonly items?: ItemSchema;
+// An object whose keys the source does not know before it reads.
+export type OpenObjectFieldSchema = Without<
+  ScalarKeyword | 'items' | 'properties' | 'required'
+> & {
+  readonly type: Nullable<'object'>;
+  readonly description?: string;
 };
 
-type FieldType = ScalarType | 'array';
-
-type ScalarType = 'string' | 'integer' | 'number' | 'boolean' | 'null';
+export type FieldSchema =
+  | ScalarFieldSchema
+  | ListFieldSchema
+  | StructFieldSchema
+  | OpenObjectFieldSchema;
 
 type ScalarValue<T> = T extends 'string'
   ? string
@@ -65,27 +91,23 @@ type ScalarValue<T> = T extends 'string'
     ? number
     : T extends 'boolean'
       ? boolean
-      : T extends 'null'
-        ? null
-        : never;
+      : never;
 
-type Types<F extends { readonly type: unknown }> =
-  F['type'] extends readonly (infer T)[] ? T : F['type'];
+type Types<F> = F extends { readonly type: infer T }
+  ? T extends readonly (infer U)[]
+    ? U
+    : T
+  : never;
 
-type ItemValue<I extends ItemSchema> = I extends ObjectItemSchema
-  ? {
-      -readonly [K in keyof I['properties']]: ScalarValue<
-        Types<I['properties'][K]>
-      >;
-    }
-  : ScalarValue<I['type']>;
+type Value<F> = F extends { readonly items: infer I extends object }
+  ? FieldValue<I>[]
+  : F extends { readonly properties: infer P extends object }
+    ? { -readonly [K in keyof P]: FieldValue<P[K]> }
+    : 'object' extends Types<F>
+      ? { [key: string]: JsonValue }
+      : ScalarValue<Types<F>>;
 
-type FieldValue<F extends FieldSchema> =
-  'array' extends Types<F>
-    ? F['items'] extends ItemSchema
-      ? ItemValue<F['items']>[] | ScalarValue<Exclude<Types<F>, 'array'>>
-      : never
-    : ScalarValue<Types<F>>;
+type FieldValue<F> = Value<F> | ('null' extends Types<F> ? null : never);
 
 export type Properties = Readonly<Record<string, FieldSchema>>;
 
@@ -111,101 +133,39 @@ export type RecordDraft<P extends Properties> = {
   readonly [K in keyof P]: unknown;
 };
 
-const itemTypes = new Set<unknown>(['string', 'integer', 'number', 'boolean']);
-const scalarTypes = new Set<unknown>([...itemTypes, 'null']);
-
-const typesOf = (field: { readonly type: string | readonly string[] }) =>
-  typeof field.type === 'string' ? [field.type] : field.type;
-
-const isArrayField = (
-  field: FieldSchema,
-): field is FieldSchema & { readonly items: ItemSchema } =>
-  typesOf(field).includes('array');
-
-// Whether a scalar declares only scalar types.
-function scalarSupported(field: {
-  readonly type: unknown;
-  readonly items?: unknown;
-}): boolean {
-  const { type } = field;
-  const types: readonly unknown[] = Array.isArray(type) ? type : [type];
-  return (
-    field.items === undefined && types.every((each) => scalarTypes.has(each))
-  );
-}
-
-// Whether an object item declares scalar fields and names each one required.
-function objectSupported(items: ObjectItemSchema): boolean {
-  const { properties, required } = items;
-  const declared: unknown = properties;
-  if (declared === null || typeof declared !== 'object') return false;
-  const names = Object.keys(declared);
-  return (
-    names.length > 0 &&
-    Array.isArray(required) &&
-    required.length === names.length &&
-    names.every((name) => required.includes(name)) &&
-    Object.values(properties).every(scalarSupported)
-  );
-}
-
-// Whether a field declares a type validateRecords can check: scalar types, or
-// an array (alone or with null) of one non-null scalar type or of objects of
-// scalar fields.
-function supported(field: FieldSchema): boolean {
-  if (!isArrayField(field)) return scalarSupported(field);
-  const types = typesOf(field);
-  const { items } = field;
-  const declared: unknown = items;
-  return (
-    types.every((type) => type === 'array' || type === 'null') &&
-    // Constraints on an array field belong on its items.
-    field.enum === undefined &&
-    field.format === undefined &&
-    field.precision === undefined &&
-    field.scale === undefined &&
-    field.contentEncoding === undefined &&
-    field.minimum === undefined &&
-    field.maximum === undefined &&
-    field.minLength === undefined &&
-    declared !== null &&
-    typeof declared === 'object' &&
-    (items.type === 'object'
-      ? objectSupported(items)
-      : itemTypes.has(items.type))
-  );
-}
-
-// Whether a non-null value satisfies a scalar schema's type and constraints.
-function scalarValid(
-  field: ScalarSchema,
-  types: readonly string[],
-  format: DeclaredFormat | null,
-  value: unknown,
-): boolean {
-  const typed = types.some((type) =>
-    type === 'integer'
-      ? Number.isSafeInteger(value)
-      : type === 'number'
-        ? typeof value === 'number' && Number.isFinite(value)
-        : (type === 'string' || type === 'boolean') && typeof value === type,
-  );
-  return (
-    typed &&
-    (field.enum === undefined ||
-      field.enum.some((member) => member === value)) &&
-    !(
-      typeof value === 'number' &&
-      ((field.minimum !== undefined && value < field.minimum) ||
-        (field.maximum !== undefined && value > field.maximum))
-    ) &&
-    !(
-      typeof value === 'string' &&
-      field.minLength !== undefined &&
-      value.length < field.minLength
-    ) &&
-    (format === null || (typeof value === 'string' && format.accepts(value)))
-  );
+// Whether a value that has the shape of its field also keeps the constraints
+// that the field and its parts declare, which no shape holds. It keeps its own
+// copy of them, so a later change of the schema changes no check.
+function constraintCheck(field: FieldSchema): (value: unknown) => boolean {
+  if (isList(field)) {
+    const item = constraintCheck(field.items);
+    return (value) => !Array.isArray(value) || value.every(item);
+  }
+  if (isStruct(field)) {
+    const parts = Object.entries(field.properties).map(
+      ([name, part]) => [name, constraintCheck(part)] as const,
+    );
+    return (value) =>
+      value === null ||
+      typeof value !== 'object' ||
+      parts.every(([name, kept]) => kept(Reflect.get(value, name)));
+  }
+  if (!isScalar(field)) return () => true;
+  const { minimum, maximum, minLength } = field;
+  const members = field.enum?.slice();
+  return (value) =>
+    value === null ||
+    ((members === undefined || members.some((member) => member === value)) &&
+      !(
+        typeof value === 'number' &&
+        ((minimum !== undefined && value < minimum) ||
+          (maximum !== undefined && value > maximum))
+      ) &&
+      !(
+        typeof value === 'string' &&
+        minLength !== undefined &&
+        value.length < minLength
+      ));
 }
 
 type CheckedField = {
@@ -214,46 +174,33 @@ type CheckedField = {
   readonly valid: (value: unknown) => boolean;
 };
 
-// A check of one scalar value against its schema, nulls included when the
-// schema allows them; the format is read once.
-function scalarCheck(
-  field: ScalarSchema & { readonly type: string | readonly string[] },
-) {
-  const types = typesOf(field);
-  const format = declaredFormat(field);
-  return (value: unknown) =>
-    (value === null && types.includes('null')) ||
-    scalarValid(field, types, format, value);
-}
+// The checked fields of each schema, by the schema object. A refused schema is
+// not here, so each use of it is refused.
+const checkedFields = new WeakMap<object, readonly CheckedField[]>();
 
-// A check of one item of an array field.
-function itemCheck(items: ItemSchema): (item: unknown) => boolean {
-  if (items.type !== 'object') return scalarCheck(items);
-  const fields = Object.entries(items.properties).map(
-    ([name, field]) => [name, scalarCheck(field)] as const,
+// Keeps the check of a schema's fields for every call of validateRecords that
+// gives this schema object.
+export function keepChecked(
+  schema: object,
+  declared: readonly DeclaredField[],
+): readonly CheckedField[] {
+  const fields = declared.map(
+    ({ name, schema: field, shape, nullable }): CheckedField => {
+      const kept = constraintCheck(field);
+      return {
+        name,
+        valid: (value) =>
+          value === null ? nullable : shape.accepts(value) && kept(value),
+      };
+    },
   );
-  return (item) =>
-    item !== null &&
-    typeof item === 'object' &&
-    !Array.isArray(item) &&
-    Object.keys(item).length === fields.length &&
-    fields.every(
-      ([name, valid]) =>
-        Object.hasOwn(item, name) && valid(Reflect.get(item, name)),
-    );
-}
-
-// A check of one field: a scalar, or an array whose every item is valid.
-function fieldCheck(field: FieldSchema): (value: unknown) => boolean {
-  if (!isArrayField(field)) return scalarCheck(field);
-  const item = itemCheck(field.items);
-  const nullable = typesOf(field).includes('null');
-  return (value) =>
-    (value === null && nullable) || (Array.isArray(value) && value.every(item));
+  checkedFields.set(schema, fields);
+  return fields;
 }
 
 // Every property is required and a record carries exactly those properties, so
 // a projection that drops or misspells a field fails here instead of loading.
+// A schema object is checked once, so do not change it after the first call.
 export function validateRecords<P extends Properties>(
   stream: {
     readonly name: string;
@@ -264,26 +211,18 @@ export function validateRecords<P extends Properties>(
 ): SchemaRecord<P>[] {
   if (!Array.isArray(records))
     throw new TypeError(`${source} returned invalid ${stream.name} records`);
-  const { properties } = stream.jsonSchema;
+  const { jsonSchema } = stream;
+  const { properties } = jsonSchema;
   if (properties === undefined)
     throw new TypeError(
       `Stream ${stream.name} declares no properties to validate`,
     );
-  const fields = Object.entries(properties).map(
-    ([name, schema]): CheckedField => {
-      const unsupported = (cause?: unknown) =>
-        new TypeError(
-          `Stream ${stream.name}.${name} declares an unsupported type`,
-          { cause },
-        );
-      if (!supported(schema)) throw unsupported();
-      try {
-        return { name, valid: fieldCheck(schema) };
-      } catch (error) {
-        throw unsupported(error);
-      }
-    },
-  );
+  const fields =
+    checkedFields.get(jsonSchema) ??
+    keepChecked(
+      jsonSchema,
+      declaredFields({ properties }, `Stream ${stream.name}`),
+    );
   const valid: SchemaRecord<P>[] = [];
   for (const record of records) {
     assertRecord<P>(record, fields, stream.name, source);

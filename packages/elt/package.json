@@ -44,7 +44,8 @@
     "@zukhruf/fs": "^0.8.757",
     "@zukhruf/snapshot-differential": "^0.8.757",
     "@zukhruf/sqlite-open": "^0.8.757",
-    "@zukhruf/vectors": "^0.8.757"
+    "@zukhruf/vectors": "^0.8.757",
+    "canonicalize": "^5.1.0"
   },
   "devDependencies": {
     "@zukhruf/parameterized-test": "^0.8.757",

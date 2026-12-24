@@ -1,4 +1,9 @@
-import type { FieldSchema, KeyValue, Properties } from '@eltjs/elt';
+import type {
+  FieldSchema,
+  KeyValue,
+  Properties,
+  ScalarSchema,
+} from '@eltjs/elt';
 import {
   OffsetTimestamp,
   type SqlServerColumn,
@@ -8,7 +13,7 @@ import {
   VariantValue,
 } from '@eltjs/sdk-microsoft-sql-server';
 
-type Scalar = Omit<FieldSchema, 'type' | 'description'> & {
+type Scalar = ScalarSchema & {
   readonly type: 'string' | 'integer' | 'number' | 'boolean';
 };
 

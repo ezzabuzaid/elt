@@ -21,6 +21,7 @@ import {
   Copy,
   CopyConfiguration,
   DocumentParser,
+  type FieldSchema,
   Gauge,
   LocalFiles,
   type Partition,
@@ -2978,6 +2979,69 @@ test('a checkpoint lost between commit and save replays to the same rows', async
     settled,
   );
 });
+
+void test.each(
+  [
+    [
+      'address',
+      {
+        type: 'object',
+        description: 'Where it goes.',
+        properties: { city: { type: 'string', description: 'The city.' } },
+        required: ['city'],
+      },
+      'struct(city text)',
+    ],
+    [
+      'tags',
+      {
+        type: 'array',
+        description: 'Tags.',
+        items: { type: ['string', 'null'] },
+      },
+      'text?[]',
+    ],
+  ] as const satisfies readonly (readonly [string, FieldSchema, string])[],
+  ([name, field, spelling]) =>
+    test(`the field ${name}, which is ${spelling}, is refused by name before the source is read`, async () => {
+      await using database = await databases.database();
+      const url = database.connectionString;
+      const destination = new PostgresDestination({ url });
+      const orders = new Stream({
+        name: 'orders',
+        jsonSchema: {
+          type: 'object',
+          description: 'One order.',
+          properties: { [name]: field },
+          required: [name],
+        },
+        supportedSyncModes: ['full_refresh'],
+      });
+      const source = new Messages(orders);
+
+      await assert.rejects(
+        async () =>
+          new Pipeline({
+            clock: globalThis,
+            history: new PostgresSyncHistory({ url }),
+            connections: [
+              new Connection({
+                name: 'orders',
+                source,
+                destination,
+                steps: [new Copy(orders, destination.table('orders'))],
+              }),
+            ],
+            admission: new SemaphoreSlim(1),
+          }).run(),
+        {
+          name: 'TypeError',
+          message: `Postgres stores a list of scalars or of objects of scalars; field ${name} is ${spelling}`,
+        },
+      );
+      assert.equal(source.extracted, 0);
+    }),
+);
 
 test('array fields load as native arrays of their item type, in order, and an unchanged snapshot writes nothing', async () => {
   await using database = await databases.database();

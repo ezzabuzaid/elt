@@ -1,9 +1,9 @@
 import assert from 'node:assert/strict';
-import { test } from 'node:test';
 import { inspect } from 'node:util';
 
 import { Latch, SemaphoreSlim } from '@zukhruf/async';
 import { CheckpointFencedError } from '@zukhruf/checkpoint';
+import { test } from '@zukhruf/parameterized-test';
 import { SchemaDriftError } from '@zukhruf/schema-drift';
 import type { SqlServerQueryable } from '@zukhruf/sql/sqlserver';
 import { waitFor } from '@zukhruf/testing/async';
@@ -15,6 +15,7 @@ import {
   Connection,
   Copy,
   CopyConfiguration,
+  type FieldSchema,
   Gauge,
   Pipeline,
   PipelineError,
@@ -1407,6 +1408,71 @@ test(
       ],
     );
   },
+);
+
+void test.each(
+  [
+    [
+      'address',
+      {
+        type: 'object',
+        description: 'Where it goes.',
+        properties: { city: { type: 'string', description: 'The city.' } },
+        required: ['city'],
+      },
+      'struct(city text)',
+    ],
+    [
+      'tags',
+      {
+        type: 'array',
+        description: 'Tags.',
+        items: { type: ['string', 'null'] },
+      },
+      'text?[]',
+    ],
+  ] as const satisfies readonly (readonly [string, FieldSchema, string])[],
+  ([name, field, spelling]) =>
+    test(`the field ${name}, which is ${spelling}, is refused by name before the source is read`, async () => {
+      await using database = await scratch();
+      const { login } = database;
+      const warehouse = new SqlServerDestination({ login });
+      const orders = new Stream({
+        name: 'orders',
+        jsonSchema: {
+          type: 'object',
+          description: 'One order.',
+          properties: { [name]: field },
+          required: [name],
+        },
+        supportedSyncModes: ['full_refresh'],
+      });
+      const source = new (class extends Notes {
+        protected override readonly catalog = new Catalog([orders]);
+      })();
+
+      await assert.rejects(
+        async () =>
+          new Pipeline({
+            clock: globalThis,
+            history: new SqlServerSyncHistory({ login }),
+            connections: [
+              new Connection({
+                name: 'orders',
+                source,
+                destination: warehouse,
+                steps: [new Copy(orders, warehouse.table('orders'))],
+              }),
+            ],
+            admission: new SemaphoreSlim(1),
+          }).run(),
+        {
+          name: 'TypeError',
+          message: `SQL Server stores a list of scalars or of objects of scalars; field ${name} is ${spelling}`,
+        },
+      );
+      assert.deepEqual(source.states, []);
+    }),
 );
 
 test('the destination refuses, with no connection, a declaration that it cannot hold', () => {

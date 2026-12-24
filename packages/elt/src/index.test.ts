@@ -396,16 +396,16 @@ void test.each(
     { type: 'array', minLength: 1, items: { type: 'string' } },
   ],
   (tags) =>
-    test(`record validation refuses the field schema ${JSON.stringify(tags)}`, () => {
-      const unsupported = new Stream({
-        name: 'nested',
-        // @ts-expect-error -- some of these schemas are invalid FieldSchemas; the check must reject them at run time too
-        jsonSchema: { type: 'object', properties: { tags } },
-        supportedSyncModes: ['full_refresh'],
-      });
+    test(`a stream refuses the field schema ${JSON.stringify(tags)}`, () => {
       assert.throws(
-        () => validateRecords(unsupported, [], 'Test'),
-        /nested\.tags declares an unsupported type/,
+        () =>
+          new Stream({
+            name: 'nested',
+            // @ts-expect-error -- some of these schemas are invalid FieldSchemas; the check must reject them at run time too
+            jsonSchema: { type: 'object', properties: { tags } },
+            supportedSyncModes: ['full_refresh'],
+          }),
+        /Stream nested\.tags declares an unsupported type/,
       );
     }),
 );
@@ -473,28 +473,18 @@ void test.each(
         required: [],
       },
     },
-    {
-      type: 'array',
-      items: {
-        type: 'object',
-        properties: {
-          languages: { type: 'array', items: { type: 'string' } },
-        },
-        required: ['languages'],
-      },
-    },
   ],
   (copies) =>
-    test(`record validation refuses the array of objects ${JSON.stringify(copies)}`, () => {
-      const unsupported = new Stream({
-        name: 'nested',
-        // @ts-expect-error -- some of these schemas are invalid FieldSchemas; the check must reject them at run time too
-        jsonSchema: { type: 'object', properties: { copies } },
-        supportedSyncModes: ['full_refresh'],
-      });
+    test(`a stream refuses the array of objects ${JSON.stringify(copies)}`, () => {
       assert.throws(
-        () => validateRecords(unsupported, [], 'Test'),
-        /nested\.copies declares an unsupported type/,
+        () =>
+          new Stream({
+            name: 'nested',
+            // @ts-expect-error -- some of these schemas are invalid FieldSchemas; the check must reject them at run time too
+            jsonSchema: { type: 'object', properties: { copies } },
+            supportedSyncModes: ['full_refresh'],
+          }),
+        /Stream nested\.copies declares an unsupported type/,
       );
     }),
 );
@@ -584,15 +574,15 @@ void test.each(
   ],
   (value) =>
     test(`string formats refuse the declaration ${JSON.stringify(value)}`, () => {
-      const declared = new Stream({
-        name: 'declared',
-        // @ts-expect-error -- some of these schemas are invalid FieldSchemas; the check must reject them at run time too
-        jsonSchema: { type: 'object', properties: { value } },
-        supportedSyncModes: ['full_refresh'],
-      });
       assert.throws(
-        () => validateRecords(declared, [], 'Test'),
-        /declared\.value declares an unsupported type/,
+        () =>
+          new Stream({
+            name: 'declared',
+            // @ts-expect-error -- some of these schemas are invalid FieldSchemas; the check must reject them at run time too
+            jsonSchema: { type: 'object', properties: { value } },
+            supportedSyncModes: ['full_refresh'],
+          }),
+        /Stream declared\.value declares an unsupported type/,
       );
     }),
 );

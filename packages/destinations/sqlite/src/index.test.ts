@@ -32,6 +32,7 @@ import {
   CopyConfiguration,
   DocumentParser,
   type FailureType,
+  type FieldSchema,
   type FileContent,
   Gauge,
   LocalFiles,
@@ -503,6 +504,99 @@ test('every name is sanitized as Airbyte does, around the names SQLite takes as 
   assert.equal(reloaded?.New_Field, 'a:New Field');
   assert.equal(reloaded.LOADED_AT_1, 'a:LOADED_AT');
 });
+
+void test.each(
+  [
+    [
+      'address',
+      {
+        type: 'object',
+        description: 'Where it goes.',
+        properties: { city: { type: 'string', description: 'The city.' } },
+        required: ['city'],
+      },
+      'struct(city text)',
+    ],
+    [
+      'tags',
+      {
+        type: 'array',
+        description: 'Tags.',
+        items: { type: ['string', 'null'] },
+      },
+      'text?[]',
+    ],
+  ] as const satisfies readonly (readonly [string, FieldSchema, string])[],
+  ([name, field, spelling]) =>
+    test(`the field ${name}, which is ${spelling}, is refused by name before the source is read`, async () => {
+      class OrderSource extends LiveSource {
+        readonly identity = 'orders';
+        readonly orders: Stream;
+        protected readonly catalog: Catalog;
+        reads = 0;
+
+        constructor(properties: Properties) {
+          super();
+          this.orders = new Stream({
+            name: 'orders',
+            jsonSchema: {
+              type: 'object',
+              description: 'One order.',
+              properties,
+              required: Object.keys(properties),
+            },
+            supportedSyncModes: ['full_refresh'],
+          });
+          this.catalog = new Catalog([this.orders]);
+        }
+
+        override coverage() {
+          return { description: 'test', selection: {} };
+        }
+
+        protected override async open() {
+          return new AsyncDisposableStack();
+        }
+
+        override changeSignals(streams: readonly Stream[]) {
+          return filled(streams);
+        }
+
+        protected override async *extract(configuration: CopyConfiguration) {
+          this.reads += 1;
+          yield { stream: configuration.stream.name, data: {} };
+        }
+      }
+
+      await using scratch = await new TemporaryFiles().directory('elt-orders-');
+      const source = new OrderSource({ [name]: field });
+      const destination = withWarehouse(
+        new SQLiteDestination({ path: join(scratch.path, 'orders.sqlite') }),
+      );
+
+      await assert.rejects(
+        async () =>
+          new Pipeline({
+            clock: globalThis,
+            history: new SQLiteSyncHistory(),
+            connections: [
+              new Connection({
+                name: 'orders',
+                source,
+                destination,
+                steps: [new Copy(source.orders, destination.table('orders'))],
+              }),
+            ],
+            admission: new SemaphoreSlim(1),
+          }).run(),
+        {
+          name: 'TypeError',
+          message: `SQLite stores a list of scalars or of objects of scalars; field ${name} is ${spelling}`,
+        },
+      );
+      assert.equal(source.reads, 0);
+    }),
+);
 
 test('array fields load as JSON arrays that SQLite checks and reads element by element', async () => {
   class ListSource extends LiveSource {

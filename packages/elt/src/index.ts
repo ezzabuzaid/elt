@@ -122,10 +122,15 @@ export {
 export { StreamChangeError } from './core/stream-change.ts';
 export {
   type FieldSchema,
+  type ListFieldSchema,
+  type OpenObjectFieldSchema,
   type Properties,
   type RecordDraft,
+  type ScalarFieldSchema,
+  type ScalarSchema,
   type SchemaRecord,
   type StreamSchema,
+  type StructFieldSchema,
   validateRecords,
 } from './core/record-validation.ts';
 export {
@@ -172,7 +177,20 @@ export {
 export { type ChangeSignal, type Check, Gauge } from './core/change-signal.ts';
 export { Stream, type SyncMode } from './core/stream.ts';
 export { Target, targetFileReads } from './core/target.ts';
-export { requireDescribed, schemaColumns } from './core/schema-columns.ts';
+export {
+  type SchemaColumn,
+  requireDescribed,
+  schemaColumns,
+} from './core/schema-columns.ts';
+export { FieldShape } from './core/shapes/field-shape.ts';
+export { ListShape } from './core/shapes/list-shape.ts';
+export { OpenShape } from './core/shapes/open-shape.ts';
+export {
+  ScalarShape,
+  type SchemaColumnType,
+} from './core/shapes/scalar-shape.ts';
+export type { NestedShape, Shape } from './core/shapes/shape.ts';
+export { type StructField, StructShape } from './core/shapes/struct-shape.ts';
 export {
   type DeduplicationColumns,
   deduplicationColumns,

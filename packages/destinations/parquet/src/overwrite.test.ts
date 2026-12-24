@@ -664,7 +664,10 @@ void test.each(
             {
               ...id,
               whole: field,
-              part: { ...field, type: [field.type, 'null'] },
+              part:
+                field.type === 'array'
+                  ? { ...field, type: ['array', 'null'] }
+                  : { ...field, type: [field.type, 'null'] },
             },
             [...values, null].map((value, id) => ({
               id,
@@ -744,34 +747,20 @@ void test.each(
     }),
 );
 
-test('an optional field that a record leaves out reads as null, in the record and in an object of an array', async () => {
+test('an optional field that a record leaves out reads as null', async () => {
   await using scratch = await new TemporaryFiles().directory('elt-parquet-');
   const lake = new Lake(scratch.path);
-  const properties: Properties = {
-    ...id,
-    note: { type: 'string' },
-    lines: {
-      type: 'array',
-      items: {
-        type: 'object',
-        properties: { sku: { type: 'string' }, price: { type: 'number' } },
-        required: ['sku'],
-      },
-    },
-  };
+  const properties: Properties = { ...id, note: { type: 'string' } };
 
   await lake
     .pipeline(
-      new Products(properties, [{ id: 1, lines: [{ sku: 'a' }] }], undefined, {
-        required: ['id', 'lines'],
-      }),
+      new Products(properties, [{ id: 1 }], undefined, { required: ['id'] }),
     )
     .run();
 
-  assert.deepEqual(
-    await lake.query('SELECT id, note, lines::VARCHAR AS lines FROM products'),
-    [{ id: '1', note: null, lines: `[{'sku': a, 'price': NULL}]` }],
-  );
+  assert.deepEqual(await lake.query('SELECT id, note FROM products'), [
+    { id: '1', note: null },
+  ]);
 });
 
 const lines: FieldSchema = {
@@ -862,28 +851,36 @@ void test.each(
     }),
 );
 
-test('a field that is an object outside an array is refused before the source is read', async () => {
-  await using scratch = await new TemporaryFiles().directory('elt-parquet-');
-  // A schema that a host reads as JSON can hold an object here, which the type
-  // refuses.
-  const size: Properties = {
-    // @ts-expect-error The type of a field has no object.
-    size: { type: 'object', properties: { width: { type: 'number' } } },
-  };
-  const source = new Products({ ...id, ...size }, [
-    { id: 1, size: { width: 2 } },
-  ]);
+void test.each(
+  [
+    [
+      'size',
+      {
+        type: 'object',
+        properties: { width: { type: 'number' } },
+        required: ['width'],
+      },
+      'struct(width real)',
+    ],
+    ['tags', { type: 'array', items: { type: ['string', 'null'] } }, 'text?[]'],
+  ] as const satisfies readonly (readonly [string, FieldSchema, string])[],
+  ([name, field, spelling]) =>
+    test(`the field ${name}, which is ${spelling}, is refused by name before the source is read`, async () => {
+      await using scratch = await new TemporaryFiles().directory(
+        'elt-parquet-',
+      );
+      const source = new Products({ ...id, [name]: field }, [{ id: 1 }]);
 
-  await assert.rejects(
-    async () => new Lake(scratch.path).pipeline(source).run(),
-    {
-      name: 'TypeError',
-      message:
-        'Parquet holds an object only as an item of an array, not as field size',
-    },
-  );
-  assert.equal(source.reads, 0);
-});
+      await assert.rejects(
+        async () => new Lake(scratch.path).pipeline(source).run(),
+        {
+          name: 'TypeError',
+          message: `Parquet stores a list of scalars or of objects of scalars; field ${name} is ${spelling}`,
+        },
+      );
+      assert.equal(source.reads, 0);
+    }),
+);
 
 test('a table folder that this process may not write fails the copy as a fault of the setup, and keeps the old table', async () => {
   await using scratch = await new TemporaryFiles().directory('elt-parquet-');

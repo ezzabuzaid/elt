@@ -1,6 +1,7 @@
 import { Deduplication } from './deduplication.ts';
 import { FileReference } from './file-read.ts';
-import type { StreamSchema } from './record-validation.ts';
+import { type StreamSchema, keepChecked } from './record-validation.ts';
+import { declaredFields } from './shapes/declared-shape.ts';
 
 export type SyncMode = 'full_refresh' | 'incremental';
 
@@ -101,6 +102,9 @@ export class Stream {
       this.defaultCursorField = Object.freeze([...defaultCursorField]);
     }
     this.emitsDeletes = emitsDeletes;
+    // A schema that no destination can store fails here, before any read. The
+    // check comes first, since a schema nested too deep overflows the clone.
+    const declared = declaredFields(jsonSchema, `Stream ${name}`);
     this.jsonSchema = structuredClone(jsonSchema);
     // Snapshot nested metadata too, so changes in a source cannot rewrite a pipeline.
     const seen = new WeakSet<object>();
@@ -112,6 +116,7 @@ export class Stream {
       Object.freeze(value);
     };
     freeze(this.jsonSchema);
+    keepChecked(this.jsonSchema, declared);
     this.primaryKey = Object.freeze([...primaryKey]);
     this.supportedSyncModes = Object.freeze([...supportedSyncModes]);
     if (partitionKey !== undefined) {
