@@ -1,5 +1,7 @@
 # The SDK reads through SqlServerDataSource of @zukhruf/sql
 
+Superseded in part on 2026-12-24 (#9891) for the connection string and `name`. `SqlServerDatabase` takes only the parts of a login, and its `name` is the `database` of the parts ([ADR 0004](./0004-an-address-is-the-parts-of-a-login.md)).
+
 Status: accepted (2026-12-11, elt #7826). Supersedes [ADR 0002](./0002-a-connection-owns-one-tedious-connection.md).
 
 The SDK had its own mssql pool (`SqlServerPool`), its own session over one tedious connection (`SqlServerConnection`, ADR 0002), its own request code with a cancel, a stream and an error classifier, and its own `quoteName`. `@zukhruf/sql/sqlserver` gives each of them once for every host: a data source over mssql with a signal on each call, a stream of the first result set, a transaction as a callback, a class per error kind and `quoteIdentifier` (zukhruf `packages/sql`, ADRs 0013 and 0015).

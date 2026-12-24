@@ -13,7 +13,7 @@ The declaration `warehouse` of `@zukhruf/schema-drift/sqlserver` of each object 
 _Avoid_: Migration (the declaration has no steps), schema (a schema is one of the two SQL Server schemas)
 
 **Login**:
-What the destination connects with: the parts of a SQL Server login, or an ADO.NET connection string. It holds credentials, so no location names it.
+What the destination connects with: the parts of a SQL Server login. It holds credentials, so no location names it.
 _Avoid_: URL (SQL Server has no URL form that `mssql` reads), connection (a connection is one session of the login)
 
 **Raw table**:

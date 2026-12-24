@@ -2,7 +2,6 @@ import assert from 'node:assert/strict';
 import { readFile, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { test } from 'node:test';
-import { setTimeout as delay } from 'node:timers/promises';
 
 import { SemaphoreSlim } from '@zukhruf/async';
 import { TemporaryFiles } from '@zukhruf/fs';
@@ -18,6 +17,7 @@ import {
   LocalFiles,
   type Partition,
   Pipeline,
+  type PipelineClock,
   Source,
   type SourceMessage,
   Stream,
@@ -171,9 +171,10 @@ function latch() {
 const pipeline = (
   connection: Connection<SQLiteTable>,
   derived: readonly View[] = [],
+  clock: PipelineClock = globalThis,
 ) =>
   new Pipeline({
-    clock: globalThis,
+    clock,
     connections: [connection],
     history: new SQLiteSyncHistory(),
     derived,
@@ -181,8 +182,20 @@ const pipeline = (
   });
 
 // A file, which keeps the checkpoints, and a pass of one copy of the stream with the
-// steps a test scripts for it.
+// steps a test scripts for it. The timers run for real, and the wall time of
+// the passes moves only with elapse, so a later pass is later by the time that
+// the test says.
 function notesFile(directory: string, stream = notes('notes')) {
+  let now = Date.UTC(2026, 0, 1);
+  const clock = {
+    Date: { now: () => now },
+    performance,
+    setTimeout,
+    clearTimeout,
+  };
+  const elapse = (ms: number) => {
+    now += ms;
+  };
   const destination = withWarehouse(
     new SQLiteDestination({
       path: join(directory, 'data.sqlite'),
@@ -201,8 +214,9 @@ function notesFile(directory: string, stream = notes('notes')) {
         steps: [copy],
       }),
       derived,
+      clock,
     );
-  return { destination, stream, connection };
+  return { destination, stream, connection, elapse };
 }
 
 // The newest position of the file.
@@ -418,7 +432,7 @@ test('a reading as of a position fails each read of the sync history, its tables
 
 test('a deduplicated row whose values changed reads as it was at the position, from a reading that names it and its commit time, and as changed at the newest one, with the commit and the load that changed it', async () => {
   await using scratch = await new TemporaryFiles().directory('elt-as-of-');
-  const { destination, connection } = notesFile(scratch.path);
+  const { destination, connection, elapse } = notesFile(scratch.path);
   await connection({
     notes: [
       note('notes', 'n1', 1, 'first'),
@@ -429,7 +443,7 @@ test('a deduplicated row whose values changed reads as it was at the position, f
   const before = newest(destination);
   const first = lastCommit(destination);
   const rows = asOf(destination, 'SELECT * FROM notes ORDER BY id');
-  await delay(5);
+  elapse(5);
   await connection({
     notes: [note('notes', 'n1', 2, 'second'), checkpoint('notes', 2)],
   }).run();
@@ -467,7 +481,7 @@ test('a deduplicated row whose values changed reads as it was at the position, f
 
 test('a deduplicated row that a later pass loads with the same values keeps its commit and its loaded_at, and its history keeps no row of it', async () => {
   await using scratch = await new TemporaryFiles().directory('elt-as-of-');
-  const { destination, stream, connection } = notesFile(scratch.path);
+  const { destination, stream, connection, elapse } = notesFile(scratch.path);
   // The replace policy has no cursor guard to refuse a record with the
   // cursor of the stored row, so only the values tell the rows apart.
   const replacing = new Copy(stream, destination.table('notes'), {
@@ -489,7 +503,7 @@ test('a deduplicated row that a later pass loads with the same values keeps its 
   ).run();
   const before = newest(destination);
   const rows = asOf(destination, 'SELECT * FROM notes ORDER BY id');
-  await delay(5);
+  elapse(5);
 
   await connection(
     {
@@ -729,7 +743,7 @@ test('the rows that a later reload swapped out read as of the position before it
 
 test('a keyless overwrite that sends one of two identical rows again keeps only the copy that left in the history, and the copy that stays keeps its commit', async () => {
   await using scratch = await new TemporaryFiles().directory('elt-as-of-');
-  const { destination, stream, connection } = notesFile(
+  const { destination, stream, connection, elapse } = notesFile(
     scratch.path,
     readings(),
   );
@@ -740,7 +754,7 @@ test('a keyless overwrite that sends one of two identical rows again keeps only 
   ).run();
   const before = newest(destination);
   const rows = asOf(destination, 'SELECT * FROM readings ORDER BY id');
-  await delay(5);
+  elapse(5);
 
   await connection(
     { readings: [sample('r1', 1), sample('r2', 2)] },
@@ -763,7 +777,7 @@ test('a keyless overwrite that sends one of two identical rows again keeps only 
 
 test('a keyless overwrite that sends one more copy of a stored row inserts only that copy, with its own commit, and the stored copy keeps its commit and its loaded_at', async () => {
   await using scratch = await new TemporaryFiles().directory('elt-as-of-');
-  const { destination, stream, connection } = notesFile(
+  const { destination, stream, connection, elapse } = notesFile(
     scratch.path,
     readings(),
   );
@@ -778,7 +792,7 @@ test('a keyless overwrite that sends one more copy of a stored row inserts only 
       'SELECT id, value, loaded_at, committed_in FROM raw_readings ORDER BY committed_in',
     );
   const first = stored();
-  await delay(5);
+  elapse(5);
 
   await connection(
     { readings: [sample('r1', 1), sample('r1', 1)] },
@@ -800,7 +814,7 @@ test('a keyless overwrite that sends one more copy of a stored row inserts only 
 
 test('an overwrite that brings the same rows again keeps no history and leaves each row with its commit and its loaded_at', async () => {
   await using scratch = await new TemporaryFiles().directory('elt-as-of-');
-  const { destination, stream, connection } = notesFile(scratch.path);
+  const { destination, stream, connection, elapse } = notesFile(scratch.path);
   const overwrite = new Copy(stream, destination.table('notes'));
   const pass = () =>
     connection(
@@ -810,7 +824,7 @@ test('an overwrite that brings the same rows again keeps no history and leaves e
   await pass();
   const before = newest(destination);
   const rows = asOf(destination, 'SELECT * FROM notes ORDER BY id');
-  await delay(5);
+  elapse(5);
 
   await pass();
 
@@ -825,7 +839,7 @@ test('an overwrite that brings the same rows again keeps no history and leaves e
 
 test('an overwrite_dedup that changes one row of two keeps only its old values in the history, and the other row keeps its commit and its loaded_at', async () => {
   await using scratch = await new TemporaryFiles().directory('elt-as-of-');
-  const { destination, stream, connection } = notesFile(scratch.path);
+  const { destination, stream, connection, elapse } = notesFile(scratch.path);
   const overwrite = new Copy(stream, destination.table('notes'), {
     syncMode: 'full_refresh',
     destinationSyncMode: 'overwrite_dedup',
@@ -837,7 +851,7 @@ test('an overwrite_dedup that changes one row of two keeps only its old values i
   ).run();
   const before = newest(destination);
   const rows = asOf(destination, 'SELECT * FROM notes ORDER BY id');
-  await delay(5);
+  elapse(5);
 
   await connection(
     {
@@ -873,7 +887,7 @@ test('an overwrite_dedup that changes one row of two keeps only its old values i
 
 test('a reload that keeps the shape of the table keeps only the row that left in the history, and a row it loads again keeps its commit and its loaded_at', async () => {
   await using scratch = await new TemporaryFiles().directory('elt-as-of-');
-  const { destination, connection } = notesFile(scratch.path);
+  const { destination, connection, elapse } = notesFile(scratch.path);
   await connection({
     notes: [
       note('notes', 'n1', 1),
@@ -890,7 +904,7 @@ test('a reload that keeps the shape of the table keeps only the row that left in
       'SELECT id, committed_in, loaded_at FROM raw_notes ORDER BY id',
     );
   const first = stored();
-  await delay(5);
+  elapse(5);
 
   await connection({
     notes: [

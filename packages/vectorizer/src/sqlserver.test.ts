@@ -61,11 +61,7 @@ const emulation = await SqlServer.emulation({ environment: process.env });
 async function scratch() {
   const database = await sqlServer.database();
   const login: SqlServerLogin = {
-    server: database.host,
-    port: database.port,
-    database: database.database,
-    user: database.user,
-    password: database.password,
+    ...database.config,
     trustServerCertificate: true,
   };
   // ROLLBACK IMMEDIATE ends every other session of the database, so the

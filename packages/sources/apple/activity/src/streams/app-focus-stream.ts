@@ -61,6 +61,7 @@ export class AppFocusStream extends BiomeActivityStream<
 > {
   readonly name = 'appFocus';
   readonly biome = new AppInFocus();
+  readonly browsing = false;
   readonly jsonSchema = {
     type: 'object',
     description:

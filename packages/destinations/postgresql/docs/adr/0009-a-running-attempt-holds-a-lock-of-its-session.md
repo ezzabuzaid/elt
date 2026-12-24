@@ -1,5 +1,7 @@
 # A running attempt holds a lock of its session
 
+Superseded in part on 2026-12-24 (context-compiler #8890) for how readers see an attempt whose session ended. The status views read it as `failed` at once, and only the stored row stays `running` until the next attempt of its connection ([ADR 0020](./0020-the-status-views-read-a-running-attempt-whose-session-ended-as-failed.md)).
+
 Superseded in part on 2026-12-09 (#7647) by [ADR 0016](./0016-a-pass-holds-one-reserved-connection-so-a-lost-session-fails-the-pass.md): the consequence that the outcome of a pass whose session lost the database replaces its `failed` record no longer holds. The pass record holds a reserved connection that postgres.js does not replace, so after a lost session `finish` and `fail` fail, and no outcome is recorded on a new session. The attempt stays `running` until the next attempt of its connection records it as `failed`.
 
 A pass whose process stopped stays `running` in `_warehouse.sync_attempts`, because no outcome comes. For example, a container restart kills a pass, and the row stays `running` until a person changes it (backlog #4661). elt-sqlite fails such a pass only when the host says that it is the sole writer of its connections (elt-sqlite ADR 0006), because a SQLite file cannot tell whether another process still runs the pass.

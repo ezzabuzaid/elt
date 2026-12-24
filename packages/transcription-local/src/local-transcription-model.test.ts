@@ -16,6 +16,7 @@ import {
   Pool,
   PoolWorkers,
 } from '@zukhruf/pool';
+import { ZodError } from 'zod';
 
 import { LocalTranscriptionModel } from './local-transcription-model.ts';
 import { transcriptionKind } from './transcription-kind.ts';
@@ -110,19 +111,27 @@ test('a cancelled call never borrows an engine and invalid configuration is refu
     { name: 'AbortError' },
   );
   assert.equal(engines, 0);
-  assert.throws(() =>
-    LocalTranscriptionModel.parse({
-      name: 'cohere-transcribe-arabic-07-2026',
-      path: '/models/cohere.gguf',
-      language: '',
-    }),
+  const refuses = (field: string) => (error: unknown) =>
+    error instanceof ZodError &&
+    error.issues.length === 1 &&
+    error.issues[0]?.path.join('.') === field;
+  assert.throws(
+    () =>
+      LocalTranscriptionModel.parse({
+        name: 'cohere-transcribe-arabic-07-2026',
+        path: '/models/cohere.gguf',
+        language: '',
+      }),
+    refuses('language'),
   );
-  assert.throws(() =>
-    LocalTranscriptionModel.parse({
-      name: 'cohere-transcribe-arabic-07-2026',
-      path: '',
-      language: 'ar',
-    }),
+  assert.throws(
+    () =>
+      LocalTranscriptionModel.parse({
+        name: 'cohere-transcribe-arabic-07-2026',
+        path: '',
+        language: 'ar',
+      }),
+    refuses('path'),
   );
 });
 

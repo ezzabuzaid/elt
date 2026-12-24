@@ -1,7 +1,13 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { hash } from 'node:crypto';
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import {
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  watch,
+  writeFileSync,
+} from 'node:fs';
 import {
   chmod,
   mkdir,
@@ -15,7 +21,6 @@ import { homedir } from 'node:os';
 import { basename, dirname, join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import type { TestContext } from 'node:test';
-import { setTimeout as sleep } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import { crc32, deflateSync } from 'node:zlib';
 
@@ -1527,6 +1532,42 @@ test('A message file rewritten mid-read fails only messageFiles, even once its r
   });
 });
 
+test('A property list that Mail writes again after the listing loads as it stands when it is read', async (t) => {
+  await using dir = await new TemporaryFiles().directory('elt-mail-');
+  const store = await fixture(join(dir.path, 'Mail'));
+  const source = new AppleMailSource({
+    path: store.root,
+    accounts: store.accounts,
+  });
+  const { streams } = await source.discover({ signal: t.signal });
+
+  // Each file changes as the stream that reads it starts, after the listing.
+  const { failed, records } = await readAll(source, t.signal, {
+    streams,
+    during: async (message) => {
+      if (
+        message instanceof StreamStatus &&
+        message.stream === source.mailboxProperties.name &&
+        message.status === 'STARTED'
+      )
+        await writeFile(
+          join(store.root, 'V10/ACCOUNT/Inbox.mbox/Info.plist'),
+          xml(
+            '<dict><key>written</key><string>while Mail was open</string></dict>',
+          ),
+        );
+    },
+  });
+
+  assertFailed(failed, {});
+  assert.deepEqual(
+    values(records, 'mailboxProperties', 'properties').map((properties) =>
+      JSON.parse(String(properties)),
+    ),
+    [{ written: 'while Mail was open' }],
+  );
+});
+
 test('A detached file removed mid-read fails only messageParts and attachments, and a removed configuration file only configuration', async (t) => {
   await using dir = await new TemporaryFiles().directory('elt-mail-');
   const store = await fixture(join(dir.path, 'Mail'));
@@ -1572,20 +1613,20 @@ const skippingRetryWaits: PipelineClock = {
   clearTimeout: globalThis.clearTimeout,
 };
 
-test('A run whose read meets a file Mail rewrites reads it again and loads it', async () => {
+test('A run whose read meets a message file Mail rewrites reads it again and loads it', async () => {
   await using dir = await new TemporaryFiles().directory('elt-mail-changing-');
   const store = await fixture(join(dir.path, 'Mail'));
-  const rules = join(store.root, 'V10/MailData/SyncedRules.plist');
-  const unchanged = await readFile(rules);
+  const message = join(store.data, 'Messages/1.partial.emlx');
+  const unchanged = await readFile(message);
   // Mail writes its store only while it runs, so the first open of the
   // Accounts store, which comes after the pass listed Mail's files and
-  // before it reads rules, rewrites the rules file as Mail would.
+  // before it reads message files, rewrites one as Mail would.
   const accounts = new (class extends AccountsStore {
     #rewrites = 1;
     override open() {
       if (this.#rewrites > 0) {
         this.#rewrites -= 1;
-        writeFileSync(rules, unchanged);
+        writeFileSync(message, unchanged);
       }
       return super.open();
     }
@@ -1603,7 +1644,7 @@ test('A run whose read meets a file Mail rewrites reads it again and loads it', 
         name: 'test',
         source,
         destination,
-        steps: [source.accounts, source.rules].map(
+        steps: [source.accounts, source.messageFiles].map(
           (stream) => new Copy(stream, destination.table(stream.name)),
         ),
       }),
@@ -1623,8 +1664,10 @@ test('A run whose read meets a file Mail rewrites reads it again and loads it', 
   );
   assert.ok(
     Number(
-      rows(join(dir.path, 'out.sqlite'), 'SELECT count(*) AS n FROM rules')[0]
-        ?.n,
+      rows(
+        join(dir.path, 'out.sqlite'),
+        'SELECT count(*) AS n FROM "messageFiles"',
+      )[0]?.n,
     ) > 0,
   );
 });
@@ -3409,9 +3452,30 @@ test('a Mail watch makes no pass while Mail and the Accounts store hold still, a
   for (const path of [store.index, `${store.index}-wal`])
     if (existsSync(path))
       await utimes(path, new Date(+written + 100_000_000), written);
-  // FSEvents reports those writes a few milliseconds late, none after 200 ms
-  // (probed for #2235); a watch started sooner would see them.
-  await sleep(500);
+  // FSEvents reports those writes a few milliseconds late, so a watch that
+  // starts now would see them. It reports in order: once a watch of the folder
+  // saw a mark made after them, they are past. The watch says nothing when it
+  // starts to run, so the test makes marks until it sees one.
+  {
+    const seen = new Set<string | null>();
+    const marks: string[] = [];
+    using watches = new DisposableStack();
+    watches.adopt(
+      watch(dir.path, { recursive: true }, (_, name) => seen.add(name)),
+      (watcher) => watcher.close(),
+    );
+    await waitFor(
+      async () => {
+        if (!marks.some((mark) => seen.has(mark))) {
+          const mark = `mark-${marks.length}`;
+          marks.push(mark);
+          await mkdir(join(dir.path, mark));
+        }
+        assert.ok(seen.has(marks.at(-1) ?? null), 'the last mark was not seen');
+      },
+      { signal: t.signal, interval: 20 },
+    );
+  }
   const source = new AppleMailSource({
     path: store.root,
     accounts: scratchAccounts(join(dir.path, 'Accounts4.sqlite')),

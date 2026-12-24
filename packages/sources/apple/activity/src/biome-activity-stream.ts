@@ -17,6 +17,7 @@ import type { BiomeSegment, BiomeStream } from '@eltjs/sdk-apple-biome';
 
 import type { ActivityScan } from './activity-scan.ts';
 import { retainedSince } from './activity-values.ts';
+import { SyncedRetention } from './synced-retention.ts';
 
 // Bumped whenever a stream's records change shape, so every segment is read
 // again.
@@ -67,11 +68,15 @@ export const biomeAddress = {
 // An Activity stream over one Biome stream: its description, and how one
 // decoded event becomes a row. Reading is the same for every stream — list
 // the segments, read each changed one, project its records — so streams
-// supply only the projection.
+// supply only the projection, and say whether their records are browsing.
 export abstract class BiomeActivityStream<P extends Properties, E> {
   readonly store = 'biome';
   abstract readonly name: string;
   abstract readonly biome: BiomeStream<E>;
+  // Whether the records are browsing history, which a user clears to delete
+  // it: then a record of any device that disappears before its maximum age is
+  // deleted. In any other stream, only this Mac's own record is.
+  abstract readonly browsing: boolean;
   abstract readonly jsonSchema: {
     readonly type: 'object';
     readonly description: string;
@@ -100,7 +105,7 @@ export abstract class BiomeActivityStream<P extends Properties, E> {
   }
 
   // Incremental copies read only the segments whose fingerprint changed, and
-  // keep the rows of records macOS expired.
+  // keep the rows of records that expired.
   async *messages(
     configuration: CopyConfiguration,
     _state: unknown,
@@ -116,9 +121,12 @@ export abstract class BiomeActivityStream<P extends Properties, E> {
         records: () => this.#read(segment),
       })),
     );
+    const horizon = retainedSince(scan.startedAt, this.retentionDays);
     await using snapshot = await resumeGroupedSnapshot(configuration, states);
     yield* diffGroupedSnapshot(configuration, groups, snapshot, {
-      policy: new Retention(retainedSince(scan.startedAt, this.retentionDays)),
+      policy: this.browsing
+        ? new Retention(horizon)
+        : new SyncedRetention(horizon),
       signal,
     });
   }

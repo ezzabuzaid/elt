@@ -3,11 +3,12 @@ import { AsyncLocalStorage } from 'node:async_hooks';
 import { execFile } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { extname, join } from 'node:path';
-import { setTimeout as sleep } from 'node:timers/promises';
+import { setImmediate } from 'node:timers/promises';
 import { pathToFileURL } from 'node:url';
 import { promisify } from 'node:util';
 
 import {
+  type AcquireOptions,
   type Check,
   Gauge,
   Latch,
@@ -1894,16 +1895,18 @@ test('under a watch, a copy that a newer run of its checkpoint fenced is yielded
   // claim fences the watch's, before it emits its checkpoint.
   class Fencing extends ContextSource {
     extracts = 0;
+    // The version of right, which the test moves; left never changes.
+    version = 0;
 
     override changeSignals(streams: readonly Stream[]): Iterable<ChangeSignal> {
-      return [
-        {
-          gauge: new Upstream(() => 0),
-          streams,
-          interval: 60_000,
-          timeout: 60_000,
-        },
-      ];
+      return streams.map((stream) => ({
+        gauge: new Upstream(() =>
+          stream.name === this.right.name ? this.version : 0,
+        ),
+        streams: [stream],
+        interval: 5,
+        timeout: 60_000,
+      }));
     }
 
     protected override async *extract(
@@ -1934,10 +1937,10 @@ test('under a watch, a copy that a newer run of its checkpoint fenced is yielded
   try {
     const first = await watching.next();
     monotonic += 3_600_000;
-    const again = await Promise.race([
-      watching.next().then(() => 'loaded again'),
-      sleep(200).then(() => 'not loaded again'),
-    ]);
+    // A retry of left would be due now, so the pass that loads right would
+    // load left too, or come after a pass of left.
+    source.version += 1;
+    const second = await watching.next();
 
     const pass = first.value;
     assert.ok(pass?.kind === 'pass');
@@ -1948,7 +1951,11 @@ test('under a watch, a copy that a newer run of its checkpoint fenced is yielded
       left?.failures[0]?.error instanceof CheckpointFencedError,
       String(left?.failures[0]?.error),
     );
-    assert.equal(again, 'not loaded again');
+    const next = second.value;
+    assert.ok(next?.kind === 'pass');
+    const [right, ...others] = next.outcomes;
+    assert.equal(right?.copy.from.name, source.right.name);
+    assert.deepEqual(others, []);
     assert.equal(source.extracts, 2);
   } finally {
     controller.abort();
@@ -2610,7 +2617,7 @@ class Counted extends ContextSource {
     this.#reads.now += 1;
     this.#reads.most = Math.max(this.#reads.most, this.#reads.now);
     try {
-      await sleep(10);
+      await setImmediate();
       yield* super.extract(configuration, state, partition, context);
     } finally {
       this.#reads.now -= 1;
@@ -2763,19 +2770,19 @@ test('an escalated failure of a pass ends the wait of a later pass for its permi
 });
 
 test('a watch that stops while a pass waits for its permit ends with no error, and the waiting pass begins no attempt and reads nothing', async () => {
-  const checked = Promise.withResolvers<void>();
-  class Checked extends ContextSource {
-    override changeSignals(streams: readonly Stream[]): ChangeSignal[] {
-      const gauge = new Upstream(() => {
-        checked.resolve();
-        return 0;
-      });
-      return [{ gauge, streams, interval: 5, timeout: 5 }];
+  // An admission that says when a pass waits in its line.
+  class Line extends SemaphoreSlim {
+    readonly joined = new Latch();
+
+    override acquire(options: AcquireOptions): Promise<Disposable> {
+      const permit = super.acquire(options);
+      this.joined.open();
+      return permit;
     }
   }
-  const waiting = new Checked();
+  const waiting = new ContextSource();
   const history = new MemoryHistory();
-  const admission = new SemaphoreSlim(1);
+  const admission = new Line(1);
   const pipeline = new Pipeline({
     clock: globalThis,
     history,
@@ -2788,9 +2795,9 @@ test('a watch that stops while a pass waits for its permit ends with no error, a
   const watching = Array.fromAsync(
     pipeline.watch({ signal: controller.signal }),
   );
-  await checked.promise;
-  // From a macrotask, so the first pass has asked for its permit.
-  await sleep(20);
+  await admission.joined.wait();
+  // From a macrotask, so the stop comes while the pass waits.
+  await setImmediate();
   controller.abort(new Error('the host stops'));
   const events = await watching;
 
@@ -4017,16 +4024,20 @@ test('a watch ends when its signal aborts, also while the read of a gauge ignore
 });
 
 test('a stopping watch waits for the gauges of its change signals to finish stopping', async () => {
-  let stopped = false;
-  // A gauge whose stop takes a moment, as ending a helper process does.
+  const stopping = new Latch();
+  const released = new Latch();
+  const events: string[] = [];
+  // A gauge whose stop lasts until the test releases it, as ending a helper
+  // process takes a moment.
   class Helper extends Gauge<number> implements AsyncDisposable {
     protected async read(): Promise<number> {
       return 0;
     }
 
     async [Symbol.asyncDispose](): Promise<void> {
-      await sleep(50);
-      stopped = true;
+      stopping.open();
+      await released.wait();
+      events.push('gauge stopped');
     }
   }
   class Slow extends ContextSource {
@@ -4042,12 +4053,20 @@ test('a stopping watch waits for the gauges of its change signals to finish stop
   });
   const controller = new AbortController();
 
-  for await (const event of pipeline.watch({ signal: controller.signal })) {
-    if (event.kind !== 'pass') continue;
-    controller.abort();
-  }
+  const watched = (async () => {
+    for await (const event of pipeline.watch({ signal: controller.signal })) {
+      if (event.kind !== 'pass') continue;
+      controller.abort();
+    }
+    events.push('watch ended');
+  })();
+  await stopping.wait();
+  // A watch that did not wait for its gauge would end in this turn.
+  await setImmediate();
+  released.open();
+  await watched;
 
-  assert.equal(stopped, true);
+  assert.deepEqual(events, ['gauge stopped', 'watch ended']);
 });
 
 test('under a watch, a dataset that fails while the watch waits for a change is yielded with no pass after it, and the watch goes on to the pass of the next change', async (t) => {
@@ -4342,7 +4361,7 @@ test("a run whose dataset's failureType throws rejects with that error, and leav
       (error: unknown) => error,
     );
     // Node.js reports an unhandled rejection once the microtasks ran.
-    await sleep(0);
+    await setImmediate();
 
     assert.equal(error, broken);
     assert.deepEqual(unhandled, []);
@@ -4776,7 +4795,7 @@ test('a dataset whose retry came due while the refresh after the pass still ran 
   try {
     await pipeline.run();
     // A warning is emitted on the next tick after its timer was set.
-    await sleep(0);
+    await setImmediate();
 
     assert.deepEqual(
       { tries, waits, warnings },
@@ -4789,6 +4808,8 @@ test('a dataset whose retry came due while the refresh after the pass still ran 
 
 test('a stopped watch ends only once the derived refresh it started has ended', async () => {
   const started = new Latch();
+  const aborted = new Latch();
+  const released = new Latch();
   const events: string[] = [];
   class Held extends DerivedDataset<NamedTarget> {
     readonly name = 'held';
@@ -4797,7 +4818,7 @@ test('a stopped watch ends only once the derived refresh it started has ended', 
     }
     override async refresh(): Promise<void> {
       started.open();
-      await sleep(200);
+      await released.wait();
       events.push('refresh ended');
     }
   }
@@ -4810,12 +4831,20 @@ test('a stopped watch ends only once the derived refresh it started has ended', 
   });
   const controller = new AbortController();
 
-  for await (const event of pipeline.watch({ signal: controller.signal })) {
-    if (event.kind !== 'pass') continue;
-    await started.wait();
-    controller.abort();
-  }
-  events.push('watch ended');
+  const watched = (async () => {
+    for await (const event of pipeline.watch({ signal: controller.signal })) {
+      if (event.kind !== 'pass') continue;
+      await started.wait();
+      controller.abort();
+      aborted.open();
+    }
+    events.push('watch ended');
+  })();
+  await aborted.wait();
+  // A watch that did not wait for its refresh would end in this turn.
+  await setImmediate();
+  released.open();
+  await watched;
 
   assert.deepEqual(events, ['refresh ended', 'watch ended']);
 });

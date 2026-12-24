@@ -14,20 +14,26 @@ import { homedir, hostname } from 'node:os';
 import { join } from 'node:path';
 import type { DatabaseSync } from 'node:sqlite';
 import { test } from 'node:test';
-import { setTimeout } from 'node:timers/promises';
 import { pathToFileURL } from 'node:url';
 
-import { ChangeWatcher, SemaphoreSlim } from '@zukhruf/async';
+import {
+  ChangeWatcher,
+  type Check,
+  Gauge,
+  SemaphoreSlim,
+} from '@zukhruf/async';
 import { TemporaryFiles } from '@zukhruf/fs';
 import { RollbackJournal, UnchangedJournal, open } from '@zukhruf/sqlite-open';
 import { waitFor } from '@zukhruf/testing/async';
 
 import {
+  type ChangeSignal,
   Connection,
   Copy,
   Pipeline,
   PipelineError,
   type Source,
+  type Stream,
 } from '@eltjs/elt';
 import {
   SQLiteDestination,
@@ -1330,10 +1336,46 @@ test('a Chromium store that cannot be read fails only its streams, as config whe
   }
 });
 
+// Reads what gauge reads, and tells each check that reads it.
+class ToldGauge extends Gauge<string> implements Disposable {
+  readonly #gauge: ChangeSignal['gauge'];
+  readonly #told: () => void;
+
+  constructor(gauge: ChangeSignal['gauge'], told: () => void) {
+    super();
+    this.#gauge = gauge;
+    this.#told = told;
+  }
+
+  protected override async read(check: Check): Promise<string> {
+    this.#told();
+    return String(await this.#gauge.value(check));
+  }
+
+  [Symbol.dispose](): void {
+    if (isDisposable(this.#gauge)) this.#gauge[Symbol.dispose]();
+  }
+}
+
 test('a Chromium watch loads only the streams of the store that changed, while the browser holds its History', async (t) => {
   await using scratch = await new TemporaryFiles().directory('chromium-');
   const { root, profile } = await browserFixture(scratch.path, dia);
-  const source = new ChromiumSource({ browser: dia, home: scratch.path });
+  // How many checks of the watch have read History.
+  let historyChecks = 0;
+  const source = new (class extends ChromiumSource {
+    override changeSignals(streams: readonly Stream[]): ChangeSignal[] {
+      return [...super.changeSignals(streams)].map((signal) =>
+        signal.streams.some(({ name }) => name === 'historyVisits')
+          ? {
+              ...signal,
+              gauge: new ToldGauge(signal.gauge, () => {
+                historyChecks += 1;
+              }),
+            }
+          : signal,
+      );
+    }
+  })({ browser: dia, home: scratch.path });
   const { streams } = await source.discover({ signal: t.signal });
   const chromium = await chromiumImport(
     source,
@@ -1351,7 +1393,8 @@ test('a Chromium watch loads only the streams of the store that changed, while t
   // The visit comes after two checks found History unchanged, while the
   // watch goes on: a change that the first pass's own read made is a pass of
   // its own, before the visit. The history records the first such check at
-  // once; the watch checks again each second.
+  // once. The watch starts a check only after the one before it, so once two
+  // more started, the second one ended.
   const visit = async () => {
     await waitFor(
       () =>
@@ -1363,7 +1406,11 @@ test('a Chromium watch loads only the streams of the store that changed, while t
         ),
       { signal: t.signal, interval: 5 },
     );
-    await setTimeout(1_500);
+    const recorded = historyChecks;
+    await waitFor(() => assert.ok(historyChecks >= recorded + 2), {
+      signal: t.signal,
+      interval: 5,
+    });
     addVisit(browser, 12, 1, t2);
   };
   const visiting: Promise<void>[] = [];

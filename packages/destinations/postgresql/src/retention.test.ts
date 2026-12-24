@@ -118,7 +118,7 @@ function warehouse(
   retention?: Temporal.Duration,
   stream: Stream = notes(),
 ) {
-  let now = Date.now();
+  let now = Date.UTC(2026, 0, 1);
   const clock = {
     Date: { now: () => now },
     performance,

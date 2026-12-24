@@ -18,7 +18,7 @@ The copies stay until their files move onto `TestClock`. The clock is not a fake
 ## Copied from `src/origins.test.ts` to `src/web-source.test.ts` of `packages/sources/web/pages`
 
 - `clock(now)`, `settled()` and `ran()`: the code is the same.
-- Only the test of the spacing of requests uses this clock. The other tests of the file use `globalThis`, or a clock of their own, because they assert no gap between requests.
+- The test of the spacing of requests, the test of a slow article that holds back later downloads, and two watch tests use this clock. The other tests of the file use `globalThis`, or a clock of their own, because they assert no gap between requests.
 
 ## Copied from `src/origins.test.ts` to `src/link-discovery.test.ts` of `packages/sources/web/pages`
 

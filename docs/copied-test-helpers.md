@@ -126,14 +126,33 @@ A third place in the package moves it into `src/testing/`. Until then, mirror ea
 
 `shiftedClock()` gives the clock of one test's pipelines: the process's timers and high-resolution clock, and a wall clock that ticks with the process's and that `later(ms)` moves ahead, because revisits and blocks wait hours. The test hands it to its `Pipeline` as `clock`. The tests of a file run at the same time (the `@zukhruf/nx` test runner, zukhruf ADR 0026), so a test never replaces the process's `Date` with `t.mock.method(Date, 'now')` or `t.mock.timers`: every other test's pipeline reads that `Date` too, and two such mocks stack, so each test saw the sum of the others' shifts, and one restored out of order stayed for the rest of the file.
 
-### Copied, two places in one package (strike 2)
+### Copied, three places in two packages (#6948)
 
-| Package                      | File                     | What differs                                    |
-| ---------------------------- | ------------------------ | ----------------------------------------------- |
-| `packages/sources/web/pages` | `src/web-source.test.ts` | The source                                      |
-| `packages/sources/web/pages` | `src/gone-pages.test.ts` | Nothing; `runs(origin, stream, clock)` takes it |
+| Package                         | File                     | What differs                                    |
+| ------------------------------- | ------------------------ | ----------------------------------------------- |
+| `packages/sources/web/pages`    | `src/web-source.test.ts` | The source                                      |
+| `packages/sources/web/pages`    | `src/gone-pages.test.ts` | Nothing; `runs(origin, stream, clock)` takes it |
+| `packages/sources/opensooq/web` | `src/listings.test.ts`   | Nothing                                         |
 
-A third place in the package moves it into `src/testing/`. Until then, mirror each fix in both files and name both in the commit.
+#6948 decides the one form, with the moved clock below. Until then, mirror each fix in the three files and name them in the commit.
+
+## Moved clock
+
+A clock with the process's timers and high-resolution clock, and a wall time that starts at a fixed date and moves only when the test moves it. A database test needs it: its reads and writes take real time, but the times that it compares must be known. Where a test runs more than one pass, move the time between them, or a time that a later pass writes by mistake is equal to the right one.
+
+### Written by hand, past strike 3 (#6948)
+
+| Package                              | Files in `src/`                                                                                                                                                   |
+| ------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `packages/destinations/postgresql`   | `index.test.ts` (`movedClock()`), `as-of-reading.test.ts`, `retention.test.ts`                                                                                    |
+| `packages/destinations/sqlite`       | `index.test.ts` (`movedClock()`), `as-of-reading.test.ts`, `as-of-definitions.test.ts`, `computed-as-of.test.ts`, `computed-dataset.test.ts`, `retention.test.ts` |
+| `packages/destinations/sqlserver`    | `index.test.ts`                                                                                                                                                   |
+| `packages/sources/woocommerce/store` | `products.test.ts`                                                                                                                                                |
+| `apps/proactive`                     | `engine/automations.test.ts`                                                                                                                                      |
+| `packages/eca`                       | `eca.test.ts`                                                                                                                                                     |
+| `packages/sdks/web/crawler`          | `revisit.test.ts`                                                                                                                                                 |
+
+Write no new copy: #6948 decides the one form and moves each of these to it.
 
 ## App bundle of a Node clone
 

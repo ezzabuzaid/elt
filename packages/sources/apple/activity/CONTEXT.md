@@ -21,7 +21,7 @@ The device that wrote a record: `local` for this Mac, or the identifier of a syn
 _Avoid_: Device (the `devices` stream lists devices), source
 
 **Maximum age**:
-The time that macOS keeps the records of a stream, as the BiomeLibrary of macOS compiles it: 28 days for most streams. A record older than its maximum age expires.
+The time that macOS keeps the records of a stream, as the BiomeLibrary of macOS compiles it: 28 days for most streams. A record older than its maximum age expires. A younger record that goes away is deleted, or expires when another device wrote it and it is not browsing history.
 _Avoid_: Retention (the deletion policy `Retention` uses it), TTL
 
 **Tombstone**:

@@ -3609,61 +3609,57 @@ test('a Calendar watch whose helper is slow to start records no failed pass, thr
   }
 });
 
-test(
-  'Calendar reads this Mac’s event store into SQLite through the native helper',
-  { timeout: 300_000 },
-  async (t) => {
-    if (process.platform !== 'darwin') return t.skip('EventKit requires macOS');
-    if (!(await readable('events'))) return t.skip('no Calendar access');
-    // The read must see an event store that holds still, so no other test may
-    // write the shared calendar meanwhile. Null leaves nothing to hold: no
-    // test can write then.
-    await using _calendar = await ScratchCalendar.create();
-    await using scratch = await new TemporaryFiles().directory(
-      'elt-eventkit-live-',
-    );
-    const day = 24 * 60 * 60 * 1000;
-    const now = Date.now();
-    const source = new AppleCalendarSource({
-      store: new CalendarStore(helper, { env: process.env }),
-      startAt: new Date(now - 7 * day).toISOString(),
-      endAt: new Date(now + 7 * day).toISOString(),
-    });
-    const sqlite = withWarehouse(
-      new SQLiteDestination({
-        path: join(scratch.path, 'calendar.sqlite'),
+test('Calendar reads this Mac’s event store into SQLite through the native helper', async (t) => {
+  if (process.platform !== 'darwin') return t.skip('EventKit requires macOS');
+  if (!(await readable('events'))) return t.skip('no Calendar access');
+  // The read must see an event store that holds still, so no other test may
+  // write the shared calendar meanwhile. Null leaves nothing to hold: no
+  // test can write then.
+  await using _calendar = await ScratchCalendar.create();
+  await using scratch = await new TemporaryFiles().directory(
+    'elt-eventkit-live-',
+  );
+  const day = 24 * 60 * 60 * 1000;
+  const now = Date.now();
+  const source = new AppleCalendarSource({
+    store: new CalendarStore(helper, { env: process.env }),
+    startAt: new Date(now - 7 * day).toISOString(),
+    endAt: new Date(now + 7 * day).toISOString(),
+  });
+  const sqlite = withWarehouse(
+    new SQLiteDestination({
+      path: join(scratch.path, 'calendar.sqlite'),
+    }),
+  );
+  const streams = (await source.discover({ signal: t.signal })).streams;
+
+  const outcomes = await new Pipeline({
+    clock: globalThis,
+    history: new SQLiteSyncHistory(),
+    connections: [
+      new Connection({
+        name: 'live',
+        source,
+        destination: sqlite,
+        steps: streams.map(
+          (stream) => new Copy(stream, sqlite.table(stream.name)),
+        ),
       }),
+    ],
+    admission: new SemaphoreSlim(1),
+  }).run();
+
+  assert.equal(outcomes.length, streams.length);
+  using database = open(sqlite.path, { readOnly: true });
+  for (const { copy, count } of outcomes)
+    assert.equal(
+      database
+        .prepare(`SELECT count(*) AS count FROM "${copy.from.name}"`)
+        .get()?.count,
+      count,
+      copy.from.name,
     );
-    const streams = (await source.discover({ signal: t.signal })).streams;
-
-    const outcomes = await new Pipeline({
-      clock: globalThis,
-      history: new SQLiteSyncHistory(),
-      connections: [
-        new Connection({
-          name: 'live',
-          source,
-          destination: sqlite,
-          steps: streams.map(
-            (stream) => new Copy(stream, sqlite.table(stream.name)),
-          ),
-        }),
-      ],
-      admission: new SemaphoreSlim(1),
-    }).run();
-
-    assert.equal(outcomes.length, streams.length);
-    using database = open(sqlite.path, { readOnly: true });
-    for (const { copy, count } of outcomes)
-      assert.equal(
-        database
-          .prepare(`SELECT count(*) AS count FROM "${copy.from.name}"`)
-          .get()?.count,
-        count,
-        copy.from.name,
-      );
-  },
-);
+});
 
 // Each stream Calendar discovers, and whether its coverage is the event window.
 const coverages = [

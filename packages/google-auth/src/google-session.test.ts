@@ -68,6 +68,13 @@ test('a refused consent still settles the listener so the flow can report it', a
   assert.equal(await answered, redirect);
 });
 
+// The error of a fetch that found no listener on its port.
+const refused = (error: unknown) =>
+  error instanceof TypeError &&
+  Error.isError(error.cause) &&
+  'code' in error.cause &&
+  error.cause.code === 'ECONNREFUSED';
+
 test('a listener nobody answers times out and closes', async () => {
   using listener = await listenForCallback({
     timeoutMs: 20,
@@ -78,7 +85,7 @@ test('a listener nobody answers times out and closes', async () => {
     listener.callback('state-1'),
     (error: unknown) => error instanceof OAuthCallbackTimeoutError,
   );
-  await assert.rejects(fetch(listener.redirectUri));
+  await assert.rejects(fetch(listener.redirectUri), refused);
 });
 
 const client = { clientId: 'client-id', clientSecret: 'client-secret' };
@@ -289,7 +296,7 @@ test('a failed browser opener rejects consent and closes the callback listener',
     (error) => error === failure,
   );
   assert.ok(redirectUri);
-  await assert.rejects(fetch(redirectUri));
+  await assert.rejects(fetch(redirectUri), refused);
 });
 
 test('the first session runs consent and stores the grant; the next reuses it', async () => {

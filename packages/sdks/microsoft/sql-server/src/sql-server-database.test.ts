@@ -1,6 +1,5 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
-import { setTimeout as sleep } from 'node:timers/promises';
 import { inspect } from 'node:util';
 
 import { test } from '@zukhruf/parameterized-test';
@@ -13,7 +12,11 @@ import {
   SqlServerLockTimeoutError,
   SqlServerPermissionDeniedError,
 } from '@zukhruf/sql/sqlserver';
-import { type Database, SqlServer } from '@zukhruf/testing/sqlserver';
+import { waitFor } from '@zukhruf/testing/async';
+import {
+  SqlServer,
+  type SqlServerDatabase as TestDatabase,
+} from '@zukhruf/testing/sqlserver';
 
 import {
   ChangeHistoryExpiredError,
@@ -33,9 +36,9 @@ const sqlServer = new SqlServer({ environment: process.env });
 
 // A real db_datareader identity, with the additional grants this test needs.
 // The database belongs to Zukhruf; this scope owns only the server login. Its
-// password holds a semicolon and braces, which only the parts carry whole.
+// password holds a semicolon and braces, which an address carries whole.
 async function readOnlyLogin(
-  database: Database,
+  database: TestDatabase,
   admin: MssqlDataSource,
   setup: string,
 ) {
@@ -69,14 +72,7 @@ async function readOnlyLogin(
   const owned = resources.move();
   return {
     user: `[${user}]`,
-    login: {
-      server: database.host,
-      port: database.port,
-      database: database.database,
-      user,
-      password,
-      trustServerCertificate: true,
-    },
+    login: { ...database.config, user, password, trustServerCertificate: true },
     [Symbol.asyncDispose]: () => owned.disposeAsync(),
   };
 }
@@ -130,12 +126,19 @@ async function changes(
 
 test('a server that cannot be reached is not reachable, and a login it refuses fails its authentication, neither naming the password', async () => {
   await using scratch = await sqlServer.database();
-  const unreachable = new SqlServerDatabase(
-    'Server=localhost,1;Database=shop;User Id=sa;Password=never-printed;Connect Timeout=3',
-  );
-  const refusing = new SqlServerDatabase(
-    `Server=${scratch.host},${scratch.port};Database=${scratch.database};User Id=nobody_${randomUUID().slice(0, 8)};Password=never-printed;Encrypt=true;TrustServerCertificate=true`,
-  );
+  const unreachable = new SqlServerDatabase({
+    server: 'localhost',
+    port: 1,
+    database: 'shop',
+    user: 'sa',
+    password: 'never-printed',
+  });
+  const refusing = new SqlServerDatabase({
+    ...scratch.config,
+    user: `nobody_${randomUUID().slice(0, 8)}`,
+    password: 'never-printed',
+    trustServerCertificate: true,
+  });
 
   const down = await unreachable.open().then(
     () => assert.fail('nothing listens on port 1'),
@@ -158,7 +161,7 @@ test('a server that cannot be reached is not reachable, and a login it refuses f
   }
 });
 
-test('parts give the server a password that holds a semicolon and braces whole, where its connection string cuts it, and they trust a self-signed certificate only when they say so', async () => {
+test('an address gives the server a password that holds a semicolon and braces whole, and trusts a self-signed certificate only when it says so', async () => {
   await using scratch = await sqlServer.database();
   await using clients = new AsyncDisposableStack();
   const admin = clients.use(
@@ -167,14 +170,6 @@ test('parts give the server a password that holds a semicolon and braces whole, 
   await using reader = await readOnlyLogin(scratch, admin, '');
   const { server, port, database, user, password } = reader.login;
 
-  const cut = await new SqlServerDatabase(
-    `Server=${server},${port};Database=${database};User Id=${user};Password=${password};Encrypt=true;TrustServerCertificate=true`,
-  )
-    .open()
-    .then(
-      () => assert.fail('the connection string cut the password'),
-      (error: unknown) => error,
-    );
   const untrusted = await new SqlServerDatabase({
     server,
     port,
@@ -190,7 +185,6 @@ test('parts give the server a password that holds a semicolon and braces whole, 
 
   await using session = await new SqlServerDatabase(reader.login).open();
   assert.deepEqual(await session.tables(), []);
-  assert.ok(cut instanceof SqlServerAuthenticationFailedError, String(cut));
   assert.ok(
     untrusted instanceof SqlServerDatabaseNotReachableError,
     String(untrusted),
@@ -308,7 +302,7 @@ function described(change: SqlServerChange): string {
     : `delete ${JSON.stringify(change.key)}`;
 }
 
-test('a Change Tracking version the history no longer covers, after a truncate or ahead of the database, is refused as expired', async () => {
+test('a Change Tracking version the history no longer covers, after a truncate or ahead of the database, is refused as expired', async (t) => {
   await using scratch = await sqlServer.database();
   await using clients = new AsyncDisposableStack();
   const admin = clients.use(
@@ -349,12 +343,26 @@ test('a Change Tracking version the history no longer covers, after a truncate o
     }),
     ChangeHistoryExpiredError,
   );
+  const [tracking] = await admin.query(
+    "SELECT CONVERT(varchar(30), create_date, 126) AS began FROM sys.internal_tables WHERE parent_object_id = OBJECT_ID(N'dbo.items')",
+    {},
+  );
   // Rows changed while tracking was off leave no history at all.
   await admin.query(
     'ALTER TABLE dbo.items DISABLE CHANGE_TRACKING; INSERT dbo.items VALUES (3, 3);',
     {},
   );
-  await new Promise((resolve) => setTimeout(resolve, 10));
+  // The new tracking begins at a later time of the server than the old one.
+  await waitFor(
+    async () => {
+      const [clock] = await admin.query(
+        'SELECT IIF(GETDATE() > CONVERT(datetime, @began, 126), 1, 0) AS later',
+        { began: String(tracking?.began) },
+      );
+      assert.equal(clock?.later, 1);
+    },
+    { signal: t.signal },
+  );
   await admin.query(
     `ALTER TABLE dbo.items ENABLE CHANGE_TRACKING; GRANT VIEW CHANGE TRACKING ON dbo.items TO ${reader.user};`,
     {},
@@ -614,58 +622,71 @@ test('the database version moves when a rowversion or a tracked table changes, a
   assert.ok(BigInt(updated.rowversion) > BigInt(tracked.rowversion));
 });
 
-test('a query of the values of every table that waits for a lock longer than its lock timeout fails with SqlServerLockTimeoutError, and the same query with no lock timeout waits as long as the lock is held', async () => {
-  await using scratch = await sqlServer.database();
-  await using clients = new AsyncDisposableStack();
-  const admin = clients.use(
-    new MssqlDataSource({ connectionString: scratch.connectionString }),
-  );
-  await admin.query(
-    'CREATE TABLE dbo.other (id int PRIMARY KEY); INSERT dbo.other VALUES (1);',
-    {},
-  );
-  // A server permission, so it is granted in master.
-  await using reader = await readOnlyLogin(
-    scratch,
-    admin,
-    "EXEC master.sys.sp_executesql N'GRANT VIEW SERVER STATE TO {user}';",
-  );
-  // The open reads on one connection, and each query after it borrows that
-  // same idle connection again.
-  await using session = await new SqlServerDatabase(reader.login).open();
+void test.each(['statistics', 'rowCounts', 'lastWrites'] as const, (read) =>
+  test(`${read}, a query of the values of every table, that waits for a lock longer than its lock timeout fails with SqlServerLockTimeoutError, and the same query with no lock timeout waits as long as the lock is held`, async (t) => {
+    await using scratch = await sqlServer.database();
+    await using clients = new AsyncDisposableStack();
+    const admin = clients.use(
+      new MssqlDataSource({ connectionString: scratch.connectionString }),
+    );
+    await admin.query(
+      'CREATE TABLE dbo.other (id int PRIMARY KEY); INSERT dbo.other VALUES (1);',
+      {},
+    );
+    // A server permission, so it is granted in master.
+    await using reader = await readOnlyLogin(
+      scratch,
+      admin,
+      "EXEC master.sys.sp_executesql N'GRANT VIEW SERVER STATE TO {user}';",
+    );
+    // The open reads on one connection, and each query after it borrows that
+    // same idle connection again.
+    await using session = await new SqlServerDatabase(reader.login).open();
 
-  for (const read of ['statistics', 'rowCounts', 'lastWrites'] as const) {
     await using blocker = await holding(admin, 'TRUNCATE TABLE dbo.other;');
-    {
-      const started = performance.now();
-      const refused = await session[read]({ lockTimeout: 500 }).catch(
-        (error: unknown) => error,
-      );
-      const refusedAfter = performance.now() - started;
-      let settled = false;
-      const waiting = session[read]()
-        .catch((error: unknown) => error)
-        .finally(() => {
-          settled = true;
-        });
-      await sleep(1500);
-      const settledWhileHeld = settled;
-      await blocker[Symbol.asyncDispose]();
+    const started = performance.now();
+    const refused = await session[read]({ lockTimeout: 500 }).catch(
+      (error: unknown) => error,
+    );
+    const refusedAfter = performance.now() - started;
+    let settled = false;
+    const waiting = session[read]()
+      .catch((error: unknown) => error)
+      .finally(() => {
+        settled = true;
+      });
+    // The server tells how long the read has waited: longer than the lock
+    // timeout that ended the read before it.
+    await waitFor(
+      async () => {
+        if (settled) return;
+        const [blocked] = await admin.query(
+          'SELECT MAX(wait_time) AS waited FROM sys.dm_exec_requests WHERE blocking_session_id <> 0 AND database_id = DB_ID()',
+          {},
+        );
+        assert.ok(
+          Number(blocked?.waited) >= 1000,
+          `${read} has waited ${String(blocked?.waited)} ms`,
+        );
+      },
+      { signal: t.signal },
+    );
+    const settledWhileHeld = settled;
+    await blocker[Symbol.asyncDispose]();
 
-      assert.ok(refused instanceof SqlServerLockTimeoutError, inspect(refused));
-      assert.ok(
-        refusedAfter >= 500,
-        `${read} was refused after ${refusedAfter} ms`,
-      );
-      assert.equal(settledWhileHeld, false);
-      const values = await waiting;
-      assert.ok(values instanceof Map, inspect(values));
-      assert.ok(values.has('[dbo].[other]'));
-    }
-  }
-});
+    assert.ok(refused instanceof SqlServerLockTimeoutError, inspect(refused));
+    assert.ok(
+      refusedAfter >= 500,
+      `${read} was refused after ${refusedAfter} ms`,
+    );
+    assert.equal(settledWhileHeld, false);
+    const values = await waiting;
+    assert.ok(values instanceof Map, inspect(values));
+    assert.ok(values.has('[dbo].[other]'));
+  }),
+);
 
-test('a session that reads 35 seconds after its last read, longer than a watch waits between checks, reads on the server session that it logged in to first', async () => {
+test('a session that reads 35 seconds after its last read, longer than a watch waits between checks, reads on the server session that it logged in to first', async (t) => {
   await using scratch = await sqlServer.database();
   await using clients = new AsyncDisposableStack();
   const admin = clients.use(
@@ -683,7 +704,18 @@ test('a session that reads 35 seconds after its last read, longer than a watch w
   await session.version();
   const first = await loggedIn();
 
-  await sleep(35_000);
+  // The server tells how long the session has been idle, on its own clock.
+  await waitFor(
+    async () => {
+      const [idle] = await admin.query(
+        `SELECT MIN(DATEDIFF(second, last_request_end_time, GETDATE())) AS seconds FROM sys.dm_exec_sessions WHERE QUOTENAME(login_name) = '${reader.user}'`,
+        {},
+      );
+      // A session that ended is not in the list, and the test then fails below.
+      if (idle?.seconds !== null) assert.ok(Number(idle?.seconds) >= 35);
+    },
+    { signal: t.signal, interval: 1000 },
+  );
   await session.version();
 
   assert.equal(first.length, 1);
@@ -692,9 +724,10 @@ test('a session that reads 35 seconds after its last read, longer than a watch w
 
 test('two queries of a data source, one after the other, run on the server session that the first logged in to', async () => {
   await using scratch = await sqlServer.database();
-  await using dataSource = new SqlServerDatabase(
-    scratch.connectionString,
-  ).dataSource();
+  await using dataSource = new SqlServerDatabase({
+    ...scratch.config,
+    trustServerCertificate: true,
+  }).dataSource();
   const serverSession = () =>
     dataSource.query(
       `SELECT CONCAT(session_id, ' ', CONVERT(varchar(27), login_time, 126)) AS session FROM sys.dm_exec_sessions WHERE session_id = @@SPID`,
@@ -1033,15 +1066,20 @@ test('a database that is offline fails its login as no refused login, and a wron
     {},
   );
   try {
-    const offline = await new SqlServerDatabase(scratch.connectionString)
+    const offline = await new SqlServerDatabase({
+      ...scratch.config,
+      trustServerCertificate: true,
+    })
       .open()
       .then(
         () => assert.fail('the database is offline'),
         (error: unknown) => error,
       );
-    const refused = await new SqlServerDatabase(
-      scratch.connectionString.replace(/Password=[^;]+/, 'Password=wrong-one'),
-    )
+    const refused = await new SqlServerDatabase({
+      ...scratch.config,
+      password: 'wrong-one',
+      trustServerCertificate: true,
+    })
       .open()
       .then(
         () => assert.fail('the password is wrong'),

@@ -17,7 +17,7 @@ type Cookie = ScratchCookie;
 
 test('a session holds the cookies a browser profile sends to a site, decrypted with its key from the login keychain', async () => {
   await using mac = await ScratchMac.create();
-  const now = new Date();
+  const now = new Date(Date.UTC(2026, 9, 1));
   const password = randomUUID();
   mac.safeStorage('Dia Safe Storage', 'Dia', password);
   mac.cookies(
@@ -52,7 +52,7 @@ test('a session holds the cookies a browser profile sends to a site, decrypted w
 
 test('a cookie whose plaintext is signed for another host is refused, not returned garbled', async () => {
   await using mac = await ScratchMac.create();
-  const now = new Date();
+  const now = new Date(Date.UTC(2026, 9, 1));
   const password = randomUUID();
   mac.safeStorage('Dia Safe Storage', 'Dia', password);
   mac.cookies(
@@ -85,7 +85,7 @@ test('a cookie whose plaintext is signed for another host is refused, not return
 
 test('the profile whose sign-in cookie expires last wins, and only the winning browser is asked for its key', async () => {
   await using mac = await ScratchMac.create();
-  const now = new Date();
+  const now = new Date(Date.UTC(2026, 9, 1));
   const password = randomUUID();
   mac.safeStorage('Arc Safe Storage', 'Arc', password);
   const session = (value: string, days: number): Cookie => ({
@@ -123,7 +123,7 @@ test('the profile whose sign-in cookie expires last wins, and only the winning b
 
 test('a cookie set for the exact host wins over the domain’s of the same name, and a cookie without expiry is sent', async () => {
   await using mac = await ScratchMac.create();
-  const now = new Date();
+  const now = new Date(Date.UTC(2026, 9, 1));
   const password = randomUUID();
   mac.safeStorage('Dia Safe Storage', 'Dia', password);
   mac.cookies(
@@ -156,7 +156,7 @@ test('a cookie set for the exact host wins over the domain’s of the same name,
 
 test('a browser with only an expired session is named when no session is found', async () => {
   await using mac = await ScratchMac.create();
-  const now = new Date();
+  const now = new Date(Date.UTC(2026, 9, 1));
   mac.cookies(
     'Arc/User Data/Default',
     randomUUID(),
@@ -178,7 +178,7 @@ test('a browser with only an expired session is named when no session is found',
 
 test('a browser whose Safe Storage item the keychain does not give fails with the item to allow', async () => {
   await using mac = await ScratchMac.create();
-  const now = new Date();
+  const now = new Date(Date.UTC(2026, 9, 1));
   mac.cookies(
     'Dia/User Data/Default',
     randomUUID(),
@@ -200,7 +200,7 @@ test('a browser whose Safe Storage item the keychain does not give fails with th
 
 test('a read while the browser commits its cookies waits for the commit instead of failing', async () => {
   await using mac = await ScratchMac.create();
-  const now = new Date();
+  const now = new Date(Date.UTC(2026, 9, 1));
   const password = randomUUID();
   mac.safeStorage('Dia Safe Storage', 'Dia', password);
   mac.cookies(

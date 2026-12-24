@@ -34,6 +34,7 @@ export class ScreenTimeAppUsageStream extends BiomeActivityStream<
 > {
   readonly name = 'screenTimeAppUsage';
   readonly biome = new ScreenTimeAppUsage();
+  readonly browsing = false;
   readonly jsonSchema = {
     type: 'object',
     description:

@@ -235,12 +235,9 @@ test('an attempt that begins while a pass of its connection runs, as a failed ch
   }).run();
   await wait.reached;
   {
-    await using signal = await history.begin(connection, [], new Date());
-    await signal.fail(
-      new Error('The change signal failed'),
-      'system',
-      new Date(),
-    );
+    const at = new Date(Date.UTC(2026, 0, 1));
+    await using signal = await history.begin(connection, [], at);
+    await signal.fail(new Error('The change signal failed'), 'system', at);
   }
 
   const during = await attempts(sql);

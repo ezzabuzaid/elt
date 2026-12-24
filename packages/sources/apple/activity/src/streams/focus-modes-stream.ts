@@ -49,6 +49,7 @@ export class FocusModesStream extends BiomeActivityStream<
 > {
   readonly name = 'focusModes';
   readonly biome = new UserFocusComputedMode();
+  readonly browsing = false;
   readonly jsonSchema = {
     type: 'object',
     description:

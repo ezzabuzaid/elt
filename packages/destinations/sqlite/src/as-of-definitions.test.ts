@@ -68,7 +68,7 @@ class Scripted extends Source {
 
 // The wall time of every pass, which a retention test moves past its
 // window, as the retention tests do.
-let now = Date.now();
+let now = Date.UTC(2026, 0, 1);
 const clock = {
   Date: { now: () => now },
   performance,

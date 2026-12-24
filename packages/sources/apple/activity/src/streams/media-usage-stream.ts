@@ -39,6 +39,7 @@ export class MediaUsageStream extends BiomeActivityStream<
 > {
   readonly name = 'mediaUsage';
   readonly biome = new AppMediaUsage();
+  readonly browsing = false;
   readonly jsonSchema = {
     type: 'object',
     description:

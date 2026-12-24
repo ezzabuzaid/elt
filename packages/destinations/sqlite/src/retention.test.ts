@@ -75,7 +75,7 @@ class Scripted extends Source {
 // (ADR 0019). The timers run for real, so a pass runs as it does, but the
 // time of each commit, which the retention compares with its window, is the
 // test's own: a slow machine cannot make a commit older than the test says.
-let now = Date.now();
+let now = Date.UTC(2026, 0, 1);
 const clock = {
   Date: { now: () => now },
   performance,

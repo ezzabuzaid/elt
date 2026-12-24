@@ -46,15 +46,19 @@ const sqlServer = new SqlServer({
 
 const emulation = await SqlServer.emulation({ environment: process.env });
 
+// The login of a destination that no test connects.
+const unreached: SqlServerLogin = {
+  server: 'none',
+  database: 'none',
+  user: 'none',
+  password: 'none',
+};
+
 // A database of its own for one test, which keeps row versions for readers.
 async function scratch() {
   const database = await sqlServer.database();
   const login: SqlServerLogin = {
-    server: database.host,
-    port: database.port,
-    database: database.database,
-    user: database.user,
-    password: database.password,
+    ...database.config,
     trustServerCertificate: true,
   };
   const admin = new SqlServerDatabase(login).dataSource();
@@ -790,7 +794,7 @@ void test.each(
         () =>
           new ComputedDataset({
             into: new SqlServerDestination({
-              login: 'Server=none;Database=none',
+              login: unreached,
             }),
             name: 'measures',
             description: 'The measures of each record.',
@@ -813,7 +817,7 @@ test('a computed dataset declares no vector index on its tables, whose readers i
   };
   void (() =>
     new ComputedDataset({
-      into: new SqlServerDestination({ login: 'Server=none;Database=none' }),
+      into: new SqlServerDestination({ login: unreached }),
       name: 'measures',
       description: 'The measures of each record.',
       from: [],
@@ -830,7 +834,7 @@ test('a computed dataset of a rule takes no indexes of a parts table, which only
   void (() =>
     // @ts-expect-error: only a table rule has a parts table.
     new ComputedDataset({
-      into: new SqlServerDestination({ login: 'Server=none;Database=none' }),
+      into: new SqlServerDestination({ login: unreached }),
       name: 'measures',
       description: 'The measures of each record.',
       from: [],
@@ -901,7 +905,7 @@ test(
 
 test('a vector column of more than 1,998 dimensions is refused when the dataset is constructed', () => {
   const destination = new SqlServerDestination({
-    login: 'Server=none;Database=none',
+    login: unreached,
   });
   assert.throws(
     () =>
@@ -967,7 +971,7 @@ void test.each(
         () =>
           new ComputedDataset({
             into: new SqlServerDestination({
-              login: 'Server=none;Database=none',
+              login: unreached,
             }),
             name: 'measures',
             description: 'The text of each record.',

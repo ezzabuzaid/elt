@@ -123,7 +123,6 @@ type Discovered = {
 export class SqlServerSource extends Source<OpenRead> {
   readonly identity: string;
   readonly #database: SqlServerDatabase;
-  readonly #name: string;
   readonly #pollIntervalMs: number;
   // Nothing before the first discovery.
   #discovered: Discovered = { catalog: new Catalog([]), streams: new Map() };
@@ -137,17 +136,12 @@ export class SqlServerSource extends Source<OpenRead> {
     }: { readonly pollIntervalMs?: number } = {},
   ) {
     super();
-    if (database.name === undefined)
-      throw new TypeError(
-        'A SqlServerSource requires an address that names its database, its identity',
-      );
     if (!Number.isSafeInteger(pollIntervalMs) || pollIntervalMs < 1)
       throw new TypeError(
         'pollIntervalMs must be a whole number of milliseconds of at least one',
       );
     this.identity = `sql-server:${database.name}`;
     this.#database = database;
-    this.#name = database.name;
     this.#pollIntervalMs = pollIntervalMs;
     Object.freeze(this);
   }
@@ -164,8 +158,8 @@ export class SqlServerSource extends Source<OpenRead> {
     readonly signal: AbortSignal;
   }): Promise<Catalog> {
     await using session = await this.#database.open({ signal });
-    if (session.name !== this.#name)
-      throw new SqlServerDatabaseNameError(this.#name, session.name);
+    if (session.name !== this.#database.name)
+      throw new SqlServerDatabaseNameError(this.#database.name, session.name);
     // A table whose every column is denied has nothing to read.
     const tables = (await session.tables({ signal })).filter(
       ({ columns }) => columns.length > 0,

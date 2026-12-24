@@ -49,11 +49,7 @@ const emulation = await SqlServer.emulation({ environment: process.env });
 async function scratchDatabase() {
   const database = await sqlServer.database();
   const login: SqlServerLogin = {
-    server: database.host,
-    port: database.port,
-    database: database.database,
-    user: database.user,
-    password: database.password,
+    ...database.config,
     trustServerCertificate: true,
   };
   const admin = new SqlServerDatabase(login).dataSource();
@@ -381,7 +377,7 @@ test(
       data: { id },
       file: join(scratch.path, name),
     });
-    let now = Date.now();
+    let now = Date.UTC(2026, 0, 1);
     const source = new Documents();
     await using imported = documentsImport(
       login,

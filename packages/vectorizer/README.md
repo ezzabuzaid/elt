@@ -820,7 +820,7 @@ for (const { passage, score } of passages)
   console.log(passage.id, passage.metadata.category, score.toFixed(4));
 ```
 
-The full program of the recipe ran on SQL Server 2025 (RTM-CU11, Express Edition) in Docker on an amd64 engine, and the recipe gives its output. SQL Server 2025 runs only where Docker runs amd64 natively, and on the Mac of the build Docker emulates amd64, which Microsoft does not support (the tests skip there, #5469). `src/sqlserver.test.ts` makes the same calls with SQL Server 2025 and Full-Text Search, and CI runs it on amd64. This follows elt-sqlserver, whose recipe of a vector index ran on Azure SQL Database because the container could not run it.
+The full program of the recipe ran on SQL Server 2025 (RTM-CU11, Express Edition) in Docker on an arm64 Mac, which emulates amd64, and the recipe gives its output. Microsoft does not support that emulation, and the server can crash at start there, so the tests skip on it (#5469). `src/sqlserver.test.ts` makes the same calls with SQL Server 2025 and Full-Text Search, and CI runs it on amd64. This follows elt-sqlserver, whose recipe of a vector index ran on Azure SQL Database because the container could not run it.
 
 - `vectorizer.contract` is `{ schema: 'marts', passages, vectors, index: { table } }`, the options of `SqlServerPassageStore`, `SqlServerPassageVectors` (`table: vectors`) and `SqlServerKeywordIndex`.
 - `ContainsAll` finds only the passages that hold every word of the query, through `CONTAINSTABLE`, and `ContainsAny` the passages that hold any word. `FreeText` gives `FREETEXTTABLE`, which takes the text whole, adds the inflections of its words and ranks with BM25 (zukhruf retrieval ADRs 0018 and 0027).

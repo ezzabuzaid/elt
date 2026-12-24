@@ -155,5 +155,6 @@ test('an abort stops a download whose body has not ended', async () => {
       { signal: controller.signal, url: `${google.origin}/file` },
       join(scratch.path, 'file.bin'),
     ),
+    { name: 'AbortError' },
   );
 });

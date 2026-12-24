@@ -39,6 +39,7 @@ export class NotificationUsageStream extends BiomeActivityStream<
 > {
   readonly name = 'notificationUsage';
   readonly biome = new NotificationUsage();
+  readonly browsing = false;
   readonly jsonSchema = {
     type: 'object',
     description:

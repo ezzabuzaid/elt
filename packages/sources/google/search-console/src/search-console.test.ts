@@ -1,10 +1,11 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
-import { setTimeout as sleep } from 'node:timers/promises';
+import { setImmediate } from 'node:timers/promises';
 import { gzipSync } from 'node:zlib';
 
 import { SemaphoreSlim } from '@zukhruf/async';
 import { test } from '@zukhruf/parameterized-test';
+import { waitFor } from '@zukhruf/testing/async';
 import { Msw } from '@zukhruf/testing/msw';
 import { Postgres } from '@zukhruf/testing/postgres';
 import { type PathParams, http } from 'msw';
@@ -17,6 +18,7 @@ import {
   Pipeline,
   type PipelineClock,
   PipelineError,
+  TargetOwnedError,
   passChannels,
 } from '@eltjs/elt';
 import {
@@ -220,7 +222,10 @@ const monthsBack = (months: number) =>
     .toString();
 
 // The watch's change probe: the last 28 days of daily web totals.
-const isProbe = (call: Call) => call.body.startDate === day(-28);
+const isProbe = ({ body: { startDate, endDate } }: Call) =>
+  typeof endDate === 'string' &&
+  startDate ===
+    Temporal.PlainDate.from(endDate).subtract({ days: 28 }).toString();
 
 // A read as the tests name it: what it lists, inspects or queries, and for a
 // query, its dimensions and first day.
@@ -236,26 +241,58 @@ const reads = ({ calls }: Google) =>
   calls.filter((call) => !isProbe(call)).map(label);
 
 /**
- * Half a second of a watch whose next pass was asked for, cut short by the
- * first read: asserts that the watch read nothing in it, and gives what it
- * probed meanwhile. A watch that reloads an unchanged property reads within it.
+ * Three whole checks of a watch whose next pass was asked for, and the one
+ * that was running: asserts that the watch read nothing meanwhile, and gives
+ * what it probed. The watch records
+ * when a check found its stream unchanged, once a minute of its clock, and a
+ * reader sees it in current_as_of. A check that finds a change starts a pass
+ * and records nothing.
  */
-async function quietly(searchConsole: Google) {
-  const { calls, until } = searchConsole;
-  const probed = calls.filter(isProbe);
+async function quietly(
+  searchConsole: Google,
+  {
+    next,
+    clock,
+    sql,
+    signal,
+  }: {
+    readonly next: Promise<unknown>;
+    readonly clock: ReturnType<typeof standingClock>;
+    readonly sql: Warehouse['sql'];
+    readonly signal: AbortSignal;
+  },
+) {
+  const { calls } = searchConsole;
+  const probed = calls.filter(isProbe).length;
   const read = reads(searchConsole).length;
-  const outcome = await Promise.race([
-    sleep(500, 'quiet'),
-    until(
-      (received) => received.filter((call) => !isProbe(call)).length > read,
-    ),
-  ]);
+  const asOf = async () => {
+    const [row] = await sql<
+      { at: Date }[]
+    >`SELECT current_as_of AS at FROM stream_status`;
+    assert.ok(row);
+    return row.at;
+  };
+  const checks = async () => {
+    let last = await asOf();
+    for (let check = 0; check < 4; check++) {
+      clock.tick(60_000);
+      last = await waitFor(
+        async () => {
+          const at = await asOf();
+          assert.ok(at > last, 'no later check found the stream unchanged');
+          return at;
+        },
+        { signal, interval: 5 },
+      );
+    }
+    return 'quiet';
+  };
   assert.equal(
-    outcome,
+    await Promise.race([next.then(() => 'a pass'), checks()]),
     'quiet',
-    `the watch read ${JSON.stringify(reads(searchConsole).slice(read))}`,
   );
-  return calls.filter(isProbe).slice(probed.length);
+  assert.deepEqual(reads(searchConsole).slice(read), []);
+  return calls.filter(isProbe).slice(probed);
 }
 
 // A sitemaps.list entry as the API returns it live.
@@ -1316,13 +1353,19 @@ test('inspection covers every sitemap and search URL once, shared by all three s
 test(
   'watching reloads the property only when it changed',
   WAITS_BOUNDED,
-  async () => {
+  async (t) => {
     let clicks = 12;
     await using searchConsole = google({
       reply: () => ({
-        metadata: { firstIncompleteDate: day(0) },
+        metadata: { firstIncompleteDate: '2026-01-01' },
         rows: [
-          { clicks, ctr: 0.03, impressions: 340, keys: [day(-1)], position: 8 },
+          {
+            clicks,
+            ctr: 0.03,
+            impressions: 340,
+            keys: ['2025-12-31'],
+            position: 8,
+          },
         ],
       }),
     });
@@ -1352,15 +1395,17 @@ test(
       destination.table('rows'),
     );
     const controller = new AbortController();
+    // The clock moves only when the test moves it.
+    const clock = standingClock(Date.UTC(2026, 0, 1, 12));
     const watching = new Pipeline({
-      clock: globalThis,
+      clock,
       history: warehouse.history,
       connections: [
         new Connection({ name: 'test', source, destination, steps: [copy] }),
       ],
       admission: new SemaphoreSlim(1),
     }).watch({ signal: controller.signal });
-    const history = query(SITE, 'date', monthsBack(16));
+    const history = query(SITE, 'date', '2024-09-01');
 
     try {
       assert.deepEqual((await watching.next()).value?.outcomes, [
@@ -1370,7 +1415,12 @@ test(
       // Asked for its next pass, the watch probes the unchanged property and
       // reads nothing.
       const next = watching.next();
-      const probed = await quietly(searchConsole);
+      const probed = await quietly(searchConsole, {
+        next,
+        clock,
+        sql,
+        signal: t.signal,
+      });
       assert.ok(probed.length >= 3, `probed ${probed.length} times`);
       clicks = 19;
       assert.deepEqual((await next).value?.outcomes, [
@@ -1667,7 +1717,11 @@ test('two properties share tables through one source without deleting each other
   // not list: it is refused before it asks Google anything, and writes
   // nothing.
   const asked = searchConsole.calls.length;
-  await assert.rejects(pipeline(['sc-domain:c.example'], 'other').run());
+  await assert.rejects(
+    pipeline(['sc-domain:c.example'], 'other').run(),
+    (error: unknown) =>
+      error instanceof PipelineError && error.cause instanceof TargetOwnedError,
+  );
   assert.equal(searchConsole.calls.length, asked);
   const sites = async (table: string) =>
     (await sql`SELECT "siteUrl" FROM ${sql(table)} ORDER BY "siteUrl"`).map(
@@ -1785,8 +1839,25 @@ test(
       destination.table('rows'),
     );
     const controller = new AbortController();
+    // The clock of the process, which says when the watcher waits the 45 s,
+    // and whether it stopped that wait.
+    const waiting = Promise.withResolvers<NodeJS.Timeout>();
+    const cleared = new Set<unknown>();
+    const clock = {
+      Date,
+      performance,
+      setTimeout: (callback: () => void, ms: number) => {
+        const timer = globalThis.setTimeout(callback, ms);
+        if (ms === 45_000) waiting.resolve(timer);
+        return timer;
+      },
+      clearTimeout: (timer: NodeJS.Timeout) => {
+        cleared.add(timer);
+        globalThis.clearTimeout(timer);
+      },
+    };
     const watching = new Pipeline({
-      clock: globalThis,
+      clock,
       history: warehouse.history,
       connections: [
         new Connection({ name: 'test', source, destination, steps: [copy] }),
@@ -1803,15 +1874,15 @@ test(
       ]);
       loaded = true;
       const answered = searchConsole.calls.length;
-      await searchConsole.until((calls) => calls.length > answered);
-      // Long enough for the refusal to reach the watcher, which then waits.
-      await sleep(100);
+      const wait = await waiting.promise;
+      assert.ok(!cleared.has(wait));
       controller.abort();
 
       assert.deepEqual(await watching.next(), {
         done: true,
         value: undefined,
       });
+      assert.ok(cleared.has(wait), 'the wait goes on');
       assert.equal(searchConsole.calls.length, answered + 1);
     } finally {
       controller.abort();
@@ -2486,19 +2557,19 @@ test('a grant Google no longer refreshes is a config failure, asked once', async
 test(
   'watching reloads the properties when only one of them changed',
   WAITS_BOUNDED,
-  async () => {
+  async (t) => {
     const A = 'sc-domain:a.example';
     const B = 'sc-domain:b.example';
     const clicks: Record<string, number> = { [A]: 3, [B]: 7 };
     await using searchConsole = google({
       reply: ({ site }) => ({
-        metadata: { firstIncompleteDate: day(0) },
+        metadata: { firstIncompleteDate: '2026-01-01' },
         rows: [
           {
             clicks: clicks[String(site)],
             ctr: 0.1,
             impressions: 30,
-            keys: [day(-1)],
+            keys: ['2025-12-31'],
             position: 2,
           },
         ],
@@ -2530,8 +2601,10 @@ test(
       destination.table('rows'),
     );
     const controller = new AbortController();
+    // The clock moves only when the test moves it.
+    const clock = standingClock(Date.UTC(2026, 0, 1, 12));
     const watching = new Pipeline({
-      clock: globalThis,
+      clock,
       history: warehouse.history,
       connections: [
         new Connection({ name: 'test', source, destination, steps: [copy] }),
@@ -2539,8 +2612,8 @@ test(
       admission: new SemaphoreSlim(1),
     }).watch({ signal: controller.signal });
     const histories = [
-      query(A, 'date', monthsBack(16)),
-      query(B, 'date', monthsBack(16)),
+      query(A, 'date', '2024-09-01'),
+      query(B, 'date', '2024-09-01'),
     ];
 
     try {
@@ -2551,7 +2624,12 @@ test(
       // Asked for its next pass, the watch probes both unchanged properties
       // and reads nothing.
       const next = watching.next();
-      const probed = await quietly(searchConsole);
+      const probed = await quietly(searchConsole, {
+        next,
+        clock,
+        sql,
+        signal: t.signal,
+      });
       assert.deepEqual(
         [...new Set(probed.map(({ site }) => site))].toSorted(),
         [A, B],
@@ -2910,8 +2988,21 @@ test(
     };
     process.on('warning', onWarning);
     const controller = new AbortController();
+    // The clock of the process, which says when the watch waits for its next
+    // check, the only wait here of more than a day.
+    const sleeping = Promise.withResolvers<void>();
+    const clock = {
+      Date,
+      performance,
+      setTimeout: (callback: () => void, ms: number) => {
+        const timer = globalThis.setTimeout(callback, ms);
+        if (ms > 86_400_000) sleeping.resolve();
+        return timer;
+      },
+      clearTimeout: globalThis.clearTimeout,
+    };
     const watching = new Pipeline({
-      clock: globalThis,
+      clock,
       history: warehouse.history,
       connections: [
         new Connection({
@@ -2926,7 +3017,9 @@ test(
 
     try {
       await watching.next();
-      await sleep(200);
+      await sleeping.promise;
+      // Node warns in a tick after the timer is made.
+      await setImmediate();
 
       assert.deepEqual(overflows, []);
     } finally {
@@ -3056,7 +3149,7 @@ test('rolling refresh inspects new URLs first, then the stalest, and skips fresh
   const refreshMs = 2000;
   // The clock moves only when the test moves it, so a slow run does not
   // make a URL due early.
-  const clock = standingClock(Date.now());
+  const clock = standingClock(Date.UTC(2026, 0, 1, 12));
   // The host builds a source for every run.
   const run = async () => {
     const before = inspected(searchConsole).length;
@@ -3325,7 +3418,7 @@ test('with inspections in flight the daily quota keeps what loaded, and a source
     history: new PostgresSyncHistory({ url: database.connectionString }),
     destination: new PostgresDestination({ url: database.connectionString }),
   };
-  const clock = standingClock(Date.now());
+  const clock = standingClock(Date.UTC(2026, 0, 1, 12));
   // The host builds a client and a source for every run.
   const run = async () => {
     const before = inspected(searchConsole).length;
@@ -3361,10 +3454,8 @@ test('with inspections in flight the daily quota keeps what loaded, and a source
   allowed = Number.POSITIVE_INFINITY;
   // Pacific midnight cannot come during a test, so the clock moves to it.
   clock.tick(
-    Temporal.Now.plainDateISO('America/Los_Angeles')
-      .add({ days: 1 })
-      .toZonedDateTime('America/Los_Angeles').epochMilliseconds -
-      clock.Date.now(),
+    Temporal.ZonedDateTime.from('2026-01-02[America/Los_Angeles]')
+      .epochMilliseconds - clock.Date.now(),
   );
   assert.deepEqual((await run()).toSorted(), rest);
   assert.deepEqual(await loaded(), pages);
@@ -3392,7 +3483,7 @@ test(
     const refreshMs = 2000;
     // The clock moves only when the test moves it, so a slow run does not
     // make a URL due early.
-    const clock = standingClock(Date.now());
+    const clock = standingClock(Date.UTC(2026, 0, 1, 12));
     const source = new SearchConsoleSource({
       requester: searchConsole.requester,
       inspectionRefreshHours: refreshMs / 3_600_000,
@@ -3458,11 +3549,7 @@ test('the three inspection streams read together inspect each URL once', async (
     }),
   });
   await using searchConsole = google({
-    // Slow inspections keep one stream's calls in flight while the others plan.
-    reply: async (call) => {
-      if (call.path.endsWith('index:inspect')) await sleep(20);
-      return answer(call);
-    },
+    reply: answer,
   });
   const source = new SearchConsoleSource({
     requester: searchConsole.requester,
@@ -3505,6 +3592,8 @@ test('the three inspection streams read together inspect each URL once', async (
 test('inspections run concurrently, and a URL Google rejects becomes a row', async () => {
   let inFlight = 0;
   let peak = 0;
+  let answered = 0;
+  const held: (() => void)[] = [];
   const pages = Array.from({ length: 7 }, (_, n) => `https://example.com/${n}`);
   const answer = property({
     pages,
@@ -3518,8 +3607,21 @@ test('inspections run concurrently, and a URL Google rejects becomes a row', asy
       if (!call.path.endsWith('index:inspect')) return answer(call);
       inFlight++;
       peak = Math.max(peak, inFlight);
-      // Later URLs answer sooner, so completions arrive out of order.
-      await sleep(20 - pages.indexOf(String(call.body.inspectionUrl)) * 2);
+      // Each answer waits until three inspections, or all that are left, wait
+      // for theirs. The latest gets its answer first, so completions arrive
+      // out of order.
+      const { promise, resolve } = Promise.withResolvers<void>();
+      held.push(resolve);
+      // An inspection sent beside the third arrives before the first answer.
+      await setImmediate();
+      while (
+        held.length > 0 &&
+        held.length >= Math.min(3, pages.length - answered)
+      ) {
+        answered++;
+        held.pop()?.();
+      }
+      await promise;
       inFlight--;
       return answer(call);
     },
@@ -3654,7 +3756,7 @@ test(
                   clicks,
                   ctr: 0.1,
                   impressions: 10,
-                  keys: [day(-1)],
+                  keys: ['2025-12-31'],
                   position: 1,
                 },
               ],
@@ -3670,7 +3772,7 @@ test(
     const refreshMs = 2000;
     // The clock moves only when the test moves it, so a slow run does not
     // make the URL due before the test says.
-    const clock = standingClock(Date.now());
+    const clock = standingClock(Date.UTC(2026, 0, 1, 12));
     const source = new SearchConsoleSource({
       inspectionRefreshHours: refreshMs / 3_600_000,
       pollIntervalMs: 5,
@@ -3715,7 +3817,7 @@ test(
       };
     };
     const discovery = [
-      query(SITE, 'page', monthsBack(16)),
+      query(SITE, 'page', '2024-09-01'),
       `sitemaps of ${SITE}`,
     ];
 
@@ -3726,13 +3828,13 @@ test(
       // URL is still fresh.
       assert.deepEqual(await pass(), {
         streams: ['urlInspection', 'searchAnalyticsDaily'],
-        reads: [query(SITE, 'date', day(0)), ...discovery].toSorted(),
+        reads: [query(SITE, 'date', '2026-01-01'), ...discovery].toSorted(),
       });
       clicks = 9;
       // A traffic change wakes the analytics stream alone.
       assert.deepEqual(await pass(), {
         streams: ['searchAnalyticsDaily'],
-        reads: [query(SITE, 'date', day(0))],
+        reads: [query(SITE, 'date', '2026-01-01')],
       });
       // With traffic unchanged since, only the URL falling due wakes the
       // pipeline, and inspects it again.

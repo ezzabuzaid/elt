@@ -3,7 +3,6 @@ import { rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import type { DatabaseSync } from 'node:sqlite';
 import { test } from 'node:test';
-import { setTimeout as delay } from 'node:timers/promises';
 
 import { SemaphoreSlim } from '@zukhruf/async';
 import { TemporaryFiles } from '@zukhruf/fs';
@@ -127,8 +126,18 @@ const checkpoint = (read: number) => ({
 });
 
 // A SQLite file of tasks, a pass that loads the steps a test scripts into it,
-// and an eca over it, as a host wires them.
+// and an eca over it, as a host wires them. The timers run for real, and the
+// wall time of both moves only with elapse, so a slow machine cannot make a
+// deadline pass, or a commit expire, before the test says.
 function warehouse(directory: string, retention?: Temporal.Duration) {
+  let now = Temporal.Instant.from('2026-01-01T00:00:00Z');
+  const clock = {
+    Date: { now: () => now.epochMilliseconds },
+    Temporal: { Now: { instant: () => now } },
+    performance,
+    setTimeout,
+    clearTimeout,
+  };
   const destination = withWarehouse(
     new SQLiteDestination({
       path: join(directory, 'data.sqlite'),
@@ -143,7 +152,7 @@ function warehouse(directory: string, retention?: Temporal.Duration) {
   });
   const pass = (steps: readonly Step[]) =>
     new Pipeline({
-      clock: globalThis,
+      clock,
       history: new SQLiteSyncHistory(),
       connections: [
         new Connection({
@@ -162,8 +171,11 @@ function warehouse(directory: string, retention?: Temporal.Duration) {
   return {
     destination,
     pass,
-    eca: () =>
-      new Eca<DatabaseSync, string>({ warehouse: port, clock: globalThis }),
+    now: () => now,
+    elapse(duration: Temporal.DurationLike) {
+      now = now.add(duration);
+    },
+    eca: () => new Eca<DatabaseSync, string>({ warehouse: port, clock }),
   };
 }
 
@@ -260,15 +272,13 @@ test('a key that stops matching and matches again between two evaluations matche
 
 test('an evaluation that only moves time matches a deadline once, when it passes', async () => {
   await using scratch = await new TemporaryFiles().directory('eca-');
-  const { pass, eca } = warehouse(scratch.path);
-  // Far enough ahead that the pass, the start and the first evaluation end
-  // before it, also on a busy machine.
-  const due = Temporal.Now.instant().add({ milliseconds: 1500 });
+  const { pass, eca, now, elapse } = warehouse(scratch.path);
+  const due = now().add({ milliseconds: 1500 });
   await pass([task('t1', 1, 'open', due), checkpoint(1)]);
   const cursor = await eca().start();
 
   const early = await walked(eca(), overdue, cursor);
-  await delay(due.epochMilliseconds - Date.now() + 200);
+  elapse({ milliseconds: 1500 });
   const passed = await walked(eca(), overdue, early.cursor);
   const later = await walked(eca(), overdue, passed.cursor);
 
@@ -279,11 +289,11 @@ test('an evaluation that only moves time matches a deadline once, when it passes
 
 test('a deadline that passes while its task is open matches, read with the data of that time, though a later position closed the task', async () => {
   await using scratch = await new TemporaryFiles().directory('eca-');
-  const { pass, eca } = warehouse(scratch.path);
-  const due = Temporal.Now.instant().add({ milliseconds: 1500 });
+  const { pass, eca, now, elapse } = warehouse(scratch.path);
+  const due = now().add({ milliseconds: 1500 });
   await pass([task('t1', 1, 'open', due), checkpoint(1)]);
   const cursor = await eca().start();
-  await delay(due.epochMilliseconds - Date.now() + 200);
+  elapse({ milliseconds: 1700 });
   await pass([task('t1', 2, 'done', due), checkpoint(2)]);
 
   const { matches } = await walked(eca(), overdue, cursor);
@@ -293,14 +303,14 @@ test('a deadline that passes while its task is open matches, read with the data 
 
 test('a cursor older than the retention of the warehouse is expired, and the host hears why', async () => {
   await using scratch = await new TemporaryFiles().directory('eca-');
-  const { pass, eca } = warehouse(
+  const { pass, eca, elapse } = warehouse(
     scratch.path,
     Temporal.Duration.from({ seconds: 1 }),
   );
   await pass([task('t1', 1, 'done'), checkpoint(1)]);
   const cursor = await eca().start();
   await pass([task('t1', 2, 'open'), checkpoint(2)]);
-  await delay(1500);
+  elapse({ milliseconds: 1500 });
   await pass([task('t1', 3, 'done'), checkpoint(3)]);
 
   const result = await outcome(eca(), opened, cursor);

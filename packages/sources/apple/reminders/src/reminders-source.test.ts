@@ -1579,57 +1579,53 @@ test('a Reminders watch whose helper is slow to start records no failed pass, th
   }
 });
 
-test(
-  'Reminders reads this Mac’s reminders store into SQLite through the native helper',
-  { timeout: 300_000 },
-  async (t) => {
-    if (process.platform !== 'darwin') return t.skip('EventKit requires macOS');
-    if (!(await readable('reminders'))) return t.skip('no Reminders access');
-    // The read must see a reminders store that holds still, so no other test
-    // may write the shared list meanwhile. Null leaves nothing to hold: no
-    // test can write then.
-    await using _list = await ScratchList.create();
-    await using scratch = await new TemporaryFiles().directory(
-      'elt-eventkit-live-',
-    );
-    const source = new AppleRemindersSource({
-      store: new RemindersStore(helper, { env: process.env }),
-    });
-    const sqlite = withWarehouse(
-      new SQLiteDestination({
-        path: join(scratch.path, 'reminders.sqlite'),
+test('Reminders reads this Mac’s reminders store into SQLite through the native helper', async (t) => {
+  if (process.platform !== 'darwin') return t.skip('EventKit requires macOS');
+  if (!(await readable('reminders'))) return t.skip('no Reminders access');
+  // The read must see a reminders store that holds still, so no other test
+  // may write the shared list meanwhile. Null leaves nothing to hold: no
+  // test can write then.
+  await using _list = await ScratchList.create();
+  await using scratch = await new TemporaryFiles().directory(
+    'elt-eventkit-live-',
+  );
+  const source = new AppleRemindersSource({
+    store: new RemindersStore(helper, { env: process.env }),
+  });
+  const sqlite = withWarehouse(
+    new SQLiteDestination({
+      path: join(scratch.path, 'reminders.sqlite'),
+    }),
+  );
+  const streams = (await source.discover({ signal: t.signal })).streams;
+
+  const outcomes = await new Pipeline({
+    clock: globalThis,
+    history: new SQLiteSyncHistory(),
+    connections: [
+      new Connection({
+        name: 'live',
+        source,
+        destination: sqlite,
+        steps: streams.map(
+          (stream) => new Copy(stream, sqlite.table(stream.name)),
+        ),
       }),
+    ],
+    admission: new SemaphoreSlim(1),
+  }).run();
+
+  assert.equal(outcomes.length, streams.length);
+  using database = open(sqlite.path, { readOnly: true });
+  for (const { copy, count } of outcomes)
+    assert.equal(
+      database
+        .prepare(`SELECT count(*) AS count FROM "${copy.from.name}"`)
+        .get()?.count,
+      count,
+      copy.from.name,
     );
-    const streams = (await source.discover({ signal: t.signal })).streams;
-
-    const outcomes = await new Pipeline({
-      clock: globalThis,
-      history: new SQLiteSyncHistory(),
-      connections: [
-        new Connection({
-          name: 'live',
-          source,
-          destination: sqlite,
-          steps: streams.map(
-            (stream) => new Copy(stream, sqlite.table(stream.name)),
-          ),
-        }),
-      ],
-      admission: new SemaphoreSlim(1),
-    }).run();
-
-    assert.equal(outcomes.length, streams.length);
-    using database = open(sqlite.path, { readOnly: true });
-    for (const { copy, count } of outcomes)
-      assert.equal(
-        database
-          .prepare(`SELECT count(*) AS count FROM "${copy.from.name}"`)
-          .get()?.count,
-        count,
-        copy.from.name,
-      );
-  },
-);
+});
 
 test('a Reminders watch keeps every stream current while EventKit reports no change', async (t) => {
   if (process.platform !== 'darwin') return t.skip('EventKit requires macOS');

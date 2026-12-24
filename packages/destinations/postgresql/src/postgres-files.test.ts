@@ -343,7 +343,7 @@ test('the storage removes a file that no row names once the retention forgets th
     data: { id },
     file: join(scratch.path, name),
   });
-  let now = Date.now();
+  let now = Date.UTC(2026, 0, 1);
   const source = new Documents();
   await using imported = documentsImport(
     url,

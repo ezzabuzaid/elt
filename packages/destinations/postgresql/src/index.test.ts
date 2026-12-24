@@ -3,7 +3,6 @@ import { hash } from 'node:crypto';
 import { EventEmitter, on } from 'node:events';
 import { readFile, readdir, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import { setTimeout as sleep } from 'node:timers/promises';
 
 import { SemaphoreSlim } from '@zukhruf/async';
 import { TemporaryFiles } from '@zukhruf/fs';
@@ -27,6 +26,7 @@ import {
   type Partition,
   type PartitionStates,
   Pipeline,
+  type PipelineClock,
   PipelineError,
   type Properties,
   Source,
@@ -5584,14 +5584,35 @@ class CheckedSource extends Source {
   }
 }
 
+// The timers of the process with a wall time that its test moves, so a check
+// comes after a pass by the time that the test says.
+function movedClock() {
+  let now = Date.UTC(2026, 0, 1);
+  return {
+    Date: { now: () => now },
+    performance,
+    setTimeout,
+    clearTimeout,
+    // Moves the wall time, and gives the time it reads then.
+    elapse(ms: number): Date {
+      now += ms;
+      return new Date(now);
+    },
+  };
+}
+
 // The checked source loaded into the warehouse with its
 // sync history, and what readers see of each stream and of the connector.
-async function checkedPipeline(url: string, sql: postgres.Sql) {
+async function checkedPipeline(
+  url: string,
+  sql: postgres.Sql,
+  clock: PipelineClock = globalThis,
+) {
   const source = new CheckedSource();
   const destination = new PostgresDestination({ url });
   const history = new PostgresSyncHistory({ url });
   const pipeline = new Pipeline({
-    clock: globalThis,
+    clock,
     history,
     connections: [
       new Connection({
@@ -5652,9 +5673,11 @@ test('under a watch, a stream whose change fails to load stays current only as o
     postgres(database.connectionString, { max: 2, onnotice: () => {} }),
     (sql) => sql.end(),
   );
+  const clock = movedClock();
   const { source, pipeline, streams, connector, until } = await checkedPipeline(
     database.connectionString,
     sql,
+    clock,
   );
   const controller = new AbortController();
   const watching = pipeline.watch({ signal: controller.signal });
@@ -5666,7 +5689,7 @@ test('under a watch, a stream whose change fails to load stays current only as o
     source.failing.add('a');
     source.checks.emit('check', [source.a, source.b]);
     const pass = await watching.next();
-    const checked = new Date();
+    const checked = clock.elapse(1000);
     source.checks.emit('check', []);
     await until((seen) => Number(seen.b?.current_as_of) >= +checked, t.signal);
 
@@ -5688,9 +5711,11 @@ test('under a watch, a check that finds nothing changed makes each stream curren
     postgres(database.connectionString, { max: 2, onnotice: () => {} }),
     (sql) => sql.end(),
   );
+  const clock = movedClock();
   const { source, pipeline, streams, until } = await checkedPipeline(
     database.connectionString,
     sql,
+    clock,
   );
   const controller = new AbortController();
   const watching = pipeline.watch({ signal: controller.signal });
@@ -5698,7 +5723,7 @@ test('under a watch, a check that finds nothing changed makes each stream curren
     await watching.next();
     const loaded = await streams();
 
-    const checked = new Date();
+    const checked = clock.elapse(1000);
     source.checks.emit('check', []);
     await until(
       (seen) =>
@@ -5768,20 +5793,21 @@ test('under a watch, a check while the source says its upstream stopped keeps th
     postgres(database.connectionString, { max: 2, onnotice: () => {} }),
     (sql) => sql.end(),
   );
+  const clock = movedClock();
   const { source, pipeline, streams, until } = await checkedPipeline(
     database.connectionString,
     sql,
+    clock,
   );
   const controller = new AbortController();
   const watching = pipeline.watch({ signal: controller.signal });
   try {
     await watching.next();
     // The app that writes a's upstream quits after the pass.
-    const stopped = new Date();
+    const stopped = clock.elapse(1000);
     source.upstreamAsOf.set('a', stopped);
-    await sleep(10);
 
-    const checked = new Date();
+    const checked = clock.elapse(1000);
     source.checks.emit('check', []);
     await until((seen) => Number(seen.b?.current_as_of) >= +checked, t.signal);
 

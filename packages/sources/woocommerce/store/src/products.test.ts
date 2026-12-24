@@ -9,7 +9,7 @@ import { HttpServer } from '@zukhruf/net/http';
 import { open } from '@zukhruf/sqlite-open';
 import { Sqlite } from '@zukhruf/testing/sqlite';
 
-import { Connection, Copy, Pipeline } from '@eltjs/elt';
+import { Connection, Copy, Pipeline, type PipelineClock } from '@eltjs/elt';
 import {
   SQLiteDestination,
   SQLiteSyncHistory,
@@ -99,10 +99,15 @@ function shop(pages: readonly (readonly object[] | object)[]) {
   }).serve(new TcpEndpoint());
 }
 
-async function pipeline(source: WebSource, path: string, signal: AbortSignal) {
+async function pipeline(
+  source: WebSource,
+  path: string,
+  signal: AbortSignal,
+  clock: PipelineClock,
+) {
   const destination = withWarehouse(new SQLiteDestination({ path }));
   return new Pipeline({
-    clock: globalThis,
+    clock,
     history: new SQLiteSyncHistory(),
     connections: [
       new Connection({
@@ -128,6 +133,7 @@ async function ingestion(
   database: string,
   cache: string,
   signal: AbortSignal,
+  clock: PipelineClock = globalThis,
 ) {
   return pipeline(
     new WebSource({
@@ -142,6 +148,7 @@ async function ingestion(
     }),
     database,
     signal,
+    clock,
   );
 }
 
@@ -426,7 +433,14 @@ test("the products of every page of a shop's Store API are stored, with their pr
 });
 
 test('a product that the shop removes is deleted, and the product that moves to the page before keeps its row', async (t) => {
-  t.mock.timers.enable({ apis: ['Date'], now: Date.now() });
+  // The timers of the process, and a wall time that the test moves.
+  let now = Date.UTC(2026, 0, 1);
+  const clock = {
+    Date: { now: () => now },
+    performance,
+    setTimeout,
+    clearTimeout,
+  };
   await using cache = await new TemporaryFiles().directory('web-cache-');
   const second = { ...laptop, id: 2 };
   const third = { ...laptop, id: 3 };
@@ -434,14 +448,14 @@ test('a product that the shop removes is deleted, and the product that moves to 
   await using upstream = await shop(pages);
   await using database = await new Sqlite().database();
   const run = () =>
-    ingestion(upstream.origin, database.path, cache.path, t.signal).then(
+    ingestion(upstream.origin, database.path, cache.path, t.signal, clock).then(
       (ingested) => ingested.run(),
     );
   await run();
   // The shop removes the laptop: the third product moves to the first page.
   pages.splice(0, pages.length, [second, third]);
   // Each page of the list is due again a day after its first read.
-  t.mock.timers.setTime(Date.now() + 2 * day);
+  now += 2 * day;
 
   await run();
 

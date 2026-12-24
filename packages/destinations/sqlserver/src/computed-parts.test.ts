@@ -34,15 +34,19 @@ const sqlServer = new SqlServer({
 
 const emulation = await SqlServer.emulation({ environment: process.env });
 
+// The login of a destination that no test connects.
+const unreached: SqlServerLogin = {
+  server: 'none',
+  database: 'none',
+  user: 'none',
+  password: 'none',
+};
+
 // A database of its own for one test, which keeps row versions for readers.
 async function scratch() {
   const database = await sqlServer.database();
   const login: SqlServerLogin = {
-    server: database.host,
-    port: database.port,
-    database: database.database,
-    user: database.user,
-    password: database.password,
+    ...database.config,
     trustServerCertificate: true,
   };
   const admin = new SqlServerDatabase(login).dataSource();
@@ -596,7 +600,7 @@ test('an index of the parts table on a column that only the raw table has is ref
   assert.throws(
     () =>
       new ComputedDataset({
-        into: new SqlServerDestination({ login: 'Server=none;Database=none' }),
+        into: new SqlServerDestination({ login: unreached }),
         name: 'pieces',
         description: 'The pieces of each note.',
         from: [],
@@ -619,7 +623,7 @@ test('a computed dataset declares no vector index on its parts table, whose read
   };
   void (() =>
     new ComputedDataset({
-      into: new SqlServerDestination({ login: 'Server=none;Database=none' }),
+      into: new SqlServerDestination({ login: unreached }),
       name: 'pieces',
       description: 'The pieces of each note.',
       from: [],
@@ -695,7 +699,7 @@ void test.each(
         () =>
           new ComputedDataset({
             into: new SqlServerDestination({
-              login: 'Server=none;Database=none',
+              login: unreached,
             }),
             name: 'pieces',
             description: 'The pieces of each note.',

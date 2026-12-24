@@ -161,12 +161,17 @@ export class AppleActivitySource extends Source<ActivityScan> {
   protected override readonly configErrors = [StoreUnavailableError];
 
   override coverage(stream: Stream): ExtractionCoverage {
-    const { retentionDays } = readerOf(stream);
+    const reader = readerOf(stream);
+    const { retentionDays } = reader;
+    const removedEarly =
+      reader.store === 'biome' && !reader.browsing
+        ? 'a record of this Mac that is removed within that age deletes its row, and a record of another device keeps it'
+        : 'a deletion within that age deletes the row';
     return {
       description:
         retentionDays === null
           ? 'Every device Biome lists now.'
-          : `Every record macOS still keeps of this stream, up to ${retentionDays} days back, from this Mac and the devices it syncs with. Rows of records macOS has since dropped stay loaded; a deletion within that age deletes the row.`,
+          : `Every record macOS still keeps of this stream, up to ${retentionDays} days back, from this Mac and the devices it syncs with. Rows of records macOS has since dropped stay loaded; ${removedEarly}.`,
       selection: { retentionDays },
     };
   }

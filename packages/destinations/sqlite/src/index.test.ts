@@ -4,7 +4,6 @@ import { EventEmitter, on } from 'node:events';
 import { readFileSync, rmSync } from 'node:fs';
 import { mkdir, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import { basename, join } from 'node:path';
-import { setTimeout as sleep } from 'node:timers/promises';
 
 import { createClock } from '@sinonjs/fake-timers';
 import { SemaphoreSlim } from '@zukhruf/async';
@@ -7288,6 +7287,23 @@ class CheckedStore extends Gauge<number> implements AsyncDisposable {
   }
 }
 
+// The timers of the process with a wall time that its test moves, so a check
+// comes after a pass by the time that the test says.
+function movedClock() {
+  let now = Date.UTC(2026, 0, 1);
+  return {
+    Date: { now: () => now },
+    performance,
+    setTimeout,
+    clearTimeout,
+    // Moves the wall time, and gives the time it reads then.
+    elapse(ms: number): Date {
+      now += ms;
+      return new Date(now);
+    },
+  };
+}
+
 // The checked source loaded into one SQLite file with its sync history, and
 // what readers see of each stream and of the connector there.
 async function checkedPipeline(
@@ -7533,19 +7549,20 @@ test('a source that says its upstream matched after the pass began leaves the st
 
 test('under a watch, a check while the source says its upstream stopped keeps the stream current as of then, not as of the check', async (t) => {
   await using scratch = await new TemporaryFiles().directory('elt-checks-');
+  const clock = movedClock();
   const { source, pipeline, streams, until } = await checkedPipeline(
     scratch.path,
+    clock,
   );
   const controller = new AbortController();
   const watching = pipeline.watch({ signal: controller.signal });
   try {
     await watching.next();
     // The app that writes a's upstream quits after the pass.
-    const stopped = new Date();
+    const stopped = clock.elapse(1000);
     source.upstreamAsOf.set('a', stopped);
-    await sleep(10);
 
-    const checked = new Date().toISOString();
+    const checked = clock.elapse(1000).toISOString();
     source.checks.emit('check', []);
     await until(() => String(streams().b?.current_as_of) >= checked, t.signal);
 
@@ -7640,10 +7657,13 @@ test('a watch asks the source how current each stream is only for a check it rec
     const checked = new Date().toISOString();
     for (let check = 0; check < 3; check++) source.checks.emit('check', []);
     await until(() => String(streams().b?.current_as_of) >= checked, t.signal);
-    // Gives the two later checks time to reach the history.
-    await sleep(300);
+    // The history gets each check before the watch reads the next one, so the
+    // pass of this change comes after the two later checks. The pass asks how
+    // current each stream that it loads is.
+    source.checks.emit('check', [source.a, source.b]);
+    await watching.next();
 
-    assert.deepEqual(source.asked.slice(beforeChecks).sort(), ['a', 'b']);
+    assert.deepEqual(source.asked.slice(beforeChecks), ['a', 'b', 'a', 'b']);
   } finally {
     controller.abort();
     await watching.return(undefined);
@@ -7657,8 +7677,9 @@ test('one sync history records each connection’s first unchanged check at once
   const history = new SQLiteSyncHistory();
   const first = new CheckedSource();
   const second = new CheckedSource();
+  const clock = movedClock();
   const pipeline = new Pipeline({
-    clock: globalThis,
+    clock,
     history,
     connections: [
       new Connection({
@@ -7696,7 +7717,7 @@ test('one sync history records each connection’s first unchanged check at once
   try {
     await watching.next();
     await watching.next();
-    const checked = new Date().toISOString();
+    const checked = clock.elapse(1000).toISOString();
     first.checks.emit('check', []);
     second.checks.emit('check', []);
     await waitFor(
@@ -7711,7 +7732,7 @@ test('one sync history records each connection’s first unchanged check at once
     );
     const recorded = current();
     // So a second record would carry a later time than the first.
-    await sleep(5);
+    clock.elapse(1000);
 
     first.checks.emit('check', []);
     // The change ends this check's wait: its pass yields after it.
@@ -7970,12 +7991,13 @@ test('under a watch, a stream whose load failed loads at once when its own sourc
     source.checks.emit('check', [source.a]);
     const changed = await passed(watching.next());
     const changedAfter = clock.now - failedAt;
-    // Past when a retry of either would have come.
-    const next = watching.next();
+    // Past when a retry of either would have come: a retry of b would load b
+    // in the pass of the next change of a, or in a pass before it.
     await clock.tickAsync(11_000);
-    const quiet = await Promise.race([next, sleep(1_000).then(() => 'quiet')]);
+    source.checks.emit('check', [source.a]);
+    const alone = await passed(watching.next());
     source.checks.emit('check', [source.b]);
-    const granted = await passed(next);
+    const granted = await passed(watching.next());
 
     assert.deepEqual(outcomes(failed), [
       ['a', 'system'],
@@ -7986,7 +8008,7 @@ test('under a watch, a stream whose load failed loads at once when its own sourc
       changedAfter < 5_000,
       `loaded after ${changedAfter} ms of the clock`,
     );
-    assert.equal(quiet, 'quiet', JSON.stringify(outcomes(granted)));
+    assert.deepEqual(outcomes(alone), [['a', null]]);
     assert.deepEqual(outcomes(granted), [['b', null]]);
   } finally {
     clearTimeout(deadline);

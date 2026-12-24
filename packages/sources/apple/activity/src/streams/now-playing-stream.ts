@@ -59,6 +59,7 @@ export class NowPlayingStream extends BiomeActivityStream<
 > {
   readonly name = 'nowPlaying';
   readonly biome = new MediaNowPlaying();
+  readonly browsing = false;
   readonly jsonSchema = {
     type: 'object',
     description:

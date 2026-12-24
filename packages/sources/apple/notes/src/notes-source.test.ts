@@ -7,8 +7,8 @@ import {
 } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import { subscribe, unsubscribe } from 'node:diagnostics_channel';
-import { mkdirSync } from 'node:fs';
-import { chmod, writeFile } from 'node:fs/promises';
+import { existsSync, mkdirSync } from 'node:fs';
+import { chmod, utimes, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
@@ -48,7 +48,7 @@ import {
   SQLiteSyncHistory,
   warehouse,
 } from '@eltjs/elt-sqlite';
-import { NotesStore, notesRunning } from '@eltjs/sdk-apple-notes';
+import { notesRunning } from '@eltjs/sdk-apple-notes';
 
 import { AppleNotesSource } from './apple-notes-source.ts';
 
@@ -1065,13 +1065,21 @@ test('a Notes watch launches no Notes, and keeps every stream as current as Note
   const running = await notesRunning();
   await using dir = await new TemporaryFiles().directory('elt-notes-current-');
   const store = await noteStoreFixture(dir.path);
+  // Notes holds its store, and so its WAL, open the whole time; a first
+  // reader would otherwise create those files after the write set below.
+  using notes = open(store);
+  notes.prepare('SELECT count(*) FROM ZICCLOUDSYNCINGOBJECT').get();
+  // Notes last wrote its store then.
+  const written = new Date('2026-10-21T01:16:44.000Z');
+  for (const path of [store, `${store}-wal`])
+    if (existsSync(path)) await utimes(path, written, written);
   const source = new AppleNotesSource({ path: store });
   const data = join(dir.path, 'out.sqlite');
   const destination = withWarehouse(new SQLiteDestination({ path: data }));
   const history = new SQLiteSyncHistory();
   const { streams } = await source.discover({ signal: t.signal });
   // The pipeline's clock reads after the last write of the note store.
-  const clock = createClock(Date.now());
+  const clock = createClock(Date.parse('2026-10-22T00:00:00.000Z'));
   const controller = new AbortController();
   const watching = new Pipeline({
     clock,
@@ -1174,12 +1182,15 @@ test('a Notes watch launches no Notes, and keeps every stream as current as Note
         out.prepare('SELECT count(*) AS n FROM sync_attempts').get()?.n,
         1,
       );
-      const lastWrite = new NotesStore(store).lastWrite().toISOString();
       for (const row of status.all()) {
         assert.equal(row.status, 'succeeded', String(row.stream));
         assert.equal(row.last_successful_sync_at, pass?.completed_at);
         if (!running)
-          assert.equal(row.current_as_of, lastWrite, String(row.stream));
+          assert.equal(
+            row.current_as_of,
+            written.toISOString(),
+            String(row.stream),
+          );
       }
       controller.abort();
       assert.deepEqual(await step("the watch's end after abort", after), {

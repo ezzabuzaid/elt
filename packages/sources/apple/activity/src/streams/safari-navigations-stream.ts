@@ -34,6 +34,7 @@ export class SafariNavigationsStream extends BiomeActivityStream<
 > {
   readonly name = 'safariNavigations';
   readonly biome = new SafariNavigations();
+  readonly browsing = true;
   readonly jsonSchema = {
     type: 'object',
     description:

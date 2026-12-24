@@ -6,6 +6,7 @@ import { test } from 'node:test';
 
 import { SemaphoreSlim } from '@zukhruf/async';
 import { TemporaryFiles } from '@zukhruf/fs';
+import { ExitError } from '@zukhruf/process';
 import { Postgres } from '@zukhruf/testing/postgres';
 import postgres from 'postgres';
 
@@ -613,9 +614,12 @@ test('brief generation replaces one file atomically and preserves it on failure'
   brief.meeting.name = 'Atlas revised planning';
   assert.equal(await writer.write(brief, signal), path);
   assert.equal(await readFile(path, 'utf8'), '# Atlas revised planning');
-  for (const name of ['fail', 'empty']) {
+  for (const [name, failure] of [
+    ['fail', ExitError],
+    ['empty', /Codex returned an empty brief for empty/],
+  ] as const) {
     brief.meeting.name = name;
-    await assert.rejects(writer.write(brief, signal));
+    await assert.rejects(writer.write(brief, signal), failure);
     assert.equal(await readFile(path, 'utf8'), '# Atlas revised planning');
   }
   assert.equal(

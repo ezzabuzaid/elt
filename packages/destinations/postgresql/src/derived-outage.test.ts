@@ -1,8 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { setTimeout } from 'node:timers/promises';
 
-import { SemaphoreSlim } from '@zukhruf/async';
+import { Latch, SemaphoreSlim, untilAborted } from '@zukhruf/async';
 import { Proxy, ResetPeer } from '@zukhruf/chaos';
 import { Server, TcpEndpoint } from '@zukhruf/net';
 import { waitFor } from '@zukhruf/testing/async';
@@ -13,6 +12,7 @@ import {
   Connection,
   Copy,
   DerivedDatasetError,
+  type FailureType,
   IterableSource,
   type LoadedRow,
   Pipeline,
@@ -33,10 +33,6 @@ import { warehouseDatabases } from './testing/warehouse-databases.ts';
 const databases = warehouseDatabases(
   new Postgres({ environment: process.env }),
 );
-
-// How long the warehouse refuses the dataset's connections: longer than the
-// first wait of a retry (5 to 10 s), as the outage of 2026-12-08 was.
-const outageMs = 15_000;
 
 // Rows that each name a file.
 function filesSource() {
@@ -133,6 +129,17 @@ async function outageDatabase() {
     url: database.connectionString,
   });
   const target = destination.table('files');
+  // Opens when the warehouse refused the dataset for the second time: the
+  // pipeline asks once for the type of each failure of a dataset.
+  const refusedAgain = new Latch();
+  let refusals = 0;
+  const refusing = new (class extends PostgresDestination {
+    override failureType(error: unknown): FailureType {
+      const type = super.failureType(error);
+      if (type === 'transient' && ++refusals === 2) refusedAgain.open();
+      return type;
+    }
+  })({ url: proxied.href });
   const pipeline = new Pipeline({
     clock: globalThis,
     history: new PostgresSyncHistory({ url: database.connectionString }),
@@ -146,7 +153,7 @@ async function outageDatabase() {
     ],
     derived: [
       new ComputedDataset({
-        into: new PostgresDestination({ url: proxied.href }),
+        into: refusing,
         name: 'measures',
         description: 'The length of the name of each file.',
         from: [target],
@@ -159,13 +166,14 @@ async function outageDatabase() {
   return {
     pipeline,
     // Once the first compute started, the warehouse resets each connection
-    // of the dataset, open or new, for outageMs, and then lets them through.
-    async outage() {
-      await started.promise;
+    // of the dataset, open or new, until it refused the first retry too, as
+    // the outage of 2026-12-08 did, and then lets them through.
+    async outage(signal: AbortSignal) {
+      await untilAborted(started.promise, signal);
       using _refused = proxy.add(
         new ResetPeer({ stream: 'upstream', timeout: 0 }),
       );
-      await setTimeout(outageMs);
+      await untilAborted(refusedAgain.wait(), signal);
     },
     measures: async () => [
       ...(await sql`SELECT ref, status, size::int AS size FROM marts.measures ORDER BY ref`),
@@ -179,12 +187,12 @@ const measured = [
   { ref: 'bb.txt', status: 'computed', size: 6 },
 ];
 
-test('a run whose computed dataset meets a warehouse that refuses its connections tries it again once the warehouse is back, and resolves with its rows', async () => {
+test('a run whose computed dataset meets a warehouse that refuses its connections tries it again once the warehouse is back, and resolves with its rows', async (t) => {
   await using database = await outageDatabase();
 
   const [results] = await Promise.all([
     database.pipeline.run(),
-    database.outage(),
+    database.outage(t.signal),
   ]);
 
   assert.deepEqual(
@@ -205,7 +213,7 @@ test('under a watch, a computed dataset that met a warehouse that refuses its co
       events.push(event.kind);
   })();
   try {
-    await database.outage();
+    await database.outage(t.signal);
     await waitFor(
       async () => assert.deepEqual(await database.measures(), measured),
       { signal: t.signal, interval: 250 },

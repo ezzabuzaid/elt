@@ -12,7 +12,7 @@
 
 ## The program
 
-The program reads the ADO.NET connection string from `SQLSERVER_LOGIN`. It ran on SQL Server 2025 in Docker, in an empty database with row versioning on. Run from `packages/destinations/sqlserver` after `nx run elt-sqlserver:build`, with `SQLSERVER_LOGIN='Server=…;Database=…;User Id=…;Password=…' node store-files-in-the-database-and-read-their-text.ts`.
+The program loads into the database `library` of a server on this machine, and reads the password of the login from `SQLSERVER_PASSWORD`. It ran on SQL Server 2025 in Docker, in an empty database with row versioning on. Run from `packages/destinations/sqlserver` after `nx run elt-sqlserver:build`, with `SQLSERVER_PASSWORD='…' node store-files-in-the-database-and-read-their-text.ts`.
 
 ```ts title="store-files-in-the-database-and-read-their-text.ts"
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
@@ -39,8 +39,14 @@ import {
 } from '@eltjs/elt-sqlserver';
 import { SqlServerDatabase } from '@eltjs/sdk-microsoft-sql-server';
 
-const login = process.env.SQLSERVER_LOGIN;
-if (login === undefined) throw new Error('Set SQLSERVER_LOGIN');
+// SQL Server in Docker signs its own certificate.
+const login = {
+  server: 'localhost',
+  database: 'library',
+  user: 'sa',
+  password: process.env.SQLSERVER_PASSWORD!,
+  trustServerCertificate: true,
+};
 
 // The documents of a library, each downloaded into a staging folder that the
 // source removes after the pass, as a cloud source downloads its files.
@@ -103,7 +109,7 @@ class TextParser extends DocumentParser {
 // A pass of the same declarations on each host: no folder, only the
 // database. The storage closes its connection when the pass ends.
 async function host(parser: DocumentParser, source: Library) {
-  const destination = new SqlServerDestination({ login: login! });
+  const destination = new SqlServerDestination({ login });
   await using files = destination.files();
   const documents = destination.table('documents', (c) => [
     c.text('id'),
@@ -111,7 +117,7 @@ async function host(parser: DocumentParser, source: Library) {
   ]);
   await new Pipeline({
     clock: globalThis,
-    history: new SqlServerSyncHistory({ login: login! }),
+    history: new SqlServerSyncHistory({ login }),
     connections: [
       new Connection({
         name: 'library',
@@ -147,7 +153,7 @@ await using admin = new SqlServerDatabase(login).dataSource();
 await warehouse.apply(admin, { rows: 'keep' });
 const show = async (title: string, sql: string) => {
   console.log(title);
-  console.table(await admin.query(sql));
+  console.table(await admin.query(sql, {}));
 };
 
 const source = new Library();

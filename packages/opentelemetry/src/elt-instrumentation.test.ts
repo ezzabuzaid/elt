@@ -34,6 +34,7 @@ import { TemporaryFiles } from '@zukhruf/fs';
 import { TcpEndpoint } from '@zukhruf/net';
 import { HttpServer } from '@zukhruf/net/http';
 import { open } from '@zukhruf/sqlite-open';
+import { waitFor } from '@zukhruf/testing/async';
 import { Sqlite } from '@zukhruf/testing/sqlite';
 
 import { Connection, Copy, Pipeline } from '@eltjs/elt';
@@ -467,8 +468,10 @@ test('an origin that answers 429 is a block counted for the origin and a warning
     }),
   ).serve(new TcpEndpoint());
   await using data = await new Sqlite().database();
+  // The wall time stands still, so the end of the block is known.
+  const now = Date.UTC(2026, 0, 1);
   const pipeline = new Pipeline({
-    clock: globalThis,
+    clock: new InstantClock({ now: () => now }),
     history: new SQLiteSyncHistory(),
     connections: [
       connection(
@@ -485,7 +488,6 @@ test('an origin that answers 429 is a block counted for the origin and a warning
     ],
     admission: new SemaphoreSlim(1),
   });
-  const before = Date.now();
 
   await assert.rejects(
     pipeline.run(),
@@ -516,8 +518,10 @@ test('an origin that answers 429 is a block counted for the origin and a warning
     [[SeverityNumber.WARN, upstream.origin, pass?.spanContext().spanId]],
   );
   // The block ends when Retry-After says, an hour on.
-  const until = Date.parse(String(warnings[0]?.attributes['elt.origin.until']));
-  assert.ok(until >= before + 3_599_000 && until <= Date.now() + 3_600_000);
+  assert.equal(
+    warnings[0]?.attributes['elt.origin.until'],
+    new Date(now + 3_600_000).toISOString(),
+  );
 });
 
 test('a connection that makes no pass is an error span of the pass and an error record of why', async () => {
@@ -655,17 +659,29 @@ test('disabling exports the spans of the pass and the crawl that are open, and a
   assert.deepEqual(values(await telemetry.metrics()), points);
 });
 
-test('a pass holds its crawl, which holds each request, timed by its HTTP exchange, and each extraction', async () => {
+// The time of the process's clock, once it is later than the given one.
+const laterThan = (at: number, signal: AbortSignal) =>
+  waitFor(
+    () => {
+      const now = Date.now();
+      assert.ok(now > at, 'the clock did not move');
+      return now;
+    },
+    { signal, interval: 1 },
+  );
+
+test('a pass holds its crawl, which holds each request, timed by its HTTP exchange, and each extraction', async (t) => {
   await using telemetry = install();
   await using cache = await new TemporaryFiles().directory('web-cache-');
-  // The site notes when the article's request reached it, and answers 200
-  // ms later.
+  // The site notes when the article's request reached it, and answers at a
+  // later time of the clock that dates the spans.
   let received = Number.NaN;
+  let answered = Number.NaN;
   const page = article('/report');
   await using upstream = await new HttpServer(
     site(['/report'], async (_path, response) => {
       received = Date.now();
-      await new Promise((resolve) => setTimeout(resolve, 200));
+      answered = await laterThan(received, t.signal);
       response.writeHead(200, { 'content-type': 'text/html' }).end(page);
     }),
   ).serve(new TcpEndpoint());
@@ -749,12 +765,12 @@ test('a pass holds its crawl, which holds each request, timed by its HTTP exchan
   // default of a second, in seconds.
   assert.equal(report.attributes['elt.crawl.waited'], 1);
   // The span is the exchange: it began before the site got the request, and
-  // lasted at least the site's 200 ms.
+  // lasted until the site answered.
   const milliseconds = ([seconds, nanos]: readonly [number, number]) =>
     seconds * 1000 + nanos / 1e6;
   assert.ok(milliseconds(report.startTime) <= received);
-  assert.ok(milliseconds(report.endTime) >= received + 200);
-  assert.ok(milliseconds(report.duration) >= 200);
+  assert.ok(milliseconds(report.endTime) >= answered);
+  assert.ok(milliseconds(report.duration) >= answered - received);
   assert.equal(report.status.code, SpanStatusCode.UNSET);
   const [extraction] = named(spans, 'elt.web.extract');
   assert.equal(parentOf(extraction!, spans), crawl);
@@ -776,12 +792,15 @@ test('a pass holds its crawl, which holds each request, timed by its HTTP exchan
   );
 });
 
-test("requests are counted and timed in seconds by origin, lane and status, and each origin's wait is timed", async () => {
+test("requests are counted and timed in seconds by origin, lane and status, and each origin's wait is timed", async (t) => {
   await using telemetry = install();
   await using cache = await new TemporaryFiles().directory('web-cache-');
+  // How long the site held each answer, in milliseconds.
+  const held = new Map<string, number>();
   await using upstream = await new HttpServer(
     site(['/report', '/missing'], async (path, response) => {
-      await new Promise((resolve) => setTimeout(resolve, 100));
+      const received = Date.now();
+      held.set(path, (await laterThan(received, t.signal)) - received);
       if (path === '/missing') response.writeHead(404).end();
       else
         response
@@ -865,7 +884,7 @@ test("requests are counted and timed in seconds by origin, lane and status, and 
     ]),
   );
   // Each page's duration is its exchange, the span of its request, in
-  // seconds; the site held each answer for 100 ms.
+  // seconds, and no shorter than the site held its answer.
   const exchanges = named(
     telemetry.spans(crawling(origin)),
     'elt.crawl.request',
@@ -882,7 +901,9 @@ test("requests are counted and timed in seconds by origin, lane and status, and 
         (span) => span.attributes['url.full'] === `${origin}${path}`,
       );
       assert.ok(exchange);
-      assert.ok((value.sum ?? 0) >= 0.1, `${path}: ${value.sum} s`);
+      const least = held.get(path);
+      assert.ok(least !== undefined);
+      assert.ok((value.sum ?? 0) * 1000 >= least, `${path}: ${value.sum} s`);
       assert.ok(
         Math.abs((value.sum ?? 0) - seconds(exchange.duration)) < 1e-6,
         `${path}: ${value.sum} s for an exchange of ${seconds(exchange.duration)} s`,

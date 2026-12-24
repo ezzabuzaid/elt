@@ -78,7 +78,7 @@ await new Pipeline({
 
 - `SqlServerDestination({ login })` loads into the database of the login. Each relation that readers query is a view in `marts`, and each table of elt is in `_warehouse`, as in Postgres ([elt-postgresql ADR 0010](../postgresql/docs/adr/0010-readers-look-in-marts-and-elt-keeps-its-tables-in-warehouse.md)). The host's apply of `warehouse` makes the two schemas (see [The warehouse](#the-warehouse)).
 - `destination.table('drive_items')` names the reader view `marts.drive_items`, the reader name. The destination keeps the rows of the target in the raw table `_warehouse.raw_drive_items`.
-- `login` is the parts of a login (`server`, `port`, `database`, `user`, `password`, `trustServerCertificate`) or an ADO.NET connection string, the two forms of `@eltjs/sdk-microsoft-sql-server`. The destination opens its sessions through the `SqlServerDatabase` of the SDK, which gets write sessions for it.
+- `login` is the parts of a login (`server`, `port`, `database`, `user`, `password`, `trustServerCertificate`), the address that `@eltjs/sdk-microsoft-sql-server` takes. The destination opens its sessions through the `SqlServerDatabase` of the SDK, which gets write sessions for it.
 - The login holds credentials, so `location()`, which checkpoints keep, names only the raw table. A getter gives the login to the views and computed datasets of the destination, so JSON and `util.inspect` do not show it.
 - The destination checks the declarations with no connection to the database.
 - A reader name follows the [naming rule](../../elt/README.md#names), with the 128 characters of a SQL Server name. `table(name)` refuses a reader name that the sync history publishes in `marts`, such as `catalog`.
@@ -89,16 +89,14 @@ await new Pipeline({
 
 ```ts
 // @eltjs/elt-sqlserver
-type SqlServerLogin =
-  | string // an ADO.NET connection string
-  | {
-      server: string;
-      port?: number;
-      database: string;
-      user: string;
-      password: string;
-      trustServerCertificate?: boolean;
-    };
+type SqlServerLogin = {
+  server: string;
+  port?: number;
+  database: string;
+  user: string;
+  password: string;
+  trustServerCertificate?: boolean;
+};
 
 class SqlServerDestination extends Destination<SqlServerTable, 'sqlserver'> {
   constructor(options: {
@@ -481,7 +479,7 @@ A `TableRule` gives many parts for one input, as in [elt-postgresql](../postgres
 A package can declare its own kind of derived dataset for a SQL Server database, for example the passages of [`@eltjs/vectorizer`](../../vectorizer/README.md). elt-sqlserver gives it the parts that its own kinds use, as [elt-sqlite](../sqlite/README.md#write-a-kind-of-derived-dataset-in-another-package) does:
 
 - `connectDestination(destination)` gives a `SqlServerDataSource` of the database of the destination, with `XACT_ABORT ON`, as each writer of the destination uses. The caller disposes it (`await using`). The login stays private.
-- `sameDatabase(destination, into)` tells whether a destination of a connection loads into the database of `into`: the same server, port and database. `View` and `ComputedDataset` use it to find the copies that make their relations.
+- `sameDatabase(destination, into)` tells whether a destination of a connection loads into the database of `into`: the same login, part for part. Two logins of one database, such as those of two users, count as two databases. `View` and `ComputedDataset` use it to find the copies that make their relations.
 - `new SqlServerDerivedStatus(session, dataset, kind, clock)` writes the row of the dataset in `_warehouse.derived_status`. `dataset` is the relation with its schema, for example `marts.docs_passages`. `kind` is `'view'` or `'computed'`. Run the whole refresh in `record(refresh, { signal })`, as `View` and `ComputedDataset` do: when the refresh rejects, it writes `failed` with the error and rejects with that same error, and it records nothing for a stop. Inside it, call `refreshing(counts)`, `current({ ...counts, rule })` or `waiting()`, outside a transaction of the session. `rule` is the fingerprint of the rule that made the rows, or null when no rule makes them.
 - `rawTable(name)` gives the name of the raw table of the relation `name` under the [naming rule](../../elt/README.md#names), for example `raw_docs_chunks_parts` for the parts of the computed dataset `docs_chunks`.
 - `quote(name)` quotes a name for T-SQL: in brackets, with each `]` inside doubled.
@@ -501,7 +499,7 @@ As in [elt-postgresql](../postgresql/README.md#when-something-fails). Also:
 
 ## Sync history
 
-`SqlServerSyncHistory({ login })` is the sync history of a pipeline that loads into SQL Server, with the tables, views and rules of [elt-postgresql](../postgresql/README.md#sync-history): `_warehouse.sync_attempts`, `extraction_coverage`, `stream_checks` and `derived_status`, and the views `sync_attempts`, `extraction_coverage`, `sync_status`, `stream_status`, `derived_status` and `catalog` in `marts`. The host applies the tables with `warehouse` (see [The warehouse](#the-warehouse)); `install()` checks them, then publishes the views with their descriptions in one transaction. Each attempt has a session of its own that holds a session lock of `sp_getapplock` on the attempt, so the next attempt of its connection finds a pass whose process stopped and records it as `failed` (elt-postgresql ADR 0009). The `catalog` reads the `MS_Description` extended properties. It lists each view and each base table of `marts` with its columns; `kind` is `view`, `table` or `column`. elt keeps each table of its own in `_warehouse`, so a base table of `marts` is one that its owner keeps for readers, such as the passages and passage vectors of a vectorizer ([ADR 0019](./docs/adr/0019-a-vector-index-is-kept-on-a-base-table-in-marts-by-its-owner.md)); its owner describes it with `MS_Description`. The sync history keeps no row versions, so a session that reads as of a position before the newest commit fails each of its views with error 245 and the message `The sync history cannot be read as of a position: it keeps no row versions`; a reading at the newest commit reads them. `readPassStatus(login)` gives the latest pass of the database and the latest outcome of each stream, as it does for Postgres. It reads them in one statement, so it needs no `SNAPSHOT` transaction, and it reads the failed passes of a database that keeps no row versions.
+`SqlServerSyncHistory({ login })` is the sync history of a pipeline that loads into SQL Server, with the tables, views and rules of [elt-postgresql](../postgresql/README.md#sync-history): `_warehouse.sync_attempts`, `extraction_coverage`, `stream_checks` and `derived_status`, and the views `sync_attempts`, `extraction_coverage`, `sync_status`, `stream_status`, `derived_status` and `catalog` in `marts`. The host applies the tables with `warehouse` (see [The warehouse](#the-warehouse)); `install()` checks them, then publishes the views with their descriptions in one transaction. Each attempt has a session of its own that holds a session lock of `sp_getapplock` on the attempt, so the next attempt of its connection finds a pass whose process stopped and records it as `failed` (elt-postgresql ADR 0009). Until that attempt, the views show the pass as `running`; those of elt-postgresql show it as `failed` at once (its ADR 0020, #9885). The `catalog` reads the `MS_Description` extended properties. It lists each view and each base table of `marts` with its columns; `kind` is `view`, `table` or `column`. elt keeps each table of its own in `_warehouse`, so a base table of `marts` is one that its owner keeps for readers, such as the passages and passage vectors of a vectorizer ([ADR 0019](./docs/adr/0019-a-vector-index-is-kept-on-a-base-table-in-marts-by-its-owner.md)); its owner describes it with `MS_Description`. The sync history keeps no row versions, so a session that reads as of a position before the newest commit fails each of its views with error 245 and the message `The sync history cannot be read as of a position: it keeps no row versions`; a reading at the newest commit reads them. `readPassStatus(login)` gives the latest pass of the database and the latest outcome of each stream, as it does for Postgres. It reads them in one statement, so it needs no `SNAPSHOT` transaction, and it reads the failed passes of a database that keeps no row versions.
 
 ## Derived status
 

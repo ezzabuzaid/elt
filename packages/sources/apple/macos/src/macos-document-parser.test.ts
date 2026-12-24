@@ -136,7 +136,7 @@ test('a parse of audio whose speech model reads through a deprecated pool reject
         language: undefined,
         durationInSeconds: undefined,
         warnings: [],
-        response: { timestamp: new Date(), modelId: 'test' },
+        response: { timestamp: new Date(0), modelId: 'test' },
       };
     },
   });

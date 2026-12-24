@@ -13,7 +13,7 @@
 
 ## Start the server
 
-The image of Microsoft has no Full-Text Search. These commands add the package `mssql-server-fts` of the same server version, as the image of the SQL Server of `@zukhruf/testing` does for the tests (its ADR 0051). SQL Server 2025 runs only where Docker runs amd64 natively. Where an arm64 engine emulates amd64, as on a Mac, the server can crash at start (#5469).
+The image of Microsoft has no Full-Text Search. These commands add the package `mssql-server-fts` of the same server version, as the image of the SQL Server of `@zukhruf/testing` does for the tests (its ADR 0051). Microsoft supports SQL Server 2025 only where Docker runs amd64 natively. Where an arm64 engine emulates amd64, as on a Mac, it can run, as the output below shows, but it can also crash at start (#5469).
 
 ```sh
 docker pull --platform linux/amd64 mcr.microsoft.com/mssql/server:2025-latest
@@ -42,7 +42,7 @@ docker exec tasks-sqlserver /opt/mssql-tools18/bin/sqlcmd -C -S localhost -U sa 
 
 ## The program
 
-The program loads three tasks that it holds, through an `IterableSource`, and declares a `Vectorizer` over their table. Then it searches the passages by meaning and by words, widens the best passage with `ContextWindow`, and reads the status view. These are the tasks and the calls of the SQLite program of the [README](../../README.md#search-the-rows-of-a-table). The program reads the ADO.NET connection string from `SQLSERVER_LOGIN`. Run it from `packages/vectorizer` after `npx nx build vectorizer`, with `SQLSERVER_LOGIN='Server=localhost,1433;Database=tasks;User Id=sa;Password=StrongP@ssw0rd123!;TrustServerCertificate=true' node search-sql-server-tasks.ts`.
+The program loads three tasks that it holds, through an `IterableSource`, and declares a `Vectorizer` over their table. Then it searches the passages by meaning and by words, widens the best passage with `ContextWindow`, and reads the status view. These are the tasks and the calls of the SQLite program of the [README](../../README.md#search-the-rows-of-a-table). The program reads the password of the login from `SQLSERVER_PASSWORD`. Run it from `packages/vectorizer` after `npx nx build vectorizer`, with `SQLSERVER_PASSWORD='StrongP@ssw0rd123!' node search-sql-server-tasks.ts`.
 
 ```ts title="search-sql-server-tasks.ts"
 import type {
@@ -61,7 +61,6 @@ import {
   SqlServerPassageStore,
   SqlServerPassageVectors,
 } from '@zukhruf/retrieval/sqlserver';
-import { SqlServerDataSource } from '@zukhruf/sql/sqlserver';
 import { countTokens } from 'gpt-tokenizer/encoding/cl100k_base';
 
 import { Connection, Copy, IterableSource, Pipeline } from '@eltjs/elt';
@@ -121,9 +120,14 @@ const tasks = [
   },
 ];
 
-// An ADO.NET connection string, such as
-// Server=localhost,1433;Database=tasks;User Id=sa;Password=…;TrustServerCertificate=true
-const login = process.env.SQLSERVER_LOGIN!;
+// SQL Server in Docker signs its own certificate.
+const login = {
+  server: 'localhost',
+  database: 'tasks',
+  user: 'sa',
+  password: process.env.SQLSERVER_PASSWORD!,
+  trustServerCertificate: true,
+};
 const model = new LetterModel();
 const source = new IterableSource({
   identity: 'terminal-bench',
@@ -191,8 +195,8 @@ await new Pipeline({
   admission: new SemaphoreSlim(1),
 }).run();
 
-// The retrievers send their SQL through a data source of @zukhruf/sql.
-await using reader = new SqlServerDataSource({ connectionString: login });
+// The retrievers send their SQL through a data source of the database.
+await using reader = connectDestination(destination);
 const store = new SqlServerPassageStore({
   queryable: reader,
   schema: vectorizer.contract.schema,
@@ -236,7 +240,7 @@ const [status] = await reader.query('SELECT * FROM marts.docs_status', {});
 console.log({ ...status });
 ```
 
-Output, from a run on SQL Server 2025 (RTM-CU11, Express Edition, the image of `@zukhruf/testing`) in Docker on an amd64 engine, with `@zukhruf/retrieval` and `@zukhruf/sql` 0.8.461:
+Output, from a run on SQL Server 2025 (RTM-CU11, Express Edition, the image of `@zukhruf/testing`) in Docker on an arm64 Mac, which emulates amd64, with `@zukhruf/retrieval` 0.8.731 and `@zukhruf/sql` 0.8.731:
 
 ```
 git-multibranch:0 system-administration 0.0328
@@ -245,7 +249,7 @@ fix-git:2 software-engineering 0.0159
 "Deploy two git branches\nSet up a git server where a push to main or dev deploys that branch to its own web folder."
 {
   state: 'current',
-  as_of: 2026-12-11T15:15:09.747Z,
+  as_of: 2026-12-24T09:35:52.102Z,
   pending_sources: '0',
   pending_vectors: '0',
   failed_sources: '0',

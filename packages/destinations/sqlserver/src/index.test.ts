@@ -1,12 +1,12 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { setTimeout } from 'node:timers/promises';
 import { inspect } from 'node:util';
 
 import { SemaphoreSlim } from '@zukhruf/async';
 import { CheckpointFencedError } from '@zukhruf/checkpoint';
 import { SchemaDriftError } from '@zukhruf/schema-drift';
 import type { SqlServerQueryable } from '@zukhruf/sql/sqlserver';
+import { waitFor } from '@zukhruf/testing/async';
 import { SqlServer } from '@zukhruf/testing/sqlserver';
 
 import {
@@ -49,11 +49,7 @@ async function scratch({
 }: { rowVersions?: boolean; applied?: boolean } = {}) {
   const database = await sqlServer.database();
   const login: SqlServerLogin = {
-    server: database.host,
-    port: database.port,
-    database: database.database,
-    user: database.user,
-    password: database.password,
+    ...database.config,
     trustServerCertificate: true,
   };
   const admin = new SqlServerDatabase(login).dataSource();
@@ -69,8 +65,6 @@ async function scratch({
   if (applied) await applyWarehouse(login);
   return {
     login,
-    // The same login as an ADO.NET connection string.
-    connectionString: database.connectionString,
     name: database.database,
     admin,
     async [Symbol.asyncDispose]() {
@@ -318,12 +312,12 @@ test(
 );
 
 test(
-  'a run of more rows than one batch holds loads each row once, from an ADO.NET connection string',
+  'a run of more rows than one batch holds loads each row once',
   { skip: emulation },
   async () => {
     await using database = await scratch();
     const source = new Notes();
-    const { pipeline: run } = pipeline(database.connectionString, source);
+    const { pipeline: run } = pipeline(database.login, source);
     source.upstream = Array.from({ length: 2500 }, (_, index) => ({
       n: index + 1,
       text: `note ${index + 1}`,
@@ -373,30 +367,32 @@ async function waitingIn(
   admin: SqlServerQueryable,
   text: string,
   run: Promise<unknown>,
+  signal: AbortSignal,
   count = 1,
 ): Promise<void> {
   let ended = false;
   const settled = run.finally(() => {
     ended = true;
   });
-  const poll = async (): Promise<void> => {
+  const waiting = async () => {
     if (ended) return;
     const [requests] = await admin.query(
       `SELECT COUNT(*) AS waiting FROM sys.dm_exec_requests AS r CROSS APPLY sys.dm_exec_sql_text(r.sql_handle) AS t
        WHERE r.blocking_session_id <> 0 AND r.database_id = DB_ID() AND CHARINDEX(@text, CONCAT(t.text, r.wait_resource)) > 0`,
       { text },
     );
-    if (Number(requests?.waiting) >= count) return;
-    await setTimeout(100);
-    return poll();
+    assert.ok(
+      Number(requests?.waiting) >= count,
+      `${String(requests?.waiting)} of ${count} requests wait for ${text}`,
+    );
   };
-  await Promise.race([poll(), settled]);
+  await Promise.race([waitFor(waiting, { signal, interval: 100 }), settled]);
 }
 
 test(
   'connections of one pipeline that open their loads in one database at the same time each load their notes, and none is chosen as a deadlock victim',
   { skip: emulation },
-  async () => {
+  async (t) => {
     await using database = await scratch();
     const { login } = database;
     const warehouse = new SqlServerDestination({ login });
@@ -422,17 +418,6 @@ test(
       holderSource,
       'UPDATE _warehouse._elt_loads SET closed_at = closed_at',
     );
-    const blocked = async (): Promise<void> => {
-      const [requests] = await database.admin.query(
-        'SELECT COUNT(*) AS waiting FROM sys.dm_exec_requests WHERE blocking_session_id <> 0 AND database_id = DB_ID()',
-        {},
-      );
-      if (Number(requests?.waiting) < names.length) {
-        await setTimeout(100);
-        return blocked();
-      }
-    };
-
     const running = new Pipeline({
       clock: globalThis,
       history,
@@ -440,7 +425,13 @@ test(
       admission: new SemaphoreSlim(connections.length),
     }).run();
     try {
-      await Promise.race([blocked(), running]);
+      await waitingIn(
+        database.admin,
+        '_elt_loads',
+        running,
+        t.signal,
+        names.length,
+      );
     } finally {
       await holder[Symbol.asyncDispose]();
     }
@@ -461,7 +452,7 @@ test(
 test(
   'connections whose commits apply the retention at the same time each load their notes, and none is chosen as a deadlock victim',
   { skip: emulation },
-  async () => {
+  async (t) => {
     await using database = await scratch();
     const { login, admin } = database;
     // With no retention, each commit expires each position before the end of
@@ -508,7 +499,7 @@ test(
     );
     read.resolve();
     try {
-      await waitingIn(admin, "N'retention'", running, copies.length);
+      await waitingIn(admin, "N'retention'", running, t.signal, copies.length);
     } finally {
       await holder[Symbol.asyncDispose]();
     }
@@ -531,7 +522,7 @@ test(
 test(
   'a commit that applies the retention while another connection opens its load commits, and neither is chosen as a deadlock victim',
   { skip: emulation },
-  async () => {
+  async (t) => {
     await using database = await scratch();
     const { login, admin } = database;
     // With no retention, each commit expires each position before the end of
@@ -583,11 +574,11 @@ test(
 
     const opening = run(opener);
     try {
-      await waitingIn(admin, 'elt:_warehouse._elt_loads', opening);
+      await waitingIn(admin, 'elt:_warehouse._elt_loads', opening, t.signal);
       read.resolve();
-      await waitingIn(admin, "N'retention'", retaining);
+      await waitingIn(admin, "N'retention'", retaining, t.signal);
       await opens[Symbol.asyncDispose]();
-      await waitingIn(admin, 'INTO @load', opening);
+      await waitingIn(admin, 'INTO @load', opening, t.signal);
     } finally {
       await opens[Symbol.asyncDispose]();
       await second[Symbol.asyncDispose]();
@@ -665,11 +656,11 @@ test(
     // The wall time of each pass, which the test moves, as the retention tests
     // of elt-postgresql do: a slow machine cannot make a commit older than the
     // test says (ADR 0019 of elt).
-    let now = Date.now();
+    let now = Date.UTC(2026, 0, 1);
     const clock = {
       Date: { now: () => now },
       performance,
-      setTimeout: globalThis.setTimeout,
+      setTimeout,
       clearTimeout,
     };
     const warehouse = new SqlServerDestination({
@@ -1581,15 +1572,16 @@ test(
         destination: new SqlServerDestination({ login: database.login }),
         steps: [],
       });
+    const at = new Date(Date.UTC(2026, 0, 1));
     await using _stoppedNotes = await history.begin(
       connection('notes'),
       [],
-      new Date(),
+      at,
     );
     await using _stoppedOther = await history.begin(
       connection('other'),
       [],
-      new Date(),
+      at,
     );
     const holders = await database.admin.query(
       `SELECT DISTINCT request_session_id AS id FROM sys.dm_tran_locks WHERE resource_type = N'APPLICATION' AND request_owner_type = N'TRANSACTION' AND resource_database_id = DB_ID()`,
@@ -1597,11 +1589,7 @@ test(
     );
     for (const { id } of holders)
       await database.admin.query(`KILL ${Number(id)}`, {});
-    await using _running = await history.begin(
-      connection('notes'),
-      [],
-      new Date(),
-    );
+    await using _running = await history.begin(connection('notes'), [], at);
 
     await run.run();
 

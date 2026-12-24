@@ -152,7 +152,7 @@ A message whose fingerprint did not change keeps its saved rows, and the run doe
 - No date, message-count or file-size window applies.
 - A change to flags, membership, bytes or availability updates the rows. A key that is gone gives a delete. A snapshot with no changes writes zero rows.
 - The scan time and the checkpoint size increase with the archive. The temporary MIME disk space increases with the largest message. The destination staging and the stored files need more disk space.
-- The index is consistent in its transaction, but the files and settings of Mail are separate from it. A change during a run can fail a stream with `MailChangingError`. The run then reads the stream again after its back-off (see [Access and failures](#access-and-failures)).
+- The index is consistent in its transaction, but the files and settings of Mail are separate from it. A property list or a signature that Mail writes again after the listing loads as it stands when it is read. A message or an attachment that Mail changes during a run can fail a stream with `MailChangingError`. The run then reads the stream again after its back-off (see [Access and failures](#access-and-failures)).
 
 ## Watching
 
@@ -170,7 +170,7 @@ Give **Full Disk Access** to the process that runs the pipeline. Mail's store ne
 - If `PersistenceInfo.plist` does not parse, or the index is not a database, the read fails with that error.
 - If the process cannot read the Accounts store, only `accounts` and `smtpServers` fail, with `StoreUnavailableError`, which names the Accounts store.
 - If `Envelope Index` does not have a column that the source reads, for example after a Mail release changes the layout, the read fails with `MissingColumnsError`, and no stream of that read loads. The error names each missing `table.column`: `The database at "<path>" lacks the columns …: its owner changed its layout. Update the reader to the new layout.`
-- If Mail changes a file during a read, the stream fails with `MailChangingError`, a transient failure. The run reads the stream again after its back-off, as for every transient failure.
+- If Mail changes a message or an attachment during a read, or a property list or a signature during each of three reads, the stream fails with `MailChangingError`, a transient failure. The run reads the stream again after its back-off, as for every transient failure.
 
 Each error keeps its cause. The pipeline reports failures for each stream, and it keeps the data and the checkpoint of the last commit.
 

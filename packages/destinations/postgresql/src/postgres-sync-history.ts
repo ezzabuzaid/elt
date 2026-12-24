@@ -21,9 +21,11 @@ import { PostgresDestination } from './postgres-destination.ts';
 import { failureType } from './postgres-failure-type.ts';
 import { PostgresSession } from './postgres-session.ts';
 import {
+  attemptLock,
   attempts,
   checks,
   coverage as coverageTable,
+  endedSession,
 } from './postgres-sync-history-schema.ts';
 import type { PostgresTable } from './postgres-table.ts';
 import { warehouse } from './postgres-warehouse.ts';
@@ -184,10 +186,6 @@ async function inTransaction<T>(
 // The SQLSTATE codes of a table (42P01) or a column (42703) that is not there.
 const missingCodes = new Set(['42P01', '42703']);
 
-// The key space of the lock that the session of each running attempt holds,
-// apart from the two-key locks of the checkpoints and the commit numbers.
-const attemptLock = `hashtext('elt:sync-attempt')`;
-
 // Records as failed each attempt of connector that runs while no session
 // holds its lock: the session that ran it ended first, so no outcome will
 // come. Only Postgres knows which sessions live, so a try of each lock is the
@@ -208,10 +206,8 @@ async function failEnded(
     await fail(
       transaction,
       ended.map(({ id }) => id),
-      new Error(
-        'The session running this pass ended before the pass did: its process stopped, or lost the database',
-      ),
-      'system',
+      new Error(endedSession.error),
+      endedSession.failureType,
       at,
     );
 }

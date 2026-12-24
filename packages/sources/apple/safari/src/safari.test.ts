@@ -1,9 +1,10 @@
 import assert from 'node:assert/strict';
 import { execFile, spawnSync } from 'node:child_process';
-import { mkdirSync } from 'node:fs';
+import { closeSync, mkdirSync, openSync } from 'node:fs';
 import {
   chmod,
   mkdir,
+  open as openFile,
   readFile,
   rm,
   utimes,
@@ -17,7 +18,7 @@ import { promisify } from 'node:util';
 import { deflateSync } from 'node:zlib';
 
 import { createClock } from '@sinonjs/fake-timers';
-import { SemaphoreSlim } from '@zukhruf/async';
+import { ChangeWatcher, SemaphoreSlim } from '@zukhruf/async';
 import {
   CheckpointStore,
   ConsumerGroup,
@@ -3241,6 +3242,39 @@ test('a Safari watch wakes history when a profile History.db appears, and a prop
     ['bookmarks'],
     ['bookmarks'],
   ]);
+});
+
+test('each Safari store answers its change check while other work of the process holds every thread of the pool', async (t) => {
+  await using scratch = await new TemporaryFiles().directory('safari-');
+  const location = await safariFixture(scratch.path);
+  const source = new AppleSafariSource(location);
+  const { streams } = await source.discover({ signal: t.signal });
+  const gauges = [...source.changeSignals(streams)].map(({ gauge }) => gauge);
+  // An open of a FIFO for reading holds its thread until a writer opens it,
+  // and 16 of them are more than the pool has.
+  const fifo = join(scratch.path, 'held');
+  await promisify(execFile)('/usr/bin/mkfifo', [fifo]);
+  const held = Array.from({ length: 16 }, () => openFile(fifo, 'r'));
+  const checks = new ChangeWatcher(gauges, {
+    interval: 5,
+    timeout: 1000,
+    clock: globalThis,
+  }).watch(t.signal);
+  let states: (string | undefined)[];
+  try {
+    const { value } = await checks.next();
+    states = gauges.map((gauge) => value?.get(gauge)?.state);
+  } finally {
+    await checks.return();
+    const writer = openSync(fifo, 'r+');
+    for (const file of await Promise.all(held)) await file.close();
+    closeSync(writer);
+  }
+
+  assert.deepEqual(
+    states,
+    gauges.map(() => 'changed'),
+  );
 });
 
 test('Safari reads this Mac’s stores into SQLite', async (t) => {
