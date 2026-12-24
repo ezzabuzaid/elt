@@ -14,6 +14,7 @@ import {
   attempts,
   catalog,
   checks,
+  connectionStreams,
   coverage,
   syncHistoryViews,
   unversioned,
@@ -93,6 +94,10 @@ export const warehouse = new PostgresDeclaration(
     `CREATE TABLE ${checks} (
       connector text NOT NULL, stream text NOT NULL, checked_at timestamptz NOT NULL,
       PRIMARY KEY (connector, stream)
+    )`,
+    // The streams that each connection copies, as its last install gave them.
+    `CREATE TABLE ${connectionStreams} (
+      connector text PRIMARY KEY, streams text[] NOT NULL
     )`,
     `CREATE TABLE ${derivedStatus} (
       dataset text PRIMARY KEY,

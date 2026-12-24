@@ -939,10 +939,12 @@ test('a file that several connections load reads as one pass, which is only as g
     ],
   );
   assert.deepEqual(
-    deniedStreams.map(({ lastSucceededAt, currentAsOf, ...outcome }) => ({
-      ...outcome,
-      loaded: lastSucceededAt !== null,
-    })),
+    deniedStreams.map(
+      ({ lastCompletedAt, lastSucceededAt, currentAsOf, ...outcome }) => ({
+        ...outcome,
+        loaded: lastSucceededAt !== null,
+      }),
+    ),
     [
       {
         connection: 'notes',

@@ -1,0 +1,51 @@
+{
+  "name": "@eltjs/codec-parquet",
+  "version": "0.12.0",
+  "private": true,
+  "description": "Reads one Parquet file with every value exact: its columns and row groups from the footer, and its rows one row group at a time.",
+  "license": "Apache-2.0",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/ezzabuzaid/elt",
+    "directory": "packages/codecs/parquet"
+  },
+  "bugs": {
+    "url": "https://github.com/ezzabuzaid/elt/issues"
+  },
+  "homepage": "https://github.com/ezzabuzaid/elt/tree/main/packages/codecs/parquet#readme",
+  "keywords": [
+    "parquet",
+    "apache-parquet",
+    "decimal",
+    "reader",
+    "codec"
+  ],
+  "type": "module",
+  "exports": {
+    "./package.json": "./package.json",
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    }
+  },
+  "files": [
+    "dist",
+    "!dist/spec/**",
+    "!**/*.tsbuildinfo",
+    "!**/*.test.*"
+  ],
+  "publishConfig": {
+    "access": "public"
+  },
+  "dependencies": {
+    "hyparquet": "^1.35.3",
+    "hyparquet-compressors": "^1.1.5"
+  },
+  "devDependencies": {
+    "@zukhruf/fs": "^0.8.756",
+    "@zukhruf/parameterized-test": "^0.8.756",
+    "@zukhruf/testing": "^0.8.756",
+    "fast-check": "^5.0.1",
+    "hyparquet-writer": "^0.18.12"
+  }
+}

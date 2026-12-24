@@ -254,7 +254,7 @@ export async function replicate<Target extends DestinationTarget>(
     for (const replication of replications) await releaseClaims(replication);
   } catch (error) {
     // The read itself threw, such as from a source whose failureType()
-    // throws: each copy still open reports its end too (ADR 0055).
+    // throws: each copy still open reports its end too (ADR 0056).
     for (const replication of replications) replication.interrupt();
     throw error;
   }

@@ -1028,3 +1028,65 @@ test('a connection with another destination is refused, before the lake folder o
 
   assert.deepEqual(await Array.fromAsync(glob('*', { cwd: scratch.path })), []);
 });
+
+test('a stream that its connection no longer copies leaves the status, whose current_as_of moves on without it, while the history keeps its attempts', async () => {
+  await using folder = await new TemporaryFiles().directory('elt-parquet-');
+  const lake = new Lake(folder.path);
+  const shop = new Shop({ products: ids(1), events: ids(1) });
+  const streams = 'SELECT stream FROM stream_status ORDER BY stream';
+
+  await lake.both(shop).run();
+  const both = lake.read(streams);
+  await lake.products(shop).run();
+
+  assert.deepEqual(both, [{ stream: 'events' }, { stream: 'products' }]);
+  assert.deepEqual(lake.read(streams), [{ stream: 'products' }]);
+  assert.deepEqual(
+    lake.read(
+      'SELECT current_as_of = started_at AS as_of_the_last_pass FROM sync_status',
+    ),
+    [{ as_of_the_last_pass: 1 }],
+  );
+  assert.deepEqual(
+    lake.read(
+      'SELECT stream FROM extraction_coverage ORDER BY attempt_id, stream',
+    ),
+    [{ stream: 'events' }, { stream: 'products' }, { stream: 'products' }],
+  );
+});
+
+test('stream_status has when the newest ended attempt of a stream ended, so a first try that runs differs from a try after a failure', async () => {
+  await using folder = await new TemporaryFiles().directory('elt-parquet-');
+  const lake = new Lake(folder.path);
+  const seen: unknown[] = [];
+  const look = (then: Read): Read =>
+    async function* () {
+      seen.push(
+        ...lake.read(
+          'SELECT status, last_completed_at IS NULL AS first_try FROM stream_status',
+        ),
+      );
+      yield* then();
+    };
+
+  await assert.rejects(
+    lake
+      .products(
+        new Shop({ products: look(failing(new Error('The shop broke'))) }),
+      )
+      .run(),
+    PipelineError,
+  );
+  await lake.products(new Shop({ products: look(ids(1)) })).run();
+
+  assert.deepEqual(seen, [
+    { status: 'running', first_try: 1 },
+    { status: 'running', first_try: 0 },
+  ]);
+  assert.deepEqual(
+    lake.read(
+      'SELECT status, last_completed_at = completed_at AS of_this_try FROM stream_status',
+    ),
+    [{ status: 'succeeded', of_this_try: 1 }],
+  );
+});

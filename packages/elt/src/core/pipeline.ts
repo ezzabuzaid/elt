@@ -1038,7 +1038,7 @@ export class Pipeline<Target extends DestinationTarget> {
     // context follows it (Node diagnostics_channel, Channel.runStores). The
     // start is published once the history answered, so a subscriber that
     // reads the history then finds the attempt, and exactly one end follows
-    // it on every path (ADR 0055).
+    // it on every path (ADR 0056).
     return await passChannels.start.runStores(
       new PassStarted(connection),
       async () => {
@@ -1170,7 +1170,7 @@ export class Pipeline<Target extends DestinationTarget> {
       );
     } catch (error) {
       // The copies committed once each, and the attempt stays running until
-      // the history records it as failed, when it can (ADR 0055).
+      // the history records it as failed, when it can (ADR 0056).
       return {
         heard: new PassUnrecorded(connection, {
           kind: 'read',

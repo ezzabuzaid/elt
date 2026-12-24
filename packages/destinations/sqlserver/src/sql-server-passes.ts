@@ -22,7 +22,7 @@ import { inMarts } from './sql-server-schemas.ts';
 // database keeps row versions, and needs no SNAPSHOT transaction, which a
 // database that keeps none refuses, though its history records why its
 // loads failed.
-const status = `SELECT * FROM (SELECT N'pass' AS [kind], CAST(NULL AS nvarchar(max)) AS [connector], CAST(NULL AS nvarchar(max)) AS [stream], [status], [started_at], [completed_at], [error], [failure_type], [last_successful_sync_at], [current_as_of]
+const status = `SELECT * FROM (SELECT N'pass' AS [kind], CAST(NULL AS nvarchar(max)) AS [connector], CAST(NULL AS nvarchar(max)) AS [stream], [status], [started_at], [completed_at], [error], [failure_type], CAST(NULL AS datetimeoffset(3)) AS [last_completed_at], [last_successful_sync_at], [current_as_of]
   FROM ${inMarts('sync_status')}
   UNION ALL
   SELECT N'stream', s.[connector], s.[stream], s.[status], NULL, NULL,
@@ -31,7 +31,7 @@ const status = `SELECT * FROM (SELECT N'pass' AS [kind], CAST(NULL AS nvarchar(m
       CROSS APPLY OPENJSON(c.[failures]) AS f
       CROSS APPLY OPENJSON(f.[value]) WITH ([error] nvarchar(max) '$.error') AS e
       WHERE c.[attempt_id] = s.[latest_attempt_id] AND c.[stream] = s.[stream]),
-    NULL, s.[last_successful_sync_at], s.[current_as_of]
+    NULL, s.[last_completed_at], s.[last_successful_sync_at], s.[current_as_of]
   FROM ${inMarts('stream_status')} AS s) AS [status]
   ORDER BY [kind], [stream] COLLATE Latin1_General_100_BIN2, [connector] COLLATE Latin1_General_100_BIN2`;
 
@@ -77,6 +77,7 @@ export async function readPassStatus(login: SqlServerLogin): Promise<{
           stream: row.stream,
           status: row.status,
           error: row.error,
+          lastCompletedAt: optionalInstant(row.last_completed_at),
           lastSucceededAt: optionalInstant(row.last_successful_sync_at),
           currentAsOf: optionalInstant(row.current_as_of),
         }),

@@ -78,13 +78,13 @@ export const syncHistoryRelations = {
       last_successful_sync_at:
         'Completion time of that successful pass, advanced even if no rows changed. NULL if no successful pass was recorded. Never inferred from loaded_at or record modification dates.',
       current_as_of:
-        "The oldest current_as_of among the connector's streams in stream_status: everything it loaded matched its upstream at least as of this time. NULL until every stream has loaded once. An old value means its data is that old: no pass or watch has refreshed it since, a change failed to load, or the app that writes its upstream has not written it since, as WhatsApp while it is closed.",
+        'The oldest current_as_of among the streams that the connector copies: everything it loads matched its upstream at least as of this time. NULL until every stream has loaded once. An old value means its data is that old: no pass or watch has refreshed it since, a change failed to load, or the app that writes its upstream has not written it since, as WhatsApp while it is closed.',
     },
   },
   stream_status: {
     name: 'stream_status',
     description:
-      'One row per connector and stream: the latest attempt that declared the stream, independently the last attempt in which its copy succeeded, and how current the stream is. A watch pass reads only the streams its source reported changed, so a connector can succeed in sync_status while one of its streams last failed, and an unchanged stream keeps an old last_successful_sync_at while its watch keeps it current, up to when its source says its upstream was last current; judge a stream here, by current_as_of. NULL success means that stream never completed.',
+      'One row per connector and stream that the connector copies: the latest attempt that declared the stream, independently the last attempt in which its copy succeeded, and how current the stream is. A watch pass reads only the streams its source reported changed, so a connector can succeed in sync_status while one of its streams last failed, and an unchanged stream keeps an old last_successful_sync_at while its watch keeps it current, up to when its source says its upstream was last current; judge a stream here, by current_as_of. NULL success means that stream never completed. A stream that its connector no longer copies has no row; its attempts stay in extraction_coverage.',
     columns: {
       connector: attempt.connector,
       stream: 'Source stream name.',
@@ -96,6 +96,8 @@ export const syncHistoryRelations = {
       completed_at: attempt.completed_at,
       status:
         "This stream's copy status in the latest attempt: running, succeeded, partial, failed or cancelled. Other streams of the same attempt may differ.",
+      last_completed_at:
+        'Completion time of the most recently started attempt of this stream that ended, however it ended: succeeded, partial, failed or cancelled. NULL if none ended, as while the stream runs its first attempt.',
       last_successful_attempt_id:
         "Most recent completed attempt in which this stream's copy succeeded; NULL if none.",
       last_successful_sync_at:

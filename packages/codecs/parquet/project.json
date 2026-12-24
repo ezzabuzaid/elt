@@ -1,0 +1,6 @@
+{
+  "name": "codec-parquet",
+  "sourceRoot": "packages/codecs/parquet/src",
+  "projectType": "library",
+  "tags": ["layer:island", "layer:codec"]
+}

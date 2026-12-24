@@ -64,13 +64,22 @@ class Notes extends Source {
   protected override async *extract() {}
 }
 
-// Begins a pass of a connection of that name, which copies notes.
-function begin(url: string, name: string, at: Date) {
+// Installs the history for a connection of that name, which copies notes, and
+// begins a pass of it, as a pipeline does.
+async function begin(url: string, name: string, at: Date) {
   const source = new Notes();
   const destination = new PostgresDestination({ url });
   const copy = new Copy(source.notes, destination.table('notes'));
-  return new PostgresSyncHistory({ url }).begin(
-    new Connection({ name, source, destination, steps: [copy] }),
+  const connection = new Connection({
+    name,
+    source,
+    destination,
+    steps: [copy],
+  });
+  const history = new PostgresSyncHistory({ url });
+  await history.install([connection]);
+  return await history.begin(
+    connection,
     [{ copy, coverage: source.coverage() }],
     at,
   );
@@ -214,6 +223,7 @@ test('once the session of a pass ends, the status views and readPassStatus read 
         stream: 'notes',
         state: 'failed',
         error,
+        lastCompletedAt: began.toISOString(),
         lastSucceededAt: null,
         currentAsOf: null,
       },

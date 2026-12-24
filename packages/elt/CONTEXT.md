@@ -45,7 +45,7 @@ One read of a connection over the copies that it selected, and what each copy lo
 _Avoid_: Sync, run (a run has one pass of each connection), batch
 
 **Unrecorded pass**:
-A pass whose end the sync history does not hold: the history could not record its start or its end, or the pass itself threw. The pass channels publish it as a `PassUnrecorded` ([ADR 0055](./docs/adr/0055-each-pass-that-starts-ends-once-also-when-its-history-cannot-record-it.md)).
+A pass whose end the sync history does not hold: the history could not record its start or its end, or the pass itself threw. The pass channels publish it as a `PassUnrecorded` ([ADR 0056](./docs/adr/0056-each-pass-that-starts-ends-once-also-when-its-history-cannot-record-it.md)).
 _Avoid_: Failed pass (a pass whose copies failed, which the history records)
 
 **Admission**:

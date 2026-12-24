@@ -27,6 +27,7 @@ export const filesTable = inWarehouse('_elt_files');
 export const attempts = inWarehouse('sync_attempts');
 export const coverage = inWarehouse('extraction_coverage');
 export const checks = inWarehouse('stream_checks');
+export const connectionStreams = inWarehouse('connection_streams');
 export const derivedStatus = inWarehouse('derived_status');
 
 // A name of a connection or a stream compares by its code points, as in
@@ -98,6 +99,10 @@ export const warehouse = new SqlServerDeclaration(
       [stream] ${name} NOT NULL, [stream_key] AS ${key('stream')},
       [checked_at] datetimeoffset(3) NOT NULL,
       PRIMARY KEY ([connector_key], [stream_key]))`,
+    // The streams that each connection copies, as its last install gave them.
+    `CREATE TABLE ${connectionStreams} (
+      [connector] ${name} NOT NULL, [connector_key] AS ${key('connector')},
+      [streams] json NOT NULL, PRIMARY KEY ([connector_key]))`,
     // One row for each derived dataset of the database: what its refreshes
     // left, which readers see through marts.derived_status.
     `CREATE TABLE ${derivedStatus} (

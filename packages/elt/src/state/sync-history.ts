@@ -52,10 +52,13 @@ export abstract class SyncHistory<Target extends DestinationTarget> {
   // Refuses, without I/O, a connection this history cannot record.
   validate(_connection: Connection<Target>): void {}
 
-  // Brings the history's storage to its declaration before the pipeline
-  // records anything; as Airbyte's destinations set up their tables before
-  // the first record, the pipeline calls it before every run or watch, so it
-  // is safe to repeat. at is when the pipeline installs it.
+  // Brings the history's storage to its declaration, and records the streams
+  // that each connection copies now, before the pipeline records anything. As
+  // Airbyte's destinations set up their tables before the first record, the
+  // pipeline calls it before every run or watch, so it is safe to repeat. The
+  // status regards only the recorded streams, and a connection that is not
+  // given keeps its own, as another pipeline can load the same store
+  // (ADR 0055). at is when the pipeline installs it.
   abstract install(
     connections: readonly Connection<Target>[],
     at: Date,

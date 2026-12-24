@@ -15,7 +15,7 @@ import type { WriteCount } from './writer.ts';
 // passes tells its own by running them in an AsyncLocalStorage, as Node calls
 // a subscriber in the async context of the publisher. Each start is followed by
 // exactly one end, a finish or an unrecorded, as Node's TracingChannel always
-// produces an end for its start (ADR 0055).
+// produces an end for its start (ADR 0056).
 export const passChannels = {
   start: channel('elt:pass.start'),
   progress: channel('elt:copy.progress'),

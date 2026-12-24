@@ -1242,7 +1242,7 @@ When a watch stops:
 - When each connection stopped, or the signal aborts, the watch throws the errors of the stopped connections together as a `WatchError`. A `WatchError` is an `AggregateError`. Its message joins entries `Connection <name>: <message>`, and each error has the error that stopped the connection as its `cause`.
 - A `WatchError` holds only failures that the sync history recorded.
 - The sync history gives the type of each error that it throws (`failureType`). A `system` or a `transient` failure of the history, such as a warehouse that the link cannot reach, fails only the pass or the check that met it. The watch goes on, as Airbyte runs a new attempt and Kafka Connect restarts only the task that failed:
-  - A pass whose start or end the history could not record is yielded with the error of the history as a failure of each copy, of the type that the history gives it. Each copy then loads again as a failed copy does. When the start failed, the pass read nothing. When the end failed, the copies committed once each, and the attempt stays `running` until the history records it as failed. When that is depends on the history, and a `SQLiteSyncHistory` without `soleWriter` never does ([ADR 0055](./docs/adr/0055-each-pass-that-starts-ends-once-also-when-its-history-cannot-record-it.md#consequences)).
+  - A pass whose start or end the history could not record is yielded with the error of the history as a failure of each copy, of the type that the history gives it. Each copy then loads again as a failed copy does. When the start failed, the pass read nothing. When the end failed, the copies committed once each, and the attempt stays `running` until the history records it as failed. When that is depends on the history, and a `SQLiteSyncHistory` without `soleWriter` never does ([ADR 0056](./docs/adr/0056-each-pass-that-starts-ends-once-also-when-its-history-cannot-record-it.md#consequences)).
   - A check that the history could not record is skipped. The next check that the history records says as much.
   - A failure that the history could not record, such as a failed change signal, waits. The watch records it again with the delays of a retry, until the history records it. A stop of the watch drops a failure that still waits, except the failure that stopped a connection: the watch then rejects with a `SuppressedError`, as below.
 - A `config` failure of the history, such as a role that may not write its tables or a table of the history that is not there, stops each connection at once, and the watch rejects with that error itself. When the history cannot record a failure for a `config` reason, the watch rejects with a `SuppressedError`. Its `error` is the error of the history, and its `suppressed` is the failure. See [ADR 0042](./docs/adr/0042-a-system-failure-of-the-sync-history-fails-the-pass-that-met-it-not-the-watch.md).
@@ -1411,7 +1411,7 @@ As the platform of Airbyte keeps the jobs and attempts of each connection apart 
 The contract:
 
 - `validate(connection)` refuses, with no I/O, a connection that the history cannot record. The pipeline calls it when it validates.
-- `install(connections, at)` brings the storage of the history to its declaration. The pipeline calls it when it validates, after `validate` and before a read, on each run and watch. Thus no host calls it, and it is safe to repeat. See [ADR 0013](./docs/adr/0013-the-pipeline-installs-its-sync-history-before-each-run-and-watch.md). The Postgres history makes nothing: its tables and views are in the warehouse declaration that the host applies, and its `install` only checks them ([elt-postgresql ADR 0014](../destinations/postgresql/docs/adr/0014-the-host-applies-the-warehouse-declaration-that-the-destination-exports.md)). The SQLite history makes nothing either: its tables and views are in `warehouse` of elt-sqlite ([elt-sqlite ADR 0012](../destinations/sqlite/docs/adr/0012-the-host-applies-the-warehouse-declaration-that-the-destination-exports.md)).
+- `install(connections, at)` brings the storage of the history to its declaration, and records the streams that each given connection copies now. `stream_status`, and the `current_as_of` of `sync_status`, regard only these streams, so a stream that a host removed from a connection leaves the status, and its attempts stay in the history. A connection that is not given keeps its own streams. See [ADR 0055](./docs/adr/0055-the-status-of-a-connection-regards-only-the-streams-that-it-copies-now.md). The pipeline calls it when it validates, after `validate` and before a read, on each run and watch. Thus no host calls it, and it is safe to repeat. See [ADR 0013](./docs/adr/0013-the-pipeline-installs-its-sync-history-before-each-run-and-watch.md). The Postgres history makes nothing: its tables and views are in the warehouse declaration that the host applies, and its `install` checks them and records the streams ([elt-postgresql ADR 0014](../destinations/postgresql/docs/adr/0014-the-host-applies-the-warehouse-declaration-that-the-destination-exports.md)). The SQLite history makes nothing either: its tables and views are in `warehouse` of elt-sqlite ([elt-sqlite ADR 0012](../destinations/sqlite/docs/adr/0012-the-host-applies-the-warehouse-declaration-that-the-destination-exports.md)).
 - `begin(connection, copies, at)` gets each selected copy with its `coverage`. It is durable when it resolves, before the read starts. Thus a pass that never ends stays visible as unfinished, not missing.
 - `begin` returns a `RecordedPass`. `finish(outcomes, upstream, at)` closes it with what each copy loaded and, for each stream, when its source told that its upstream was last current. `fail(error, failureType, at)` closes a pass that gave no outcomes, such as a connection that is not valid or a failed change signal.
 - A `RecordedPass` is `AsyncDisposable`. The pipeline disposes it when the pass ends, with an outcome or not. Thus a history can hold what shows that a pass still runs. For example, the Postgres history holds a session with a lock on the attempt ([elt-postgresql ADR 0009](../destinations/postgresql/docs/adr/0009-a-running-attempt-holds-a-lock-of-its-session.md)). The SQLite history holds nothing and disposes nothing.
@@ -1494,7 +1494,7 @@ await scope.run('mail', () => pipeline.run());
 ```
 
 - A subscriber gets each message as `unknown`, and tells it by its class.
-- Each `PassStarted` is followed by exactly one end: a `PassFinished` or a `PassUnrecorded`. A subscriber that shows a pass as running, or keeps a span open for it, thus subscribes to `finish` and to `unrecorded`. The `end` of a `PassUnrecorded` is a union, told by its `kind` ([ADR 0055](./docs/adr/0055-each-pass-that-starts-ends-once-also-when-its-history-cannot-record-it.md)):
+- Each `PassStarted` is followed by exactly one end: a `PassFinished` or a `PassUnrecorded`. A subscriber that shows a pass as running, or keeps a span open for it, thus subscribes to `finish` and to `unrecorded`. The `end` of a `PassUnrecorded` is a union, told by its `kind` ([ADR 0056](./docs/adr/0056-each-pass-that-starts-ends-once-also-when-its-history-cannot-record-it.md)):
   - `unread`: the history could not record the start, so the pass read nothing. `error` is the error of the history, and `failureType` is its type: `system` when the history's `failureType()` throws.
   - `read`: the pass ran, and `outcomes` holds what each copy committed, but the history could not record them. `error` and `failureType` are as for `unread`.
   - `broken`: the pass itself threw `error`, such as from a source whose `failureType()` throws. The end has no outcomes. Each copy that was still open first published its last `CopyProgress`, which is `incomplete`.
@@ -1554,14 +1554,15 @@ Each source tells its answer in its README. Most sources answer `null`. These an
 - [Slack](../sources/slack/desktop/README.md#watching), [Teams](../sources/microsoft/teams/README.md#watching) and [Mail](../sources/apple/mail/README.md#watching): always the last write of the store.
 - [Wallet](../sources/apple/wallet/README.md#changes-and-deletions): the last iCloud fetch of passd.
 
-### The four clocks
+### The clocks
 
-Four clocks have different meanings:
+Each clock has its own meaning:
 
 - The modification fields of a source record tell of changes in the upstream.
 - `loaded_at` tells of the load that last wrote a row. It is the one column of its own that a SQL destination shows to readers, and a Parquet file has only the columns of the stream: a reader view shows the columns of the stream and `loaded_at`, now and as of a position. The other columns of the destination are internal ([SQLite](../destinations/sqlite/README.md#columns), [Postgres](../destinations/postgresql/README.md#reader-views)).
 - `last_successful_sync_at` tells when a recorded pass ended.
 - `current_as_of` tells when a stream last agreed with its upstream: the start of its last successful pass, or a later watch check that found it unchanged. It is never later than when its source tells that the upstream itself was last current. Use it to judge freshness.
+- `last_completed_at` of `stream_status` tells when the newest ended attempt of a stream ended, however it ended. A stream that runs with NULL there has no ended attempt yet, as in its first load. A stream that runs with a time there, and with no success, runs again after an attempt that did not succeed.
 
 What the history does not prove:
 
@@ -1967,6 +1968,7 @@ class Connection<Target extends DestinationTarget> {
     steps: readonly Copy<NoInfer<Target>>[];
   });
   readonly steps: readonly Copy<Target>[];
+  readonly streams: readonly string[]; // the name of each stream that it copies
   configure(catalog: Catalog): {
     readonly configured: readonly ConfiguredCopy<Target>[];
     readonly unconfigured: readonly Unconfigured<Target>[];
@@ -2446,7 +2448,7 @@ function errorMessage(error: unknown): string;
 //   sync_status, stream_status and derived_status.
 type PassState = SyncStatus | 'running';
 // PassStatus: state, startedAt, completedAt, lastSucceededAt, currentAsOf, error and failureType.
-// StreamPassStatus: connection, stream, state, lastSucceededAt, currentAsOf and error.
+// StreamPassStatus: connection, stream, state, lastCompletedAt, lastSucceededAt, currentAsOf and error.
 // SyncStatusRow and StreamStatusRow: a row of sync_status and of stream_status.
 function combinedPass(
   passes: readonly [PassStatus, ...PassStatus[]],
@@ -2835,7 +2837,8 @@ One use case each, with a full program that you can run:
 - [ADR 0052](./docs/adr/0052-a-stream-whose-every-sync-lists-every-row-declares-it-so-a-destination-can-load-it-again-from-its-upstream.md): a stream whose every sync lists every row declares it, so a destination can load it again from its upstream.
 - [ADR 0053](./docs/adr/0053-a-computed-refresh-keeps-an-output-whose-input-its-rule-cannot-identify-now.md): a computed refresh keeps an output whose input its rule cannot identify now.
 - [ADR 0054](./docs/adr/0054-a-clear-empties-the-target-in-the-transaction-that-resets-its-checkpoint.md): a clear empties the target in the transaction that resets its checkpoint.
-- [ADR 0055](./docs/adr/0055-each-pass-that-starts-ends-once-also-when-its-history-cannot-record-it.md): each pass that starts ends once, also when its history cannot record it.
+- [ADR 0055](./docs/adr/0055-the-status-of-a-connection-regards-only-the-streams-that-it-copies-now.md): the status of a connection regards only the streams that it copies now.
+- [ADR 0056](./docs/adr/0056-each-pass-that-starts-ends-once-also-when-its-history-cannot-record-it.md): each pass that starts ends once, also when its history cannot record it.
 
 ## Development
 

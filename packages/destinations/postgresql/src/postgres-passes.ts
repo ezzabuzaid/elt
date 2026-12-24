@@ -105,7 +105,8 @@ async function streamOutcomes(
   sql: postgres.TransactionSql,
 ): Promise<StreamPassStatus[]> {
   const rows = await sql<Row[]>`
-    SELECT s.connector, s.stream, s.status, s.last_successful_sync_at, s.current_as_of,
+    SELECT s.connector, s.stream, s.status, s.last_completed_at,
+      s.last_successful_sync_at, s.current_as_of,
       (SELECT string_agg(f.value->>'error', E'\n' ORDER BY f.ordinality)
         FROM ${sql.unsafe(inMarts('extraction_coverage'))} c,
           jsonb_array_elements(c.failures) WITH ORDINALITY f
@@ -118,6 +119,7 @@ async function streamOutcomes(
       stream: row.stream,
       status: row.status,
       error: row.error,
+      lastCompletedAt: optionalInstant(row.last_completed_at),
       lastSucceededAt: optionalInstant(row.last_successful_sync_at),
       currentAsOf: optionalInstant(row.current_as_of),
     }),

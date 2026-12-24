@@ -12,6 +12,7 @@ import type { PostgresView } from './postgres-views.ts';
 export const attempts = `${warehouse}.sync_attempts`;
 export const coverage = `${warehouse}.extraction_coverage`;
 export const checks = `${warehouse}.stream_checks`;
+export const connectionStreams = `${warehouse}.connection_streams`;
 export const unversioned = `${warehouse}._elt_unversioned`;
 
 // The key space of the lock that the session of each running attempt holds,
@@ -99,9 +100,8 @@ const queries: Readonly<Record<keyof typeof syncHistoryRelations, string>> = {
       success.id AS last_successful_attempt_id, success.completed_at AS last_successful_sync_at,
       (SELECT CASE WHEN count(*) = count(current_as_of) THEN min(current_as_of) END
         FROM (SELECT ${currentAsOf('a.connector', 'd.stream')} AS current_as_of
-          FROM (SELECT DISTINCT dc.stream FROM ${coverage} dc
-            JOIN ${attempts} da ON da.id = dc.attempt_id
-            WHERE da.connector = a.connector) d) streams) AS current_as_of
+          FROM ${connectionStreams} k CROSS JOIN unnest(k.streams) AS d(stream)
+          WHERE k.connector = a.connector) streams) AS current_as_of
       FROM (SELECT DISTINCT ON (connector) * FROM ${attempts} ORDER BY connector, id DESC) a
       ${joinEnded('a.id', 'a.status')}
       LEFT JOIN LATERAL (
@@ -114,14 +114,25 @@ const queries: Readonly<Record<keyof typeof syncHistoryRelations, string>> = {
       latest.latest_attempt_id, latest.started_at,
       CASE WHEN ended.error IS NULL THEN latest.completed_at ELSE latest.started_at END AS completed_at,
       COALESCE(ended.status, latest.status) AS status,
+      completed.at AS last_completed_at,
       success.id AS last_successful_attempt_id, success.completed_at AS last_successful_sync_at,
       ${currentAsOf('latest.connector', 'latest.stream')} AS current_as_of
       FROM (SELECT DISTINCT ON (a.connector, c.stream) a.connector, c.stream, c.target_table,
           a.id AS latest_attempt_id, a.started_at, a.completed_at, c.status
         FROM ${coverage} c
         JOIN ${attempts} a ON a.id = c.attempt_id
+        JOIN ${connectionStreams} k ON k.connector = a.connector AND c.stream = ANY (k.streams)
         ORDER BY a.connector, c.stream, a.id DESC) latest
       ${joinEnded('latest.latest_attempt_id', 'latest.status')}
+      LEFT JOIN LATERAL (
+        SELECT CASE WHEN ended.error IS NULL THEN p.completed_at ELSE p.started_at END AS at
+        FROM ${coverage} pc
+        JOIN ${attempts} p ON p.id = pc.attempt_id
+        ${joinEnded('p.id', 'p.status')}
+        WHERE p.connector = latest.connector AND pc.stream = latest.stream
+          AND (p.completed_at IS NOT NULL OR ended.error IS NOT NULL)
+        ORDER BY p.id DESC LIMIT 1
+      ) completed ON true
       LEFT JOIN LATERAL (
         SELECT s.id, s.completed_at FROM ${coverage} sc
         JOIN ${attempts} s ON s.id = sc.attempt_id
@@ -134,7 +145,7 @@ const queries: Readonly<Record<keyof typeof syncHistoryRelations, string>> = {
 
 // What the descriptions of the views that join ended add to elt's own.
 const endedNote =
-  ' An attempt whose database session ended with no outcome reads failed here, with its error, at once. Its completed_at is then its started_at, because the time when the session ended is not known. sync_attempts shows it running until the next attempt of its connector records the failure.';
+  ' An attempt whose database session ended with no outcome reads failed here, with its error, at once. Its completed_at, and the last_completed_at of its streams, is then its started_at, because the time when the session ended is not known. sync_attempts shows it running until the next attempt of its connector records the failure.';
 const endedViews: ReadonlySet<keyof typeof queries> = new Set([
   'extraction_coverage',
   'sync_status',

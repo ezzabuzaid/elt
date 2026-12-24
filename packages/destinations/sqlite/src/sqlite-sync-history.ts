@@ -28,6 +28,7 @@ import {
   attempts,
   catalogView,
   checks,
+  connectionStreams,
   coverage,
   syncHistoryViews,
   warehouse,
@@ -125,7 +126,9 @@ export class SQLiteSyncHistory extends SyncHistory<SQLiteTable> {
   // Checks the warehouse declaration in each connection's file, which the
   // host applied with the history's tables and views and the catalog, and
   // throws SchemaDriftError when an object is missing or stale; then
-  // describes the views of the history and the catalog there. A sole writer
+  // describes the views of the history and the catalog there, and records the
+  // streams that each connection copies in place of those it copied before,
+  // which the status views regard. A sole writer
   // then records every pass of its connections that began and never
   // ended as failed: the process running it ended first, so no outcome will
   // come, as Airbyte fails a connection's unfinished jobs before it starts the
@@ -135,12 +138,13 @@ export class SQLiteSyncHistory extends SyncHistory<SQLiteTable> {
     connections: readonly Connection<SQLiteTable>[],
     at: Date,
   ): Promise<void> {
-    for (const path of new Set(connections.map((each) => this.#path(each)))) {
+    const files = Map.groupBy(connections, (each) => this.#path(each));
+    for (const [path, copying] of files)
       write(path, (database) => {
         warehouse.check(database);
         describeViews(database, [...syncHistoryViews, catalogView]);
+        recordStreams(database, copying);
       });
-    }
     if (this.#soleWriter)
       for (const connection of connections)
         this.#failUnfinished(connection, at);
@@ -207,6 +211,17 @@ export class SQLiteSyncHistory extends SyncHistory<SQLiteTable> {
         );
     });
   }
+}
+
+function recordStreams(
+  database: DatabaseSync,
+  connections: readonly Connection<SQLiteTable>[],
+): void {
+  const record = database.prepare(
+    `INSERT INTO ${connectionStreams} ("connector", "streams") VALUES (?, ?) ON CONFLICT DO UPDATE SET "streams" = excluded."streams"`,
+  );
+  for (const { name, streams } of connections)
+    record.run(name, JSON.stringify(streams));
 }
 
 // A pass that produced no outcomes, so what it committed is unknown.
