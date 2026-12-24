@@ -817,7 +817,7 @@ export class ComputedDataset<Input> extends DerivedDataset<SqlServerTable> {
 }
 
 const shape = ({ name, type, required }: Declared) =>
-  `${name} ${type} ${required}`;
+  `${name} ${type} ${String(required)}`;
 
 // The stored row of each of keys of a TableRule, with its parts, as a
 // refresh reuses it.

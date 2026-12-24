@@ -515,9 +515,12 @@ export abstract class SqlServerWriter extends Writer<'sqlserver'> {
       { table: this.qualifiedName },
     );
     return rows.flatMap(({ state_desc, permission_name, grantee, column }) => {
-      if (column !== null && !names.has(String(column))) return [];
+      // COL_NAME gives NULL for a permission on the whole table.
+      const on =
+        this.qualifiedName +
+        (typeof column === 'string' ? ` (${quote(column)})` : '');
+      if (typeof column === 'string' && !names.has(column)) return [];
       const state = String(state_desc);
-      const on = `${this.qualifiedName}${column === null ? '' : ` (${quote(String(column))})`}`;
       return [
         state === 'GRANT_WITH_GRANT_OPTION'
           ? `GRANT ${String(permission_name)} ON ${on} TO ${quote(String(grantee))} WITH GRANT OPTION`
@@ -765,6 +768,7 @@ export abstract class SqlServerWriter extends Writer<'sqlserver'> {
               writtenParameters({ loadedAt: load.loadedAt, committedIn }),
             );
       let retyped = false;
+      const isRetyped = () => retyped;
       // refreshDependents fails with a TypeError that names a view that
       // stops the change or no longer fits it, which refusalOf throws as it
       // is.
@@ -804,7 +808,8 @@ export abstract class SqlServerWriter extends Writer<'sqlserver'> {
           cause,
         );
       }
-      if (kept === 0 && !retyped) await forgetCommit(connection, committedIn);
+      if (kept === 0 && !isRetyped())
+        await forgetCommit(connection, committedIn);
     });
   }
 

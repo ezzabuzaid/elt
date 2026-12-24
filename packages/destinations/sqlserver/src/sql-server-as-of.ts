@@ -60,7 +60,8 @@ export async function readAsOf(
   await requireRowVersions(dataSource);
   const settled = await settledMark(dataSource);
   if (settled === null) return { expired: 'No load has committed yet' };
-  const { promise: ended, resolve: end } = Promise.withResolvers<void>();
+  const { promise: ended, resolve: end }: PromiseWithResolvers<void> =
+    Promise.withResolvers();
   const { promise: read, resolve: give } = Promise.withResolvers<Read>();
   const held = dataSource.transaction(
     async (snapshot) => {

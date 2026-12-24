@@ -30,10 +30,10 @@ export async function relations(
   )) {
     const name = String(row.name);
     const relation = found.get(name) ?? {
-      identity: row.identity === null ? null : String(row.identity),
+      identity: typeof row.identity === 'string' ? row.identity : null,
       columns: [],
     };
-    if (row.column !== null) relation.columns.push(String(row.column));
+    if (typeof row.column === 'string') relation.columns.push(row.column);
     found.set(name, relation);
   }
   return found;

@@ -73,7 +73,9 @@ export class SqlServerDestination extends Destination<
   }) {
     super();
     if (retention.sign < 0)
-      throw new RangeError(`Retention ${retention} must not be negative`);
+      throw new RangeError(
+        `Retention ${retention.toString()} must not be negative`,
+      );
     this[database] = new SqlServerDatabase(named);
     this[login] = named;
     this.retention = retention;

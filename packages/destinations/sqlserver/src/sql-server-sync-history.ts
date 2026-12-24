@@ -184,8 +184,10 @@ async function holdLock(
   dataSource: MssqlDataSource,
   resource: string,
 ): Promise<AsyncDisposable> {
-  const { promise: granted, resolve: grant } = Promise.withResolvers<void>();
-  const { promise: released, resolve: release } = Promise.withResolvers<void>();
+  const { promise: granted, resolve: grant }: PromiseWithResolvers<void> =
+    Promise.withResolvers();
+  const { promise: released, resolve: release }: PromiseWithResolvers<void> =
+    Promise.withResolvers();
   const held = dataSource.transaction(async (holding) => {
     await holding.query(
       `DECLARE @result int;

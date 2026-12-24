@@ -111,7 +111,8 @@ export function storedRuleValue(
   column: RuleColumn,
   value: unknown,
 ): RuleValues<RuleColumns>[string] {
-  if (value === null || value === undefined) return undefined;
+  const given: unknown = value;
+  if (given === null || given === undefined) return undefined;
   switch (column.type) {
     case 'vector':
       return fromSql(Vector, String(value));

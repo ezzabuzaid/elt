@@ -62,7 +62,7 @@ export async function storedFit(
   const needed = [
     ...target.columns.map(
       (column) =>
-        `${column.name} ${types.get(column.name)} ${column.isPrimaryKey}`,
+        `${column.name} ${String(types.get(column.name))} ${String(column.isPrimaryKey)}`,
     ),
     '_elt_row bigint true',
     'loaded_at datetimeoffset(3) true',
@@ -71,7 +71,7 @@ export async function storedFit(
     ...(keyIndex === null ? [] : ['_elt_key_hash binary(32) true']),
   ];
   const has = stored.map(
-    ({ name, type, required }) => `${name} ${type} ${required}`,
+    ({ name, type, required }) => `${name} ${type} ${String(required)}`,
   );
   if (needed.sort().join('\0') !== has.sort().join('\0')) return 'stale';
   if (keyIndex === null) return 'fits';

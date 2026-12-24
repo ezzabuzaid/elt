@@ -140,7 +140,7 @@ export class SqlServerDeduplicatingWriter extends SqlServerWriter {
        USING (${this.#reduced(stage)}) AS [_elt_new] ON [_elt_target].${keyHash} = [_elt_new].${keyHash}
        WHEN MATCHED AND [_elt_new].${op} = 'D'${deletes} THEN DELETE
        WHEN MATCHED AND [_elt_new].${op} = 'R' AND ${updates} THEN
-         UPDATE SET ${this.written.flatMap((column, index) => (column === keyHash ? [] : [`${column} = ${staged[index]}`])).join(', ')}
+         UPDATE SET ${this.written.flatMap((column, index) => (column === keyHash ? [] : [`${column} = ${String(staged[index])}`])).join(', ')}
        WHEN NOT MATCHED BY TARGET AND [_elt_new].${op} = 'R' THEN
          INSERT (${this.written.join(', ')}) VALUES (${staged.join(', ')})`;
     if (history === null) {

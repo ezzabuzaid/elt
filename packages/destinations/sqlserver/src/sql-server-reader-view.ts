@@ -56,9 +56,15 @@ export class TargetReaderView {
       { view, target: this.#target },
     );
     if (existing === undefined) return;
-    const columns: unknown = JSON.parse(String(existing.columns ?? '[]'));
+    const columns: unknown = JSON.parse(
+      typeof existing.columns === 'string' ? existing.columns : '[]',
+    );
     const named = Array.isArray(columns)
-      ? columns.map((column: unknown) => String(Object(column).name))
+      ? columns.map((column: unknown) =>
+          typeof column === 'object' && column !== null && 'name' in column
+            ? String(column.name)
+            : '',
+        )
       : [];
     if (
       String(existing.type).trim() !== 'V' ||
