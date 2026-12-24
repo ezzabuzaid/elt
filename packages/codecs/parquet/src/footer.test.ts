@@ -185,6 +185,28 @@ void test.each(
       /column chunk 0 is not in the bytes before the footer/,
     ],
     [
+      'with a column chunk of an offset below 0',
+      () => withFooter(({ column }) => set(column, { field_9: -1n })),
+      DamagedParquetError,
+      0,
+      /column chunk 0 is not in the bytes before the footer/,
+    ],
+    [
+      // The chunk starts at its dictionary, so its size alone does not take it
+      // into the footer.
+      'with a data page past the start of the footer',
+      () =>
+        withFooter(({ column }) =>
+          set(column, {
+            field_9: BigInt(metadataStart(orders()) + 1),
+            field_11: 4n,
+          }),
+        ),
+      DamagedParquetError,
+      0,
+      /column chunk 0 is not in the bytes before the footer/,
+    ],
+    [
       'with a dictionary past the end of the file',
       () => withFooter(({ column }) => set(column, { field_11: 2n ** 40n })),
       DamagedParquetError,
@@ -202,6 +224,13 @@ void test.each(
     [
       'with a column chunk of no value count',
       () => withFooter(({ column }) => set(column, { field_5: undefined })),
+      DamagedParquetError,
+      0,
+      /column chunk 0 does not count a value for each of the 3 rows/,
+    ],
+    [
+      'with a column chunk of a value count below 0',
+      () => withFooter(({ column }) => set(column, { field_5: -1n })),
       DamagedParquetError,
       0,
       /column chunk 0 does not count a value for each of the 3 rows/,

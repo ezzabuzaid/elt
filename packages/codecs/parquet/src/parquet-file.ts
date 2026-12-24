@@ -277,8 +277,10 @@ function withLeaves(
 }
 
 // Whether a column chunk ends before the footer starts. hyparquet does not
-// check it: it asks for the bytes of a chunk with no offset at NaN, in a promise
-// that nothing awaits, so a rejection of it ends the process.
+// check it. A chunk that lacks only its offset or only its size is a TypeError
+// that a caller can catch, thrown while hyparquet plans the read. For a chunk
+// that lacks both, it asks for the bytes at NaN, in a promise that nothing
+// awaits, so a rejection of it ends the process.
 function endsBeforeFooter(
   dataEnd: number,
   {
