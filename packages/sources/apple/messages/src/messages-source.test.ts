@@ -650,10 +650,12 @@ test(
       attach(name, await file(name, content));
       const failure = await pipeline.run().then(
         () => 'loaded',
-        (error: unknown) =>
-          error instanceof PipelineError && Error.isError(error.cause)
-            ? error.cause.message
-            : `another failure: ${String(error)}`,
+        (error: unknown) => {
+          // Any other failure is not what a reader reports, so it fails the test.
+          if (error instanceof PipelineError && Error.isError(error.cause))
+            return error.cause.message;
+          throw error;
+        },
       );
       chat.prepare('DELETE FROM attachment WHERE guid = ?').run(name);
       return failure;

@@ -63,6 +63,18 @@ ${classNamed('NSArray')}${classNamed('NSIndexPath')}<string>a</string><string>b<
   });
 });
 
+test('an archived dictionary whose key is a list of a big integer and of data reads by the text that plistJSON writes', async () => {
+  const bytes = await archive(
+    `<dict><key>NS.keys</key><array>${uid(3)}</array><key>NS.objects</key><array>${uid(7)}</array><key>$class</key>${uid(2)}</dict>
+${classNamed('NSDictionary')}<dict><key>NS.objects</key><array>${uid(5)}${uid(6)}</array><key>$class</key>${uid(4)}</dict>
+${classNamed('NSArray')}<integer>1152921504606846976</integer><data>AQID</data><string>value</string>`,
+  );
+
+  assert.deepEqual(decodeArchive(bytes), {
+    '["1152921504606846976","AQID"]': 'value',
+  });
+});
+
 test('an archived URL whose address is an object is refused by the name of its class', async () => {
   const bytes = await archive(
     `<dict><key>NS.relative</key>${uid(3)}<key>$class</key>${uid(2)}</dict>

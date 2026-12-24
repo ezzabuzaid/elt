@@ -212,7 +212,7 @@ function decodeClass(
           // A key can be a list, as in the App.Intent stream of Biome. Its JSON
           // keeps two keys apart that String would write as one text.
           key !== null && typeof key === 'object'
-            ? JSON.stringify(key)
+            ? plistJSON(key)
             : String(key),
           values[index] ?? null,
         ]),
