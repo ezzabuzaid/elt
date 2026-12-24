@@ -212,8 +212,7 @@ export class SqlServerDestination extends Destination<
 
 // Whether destination loads into the database of into: the same login, so
 // the relations of the one are the relations of the other. Two logins of one
-// database, such as its parts and its connection string, count as two until
-// SqlServerDatabase names its server and database again.
+// database, such as those of two users, count as two databases (ADR 0022).
 export function sameDatabase(
   destination: Destinations<SqlServerTable>[Engine],
   into: SqlServerDestination,

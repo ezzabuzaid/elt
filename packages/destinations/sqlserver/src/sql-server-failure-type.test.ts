@@ -20,11 +20,7 @@ const rejection = (attempt: Promise<unknown>) =>
 test('the SQL Server destination calls a server it cannot reach and a deadlock transient, and a lock it could not get and an object that is not there system', async () => {
   await using database = await sqlServer.database();
   const login: SqlServerLogin = {
-    server: database.host,
-    port: database.port,
-    database: database.database,
-    user: database.user,
-    password: database.password,
+    ...database.config,
     trustServerCertificate: true,
   };
   const destination = new SqlServerDestination({ login });

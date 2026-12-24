@@ -49,7 +49,12 @@ test('a login that Azure SQL Database refuses VIEW DATABASE PERFORMANCE STATE, e
   );
   const session = new SqlServerSession(dataSource, 'refused', false);
   await using watch = new WatchGauges(
-    new SqlServerDatabase('Server=localhost;Database=refused'),
+    new SqlServerDatabase({
+      server: 'localhost',
+      database: 'refused',
+      user: 'refused',
+      password: 'refused',
+    }),
     globalThis,
   );
   const table = new SqlServerTable({

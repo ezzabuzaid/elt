@@ -1,5 +1,7 @@
 # The identity comes from the address, and discovery checks it against DB_NAME()
 
+Superseded in part on 2026-12-24 (#9891) for an address that is a connection string. An address is always the parts of a login, so it always gives a `database`, and the source has no check for an address that names none ([ADR 0004 of the SDK](../../../../../sdks/microsoft/sql-server/docs/adr/0004-an-address-is-the-parts-of-a-login.md)). The identity still comes from the address, and discovery still checks it against `DB_NAME()`.
+
 Status: Accepted 2026-12-18 (backlog #9334, #9318).
 
 Decision-makers: Ezz chose, on 2026-12-18, on two splits that the evidence did not decide: that the identity comes from the address and discovery checks it ("Address, checked"), not from discovery; that each host writes the ID of its copies ("Host writes it"), not elt's binding; and that `sqlServerCopies`, a wrapper of `new Copy`, goes ("if this is wrapper function, remove it using remove code skill"). The elt session "elt #9318 staged copy binding" chose the rest from the evidence below.

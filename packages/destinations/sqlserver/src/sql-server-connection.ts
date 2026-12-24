@@ -2,7 +2,7 @@ import type { SqlServerQueryable } from '@zukhruf/sql/sqlserver';
 
 import type { SqlServerDatabase } from '@eltjs/sdk-microsoft-sql-server';
 
-// The parts of a SQL Server login, or an ADO.NET connection string.
+// The parts of a SQL Server login, the address that SqlServerDatabase takes.
 export type SqlServerLogin = ConstructorParameters<typeof SqlServerDatabase>[0];
 
 // Holds the application lock elt:<name> until the transaction ends, so the

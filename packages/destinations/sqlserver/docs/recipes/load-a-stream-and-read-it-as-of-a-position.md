@@ -12,7 +12,7 @@
 
 ## The program
 
-The program reads the ADO.NET connection string from `SQLSERVER_LOGIN`. It ran on SQL Server 2025 (RTM-CU11, Developer Edition) in Docker, in an empty database with row versioning on, on 2026-12-02. Run from `packages/destinations/sqlserver` after `nx run elt-sqlserver:build`, with `SQLSERVER_LOGIN='Server=…;Database=…;User Id=…;Password=…' node load-a-stream-and-read-it-as-of-a-position.ts`.
+The program loads into the database `warehouse` of a server on this machine, and reads the password of the login from `SQLSERVER_PASSWORD`. It ran on SQL Server 2025 (RTM-CU11, Developer Edition) in Docker, in an empty database with row versioning on, on 2026-12-24. Run from `packages/destinations/sqlserver` after `nx run elt-sqlserver:build`, with `SQLSERVER_PASSWORD='…' node load-a-stream-and-read-it-as-of-a-position.ts`.
 
 ```ts title="load-a-stream-and-read-it-as-of-a-position.ts"
 import { SemaphoreSlim } from '@zukhruf/async';
@@ -80,9 +80,14 @@ class TodoApp extends Source {
   }
 }
 
-// An ADO.NET connection string, such as
-// Server=localhost,1433;Database=warehouse;User Id=elt;Password=…;TrustServerCertificate=true
-const login = process.env.SQLSERVER_LOGIN!;
+// SQL Server in Docker signs its own certificate.
+const login = {
+  server: 'localhost',
+  database: 'warehouse',
+  user: 'sa',
+  password: process.env.SQLSERVER_PASSWORD!,
+  trustServerCertificate: true,
+};
 const app = new TodoApp();
 const destination = new SqlServerDestination({ login });
 // The host applies the warehouse before the first pass.
@@ -118,12 +123,15 @@ const tasksAsOf = async (position?: string) => {
   console.table(
     await reading.sql.query(
       'SELECT id, title, done FROM marts.tasks ORDER BY id',
+      {},
     ),
   );
 };
 
 await pipeline.run();
-const [first] = await destination.positions();
+const positions = await destination.positions();
+if ('expired' in positions) throw new Error(positions.expired);
+const [first] = positions;
 
 // The next read of the app: t1 is gone, t2 is done, t3 is new.
 app.tasks = [
@@ -142,18 +150,18 @@ Output:
 ```
 {
   positions: [
-    '9FA9A9C5-DD62-46A9-8B9F-C86C8103FE2C:2004',
-    '9FA9A9C5-DD62-46A9-8B9F-C86C8103FE2C:2005'
+    '4089305E-06CF-44EC-B08D-BA3C5A242C30:2002',
+    '4089305E-06CF-44EC-B08D-BA3C5A242C30:2003'
   ]
 }
-marts.tasks as of 9FA9A9C5-DD62-46A9-8B9F-C86C8103FE2C:2004:
+marts.tasks as of 4089305E-06CF-44EC-B08D-BA3C5A242C30:2002:
 ┌─────────┬──────┬────────────────────┬───────┐
 │ (index) │ id   │ title              │ done  │
 ├─────────┼──────┼────────────────────┼───────┤
 │ 0       │ 't1' │ 'Order the panels' │ false │
 │ 1       │ 't2' │ 'Book the crane'   │ false │
 └─────────┴──────┴────────────────────┴───────┘
-marts.tasks as of 9FA9A9C5-DD62-46A9-8B9F-C86C8103FE2C:2005:
+marts.tasks as of 4089305E-06CF-44EC-B08D-BA3C5A242C30:2003:
 ┌─────────┬──────┬──────────────────┬───────┐
 │ (index) │ id   │ title            │ done  │
 ├─────────┼──────┼──────────────────┼───────┤
@@ -164,9 +172,9 @@ marts.tasks as of 9FA9A9C5-DD62-46A9-8B9F-C86C8103FE2C:2005:
 
 ## Why it works
 
-Each pass is one commit, whose number is the `rowversion` of its row in `_warehouse._elt_commits` ([ADR 0002](../adr/0002-a-commit-number-is-the-rowversion-of-its-commit-row.md)). A position is `<epoch>:<number>`. The second pass is an `overwrite`: it deletes `t1` and the old `t2` by difference, and the same statement keeps them in the history of the table with `replaced_in` 2005. This run was on the Developer edition, where a new database has `AUTO_CLOSE` off, so the numbers are consecutive. On SQL Server Express a new database has `AUTO_CLOSE` on: SQL Server closes it when no session of the program is open, between the passes, and takes a new block of row versions when it opens it again, so the numbers are not consecutive.
+Each pass is one commit, whose number is the `rowversion` of its row in `_warehouse._elt_commits` ([ADR 0002](../adr/0002-a-commit-number-is-the-rowversion-of-its-commit-row.md)). A position is `<epoch>:<number>`. The second pass is an `overwrite`: it deletes `t1` and the old `t2` by difference, and the same statement keeps them in the history of the table with `replaced_in` 2003. This run was on the Developer edition, where a new database has `AUTO_CLOSE` off, so the numbers are consecutive. On SQL Server Express a new database has `AUTO_CLOSE` on: SQL Server closes it when no session of the program is open, between the passes, and takes a new block of row versions when it opens it again, so the numbers are not consecutive.
 
-`reading(position)` opens a session of its own in a `SNAPSHOT` transaction and sets `elt.position` in its session context as a read-only key. The reader view `marts.tasks` reads the rows of the raw table with `committed_in <= 10001` and the rows of the history with `committed_in <= 10001 < replaced_in` ([ADR 0010](../adr/0010-a-reading-sets-its-position-in-the-session-context-and-reads-row-versions.md)). `reading()` with no position reads the newest position.
+`reading(position)` opens a session of its own in a `SNAPSHOT` transaction and sets `elt.position` in its session context as a read-only key. The reader view `marts.tasks` reads the rows of the raw table with `committed_in <= 2002` and the rows of the history with `committed_in <= 2002 < replaced_in` ([ADR 0010](../adr/0010-a-reading-sets-its-position-in-the-session-context-and-reads-row-versions.md)). `reading()` with no position reads the newest position.
 
 ## Things to know
 

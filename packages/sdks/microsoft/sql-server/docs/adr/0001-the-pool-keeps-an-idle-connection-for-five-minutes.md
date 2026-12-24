@@ -1,5 +1,7 @@
 # The pool keeps an idle connection for five minutes
 
+Superseded in part on 2026-12-24 (#9891) for the connection string. `SqlServerDatabase` takes only the parts of a login; the pool stays as it is ([ADR 0004](./0004-an-address-is-the-parts-of-a-login.md)).
+
 Status: accepted (2026-11-24, #5380); amended by [ADR 0003](./0003-the-sdk-reads-through-sql-server-data-source-of-zukhruf-sql.md) (2026-12-11, elt #7826).
 
 `SqlServerDatabase.open()` makes one `SqlServerDataSource` of `@zukhruf/sql`, over one `ConnectionPool` of mssql, for each `SqlServerSession`, with at most four connections. The pool closes a connection that is idle for longer than `idleTimeoutMillis`. Before it lends a connection, it runs `SELECT 1` on it (`validateConnection`, the default of mssql 12).

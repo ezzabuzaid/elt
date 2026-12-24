@@ -13,7 +13,10 @@ import {
   SqlServerPermissionDeniedError,
 } from '@zukhruf/sql/sqlserver';
 import { waitFor } from '@zukhruf/testing/async';
-import { type Database, SqlServer } from '@zukhruf/testing/sqlserver';
+import {
+  SqlServer,
+  type SqlServerDatabase as TestDatabase,
+} from '@zukhruf/testing/sqlserver';
 
 import {
   ChangeHistoryExpiredError,
@@ -33,9 +36,9 @@ const sqlServer = new SqlServer({ environment: process.env });
 
 // A real db_datareader identity, with the additional grants this test needs.
 // The database belongs to Zukhruf; this scope owns only the server login. Its
-// password holds a semicolon and braces, which only the parts carry whole.
+// password holds a semicolon and braces, which an address carries whole.
 async function readOnlyLogin(
-  database: Database,
+  database: TestDatabase,
   admin: MssqlDataSource,
   setup: string,
 ) {
@@ -69,14 +72,7 @@ async function readOnlyLogin(
   const owned = resources.move();
   return {
     user: `[${user}]`,
-    login: {
-      server: database.host,
-      port: database.port,
-      database: database.database,
-      user,
-      password,
-      trustServerCertificate: true,
-    },
+    login: { ...database.config, user, password, trustServerCertificate: true },
     [Symbol.asyncDispose]: () => owned.disposeAsync(),
   };
 }
@@ -130,12 +126,19 @@ async function changes(
 
 test('a server that cannot be reached is not reachable, and a login it refuses fails its authentication, neither naming the password', async () => {
   await using scratch = await sqlServer.database();
-  const unreachable = new SqlServerDatabase(
-    'Server=localhost,1;Database=shop;User Id=sa;Password=never-printed;Connect Timeout=3',
-  );
-  const refusing = new SqlServerDatabase(
-    `Server=${scratch.host},${scratch.port};Database=${scratch.database};User Id=nobody_${randomUUID().slice(0, 8)};Password=never-printed;Encrypt=true;TrustServerCertificate=true`,
-  );
+  const unreachable = new SqlServerDatabase({
+    server: 'localhost',
+    port: 1,
+    database: 'shop',
+    user: 'sa',
+    password: 'never-printed',
+  });
+  const refusing = new SqlServerDatabase({
+    ...scratch.config,
+    user: `nobody_${randomUUID().slice(0, 8)}`,
+    password: 'never-printed',
+    trustServerCertificate: true,
+  });
 
   const down = await unreachable.open().then(
     () => assert.fail('nothing listens on port 1'),
@@ -158,7 +161,7 @@ test('a server that cannot be reached is not reachable, and a login it refuses f
   }
 });
 
-test('parts give the server a password that holds a semicolon and braces whole, where its connection string cuts it, and they trust a self-signed certificate only when they say so', async () => {
+test('an address gives the server a password that holds a semicolon and braces whole, and trusts a self-signed certificate only when it says so', async () => {
   await using scratch = await sqlServer.database();
   await using clients = new AsyncDisposableStack();
   const admin = clients.use(
@@ -167,14 +170,6 @@ test('parts give the server a password that holds a semicolon and braces whole, 
   await using reader = await readOnlyLogin(scratch, admin, '');
   const { server, port, database, user, password } = reader.login;
 
-  const cut = await new SqlServerDatabase(
-    `Server=${server},${port};Database=${database};User Id=${user};Password=${password};Encrypt=true;TrustServerCertificate=true`,
-  )
-    .open()
-    .then(
-      () => assert.fail('the connection string cut the password'),
-      (error: unknown) => error,
-    );
   const untrusted = await new SqlServerDatabase({
     server,
     port,
@@ -190,7 +185,6 @@ test('parts give the server a password that holds a semicolon and braces whole, 
 
   await using session = await new SqlServerDatabase(reader.login).open();
   assert.deepEqual(await session.tables(), []);
-  assert.ok(cut instanceof SqlServerAuthenticationFailedError, String(cut));
   assert.ok(
     untrusted instanceof SqlServerDatabaseNotReachableError,
     String(untrusted),
@@ -730,9 +724,10 @@ test('a session that reads 35 seconds after its last read, longer than a watch w
 
 test('two queries of a data source, one after the other, run on the server session that the first logged in to', async () => {
   await using scratch = await sqlServer.database();
-  await using dataSource = new SqlServerDatabase(
-    scratch.connectionString,
-  ).dataSource();
+  await using dataSource = new SqlServerDatabase({
+    ...scratch.config,
+    trustServerCertificate: true,
+  }).dataSource();
   const serverSession = () =>
     dataSource.query(
       `SELECT CONCAT(session_id, ' ', CONVERT(varchar(27), login_time, 126)) AS session FROM sys.dm_exec_sessions WHERE session_id = @@SPID`,
@@ -1071,15 +1066,20 @@ test('a database that is offline fails its login as no refused login, and a wron
     {},
   );
   try {
-    const offline = await new SqlServerDatabase(scratch.connectionString)
+    const offline = await new SqlServerDatabase({
+      ...scratch.config,
+      trustServerCertificate: true,
+    })
       .open()
       .then(
         () => assert.fail('the database is offline'),
         (error: unknown) => error,
       );
-    const refused = await new SqlServerDatabase(
-      scratch.connectionString.replace(/Password=[^;]+/, 'Password=wrong-one'),
-    )
+    const refused = await new SqlServerDatabase({
+      ...scratch.config,
+      password: 'wrong-one',
+      trustServerCertificate: true,
+    })
       .open()
       .then(
         () => assert.fail('the password is wrong'),

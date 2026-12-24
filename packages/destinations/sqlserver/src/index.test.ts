@@ -49,11 +49,7 @@ async function scratch({
 }: { rowVersions?: boolean; applied?: boolean } = {}) {
   const database = await sqlServer.database();
   const login: SqlServerLogin = {
-    server: database.host,
-    port: database.port,
-    database: database.database,
-    user: database.user,
-    password: database.password,
+    ...database.config,
     trustServerCertificate: true,
   };
   const admin = new SqlServerDatabase(login).dataSource();
@@ -69,8 +65,6 @@ async function scratch({
   if (applied) await applyWarehouse(login);
   return {
     login,
-    // The same login as an ADO.NET connection string.
-    connectionString: database.connectionString,
     name: database.database,
     admin,
     async [Symbol.asyncDispose]() {
@@ -318,12 +312,12 @@ test(
 );
 
 test(
-  'a run of more rows than one batch holds loads each row once, from an ADO.NET connection string',
+  'a run of more rows than one batch holds loads each row once',
   { skip: emulation },
   async () => {
     await using database = await scratch();
     const source = new Notes();
-    const { pipeline: run } = pipeline(database.connectionString, source);
+    const { pipeline: run } = pipeline(database.login, source);
     source.upstream = Array.from({ length: 2500 }, (_, index) => ({
       n: index + 1,
       text: `note ${index + 1}`,

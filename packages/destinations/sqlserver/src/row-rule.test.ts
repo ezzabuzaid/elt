@@ -27,11 +27,7 @@ const sqlServer = new SqlServer({ environment: process.env });
 test('a RowRule gets the bigint columns of a loaded table and of a view as numbers', async () => {
   await using database = await sqlServer.database();
   const login: SqlServerLogin = {
-    server: database.host,
-    port: database.port,
-    database: database.database,
-    user: database.user,
-    password: database.password,
+    ...database.config,
     trustServerCertificate: true,
   };
   await using admin = new SqlServerDatabase(login).dataSource();

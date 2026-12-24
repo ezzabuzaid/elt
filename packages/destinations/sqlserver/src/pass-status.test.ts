@@ -40,11 +40,7 @@ const emulation = await SqlServer.emulation({ environment: process.env });
 async function scratch({ rowVersions = true, applied = true } = {}) {
   const database = await sqlServer.database();
   const login: SqlServerLogin = {
-    server: database.host,
-    port: database.port,
-    database: database.database,
-    user: database.user,
-    password: database.password,
+    ...database.config,
     trustServerCertificate: true,
   };
   const admin = new SqlServerDatabase(login).dataSource();
