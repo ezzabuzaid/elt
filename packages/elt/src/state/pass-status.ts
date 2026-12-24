@@ -43,9 +43,12 @@ export type PassStatus =
     });
 
 // Only a stream whose copies failed in its latest attempt has an error.
+// lastCompletedAt is when its newest ended attempt ended, however it ended;
+// null when none ended, as while the stream runs its first attempt.
 export type StreamPassStatus = {
   readonly connection: string;
   readonly stream: string;
+  readonly lastCompletedAt: string | null;
   readonly lastSucceededAt: string | null;
   readonly currentAsOf: string | null;
 } & (
@@ -164,6 +167,7 @@ export type StreamStatusRow = {
   readonly stream: unknown;
   readonly status: unknown;
   readonly error: unknown;
+  readonly lastCompletedAt: string | null;
   readonly lastSucceededAt: string | null;
   readonly currentAsOf: string | null;
 };
@@ -209,6 +213,7 @@ export function recordedStreamStatus(row: StreamStatusRow): StreamPassStatus {
   const outcome = {
     connection: String(row.connection),
     stream: String(row.stream),
+    lastCompletedAt: row.lastCompletedAt,
     lastSucceededAt: row.lastSucceededAt,
     currentAsOf: row.currentAsOf,
   };

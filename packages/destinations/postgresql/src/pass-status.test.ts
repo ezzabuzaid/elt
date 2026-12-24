@@ -209,10 +209,12 @@ test('readPassStatus reads the latest passes of several connections as one pass,
     },
   );
   assert.deepEqual(
-    failed.streams.map(({ lastSucceededAt, currentAsOf, ...outcome }) => ({
-      ...outcome,
-      loaded: lastSucceededAt !== null,
-    })),
+    failed.streams.map(
+      ({ lastCompletedAt, lastSucceededAt, currentAsOf, ...outcome }) => ({
+        ...outcome,
+        loaded: lastSucceededAt !== null,
+      }),
+    ),
     [
       {
         connection: 'mail',
@@ -253,6 +255,129 @@ test('readPassStatus reads the latest passes of several connections as one pass,
       ['inbox', 'succeeded', null],
       ['notes', 'succeeded', null],
       ['sent', 'succeeded', null],
+    ],
+  );
+});
+
+test('a stream that its connection no longer copies leaves the status, whose current_as_of moves on without it, while the history keeps its attempts, and a run of another connection leaves the streams of the first', async () => {
+  await using database = await databases.database();
+  await using clients = new AsyncDisposableStack();
+  const url = database.connectionString;
+  const sql = client(url, clients);
+  const notes = [record('notes', 'n1')];
+  const streamsOf = ({ streams }: Awaited<ReturnType<typeof readPassStatus>>) =>
+    streams.map(({ connection, stream }) => [connection, stream]);
+
+  await run(
+    url,
+    connection(url, 'notes', { archive: [record('archive', 'a1')], notes }),
+  );
+  const both = await readPassStatus(url);
+  await run(url, connection(url, 'notes', { notes }));
+  const left = await readPassStatus(url);
+  await run(url, connection(url, 'mail', { inbox: [record('inbox', 'i1')] }));
+  const other = await readPassStatus(url);
+
+  assert.deepEqual(streamsOf(both), [
+    ['notes', 'archive'],
+    ['notes', 'notes'],
+  ]);
+  assert.deepEqual(streamsOf(left), [['notes', 'notes']]);
+  assert.equal(left.pass?.state, 'succeeded');
+  assert.equal(left.pass.currentAsOf, left.pass.startedAt);
+  assert.deepEqual(streamsOf(other), [
+    ['mail', 'inbox'],
+    ['notes', 'notes'],
+  ]);
+  assert.equal(other.pass?.currentAsOf, left.pass.startedAt);
+  assert.deepEqual(
+    [
+      ...(await sql`
+        SELECT stream FROM marts.extraction_coverage ORDER BY attempt_id, stream`),
+    ],
+    [
+      { stream: 'archive' },
+      { stream: 'notes' },
+      { stream: 'notes' },
+      { stream: 'inbox' },
+    ],
+  );
+});
+
+test('a stream reads when its newest ended attempt ended, so a first try that runs differs from a try after a failure', async () => {
+  await using database = await databases.database();
+  const url = database.connectionString;
+  const first = heldStep();
+  const second = heldStep();
+
+  const failing = assert.rejects(
+    run(
+      url,
+      connection(url, 'notes', {
+        notes: [first.step, broken('The notes broke')],
+      }),
+    ),
+    PipelineError,
+  );
+  await first.reached;
+  const firstTry = await readPassStatus(url);
+  first.release();
+  await failing;
+  const failed = await readPassStatus(url);
+  const passing = run(
+    url,
+    connection(url, 'notes', { notes: [second.step, record('notes', 'n1')] }),
+  );
+  await second.reached;
+  const secondTry = await readPassStatus(url);
+  second.release();
+  await passing;
+  const loaded = await readPassStatus(url);
+
+  const notes = { connection: 'notes', stream: 'notes' };
+  const never = { lastSucceededAt: null, currentAsOf: null };
+  assert.equal(failed.pass?.state, 'failed');
+  assert.equal(loaded.pass?.state, 'succeeded');
+  assert.deepEqual(
+    [firstTry, failed, secondTry, loaded].map(({ streams }) => streams),
+    [
+      [
+        {
+          ...notes,
+          ...never,
+          state: 'running',
+          error: null,
+          lastCompletedAt: null,
+        },
+      ],
+      [
+        {
+          ...notes,
+          ...never,
+          state: 'failed',
+          error: 'The notes broke',
+          lastCompletedAt: failed.pass.completedAt,
+        },
+      ],
+      [
+        {
+          ...notes,
+          ...never,
+          state: 'running',
+          error: null,
+          lastCompletedAt: failed.pass.completedAt,
+        },
+      ],
+      [
+        {
+          ...notes,
+          state: 'succeeded',
+          error: null,
+          lastSucceededAt: loaded.pass.completedAt,
+          currentAsOf: loaded.pass.startedAt,
+          lastCompletedAt: loaded.pass.completedAt,
+        },
+      ],
     ],
   );
 });

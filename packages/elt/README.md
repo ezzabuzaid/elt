@@ -1411,7 +1411,7 @@ As the platform of Airbyte keeps the jobs and attempts of each connection apart 
 The contract:
 
 - `validate(connection)` refuses, with no I/O, a connection that the history cannot record. The pipeline calls it when it validates.
-- `install(connections, at)` brings the storage of the history to its declaration. The pipeline calls it when it validates, after `validate` and before a read, on each run and watch. Thus no host calls it, and it is safe to repeat. See [ADR 0013](./docs/adr/0013-the-pipeline-installs-its-sync-history-before-each-run-and-watch.md). The Postgres history makes nothing: its tables and views are in the warehouse declaration that the host applies, and its `install` only checks them ([elt-postgresql ADR 0014](../destinations/postgresql/docs/adr/0014-the-host-applies-the-warehouse-declaration-that-the-destination-exports.md)). The SQLite history makes nothing either: its tables and views are in `warehouse` of elt-sqlite ([elt-sqlite ADR 0012](../destinations/sqlite/docs/adr/0012-the-host-applies-the-warehouse-declaration-that-the-destination-exports.md)).
+- `install(connections, at)` brings the storage of the history to its declaration, and records the streams that each given connection copies now. `stream_status`, and the `current_as_of` of `sync_status`, regard only these streams, so a stream that a host removed from a connection leaves the status, and its attempts stay in the history. A connection that is not given keeps its own streams. See [ADR 0055](./docs/adr/0055-the-status-of-a-connection-regards-only-the-streams-that-it-copies-now.md). The pipeline calls it when it validates, after `validate` and before a read, on each run and watch. Thus no host calls it, and it is safe to repeat. See [ADR 0013](./docs/adr/0013-the-pipeline-installs-its-sync-history-before-each-run-and-watch.md). The Postgres history makes nothing: its tables and views are in the warehouse declaration that the host applies, and its `install` checks them and records the streams ([elt-postgresql ADR 0014](../destinations/postgresql/docs/adr/0014-the-host-applies-the-warehouse-declaration-that-the-destination-exports.md)). The SQLite history makes nothing either: its tables and views are in `warehouse` of elt-sqlite ([elt-sqlite ADR 0012](../destinations/sqlite/docs/adr/0012-the-host-applies-the-warehouse-declaration-that-the-destination-exports.md)).
 - `begin(connection, copies, at)` gets each selected copy with its `coverage`. It is durable when it resolves, before the read starts. Thus a pass that never ends stays visible as unfinished, not missing.
 - `begin` returns a `RecordedPass`. `finish(outcomes, upstream, at)` closes it with what each copy loaded and, for each stream, when its source told that its upstream was last current. `fail(error, failureType, at)` closes a pass that gave no outcomes, such as a connection that is not valid or a failed change signal.
 - A `RecordedPass` is `AsyncDisposable`. The pipeline disposes it when the pass ends, with an outcome or not. Thus a history can hold what shows that a pass still runs. For example, the Postgres history holds a session with a lock on the attempt ([elt-postgresql ADR 0009](../destinations/postgresql/docs/adr/0009-a-running-attempt-holds-a-lock-of-its-session.md)). The SQLite history holds nothing and disposes nothing.
@@ -1556,6 +1556,7 @@ Four clocks have different meanings:
 - `loaded_at` tells of the load that last wrote a row. It is the one column of its own that a SQL destination shows to readers, and a Parquet file has only the columns of the stream: a reader view shows the columns of the stream and `loaded_at`, now and as of a position. The other columns of the destination are internal ([SQLite](../destinations/sqlite/README.md#columns), [Postgres](../destinations/postgresql/README.md#reader-views)).
 - `last_successful_sync_at` tells when a recorded pass ended.
 - `current_as_of` tells when a stream last agreed with its upstream: the start of its last successful pass, or a later watch check that found it unchanged. It is never later than when its source tells that the upstream itself was last current. Use it to judge freshness.
+- `last_completed_at` of `stream_status` tells when the newest ended attempt of a stream ended, however it ended. A stream that runs with NULL there has no ended attempt yet, as in its first load. A stream that runs with a time there, and with no success, runs again after an attempt that did not succeed.
 
 What the history does not prove:
 
@@ -2427,7 +2428,7 @@ function errorMessage(error: unknown): string;
 //   sync_status, stream_status and derived_status.
 type PassState = SyncStatus | 'running';
 // PassStatus: state, startedAt, completedAt, lastSucceededAt, currentAsOf, error and failureType.
-// StreamPassStatus: connection, stream, state, lastSucceededAt, currentAsOf and error.
+// StreamPassStatus: connection, stream, state, lastCompletedAt, lastSucceededAt, currentAsOf and error.
 // SyncStatusRow and StreamStatusRow: a row of sync_status and of stream_status.
 function combinedPass(
   passes: readonly [PassStatus, ...PassStatus[]],
@@ -2816,6 +2817,7 @@ One use case each, with a full program that you can run:
 - [ADR 0052](./docs/adr/0052-a-stream-whose-every-sync-lists-every-row-declares-it-so-a-destination-can-load-it-again-from-its-upstream.md): a stream whose every sync lists every row declares it, so a destination can load it again from its upstream.
 - [ADR 0053](./docs/adr/0053-a-computed-refresh-keeps-an-output-whose-input-its-rule-cannot-identify-now.md): a computed refresh keeps an output whose input its rule cannot identify now.
 - [ADR 0054](./docs/adr/0054-a-clear-empties-the-target-in-the-transaction-that-resets-its-checkpoint.md): a clear empties the target in the transaction that resets its checkpoint.
+- [ADR 0055](./docs/adr/0055-the-status-of-a-connection-regards-only-the-streams-that-it-copies-now.md): the status of a connection regards only the streams that it copies now.
 
 ## Development
 

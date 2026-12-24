@@ -7,9 +7,14 @@ import type { SqlServerView } from './sql-server-views.ts';
 import {
   attempts,
   checks,
+  connectionStreams,
   coverage,
   derivedStatus,
 } from './sql-server-warehouse.ts';
+
+// A string of OPENJSON has the collation of the database.
+const copied = `(SELECT k.[connector], s.[stream] COLLATE Latin1_General_100_BIN2 AS [stream]
+  FROM ${connectionStreams} AS k CROSS APPLY OPENJSON(k.[streams]) WITH ([stream] nvarchar(max) '$') AS s)`;
 
 // When connector's stream last matched its upstream: the start of its last
 // successful pass, or a later check that found it unchanged, each no later
@@ -44,19 +49,25 @@ const queries: Readonly<Record<keyof typeof syncHistoryRelations, string>> = {
     success.[id] AS [last_successful_attempt_id], success.[completed_at] AS [last_successful_sync_at],
     (SELECT CASE WHEN COUNT(*) = COUNT(streams.[current_as_of]) THEN MIN(streams.[current_as_of]) END
       FROM (SELECT ${currentAsOf('a.[connector]', 'd.[stream]')} AS [current_as_of]
-        FROM (SELECT DISTINCT dc.[stream] FROM ${coverage} AS dc
-          JOIN ${attempts} AS da ON da.[id] = dc.[attempt_id]
-          WHERE da.[connector] = a.[connector]) AS d) AS streams) AS [current_as_of]
+        FROM ${copied} AS d
+        WHERE d.[connector] = a.[connector]) AS streams) AS [current_as_of]
     FROM (SELECT *, ROW_NUMBER() OVER (PARTITION BY [connector] ORDER BY [id] DESC) AS [latest] FROM ${attempts}) AS a
     ${lastSuccess('a.[connector]')}
     WHERE a.[latest] = 1`,
   stream_status: `SELECT a.[connector], c.[stream], c.[target_table],
     a.[id] AS [latest_attempt_id], a.[started_at], a.[completed_at], c.[status],
+    completed.[completed_at] AS [last_completed_at],
     success.[id] AS [last_successful_attempt_id], success.[completed_at] AS [last_successful_sync_at],
     ${currentAsOf('a.[connector]', 'c.[stream]')} AS [current_as_of]
     FROM (SELECT cc.*, ROW_NUMBER() OVER (PARTITION BY ca.[connector], cc.[stream] ORDER BY ca.[id] DESC) AS [latest]
       FROM ${coverage} AS cc JOIN ${attempts} AS ca ON ca.[id] = cc.[attempt_id]) AS c
     JOIN ${attempts} AS a ON a.[id] = c.[attempt_id]
+    JOIN ${copied} AS k ON k.[connector] = a.[connector] AND k.[stream] = c.[stream]
+    OUTER APPLY (
+      SELECT TOP (1) p.[completed_at] FROM ${coverage} AS pc
+      JOIN ${attempts} AS p ON p.[id] = pc.[attempt_id]
+      WHERE p.[connector] = a.[connector] AND pc.[stream] = c.[stream] AND p.[completed_at] IS NOT NULL
+      ORDER BY p.[id] DESC) AS completed
     OUTER APPLY (
       SELECT TOP (1) s.[id], s.[completed_at] FROM ${coverage} AS sc
       JOIN ${attempts} AS s ON s.[id] = sc.[attempt_id]

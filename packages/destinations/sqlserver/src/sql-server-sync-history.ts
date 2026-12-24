@@ -34,6 +34,7 @@ import { publishViews } from './sql-server-views.ts';
 import {
   attempts,
   checks,
+  connectionStreams,
   coverage,
   keyOf,
   warehouse,
@@ -166,14 +167,33 @@ export class SqlServerSyncHistory extends SyncHistory<SqlServerTable> {
   // tables and the numbering, then publishes the views of the history and
   // the catalog with their descriptions; safe to repeat. A SQL Server
   // declaration cannot describe its views yet (zukhruf #6949), so the install
-  // publishes them.
-  override async install(): Promise<void> {
+  // publishes them. Then records the streams that each connection copies in
+  // place of those it copied before, which the status views regard, in the
+  // same transaction: the lock of marts that publishViews holds makes two
+  // installs take turns.
+  override async install(
+    connections: readonly Connection<SqlServerTable>[],
+  ): Promise<void> {
     await using dataSource = this.#database.dataSource();
     await warehouse.check(dataSource);
-    await dataSource.transaction((transaction) =>
-      publishViews(transaction, [...syncHistoryViews, catalog]),
-    );
+    await dataSource.transaction(async (transaction) => {
+      await publishViews(transaction, [...syncHistoryViews, catalog]);
+      await recordStreams(transaction, connections);
+    });
   }
+}
+
+async function recordStreams(
+  session: SqlServerQueryable,
+  connections: readonly Connection<SqlServerTable>[],
+): Promise<void> {
+  for (const { name, streams } of connections)
+    await session.query(
+      `UPDATE ${connectionStreams} SET [streams] = CAST(@streams AS json) WHERE [connector_key] = ${keyOf('@connector')};
+       IF @@ROWCOUNT = 0
+         INSERT INTO ${connectionStreams} ([connector], [streams]) VALUES (@connector, CAST(@streams AS json));`,
+      { connector: name, streams: JSON.stringify(streams) },
+    );
 }
 
 // Holds the application lock resource in a transaction of its own, on a

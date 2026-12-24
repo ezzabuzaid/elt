@@ -27,6 +27,7 @@ import type { ParquetTable } from './parquet-table.ts';
 import {
   attempts,
   checks,
+  connectionStreams,
   coverage,
   provisionSyncHistory,
 } from './sync-history-schema.ts';
@@ -136,10 +137,12 @@ export class ParquetSyncHistory extends SyncHistory<ParquetTable> {
   }
 
   // Makes the tables and the views of the history in the state file of each
-  // connection. Then it records as failed every pass of the connections that
-  // began and never ended, and whose process no longer holds its presence: no
-  // outcome will come, as Airbyte fails a connection's unfinished jobs before
-  // it starts the next. A pass that another process still runs stays running.
+  // connection, and records the streams that the connection copies in place of
+  // those it copied before, which the status views regard. Then it records as
+  // failed every pass of the connections that began and never ended, and whose
+  // process no longer holds its presence: no outcome will come, as Airbyte
+  // fails a connection's unfinished jobs before it starts the next. A pass
+  // that another process still runs stays running.
   override async install(
     connections: readonly Connection<ParquetTable>[],
     at: Date,
@@ -150,7 +153,14 @@ export class ParquetSyncHistory extends SyncHistory<ParquetTable> {
         using state = new LakeState(lake);
         provisionSyncHistory(state.database);
       }
-      write(lake, (database) => failEnded(database, lake, connection.name, at));
+      write(lake, (database) => {
+        database
+          .prepare(
+            `INSERT INTO ${connectionStreams} ("connector", "streams") VALUES (?, ?) ON CONFLICT DO UPDATE SET "streams" = excluded."streams"`,
+          )
+          .run(connection.name, JSON.stringify(connection.streams));
+        failEnded(database, lake, connection.name, at);
+      });
       await lake.passes.sweep({ clock });
     }
   }

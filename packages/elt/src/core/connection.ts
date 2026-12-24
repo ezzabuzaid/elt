@@ -47,6 +47,11 @@ export class Connection<Target extends DestinationTarget> {
     Object.freeze(this);
   }
 
+  // The name of each stream that it copies.
+  get streams(): readonly string[] {
+    return [...new Set(this.steps.map(({ from }) => from.name))];
+  }
+
   // Configures each copy with the stream of its name in catalog, what the
   // source discovered at the start of the run, as Airbyte's platform builds
   // the configured catalog of a job from the connection's selection and the
@@ -62,8 +67,7 @@ export class Connection<Target extends DestinationTarget> {
   } {
     // One read routes messages and states by stream, as Airbyte's configured
     // catalog lists each stream once.
-    const streams = this.steps.map((copy) => copy.from.name);
-    if (new Set(streams).size !== streams.length)
+    if (this.streams.length !== this.steps.length)
       throw new TypeError(`Connection ${this.name} copies each stream once`);
     const configured: ConfiguredCopy<Target>[] = [];
     const unconfigured: Unconfigured<Target>[] = [];

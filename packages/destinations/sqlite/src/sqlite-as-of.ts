@@ -26,6 +26,7 @@ import { committedAt, readNumbering, sqliteFile } from './sqlite-loads.ts';
 import {
   attempts,
   checks,
+  connectionStreams,
   coverage,
   derivedStatus,
   histories,
@@ -256,6 +257,7 @@ export const syncHistoryTables = [
   attempts,
   coverage,
   checks,
+  connectionStreams,
   derivedStatus,
 ].map((table) => table.slice(1, -1));
 

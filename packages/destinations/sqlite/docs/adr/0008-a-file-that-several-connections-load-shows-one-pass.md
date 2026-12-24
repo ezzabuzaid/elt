@@ -1,5 +1,7 @@
 # A file that several connections load shows one pass
 
+Superseded in part on 2026-12-24 (#10020) for the streams of the status. `stream_status` has one row for each stream that a connection copies now, and the `current_as_of` of a connection regards only those streams ([ADR 0055 of elt](../../../../elt/docs/adr/0055-the-status-of-a-connection-regards-only-the-streams-that-it-copies-now.md)).
+
 Superseded in part on 2026-12-24 for the consequence that a host does not know the names of the connections. Each stream that `readPassStatus` gives names its `connection`, because two connections of one file can each copy a stream of the same name. The one pass still names no connection.
 
 A host can load several sources into one SQLite file, one connection for each source. For example, the Dia connector of Context Compiler loads the Chromium source and the Dia source into one import. The view `sync_status` has one row for each connection. `readPassStatus` read only one of these rows. Thus the status of the file could show `succeeded` while the pass of a different connection failed or still ran.

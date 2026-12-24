@@ -24,6 +24,7 @@ import {
   attemptLock,
   attempts,
   checks,
+  connectionStreams,
   coverage as coverageTable,
   endedSession,
 } from './postgres-sync-history-schema.ts';
@@ -141,9 +142,27 @@ export class PostgresSyncHistory extends SyncHistory<PostgresTable> {
   // Checks the warehouse declaration, which the host applied, with the views
   // of the history and the catalog and their descriptions, and throws
   // SchemaDriftError when an object of it is missing or stale. It runs no
-  // DDL.
-  override async install(): Promise<void> {
-    await this.#connect((sql) => warehouse.check(postgresSession(sql)));
+  // DDL. Then records the streams that each connection copies in place of
+  // those it copied before, which the status views regard. The rows are in
+  // the order of their connections, so two installs of the same connections
+  // wait for each other and never deadlock (40P01).
+  override async install(
+    connections: readonly Connection<PostgresTable>[],
+  ): Promise<void> {
+    await this.#connect(async (sql) => {
+      await warehouse.check(postgresSession(sql));
+      await sql`
+        INSERT INTO ${sql.unsafe(connectionStreams)} (connector, streams)
+        SELECT connector, streams
+        FROM jsonb_to_recordset(${sql.json(
+          connections.map(({ name, streams }) => ({
+            connector: name,
+            streams,
+          })),
+        )}) AS c(connector text, streams text[])
+        ORDER BY connector
+        ON CONFLICT (connector) DO UPDATE SET streams = excluded.streams`;
+    });
   }
 
   // What the destination calls config, and a table or a column of the

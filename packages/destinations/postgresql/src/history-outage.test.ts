@@ -335,14 +335,14 @@ test('the Postgres sync history calls a store without its declaration or without
   await sql`DROP TABLE _warehouse.sync_attempts CASCADE`;
 
   const undeclared = await typed(unapplied.connectionString, (history) =>
-    history.install(),
+    history.install([connection]),
   );
   const dropped = await typed(applied.connectionString, (history) =>
     history.begin(connection, [], new Date(Date.UTC(2026, 0, 1))),
   );
   using _dark = proxy.add(new Timeout({ stream: 'upstream', timeout: 0 }));
   const unreachable = await typed(through(applied, hop.address), (history) =>
-    history.install(),
+    history.install([connection]),
   );
 
   assert.match(undeclared[0] ?? '', /^SchemaDriftError/);

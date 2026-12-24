@@ -598,7 +598,7 @@ test(
       (name) => notesConnection(name, warehouse, login).connection,
     );
     const streams = Array.from({ length: 20 }, (_, index) => `stream_${index}`);
-    await history.install();
+    await history.install(connections);
     // A watch records the checks of a connection at most once a minute.
     const minutes = Array.from(
       { length: 10 },
