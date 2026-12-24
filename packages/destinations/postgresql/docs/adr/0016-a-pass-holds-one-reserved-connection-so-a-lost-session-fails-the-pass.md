@@ -1,5 +1,7 @@
 # A pass holds one reserved connection, so a lost session fails the pass
 
+Superseded in part on 2026-12-24 (context-compiler #8890) for how readers see the attempt after a lost session. The status views read it as `failed` at once, and only the stored row stays `running` until the next attempt of its connection ([ADR 0020](./0020-the-status-views-read-a-running-attempt-whose-session-ended-as-failed.md)).
+
 Status: Accepted 2026-12-09 (backlog #7647, fix 2).
 
 Updated 2026-12-09 by [elt ADR 0043](../../../../elt/docs/adr/0043-a-transient-failure-is-retried-by-run-and-by-a-watch-and-a-system-failure-fails-at-once.md) (#3187): `57P01` and `CONNECTION_CLOSED` are `transient`, not `system`. A run, not only a watch, now retries the copies or the pass that lost their session and resolves, and `src/lost-session.test.ts` asserts that.
