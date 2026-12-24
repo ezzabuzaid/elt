@@ -1,15 +1,12 @@
 import assert from 'node:assert/strict';
-import { execFile } from 'node:child_process';
 import { mkdir, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { test } from 'node:test';
-import { promisify } from 'node:util';
 
 import { TemporaryFiles } from '@zukhruf/fs';
+import { Command, ExitError } from '@zukhruf/process';
 
 import { MacOSDocumentParser } from './macos-document-parser.ts';
-
-const execute = promisify(execFile);
 
 // A zip at path of the files, each under its path in the zip, as bsdtar
 // writes one.
@@ -19,16 +16,15 @@ async function zip(path: string, files: Record<string, string>) {
     await mkdir(dirname(join(folder.path, inside)), { recursive: true });
     await writeFile(join(folder.path, inside), content);
   }
-  await execute('/usr/bin/tar', [
-    '--format',
-    'zip',
-    '-c',
-    '-f',
-    path,
-    '-C',
-    folder.path,
-    ...Object.keys(files),
-  ]);
+  const run = await new Command(
+    '/usr/bin/tar',
+    [
+      ...['--format', 'zip', '-c', '-f', path],
+      ...['-C', folder.path, ...Object.keys(files)],
+    ],
+    { env: process.env, clock: globalThis },
+  ).run();
+  if (run.exitCode !== 0) throw new ExitError('tar', run);
 }
 
 const declaration = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>';

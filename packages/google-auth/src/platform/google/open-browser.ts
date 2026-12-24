@@ -1,5 +1,4 @@
-import { execFile } from 'node:child_process';
-import { promisify } from 'node:util';
+import { Command, ExitError } from '@zukhruf/process';
 
 // Other environments provide their own googleSession openBrowser callback.
 export async function openBrowser(url: string): Promise<void> {
@@ -10,5 +9,10 @@ export async function openBrowser(url: string): Promise<void> {
     throw new Error(
       'Provide a googleSession openBrowser callback on this platform',
     );
-  await promisify(execFile)('open', [target.href]);
+  const run = await new Command('/usr/bin/open', [target.href], {
+    name: 'open',
+    env: {},
+    clock: globalThis,
+  }).run();
+  if (run.exitCode !== 0) throw new ExitError('open', run);
 }

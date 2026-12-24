@@ -10,7 +10,8 @@
     }
   },
   "dependencies": {
-    "@eltjs/codec-apple-reference-date": "0.0.1"
+    "@eltjs/codec-apple-reference-date": "0.0.1",
+    "@zukhruf/process": "^0.8.739"
   },
   "devDependencies": {
     "@zukhruf/fs": "^0.8.739",

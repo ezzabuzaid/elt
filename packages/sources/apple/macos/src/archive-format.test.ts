@@ -1,28 +1,22 @@
 import assert from 'node:assert/strict';
-import { execFile } from 'node:child_process';
-import { mkdir, symlink, writeFile } from 'node:fs/promises';
+import { copyFile, mkdir, symlink, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { test } from 'node:test';
-import { promisify } from 'node:util';
 
 import { TemporaryFiles } from '@zukhruf/fs';
+import { Command, ExitError } from '@zukhruf/process';
 
 import { MacOSDocumentParser } from './macos-document-parser.ts';
-
-const execute = promisify(execFile);
 
 // An archive of the files in folder, in the format its name's extension
 // names, as bsdtar writes one.
 async function archive(path: string, folder: string, ...names: string[]) {
-  await execute('/usr/bin/tar', [
-    '-a',
-    '-c',
-    '-f',
-    path,
-    '-C',
-    folder,
-    ...names,
-  ]);
+  const run = await new Command(
+    '/usr/bin/tar',
+    ['-a', '-c', '-f', path, '-C', folder, ...names],
+    { env: process.env, clock: globalThis },
+  ).run();
+  if (run.exitCode !== 0) throw new ExitError('tar', run);
 }
 
 test('an archive is read as the text of each file in it, an archive in it too, each under its path in the archive', async () => {
@@ -35,7 +29,7 @@ test('an archive is read as the text of each file in it, an archive in it too, e
   await mkdir(join(outer, 'docs'), { recursive: true });
   await writeFile(join(outer, 'docs/budget.txt'), 'the quarterly budget');
   await writeFile(join(outer, 'blob.bin'), new Uint8Array([0, 1, 2, 3]));
-  await execute('/bin/cp', [join(scratch.path, 'inner.zip'), outer]);
+  await copyFile(join(scratch.path, 'inner.zip'), join(outer, 'inner.zip'));
   await archive(
     join(scratch.path, 'outer.zip'),
     outer,

@@ -1,15 +1,12 @@
 import assert from 'node:assert/strict';
-import { execFile } from 'node:child_process';
 import { mkdir, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { test } from 'node:test';
-import { promisify } from 'node:util';
 
 import { TemporaryFiles } from '@zukhruf/fs';
+import { Command, ExitError } from '@zukhruf/process';
 
 import { MacOSDocumentParser } from './macos-document-parser.ts';
-
-const execute = promisify(execFile);
 
 // A stored file as a storage gives it to identityFor.
 function stored(name: string, content: string) {
@@ -103,15 +100,12 @@ test('a presentation reads as the text of its slides, each under its path in the
     join(deck, 'ppt/slides/slide1.xml'),
     '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n<p:sld xmlns:a="a" xmlns:p="p"><p:cSld><p:spTree><p:sp><p:txBody><a:p><a:r><a:rPr lang="en-US"/><a:t>Quarterly plan</a:t></a:r></a:p></p:txBody></p:sp></p:spTree></p:cSld></p:sld>',
   );
-  await execute('/usr/bin/tar', [
-    '-a',
-    '-c',
-    '-f',
-    join(scratch.path, 'deck.zip'),
-    '-C',
-    deck,
-    'ppt',
-  ]);
+  const run = await new Command(
+    '/usr/bin/tar',
+    ['-a', '-c', '-f', join(scratch.path, 'deck.zip'), '-C', deck, 'ppt'],
+    { env: process.env, clock: globalThis },
+  ).run();
+  if (run.exitCode !== 0) throw new ExitError('tar', run);
 
   assert.equal(
     await new MacOSDocumentParser().parse(join(scratch.path, 'deck.zip')),

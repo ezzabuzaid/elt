@@ -1,5 +1,4 @@
 import assert from 'node:assert/strict';
-import { execFile } from 'node:child_process';
 import { constants } from 'node:fs';
 import {
   copyFile,
@@ -11,17 +10,24 @@ import {
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { promisify } from 'node:util';
 
 import { TemporaryFiles } from '@zukhruf/fs';
 import { test } from '@zukhruf/parameterized-test';
+import { Command, ExitError } from '@zukhruf/process';
 
 // A person at the Mac runs this suite (npx nx run sdk-apple-eventkit:test-prompt)
 // and answers each prompt, either way. Each test launches an app that macOS
 // has decided nothing for, so its read shows a real prompt; the terminal's own
 // grants stay as they are.
 
-const run = promisify(execFile);
+// Runs a program of macOS to its end.
+async function run(file: string, args: readonly string[]): Promise<void> {
+  const ended = await new Command(file, args, {
+    env: process.env,
+    clock: globalThis,
+  }).run();
+  if (ended.exitCode !== 0) throw new ExitError(file, ended);
+}
 
 const identifier = 'com.eltjs.eventkit.prompt';
 

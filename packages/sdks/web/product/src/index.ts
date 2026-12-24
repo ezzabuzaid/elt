@@ -4,5 +4,5 @@ export {
   type Product,
   type ProductVariant,
   type Rating,
-  WebProduct,
+  readProduct,
 } from './web-product.ts';

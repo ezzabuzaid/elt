@@ -11,6 +11,7 @@ import settingsRoute from './routes/settings.route.ts';
 import syncRoute from './routes/sync.route.ts';
 
 const app = new Hono();
+const api = new Hono();
 for (const route of [
   settingsRoute,
   syncRoute,
@@ -18,8 +19,9 @@ for (const route of [
   articlesRoute,
   historyRoute,
 ]) {
-  route(app.basePath('/api'));
+  route(api);
 }
+app.route('/api', api);
 app.use('/*', serveStatic({ root: join(import.meta.dirname, '../client') }));
 // The page reads `error` from every failed reply; validate() puts the field
 // errors in the cause.

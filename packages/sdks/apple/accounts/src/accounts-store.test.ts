@@ -107,6 +107,10 @@ class ScratchAccountsStore implements AsyncDisposable {
     }
   }
 
+  dataclassWithoutName(): void {
+    this.#database.exec('INSERT INTO ZDATACLASS (ZNAME) VALUES (NULL)');
+  }
+
   async [Symbol.asyncDispose](): Promise<void> {
     this.#database.close();
     await this.#directory[Symbol.asyncDispose]();
@@ -315,6 +319,24 @@ test('accounts come with their type, parent, enabled data classes and decoded pr
       },
     ],
   );
+});
+
+test('the accounts of a store with a data class that has no name are refused, as its data classes are', async () => {
+  await using store = await ScratchAccountsStore.create();
+  await store.account({
+    pk: 1,
+    identifier: 'GOOGLE',
+    type: 'com.apple.account.Google',
+    enabled: [mailDataclass],
+  });
+  store.dataclassWithoutName();
+
+  using snapshot = new AccountsStore(store.path).open();
+
+  assert.throws(() => snapshot.accounts(), {
+    name: 'TypeError',
+    message: 'A data class has no name',
+  });
 });
 
 test('an account answers its name, user, addresses and mail servers, through its parent where the store keeps them there', async () => {

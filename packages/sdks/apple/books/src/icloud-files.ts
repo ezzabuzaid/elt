@@ -1,9 +1,7 @@
-import { execFile } from 'node:child_process';
 import { lstat, readdir } from 'node:fs/promises';
 import { join } from 'node:path';
-import { promisify } from 'node:util';
 
-const run = promisify(execFile);
+import { Command, ExitError } from '@zukhruf/process';
 
 // SF_DATALESS: an iCloud Drive placeholder whose bytes are not on this Mac.
 // Reading it, or listing it when it is a directory, makes macOS download it.
@@ -15,19 +13,15 @@ async function flags(paths: readonly string[]): Promise<Map<string, number>> {
   const found = new Map<string, number>();
   for (let start = 0; start < paths.length; start += 256) {
     const batch = paths.slice(start, start + 256);
-    const { stdout } = await run('/usr/bin/stat', ['-f', '%Xf %N', ...batch], {
-      maxBuffer: 16 * 1024 * 1024,
-    }).catch((error: unknown) => {
-      // stat exits non-zero when any path is missing but still prints the rest.
-      if (
-        Error.isError(error) &&
-        'stdout' in error &&
-        typeof error.stdout === 'string'
-      )
-        return { stdout: error.stdout };
-      throw error;
-    });
-    for (const line of stdout.split('\n')) {
+    const run = await new Command('/usr/bin/stat', ['-f', '%Xf %N', ...batch], {
+      name: 'stat',
+      env: {},
+      clock: globalThis,
+    }).run();
+    // stat exits with 1 when any path is missing but still prints the rest.
+    if (run.exitCode !== 0 && run.exitCode !== 1)
+      throw new ExitError('stat', run);
+    for (const line of run.stdout.split('\n')) {
       const space = line.indexOf(' ');
       if (space > 0)
         found.set(

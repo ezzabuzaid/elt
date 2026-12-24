@@ -23,6 +23,7 @@
   "devDependencies": {
     "@types/libmime": "5.3.0",
     "@zukhruf/parameterized-test": "^0.8.739",
+    "@zukhruf/process": "^0.8.739",
     "@zukhruf/sqlite-open": "^0.8.739",
     "@zukhruf/testing": "^0.8.739"
   }

@@ -1,12 +1,13 @@
 import { Command, ExitError, type Process } from '@zukhruf/process';
 import type { Calendars, Reminders } from '@zukhruf/tcc';
 
-import type {
-  AccountDocument,
-  CalendarDocument,
-  EventKitDocument,
-  HelperCalendarDocument,
-  HelperRequest,
+import {
+  type AccountDocument,
+  type CalendarDocument,
+  type EventKitDocument,
+  type HelperCalendarDocument,
+  type HelperRequest,
+  eventKitDocument,
 } from './documents.ts';
 import { EventKitChangingError } from './errors.ts';
 import { EventKitChanges } from './eventkit-changes.ts';
@@ -144,7 +145,7 @@ export abstract class EventKitStore<Query extends EventKitQuery, Contents> {
         ],
         signal,
       ),
-      (line) => inContentOrder(JSON.parse(line)),
+      (line) => inContentOrder(eventKitDocument.parse(JSON.parse(line))),
     ).catch((error: unknown) => {
       throw this.failure(error);
     });

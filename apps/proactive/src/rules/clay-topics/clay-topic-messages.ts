@@ -28,7 +28,7 @@ export abstract class ClayTopicMessages extends NotifyAutomation<Message> {
   }
 
   async #about(sql: postgres.Sql): Promise<Message[]> {
-    const rows = await sql`
+    const rows = await sql<Record<string, unknown>[]>`
       SELECT * FROM (
         SELECT DISTINCT ON ("channelId", ts)
           "channelId", ts, "userId", coalesce(text, '') AS text, "threadTs"
@@ -58,10 +58,13 @@ export abstract class ClayTopicMessages extends NotifyAutomation<Message> {
       )
         continue;
       const seconds = Number(ts);
-      const isReply = threadTs !== null && threadTs !== ts;
-      const previous = isReply
-        ? threads.get(`${channelId}/${threadTs}`)
-        : conversations.get(channelId);
+      // The thread that a reply is in; null for a top-level message.
+      const thread: string | null = threadTs === ts ? null : threadTs;
+      const isReply = thread !== null;
+      const previous =
+        thread === null
+          ? conversations.get(channelId)
+          : threads.get(`${channelId}/${thread}`);
       const context = {
         seconds,
         matches:
@@ -101,7 +104,7 @@ export abstract class ClayTopicMessages extends NotifyAutomation<Message> {
     return (
       text.trim() === '' ||
       /^\s*\^\^/u.test(text) ||
-      /^(?:(?:ok(?:ay)?|ahh)[,!\s]*)?(?:thanks?(?: you)?|thank you)[!\s.]*$/iu.test(
+      /^(?:(?:ok(?:ay)?|ahh)[,!\s]*)?thanks?(?: you)?[!\s.]*$/iu.test(
         text.trim(),
       ) ||
       /\b(?:any update|thanks? for (?:this|the update)|let me know|will (?:take a look|check it)|still (?:missing|not finding)|keep testing|questions are in|seems to be working|all we need for now|can you (?:show me|give it another shot)|work in progress|working on it|how urgent|fixed (?:today|tomorrow))\b/iu.test(

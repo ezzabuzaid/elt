@@ -1,13 +1,11 @@
-import { execFile } from 'node:child_process';
 import { pbkdf2Sync } from 'node:crypto';
 import { join } from 'node:path';
-import { promisify } from 'node:util';
+
+import { Command, ExitError } from '@zukhruf/process';
 
 import type { ChromiumBrowser } from '@eltjs/sdk-chromium-browser';
 
 import { SafeStorageUnavailableError } from './errors.ts';
-
-const run = promisify(execFile);
 
 // The AES key a browser encrypts its cookies with, derived as Chromium does
 // from the Safe Storage password in the login keychain. macOS asks the user
@@ -20,16 +18,19 @@ export async function safeStorageKey(
   const keychain = join(home, 'Library/Keychains/login.keychain-db');
   let password: string;
   try {
-    const { stdout } = await run('/usr/bin/security', [
-      'find-generic-password',
-      '-w',
-      '-s',
-      browser.service,
-      '-a',
-      browser.account,
-      keychain,
-    ]);
-    password = stdout.replace(/\n$/, '');
+    const run = await new Command(
+      '/usr/bin/security',
+      [
+        'find-generic-password',
+        '-w',
+        ...['-s', browser.service],
+        ...['-a', browser.account],
+        keychain,
+      ],
+      { name: 'security', env: {}, clock: globalThis },
+    ).run();
+    if (run.exitCode !== 0) throw new ExitError('security', run);
+    password = run.stdout.replace(/\n$/, '');
   } catch (cause) {
     throw new SafeStorageUnavailableError(browser.name, browser.service, {
       cause,

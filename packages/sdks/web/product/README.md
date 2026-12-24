@@ -7,9 +7,9 @@ On 2026-11-24, 18 of the 46 Jordanian shop hosts with 20 or more product URLs in
 ## Read a page
 
 ```ts
-import { WebProduct } from '@eltjs/sdk-web-product';
+import { readProduct } from '@eltjs/sdk-web-product';
 
-const product = WebProduct.read(html, url, at);
+const product = readProduct(html, url, at);
 // null when the page declares no product, or several that none of them is the page's own
 ```
 
@@ -84,9 +84,9 @@ type ProductVariant = Pick<
 
 The typed fields are those that a consumer decides with: the identifiers, the price, the availability, the attributes that tell variants apart, the rating and the category. `data` keeps the product's object as the page declares it, as Airbyte keeps `_airbyte_data`, so a value that the record has no field for, such as `priceValidUntil` or `additionalProperty`, is not lost.
 
-| Call                             | What happens underneath                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
-| -------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `WebProduct.read(html, url, at)` | htmlparser2 parses the HTML once, and htmlmetaparser gives its JSON-LD blocks and its microdata items. A block that `JSON.parse` refuses is repaired with jsonrepair. Each block's `@graph` and arrays are flattened, and `@id` references are resolved. Microdata values lose their `@value` and `@language` wrappers. The page's product is chosen ([ADR 0002](./docs/adr/0002-the-page-s-product-is-the-one-whose-url-is-the-page-else-the-only-one.md)), and its price ([ADR 0003](./docs/adr/0003-the-price-is-google-s-active-price-and-a-struck-price-is-the-regular-price.md)). |
+| Call                         | What happens underneath                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
+| ---------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `readProduct(html, url, at)` | htmlparser2 parses the HTML once, and htmlmetaparser gives its JSON-LD blocks and its microdata items. A block that `JSON.parse` refuses is repaired with jsonrepair. Each block's `@graph` and arrays are flattened, and `@id` references are resolved. Microdata values lose their `@value` and `@language` wrappers. The page's product is chosen ([ADR 0002](./docs/adr/0002-the-page-s-product-is-the-one-whose-url-is-the-page-else-the-only-one.md)), and its price ([ADR 0003](./docs/adr/0003-the-price-is-google-s-active-price-and-a-struck-price-is-the-regular-price.md)). |
 
 ## How the price is chosen
 

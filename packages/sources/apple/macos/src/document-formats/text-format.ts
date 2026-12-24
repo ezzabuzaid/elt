@@ -1,11 +1,9 @@
-import { execFile } from 'node:child_process';
 import { extname, resolve } from 'node:path';
-import { promisify } from 'node:util';
+
+import { Command, ExitError } from '@zukhruf/process';
 
 import { DocumentFormat } from './document-format.ts';
 import type { FileHead } from './file-head.ts';
-
-const execute = promisify(execFile);
 
 // Native textutil formats, as advertised by /usr/bin/textutil -help.
 const textutilFormats = ['txt', 'rtf', 'html', 'doc', 'docx', 'odt', 'wordml'];
@@ -20,20 +18,18 @@ export class TextFormat extends DocumentFormat {
   }
 
   override async text(path: string): Promise<string> {
-    const { stdout, stderr } = await execute('/usr/bin/textutil', [
-      '-convert',
-      'txt',
-      '-format',
-      textutilFormat(path),
-      '-stdout',
-      '-noload',
-      '-nostore',
-      '--',
-      resolve(path),
-    ]);
+    const run = await new Command(
+      '/usr/bin/textutil',
+      [
+        ...['-convert', 'txt', '-format', textutilFormat(path)],
+        ...['-stdout', '-noload', '-nostore', '--', resolve(path)],
+      ],
+      { name: 'textutil', env: {}, clock: globalThis },
+    ).run();
+    if (run.exitCode !== 0) throw new ExitError('textutil', run);
     // textutil reports read/format errors on stderr with exit code zero.
-    if (stderr) throw new Error(stderr.trim());
-    return stdout;
+    if (run.stderr !== '') throw new Error(run.stderr.trim());
+    return run.stdout;
   }
 }
 

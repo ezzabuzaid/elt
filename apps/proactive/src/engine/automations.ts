@@ -1,6 +1,3 @@
-import { execFile } from 'node:child_process';
-import { promisify } from 'node:util';
-
 import {
   CheckpointFencedError,
   CheckpointStore,
@@ -9,6 +6,7 @@ import {
   type PartitionContext,
 } from '@zukhruf/checkpoint';
 import { PostgresDatabase } from '@zukhruf/database/postgres';
+import { Command, ExitError } from '@zukhruf/process';
 import { PostgresDeclaration } from '@zukhruf/schema-drift/postgres';
 import type postgres from 'postgres';
 
@@ -17,10 +15,10 @@ import { postgresSession } from '@eltjs/elt-postgresql';
 
 import type { Automation } from './automation.ts';
 
-type Command = (signal: AbortSignal) => Promise<string>;
+type Act = (signal: AbortSignal) => Promise<string>;
 
 // An automation as an eca rule, named for its checkpoint.
-type Named = Rule<postgres.Sql, Command> & { readonly name: string };
+type Named = Rule<postgres.Sql, Act> & { readonly name: string };
 
 // An automation of one run, with the partition that the run claimed for it.
 type Claimed = Named & {
@@ -52,7 +50,7 @@ export const cursors = new PostgresDeclaration(['CREATE SCHEMA proactive'], {
 // in the schema proactive, by the name it was added with, so a restart goes
 // on where the last run stopped.
 export class Automations {
-  readonly #eca: Eca<postgres.Sql, Command>;
+  readonly #eca: Eca<postgres.Sql, Act>;
   readonly #cursors: postgres.Sql;
   readonly #osascript: string;
   readonly #rules = new Map<string, Named>();
@@ -141,15 +139,18 @@ export class Automations {
       for (const act of outcome.matches)
         try {
           const receipt = await act(signal);
-          await promisify(execFile)(this.#osascript, [
-            '-e',
-            'on run argv',
-            '-e',
-            'display notification (item 1 of argv) with title "Proactive"',
-            '-e',
-            'end run',
-            receipt,
-          ]);
+          const run = await new Command(
+            this.#osascript,
+            [
+              ...['-e', 'on run argv'],
+              '-e',
+              'display notification (item 1 of argv) with title "Proactive"',
+              ...['-e', 'end run'],
+              receipt,
+            ],
+            { name: 'osascript', env: process.env, clock: globalThis },
+          ).run();
+          if (run.exitCode !== 0) throw new ExitError('osascript', run);
         } catch (error) {
           failures += 1;
           process.stderr.write(

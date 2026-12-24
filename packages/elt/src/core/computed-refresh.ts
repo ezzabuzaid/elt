@@ -297,16 +297,6 @@ export async function refreshComputed<
   Input,
   Logged extends InputLog,
   E extends Engine,
->(refresh: RuleRefresh<Input, Logged, E>): Promise<void>;
-export async function refreshComputed<
-  Input,
-  Logged extends InputLog,
-  E extends Engine,
->(refresh: TableRuleRefresh<Input, Logged, E>): Promise<void>;
-export async function refreshComputed<
-  Input,
-  Logged extends InputLog,
-  E extends Engine,
 >(
   refresh: RuleRefresh<Input, Logged, E> | TableRuleRefresh<Input, Logged, E>,
 ): Promise<void> {

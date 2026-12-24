@@ -1,16 +1,32 @@
 import assert from 'node:assert/strict';
-import { execFile } from 'node:child_process';
 import { readdir, stat } from 'node:fs/promises';
 import { join } from 'node:path';
-import { promisify } from 'node:util';
 import { gzipSync } from 'node:zlib';
 
 import { TemporaryFiles } from '@zukhruf/fs';
 import { TcpEndpoint } from '@zukhruf/net';
 import { HttpServer } from '@zukhruf/net/http';
 import { test } from '@zukhruf/parameterized-test';
+import { Command, ExitError } from '@zukhruf/process';
 import { RollbackJournal, open } from '@zukhruf/sqlite-open';
 import { Sqlite } from '@zukhruf/testing/sqlite';
+
+// Runs a program in a Node process of its own, in cwd, and gives what it
+// printed. The signal of the test ends the process at the test's limit.
+async function node(
+  args: readonly string[],
+  cwd: string,
+  signal: AbortSignal,
+): Promise<string> {
+  const run = await new Command(process.execPath, args, {
+    name: 'node',
+    env: process.env,
+    clock: globalThis,
+    cwd,
+  }).run({ signal });
+  if (run.exitCode !== 0) throw new ExitError('node', run);
+  return run.stdout;
+}
 
 // A new Node process for each scan proves the production cache survives restart.
 const scan = `
@@ -43,7 +59,7 @@ const result = await new Pipeline({ admission: new SemaphoreSlim(1), clock: glob
 process.stdout.write(JSON.stringify(result.map(row => row.count)));
 `;
 
-test('HTTP resource scope exit cancels a request that waits for its origin, without caller cancellation', async () => {
+test('HTTP resource scope exit cancels a request that waits for its origin, without caller cancellation', async (t) => {
   const requests: string[] = [];
   await using upstream = await new HttpServer((request, response) => {
     assert.ok(request.url);
@@ -51,8 +67,7 @@ test('HTTP resource scope exit cancels a request that waits for its origin, with
     response.end('ready');
   }).serve(new TcpEndpoint());
   await using directory = await new TemporaryFiles().directory('web-http-');
-  await promisify(execFile)(
-    process.execPath,
+  await node(
     [
       '--input-type=module',
       '--eval',
@@ -78,13 +93,14 @@ await Promise.all(rejected);
       upstream.origin,
       join(directory.path, 'web-http.sqlite'),
     ],
-    { cwd: directory.path, timeout: 10_000 },
+    directory.path,
+    t.signal,
   );
   // The client reads the origin's robots.txt first; the third request waits the origin's delay when the scope ends.
   assert.deepEqual(requests, ['/robots.txt', '/first', '/second']);
 });
 
-test('production cache survives process restarts, revalidates fresh responses and rebuilds fresh checkpoints', async () => {
+test('production cache survives process restarts, revalidates fresh responses and rebuilds fresh checkpoints', async (t) => {
   let revision = 1;
   let freshness = 3600;
   let storable = true;
@@ -149,8 +165,7 @@ test('production cache survives process restarts, revalidates fresh responses an
     syncMode = 'incremental',
   ): Promise<unknown> {
     requests.length = 0;
-    const result = await promisify(execFile)(
-      process.execPath,
+    const printed = await node(
       [
         '--input-type=module',
         '--eval',
@@ -161,10 +176,11 @@ test('production cache survives process restarts, revalidates fresh responses an
         syncMode,
         cachePath,
       ],
-      { cwd: cwd.path, timeout: 30000 },
+      cwd.path,
+      t.signal,
     );
     assert.equal(requests.length, 6);
-    return JSON.parse(result.stdout);
+    return JSON.parse(printed);
   }
   assert.deepEqual(await run(), [4]);
   assert.ok(
@@ -226,7 +242,7 @@ test('production cache survives process restarts, revalidates fresh responses an
   );
 });
 
-test('persistent HTTP cache respects negotiated Markdown and HTML metadata', async () => {
+test('persistent HTTP cache respects negotiated Markdown and HTML metadata', async (t) => {
   let date = '2026-10-24';
   await using upstream = await new HttpServer((request, response) => {
     response.setHeader('cache-control', 'public, max-age=3600');
@@ -258,8 +274,7 @@ test('persistent HTTP cache respects negotiated Markdown and HTML metadata', asy
   await using database = await new Sqlite().database();
   await using directory = await new TemporaryFiles().directory('web-cache-');
   for (const expected of [1, 0, 1]) {
-    const result = await promisify(execFile)(
-      process.execPath,
+    const printed = await node(
       [
         '--input-type=module',
         '--eval',
@@ -270,9 +285,10 @@ test('persistent HTTP cache respects negotiated Markdown and HTML metadata', asy
         'incremental',
         join(directory.path, 'web-http.sqlite'),
       ],
-      { cwd: directory.path, timeout: 30000 },
+      directory.path,
+      t.signal,
     );
-    assert.deepEqual(JSON.parse(result.stdout), [expected]);
+    assert.deepEqual(JSON.parse(printed), [expected]);
     const article = database.connection
       .prepare('SELECT markdown, byline, publishedTime FROM articles')
       .get();
@@ -284,7 +300,7 @@ test('persistent HTTP cache respects negotiated Markdown and HTML metadata', asy
 });
 
 void test.each([false, true], (revalidate) =>
-  test(`a shared cache write failure fails a ${revalidate ? '304' : 'cold'} scan`, async () => {
+  test(`a shared cache write failure fails a ${revalidate ? '304' : 'cold'} scan`, async (t) => {
     let fail = !revalidate;
     await using database = await new Sqlite().database();
     await using directory = await new TemporaryFiles().directory('web-cache-');
@@ -319,8 +335,7 @@ void test.each([false, true], (revalidate) =>
       }
     }).serve(new TcpEndpoint());
     const run = () =>
-      promisify(execFile)(
-        process.execPath,
+      node(
         [
           '--input-type=module',
           '--eval',
@@ -331,7 +346,8 @@ void test.each([false, true], (revalidate) =>
           'incremental',
           join(directory.path, 'web-http.sqlite'),
         ],
-        { cwd: directory.path, timeout: 30000 },
+        directory.path,
+        t.signal,
       );
     if (revalidate) {
       await run();

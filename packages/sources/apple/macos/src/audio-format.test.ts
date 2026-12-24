@@ -1,11 +1,10 @@
 import assert from 'node:assert/strict';
-import { execFile } from 'node:child_process';
 import { readFile, writeFile } from 'node:fs/promises';
 import { basename, join } from 'node:path';
 import { test } from 'node:test';
-import { promisify } from 'node:util';
 
 import { TemporaryFiles } from '@zukhruf/fs';
+import { Command, ExitError } from '@zukhruf/process';
 import { MockTranscriptionModelV4 } from 'ai/test';
 
 import type { DocumentFile } from '@eltjs/elt';
@@ -22,6 +21,16 @@ const stored = (path: string): DocumentFile => ({
 // A remote provider cannot deterministically return silence, errors and exact
 // text offline. AI SDK's own stand-in replaces that boundary; transcribe and
 // file dispatch run for real.
+// Runs a program to its end and gives what it printed.
+async function execute(file: string, args: readonly string[]): Promise<string> {
+  const run = await new Command(file, args, {
+    env: process.env,
+    clock: globalThis,
+  }).run();
+  if (run.exitCode !== 0) throw new ExitError(file, run);
+  return run.stdout;
+}
+
 test('an injected model transcribes audio, leaves native text parsing intact and receives cancellation', async () => {
   await using directory = await new TemporaryFiles().directory('audio-format-');
   const audio = join(directory.path, 'message.opus');
@@ -109,8 +118,8 @@ test('audio macOS cannot decode or that holds no speech never reaches the model,
       ...[0, 0, 0, 4, 0, 0xff, 0x2f, 0],
     ]),
   );
-  await promisify(execFile)('say', ['-o', spoken, 'hello']);
-  await promisify(execFile)('afconvert', [
+  await execute('/usr/bin/say', ['-o', spoken, 'hello']);
+  await execute('/usr/bin/afconvert', [
     '-f',
     'caff',
     '-d',
@@ -253,8 +262,8 @@ test('a movie with an audio track is transcribed, also without an extension, a m
   const movie = join(directory.path, 'Movie');
   const clip = join(directory.path, 'clip.m4v');
   const broken = join(directory.path, 'broken.mov');
-  await promisify(execFile)('say', ['-o', spoken, 'hello']);
-  await promisify(execFile)('afconvert', [
+  await execute('/usr/bin/say', ['-o', spoken, 'hello']);
+  await execute('/usr/bin/afconvert', [
     ...['-f', 'mp4f', '-d', 'aac'],
     ...[spoken, video],
   ]);

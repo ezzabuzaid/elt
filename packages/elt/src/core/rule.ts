@@ -3,10 +3,10 @@ import type { Vector } from '@zukhruf/vectors';
 import type { UnidentifiedInput } from './unidentified.ts';
 
 // One row a copy loaded, as its destination reads it back: the columns a
-// rule reads, each that its relation has. A relation without a column, such
-// as a view that gives only some of them, gives its rows without it.
+// rule reads. A column that its relation does not have, such as one that a
+// view leaves out, reads as undefined.
 export type LoadedRow<Column extends string> = {
-  readonly [Name in Column]?: unknown;
+  readonly [Name in Column]: unknown;
 };
 
 // The text of fields of a loaded row, joined with line breaks, as a rule

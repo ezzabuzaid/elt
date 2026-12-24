@@ -1,10 +1,7 @@
-import { execFile } from 'node:child_process';
-import { promisify } from 'node:util';
+import { Command, ExitError } from '@zukhruf/process';
 
 import { ContainerFormat, type PartReader } from './container-format.ts';
 import type { FileHead } from './file-head.ts';
-
-const execute = promisify(execFile);
 
 // An archive bigger than this, unpacked, fails its file instead of filling
 // the disk, as Apache Tika stops a zip bomb.
@@ -51,7 +48,7 @@ export async function unpackArchive(
     throw new Error(
       `The archive unpacks to ${size} bytes, more than the ${largest} it may.`,
     );
-  await execute('/usr/bin/tar', ['-x', '-f', path, '-C', folder], { signal });
+  await tar(['-x', '-f', path, '-C', folder], signal);
 }
 
 // The size of the entries, as the archive declares them: the fifth column of
@@ -60,12 +57,23 @@ async function unpackedSize(
   path: string,
   signal?: AbortSignal,
 ): Promise<number> {
-  const { stdout } = await execute('/usr/bin/tar', ['-t', '-v', '-f', path], {
-    signal,
-    maxBuffer: 256 * 1024 ** 2,
-  });
+  const stdout = await tar(['-t', '-v', '-f', path], signal);
   let size = 0;
   for (const line of stdout.split('\n'))
     size += Number(line.trim().split(/\s+/)[4] ?? 0) || 0;
   return size;
+}
+
+// Runs tar to its end and gives what it printed.
+async function tar(
+  args: readonly string[],
+  signal: AbortSignal | undefined,
+): Promise<string> {
+  const run = await new Command('/usr/bin/tar', args, {
+    name: 'tar',
+    env: {},
+    clock: globalThis,
+  }).run({ signal });
+  if (run.exitCode !== 0) throw new ExitError('tar', run);
+  return run.stdout;
 }

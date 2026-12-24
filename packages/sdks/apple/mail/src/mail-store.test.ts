@@ -1,15 +1,14 @@
 import assert from 'node:assert/strict';
 import { AsyncLocalStorage, createHook } from 'node:async_hooks';
-import { execFile } from 'node:child_process';
 import { subscribe } from 'node:diagnostics_channel';
 import { chmod, mkdir, utimes, writeFile } from 'node:fs/promises';
 import { constants } from 'node:os';
 import { join } from 'node:path';
-import { promisify } from 'node:util';
 
 import { ChangeWatcher } from '@zukhruf/async';
 import { TemporaryFiles } from '@zukhruf/fs';
 import { test } from '@zukhruf/parameterized-test';
+import { Command } from '@zukhruf/process';
 import { RollbackJournal, open } from '@zukhruf/sqlite-open';
 import { MissingColumnsError } from '@zukhruf/sqlite-snapshot';
 import { Client, FullDiskAccess } from '@zukhruf/tcc';
@@ -21,8 +20,6 @@ import { MailStore, StoreUnavailableError } from './index.ts';
 const fullDiskAccess = new FullDiskAccess().remedy(
   Client.responsibleFor(process.pid),
 );
-
-const execFileAsync = promisify(execFile);
 
 // The handles of the fs.watch watches that a test's own code opens. The tests
 // of a file run at the same time (@zukhruf/nx ADR 0026), so a handle belongs
@@ -225,7 +222,7 @@ test(
   },
 );
 
-test('a version that its watch stops during its first read leaves no watch of the store open', async () => {
+test('a version that its watch stops during its first read leaves no watch of the store open', async (t) => {
   await using dir = await new TemporaryFiles().directory('mail-store-');
   await writeFile(
     join(dir.path, 'PersistenceInfo.plist'),
@@ -253,11 +250,12 @@ test('a version that its watch stops during its first read leaves no watch of th
     version[Symbol.dispose]();
     await first;
   `;
-  await execFileAsync(
+  const run = await new Command(
     process.execPath,
     ['--no-warnings', '--input-type=module', '--eval', script],
-    { timeout: 5000 },
-  );
+    { env: process.env, clock: globalThis },
+  ).run({ signal: t.signal });
+  assert.equal(run.exitCode, 0, run.stderr);
 });
 
 test('a version whose watch of the store fails rejects the next read with the error, and the read after it watches the store again', async () => {

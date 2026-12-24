@@ -1,6 +1,10 @@
 import { isDeepStrictEqual } from 'node:util';
 
-import type { CheckpointStore, Engine } from '@zukhruf/checkpoint';
+import {
+  type CheckpointStore,
+  ConsumerGroup,
+  type Engine,
+} from '@zukhruf/checkpoint';
 
 import type { PipelineClock } from './clock.ts';
 import type { CopyConfiguration } from './copy-configuration.ts';
@@ -101,6 +105,21 @@ export abstract class Destination<
   abstract checkpoints(options: {
     clock: PipelineClock;
   }): Promise<AsyncDisposable & { readonly store: CheckpointStore<E> }>;
+
+  // Resets the checkpoints of a stream in a consumer group, on a connection
+  // of their own.
+  async resetCheckpoints({
+    group,
+    stream,
+    clock,
+  }: {
+    group: string;
+    stream: string;
+    clock: PipelineClock;
+  }): Promise<void> {
+    await using checkpoints = await this.checkpoints({ clock });
+    await new ConsumerGroup(group, checkpoints.store).reset({ stream });
+  }
 
   // What kind of failure an error that this destination raised is: what its
   // load, its Load or a Stage threw. Only the destination knows which of its

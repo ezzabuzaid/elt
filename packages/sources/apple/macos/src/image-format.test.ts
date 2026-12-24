@@ -1,11 +1,10 @@
 import assert from 'node:assert/strict';
-import { execFile, execFileSync, spawn } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
 import { constants } from 'node:fs';
 import { chmod, copyFile, open, readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline';
 import { fileURLToPath } from 'node:url';
-import { promisify } from 'node:util';
 
 import { createClock } from '@sinonjs/fake-timers';
 import { type Clock, SemaphoreSlim, untilAborted } from '@zukhruf/async';
@@ -19,7 +18,7 @@ import {
   Pool,
   PoolWorkers,
 } from '@zukhruf/pool';
-import { ProcessEndedError } from '@zukhruf/process';
+import { Command, ExitError, ProcessEndedError } from '@zukhruf/process';
 import { waitFor } from '@zukhruf/testing/async';
 
 import { ImageFormat } from './document-formats/image-format.ts';
@@ -27,11 +26,20 @@ import { MacOSDocumentParser } from './macos-document-parser.ts';
 import { visionKind } from './vision-kind.ts';
 import { VisionWorker } from './vision.ts';
 
-const execute = promisify(execFile);
 const workers = 3;
 const helper = fileURLToPath(
   import.meta.resolve('@eltjs/source-apple-macos/vision-worker'),
 );
+
+// Runs a program to its end and gives what it printed.
+async function execute(file: string, args: readonly string[]): Promise<string> {
+  const run = await new Command(file, args, {
+    env: process.env,
+    clock: globalThis,
+  }).run();
+  if (run.exitCode !== 0) throw new ExitError(file, run);
+  return run.stdout;
+}
 
 // Vision reads no text in a virtual Mac: in the macOS virtual machine of
 // GitHub's runners every OCR warm-up failed with "IOServiceMatchingfailed for:
@@ -108,7 +116,7 @@ async function ocr(clock: Clock = globalThis) {
 }
 
 async function workerPids(helper: string) {
-  const { stdout } = await execute('/bin/ps', ['-axo', 'pid=,ppid=,comm=']);
+  const stdout = await execute('/bin/ps', ['-axo', 'pid=,ppid=,comm=']);
   return stdout
     .trim()
     .split('\n')

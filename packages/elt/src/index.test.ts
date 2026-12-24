@@ -1,11 +1,9 @@
 import assert from 'node:assert/strict';
 import { AsyncLocalStorage } from 'node:async_hooks';
-import { execFile } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { extname, join } from 'node:path';
 import { setImmediate } from 'node:timers/promises';
 import { pathToFileURL } from 'node:url';
-import { promisify } from 'node:util';
 
 import {
   type AcquireOptions,
@@ -22,6 +20,7 @@ import {
 } from '@zukhruf/checkpoint';
 import { SqliteDatabase } from '@zukhruf/database/sqlite';
 import { test } from '@zukhruf/parameterized-test';
+import { Command } from '@zukhruf/process';
 import { open } from '@zukhruf/sqlite-open';
 import { waitFor } from '@zukhruf/testing/async';
 
@@ -3392,7 +3391,7 @@ async function watchRetry(
   scenario: 'early-timers' | 'clock-set-back',
   signal: AbortSignal,
 ): Promise<unknown> {
-  const { stdout } = await promisify(execFile)(
+  const run = await new Command(
     process.execPath,
     ['--input-type=module', '-e', retryWatch],
     {
@@ -3401,11 +3400,11 @@ async function watchRetry(
         ELT: pathToFileURL(join(import.meta.dirname, 'index.ts')).href,
         SCENARIO: scenario,
       },
-      encoding: 'utf8',
-      signal,
+      clock: globalThis,
     },
-  );
-  return JSON.parse(stdout);
+  ).run({ signal });
+  assert.equal(run.exitCode, 0, run.stderr);
+  return JSON.parse(run.stdout);
 }
 
 test('a watch whose stream failed for a system reason keeps yielding to the process while its timers fire before the retry is due, and loads the stream again once it is', async (t) => {

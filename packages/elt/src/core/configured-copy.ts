@@ -53,12 +53,11 @@ export async function resetCopy<Target extends DestinationTarget>(
 ): Promise<void> {
   if (configured.configuration.syncMode !== 'incremental') return;
   const { name, destination } = configured.connection;
-  await resetCheckpoints(
-    destination,
-    name,
-    checkpointStream(configured),
+  await destination.resetCheckpoints({
+    group: name,
+    stream: checkpointStream(configured),
     clock,
-  );
+  });
 }
 
 // Airbyte's Clear: forgets the copy's checkpoint and empties the target in
@@ -90,21 +89,6 @@ export async function clearCopy<Target extends DestinationTarget>(
   } catch (error) {
     throw error instanceof RaisedFailure ? error.error : error;
   }
-}
-
-// Resets the checkpoints of a stream in a consumer group of the destination's
-// own engine.
-async function resetCheckpoints<
-  Target extends DestinationTarget,
-  E extends Engine,
->(
-  destination: Destinations<Target>[E],
-  group: string,
-  stream: string,
-  clock: PipelineClock,
-): Promise<void> {
-  await using checkpoints = await destination.checkpoints({ clock });
-  await new ConsumerGroup(group, checkpoints.store).reset({ stream });
 }
 
 // Empties the target of a copy, with the reset of its checkpoint in a store of

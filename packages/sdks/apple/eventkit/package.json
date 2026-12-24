@@ -19,7 +19,8 @@
     "@zukhruf/async": "^0.8.739",
     "@zukhruf/fs": "^0.8.739",
     "@zukhruf/process": "^0.8.739",
-    "@zukhruf/tcc": "^0.8.739"
+    "@zukhruf/tcc": "^0.8.739",
+    "zod": "4.6.7"
   },
   "devDependencies": {
     "@zukhruf/parameterized-test": "^0.8.739",

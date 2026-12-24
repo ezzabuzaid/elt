@@ -1,7 +1,7 @@
 import { hash } from 'node:crypto';
 
 import { pageText } from '@eltjs/sdk-web-crawler';
-import { WebProduct } from '@eltjs/sdk-web-product';
+import { readProduct } from '@eltjs/sdk-web-product';
 
 import { type ExtractorRun, RecordExtractor } from './record-extractor.ts';
 
@@ -221,7 +221,7 @@ export class ProductExtractor extends RecordExtractor {
         // which a cache answer has none of; with neither, a price
         // specification's validFrom and validThrough bound nothing.
         const date = Date.parse(response.headers.date ?? '');
-        const product = WebProduct.read(
+        const product = readProduct(
           pageText(response),
           response.url,
           Number.isNaN(date) ? (response.timings?.start ?? Number.NaN) : date,

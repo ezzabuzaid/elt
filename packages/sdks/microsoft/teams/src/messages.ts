@@ -40,7 +40,8 @@ export function readLastMessage(
   const link = message.string('conversationLink');
   return {
     place,
-    threadId: (link && /;messageid=(\d+)$/.exec(link)?.[1]) ?? id,
+    threadId:
+      (link === null ? undefined : /;messageid=(\d+)$/.exec(link)?.[1]) ?? id,
     id,
     sentAt: message.requiredInstant('originalarrivaltime', 3),
     senderId: message.string('fromUserId'),

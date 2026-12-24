@@ -1,10 +1,6 @@
-import { execFile as execFileCallback } from 'node:child_process';
-import { promisify } from 'node:util';
-
+import { Command, ExitError } from '@zukhruf/process';
 import { SingleFlight } from '@zukhruf/single-flight';
 import { MemoryStore } from '@zukhruf/single-flight/memory';
-
-const execFile = promisify(execFileCallback);
 
 // Callers that ask about one app while a read of it runs join that read, so a
 // check that asks once for each of its streams starts one process. A caller
@@ -20,14 +16,13 @@ export async function appRunning(bundle: string): Promise<boolean> {
 }
 
 async function read(bundle: string): Promise<boolean> {
-  const { stdout } = await execFile('/usr/bin/lsappinfo', [
-    'info',
-    '-only',
-    'pid',
-    '-app',
-    bundle,
-  ]);
+  const run = await new Command(
+    '/usr/bin/lsappinfo',
+    ['info', '-only', 'pid', '-app', bundle],
+    { name: 'lsappinfo', env: {}, clock: globalThis },
+  ).run();
+  if (run.exitCode !== 0) throw new ExitError('lsappinfo', run);
   // Older macOS prints `"pid"=123`; macOS 27 prints `pid = 123`. An app that
   // is not running prints no pid.
-  return /\bpid"?\s*=\s*\d+/.test(stdout);
+  return /\bpid"?\s*=\s*\d+/.test(run.stdout);
 }

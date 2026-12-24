@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { execFile as execFileCallback, spawn } from 'node:child_process';
+import { spawn } from 'node:child_process';
 import { once } from 'node:events';
 import { existsSync, mkdirSync } from 'node:fs';
 import { writeFile } from 'node:fs/promises';
@@ -8,11 +8,11 @@ import { dirname, join } from 'node:path';
 import { createInterface } from 'node:readline';
 import type { DatabaseSync } from 'node:sqlite';
 import { fileURLToPath } from 'node:url';
-import { promisify } from 'node:util';
 
 import { ChangeWatcher, Lock } from '@zukhruf/async';
 import { TemporaryFiles } from '@zukhruf/fs';
 import { test } from '@zukhruf/parameterized-test';
+import { Command, ExitError } from '@zukhruf/process';
 import { UnchangedJournal, open } from '@zukhruf/sqlite-open';
 import { Calendars, Client, Reminders } from '@zukhruf/tcc';
 import { waitFor } from '@zukhruf/testing/async';
@@ -33,7 +33,18 @@ import {
   StubEventKitHelper,
 } from './testing/stub-eventkit-helper.ts';
 
-const execFile = promisify(execFileCallback);
+// Whether a helper at path that this process started watches.
+async function watches(path: string): Promise<boolean> {
+  const pgrep = await new Command(
+    'pgrep',
+    ['-P', String(process.pid), '-f', `${path} watch`],
+    { env: process.env, clock: globalThis },
+  ).run();
+  // pgrep ends with 1 when no process matches.
+  if (pgrep.exitCode !== 0 && pgrep.exitCode !== 1)
+    throw new ExitError('pgrep', pgrep);
+  return pgrep.exitCode === 0;
+}
 
 // The helper this package compiles, through its package export.
 const helper = fileURLToPath(
@@ -216,15 +227,16 @@ class ScratchEventKit implements AsyncDisposable {
   static readonly #noAccount = 'No EventKit account accepts a new calendar';
 
   static async #run(mode: string, payload: unknown): Promise<string> {
-    const { stdout } = await execFile('/usr/bin/osascript', [
-      '-l',
-      'JavaScript',
-      '-e',
-      ScratchEventKit.#script,
-      mode,
-      JSON.stringify(payload),
-    ]);
-    return stdout.trim();
+    const osascript = await new Command(
+      '/usr/bin/osascript',
+      [
+        ...['-l', 'JavaScript', '-e', ScratchEventKit.#script],
+        ...[mode, JSON.stringify(payload)],
+      ],
+      { env: process.env, clock: globalThis },
+    ).run();
+    if (osascript.exitCode !== 0) throw new ExitError('osascript', osascript);
+    return osascript.stdout.trim();
   }
 
   static readonly #script = `
@@ -589,6 +601,24 @@ test('missing access names the client that macOS charges and the pane that grant
   );
 });
 
+test('a read of a helper line that is no document fails and names the field', async () => {
+  await using scratch = await new TemporaryFiles().directory('eventkit-line-');
+  const helper = join(scratch.path, 'helper.mjs');
+  // An account with no name. The stub's documents are typed, so it writes none.
+  await writeFile(
+    helper,
+    `#!${process.execPath}
+console.log('{"type":"account","id":"a","sourceType":0,"isDelegate":false}');
+`,
+    { mode: 0o755 },
+  );
+
+  await assert.rejects(
+    new RemindersStore(helper, { env: process.env }).read({}, undefined),
+    { name: 'ZodError', message: /"name"/ },
+  );
+});
+
 test('a watcher that writes anything but a change, or stops, fails the watch', async () => {
   await using stub = await StubEventKitHelper.create();
   const store = new RemindersStore(stub.path, { env: process.env });
@@ -609,16 +639,14 @@ test('stopping a watch stops the helper process', async () => {
   await using watching = new CalendarStore(stub.path, {
     env: process.env,
   }).watch(controller.signal);
-  const running = () =>
-    execFile('pgrep', ['-P', String(process.pid), '-f', `${stub.path} watch`]);
 
   assert.deepEqual(await watching.next(), { value: undefined, done: false });
-  await running();
+  assert.equal(await watches(stub.path), true);
   const pending = watching.next();
   controller.abort();
 
   assert.deepEqual(await pending, { value: undefined, done: true });
-  await assert.rejects(running(), { code: 1 });
+  assert.equal(await watches(stub.path), false);
 });
 
 test('a Calendar read without the private ICS export fails with IcsExportUnavailableError', async () => {
@@ -1001,8 +1029,6 @@ test('a quiet watch reports a check that found the store unchanged each second, 
     env: process.env,
   }).changes();
   const checks = checksOf(changes, controller.signal);
-  const running = () =>
-    execFile('pgrep', ['-P', String(process.pid), '-f', `${stub.path} watch`]);
 
   const subscribed = await checks.next();
   const quiet = await checks.next();
@@ -1015,7 +1041,7 @@ test('a quiet watch reports a check that found the store unchanged each second, 
     [{ state: 'changed' }, { state: 'unchanged' }],
   );
   assert.deepEqual(await pending, { value: undefined, done: true });
-  await assert.rejects(running(), { code: 1 });
+  assert.equal(await watches(stub.path), false);
 });
 
 test('a consumer that disposes the changes of a store stops the helper process', async () => {
@@ -1026,18 +1052,16 @@ test('a consumer that disposes the changes of a store stops the helper process',
   }).changes();
   const controller = new AbortController();
   const checks = checksOf(changes, controller.signal);
-  const running = () =>
-    execFile('pgrep', ['-P', String(process.pid), '-f', `${stub.path} watch`]);
 
   try {
     await checks.next();
     assert.deepEqual((await checks.next()).value?.get(changes), {
       state: 'unchanged',
     });
-    await running();
+    assert.equal(await watches(stub.path), true);
     await changes[Symbol.asyncDispose]();
 
-    await assert.rejects(running(), { code: 1 });
+    assert.equal(await watches(stub.path), false);
   } finally {
     controller.abort();
     await checks.return(undefined);

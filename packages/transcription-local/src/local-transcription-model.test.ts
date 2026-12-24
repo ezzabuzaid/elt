@@ -1,10 +1,8 @@
 import assert from 'node:assert/strict';
-import { execFile } from 'node:child_process';
 import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { promisify } from 'node:util';
 
 import { TemporaryFiles } from '@zukhruf/fs';
 import {
@@ -16,6 +14,7 @@ import {
   Pool,
   PoolWorkers,
 } from '@zukhruf/pool';
+import { Command, ExitError } from '@zukhruf/process';
 import { ZodError } from 'zod';
 
 import { LocalTranscriptionModel } from './local-transcription-model.ts';
@@ -29,7 +28,11 @@ const helper = fileURLToPath(
 test('real decoding and native model failures reject, and disposing the engines rejects further work', async () => {
   await using directory = await new TemporaryFiles().directory('local-model-');
   const path = join(directory.path, 'silence.aiff');
-  await promisify(execFile)('say', ['-o', path, '[[slnc 100]]']);
+  const say = await new Command('/usr/bin/say', ['-o', path, '[[slnc 100]]'], {
+    env: process.env,
+    clock: globalThis,
+  }).run();
+  if (say.exitCode !== 0) throw new ExitError('say', say);
   const configuration = {
     name: 'cohere-transcribe-arabic-07-2026',
     path: join(directory.path, 'missing.gguf'),

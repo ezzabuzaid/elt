@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 
 import { test } from '@zukhruf/parameterized-test';
 
-import { WebProduct } from './index.ts';
+import { readProduct } from './index.ts';
 
 // The time each page was downloaded.
 const at = Date.parse('2026-11-24T12:00:00Z');
@@ -36,7 +36,7 @@ test('a JSON-LD block that JSON.parse refuses is read, when a trailing comma, a 
     'HTML entities': [product.replaceAll('"', '&quot;')],
     'a block that nothing repairs before it': ['<%= product %>', product],
   })) {
-    const read = WebProduct.read(page(blocks), url, at);
+    const read = readProduct(page(blocks), url, at);
     assert.deepEqual(
       { name: read?.name, price: read?.price },
       { name: 'Kettle "Black"', price: price('12') },
@@ -45,7 +45,7 @@ test('a JSON-LD block that JSON.parse refuses is read, when a trailing comma, a 
   }
   // A script element's text is raw: valid JSON keeps the entities it writes.
   assert.equal(
-    WebProduct.read(
+    readProduct(
       page([
         JSON.stringify({ '@type': 'Product', name: 'Salt &amp; Pepper', url }),
       ]),
@@ -63,7 +63,7 @@ test("a page that declares several products of which none is the page's has no p
   ]);
 
   assert.equal(
-    WebProduct.read(page([block]), 'https://shop.example.jo/c/kitchen', at),
+    readProduct(page([block]), 'https://shop.example.jo/c/kitchen', at),
     null,
   );
 });
@@ -97,7 +97,7 @@ test("the page's product is the one whose url or @id is the page or its canonica
   };
   for (const [form, product] of Object.entries(cases))
     assert.equal(
-      WebProduct.read(
+      readProduct(
         page(
           [JSON.stringify([related, product])],
           '<link rel="canonical" href="https://leaders.jo/folg-10s/">',
@@ -132,7 +132,7 @@ test("a variant is not the page's product: the group that names it is, whether i
     isVariantOf: { '@id': `${url}#group` },
   };
 
-  const read = WebProduct.read(
+  const read = readProduct(
     page([JSON.stringify({ '@graph': [listed, naming, group] })]),
     'https://shop.example.jo/c/shirts',
     at,
@@ -145,7 +145,7 @@ test("a variant is not the page's product: the group that names it is, whether i
 
 test('a product that a page writes in both JSON-LD and microdata is one product, read from its JSON-LD', () => {
   const url = 'https://shop.example.jo/p/1';
-  const read = WebProduct.read(
+  const read = readProduct(
     page(
       [JSON.stringify({ '@type': 'Product', name: 'Kettle', url })],
       '<div itemscope itemtype="https://schema.org/Product"><h1 itemprop="name">Kettle</h1></div>',
@@ -168,14 +168,14 @@ test('a product without a name is no product', () => {
     offers: { '@type': 'Offer', price: '5', priceCurrency: 'JOD' },
   });
 
-  assert.equal(WebProduct.read(page([block]), url, at), null);
+  assert.equal(readProduct(page([block]), url, at), null);
 });
 
 // The price of an offer of 20.000 with a specification of 18.000 and a struck
 // price of the given amount and price type.
 const struckPrice = (regular: string, priceType: string) => {
   const url = 'https://shop.example.jo/p/1';
-  return WebProduct.read(
+  return readProduct(
     page([
       JSON.stringify({
         '@type': 'Product',
@@ -227,7 +227,7 @@ test('a struck price lower than the offer’s price is not the regular price', (
 test('without an offer price, the active price specification is the price: no price type but SalePrice, no member tier, and inside its validFrom and validThrough', () => {
   const url = 'https://shop.example.jo/p/1';
   const read = (specifications: readonly object[]) =>
-    WebProduct.read(
+    readProduct(
       page([
         JSON.stringify({
           '@type': 'Product',
@@ -270,7 +270,7 @@ test('without an offer price, the active price specification is the price: no pr
 test("an AggregateOffer's lowest price is the price, with its range, and its price stands in for a lowPrice that it does not give", () => {
   const url = 'https://shop.example.jo/p/1';
   const read = (offers: object) =>
-    WebProduct.read(
+    readProduct(
       page([
         JSON.stringify({ '@type': 'Product', name: 'Kettle', url, offers }),
       ]),
@@ -297,7 +297,7 @@ test("an AggregateOffer's lowest price is the price, with its range, and its pri
 test('of several offers, the lowest that a buyer can order wins, in the currency of the first offer', () => {
   const url = 'https://shop.example.jo/p/1';
   const read = (offers: readonly object[]) => {
-    const product = WebProduct.read(
+    const product = readProduct(
       page([
         JSON.stringify({ '@type': 'Product', name: 'Kettle', url, offers }),
       ]),
@@ -346,7 +346,7 @@ test('of several offers, the lowest that a buyer can order wins, in the currency
 test('a price is an exact decimal string with one spelling for each value, and a value that is not one positive price is no price', () => {
   const url = 'https://shop.example.jo/p/1';
   const read = (value: unknown) =>
-    WebProduct.read(
+    readProduct(
       page([
         JSON.stringify({
           '@type': 'Product',
@@ -454,7 +454,7 @@ test('a WooCommerce product in a @graph is read with the objects its @id referen
     ],
   });
 
-  const read = WebProduct.read(
+  const read = readProduct(
     page([block], `<link rel="canonical" href="${id}">`),
     url,
     at,
@@ -508,7 +508,7 @@ test('an object that a product names by @id is found also where another object n
     ],
   });
 
-  assert.equal(WebProduct.read(page([block]), url, at)?.brand, 'Panasonic');
+  assert.equal(readProduct(page([block]), url, at)?.brand, 'Panasonic');
 });
 
 test('a product that a page declares only in microdata is read with its offer, its content attributes and its URLs resolved', () => {
@@ -533,7 +533,7 @@ test('a product that a page declares only in microdata is read with its offer, i
       </div>
     </div>`;
 
-  const read = WebProduct.read(page([], body, 'ar-001'), url, at);
+  const read = readProduct(page([], body, 'ar-001'), url, at);
 
   assert.deepEqual(
     {
@@ -604,7 +604,7 @@ test("a ProductGroup gives its variants, and its price is the variant's that the
       hasVariant: variants,
     });
   const read = (url: string, variants: readonly object[] = [black, silver]) =>
-    WebProduct.read(page([group(variants)]), url, at);
+    readProduct(page([group(variants)]), url, at);
 
   const named = read(`${product}?variant=101`);
   assert.deepEqual(named?.variants, [
@@ -665,7 +665,7 @@ test("a ProductGroup gives its variants, and its price is the variant's that the
 test("a product's identifiers, rating and attributes are read, its availability and condition as bare names, and a GTIN in URL form is left out", () => {
   const url = 'https://shop.example.jo/p/1';
   const read = (product: object) =>
-    WebProduct.read(
+    readProduct(
       page([
         JSON.stringify({ '@type': 'Product', name: 'MSI', url, ...product }),
       ]),

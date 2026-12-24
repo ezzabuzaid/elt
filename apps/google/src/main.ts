@@ -21,7 +21,12 @@ import { SearchConsoleSource } from '@eltjs/source-google-search-console/search-
 
 const clientId = process.env.GOOGLE_OAUTH_CLIENT_ID;
 const clientSecret = process.env.GOOGLE_OAUTH_CLIENT_SECRET;
-if (!clientId || !clientSecret)
+if (
+  clientId === undefined ||
+  clientId === '' ||
+  clientSecret === undefined ||
+  clientSecret === ''
+)
   throw new Error(
     'Set GOOGLE_OAUTH_CLIENT_ID and GOOGLE_OAUTH_CLIENT_SECRET to a Desktop-type OAuth client whose project has searchconsole.googleapis.com and health.googleapis.com enabled.',
   );

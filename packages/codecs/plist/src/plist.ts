@@ -208,7 +208,12 @@ function decodeClass(
       const keys = asArray(value['NS.keys']).map(resolve);
       const values = asArray(value['NS.objects']).map(resolve);
       return Object.fromEntries(
-        keys.map((key, index) => [String(key), values[index] ?? null]),
+        keys.map((key, index) => {
+          // Two objects would read as one text, and one entry would be lost.
+          if (key !== null && typeof key === 'object')
+            throw new TypeError(`A key of an ${className} is not text`);
+          return [String(key), values[index] ?? null];
+        }),
       );
     }
     case 'NSArray':
@@ -227,7 +232,9 @@ function decodeClass(
     case 'NSDate':
       return new PlistDate(Number(value['NS.time']));
     case 'NSURL': {
-      const relative = String(resolve(value['NS.relative'] ?? null));
+      const relative = resolve(value['NS.relative'] ?? null);
+      if (typeof relative !== 'string')
+        throw new TypeError('The address of an NSURL is not text');
       const base = resolve(value['NS.base'] ?? null);
       return typeof base === 'string' ? new URL(relative, base).href : relative;
     }

@@ -94,30 +94,32 @@ const productTypes = new Set([
 
 const gtinTypes = ['gtin', 'gtin8', 'gtin12', 'gtin13', 'gtin14'] as const;
 
-/** Reads the product that a shop's page declares in its schema.org data. */
-export class WebProduct {
-  /**
-   * The page's product, or null when the page declares none, or several of
-   * which none is the page's own.
-   * @param html The page's text, decoded by its charset.
-   * @param url The final URL of the response.
-   * @param at When the page was downloaded, in milliseconds since the epoch:
-   *   a price specification holds only between its validFrom and validThrough.
-   */
-  static read(html: string, url: string, at: number): Product | null {
-    const data = structuredData(html, url);
-    const pages = [url, ...(data.canonical === null ? [] : [data.canonical])];
-    // Each syntax on its own, so one product written in both is not two.
-    for (const [syntax, things] of [
-      ['json-ld', data.jsonld],
-      ['microdata', data.microdata],
-    ] as const) {
-      const thing = pageProduct(things, pages);
-      if (thing !== undefined)
-        return thing === null ? null : product(thing, syntax, data, url, at);
-    }
-    return null;
+/**
+ * Reads the product that a shop's page declares in its schema.org data, or
+ * null when the page declares none, or several of which none is the page's
+ * own.
+ * @param html The page's text, decoded by its charset.
+ * @param url The final URL of the response.
+ * @param at When the page was downloaded, in milliseconds since the epoch: a
+ *   price specification holds only between its validFrom and validThrough.
+ */
+export function readProduct(
+  html: string,
+  url: string,
+  at: number,
+): Product | null {
+  const data = structuredData(html, url);
+  const pages = [url, ...(data.canonical === null ? [] : [data.canonical])];
+  // Each syntax on its own, so one product written in both is not two.
+  for (const [syntax, things] of [
+    ['json-ld', data.jsonld],
+    ['microdata', data.microdata],
+  ] as const) {
+    const thing = pageProduct(things, pages);
+    if (thing !== undefined)
+      return thing === null ? null : product(thing, syntax, data, url, at);
   }
+  return null;
 }
 
 // The page's product: the product whose url or @id is the page, else the only

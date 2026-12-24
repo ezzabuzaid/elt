@@ -1,7 +1,5 @@
-import { execFile } from 'node:child_process';
 import { writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import { promisify } from 'node:util';
 
 import type {
   TranscriptionModelV4,
@@ -10,11 +8,11 @@ import type {
 } from '@ai-sdk/provider';
 import { TemporaryFiles } from '@zukhruf/fs';
 import type { Pool } from '@zukhruf/pool';
+import { Command, ExitError } from '@zukhruf/process';
 import { z } from 'zod';
 
 import type { Transcript, TranscriptionRead } from './transcription-kind.ts';
 
-const execute = promisify(execFile);
 // A model is its name and the language it is told the speech is in, if any;
 // the path only says where its file is on this Mac, so a store moved to
 // another Mac keeps the transcripts it made.
@@ -75,14 +73,15 @@ export class LocalTranscriptionModel implements TranscriptionModelV4 {
     // engine's required 16 kHz, mono, 32-bit float samples through its best
     // sample rate converter; the default one cost recognized words. It runs
     // before the call borrows an engine, which then only transcribes.
-    await execute(
+    const run = await new Command(
       '/usr/bin/afconvert',
       [
         ...['-f', 'WAVE', '-d', 'LEF32@16000', '-c', '1'],
         ...['--src-complexity', 'bats', audio, wav],
       ],
-      { signal },
-    );
+      { name: 'afconvert', env: {}, clock: globalThis },
+    ).run({ signal });
+    if (run.exitCode !== 0) throw new ExitError('afconvert', run);
     const { text } = await this.#engines.run({ path: wav }, { signal });
     // Cohere marks no timings, so the transcript has no segments.
     return {
