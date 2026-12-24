@@ -15,6 +15,7 @@ import { SemaphoreSlim } from '@zukhruf/async';
 import { TemporaryFiles } from '@zukhruf/fs';
 import { test } from '@zukhruf/parameterized-test';
 import { open } from '@zukhruf/sqlite-open';
+import { retryUntilReady } from '@zukhruf/testing/async';
 
 import {
   Connection,
@@ -32,15 +33,17 @@ import {
 
 import { DirectorySource, UnreadEntriesError } from './directory-source.ts';
 
-function run(command: string, ...args: string[]): void {
-  const { status, stderr, error } = spawnSync(command, args, {
+// The standard output of the command.
+function run(command: string, ...args: string[]): string {
+  const { status, stdout, stderr, error } = spawnSync(command, args, {
     encoding: 'utf8',
   });
   assert.equal(status, 0, `${command}: ${error?.message ?? stderr}`);
+  return stdout;
 }
 
 // A disk that a test mounts at a path in the directory of its Mounts.
-type Disk = { mount(at: string): void; unmount(at: string): void };
+type Disk = { mount(at: string): void; unmount(at: string): Promise<void> };
 
 // Mounts disks in one directory, and unmounts what is left at its disposal.
 interface Mounts extends AsyncDisposable {
@@ -70,7 +73,7 @@ class LinuxMounts implements Mounts {
       mount: (at) => {
         this.#enter('mount', '--bind', storage, join(this.#directory, at));
       },
-      unmount: (at) => {
+      unmount: async (at) => {
         this.#enter('umount', join(this.#directory, at));
       },
     };
@@ -111,9 +114,16 @@ async function openLinuxMounts(
   return new LinuxMounts(directory, holder);
 }
 
+// An image that is attached. hdiutil ejects it by its disk; its nodes are that
+// disk, the partitions and the volume.
+type Attached = { readonly disk: string; readonly nodes: readonly string[] };
+
+// hdiutil could not detach a disk that something uses (EBUSY).
+class BusyDiskError extends Error {}
+
 class MacMounts implements Mounts {
   readonly path: string;
-  readonly #mounted = new Set<string>();
+  readonly #mounted = new Map<string, Attached>();
 
   constructor(directory: string) {
     this.path = directory;
@@ -123,32 +133,70 @@ class MacMounts implements Mounts {
     const image = join(this.path, `${name}.dmg`);
     run(
       'hdiutil',
-      ...['create', '-quiet', '-size', '50m', '-fs', 'APFS'],
-      ...['-volname', name, image],
+      ...['create', '-size', '50m', '-fs', 'APFS', '-volname', name, image],
     );
     return {
       mount: (at) => {
         const point = join(this.path, at);
-        run(
+        const table = run(
           'hdiutil',
-          ...['attach', '-quiet', '-nobrowse', '-mountpoint', point, image],
+          ...['attach', '-nobrowse', '-mountpoint', point, image],
         );
-        this.#mounted.add(at);
+        const nodes = table.match(/^\/dev\/\S+/gm) ?? [];
+        const [disk] = nodes;
+        assert.ok(disk, `hdiutil attach names no disk: ${table}`);
+        this.#mounted.set(at, { disk, nodes });
       },
-      unmount: (at) => {
-        this.#detach(at);
+      unmount: async (at) => {
+        const attached = this.#mounted.get(at);
+        assert.ok(attached, `No disk is mounted at ${at}`);
+        await this.#detach(at, attached);
       },
     };
   }
 
-  #detach(at: string): void {
-    run('hdiutil', 'detach', '-quiet', '-force', join(this.path, at));
+  // macOS itself can use a disk for a moment, so a busy one is tried again.
+  // There is no -force, which would hide a file that the source leaves open.
+  async #detach(at: string, { disk, nodes }: Attached): Promise<void> {
+    try {
+      await retryUntilReady(() => detach(disk), {
+        maxRetryTime: 30_000,
+        minTimeout: 1000,
+        shouldRetry: ({ error }) => error instanceof BusyDiskError,
+      });
+    } catch (error) {
+      if (!(error instanceof BusyDiskError)) throw error;
+      throw new Error(`${at} stays busy, held by:\n${holders(nodes)}`, {
+        cause: error,
+      });
+    }
     this.#mounted.delete(at);
   }
 
   async [Symbol.asyncDispose](): Promise<void> {
-    for (const at of [...this.#mounted].toReversed()) this.#detach(at);
+    for (const [at, attached] of [...this.#mounted].toReversed())
+      await this.#detach(at, attached);
   }
+}
+
+// Takes the disk and not its mount point: a busy try can have unmounted the
+// volume already, and the next one would end with 1, "No such file".
+function detach(disk: string): void {
+  const { status, stderr, error } = spawnSync('hdiutil', ['detach', disk], {
+    encoding: 'utf8',
+  });
+  if (status === 16) throw new BusyDiskError(stderr);
+  assert.equal(status, 0, `hdiutil detach: ${error?.message ?? stderr}`);
+}
+
+// The processes that have a file of the volume or a node itself open, as a
+// block or a raw device.
+function holders(nodes: readonly string[]): string {
+  const raw = nodes.map((node) => node.replace('/dev/', '/dev/r'));
+  const { stdout } = spawnSync('lsof', ['-w', '--', ...nodes, ...raw], {
+    encoding: 'utf8',
+  });
+  return stdout || 'no process that lsof shows to this user';
 }
 
 async function openMounts(directory: string): Promise<Mounts> {
@@ -260,7 +308,7 @@ void test.each(
         const host = new Host(scratch.path);
         const source = new DirectorySource({ directories: [folder] });
         await host.load(source);
-        disk.unmount('f/usb');
+        await disk.unmount('f/usb');
         if (!leaves) rmdirSync(usb);
         writeFileSync(join(folder, 'new.md'), 'new');
 
@@ -302,7 +350,7 @@ test(
     const covered = await host.load(source);
     const stillCovered = await host.load(source);
     const coveredAgain = await host.load(source);
-    disk.unmount('f/usb');
+    await disk.unmount('f/usb');
     const back = await host.load(source);
 
     assert.deepEqual(covered, { ...nothing, failed: [['usb']] });
@@ -329,7 +377,7 @@ test(
     const source = new DirectorySource({ directories: [folder] });
 
     const mounted = await host.load(source);
-    disk.unmount('f/usb');
+    await disk.unmount('f/usb');
     const gone = await host.load(source);
 
     assert.deepEqual(mounted, { count: 1, deleted: 0, failed: [] });
@@ -377,7 +425,7 @@ test(
     const source = new DirectorySource({ directories: [folder] });
 
     const stopped = await host.load(source, new FailingParser(10_020));
-    disk.unmount('f/usb');
+    await disk.unmount('f/usb');
     const away = await host.load(source);
 
     assert.equal(stopped.count, 10_000);
@@ -401,7 +449,7 @@ test(
     const host = new Host(scratch.path);
     const source = new DirectorySource({ directories: [folder] });
     await host.load(source);
-    disk.unmount('f/usb');
+    await disk.unmount('f/usb');
     writeMany(folder);
 
     const stopped = await host.load(source, new FailingParser(10_020));
@@ -430,7 +478,7 @@ void test.each(['usb', 'usb/**'], (exclude) =>
       const host = new Host(scratch.path);
       const source = new DirectorySource({ directories: [folder] });
       await host.load(source);
-      disk.unmount('f/usb');
+      await disk.unmount('f/usb');
 
       const excluded = await host.load(
         new DirectorySource({ directories: [folder], exclude: [exclude] }),
@@ -462,7 +510,7 @@ test(
     writeFileSync(join(cache, 'a.md'), 'a');
     const host = new Host(scratch.path);
     await host.load(new DirectorySource({ directories: [folder] }));
-    inner.unmount('f/data/cache');
+    await inner.unmount('f/data/cache');
 
     const excluded = await host.load(
       new DirectorySource({ directories: [folder], exclude: ['data/cache'] }),
@@ -489,7 +537,7 @@ test(
       directories: [join(machine.path, 'f')],
     });
     await host.load(source);
-    disk.unmount('f/usb');
+    await disk.unmount('f/usb');
     writeFileSync(join(usb, 'b.md'), 'b');
 
     const replaced = await host.load(source);
@@ -530,7 +578,7 @@ test(
     await host.load(source);
     await other.load(sourceItself);
     for (const { at, full, empty } of places) {
-      full.unmount(at);
+      await full.unmount(at);
       empty.mount(at);
     }
 
@@ -566,8 +614,8 @@ test(
       directories: [join(machine.path, 'f')],
     });
     await host.load(source);
-    inner.unmount('f/usb/card');
-    outer.unmount('f/usb');
+    await inner.unmount('f/usb/card');
+    await outer.unmount('f/usb');
 
     const bothAway = await host.load(source);
     outer.mount('f/usb');
@@ -598,7 +646,7 @@ test(
       directories: [join(machine.path, 'f')],
     });
     await host.load(source);
-    outer.unmount('f/data');
+    await outer.unmount('f/data');
     mkdirSync(cache);
     inner.mount('f/data/cache');
     writeFileSync(join(cache, 'b.md'), 'b');
@@ -636,7 +684,7 @@ test(
     const host = new Host(scratch.path);
     const source = new DirectorySource({ directories: [folder] });
     await host.load(source);
-    itself.unmount('f');
+    await itself.unmount('f');
     mkdirSync(join(folder, 'cache'));
     inner.mount('f/cache');
     writeFileSync(join(folder, 'cache/b.md'), 'b');
@@ -667,7 +715,7 @@ test(
     const host = new Host(scratch.path);
     const source = new DirectorySource({ directories: [folder] });
     const first = await host.load(source);
-    disk.unmount('media/usb');
+    await disk.unmount('media/usb');
     rmdirSync(usb);
     rmdirSync(folder);
     mkdirSync(folder);
@@ -704,10 +752,10 @@ test(
       directories: [join(machine.path, 'f')],
     });
     const first = await host.load(source);
-    inner.unmount('f/usb/card');
+    await inner.unmount('f/usb/card');
 
     const innerAway = await host.load(source);
-    outer.unmount('f/usb');
+    await outer.unmount('f/usb');
     const bothAway = await host.load(source);
 
     assert.deepEqual(first, { count: 1, deleted: 0, failed: [] });
@@ -735,12 +783,12 @@ test(
       directories: [join(machine.path, 'f')],
     });
     await host.load(source);
-    outer.unmount('f/data');
+    await outer.unmount('f/data');
     mkdirSync(cache);
     empty.mount('f/data/cache');
 
     const covered = await host.load(source);
-    empty.unmount('f/data/cache');
+    await empty.unmount('f/data/cache');
     const bothAway = await host.load(source);
     outer.mount('f/data');
     const back = await host.load(source);
@@ -773,9 +821,9 @@ test(
     inner.mount('f/data/cache');
 
     const covered = await host.load(source);
-    inner.unmount('f/data/cache');
+    await inner.unmount('f/data/cache');
     const innerGone = await host.load(source);
-    outer.unmount('f/data');
+    await outer.unmount('f/data');
     const back = await host.load(source);
 
     assert.deepEqual(covered, { ...nothing, failed: [['data/cache']] });
@@ -842,7 +890,7 @@ test(
 
     const during = await host.load(source, new MountingParser());
     const covered = await host.load(source);
-    disk.unmount('f/usb');
+    await disk.unmount('f/usb');
     const back = await host.load(source);
 
     assert.deepEqual(during, { count: 1, deleted: 0, failed: [['usb']] });
@@ -870,7 +918,7 @@ test(
     class UnmountingParser extends TextDocumentParser {
       override async parse(path: string): Promise<string | null> {
         const text = await super.parse(path);
-        if (text === 'edited') disk.unmount('f/usb');
+        if (text === 'edited') await disk.unmount('f/usb');
         return text;
       }
     }
