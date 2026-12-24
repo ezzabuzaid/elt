@@ -269,9 +269,18 @@ test('a copy stores each file in the SQLite file, an empty one too, and the text
       error: null,
     },
   ]);
-  assert.equal(parser.paths.length, 3);
-  for (const path of parser.paths)
-    await assert.rejects(stat(dirname(path)), { code: 'ENOENT' });
+  assert.deepEqual(
+    await Promise.all(
+      parser.paths.map((path) =>
+        stat(dirname(path)).then(
+          () => `${path} is still there`,
+          (error: unknown) =>
+            Error.isError(error) && 'code' in error ? error.code : error,
+        ),
+      ),
+    ),
+    ['ENOENT', 'ENOENT', 'ENOENT'],
+  );
 });
 
 test('a second pipeline with no files folder and a parser of a new identity parses each file again from the SQLite file', async () => {
@@ -423,9 +432,15 @@ test('head reads the first bytes of a stored file across its chunks, and no more
 
   await imported.pipeline.run();
 
-  assert.ok(parser.heads.length > 0);
-  for (const head of parser.heads)
-    assert.ok(Buffer.from(head).equals(big.subarray(0, length)));
+  // Every head that the parser got, of which there is at least one.
+  assert.deepEqual(
+    new Set(
+      parser.heads.map((head) =>
+        Buffer.from(head).equals(big.subarray(0, length)),
+      ),
+    ),
+    new Set([true]),
+  );
 });
 
 test('a ref that the SQLite file does not hold fails only its row, with a message that says to reload the copy that stored it', async () => {

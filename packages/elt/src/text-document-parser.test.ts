@@ -48,17 +48,22 @@ test('a file with a NUL or another control byte, or whose head is not UTF-8, has
     latin1: Buffer.from('café', 'latin1'),
   };
 
-  for (const [name, bytes] of Object.entries(files)) {
-    await writeFile(join(scratch.path, name), bytes);
-    assert.deepEqual(
-      {
+  const read = await Promise.all(
+    Object.entries(files).map(async ([name, bytes]) => {
+      await writeFile(join(scratch.path, name), bytes);
+      return {
         name,
         text: await parser.parse(join(scratch.path, name)),
         identity: await parser.identityFor(stored(name, bytes)),
-      },
-      { name, text: null, identity: null },
-    );
-  }
+      };
+    }),
+  );
+
+  assert.deepEqual(read, [
+    { name: 'nul', text: null, identity: null },
+    { name: 'escape', text: null, identity: null },
+    { name: 'latin1', text: null, identity: null },
+  ]);
 });
 
 test('a character that the end of the head cuts still reads', async () => {

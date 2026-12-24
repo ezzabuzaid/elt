@@ -207,7 +207,8 @@ function connection(
 // Holds each caller until count callers wait: a crawl that reaches it is
 // held until the others are in flight too.
 function barrier(count: number) {
-  const { promise, resolve } = Promise.withResolvers<void>();
+  const { promise, resolve }: PromiseWithResolvers<void> =
+    Promise.withResolvers();
   let waiting = 0;
   return () => {
     waiting++;
@@ -358,26 +359,33 @@ test("each request's and each extraction's span is a child of its own crawl's sp
   const extractions = named(spans, 'elt.web.extract');
   // Each site's feed and article, and each article's records.
   assert.deepEqual(
-    requests.map(({ attributes }) => attributes['url.full']).toSorted(),
-    [
+    sorted(requests.map(({ attributes }) => attributes['url.full'])),
+    sorted([
       `${north.origin}/feed.xml`,
       `${north.origin}/report`,
       `${south.origin}/feed.xml`,
       `${south.origin}/report`,
-    ].toSorted(),
+    ]),
   );
   assert.deepEqual(
-    extractions.map(({ attributes }) => attributes['url.full']).toSorted(),
-    [`${north.origin}/report`, `${south.origin}/report`].toSorted(),
+    sorted(extractions.map(({ attributes }) => attributes['url.full'])),
+    sorted([`${north.origin}/report`, `${south.origin}/report`]),
   );
-  for (const span of [...requests, ...extractions]) {
-    const crawl = parentOf(span, spans);
-    assert.equal(crawl?.name, 'elt.crawl');
-    assert.equal(
-      new URL(String(crawl.attributes['elt.crawl.starts'])).origin,
-      new URL(String(span.attributes['url.full'])).origin,
-    );
-  }
+  // Each one's parent is the crawl that started at its own origin.
+  const children = [...requests, ...extractions];
+  assert.deepEqual(
+    children.map((span) => {
+      const crawl = parentOf(span, spans);
+      return [
+        crawl?.name,
+        new URL(String(crawl?.attributes['elt.crawl.starts'])).origin,
+      ];
+    }),
+    children.map(({ attributes }) => [
+      'elt.crawl',
+      new URL(String(attributes['url.full'])).origin,
+    ]),
+  );
 });
 
 test('a request that gets no answer is an error span, a warning and a request counted by its error', async () => {
@@ -730,8 +738,9 @@ test('a pass holds its crawl, which holds each request, timed by its HTTP exchan
   assert.equal(pass.status.code, SpanStatusCode.UNSET);
   assert.equal(pass.parentSpanContext, undefined);
   const [crawl] = named(spans, 'elt.crawl');
-  assert.equal(parentOf(crawl!, spans), pass);
-  assert.deepEqual(crawl?.attributes, {
+  assert.ok(crawl);
+  assert.equal(parentOf(crawl, spans), pass);
+  assert.deepEqual(crawl.attributes, {
     'elt.crawl.starts': [`${upstream.origin}/feed.xml`],
     'elt.crawl.resumed': false,
     'elt.crawl.complete': true,
@@ -773,8 +782,9 @@ test('a pass holds its crawl, which holds each request, timed by its HTTP exchan
   assert.ok(milliseconds(report.duration) >= answered - received);
   assert.equal(report.status.code, SpanStatusCode.UNSET);
   const [extraction] = named(spans, 'elt.web.extract');
-  assert.equal(parentOf(extraction!, spans), crawl);
-  assert.deepEqual(extraction?.attributes, {
+  assert.ok(extraction);
+  assert.equal(parentOf(extraction, spans), crawl);
+  assert.deepEqual(extraction.attributes, {
     'url.full': `${upstream.origin}/report`,
     'elt.stream': 'articles',
     'elt.web.unchanged': false,
@@ -891,8 +901,10 @@ test("requests are counted and timed in seconds by origin, lane and status, and 
   );
   const seconds = ([whole, nanos]: readonly [number, number]) =>
     whole + nanos / 1e9;
-  for (const { attributes, value } of durations.dataPoints.filter(of(origin)))
-    if (attributes['elt.crawl.lane'] === 'page') {
+  const pages = durations.dataPoints
+    .filter(of(origin))
+    .filter(({ attributes }) => attributes['elt.crawl.lane'] === 'page')
+    .map(({ attributes, value }) => {
       const path =
         attributes['http.response.status_code'] === 404
           ? '/missing'
@@ -900,15 +912,34 @@ test("requests are counted and timed in seconds by origin, lane and status, and 
       const exchange = exchanges.find(
         (span) => span.attributes['url.full'] === `${origin}${path}`,
       );
-      assert.ok(exchange);
       const least = held.get(path);
-      if (least === undefined) throw new Error(`no answer of ${path} was held`);
-      assert.ok((value.sum ?? 0) * 1000 >= least, `${path}: ${value.sum} s`);
-      assert.ok(
-        Math.abs((value.sum ?? 0) - seconds(exchange.duration)) < 1e-6,
-        `${path}: ${value.sum} s for an exchange of ${seconds(exchange.duration)} s`,
-      );
-    }
+      if (
+        exchange === undefined ||
+        least === undefined ||
+        value.sum === undefined
+      )
+        throw new Error(`${path} has no exchange, held answer or duration`);
+      return {
+        path,
+        sum: value.sum,
+        exchange: seconds(exchange.duration),
+        held: least / 1000,
+      };
+    });
+  assert.deepEqual(
+    sorted(
+      pages.map(({ path, sum, exchange, held }) => ({
+        path,
+        lastsTheExchange: Math.abs(sum - exchange) < 1e-6,
+        noShorterThanHeld: sum >= held,
+      })),
+    ),
+    sorted([
+      { path: '/report', lastsTheExchange: true, noShorterThanHeld: true },
+      { path: '/missing', lastsTheExchange: true, noShorterThanHeld: true },
+    ]),
+    JSON.stringify(pages),
+  );
   const waits = metric('elt.crawl.request.wait');
   assert.strictEqual(waits?.dataPointType, DataPointType.HISTOGRAM);
   assert.equal(waits.descriptor.unit, 's');
@@ -1033,16 +1064,16 @@ test("a request that the origin's record served is internal, waited for nothing,
     'elt.crawl.request',
   );
   assert.deepEqual(
-    requests
-      .map(({ attributes, kind, status }) => [
+    sorted(
+      requests.map(({ attributes, kind, status }) => [
         attributes['url.full'],
         attributes['elt.crawl.served'],
         attributes['http.response.status_code'],
         kind,
         status.code,
-      ])
-      .toSorted(),
-    [
+      ]),
+    ),
+    sorted([
       [
         `${upstream.origin}/`,
         'network',
@@ -1065,7 +1096,7 @@ test("a request that the origin's record served is internal, waited for nothing,
         SpanKind.CLIENT,
         SpanStatusCode.ERROR,
       ],
-    ].toSorted(),
+    ]),
   );
   // Only the two network requests waited for the origin.
   const waits = (await telemetry.metrics()).find(

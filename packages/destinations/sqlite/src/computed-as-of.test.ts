@@ -449,8 +449,10 @@ test('a commit of a refresh is made at the time of the pipeline clock', async ()
 
   await pipeline.run();
 
+  // Every commit, of which there is at least one, has the time of the clock.
   const commits = commitsOfRefreshes(destination);
-  assert.ok(commits.length > 0);
-  for (const { committed_at } of commits)
-    assert.equal(committed_at, '2001-02-03T04:05:06.000Z');
+  assert.deepEqual(
+    new Set(commits.map(({ committed_at }) => committed_at)),
+    new Set(['2001-02-03T04:05:06.000Z']),
+  );
 });

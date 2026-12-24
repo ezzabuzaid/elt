@@ -4,7 +4,7 @@ import { test } from 'node:test';
 import { setImmediate } from 'node:timers/promises';
 
 import { createClock } from '@sinonjs/fake-timers';
-import { SemaphoreSlim } from '@zukhruf/async';
+import { Latch, SemaphoreSlim } from '@zukhruf/async';
 import { TemporaryFiles } from '@zukhruf/fs';
 import { Command } from '@zukhruf/process';
 import { open } from '@zukhruf/sqlite-open';
@@ -640,12 +640,12 @@ test('under a watch, a view that reads a view still waiting for its copy waits t
   const clock = createClock(0);
   // The pipeline asks for the next check only after it took in the last
   // one, so the third read tells that the second check was taken in.
-  const third = Promise.withResolvers<void>();
+  const third = new Latch();
   let reads = 0;
   class Counted extends Gauge<number> {
     protected async read(): Promise<number> {
       reads += 1;
-      if (reads === 3) third.resolve();
+      if (reads === 3) third.open();
       return 0;
     }
   }
@@ -693,7 +693,7 @@ test('under a watch, a view that reads a view still waiting for its copy waits t
   const later = watching.next();
   // Two later checks, before the first retry of the failed copy is due.
   await clock.tickAsync(2000);
-  await Promise.race([third.promise, later]);
+  await Promise.race([third.wait(), later]);
   controller.abort();
   const end = await later;
 

@@ -3,7 +3,7 @@ import { chmod, glob, rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 
-import { SemaphoreSlim } from '@zukhruf/async';
+import { Latch, SemaphoreSlim } from '@zukhruf/async';
 import { TemporaryFiles } from '@zukhruf/fs';
 import { test } from '@zukhruf/parameterized-test';
 import { Command } from '@zukhruf/process';
@@ -424,22 +424,22 @@ test('a copy that now spells the name of its table in another case clears the fi
 test('of two copies that load one table at once, the second to commit fails and leaves the rows of the first', async () => {
   await using scratch = await new TemporaryFiles().directory('elt-parquet-');
   const lake = new Lake(scratch.path);
-  const secondRead = Promise.withResolvers<void>();
-  const firstCommitted = Promise.withResolvers<void>();
+  const secondRead = new Latch();
+  const firstCommitted = new Latch();
   const second = rejection(
     lake
       .pipeline(
         new Products(id, [{ id: 2 }], async () => {
-          secondRead.resolve();
-          await firstCommitted.promise;
+          secondRead.open();
+          await firstCommitted.wait();
         }),
         { id: 'second' },
       )
       .run(),
   );
-  await Promise.race([secondRead.promise, second]);
+  await Promise.race([secondRead.wait(), second]);
   await lake.pipeline(new Products(id, [{ id: 1 }])).run();
-  firstCommitted.resolve();
+  firstCommitted.open();
 
   const [refused] = await second;
 

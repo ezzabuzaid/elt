@@ -27,6 +27,7 @@ import {
   type SQLiteTable,
   asOfSelect,
 } from './index.ts';
+import { heldStep } from './testing/held-step.ts';
 import { storedRows } from './testing/stored-rows.ts';
 import { withWarehouse } from './testing/warehouse.ts';
 
@@ -199,20 +200,6 @@ function replaced(destination: SQLiteDestination, target: string) {
   );
 }
 
-// A wait the test ends, and a promise that settles once the read reached it.
-function latch() {
-  const reached = Promise.withResolvers<void>();
-  const released = Promise.withResolvers<void>();
-  return {
-    reached: reached.promise,
-    release: () => released.resolve(),
-    step: async () => {
-      reached.resolve();
-      await released.promise;
-    },
-  };
-}
-
 test('a commit after the window deletes the history that only positions older than the window read, and the oldest position left reads exactly', async () => {
   await using scratch = await new TemporaryFiles().directory('elt-retention-');
   const { destination, pass } = notesFile(scratch.path, window);
@@ -271,7 +258,7 @@ test('the retention deletes the commits before the oldest position it keeps and 
 test('the retention keeps an open load that has no commit yet, and that load commits after it', async () => {
   await using scratch = await new TemporaryFiles().directory('elt-retention-');
   const { destination, pass } = notesFile(scratch.path, window);
-  const wait = latch();
+  const wait = heldStep();
   const stream = notes();
   const drafts = new Pipeline({
     clock,
@@ -427,7 +414,7 @@ test('a pass that stays open longer than the window leaves the position before i
   await pass([note('n1', 1, 'first'), checkpoint('notes', 1)]);
   await pass([note('n1', 2, 'second'), checkpoint('notes', 2)]);
   const before = newest(destination);
-  const wait = latch();
+  const wait = heldStep();
   const open = pass([
     note('n1', 3, 'third'),
     checkpoint('notes', 3),
@@ -545,7 +532,7 @@ test('the select of a target as of a position, run on the file or on the file at
     schema?: string,
   ) => {
     const sql = asOfSelect(database, 'notes', position, { schema });
-    if (typeof sql !== 'string') assert.fail(sql.expired);
+    assert.ok(!(sql instanceof Object), JSON.stringify(sql));
     return database
       .prepare(`SELECT * FROM (${sql}) ORDER BY id`)
       .all()

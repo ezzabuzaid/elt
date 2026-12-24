@@ -29,6 +29,7 @@ import {
   SQLiteSyncHistory,
   type SQLiteTable,
 } from './index.ts';
+import { heldStep } from './testing/held-step.ts';
 import { storedRows } from './testing/stored-rows.ts';
 import { withWarehouse } from './testing/warehouse.ts';
 
@@ -132,27 +133,16 @@ const incremental = (stream: Stream, destination: SQLiteDestination) =>
     cursorField: 'version',
   });
 
-// A wait the test ends, and a promise that settles once the read reached it.
-function latch() {
-  const reached = Promise.withResolvers<void>();
-  const released = Promise.withResolvers<void>();
-  return {
-    reached: reached.promise,
-    release: () => released.resolve(),
-    step: async () => {
-      reached.resolve();
-      await released.promise;
-    },
-  };
-}
-
 // The commit numbers of the positions after `after`, which must not be
 // expired, and each in the one epoch of the file.
 function walkable(destination: SQLiteDestination, after?: string): number[] {
   const positions = destination.positions(after);
   if ('expired' in positions) assert.fail(positions.expired);
   const epochs = new Set(positions.map((position) => position.split(':')[0]));
-  assert.ok(epochs.size <= 1, `positions of two epochs: ${positions}`);
+  assert.ok(
+    epochs.size <= 1,
+    `positions of two epochs: ${positions.join(', ')}`,
+  );
   return positions.map((position) => Number(position.split(':')[1]));
 }
 
@@ -161,7 +151,7 @@ function position(destination: SQLiteDestination, number: number): string {
   const positions = destination.positions();
   if ('expired' in positions || positions[0] === undefined)
     assert.fail('the file has no position yet');
-  return `${positions[0].split(':')[0]}:${number}`;
+  return `${String(positions[0].split(':')[0])}:${number}`;
 }
 
 // Each row's id with the commit that wrote it, from the raw table of the
@@ -190,7 +180,7 @@ async function interleaved(directory: string) {
   );
   const a = notes('a');
   const b = notes('b');
-  const wait = latch();
+  const wait = heldStep();
   const connection = (stream: Stream, steps: readonly Step[]) =>
     new Connection({
       name: stream.name,
@@ -245,7 +235,7 @@ test('a pass that waits after its first commit shows no position of its load unt
     }),
   );
   const stream = notes('notes');
-  const wait = latch();
+  const wait = heldStep();
   const connection = (steps: readonly Step[]) =>
     new Connection({
       name: 'notes',
@@ -363,7 +353,7 @@ test('a load that a later load of its connection closed cannot commit, so the po
   );
   const early = notes('early');
   const late = notes('late');
-  const wait = latch();
+  const wait = heldStep();
   const connection = (lateSteps: readonly Step[]) =>
     new Connection({
       name: 'notes',
@@ -417,8 +407,8 @@ test('a position of a file that was made again is expired', async () => {
   });
   await run(connection);
   const listed = destination.positions();
-  if ('expired' in listed || listed[0] === undefined)
-    assert.fail('the first pass listed no position');
+  assert.ok(!('expired' in listed), JSON.stringify(listed));
+  assert.equal(listed.length, 1);
   const [old] = listed;
   for (const suffix of ['', '-wal', '-shm'])
     await rm(`${destination.path}${suffix}`, { force: true });

@@ -669,7 +669,7 @@ test('a host table made again WITHOUT ROWID, which has no rowid for the rebuild 
     const created = database
       .prepare(`SELECT "sql" FROM sqlite_schema WHERE "name" = 'raw_measures'`)
       .get();
-    if (created === undefined) assert.fail('measures has no table');
+    assert.ok(created, 'measures has no table');
     database.exec(
       `CREATE TEMP TABLE kept AS SELECT * FROM raw_measures; DROP TABLE raw_measures; ${String(created.sql).replace(/\) STRICT$/, ', PRIMARY KEY ("id")) STRICT, WITHOUT ROWID')}; INSERT INTO raw_measures SELECT * FROM temp.kept`,
     );

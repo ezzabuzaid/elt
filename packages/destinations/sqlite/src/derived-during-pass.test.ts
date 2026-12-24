@@ -634,6 +634,8 @@ test('under a watch, a view that SQLite refuses is yielded once and fails only i
   })();
   try {
     const refused = { dataset: 'broken', error: 'no such table: extras' };
+    const byText = (a: unknown, b: unknown) =>
+      JSON.stringify(a).localeCompare(JSON.stringify(b));
     await waitFor(
       () => {
         assert.deepEqual(statuses(), [
@@ -642,15 +644,15 @@ test('under a watch, a view that SQLite refuses is yielded once and fails only i
           ['broken', 'failed', 'no such table: extras'],
           ['reads_broken', 'waiting', null],
         ]);
-        assert.deepEqual(events.toSorted(), ['pass', refused].toSorted());
+        assert.deepEqual(
+          events.toSorted(byText),
+          ['pass', refused].toSorted(byText),
+        );
       },
       { signal: t.signal, interval: 10 },
     );
     // Two more passes, each with a refresh that tries broken again.
-    for (const rows of [
-      ['r1', 'r2'],
-      ['r1', 'r2', 'r3'],
-    ]) {
+    const passOver = async (rows: string[]) => {
       const passes = events.filter((event) => event === 'pass').length;
       records.rows = rows;
       records.dial.turns += 1;
@@ -664,7 +666,9 @@ test('under a watch, a view that SQLite refuses is yielded once and fails only i
         },
         { signal: t.signal, interval: 10 },
       );
-    }
+    };
+    await passOver(['r1', 'r2']);
+    await passOver(['r1', 'r2', 'r3']);
     const failing = statuses();
     {
       // A person's hand: the fix of what SQLite refused.

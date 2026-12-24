@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { chmodSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 
-import { SemaphoreSlim } from '@zukhruf/async';
+import { Latch, SemaphoreSlim } from '@zukhruf/async';
 import {
   CheckpointFencedError,
   IncompatibleCheckpointError,
@@ -183,30 +183,30 @@ test('a run that a newer run of its copy claimed commits nothing more: its next 
     notes,
     'append',
   );
-  const release = Promise.withResolvers<void>();
-  const held = Promise.withResolvers<void>();
+  const release = new Latch();
+  const held = new Latch();
   const older = new Notes(notes, ['a', 'b']);
   older.hold = {
     at: 'b',
     wait: async () => {
-      held.resolve();
-      await release.promise;
+      held.open();
+      await release.wait();
     },
   };
   const olderRun = rejection(pipeline(older).run());
-  await held.promise;
+  await held.wait();
 
   const newer = new Notes(notes, ['a', 'b', 'c']);
   await pipeline(newer).run();
-  release.resolve();
+  release.open();
   const error = await olderRun;
 
   assert.ok(error instanceof PipelineError, String(error));
   const [outcome] = error.results;
   assert.equal(outcome?.cancelled, true);
   assert.ok(
-    outcome?.failures[0]?.error instanceof CheckpointFencedError,
-    String(outcome?.failures[0]?.error),
+    outcome.failures[0]?.error instanceof CheckpointFencedError,
+    String(outcome.failures[0]?.error),
   );
   assert.deepEqual(newer.resumed, [{ read: 1 }]);
   // The older run's b never landed beside the newer run's.
@@ -248,16 +248,16 @@ test('two connections whose copies load one table at once both prepare it, and o
   // A run of source waits after its note at, once its copy prepared the
   // table and before it commits, until released.
   const holding = (source: Notes, at: string) => {
-    const held = Promise.withResolvers<void>();
-    const release = Promise.withResolvers<void>();
+    const held = new Latch();
+    const release = new Latch();
     source.hold = {
       at,
       wait: async () => {
-        held.resolve();
-        await release.promise;
+        held.open();
+        await release.wait();
       },
     };
-    return { held: held.promise, release: release.resolve };
+    return { held: held.wait(), release: () => release.open() };
   };
   const first = new Notes(notes, ['a']);
   const second = new Notes(notes, ['b']);
@@ -503,21 +503,21 @@ test('a clear while a run of the copy is live fences that run, which ends cancel
     notes,
     'append',
   );
-  const release = Promise.withResolvers<void>();
-  const held = Promise.withResolvers<void>();
+  const release = new Latch();
+  const held = new Latch();
   const live = new Notes(notes, ['a', 'b']);
   live.hold = {
     at: 'b',
     wait: async () => {
-      held.resolve();
-      await release.promise;
+      held.open();
+      await release.wait();
     },
   };
   const running = rejection(pipeline(live).run());
-  await held.promise;
+  await held.wait();
 
   await pipeline(new Notes(notes, [])).clear();
-  release.resolve();
+  release.open();
   const error = await running;
   const cleared = { loaded: loaded(), position: position() };
   const next = new Notes(notes, ['a', 'b']);
@@ -526,8 +526,8 @@ test('a clear while a run of the copy is live fences that run, which ends cancel
   assert.ok(error instanceof PipelineError, String(error));
   assert.equal(error.results[0]?.cancelled, true);
   assert.ok(
-    error.results[0]?.failures[0]?.error instanceof CheckpointFencedError,
-    String(error.results[0]?.failures[0]?.error),
+    error.results[0].failures[0]?.error instanceof CheckpointFencedError,
+    String(error.results[0].failures[0]?.error),
   );
   assert.deepEqual(cleared, { loaded: [], position: undefined });
   assert.deepEqual(next.resumed, [null]);

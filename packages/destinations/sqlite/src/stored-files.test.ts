@@ -291,9 +291,9 @@ test('a file storage that fails for another reason, such as a folder in a scope 
     new OneFile(join(scratch.path, 'missing.txt')),
     files,
   );
-  const [scope] = await readdir(join(files.directory, '.elt-files'));
-  assert.ok(scope);
-  await mkdir(join(files.directory, '.elt-files', scope, 'folder'));
+  const scopes = await readdir(join(files.directory, '.elt-files'));
+  assert.equal(scopes.length, 1);
+  await mkdir(join(files.directory, '.elt-files', ...scopes, 'folder'));
 
   assert.deepEqual(
     [stored, await storedFailures(scratch.path, new OneFile(path), files)],

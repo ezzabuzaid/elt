@@ -306,7 +306,7 @@ async function watched(
       deleted: outcome.deleted,
       failed: outcome.failures.length > 0,
       snapshot: destination.snapshotReads > reads ? 'read' : 'kept',
-      rows: Object.fromEntries([...destination.rows].sort()),
+      rows: Object.fromEntries(destination.rows),
     });
     const step = steps[passes.length - 1];
     if (step === undefined) {

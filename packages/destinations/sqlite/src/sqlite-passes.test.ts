@@ -5,7 +5,7 @@ import { test } from 'node:test';
 import { pathToFileURL } from 'node:url';
 
 import { createClock } from '@sinonjs/fake-timers';
-import { SemaphoreSlim } from '@zukhruf/async';
+import { Latch, SemaphoreSlim, untilAborted } from '@zukhruf/async';
 import { TemporaryFiles } from '@zukhruf/fs';
 import { TcpEndpoint } from '@zukhruf/net';
 import { HttpServer } from '@zukhruf/net/http';
@@ -88,7 +88,7 @@ async function shell(database: string, sql: string, signal: AbortSignal) {
 
 test('a pass and each of its streams read running while it runs and cancelled once it is stopped', async () => {
   await using scratch = await new TemporaryFiles().directory('elt-passes-');
-  const reading = Promise.withResolvers<void>();
+  const reading = new Latch();
   // Emits one record, then waits for its run to stop.
   class Waiting extends LiveSource {
     override coverage() {
@@ -125,7 +125,7 @@ test('a pass and each of its streams read running while it runs and cancelled on
       signal?: AbortSignal,
     ) {
       yield { stream: configuration.stream.name, data: { id: 'staged' } };
-      reading.resolve();
+      reading.open();
       await new Promise((resolve) =>
         signal?.addEventListener('abort', resolve, { once: true }),
       );
@@ -155,7 +155,7 @@ test('a pass and each of its streams read running while it runs and cancelled on
   }).run({
     signal: controller.signal,
   });
-  await reading.promise;
+  await reading.wait();
   const during = readPassStatus(destination.path);
   controller.abort(reason);
   const stopped = await running.then(
@@ -171,7 +171,7 @@ test('a pass and each of its streams read running while it runs and cancelled on
   );
   assert.equal(stopped, reason);
   assert.equal(after.pass?.state, 'cancelled');
-  assert.match(after.pass?.error ?? '', /stopped by the test/);
+  assert.match(after.pass.error, /stopped by the test/);
   assert.deepEqual(
     after.streams.map(({ stream, state, error }) => [stream, state, error]),
     [['records', 'cancelled', null]],
@@ -526,15 +526,25 @@ test('each recorded failure keeps the causes its error chains, such as why a con
   source.opening = refused;
   const openFailed = await failures();
 
-  for (const recorded of [streamFailed, openFailed]) {
-    assert.equal(recorded.length, 1);
-    assert.equal(recorded[0]?.error, 'fetch failed');
-    assert.match(
-      String(recorded[0].stacktrace),
-      /\[cause\]: Error: connect ECONNREFUSED 127\.0\.0\.1:\d+/,
-    );
-    assert.match(String(recorded[0].stacktrace), /code: 'ECONNREFUSED'/);
-  }
+  // Each recorded one failure, whose stack trace holds the cause and its code.
+  const failure = {
+    error: 'fetch failed',
+    held: [
+      '[cause]: Error: connect ECONNREFUSED 127.0.0.1:',
+      "code: 'ECONNREFUSED'",
+    ],
+  };
+  assert.deepEqual(
+    [streamFailed, openFailed].map((recorded) =>
+      recorded.map(({ error, stacktrace }) => ({
+        error,
+        held: String(stacktrace).match(
+          /\[cause\]: Error: connect ECONNREFUSED 127\.0\.0\.1:(?=\d)|code: 'ECONNREFUSED'/g,
+        ),
+      })),
+    ),
+    [[failure], [failure]],
+  );
 });
 
 function stream(name: string) {
@@ -887,17 +897,17 @@ test('a file that several connections load reads as one pass, which is only as g
   tasks.upstream = new Date('2026-10-01T00:00:00.000Z');
   const loaded = await pass();
   const loadedRows = await attempts();
-  const reading = Promise.withResolvers<void>();
-  const waiting = Promise.withResolvers<void>();
+  const reading = new Latch();
+  const waiting = new Latch();
   tasks.afterRead = () => {
-    reading.resolve();
-    return waiting.promise;
+    reading.open();
+    return waiting.wait();
   };
   // The pass of notes ends while tasks still reads.
-  const notesEnded = Promise.withResolvers<void>();
+  const notesEnded = new Latch();
   const hear = (message: unknown) => {
     if (message instanceof PassFinished && message.connection.source === notes)
-      notesEnded.resolve();
+      notesEnded.open();
   };
   passChannels.finish.subscribe(hear);
   const stop = new AbortController();
@@ -909,12 +919,12 @@ test('a file that several connections load reads as one pass, which is only as g
   );
   let during;
   try {
-    await Promise.all([reading.promise, notesEnded.promise]);
+    await Promise.all([reading.wait(), notesEnded.wait()]);
     during = readPassStatus(destination.path).pass;
   } finally {
     passChannels.finish.unsubscribe(hear);
     stop.abort(reason);
-    waiting.resolve();
+    waiting.open();
     await running;
   }
   const stopped = readPassStatus(destination.path).pass;
@@ -1123,7 +1133,7 @@ test('a copy that selects a key for a stream with its own key is declared, and t
 test('a source that does not describe its streams within ten minutes of the pipeline clock fails its connection for a transient reason, which the run asks again on the back-off of its retries, and the history records each attempt with its copy declared by name and modes', async (t) => {
   await using scratch = await new TemporaryFiles().directory('elt-passes-');
   const clock = createClock(Date.parse('2001-02-03T04:05:06.000Z'));
-  const asked = Promise.withResolvers<void>();
+  const asked = new Latch();
   let discoveries = 0;
   // A server that stops answering while the source describes its tables: the
   // discovery ends only when its signal aborts.
@@ -1141,12 +1151,8 @@ test('a source that does not describe its streams within ten minutes of the pipe
       readonly signal: AbortSignal;
     }): Promise<Catalog> {
       discoveries += 1;
-      asked.resolve();
-      return new Promise((_, reject) =>
-        signal.addEventListener('abort', () => reject(signal.reason), {
-          once: true,
-        }),
-      );
+      asked.open();
+      return untilAborted(Promise.withResolvers<never>().promise, signal);
     }
 
     protected override async open() {
@@ -1184,16 +1190,16 @@ test('a source that does not describe its streams within ten minutes of the pipe
     ],
     admission: new SemaphoreSlim(1),
   }).run();
-  let settled = false;
-  running.then(
-    () => (settled = true),
-    () => (settled = true),
-  );
+  const run: { settled: boolean } = { settled: false };
+  const settle = () => {
+    run.settled = true;
+  };
+  running.then(settle, settle);
 
-  await asked.promise;
+  await asked.wait();
   await clock.tickAsync(10 * 60_000 - 1);
-  assert.deepEqual([settled, discoveries], [false, 1]);
-  while (!settled) await clock.tickAsync(60_000);
+  assert.deepEqual([run.settled, discoveries], [false, 1]);
+  while (!run.settled) await clock.tickAsync(60_000);
 
   const error = await running.then(
     () => assert.fail('the run resolved'),
@@ -1467,7 +1473,6 @@ test('a watch whose source failed to describe its streams for a transient reason
   try {
     // Each pass of the watch until one loads; a rejection ends the wait.
     const passes: (readonly string[])[] = [];
-    let ended: { readonly error: unknown } | undefined;
     const next = async () => {
       for (;;) {
         const event = await watch.next();
@@ -1480,14 +1485,20 @@ test('a watch whose source failed to describe its streams for a transient reason
         if (failures.length === 0) return;
       }
     };
-    let done = false;
+    const wait: {
+      ended: 'loaded' | { readonly error: unknown } | undefined;
+    } = { ended: undefined };
     next().then(
-      () => (done = true),
-      (error: unknown) => (ended = { error }),
+      () => {
+        wait.ended = 'loaded';
+      },
+      (error: unknown) => {
+        wait.ended = { error };
+      },
     );
-    while (!done && ended === undefined) await clock.tickAsync(1_000);
+    while (wait.ended === undefined) await clock.tickAsync(1_000);
 
-    assert.equal(ended, undefined);
+    assert.equal(wait.ended, 'loaded');
     assert.deepEqual([discoveries, passes], [2, [['transient'], []]]);
     assert.deepEqual(
       (

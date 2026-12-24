@@ -116,7 +116,7 @@ const task = (
     id,
     version,
     status,
-    ...(due === undefined ? {} : { due: `${due}` }),
+    ...(due === undefined ? {} : { due: String(due) }),
   },
 });
 const checkpoint = (read: number) => ({
@@ -172,7 +172,7 @@ function warehouse(directory: string, retention?: Temporal.Duration) {
     destination,
     pass,
     now: () => now,
-    elapse(duration: Temporal.DurationLike) {
+    elapse: (duration: Temporal.DurationLike) => {
       now = now.add(duration);
     },
     eca: () => new Eca<DatabaseSync, string>({ warehouse: port, clock }),
@@ -346,7 +346,7 @@ test('a condition that throws at a step gives the matches of the steps before it
   await pass([task('t1', 2, 'open'), checkpoint(2)]);
   await pass([task('t2', 1, 'open'), checkpoint(3)]);
   const third = destination.positions();
-  if ('expired' in third) assert.fail(third.expired);
+  assert.ok(!('expired' in third), JSON.stringify(third));
   const broken = third.at(-1);
   await pass([task('t3', 1, 'open'), checkpoint(4)]);
   const failing: Rule<DatabaseSync, string> = {
@@ -359,7 +359,7 @@ test('a condition that throws at a step gives the matches of the steps before it
   };
 
   const failed = await outcome(eca(), failing, cursor);
-  if (!('error' in failed)) assert.fail(JSON.stringify(failed));
+  assert.ok('error' in failed, JSON.stringify(failed));
   const resumed = await walked(eca(), opened, failed.cursor);
 
   assert.deepEqual(failed.matches, ['t1']);
@@ -386,8 +386,8 @@ test('an evaluation while a pass is half done reads up to the position before th
   const { pass, eca } = warehouse(scratch.path);
   await pass([task('t1', 1, 'done'), checkpoint(1)]);
   const cursor = await eca().start();
-  const reached = Promise.withResolvers<void>();
-  const released = Promise.withResolvers<void>();
+  const reached: PromiseWithResolvers<void> = Promise.withResolvers();
+  const released: PromiseWithResolvers<void> = Promise.withResolvers();
   const running = pass([
     task('t1', 2, 'open'),
     checkpoint(2),
@@ -454,7 +454,7 @@ test('a warehouse read that rejects at a position gives that rule the matches be
   await pass([task('t1', 2, 'open'), checkpoint(2)]);
   await pass([task('t2', 1, 'open'), checkpoint(3)]);
   const third = destination.positions();
-  if ('expired' in third) assert.fail(third.expired);
+  assert.ok(!('expired' in third), JSON.stringify(third));
   const broken = third.at(-1);
   await pass([task('t3', 1, 'open'), checkpoint(4)]);
   let rejected = false;
@@ -491,8 +491,8 @@ test('a warehouse read that rejects at a position gives that rule the matches be
       { rule: other, cursor },
     ]),
   );
-  if (failed === undefined || !('error' in failed))
-    assert.fail(JSON.stringify(failed));
+  assert.ok(failed);
+  assert.ok('error' in failed, JSON.stringify(failed));
   const resumed = await walked(eca, opened, failed.cursor);
 
   assert.equal(failed.rule, opened);
@@ -536,8 +536,8 @@ test('a warehouse whose stable rejects gives that rule no matches, its own curso
     ]),
   );
 
-  if (failed === undefined || !('error' in failed))
-    assert.fail(JSON.stringify(failed));
+  assert.ok(failed);
+  assert.ok('error' in failed, JSON.stringify(failed));
   assert.equal(failed.rule, opened);
   assert.deepEqual(failed.matches, []);
   assert.equal(failed.cursor, cursor);

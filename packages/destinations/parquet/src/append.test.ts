@@ -12,7 +12,7 @@ import {
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 
-import { SemaphoreSlim, poll } from '@zukhruf/async';
+import { Latch, SemaphoreSlim, poll } from '@zukhruf/async';
 import { CheckpointFencedError } from '@zukhruf/checkpoint';
 import { TemporaryFiles } from '@zukhruf/fs';
 import { test } from '@zukhruf/parameterized-test';
@@ -610,24 +610,24 @@ test('a load of another table, which starts and ends while a load is between its
 test('a load leaves the open draft of a load that still reads', async () => {
   await using scratch = await new TemporaryFiles().directory('elt-parquet-');
   const lake = new Lake(scratch.path);
-  const reading = Promise.withResolvers<void>();
-  const ended = Promise.withResolvers<void>();
+  const reading = new Latch();
+  const ended = new Latch();
   const first = lake
     .pipeline(
       new Events([[{ id: 1 }]], {
         beforeState: () => {
-          reading.resolve();
-          return ended.promise;
+          reading.open();
+          return ended.wait();
         },
       }),
     )
     .run();
-  await Promise.race([reading.promise, first]);
+  await Promise.race([reading.wait(), first]);
 
   await lake
     .pipeline(new Events([[{ id: 2 }]]), { id: 'other', table: 'other' })
     .run();
-  ended.resolve();
+  ended.open();
   await first;
 
   assert.deepEqual(await lake.ids(), [1]);
@@ -680,27 +680,27 @@ test('a table whose only file still waits for its rename belongs to the copy tha
   const lake = new Lake(scratch.path);
   const first = join(lake.path, 'events/000000000001.parquet');
   await block(first);
-  const failed = Promise.withResolvers<void>();
-  const ended = Promise.withResolvers<void>();
+  const failed = new Latch();
+  const ended = new Latch();
   const running = rejection(
     lake
       .pipeline(
         new Events([[{ id: 1 }]], {
           afterState: () => {
-            failed.resolve();
-            return ended.promise;
+            failed.open();
+            return ended.wait();
           },
         }),
       )
       .run(),
   );
-  await Promise.race([failed.promise, running]);
+  await Promise.race([failed.wait(), running]);
 
   const second = new Events([[{ id: 2 }]]);
   const [refused] = await rejection(
     lake.pipeline(second, { id: 'second' }).run(),
   );
-  ended.resolve();
+  ended.open();
   await running;
   await rm(first, { recursive: true });
   await lake.pipeline(new Events([[]])).run();
@@ -1284,24 +1284,24 @@ void test.each(['events', 'Events'], (table) =>
 test('of two copies that append to one table at once, the second to commit fails and adds nothing', async () => {
   await using scratch = await new TemporaryFiles().directory('elt-parquet-');
   const lake = new Lake(scratch.path);
-  const read = Promise.withResolvers<void>();
-  const committed = Promise.withResolvers<void>();
+  const read = new Latch();
+  const committed = new Latch();
   const second = rejection(
     lake
       .pipeline(
         new Events([[{ id: 2 }]], {
           beforeState: () => {
-            read.resolve();
-            return committed.promise;
+            read.open();
+            return committed.wait();
           },
         }),
         { id: 'second' },
       )
       .run(),
   );
-  await Promise.race([read.promise, second]);
+  await Promise.race([read.wait(), second]);
   await lake.pipeline(new Events([[{ id: 1 }]])).run();
-  committed.resolve();
+  committed.open();
 
   const [refused] = await second;
 
@@ -1313,24 +1313,24 @@ test('of two copies that append to one table at once, the second to commit fails
 test('of two copies that append to one table at once, the second is refused at its commit also when it has no rows', async () => {
   await using scratch = await new TemporaryFiles().directory('elt-parquet-');
   const lake = new Lake(scratch.path);
-  const read = Promise.withResolvers<void>();
-  const committed = Promise.withResolvers<void>();
+  const read = new Latch();
+  const committed = new Latch();
   const second = rejection(
     lake
       .pipeline(
         new Events([[]], {
           beforeState: () => {
-            read.resolve();
-            return committed.promise;
+            read.open();
+            return committed.wait();
           },
         }),
         { id: 'second' },
       )
       .run(),
   );
-  await Promise.race([read.promise, second]);
+  await Promise.race([read.wait(), second]);
   await lake.pipeline(new Events([[{ id: 1 }]])).run();
-  committed.resolve();
+  committed.open();
 
   const [refused] = await second;
   const next = new Events([[], [{ id: 2 }]]);
@@ -1367,19 +1367,19 @@ test('an overwrite that commits after a clear could not remove the old file keep
       modes: overwrite,
     });
   await load(1).run();
-  const read = Promise.withResolvers<void>();
-  const cleared = Promise.withResolvers<void>();
+  const read = new Latch();
+  const cleared = new Latch();
   const running = load(2, () => {
-    read.resolve();
-    return cleared.promise;
+    read.open();
+    return cleared.wait();
   }).run();
-  await Promise.race([read.promise, running]);
+  await Promise.race([read.wait(), running]);
   await chmod(folder, 0o555);
   try {
     await assert.rejects(load(1).clear(), { code: 'EACCES' });
   } finally {
     await chmod(folder, 0o755);
-    cleared.resolve();
+    cleared.open();
   }
 
   await running;
@@ -1554,25 +1554,25 @@ test('a clear that is refused, as another copy owns the table, keeps the checkpo
 test('a clear while a run of the copy is live fences that run: nothing it commits lands in the emptied table, and the next run loads each row once', async () => {
   await using scratch = await new TemporaryFiles().directory('elt-parquet-');
   const lake = new Lake(scratch.path);
-  const held = Promise.withResolvers<void>();
-  const release = Promise.withResolvers<void>();
+  const held = new Latch();
+  const release = new Latch();
   const live = rejection(
     lake
       .pipeline(
         new Events([[{ id: 1 }], [{ id: 2 }]], {
           beforeState: async (batch) => {
             if (batch !== 1) return;
-            held.resolve();
-            await release.promise;
+            held.open();
+            await release.wait();
           },
         }),
       )
       .run(),
   );
-  await Promise.race([held.promise, live]);
+  await Promise.race([held.wait(), live]);
 
   await lake.pipeline(new Events([])).clear();
-  release.resolve();
+  release.open();
   const [error] = await live;
   const cleared = await lake.files('events/*');
   const next = new Events([[{ id: 1 }], [{ id: 2 }]]);

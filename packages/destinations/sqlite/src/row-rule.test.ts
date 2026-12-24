@@ -193,7 +193,7 @@ test('a changed madeBy makes every output again, and the same madeBy makes none'
   await run({ madeBy: 'measure 2' });
 
   assert.deepEqual(
-    { same, changed: host.computed.toSorted() },
+    { same, changed: host.computed.toSorted((a, b) => a - b) },
     { same: [], changed: [1, 2] },
   );
 });

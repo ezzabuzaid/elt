@@ -3,7 +3,7 @@ import { glob, readFile, rename } from 'node:fs/promises';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 
-import { SemaphoreSlim, poll } from '@zukhruf/async';
+import { Latch, SemaphoreSlim, poll } from '@zukhruf/async';
 import { Presence, TemporaryFiles } from '@zukhruf/fs';
 import { test } from '@zukhruf/parameterized-test';
 import { Command } from '@zukhruf/process';
@@ -321,7 +321,7 @@ test('a complete pass shows what it declared and loaded, for each stream, under 
 
   const [attempt] = lake.read('SELECT * FROM sync_attempts');
   assert.equal(attempt?.source, 'the shop');
-  assert.ok(String(attempt?.started_at) <= String(attempt?.completed_at));
+  assert.ok(String(attempt.started_at) <= String(attempt.completed_at));
   assert.deepEqual(lake.passes(), [succeeded('shop')]);
   assert.deepEqual(
     lake.read(
@@ -396,9 +396,9 @@ test('a failed pass shows why each stream failed, whose failure it is, and what 
 
   const [pass] = lake.passes();
   assert.equal(pass?.status, 'partial');
-  assert.equal(pass?.failure_type, 'config');
-  assert.match(String(pass?.error), /no access to the products/);
-  assert.match(String(pass?.error), /the events broke off/);
+  assert.equal(pass.failure_type, 'config');
+  assert.match(String(pass.error), /no access to the products/);
+  assert.match(String(pass.error), /the events broke off/);
   const streams = lake.read(
     `SELECT c.stream, c.status, c.written_count, c.target_exists, f.value ->> 'error' AS error, f.value ->> 'failure_type' AS failure_type
      FROM extraction_coverage c, json_each(c.failures) f ORDER BY c.stream`,
@@ -473,14 +473,14 @@ test('the last success of a connection and of its stream stays when the next pas
   ]) {
     assert.equal(earlier?.status, 'succeeded');
     assert.equal(later?.status, 'failed');
-    assert.notEqual(earlier?.last_successful_sync_at, null);
+    assert.notEqual(earlier.last_successful_sync_at, null);
     assert.equal(
-      later?.last_successful_sync_at,
-      earlier?.last_successful_sync_at,
+      later.last_successful_sync_at,
+      earlier.last_successful_sync_at,
     );
-    assert.equal(later?.last_successful_attempt_id, earlier?.latest_attempt_id);
-    assert.notEqual(later?.latest_attempt_id, earlier?.latest_attempt_id);
-    assert.equal(later?.current_as_of, earlier?.current_as_of);
+    assert.equal(later.last_successful_attempt_id, earlier.latest_attempt_id);
+    assert.notEqual(later.latest_attempt_id, earlier.latest_attempt_id);
+    assert.equal(later.current_as_of, earlier.current_as_of);
   }
 });
 
@@ -835,23 +835,23 @@ test('a pass that another process runs stays running while a run of the same con
 test('a pass that this process runs stays running while another run of its connection starts', async () => {
   await using scratch = await new TemporaryFiles().directory('elt-parquet-');
   const lake = new Lake(scratch.path);
-  const { promise: started, resolve: starts } = Promise.withResolvers<void>();
-  const { promise: released, resolve: release } = Promise.withResolvers<void>();
+  const started = new Latch();
+  const released = new Latch();
   const slow = new Shop({
     async *events() {
       yield 1;
-      starts();
-      await released;
+      started.open();
+      await released.wait();
     },
   });
   const first = lake
     .pipeline(slow, [{ from: slow.events, to: 'events', modes: overwrite }])
     .run();
-  await started;
+  await started.wait();
 
   await lake.products(new Shop({ products: ids(1) })).run();
   const during = lake.passes();
-  release();
+  released.open();
   await first;
 
   assert.deepEqual(during, [running('shop'), succeeded('shop')]);

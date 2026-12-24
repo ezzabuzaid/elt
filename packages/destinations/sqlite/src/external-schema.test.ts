@@ -202,9 +202,12 @@ test("a table and its reader view show the stream's fields and loaded_at as of a
   database.exec('BEGIN');
   const last = newest(destination);
   const selected = asOfSelect(database, 'notes', first);
-  if (typeof selected !== 'string') assert.fail(selected.expired);
+  assert.ok(!(selected instanceof Object), JSON.stringify(selected));
   const selectedNewest = asOfSelect(database, 'notes', last);
-  if (typeof selectedNewest !== 'string') assert.fail(selectedNewest.expired);
+  assert.ok(
+    !(selectedNewest instanceof Object),
+    JSON.stringify(selectedNewest),
+  );
 
   assert.deepEqual(
     {

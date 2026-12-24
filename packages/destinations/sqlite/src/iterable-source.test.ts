@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { join } from 'node:path';
 
-import { SemaphoreSlim } from '@zukhruf/async';
+import { SemaphoreSlim, untilAborted } from '@zukhruf/async';
 import { TemporaryFiles } from '@zukhruf/fs';
 import { test } from '@zukhruf/parameterized-test';
 import { open } from '@zukhruf/sqlite-open';
@@ -208,10 +208,7 @@ void test.each(modes, (mode) =>
             yield { name: 'a', text: 'a changed' };
             controller.abort(new Error('stop halfway'));
             // The host waits for more rows until the run stops it.
-            await new Promise((_, reject) => {
-              signal.throwIfAborted();
-              signal.addEventListener('abort', () => reject(signal.reason));
-            });
+            await untilAborted(Promise.withResolvers<never>().promise, signal);
           },
         },
       },

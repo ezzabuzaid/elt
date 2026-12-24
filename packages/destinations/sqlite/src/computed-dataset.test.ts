@@ -1582,11 +1582,7 @@ class Model extends UniformRule<string, typeof answered, readonly ['ref']> {
   override async compute(inputs: readonly string[], signal?: AbortSignal) {
     this.calls.push([...inputs]);
     if (inputs.some((ref) => this.holding.has(ref)))
-      await new Promise<never>((_, reject) =>
-        signal?.addEventListener('abort', () => reject(signal.reason), {
-          once: true,
-        }),
-      );
+      await untilAborted(Promise.withResolvers<never>().promise, signal);
     await setImmediate();
     return inputs.map((ref) => ({ value: { answer: ref.toUpperCase() } }));
   }
@@ -1712,7 +1708,7 @@ void test.each(
       const ordinary = new Error('the model refused a.txt');
       const [failsFirst, failsAfter] =
         first === 'ordinary' ? [ordinary, escalated] : [escalated, ordinary];
-      const settled = Promise.withResolvers<void>();
+      const settled = new Latch();
       // The call of a.txt fails at once; the call of b.txt fails once the
       // call of a.txt settled and the refresh took that failure, which it does
       // before the event loop turns.
@@ -1720,8 +1716,8 @@ void test.each(
         override async compute(inputs: readonly string[]) {
           this.calls.push([...inputs]);
           if (inputs.includes('a.txt'))
-            return Promise.reject(failsFirst).finally(() => settled.resolve());
-          await settled.promise;
+            return Promise.reject(failsFirst).finally(() => settled.open());
+          await settled.wait();
           await setImmediate();
           throw failsAfter;
         }

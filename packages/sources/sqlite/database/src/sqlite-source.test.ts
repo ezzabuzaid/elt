@@ -657,6 +657,10 @@ function loadedRows(
     );
 }
 
+// Puts rows in the order of their JSON text, for a list that has no order.
+const byText = (a: unknown, b: unknown) =>
+  JSON.stringify(a).localeCompare(JSON.stringify(b));
+
 // Rows as a sorted list of their printed cells, so two lists of rows compare
 // as multisets: a keyless table orders nothing and may repeat a row.
 const multiset = (rows: readonly (readonly Stored[])[]) =>
@@ -877,7 +881,7 @@ async function readAll(source: SQLiteSource, signal: AbortSignal) {
             ? [status.stream, source.failureType(status.error)]
             : [],
         )
-        .sort(),
+        .sort(byText),
       records: messages.flatMap((message) =>
         'data' in message ? [message.data] : [],
       ),
@@ -1933,7 +1937,7 @@ test('a table dropped between syncs fails its copy alone as config, and the copy
             failureType,
           ]),
         ])
-        .sort(),
+        .sort(byText),
       loaded: multiset(loadedRows(scratch.path, layouts)),
     },
     {
@@ -2421,7 +2425,7 @@ test('a file that is not there, that this process may not read, or that is not a
             failureType,
           ]),
         ])
-        .sort(),
+        .sort(byText),
       loaded: out
         .prepare('SELECT "n" FROM "readable"')
         .all()
@@ -2823,7 +2827,7 @@ test('a view whose table is dropped, or a virtual table whose module this proces
             failureType,
           ]),
         ])
-        .sort(),
+        .sort(byText),
       loaded: multiset(loadedRows(scratch.path, layouts)),
     },
     {
@@ -2895,7 +2899,7 @@ test("a table whose page is corrupt fails the file's discovery with SQLite's cor
           failureType,
         ]),
       ])
-      .sort(),
+      .sort(byText),
     [
       ['a', [corrupt]],
       ['b', [corrupt]],
@@ -2960,8 +2964,8 @@ test('a view that fails as it runs, after it gave rows, fails its own copy as sy
             failureType,
           ]),
         ])
-        .sort(),
-      emitted: Object.fromEntries([...emitted].sort()),
+        .sort(byText),
+      emitted: Object.fromEntries(emitted),
       loaded: {
         t: multiset(loadedRows(scratch.path, layouts.t)),
         j: multiset(loadedRows(scratch.path, layouts.j, 'j')),

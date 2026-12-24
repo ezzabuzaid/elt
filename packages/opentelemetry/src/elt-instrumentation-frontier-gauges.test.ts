@@ -141,7 +141,9 @@ function connection(
 }
 
 // Each metric's points as a dashboard reads them: attributes and value.
-function values(metrics: readonly MetricData[]) {
+function values(
+  metrics: readonly MetricData[],
+): [name: string, points: [attributes: unknown, value: unknown][]][] {
   return metrics.map(({ descriptor, dataPoints }) => [
     descriptor.name,
     dataPoints.map(({ attributes, value }) => [attributes, value]),
@@ -154,7 +156,7 @@ test("the frontier's waiting and held URLs are gauged while a crawl runs, and no
   let during: unknown[] = [];
   const frontier = async () =>
     values(await telemetry.metrics()).filter(([name]) =>
-      String(name).startsWith('elt.crawl.frontier.'),
+      name.startsWith('elt.crawl.frontier.'),
     );
   // The feed's origin blocks the crawl at its own article, which the crawl
   // then holds; the crawl goes on with the three articles that the feed lists

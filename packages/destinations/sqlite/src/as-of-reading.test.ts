@@ -29,6 +29,7 @@ import {
   type SQLiteTable,
   View,
 } from './index.ts';
+import { heldStep } from './testing/held-step.ts';
 import { storedRows } from './testing/stored-rows.ts';
 import { withWarehouse } from './testing/warehouse.ts';
 
@@ -154,20 +155,6 @@ const incremental = (stream: Stream, destination: SQLiteDestination) =>
     cursorField: 'version',
   });
 
-// A wait the test ends, and a promise that settles once the read reached it.
-function latch() {
-  const reached = Promise.withResolvers<void>();
-  const released = Promise.withResolvers<void>();
-  return {
-    reached: reached.promise,
-    release: () => released.resolve(),
-    step: async () => {
-      reached.resolve();
-      await released.promise;
-    },
-  };
-}
-
 const pipeline = (
   connection: Connection<SQLiteTable>,
   derived: readonly View[] = [],
@@ -255,7 +242,7 @@ function replaced(destination: SQLiteDestination, target: string) {
 // The rows a query reads as of a position, or as of the newest one.
 function asOf(destination: SQLiteDestination, sql: string, position?: string) {
   const reading = destination.reading(position);
-  if ('expired' in reading) assert.fail(reading.expired);
+  assert.ok(!('expired' in reading), JSON.stringify(reading));
   using _reading = reading;
   return reading.sql
     .prepare(sql)
@@ -271,7 +258,7 @@ test('a reading with no position while a pass waits after its first commit reads
   }).run();
   const before = newest(destination);
   const rows = asOf(destination, 'SELECT * FROM notes ORDER BY id');
-  const wait = latch();
+  const wait = heldStep();
   const second = connection({
     notes: [
       note('notes', 'n1', 2, 'changed'),
@@ -287,7 +274,7 @@ test('a reading with no position while a pass waits after its first commit reads
       'SELECT id, body FROM notes ORDER BY id',
     );
     const reading = destination.reading();
-    if ('expired' in reading) assert.fail(reading.expired);
+    assert.ok(!('expired' in reading), JSON.stringify(reading));
     using _reading = reading;
 
     const during = reading.sql
@@ -330,7 +317,8 @@ test('a reading of a commit inside a pass is refused, as it would show half of t
     destination.path,
     "SELECT committed_in FROM raw_notes WHERE id = 'n2'",
   );
-  const inside = `${before.split(':')[0]}:${written?.committed_in}`;
+  assert.ok(written);
+  const inside = `${String(before.split(':')[0])}:${String(written.committed_in)}`;
 
   assert.notEqual(inside, end);
   assert.deepEqual(destination.positions(before), [end]);
@@ -353,7 +341,7 @@ test('a reading of a position of a file made again, or past the newest commit, i
   await run();
   const old = newest(destination);
   const [epoch, number] = old.split(':');
-  const past = destination.reading(`${epoch}:${Number(number) + 1}`);
+  const past = destination.reading(`${String(epoch)}:${Number(number) + 1}`);
   for (const suffix of ['', '-wal', '-shm'])
     await rm(`${destination.path}${suffix}`, { force: true });
   // The host applies the warehouse declaration to the new file.
@@ -412,22 +400,33 @@ test('a reading as of a position fails each read of the sync history, its tables
     notes: [note('notes', 'n2', 1), checkpoint('notes', 2)],
   }).run();
   const reading = destination.reading(before);
-  if ('expired' in reading) assert.fail(reading.expired);
+  assert.ok(!('expired' in reading), JSON.stringify(reading));
   using _reading = reading;
 
-  for (const sql of [
+  const answers = [
     'SELECT * FROM sync_attempts',
     'SELECT count(*) FROM _elt_sync_attempts',
     'SELECT * FROM stream_status',
     'SELECT * FROM _elt_stream_checks',
     'SELECT * FROM extraction_coverage',
     'SELECT count(*) FROM _elt_extraction_coverage',
-  ])
-    assert.throws(
-      () => reading.sql.prepare(sql).all(),
-      /The sync history cannot be read as of a position/,
-      sql,
-    );
+  ].map((sql) => {
+    try {
+      return [sql, reading.sql.prepare(sql).all()];
+    } catch (error) {
+      const refusal = 'The sync history cannot be read as of a position';
+      return String(error).includes(refusal) ? 'refused' : [sql, error];
+    }
+  });
+
+  assert.deepEqual(answers, [
+    'refused',
+    'refused',
+    'refused',
+    'refused',
+    'refused',
+    'refused',
+  ]);
 });
 
 test('a deduplicated row whose values changed reads as it was at the position, from a reading that names it and its commit time, and as changed at the newest one, with the commit and the load that changed it', async () => {
@@ -449,7 +448,7 @@ test('a deduplicated row whose values changed reads as it was at the position, f
   }).run();
   const second = lastCommit(destination);
   const reading = destination.reading(before);
-  if ('expired' in reading) assert.fail(reading.expired);
+  assert.ok(!('expired' in reading), JSON.stringify(reading));
   using _reading = reading;
 
   const read = reading.sql
@@ -460,7 +459,7 @@ test('a deduplicated row whose values changed reads as it was at the position, f
   assert.equal(reading.position, before);
   assert.ok(
     reading.at.equals(Temporal.Instant.from(String(first.committed_at))),
-    `${reading.at} is not ${first.committed_at}`,
+    `${String(reading.at)} is not ${String(first.committed_at)}`,
   );
   assert.deepEqual(read, rows);
   // The commit is internal, so only the raw table shows it; this test proves it.
@@ -669,13 +668,14 @@ test('a clear empties the target at a position of its own and forgets the rows i
 
   await notesPipeline.clear();
   const cleared = destination.reading();
-  if ('expired' in cleared) assert.fail(cleared.expired);
+  assert.ok(!('expired' in cleared), JSON.stringify(cleared));
   using _cleared = cleared;
   const earlier = destination.reading(before);
-  if (!('expired' in earlier)) {
-    earlier[Symbol.dispose]();
-    assert.fail('the position before the clear is still readable');
-  }
+  using _earlier = 'expired' in earlier ? null : earlier;
+  assert.ok(
+    'expired' in earlier,
+    'the position before the clear is still readable',
+  );
   const [recorded] = storedRows(
     destination.path,
     "SELECT history FROM _elt_histories WHERE target = 'raw_notes'",
@@ -1288,7 +1288,7 @@ test('a reading sees none of the commits made after it opened', async () => {
   }).run();
   const rows = asOf(destination, 'SELECT * FROM notes ORDER BY id');
   const reading = destination.reading();
-  if ('expired' in reading) assert.fail(reading.expired);
+  assert.ok(!('expired' in reading), JSON.stringify(reading));
   using _reading = reading;
 
   await connection({
@@ -1323,7 +1323,7 @@ test('a reading at the newest commit reads the rows of the tables as they are, w
   }).run();
   const last = lastCommit(destination);
   const reading = destination.reading(newest(destination));
-  if ('expired' in reading) assert.fail(reading.expired);
+  assert.ok(!('expired' in reading), JSON.stringify(reading));
 
   const shown = reading.sql
     .prepare('SELECT * FROM notes')
@@ -1344,7 +1344,7 @@ test('a reading at the newest commit reads the rows of the tables as they are, w
   assert.deepEqual(attempts, [{ status: 'succeeded' }]);
   assert.ok(
     reading.at.equals(Temporal.Instant.from(String(last.committed_at))),
-    `${reading.at} is not ${last.committed_at}`,
+    `${String(reading.at)} is not ${String(last.committed_at)}`,
   );
   assert.equal(reading.sql.isOpen, false);
 });

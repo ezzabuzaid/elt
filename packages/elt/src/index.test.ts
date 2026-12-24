@@ -1275,7 +1275,7 @@ test('each checkpoint commits its partition, and a failing partition keeps its l
   const [result] = error.results;
   assert.equal(result?.count, 2);
   assert.deepEqual(
-    result?.failures.map(({ partition }) => partition),
+    result.failures.map(({ partition }) => partition),
     [{ site: 'b' }],
   );
   assert.deepEqual(destination.log, [
@@ -1809,8 +1809,8 @@ test('a checkpoint that fails to save fails only its stream, which keeps what it
   assert.ok(error instanceof PipelineError, String(error));
   const [left, right] = error.results;
   assert.equal(left?.count, 1);
-  assert.equal(left?.failures.length, 1);
-  const failure = left?.failures[0]?.error;
+  assert.equal(left.failures.length, 1);
+  const failure = left.failures[0]?.error;
   assert.ok(Error.isError(failure), String(failure));
   assert.match(
     failure.message,
@@ -2281,10 +2281,10 @@ test('a connector that reports its own stream status fails that stream, not its 
   assert.ok(error instanceof PipelineError, String(error));
   const [left, right] = error.results;
   assert.equal(left?.count, 0);
-  assert.equal(left?.failures.length, 1);
-  const failure = left?.failures[0];
+  assert.equal(left.failures.length, 1);
+  const failure = left.failures[0];
   assert.equal(failure?.partition, null);
-  assert.ok(failure?.error instanceof TypeError, String(failure?.error));
+  assert.ok(failure.error instanceof TypeError, String(failure.error));
   assert.match(
     failure.error.message,
     /Only Source\.read reports stream status/,
@@ -2486,7 +2486,7 @@ test('copies that failed with the same message name that message once, with each
 });
 
 test('a run its signal stops keeps each commit and checkpoint, drops what was staged, is recorded cancelled and rejects with the reason, which the extract sees', async () => {
-  const waiting = Promise.withResolvers<void>();
+  const waiting = new Latch();
   const seen: unknown[] = [];
   class Waiting extends ContextSource {
     protected override async *extract(
@@ -2500,7 +2500,7 @@ test('a run its signal stops keeps each commit and checkpoint, drops what was st
       yield record(stream, 'committed');
       yield checkpoint(stream, 1);
       yield record(stream, 'staged');
-      waiting.resolve();
+      waiting.open();
       await new Promise((resolve) =>
         signal?.addEventListener('abort', resolve, { once: true }),
       );
@@ -2533,7 +2533,7 @@ test('a run its signal stops keeps each commit and checkpoint, drops what was st
   const reason = new Error('the user removed this connector');
 
   const run = pipeline.run({ signal: controller.signal });
-  await waiting.promise;
+  await waiting.wait();
   controller.abort(reason);
   const error = await run.then(
     () => assert.fail('a cancelled run must reject'),
@@ -2697,7 +2697,7 @@ test('two pipelines that share one admission of one permit never run their passe
 });
 
 test('a run whose signal stops while a pass waits for its permit rejects with the reason, and the waiting pass begins no attempt and reads nothing', async () => {
-  const reading = Promise.withResolvers<void>();
+  const reading = new Latch();
   class Holding extends ContextSource {
     protected override async *extract(
       configuration: CopyConfiguration,
@@ -2707,7 +2707,7 @@ test('a run whose signal stops while a pass waits for its permit rejects with th
       signal?: AbortSignal,
     ) {
       yield record(configuration.stream.name, 'held');
-      reading.resolve();
+      reading.open();
       await new Promise((resolve) =>
         signal?.addEventListener('abort', resolve, { once: true }),
       );
@@ -2728,7 +2728,7 @@ test('a run whose signal stops while a pass waits for its permit rejects with th
   const reason = new Error('the host stops');
 
   const run = pipeline.run({ signal: controller.signal });
-  await reading.promise;
+  await reading.wait();
   controller.abort(reason);
   const error = await run.then(
     () => assert.fail('a stopped run must reject'),
@@ -4359,7 +4359,9 @@ test("a run whose dataset's failureType throws rejects with that error, and leav
     admission: new SemaphoreSlim(1),
   });
   const unhandled: unknown[] = [];
-  const listener = (reason: unknown) => unhandled.push(reason);
+  const listener = (reason: unknown) => {
+    unhandled.push(reason);
+  };
   process.on('unhandledRejection', listener);
   try {
     const error = await pipeline.run().then(
@@ -4795,7 +4797,9 @@ test('a dataset whose retry came due while the refresh after the pass still ran 
     admission: new SemaphoreSlim(1),
   });
   const warnings: string[] = [];
-  const listener = (warning: Error) => warnings.push(warning.name);
+  const listener = (warning: Error) => {
+    warnings.push(warning.name);
+  };
   process.on('warning', listener);
 
   try {
@@ -4856,7 +4860,7 @@ test('a stopped watch ends only once the derived refresh it started has ended', 
 });
 
 test('a stopping watch ends the pass it is running, which the extract sees and the history records cancelled', async () => {
-  const reading = Promise.withResolvers<void>();
+  const reading = new Latch();
   const seen: unknown[] = [];
   class Reading extends Watching {
     protected override async *extract(
@@ -4866,7 +4870,7 @@ test('a stopping watch ends the pass it is running, which the extract sees and t
       _context: ReadContext,
       signal?: AbortSignal,
     ) {
-      reading.resolve();
+      reading.open();
       // A long read, as a scan of a large store is: it ends when the run's
       // signal stops it, or after 5 s.
       await new Promise<void>((resolve) => {
@@ -4897,7 +4901,7 @@ test('a stopping watch ends the pass it is running, which the extract sees and t
   const watching = Array.fromAsync(
     pipeline.watch({ signal: controller.signal }),
   );
-  await reading.promise;
+  await reading.wait();
   controller.abort(removed);
   const outcome = await watching.then(
     () => 'ended',
@@ -4913,7 +4917,7 @@ test('a stopping watch ends the pass it is running, which the extract sees and t
 });
 
 test("breaking a watch's loop ends the pass another connection is running, recorded cancelled", async () => {
-  const reading = Promise.withResolvers<void>();
+  const reading = new Latch();
   class Quick extends Watching {}
   class Reading extends Quick {
     protected override async *extract(
@@ -4923,7 +4927,7 @@ test("breaking a watch's loop ends the pass another connection is running, recor
       _context: ReadContext,
       signal?: AbortSignal,
     ) {
-      reading.resolve();
+      reading.open();
       // A long read: it ends when the run's signal stops it, or after 5 s.
       await new Promise<void>((resolve) => {
         const timer = setTimeout(resolve, 5_000);
@@ -4955,7 +4959,7 @@ test("breaking a watch's loop ends the pass another connection is running, recor
       signal: new AbortController().signal,
     })) {
       if (event.kind !== 'pass') continue;
-      await reading.promise;
+      await reading.wait();
       break;
     }
   })();

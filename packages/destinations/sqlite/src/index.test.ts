@@ -6,7 +6,7 @@ import { mkdir, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import { basename, join } from 'node:path';
 
 import { createClock } from '@sinonjs/fake-timers';
-import { SemaphoreSlim } from '@zukhruf/async';
+import { Latch, SemaphoreSlim } from '@zukhruf/async';
 import {
   CheckpointStore,
   ConsumerGroup,
@@ -324,7 +324,9 @@ test('a reader with an untrusted schema, as the sqlite3 shell keeps it, reads th
     },
   );
   assert.equal(column('records.loaded_at')?.data_type, 'timestamp');
-  assert.ok(column('stream_status.status')?.description);
+  const described = column('stream_status.status')?.description;
+  assert.equal(typeof described, 'string');
+  assert.notEqual(described, '');
 });
 
 test('every name is sanitized as Airbyte does, around the names SQLite takes as one, and the catalog names each source field', async (t) => {
@@ -499,7 +501,7 @@ test('every name is sanitized as Airbyte does, around the names SQLite takes as 
 
   const [reloaded] = view();
   assert.equal(reloaded?.New_Field, 'a:New Field');
-  assert.equal(reloaded?.LOADED_AT_1, 'a:LOADED_AT');
+  assert.equal(reloaded.LOADED_AT_1, 'a:LOADED_AT');
 });
 
 test('array fields load as JSON arrays that SQLite checks and reads element by element', async () => {
@@ -1830,7 +1832,8 @@ test('snapshot diffs load only changes, delete vanished keys and survive replay'
     database.prepare('ATTACH ? AS kept').run(kept);
     database.exec(sql);
   };
-  const names = () => table().map(({ id, name }) => `${id}:${name}`);
+  const names = () =>
+    table().map(({ id, name }) => `${String(id)}:${String(name)}`);
 
   rows = [
     { id: 'a', name: 'A' },
@@ -1977,7 +1980,7 @@ test('a snapshot stream that emits no deletions keeps the rows of keys its upstr
     return database
       .prepare('SELECT id, name FROM items ORDER BY id')
       .all()
-      .map(({ id, name }) => `${id}:${name}`);
+      .map(({ id, name }) => `${String(id)}:${String(name)}`);
   };
 
   rows = [
@@ -2088,7 +2091,7 @@ test('a grouped snapshot stream that emits no deletions keeps the rows of a grou
     return database
       .prepare('SELECT id, name FROM items ORDER BY id')
       .all()
-      .map(({ id, name }) => `${id}:${name}`);
+      .map(({ id, name }) => `${String(id)}:${String(name)}`);
   };
 
   groups = [
@@ -2200,7 +2203,7 @@ test('grouped snapshot diffs keep unchanged groups without reading them, and sti
     return database
       .prepare('SELECT id, name FROM items ORDER BY id')
       .all()
-      .map(({ id, name }) => `${id}:${name}`);
+      .map(({ id, name }) => `${String(id)}:${String(name)}`);
   };
   const run = async (next: Group[]) => {
     groups = next;
@@ -3584,7 +3587,9 @@ test('a partitioned stream resumes each partition from its own state', async () 
     return database
       .prepare('SELECT site, path, views FROM pages ORDER BY site, path')
       .all()
-      .map((row) => `${row.site}${row.path}=${row.views}`);
+      .map(
+        (row) => `${String(row.site)}${String(row.path)}=${String(row.views)}`,
+      );
   };
 
   assert.deepEqual(await pipeline.run(), [{ copy, count: 3, deleted: 0 }]);
@@ -3661,7 +3666,9 @@ test('a failing partition loads nothing and keeps its checkpoint, while the othe
     return database
       .prepare('SELECT site, path, views FROM pages ORDER BY site, path')
       .all()
-      .map((row) => `${row.site}${row.path}=${row.views}`);
+      .map(
+        (row) => `${String(row.site)}${String(row.path)}=${String(row.views)}`,
+      );
   };
   // Each partition's snapshot, as the values of its map state.
   const saved = () => {
@@ -3824,7 +3831,7 @@ test('a full refresh whose partition fails keeps the previous table', async () =
     return database
       .prepare('SELECT site, views FROM pages ORDER BY site')
       .all()
-      .map((row) => `${row.site}=${row.views}`);
+      .map((row) => `${String(row.site)}=${String(row.views)}`);
   };
   await pipeline.run();
 
@@ -4575,7 +4582,7 @@ test('a stored file field that accepts only what a parser accepts stores no othe
   const stored = await readdir(files.directory, { recursive: true });
   assert.deepEqual(
     stored
-      .filter((name) => /\.(docx|jpg)$/.test(name))
+      .filter((name) => /\.(?:docx|jpg)$/.test(name))
       .map((name) => name.slice(-5)),
     ['.docx'],
   );
@@ -4774,7 +4781,7 @@ test('a stream that fails publishes none of its staged rows while its sibling co
     return database
       .prepare(`SELECT id, version FROM ${table} ORDER BY id`)
       .all()
-      .map(({ id, version }) => `${id}:${version}`);
+      .map(({ id, version }) => `${String(id)}:${String(version)}`);
   };
   const saved = () => {
     using database = open(statePath, { readOnly: true });
@@ -4783,7 +4790,7 @@ test('a stream that fails publishes none of its staged rows while its sibling co
         `SELECT stream ->> '$.copy' AS id, position -> '$.state' AS state FROM zukhruf_checkpoints WHERE position IS NOT NULL ORDER BY id`,
       )
       .all()
-      .map(({ id, state }) => `${id}=${state}`);
+      .map(({ id, state }) => `${String(id)}=${String(state)}`);
   };
   await pipeline.run();
 
@@ -4879,7 +4886,7 @@ test('a staged unit merges like its operations applied one at a time, under repl
     database
       .prepare(`SELECT id, version FROM ${table} ORDER BY id`)
       .all()
-      .map(({ id, version }) => `${id}:${version}`);
+      .map(({ id, version }) => `${String(id)}:${String(version)}`);
   // replace applies the operations in source order: a is deleted then
   // reloaded at 2, b ends deleted, and each key keeps its last record.
   // cursor_newer ranks a key's records and deletions by cursor, the first on
@@ -4974,7 +4981,7 @@ test('a key named last merges like its operations applied one at a time', async 
     database
       .prepare(`SELECT "last", version FROM ${table} ORDER BY "last"`)
       .all()
-      .map(({ last, version }) => `${last}:${version}`);
+      .map(({ last, version }) => `${String(last)}:${String(version)}`);
   // replace: a is deleted, then loaded again at 2; b ends deleted.
   // cursor_newer: a@2 beats the deletion at 1, the deletion at 2 beats b@1.
   assert.deepEqual(rows('replacing'), ['a:2', 'c:3']);
@@ -5072,7 +5079,7 @@ test('a key and cursor that sanitizing renames merge under their renamed columns
         `SELECT Line_Id AS line, Version_No AS version FROM ${table} ORDER BY Line_Id`,
       )
       .all()
-      .map(({ line, version }) => `${line}:${version}`);
+      .map(({ line, version }) => `${String(line)}:${String(version)}`);
   // replace: a is deleted, then loaded again at 2; b ends deleted.
   // cursor_newer: a@2 beats the deletion at 1, the deletion at 2 beats b@1.
   assert.deepEqual(rows('replacing'), ['a:2', 'c:3']);
@@ -5427,7 +5434,7 @@ test('a reset of a partition named by a renamed field replaces only that partiti
     database
       .prepare('SELECT Account_Id AS account, id FROM items ORDER BY 1, 2')
       .all()
-      .map(({ account, id }) => `${account}${id}`),
+      .map(({ account, id }) => `${String(account)}${String(id)}`),
     ['a3', 'b1'],
   );
 });
@@ -5534,7 +5541,7 @@ test('an overwrite_dedup whose key narrows builds its index after the old rows a
     database
       .prepare('SELECT id, version FROM items')
       .all()
-      .map(({ id, version }) => `${id}:${version}`),
+      .map(({ id, version }) => `${String(id)}:${String(version)}`),
     ['a:3'],
   );
 });
@@ -5552,9 +5559,9 @@ test('interleaved streams commit on their own: a checkpoint of one never publish
   // The streams take turns, each handing the next turn on once the reader
   // asks it for more, so the order holds under any load.
   const order = ['a1', 'b1', 'a2', 'b2'];
-  const turns = order.map(() => Promise.withResolvers<void>());
-  turns[0]?.resolve();
-  const checkpointed = Promise.withResolvers<void>();
+  const turns = order.map(() => new Latch());
+  turns[0]?.open();
+  const checkpointed = new Latch();
   class Interleaved extends LiveSource {
     override coverage() {
       return { description: 'test', selection: {} };
@@ -5579,7 +5586,7 @@ test('interleaved streams commit on their own: a checkpoint of one never publish
       const name = configuration.stream.name;
       for (const n of [1, 2]) {
         const turn = order.indexOf(`${name}${n}`);
-        await turns[turn]?.promise;
+        await turns[turn]?.wait();
         const path = join(staging, `${name}${n}.bin`);
         await writeFile(path, `${name}${n} bytes`);
         emitted.push(`${name}${n}`);
@@ -5591,15 +5598,15 @@ test('interleaved streams commit on their own: a checkpoint of one never publish
         // The consumer moved on: the staged file is gone at once, so a
         // destination that read it late would find nothing.
         rmSync(path);
-        turns[turn + 1]?.resolve();
+        turns[turn + 1]?.open();
       }
       if (name === 'b') {
         yield checkpoint('b', { page: 1 });
-        checkpointed.resolve();
+        checkpointed.open();
         return;
       }
       // a still has staged rows and files when b commits.
-      await checkpointed.promise;
+      await checkpointed.wait();
       if (this.failing) throw new Error('a upstream');
       yield checkpoint('a', { page: 1 });
     }
@@ -5646,7 +5653,7 @@ test('interleaved streams commit on their own: a checkpoint of one never publish
       .all()
       .map(
         ({ id, ref }) =>
-          `${id}=${readFileSync(join(stored.directory, String(ref)), 'utf8')}`,
+          `${String(id)}=${readFileSync(join(stored.directory, String(ref)), 'utf8')}`,
       );
   };
   const saved = () => {
@@ -6053,7 +6060,7 @@ test('a reset replaces only its partition at the next commit, and one a failure 
     return database
       .prepare('SELECT account, id FROM items ORDER BY account, id')
       .all()
-      .map(({ account, id }) => `${account}${id}`);
+      .map(({ account, id }) => `${String(account)}${String(id)}`);
   };
   const pipeline = new Pipeline({
     clock: globalThis,
@@ -6082,14 +6089,14 @@ test('a reset replaces only its partition at the next commit, and one a failure 
   await pipeline.run();
   script = { a: [reset, record('a', '2'), state], b: [state] };
   await pipeline.run();
-  assert.deepEqual(await loaded(), ['a2', 'b1']);
+  assert.deepEqual(loaded(), ['a2', 'b1']);
 
   script = {
     a: [reset, record('a', '3'), new Error('gone')],
     b: [record('b', '2'), state],
   };
   await assert.rejects(pipeline.run(), PipelineError);
-  assert.deepEqual(await loaded(), ['a2', 'b1', 'b2']);
+  assert.deepEqual(loaded(), ['a2', 'b1', 'b2']);
 });
 
 test('a reset of a partition reloads it into a hidden target: readers keep its old rows until the stream ends, the other partitions load as before, a failed reload resumes, and a deletion that the reload reads stays deleted', async () => {
@@ -6161,7 +6168,7 @@ test('a reset of a partition reloads it into a hidden target: readers keep its o
     return database
       .prepare('SELECT account, id FROM items ORDER BY account, id')
       .all()
-      .map(({ account, id }) => `${account}${id}`);
+      .map(({ account, id }) => `${String(account)}${String(id)}`);
   };
   const pipeline = new Pipeline({
     clock: globalThis,
@@ -6270,7 +6277,7 @@ test('a reset of a partition that a failure discards before a commit opens no re
     return database
       .prepare('SELECT account, id FROM items ORDER BY account, id')
       .all()
-      .map(({ account, id }) => `${account}${id}`);
+      .map(({ account, id }) => `${String(account)}${String(id)}`);
   };
   const pipeline = new Pipeline({
     clock: globalThis,
@@ -6934,8 +6941,8 @@ test('a reset reloads into a hidden table: readers keep the old rows until the s
   const pause = Symbol('pause');
   let script: (SourceMessage | Error | typeof pause)[] = [];
   const received: unknown[] = [];
-  const reached = Promise.withResolvers<void>();
-  const gate = Promise.withResolvers<void>();
+  const reached = new Latch();
+  const gate = new Latch();
   class Scripted extends LiveSource {
     override coverage() {
       return { description: 'test', selection: {} };
@@ -6958,8 +6965,8 @@ test('a reset reloads into a hidden table: readers keep the old rows until the s
       for (const step of script) {
         if (Error.isError(step)) throw step;
         if (step === pause) {
-          reached.resolve();
-          await gate.promise;
+          reached.open();
+          await gate.wait();
           continue;
         }
         yield step;
@@ -7011,9 +7018,9 @@ test('a reset reloads into a hidden table: readers keep the old rows until the s
   // Chunk 1 of the reload committed; a reader still sees the previous rows.
   script = [reset, row('b1'), state('b1'), pause, row('b2'), state('b')];
   const reloading = pipeline.run();
-  await reached.promise;
+  await reached.wait();
   const during = visible();
-  gate.resolve();
+  gate.open();
   await reloading;
   assert.deepEqual(during, ['a1', 'a2']);
   assert.deepEqual(visible(), ['b1', 'b2']);
