@@ -126,14 +126,15 @@ A third place in the package moves it into `src/testing/`. Until then, mirror ea
 
 `shiftedClock()` gives the clock of one test's pipelines: the process's timers and high-resolution clock, and a wall clock that ticks with the process's and that `later(ms)` moves ahead, because revisits and blocks wait hours. The test hands it to its `Pipeline` as `clock`. The tests of a file run at the same time (the `@zukhruf/nx` test runner, zukhruf ADR 0026), so a test never replaces the process's `Date` with `t.mock.method(Date, 'now')` or `t.mock.timers`: every other test's pipeline reads that `Date` too, and two such mocks stack, so each test saw the sum of the others' shifts, and one restored out of order stayed for the rest of the file.
 
-### Copied, two places in one package (strike 2)
+### Copied, three places in two packages (#6948)
 
-| Package                      | File                     | What differs                                    |
-| ---------------------------- | ------------------------ | ----------------------------------------------- |
-| `packages/sources/web/pages` | `src/web-source.test.ts` | The source                                      |
-| `packages/sources/web/pages` | `src/gone-pages.test.ts` | Nothing; `runs(origin, stream, clock)` takes it |
+| Package                         | File                     | What differs                                    |
+| ------------------------------- | ------------------------ | ----------------------------------------------- |
+| `packages/sources/web/pages`    | `src/web-source.test.ts` | The source                                      |
+| `packages/sources/web/pages`    | `src/gone-pages.test.ts` | Nothing; `runs(origin, stream, clock)` takes it |
+| `packages/sources/opensooq/web` | `src/listings.test.ts`   | Nothing                                         |
 
-A third place in the package moves it into `src/testing/`. Until then, mirror each fix in both files and name both in the commit.
+#6948 decides the one form, with the moved clock below. Until then, mirror each fix in the three files and name them in the commit.
 
 ## Moved clock
 
