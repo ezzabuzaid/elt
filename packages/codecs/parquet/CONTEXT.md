@@ -18,6 +18,10 @@ _Avoid_: Column (a column goes through all the row groups), segment
 A part of a column chunk, and the unit of compression and encoding ([glossary of the format](https://github.com/apache/parquet-format/blob/master/README.md#glossary)). The codec decodes pages only when it reads the rows of a row group, so a file with a damaged page can open (`src/open.test.ts`).
 _Avoid_: Block
 
+**Level**:
+A small integer that a page stores beside the values of a leaf, to put them back into rows. A definition level says how many of the optional and repeated fields on the path to the leaf are present, and a repetition level says at which repeated field the value repeats ([nested encoding of the format](https://github.com/apache/parquet-format/blob/master/README.md#nested-encoding)). Levels have their own encoding, `RLE` or the older `BIT_PACKED`, and the error "can have its levels in BIT_PACKED" is about that encoding, which hyparquet does not decode (`src/encodings.ts`, `src/footer.test.ts`).
+_Avoid_: Level for a layer of nesting in the schema (say the group or the leaf at that place), depth
+
 **Footer**:
 The end of the file, in three parts: the metadata of the file, the length of that metadata in 4 bytes, and the 4 magic bytes `PAR1` ([file format](https://github.com/apache/parquet-format/blob/master/README.md#file-format)). In this package the word always includes the length and the magic bytes (`src/footer.ts`). The metadata gives the schema, the place of each column chunk, and the keys and values of the writer.
 _Avoid_: File metadata (it is only the first part of the footer), header, trailer
