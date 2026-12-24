@@ -983,7 +983,7 @@ test('watching wakes every stream when a device syncs, and none while nothing mo
   // check every 300 ms makes six calls, 1,200 a real minute, which a quota
   // counted on the real time stops after 15 s.
   const started = performance.now();
-  const epoch = Date.now();
+  const epoch = Date.UTC(2026, 9, 15, 10);
   const elapsed = () => (performance.now() - started) * 1000;
   const timers = new Map<object, NodeJS.Timeout>();
   const fast = {

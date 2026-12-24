@@ -1,6 +1,5 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
-import { setTimeout as sleep } from 'node:timers/promises';
 import { inspect } from 'node:util';
 
 import { test } from '@zukhruf/parameterized-test';
@@ -13,6 +12,7 @@ import {
   SqlServerLockTimeoutError,
   SqlServerPermissionDeniedError,
 } from '@zukhruf/sql/sqlserver';
+import { waitFor } from '@zukhruf/testing/async';
 import { type Database, SqlServer } from '@zukhruf/testing/sqlserver';
 
 import {
@@ -308,7 +308,7 @@ function described(change: SqlServerChange): string {
     : `delete ${JSON.stringify(change.key)}`;
 }
 
-test('a Change Tracking version the history no longer covers, after a truncate or ahead of the database, is refused as expired', async () => {
+test('a Change Tracking version the history no longer covers, after a truncate or ahead of the database, is refused as expired', async (t) => {
   await using scratch = await sqlServer.database();
   await using clients = new AsyncDisposableStack();
   const admin = clients.use(
@@ -349,12 +349,26 @@ test('a Change Tracking version the history no longer covers, after a truncate o
     }),
     ChangeHistoryExpiredError,
   );
+  const [tracking] = await admin.query(
+    "SELECT CONVERT(varchar(30), create_date, 126) AS began FROM sys.internal_tables WHERE parent_object_id = OBJECT_ID(N'dbo.items')",
+    {},
+  );
   // Rows changed while tracking was off leave no history at all.
   await admin.query(
     'ALTER TABLE dbo.items DISABLE CHANGE_TRACKING; INSERT dbo.items VALUES (3, 3);',
     {},
   );
-  await new Promise((resolve) => setTimeout(resolve, 10));
+  // The new tracking begins at a later time of the server than the old one.
+  await waitFor(
+    async () => {
+      const [clock] = await admin.query(
+        'SELECT IIF(GETDATE() > CONVERT(datetime, @began, 126), 1, 0) AS later',
+        { began: String(tracking?.began) },
+      );
+      assert.equal(clock?.later, 1);
+    },
+    { signal: t.signal },
+  );
   await admin.query(
     `ALTER TABLE dbo.items ENABLE CHANGE_TRACKING; GRANT VIEW CHANGE TRACKING ON dbo.items TO ${reader.user};`,
     {},
@@ -614,58 +628,71 @@ test('the database version moves when a rowversion or a tracked table changes, a
   assert.ok(BigInt(updated.rowversion) > BigInt(tracked.rowversion));
 });
 
-test('a query of the values of every table that waits for a lock longer than its lock timeout fails with SqlServerLockTimeoutError, and the same query with no lock timeout waits as long as the lock is held', async () => {
-  await using scratch = await sqlServer.database();
-  await using clients = new AsyncDisposableStack();
-  const admin = clients.use(
-    new MssqlDataSource({ connectionString: scratch.connectionString }),
-  );
-  await admin.query(
-    'CREATE TABLE dbo.other (id int PRIMARY KEY); INSERT dbo.other VALUES (1);',
-    {},
-  );
-  // A server permission, so it is granted in master.
-  await using reader = await readOnlyLogin(
-    scratch,
-    admin,
-    "EXEC master.sys.sp_executesql N'GRANT VIEW SERVER STATE TO {user}';",
-  );
-  // The open reads on one connection, and each query after it borrows that
-  // same idle connection again.
-  await using session = await new SqlServerDatabase(reader.login).open();
+void test.each(['statistics', 'rowCounts', 'lastWrites'] as const, (read) =>
+  test(`${read}, a query of the values of every table, that waits for a lock longer than its lock timeout fails with SqlServerLockTimeoutError, and the same query with no lock timeout waits as long as the lock is held`, async (t) => {
+    await using scratch = await sqlServer.database();
+    await using clients = new AsyncDisposableStack();
+    const admin = clients.use(
+      new MssqlDataSource({ connectionString: scratch.connectionString }),
+    );
+    await admin.query(
+      'CREATE TABLE dbo.other (id int PRIMARY KEY); INSERT dbo.other VALUES (1);',
+      {},
+    );
+    // A server permission, so it is granted in master.
+    await using reader = await readOnlyLogin(
+      scratch,
+      admin,
+      "EXEC master.sys.sp_executesql N'GRANT VIEW SERVER STATE TO {user}';",
+    );
+    // The open reads on one connection, and each query after it borrows that
+    // same idle connection again.
+    await using session = await new SqlServerDatabase(reader.login).open();
 
-  for (const read of ['statistics', 'rowCounts', 'lastWrites'] as const) {
     await using blocker = await holding(admin, 'TRUNCATE TABLE dbo.other;');
-    {
-      const started = performance.now();
-      const refused = await session[read]({ lockTimeout: 500 }).catch(
-        (error: unknown) => error,
-      );
-      const refusedAfter = performance.now() - started;
-      let settled = false;
-      const waiting = session[read]()
-        .catch((error: unknown) => error)
-        .finally(() => {
-          settled = true;
-        });
-      await sleep(1500);
-      const settledWhileHeld = settled;
-      await blocker[Symbol.asyncDispose]();
+    const started = performance.now();
+    const refused = await session[read]({ lockTimeout: 500 }).catch(
+      (error: unknown) => error,
+    );
+    const refusedAfter = performance.now() - started;
+    let settled = false;
+    const waiting = session[read]()
+      .catch((error: unknown) => error)
+      .finally(() => {
+        settled = true;
+      });
+    // The server tells how long the read has waited: longer than the lock
+    // timeout that ended the read before it.
+    await waitFor(
+      async () => {
+        if (settled) return;
+        const [blocked] = await admin.query(
+          'SELECT MAX(wait_time) AS waited FROM sys.dm_exec_requests WHERE blocking_session_id <> 0 AND database_id = DB_ID()',
+          {},
+        );
+        assert.ok(
+          Number(blocked?.waited) >= 1000,
+          `${read} has waited ${String(blocked?.waited)} ms`,
+        );
+      },
+      { signal: t.signal },
+    );
+    const settledWhileHeld = settled;
+    await blocker[Symbol.asyncDispose]();
 
-      assert.ok(refused instanceof SqlServerLockTimeoutError, inspect(refused));
-      assert.ok(
-        refusedAfter >= 500,
-        `${read} was refused after ${refusedAfter} ms`,
-      );
-      assert.equal(settledWhileHeld, false);
-      const values = await waiting;
-      assert.ok(values instanceof Map, inspect(values));
-      assert.ok(values.has('[dbo].[other]'));
-    }
-  }
-});
+    assert.ok(refused instanceof SqlServerLockTimeoutError, inspect(refused));
+    assert.ok(
+      refusedAfter >= 500,
+      `${read} was refused after ${refusedAfter} ms`,
+    );
+    assert.equal(settledWhileHeld, false);
+    const values = await waiting;
+    assert.ok(values instanceof Map, inspect(values));
+    assert.ok(values.has('[dbo].[other]'));
+  }),
+);
 
-test('a session that reads 35 seconds after its last read, longer than a watch waits between checks, reads on the server session that it logged in to first', async () => {
+test('a session that reads 35 seconds after its last read, longer than a watch waits between checks, reads on the server session that it logged in to first', async (t) => {
   await using scratch = await sqlServer.database();
   await using clients = new AsyncDisposableStack();
   const admin = clients.use(
@@ -683,7 +710,18 @@ test('a session that reads 35 seconds after its last read, longer than a watch w
   await session.version();
   const first = await loggedIn();
 
-  await sleep(35_000);
+  // The server tells how long the session has been idle, on its own clock.
+  await waitFor(
+    async () => {
+      const [idle] = await admin.query(
+        `SELECT MIN(DATEDIFF(second, last_request_end_time, GETDATE())) AS seconds FROM sys.dm_exec_sessions WHERE QUOTENAME(login_name) = '${reader.user}'`,
+        {},
+      );
+      // A session that ended is not in the list, and the test then fails below.
+      if (idle?.seconds !== null) assert.ok(Number(idle?.seconds) >= 35);
+    },
+    { signal: t.signal, interval: 1000 },
+  );
   await session.version();
 
   assert.equal(first.length, 1);

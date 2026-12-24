@@ -927,6 +927,12 @@ test('a download whose connection breaks before the body arrives rejects', async
       join(directory.path, 'Proposal.docx'),
       t.signal,
     ),
+    // undici's error of a socket that closed before the body ended.
+    (error: unknown) =>
+      error instanceof TypeError &&
+      Error.isError(error.cause) &&
+      'code' in error.cause &&
+      error.cause.code === 'UND_ERR_SOCKET',
   );
   assert.ok(sent);
 });

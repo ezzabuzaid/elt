@@ -1139,7 +1139,10 @@ test('an input whose crawl reaches its end with a page that failed is reported c
     t.signal,
   );
 
-  await assert.rejects(ingestion.run());
+  await assert.rejects(
+    ingestion.run(),
+    /Crawl could not read \S+\/gone: Request failed with status code 500/,
+  );
 
   assert.deepEqual(
     database.connection

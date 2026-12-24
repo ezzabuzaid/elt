@@ -45,7 +45,7 @@ test('an injected model transcribes audio, leaves native text parsing intact and
         language: undefined,
         durationInSeconds: undefined,
         warnings: [],
-        response: { timestamp: new Date(), modelId: 'test' },
+        response: { timestamp: new Date(0), modelId: 'test' },
       };
     },
   });
@@ -76,7 +76,7 @@ test('empty transcripts become null and provider failures propagate without auto
       language: undefined,
       durationInSeconds: undefined,
       warnings: [],
-      response: { timestamp: new Date(), modelId: 'test' },
+      response: { timestamp: new Date(0), modelId: 'test' },
     }),
   });
   const parser = new MacOSDocumentParser([new AudioFormat(model)]);
@@ -128,7 +128,7 @@ test('audio macOS cannot decode or that holds no speech never reaches the model,
         language: undefined,
         durationInSeconds: undefined,
         warnings: [],
-        response: { timestamp: new Date(), modelId: 'test' },
+        response: { timestamp: new Date(0), modelId: 'test' },
       };
     },
   });
@@ -279,7 +279,7 @@ test('a movie with an audio track is transcribed, also without an extension, a m
         language: undefined,
         durationInSeconds: undefined,
         warnings: [],
-        response: { timestamp: new Date(), modelId: 'test' },
+        response: { timestamp: new Date(0), modelId: 'test' },
       };
     },
   });

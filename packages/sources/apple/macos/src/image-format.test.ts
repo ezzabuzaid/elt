@@ -4,7 +4,6 @@ import { constants } from 'node:fs';
 import { chmod, copyFile, open, readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline';
-import { setTimeout } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 
@@ -20,6 +19,7 @@ import {
   Pool,
   PoolWorkers,
 } from '@zukhruf/pool';
+import { ProcessEndedError } from '@zukhruf/process';
 import { waitFor } from '@zukhruf/testing/async';
 
 import { ImageFormat } from './document-formats/image-format.ts';
@@ -64,6 +64,16 @@ async function ocr(clock: Clock = globalThis) {
   // helper's signature, so Vision reads the models it compiled for it.
   const own = join(folder.path, 'vision-worker');
   await copyFile(helper, own, constants.COPYFILE_FICLONE);
+  // How many workers the pool had started as each one became ready.
+  let started = 0;
+  const startedAtReady: number[] = [];
+  class CountedWorker extends VisionWorker {
+    override async ready(): Promise<void> {
+      started++;
+      await super.ready();
+      startedAtReady.push(started);
+    }
+  }
   const offered = new PoolWorkers({
     kind: visionKind,
     store,
@@ -71,7 +81,7 @@ async function ocr(clock: Clock = globalThis) {
     size: new Fixed(workers),
     startup: new LeaderFirst(),
     eviction: new NoEviction(),
-    create: () => new VisionWorker(own, { env: process.env, clock }),
+    create: () => new CountedWorker(own, { env: process.env, clock }),
   });
   const pool = new Pool({ kind: visionKind, store, clock: globalThis });
   let closed: Promise<void> | undefined;
@@ -86,6 +96,7 @@ async function ocr(clock: Clock = globalThis) {
   };
   return {
     pool,
+    startedAtReady,
     ready: () => offered.ready(),
     workerPids: () => workerPids(own),
     leaderPid: (signal: AbortSignal) => leaderPid(own, signal),
@@ -258,12 +269,19 @@ test(
     );
     reads.catch(() => undefined);
     try {
-      await setTimeout(3_000);
+      // Every read has asked for a worker, and none but the leader started.
+      await waitFor(() => assert.equal(vision.stats.waiting, workers), {
+        signal: t.signal,
+        interval: 5,
+      });
       assert.deepEqual(await vision.workerPids(), [leader]);
     } finally {
       process.kill(leader, 'SIGCONT');
     }
     await vision.ready();
+    // The leader was alone until it was ready, and the others then started
+    // before one of them was.
+    assert.deepEqual(vision.startedAtReady, [1, workers, workers]);
     const pids = await vision.workerPids();
     assert.equal(pids.length, workers);
     assert.ok(pids.includes(leader));
@@ -427,7 +445,7 @@ test(
 test('disposing OCR during warm-up rejects readiness and stops every worker', async (t) => {
   await using vision = await ocr();
   await vision.leaderPid(t.signal);
-  const ready = assert.rejects(vision.ready());
+  const ready = assert.rejects(vision.ready(), ProcessEndedError);
   await vision[Symbol.asyncDispose]();
   await ready;
   assert.deepEqual(await vision.workerPids(), []);

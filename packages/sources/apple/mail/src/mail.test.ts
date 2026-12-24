@@ -1,7 +1,13 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { hash } from 'node:crypto';
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import {
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  watch,
+  writeFileSync,
+} from 'node:fs';
 import {
   chmod,
   mkdir,
@@ -15,7 +21,6 @@ import { homedir } from 'node:os';
 import { basename, dirname, join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import type { TestContext } from 'node:test';
-import { setTimeout as sleep } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import { crc32, deflateSync } from 'node:zlib';
 
@@ -3447,9 +3452,30 @@ test('a Mail watch makes no pass while Mail and the Accounts store hold still, a
   for (const path of [store.index, `${store.index}-wal`])
     if (existsSync(path))
       await utimes(path, new Date(+written + 100_000_000), written);
-  // FSEvents reports those writes a few milliseconds late, none after 200 ms
-  // (probed for #2235); a watch started sooner would see them.
-  await sleep(500);
+  // FSEvents reports those writes a few milliseconds late, so a watch that
+  // starts now would see them. It reports in order: once a watch of the folder
+  // saw a mark made after them, they are past. The watch says nothing when it
+  // starts to run, so the test makes marks until it sees one.
+  {
+    const seen = new Set<string | null>();
+    const marks: string[] = [];
+    using watches = new DisposableStack();
+    watches.adopt(
+      watch(dir.path, { recursive: true }, (_, name) => seen.add(name)),
+      (watcher) => watcher.close(),
+    );
+    await waitFor(
+      async () => {
+        if (!marks.some((mark) => seen.has(mark))) {
+          const mark = `mark-${marks.length}`;
+          marks.push(mark);
+          await mkdir(join(dir.path, mark));
+        }
+        assert.ok(seen.has(marks.at(-1) ?? null), 'the last mark was not seen');
+      },
+      { signal: t.signal, interval: 20 },
+    );
+  }
   const source = new AppleMailSource({
     path: store.root,
     accounts: scratchAccounts(join(dir.path, 'Accounts4.sqlite')),

@@ -3,7 +3,7 @@ import { subscribe, unsubscribe } from 'node:diagnostics_channel';
 import { ClientRequest } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { setImmediate, setTimeout } from 'node:timers/promises';
+import { setImmediate } from 'node:timers/promises';
 
 import { type TimerId, createClock } from '@sinonjs/fake-timers';
 import { SemaphoreSlim } from '@zukhruf/async';
@@ -12,7 +12,7 @@ import { TcpEndpoint } from '@zukhruf/net';
 import { HttpServer } from '@zukhruf/net/http';
 import { test } from '@zukhruf/parameterized-test';
 import { waitFor } from '@zukhruf/testing/async';
-import { Sqlite } from '@zukhruf/testing/sqlite';
+import { Sqlite, type SqliteDatabase } from '@zukhruf/testing/sqlite';
 import type { Response } from 'got';
 import { z } from 'zod';
 
@@ -1000,6 +1000,7 @@ test('cancellation stops a streaming download and queued requests after an artic
 });
 
 test('a slow article holds back later downloads instead of prefetching the feed', async (t) => {
+  const time = clock(Date.UTC(2026, 0, 1));
   await using cache = await new TemporaryFiles().directory('web-cache-');
   const release = Promise.withResolvers<void>();
   const entered = Promise.withResolvers<void>();
@@ -1028,7 +1029,10 @@ test('a slow article holds back later downloads instead of prefetching the feed'
       );
     }
   }).serve(new TcpEndpoint());
+  // Another site, with no slow article.
+  await using quick = await twoBlogs([], () => observation);
   await using database = await new Sqlite().database();
+  await using beside = await new Sqlite().database();
   const ingestion = await pipeline(
     new WebSource({
       cachePath: join(cache.path, 'web-http.sqlite'),
@@ -1039,15 +1043,41 @@ test('a slow article holds back later downloads instead of prefetching the feed'
     }),
     database.path,
     t.signal,
+    time,
+  );
+  const other = await pipeline(
+    new WebSource({
+      cachePath: join(cache.path, 'beside-http.sqlite'),
+      userAgent: 'elt-test/1.0',
+      streams: [
+        {
+          stream: articles(),
+          inputs: [
+            `${quick.origin}/news/feed.xml`,
+            `${quick.origin}/blog/feed.xml`,
+          ],
+        },
+      ],
+    }),
+    beside.path,
+    t.signal,
+    time,
   );
   const controller = new AbortController();
   const running = ingestion.run({ signal: controller.signal });
   try {
-    await entered.promise;
-    // A full rate-limit window lets a prefetching producer expose extra downloads.
-    await setTimeout(1100);
+    await ran(entered.promise, time);
+    // Another crawl runs to its end on the same clock, which moves by the
+    // delay of an origin between its requests, so a prefetching producer
+    // could download the next article meanwhile.
+    const held = time.fake.now;
+    const whole = other.run();
+    await ran(whole, time);
+    assert.equal((await whole)[0]?.count, 2);
+    assert.ok(time.fake.now - held >= 2_000);
     assert.deepEqual(requests, ['/a']);
     release.resolve();
+    await ran(running, time);
     assert.equal((await running)[0]?.count, 6);
     assert.deepEqual(requests, ['/a', '/b', '/c', '/d', '/e', '/f']);
   } finally {
@@ -1516,7 +1546,7 @@ test('a failed full refresh tries later articles and preserves the last complete
 });
 
 test('a watch checks again only when a known URL is due, so by default it does not crawl again soon after a crawl', async (t) => {
-  const time = clock(Date.now());
+  const time = clock(Date.UTC(2026, 0, 1));
   await using cache = await new TemporaryFiles().directory('web-cache-');
   const requests: string[] = [];
   await using upstream = await new HttpServer((request, response) => {
@@ -1582,7 +1612,7 @@ test('a watch checks again only when a known URL is due, so by default it does n
 });
 
 test('pipeline watching refreshes edited articles and stops when cancelled', async (t) => {
-  const time = clock(Date.now());
+  const time = clock(Date.UTC(2026, 0, 1));
   await using cache = await new TemporaryFiles().directory('web-cache-');
   let body =
     'Original observation with enough readable content to keep the article.';
@@ -1652,12 +1682,44 @@ test('pipeline watching refreshes edited articles and stops when cancelled', asy
   }
 });
 
+// The first check of a watch since then that found the stream unchanged: the
+// watch records when, and a reader sees it in current_as_of. A check that
+// finds the stream due starts a pass and records nothing.
+const foundUnchanged = (
+  database: SqliteDatabase,
+  stream: string,
+  since: string,
+  signal: AbortSignal,
+) =>
+  waitFor(
+    () => {
+      const seen = database.connection
+        .prepare('SELECT current_as_of FROM stream_status WHERE stream = ?')
+        .get(stream);
+      assert.ok(
+        String(seen?.current_as_of) >= since,
+        `${stream} is current as of ${String(seen?.current_as_of)}`,
+      );
+      return 'unchanged';
+    },
+    { signal, interval: 10 },
+  );
+
+// When the passes of a watch began, by its clock.
+const passesBegan = (database: SqliteDatabase) =>
+  database.connection
+    .prepare('SELECT started_at FROM sync_attempts ORDER BY attempt_id')
+    .all()
+    .map(({ started_at }) => Date.parse(String(started_at)));
+
 test('a watched web stream with two inputs gets one pass for each due time, also when a check falls between the ends of its two crawls', async (t) => {
   // The test moves the time at each visit, so the due times are known.
   const time = shiftedClock();
   // A clock on which each wait takes a thousandth of its time, so a check
   // comes about each millisecond, also while a pass runs.
   const timers = new Map<object, NodeJS.Timeout>();
+  // How many of its waits ended.
+  let ended = 0;
   const fast = {
     Date: time.Date,
     performance: globalThis.performance,
@@ -1667,6 +1729,7 @@ test('a watched web stream with two inputs gets one pass for each due time, also
         timer,
         globalThis.setTimeout(() => {
           timers.delete(timer);
+          ended += 1;
           callback();
         }, ms / 1000),
       );
@@ -1748,10 +1811,16 @@ test('a watched web stream with two inputs gets one pass for each due time, also
     assert.equal((await watch.next()).done, false);
     // a is due at 10 s and b at 12 s; a check at 13 s finds both due.
     time.later(11_000);
-    // The feed of b answers 100 ms later, so many checks come after the
-    // crawl of a ended and before the crawl of b ends.
+    // The feed of b answers once ten waits ended. While it is asked for, only
+    // the watch waits, for its next check, so checks come after the crawl of
+    // a ended and before the crawl of b ends.
     visit = async (path) => {
-      if (path === '/b/feed.xml') await setTimeout(100);
+      if (path !== '/b/feed.xml') return;
+      const asked = ended;
+      await waitFor(() => assert.ok(ended >= asked + 10), {
+        signal: t.signal,
+        interval: 5,
+      });
     };
     requests.splice(0);
     assert.equal((await watch.next()).done, false);
@@ -1765,15 +1834,16 @@ test('a watched web stream with two inputs gets one pass for each due time, also
     visit = async () => {};
 
     // Both feeds are due at 23 s, so no pass comes at 13 s.
+    const loaded = new Date(time.Date.now()).toISOString();
     const next = watch.next();
     const early = await Promise.race([
       next.then(() => 'a pass'),
-      setTimeout(300, 'no pass'),
+      foundUnchanged(database, 'feeds', loaded, t.signal),
     ]);
     time.later(11_000);
     await next;
 
-    assert.equal(early, 'no pass');
+    assert.equal(early, 'unchanged');
     assert.deepEqual(requests, [
       '/a/feed.xml',
       '/a/post',
@@ -1860,15 +1930,16 @@ test("a watched full refresh crawls again when its stream's revisit policy makes
     requests.splice(0);
 
     // The checks come each second; the feed is due 10 s after the crawl.
+    const loaded = new Date(time.Date.now()).toISOString();
     const next = watch.next();
     const early = await Promise.race([
       next.then(() => 'a pass'),
-      setTimeout(2_500, 'no pass'),
+      foundUnchanged(database, 'feeds', loaded, t.signal),
     ]);
     time.later(11_000);
     await next;
 
-    assert.equal(early, 'no pass');
+    assert.equal(early, 'unchanged');
     // A full refresh must see every page, so it requests the post too.
     assert.deepEqual(requests, ['/feed.xml', '/post']);
   } finally {
@@ -1909,21 +1980,42 @@ test('a watched stream whose pages AlwaysRevisit makes due in every crawl has no
     requests.splice(0);
 
     // The checks come each second.
+    const loaded = new Date().toISOString();
     const next = watch.next();
     const again = await Promise.race([
       next.then(() => 'a pass'),
-      setTimeout(2_500, 'no pass'),
+      foundUnchanged(database, 'news', loaded, t.signal),
     ]);
     controller.abort();
     await next;
 
-    assert.equal(again, 'no pass');
+    assert.equal(again, 'unchanged');
     assert.deepEqual(requests, []);
   } finally {
     controller.abort();
     await watch.return(undefined);
   }
 });
+
+// The next pass of a watch on a fake clock: time moves in steps of 100 ms
+// until it comes, so the clock tells how long the watch waited.
+const passed = <T>(
+  pending: Promise<T>,
+  clock: ReturnType<typeof createClock>,
+  signal: AbortSignal,
+) =>
+  waitFor(
+    async () => {
+      await clock.tickAsync(100);
+      return Promise.race([
+        pending,
+        Promise.reject(
+          new assert.AssertionError({ message: 'The watch ran no pass' }),
+        ),
+      ]);
+    },
+    { signal, interval: 10 },
+  );
 
 // A host's policy whose failed URLs wait the given time, where the crawler's
 // default waits two hours.
@@ -2009,23 +2101,8 @@ test('a watched input whose read failed for a reason that is not a page, such as
   );
   const controller = new AbortController();
   const watch = ingestion.watch({ signal: controller.signal });
-  // The watch runs on the fake clock: time moves in steps of 100 ms until
-  // its next pass comes, so the clock tells how long it waited.
-  const passed = <T>(pending: Promise<T>) =>
-    waitFor(
-      async () => {
-        await clock.tickAsync(100);
-        return Promise.race([
-          pending,
-          Promise.reject(
-            new assert.AssertionError({ message: 'The watch ran no pass' }),
-          ),
-        ]);
-      },
-      { signal: t.signal, interval: 10 },
-    );
   try {
-    const failed = await passed(watch.next());
+    const failed = await passed(watch.next(), clock, t.signal);
     const failedAt = clock.now;
     assert.ok(
       !failed.done &&
@@ -2035,7 +2112,7 @@ test('a watched input whose read failed for a reason that is not a page, such as
     body = 'fixed';
     // The watch tries a failed copy again 10 s later on its own, so a pass
     // before then comes from the source.
-    const next = await passed(watch.next());
+    const next = await passed(watch.next(), clock, t.signal);
 
     assert.equal(next.done, false);
     assert.ok(
@@ -2056,11 +2133,11 @@ test('a watched input whose read failed for a reason that is not a page, such as
 });
 
 test('a watched input whose read keeps failing is not read again before its starting URL is due as a failed one, so the watch does not retry it at once', async (t) => {
+  // The watch runs on a fake clock, so the due time is known.
+  const clock = createClock(Date.UTC(2026, 0, 1));
   await using cache = await new TemporaryFiles().directory('web-cache-');
-  const requests: string[] = [];
   await using upstream = await new HttpServer((request, response) => {
     const url = new URL(request.url ?? '/', `http://${request.headers.host}`);
-    requests.push(url.pathname);
     if (url.pathname === '/feed.xml')
       response
         .writeHead(200, { 'content-type': 'application/rss+xml' })
@@ -2091,26 +2168,26 @@ test('a watched input whose read keeps failing is not read again before its star
     }),
     database.path,
     t.signal,
+    clock,
   );
   const controller = new AbortController();
   const watch = ingestion.watch({ signal: controller.signal });
   try {
-    const failed = await watch.next();
+    const failed = await passed(watch.next(), clock, t.signal);
+    const failedAt = clock.now;
     assert.ok(
       !failed.done &&
         failed.value.kind === 'pass' &&
         failed.value.outcomes.some(({ failures }) => failures.length > 0),
     );
-    requests.splice(0);
-    // A read again at once would request the feed within the origin's
-    // one-second delay; the starting URL is due 8 s after the read began,
-    // and the watch's own retry comes 5 to 10 s after the failure.
-    const next = watch.next();
-    await setTimeout(4_000);
+    // The starting URL is due 8 s after the read began, and the watch's own
+    // retry comes 5 to 10 s after the failure.
+    assert.equal((await passed(watch.next(), clock, t.signal)).done, false);
 
-    assert.deepEqual(requests, []);
-    controller.abort();
-    await next;
+    const [, again, ...later] = passesBegan(database);
+    assert.ok(again !== undefined);
+    assert.deepEqual(later, []);
+    assert.ok(again - failedAt >= 4_000, `after ${again - failedAt} ms`);
   } finally {
     controller.abort();
     await watch.return(undefined);
@@ -2130,7 +2207,7 @@ class OpensOnSecondTry extends BodyExtractor {
 
 test('a watched input whose read failed before its crawl began, such as an extractor that did not open, is read again when its starting URL is due as a failed one', async (t) => {
   // The watch runs on a fake clock, so the due time is known.
-  const clock = createClock(Date.now());
+  const clock = createClock(Date.UTC(2026, 0, 1));
   // When the source asked for its starting URL, by the fake clock: the
   // clock keeps moving while the pass reads, so the end of a pass is later.
   const feedAsked: number[] = [];
@@ -2172,23 +2249,8 @@ test('a watched input whose read failed before its crawl began, such as an extra
   );
   const controller = new AbortController();
   const watch = ingestion.watch({ signal: controller.signal });
-  // Time moves in steps of 100 ms until the next pass comes, so the clock
-  // tells when the watch read the input again.
-  const passed = <T>(pending: Promise<T>) =>
-    waitFor(
-      async () => {
-        await clock.tickAsync(100);
-        return Promise.race([
-          pending,
-          Promise.reject(
-            new assert.AssertionError({ message: 'The watch ran no pass' }),
-          ),
-        ]);
-      },
-      { signal: t.signal, interval: 10 },
-    );
   try {
-    const failed = await passed(watch.next());
+    const failed = await passed(watch.next(), clock, t.signal);
     const failedAt = clock.now;
     assert.ok(
       !failed.done &&
@@ -2199,18 +2261,15 @@ test('a watched input whose read failed before its crawl began, such as an extra
     // The starting URL is due 2 s after the failure, and the watch's own
     // retry comes 5 to 10 s after it, so a pass before 5 s comes from the
     // source.
-    const next = watch.next();
-    await clock.tickAsync(1_000);
-    const early = await Promise.race([
-      next.then(() => 'a pass'),
-      setTimeout(1_000, 'no pass'),
-    ]);
-    const due = await passed(next);
+    const due = await passed(watch.next(), clock, t.signal);
+    const [, again, ...later] = passesBegan(database);
     const readAfter =
       (feedAsked.find((at) => at > failedAt) ?? clock.now) - failedAt;
 
-    assert.equal(early, 'no pass');
     assert.equal(due.done, false);
+    assert.ok(again !== undefined);
+    assert.deepEqual(later, []);
+    assert.ok(again - failedAt >= 1_000, `after ${again - failedAt} ms`);
     assert.ok(readAfter >= 2_000, `read again after ${readAfter} ms`);
     assert.ok(readAfter < 5_000, `read again after ${readAfter} ms`);
     assert.deepEqual(

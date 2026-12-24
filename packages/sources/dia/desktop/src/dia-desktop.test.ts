@@ -575,7 +575,8 @@ test('a pass is current as of Dia’s last write of its archive', async (t) => {
   await writeArchive(dir.path, { 'Profile 1': [page] });
   // Dia quit after this write; a reader read the file later.
   const written = new Date('2026-10-20T20:43:59.000Z');
-  await utimes(diaArchivePath(dir.path), new Date(), written);
+  const read = new Date('2026-10-21T08:00:00.000Z');
+  await utimes(diaArchivePath(dir.path), read, written);
 
   await (
     await pipeline(

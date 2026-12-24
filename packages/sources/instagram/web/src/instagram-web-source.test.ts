@@ -7,6 +7,7 @@ import { SemaphoreSlim } from '@zukhruf/async';
 import { TemporaryFiles } from '@zukhruf/fs';
 import { test } from '@zukhruf/parameterized-test';
 import { RollbackJournal, UnavailableError, open } from '@zukhruf/sqlite-open';
+import { TestClock } from '@zukhruf/testing/clock';
 import { Msw } from '@zukhruf/testing/msw';
 import { HttpResponse, http } from 'msw';
 
@@ -16,6 +17,7 @@ import {
   type CopyResult,
   LocalFiles,
   Pipeline,
+  type PipelineClock,
   PipelineError,
   type Stream,
   type Target,
@@ -61,9 +63,10 @@ async function signedInMac() {
       host: '.instagram.com',
       name,
       value,
-      days: 300,
+      // A hundred years, so the session is still valid whenever a test runs.
+      days: 36_500,
     })),
-    new Date(),
+    new Date(Date.UTC(2026, 0, 1)),
   );
   return mac;
 }
@@ -692,6 +695,7 @@ async function pipeline(
   source: InstagramWebSource,
   directory: string,
   signal: AbortSignal,
+  clock: PipelineClock = globalThis,
 ) {
   const destination = withWarehouse(
     new SQLiteDestination({
@@ -702,7 +706,7 @@ async function pipeline(
   const { streams } = await source.discover({ signal });
   const history = new SQLiteSyncHistory();
   return new Pipeline({
-    clock: globalThis,
+    clock,
     history,
     connections: [
       new Connection({
@@ -2302,25 +2306,31 @@ test('a watch wakes every selected stream at once, then waits instead of asking 
   await using mac = await signedInMac();
   await using dir = await new TemporaryFiles().directory('instagram-load-');
   await using wire = instagram({ profiles: [hive([])], following: [] });
+  const hour = 3_600_000;
+  const started = Date.UTC(2026, 0, 2);
+  const clock = new TestClock(t, started);
   const source = await InstagramWebSource.connect(
     {
       home: mac.path,
       profileIds: ['44555906095'],
     },
-    globalThis,
+    clock,
   );
   const { streams } = await source.discover({ signal: t.signal });
   const watching = new AbortController();
-  const watch = (await pipeline(source, dir.path, t.signal)).watch({
+  const watch = (await pipeline(source, dir.path, t.signal, clock)).watch({
     signal: watching.signal,
   });
   try {
     const first = await watch.next();
     wire.calls.length = 0;
-    const again = await Promise.race([
-      watch.next().then(() => true),
-      new Promise((resolve) => setTimeout(() => resolve(false), 300)),
-    ]);
+    // The next pass comes an hour after the first, and it is the second: a
+    // watch that asked Instagram earlier began a pass before then.
+    const next = watch.next();
+    await clock.tick(hour - 1);
+    const early = [...wire.calls];
+    await clock.tick(1);
+    const second = await next;
 
     assert.ok(!first.done);
     assert.equal(first.value.kind, 'pass');
@@ -2328,8 +2338,16 @@ test('a watch wakes every selected stream at once, then waits instead of asking 
       first.value.outcomes.map(({ copy }) => copy.from.name),
       streams.map(({ name }) => name),
     );
-    assert.equal(again, false);
-    assert.deepEqual(wire.calls, []);
+    assert.deepEqual(early, []);
+    assert.ok(!second.done);
+    assert.equal(second.value.kind, 'pass');
+    assert.deepEqual(
+      rows(
+        dir.path,
+        'SELECT started_at FROM sync_attempts ORDER BY attempt_id',
+      ).map(({ started_at }) => Date.parse(String(started_at))),
+      [started, started + hour],
+    );
   } finally {
     watching.abort();
     await watch.return(undefined);
