@@ -1,0 +1,75 @@
+import assert from 'node:assert/strict';
+import { readFile, writeFile } from 'node:fs/promises';
+import { join } from 'node:path';
+import { test } from 'node:test';
+
+import { TemporaryFiles } from '@zukhruf/fs';
+import { Command, ExitError } from '@zukhruf/process';
+
+import { decodeArchive } from './index.ts';
+
+// The bytes of an NSKeyedArchiver archive with these objects, whose root is
+// the second one. plutil writes each CF$UID as a reference.
+async function archive(objects: string): Promise<Buffer> {
+  await using scratch = await new TemporaryFiles().directory('codec-plist-');
+  const xml = join(scratch.path, 'archive.xml');
+  const binary = join(scratch.path, 'archive.plist');
+  await writeFile(
+    xml,
+    `<?xml version="1.0" encoding="UTF-8"?>
+<plist version="1.0"><dict><key>$archiver</key><string>NSKeyedArchiver</string>
+<key>$version</key><integer>100000</integer>
+<key>$top</key><dict><key>root</key>${uid(1)}</dict>
+<key>$objects</key><array><string>$null</string>${objects}</array></dict></plist>`,
+  );
+  const plutil = await new Command(
+    '/usr/bin/plutil',
+    ['-convert', 'binary1', '-o', binary, xml],
+    { env: process.env, clock: globalThis },
+  ).run();
+  if (plutil.exitCode !== 0) throw new ExitError('plutil', plutil);
+  return await readFile(binary);
+}
+
+function uid(index: number): string {
+  return `<dict><key>CF$UID</key><integer>${index}</integer></dict>`;
+}
+
+function classNamed(name: string): string {
+  return `<dict><key>$classname</key><string>${name}</string></dict>`;
+}
+
+test('an archived dictionary reads by the text of its keys, a number too', async () => {
+  const bytes = await archive(
+    `<dict><key>NS.keys</key><array>${uid(3)}${uid(4)}</array><key>NS.objects</key><array>${uid(4)}${uid(3)}</array><key>$class</key>${uid(2)}</dict>
+${classNamed('NSDictionary')}<string>name</string><integer>7</integer>`,
+  );
+
+  assert.deepEqual(decodeArchive(bytes), { name: 7, 7: 'name' });
+});
+
+test('an archived dictionary with objects for keys is refused by the name of its class', async () => {
+  const bytes = await archive(
+    `<dict><key>NS.keys</key><array>${uid(3)}${uid(4)}</array><key>NS.objects</key><array>${uid(6)}${uid(6)}</array><key>$class</key>${uid(2)}</dict>
+${classNamed('NSDictionary')}<dict><key>row</key><integer>1</integer><key>$class</key>${uid(5)}</dict><dict><key>row</key><integer>2</integer><key>$class</key>${uid(5)}</dict>
+${classNamed('NSIndexPath')}<string>value</string>`,
+  );
+
+  assert.throws(() => decodeArchive(bytes), {
+    name: 'TypeError',
+    message: 'A key of an NSDictionary is not text',
+  });
+});
+
+test('an archived URL whose address is an object is refused by the name of its class', async () => {
+  const bytes = await archive(
+    `<dict><key>NS.relative</key>${uid(3)}<key>$class</key>${uid(2)}</dict>
+${classNamed('NSURL')}<dict><key>path</key><string>/a</string><key>$class</key>${uid(4)}</dict>
+${classNamed('NSPath')}`,
+  );
+
+  assert.throws(() => decodeArchive(bytes), {
+    name: 'TypeError',
+    message: 'The address of an NSURL is not text',
+  });
+});
