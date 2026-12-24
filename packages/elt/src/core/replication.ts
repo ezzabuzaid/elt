@@ -164,9 +164,18 @@ class Replicated<Target extends DestinationTarget, E extends Engine> {
   }
 
   settle(): void {
+    this.#end(this.failures.length === 0 ? 'complete' : 'incomplete');
+  }
+
+  // The read threw before the copy ended.
+  interrupt(): void {
+    this.#end('incomplete');
+  }
+
+  #end(status: 'complete' | 'incomplete'): void {
     if (this.#progress instanceof Settled) return;
     this.#progress = new Settled();
-    this.#notify(this.failures.length === 0 ? 'complete' : 'incomplete');
+    this.#notify(status);
   }
 
   #notify(status: CopyProgress['status']): void {
@@ -225,23 +234,30 @@ export async function replicate<Target extends DestinationTarget>(
       }),
   );
   try {
-    await transfer(
-      source,
-      destination,
-      connection,
-      replications,
-      reading,
-      clock,
-      snapshots,
-    );
+    try {
+      await transfer(
+        source,
+        destination,
+        connection,
+        replications,
+        reading,
+        clock,
+        snapshots,
+      );
+    } catch (error) {
+      for (const replication of replications)
+        if (!replication.ended) {
+          fail(replication, error, reading);
+        }
+    }
+    // The read ended, so no diff uses an index of a claim any more.
+    for (const replication of replications) await releaseClaims(replication);
   } catch (error) {
-    for (const replication of replications)
-      if (!replication.ended) {
-        fail(replication, error, reading);
-      }
+    // The read itself threw, such as from a source whose failureType()
+    // throws: each copy still open reports its end too (ADR 0056).
+    for (const replication of replications) replication.interrupt();
+    throw error;
   }
-  // The read ended, so no diff uses an index of a claim any more.
-  for (const replication of replications) await releaseClaims(replication);
   // A broken stream the source never ended settles here, after the read.
   for (const replication of replications) replication.settle();
   return {

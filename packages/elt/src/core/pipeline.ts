@@ -47,6 +47,7 @@ import {
   PassFailed,
   PassFinished,
   PassStarted,
+  PassUnrecorded,
   passChannels,
 } from './pass-channels.ts';
 import { RaisedFailure, raisedFrom } from './raised-failure.ts';
@@ -167,6 +168,15 @@ type UnrecordedPass<Target extends DestinationTarget> = {
   readonly error: unknown;
   readonly outcomes: readonly CopyOutcome<Target>[];
 };
+
+// How a pass that started ended: what its subscribers hear, what its
+// connection goes on with, and the escalated failure that stopped its read.
+type Ended<Target extends DestinationTarget> = {
+  readonly escalated: EscalatedFailure | undefined;
+} & (
+  | { readonly heard: PassFinished; readonly result: Pass<Target> }
+  | { readonly heard: PassUnrecorded; readonly result: UnrecordedPass<Target> }
+);
 
 // What a watch gives: a pass, or a dataset failure.
 export type WatchEvent<Target extends DestinationTarget> =
@@ -1013,104 +1023,182 @@ export class Pipeline<Target extends DestinationTarget> {
       ...covered(steps),
       ...unread.map(({ copy }) => ({ copy })),
     ];
-    let begun: RecordedPass<Target>;
+    let begun:
+      { readonly record: RecordedPass<Target> } | { readonly error: unknown };
     try {
-      begun = await this.history.begin(connection, declared, this.#now());
+      begun = {
+        record: await this.history.begin(connection, declared, this.#now()),
+      };
     } catch (error) {
-      return {
+      begun = { error };
+    }
+    await using _record = 'record' in begun ? begun.record : undefined;
+    // The pass runs in the stores that subscribers bind to its start, so a
+    // subscriber's async context follows the pass's work, as a span's
+    // context follows it (Node diagnostics_channel, Channel.runStores). The
+    // start is published once the history answered, so a subscriber that
+    // reads the history then finds the attempt, and exactly one end follows
+    // it on every path (ADR 0056).
+    return await passChannels.start.runStores(
+      new PassStarted(connection),
+      async () => {
+        let ended: Ended<Target>;
+        try {
+          ended =
+            'error' in begun
+              ? this.#unread(connection, declared, begun.error)
+              : await this.#read(
+                  connection,
+                  begun.record,
+                  asked,
+                  unread,
+                  signal,
+                  committed,
+                  snapshots,
+                );
+        } catch (error) {
+          passChannels.unrecorded.publish(
+            new PassUnrecorded(connection, { kind: 'broken', error }),
+          );
+          throw error;
+        }
+        const { heard, result, escalated } = ended;
+        if (heard instanceof PassFinished) passChannels.finish.publish(heard);
+        else passChannels.unrecorded.publish(heard);
+        // Its outcomes, which the end holds, show the copies that it stopped as
+        // cancelled.
+        if (escalated !== undefined) throw escalated;
+        return result;
+      },
+    );
+  }
+
+  // A pass whose start the history could not record: it reads nothing, so
+  // each outcome is empty.
+  #unread(
+    connection: Connection<Target>,
+    declared: readonly DeclaredCopy<Target>[],
+    error: unknown,
+  ): Ended<Target> {
+    return {
+      heard: new PassUnrecorded(connection, {
+        kind: 'unread',
+        error,
+        failureType: this.#unrecordedType(error),
+      }),
+      result: {
         kind: 'unrecorded',
         error,
-        outcomes: [...steps, ...unread].map(({ copy }) => ({
+        outcomes: declared.map(({ copy }) => ({
           copy,
           count: 0,
           deleted: 0,
           failures: [],
           cancelled: false,
         })),
-      };
-    }
-    await using record = begun;
-    // The pass runs in the stores that subscribers bind to its start, so a
-    // subscriber's async context follows the pass's work, as a span's
-    // context follows it (Node diagnostics_channel, Channel.runStores).
-    return await passChannels.start.runStores(
-      new PassStarted(connection),
-      async () => {
-        const { outcomes: read, escalated } = await replicate(
-          source,
-          connection.destination,
-          asked.flatMap((answer) =>
-            'upstream' in answer ? [answer.configured] : [],
-          ),
-          connection,
-          committed,
-          signal,
-          this.#clock,
-          snapshots,
-        );
-        // A copy whose source could not tell how current its upstream is was not
-        // read: what it would load could not be dated.
-        const outcomes: CopyOutcome<Target>[] = [
-          ...read,
-          ...asked.flatMap((answer) =>
-            'unknown' in answer
-              ? [
+      },
+      escalated: undefined,
+    };
+  }
+
+  // Reads the copies of a pass whose start the history recorded, and records
+  // how each ended.
+  async #read(
+    connection: Connection<Target>,
+    record: RecordedPass<Target>,
+    asked: readonly Asked<Target>[],
+    unread: readonly Unread<Target>[],
+    signal: AbortSignal | undefined,
+    committed: () => void,
+    snapshots: SnapshotIndexes,
+  ): Promise<Ended<Target>> {
+    const { source } = connection;
+    const { outcomes: read, escalated } = await replicate(
+      source,
+      connection.destination,
+      asked.flatMap((answer) =>
+        'upstream' in answer ? [answer.configured] : [],
+      ),
+      connection,
+      committed,
+      signal,
+      this.#clock,
+      snapshots,
+    );
+    // A copy whose source could not tell how current its upstream is was not
+    // read: what it would load could not be dated.
+    const outcomes: readonly CopyOutcome<Target>[] = Object.freeze([
+      ...read,
+      ...asked.flatMap((answer) =>
+        'unknown' in answer
+          ? [
+              {
+                copy: answer.configured.copy,
+                count: 0,
+                deleted: 0,
+                failures: [
                   {
-                    copy: answer.configured.copy,
-                    count: 0,
-                    deleted: 0,
-                    failures: [
-                      {
-                        partition: null,
-                        error: answer.unknown.error,
-                        failureType: source.failureType(answer.unknown.error),
-                      },
-                    ],
-                    cancelled: false,
+                    partition: null,
+                    error: answer.unknown.error,
+                    failureType: source.failureType(answer.unknown.error),
                   },
-                ]
+                ],
+                cancelled: false,
+              },
+            ]
+          : [],
+      ),
+      ...unread.map(({ copy, failure }) => ({
+        copy,
+        count: 0,
+        deleted: 0,
+        failures: [failure],
+        cancelled: false,
+      })),
+    ]);
+    try {
+      await record.finish(
+        outcomes,
+        new Map(
+          asked.flatMap((answer) =>
+            'upstream' in answer && answer.upstream !== null
+              ? [[answer.configured.copy.from.name, answer.upstream]]
               : [],
           ),
-          ...unread.map(({ copy, failure }) => ({
-            copy,
-            count: 0,
-            deleted: 0,
-            failures: [failure],
-            cancelled: false,
-          })),
-        ];
-        try {
-          await record.finish(
-            outcomes,
-            new Map(
-              asked.flatMap((answer) =>
-                'upstream' in answer && answer.upstream !== null
-                  ? [[answer.configured.copy.from.name, answer.upstream]]
-                  : [],
-              ),
-            ),
-            this.#now(),
-          );
-        } catch (error) {
-          // The copies committed once each, and the attempt stays running
-          // until the next start of a pass records it as failed.
-          if (escalated !== undefined) throw escalated;
-          return {
-            kind: 'unrecorded' as const,
-            error,
-            outcomes: Object.freeze(outcomes),
-          };
-        }
-        passChannels.finish.publish(new PassFinished(connection, outcomes));
-        // The history recorded the copies that it stopped as cancelled.
-        if (escalated !== undefined) throw escalated;
-        return Object.freeze({
-          kind: 'pass' as const,
-          connection,
-          outcomes: Object.freeze(outcomes),
-        });
-      },
-    );
+        ),
+        this.#now(),
+      );
+    } catch (error) {
+      // The copies committed once each, and the attempt stays running until
+      // the history records it as failed, when it can (ADR 0056).
+      return {
+        heard: new PassUnrecorded(connection, {
+          kind: 'read',
+          outcomes,
+          error,
+          failureType: this.#unrecordedType(error),
+        }),
+        result: { kind: 'unrecorded', error, outcomes },
+        escalated,
+      };
+    }
+    return {
+      heard: new PassFinished(connection, outcomes),
+      result: Object.freeze({ kind: 'pass', connection, outcomes }),
+      escalated,
+    };
+  }
+
+  // The failure type of what the history threw, for the end of a pass that it
+  // did not record. The end is known, so a history whose failureType() throws
+  // does not replace it: it named the error neither config nor transient, and
+  // every other failure is a system one.
+  #unrecordedType(error: unknown): FailureType {
+    try {
+      return this.history.failureType(error);
+    } catch {
+      return 'system';
+    }
   }
 
   // A pass that its sync history could not record fails alone when the

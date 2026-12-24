@@ -52,10 +52,10 @@
   },
   "dependencies": {
     "@eltjs/elt": "*",
-    "@zukhruf/async": "^0.8.757",
-    "@zukhruf/fs": "^0.8.757",
-    "@zukhruf/pool": "^0.8.757",
-    "@zukhruf/process": "^0.8.757",
+    "@zukhruf/async": "^0.8.763",
+    "@zukhruf/fs": "^0.8.763",
+    "@zukhruf/pool": "^0.8.763",
+    "@zukhruf/process": "^0.8.763",
     "ai": "^7.0.165",
     "file-type": "22.2.0",
     "music-metadata": "13.5.1",
@@ -65,7 +65,7 @@
   "devDependencies": {
     "@sinonjs/fake-timers": "15.4.0",
     "@types/sax": "^1.2.7",
-    "@zukhruf/parameterized-test": "^0.8.757",
-    "@zukhruf/testing": "^0.8.757"
+    "@zukhruf/parameterized-test": "^0.8.763",
+    "@zukhruf/testing": "^0.8.763"
   }
 }

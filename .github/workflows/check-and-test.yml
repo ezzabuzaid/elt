@@ -57,8 +57,6 @@ jobs:
       - name: Find what changed
         if: env.SELECTION == 'affected'
         uses: JanuaryLabs/zukhruf/.github/actions/affected-range@main
-        with:
-          tested-tags: ''
 
       # The checks of the whole tree run beside the affected targets.
       - name: Check Nx workspace sync
@@ -142,8 +140,6 @@ jobs:
       - name: Find what changed
         if: env.SELECTION == 'affected'
         uses: JanuaryLabs/zukhruf/.github/actions/affected-range@main
-        with:
-          tested-tags: ''
 
       - name: Lint, type check, test and build what changed
         run: npx nx "$SELECTION" -t lint typecheck test build --exclude='*,!elt-sqlserver,!sdk-microsoft-sql-server,!source-microsoft-sql-server,!vectorizer'
@@ -188,8 +184,6 @@ jobs:
       - name: Find what changed
         if: env.SELECTION == 'affected'
         uses: JanuaryLabs/zukhruf/.github/actions/affected-range@main
-        with:
-          tested-tags: ''
 
       - name: Lint, type check, test and build what changed
         run: npx nx "$SELECTION" -t lint typecheck test build --exclude='*,!tag:platform:darwin,!source-local-directory'

@@ -13,15 +13,21 @@ import type { WriteCount } from './writer.ts';
 // class. A subscriber that throws never stops the pass: Node reports the error
 // as an uncaught exception. Messages carry no scope: a host that runs several
 // passes tells its own by running them in an AsyncLocalStorage, as Node calls
-// a subscriber in the async context of the publisher.
+// a subscriber in the async context of the publisher. Each start is followed by
+// exactly one end, a finish or an unrecorded, as Node's TracingChannel always
+// produces an end for its start (ADR 0056).
 export const passChannels = {
   start: channel('elt:pass.start'),
   progress: channel('elt:copy.progress'),
   finish: channel('elt:pass.finish'),
+  unrecorded: channel('elt:pass.unrecorded'),
   failure: channel('elt:pass.failure'),
 };
 
-/** A pass began: its sync history recorded the attempt. */
+/**
+ * A pass began: its sync history recorded the attempt. When the history could
+ * not, a PassUnrecorded whose end is unread follows at once.
+ */
 export class PassStarted {
   readonly connection: Connection<DestinationTarget>;
   constructor(connection: Connection<DestinationTarget>) {
@@ -66,6 +72,39 @@ export class PassFinished {
   ) {
     this.connection = connection;
     this.outcomes = outcomes;
+  }
+}
+
+/**
+ * How a pass ended that its sync history holds no end of. unread: the history
+ * could not record the start, so the pass read nothing; error is the
+ * history's. read: the pass ran, and each outcome is what its copy committed,
+ * but the history could not record them; error is the history's. The
+ * failureType is the history's too, and system when its failureType() throws.
+ * broken: the pass threw error, so it has no outcomes; each copy still open
+ * first published an incomplete CopyProgress.
+ */
+export type UnrecordedEnd =
+  | {
+      readonly kind: 'unread';
+      readonly error: unknown;
+      readonly failureType: FailureType;
+    }
+  | {
+      readonly kind: 'read';
+      readonly outcomes: readonly CopyOutcome<DestinationTarget>[];
+      readonly error: unknown;
+      readonly failureType: FailureType;
+    }
+  | { readonly kind: 'broken'; readonly error: unknown };
+
+/** A pass ended, and its sync history holds no record of that end. */
+export class PassUnrecorded {
+  readonly connection: Connection<DestinationTarget>;
+  readonly end: UnrecordedEnd;
+  constructor(connection: Connection<DestinationTarget>, end: UnrecordedEnd) {
+    this.connection = connection;
+    this.end = end;
   }
 }
 

@@ -19,6 +19,7 @@ import {
   PassFailed,
   PassFinished,
   PassStarted,
+  PassUnrecorded,
   errorMessage,
   passChannels,
 } from '@eltjs/elt';
@@ -42,6 +43,7 @@ const channels = [
   passChannels.start,
   passChannels.progress,
   passChannels.finish,
+  passChannels.unrecorded,
   passChannels.failure,
   crawlChannels.start,
   crawlChannels.request,
@@ -123,6 +125,7 @@ export class EltInstrumentation extends InstrumentationBase {
     if (message instanceof PassStarted) this.#passStarted(message);
     if (message instanceof CopyProgress) this.#progressed(message);
     if (message instanceof PassFinished) this.#passFinished(message);
+    if (message instanceof PassUnrecorded) this.#passUnrecorded(message);
     if (message instanceof PassFailed) this.#passFailed(message);
     if (message instanceof CrawlStarted) this.#crawlStarted(message);
     if (message instanceof CrawlRequested) this.#requested(message);
@@ -180,6 +183,32 @@ export class EltInstrumentation extends InstrumentationBase {
         code: SpanStatusCode.ERROR,
         message: `${failed.join(', ')} did not load completely`,
       });
+    span?.end();
+  }
+
+  // A pass that ended with no record in its sync history: its span ends as an
+  // error, with why.
+  #passUnrecorded({ connection, end }: PassUnrecorded) {
+    const started = this.pass.getStore();
+    if (started === undefined) return;
+    const span = this.#passes.get(started);
+    this.#passes.delete(started);
+    const attributes = {
+      'elt.connection': connection.name,
+      ...(end.kind === 'broken' ? {} : { 'elt.failure_type': end.failureType }),
+    };
+    this.#log(
+      'ERROR',
+      `Connection ${connection.name} ended a pass that its sync history did not record: ${errorMessage(end.error)}`,
+      attributes,
+      span,
+      end.error,
+    );
+    span?.setAttributes(attributes);
+    span?.setStatus({
+      code: SpanStatusCode.ERROR,
+      message: errorMessage(end.error),
+    });
     span?.end();
   }
 

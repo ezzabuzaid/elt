@@ -29,5 +29,5 @@ _Avoid_: Result, status class
 _Avoid_: Queue size, backlog
 
 **Milestone record**:
-An INFO log record of the start or the end of a pass or a crawl, in the trace of its span.
+An INFO log record of the start or the end of a pass or a crawl, in the trace of its span. The end of a pass that the sync history did not record is an ERROR record.
 _Avoid_: Event, progress line
