@@ -42,7 +42,7 @@
     "@eltjs/elt": "^0.12.0",
     "@eltjs/elt-sqlite": "^0.12.0",
     "@zukhruf/fs": "^0.8.733",
-    "@zukhruf/sqlite-open": "^0.8.733",
+    "@zukhruf/sqlite-open": "^0.8.734",
     "@zukhruf/testing": "^0.8.733"
   }
 }

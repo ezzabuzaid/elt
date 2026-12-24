@@ -14,7 +14,7 @@
     "@tanstack/react-query": "5.104.5",
     "@zukhruf/async": "^0.8.733",
     "@zukhruf/single-flight": "^0.8.733",
-    "@zukhruf/sqlite-open": "^0.8.733",
+    "@zukhruf/sqlite-open": "^0.8.734",
     "hono": "5.0.3",
     "html-react-parser": "6.1.9",
     "react": "19.3.1",

@@ -56,7 +56,7 @@
     "@zukhruf/async": "^0.8.733",
     "@zukhruf/schema-drift": "^0.8.733",
     "@zukhruf/sql": "^0.8.733",
-    "@zukhruf/sqlite-open": "^0.8.733",
+    "@zukhruf/sqlite-open": "^0.8.734",
     "@zukhruf/sqlite-transaction": "^0.8.733",
     "ai": "^7.0.165"
   },

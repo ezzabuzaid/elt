@@ -46,7 +46,7 @@
     "@eltjs/parser-office": "^0.12.0",
     "@sinonjs/fake-timers": "15.4.0",
     "@zukhruf/parameterized-test": "^0.8.733",
-    "@zukhruf/sqlite-open": "^0.8.733",
+    "@zukhruf/sqlite-open": "^0.8.734",
     "@zukhruf/testing": "^0.8.733",
     "msw": "^3.0.10",
     "officeparser": "^8.8.0"

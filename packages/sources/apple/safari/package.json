@@ -21,7 +21,7 @@
     "@sinonjs/fake-timers": "15.4.0",
     "@zukhruf/database": "^0.8.733",
     "@zukhruf/fs": "^0.8.733",
-    "@zukhruf/sqlite-open": "^0.8.733",
+    "@zukhruf/sqlite-open": "^0.8.734",
     "@zukhruf/tcc": "^0.8.733",
     "@zukhruf/testing": "^0.8.733"
   }

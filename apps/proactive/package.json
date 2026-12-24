@@ -24,7 +24,7 @@
     "@zukhruf/process": "^0.8.733",
     "@zukhruf/schema-drift": "^0.8.733",
     "@zukhruf/shutdown": "^0.8.733",
-    "@zukhruf/sqlite-open": "^0.8.733",
+    "@zukhruf/sqlite-open": "^0.8.734",
     "postgres": "^4.3.0",
     "yaml": "2.9.0",
     "zod": "4.6.7"

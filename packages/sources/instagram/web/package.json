@@ -16,7 +16,7 @@
     "@zukhruf/async": "^0.8.733",
     "@zukhruf/fs": "^0.8.733",
     "@zukhruf/snapshot-differential": "^0.8.733",
-    "@zukhruf/sqlite-open": "^0.8.733",
+    "@zukhruf/sqlite-open": "^0.8.734",
     "p-memoize": "^8.0.0"
   },
   "devDependencies": {
