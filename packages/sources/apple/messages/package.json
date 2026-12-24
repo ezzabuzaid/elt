@@ -18,10 +18,10 @@
   "devDependencies": {
     "@eltjs/elt-sqlite": "*",
     "@sinonjs/fake-timers": "15.4.0",
-    "@zukhruf/database": "^0.8.737",
-    "@zukhruf/fs": "^0.8.737",
-    "@zukhruf/pool": "^0.8.737",
-    "@zukhruf/sqlite-open": "^0.8.737",
-    "@zukhruf/testing": "^0.8.737"
+    "@zukhruf/database": "^0.8.738",
+    "@zukhruf/fs": "^0.8.738",
+    "@zukhruf/pool": "^0.8.738",
+    "@zukhruf/sqlite-open": "^0.8.738",
+    "@zukhruf/testing": "^0.8.738"
   }
 }

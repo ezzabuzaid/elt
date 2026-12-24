@@ -36,11 +36,11 @@
   },
   "dependencies": {
     "@types/mssql": "^12.3.2",
-    "@zukhruf/sql": "^0.8.737",
+    "@zukhruf/sql": "^0.8.738",
     "mssql": "^12.8.5"
   },
   "devDependencies": {
-    "@zukhruf/parameterized-test": "^0.8.737",
-    "@zukhruf/testing": "^0.8.737"
+    "@zukhruf/parameterized-test": "^0.8.738",
+    "@zukhruf/testing": "^0.8.738"
   }
 }

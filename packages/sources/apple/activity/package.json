@@ -14,15 +14,15 @@
     "@eltjs/elt": "*",
     "@eltjs/sdk-apple-biome": "0.0.1",
     "@eltjs/sdk-apple-knowledge": "0.0.1",
-    "@zukhruf/async": "^0.8.737",
-    "@zukhruf/snapshot-differential": "^0.8.737"
+    "@zukhruf/async": "^0.8.738",
+    "@zukhruf/snapshot-differential": "^0.8.738"
   },
   "devDependencies": {
     "@eltjs/elt-sqlite": "*",
     "@sinonjs/fake-timers": "15.4.0",
-    "@zukhruf/fs": "^0.8.737",
-    "@zukhruf/sqlite-open": "^0.8.737",
-    "@zukhruf/tcc": "^0.8.737",
-    "@zukhruf/testing": "^0.8.737"
+    "@zukhruf/fs": "^0.8.738",
+    "@zukhruf/sqlite-open": "^0.8.738",
+    "@zukhruf/tcc": "^0.8.738",
+    "@zukhruf/testing": "^0.8.738"
   }
 }
