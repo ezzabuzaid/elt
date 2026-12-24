@@ -7,7 +7,7 @@ import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { fileURLToPath } from 'node:url';
-import { promisify } from 'node:util';
+import { type CustomPromisifyLegacy, promisify } from 'node:util';
 
 import { Lock, SemaphoreSlim } from '@zukhruf/async';
 import {
@@ -110,7 +110,9 @@ async function* readFromStart(
   yield* source.read(catalog, resumed, options);
 }
 
-const execFile = promisify(execFileCallback);
+const command: CustomPromisifyLegacy<typeof execFileCallback.__promisify__> =
+  execFileCallback;
+const execFile = promisify(command);
 
 // The helper @eltjs/sdk-apple-eventkit compiles, which the live tests read
 // this Mac's reminders through.
@@ -462,7 +464,9 @@ class ScratchList implements AsyncDisposable {
       await ScratchList.#run('add', { listId: this.id, reminders }),
     );
     assert.ok(Array.isArray(added));
-    return added.map(String);
+    const ids = added.map(String);
+    assert.ok(!ids.includes(''), 'a reminder has no identifier');
+    return ids;
   }
 
   async rename(itemId: string, title: string): Promise<void> {
@@ -689,7 +693,7 @@ test('Reminders extracts every stream of a list on this Mac into SQLite', async 
   assert.equal(listRow?.id, list.id);
   assert.deepEqual(
     records(source.accounts).map(({ id }) => id),
-    [listRow?.accountId],
+    [listRow.accountId],
   );
   const reminderRow = (name: string) => {
     const row = reminders.find((found) => found.name === name);
@@ -1281,15 +1285,18 @@ test('Reminders rejects malformed records and preserves its target on access or 
 
   // Malformed documents on purpose: each must fail the read.
   const { name: _name, ...unnamed } = reminder();
-  for (const invalid of [
-    unnamed,
-    reminder({ id: '' }),
-    reminder({ priority: 10 }),
-    { ...reminder(), completed: 'yes' },
-  ]) {
+  for (const [invalid, message] of [
+    [unnamed, /invalid reminders/],
+    [reminder({ id: '' }), /invalid reminders/],
+    [reminder({ priority: 10 }), /invalid reminders/],
+    [
+      { ...reminder(), completed: 'yes' },
+      /wrote an invalid reminder\.completed/,
+    ],
+  ] as const) {
     // @ts-expect-error -- each document is malformed on purpose
     answer({ documents: [invalid] });
-    await assert.rejects(run(), /invalid reminders/);
+    await assert.rejects(run(), message);
     assert.deepEqual(loaded(), previous);
   }
   // Access failures as the helper reports them on stderr; revoked access fails
@@ -1345,8 +1352,8 @@ test('Reminders snapshot incremental writes only changed reminders of a list on 
     { title: 'Buy milk' },
     { title: 'Call Ann' },
   );
-  assert.ok(milk);
-  assert.ok(ann);
+  if (milk === undefined || ann === undefined)
+    throw new Error('a reminder was not added');
   const source = liveSource(list);
   await using scratch = await new TemporaryFiles().directory('elt-rem-');
   const sqlite = withWarehouse(

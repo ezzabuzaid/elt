@@ -48,16 +48,18 @@ ${classNamed('NSDictionary')}<string>name</string><integer>7</integer>`,
   assert.deepEqual(decodeArchive(bytes), { name: 7, 7: 'name' });
 });
 
-test('an archived dictionary with objects for keys is refused by the name of its class', async () => {
+test('an archived dictionary with lists and objects for keys reads by their JSON, so no entry takes the place of another', async () => {
   const bytes = await archive(
-    `<dict><key>NS.keys</key><array>${uid(3)}${uid(4)}</array><key>NS.objects</key><array>${uid(6)}${uid(6)}</array><key>$class</key>${uid(2)}</dict>
-${classNamed('NSDictionary')}<dict><key>row</key><integer>1</integer><key>$class</key>${uid(5)}</dict><dict><key>row</key><integer>2</integer><key>$class</key>${uid(5)}</dict>
-${classNamed('NSIndexPath')}<string>value</string>`,
+    `<dict><key>NS.keys</key><array>${uid(3)}${uid(4)}${uid(5)}${uid(6)}</array><key>NS.objects</key><array>${uid(9)}${uid(10)}${uid(9)}${uid(10)}</array><key>$class</key>${uid(2)}</dict>
+${classNamed('NSDictionary')}<dict><key>NS.objects</key><array>${uid(9)}${uid(10)}</array><key>$class</key>${uid(7)}</dict><dict><key>NS.objects</key><array>${uid(11)}</array><key>$class</key>${uid(7)}</dict><dict><key>row</key><integer>1</integer><key>$class</key>${uid(8)}</dict><dict><key>row</key><integer>2</integer><key>$class</key>${uid(8)}</dict>
+${classNamed('NSArray')}${classNamed('NSIndexPath')}<string>a</string><string>b</string><string>a,b</string>`,
   );
 
-  assert.throws(() => decodeArchive(bytes), {
-    name: 'TypeError',
-    message: 'A key of an NSDictionary is not text',
+  assert.deepEqual(decodeArchive(bytes), {
+    '["a","b"]': 'a',
+    '["a,b"]': 'b',
+    '{"$class":"NSIndexPath","row":1}': 'a',
+    '{"$class":"NSIndexPath","row":2}': 'b',
   });
 });
 

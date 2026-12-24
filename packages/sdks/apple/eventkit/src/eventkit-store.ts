@@ -145,7 +145,7 @@ export abstract class EventKitStore<Query extends EventKitQuery, Contents> {
         ],
         signal,
       ),
-      (line) => inContentOrder(eventKitDocument.parse(JSON.parse(line))),
+      (line) => inContentOrder(parseDocument(line)),
     ).catch((error: unknown) => {
       throw this.failure(error);
     });
@@ -301,4 +301,21 @@ function compareKeys(a: SortKey, b: SortKey): number {
     return String(left) < String(right) ? -1 : 1;
   }
   return 0;
+}
+
+// The document of one line that the helper wrote. A line of another shape is
+// an error that names the document and the field.
+function parseDocument(line: string): EventKitDocument {
+  const written: unknown = JSON.parse(line);
+  const parsed = eventKitDocument.safeParse(written);
+  if (parsed.success) return parsed.data;
+  const type =
+    typeof written === 'object' && written !== null && 'type' in written
+      ? String(written.type)
+      : 'document';
+  const path = parsed.error.issues[0]?.path ?? [];
+  throw new TypeError(
+    `The EventKit helper wrote an invalid ${[type, ...path].join('.')}`,
+    { cause: parsed.error },
+  );
 }

@@ -111,7 +111,9 @@ export class StubEventKitHelper implements AsyncDisposable {
 
   // The helper parses the request it receives, so keys ignore property order.
   static #key(request: HelperRequest): string {
-    const sorted = Object.fromEntries(Object.entries(request).toSorted());
+    const sorted = Object.fromEntries(
+      Object.entries(request).toSorted(([a], [b]) => (a < b ? -1 : 1)),
+    );
     return hash('sha1', JSON.stringify(sorted));
   }
 
@@ -141,7 +143,9 @@ const fail = (stderr) => {
 const stay = () => setInterval(() => {}, 1 << 30);
 const key = (request) =>
   createHash('sha1')
-    .update(JSON.stringify(Object.fromEntries(Object.entries(request).toSorted())))
+    .update(JSON.stringify(Object.fromEntries(
+      Object.entries(request).toSorted(([a], [b]) => (a < b ? -1 : 1)),
+    )))
     .digest('hex');
 
 if (command === 'read') {

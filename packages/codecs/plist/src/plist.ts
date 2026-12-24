@@ -208,12 +208,14 @@ function decodeClass(
       const keys = asArray(value['NS.keys']).map(resolve);
       const values = asArray(value['NS.objects']).map(resolve);
       return Object.fromEntries(
-        keys.map((key, index) => {
-          // Two objects would read as one text, and one entry would be lost.
-          if (key !== null && typeof key === 'object')
-            throw new TypeError(`A key of an ${className} is not text`);
-          return [String(key), values[index] ?? null];
-        }),
+        keys.map((key, index) => [
+          // A key can be a list, as in the App.Intent stream of Biome. Its JSON
+          // keeps two keys apart that String would write as one text.
+          key !== null && typeof key === 'object'
+            ? JSON.stringify(key)
+            : String(key),
+          values[index] ?? null,
+        ]),
       );
     }
     case 'NSArray':

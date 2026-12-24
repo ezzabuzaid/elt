@@ -10,9 +10,9 @@ import { basename, dirname, join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { Readable } from 'node:stream';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { promisify } from 'node:util';
+import { type CustomPromisifyLegacy, promisify } from 'node:util';
 
-import { Lock, SemaphoreSlim } from '@zukhruf/async';
+import { Latch, Lock, SemaphoreSlim } from '@zukhruf/async';
 import {
   CheckpointStore,
   ConsumerGroup,
@@ -124,7 +124,9 @@ async function* readFromStart(
   yield* source.read(catalog, resumed, options);
 }
 
-const execFile = promisify(execFileCallback);
+const command: CustomPromisifyLegacy<typeof execFileCallback.__promisify__> =
+  execFileCallback;
+const execFile = promisify(command);
 
 // The helper @eltjs/sdk-apple-eventkit compiles, which the live tests read
 // this Mac's calendars through.
@@ -525,7 +527,9 @@ class ScratchCalendar implements AsyncDisposable {
       await ScratchCalendar.#run('add', { calendarId: this.id, events }),
     );
     assert.ok(Array.isArray(added));
-    return added.map(String);
+    const ids = added.map(String);
+    assert.ok(!ids.includes(''), 'an event has no identifier');
+    return ids;
   }
 
   // Renames or moves a nonrecurring event.
@@ -751,7 +755,7 @@ test('Calendar extracts every scalar stream of a calendar on this Mac into SQLit
     alarms: [-600, -1800, -3600],
     rule: { frequency: 2, count: 3, daysOfTheMonth: [-1] },
   });
-  assert.ok(itemId);
+  if (itemId === undefined) throw new Error('no event was added');
   const source = liveSource(calendar);
   await using scratch = await new TemporaryFiles().directory('elt-calendar-');
   const sqlite = withWarehouse(
@@ -1220,7 +1224,10 @@ test('Calendar rejects malformed records and preserves prior rows on native fail
   const { name: _name, ...unnamed } = occurrence();
   for (const [document, message] of [
     [unnamed, /invalid events/],
-    [{ ...occurrence(), body: { nested: true } }, /invalid events\.body/],
+    [
+      { ...occurrence(), body: { nested: true } },
+      /wrote an invalid occurrence\.body/,
+    ],
     [occurrence({ allDay: true, startDay: 'not-a-date' }), /invalid events/],
     [
       occurrence({ endMs: at('2025-01-02T05:00:00.000Z') }),
@@ -1298,8 +1305,8 @@ test('Calendar snapshot incremental reconciles renamed, moved, added and removed
       end: '2025-01-07T07:00:00.000Z',
     },
   );
-  assert.ok(standup);
-  assert.ok(review);
+  if (standup === undefined || review === undefined)
+    throw new Error('an event was not added');
   const source = liveSource(calendar);
   await using scratch = await new TemporaryFiles().directory('elt-cal-');
   const sqlite = withWarehouse(
@@ -1343,7 +1350,7 @@ test('Calendar snapshot incremental reconciles renamed, moved, added and removed
     start: '2025-01-08T06:00:00.000Z',
     end: '2025-01-08T07:00:00.000Z',
   });
-  assert.ok(planning);
+  if (planning === undefined) throw new Error('no event was added');
   assert.deepEqual(await run(), [{ count: 2, deleted: 1 }]);
   assert.deepEqual(loaded(), [
     { id: liveEventId(calendar, standup), name: 'Daily' },
@@ -1449,8 +1456,8 @@ test('Calendar loads an occurrence of a calendar on this Mac that spans two of t
       end: '2025-06-02T07:00:00.000Z',
     },
   );
-  assert.ok(spanning);
-  assert.ok(late);
+  if (spanning === undefined || late === undefined)
+    throw new Error('an event was not added');
   const source = liveSource(calendar, window);
   await using scratch = await new TemporaryFiles().directory('elt-cal-');
   const sqlite = withWarehouse(
@@ -1531,8 +1538,8 @@ test('Calendar links alarms, recurrence rules and rule values to their occurrenc
   assert.equal(rule?.eventId, event.id);
   assert.equal(rule?.occurrenceCount, 3);
   assert.equal(value?.component, 'daysOfTheMonth');
-  assert.equal(value?.value, -1);
-  assert.equal(value?.ruleId, rule?.id);
+  assert.equal(value.value, -1);
+  assert.equal(value.ruleId, rule.id);
 });
 
 test('Calendar numbers alarms in firing order in every helper process, whatever order EventKit returns them in', async (t) => {
@@ -1636,7 +1643,7 @@ test(
       timeZone: 'Asia/Amman',
       rule: { frequency: 1, count: 3 },
     });
-    assert.ok(weekly);
+    if (weekly === undefined) throw new Error('no event was added');
     const source = liveSource(calendar);
     await using scratch = await new TemporaryFiles().directory('elt-cal-');
     const sqlite = withWarehouse(
@@ -1867,10 +1874,13 @@ test('iCalendar parsing unfolds lines, keeps parameters and vendor properties, a
   const of = (stream: Stream, item: string) =>
     rows(stream).filter(({ calendarItemId }) => calendarItemId === item);
   const components = of(source.icsComponents, 'windows');
-  const named = new Map(components.map(({ id, name }) => [id, name]));
+  const named = new Map(components.map(({ id, name }) => [id, String(name)]));
   assert.deepEqual(
     components
-      .map(({ parentId, name }) => `${named.get(parentId) ?? '-'} > ${name}`)
+      .map(
+        ({ parentId, name }) =>
+          `${named.get(parentId) ?? '-'} > ${String(name)}`,
+      )
       .sort(),
     [
       '- > VCALENDAR',
@@ -1890,7 +1900,7 @@ test('iCalendar parsing unfolds lines, keeps parameters and vendor properties, a
       parameters: rows(source.icsParameters)
         .filter(({ propertyId }) => propertyId === found.id)
         .map(({ position, valuePosition, name, value }) => ({
-          at: `${position}.${valuePosition}`,
+          at: `${String(position)}.${String(valuePosition)}`,
           name,
           value,
         })),
@@ -2107,8 +2117,8 @@ test('Calendar ICS streams load a series with a moved and a deleted occurrence, 
       timeZone: 'Asia/Amman',
     },
   );
-  assert.ok(series);
-  assert.ok(single);
+  if (series === undefined || single === undefined)
+    throw new Error('an event was not added');
   await calendar.detach(
     series,
     '2025-01-08T06:00:00.000Z',
@@ -2473,14 +2483,14 @@ const attachmentsICS = [
 
 test('Calendar attachment files come from the fetcher, inline data, or stay null when unreachable', async () => {
   await using stub = await StubEventKitHelper.create();
-  const fetched: string[] = [];
+  const fetched: (string | null)[][] = [];
   const source = new AppleCalendarSource({
     store: new CalendarStore(stub.path, { env: process.env }),
     ...january,
     attachments: async ({ uri, filename, formatType }, path) => {
-      fetched.push(`${filename}:${formatType}`);
+      fetched.push([filename, formatType]);
       if (uri.includes('denied')) return false;
-      await writeFile(path, `bytes of ${filename}`);
+      await writeFile(path, `bytes of ${String(filename)}`);
       return true;
     },
   });
@@ -2521,7 +2531,10 @@ test('Calendar attachment files come from the fetcher, inline data, or stay null
     [{ copy, count: 3, deleted: 0 }],
   );
   // Inline content never reaches the fetcher.
-  assert.deepEqual(fetched, ['diagram.png:image/png', 'private.pdf:null']);
+  assert.deepEqual(fetched, [
+    ['diagram.png', 'image/png'],
+    ['private.pdf', null],
+  ]);
   using database = open(sqlite.path, { readOnly: true });
   assert.deepEqual(
     database
@@ -2686,14 +2699,14 @@ test('Calendar attachment files need a fetcher, but attachment metadata does not
 
 test('a Calendar pass the host stops while an attachment downloads ends at once with the stop and is recorded cancelled', async () => {
   await using stub = await StubEventKitHelper.create();
-  const downloading = Promise.withResolvers<void>();
+  const downloading = new Latch();
   const source = new AppleCalendarSource({
     store: new CalendarStore(stub.path, { env: process.env }),
     ...january,
     // A download that never ends on its own, as one that the network stalls:
     // only the read's signal ends it.
     attachments: (_attachment, _path, signal) => {
-      downloading.resolve();
+      downloading.open();
       const stopped = Promise.withResolvers<boolean>();
       signal?.addEventListener('abort', () => stopped.reject(signal.reason));
       return stopped.promise;
@@ -2731,7 +2744,7 @@ test('a Calendar pass the host stops while an attachment downloads ends at once 
   const sleeping = new Error('the Mac is going to sleep');
 
   const loading = pipeline.run({ signal: sleep.signal });
-  await downloading.promise;
+  await downloading.wait();
   sleep.abort(sleeping);
   const outcome = await loading.then(
     () => 'loaded',
@@ -3291,11 +3304,11 @@ test('a Drive shortcut downloads its target, and a link-shared file sends its re
 type GoogleAnswer = { readonly status: number; readonly body: unknown };
 
 async function stalledGoogle(answers: ReadonlyMap<string, GoogleAnswer>) {
-  const stalled = Promise.withResolvers<void>();
+  const stalled = new Latch();
   const server = createServer((request, response) => {
     const answer = answers.get(String(request.url));
     if (answer === undefined) {
-      stalled.resolve();
+      stalled.open();
       return;
     }
     response
@@ -3323,7 +3336,7 @@ async function stalledGoogle(answers: ReadonlyMap<string, GoogleAnswer>) {
   };
   return {
     requester,
-    stalled: stalled.promise,
+    stalled: stalled.wait(),
     async [Symbol.asyncDispose]() {
       server.closeAllConnections();
       server.close();
@@ -3425,7 +3438,7 @@ test('Calendar reads as documented views where occurrences keep their own identi
     end: '2025-01-01T10:00:00.000Z',
     rule: { frequency: 1, count: 3 },
   });
-  assert.ok(series);
+  if (series === undefined) throw new Error('no event was added');
   // A moved occurrence gives the series' export a second VEVENT.
   await calendar.detach(
     series,

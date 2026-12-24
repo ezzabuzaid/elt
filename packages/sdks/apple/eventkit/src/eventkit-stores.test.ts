@@ -840,7 +840,7 @@ test('attendees come back in content order and alarms in firing order, whatever 
     ['Ann', 'Bo'],
   );
   assert.deepEqual(
-    first?.alarms.map(({ relativeOffset, absoluteMs }) =>
+    first.alarms.map(({ relativeOffset, absoluteMs }) =>
       absoluteMs === undefined ? relativeOffset : new Date(absoluteMs),
     ),
     [

@@ -14,6 +14,7 @@ import { fileURLToPath } from 'node:url';
 import { TemporaryFiles } from '@zukhruf/fs';
 import { test } from '@zukhruf/parameterized-test';
 import { Command, ExitError } from '@zukhruf/process';
+import { z } from 'zod';
 
 // A person at the Mac runs this suite (npx nx run sdk-apple-eventkit:test-prompt)
 // and answers each prompt, either way. Each test launches an app that macOS
@@ -80,6 +81,13 @@ try {
 writeFileSync(output, JSON.stringify({ before, read, after: service.status() }));
 `;
 
+// What the probe writes.
+const probed = z.strictObject({
+  before: z.string(),
+  read: z.string(),
+  after: z.string(),
+});
+
 void test.each(
   [
     {
@@ -137,7 +145,7 @@ void test.each(
           const result = await readFile(output, 'utf8').catch(async () =>
             assert.fail(await readFile(log, 'utf8')),
           );
-          const { before, read, after } = JSON.parse(result);
+          const { before, read, after } = probed.parse(JSON.parse(result));
           assert.equal(before, 'notDetermined');
           assert.notEqual(after, 'notDetermined');
           assert.equal(read, after === 'fullAccess' ? 'read' : denied);
