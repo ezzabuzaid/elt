@@ -492,6 +492,7 @@ packages/sdks/microsoft/sql-server/    SQL Server SDK (sdk-microsoft-sql-server)
 packages/sources/microsoft/sql-server/ SQL Server source (source-microsoft-sql-server)
 packages/sdks/sqlite/database/         SQLite database SDK (sdk-sqlite-database)
 packages/sources/sqlite/database/      SQLite database source (source-sqlite-database)
+packages/sdks/parquet/files/           Parquet files SDK (sdk-parquet-files)
 packages/sources/local/directory/      File-system source (source-local-directory)
 packages/eca/              Event-condition-action rules over loaded data
 packages/transcription-local/ Local audio transcription over installed speech models
