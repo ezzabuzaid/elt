@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
-import { Latch, SemaphoreSlim } from '@zukhruf/async';
+import { SemaphoreSlim } from '@zukhruf/async';
 import type { SqlServerQueryable } from '@zukhruf/sql/sqlserver';
 import { waitFor } from '@zukhruf/testing/async';
 import { SqlServer } from '@zukhruf/testing/sqlserver';
@@ -26,6 +26,8 @@ import {
   SqlServerSyncHistory,
   warehouse,
 } from './index.ts';
+import { heldStep } from './testing/held-step.ts';
+import { holding } from './testing/holding.ts';
 
 const sqlServer = new SqlServer({
   environment: process.env,
@@ -65,20 +67,6 @@ class Filled extends Gauge<number> {
   protected async read(): Promise<number> {
     return 0;
   }
-}
-
-// A wait the test ends, and a promise that settles once the read reached it.
-function latch() {
-  const reached = new Latch();
-  const released = new Latch();
-  return {
-    reached: reached.wait(),
-    release: () => released.open(),
-    step: async () => {
-      reached.open();
-      await released.wait();
-    },
-  };
 }
 
 // One note, read after a wait.
@@ -173,32 +161,12 @@ async function sessions(admin: SqlServerQueryable) {
   });
 }
 
-// Runs text in a transaction of dataSource, and holds the transaction open
-// until its disposal, which commits it (a copy of `holding` in the tests of
-// sdk-microsoft-sql-server and source-microsoft-sql-server).
-async function holding(dataSource: SqlServerQueryable, text: string) {
-  const ran = new Latch();
-  const release = new Latch();
-  const transaction = dataSource.transaction(async (open) => {
-    await open.query(text, {});
-    ran.open();
-    await release.wait();
-  });
-  await Promise.race([ran.wait(), transaction]);
-  return {
-    [Symbol.asyncDispose]: async () => {
-      release.open();
-      await transaction;
-    },
-  };
-}
-
 test(
   'a pass whose history session the server ends while the stream waits records its outcome on a session of its own, and its run gives its result',
   { skip: emulation },
   async () => {
     await using database = await scratch();
-    const wait = latch();
+    const wait = heldStep();
     const source = new Waiting(wait.step);
     const passing = pass(database.login, source);
     await wait.reached;
@@ -232,7 +200,7 @@ test(
   { skip: emulation },
   async (t) => {
     await using database = await scratch();
-    const wait = latch();
+    const wait = heldStep();
     const source = new Waiting(wait.step);
     const passing = pass(database.login, source);
     await wait.reached;
@@ -282,7 +250,7 @@ test(
   { skip: emulation },
   async () => {
     await using database = await scratch();
-    const wait = latch();
+    const wait = heldStep();
     const source = new Waiting(wait.step);
     const passing = pass(database.login, source);
     await wait.reached;
@@ -330,7 +298,7 @@ test(
   { skip: emulation },
   async (t) => {
     await using database = await scratch();
-    const wait = latch();
+    const wait = heldStep();
     const source = new Waiting(wait.step);
     const passing = pass(database.login, source);
     await wait.reached;

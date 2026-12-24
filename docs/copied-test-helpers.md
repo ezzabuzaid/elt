@@ -253,3 +253,23 @@ A test that loads in a child process applies in the child's own code, after it m
 ### SQL Server: the database of a test
 
 Each test file of `packages/destinations/sqlserver`, and `packages/vectorizer/src/sqlserver.test.ts`, applies `warehouse`, the declaration of every fixed object of the warehouse (elt-sqlserver ADR 0020), on a `SqlServerDataSource` of its own, in the function that makes the test's database, after it turns on row versions. `@zukhruf/testing` has no SQL Server template, so each database applies it on its own. `index.test.ts` names it `applyWarehouse(login)`, because two tests apply only after a load that the missing or stale tables refused, and `index.test.ts` and `pass-status.test.ts` take `applied: false` for a database where the host applied nothing. A database that keeps no row versions gets no warehouse in `index.test.ts` unless a test asks for it: its tests show that the first load refuses it before it makes anything, and a test that records the pass applies it, since the sync history's tables are in it.
+
+## Held step
+
+`heldStep()` gives a step of a read that waits until the test releases it, and a promise that settles once the read reached it.
+
+- `src/testing/held-step.ts` of `packages/destinations/sqlite`, `packages/destinations/postgresql` and `packages/destinations/sqlserver`, each from three or more places of its package. The three files are the same but for a comment.
+
+## Held transaction of SQL Server
+
+`holding(dataSource, text)` runs a text in a transaction and holds the transaction open until its disposal, which commits it.
+
+- `packages/destinations/sqlserver`: `src/testing/holding.ts`, from three places.
+- Copied, one place in the package: `packages/sources/microsoft/sql-server/src/sql-server-source.test.ts` and `packages/sdks/microsoft/sql-server/src/sql-server-database.test.ts`. The copy of the SDK uses a typed `Promise.withResolvers()`, because the package has no `@zukhruf/async`.
+
+## Small copies, one place in each package
+
+- The order of rows by their JSON text, for a comparison that regards no order: `sorted` in two files of `packages/opentelemetry`, `byText` in `derived-during-pass.test.ts` of `packages/destinations/sqlite` and in `sqlite-source.test.ts` of `packages/sources/sqlite/database`.
+- `readable(destination, position?)`, whether a destination still reads as of a position: `as-of-reading.test.ts` of `packages/destinations/postgresql` and `reading.test.ts` of `packages/destinations/sqlserver`.
+- `pollDue`, the wait for the next poll of a watch: the tests of `packages/sources/apple/contacts`, `apple/messages` and `packages/sources/slack/desktop`.
+- `promisify(execFile)` typed with `CustomPromisifyLegacy`: about nine test files, one in each package. `Command` of `@zukhruf/process` takes its place (#8581).

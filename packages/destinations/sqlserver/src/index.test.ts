@@ -32,6 +32,7 @@ import {
   SqlServerSyncHistory,
   warehouse as warehouseDeclaration,
 } from './index.ts';
+import { holding } from './testing/holding.ts';
 
 // SQL Server 2025, the oldest engine that the destination loads.
 const sqlServer = new SqlServer({
@@ -173,26 +174,6 @@ const pipeline = (login: SqlServerLogin, source: Notes) => {
   };
 };
 
-// Runs text in a transaction of dataSource, and holds the transaction open
-// until its disposal, which commits it (a copy of `holding` in the tests of
-// sdk-microsoft-sql-server and source-microsoft-sql-server).
-async function holding(dataSource: SqlServerQueryable, text: string) {
-  const ran = new Latch();
-  const release = new Latch();
-  const transaction = dataSource.transaction(async (open) => {
-    await open.query(text, {});
-    ran.open();
-    await release.wait();
-  });
-  await Promise.race([ran.wait(), transaction]);
-  return {
-    [Symbol.asyncDispose]: async () => {
-      release.open();
-      await transaction;
-    },
-  };
-}
-
 test(
   'a pipeline appends each run of a stream to its reader view, resumes from its checkpoint, records each pass, and gives a position for each pass that committed',
   { skip: emulation },
@@ -243,9 +224,9 @@ test(
         { status: 'succeeded', target_table: 'notes', written_count: '0' },
       ],
     );
-    assert.ok(!('expired' in afterFirst));
+    if ('expired' in afterFirst) throw new Error(afterFirst.expired);
     assert.strictEqual(afterFirst.length, 1);
-    assert.ok(!('expired' in afterSecond));
+    if ('expired' in afterSecond) throw new Error(afterSecond.expired);
     assert.strictEqual(afterSecond.length, 2);
     assert.deepEqual(afterNothing, afterSecond);
     assert.deepEqual(await warehouse.positions(afterFirst[0]), [
@@ -745,7 +726,7 @@ test(
       assert.ok('expired' in expired, `${first} reads`);
       assert.match(expired.expired, /retention/);
       const reading = await warehouse.reading(second);
-      assert.ok(!('expired' in reading));
+      if ('expired' in reading) throw new Error(reading.expired);
       await using _reading = reading;
       assert.deepEqual(
         await reading.sql.query(

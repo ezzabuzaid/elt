@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
-import { Latch, SemaphoreSlim } from '@zukhruf/async';
+import { SemaphoreSlim } from '@zukhruf/async';
 import { SqlServerConnectionClosedError } from '@zukhruf/sql/sqlserver';
 import { waitFor } from '@zukhruf/testing/async';
 import { SqlServer } from '@zukhruf/testing/sqlserver';
@@ -27,6 +27,7 @@ import {
   grantReading,
   warehouse as warehouseDeclaration,
 } from './index.ts';
+import { heldStep } from './testing/held-step.ts';
 
 const sqlServer = new SqlServer({
   environment: process.env,
@@ -168,20 +169,6 @@ function warehouse(login: SqlServerLogin) {
     return pipeline.run();
   };
   return { destination, pipeline, run };
-}
-
-// A wait the test ends, and a promise that settles once the read reached it.
-function latch() {
-  const reached = new Latch();
-  const released = new Latch();
-  return {
-    reached: reached.wait(),
-    release: () => released.open(),
-    step: async () => {
-      reached.open();
-      await released.wait();
-    },
-  };
 }
 
 async function newest(destination: SqlServerDestination): Promise<string> {
@@ -355,7 +342,7 @@ test(
     const { destination, run } = warehouse(database.login);
     await run([note('n1', 1), checkpoint(1)]);
     const before = await newest(destination);
-    const wait = latch();
+    const wait = heldStep();
     const second = run([
       note('n1', 2, 'changed'),
       note('n2', 1),

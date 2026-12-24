@@ -1,11 +1,8 @@
 import assert from 'node:assert/strict';
 
-import { Latch, SemaphoreSlim } from '@zukhruf/async';
+import { SemaphoreSlim } from '@zukhruf/async';
 import { test } from '@zukhruf/parameterized-test';
-import {
-  SqlServerError,
-  type SqlServerQueryable,
-} from '@zukhruf/sql/sqlserver';
+import { SqlServerError } from '@zukhruf/sql/sqlserver';
 import { SqlServer } from '@zukhruf/testing/sqlserver';
 
 import {
@@ -29,6 +26,7 @@ import {
   SqlServerSyncHistory,
   warehouse,
 } from './index.ts';
+import { holding } from './testing/holding.ts';
 
 const sqlServer = new SqlServer({
   environment: process.env,
@@ -227,26 +225,6 @@ async function failure(running: Promise<unknown>): Promise<string> {
   );
   assert.ok(error instanceof PipelineError, 'the run fails');
   return String(error.errors[0]);
-}
-
-// Runs text in a transaction of dataSource, and holds the transaction open
-// until its disposal, which commits it (a copy of `holding` in the tests of
-// sdk-microsoft-sql-server and source-microsoft-sql-server).
-async function holding(dataSource: SqlServerQueryable, text: string) {
-  const ran = new Latch();
-  const release = new Latch();
-  const transaction = dataSource.transaction(async (open) => {
-    await open.query(text, {});
-    ran.open();
-    await release.wait();
-  });
-  await Promise.race([ran.wait(), transaction]);
-  return {
-    [Symbol.asyncDispose]: async () => {
-      release.open();
-      await transaction;
-    },
-  };
 }
 
 test(

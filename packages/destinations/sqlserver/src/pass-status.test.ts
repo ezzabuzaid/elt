@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
-import { Latch, SemaphoreSlim } from '@zukhruf/async';
+import { SemaphoreSlim } from '@zukhruf/async';
 import { SqlServer } from '@zukhruf/testing/sqlserver';
 
 import {
@@ -27,6 +27,7 @@ import {
   readPassStatus,
   warehouse,
 } from './index.ts';
+import { heldStep } from './testing/held-step.ts';
 
 const sqlServer = new SqlServer({
   environment: process.env,
@@ -156,20 +157,6 @@ const run = (
     admission: new SemaphoreSlim(connections.length),
   }).run();
 
-// A wait the test ends, and a promise that settles once the read reached it.
-function latch() {
-  const reached = new Latch();
-  const released = new Latch();
-  return {
-    reached: reached.wait(),
-    release: () => released.open(),
-    step: async () => {
-      reached.open();
-      await released.wait();
-    },
-  };
-}
-
 const broken = (message: string) => async () => {
   throw new Error(message);
 };
@@ -192,7 +179,7 @@ test(
   async () => {
     await using database = await scratch();
     const { login } = database;
-    const wait = latch();
+    const wait = heldStep();
     const passing = run(
       login,
       connection(login, 'notes', { notes: [wait.step, record('notes', 'n1')] }),

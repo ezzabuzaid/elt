@@ -958,7 +958,7 @@ test(
     );
     await pipeline.run();
     const positions = await destination.positions();
-    assert.ok(!('expired' in positions));
+    if ('expired' in positions) throw new Error(positions.expired);
     const before = positions.at(-1);
     assert.notEqual(before, undefined, 'the database has no position yet');
     source.ids = ['r1'];
@@ -966,7 +966,7 @@ test(
 
     const read = async (position?: string) => {
       const reading = await destination.reading(position);
-      assert.ok(!('expired' in reading));
+      if ('expired' in reading) throw new Error(reading.expired);
       await using _reading = reading;
       return plain(
         await reading.sql.query('SELECT n FROM marts.record_count', {}),

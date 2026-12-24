@@ -6,10 +6,11 @@ The reason is the Rule of Three. It counts places, not packages. Code that a sec
 
 Paths on the left are in `packages/sources/microsoft/sql-server/src`. Paths on the right are in `packages/sdks/microsoft/sql-server/src`.
 
-## Copied without a change
+## Copied with one change
 
 **`sql-server-source.test.ts` `holding` → `sql-server-database.test.ts` `holding`.**
 
+- Changed: the source waits on a `Latch` of `@zukhruf/async`. The copy waits on typed promises of `Promise.withResolvers()`, because this package does not depend on `@zukhruf/async`.
 - It runs one statement in a transaction of the data source, and holds the transaction open until its disposal, which commits it.
 - It waits for the statement or for the transaction to fail, so a statement that fails does not leave the test waiting.
 
