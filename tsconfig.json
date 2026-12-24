@@ -277,6 +277,9 @@
     },
     {
       "path": "./packages/sources/local/directory"
+    },
+    {
+      "path": "./packages/codecs/parquet"
     }
   ]
 }
