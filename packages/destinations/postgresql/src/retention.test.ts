@@ -210,7 +210,7 @@ async function kept(sql: postgres.Sql, column = 'body') {
     WHERE relnamespace = '_warehouse'::regnamespace AND relkind = 'r' AND relname LIKE '\_elt\_history\_%'`;
   if (history === undefined) assert.fail('_warehouse has no history');
   return (
-    await sql.unsafe(
+    await sql.unsafe<{ value: unknown }[]>(
       `SELECT "${column}" AS value FROM _warehouse."${history.name}" ORDER BY replaced_in, 1`,
     )
   ).map(({ value }) => value);
@@ -266,7 +266,7 @@ test('the retention deletes the commits before the oldest position it keeps and 
   assert.equal(oldest?.number, Number(second.split(':')[1]));
   assert.deepEqual(
     (
-      await sql`
+      await sql<{ id: string }[]>`
         SELECT "id" FROM _warehouse."_elt_loads" AS l
         WHERE NOT EXISTS (SELECT 1 FROM _warehouse."_elt_commits" AS c WHERE c."load" = l."id")`
     ).map(({ id }) => id),
@@ -322,7 +322,7 @@ test('the retention keeps an open load that has no commit yet, and that load com
     ],
     admission: new SemaphoreSlim(1),
   });
-  const openDrafts = () => sql`
+  const openDrafts = () => sql<{ id: string }[]>`
     SELECT "id" FROM _warehouse."_elt_loads"
     WHERE "connector" = 'drafts' AND "closed_at" IS NULL`;
   await pass({ notes: [note('n1', 1, 'first'), checkpoint('notes', 1)] }).run();

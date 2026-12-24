@@ -62,7 +62,7 @@ test('the SQL Server destination calls a server it cannot reach and a deadlock t
         await holding.query('UPDATE notes SET n = 2 WHERE id = 1', {});
       }),
     ])
-  ).flatMap((settled) =>
+  ).flatMap((settled): unknown[] =>
     settled.status === 'rejected' ? [settled.reason] : [],
   );
   const missing = await rejection(second.query('SELECT * FROM notez', {}));

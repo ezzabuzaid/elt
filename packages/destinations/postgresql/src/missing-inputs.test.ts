@@ -10,6 +10,7 @@ import {
   Connection,
   Copy,
   type CopyConfiguration,
+  type CopyOutcome,
   type LoadedRow,
   Pipeline,
   PipelineError,
@@ -22,6 +23,7 @@ import {
   ComputedDataset,
   PostgresDestination,
   PostgresSyncHistory,
+  type PostgresTable,
   View,
 } from './index.ts';
 import { warehouseDatabases } from './testing/warehouse-databases.ts';
@@ -136,7 +138,7 @@ const failedCopies = async (run: Promise<unknown>) => {
   assert.ok(error instanceof PipelineError, String(error));
   return error.results
     .filter(({ failures }) => failures.length > 0)
-    .map(({ copy, failures }) => [
+    .map(({ copy, failures }: CopyOutcome<PostgresTable>) => [
       copy.to.name,
       ...failures.map(({ error }) =>
         Error.isError(error) ? error.message : String(error),

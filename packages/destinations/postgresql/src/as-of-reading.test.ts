@@ -253,8 +253,10 @@ async function replaced(sql: postgres.Sql, history?: string) {
   const names = history === undefined ? await histories(sql) : [history];
   assert.equal(names.length, 1, 'the database has one history');
   return (
-    await sql.unsafe(`SELECT * FROM _warehouse."${names[0]}" ORDER BY 1`)
-  ).map((row) => Object.assign({}, row));
+    await sql.unsafe<Record<string, unknown>[]>(
+      `SELECT * FROM _warehouse."${names[0]}" ORDER BY 1`,
+    )
+  ).map((row) => ({ ...row }));
 }
 
 // The rows a query reads as of a position, or as of the newest one.
@@ -266,7 +268,9 @@ async function asOf(
   const reading = await destination.reading(position);
   if ('expired' in reading) assert.fail(reading.expired);
   await using _reading = reading;
-  return (await reading.sql.unsafe(query)).map((row) => Object.assign({}, row));
+  return (await reading.sql.unsafe<Record<string, unknown>[]>(query)).map(
+    (row) => ({ ...row }),
+  );
 }
 
 test('a reading of a commit inside a pass is refused, as it would show half of that pass, and the commit that ends the pass reads', async () => {

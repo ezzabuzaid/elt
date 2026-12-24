@@ -96,7 +96,9 @@ test('a RowRule gets the bigint columns of a loaded table and of a view as numbe
   await pipeline.run();
 
   await using sql = postgres(url, { max: 1, onnotice: () => {} });
-  const rows = await sql.unsafe('SELECT id, text FROM marts.sizes');
+  const rows = await sql.unsafe<{ id: string; text: string }[]>(
+    'SELECT id, text FROM marts.sizes',
+  );
   assert.deepEqual(
     { sizes, keys: rows.map(({ id }) => id).toSorted() },
     {

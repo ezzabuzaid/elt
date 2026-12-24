@@ -179,7 +179,9 @@ test('a run whose commits changed none of the inputs of a computed dataset reads
     {
       rows: refs.rule.rows,
       identities: refs.rule.identities,
-      notes: (await sql`SELECT count(*)::int AS n FROM marts.notes`)[0]?.n,
+      notes: (
+        await sql<{ n: number }[]>`SELECT count(*)::int AS n FROM marts.notes`
+      )[0]?.n,
       outputs: [...(await sql.unsafe(outputs))],
       status: [
         ...(await sql`

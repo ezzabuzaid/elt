@@ -192,7 +192,7 @@ test('a computed dataset stores the text of each file its input rows name, once 
       rows: [...(await sql.unsafe(text))],
       parsed: files.parser().parsed.toSorted(),
       catalog: (
-        await sql`
+        await sql<{ name: string }[]>`
           SELECT name FROM marts.catalog
           WHERE name LIKE '%file_text%' ORDER BY name`
       ).map(({ name }) => name),
@@ -810,7 +810,8 @@ test('the view of a computed dataset, read as of a position, shows the rows it h
   files.host.rows = [{ id: '1', ref: 'a.txt' }];
   await files.pipeline.run();
   const positions = await marts.positions();
-  const before = Array.isArray(positions) ? positions.at(-1) : undefined;
+  if ('expired' in positions) assert.fail(positions.expired);
+  const before = positions.at(-1);
   files.replaceParser(new TextParser('text-v2'));
   await files.file('a.txt', 'final');
   await files.pipeline.run();
@@ -1233,7 +1234,9 @@ test('a destination that may not create the extension fails a dataset with a vec
       failureType: destination.failureType(failed.cause),
       extension: await hasVectorExtension(sql),
       table: (
-        await sql`SELECT to_regclass('_warehouse.raw_measures') IS NULL AS missing`
+        await sql<
+          { missing: boolean }[]
+        >`SELECT to_regclass('_warehouse.raw_measures') IS NULL AS missing`
       )[0]?.missing,
     },
     {
@@ -1271,7 +1274,9 @@ test('a server with no pgvector installed fails a dataset with a vector column w
       message: failed.cause.message,
       failureType: destination.failureType(failed.cause),
       table: (
-        await sql`SELECT to_regclass('_warehouse.raw_measures') IS NULL AS missing`
+        await sql<
+          { missing: boolean }[]
+        >`SELECT to_regclass('_warehouse.raw_measures') IS NULL AS missing`
       )[0]?.missing,
     },
     {

@@ -445,10 +445,14 @@ void test.each(
           code: failed.cause.code,
           constraint: failed.cause.constraint_name,
           state: (
-            await sql`SELECT state FROM marts.derived_status WHERE dataset = 'marts.held'`
+            await sql<
+              { state: string }[]
+            >`SELECT state FROM marts.derived_status WHERE dataset = 'marts.held'`
           ).map(({ state }) => state),
           stored: (
-            await sql`SELECT count(*)::int AS n FROM _warehouse.raw_held`
+            await sql<
+              { n: number }[]
+            >`SELECT count(*)::int AS n FROM _warehouse.raw_held`
           ).map(({ n }) => n),
           computedInFlightOnly: new Set(rule.started).size <= inFlight,
         },
@@ -531,9 +535,11 @@ test('a stop while identity reads wait starts no other identity read, and the re
       status: [
         ...(await sql`SELECT state FROM marts.derived_status WHERE dataset = 'marts.held'`),
       ],
-      table: (await sql`SELECT to_regclass('_warehouse.raw_held') AS name`).map(
-        ({ name }) => name,
-      ),
+      table: (
+        await sql<
+          { name: string | null }[]
+        >`SELECT to_regclass('_warehouse.raw_held') AS name`
+      ).map(({ name }) => name),
     },
     { started: 2, status: [], table: [null] },
   );
@@ -560,7 +566,9 @@ test('an identity read that throws fails the refresh with its error', async () =
     {
       cause: Error.isError(failed.cause) ? failed.cause.message : failed.cause,
       state: (
-        await sql`SELECT state FROM marts.derived_status WHERE dataset = 'marts.held'`
+        await sql<
+          { state: string }[]
+        >`SELECT state FROM marts.derived_status WHERE dataset = 'marts.held'`
       ).map(({ state }) => state),
     },
     { cause: 'The identity of r4 is refused', state: ['failed'] },
@@ -581,7 +589,8 @@ test('the rows of the inputs that the rule stops handling commit in one commit, 
   await pipeline.run();
   const marts = new PostgresDestination({ url });
   const positions = await marts.positions();
-  const before = Array.isArray(positions) ? positions.at(-1) : undefined;
+  if ('expired' in positions) assert.fail(positions.expired);
+  const before = positions.at(-1);
   rule.handles = false;
 
   await pipeline.run();
@@ -673,7 +682,9 @@ test('the rows of the inputs that a table rule stops handling commit in one comm
       // The row hash that the write of one unsupported row stored for r00.
       version: rows[0]?.version,
       parts: (
-        await sql`SELECT count(*)::int AS n FROM _warehouse.raw_held_parts`
+        await sql<
+          { n: number }[]
+        >`SELECT count(*)::int AS n FROM _warehouse.raw_held_parts`
       ).map(({ n }) => n),
     },
     {

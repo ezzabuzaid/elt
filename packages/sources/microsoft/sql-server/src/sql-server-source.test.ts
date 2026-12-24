@@ -411,7 +411,9 @@ void test.each([false, true], (snapshot) =>
     );
     const loaded = async () =>
       (
-        await warehouseSql`SELECT id::int AS id, total::text FROM marts.dbo_orders ORDER BY id`
+        await warehouseSql<
+          { id: number; total: string }[]
+        >`SELECT id::int AS id, total::text FROM marts.dbo_orders ORDER BY id`
       ).map(({ id, total }) => [id, total]);
 
     const first = await sync();
@@ -529,7 +531,7 @@ test('tables and columns named as Postgres cannot hold them load whole, under na
   ]);
   assert.deepEqual(
     [
-      ...(await warehouseSql.unsafe(
+      ...(await warehouseSql.unsafe<{ id: number }[]>(
         `SELECT id::int AS id FROM marts."${fitted(`dbo_${longTable}`)}"`,
       )),
     ].map(({ id }) => id),
@@ -852,7 +854,9 @@ test('a keyed table with no change feed writes only the rows that are new or cha
   );
   const loaded = async () => ({
     log: (
-      await warehouseSql`SELECT message FROM marts.dbo_log ORDER BY message`
+      await warehouseSql<
+        { message: string }[]
+      >`SELECT message FROM marts.dbo_log ORDER BY message`
     ).map(({ message }) => message),
     codes: (
       await warehouseSql`SELECT code, label FROM marts.dbo_codes ORDER BY code`
@@ -1153,12 +1157,12 @@ test('a tracked table the login cannot track falls back to its rowversion or to 
   assert.equal(stamped?.sourceDefinedCursor, true);
   assert.equal(stamped?.emitsDeletes, undefined);
   const names = async () => ({
-    plain: (await warehouseSql`SELECT name FROM marts.dbo_plain`).map(
-      ({ name }) => name,
-    ),
-    stamped: (await warehouseSql`SELECT name FROM marts.dbo_stamped`).map(
-      ({ name }) => name,
-    ),
+    plain: (
+      await warehouseSql<{ name: string }[]>`SELECT name FROM marts.dbo_plain`
+    ).map(({ name }) => name),
+    stamped: (
+      await warehouseSql<{ name: string }[]>`SELECT name FROM marts.dbo_stamped`
+    ).map(({ name }) => name),
   });
   assert.deepEqual(await names(), { plain: ['a'], stamped: ['b'] });
   await admin.query("UPDATE dbo.stamped SET name = N'c' WHERE id = 1;", {});
@@ -1328,7 +1332,7 @@ test('every type arrives in Postgres exactly, beside the offset and base type it
   );
   const comments = Object.fromEntries(
     (
-      await warehouseSql`
+      await warehouseSql<{ name: string; comment: string | null }[]>`
         SELECT attname AS name, col_description(attrelid, attnum) AS comment
         FROM pg_attribute WHERE attrelid = 'marts.dbo_everything'::regclass AND attname IN ('note', 'email', 'moment_offset', 'anything_type', 'version')`
     ).map(({ name, comment }) => [name, comment]),
@@ -1686,11 +1690,15 @@ test('two databases that each hold a table of one name load side by side in one 
   assert.deepEqual(
     {
       billing: (
-        await warehouseSql`SELECT name FROM marts.billing_dbo_files`
+        await warehouseSql<
+          { name: string }[]
+        >`SELECT name FROM marts.billing_dbo_files`
       ).map(({ name }) => name),
-      impact: (await warehouseSql`SELECT name FROM marts.impact_dbo_files`).map(
-        ({ name }) => name,
-      ),
+      impact: (
+        await warehouseSql<
+          { name: string }[]
+        >`SELECT name FROM marts.impact_dbo_files`
+      ).map(({ name }) => name),
     },
     { billing: ['invoice'], impact: ['brief'] },
   );
@@ -1737,7 +1745,9 @@ test('a column already named as a datetimeoffset or sql_variant sibling would be
   );
   const loaded = async () =>
     (
-      await warehouseSql`SELECT anything, anything_type::int, anything_type_1,
+      await warehouseSql<
+        Record<string, unknown>[]
+      >`SELECT anything, anything_type::int, anything_type_1,
         placed_offset::int, placed_offset_1::int, "PLACED_OFFSET_2"::int AS upper, placed_offset_3::int
         FROM marts.dbo_clashing ORDER BY anything`
     ).map((row) => ({ ...row }));

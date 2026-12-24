@@ -173,7 +173,9 @@ function pieces(
     postgres(url, { max: 1, onnotice: () => {} }),
     (session) => session.end(),
   );
-  const rows = async (query: string) => [...(await sql.unsafe(query))];
+  const rows = async (query: string) => [
+    ...(await sql.unsafe<Record<string, unknown>[]>(query)),
+  ];
   return { host, marts, pipeline, rule, rows };
 }
 
@@ -194,7 +196,7 @@ async function asOf(
   const reading = await marts.reading(position);
   if ('expired' in reading) assert.fail(reading.expired);
   await using _ = reading;
-  return [...(await reading.sql.unsafe(query))];
+  return [...(await reading.sql.unsafe<Record<string, unknown>[]>(query))];
 }
 
 const parts =

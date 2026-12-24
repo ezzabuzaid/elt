@@ -397,7 +397,8 @@ test(
     await pipeline.run();
     const first = await commits();
     const positions = await destination.positions();
-    const before = Array.isArray(positions) ? positions.at(-1) : undefined;
+    if ('expired' in positions) assert.fail(positions.expired);
+    const before = positions.at(-1);
     assert.notStrictEqual(before, undefined, 'the first run made no position');
 
     await pipeline.run();

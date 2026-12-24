@@ -381,7 +381,9 @@ test("a merge statement that fails in the flight of the checkpoint's writes fail
     (error) => {
       assert.ok(error instanceof PipelineError, String(error));
       assert.deepEqual(
-        error.errors.map((failure) => Object(failure).code),
+        error.errors.map((failure: unknown) =>
+          failure instanceof postgres.PostgresError ? failure.code : failure,
+        ),
         ['23514'],
       );
       return true;

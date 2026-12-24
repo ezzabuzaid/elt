@@ -208,7 +208,7 @@ async function asOf(login: SqlServerLogin, position: string, sql: string) {
 
 async function positionsOf(warehouse: SqlServerDestination) {
   const positions = await warehouse.positions();
-  assert.ok(Array.isArray(positions), 'the database has positions');
+  if ('expired' in positions) assert.fail(positions.expired);
   return positions;
 }
 

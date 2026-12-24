@@ -144,7 +144,7 @@ async function recordsDatabase() {
   const loaded = async () =>
     Object.fromEntries(
       await Promise.all(
-        streams.map(async ({ name }) => [
+        streams.map(async ({ name }): Promise<[string, string[]]> => [
           name,
           (
             await sql.unsafe<{ id: string }[]>(
@@ -281,13 +281,16 @@ test('under a watch, a pass whose load loses its session fails every copy as tra
     const healed = await watching.next();
 
     assert.equal(await ended.promise, 1);
-    assert.equal(first.value?.kind, 'pass');
-    assert.strictEqual(lost.value?.kind, 'pass', String(lost.value?.kind));
+    assert.ok(!first.done);
+    assert.equal(first.value.kind, 'pass');
+    assert.ok(!lost.done);
+    assert.strictEqual(lost.value.kind, 'pass', lost.value.kind);
     assert.ok(
       lostConnection(lost.value.outcomes),
       failures(lost.value.outcomes).join(' '),
     );
-    assert.strictEqual(healed.value?.kind, 'pass', String(healed.value?.kind));
+    assert.ok(!healed.done);
+    assert.strictEqual(healed.value.kind, 'pass', healed.value.kind);
     assert.deepEqual(failures(healed.value.outcomes), [
       ['alpha', []],
       ['beta', []],

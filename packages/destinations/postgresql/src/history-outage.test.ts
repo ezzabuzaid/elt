@@ -193,9 +193,10 @@ test('under a watch, a pass whose sync history cannot be reached fails alone as 
 
     assert.deepEqual(outcomes(first), [['notes', 1, []]]);
     assert.deepEqual(outcomes(failed), [['notes', 0, ['transient']]]);
+    assert.ok(!failed.done);
     assert.match(
       String(
-        failed.value?.kind === 'pass' &&
+        failed.value.kind === 'pass' &&
           failed.value.outcomes[0]?.failures[0]?.error,
       ),
       /CONNECT_TIMEOUT/,

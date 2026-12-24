@@ -289,7 +289,7 @@ test('a clear that is refused, as another copy owns the target, keeps the checkp
   await using database = await notesDatabase();
   const { sql, pipeline, loaded } = database;
   const checkpoints = async () => [
-    ...(await sql`
+    ...(await sql<{ consumer_group: string; position: string }[]>`
       SELECT consumer_group, position FROM _warehouse.zukhruf_checkpoints
       WHERE position IS NOT NULL ORDER BY consumer_group`),
   ];

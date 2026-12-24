@@ -188,7 +188,7 @@ function run(
 
 async function positionsOf(login: SqlServerLogin) {
   const positions = await new SqlServerDestination({ login }).positions();
-  assert.ok(Array.isArray(positions), 'the database has positions');
+  if ('expired' in positions) assert.fail(positions.expired);
   return positions;
 }
 
@@ -643,7 +643,7 @@ async function refusal(running: Promise<unknown>) {
     await running;
   } catch (error) {
     assert.ok(error instanceof PipelineError, 'the run fails');
-    const [first] = error.errors;
+    const first: unknown = error.errors[0];
     assert.ok(first instanceof StoredRowsRefusedError, String(first));
     return {
       refusal: first.refusal,
@@ -1023,7 +1023,7 @@ test(
       listed: true,
     }).then(
       () => assert.fail('the run fails'),
-      (error: unknown) => {
+      (error: unknown): unknown => {
         assert.ok(error instanceof PipelineError);
         return error.errors[0];
       },
@@ -1063,7 +1063,7 @@ test(
       listed: true,
     }).then(
       () => assert.fail('the run fails'),
-      (error: unknown) => {
+      (error: unknown): unknown => {
         assert.ok(error instanceof PipelineError);
         return error.errors[0];
       },
@@ -1103,7 +1103,7 @@ test(
       listed: true,
     }).then(
       () => assert.fail('the run fails'),
-      (error: unknown) => {
+      (error: unknown): unknown => {
         assert.ok(error instanceof PipelineError);
         return error.errors[0];
       },
@@ -1507,7 +1507,7 @@ test(
       },
     ).then(
       () => assert.fail('the run fails'),
-      (error: unknown) => {
+      (error: unknown): unknown => {
         assert.ok(error instanceof PipelineError);
         return error.errors[0];
       },

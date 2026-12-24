@@ -67,7 +67,7 @@ test('a full refresh of host rows that did not change writes no row', async () =
   );
   const loaded = async () =>
     [
-      ...(await sql.unsafe(
+      ...(await sql.unsafe<Record<string, unknown>[]>(
         'SELECT name, text, committed_in FROM _warehouse.raw_tasks ORDER BY name',
       )),
     ].map(({ name, text, committed_in }) => ({ name, text, committed_in }));

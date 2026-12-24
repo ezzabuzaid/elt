@@ -167,7 +167,11 @@ test('two loads into one schema commit side by side across their commits, and re
     { writer: 'notes', reloading: false },
   );
   const count = async (table: string) =>
-    (await sql.unsafe(`SELECT count(*)::int AS n FROM marts.${table}`))[0]?.n;
+    (
+      await sql.unsafe<{ n: number }[]>(
+        `SELECT count(*)::int AS n FROM marts.${table}`,
+      )
+    )[0]?.n;
 
   await docsStage.apply({ type: 'RECORD', data: { id: 'a' } });
   await docsStage.commit();
@@ -248,7 +252,9 @@ test('Postgres stores per-field attachment references and reconciles only the fi
     admission: new SemaphoreSlim(1),
   });
   const loaded = async () => [
-    ...(await sql.unsafe('SELECT id, ref0, ref1 FROM marts.docs ORDER BY id')),
+    ...(await sql.unsafe<Record<string, unknown>[]>(
+      'SELECT id, ref0, ref1 FROM marts.docs ORDER BY id',
+    )),
   ];
   const storedFiles = async (directory: string) =>
     (await readdir(directory, { recursive: true, withFileTypes: true })).filter(
@@ -270,7 +276,7 @@ test('Postgres stores per-field attachment references and reconciles only the fi
   assert.equal(unavailable?.ref1, null);
   for (const i of [0, 1] as const) {
     assert.equal(
-      await readFile(join(directories[i], first[`ref${i}`]), 'utf8'),
+      await readFile(join(directories[i], String(first[`ref${i}`])), 'utf8'),
       'original',
     );
     assert.equal((await storedFiles(directories[i])).length, 1);
@@ -293,7 +299,7 @@ test('Postgres stores per-field attachment references and reconciles only the fi
   await assert.rejects(pipeline.run(), PipelineError);
   for (const i of [0, 1] as const)
     assert.equal(
-      await readFile(join(directories[i], first[`ref${i}`]), 'utf8'),
+      await readFile(join(directories[i], String(first[`ref${i}`])), 'utf8'),
       'original',
     );
   await sql.unsafe(
@@ -305,13 +311,16 @@ test('Postgres stores per-field attachment references and reconciles only the fi
   assert.ok(replacement);
   for (const i of [0, 1] as const) {
     assert.equal(
-      await readFile(join(directories[i], replacement[`ref${i}`]), 'utf8'),
+      await readFile(
+        join(directories[i], String(replacement[`ref${i}`])),
+        'utf8',
+      ),
       'replacement',
     );
     // The history keeps each version that a later commit replaced or
     // removed, and so its file.
     assert.equal(
-      await readFile(join(directories[i], first[`ref${i}`]), 'utf8'),
+      await readFile(join(directories[i], String(first[`ref${i}`])), 'utf8'),
       'original',
     );
     assert.equal((await storedFiles(directories[i])).length, 2);
@@ -322,7 +331,10 @@ test('Postgres stores per-field attachment references and reconciles only the fi
   await pipeline.run();
   for (const i of [0, 1] as const) {
     assert.equal(
-      await readFile(join(directories[i], replacement[`ref${i}`]), 'utf8'),
+      await readFile(
+        join(directories[i], String(replacement[`ref${i}`])),
+        'utf8',
+      ),
       'replacement',
     );
     assert.equal((await storedFiles(directories[i])).length, 2);
@@ -396,8 +408,11 @@ test('a renamed stored-file column keeps its stored files through later commits'
     admission: new SemaphoreSlim(1),
   });
   const stored = async (id: string) =>
-    (await sql`SELECT "Stored_Ref" AS ref FROM marts.docs WHERE id = ${id}`)[0]
-      ?.ref;
+    (
+      await sql<
+        { ref: string }[]
+      >`SELECT "Stored_Ref" AS ref FROM marts.docs WHERE id = ${id}`
+    )[0]?.ref;
 
   source.messages = [
     { stream: 'docs', data: { id: 'a', version: 1 }, file: path },
@@ -484,14 +499,18 @@ test('schema annotations follow each copy, including projections, append history
   await history.run();
   await history.run();
   const comments = async (table: string) => {
-    const found = await sql`
+    const found = await sql<
+      { relation: string; name: string; description: string | null }[]
+    >`
       SELECT obj_description(c.oid, 'pg_class') AS relation, a.attname AS name,
         col_description(c.oid, a.attnum) AS description
       FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
       JOIN pg_attribute a ON a.attrelid = c.oid AND a.attnum > 0 AND NOT a.attisdropped
       WHERE n.nspname = 'marts' AND c.relname = ${table}`;
+    const [first] = found;
+    assert.ok(first, table);
     return {
-      relation: found[0]?.relation,
+      relation: first.relation,
       columns: Object.fromEntries(
         found.map((row) => [row.name, row.description]),
       ),
@@ -509,7 +528,10 @@ test('schema annotations follow each copy, including projections, append history
   assert.equal(titleComments.columns.id, schema.properties.id.description);
   assert.equal(titleComments.columns.title, titleDescription);
   assert.equal(Object.hasOwn(titleComments.columns, 'body'), false);
-  assert.match(allComments.columns.loaded_at, /not.*source.*modification/i);
+  assert.match(
+    String(allComments.columns.loaded_at),
+    /not.*source.*modification/i,
+  );
   assert.deepEqual(
     [...(await sql`SELECT id, title, body FROM marts.notes`)].map((row) => ({
       ...row,
@@ -711,16 +733,17 @@ test('file text survives replay, replacement and deletion with checkpoints', asy
     { stream: stream.name, data: { id: 'missing', version: 1 }, file: null },
   ];
   await pipeline.run();
-  const comments = await sql`
+  const comments = await sql<{ name: string; description: string | null }[]>`
     SELECT a.attname AS name, col_description(a.attrelid, a.attnum) AS description
     FROM pg_attribute a WHERE a.attrelid = 'marts.attachments'::regclass AND a.attnum > 0`;
   const descriptions = Object.fromEntries(
     comments.map((row) => [row.name, row.description]),
   );
-  assert.match(descriptions.content, /test-text/);
-  assert.match(descriptions.content, /NULL.*no text/);
-  const initial =
-    await sql`SELECT id, content, loaded_at FROM marts.attachments ORDER BY id`;
+  assert.match(String(descriptions.content), /test-text/);
+  assert.match(String(descriptions.content), /NULL.*no text/);
+  const initial = await sql<
+    { id: string; content: string | null; loaded_at: Date }[]
+  >`SELECT id, content, loaded_at FROM marts.attachments ORDER BY id`;
   assert.deepEqual(
     initial.map(({ id, content }) => ({ id, content })),
     [
@@ -755,9 +778,9 @@ test('file text survives replay, replacement and deletion with checkpoints', asy
     'updated',
   );
   assert.deepEqual(
-    (await sql`SELECT id FROM marts.attachments ORDER BY id`).map(
-      ({ id }) => id,
-    ),
+    (
+      await sql<{ id: string }[]>`SELECT id FROM marts.attachments ORDER BY id`
+    ).map(({ id }) => id),
     ['missing', 'note'],
   );
 
@@ -974,7 +997,9 @@ test('overwrite replaces rows while readers keep seeing the previous load', asyn
 
   assert.deepEqual(seenDuringLoad, ['old-1', 'old-2']);
   assert.deepEqual(
-    (await sql`SELECT id FROM marts.items`).map((row) => row.id),
+    (await sql<{ id: string }[]>`SELECT id FROM marts.items`).map(
+      (row) => row.id,
+    ),
     ['new'],
   );
 });
@@ -1024,7 +1049,9 @@ test('append keeps every load', async () => {
   await pipeline.run();
 
   assert.deepEqual(
-    (await sql`SELECT id FROM marts.events`).map((row) => row.id),
+    (await sql<{ id: string }[]>`SELECT id FROM marts.events`).map(
+      (row) => row.id,
+    ),
     ['a', 'a'],
   );
 });
@@ -1086,9 +1113,11 @@ test('cursor_newer keeps the greatest cursor by byte order; replace keeps the ne
   };
   const names = async (table: string) =>
     Object.fromEntries(
-      (await sql.unsafe(`SELECT id, name FROM marts.${table} ORDER BY id`)).map(
-        (row) => [row.id, row.name],
-      ),
+      (
+        await sql.unsafe<{ id: string; name: string }[]>(
+          `SELECT id, name FROM marts.${table} ORDER BY id`,
+        )
+      ).map((row) => [row.id, row.name]),
     );
   // 'B' sorts before 'a' by bytes but after it in most locales.
   const first = [
@@ -1119,16 +1148,16 @@ test('cursor_newer keeps the greatest cursor by byte order; replace keeps the ne
     x: 'x-tie',
     y: 'y-restated',
   });
-  const [comments] = await sql`
+  const [comments] = await sql<{ newer: string; restated: string }[]>`
     SELECT obj_description('marts.newer'::regclass, 'pg_class') AS newer,
       obj_description('marts.restated'::regclass, 'pg_class') AS restated`;
-  assert.match(comments?.newer, /Copy key: id/);
+  assert.match(String(comments?.newer), /Copy key: id/);
   assert.match(
-    comments?.newer,
+    String(comments?.newer),
     /greatest version wins; equal cursors retain the first/,
   );
-  assert.match(comments?.newer, /Text cursors compare by byte order/);
-  assert.match(comments?.restated, /newest extracted record wins/);
+  assert.match(String(comments?.newer), /Text cursors compare by byte order/);
+  assert.match(String(comments?.restated), /newest extracted record wins/);
   const loaded = await names('many');
   assert.equal(Object.keys(loaded).length, 1200);
   assert.equal(loaded['0'], 'row-2400');
@@ -1202,9 +1231,9 @@ test('deletions remove keyed rows in source order', async () => {
     { count: 1, deleted: 3 },
   );
   assert.deepEqual(
-    (await sql`SELECT name FROM marts.items ORDER BY id`).map(
-      (row) => row.name,
-    ),
+    (
+      await sql<{ name: string }[]>`SELECT name FROM marts.items ORDER BY id`
+    ).map((row) => row.name),
     ['two'],
   );
 });
@@ -1350,9 +1379,11 @@ test('a table has one writer, even when another loads only its own partitions', 
 
   assert.equal(other.extracted + late.extracted, 0);
   assert.deepEqual(
-    (await sql`SELECT owner FROM marts.records ORDER BY owner`).map(
-      (row) => row.owner,
-    ),
+    (
+      await sql<
+        { owner: string }[]
+      >`SELECT owner FROM marts.records ORDER BY owner`
+    ).map((row) => row.owner),
     ['a'],
   );
   await sql`DROP TABLE _warehouse.raw_records CASCADE`;
@@ -1439,12 +1470,18 @@ test('an overwrite rebuilds a table whose key column is stored as another type r
   await sql`DROP TABLE _warehouse.raw_items CASCADE`;
   await sql`CREATE TABLE _warehouse.raw_items (id bigint, kind text, version bigint, loaded_at timestamptz NOT NULL)`;
   const oid = async () =>
-    (await sql`SELECT '_warehouse.raw_items'::regclass::oid AS oid`)[0]?.oid;
+    (
+      await sql<
+        { oid: number }[]
+      >`SELECT '_warehouse.raw_items'::regclass::oid AS oid`
+    )[0]?.oid;
   const stored = await oid();
   await dedup(['id']);
   assert.notEqual(await oid(), stored);
   assert.deepEqual(
-    await sql`SELECT data_type FROM information_schema.columns WHERE table_schema = '_warehouse' AND table_name = 'raw_items' AND column_name = 'id'`.then(
+    await sql<
+      { data_type: string }[]
+    >`SELECT data_type FROM information_schema.columns WHERE table_schema = '_warehouse' AND table_name = 'raw_items' AND column_name = 'id'`.then(
       (columns) => columns.map((column) => column.data_type),
     ),
     ['text'],
@@ -1483,7 +1520,11 @@ test('a stored column that is NOT NULL where the stream allows null is relaxed i
   await sql`CREATE TABLE _warehouse.raw_items (id text, note text NOT NULL, loaded_at timestamptz NOT NULL, committed_in integer NOT NULL, _elt_row_hash text)`;
   await sql`INSERT INTO _warehouse.raw_items (id, note, loaded_at, committed_in) VALUES ('a', 'kept', now(), 0)`;
   const oid = async () =>
-    (await sql`SELECT '_warehouse.raw_items'::regclass::oid AS oid`)[0]?.oid;
+    (
+      await sql<
+        { oid: number }[]
+      >`SELECT '_warehouse.raw_items'::regclass::oid AS oid`
+    )[0]?.oid;
   const stored = await oid();
 
   await new Pipeline({
@@ -1577,10 +1618,16 @@ test('an explicit primary key a target gains or drops after a reset is added to 
   };
   const key = async () =>
     (
-      await sql`SELECT a.attname FROM pg_index i JOIN pg_attribute a ON a.attrelid = i.indrelid AND a.attnum = ANY(i.indkey) WHERE i.indrelid = '_warehouse.raw_items'::regclass AND i.indisprimary`
+      await sql<
+        { attname: string }[]
+      >`SELECT a.attname FROM pg_index i JOIN pg_attribute a ON a.attrelid = i.indrelid AND a.attnum = ANY(i.indkey) WHERE i.indrelid = '_warehouse.raw_items'::regclass AND i.indisprimary`
     ).map(({ attname }) => attname);
   const oid = async () =>
-    (await sql`SELECT '_warehouse.raw_items'::regclass::oid AS oid`)[0]?.oid;
+    (
+      await sql<
+        { oid: number }[]
+      >`SELECT '_warehouse.raw_items'::regclass::oid AS oid`
+    )[0]?.oid;
   await run(false, [{ id: 'a', title: 'A' }]);
   const stored = await oid();
 
@@ -1799,7 +1846,9 @@ test('a checkpoint that fails inside its commit leaves neither its rows nor its 
     });
   const state = async () =>
     (
-      await sql`SELECT (position::json -> 'state')::text AS state FROM _warehouse.zukhruf_checkpoints`
+      await sql<
+        { state: string }[]
+      >`SELECT (position::json -> 'state')::text AS state FROM _warehouse.zukhruf_checkpoints`
     ).map((row) => row.state);
   source.messages = rows(stream, [{ id: 1 }]);
   await pipeline(source).run();
@@ -1813,9 +1862,9 @@ test('a checkpoint that fails inside its commit leaves neither its rows nor its 
       (error: unknown) => error,
     );
   const refused = {
-    rows: (await sql`SELECT id FROM marts.items ORDER BY id`).map(
-      (row) => row.id,
-    ),
+    rows: (
+      await sql<{ id: string }[]>`SELECT id FROM marts.items ORDER BY id`
+    ).map((row) => row.id),
     state: await state(),
   };
   await sql.unsafe('DROP TRIGGER refuse ON _warehouse.zukhruf_checkpoints');
@@ -1827,7 +1876,9 @@ test('a checkpoint that fails inside its commit leaves neither its rows nor its 
   assert.match(String(failure.cause), /disk full/);
   assert.deepEqual(refused, { rows: ['1'], state: saved });
   assert.deepEqual(
-    (await sql`SELECT id FROM marts.items ORDER BY id`).map((row) => row.id),
+    (await sql<{ id: string }[]>`SELECT id FROM marts.items ORDER BY id`).map(
+      (row) => row.id,
+    ),
     ['1', '2', '3'],
   );
 });
@@ -1890,12 +1941,18 @@ test('a copy commits at each checkpoint, its rows share one loaded_at, and no ch
   await held;
   // The first checkpoint's rows and state are already visible mid-load.
   const midway = {
-    rows: (await sql`SELECT id FROM marts.items`).map((row) => row.id),
+    rows: (await sql<{ id: string }[]>`SELECT id FROM marts.items`).map(
+      (row) => row.id,
+    ),
     state: (
-      await sql`SELECT (position::json -> 'state')::text AS state FROM _warehouse.zukhruf_checkpoints`
+      await sql<
+        { state: string }[]
+      >`SELECT (position::json -> 'state')::text AS state FROM _warehouse.zukhruf_checkpoints`
     ).map((row) => row.state),
     checkpoints: (
-      await sql`SELECT state FROM pg_stat_activity WHERE application_name = 'elt-checkpoints' AND datname = current_database()`
+      await sql<
+        { state: string }[]
+      >`SELECT state FROM pg_stat_activity WHERE application_name = 'elt-checkpoints' AND datname = current_database()`
     ).map((row) => row.state),
   };
   release();
@@ -1968,14 +2025,18 @@ test('clear empties a table and keeps views on it, releasing its owner and check
     admission: new SemaphoreSlim(1),
   });
   const control = async () => ({
-    rows: (await sql`SELECT count(*)::int AS n FROM marts.items`).map(
-      (row) => row.n,
-    ),
-    owners: (await sql`SELECT target FROM _warehouse._elt_writers`).map(
-      (row) => row.target,
-    ),
+    rows: (
+      await sql<{ n: number }[]>`SELECT count(*)::int AS n FROM marts.items`
+    ).map((row) => row.n),
+    owners: (
+      await sql<
+        { target: string }[]
+      >`SELECT target FROM _warehouse._elt_writers`
+    ).map((row) => row.target),
     checkpoints: (
-      await sql`SELECT stream::json ->> 'copy' AS id FROM _warehouse.zukhruf_checkpoints WHERE position IS NOT NULL`
+      await sql<
+        { id: string }[]
+      >`SELECT stream::json ->> 'copy' AS id FROM _warehouse.zukhruf_checkpoints WHERE position IS NOT NULL`
     ).map((row) => row.id),
   });
   await pipeline.run();
@@ -1990,7 +2051,9 @@ test('clear empties a table and keeps views on it, releasing its owner and check
     checkpoints: ['items'],
   });
   assert.deepEqual(
-    (await sql`SELECT id FROM public.items_view`).map((row) => row.id),
+    (await sql<{ id: string }[]>`SELECT id FROM public.items_view`).map(
+      (row) => row.id,
+    ),
     ['1'],
   );
 
@@ -2452,7 +2515,9 @@ test('every field name is sanitized as Airbyte does, around the names Postgres k
   }).run();
 
   const described = async (relation: string) => [
-    ...(await sql`SELECT a.attname AS name, col_description(a.attrelid, a.attnum) AS description
+    ...(await sql<
+      { name: string; description: string | null }[]
+    >`SELECT a.attname AS name, col_description(a.attrelid, a.attnum) AS description
       FROM pg_attribute a WHERE a.attrelid = ${relation}::regclass AND a.attnum > 0 ORDER BY a.attnum`),
   ];
   const view = await described('marts.odd');
@@ -2478,7 +2543,7 @@ test('every field name is sanitized as Airbyte does, around the names Postgres k
     },
     { name: '_elt_row_hash', description: null },
   ]);
-  const [row] = await sql.unsafe(
+  const [row] = await sql.unsafe<Record<string, unknown>[]>(
     `SELECT ${names.map(([, column]) => `"${column}"`).join(', ')} FROM marts.odd`,
   );
   assert.deepEqual(
@@ -2632,9 +2697,14 @@ test('renamed columns keep their table across runs, and a field added upstream i
     data: Object.fromEntries(fields.map((field) => [field, `${id}:${field}`])),
   });
   const table = async () =>
-    (await sql`SELECT '_warehouse.raw_odd'::regclass::oid AS oid`)[0]?.oid;
+    (
+      await sql<
+        { oid: number }[]
+      >`SELECT '_warehouse.raw_odd'::regclass::oid AS oid`
+    )[0]?.oid;
   const viewOid = async () =>
-    (await sql`SELECT 'marts.odd'::regclass::oid AS oid`)[0]?.oid;
+    (await sql<{ oid: number }[]>`SELECT 'marts.odd'::regclass::oid AS oid`)[0]
+      ?.oid;
   const view = async () => [
     ...(await sql.unsafe(`SELECT * FROM marts.odd ORDER BY id`)),
   ];
@@ -2870,8 +2940,11 @@ test('a checkpoint lost between commit and save replays to the same rows', async
       await sql`SELECT key, value FROM _warehouse.zukhruf_checkpoint_states ORDER BY key`
     ).map(({ key, value }) => `${key}=${value}`);
   await pipeline.run();
-  const [first] =
-    await sql`SELECT position FROM _warehouse.zukhruf_checkpoints`;
+  const [first] = await sql<
+    { position: string | null }[]
+  >`SELECT position FROM _warehouse.zukhruf_checkpoints`;
+  assert.ok(first);
+  assert.notEqual(first.position, null);
   const firstStates =
     await sql`SELECT * FROM _warehouse.zukhruf_checkpoint_states`;
   source.rows = [
@@ -2884,7 +2957,7 @@ test('a checkpoint lost between commit and save replays to the same rows', async
 
   // The second run's rows committed but its checkpoint was never saved.
   await sql.begin(async (transaction) => {
-    await transaction`UPDATE _warehouse.zukhruf_checkpoints SET position = ${first?.position}`;
+    await transaction`UPDATE _warehouse.zukhruf_checkpoints SET position = ${first.position}`;
     await transaction`DELETE FROM _warehouse.zukhruf_checkpoint_states`;
     await transaction`INSERT INTO _warehouse.zukhruf_checkpoint_states ${transaction(firstStates)}`;
   });
@@ -3175,7 +3248,9 @@ test('an array of objects loads as a jsonb array, each object with its fields, i
   assert.equal(result?.count, 2);
   assert.deepEqual(
     (
-      await sql`SELECT udt_name FROM information_schema.columns WHERE table_schema = '_warehouse' AND table_name = 'raw_pages' AND column_name = 'copies'`
+      await sql<
+        { udt_name: string }[]
+      >`SELECT udt_name FROM information_schema.columns WHERE table_schema = '_warehouse' AND table_name = 'raw_pages' AND column_name = 'copies'`
     ).map(({ udt_name }) => udt_name),
     ['_jsonb'],
   );
@@ -3600,9 +3675,12 @@ test('each recorded failure keeps the causes its error chains, such as why a con
   });
   const failures = async () => {
     await assert.rejects(pipeline.run(), PipelineError);
-    const [copy] = await sql`SELECT failures FROM marts.extraction_coverage
+    const [copy] = await sql<
+      { failures: { error: string; stacktrace: string }[] }[]
+    >`SELECT failures FROM marts.extraction_coverage
       WHERE attempt_id = (SELECT latest_attempt_id FROM marts.sync_status)`;
-    return copy?.failures;
+    assert.ok(copy);
+    return copy.failures;
   };
 
   const streamFailed = await failures();
@@ -3612,7 +3690,7 @@ test('each recorded failure keeps the causes its error chains, such as why a con
 
   for (const recorded of [streamFailed, openFailed]) {
     assert.equal(recorded.length, 1);
-    assert.equal(recorded[0].error, 'fetch failed');
+    assert.equal(recorded[0]?.error, 'fetch failed');
     assert.match(
       recorded[0].stacktrace,
       /\[cause\]: Error: connect ECONNREFUSED 127\.0\.0\.1:\d+/,
@@ -3687,12 +3765,14 @@ test('a watch whose poll fails records the failure with the causes its error cha
     const afterRefusal = await watching.next();
 
     assert.equal(afterRefusal.done, false);
-    const [copy] = await sql`SELECT failures FROM marts.extraction_coverage
+    const [copy] = await sql<
+      { failures: { error: string; stacktrace: string }[] }[]
+    >`SELECT failures FROM marts.extraction_coverage
       WHERE attempt_id = (SELECT min(attempt_id) FROM marts.sync_attempts
         WHERE status = 'failed')`;
-    assert.equal(copy?.failures[0].error, 'fetch failed');
+    assert.equal(copy?.failures[0]?.error, 'fetch failed');
     assert.match(
-      copy?.failures[0].stacktrace,
+      copy.failures[0].stacktrace,
       /\[cause\]: Error: connect ECONNREFUSED 127\.0\.0\.1:\d+/,
     );
   } finally {
@@ -3752,7 +3832,16 @@ test('warehouse sync history distinguishes unchanged success, partial commits, f
   });
   const run = () => pipeline.run();
   const status = async () => {
-    const [row] = await sql`SELECT * FROM marts.sync_status`;
+    const [row] = await sql<
+      {
+        status: string;
+        failure_type: string | null;
+        completed_at: Date | null;
+        latest_attempt_id: string;
+        last_successful_attempt_id: string | null;
+        last_successful_sync_at: Date | null;
+      }[]
+    >`SELECT * FROM marts.sync_status`;
     assert.ok(row);
     return row;
   };
@@ -3787,7 +3876,10 @@ test('warehouse sync history distinguishes unchanged success, partial commits, f
     second.last_successful_attempt_id,
     first.last_successful_attempt_id,
   );
-  assert.ok(second.last_successful_sync_at > first.last_successful_sync_at);
+  assert.ok(
+    Number(second.last_successful_sync_at) >
+      Number(first.last_successful_sync_at),
+  );
   assert.deepEqual(
     [...(await sql`SELECT loaded_at::text FROM marts.good`)],
     [original],
@@ -3809,15 +3901,14 @@ test('warehouse sync history distinguishes unchanged success, partial commits, f
   assert.equal(partial.failure_type, 'system');
   assert.equal(partial.last_successful_attempt_id, second.latest_attempt_id);
   assert.deepEqual(await loaded(sql, 'bad'), ['committed:1']);
-  const [copy] =
-    await sql`SELECT status, written_count::int, deleted_count::int, failures, selection
+  const [copy] = await sql<
+    { failures: Record<string, unknown>[] }[]
+  >`SELECT status, written_count::int, deleted_count::int, failures, selection
     FROM marts.extraction_coverage WHERE attempt_id = ${partial.latest_attempt_id} AND stream = 'bad'`;
   assert.deepEqual(
     {
       ...copy,
-      failures: copy?.failures.map(
-        ({ stacktrace: _, ...failure }: Record<string, unknown>) => failure,
-      ),
+      failures: copy?.failures.map(({ stacktrace: _, ...failure }) => failure),
     },
     {
       status: 'partial',
@@ -3829,8 +3920,10 @@ test('warehouse sync history distinguishes unchanged success, partial commits, f
       selection: window,
     },
   );
-  assert.match(copy?.failures[0].stacktrace, /^Error: lost page\n/);
-  const [prior] = await sql`SELECT selection FROM marts.extraction_coverage
+  assert.match(String(copy?.failures[0]?.stacktrace), /^Error: lost page\n/);
+  const [prior] = await sql<
+    { selection: { endAt: string } }[]
+  >`SELECT selection FROM marts.extraction_coverage
     WHERE attempt_id = ${second.latest_attempt_id} AND stream = 'bad'`;
   assert.equal(prior?.selection.endAt, '2021-01-01T00:00:00.000Z');
 
@@ -3961,13 +4054,14 @@ test('warehouse records failed partitions and validation errors without fabricat
     }).run(),
     PipelineError,
   );
-  const [partial] =
-    await sql`SELECT status, written_count::int, failures, selection FROM marts.extraction_coverage`;
+  const [partial] = await sql<
+    { failures: Record<string, unknown>[] }[]
+  >`SELECT status, written_count::int, failures, selection FROM marts.extraction_coverage`;
   assert.deepEqual(
     {
       ...partial,
       failures: partial?.failures.map(
-        ({ stacktrace: _, ...failure }: Record<string, unknown>) => failure,
+        ({ stacktrace: _, ...failure }) => failure,
       ),
     },
     {
@@ -3983,7 +4077,10 @@ test('warehouse records failed partitions and validation errors without fabricat
       selection: { sites: ['a', 'b'] },
     },
   );
-  assert.match(partial?.failures[0].stacktrace, /^Error: property denied\n/);
+  assert.match(
+    String(partial?.failures[0]?.stacktrace),
+    /^Error: property denied\n/,
+  );
   assert.equal(
     (await sql`SELECT last_successful_sync_at FROM marts.sync_status`)[0]
       ?.last_successful_sync_at,
@@ -4010,11 +4107,16 @@ test('warehouse records failed partitions and validation errors without fabricat
     }).run(),
     /stable id/,
   );
-  const [invalid] =
-    await sql`SELECT c.status, c.written_count, c.failures FROM marts.extraction_coverage c JOIN marts.sync_status s ON s.latest_attempt_id = c.attempt_id`;
+  const [invalid] = await sql<
+    {
+      status: string;
+      written_count: string | null;
+      failures: { error: string }[];
+    }[]
+  >`SELECT c.status, c.written_count, c.failures FROM marts.extraction_coverage c JOIN marts.sync_status s ON s.latest_attempt_id = c.attempt_id`;
   assert.equal(invalid?.status, 'failed');
   assert.equal(invalid?.written_count, null);
-  assert.match(invalid?.failures[0].error, /stable id/);
+  assert.match(String(invalid?.failures[0]?.error), /stable id/);
 });
 
 test('one pipeline loads each connection into its own target, and a failing connection leaves the other recorded as succeeded', async () => {
@@ -4316,7 +4418,9 @@ test('a reader view shows exactly the loaded columns and their descriptions, fol
   await pipeline.run();
 
   const view = async () => [
-    ...(await sql`SELECT id, title, ref, loaded_at FROM marts.notes ORDER BY id`),
+    ...(await sql<
+      { id: string; title: string; ref: string | null; loaded_at: Date }[]
+    >`SELECT id, title, ref, loaded_at FROM marts.notes ORDER BY id`),
   ];
   const [first, second] = await view();
   assert.equal(
@@ -4325,7 +4429,9 @@ test('a reader view shows exactly the loaded columns and their descriptions, fol
   );
   assert.equal(second?.ref, null);
   const descriptions = async (relation: string) => [
-    ...(await sql`SELECT a.attname AS name, col_description(a.attrelid, a.attnum) AS description
+    ...(await sql<
+      { name: string; description: string | null }[]
+    >`SELECT a.attname AS name, col_description(a.attrelid, a.attnum) AS description
         FROM pg_attribute a WHERE a.attrelid = ${relation}::regclass AND a.attnum > 0 ORDER BY a.attnum`),
   ];
   const viewColumns = await descriptions('marts.notes');
@@ -4353,7 +4459,9 @@ test('a reader view shows exactly the loaded columns and their descriptions, fol
   assert.equal(comments?.view, comments?.table);
 
   const oid = async () =>
-    (await sql`SELECT 'marts.notes'::regclass::oid AS oid`)[0]?.oid;
+    (
+      await sql<{ oid: number }[]>`SELECT 'marts.notes'::regclass::oid AS oid`
+    )[0]?.oid;
   const created = await oid();
   source.messages = [
     { stream: 'notes', data: { id: 1, title: 'Renamed' }, file: path },
@@ -4425,7 +4533,9 @@ test('a run publishes the catalog in marts, which lists each reader view and its
         name: 'notes',
         data_type: null,
         description: (
-          await sql`SELECT obj_description('marts.notes'::regclass) AS description`
+          await sql<
+            { description: string | null }[]
+          >`SELECT obj_description('marts.notes'::regclass) AS description`
         )[0]?.description,
       },
       {
@@ -4439,7 +4549,9 @@ test('a run publishes the catalog in marts, which lists each reader view and its
         name: 'notes.loaded_at',
         data_type: 'timestamp with time zone',
         description: (
-          await sql`SELECT col_description('marts.notes'::regclass, 4) AS description`
+          await sql<
+            { description: string | null }[]
+          >`SELECT col_description('marts.notes'::regclass, 4) AS description`
         )[0]?.description,
       },
       {
@@ -4494,7 +4606,11 @@ test('a reader view needs every column described and refuses a view it did not c
 
   await sql`CREATE VIEW marts.notes AS SELECT 1 AS id`;
   const definition = async () =>
-    (await sql`SELECT pg_get_viewdef('marts.notes'::regclass) AS d`)[0]?.d;
+    (
+      await sql<
+        { d: string }[]
+      >`SELECT pg_get_viewdef('marts.notes'::regclass) AS d`
+    )[0]?.d;
   const before = await definition();
   const { source, pipeline } = await readerNotes(
     database.connectionString,
@@ -4688,8 +4804,8 @@ test('string formats load exactly: microsecond times typed, finer ones as text t
   ];
   await pipeline.run();
   assert.deepEqual(
-    await sql`SELECT id::text FROM marts.ledger`.then((loaded) =>
-      loaded.map(({ id }) => id),
+    await sql<{ id: string }[]>`SELECT id::text FROM marts.ledger`.then(
+      (loaded) => loaded.map(({ id }) => id),
     ),
     ['1'],
   );
@@ -4770,9 +4886,11 @@ test('tables and reader views whose names sanitize alike, or pass 63 bytes, stay
     Buffer.byteLength(name) > 63 ? `${name.slice(0, 54)}_${sha8(name)}` : name;
   for (const { stored, stream } of tables) {
     const read = async (schema: string, relation: string) =>
-      (await sql`SELECT id FROM ${sql(schema)}.${sql(relation)}`).map(
-        ({ id }) => id,
-      );
+      (
+        await sql<
+          { id: string }[]
+        >`SELECT id FROM ${sql(schema)}.${sql(relation)}`
+      ).map(({ id }) => id);
     assert.deepEqual(await read('_warehouse', fitted(`raw_${stored}`)), [
       stream.name,
     ]);
@@ -5107,7 +5225,9 @@ test('a stream whose shape changes is evolved in place under its reader view, ke
     );
   const nullable = async (column: string) =>
     (
-      await sql`SELECT NOT attnotnull AS nullable FROM pg_attribute WHERE attrelid = '_warehouse.raw_items'::regclass AND attname = ${column}`
+      await sql<
+        { nullable: boolean }[]
+      >`SELECT NOT attnotnull AS nullable FROM pg_attribute WHERE attrelid = '_warehouse.raw_items'::regclass AND attname = ${column}`
     )[0]?.nullable;
   const loaded = async () =>
     (await sql`SELECT * FROM marts.items ORDER BY id`).map(
@@ -5177,7 +5297,9 @@ test('a stream whose shape changes is evolved in place under its reader view, ke
   ]);
   assert.deepEqual(
     (
-      await sql`SELECT attname FROM pg_attribute WHERE attrelid = '_warehouse.raw_items'::regclass AND attnum > 0 AND NOT attisdropped ORDER BY attnum`
+      await sql<
+        { attname: string }[]
+      >`SELECT attname FROM pg_attribute WHERE attrelid = '_warehouse.raw_items'::regclass AND attnum > 0 AND NOT attisdropped ORDER BY attnum`
     ).map(({ attname }) => attname),
     ['id', 'name', 'loaded_at', 'committed_in', '_elt_row_hash'],
   );
@@ -5269,8 +5391,8 @@ test('a load holds no transaction while the source reads, so a run over many tab
 
   assert.deepEqual(held, [0]);
   assert.deepEqual(
-    await sql`SELECT count(*)::int AS n FROM marts.t49`.then((rows) =>
-      rows.map((row) => row.n),
+    await sql<{ n: number }[]>`SELECT count(*)::int AS n FROM marts.t49`.then(
+      (rows) => rows.map((row) => row.n),
     ),
     [1],
   );
@@ -5361,7 +5483,9 @@ test('a reset reloads into a hidden table: readers keep the old rows until the s
     admission: new SemaphoreSlim(1),
   });
   const visible = async () =>
-    (await sql`SELECT id FROM marts.items ORDER BY id`).map(({ id }) => id);
+    (await sql<{ id: string }[]>`SELECT id FROM marts.items ORDER BY id`).map(
+      ({ id }) => id,
+    );
 
   script = [row('a1'), row('a2'), state('a')];
   await pipeline.run();
@@ -5500,7 +5624,7 @@ class CheckedStore extends Gauge<number> implements AsyncDisposable {
   readonly #stream: Stream;
   readonly #checks: ReturnType<typeof on>;
   // The checks that this store has not read yet.
-  readonly #unread: (readonly Stream[])[];
+  readonly #unread: (readonly unknown[])[];
   #version = 0;
 
   constructor(stream: Stream, checks: EventEmitter) {
@@ -5519,11 +5643,14 @@ class CheckedStore extends Gauge<number> implements AsyncDisposable {
 
   // The streams that the next check event names, or none when the watch
   // stopped and disposed this store while the read waited.
-  async #nextCheck(): Promise<readonly Stream[]> {
+  async #nextCheck(): Promise<readonly unknown[]> {
     const next = await this.#checks.next();
     if (next.done) return [];
     // A check event carries the streams that changed.
-    return next.value[0];
+    const emitted: unknown[] = next.value;
+    assert.ok(Array.isArray(emitted[0]));
+    const changed: unknown[] = emitted[0];
+    return changed;
   }
 
   async [Symbol.asyncDispose](): Promise<void> {
@@ -5694,7 +5821,9 @@ test('under a watch, a stream whose change fails to load stays current only as o
     await until((seen) => Number(seen.b?.current_as_of) >= +checked, t.signal);
 
     const seen = await streams();
-    assert.equal(pass.value?.outcomes[0]?.failures.length, 1);
+    assert.ok(!pass.done);
+    assert.strictEqual(pass.value.kind, 'pass');
+    assert.equal(pass.value.outcomes[0]?.failures.length, 1);
     assert.deepEqual(seen.a?.current_as_of, loaded.a?.current_as_of);
     assert.deepEqual(await connector(), loaded.a?.current_as_of);
     assert.ok(Number(seen.b?.current_as_of) >= +checked);

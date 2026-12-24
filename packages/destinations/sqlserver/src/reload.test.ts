@@ -113,7 +113,7 @@ function overwrite(login: SqlServerLogin, source: ReturnType<typeof notesOf>) {
 
 async function positionsOf(login: SqlServerLogin) {
   const positions = await new SqlServerDestination({ login }).positions();
-  assert.ok(Array.isArray(positions), 'the database has positions');
+  if ('expired' in positions) assert.fail(positions.expired);
   return positions;
 }
 

@@ -175,6 +175,10 @@ function latch() {
   };
 }
 
+// The SQLSTATE of a Postgres error, and any other error as it is.
+const sqlState = (error: unknown) =>
+  error instanceof postgres.PostgresError ? error.code : error;
+
 // The commit numbers of the positions after `after`, which must not be
 // expired, and each in the one epoch of the database.
 async function walkable(
@@ -420,7 +424,9 @@ test('a load that a later load of its connection closed cannot commit, so the po
   assert.equal(listed.length, 2);
   assert.deepEqual(await walkable(destination), listed);
   assert.deepEqual(
-    (await sql`SELECT id FROM marts.late`).map(({ id }) => id),
+    (await sql<{ id: string }[]>`SELECT id FROM marts.late`).map(
+      ({ id }) => id,
+    ),
     ['l2'],
   );
 });
@@ -516,8 +522,8 @@ test('a checkpoint commit that fails as it takes its number lets go of the gate,
         note('a_notes', 'a2'),
         checkpoint('a_notes', 2),
         async () => {
-          listed = await walkable(reader).catch(
-            (error: unknown) => Object(error).code,
+          listed = await walkable(reader).catch((error: unknown) =>
+            sqlState(error),
           );
         },
       ],
@@ -528,10 +534,7 @@ test('a checkpoint commit that fails as it takes its number lets go of the gate,
   );
 
   assert.ok(failed instanceof PipelineError, String(failed));
-  assert.deepEqual(
-    failed.errors.map((error) => Object(error).code),
-    ['2200H'],
-  );
+  assert.deepEqual(failed.errors.map(sqlState), ['2200H']);
   assert.deepEqual(listed, before);
 });
 
@@ -768,10 +771,13 @@ test('each row of an append, an overwrite, a deduplicated copy and a reset parti
   ).map(({ id }) => Number(id));
   const loads = async (table: string) =>
     (
-      await sql.unsafe(
+      await sql.unsafe<{ id: string; load: string | null }[]>(
         `SELECT t.id, c.load FROM _warehouse.raw_${table} AS t LEFT JOIN _warehouse._elt_commits AS c ON c.number = t.committed_in ORDER BY t.id`,
       )
-    ).map(({ id, load }) => ({ id, load: Number(load) }));
+    ).map(({ id, load }) => ({
+      id,
+      load: load === null ? null : Number(load),
+    }));
 
   assert.deepEqual(await loads('appended'), [
     { id: 'p1', load: first },
@@ -807,7 +813,9 @@ test('a deduplicated update moves the row to the commit that made it, and a row 
 
   await run(url, connection);
   const commits = (
-    await sql`SELECT number FROM _warehouse._elt_commits ORDER BY number`
+    await sql<
+      { number: number }[]
+    >`SELECT number FROM _warehouse._elt_commits ORDER BY number`
   ).map(({ number }) => number);
 
   assert.deepEqual(
@@ -841,7 +849,9 @@ test("a reload's rows name the commit that swapped them in, not the commits that
     checkpoint('notes', 3),
   ]);
   const reload = (
-    await sql`SELECT number FROM _warehouse._elt_commits WHERE load = (SELECT max(id) FROM _warehouse._elt_loads) ORDER BY number`
+    await sql<
+      { number: number }[]
+    >`SELECT number FROM _warehouse._elt_commits WHERE load = (SELECT max(id) FROM _warehouse._elt_loads) ORDER BY number`
   ).map(({ number }) => number);
 
   assert.equal(reload.length, 3);

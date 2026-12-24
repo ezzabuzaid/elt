@@ -119,7 +119,9 @@ test('connections whose first loads into the shared _warehouse and marts run at 
   const loaded = await Promise.all(
     names.map(
       async (name) =>
-        (await sql.unsafe(`SELECT id FROM marts."${name}"`))[0]?.id,
+        (
+          await sql.unsafe<{ id: string }[]>(`SELECT id FROM marts."${name}"`)
+        )[0]?.id,
     ),
   );
   assert.deepEqual(loaded, names);
@@ -158,7 +160,7 @@ test('incremental connections that keep their checkpoints in the shared _warehou
     admission: new SemaphoreSlim(names.length),
   }).run();
 
-  const checkpoints = await sql.unsafe(
+  const checkpoints = await sql.unsafe<{ id: string }[]>(
     "SELECT stream::json ->> 'copy' AS id FROM _warehouse.zukhruf_checkpoints WHERE position IS NOT NULL ORDER BY id",
   );
   assert.deepEqual(

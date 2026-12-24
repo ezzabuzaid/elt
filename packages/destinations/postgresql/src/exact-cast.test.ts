@@ -234,7 +234,7 @@ async function refusal(running: Promise<unknown>) {
     await running;
   } catch (error) {
     assert.ok(error instanceof PipelineError);
-    const [first] = error.errors;
+    const first: unknown = error.errors[0];
     assert.ok(first instanceof StoredRowsRefusedError, String(first));
     return {
       refusal: first.refusal,
@@ -716,7 +716,7 @@ test('a reader that holds the table of a stream that lists every row outlasts th
     'append_dedup',
   );
 
-  const first = await reader.begin(async (held) => {
+  const first = await reader.begin(async (held): Promise<unknown> => {
     await held`SELECT count(*) FROM _warehouse.raw_measures`;
     try {
       await sync(url, measures('integer', true), [], 2, states, 'append_dedup');
@@ -760,7 +760,7 @@ test('a host foreign key on a column that a stream which lists every row drops f
     'append_dedup',
   ).then(
     () => assert.fail('the run fails'),
-    (error: unknown) => {
+    (error: unknown): unknown => {
       assert.ok(error instanceof PipelineError);
       return error.errors[0];
     },

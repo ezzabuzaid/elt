@@ -134,7 +134,8 @@ class Notes extends Source {
   ): AsyncIterable<SourceMessage> {
     this.states.push(state);
     await this.waits();
-    const after = Number(Object(state).after ?? 0);
+    const after =
+      state instanceof Object && 'after' in state ? Number(state.after) : 0;
     const read = this.upstream.filter(({ n }) => n > after);
     for (const note of read)
       yield { stream: configuration.stream.name, data: note };
@@ -242,9 +243,9 @@ test(
         { status: 'succeeded', target_table: 'notes', written_count: '0' },
       ],
     );
-    assert.ok(Array.isArray(afterFirst));
+    assert.ok(!('expired' in afterFirst));
     assert.strictEqual(afterFirst.length, 1);
-    assert.ok(Array.isArray(afterSecond));
+    assert.ok(!('expired' in afterSecond));
     assert.strictEqual(afterSecond.length, 2);
     assert.deepEqual(afterNothing, afterSecond);
     assert.deepEqual(await warehouse.positions(afterFirst[0]), [
@@ -689,8 +690,8 @@ test(
     retainer.source.upstream.push({ n: 2, text: 'the second note of notes_0' });
     await run(retainer);
     const [, second] = await positionsOf(warehouse);
-    assert.notStrictEqual(first, undefined);
-    assert.notStrictEqual(second, undefined);
+    if (first === undefined) throw new Error('the load made no position');
+    if (second === undefined) throw new Error('the load made no position');
     const opened = Promise.withResolvers<void>();
     const read = Promise.withResolvers<void>();
     opener.source.waits = async () => {
@@ -710,7 +711,7 @@ test(
 
       const positions = await positionsOf(warehouse);
       const third = positions.at(-1);
-      assert.notStrictEqual(third, undefined);
+      if (third === undefined) throw new Error('the load made no position');
       assert.deepEqual(positions, [second, third]);
       assert.deepEqual(
         (
@@ -1624,7 +1625,7 @@ test(
 // The positions of the database, which a test expects to be a list.
 async function positionsOf(warehouse: SqlServerDestination) {
   const positions = await warehouse.positions();
-  assert.ok(Array.isArray(positions), 'the database has positions');
+  if ('expired' in positions) assert.fail(positions.expired);
   return positions;
 }
 
