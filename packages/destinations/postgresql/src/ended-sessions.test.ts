@@ -210,6 +210,7 @@ test('once the session of a pass ends, the status views and readPassStatus read 
     },
     streams: [
       {
+        connection: 'notes',
         stream: 'notes',
         state: 'failed',
         error,

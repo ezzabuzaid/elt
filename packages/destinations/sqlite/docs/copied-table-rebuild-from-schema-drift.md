@@ -4,7 +4,7 @@ SQLite's `ALTER TABLE` cannot change the type or the `CHECK` of a column. To cha
 
 The Rule of Three counts places, not packages. The rebuild is in two places: schema-drift and the writer. The replace set is in three: schema-drift, the computed dataset and the keyword index. That is the third place, so the shared parts are due to move into schema-drift as a reconciler without a ledger (zukhruf #7549); Ezz chose to commit these copies first and extract after. Until then, a fix in one copy is made in each other copy too, and the commit names every file.
 
-The source is `packages/schema-drift/src/sqlite/sqlite-declaration.ts` in zukhruf, as published in `@zukhruf/schema-drift` 0.8.386. The copies are in `packages/destinations/sqlite/src` and `packages/vectorizer/src/sqlite` of this repository.
+The source is `packages/schema-drift/src/sqlite/sqlite-declaration.ts` in zukhruf, as published in `@zukhruf/schema-drift` 0.8.386; the copy of `holds` follows it as of 0.8.737 (zukhruf #9909). The copies are in `packages/destinations/sqlite/src` and `packages/vectorizer/src/sqlite` of this repository.
 
 ## The rebuild
 
@@ -42,5 +42,5 @@ Schema-drift compares the tokens of the two texts, so a change of spaces or comm
 
 ## The other copies of the same file
 
-- **`declare` and `holds` → `madeText` and `holds` in `sqlite-views.ts`.** A view is made in an empty database in memory, and its text is read back. The text that SQLite keeps starts at the name and ends at the last token, so this is the text to compare with `sqlite_schema`. The copy keeps the refusal of a query with a second statement, and its error text: `An element of a declaration holds one statement. This element holds more: …`.
+- **`declare` and `holds` → `madeText` and `holds` in `sqlite-views.ts`.** A view is made in an empty database in memory, and its text is read back. The text that SQLite keeps starts at the name and ends at the last token, so this is the text to compare with `sqlite_schema`. The copy keeps the refusal of a query with a second statement, and its error text: `An element of a declaration holds one statement. This element holds more: …`. The check of `holds` is in a third place, `query` in `packages/sqlite/federation/src/federation.ts` of zukhruf: until zukhruf #3173 extracts it, put each fix into all three.
 - **`apply` with `rows: 'replace'` → `ComputedDataset` in `computed-dataset.ts`, and `KeywordIndex#make` in `packages/vectorizer/src/sqlite/keyword-index.ts`.** First, each index and trigger on a table of the set that the set does not name is dropped. When an object is stored with another text, each stored object of the set is dropped in reverse order. Then each missing object is created. Both copies drop an object by the type that `sqlite_schema` gives, and they keep no ledger, so they drop no object that an earlier version of the set named and the set no longer names, with one exception: a computed dataset whose rule no longer has parts drops `raw_<name>_parts`, the raw table of its parts, which it can name without a ledger.

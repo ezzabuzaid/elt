@@ -49,15 +49,16 @@ export function readPassStatus(path: string): {
     pass: first === undefined ? null : combinedPass([first, ...others]),
     streams: data
       .prepare(
-        `SELECT s.stream, s.status, s.last_successful_sync_at, s.current_as_of,
+        `SELECT s.connector, s.stream, s.status, s.last_successful_sync_at, s.current_as_of,
           (SELECT group_concat(json_extract(f.value, '$.error'), char(10) ORDER BY f.key)
             FROM extraction_coverage c, json_each(c.failures) f
             WHERE c.attempt_id = s.latest_attempt_id AND c.stream = s.stream) AS error
-        FROM stream_status s ORDER BY s.stream`,
+        FROM stream_status s ORDER BY s.stream, s.connector`,
       )
       .all()
       .map((row) =>
         recordedStreamStatus({
+          connection: row.connector,
           stream: row.stream,
           status: row.status,
           error: row.error,
