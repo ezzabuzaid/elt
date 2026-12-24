@@ -13,7 +13,7 @@
 
 ## Start the server
 
-The image of Microsoft has no Full-Text Search. These commands add the package `mssql-server-fts` of the same server version, as the image of the SQL Server of `@zukhruf/testing` does for the tests (its ADR 0051). SQL Server 2025 runs only where Docker runs amd64 natively. Where an arm64 engine emulates amd64, as on a Mac, the server can crash at start (#5469).
+The image of Microsoft has no Full-Text Search. These commands add the package `mssql-server-fts` of the same server version, as the image of the SQL Server of `@zukhruf/testing` does for the tests (its ADR 0051). Microsoft supports SQL Server 2025 only where Docker runs amd64 natively. Where an arm64 engine emulates amd64, as on a Mac, it can run, as the output below shows, but it can also crash at start (#5469).
 
 ```sh
 docker pull --platform linux/amd64 mcr.microsoft.com/mssql/server:2025-latest
