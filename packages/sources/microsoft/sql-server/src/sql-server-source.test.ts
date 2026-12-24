@@ -1440,6 +1440,18 @@ class Requests extends EventEmitter<{ request: [socket: Socket] }> {
   of(...sockets: readonly Socket[]) {
     return this.#begun.filter(({ socket }) => sockets.includes(socket));
   }
+
+  // The requests of these sockets after the login of each, which is its first
+  // logins requests: under load a login can end after the queries of another
+  // connection, so a query is known by its place on its own socket.
+  queries(logins: number, ...sockets: readonly Socket[]) {
+    const sent = new Map<Socket, number>();
+    return this.of(...sockets).filter(({ socket }) => {
+      const own = (sent.get(socket) ?? 0) + 1;
+      sent.set(socket, own);
+      return own > logins;
+    });
+  }
 }
 
 // Where a stall stops discovery, in the bytes the server sends on each
@@ -1526,9 +1538,9 @@ void test.each(
       const login = tryConnection.bytesWritten;
       assert.ok(login < 20_000, `a login of ${login} bytes`);
       const logins = requests.of(tryConnection).length;
-      const discovered = requests.of(tryConnection, ...queryConnections);
-      assert.equal(discovered.length, 4 * logins + 5);
-      const lastWritesRequest = discovered.at(-1);
+      const queries = requests.queries(logins, ...queryConnections);
+      assert.equal(queries.length, 5);
+      const lastWritesRequest = queries.at(-1);
       assert.ok(lastWritesRequest);
       const lastWrites =
         lastWritesRequest.socket.bytesWritten - lastWritesRequest.start;
