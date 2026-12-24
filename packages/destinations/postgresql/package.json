@@ -38,22 +38,22 @@
   },
   "dependencies": {
     "@eltjs/elt": "^0.12.0",
-    "@zukhruf/async": "^0.8.748",
-    "@zukhruf/checkpoint": "^0.8.748",
-    "@zukhruf/database": "^0.8.748",
-    "@zukhruf/schema-drift": "^0.8.748",
-    "@zukhruf/sql": "^0.8.748",
-    "@zukhruf/vectors": "^0.8.748",
+    "@zukhruf/async": "^0.8.750",
+    "@zukhruf/checkpoint": "^0.8.750",
+    "@zukhruf/database": "^0.8.750",
+    "@zukhruf/schema-drift": "^0.8.750",
+    "@zukhruf/sql": "^0.8.750",
+    "@zukhruf/vectors": "^0.8.750",
     "pgvector": "^0.3.1",
     "postgres": "^4.3.0"
   },
   "devDependencies": {
-    "@zukhruf/chaos": "^0.8.748",
-    "@zukhruf/fs": "^0.8.748",
-    "@zukhruf/net": "^0.8.748",
-    "@zukhruf/parameterized-test": "^0.8.748",
-    "@zukhruf/process": "^0.8.748",
-    "@zukhruf/snapshot-differential": "^0.8.748",
-    "@zukhruf/testing": "^0.8.748"
+    "@zukhruf/chaos": "^0.8.750",
+    "@zukhruf/fs": "^0.8.750",
+    "@zukhruf/net": "^0.8.750",
+    "@zukhruf/parameterized-test": "^0.8.750",
+    "@zukhruf/process": "^0.8.750",
+    "@zukhruf/snapshot-differential": "^0.8.750",
+    "@zukhruf/testing": "^0.8.750"
   }
 }

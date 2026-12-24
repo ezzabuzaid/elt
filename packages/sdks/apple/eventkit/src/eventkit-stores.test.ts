@@ -615,7 +615,10 @@ console.log('{"type":"account","id":"a","sourceType":0,"isDelegate":false}');
 
   await assert.rejects(
     new RemindersStore(helper, { env: process.env }).read({}, undefined),
-    { name: 'ZodError', message: /"name"/ },
+    {
+      name: 'TypeError',
+      message: 'The EventKit helper wrote an invalid account.name',
+    },
   );
 });
 
