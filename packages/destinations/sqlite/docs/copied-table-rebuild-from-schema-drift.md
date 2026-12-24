@@ -4,7 +4,7 @@ SQLite's `ALTER TABLE` cannot change the type or the `CHECK` of a column. To cha
 
 The Rule of Three counts places, not packages. The rebuild is in two places: schema-drift and the writer. The replace set is in three: schema-drift, the computed dataset and the keyword index. That is the third place, so the shared parts are due to move into schema-drift as a reconciler without a ledger (zukhruf #7549); Ezz chose to commit these copies first and extract after. Until then, a fix in one copy is made in each other copy too, and the commit names every file.
 
-The source is `packages/schema-drift/src/sqlite/sqlite-declaration.ts` in zukhruf, as published in `@zukhruf/schema-drift` 0.8.386. The copies are in `packages/destinations/sqlite/src` and `packages/vectorizer/src/sqlite` of this repository.
+The source is `packages/schema-drift/src/sqlite/sqlite-declaration.ts` in zukhruf, as published in `@zukhruf/schema-drift` 0.8.386; the copy of `holds` follows it as of 0.8.737 (zukhruf #9909). The copies are in `packages/destinations/sqlite/src` and `packages/vectorizer/src/sqlite` of this repository.
 
 ## The rebuild
 
