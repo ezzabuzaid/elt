@@ -86,6 +86,28 @@ export default defineConfig(
     },
   },
   {
+    // Every program that the shipped code starts goes through Command of
+    // @zukhruf/process, so it ends with its parent (process ADR 0004), runs
+    // with the environment it is given (ADR 0003) and reports its end as a
+    // value (ADR 0002). A type import of ChildProcess stays allowed. The tests
+    // still import it (#8581).
+    files: ['**/*.{ts,tsx}'],
+    ignores: ['**/*.{test,spec}.ts', '**/src/testing/**'],
+    rules: {
+      '@typescript-eslint/no-restricted-imports': [
+        'error',
+        {
+          paths: ['node:child_process', 'child_process'].map((name) => ({
+            name,
+            allowTypeImports: true,
+            message:
+              'Start a program with Command or NodeCommand of @zukhruf/process (process ADR 0001).',
+          })),
+        },
+      ],
+    },
+  },
+  {
     // Braces on every if, else and loop body. Scoped to apps/web until the
     // rest of elt is converted.
     files: ['apps/web/**/*.{ts,tsx,mts}'],
