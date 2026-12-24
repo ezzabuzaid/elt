@@ -1,7 +1,6 @@
 {
   "name": "@eltjs/codec-parquet",
   "version": "0.12.0",
-  "private": true,
   "description": "Reads one Parquet file with every value exact: its columns and row groups from the footer, and its rows one row group at a time.",
   "license": "Apache-2.0",
   "repository": {
