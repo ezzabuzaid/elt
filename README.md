@@ -471,8 +471,8 @@ packages/sdks/apple/      SDKs, one per Apple store (sdk-apple-<name>): accounts
                           messages, notes, notification-center, safari,
                           wallet
 packages/codecs/          One package per format (codec-<format>): plist, protobuf, segb,
-                          leveldb, v8-serialization, chromium-indexeddb, sitemap,
-                          apple-reference-date
+                          leveldb, v8-serialization, chromium-indexeddb, chromium-time,
+                          sitemap, apple-reference-date, parquet
 packages/sdks/slack/desktop/    Slack desktop app SDK (sdk-slack-desktop)
 packages/sources/slack/desktop/ Slack desktop app source (source-slack-desktop)
 packages/sdks/microsoft/teams/    Microsoft Teams app SDK (sdk-microsoft-teams)
