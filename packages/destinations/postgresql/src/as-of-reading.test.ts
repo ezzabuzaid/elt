@@ -1,6 +1,5 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { setTimeout as delay } from 'node:timers/promises';
 
 import { SemaphoreSlim } from '@zukhruf/async';
 import { Postgres } from '@zukhruf/testing/postgres';
@@ -180,16 +179,31 @@ function client(url: string, stack: AsyncDisposableStack): postgres.Sql {
 }
 
 // A destination of the database, its checkpoints, and a pass of one copy of
-// the stream with the steps a test scripts for it.
+// the stream with the steps a test scripts for it. The timers run for real,
+// and the wall time of the passes moves only with elapse, so a later pass is
+// later by the time that the test says.
 function warehouse(url: string, stream = notes()) {
+  let now = Date.UTC(2026, 0, 1);
+  const clock = {
+    Date: { now: () => now },
+    performance,
+    setTimeout,
+    clearTimeout,
+  };
+  const elapse = (ms: number) => {
+    now += ms;
+  };
   const destination = new PostgresDestination({ url });
   const connection = (
     steps: Readonly<Record<string, readonly Step[]>>,
     copy: Copy<PostgresTable> = incremental(stream, destination),
     partitions: readonly Partition[] = [],
-  ) =>
-    new Pipeline({
-      clock: globalThis,
+  ) => {
+    // Each pass begins later than the one before it, so a time that a later
+    // pass writes is never the same as an earlier one's.
+    elapse(1);
+    return new Pipeline({
+      clock,
       history: new PostgresSyncHistory({ url }),
       connections: [
         new Connection({
@@ -201,7 +215,8 @@ function warehouse(url: string, stream = notes()) {
       ],
       admission: new SemaphoreSlim(1),
     });
-  return { destination, stream, connection };
+  };
+  return { destination, stream, connection, elapse };
 }
 
 // The newest position of the database.
@@ -487,7 +502,9 @@ test('a deduplicated row whose values changed reads as it was at the position, f
   await using database = await databases.database();
   await using clients = new AsyncDisposableStack();
   const sql = client(database.connectionString, clients);
-  const { destination, connection } = warehouse(database.connectionString);
+  const { destination, connection, elapse } = warehouse(
+    database.connectionString,
+  );
   await connection({
     notes: [
       note('notes', 'n1', 1, 'first'),
@@ -498,7 +515,7 @@ test('a deduplicated row whose values changed reads as it was at the position, f
   const before = await newest(destination);
   const first = await lastCommit(sql);
   const rows = await asOf(destination, 'SELECT * FROM marts.notes ORDER BY id');
-  await delay(5);
+  elapse(5);
   await connection({
     notes: [note('notes', 'n1', 2, 'second'), checkpoint('notes', 2)],
   }).run();
@@ -539,7 +556,7 @@ test('a deduplicated row that a later pass loads with the same values keeps its 
   await using database = await databases.database();
   await using clients = new AsyncDisposableStack();
   const sql = client(database.connectionString, clients);
-  const { destination, stream, connection } = warehouse(
+  const { destination, stream, connection, elapse } = warehouse(
     database.connectionString,
   );
   // The replace policy has no cursor guard to refuse a record with the
@@ -563,7 +580,7 @@ test('a deduplicated row that a later pass loads with the same values keeps its 
   ).run();
   const before = await newest(destination);
   const rows = await asOf(destination, 'SELECT * FROM marts.notes ORDER BY id');
-  await delay(5);
+  elapse(5);
 
   await connection(
     {
@@ -776,7 +793,7 @@ test('an overwrite that brings the same rows again keeps no history and leaves e
   await using database = await databases.database();
   await using clients = new AsyncDisposableStack();
   const sql = client(database.connectionString, clients);
-  const { destination, stream, connection } = warehouse(
+  const { destination, stream, connection, elapse } = warehouse(
     database.connectionString,
   );
   const overwrite = new Copy(stream, target(destination, 'notes'));
@@ -788,7 +805,7 @@ test('an overwrite that brings the same rows again keeps no history and leaves e
   await pass();
   const before = await newest(destination);
   const rows = await asOf(destination, 'SELECT * FROM marts.notes ORDER BY id');
-  await delay(5);
+  elapse(5);
 
   await pass();
 
@@ -804,7 +821,7 @@ test('a keyless overwrite that sends one of two identical rows again keeps only 
   await using database = await databases.database();
   await using clients = new AsyncDisposableStack();
   const sql = client(database.connectionString, clients);
-  const { destination, stream, connection } = warehouse(
+  const { destination, stream, connection, elapse } = warehouse(
     database.connectionString,
     readings(),
   );
@@ -818,7 +835,7 @@ test('a keyless overwrite that sends one of two identical rows again keeps only 
     destination,
     'SELECT * FROM marts.readings ORDER BY id',
   );
-  await delay(5);
+  elapse(5);
 
   await connection(
     { readings: [sample('r1', 1), sample('r2', 2)] },
@@ -843,7 +860,7 @@ test('an overwrite_dedup that changes one row of two keeps only its old values i
   await using database = await databases.database();
   await using clients = new AsyncDisposableStack();
   const sql = client(database.connectionString, clients);
-  const { destination, stream, connection } = warehouse(
+  const { destination, stream, connection, elapse } = warehouse(
     database.connectionString,
   );
   const overwrite = new Copy(stream, target(destination, 'notes'), {
@@ -857,7 +874,7 @@ test('an overwrite_dedup that changes one row of two keeps only its old values i
   ).run();
   const before = await newest(destination);
   const rows = await asOf(destination, 'SELECT * FROM marts.notes ORDER BY id');
-  await delay(5);
+  elapse(5);
 
   await connection(
     { notes: [note('notes', 'n1', 1), note('notes', 'n2', 2, 'changed')] },
@@ -1042,6 +1059,8 @@ test('a stream whose field changes type, or that drops a field, evolves the tabl
     emitsDeletes: true,
   });
   const next = warehouse(url, evolved);
+  // Its clock begins again, and this pass comes after the one above.
+  next.elapse(5);
 
   await next
     .connection({

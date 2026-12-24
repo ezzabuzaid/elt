@@ -381,7 +381,7 @@ test(
       data: { id },
       file: join(scratch.path, name),
     });
-    let now = Date.now();
+    let now = Date.UTC(2026, 0, 1);
     const source = new Documents();
     await using imported = documentsImport(
       login,

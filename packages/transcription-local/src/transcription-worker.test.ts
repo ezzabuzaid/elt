@@ -2,6 +2,8 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 
+import { ExitError, StartError } from '@zukhruf/process';
+
 import { TranscriptionWorker } from './transcription-worker.ts';
 
 const helper = fileURLToPath(
@@ -15,8 +17,10 @@ test('the check of an engine passes for the engine of this package, and fails fo
     TranscriptionWorker.check('/nonexistent/transcribe-local', {
       env: process.env,
     }),
+    StartError,
   );
   await assert.rejects(
     TranscriptionWorker.check('/usr/bin/false', { env: process.env }),
+    ExitError,
   );
 });

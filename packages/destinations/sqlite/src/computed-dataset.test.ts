@@ -9,7 +9,7 @@ import {
   writeFile,
 } from 'node:fs/promises';
 import { basename, join } from 'node:path';
-import { setImmediate, setTimeout as sleep } from 'node:timers/promises';
+import { setImmediate } from 'node:timers/promises';
 
 import { Latch, SemaphoreSlim, untilAborted } from '@zukhruf/async';
 import { TemporaryFiles } from '@zukhruf/fs';
@@ -35,6 +35,7 @@ import {
   type LoadedRow,
   LocalFiles,
   Pipeline,
+  type PipelineClock,
   PipelineError,
   Rule,
   type RuleColumns,
@@ -156,7 +157,10 @@ class TextParser extends DocumentParser {
   }
 }
 
-async function filesImport(directory: string) {
+async function filesImport(
+  directory: string,
+  clock: PipelineClock = globalThis,
+) {
   const store = join(directory, 'files');
   const { mkdir } = await import('node:fs/promises');
   await mkdir(store);
@@ -169,7 +173,7 @@ async function filesImport(directory: string) {
   const target = destination.table('files');
   let parser = new TextParser('text-v1');
   const pipeline = new Pipeline({
-    clock: globalThis,
+    clock,
     history: new SQLiteSyncHistory(),
     connections: [
       new Connection({
@@ -1486,14 +1490,23 @@ test('under a watch, a file that is slow to read holds no pass back: the next pa
 
 test('derived_status gives as_of as the time the last refresh began to read, which refreshing_since shows while that refresh runs', async (t) => {
   await using scratch = await new TemporaryFiles().directory('elt-computed-');
-  const files = await filesImport(scratch.path);
+  // The timers of the process with a wall time that the test moves.
+  let now = Date.UTC(2026, 0, 1);
+  const files = await filesImport(scratch.path, {
+    Date: { now: () => now },
+    performance,
+    setTimeout,
+    clearTimeout,
+  });
   await files.file('a.txt', 'invoice');
   files.host.rows = [{ id: '1', ref: 'a.txt' }];
   files.parser().failing.add('a.txt');
   await files.pipeline.run();
+  // The next run begins later, so its refresh's time is not the first one's.
+  now += 20;
   // A failed file is read again only by the refresh after the passes, the
-  // last refresh of the run; it waits on released, and it runs at least
-  // 20 ms, so the time it began and the time it ended differ.
+  // last refresh of the run; it waits on released, and the time moves
+  // meanwhile, so the time it began and the time it ended differ.
   files.parser().failing.delete('a.txt');
   const released = new Latch();
   files.parser().holding.set('a.txt', released);
@@ -1507,7 +1520,7 @@ test('derived_status gives as_of as the time the last refresh began to read, whi
     },
     { signal: t.signal, interval: 10 },
   );
-  await sleep(20);
+  now += 20;
   released.open();
   await running;
   const [after] = await files.read(status, t.signal);
@@ -1525,7 +1538,7 @@ test('derived_status gives as_of as the time the last refresh began to read, whi
 });
 
 // A stand-in for a model behind the Rule port, which a host calls for each
-// file: each call answers after 50 ms, and a call that names a ref in
+// file: each call answers in a later turn of the event loop, and a call that names a ref in
 // holding waits until its refresh stops, then rejects with the stop, as an AI
 // SDK call that honors its AbortSignal does.
 // A real model needs the network and a key, and its answers vary, so a test
@@ -1567,7 +1580,7 @@ class Model extends UniformRule<string, typeof answered, readonly ['ref']> {
           once: true,
         }),
       );
-    await sleep(50);
+    await setImmediate();
     return inputs.map((ref) => ({ value: { answer: ref.toUpperCase() } }));
   }
 }
@@ -1619,18 +1632,24 @@ function modelImport(
 test('a rule call that fails stops the calls after it in its refresh: the call beside it lands its row, the refresh after the pass tries the failed file again beside the next one, the last file never reaches the model, and the run rejects with the failure', async (t) => {
   await using scratch = await new TemporaryFiles().directory('elt-computed-');
   // The call of a.txt fails once the call beside it started, and the call
-  // beside it answers after 50 ms unless its signal stops it first.
+  // beside it answers once the refresh took that failure, which it does before
+  // the event loop turns, unless its signal stopped it by then.
   class Refusing extends Model {
     #beside = new Latch();
+    #refused = new Latch();
     override async compute(inputs: readonly string[], signal?: AbortSignal) {
       this.calls.push([...inputs]);
       if (inputs.includes('a.txt')) {
         this.#beside = new Latch();
+        this.#refused = new Latch();
         await untilAborted(this.#beside.wait(), t.signal);
+        this.#refused.open();
         throw new Error(`the model refused ${inputs.join(', ')}`);
       }
       this.#beside.open();
-      await sleep(50, undefined, { signal });
+      await untilAborted(this.#refused.wait(), t.signal);
+      await setImmediate();
+      signal?.throwIfAborted();
       return inputs.map((ref) => ({ value: { answer: ref.toUpperCase() } }));
     }
   }

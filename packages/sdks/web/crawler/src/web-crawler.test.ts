@@ -404,8 +404,15 @@ test('validates readers and starting URLs and accepts an empty crawl', async (t)
     ),
     [],
   );
-  for (const input of ['relative', 'file:///etc/hosts', 'ftp://site.test/feed'])
-    assert.throws(() => crawler.crawl([input], null, { signal: t.signal }));
+  for (const [input, refusal] of [
+    ['relative', { code: 'ERR_INVALID_URL' }],
+    ['file:///etc/hosts', /Expected HTTP\(S\) URL: file:/],
+    ['ftp://site.test/feed', /Expected HTTP\(S\) URL: ftp:/],
+  ] as const)
+    assert.throws(
+      () => crawler.crawl([input], null, { signal: t.signal }),
+      refusal,
+    );
 });
 
 test('include hands back only matching pages and never requests non-matching pages beyond the link limits', async (t) => {

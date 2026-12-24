@@ -2,7 +2,6 @@ import assert from 'node:assert/strict';
 import { readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { test } from 'node:test';
-import { setTimeout as delay } from 'node:timers/promises';
 
 import { Latch, SemaphoreSlim } from '@zukhruf/async';
 import { TemporaryFiles } from '@zukhruf/fs';
@@ -41,8 +40,20 @@ const thingsSchema = {
 } as const;
 
 // A warehouse of things that a pass loads, as the loading role, into
-// marts.things, and its positions and readings as Automations reads them.
+// marts.things, and its positions and readings as Automations reads them. The
+// timers run for real, and the wall time of the passes moves only with elapse,
+// so a slow machine cannot make a commit older than the test says.
 function warehouse(url: string, retention?: Temporal.Duration) {
+  let now = Date.UTC(2026, 0, 1);
+  const clock = {
+    Date: { now: () => now },
+    performance,
+    setTimeout,
+    clearTimeout,
+  };
+  const elapse = (ms: number) => {
+    now += ms;
+  };
   const destination = new PostgresDestination({
     url,
     ...(retention === undefined ? {} : { retention }),
@@ -69,7 +80,7 @@ function warehouse(url: string, retention?: Temporal.Duration) {
   const load = (...things: readonly Thing[]) => {
     listed = things;
     return new Pipeline({
-      clock: globalThis,
+      clock,
       history: new PostgresSyncHistory({ url }),
       connections: [
         new Connection({
@@ -86,7 +97,7 @@ function warehouse(url: string, retention?: Temporal.Duration) {
     stable: (after) => destination.positions(after),
     read: (position) => destination.reading(position),
   };
-  return { load, port };
+  return { load, port, elapse };
 }
 
 // macOS shows a notification for real, on the user's screen. This executable
@@ -350,7 +361,7 @@ test('an automation whose cursor is older than the retention starts again from n
     'proactive-test-',
   );
   const shown = await notifications(directory.path);
-  const { load, port } = warehouse(
+  const { load, port, elapse } = warehouse(
     database.connectionString,
     Temporal.Duration.from({ seconds: 1 }),
   );
@@ -363,7 +374,7 @@ test('an automation whose cursor is older than the retention starts again from n
   await load({ key: 'a', kind: 'quiet' });
   await automations.run(new AbortController().signal);
   await load({ key: 'a', kind: 'says', text: 'missed' });
-  await delay(1500);
+  elapse(1500);
   await load({ key: 'a', kind: 'says', text: 'missed' });
 
   assert.equal(

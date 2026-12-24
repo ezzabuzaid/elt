@@ -289,7 +289,12 @@ test('a copy that failed on a stored value the new shape refuses loads fresh aft
   await using scratch = await new TemporaryFiles().directory('exact-cast-');
   const states: unknown[] = [];
   await run(scratch.path, 'number', [{ id: 'a', amount: 1.5 }], 1, states);
-  await assert.rejects(run(scratch.path, 'integer', [], 2, states));
+  await assert.rejects(
+    run(scratch.path, 'integer', [], 2, states),
+    (error: unknown) =>
+      error instanceof PipelineError &&
+      error.cause instanceof StoredRowsRefusedError,
+  );
 
   await pipeline(scratch.path, measures('integer'), [], 3, states).clear();
   await run(scratch.path, 'integer', [{ id: 'b', amount: 4 }], 4, states);
