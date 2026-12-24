@@ -1,0 +1,48 @@
+{
+  "name": "@eltjs/sdk-parquet-files",
+  "version": "0.12.0",
+  "private": true,
+  "description": "Reads a folder of Parquet files that another program wrote: the files that globs give, a fingerprint of each, their merged columns and its change signal. It knows nothing of elt.",
+  "license": "Apache-2.0",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/ezzabuzaid/elt",
+    "directory": "packages/sdks/parquet/files"
+  },
+  "bugs": {
+    "url": "https://github.com/ezzabuzaid/elt/issues"
+  },
+  "homepage": "https://github.com/ezzabuzaid/elt/tree/main/packages/sdks/parquet/files#readme",
+  "keywords": [
+    "elt",
+    "parquet",
+    "sdk"
+  ],
+  "type": "module",
+  "exports": {
+    "./package.json": "./package.json",
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    }
+  },
+  "files": [
+    "dist",
+    "!dist/spec/**",
+    "!**/*.tsbuildinfo",
+    "!**/*.test.*"
+  ],
+  "publishConfig": {
+    "access": "public"
+  },
+  "dependencies": {
+    "@eltjs/codec-parquet": "^0.12.0",
+    "@zukhruf/async": "^0.8.757",
+    "@zukhruf/fs": "^0.8.757"
+  },
+  "devDependencies": {
+    "@zukhruf/parameterized-test": "^0.8.757",
+    "@zukhruf/testing": "^0.8.757",
+    "hyparquet-writer": "^0.18.12"
+  }
+}

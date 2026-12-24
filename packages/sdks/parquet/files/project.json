@@ -1,0 +1,6 @@
+{
+  "name": "sdk-parquet-files",
+  "sourceRoot": "packages/sdks/parquet/files/src",
+  "projectType": "library",
+  "tags": ["layer:island", "layer:sdk"]
+}
