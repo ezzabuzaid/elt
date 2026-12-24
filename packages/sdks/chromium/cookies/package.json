@@ -19,7 +19,7 @@
     "@zukhruf/sqlite-open": "^0.8.734"
   },
   "devDependencies": {
-    "@zukhruf/fs": "^0.8.733",
-    "@zukhruf/process": "^0.8.733"
+    "@zukhruf/fs": "^0.8.734",
+    "@zukhruf/process": "^0.8.734"
   }
 }
