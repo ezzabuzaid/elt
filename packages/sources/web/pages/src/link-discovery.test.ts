@@ -626,10 +626,7 @@ test('an interruption during a long stretch of archive pages keeps the progress 
     { url: '/archive/5', before: 1000 },
     { url: '/archive/6', before: 0 },
   ]);
-  assert.deepEqual(
-    requests.filter(({ url }) => url === '/archive/12').length,
-    1,
-  );
+  assert.equal(requests.filter(({ url }) => url === '/archive/12').length, 1);
 });
 
 function articles(include?: string) {

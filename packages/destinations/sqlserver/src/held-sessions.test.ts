@@ -251,7 +251,7 @@ test(
             'SELECT session_id AS [spid] FROM sys.dm_exec_requests WHERE blocking_session_id <> 0 AND database_id = DB_ID()',
             {},
           );
-          assert.ok(blocked !== undefined);
+          assert.ok(blocked);
           return Number(blocked.spid);
         },
         { signal: t.signal },
@@ -345,7 +345,7 @@ test(
             'SELECT session_id AS [spid] FROM sys.dm_exec_requests WHERE blocking_session_id <> 0 AND database_id = DB_ID()',
             {},
           );
-          assert.ok(blocked !== undefined);
+          assert.ok(blocked);
           return Number(blocked.spid);
         },
         { signal: t.signal },

@@ -1202,9 +1202,9 @@ test('a row may leave out a property that the schema does not require, and the p
     { name: 'a' },
     { name: 'b', text: 'b' },
   ];
-  // The type check proves this line, not the run.
   // @ts-expect-error -- the schema requires name
-  void ({ text: 'c' } satisfies IterableRow<typeof notesSchema>);
+  const nameless: IterableRow<typeof notesSchema> = { text: 'c' };
+  assert.deepEqual(nameless, { text: 'c' });
   const source = new IterableSource({
     identity: 'notes',
     streams: {

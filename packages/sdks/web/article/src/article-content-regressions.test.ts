@@ -241,7 +241,7 @@ test('a feed article retains a figure caption containing a descriptive link', as
     'A descriptive link does not make the surrounding figure caption navigation.',
   );
   assert.match(article.textContent, /that uses the garden journal palette\./);
-  assert(article.content.includes(`href="${upstream.origin}/library"`));
+  assert.ok(article.content.includes(`href="${upstream.origin}/library"`));
 });
 
 test('a feed article retains acknowledgments and an authorship disclosure after its main body', async (t) => {

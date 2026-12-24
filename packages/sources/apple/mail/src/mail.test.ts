@@ -3336,7 +3336,10 @@ test('Mail reads as documented views whose MIME, rule and subject joins hold, wi
 });
 
 test('this Mac’s Mail accounts and SMTP servers read from the Accounts store with every documented property', async (t) => {
-  if (process.platform !== 'darwin') return t.skip('Mail requires macOS');
+  if (process.platform !== 'darwin') {
+    t.skip('Mail requires macOS');
+    return;
+  }
   await using dir = await new TemporaryFiles().directory('elt-mail-live-');
   const source = new AppleMailSource({
     path: mailDirectory(homedir()),
@@ -3370,8 +3373,10 @@ test('this Mac’s Mail accounts and SMTP servers read from the Accounts store w
       error.errors.every(
         (cause: unknown) => cause instanceof StoreUnavailableError,
       )
-    )
-      return t.skip('no access to Mail or the Accounts store');
+    ) {
+      t.skip('no access to Mail or the Accounts store');
+      return;
+    }
     throw error;
   }
 

@@ -445,7 +445,8 @@ test('a sidebar path that is a folder fails as a system failure with the file sy
   assert.equal(failure.errors.length, 2);
   for (const error of failure.errors) {
     assert.equal(source.failureType(error), 'system');
-    assert.ok(Error.isError(error) && 'code' in error, String(error));
+    assert.ok(Error.isError(error), String(error));
+    assert.ok('code' in error, String(error));
     assert.equal(error.code, 'EISDIR');
   }
 });
@@ -899,7 +900,8 @@ test('this Mac’s Arc sidebar loads read-only through the real pipeline', async
   try {
     text = await readFile(file, 'utf8');
   } catch {
-    return t.skip('Arc’s sidebar is not on this Mac');
+    t.skip('Arc’s sidebar is not on this Mac');
+    return;
   }
   await using dir = await new TemporaryFiles().directory('arc-live-');
   const { read, written } = await arcImport(

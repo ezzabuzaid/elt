@@ -164,13 +164,12 @@ jobs:
   # a Swift helper that swiftc builds) runs on a macOS runner, and so does a
   # project that depends on one with a Swift helper, because it cannot build
   # elsewhere. source-local-directory runs here and in the ci job, since it
-  # works differently on each system. proactive needs macOS and Docker at once,
-  # and no GitHub runner has both, so neither job runs it.
+  # works differently on each system.
   darwin:
-    # GitHub has too few arm64 Macs: from 2026-12-22 to 2026-12-24, 32 of 55 jobs
-    # on macos-latest ended after 15 minutes with no runner (#9689). The Intel
-    # label has the same macOS and Xcode, and it ends in August 2027.
-    runs-on: macos-26-intel
+    # A job that gets no Mac is run again by rerun-unstarted-jobs.yml. The label
+    # macos-26-intel always got one, but it is too slow: a full run passed the
+    # limit of 40 minutes, and tests passed theirs of 300 seconds (#9689).
+    runs-on: macos-latest
     # The longest green darwin job took 17 minutes in the same runs (#6924).
     timeout-minutes: 40
     steps:
@@ -193,7 +192,7 @@ jobs:
           tested-tags: ''
 
       - name: Lint, type check, test and build what changed
-        run: npx nx "$SELECTION" -t lint typecheck test build --exclude='*,!tag:platform:darwin,!source-local-directory,proactive'
+        run: npx nx "$SELECTION" -t lint typecheck test build --exclude='*,!tag:platform:darwin,!source-local-directory'
         env:
           NX_PROFILE: .nx/nx-profile.json
 

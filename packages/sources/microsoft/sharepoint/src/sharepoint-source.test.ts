@@ -651,7 +651,7 @@ async function warehouse(
     ]),
   );
   const driveItems = targets.get(source.driveItems);
-  assert.ok(driveItems !== undefined);
+  assert.ok(driveItems);
   return new Pipeline({
     clock,
     history: new SQLiteSyncHistory(),
@@ -890,7 +890,8 @@ test('a change that the delta reports updates its row, and a deleted file and a 
   await pipeline.run();
   const [documents] = sales.drives;
   const projects = sales.lists.find(({ id }) => id === 'list-projects');
-  assert.ok(documents !== undefined && projects !== undefined);
+  assert.ok(documents);
+  assert.ok(projects);
   documents.feed.put(
     driveFile('b!documents', 'file-budget', 'Budget 2027.xlsx', {
       modified: '2026-11-17T10:00:00Z',
@@ -921,7 +922,7 @@ test('a delta link that Graph no longer serves reloads the site, and a reload th
   await using dir = await new TemporaryFiles().directory('sharepoint-');
   const sales = salesSite();
   const [documents] = sales.drives;
-  assert.ok(documents !== undefined);
+  assert.ok(documents);
   for (const name of ['a', 'b', 'c'])
     documents.feed.put(
       driveFile('b!documents', `file-${name}`, `${name}.docx`),
@@ -963,7 +964,7 @@ test('a first load that fails resumes at the next link it saved, without reading
   await using dir = await new TemporaryFiles().directory('sharepoint-');
   const sales = salesSite();
   const [documents] = sales.drives;
-  assert.ok(documents !== undefined);
+  assert.ok(documents);
   for (const name of ['a', 'b', 'c'])
     documents.feed.put(
       driveFile('b!documents', `file-${name}`, `${name}.docx`),
@@ -1016,7 +1017,7 @@ test('a stored Word document gets its text and a damaged one an error, and no ph
   await using dir = await new TemporaryFiles().directory('sharepoint-');
   const sales = salesSite();
   const [documents] = sales.drives;
-  assert.ok(documents !== undefined);
+  assert.ok(documents);
   documents.feed.remove('file-budget');
   documents.feed.put(
     driveFile('b!documents', 'file-proposal', 'Proposal.docx'),
@@ -1067,7 +1068,7 @@ test('a file deleted after the delta listed it loads without its content', async
   await using dir = await new TemporaryFiles().directory('sharepoint-');
   const sales = salesSite();
   const [documents] = sales.drives;
-  assert.ok(documents !== undefined);
+  assert.ok(documents);
   // Its content answers 404: no content is stubbed for it.
   documents.feed.put(driveFile('b!documents', 'file-gone', 'Gone.docx'));
   await using graph = microsoft({ sites: [sales], pageSize: 200 });
@@ -1213,7 +1214,7 @@ test('a change to the version of a site wakes the streams of a watch', async (t:
     const first = await watch.next();
     assert.ok(!first.done);
     const projects = sales.lists.find(({ id }) => id === 'list-projects');
-    assert.ok(projects !== undefined);
+    assert.ok(projects);
     projects.feed.put(listItem('2', { Title: 'Pricing', Status: 'Active' }));
     projects.lastModifiedDateTime = '2026-11-17T09:00:30Z';
 
@@ -1267,7 +1268,7 @@ test('the items of a list of access requests load through their own snapshot str
   await using dir = await new TemporaryFiles().directory('sharepoint-');
   const sales = salesSite();
   const access = sales.lists.find(({ id }) => id === 'list-access');
-  assert.ok(access !== undefined);
+  assert.ok(access);
   access.feed.put(listItem('8', { Title: 'Request from Lee' }));
   await using graph = microsoft({ sites: [sales], pageSize: 200 });
   const pipeline = await warehouse(graph.source(), dir.path, t.signal);
@@ -1443,7 +1444,7 @@ test('two sites whose libraries, lists and items have the same IDs keep a row ea
     id: 'contoso.sharepoint.com,1,2',
   };
   const projects = marketing.lists.find(({ id }) => id === 'list-projects');
-  assert.ok(projects !== undefined);
+  assert.ok(projects);
   projects.feed.put(listItem('1', { Title: 'Campaign', Status: 'Done' }));
   await using graph = microsoft({
     sites: [salesSite(), marketing],
@@ -1505,7 +1506,8 @@ test('a full refresh over feeds that give a deleted item sends no deletion and l
   const sales = salesSite();
   const [documents] = sales.drives;
   const projects = sales.lists.find(({ id }) => id === 'list-projects');
-  assert.ok(documents !== undefined && projects !== undefined);
+  assert.ok(documents);
+  assert.ok(projects);
   // Each feed gives an item with the deleted facet in its read from the start,
   // which is the only read of a full refresh.
   documents.feed.put({ id: 'file-old', deleted: { state: 'deleted' } });
@@ -1560,7 +1562,7 @@ test('a field that a stream gained after its checkpoint was saved starts the sit
       );
   }
   const projects = sales.lists.find((list) => list.id === 'list-projects');
-  assert.ok(projects !== undefined);
+  assert.ok(projects);
   // Changes that the saved links do not tell: only a load from the start
   // reads item 2, and only a RESET removes the row of item 1.
   projects.feed.items.delete('1');
@@ -1723,7 +1725,7 @@ test('a pass over a large library holds one drive item at a time, so it loads in
 function proposalsSite(): FakeSite {
   const sales = salesSite();
   const documents = sales.drives[0];
-  assert.ok(documents !== undefined);
+  assert.ok(documents);
   for (const item of [
     driveFile('b!documents', 'file-brief', 'Brief.docx', {
       parent: 'folder-proposals',
@@ -2161,7 +2163,7 @@ test('a scoped first read that fails inside a folder lists that folder on from t
   await using dir = await new TemporaryFiles().directory('sharepoint-');
   const sales = proposalsSite();
   const [documents] = sales.drives;
-  assert.ok(documents !== undefined);
+  assert.ok(documents);
   documents.feed.put(
     driveFolder('b!documents', 'folder-2026', 'Proposals 2026', {
       parent: 'folder-proposals',
@@ -2227,7 +2229,7 @@ test('a file added to a listed folder while a scoped first read is open loads th
   await using dir = await new TemporaryFiles().directory('sharepoint-');
   const sales = proposalsSite();
   const [documents] = sales.drives;
-  assert.ok(documents !== undefined);
+  assert.ok(documents);
   const world: World = { sites: [sales], pageSize: 200 };
   await using graph = microsoft(world);
   const pipeline = await warehouse(
@@ -2265,7 +2267,7 @@ test('a folder that a later delta moves into a scope folder, whose listing fails
   await using dir = await new TemporaryFiles().directory('sharepoint-');
   const sales = proposalsSite();
   const [documents] = sales.drives;
-  assert.ok(documents !== undefined);
+  assert.ok(documents);
   const bios = ['file-b1', 'file-b2', 'file-b3', 'file-b4'];
   for (const id of bios)
     documents.feed.put(
@@ -2370,7 +2372,7 @@ test('a delta link that Graph no longer serves reloads a scoped site', async (t)
   const sales = proposalsSite();
   await using run = await scopedRun(sales, t.signal);
   const documents = sales.drives[0];
-  assert.ok(documents !== undefined);
+  assert.ok(documents);
   documents.feed.remove('file-bid');
   documents.feed.expiredBefore = documents.feed.version;
   const asked = run.graph.requests().length;

@@ -33,14 +33,10 @@ Copied with changes: `protobuf` and `Field`. The copy has no `bytes` and no `mes
 
 ## Messages
 
-`packages/sources/apple/messages/src/messages-source.test.ts` → `apps/ipay/src/imports-source.test.ts`.
-
-Copied without changes: `chatSchema` and `appleNanoseconds`.
+Context Compiler has no copy since context-compiler a1d1bbb deleted `apps/ipay/src/imports-source.test.ts`. The source is `packages/sources/apple/messages/src/messages-source.test.ts`.
 
 ## Mail
 
-`packages/sources/apple/mail/src/mail.test.ts` → `apps/ipay/src/imports-source.test.ts` and `packages/connectors/mail/src/mail-presets.test.ts`.
+`packages/sources/apple/mail/src/mail.test.ts` → `packages/connectors/mail/src/mail-presets.test.ts`.
 
-Copied with changes: `schema`, with the same text, is `envelopeIndexSchema` in both copies. The name says which store it describes, because `imports-source.test.ts` also has `chatSchema`.
-
-Not a copy: `mime`. In elt it is one fixed message. In `imports-source.test.ts` it is a function that builds each email of the test.
+Copied with changes: `schema`, with the same text, is `envelopeIndexSchema` in the copy. The name says which store it describes.

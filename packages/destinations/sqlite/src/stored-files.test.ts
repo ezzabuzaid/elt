@@ -136,8 +136,8 @@ test('stored file scopes flush when empty and remain usable across empty, null a
   const row = populated[0];
   assert.ok(row);
   assert.equal(row.id, 'a');
-  assert.ok(typeof row.ref === 'string');
-  const stored = join(files.directory, row.ref);
+  assert.strictEqual(typeof row.ref, 'string');
+  const stored = join(files.directory, String(row.ref));
   assert.equal(await readFile(stored, 'utf8'), 'attachment');
   await pipeline.run();
   assert.deepEqual(loaded(), populated);

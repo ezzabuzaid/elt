@@ -1168,8 +1168,8 @@ test('a Chromium History that the user cleared, whose new visits reuse the old i
     const sql = database
       .prepare("SELECT sql FROM sqlite_schema WHERE name = 'visits'")
       .get()?.sql;
-    assert.ok(typeof sql === 'string');
-    database.exec(`DROP TABLE visits; ${sql}`);
+    assert.strictEqual(typeof sql, 'string');
+    database.exec(`DROP TABLE visits; ${String(sql)}`);
     addVisit(database, 1, 3, daysAgo(0));
     addVisit(database, 2, 3, daysAgo(0));
   }
@@ -1286,7 +1286,10 @@ test('a Chromium import scope selects profiles for every stream, and dates for v
 });
 
 test('a Chromium store that cannot be read fails only its streams, as config when access is denied, and keeps their rows', async (t) => {
-  if (process.getuid?.() === 0) return t.skip('chmod denies nothing to root');
+  if (process.getuid?.() === 0) {
+    t.skip('chmod denies nothing to root');
+    return;
+  }
   await using scratch = await new TemporaryFiles().directory('chromium-');
   const { profile } = await browserFixture(scratch.path, dia);
   const chromium = await chromiumImport(
@@ -1475,7 +1478,8 @@ function storeChecks(source: ChromiumSource, signal: AbortSignal) {
       return Object.fromEntries(
         signals.map(({ gauge, streams: [first] }) => {
           const outcome = value.get(gauge);
-          assert.ok(first && outcome);
+          assert.ok(first);
+          assert.ok(outcome);
           return [
             first.name,
             outcome.state === 'failed' ? String(outcome.error) : outcome.state,
@@ -1708,7 +1712,10 @@ test('while a Chromium browser is closed, its history and bookmarks are current 
 });
 
 test('a Chromium browser whose SingletonLock names another host is closed here, and one whose process another user owns runs', async (t) => {
-  if (process.getuid?.() === 0) return t.skip('root may signal every process');
+  if (process.getuid?.() === 0) {
+    t.skip('root may signal every process');
+    return;
+  }
   await using scratch = await new TemporaryFiles().directory('chromium-');
   const { root, profile } = await browserFixture(scratch.path, dia);
   for (const folder of ['Default', 'Profile 1', 'Profile 3'])
@@ -1842,7 +1849,10 @@ test('each installed Chromium browser loads this Mac’s profiles into SQLite', 
       browser.profiles(home, 'History').length > 0 ||
       browser.profiles(home, 'Bookmarks').length > 0,
   );
-  if (installed.length === 0) return t.skip('no Chromium browser installed');
+  if (installed.length === 0) {
+    t.skip('no Chromium browser installed');
+    return;
+  }
   for (const browser of installed)
     await t.test(browser.name, async (t) => {
       await using scratch = await new TemporaryFiles().directory(

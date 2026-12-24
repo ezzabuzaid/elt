@@ -615,9 +615,15 @@ function failureTypes(error: {
 }
 
 test('Reminders extracts every stream of a list on this Mac into SQLite', async (t) => {
-  if (process.platform !== 'darwin') return t.skip('EventKit requires macOS');
+  if (process.platform !== 'darwin') {
+    t.skip('EventKit requires macOS');
+    return;
+  }
   await using list = await ScratchList.create();
-  if (list === null) return t.skip('no account accepts a new list');
+  if (list === null) {
+    t.skip('no account accepts a new list');
+    return;
+  }
   await list.add(
     { title: 'undated' },
     { title: 'date-only', due: { year: 2025, month: 1, day: 3 } },
@@ -688,7 +694,7 @@ test('Reminders extracts every stream of a list on this Mac into SQLite', async 
   };
   assert.equal(reminders.length, 5);
   const timed = reminderRow('timed');
-  assert.ok(typeof timed.externalId === 'string');
+  assert.strictEqual(typeof timed.externalId, 'string');
   assert.match(String(timed.createdAt), /^\d{4}-\d\d-\d\dT.*Z$/);
   assert.match(String(timed.modifiedAt), /^\d{4}-\d\d-\d\dT.*Z$/);
   assert.deepEqual(
@@ -998,9 +1004,15 @@ test('Reminders extracts the attendees EventKit returns, which a test cannot cre
 });
 
 test('Reminders keeps the start and due component sets of a reminder on this Mac apart', async (t) => {
-  if (process.platform !== 'darwin') return t.skip('EventKit requires macOS');
+  if (process.platform !== 'darwin') {
+    t.skip('EventKit requires macOS');
+    return;
+  }
   await using list = await ScratchList.create();
-  if (list === null) return t.skip('no account accepts a new list');
+  if (list === null) {
+    t.skip('no account accepts a new list');
+    return;
+  }
   const [id] = await list.add({
     title: 'both',
     start: { year: 2025, month: 1, day: 1 },
@@ -1316,14 +1328,21 @@ test('Reminders rejects malformed records and preserves its target on access or 
 });
 
 test('Reminders snapshot incremental writes only changed reminders of a list on this Mac and deletes removed ones', async (t) => {
-  if (process.platform !== 'darwin') return t.skip('EventKit requires macOS');
+  if (process.platform !== 'darwin') {
+    t.skip('EventKit requires macOS');
+    return;
+  }
   await using list = await ScratchList.create();
-  if (list === null) return t.skip('no account accepts a new list');
+  if (list === null) {
+    t.skip('no account accepts a new list');
+    return;
+  }
   const [milk, ann] = await list.add(
     { title: 'Buy milk' },
     { title: 'Call Ann' },
   );
-  assert.ok(milk && ann);
+  assert.ok(milk);
+  assert.ok(ann);
   const source = liveSource(list);
   await using scratch = await new TemporaryFiles().directory('elt-rem-');
   const sqlite = withWarehouse(
@@ -1368,9 +1387,15 @@ test('Reminders snapshot incremental writes only changed reminders of a list on 
 });
 
 test('Reminders reads a list on this Mac as documented views that keep date components as components', async (t) => {
-  if (process.platform !== 'darwin') return t.skip('EventKit requires macOS');
+  if (process.platform !== 'darwin') {
+    t.skip('EventKit requires macOS');
+    return;
+  }
   await using list = await ScratchList.create();
-  if (list === null) return t.skip('no account accepts a new list');
+  if (list === null) {
+    t.skip('no account accepts a new list');
+    return;
+  }
   await list.add(
     { title: 'due-date-only', due: { year: 2025, month: 1, day: 3 } },
     { title: 'undated', completed: true },
@@ -1422,9 +1447,15 @@ test('Reminders reads a list on this Mac as documented views that keep date comp
 });
 
 test('Reminders scope keeps only the chosen list of this Mac and its account', async (t) => {
-  if (process.platform !== 'darwin') return t.skip('EventKit requires macOS');
+  if (process.platform !== 'darwin') {
+    t.skip('EventKit requires macOS');
+    return;
+  }
   await using list = await ScratchList.create();
-  if (list === null) return t.skip('no account accepts a new list');
+  if (list === null) {
+    t.skip('no account accepts a new list');
+    return;
+  }
   const scoped = liveSource(list);
   const missing = new AppleRemindersSource({
     store: new RemindersStore(helper, { env: process.env }),
@@ -1447,10 +1478,16 @@ test('Reminders scope keeps only the chosen list of this Mac and its account', a
 });
 
 test('Reminders watch confirms its subscription through the native helper and stops it on abort or return', async (t) => {
-  if (process.platform !== 'darwin') return t.skip('EventKit requires macOS');
+  if (process.platform !== 'darwin') {
+    t.skip('EventKit requires macOS');
+    return;
+  }
   // Asked before the watch: without access the watch only records its
   // failed change signal in the sync history, so it has no failure to show.
-  if (!(await readable('reminders'))) return t.skip('no Reminders access');
+  if (!(await readable('reminders'))) {
+    t.skip('no Reminders access');
+    return;
+  }
   // The watch reads every list, so no other test may write the shared one
   // meanwhile. Null leaves nothing to hold: no test can write then.
   await using _list = await ScratchList.create();
@@ -1533,8 +1570,14 @@ test('Reminders watch confirms its subscription through the native helper and st
 });
 
 test('a Reminders watch whose helper is slow to start records no failed pass, through the native helper', async (t) => {
-  if (process.platform !== 'darwin') return t.skip('EventKit requires macOS');
-  if (!(await readable('reminders'))) return t.skip('no Reminders access');
+  if (process.platform !== 'darwin') {
+    t.skip('EventKit requires macOS');
+    return;
+  }
+  if (!(await readable('reminders'))) {
+    t.skip('no Reminders access');
+    return;
+  }
   await using dir = await new TemporaryFiles().directory('reminders-slow-');
   // The real helper, started 2 s late: a test cannot make the Mac slow on
   // demand, and 8 helpers that started at one time under load took up to
@@ -1580,8 +1623,14 @@ test('a Reminders watch whose helper is slow to start records no failed pass, th
 });
 
 test('Reminders reads this Mac’s reminders store into SQLite through the native helper', async (t) => {
-  if (process.platform !== 'darwin') return t.skip('EventKit requires macOS');
-  if (!(await readable('reminders'))) return t.skip('no Reminders access');
+  if (process.platform !== 'darwin') {
+    t.skip('EventKit requires macOS');
+    return;
+  }
+  if (!(await readable('reminders'))) {
+    t.skip('no Reminders access');
+    return;
+  }
   // The read must see a reminders store that holds still, so no other test
   // may write the shared list meanwhile. Null leaves nothing to hold: no
   // test can write then.
@@ -1628,9 +1677,15 @@ test('Reminders reads this Mac’s reminders store into SQLite through the nativ
 });
 
 test('a Reminders watch keeps every stream current while EventKit reports no change', async (t) => {
-  if (process.platform !== 'darwin') return t.skip('EventKit requires macOS');
+  if (process.platform !== 'darwin') {
+    t.skip('EventKit requires macOS');
+    return;
+  }
   await using list = await ScratchList.create();
-  if (list === null) return t.skip('no account accepts a new list');
+  if (list === null) {
+    t.skip('no account accepts a new list');
+    return;
+  }
   await using dir = await new TemporaryFiles().directory('reminders-current-');
   const source = liveSource(list);
   const data = join(dir.path, 'out.sqlite');

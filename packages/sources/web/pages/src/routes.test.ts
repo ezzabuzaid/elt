@@ -105,7 +105,7 @@ class Checkpoints {
     state,
   }: Extract<ReadMessage, { readonly type: 'STATE' }>) {
     const context = this.#claims.get(`${stream}\0${scope}`);
-    assert.ok(context !== undefined, `${stream} ${scope} was not claimed`);
+    assert.ok(context, `${stream} ${scope} was not claimed`);
     assert.ok(lossless(state), 'A state is JSON');
     await context.commit(state);
     const partitions = this.committed.get(stream) ?? new Map<string, Json>();
@@ -869,7 +869,8 @@ test('the state of the web stream drops the routes that the routes stream commit
   // Only the groups of the last run, which its routes stream committed but
   // which the next run leaves out.
   const third = await held();
-  assert.ok(second.length > 0 && third.length > 0);
+  assert.ok(second.length > 0);
+  assert.ok(third.length > 0);
   assert.ok(Math.min(...third) > Math.max(...second), JSON.stringify(third));
 });
 
@@ -978,15 +979,11 @@ test('each checkpoint of a web stream whose routes stream reads beside it writes
   // grows a digit adds a byte or two, while a group of routes of a page is
   // larger than 64 bytes, so a commit that held each earlier group again
   // writes more than 100 of them.
-  const early = written[10];
-  const late = written.at(-2);
-  assert.ok(
-    written.length > pages.length &&
-      early !== undefined &&
-      late !== undefined &&
-      late - early < 64,
-    `bytes of each commit: ${written.join(' ')}`,
-  );
+  const [early = NaN] = written.slice(10);
+  const [late = NaN] = written.slice(-2);
+  const sizes = `bytes of each commit: ${written.join(' ')}`;
+  assert.ok(written.length > pages.length, sizes);
+  assert.ok(late - early < 64, sizes);
 });
 
 test('a page that LinkReader does not admit in a later run keeps the routes of its earlier read', async (t) => {
@@ -1075,12 +1072,12 @@ test('a failure that the source reports says whether it is a page, so a host can
   );
 
   await assert.rejects(ingestion.run(), (error) => {
-    assert(error instanceof PipelineError);
+    assert.ok(error instanceof PipelineError);
     const failure = error.results[0]?.failures[0]?.error;
-    assert(failure instanceof AggregateError);
+    assert.ok(failure instanceof AggregateError);
     assert.deepEqual(
       failure.errors.map((reason) => {
-        assert(reason instanceof CrawlError);
+        assert.ok(reason instanceof CrawlError);
         return [new URL(reason.url).pathname, reason.page];
       }),
       [

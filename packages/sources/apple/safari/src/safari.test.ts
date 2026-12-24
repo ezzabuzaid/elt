@@ -1816,7 +1816,10 @@ async function leftBySafari(path: string, written: string) {
 }
 
 test('while Safari is closed, its history and iCloud Tabs are current only as of its last write to them, and its other streams as of the pass', async (t) => {
-  if (safariRuns()) return t.skip('Safari runs');
+  if (safariRuns()) {
+    t.skip('Safari runs');
+    return;
+  }
   await using scratch = await new TemporaryFiles().directory('safari-');
   const location = await safariFixture(scratch.path);
   // Safari wrote the work profile's history last, then quit.
@@ -3278,7 +3281,10 @@ test('each Safari store answers its change check while other work of the process
 });
 
 test('Safari reads this Mac’s stores into SQLite', async (t) => {
-  if (process.platform !== 'darwin') return t.skip('Safari requires macOS');
+  if (process.platform !== 'darwin') {
+    t.skip('Safari requires macOS');
+    return;
+  }
   await using scratch = await new TemporaryFiles().directory('safari-live-');
   const home = homedir();
   const source = new AppleSafariSource({
@@ -3322,8 +3328,10 @@ test('Safari reads this Mac’s stores into SQLite', async (t) => {
     JSON.stringify(outcome, Object.getOwnPropertyNames(outcome)).includes(
       'StoreUnavailableError',
     )
-  )
-    return t.skip('no Full Disk Access to Safari');
+  ) {
+    t.skip('no Full Disk Access to Safari');
+    return;
+  }
   assert.ok(Array.isArray(outcome), String(outcome));
 
   using database = open(destination.path, { readOnly: true });
@@ -3347,7 +3355,10 @@ test('Safari reads this Mac’s stores into SQLite', async (t) => {
 });
 
 test('while Safari is closed, a Safari watch makes no pass while its stores hold still, and keeps history and iCloud Tabs current only as of Safari’s last write to them, every other stream as of each check', async (t) => {
-  if (safariRuns()) return t.skip('Safari runs');
+  if (safariRuns()) {
+    t.skip('Safari runs');
+    return;
+  }
   await using dir = await new TemporaryFiles().directory('safari-current-');
   const location = await safariFixture(dir.path);
   // Safari wrote these stores, then quit.

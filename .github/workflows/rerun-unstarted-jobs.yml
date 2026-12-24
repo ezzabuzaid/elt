@@ -1,0 +1,36 @@
+name: Rerun unstarted jobs
+
+# GitHub has too few arm64 Macs: from 2026-12-22 to 2026-12-24, 32 of 55 darwin
+# jobs waited 15 minutes and ended as cancelled with no runner and no step
+# (#9689). Such a job is run again, at most three times. A job that had a runner
+# is never run again, so a test that fails stays red. autotrace's
+# macosx_rerun.yml is the model; it reruns every failed job of the run.
+on:
+  # zizmor: ignore[dangerous-triggers] -- it checks out nothing and runs no code
+  # of the run that ended; it reads only the ids of that run's jobs.
+  workflow_run:
+    workflows: [Check and test]
+    types: [completed]
+    branches: [main]
+
+permissions: {}
+
+jobs:
+  rerun:
+    if: github.event.workflow_run.conclusion != 'success' && github.event.workflow_run.run_attempt < 4
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: write
+    steps:
+      - name: Rerun each job that got no runner
+        shell: bash # with pipefail
+        env:
+          GH_TOKEN: ${{ github.token }}
+          JOBS: repos/${{ github.repository }}/actions/runs/${{ github.event.workflow_run.id }}/jobs
+        run: |
+          gh api --paginate "$JOBS" --jq '.jobs[] | select(.conclusion == "cancelled" and .runner_name == "" and (.steps | length) == 0) | .id' |
+            while read -r job; do
+              gh api --method POST "repos/$GITHUB_REPOSITORY/actions/jobs/$job/rerun"
+              echo "Rerun of job $job"
+            done

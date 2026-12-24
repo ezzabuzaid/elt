@@ -229,7 +229,8 @@ test('failures are handed out with their URL while independent pages continue, a
   );
   assert.equal(entries.length, 2);
   const [failure, good] = entries;
-  assert.ok(failure && 'error' in failure);
+  assert.ok(failure);
+  assert.ok('error' in failure);
   assert.equal(failure.url, 'https://site.test/bad');
   assert.equal(failure.listingUrl, 'https://site.test/');
   assert.ok(failure.error instanceof CrawlError);
@@ -277,7 +278,8 @@ test('a failed starting URL is handed out as a failure', async (t) => {
   );
   assert.equal(entries.length, 1);
   const [failure] = entries;
-  assert.ok(failure && 'error' in failure);
+  assert.ok(failure);
+  assert.ok('error' in failure);
   assert.equal(failure.error.url, 'https://site.test/missing');
 });
 
@@ -791,10 +793,8 @@ test('a page labeled Latin-1 in its Content-Type is handed back, and every reade
   );
   const pages = entries.map((entry) => pathOf(entry.url));
   // Decoded as Latin-1, the byte E9 is é; any other decoding would request a different path.
-  assert.ok(
-    pages.includes('/latin') && pages.includes('/caf%C3%A9'),
-    pages.join(' '),
-  );
+  assert.ok(pages.includes('/latin'), pages.join(' '));
+  assert.ok(pages.includes('/caf%C3%A9'), pages.join(' '));
   assert.ok(requests.includes('/flux-caf%C3%A9.xml'), requests.join(' '));
   assert.ok(requests.includes('/archives/caf%C3%A9/'), requests.join(' '));
 });

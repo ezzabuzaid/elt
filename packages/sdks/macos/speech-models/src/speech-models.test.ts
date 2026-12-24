@@ -471,7 +471,7 @@ test('Cohere Transcribe Arabic writes Arabic speech in Arabic script and keeps E
   );
 
   assert.match(arabic, /رسالة صوتية/);
-  assert.doesNotMatch(arabic, /[A-Za-z]/);
+  assert.doesNotMatch(arabic, /[A-Z]/i);
   assert.match(english, /blue umbrella/i);
   assert.match(english, /library/i);
   assert.doesNotMatch(english, /\p{Script=Arabic}/u);

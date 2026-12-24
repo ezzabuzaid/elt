@@ -12,11 +12,9 @@ import { appRunning } from './index.ts';
 function processStarts() {
   const started: ChildProcess[] = [];
   const record = (message: unknown) => {
-    assert.ok(
-      message instanceof Object &&
-        'process' in message &&
-        message.process instanceof ChildProcess,
-    );
+    assert.ok(message instanceof Object);
+    assert.ok('process' in message);
+    assert.ok(message.process instanceof ChildProcess);
     started.push(message.process);
   };
   diagnosticsChannel.subscribe('child_process', record);

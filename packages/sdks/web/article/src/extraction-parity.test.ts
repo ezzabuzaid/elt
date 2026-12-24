@@ -50,7 +50,8 @@ test('one reader isolates redirected encoded articles, empty pages and failed pa
       reader.fetch(`${upstream.origin}${path}`, signal),
     ),
   );
-  assert(first?.status === 'fulfilled' && first.value);
+  assert.strictEqual(first?.status, 'fulfilled');
+  assert.ok(first.value);
   const article = first.value;
   assert.equal(article.title, 'Café report');
   assert.equal(article.byline, 'Lina');
@@ -73,13 +74,14 @@ test('one reader isolates redirected encoded articles, empty pages and failed pa
     `${upstream.origin}/results`,
   );
   assert.doesNotMatch(content.textContent ?? '', /Browse reports|Subscribe/);
-  assert(second?.status === 'fulfilled' && second.value);
+  assert.strictEqual(second?.status, 'fulfilled');
+  assert.ok(second.value);
   assert.equal(second.value.title, 'Second report');
   assert.equal(second.value.publishedTime, null);
   assert.equal(second.value.canonicalUrl, null);
   assert.deepEqual(empty, { status: 'fulfilled', value: null });
-  assert(failed?.status === 'rejected');
-  assert(failed.reason instanceof ArticleError);
+  assert.strictEqual(failed?.status, 'rejected');
+  assert.ok(failed.reason instanceof ArticleError);
   assert.equal(failed.reason.url, `${upstream.origin}/missing`);
   assert.deepEqual(requests.toSorted(), [
     '/article',

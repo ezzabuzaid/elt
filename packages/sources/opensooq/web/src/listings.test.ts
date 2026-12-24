@@ -414,7 +414,7 @@ test('listings that a listing page links as related ads are neither downloaded n
 
   await ingestion.run();
 
-  assert(!upstream.requests.includes('/en/search/287909099'));
+  assert.ok(!upstream.requests.includes('/en/search/287909099'));
   assert.deepEqual(
     database.connection
       .prepare('SELECT id FROM opensooq_listings ORDER BY id')
@@ -649,10 +649,10 @@ test('a listing page without an object for its listing fails, and the next run t
   const ingestion = await pipeline(source(), database.path, t.signal, clock);
 
   await assert.rejects(ingestion.run(), (error) => {
-    assert(error instanceof PipelineError);
+    assert.ok(error instanceof PipelineError);
     assert.equal(error.results[0]?.count, 2);
     const failure = error.results[0]?.failures[0];
-    assert(failure?.error instanceof AggregateError);
+    assert.ok(failure?.error instanceof AggregateError);
     assert.equal(failure.error.errors.length, 1);
     assert.match(failure.error.message, /287909011/);
     return true;
@@ -672,7 +672,7 @@ test('a listing page without an object for its listing fails, and the next run t
   const retry = await pipeline(source(), database.path, t.signal, clock);
   assert.equal((await retry.run())[0]?.count, 1);
 
-  assert(upstream.requests.includes('/en/search/287909011'));
+  assert.ok(upstream.requests.includes('/en/search/287909011'));
   assert.deepEqual(
     database.connection
       .prepare('SELECT id FROM opensooq_listings ORDER BY id')
@@ -707,10 +707,10 @@ test('a listing whose offer has no price fails, and the next run tries it again'
   const ingestion = await pipeline(source(), database.path, t.signal, clock);
 
   await assert.rejects(ingestion.run(), (error) => {
-    assert(error instanceof PipelineError);
+    assert.ok(error instanceof PipelineError);
     assert.equal(error.results[0]?.count, 1);
     const failure = error.results[0]?.failures[0];
-    assert(failure?.error instanceof AggregateError);
+    assert.ok(failure?.error instanceof AggregateError);
     assert.equal(failure.error.errors.length, 1);
     assert.match(failure.error.message, /price/);
     return true;
@@ -730,7 +730,7 @@ test('a listing whose offer has no price fails, and the next run tries it again'
   const retry = await pipeline(source(), database.path, t.signal, clock);
   assert.equal((await retry.run())[0]?.count, 1);
 
-  assert(upstream.requests.includes('/en/search/287909011'));
+  assert.ok(upstream.requests.includes('/en/search/287909011'));
   assert.deepEqual(
     {
       ...database.connection

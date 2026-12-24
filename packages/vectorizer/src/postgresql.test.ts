@@ -1028,7 +1028,7 @@ test('the context window of a passage of a source cut into many chunks gives the
     windowSize: 99,
   }).postprocess(found.passages, 'needle');
   const text = `Cold store\n${body}`;
-  assert.ok(ids(found)[0] !== 'a:0', ids(found).join());
+  assert.notStrictEqual(ids(found)[0], 'a:0', ids(found).join());
   assert.deepEqual(
     {
       text: widened?.passage.text,

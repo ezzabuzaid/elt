@@ -699,7 +699,7 @@ function streamRows(
 // pass.json as an import keeps it: everything but the token.
 function withoutToken(pass: ScratchPass): string {
   const json: unknown = JSON.parse(String(pass.files['pass.json']));
-  assert.ok(typeof json === 'object' && json !== null);
+  assert.ok(json instanceof Object);
   return JSON.stringify(
     Object.fromEntries(
       Object.entries(json).filter(([key]) => key !== 'authenticationToken'),
@@ -1085,10 +1085,10 @@ test('every Wallet stream loads the store decoded, and a second run writes nothi
 // an older pass writes it.
 function edited(pass: ScratchPass, keys: Record<string, unknown>): string {
   const json: unknown = JSON.parse(String(pass.files['pass.json']));
-  assert.ok(typeof json === 'object' && json !== null);
+  assert.ok(json instanceof Object);
   return JSON.stringify(
     Object.fromEntries(
-      Object.entries({ ...json, ...keys }).filter(
+      Object.entries(Object.assign({}, json, keys)).filter(
         ([, value]) => value !== undefined,
       ),
     ),
@@ -1565,7 +1565,10 @@ test('a Wallet watch loads each commit while passd keeps its store open, and sto
 });
 
 test('this Mac’s Wallet loads every pass passd lists, as passd records it, and a second run writes nothing', async (t) => {
-  if (process.platform !== 'darwin') return t.skip('Wallet requires macOS');
+  if (process.platform !== 'darwin') {
+    t.skip('Wallet requires macOS');
+    return;
+  }
   await using dir = await new TemporaryFiles().directory('elt-wallet-live-');
   const out = join(dir.path, 'out.sqlite');
   const run = await pipeline(
@@ -1580,8 +1583,10 @@ test('this Mac’s Wallet loads every pass passd lists, as passd records it, and
     if (
       error instanceof PipelineError &&
       error.errors.every((cause) => cause instanceof StoreUnavailableError)
-    )
-      return t.skip('this Mac has no Wallet store');
+    ) {
+      t.skip('this Mac has no Wallet store');
+      return;
+    }
     throw error;
   }
 
@@ -1598,7 +1603,10 @@ test('this Mac’s Wallet loads every pass passd lists, as passd records it, and
              WHERE source.pass_pid = pass.pid) AS locations
      FROM pass ORDER BY pass.pid`,
   );
-  if (stored.length === 0) return t.skip('Wallet on this Mac holds no pass');
+  if (stored.length === 0) {
+    t.skip('Wallet on this Mac holds no pass');
+    return;
+  }
   const loadedPasses = new Map(
     rows(
       out,
@@ -1654,7 +1662,7 @@ test('this Mac’s Wallet loads every pass passd lists, as passd records it, and
             'utf8',
           ),
         );
-        assert.ok(typeof manifest === 'object' && manifest !== null);
+        assert.ok(manifest instanceof Object);
         return Object.keys(manifest).filter((path) => /\.png$/i.test(path))
           .length;
       }),

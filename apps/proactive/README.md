@@ -11,7 +11,7 @@ messages.
 - `src/main.ts` adds the rules that run. `src/pipeline.ts` lists the connections that the warehouse imports.
 - `src/connections/` holds one file for each connection. Each copy writes out the name of its stream's reader view, `<prefix>_<stream>` with the stream name in snake_case: readers query it in `marts`, and elt keeps the raw table in `_warehouse`. `src/warehouse.ts` holds the addresses of the loading role and of `agent_reader`, and `src/rules-file.ts` the place of the stored rules.
 - `src/engine/` runs the rules: the `Automation` base, the `NotifyAutomation` and `AgentAutomation` actions, the `Automations` runner, and the stored rules: `SqlNotifyRule` and `SqlAgentRule` (`sql-rule.ts`) and `RuleStore` (`rule-store.ts`).
-- `src/rules/` holds the rules that are classes, one folder each with its test: `clay-topics/` (two rules that share a base class) and `planning-meetings/`. A rule that one SQL query can express is a stored rule instead (below).
+- `src/rules/` holds the rules that are classes, one folder each: `clay-topics/` (two rules that share a base class) and `planning-meetings/`. A rule that one SQL query can express is a stored rule instead (below).
 
 ## Stored rules
 
@@ -152,14 +152,3 @@ warehouse's retention starts again from now, and the run counts it as a
 failure, so the gap is not silent. Conditions read as `agent_reader`, which the
 run grants read access to the numbering in `_warehouse` and nothing else of it.
 No schedule or persistent background process is installed.
-
-Run `npx nx run proactive:typecheck` and `npx nx run proactive:test`. Tests require
-Docker and use `new Postgres({ environment: process.env })` from
-`@zukhruf/testing/postgres` to acquire an isolated PostgreSQL database per test. Each test process is a run of its own, whose reaper cleans up
-after a killed process. Each test closes its clients and drops its
-database when done. The generator and
-agent tests use a local executable in place of the authenticated Codex
-service, and the automations test one in place of `osascript`; they make no AI
-request and show no notification. Each test of the automations and of a rule
-loads its rows through a real pipeline into a real Postgres destination and
-reads it as of its positions.

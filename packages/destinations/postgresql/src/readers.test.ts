@@ -87,7 +87,8 @@ test('a role that the host grants reading reads the positions of the database, a
   await using _reading = reading;
 
   assert.match(refused, /permission denied/);
-  assert.ok(Array.isArray(positions) && positions.length > 0);
+  assert.ok(Array.isArray(positions));
+  assert.ok(positions.length > 0);
   assert.deepEqual(
     [...(await reading.sql`SELECT id FROM marts.notes`)],
     [{ id: 'n1' }],
@@ -149,5 +150,6 @@ test('a role whose name holds a double quote and a space reads the positions onc
     url: reader.href,
   }).positions();
 
-  assert.ok(Array.isArray(positions) && positions.length > 0);
+  assert.ok(Array.isArray(positions));
+  assert.ok(positions.length > 0);
 });

@@ -1087,9 +1087,9 @@ test('a database that is offline fails its login as no refused login, and a wron
       );
 
     // The server's first message names the database, not the login.
+    assert.ok(offline instanceof SqlServerError, String(offline));
     assert.ok(
-      offline instanceof SqlServerError &&
-        !(offline instanceof SqlServerAuthenticationFailedError),
+      !(offline instanceof SqlServerAuthenticationFailedError),
       String(offline),
     );
     assert.ok(

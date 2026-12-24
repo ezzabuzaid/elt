@@ -561,7 +561,8 @@ test('under a watch, a file whose parse escalates a failure ends the watch with 
   const holding = waitFor(
     async () => {
       const [row] = await files.read(status, t.signal);
-      assert.ok(row !== undefined && row.state !== 'refreshing', 'refreshing');
+      assert.notStrictEqual(row, undefined, 'refreshing');
+      assert.notStrictEqual(row.state, 'refreshing');
     },
     { signal: AbortSignal.any([t.signal, held.signal]), interval: 10 },
   ).then(() => controller.abort());

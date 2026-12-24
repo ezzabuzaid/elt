@@ -362,7 +362,10 @@ type Load = Awaited<ReturnType<typeof startAll>>;
 // a load whose commit failed tells 'held' and does not end.
 const told = async (load: Load, line: string) => {
   for await (const next of load.lines())
-    if (next !== 'committing') return assert.equal(next, line);
+    if (next !== 'committing') {
+      assert.equal(next, line);
+      return;
+    }
   return assert.fail(`the load ended before it told ${line}`);
 };
 

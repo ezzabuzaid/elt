@@ -707,9 +707,8 @@ test('Contacts scope keeps only one container and its related records and images
     ),
   );
   assert.ok(saved.includes('STORE-AddressBook'));
-  assert.ok(
-    !saved.includes('STORE-ACCOUNT-A') && !saved.includes('STORE-ACCOUNT-B'),
-  );
+  assert.ok(!saved.includes('STORE-ACCOUNT-A'));
+  assert.ok(!saved.includes('STORE-ACCOUNT-B'));
 });
 
 test('a Contacts container scope keeps every stream to what belongs to that container', async (t) => {

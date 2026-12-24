@@ -559,8 +559,8 @@ void test.each(['js', 'javascript'], (language) =>
         t.signal,
       ),
       (error) => {
-        assert(error instanceof ArticleError);
-        assert(error.cause instanceof TypeError);
+        assert.ok(error instanceof ArticleError);
+        assert.ok(error.cause instanceof TypeError);
         assert.match(error.cause.message, /Executable front matter/);
         return true;
       },

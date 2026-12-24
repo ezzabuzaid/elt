@@ -87,7 +87,7 @@ test('a home page without its hidden category menu fails, and stores no categori
   );
 
   await assert.rejects(ingestion.run(), (error) => {
-    assert(error instanceof PipelineError);
+    assert.ok(error instanceof PipelineError);
     assert.match(String(error.results[0]?.failures[0]?.error), /megaMenuRaw/);
     return true;
   });

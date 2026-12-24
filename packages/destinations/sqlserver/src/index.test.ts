@@ -242,8 +242,10 @@ test(
         { status: 'succeeded', target_table: 'notes', written_count: '0' },
       ],
     );
-    assert.ok(Array.isArray(afterFirst) && afterFirst.length === 1);
-    assert.ok(Array.isArray(afterSecond) && afterSecond.length === 2);
+    assert.ok(Array.isArray(afterFirst));
+    assert.strictEqual(afterFirst.length, 1);
+    assert.ok(Array.isArray(afterSecond));
+    assert.strictEqual(afterSecond.length, 2);
     assert.deepEqual(afterNothing, afterSecond);
     assert.deepEqual(await warehouse.positions(afterFirst[0]), [
       afterSecond[1],
@@ -307,7 +309,8 @@ test(
     const settled = await warehouse.positions();
 
     assert.deepEqual(held, []);
-    assert.ok(Array.isArray(settled) && settled.length === 1);
+    assert.ok(Array.isArray(settled));
+    assert.strictEqual(settled.length, 1);
   },
 );
 
@@ -402,7 +405,7 @@ test(
       (name) => notesConnection(name, warehouse, login).connection,
     );
     const [first] = connections;
-    assert.ok(first !== undefined);
+    assert.ok(first);
     await new Pipeline({
       clock: globalThis,
       history,
@@ -473,7 +476,7 @@ test(
         admission: new SemaphoreSlim(runs.length),
       }).run();
     const [first] = copies;
-    assert.ok(first !== undefined);
+    assert.ok(first);
     await run(first);
     first.source.upstream.push({ n: 2, text: 'the second note of notes_0' });
     // Each source reads once both passes opened their loads.
@@ -535,7 +538,8 @@ test(
     const [retainer, opener] = ['notes_0', 'notes_1'].map((name) =>
       notesConnection(name, warehouse, login),
     );
-    assert.ok(retainer !== undefined && opener !== undefined);
+    assert.ok(retainer);
+    assert.ok(opener);
     const run = (copy: typeof retainer) =>
       new Pipeline({
         clock: globalThis,
@@ -671,7 +675,8 @@ test(
     const [retainer, opener] = ['notes_0', 'notes_1'].map((name) =>
       notesConnection(name, warehouse, login),
     );
-    assert.ok(retainer !== undefined && opener !== undefined);
+    assert.ok(retainer);
+    assert.ok(opener);
     const run = (copy: typeof retainer) =>
       new Pipeline({
         clock,
@@ -684,7 +689,8 @@ test(
     retainer.source.upstream.push({ n: 2, text: 'the second note of notes_0' });
     await run(retainer);
     const [, second] = await positionsOf(warehouse);
-    assert.ok(first !== undefined && second !== undefined);
+    assert.notStrictEqual(first, undefined);
+    assert.notStrictEqual(second, undefined);
     const opened = Promise.withResolvers<void>();
     const read = Promise.withResolvers<void>();
     opener.source.waits = async () => {
@@ -704,7 +710,7 @@ test(
 
       const positions = await positionsOf(warehouse);
       const third = positions.at(-1);
-      assert.ok(third !== undefined);
+      assert.notStrictEqual(third, undefined);
       assert.deepEqual(positions, [second, third]);
       assert.deepEqual(
         (

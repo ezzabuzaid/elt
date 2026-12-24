@@ -2109,7 +2109,7 @@ test('a workspace the app no longer keeps keeps its rows while another syncs, an
       { count: 1, deleted: 0 },
     ],
   );
-  assert.deepEqual(
+  assert.equal(
     Object.values(left).reduce((sum, { deleted }) => sum + deleted, 0),
     0,
   );
@@ -2770,8 +2770,10 @@ test('a Slack watch wakes when the app records a download', async (t) => {
 });
 
 test('this Mac’s Slack app loads every workspace it keeps, and a second read with no save writes nothing', async (t) => {
-  if (process.platform !== 'darwin')
-    return t.skip('the Slack app’s store is on macOS');
+  if (process.platform !== 'darwin') {
+    t.skip('the Slack app’s store is on macOS');
+    return;
+  }
   await using dir = await new TemporaryFiles().directory('slack-desktop-live-');
   const out = join(dir.path, 'out.sqlite');
   const directory = slackDesktopDirectory(homedir());
@@ -2788,10 +2790,12 @@ test('this Mac’s Slack app loads every workspace it keeps, and a second read w
     if (
       error instanceof PipelineError &&
       error.errors.every((cause) => cause instanceof StoreUnavailableError)
-    )
-      return t.skip(
+    ) {
+      t.skip(
         'the Slack app is not installed, or this process lacks Full Disk Access',
       );
+      return;
+    }
     throw error;
   }
 
@@ -2801,7 +2805,10 @@ test('this Mac’s Slack app loads every workspace it keeps, and a second read w
     'channels',
     'members',
   ].map((table) => rows(out, `SELECT count(*) AS n FROM ${table}`)[0]?.n);
-  if (workspaces === 0) return t.skip('the Slack app has saved no workspace');
+  if (workspaces === 0) {
+    t.skip('the Slack app has saved no workspace');
+    return;
+  }
   assert.ok(Number(channels) > 0);
   assert.ok(Number(members) > 0);
   assert.deepEqual(
@@ -2817,8 +2824,10 @@ test('this Mac’s Slack app loads every workspace it keeps, and a second read w
   const store = new SlackDesktopStore(directory);
   const before = store.lastWrite().getTime();
   const second = counts(await run.run());
-  if (store.lastWrite().getTime() !== before)
-    return t.skip('the Slack app saved between the two reads');
+  if (store.lastWrite().getTime() !== before) {
+    t.skip('the Slack app saved between the two reads');
+    return;
+  }
   assert.deepEqual(second, unchanged);
 });
 

@@ -147,7 +147,7 @@ test('the pipeline prefers native Markdown, keeps HTML fallback and writes nothi
   await using cache = await new TemporaryFiles().directory('web-cache-');
   await using upstream = await new HttpServer((request, response) => {
     if (request.url === '/feed.xml') {
-      assert(!request.headers.accept?.includes('text/markdown'));
+      assert.ok(!request.headers.accept?.includes('text/markdown'));
       response
         .writeHead(200, { 'content-type': 'application/rss+xml' })
         .end(
@@ -662,7 +662,7 @@ test('a page whose read fails with EADDRNOTAVAIL, as when the Mac sleeps, is tri
         ?.textContent,
       'The article read after the Mac woke up contains the complete published observations.',
     );
-    assert(dropped);
+    assert.ok(dropped);
   } finally {
     unsubscribe('http.client.request.start', drop);
   }
@@ -704,7 +704,7 @@ test('failed articles do not block later articles or later refreshes', async (t)
   };
   const first = await pipeline(new WebSource(options), database.path, t.signal);
   await assert.rejects(first.run(), (error) => {
-    assert(error instanceof PipelineError);
+    assert.ok(error instanceof PipelineError);
     assert.equal(error.results[0]?.count, 2);
     assert.equal(error.results[0]?.failures.length, 1);
     assert.match(error.message, /\/b/);
@@ -726,7 +726,7 @@ test('failed articles do not block later articles or later refreshes', async (t)
     t.signal,
   );
   await assert.rejects(refresh.run(), (error) => {
-    assert(error instanceof PipelineError);
+    assert.ok(error instanceof PipelineError);
     assert.equal(
       error.results[0]?.count,
       1,
@@ -804,21 +804,21 @@ test('failed URLs survive feed rollover and cancellation during a later retry', 
   };
   const first = await pipeline(new WebSource(options), database.path, t.signal);
   await assert.rejects(first.run(), (error) => {
-    assert(error instanceof PipelineError);
+    assert.ok(error instanceof PipelineError);
     assert.equal(error.results[0]?.count, 2);
     const failure = error.results[0]?.failures[0];
     assert.deepEqual(failure?.partition, {
       inputUrl: options.streams[0]?.inputs[0],
     });
-    assert(failure?.error instanceof AggregateError);
+    assert.ok(failure?.error instanceof AggregateError);
     // The download of /a fails in the crawler; /b downloads but holds no article.
     const [download, extraction, ...rest] = failure.error.errors;
     assert.deepEqual(rest, []);
-    assert(download instanceof CrawlError);
-    assert(Error.isError(download.cause));
+    assert.ok(download instanceof CrawlError);
+    assert.ok(Error.isError(download.cause));
     assert.equal(download.url, `${upstream.origin}/a`);
-    assert(extraction instanceof ArticleError);
-    assert(Error.isError(extraction.cause));
+    assert.ok(extraction instanceof ArticleError);
+    assert.ok(Error.isError(extraction.cause));
     assert.equal(extraction.url, `${upstream.origin}/b`);
     return true;
   });
@@ -846,11 +846,12 @@ test('failed URLs survive feed rollover and cancellation during a later retry', 
     controller.abort(reason);
     passChannels.progress.unsubscribe(stopAfterOne);
   }
-  assert(
+  assert.ok(
     requests.includes('/a'),
     'retry must retain a URL missing from the current feed',
   );
-  assert(!requests.includes('/c') && !requests.includes('/d'));
+  assert.ok(!requests.includes('/c'));
+  assert.ok(!requests.includes('/d'));
 
   phase = 2;
   requests.length = 0;
@@ -933,7 +934,8 @@ test('listing, redirect and page requests to one origin start one second apart',
   for (let index = 1; index < requests.length; index++) {
     const before = requests[index - 1];
     const after = requests[index];
-    assert(before && after);
+    assert.ok(before);
+    assert.ok(after);
     assert.equal(
       after.at - before.at,
       1000,
@@ -1152,11 +1154,11 @@ test('a completed scan retains successful articles and retries failures on the n
       .map((row) => row.pageUrl),
     [`${upstream.origin}/a`, `${upstream.origin}/b`],
   );
-  assert(
+  assert.ok(
     requests.includes('/a'),
     'a completed scan must check successful articles for updates',
   );
-  assert(requests.includes('/b'));
+  assert.ok(requests.includes('/b'));
 });
 
 test('cancelling an active download preserves committed progress for a new pipeline', async (t) => {
@@ -1325,8 +1327,8 @@ test('chosen websites and feeds persist article metadata, make unchanged reruns 
     } finally {
       passChannels.progress.unsubscribe(count);
     }
-    assert(emitted.length > 0);
-    assert(
+    assert.ok(emitted.length > 0);
+    assert.ok(
       emitted.every((count) => count === 0),
       'the source emits no unchanged records before destination deduplication',
     );
@@ -1513,17 +1515,17 @@ test('a failed full refresh tries later articles and preserves the last complete
   failing = true;
   requests.length = 0;
   await assert.rejects(refresh.run(), (error) => {
-    assert(error instanceof PipelineError);
+    assert.ok(error instanceof PipelineError);
     // The read fails with the page's own failure, not with the diff's.
     const failure = error.results[0]?.failures[0]?.error;
-    assert(failure instanceof AggregateError);
+    assert.ok(failure instanceof AggregateError);
     assert.deepEqual(
       failure.errors.map((cause) => cause instanceof CrawlError && cause.url),
       [`${upstream.origin}/b`],
     );
     return true;
   });
-  assert(requests.includes('/c'));
+  assert.ok(requests.includes('/c'));
   assert.deepEqual(
     database.connection
       .prepare('SELECT pageUrl, textContent FROM articles ORDER BY pageUrl')
@@ -2104,10 +2106,10 @@ test('a watched input whose read failed for a reason that is not a page, such as
   try {
     const failed = await passed(watch.next(), clock, t.signal);
     const failedAt = clock.now;
+    assert.ok(!failed.done);
+    assert.strictEqual(failed.value.kind, 'pass');
     assert.ok(
-      !failed.done &&
-        failed.value.kind === 'pass' &&
-        failed.value.outcomes.some(({ failures }) => failures.length > 0),
+      failed.value.outcomes.some(({ failures }) => failures.length > 0),
     );
     body = 'fixed';
     // The watch tries a failed copy again 10 s later on its own, so a pass
@@ -2175,17 +2177,17 @@ test('a watched input whose read keeps failing is not read again before its star
   try {
     const failed = await passed(watch.next(), clock, t.signal);
     const failedAt = clock.now;
+    assert.ok(!failed.done);
+    assert.strictEqual(failed.value.kind, 'pass');
     assert.ok(
-      !failed.done &&
-        failed.value.kind === 'pass' &&
-        failed.value.outcomes.some(({ failures }) => failures.length > 0),
+      failed.value.outcomes.some(({ failures }) => failures.length > 0),
     );
     // The starting URL is due 8 s after the read began, and the watch's own
     // retry comes 5 to 10 s after the failure.
     assert.equal((await passed(watch.next(), clock, t.signal)).done, false);
 
     const [, again, ...later] = passesBegan(database);
-    assert.ok(again !== undefined);
+    if (again === undefined) throw new Error('no second pass began');
     assert.deepEqual(later, []);
     assert.ok(again - failedAt >= 4_000, `after ${again - failedAt} ms`);
   } finally {
@@ -2252,10 +2254,10 @@ test('a watched input whose read failed before its crawl began, such as an extra
   try {
     const failed = await passed(watch.next(), clock, t.signal);
     const failedAt = clock.now;
+    assert.ok(!failed.done);
+    assert.strictEqual(failed.value.kind, 'pass');
     assert.ok(
-      !failed.done &&
-        failed.value.kind === 'pass' &&
-        failed.value.outcomes.some(({ failures }) => failures.length > 0),
+      failed.value.outcomes.some(({ failures }) => failures.length > 0),
     );
 
     // The starting URL is due 2 s after the failure, and the watch's own
@@ -2267,7 +2269,7 @@ test('a watched input whose read failed before its crawl began, such as an extra
       (feedAsked.find((at) => at > failedAt) ?? clock.now) - failedAt;
 
     assert.equal(due.done, false);
-    assert.ok(again !== undefined);
+    if (again === undefined) throw new Error('no second pass began');
     assert.deepEqual(later, []);
     assert.ok(again - failedAt >= 1_000, `after ${again - failedAt} ms`);
     assert.ok(readAfter >= 2_000, `read again after ${readAfter} ms`);
@@ -2479,7 +2481,7 @@ test('explicit URL patterns restrict article downloads and preserve matching que
     t.signal,
   );
   assert.equal((await ingestion.run())[0]?.count, 2);
-  assert(
+  assert.ok(
     !requests.includes('/excluded'),
     'selection must happen before HTTP fetching',
   );
@@ -3095,7 +3097,7 @@ test('a host that answers 429 stops the crawl there, keeps the loaded rows, and 
     await pipeline(new WebSource(options), database.path, t.signal, time)
   ).run();
 
-  assert(blocked instanceof PipelineError);
+  assert.ok(blocked instanceof PipelineError);
   assert.equal(blocked.results[0]?.count, 2);
   assert.equal(blocked.results[0]?.failures.length, 1);
   assert.match(blocked.message, new RegExp(`${upstream.origin}.*429`));
@@ -3163,7 +3165,7 @@ test('a crawl that a block leaves unfinished does not end its scan: the pages it
   const after = await run();
 
   assert.equal(first[0]?.count, 4);
-  assert(blocked instanceof PipelineError);
+  assert.ok(blocked instanceof PipelineError);
   assert.equal(blocked.results[0]?.count, 0);
   assert.deepEqual(blockedComplete, [0]);
   // /c and /d download again unchanged, as /a and /b did in the blocked run.

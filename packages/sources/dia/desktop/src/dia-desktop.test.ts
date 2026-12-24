@@ -360,7 +360,8 @@ test('an archive path that the system cannot read as a file fails as itself, the
     const [cause, ...others] = error.errors;
     assert.deepEqual(others, []);
     assert.ok(!(cause instanceof StoreUnavailableError));
-    assert.ok(Error.isError(cause) && 'code' in cause);
+    assert.ok(Error.isError(cause));
+    assert.ok('code' in cause);
     assert.equal(cause.code, 'EISDIR');
     assert.deepEqual(failureTypes(error), ['system']);
     return true;
@@ -652,7 +653,10 @@ test('a watch loads each write of the archive and nothing between writes', async
 });
 
 test('this Mac’s Dia archive loads every archived tab, and a second read writes nothing', async (t) => {
-  if (process.platform !== 'darwin') return t.skip('Dia runs on macOS');
+  if (process.platform !== 'darwin') {
+    t.skip('Dia runs on macOS');
+    return;
+  }
   await using dir = await new TemporaryFiles().directory('elt-dia-live-');
   const out = join(dir.path, 'out.sqlite');
   const run = await pipeline(
@@ -671,15 +675,18 @@ test('this Mac’s Dia archive loads every archived tab, and a second read write
       error.errors.every(
         (cause) => cause instanceof StoreUnavailableError && cause.missing,
       )
-    )
-      return t.skip('Dia keeps no archive on this Mac');
+    ) {
+      t.skip('Dia keeps no archive on this Mac');
+      return;
+    }
     throw error;
   }
 
   // Counted, never printed: these are the user's own tabs. Dia may archive a
   // tab between the two reads, so the second read is at most that tab.
   const loaded = (sql: string) => Number(rows(out, sql)[0]?.n);
-  assert.ok(first.archivedTabs && first.archivedTabs.count > 0);
+  assert.ok(first.archivedTabs);
+  assert.ok(first.archivedTabs.count > 0);
   assert.equal(first.archivedTabs.deleted, 0);
   assert.equal(
     loaded(

@@ -966,8 +966,10 @@ test('a Call History watch loads each commit while callhistoryd keeps its store 
 });
 
 test('this Mac’s call history loads every stream, one row per stored record', async (t) => {
-  if (process.platform !== 'darwin')
-    return t.skip('Call History requires macOS');
+  if (process.platform !== 'darwin') {
+    t.skip('Call History requires macOS');
+    return;
+  }
   // Call History reads the store as macOS 27 lays it out. An older macOS,
   // such as the macOS 26 of GitHub's runners (CI run 44391479307), lacks
   // columns the source reads and fails with MissingColumnsError, so this
@@ -977,10 +979,12 @@ test('this Mac’s call history loads every stream, one row per stored record', 
       encoding: 'utf8',
     }).split('.')[0],
   );
-  if (macOS < 27)
-    return t.skip(
+  if (macOS < 27) {
+    t.skip(
       `Call History reads the store of macOS 27, and this Mac runs macOS ${macOS}`,
     );
+    return;
+  }
   await using dir = await new TemporaryFiles().directory('elt-calls-live-');
   const out = join(dir.path, 'out.sqlite');
 
@@ -997,8 +1001,10 @@ test('this Mac’s call history loads every stream, one row per stored record', 
     if (
       error instanceof PipelineError &&
       error.errors.every((cause) => cause instanceof StoreUnavailableError)
-    )
-      return t.skip('no Full Disk Access to the call history store');
+    ) {
+      t.skip('no Full Disk Access to the call history store');
+      return;
+    }
     throw error;
   }
 

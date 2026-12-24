@@ -86,16 +86,6 @@ In these tests, the code under test uses the codec, so the literal is the indepe
 - `packages/sources/apple/wallet/src/wallet.test.ts`: `appleTime` and the check of the stored expiration.
 - `packages/sources/whatsapp/desktop/src/whatsapp-desktop.test.ts`: `coreData` and `statusSeconds`.
 
-## Codex stand-in
-
-The stand-in is an executable that replaces the codex CLI in a test, because the real Codex service needs an authenticated, paid request. It reads the prompt on stdin, fails when its `--cd` folder does not exist, and writes its reply to the `--output-last-message` path, as `codex exec` does.
-
-### Moved to `src/testing/`
-
-- `apps/proactive`: four places, in `src/engine/automations.test.ts`, `src/rules/careem-calories/careem-calories.test.ts` and `src/rules/planning-meetings/planning-meetings.test.ts` (two). Each wrote its own script. Now each test calls `CodexStandIn.create(folder, reply)` from `src/testing/codex-stand-in.ts`: `reply` is the test's function from the prompt to the reply (`null` makes the run fail), and `calls()` gives the argv and the prompt of each run, so the test asserts them itself.
-
-`tsconfig.lib.json` of the app excludes `src/testing/**`, so `dist` holds no test code.
-
 ## Letter embedding model
 
 `LetterModel` is a real `EmbeddingModelV4` of the AI SDK whose vector of a text counts each letter a to z, because a model server cannot run in a test. A test sets the answer for a text (`answers`), and a call that never answers until its signal aborts (`hangs`).
@@ -148,7 +138,6 @@ A clock with the process's timers and high-resolution clock, and a wall time tha
 | `packages/destinations/sqlite`       | `index.test.ts` (`movedClock()`), `as-of-reading.test.ts`, `as-of-definitions.test.ts`, `computed-as-of.test.ts`, `computed-dataset.test.ts`, `retention.test.ts` |
 | `packages/destinations/sqlserver`    | `index.test.ts`                                                                                                                                                   |
 | `packages/sources/woocommerce/store` | `products.test.ts`                                                                                                                                                |
-| `apps/proactive`                     | `engine/automations.test.ts`                                                                                                                                      |
 | `packages/eca`                       | `eca.test.ts`                                                                                                                                                     |
 | `packages/sdks/web/crawler`          | `revisit.test.ts`                                                                                                                                                 |
 
@@ -213,11 +202,10 @@ A package exports no test support, so the three copies stay. Mirror every fix in
 
 Each test database is a clone of a `@zukhruf/testing` template where the warehouse declaration of `@eltjs/elt-postgresql` is applied, as a host applies it before a pass. The template's key is the declaration's statements.
 
-| Package                                                                                                                                    | Place                                                                      | What changed                                |
-| ------------------------------------------------------------------------------------------------------------------------------------------ | -------------------------------------------------------------------------- | ------------------------------------------- |
-| `packages/destinations/postgresql`                                                                                                         | `src/testing/warehouse-databases.ts` (`warehouseDatabases`), 19 test files | The source.                                 |
-| `apps/proactive`                                                                                                                           | `src/testing/warehouse-databases.ts` (`warehouseDatabases`), 5 test files  | Applies the cursors of the automations too. |
-| `packages/sources/google/health`, `packages/sources/google/search-console`, `packages/sources/microsoft/sql-server`, `packages/vectorizer` | the `Postgres` template in the one test file                               | Inline: one place in the package.           |
+| Package                                                                                                                                    | Place                                                                      | What changed                      |
+| ------------------------------------------------------------------------------------------------------------------------------------------ | -------------------------------------------------------------------------- | --------------------------------- |
+| `packages/destinations/postgresql`                                                                                                         | `src/testing/warehouse-databases.ts` (`warehouseDatabases`), 19 test files | The source.                       |
+| `packages/sources/google/health`, `packages/sources/google/search-console`, `packages/sources/microsoft/sql-server`, `packages/vectorizer` | the `Postgres` template in the one test file                               | Inline: one place in the package. |
 
 ## The warehouse declaration that the host applies
 

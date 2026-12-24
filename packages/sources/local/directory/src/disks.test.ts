@@ -990,7 +990,8 @@ test(
     const [hung, answers] = [
       ...source.changeSignals([source.files], globalThis),
     ].map(({ gauge }) => gauge);
-    assert.ok(hung && answers);
+    assert.ok(hung);
+    assert.ok(answers);
 
     // More checks than Node has threads that read files.
     const outcomes = [];

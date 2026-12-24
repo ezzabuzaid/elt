@@ -317,7 +317,7 @@ test('a call frees its place once its rows are made: with two calls at a time, a
     { signal },
   );
   const [first] = started;
-  assert.ok(first !== undefined);
+  if (first === undefined) throw new Error('no row started');
   {
     await using _held = await holdStatus(holder);
     rule.release(first);
@@ -353,7 +353,7 @@ test('the rows of the calls that end while a commit runs commit together in the 
 
   await waitFor(() => assert.equal(rule.started.length, 3), { signal });
   const [first, ...others] = rule.started;
-  assert.ok(first !== undefined);
+  if (first === undefined) throw new Error('no row started');
   {
     await using _held = await holdStatus(holder);
     rule.release(first);

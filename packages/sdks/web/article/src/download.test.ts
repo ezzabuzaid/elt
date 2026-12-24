@@ -53,9 +53,9 @@ test('downloads defer real extraction and fingerprint revalidated bytes, redirec
     signal,
   );
   assert.equal(extractions, 0);
-  assert(first.fingerprint);
+  assert.ok(first.fingerprint);
   const article = await first.extract();
-  assert(article);
+  assert.ok(article);
   assert.equal(extractions, 1);
   const repeated = await new WebArticle([new CountedHTML()], http).download(
     upstream.origin,
@@ -118,7 +118,7 @@ test('native Markdown is fingerprinted with its HTML companion, which read() req
   );
   const signal = t.signal;
   const first = await reader.download(upstream.origin, signal);
-  assert(first.fingerprint);
+  assert.ok(first.fingerprint);
   assert.deepEqual(requests, ['markdown', 'html']);
   const article = await first.extract();
   assert.equal(article?.markdown, '# Report\n\nMarkdown revision 1.');
@@ -129,16 +129,16 @@ test('native Markdown is fingerprinted with its HTML companion, which read() req
   assert.equal(unchanged.fingerprint, first.fingerprint);
   html++;
   const editedHTML = await reader.download(upstream.origin, signal);
-  assert(editedHTML.fingerprint);
+  assert.ok(editedHTML.fingerprint);
   assert.notEqual(editedHTML.fingerprint, first.fingerprint);
   markdown++;
   const editedMarkdown = await reader.download(upstream.origin, signal);
-  assert(editedMarkdown.fingerprint);
+  assert.ok(editedMarkdown.fingerprint);
   assert.notEqual(editedMarkdown.fingerprint, editedHTML.fingerprint);
   companion = false;
   requests.length = 0;
   const missing = await reader.download(upstream.origin, signal);
-  assert(missing.fingerprint);
+  assert.ok(missing.fingerprint);
   assert.notEqual(missing.fingerprint, editedMarkdown.fingerprint);
   assert.equal(
     (await reader.download(upstream.origin, signal)).fingerprint,
@@ -180,11 +180,11 @@ test('an HTML page is fingerprinted with its advertised Markdown alternate, whic
   );
   const signal = t.signal;
   const plain = await reader.download(upstream.origin, signal);
-  assert(plain.fingerprint);
+  assert.ok(plain.fingerprint);
   alternate = 'available';
   requests.length = 0;
   const first = await reader.download(upstream.origin, signal);
-  assert(first.fingerprint);
+  assert.ok(first.fingerprint);
   assert.notEqual(first.fingerprint, plain.fingerprint);
   assert.deepEqual(requests, ['/', '/article.md']);
   const article = await first.extract();
@@ -195,15 +195,15 @@ test('an HTML page is fingerprinted with its advertised Markdown alternate, whic
   assert.equal(unchanged.fingerprint, first.fingerprint);
   markdown++;
   const editedMarkdown = await reader.download(upstream.origin, signal);
-  assert(editedMarkdown.fingerprint);
+  assert.ok(editedMarkdown.fingerprint);
   assert.notEqual(editedMarkdown.fingerprint, first.fingerprint);
   html++;
   const editedHTML = await reader.download(upstream.origin, signal);
-  assert(editedHTML.fingerprint);
+  assert.ok(editedHTML.fingerprint);
   assert.notEqual(editedHTML.fingerprint, editedMarkdown.fingerprint);
   alternate = 'missing';
   const missing = await reader.download(upstream.origin, signal);
-  assert(missing.fingerprint);
+  assert.ok(missing.fingerprint);
   assert.notEqual(missing.fingerprint, editedHTML.fingerprint);
   assert.equal(
     (await reader.download(upstream.origin, signal)).fingerprint,
@@ -231,7 +231,7 @@ test('deferred extraction retains attributed failures and cancellation', async (
     controller.signal,
   );
   await assert.rejects(download.extract(), (error) => {
-    assert(error instanceof ArticleError);
+    assert.ok(error instanceof ArticleError);
     assert.equal(error.url, `${upstream.origin}/`);
     assert.equal(error.cause, reason);
     return true;
@@ -259,7 +259,7 @@ test('an unchanged rejected Markdown response cannot hide an edited HTML fallbac
   const fingerprints = new Set<string>();
   for (revision = 1; revision <= 2; revision++) {
     const download = await reader.download(upstream.origin, signal);
-    assert(download.fingerprint);
+    assert.ok(download.fingerprint);
     fingerprints.add(download.fingerprint);
     assert.equal(
       (await download.extract())?.textContent,

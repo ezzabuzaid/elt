@@ -457,7 +457,8 @@ test('Notes scope excludes other folders from records, attachments and checkpoin
     ),
   );
   assert.ok(saved.includes('NOTE-TRASHED'));
-  assert.ok(!saved.includes('NOTE-RICH') && !saved.includes('ATT-FILE'));
+  assert.ok(!saved.includes('NOTE-RICH'));
+  assert.ok(!saved.includes('ATT-FILE'));
 });
 
 test('a Notes folder scope keeps only the accounts that own a selected folder', async () => {
@@ -486,18 +487,14 @@ test('Notes exports every stream from its store, skipping cloud placeholders and
   const { destination, pipeline } = await notesPipeline(source, scratch.path);
 
   for (const stream of (await source.discover({ signal: t.signal })).streams) {
-    assert.ok(
-      typeof stream.jsonSchema.description === 'string' &&
-        stream.jsonSchema.description.length > 0,
-      stream.name,
-    );
-    const { properties } = stream.jsonSchema;
+    const { description, properties } = stream.jsonSchema;
+    assert.strictEqual(typeof description, 'string', stream.name);
+    assert.notStrictEqual(description, '', stream.name);
     assert.ok(properties, stream.name);
     for (const [name, field] of Object.entries(properties)) {
-      assert.ok(
-        typeof field.description === 'string' && field.description.length > 0,
-        `${stream.name}.${name}`,
-      );
+      const place = `${stream.name}.${name}`;
+      assert.strictEqual(typeof field.description, 'string', place);
+      assert.notStrictEqual(field.description, '', place);
     }
   }
 

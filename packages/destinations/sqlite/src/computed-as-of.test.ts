@@ -305,7 +305,7 @@ test('a commit of a refresh that still runs is no position, and once it ends eac
     await running;
     const [, b] = committed(destination);
 
-    assert.ok(a !== undefined, 'a was not committed while b was held');
+    assert.ok(a, 'a was not committed while b was held');
     assert.ok(during.length > 0, 'the run before is no position');
     assert.ok(
       during.every((number) => number < Number(a.committed_in)),
@@ -390,7 +390,7 @@ test('a refresh that a killed process left open hides every later position, unti
 
   await pipeline.run();
 
-  assert.ok(a !== undefined, 'the killed refresh never committed a');
+  assert.ok(a, 'the killed refresh never committed a');
   assert.ok(
     left.every((number) => number < Number(a.committed_in)),
     JSON.stringify({ left, a }),

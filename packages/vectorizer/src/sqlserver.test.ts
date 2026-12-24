@@ -1239,5 +1239,8 @@ test('the declaration of the vectors index takes a DiskANN index of elt-sqlserve
   const diskann: Options['indexing'] = { vectors: 'diskann' };
   // @ts-expect-error the language is an LCID, not its name.
   const named: Options['keywords'] = { language: 'English' };
-  void [diskann, named];
+  assert.deepEqual(
+    [diskann, named],
+    [{ vectors: 'diskann' }, { language: 'English' }],
+  );
 });
