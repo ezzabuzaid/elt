@@ -22,7 +22,7 @@ export function isReadableEncoding(encoding: Encoding | undefined): boolean {
 }
 
 // Whether a column chunk can have levels in BIT_PACKED, which hyparquet reads as
-// RLE, so that values are lost with no error. Old writers also list it for the
+// RLE, so that values can be lost with no error. Old writers also list it for the
 // levels that a column does not have, and no page then holds it. The repetitions
 // are those of the column and of each group above it.
 // Not found: a column with only definition levels that lists RLE too, and has

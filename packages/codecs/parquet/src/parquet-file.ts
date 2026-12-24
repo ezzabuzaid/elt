@@ -163,17 +163,17 @@ function refuseUnreadable(path: string, groups: readonly RowGroup[]): void {
       if (!isReadable(codec))
         throw new UnsupportedParquetError(
           path,
-          `${columnOf(meta_data)} is compressed with ${codec}`,
+          `${describeColumn(meta_data)} is compressed with ${codec}`,
         );
       if (!encodings.every(isReadableEncoding))
         throw new UnsupportedParquetError(
           path,
-          `${columnOf(meta_data)} is in an encoding that hyparquet does not decode`,
+          `${describeColumn(meta_data)} is in an encoding that hyparquet does not decode`,
         );
     }
 }
 
-function columnOf({ path_in_schema }: ColumnMetaData): string {
+function describeColumn({ path_in_schema }: ColumnMetaData): string {
   return `its column ${path_in_schema.join('.')}`;
 }
 
@@ -250,7 +250,7 @@ function withLeaves(
       if (canHaveBitPackedLevels(meta_data.encodings, repetitions))
         throw new UnsupportedParquetError(
           path,
-          `${columnOf(meta_data)} can have its levels in BIT_PACKED, which hyparquet does not decode`,
+          `${describeColumn(meta_data)} can have its levels in BIT_PACKED, which hyparquet does not decode`,
         );
       if (!endsBeforeFooter(dataEnd, meta_data))
         throw new DamagedParquetError(
