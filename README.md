@@ -547,4 +547,4 @@ To see what the next release would be:
 npx nx release version --dry-run
 ```
 
-CI checks every package. `source-local-directory` runs on Linux and on macOS, since it works differently on each. A project tagged `platform:darwin` runs on a macOS runner: it reads a facility of macOS (its databases, the login keychain, `plutil`, `osascript`, or its libraries through `node:ffi`, as `@zukhruf/tcc` does when a store error names the client macOS charges), or it depends on a Swift helper that only `swiftc` builds. The rest run on Linux.
+CI checks every package. `source-local-directory` runs on Linux and on macOS, since it works differently on each. A project tagged `platform:darwin` runs on a macOS runner: it reads a facility of macOS (its databases, the login keychain, `plutil`, `osascript`, or its libraries through `node:ffi`, as `@zukhruf/tcc` does when a store error names the client macOS charges), or it depends on a Swift helper that only `swiftc` builds. The rest run on Linux. When GitHub has no Mac for that job, `rerun-unstarted-jobs.yml` runs the job again, at most three times.
