@@ -4122,7 +4122,7 @@ void test.each(['Z_OPT', 'ZMESSAGETYPE'], (column) =>
       'UPDATE ZWAMESSAGE SET ' +
         column +
         ' = ' +
-        (column === 'Z_OPT' ? 2 : 6) +
+        (column === 'Z_OPT' ? '2' : '6') +
         ' WHERE Z_PK = 6',
     );
     assert.deepEqual(

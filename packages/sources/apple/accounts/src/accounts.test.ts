@@ -829,10 +829,14 @@ test(
         (error) => {
           assert.ok(error instanceof PipelineError);
           assert.ok(error.errors.length > 0);
-          for (const cause of error.errors) {
-            assert.ok(cause instanceof StoreUnavailableError);
-            assert.match(cause.message, /Full Disk Access/);
-          }
+          assert.deepEqual(
+            error.errors.filter(
+              (cause: unknown) =>
+                !(cause instanceof StoreUnavailableError) ||
+                !/Full Disk Access/.test(cause.message),
+            ),
+            [],
+          );
           assert.deepEqual(failureTypes(error), ['config']);
           return true;
         },
@@ -853,11 +857,15 @@ test('an Accounts store that is not there fails every stream, saying so and not 
     (error) => {
       assert.ok(error instanceof PipelineError);
       assert.ok(error.errors.length > 0);
-      for (const cause of error.errors) {
-        assert.ok(cause instanceof StoreUnavailableError);
-        assert.ok(cause.message.endsWith(`${path} is not there.`));
-        assert.doesNotMatch(cause.message, /Full Disk Access/);
-      }
+      assert.deepEqual(
+        error.errors.filter(
+          (cause: unknown) =>
+            !(cause instanceof StoreUnavailableError) ||
+            !cause.message.endsWith(`${path} is not there.`) ||
+            cause.message.includes('Full Disk Access'),
+        ),
+        [],
+      );
       assert.deepEqual(failureTypes(error), ['config']);
       return true;
     },
@@ -889,7 +897,7 @@ test('a table in a layout this reader does not know fails only the stream that r
     },
   );
 
-  for (const stream of [
+  const others = [
     'accounts',
     'accountProperties',
     'accountDataclasses',
@@ -897,11 +905,14 @@ test('a table in a layout this reader does not know fails only the stream that r
     'dataclasses',
     'accessOptionKeys',
     'credentialItems',
-  ])
-    assert.ok(
-      Number(rows(out, `SELECT count(*) AS n FROM ${stream}`)[0]?.n) > 0,
-      stream,
-    );
+  ];
+  assert.deepEqual(
+    others.filter(
+      (stream) =>
+        Number(rows(out, `SELECT count(*) AS n FROM ${stream}`)[0]?.n) > 0,
+    ),
+    others,
+  );
 });
 
 test('watching the Accounts store reports each commit to it', async (t) => {
@@ -1094,10 +1105,16 @@ test('an Accounts watch keeps every stream current while the Accounts store hold
       out.prepare('SELECT count(*) AS n FROM sync_attempts').get()?.n,
       1,
     );
-    for (const row of status.all()) {
-      assert.equal(row.status, 'succeeded', String(row.stream));
-      assert.equal(row.last_successful_sync_at, pass?.completed_at);
-    }
+    assert.deepEqual(
+      status
+        .all()
+        .filter(
+          (row) =>
+            row.status !== 'succeeded' ||
+            row.last_successful_sync_at !== pass?.completed_at,
+        ),
+      [],
+    );
     controller.abort();
     assert.deepEqual(await after, { done: true, value: undefined });
   } finally {

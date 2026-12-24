@@ -14,7 +14,7 @@ import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { pathToFileURL } from 'node:url';
-import { promisify } from 'node:util';
+import { type CustomPromisifyLegacy, promisify } from 'node:util';
 import { deflateSync } from 'node:zlib';
 
 import { createClock } from '@sinonjs/fake-timers';
@@ -175,7 +175,8 @@ async function appleImport(
   };
 }
 
-const execute = promisify(execFile);
+const command: CustomPromisifyLegacy<typeof execFile.__promisify__> = execFile;
+const execute = promisify(command);
 
 // Safari 27's own schemas on macOS 27, as its stores declare them.
 const historySchema = `
@@ -2236,12 +2237,18 @@ test('Safari says Bookmarks.plist is not there, without naming Full Disk Access,
     'bookmarks',
     'readingListItems',
   ]);
-  for (const { error } of failed.flatMap(({ failures }) => failures)) {
-    assert.ok(Error.isError(error));
-    assert.equal(error.name, 'StoreUnavailableError');
-    assert.ok(error.message.endsWith(`${bookmarks} is not there.`));
-    assert.doesNotMatch(error.message, /Full Disk Access/);
-  }
+  assert.deepEqual(
+    failed
+      .flatMap(({ failures }) => failures)
+      .filter(
+        ({ error }) =>
+          !Error.isError(error) ||
+          error.name !== 'StoreUnavailableError' ||
+          !error.message.endsWith(`${bookmarks} is not there.`) ||
+          error.message.includes('Full Disk Access'),
+      ),
+    [],
+  );
   assert.deepEqual(failedStreams(failure), {
     config: ['bookmarks', 'readingListItems'],
   });
@@ -2275,14 +2282,14 @@ test('Safari fails the bookmark streams with the file system error itself when a
   assert.ok(failure instanceof PipelineError);
   assert.deepEqual(
     failure.results
+      .toSorted((a, b) => (a.copy.from.name < b.copy.from.name ? -1 : 1))
       .flatMap(({ copy, failures }) =>
         failures.map(({ error }) => [
           copy.from.name,
           error instanceof StoreUnavailableError,
           Error.isError(error) && 'code' in error ? error.code : undefined,
         ]),
-      )
-      .sort(),
+      ),
     [
       ['bookmarks', false, 'EISDIR'],
       ['readingListItems', false, 'EISDIR'],
@@ -2976,13 +2983,16 @@ test('Safari writes every stream with its fields in schema order and its rows in
     })),
   );
 
-  for (const { stream, records } of read)
-    for (const record of records)
-      assert.deepEqual(
-        Object.keys(record),
-        Object.keys(stream.jsonSchema.properties ?? {}),
-        stream.name,
-      );
+  assert.deepEqual(
+    read.map(({ stream, records }) => [
+      stream.name,
+      records.map((record) => Object.keys(record)),
+    ]),
+    read.map(({ stream, records }) => [
+      stream.name,
+      records.map(() => Object.keys(stream.jsonSchema.properties ?? {})),
+    ]),
+  );
   assert.deepEqual(
     Object.fromEntries(
       read.map(({ stream, records }) => [
@@ -3149,16 +3159,19 @@ test(
       'historyTombstones',
       'historyVisits',
     ]);
-    for (const { error } of failed.flatMap(({ failures }) => failures)) {
-      assert.ok(error instanceof StoreUnavailableError);
-      assert.equal(error.missing, false);
-      assert.match(
-        error.message,
-        new RegExp(
-          `com\\.apple\\.Safari\\.plist cannot be read\\. ${RegExp.escape(fullDiskAccess)}`,
+    assert.deepEqual(
+      failed
+        .flatMap(({ failures }) => failures)
+        .filter(
+          ({ error }) =>
+            !(error instanceof StoreUnavailableError) ||
+            error.missing ||
+            !error.message.includes(
+              `com.apple.Safari.plist cannot be read. ${fullDiskAccess}`,
+            ),
         ),
-      );
-    }
+      [],
+    );
   },
 );
 
@@ -3256,7 +3269,7 @@ test('each Safari store answers its change check while other work of the process
   // An open of a FIFO for reading holds its thread until a writer opens it,
   // and 16 of them are more than the pool has.
   const fifo = join(scratch.path, 'held');
-  await promisify(execFile)('/usr/bin/mkfifo', [fifo]);
+  await execute('/usr/bin/mkfifo', [fifo]);
   const held = Array.from({ length: 16 }, () => openFile(fifo, 'r'));
   const checks = new ChangeWatcher(gauges, {
     interval: 5,
@@ -3345,7 +3358,8 @@ test('Safari reads this Mac’s stores into SQLite', async (t) => {
   const native = history
     .prepare('SELECT count(*) AS n FROM history_items')
     .get()?.n;
-  if (Number(native) > 0) assert.ok(count('historyItems') > 0);
+  const nothingImported = Number(native) > 0 && count('historyItems') === 0;
+  assert.equal(nothingImported, false);
   assert.ok(count('historyVisits') >= count('historyItems'));
   assert.equal(
     count('bookmarks') > 0,
@@ -3431,15 +3445,23 @@ test('while Safari is closed, a Safari watch makes no pass while its stores hold
       )
       .all();
     assert.ok(status.length > historyStreams.length + cloudTabStreams.length);
-    for (const row of status) {
-      const stream = String(row.stream);
-      assert.equal(row.status, 'succeeded', stream);
-      assert.equal(row.last_successful_sync_at, pass?.completed_at);
-      if ([...historyStreams, ...cloudTabStreams].includes(stream))
-        assert.equal(row.current_as_of, written, stream);
-      else
-        assert.ok(String(row.current_as_of) > String(pass?.started_at), stream);
-    }
+    assert.deepEqual(
+      status.filter(
+        (row) =>
+          row.status !== 'succeeded' ||
+          row.last_successful_sync_at !== pass?.completed_at,
+      ),
+      [],
+    );
+    const asOfLastWrite = [...historyStreams, ...cloudTabStreams];
+    assert.deepEqual(
+      status.filter(({ stream, current_as_of }) =>
+        asOfLastWrite.includes(String(stream))
+          ? current_as_of !== written
+          : String(current_as_of) <= String(pass?.started_at),
+      ),
+      [],
+    );
     controller.abort();
     assert.deepEqual(await after, { done: true, value: undefined });
   } finally {

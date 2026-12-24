@@ -21,10 +21,13 @@ const client = Client.responsibleFor(process.pid);
 // chmod denies nothing on Windows, and nothing to root.
 const denies = process.platform !== 'win32' && process.getuid?.() !== 0;
 
-// The message a real denied open of a store gives: a store file with mode
-// 000 stands in for a privacy denial of macOS, since SQLite reports CANTOPEN
-// for both and the file is there in both.
-async function deniedMessage(store: Store): Promise<string> {
+// Checks the message that a real denied open of a store at a path gives: a
+// store file with mode 000 stands in for a privacy denial of macOS, since
+// SQLite reports CANTOPEN for both and the file is there in both.
+async function assertDenied(
+  store: Store,
+  message: (path: string) => string,
+): Promise<void> {
   await using dir = await new TemporaryFiles().directory('store-remedy-');
   const path = join(dir.path, 'store.sqlite');
   {
@@ -33,23 +36,22 @@ async function deniedMessage(store: Store): Promise<string> {
   }
   await chmod(path, 0o000);
   try {
-    new AppDatabase(store).snapshot(path);
-  } catch (error) {
-    assert.ok(Error.isError(error));
-    return error.message.replace(path, '<path>');
+    assert.throws(() => new AppDatabase(store).snapshot(path), {
+      message: message(path),
+    });
   } finally {
     await chmod(path, 0o644);
   }
-  return assert.fail('a store with mode 000 was read');
 }
 
 test(
   'a store that the system keeps from this process names the store and the remedy of its service for this client',
   { skip: !denies },
   async () => {
-    assert.equal(
-      await deniedMessage(notificationCenter),
-      `The Notification Center store at <path> cannot be read. ${new FullDiskAccess().remedy(client)}`,
+    await assertDenied(
+      notificationCenter,
+      (path) =>
+        `The Notification Center store at ${path} cannot be read. ${new FullDiskAccess().remedy(client)}`,
     );
   },
 );
@@ -58,9 +60,9 @@ test(
   'a store that no service opens says only that it cannot be read',
   { skip: !denies },
   async () => {
-    assert.equal(
-      await deniedMessage(new Store('The history', { missing: '' })),
-      'The history at <path> cannot be read.',
+    await assertDenied(
+      new Store('The history', { missing: '' }),
+      (path) => `The history at ${path} cannot be read.`,
     );
   },
 );
@@ -78,14 +80,13 @@ test(
   'a store behind the Contacts service names the Contacts pane',
   { skip: !denies },
   async () => {
-    assert.equal(
-      await deniedMessage(
-        new Store('The Contacts store', {
-          missing: '',
-          service: new Contacts(),
-        }),
-      ),
-      `The Contacts store at <path> cannot be read. ${new Contacts().remedy(client)}`,
+    await assertDenied(
+      new Store('The Contacts store', {
+        missing: '',
+        service: new Contacts(),
+      }),
+      (path) =>
+        `The Contacts store at ${path} cannot be read. ${new Contacts().remedy(client)}`,
     );
   },
 );

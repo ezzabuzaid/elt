@@ -646,29 +646,37 @@ test(
       },
     );
     // Both native readers report unreadable files through the pipeline.
-    for (const [name, content, message] of [
-      ['corrupt.pdf', 'not a pdf', /^Cannot read PDF \(-2700\)$/],
-      ['corrupt.heic', Uint8Array.of(0, 1, 2), /Cannot read image/],
-      // A PNG cut off after its header: ImageIO returns empty properties,
-      // and Vision has no pixels to decode.
-      [
+    const failureWith = async (name: string, content: string | Uint8Array) => {
+      attach(name, await file(name, content));
+      const failure = await pipeline.run().then(
+        () => 'loaded',
+        (error: unknown) =>
+          error instanceof PipelineError && Error.isError(error.cause)
+            ? error.cause.message
+            : `another failure: ${String(error)}`,
+      );
+      chat.prepare('DELETE FROM attachment WHERE guid = ?').run(name);
+      return failure;
+    };
+    assert.match(
+      await failureWith('corrupt.pdf', 'not a pdf'),
+      /^Cannot read PDF \(-2700\)$/,
+    );
+    assert.match(
+      await failureWith('corrupt.heic', Uint8Array.of(0, 1, 2)),
+      /Cannot read image/,
+    );
+    // A PNG cut off after its header: ImageIO returns empty properties, and
+    // Vision has no pixels to decode.
+    assert.match(
+      await failureWith(
         'truncated.png',
         Uint8Array.fromHex(
           '89504e470d0a1a0a0000000d4948445200000040000000400802000000250be689',
         ),
-        /Cannot read image: Vision failed/,
-      ],
-    ] as const) {
-      attach(name, await file(name, content));
-      await assert.rejects(
-        pipeline.run(),
-        (error: unknown) =>
-          error instanceof PipelineError &&
-          Error.isError(error.cause) &&
-          message.test(error.cause.message),
-      );
-      chat.prepare('DELETE FROM attachment WHERE guid = ?').run(name);
-    }
+      ),
+      /Cannot read image: Vision failed/,
+    );
   },
 );
 
@@ -1279,47 +1287,43 @@ test('a Messages watch loads each commit Messages makes while it keeps chat.db o
   // Messages holds its connection, and so its WAL, open the whole time.
   using messages = open(path);
   const controller = new AbortController();
-  const batches: number[] = [];
+  // A poll is due once the watch waits for it.
+  const pollDue = () =>
+    waitFor(() => assert.ok(clock.countTimers() > 0), {
+      signal: t.signal,
+      interval: 1,
+    });
 
   const passes = pipeline.watch({
     // A batch that never comes ends the watch, so the assertion fails.
     signal: AbortSignal.any([controller.signal, t.signal]),
   });
-  for (let next = passes.next(); ;) {
-    const pass = await next;
-    if (pass.done) break;
-    assert.equal(pass.value.kind, 'pass');
-    const { outcomes } = pass.value;
-    batches.push(outcomes[0]?.count ?? -1);
-    // Pull the next pass before the clock moves, so a spurious pass shows.
-    next = passes.next();
-    // After the stop, the watch ends: a pass it still gave is counted above.
-    if (controller.signal.aborted) continue;
-    // The poll is due once the watch waits for it.
-    await waitFor(() => assert.ok(clock.countTimers() > 0), {
-      signal: t.signal,
-      interval: 1,
-    });
-    if (batches.length === 1) {
-      messages.exec(
-        "INSERT INTO message (guid, text) VALUES ('m-new', 'arrived')",
-      );
-      // The next one-second poll sees it.
-      await clock.tickAsync(1000);
-    }
-    // Past the next one-second poll, so a spurious batch would show.
-    else {
-      await clock.tickAsync(1500);
-      // The window's poll was read: the watch waits for the next one.
-      await waitFor(() => assert.ok(clock.countTimers() > 0), {
-        signal: t.signal,
-        interval: 1,
-      });
-      controller.abort();
-    }
-  }
+  const first = await passes.next();
+  // Pull each next pass before the clock moves, so a spurious pass shows.
+  const committed = passes.next();
+  await pollDue();
+  messages.exec("INSERT INTO message (guid, text) VALUES ('m-new', 'arrived')");
+  // The next one-second poll sees it.
+  await clock.tickAsync(1000);
+  const second = await committed;
+  const after = passes.next();
+  await pollDue();
+  // Past the next one-second poll, so a spurious batch would show.
+  await clock.tickAsync(1500);
+  // The window's poll was read: the watch waits for the next one.
+  await pollDue();
+  controller.abort();
 
-  assert.deepEqual(batches, [6, 1]);
+  assert.deepEqual(
+    [first, second].map(
+      (pass) =>
+        pass.done !== true &&
+        pass.value.kind === 'pass' &&
+        pass.value.outcomes[0]?.count,
+    ),
+    [6, 1],
+  );
+  assert.deepEqual(await after, { done: true, value: undefined });
 });
 
 test('Messages reads as documented views joined on both handle keys and counted at message grain', async (t) => {
@@ -1594,10 +1598,16 @@ test('a Messages watch keeps every stream current while chat.db holds still', as
       out.prepare('SELECT count(*) AS n FROM sync_attempts').get()?.n,
       1,
     );
-    for (const row of status.all()) {
-      assert.equal(row.status, 'succeeded', String(row.stream));
-      assert.equal(row.last_successful_sync_at, pass?.completed_at);
-    }
+    assert.deepEqual(
+      status
+        .all()
+        .filter(
+          (row) =>
+            row.status !== 'succeeded' ||
+            row.last_successful_sync_at !== pass?.completed_at,
+        ),
+      [],
+    );
     controller.abort();
     assert.deepEqual(await after, { done: true, value: undefined });
   } finally {

@@ -11,7 +11,7 @@ import {
 import { rm } from 'node:fs/promises';
 import { join } from 'node:path';
 
-import { SemaphoreSlim } from '@zukhruf/async';
+import { ChangeWatcher, SemaphoreSlim } from '@zukhruf/async';
 import { TemporaryFiles } from '@zukhruf/fs';
 import { test } from '@zukhruf/parameterized-test';
 import { open } from '@zukhruf/sqlite-open';
@@ -60,7 +60,7 @@ class LinuxMounts implements Mounts {
 
   // holder is the process that keeps the namespace.
   constructor(directory: string, holder: ChildProcess) {
-    this.path = `/proc/${holder.pid}/root${directory}`;
+    this.path = `/proc/${String(holder.pid)}/root${directory}`;
     this.#directory = directory;
     this.#holder = holder;
   }
@@ -145,7 +145,8 @@ class MacMounts implements Mounts {
         );
         const nodes = table.match(/^\/dev\/\S+/gm) ?? [];
         const [disk] = nodes;
-        assert.ok(disk, `hdiutil attach names no disk: ${table}`);
+        if (disk === undefined)
+          throw new Error(`hdiutil attach names no disk: ${table}`);
         this.#mounted.set(at, { disk, nodes });
       },
       unmount: async (at) => {
@@ -229,7 +230,10 @@ class Host {
 
   // What a run committed, and what failed: the paths of the unread entries,
   // or the name of another error.
-  async load(source: DirectorySource, parser = new TextDocumentParser()) {
+  async load(
+    source: DirectorySource,
+    parser: DocumentParser = new TextDocumentParser(),
+  ) {
     const target = this.#destination.table('files', (c) => [
       c.text('directory'),
       c.text('path'),
@@ -994,20 +998,27 @@ test(
     assert.ok(hung);
     assert.ok(answers);
 
-    // More checks than Node has threads that read files.
-    const outcomes = [];
-    for (let now = 0; now < 8; now += 1) {
-      const check = { watchStarted: 0, now, signal: t.signal };
-      outcomes.push(
-        await Promise.race(
-          [hung, answers].map(async (gauge) => {
-            await gauge.value(check);
-            return gauge === answers;
-          }),
-        ),
-      );
+    const checks = new ChangeWatcher([hung, answers], {
+      interval: 5,
+      timeout: 1000,
+      clock: globalThis,
+    }).watch(t.signal);
+    const failed = [];
+    try {
+      // More checks than Node has threads that read files.
+      for (let check = 0; check < 8; check += 1) {
+        const { value } = await checks.next();
+        failed.push(
+          [hung, answers].map((gauge) => value?.get(gauge)?.state === 'failed'),
+        );
+      }
+    } finally {
+      await checks.return();
     }
 
-    assert.deepEqual(outcomes, Array.from({ length: 8 }).fill(true));
+    assert.deepEqual(
+      failed,
+      Array.from({ length: 8 }, () => [true, false]),
+    );
   },
 );

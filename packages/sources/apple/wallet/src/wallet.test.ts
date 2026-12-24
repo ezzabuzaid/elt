@@ -634,7 +634,7 @@ test('a pass’s authenticationToken reaches nothing an import writes', async (t
     `SELECT webServiceUrl, passJson FROM passes WHERE id = '${boardingPass.pid}'`,
   );
   assert.equal(loaded?.webServiceUrl, 'https://passes.example.com/v1');
-  assert.ok(String(loaded?.passJson).includes('"webServiceURL"'));
+  assert.ok(String(loaded.passJson).includes('"webServiceURL"'));
 });
 
 test('a date written with an offset loads as UTC and its offset, and a number past 2^53 keeps every digit', async (t) => {

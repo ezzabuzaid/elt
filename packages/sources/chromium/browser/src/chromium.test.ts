@@ -1423,7 +1423,6 @@ test('a Chromium watch loads only the streams of the store that changed, while t
     AbortSignal.any([controller.signal, t.signal]),
   )) {
     if (event.kind !== 'pass') continue;
-    if (event.kind !== 'pass') continue;
     const { outcomes } = event;
     woken.push(outcomes.map(({ copy }) => copy.from.name));
     // A check that changes nothing makes no pass.

@@ -141,13 +141,17 @@ test('a store that is there says that it is not there when the file that failed 
     return undefined;
   });
 
-  for (const cause of failures) {
-    assert.ok(Error.isError(cause));
-    assert.equal(
-      new StoreUnavailableError(store, dir.path, cause).message,
-      `The store at ${dir.path} is not there. Open the app once.`,
-    );
-  }
+  const missing = {
+    failed: true,
+    message: `The store at ${dir.path} is not there. Open the app once.`,
+  };
+  assert.deepEqual(
+    failures.map((cause) => ({
+      failed: Error.isError(cause),
+      message: new StoreUnavailableError(store, dir.path, cause).message,
+    })),
+    [missing, missing],
+  );
 });
 
 test('a store error says that the store is missing, so a caller need not read its cause', async () => {

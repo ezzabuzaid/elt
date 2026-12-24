@@ -815,15 +815,15 @@ async function loadThisMac(
 
 void test.each(
   [
-    ['ZMTCDALARM', 'alarms'],
-    ['ZMTCDTIMER', 'timers'],
-    ['ZMTCDTIMERDURATION', 'timerDurations'],
-    ['ZMTCDSOUND', 'sounds'],
-    ['ZMTCDCALENDARRELEASE', 'calendarReleases'],
-    ['ZMTCDMAKEUPDAY', 'makeupDays'],
-    ['ZMTCDREPORT', 'reports'],
+    { table: 'ZMTCDALARM', stream: 'alarms' },
+    { table: 'ZMTCDTIMER', stream: 'timers' },
+    { table: 'ZMTCDTIMERDURATION', stream: 'timerDurations' },
+    { table: 'ZMTCDSOUND', stream: 'sounds' },
+    { table: 'ZMTCDCALENDARRELEASE', stream: 'calendarReleases' },
+    { table: 'ZMTCDMAKEUPDAY', stream: 'makeupDays' },
+    { table: 'ZMTCDREPORT', stream: 'reports' },
   ],
-  ([table, stream]) =>
+  ({ table, stream }) =>
     test(`this Mac's Clock table ${table} loads read-only through the real pipeline into ${stream}, row for row`, async (t) => {
       await using dir = await new TemporaryFiles().directory('clock-live-');
       const location = await loadThisMac(t, dir.path, t.signal);

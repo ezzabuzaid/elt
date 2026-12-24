@@ -14,7 +14,7 @@ import { join } from 'node:path';
 import { test } from 'node:test';
 import { setImmediate } from 'node:timers/promises';
 import { pathToFileURL } from 'node:url';
-import { promisify } from 'node:util';
+import { type CustomPromisifyLegacy, promisify } from 'node:util';
 import { gzipSync } from 'node:zlib';
 
 import { createClock } from '@sinonjs/fake-timers';
@@ -147,7 +147,9 @@ const acrossStreams = async (
   return { during: values(pinned), after: values(later) };
 };
 
-const execFile = promisify(execFileCallback);
+const command: CustomPromisifyLegacy<typeof execFileCallback.__promisify__> =
+  execFileCallback;
+const execFile = promisify(command);
 
 // NoteStore.sqlite's tables as macOS 26.6.2 creates them (schema only, no
 // data), in WAL mode like the real store.
@@ -486,17 +488,20 @@ test('Notes exports every stream from its store, skipping cloud placeholders and
   });
   const { destination, pipeline } = await notesPipeline(source, scratch.path);
 
-  for (const stream of (await source.discover({ signal: t.signal })).streams) {
-    const { description, properties } = stream.jsonSchema;
-    assert.strictEqual(typeof description, 'string', stream.name);
-    assert.notStrictEqual(description, '', stream.name);
-    assert.ok(properties, stream.name);
-    for (const [name, field] of Object.entries(properties)) {
-      const place = `${stream.name}.${name}`;
-      assert.strictEqual(typeof field.description, 'string', place);
-      assert.notStrictEqual(field.description, '', place);
-    }
-  }
+  const { streams } = await source.discover({ signal: t.signal });
+  const described = (text: unknown) => typeof text === 'string' && text !== '';
+  // The streams and the fields that say nothing about themselves, and the
+  // streams that name no fields.
+  assert.deepEqual(
+    streams.flatMap(({ name, jsonSchema: { description, properties } }) => [
+      ...(described(description) ? [] : [name]),
+      ...(properties === undefined ? [`${name} has no properties`] : []),
+      ...Object.entries(properties ?? {})
+        .filter(([, field]) => !described(field.description))
+        .map(([field]) => `${name}.${field}`),
+    ]),
+    [],
+  );
 
   const results = await pipeline.run();
 
@@ -952,58 +957,56 @@ test('a Notes watch loads each commit while Notes keeps its store open', async (
   // Notes holds its connection, and so its WAL, open the whole time.
   using notes = open(path);
   const controller = new AbortController();
-  const batches: number[] = [];
 
   const passes = pipeline.watch({
     // A batch that never comes ends the watch, so the assertion fails.
     signal: AbortSignal.any([controller.signal, t.signal]),
   });
-  for (let next = passes.next(); ;) {
-    const pass = await next;
-    if (pass.done) break;
-    assert.equal(pass.value.kind, 'pass');
-    const { outcomes } = pass.value;
-    batches.push(outcomes[0]?.count ?? -1);
-    // Pull the next pass before the clock moves, so a spurious pass shows.
-    next = passes.next();
-    // After the stop, the watch ends: a pass it still gave is counted above.
-    if (controller.signal.aborted) continue;
-    using out = open(data, { readOnly: true });
-    if (batches.length === 1) {
-      notes.exec(
-        "INSERT INTO ZICCLOUDSYNCINGOBJECT (Z_ENT, ZIDENTIFIER, ZTITLE1, ZFOLDER, ZACCOUNT7) VALUES (12, 'NOTE-NEW', 'New', 2, 1)",
+  const first = await passes.next();
+  using out = open(data, { readOnly: true });
+  // Pull each next pass before the clock moves, so a spurious pass shows.
+  const committed = passes.next();
+  notes.exec(
+    "INSERT INTO ZICCLOUDSYNCINGOBJECT (Z_ENT, ZIDENTIFIER, ZTITLE1, ZFOLDER, ZACCOUNT7) VALUES (12, 'NOTE-NEW', 'New', 2, 1)",
+  );
+  // A one-second poll sees the commit and starts a pass.
+  await waitFor(
+    async () => {
+      await clock.tickAsync(1000);
+      assert.equal(
+        out.prepare('SELECT count(*) AS n FROM sync_attempts').get()?.n,
+        2,
       );
-      // A one-second poll sees the commit and starts a pass.
-      await waitFor(
-        async () => {
-          await clock.tickAsync(1000);
-          assert.equal(
-            out.prepare('SELECT count(*) AS n FROM sync_attempts').get()?.n,
-            2,
-          );
-        },
-        { signal: t.signal, interval: 10 },
-      );
-    }
-    // A later poll finds no change, so a spurious batch would show first.
-    else {
-      await waitFor(
-        async () => {
-          await clock.tickAsync(1000);
-          const current = out
-            .prepare(
-              "SELECT current_as_of > (SELECT max(started_at) FROM sync_attempts) AS later FROM stream_status WHERE stream = 'notes'",
-            )
-            .get();
-          assert.equal(current?.later, 1);
-        },
-        { signal: t.signal, interval: 10 },
-      );
-      controller.abort();
-    }
-  }
+    },
+    { signal: t.signal, interval: 10 },
+  );
+  const second = await committed;
+  const after = passes.next();
+  // A later poll finds no change, so a spurious batch would show first.
+  await waitFor(
+    async () => {
+      await clock.tickAsync(1000);
+      const current = out
+        .prepare(
+          "SELECT current_as_of > (SELECT max(started_at) FROM sync_attempts) AS later FROM stream_status WHERE stream = 'notes'",
+        )
+        .get();
+      assert.equal(current?.later, 1);
+    },
+    { signal: t.signal, interval: 10 },
+  );
+  controller.abort();
 
-  assert.deepEqual(batches, [3, 1]);
+  assert.deepEqual(
+    [first, second].map(
+      (pass) =>
+        pass.done !== true &&
+        pass.value.kind === 'pass' &&
+        pass.value.outcomes[0]?.count,
+    ),
+    [3, 1],
+  );
+  assert.deepEqual(await after, { done: true, value: undefined });
 });
 
 // The command lines of the child processes that this process starts while
@@ -1045,12 +1048,13 @@ test('Notes declares the local Apple store as the coverage of every stream', asy
 
   const { streams } = await notes.discover({ signal: t.signal });
 
-  for (const stream of streams)
-    assert.match(
-      notes.coverage(stream).description,
-      /local Apple store/,
-      stream.name,
-    );
+  assert.deepEqual(
+    streams.filter(
+      (stream) =>
+        !notes.coverage(stream).description.includes('local Apple store'),
+    ),
+    [],
+  );
 });
 
 // A Notes that runs belongs to the user, so the test reads whether it runs
@@ -1136,59 +1140,55 @@ test('a Notes watch launches no Notes, and keeps every stream as current as Note
         .all();
       // A pass that a check starts would come here.
       const after = watching.next();
-      if (running)
-        // Nothing changes, so only the watch's next check can move
-        // current_as_of.
-        await step(
-          'the check that moves current_as_of past the first pass',
-          waitFor(
-            async () => {
-              await clock.tickAsync(1000);
-              const rows = status.all();
-              assert.ok(
-                !rows.some(
+      const check = running
+        ? {
+            // Nothing changes, so only the watch's next check can move
+            // current_as_of.
+            name: 'the check that moves current_as_of past the first pass',
+            seen: () =>
+              !status
+                .all()
+                .some(
                   ({ current_as_of }) =>
                     String(current_as_of) <= String(pass?.started_at),
                 ),
-                `not current: ${JSON.stringify(rows)}`,
-              );
-            },
-            { signal: t.signal, interval: 10 },
-          ),
-        );
-      // Waits for a check the watch recorded, as its sync history keeps it.
-      else
-        await step(
-          'a check the watch recorded',
-          waitFor(
-            async () => {
-              await clock.tickAsync(1000);
-              assert.notEqual(
-                out
-                  .prepare('SELECT count(*) AS n FROM _elt_stream_checks')
-                  .get()?.n,
-                0,
-                'the watch recorded no check',
-              );
-            },
-            { signal: t.signal, interval: 10 },
-          ),
-        );
+          }
+        : {
+            // As the sync history of the watch keeps it.
+            name: 'a check the watch recorded',
+            seen: () =>
+              out.prepare('SELECT count(*) AS n FROM _elt_stream_checks').get()
+                ?.n !== 0,
+          };
+      await step(
+        check.name,
+        waitFor(
+          async () => {
+            await clock.tickAsync(1000);
+            assert.ok(
+              check.seen(),
+              `not yet ${check.name}: ${JSON.stringify(status.all())}`,
+            );
+          },
+          { signal: t.signal, interval: 10 },
+        ),
+      );
 
       assert.equal(
         out.prepare('SELECT count(*) AS n FROM sync_attempts').get()?.n,
         1,
       );
-      for (const row of status.all()) {
-        assert.equal(row.status, 'succeeded', String(row.stream));
-        assert.equal(row.last_successful_sync_at, pass?.completed_at);
-        if (!running)
-          assert.equal(
-            row.current_as_of,
-            written.toISOString(),
-            String(row.stream),
-          );
-      }
+      assert.deepEqual(
+        status
+          .all()
+          .filter(
+            (row) =>
+              row.status !== 'succeeded' ||
+              row.last_successful_sync_at !== pass?.completed_at ||
+              (!running && row.current_as_of !== written.toISOString()),
+          ),
+        [],
+      );
       controller.abort();
       assert.deepEqual(await step("the watch's end after abort", after), {
         done: true,

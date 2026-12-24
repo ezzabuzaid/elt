@@ -1923,61 +1923,61 @@ test('a Contacts watch loads each commit contactsd makes and each account added'
     join(directory, 'Sources/ACCOUNT-A/AddressBook-v22.abcddb'),
   );
   const controller = new AbortController();
-  const batches: number[] = [];
+  // A poll is due once the watch waits for it.
+  const pollDue = () =>
+    waitFor(() => assert.ok(clock.countTimers() > 0), {
+      signal: t.signal,
+      interval: 1,
+    });
 
   const passes = pipeline.watch({
     // A batch that never comes ends the watch, so the assertion fails.
     signal: AbortSignal.any([controller.signal, t.signal]),
   });
-  for (let next = passes.next(); ;) {
-    const pass = await next;
-    if (pass.done) break;
-    assert.equal(pass.value.kind, 'pass');
-    const { outcomes } = pass.value;
-    batches.push(outcomes[0]?.count ?? -1);
-    // Pull the next pass before the clock moves, so a spurious pass shows.
-    next = passes.next();
-    // After the stop, the watch ends: a pass it still gave is counted above.
-    if (controller.signal.aborted) continue;
-    // The poll is due once the watch waits for it.
-    await waitFor(() => assert.ok(clock.countTimers() > 0), {
-      signal: t.signal,
-      interval: 1,
-    });
-    if (batches.length === 1) {
-      contactsd.exec(
-        `INSERT INTO ZABCDRECORD (Z_ENT, ZUNIQUEID, ZCONTAINER1, ZFIRSTNAME) VALUES (${contact}, 'NEW:ABPerson', 1, 'New')`,
-      );
-      // The next one-second poll sees it.
-      await clock.tickAsync(1000);
-    } else if (batches.length === 2) {
-      createStore(join(directory, 'Sources/ACCOUNT-C'), {
-        ZABCDRECORD: [
-          { Z_PK: 1, Z_ENT: container, ZUNIQUEID: 'C:ABContainer' },
-          {
-            Z_PK: 2,
-            Z_ENT: contact,
-            ZUNIQUEID: 'CAROL:ABPerson',
-            ZCONTAINER1: 1,
-          },
-        ],
-      });
-      // The next one-second poll sees it.
-      await clock.tickAsync(1000);
-    }
-    // Past the next one-second poll, so a spurious batch would show.
-    else {
-      await clock.tickAsync(1500);
-      // The window's poll was read: the watch waits for the next one.
-      await waitFor(() => assert.ok(clock.countTimers() > 0), {
-        signal: t.signal,
-        interval: 1,
-      });
-      controller.abort();
-    }
-  }
+  const first = await passes.next();
+  // Pull each next pass before the clock moves, so a spurious pass shows.
+  const committed = passes.next();
+  await pollDue();
+  contactsd.exec(
+    `INSERT INTO ZABCDRECORD (Z_ENT, ZUNIQUEID, ZCONTAINER1, ZFIRSTNAME) VALUES (${contact}, 'NEW:ABPerson', 1, 'New')`,
+  );
+  // The next one-second poll sees it.
+  await clock.tickAsync(1000);
+  const second = await committed;
+  const added = passes.next();
+  await pollDue();
+  createStore(join(directory, 'Sources/ACCOUNT-C'), {
+    ZABCDRECORD: [
+      { Z_PK: 1, Z_ENT: container, ZUNIQUEID: 'C:ABContainer' },
+      {
+        Z_PK: 2,
+        Z_ENT: contact,
+        ZUNIQUEID: 'CAROL:ABPerson',
+        ZCONTAINER1: 1,
+      },
+    ],
+  });
+  // The next one-second poll sees it.
+  await clock.tickAsync(1000);
+  const third = await added;
+  const after = passes.next();
+  await pollDue();
+  // Past the next one-second poll, so a spurious batch would show.
+  await clock.tickAsync(1500);
+  // The window's poll was read: the watch waits for the next one.
+  await pollDue();
+  controller.abort();
 
-  assert.deepEqual(batches, [4, 1, 1]);
+  assert.deepEqual(
+    [first, second, third].map(
+      (pass) =>
+        pass.done !== true &&
+        pass.value.kind === 'pass' &&
+        pass.value.outcomes[0]?.count,
+    ),
+    [4, 1, 1],
+  );
+  assert.deepEqual(await after, { done: true, value: undefined });
 });
 
 test('Contacts reads as documented views whose joins keep one row per contact', async (t) => {
@@ -2158,10 +2158,16 @@ test('a Contacts watch keeps every stream current while contactsd changes nothin
       out.prepare('SELECT count(*) AS n FROM sync_attempts').get()?.n,
       1,
     );
-    for (const row of status.all()) {
-      assert.equal(row.status, 'succeeded', String(row.stream));
-      assert.equal(row.last_successful_sync_at, pass?.completed_at);
-    }
+    assert.deepEqual(
+      status
+        .all()
+        .filter(
+          (row) =>
+            row.status !== 'succeeded' ||
+            row.last_successful_sync_at !== pass?.completed_at,
+        ),
+      [],
+    );
     controller.abort();
     assert.deepEqual(await after, { done: true, value: undefined });
   } finally {

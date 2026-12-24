@@ -566,20 +566,26 @@ test('this Mac’s Accounts store reads as one consistent snapshot: accounts, th
   assert.equal(types.size, accountTypes.length);
   assert.equal(dataclassIds.size, dataclasses.length);
   assert.equal(new Set(accounts.map(({ id }) => id)).size, accounts.length);
-  for (const account of accounts) {
-    assert.ok(types.has(account.typeId));
-    assert.ok(account.parent === null || accounts.includes(account.parent));
-    for (const { dataclassId, name } of account.dataclasses) {
-      assert.ok(dataclassIds.has(dataclassId));
-      assert.notStrictEqual(name, null);
-    }
-  }
-  for (const type of accountTypes)
-    for (const dataclass of [
-      ...type.supportedDataclassIds,
-      ...type.syncableDataclassIds,
-    ])
-      assert.ok(dataclassIds.has(dataclass));
-  for (const key of accessOptionKeys)
-    for (const type of key.accountTypeIds) assert.ok(types.has(type));
+  assert.ok(accounts.every(({ typeId }) => types.has(typeId)));
+  assert.ok(
+    accounts.every(
+      ({ parent }) => parent === null || accounts.includes(parent),
+    ),
+  );
+  const enabled = accounts.flatMap((account) => account.dataclasses);
+  assert.ok(enabled.every(({ dataclassId }) => dataclassIds.has(dataclassId)));
+  assert.ok(enabled.every(({ name }) => name !== null));
+  assert.ok(
+    accountTypes
+      .flatMap((type) => [
+        ...type.supportedDataclassIds,
+        ...type.syncableDataclassIds,
+      ])
+      .every((dataclass) => dataclassIds.has(dataclass)),
+  );
+  assert.ok(
+    accessOptionKeys
+      .flatMap((key) => [...key.accountTypeIds])
+      .every((type) => types.has(type)),
+  );
 });

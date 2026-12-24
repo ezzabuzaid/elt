@@ -177,7 +177,7 @@ const ids = (out: string) =>
   rows(
     out,
     'SELECT profileId, id FROM archivedTabs ORDER BY profileId, id',
-  ).map(({ profileId, id }) => `${profileId}/${id}`);
+  ).map(({ profileId, id }) => `${String(profileId)}/${String(id)}`);
 
 const unchanged = { archivedTabs: { count: 0, deleted: 0 } };
 

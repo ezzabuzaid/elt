@@ -1570,7 +1570,7 @@ test('A property list that Mail writes again after the listing loads as it stand
   assertFailed(failed, {});
   assert.deepEqual(
     values(records, 'mailboxProperties', 'properties').map(
-      (properties): unknown => JSON.parse(String(properties)),
+      (properties): unknown => JSON.parse(properties),
     ),
     [{ written: 'while Mail was open' }],
   );
@@ -2229,9 +2229,9 @@ test('Mail exports the native store, MIME, detached files and unavailable metada
   );
   assert.equal(attachments.length, 5);
   assert.equal(attachments[0]?.sha256, digest(Buffer.from('%PDF-fixture')));
-  assert.equal(bytes(out, attachments[0]?.ref).toString(), '%PDF-fixture');
+  assert.equal(bytes(out, attachments[0].ref).toString(), '%PDF-fixture');
   assert.equal(attachments[1]?.availableLocally, 0);
-  assert.equal(attachments[1]?.ref, null);
+  assert.equal(attachments[1].ref, null);
   assert.equal(bytes(out, attachments[2]?.ref).toString(), embedded);
   assert.deepEqual(
     bytes(out, attachments[3]?.ref),
@@ -3331,7 +3331,7 @@ test('Mail reads as documented views whose MIME, rule and subject joins hold, wi
   );
   assert.deepEqual(
     attachments
-      .filter(({ availableLocally }) => !availableLocally)
+      .filter(({ availableLocally }) => availableLocally === 0)
       .map(({ attachmentRef }) => attachmentRef),
     [null, null],
   );
@@ -3479,7 +3479,9 @@ test('a Mail watch makes no pass while Mail and the Accounts store hold still, a
     const marks: string[] = [];
     using watches = new DisposableStack();
     watches.adopt(
-      watch(dir.path, { recursive: true }, (_, name) => seen.add(name)),
+      watch(dir.path, { recursive: true }, (_, name) => {
+        seen.add(name);
+      }),
       (watcher) => watcher.close(),
     );
     await waitFor(

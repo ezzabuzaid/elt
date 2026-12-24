@@ -1134,7 +1134,8 @@ test('a source that does not describe its streams within ten minutes of the pipe
   await using scratch = await new TemporaryFiles().directory('elt-passes-');
   const clock = createClock(Date.parse('2001-02-03T04:05:06.000Z'));
   const asked = new Latch();
-  let discoveries = 0;
+  // Whether the signal of each discovery had aborted when it began.
+  const abortedAtStart: boolean[] = [];
   // A server that stops answering while the source describes its tables: the
   // discovery ends only when its signal aborts.
   class Stalled extends LiveSource {
@@ -1150,7 +1151,7 @@ test('a source that does not describe its streams within ten minutes of the pipe
     }: {
       readonly signal: AbortSignal;
     }): Promise<Catalog> {
-      discoveries += 1;
+      abortedAtStart.push(signal.aborted);
       asked.open();
       return untilAborted(Promise.withResolvers<never>().promise, signal);
     }
@@ -1198,7 +1199,7 @@ test('a source that does not describe its streams within ten minutes of the pipe
 
   await asked.wait();
   await clock.tickAsync(10 * 60_000 - 1);
-  assert.deepEqual([run.settled, discoveries], [false, 1]);
+  assert.deepEqual([run.settled, abortedAtStart], [false, [false]]);
   while (!run.settled) await clock.tickAsync(60_000);
 
   const error = await running.then(
@@ -1220,7 +1221,8 @@ test('a source that does not describe its streams within ten minutes of the pipe
     ]),
     [['notes', ['transient']]],
   );
-  assert.equal(discoveries, 5);
+  // Each attempt has a limit of its own.
+  assert.deepEqual(abortedAtStart, [false, false, false, false, false]);
   assert.deepEqual(
     (
       await shell(

@@ -4,7 +4,7 @@ import { closeSync, openSync, readdirSync } from 'node:fs';
 import { chmod, mkdir, open, symlink, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { test } from 'node:test';
-import { promisify } from 'node:util';
+import { type CustomPromisifyLegacy, promisify } from 'node:util';
 
 import { ChangeWatcher, type Outcome } from '@zukhruf/async';
 import { TemporaryFiles } from '@zukhruf/fs';
@@ -112,7 +112,9 @@ test('a check answers while other work of the process holds every thread of the 
   // An open of a FIFO for reading holds its thread until a writer opens it,
   // and 16 of them are more than the pool has.
   const fifo = join(dir.path, 'held');
-  await promisify(execFile)('/usr/bin/mkfifo', [fifo]);
+  const command: CustomPromisifyLegacy<typeof execFile.__promisify__> =
+    execFile;
+  await promisify(command)('/usr/bin/mkfifo', [fifo]);
   const held = Array.from({ length: 16 }, () => open(fifo, 'r'));
   let outcomes: Outcome[];
   try {

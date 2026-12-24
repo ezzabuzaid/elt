@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import type { DatabaseSync, SQLInputValue } from 'node:sqlite';
 import { test } from 'node:test';
 import { pathToFileURL } from 'node:url';
-import { promisify } from 'node:util';
+import { type CustomPromisifyLegacy, promisify } from 'node:util';
 
 import { createClock } from '@sinonjs/fake-timers';
 import { SemaphoreSlim } from '@zukhruf/async';
@@ -841,11 +841,15 @@ test('a store that stops being readable fails every stream, naming Full Disk Acc
     await assert.rejects(run.run(), (error) => {
       assert.ok(error instanceof PipelineError);
       assert.equal(error.errors.length, 5);
-      for (const cause of error.errors) {
-        assert.ok(cause instanceof StoreUnavailableError);
-        assert.match(cause.message, /Full Disk Access/);
-        assert.ok(cause.message.includes(path));
-      }
+      assert.deepEqual(
+        error.errors.filter(
+          (cause: unknown) =>
+            !(cause instanceof StoreUnavailableError) ||
+            !cause.message.includes('Full Disk Access') ||
+            !cause.message.includes(path),
+        ),
+        [],
+      );
       assert.deepEqual(failureTypes(error), ['config']);
       return true;
     });
@@ -877,11 +881,15 @@ test('a store missing a column this reader reads fails every stream by name and 
   await assert.rejects(run.run(), (error) => {
     assert.ok(error instanceof PipelineError);
     assert.equal(error.errors.length, 5);
-    for (const cause of error.errors) {
-      assert.ok(Error.isError(cause));
-      assert.equal(cause.name, 'MissingColumnsError');
-      assert.match(cause.message, /ZCALLRECORD\.ZDURATION/);
-    }
+    assert.deepEqual(
+      error.errors.filter(
+        (cause: unknown) =>
+          !Error.isError(cause) ||
+          cause.name !== 'MissingColumnsError' ||
+          !cause.message.includes('ZCALLRECORD.ZDURATION'),
+      ),
+      [],
+    );
     return true;
   });
 
@@ -945,7 +953,9 @@ test('a Call History watch loads each commit while callhistoryd keeps its store 
   assert.deepEqual(
     [first, second].map(
       (pass) =>
-        pass.done || pass.value.kind !== 'pass' || counts(pass.value.outcomes),
+        pass.done !== true &&
+        pass.value.kind === 'pass' &&
+        counts(pass.value.outcomes),
     ),
     [
       {
@@ -1107,10 +1117,16 @@ test('a Call History watch keeps every stream current while callhistoryd changes
       out.prepare('SELECT count(*) AS n FROM sync_attempts').get()?.n,
       1,
     );
-    for (const row of status.all()) {
-      assert.equal(row.status, 'succeeded', String(row.stream));
-      assert.equal(row.last_successful_sync_at, pass?.completed_at);
-    }
+    assert.deepEqual(
+      status
+        .all()
+        .filter(
+          (row) =>
+            row.status !== 'succeeded' ||
+            row.last_successful_sync_at !== pass?.completed_at,
+        ),
+      [],
+    );
     controller.abort();
     assert.deepEqual(await after, { done: true, value: undefined });
   } finally {
@@ -1126,7 +1142,9 @@ test('a Call History pass over a large store holds one call at a time, so it loa
   // takes long runs in asynchronous children and the tests beside this one
   // keep their event loop: one writes the 60,000 calls into the schema, one
   // runs the pass. A child that fails rejects with what it wrote.
-  const execFile = promisify(execFileCallback);
+  const command: CustomPromisifyLegacy<typeof execFileCallback.__promisify__> =
+    execFileCallback;
+  const execFile = promisify(command);
   new ScratchCallHistory(path)[Symbol.dispose]();
   await execFile(
     process.execPath,

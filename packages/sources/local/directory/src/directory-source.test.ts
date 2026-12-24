@@ -132,20 +132,16 @@ class Host {
 
 // What a run committed, and the failures that it names.
 async function load(pipeline: Pipeline<SQLiteTable>) {
-  try {
-    const [result] = await pipeline.run();
-    assert.ok(result);
-    return { count: result.count, deleted: result.deleted, failures: [] };
-  } catch (error) {
-    if (!(error instanceof PipelineError)) throw error;
-    const [result] = error.results;
-    assert.ok(result);
-    return {
-      count: result.count,
-      deleted: result.deleted,
-      failures: result.failures,
-    };
-  }
+  const [result] = await pipeline.run().then(
+    (results) => results.map((copied) => ({ ...copied, failures: [] })),
+    (error: unknown) => {
+      if (error instanceof PipelineError) return error.results;
+      throw error;
+    },
+  );
+  assert.ok(result);
+  const { count, deleted, failures } = result;
+  return { count, deleted, failures };
 }
 
 test('a first run loads one row for each file, and a run with no change writes nothing', async () => {
@@ -880,7 +876,7 @@ test('a file that goes away between its listing and its read costs one retry, an
     }),
   );
   const victim = order.at(-1);
-  assert.ok(victim);
+  if (victim === undefined) throw new Error('the first pass read no file');
   const host = new Host(scratch.path);
   const stepped = new SteppedClock();
 
@@ -1140,12 +1136,11 @@ void test.each(
 );
 
 test('the source takes folders whose names begin alike', () => {
-  assert.doesNotThrow(
-    () =>
-      new DirectorySource({
-        directories: ['/a/notes', '/a/notes-2'],
-      }),
-  );
+  const source = new DirectorySource({
+    directories: ['/a/notes', '/a/notes-2'],
+  });
+
+  assert.equal(source.files.name, 'files');
 });
 
 test(

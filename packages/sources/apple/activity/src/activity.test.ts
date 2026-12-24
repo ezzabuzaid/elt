@@ -13,7 +13,7 @@ import { join } from 'node:path';
 import type { DatabaseSync } from 'node:sqlite';
 import { test } from 'node:test';
 import { pathToFileURL } from 'node:url';
-import { promisify } from 'node:util';
+import { type CustomPromisifyLegacy, promisify } from 'node:util';
 import { crc32 } from 'node:zlib';
 
 import { createClock } from '@sinonjs/fake-timers';
@@ -221,7 +221,8 @@ async function writeSegment(
   await rename(staged, join(directory, name));
 }
 
-const execute = promisify(execFile);
+const command: CustomPromisifyLegacy<typeof execFile.__promisify__> = execFile;
+const execute = promisify(command);
 
 // A binary property list, as knowledgeC and Biome embed them.
 async function binaryPlist(root: string, xml: string): Promise<Uint8Array> {
@@ -1766,7 +1767,7 @@ test('Activity reads this Mac’s activity into SQLite', async (t) => {
   );
   if (
     outcome instanceof PipelineError &&
-    /(Biome|Knowledge)UnavailableError/.test(
+    /(?:Biome|Knowledge)UnavailableError/.test(
       JSON.stringify(outcome, Object.getOwnPropertyNames(outcome)),
     )
   ) {
@@ -1891,10 +1892,16 @@ test('an Activity watch keeps every stream current while its stores hold still',
       out.prepare('SELECT count(*) AS n FROM sync_attempts').get()?.n,
       1,
     );
-    for (const row of status.all()) {
-      assert.equal(row.status, 'succeeded', String(row.stream));
-      assert.equal(row.last_successful_sync_at, pass?.completed_at);
-    }
+    assert.deepEqual(
+      status
+        .all()
+        .filter(
+          (row) =>
+            row.status !== 'succeeded' ||
+            row.last_successful_sync_at !== pass?.completed_at,
+        ),
+      [],
+    );
     controller.abort();
     assert.deepEqual(await after, { done: true, value: undefined });
   } finally {

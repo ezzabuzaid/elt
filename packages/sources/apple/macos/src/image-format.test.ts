@@ -139,7 +139,8 @@ async function leaderPid(helper: string, signal: AbortSignal): Promise<number> {
     },
     { signal, interval: 10 },
   );
-  return leader!;
+  if (leader === undefined) throw new Error('no worker started');
+  return leader;
 }
 
 // Identical reads share one job, so a test that needs one read on each worker
@@ -226,7 +227,8 @@ test(
     // One read for each worker, so the killed worker has one in flight. The
     // kind runs a failed read once more, so the read of the killed worker
     // comes back from another worker.
-    const pid = pids[0]!;
+    const [pid] = pids;
+    if (pid === undefined) throw new Error('no worker runs');
     const format = new ImageFormat(vision.pool);
     const reads = (await copies(receipt, workers)).map((copy) =>
       format.text(copy),
@@ -511,9 +513,11 @@ test(
       'Have a nice day',
       'Thank you',
     ];
-    const paths = texts.map((_, index) => join(directory.path, `${index}.png`));
-    for (const [index, path] of paths.entries())
-      await image(path, texts[index]!);
+    const images = texts.map((text, index) => ({
+      text,
+      path: join(directory.path, `${index}.png`),
+    }));
+    for (const { path, text } of images) await image(path, text);
     await using vision = await ocr();
     await vision.ready();
     const parser = new MacOSDocumentParser([new ImageFormat(vision.pool)]);
@@ -521,15 +525,16 @@ test(
     assert.equal(pids.length, workers);
     // SIGSTOP holds real native requests; the remaining worker must drain the queue.
     const paused = pids.slice(0, -1);
-    const queued = Array.from(
-      { length: workers + 1 },
-      (_, index) => index % paths.length,
-    );
+    const queued = Array.from({ length: workers + 1 }, (_, index) => {
+      const next = images[index % images.length];
+      assert.ok(next);
+      return next;
+    });
     for (const pid of paused) process.kill(pid, 'SIGSTOP');
     let completed = 0;
     const results = Promise.all(
-      queued.map(async (index) => {
-        const text = await parser.parse(paths[index]!);
+      queued.map(async ({ path }) => {
+        const text = await parser.parse(path);
         completed++;
         return text;
       }),
@@ -550,7 +555,7 @@ test(
       for (const pid of paused) process.kill(pid, 'SIGCONT');
       assert.deepEqual(
         await results,
-        queued.map((index) => texts[index]),
+        queued.map(({ text }) => text),
       );
     }
     assert.deepEqual(await vision.workerPids(), pids);
@@ -575,12 +580,15 @@ test(
     // job, so a cancel is a leave: the job runs on for the other callers,
     // and its worker is not killed.
     const [first, ...rest] = await copies(path, workers + 2);
+    const [left, last] = rest.slice(-2);
+    if (first === undefined || left === undefined || last === undefined)
+      throw new Error('fewer than three images were copied');
     const format = new ImageFormat(vision.pool);
     const active = new AbortController();
     const queued = new AbortController();
     const reason = new Error('Stop this image');
     const cancelled = assert.rejects(
-      format.text(first!, active.signal),
+      format.text(first, active.signal),
       (error) => error === reason,
     );
     const others = rest.slice(0, workers - 1).map((copy) => format.text(copy));
@@ -588,10 +596,10 @@ test(
       signal: t.signal,
       interval: 5,
     });
-    const skipped = assert.rejects(format.text(rest.at(-2)!, queued.signal), {
+    const skipped = assert.rejects(format.text(left, queued.signal), {
       name: 'AbortError',
     });
-    const next = format.text(rest.at(-1)!);
+    const next = format.text(last);
     active.abort(reason);
     queued.abort();
     await Promise.all([cancelled, skipped]);
@@ -655,7 +663,8 @@ test(
       ],
       { stdio: [held.fd, 'pipe', 'inherit'] },
     );
-    const lines = createInterface({ input: parent.stdout! })[
+    assert.ok(parent.stdout);
+    const lines = createInterface({ input: parent.stdout })[
       Symbol.asyncIterator
     ]();
     const worker = Number((await lines.next()).value);

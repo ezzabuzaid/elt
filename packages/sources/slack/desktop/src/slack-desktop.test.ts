@@ -461,11 +461,13 @@ function clientState({
                     _rxn_key: reactionKey(channel, ts),
                     __meta__: { lastUpdatedTs: ts },
                     blocks: [{ type: 'rich_text', block_id: ts, elements: [] }],
-                    ...(subtype ? { subtype } : {}),
+                    ...(subtype === undefined ? {} : { subtype }),
                     ...(edited ? { edited } : {}),
                     ...(attachments ? { attachments } : {}),
                     ...(fileIds ? { files: fileIds } : {}),
-                    ...(reply ? { _hidden_reply: true, thread_ts: reply } : {}),
+                    ...(reply === undefined
+                      ? {}
+                      : { _hidden_reply: true, thread_ts: reply }),
                     ...(pinned
                       ? {
                           pinned_to: [channel],
@@ -531,7 +533,8 @@ function clientState({
                   end,
                   timestamps: (messages[channel] ?? [])
                     .filter(
-                      ({ ts, reply }) => !reply && ts >= start && ts <= end,
+                      ({ ts, reply }) =>
+                        reply === undefined && ts >= start && ts <= end,
                     )
                     .map(({ ts }) => ts),
                 })),
@@ -2239,10 +2242,14 @@ test('a Blink object this reader does not read, in the store Slack imports, fail
         .map(({ copy }) => copy.from.name),
       streams.map(({ name }) => name).filter((name) => name !== 'downloads'),
     );
-    for (const cause of error.errors) {
-      assert.ok(cause instanceof SlackDesktopFormatError);
-      assert.match(cause.message, /Blink host object tag '#'/);
-    }
+    assert.deepEqual(
+      error.errors.filter(
+        (cause: unknown) =>
+          !(cause instanceof SlackDesktopFormatError) ||
+          !cause.message.includes("Blink host object tag '#'"),
+      ),
+      [],
+    );
     return true;
   });
 });
@@ -2399,15 +2406,17 @@ test('a store that stops being readable fails every stream, naming Full Disk Acc
     await assert.rejects(run.run(), (error) => {
       assert.ok(error instanceof PipelineError);
       assert.equal(error.errors.length, streams.length);
-      for (const cause of error.errors) {
-        assert.ok(cause instanceof StoreUnavailableError);
-        assert.match(
-          cause.message,
-          new RegExp(
-            `store at .+ cannot be read\\. ${RegExp.escape(fullDiskAccess)}$`,
-          ),
-        );
-      }
+      const denial = new RegExp(
+        `store at .+ cannot be read\\. ${RegExp.escape(fullDiskAccess)}$`,
+      );
+      assert.deepEqual(
+        error.errors.filter(
+          (cause: unknown) =>
+            !(cause instanceof StoreUnavailableError) ||
+            !denial.test(cause.message),
+        ),
+        [],
+      );
       assert.deepEqual(failureTypes(error), ['config']);
       return true;
     });
@@ -2444,10 +2453,14 @@ test('a store in a format this reader does not know fails every stream that read
           .map(({ copy }) => copy.from.name),
         streams.map(({ name }) => name).filter((name) => name !== 'downloads'),
       );
-      for (const cause of error.errors) {
-        assert.ok(cause instanceof SlackDesktopFormatError);
-        assert.match(cause.message, problem);
-      }
+      assert.deepEqual(
+        error.errors.filter(
+          (cause: unknown) =>
+            !(cause instanceof SlackDesktopFormatError) ||
+            !problem.test(cause.message),
+        ),
+        [],
+      );
       return true;
     });
   };
@@ -2550,11 +2563,15 @@ test('a root-state.json in a shape this reader does not know fails downloads by 
           .map(({ copy }) => copy.from.name),
         ['downloads'],
       );
-      for (const cause of error.errors) {
-        assert.ok(cause instanceof SlackDesktopFormatError);
-        assert.match(cause.message, /root-state\.json/);
-        assert.match(cause.message, problem);
-      }
+      assert.deepEqual(
+        error.errors.filter(
+          (cause: unknown) =>
+            !(cause instanceof SlackDesktopFormatError) ||
+            !cause.message.includes('root-state.json') ||
+            !problem.test(cause.message),
+        ),
+        [],
+      );
       return true;
     });
   };
@@ -2592,10 +2609,14 @@ test('a store that fails to read for another reason fails every stream as that e
 
   await assert.rejects(run.run(), (error) => {
     assert.ok(error instanceof PipelineError);
-    for (const cause of error.errors) {
-      assert.ok(!(cause instanceof StoreUnavailableError));
-      assert.equal(Reflect.get(Object(cause), 'code'), 'EISDIR');
-    }
+    assert.deepEqual(
+      error.errors.filter(
+        (cause: unknown) =>
+          cause instanceof StoreUnavailableError ||
+          Reflect.get(Object(cause), 'code') !== 'EISDIR',
+      ),
+      [],
+    );
     return true;
   });
 
@@ -2686,56 +2707,51 @@ test('a Slack watch wakes every stream once, again when the app saves, and stops
     t.signal,
   );
   const controller = new AbortController();
-  const batches: Record<string, { count: number; deleted: number }>[] = [];
+  // A poll is due once the watch waits for it.
+  const pollDue = () =>
+    waitFor(() => assert.ok(clock.countTimers() > 0), {
+      signal: t.signal,
+      interval: 1,
+    });
 
   const passes = run.watch({
     // A batch that never comes ends the watch, so the assertion fails.
     signal: AbortSignal.any([controller.signal, t.signal]),
   });
-  for (let next = passes.next(); ;) {
-    const pass = await next;
-    if (pass.done) break;
-    assert.equal(pass.value.kind, 'pass');
-    const { outcomes } = pass.value;
-    batches.push(counts(outcomes));
-    // Pull the next pass before the clock moves, so a spurious pass shows.
-    next = passes.next();
-    // After the stop, the watch ends: a pass it still gave is counted above.
-    if (controller.signal.aborted) continue;
-    // The poll is due once the watch waits for it.
-    await waitFor(() => assert.ok(clock.countTimers() > 0), {
-      signal: t.signal,
-      interval: 1,
-    });
-    if (batches.length === 1) {
-      await store.save([
-        januaryClient({
-          messages: {
-            C1: [
-              { ts: '1790000000.000100', text: 'welcome' },
-              { ts: '1790000000.000400', text: 'new' },
-            ],
-          },
-          held: { C1: [['1790000000.000100', '1790000000.000400']] },
-        }),
-      ]);
-      // The next one-second poll sees it.
-      await clock.tickAsync(1000);
-    }
-    // Past the next one-second poll, so a spurious batch would show.
-    else {
-      await clock.tickAsync(1500);
-      // The window's poll was read: the watch waits for the next one.
-      await waitFor(() => assert.ok(clock.countTimers() > 0), {
-        signal: t.signal,
-        interval: 1,
-      });
-      controller.abort();
-    }
-  }
+  const first = await passes.next();
+  // Pull each next pass before the clock moves, so a spurious pass shows.
+  const saved = passes.next();
+  await pollDue();
+  await store.save([
+    januaryClient({
+      messages: {
+        C1: [
+          { ts: '1790000000.000100', text: 'welcome' },
+          { ts: '1790000000.000400', text: 'new' },
+        ],
+      },
+      held: { C1: [['1790000000.000100', '1790000000.000400']] },
+    }),
+  ]);
+  // The next one-second poll sees it.
+  await clock.tickAsync(1000);
+  const second = await saved;
+  const after = passes.next();
+  await pollDue();
+  // Past the next one-second poll, so a spurious batch would show.
+  await clock.tickAsync(1500);
+  // The window's poll was read: the watch waits for the next one.
+  await pollDue();
+  controller.abort();
 
-  assert.equal(batches.length, 2);
-  assert.deepEqual(batches[1]?.messages, { count: 1, deleted: 2 });
+  assert.equal(first.done !== true && first.value.kind, 'pass');
+  assert.deepEqual(
+    second.done !== true &&
+      second.value.kind === 'pass' &&
+      counts(second.value.outcomes).messages,
+    { count: 1, deleted: 2 },
+  );
+  assert.deepEqual(await after, { done: true, value: undefined });
 });
 
 test('a Slack watch wakes when the app records a download', async (t) => {
@@ -2888,11 +2904,15 @@ test('a Slack watch makes no pass while the app saves nothing, and keeps every s
       )
       .all();
     assert.ok(status.length > 0);
-    for (const row of status) {
-      assert.equal(row.status, 'succeeded', String(row.stream));
-      assert.equal(row.last_successful_sync_at, pass?.completed_at);
-      assert.equal(row.current_as_of, saved.toISOString(), String(row.stream));
-    }
+    assert.deepEqual(
+      status.filter(
+        (row) =>
+          row.status !== 'succeeded' ||
+          row.last_successful_sync_at !== pass?.completed_at ||
+          row.current_as_of !== saved.toISOString(),
+      ),
+      [],
+    );
     controller.abort();
     assert.deepEqual(await after, { done: true, value: undefined });
   } finally {

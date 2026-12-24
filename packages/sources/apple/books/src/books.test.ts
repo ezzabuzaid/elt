@@ -16,7 +16,7 @@ import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { test } from 'node:test';
 import { pathToFileURL } from 'node:url';
-import { promisify } from 'node:util';
+import { type CustomPromisifyLegacy, promisify } from 'node:util';
 
 import { createClock } from '@sinonjs/fake-timers';
 import { SemaphoreSlim } from '@zukhruf/async';
@@ -764,7 +764,8 @@ async function booksFixture(root: string): Promise<BooksFixture> {
   return { container, groupContainer, documents, files };
 }
 
-const run = promisify(execFile);
+const command: CustomPromisifyLegacy<typeof execFile.__promisify__> = execFile;
+const run = promisify(command);
 const rows = <T extends object>(found: Iterable<T>) =>
   [...found].map((row) => ({ ...row }));
 
@@ -838,6 +839,15 @@ async function failedAfter(
       ]),
   );
 }
+
+// The failed streams whose error one of the patterns does not match.
+const unlike = (
+  failed: Readonly<Record<string, string>>,
+  ...patterns: readonly RegExp[]
+) =>
+  Object.entries(failed).filter(
+    ([, error]) => !patterns.every((pattern) => pattern.test(error)),
+  );
 
 // Rebuilds a table the way a later Books might lay it out: the same columns
 // and rows, without its Z_PK.
@@ -2122,11 +2132,15 @@ test('a malformed or missing Books store, column or value fails only the streams
 
   // A store missing a column a stream reads fails every stream of that store.
   assert.deepEqual(Object.keys(viewMode).sort(), library);
-  for (const error of Object.values(viewMode)) {
-    assert.match(error, /^MissingColumnsError: /);
-    assert.match(error, /BKLibrary-1-091020131601\.sqlite" /);
-    assert.match(error, /lacks the columns ZBKCOLLECTION\.ZVIEWMODE/);
-  }
+  assert.deepEqual(
+    unlike(
+      viewMode,
+      /^MissingColumnsError: /,
+      /BKLibrary-1-091020131601\.sqlite" /,
+      /lacks the columns ZBKCOLLECTION\.ZVIEWMODE/,
+    ),
+    [],
+  );
   assert.deepEqual(Object.keys(note), ['annotations']);
   assert.match(note.annotations ?? '', /^MissingColumnsError: /);
   assert.match(
@@ -2154,18 +2168,34 @@ test('a malformed or missing Books store, column or value fails only the streams
   // Z_PK is the key of these streams, so a table without it is a layout the
   // source does not know, and every stream of its store fails.
   assert.deepEqual(Object.keys(unkeyedMembers).sort(), library);
-  for (const error of Object.values(unkeyedMembers))
-    assert.match(error, /lacks the columns ZBKCOLLECTIONMEMBER\.Z_PK/);
-  for (const [stream, failed] of Object.entries(unidentified)) {
-    assert.deepEqual(Object.keys(failed), [stream]);
-    assert.match(failed[stream] ?? '', /^MissingColumnsError: .*\.Z_PK/);
-  }
+  assert.deepEqual(
+    unlike(unkeyedMembers, /lacks the columns ZBKCOLLECTIONMEMBER\.Z_PK/),
+    [],
+  );
+  const onlyItself = (cases: Readonly<Record<string, object>>) =>
+    Object.keys(cases).map((stream) => [stream]);
+  assert.deepEqual(
+    Object.values(unidentified).map((failed) => Object.keys(failed)),
+    onlyItself(unidentified),
+  );
+  assert.deepEqual(
+    Object.values(unidentified).flatMap((failed) =>
+      unlike(failed, /^MissingColumnsError: .*\.Z_PK/),
+    ),
+    [],
+  );
   // Where Z_PK only orders rows, a table without it fails only its own
   // stream, when its query runs, and the store's other streams load.
-  for (const [stream, failed] of Object.entries(unkeyed)) {
-    assert.deepEqual(Object.keys(failed), [stream]);
-    assert.match(failed[stream] ?? '', /no such column: Z_PK/);
-  }
+  assert.deepEqual(
+    Object.values(unkeyed).map((failed) => Object.keys(failed)),
+    onlyItself(unkeyed),
+  );
+  assert.deepEqual(
+    Object.values(unkeyed).flatMap((failed) =>
+      unlike(failed, /no such column: Z_PK/),
+    ),
+    [],
+  );
   assert.deepEqual(Object.keys(blobId), ['assetDetails']);
   assert.match(blobId.assetDetails ?? '', /invalid assetDetails\.assetId/);
   // Without the group container, everything bookdatastored keeps fails, and
@@ -2179,21 +2209,30 @@ test('a malformed or missing Books store, column or value fails only the streams
     'reviews',
     'streakRecords',
   ]);
-  for (const error of Object.values(noGroup)) {
-    assert.match(error, /^StoreUnavailableError: /);
-    assert.match(
-      error,
+  assert.deepEqual(
+    unlike(
+      noGroup,
+      /^StoreUnavailableError: /,
       /is not there\. Open Books once so it creates its stores\.$/,
-    );
-    assert.doesNotMatch(error, /Full Disk Access/);
-  }
+    ),
+    [],
+  );
+  assert.deepEqual(
+    Object.values(noGroup).filter((error) =>
+      error.includes('Full Disk Access'),
+    ),
+    [],
+  );
   assert.match(noGroup.assetDetails ?? '', /BCAssetData is not there/);
   assert.match(noGroup.reviews ?? '', /BCAssetData is not there/);
-  for (const stream of reading)
-    assert.match(
-      noGroup[stream] ?? '',
-      /CRDTModelSync-ReadingHistoryModel is not there/,
-    );
+  assert.deepEqual(
+    reading.filter((stream) =>
+      noGroup[stream]?.includes(
+        'CRDTModelSync-ReadingHistoryModel is not there',
+      ),
+    ),
+    reading,
+  );
   assert.match(
     noGroup.purchases ?? '',
     /BKJaliscoServerSource-v09182016\.sqlite is not there/,
@@ -2203,17 +2242,25 @@ test('a malformed or missing Books store, column or value fails only the streams
     /group\.com\.apple\.iBooks\.plist is not there/,
   );
   assert.deepEqual(Object.keys(emptyHistory).sort(), reading);
-  for (const error of Object.values(emptyHistory)) {
-    assert.match(error, /^BooksSchemaError: /);
-    assert.match(error, /CRDTModelSync-ReadingHistoryModel /);
-    assert.match(error, /missing reading history signature/);
-  }
+  assert.deepEqual(
+    unlike(
+      emptyHistory,
+      /^BooksSchemaError: /,
+      /CRDTModelSync-ReadingHistoryModel /,
+      /missing reading history signature/,
+    ),
+    [],
+  );
   assert.deepEqual(Object.keys(badMonth).sort(), reading);
-  for (const error of Object.values(badMonth)) {
-    assert.match(error, /^BooksSchemaError: /);
-    assert.match(error, /CRDTModelSync-ReadingHistoryModel /);
-    assert.match(error, /missing reading history month key 202613/);
-  }
+  assert.deepEqual(
+    unlike(
+      badMonth,
+      /^BooksSchemaError: /,
+      /CRDTModelSync-ReadingHistoryModel /,
+      /missing reading history month key 202613/,
+    ),
+    [],
+  );
 });
 
 test(
@@ -2269,12 +2316,21 @@ test(
     );
     // The app's file is read first, so its layout fails the read even when the
     // shared file is gone.
-    for (const failed of [appXml, both]) {
-      assert.deepEqual(Object.keys(failed), ['readingGoal']);
-      assert.match(failed.readingGoal ?? '', /^BooksSchemaError: /);
-      assert.match(failed.readingGoal ?? '', /com\.apple\.iBooksX\.plist /);
-      assert.match(failed.readingGoal ?? '', /binary property list/);
-    }
+    assert.deepEqual(
+      [appXml, both].map((failed) => Object.keys(failed)),
+      [['readingGoal'], ['readingGoal']],
+    );
+    assert.deepEqual(
+      [appXml, both].flatMap((failed) =>
+        unlike(
+          failed,
+          /^BooksSchemaError: /,
+          /com\.apple\.iBooksX\.plist /,
+          /binary property list/,
+        ),
+      ),
+      [],
+    );
   },
 );
 
@@ -2484,11 +2540,15 @@ test('Books refuses reading history it holds twice, and keeps the history it exp
     'readingMonths',
     'streakRecords',
   ]);
-  for (const error of Object.values(failed)) {
-    assert.match(error, /^BooksSchemaError: /);
-    assert.ok(error.includes(location.files.readingHistory), error);
-    assert.match(error, /a single live reading history document \(2 found\)/);
-  }
+  assert.deepEqual(
+    unlike(
+      failed,
+      /^BooksSchemaError: /,
+      new RegExp(RegExp.escape(location.files.readingHistory)),
+      /a single live reading history document \(2 found\)/,
+    ),
+    [],
+  );
   assert.deepEqual(before, [2, 2, 2]);
   assert.deepEqual(after, before);
 });
@@ -2510,11 +2570,15 @@ test('Books refuses a reading history document that is not bytes, and keeps the 
     'readingMonths',
     'streakRecords',
   ]);
-  for (const error of Object.values(failed)) {
-    assert.match(error, /^BooksSchemaError: /);
-    assert.ok(error.includes(location.files.readingHistory), error);
-    assert.match(error, /reading history document bytes/);
-  }
+  assert.deepEqual(
+    unlike(
+      failed,
+      /^BooksSchemaError: /,
+      new RegExp(RegExp.escape(location.files.readingHistory)),
+      /reading history document bytes/,
+    ),
+    [],
+  );
   assert.deepEqual(before, [2, 2, 2]);
   assert.deepEqual(after, before);
 });
@@ -2590,13 +2654,16 @@ test('Books writes every stream with its fields in schema order and its rows in 
     })),
   );
 
-  for (const { stream, records } of read)
-    for (const record of records)
-      assert.deepEqual(
-        Object.keys(record),
-        Object.keys(stream.jsonSchema.properties ?? {}),
-        stream.name,
-      );
+  assert.deepEqual(
+    read.map(({ stream, records }) => [
+      stream.name,
+      records.map((record) => Object.keys(record)),
+    ]),
+    read.map(({ stream, records }) => [
+      stream.name,
+      records.map(() => Object.keys(stream.jsonSchema.properties ?? {})),
+    ]),
+  );
   assert.deepEqual(
     Object.fromEntries(
       read.map(({ stream, records }) => [
@@ -3203,10 +3270,16 @@ test('a Books watch keeps every stream current while its stores hold still', asy
       out.prepare('SELECT count(*) AS n FROM sync_attempts').get()?.n,
       1,
     );
-    for (const row of status.all()) {
-      assert.equal(row.status, 'succeeded', String(row.stream));
-      assert.equal(row.last_successful_sync_at, pass?.completed_at);
-    }
+    assert.deepEqual(
+      status
+        .all()
+        .filter(
+          (row) =>
+            row.status !== 'succeeded' ||
+            row.last_successful_sync_at !== pass?.completed_at,
+        ),
+      [],
+    );
     controller.abort();
     assert.deepEqual(await after, { done: true, value: undefined });
   } finally {

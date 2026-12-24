@@ -5,7 +5,7 @@ import { homedir } from 'node:os';
 import { basename, delimiter, dirname, join } from 'node:path';
 import { type TestContext, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { promisify } from 'node:util';
+import { type CustomPromisifyLegacy, promisify } from 'node:util';
 
 import { TemporaryFiles } from '@zukhruf/fs';
 import { Fixed, NoEviction, Parallel, Pool, PoolWorkers } from '@zukhruf/pool';
@@ -416,7 +416,9 @@ async function transcribe(
 ): Promise<string> {
   await using directory = await new TemporaryFiles().directory('speech-say-');
   const path = join(directory.path, 'note.aiff');
-  await promisify(execFile)('say', ['-v', voice, '-o', path, text]);
+  const command: CustomPromisifyLegacy<typeof execFile.__promisify__> =
+    execFile;
+  await promisify(command)('say', ['-v', voice, '-o', path, text]);
   const kind = transcriptionKind(model.configuration);
   const store = join(directory.path, 'store.sqlite');
   await using _workers = new PoolWorkers({
@@ -488,10 +490,13 @@ test('Cohere Transcribe Arabic transcribes a voice note of over two minutes word
     ...['Dublin', 'Lisbon', 'Athens', 'Istanbul', 'Moscow', 'Beijing'],
     ...['Seoul', 'Bangkok', 'Singapore', 'Mumbai', 'Delhi', 'Nairobi'],
   ]
-    .map(
-      (place, index) =>
-        `Next we reached ${place}, where we bought ${things[index % 4]} and talked with ${people[(index * 3) % 4]} about the weather.`,
-    )
+    .map((place, index) => {
+      const thing = things[index % 4];
+      const person = people[(index * 3) % 4];
+      if (thing === undefined || person === undefined)
+        throw new RangeError('a list has fewer than four entries');
+      return `Next we reached ${place}, where we bought ${thing} and talked with ${person} about the weather.`;
+    })
     .join(' ');
 
   const model = await installed(
