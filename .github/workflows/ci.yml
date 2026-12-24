@@ -43,6 +43,11 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
 
+      - name: Set up Docker
+        uses: JanuaryLabs/zukhruf/.github/actions/setup-docker@main
+        with:
+          min-free-gb: '40'
+
       - name: Set up the workspace
         uses: JanuaryLabs/zukhruf/.github/actions/setup-workspace@main
 
@@ -120,8 +125,16 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
 
+      - name: Set up Docker
+        uses: JanuaryLabs/zukhruf/.github/actions/setup-docker@main
+        with:
+          min-free-gb: '40'
+
       - name: Set up the workspace
         uses: JanuaryLabs/zukhruf/.github/actions/setup-workspace@main
+
+      - name: Prepare the SQL Server image
+        uses: JanuaryLabs/zukhruf/.github/actions/sqlserver-image@main
 
       # The release tags each push, also one that CI has not checked yet, so a
       # release tag is no base: the base is the last green run only. A full
