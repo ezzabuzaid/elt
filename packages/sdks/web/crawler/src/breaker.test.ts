@@ -140,7 +140,7 @@ test('a 429 with Retry-After stops requests to its origin, reports the block onc
   assert.equal(first.failures.length, 1);
   assert.equal(first.failures[0]?.url, 'site.test/b');
   assert.match(
-    first.failures[0]?.message ?? '',
+    first.failures[0].message,
     /https:\/\/site\.test.*429.*1970-01-01T00:02:00\.000Z/,
   );
   assert.deepEqual(first.deferred, []);

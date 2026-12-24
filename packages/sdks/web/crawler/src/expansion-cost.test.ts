@@ -49,7 +49,7 @@ function website(
   paths: () => Record<string, string | { type: string; body: string }>,
 ) {
   return (request: IncomingMessage, response: ServerResponse) => {
-    log.push(`${request.headers.host} ${request.url}`);
+    log.push(`${String(request.headers.host)} ${String(request.url)}`);
     const answer = paths()[request.url ?? ''];
     if (answer === undefined) response.writeHead(404).end();
     else if (typeof answer === 'string')
@@ -172,6 +172,10 @@ test("the large site's other child sitemaps are read in later runs, each once, u
   };
   const pages: string[] = [];
   const routes: string[] = [];
+  const listingsWithoutNames: string[] = [];
+  const sitemapsReadTwice: string[] = [];
+  // Of each unfinished run that is not due again at once.
+  const laterDues: (number | null)[] = [];
   let kept: SavedCrawl | null = null;
   let complete: boolean;
   let runs = 0;
@@ -192,7 +196,7 @@ test("the large site's other child sitemaps are read in later runs, each once, u
           if ('response' in entry) pages.push(entry.url);
           if ('routes' in entry)
             for (const { listingUrl, readers } of entry.routes) {
-              assert.ok(!readers.includes(null), listingUrl);
+              if (readers.includes(null)) listingsWithoutNames.push(listingUrl);
               for (const { url } of readers.flatMap((named) => named ?? []))
                 routes.push(
                   `${new URL(listingUrl).pathname} ${new URL(url).pathname}`,
@@ -205,25 +209,31 @@ test("the large site's other child sitemaps are read in later runs, each once, u
     ({ complete } = crawl);
     runs++;
     // A crawl that the budget left unfinished is due again at once.
-    if (!complete) {
-      const due = crawl.nextDue();
-      if (due === null) throw new Error('an unfinished crawl is never due');
-      assert.ok(due <= clock.Date.now(), `due at ${due}`);
-    }
+    const due = crawl.nextDue();
+    if (!complete && (due === null || due > clock.Date.now()))
+      laterDues.push(due);
     // Each run requests each child sitemap at most once.
     const children = log.filter((line) => line.includes(' /sitemaps/'));
-    assert.equal(new Set(children).size, children.length, children.join());
+    sitemapsReadTwice.push(
+      ...children.filter((line, index) => children.indexOf(line) !== index),
+    );
     log.length = 0;
-    assert.ok(runs <= 20, 'the crawl never completes');
-  } while (!complete);
+  } while (!complete && runs < 20);
 
+  assert.ok(complete, 'the crawl never completes');
+  assert.deepEqual(listingsWithoutNames, []);
+  assert.deepEqual(laterDues, []);
+  assert.deepEqual(sitemapsReadTwice, []);
   assert.ok(runs > 1, `${runs} runs`);
   assert.ok(pages.includes(`${microsoft.origin}/startups`), pages.join());
-  for (let child = 0; child < 40; child++)
-    assert.ok(
-      routes.includes(`/sitemap-index.xml /sitemaps/${child}.xml`),
-      `index names child ${child}`,
-    );
+  const indexed = Array.from(
+    { length: 40 },
+    (_, child) => `/sitemap-index.xml /sitemaps/${child}.xml`,
+  );
+  assert.deepEqual(
+    indexed.filter((route) => !routes.includes(route)),
+    [],
+  );
   assert.ok(routes.includes('/sitemaps/39.xml /startups'), routes.join('\n'));
 });
 

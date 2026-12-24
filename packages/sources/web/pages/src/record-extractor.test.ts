@@ -102,7 +102,7 @@ test('every record an extractor returns for a page is stored with the page prove
       response
         .writeHead(200, { 'content-type': 'application/xml' })
         .end(
-          `<urlset><url><loc>http://${request.headers.host}/guide</loc><lastmod>2026-10-20</lastmod></url></urlset>`,
+          `<urlset><url><loc>http://${String(request.headers.host)}/guide</loc><lastmod>2026-10-20</lastmod></url></urlset>`,
         );
     else response.writeHead(200, { 'content-type': 'text/plain' }).end('Guide');
   }).serve(new TcpEndpoint());
@@ -189,7 +189,7 @@ void test.each(['application/vnd.sections+json', null], (accept) =>
         response
           .writeHead(200, { 'content-type': 'application/xml' })
           .end(
-            `<urlset><url><loc>http://${request.headers.host}/guide</loc></url></urlset>`,
+            `<urlset><url><loc>http://${String(request.headers.host)}/guide</loc></url></urlset>`,
           );
       else
         response.writeHead(200, { 'content-type': 'text/plain' }).end('Guide');

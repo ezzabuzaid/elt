@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { setImmediate } from 'node:timers/promises';
 
+import { Latch } from '@zukhruf/async';
 import { Msw } from '@zukhruf/testing/msw';
 import { HttpResponse, http } from 'msw';
 
@@ -54,13 +55,13 @@ function mapStore(initial?: GoogleOAuthCredential) {
     },
   };
   return {
-    acceptWrites() {
+    acceptWrites: () => {
       save = async (ref, credential) => {
         rows.set(ref, credential);
       };
     },
     calls,
-    refuseWrites(error: Error) {
+    refuseWrites: (error: Error) => {
       save = async () => {
         throw error;
       };
@@ -89,7 +90,8 @@ function googleServer(
       tokenRequests.push(new URLSearchParams(await request.text()));
       const refresh = tokens[served];
       served += 1;
-      if (!refresh) return HttpResponse.json(refusal, { status: 400 });
+      if (refresh === undefined)
+        return HttpResponse.json(refusal, { status: 400 });
       return HttpResponse.json(
         typeof refresh === 'string'
           ? { access_token: refresh, expires_in: 3600 }
@@ -125,8 +127,8 @@ test('open reads the grant once and refreshes a token for the session scopes onl
     assert.equal(calls.reads, 1);
     assert.equal(tokenRequests.length, 1);
     assert.equal(tokenRequests[0]?.get('scope'), HEALTH);
-    assert.equal(tokenRequests[0]?.get('refresh_token'), 'refresh-token');
-    assert.equal(tokenRequests[0]?.get('client_secret'), 'app-secret');
+    assert.equal(tokenRequests[0].get('refresh_token'), 'refresh-token');
+    assert.equal(tokenRequests[0].get('client_secret'), 'app-secret');
     assert.equal(session.client.credentials.access_token, 'fresh');
     // Without a rotation there is nothing to persist.
     assert.equal(calls.writes, 0);
@@ -164,11 +166,11 @@ test('a later rotation is persisted before the response that caused it returns',
   );
   const { calls, rows, store } = mapStore(STORED);
   // The store finishes a write only when the test lets it.
-  const written = Promise.withResolvers<void>();
+  const written = new Latch();
   const held: GoogleGrantStore = {
     read: (ref) => store.read(ref),
     async write(ref, credential) {
-      await written.promise;
+      await written.wait();
       await store.write(ref, credential);
     },
   };
@@ -186,7 +188,7 @@ test('a later rotation is persisted before the response that caused it returns',
     while (resourceHits.length === 0) await setImmediate();
     await setImmediate();
     const beforeWrite = returned;
-    written.resolve();
+    written.open();
     const { data } = await request;
 
     assert.equal(beforeWrite, false, 'the response waited for the write');
@@ -315,7 +317,7 @@ test('concurrent opens with different scopes never share a session or a token', 
       searchConsole.client.credentials.access_token,
     );
     assert.deepEqual(
-      tokenRequests.map((body) => body.get('scope')).sort(),
+      tokenRequests.map((body) => String(body.get('scope'))).sort(),
       [HEALTH, SEARCH_CONSOLE].sort(),
     );
   } finally {

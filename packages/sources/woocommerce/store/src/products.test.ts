@@ -84,7 +84,7 @@ function shop(pages: readonly (readonly object[] | object)[]) {
     const page = Number(
       new URL(request.url ?? '/', 'http://shop').searchParams.get('page') ?? 1,
     );
-    const list = `http://${request.headers.host}/wp-json/wc/store/v1/products?per_page=2`;
+    const list = `http://${String(request.headers.host)}/wp-json/wc/store/v1/products?per_page=2`;
     // The header as WordPress gives it, with its & escaped as &#038;.
     response
       .writeHead(200, {

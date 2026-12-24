@@ -122,8 +122,8 @@ test('native Markdown is fingerprinted with its HTML companion, which read() req
   assert.deepEqual(requests, ['markdown', 'html']);
   const article = await first.extract();
   assert.equal(article?.markdown, '# Report\n\nMarkdown revision 1.');
-  assert.equal(article?.byline, 'Lina');
-  assert.equal(article?.textContent, 'HTML revision 1.');
+  assert.equal(article.byline, 'Lina');
+  assert.equal(article.textContent, 'HTML revision 1.');
   assert.deepEqual(requests, ['markdown', 'html']);
   const unchanged = await reader.download(upstream.origin, signal);
   assert.equal(unchanged.fingerprint, first.fingerprint);
@@ -146,7 +146,7 @@ test('native Markdown is fingerprinted with its HTML companion, which read() req
   );
   const native = await missing.extract();
   assert.equal(native?.markdown, '# Report\n\nMarkdown revision 2.');
-  assert.equal(native?.byline, null);
+  assert.equal(native.byline, null);
   assert.deepEqual(requests, ['markdown', 'html', 'markdown', 'html']);
 });
 
@@ -189,7 +189,7 @@ test('an HTML page is fingerprinted with its advertised Markdown alternate, whic
   assert.deepEqual(requests, ['/', '/article.md']);
   const article = await first.extract();
   assert.equal(article?.markdown, '# Report\n\nMarkdown revision 1.');
-  assert.equal(article?.textContent, 'HTML revision 1.');
+  assert.equal(article.textContent, 'HTML revision 1.');
   assert.deepEqual(requests, ['/', '/article.md']);
   const unchanged = await reader.download(upstream.origin, signal);
   assert.equal(unchanged.fingerprint, first.fingerprint);
@@ -256,15 +256,18 @@ test('an unchanged rejected Markdown response cannot hide an edited HTML fallbac
     got,
   );
   const signal = t.signal;
-  const fingerprints = new Set<string>();
-  for (revision = 1; revision <= 2; revision++) {
-    const download = await reader.download(upstream.origin, signal);
-    assert.ok(download.fingerprint);
-    fingerprints.add(download.fingerprint);
-    assert.equal(
-      (await download.extract())?.textContent,
-      `Fallback report revision ${revision}.`,
-    );
-  }
-  assert.equal(fingerprints.size, 2);
+  const first = await reader.download(upstream.origin, signal);
+  assert.ok(first.fingerprint);
+  assert.equal(
+    (await first.extract())?.textContent,
+    'Fallback report revision 1.',
+  );
+  revision = 2;
+  const edited = await reader.download(upstream.origin, signal);
+  assert.ok(edited.fingerprint);
+  assert.equal(
+    (await edited.extract())?.textContent,
+    'Fallback report revision 2.',
+  );
+  assert.notEqual(edited.fingerprint, first.fingerprint);
 });

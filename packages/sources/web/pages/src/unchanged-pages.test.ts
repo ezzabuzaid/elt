@@ -167,7 +167,7 @@ test('restarted source keeps unchanged rows and detects listing metadata and art
       response
         .writeHead(200, { 'content-type': 'application/xml' })
         .end(
-          `<urlset><url><loc>http://${request.headers.host}/article</loc><lastmod>${lastModified}</lastmod></url></urlset>`,
+          `<urlset><url><loc>http://${String(request.headers.host)}/article</loc><lastmod>${lastModified}</lastmod></url></urlset>`,
         );
     } else {
       response
@@ -261,7 +261,7 @@ test('an unchanged native-Markdown page requested again on a due visit loads not
       response
         .writeHead(200, { 'content-type': 'application/xml' })
         .end(
-          `<urlset><url><loc>http://${request.headers.host}/article</loc></url></urlset>`,
+          `<urlset><url><loc>http://${String(request.headers.host)}/article</loc></url></urlset>`,
         );
     else if (request.headers.accept?.startsWith('text/markdown')) {
       requests.push('markdown');

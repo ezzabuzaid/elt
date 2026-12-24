@@ -70,7 +70,9 @@ export function RunSummary({ run }: { run: Run }) {
           <Blocked key={origin} origin={origin} until={until} />
         ))}
       </dl>
-      {ended?.error && <p className="error">{ended.error}</p>}
+      {ended !== null && ended.error !== null && ended.error !== '' && (
+        <p className="error">{ended.error}</p>
+      )}
     </section>
   );
 }

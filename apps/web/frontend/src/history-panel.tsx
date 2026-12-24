@@ -49,7 +49,8 @@ function AttemptRow({ attempt }: { attempt: Attempt }) {
           {attempt.error !== null && (
             <>
               <dt>
-                Error{attempt.failure_type && ` (${attempt.failure_type})`}
+                Error
+                {attempt.failure_type !== null && ` (${attempt.failure_type})`}
               </dt>
               <dd className="error">{attempt.error}</dd>
             </>

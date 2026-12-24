@@ -40,7 +40,7 @@ test('reading a downloaded response reuses its original bytes and defers extract
   assert.ok(download.fingerprint);
   const article = await download.extract();
   assert.equal(article?.url, `${upstream.origin}/report`);
-  assert.equal(article?.textContent, 'A café report.');
+  assert.equal(article.textContent, 'A café report.');
   assert.equal(extracted[0]?.body, response.rawBody);
   assert.equal(response.body, originalBody);
   assert.deepEqual(requests, ['/start', '/report']);
@@ -87,9 +87,9 @@ test('a supplied Markdown response requests its HTML companion in read() and fin
     const article = await download.extract();
     assert.equal(requests.length, revision + 1);
     assert.equal(article?.markdown, '# Native title\n\nPublisher content.');
-    assert.equal(article?.title, 'Native title');
-    assert.equal(article?.byline, 'Lina');
-    assert.equal(article?.textContent, `Companion revision ${revision}.`);
+    assert.equal(article.title, 'Native title');
+    assert.equal(article.byline, 'Lina');
+    assert.equal(article.textContent, `Companion revision ${revision}.`);
   }
   assert.equal(fingerprints.size, 2);
   assert.deepEqual(requests, ['markdown', 'html', 'html']);
@@ -127,8 +127,8 @@ void test.each(['header', 'markup'], (declaration) =>
     assert.deepEqual(requests, ['/', '/native.md']);
     const article = await download.extract();
     assert.equal(article?.url, `${upstream.origin}/native.md`);
-    assert.equal(article?.markdown, '# Native report\n\nOriginal Markdown.');
-    assert.equal(article?.textContent, 'Readable HTML report.');
+    assert.equal(article.markdown, '# Native report\n\nOriginal Markdown.');
+    assert.equal(article.textContent, 'Readable HTML report.');
     assert.deepEqual(requests, ['/', '/native.md']);
   }),
 );

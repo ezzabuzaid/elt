@@ -101,7 +101,7 @@ test('a declared next page of a JSON list that fails is handed out as a failure,
       response
         .writeHead(200, {
           'content-type': 'application/json; charset=UTF-8',
-          link: `<http://${request.headers.host}/products?page=2>; rel="next"`,
+          link: `<http://${String(request.headers.host)}/products?page=2>; rel="next"`,
         })
         .end('[{"id":1}]');
   }).serve(new TcpEndpoint());
@@ -563,12 +563,14 @@ test('the pagination of a starting page is read to its end, both ways, from link
 
   assert.deepEqual(
     pages.map(location).toSorted((a, b) => a.url.localeCompare(b.url)),
-    [
-      ['/a', '/category/1'],
-      ['/b', '/category/2'],
-      ['/c', '/category/3'],
-      ['/d', '/category/4'],
-    ].map(([path, listing]) => ({
+    (
+      [
+        ['/a', '/category/1'],
+        ['/b', '/category/2'],
+        ['/c', '/category/3'],
+        ['/d', '/category/4'],
+      ] as const
+    ).map(([path, listing]) => ({
       url: `${upstream.origin}${path}`,
       lastModified: null,
       listingUrl: `${upstream.origin}${listing}`,
@@ -757,10 +759,12 @@ test('a declared pagination form is followed in place of the page-number rule', 
 
   assert.deepEqual(
     pages.map(location).toSorted((a, b) => a.url.localeCompare(b.url)),
-    [
-      ['/item/1', '/tag/x/'],
-      ['/item/2', '/tag/x/page2/'],
-    ].map(([path, listing]) => ({
+    (
+      [
+        ['/item/1', '/tag/x/'],
+        ['/item/2', '/tag/x/page2/'],
+      ] as const
+    ).map(([path, listing]) => ({
       url: `${upstream.origin}${path}`,
       lastModified: null,
       listingUrl: `${upstream.origin}${listing}`,

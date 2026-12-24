@@ -104,7 +104,7 @@ test('Markdown keeps a plain ampersand and a less-than sign as they read, and es
     '## Need & Want\n\n**Salt & pepper** when 2 < 3, typed as \\&amp; or \\<b>.',
   );
   assert.equal(
-    JSDOM.fragment(await marked.parse(article.markdown)).textContent?.trim(),
+    JSDOM.fragment(await marked.parse(article.markdown)).textContent.trim(),
     'Need & Want\nSalt & pepper when 2 < 3, typed as &amp; or <b>.',
   );
 });

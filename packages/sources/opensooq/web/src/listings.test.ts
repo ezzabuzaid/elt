@@ -655,7 +655,7 @@ test('a listing page without an object for its listing fails, and the next run t
   await assert.rejects(ingestion.run(), (error) => {
     assert.ok(error instanceof PipelineError);
     assert.equal(error.results[0]?.count, 2);
-    const failure = error.results[0]?.failures[0];
+    const failure = error.results[0].failures[0];
     assert.ok(failure?.error instanceof AggregateError);
     assert.equal(failure.error.errors.length, 1);
     assert.match(failure.error.message, /287909011/);
@@ -713,7 +713,7 @@ test('a listing whose offer has no price fails, and the next run tries it again'
   await assert.rejects(ingestion.run(), (error) => {
     assert.ok(error instanceof PipelineError);
     assert.equal(error.results[0]?.count, 1);
-    const failure = error.results[0]?.failures[0];
+    const failure = error.results[0].failures[0];
     assert.ok(failure?.error instanceof AggregateError);
     assert.equal(failure.error.errors.length, 1);
     assert.match(failure.error.message, /price/);
@@ -922,7 +922,7 @@ test('a listing that a category links under /en/ and /ar/ is stored once for eac
           {
             ...motorcycle(listing[2] ?? '', '4499'),
             name: listing[1] === 'ar' ? 'تارو رينجر' : 'TARO RANGER',
-            url: `http://jo.opensooq.com/${listing[1]}/search/${listing[2]}`,
+            url: `http://jo.opensooq.com/${String(listing[1])}/search/${String(listing[2])}`,
           },
         ]),
       );

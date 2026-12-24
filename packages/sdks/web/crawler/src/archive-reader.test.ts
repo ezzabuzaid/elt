@@ -49,10 +49,10 @@ function location(entry: CrawledPage | CrawlFailure) {
 test('website archives discover older posts beyond the feed, following pagination without following articles or off-site links', async (t) => {
   const requests: string[] = [];
   await using upstream = await new HttpServer((request, response) => {
-    assert.ok(request.url);
-    requests.push(request.url);
+    const url = String(request.url);
+    requests.push(url);
     response.setHeader('content-type', 'text/html');
-    switch (request.url) {
+    switch (url) {
       case '/':
         response.end(
           '<link rel="alternate" type="application/rss+xml" href="/feed.xml"><a href="/archive/">Archives</a>',
@@ -277,10 +277,10 @@ test('a starting HTML archive follows HTTP pagination links and resolves redirec
 test('a self-linked archive and calendar indexes expose the full history', async (t) => {
   const requests: string[] = [];
   await using upstream = await new HttpServer((request, response) => {
-    assert.ok(request.url);
-    requests.push(request.url);
+    const url = String(request.url);
+    requests.push(url);
     response.setHeader('content-type', 'text/html');
-    switch (request.url) {
+    switch (url) {
       case '/':
         response.end(
           '<link rel="alternate" type="application/rss+xml" href="/feed.xml"><a href="/">Archives</a><main><a href="/early">An early article</a><a href="/2001/">2001</a><a href="/2001/essays/">An essay</a></main>',
@@ -422,13 +422,13 @@ void test.each([200, 503], (historyStatus) =>
 test('an archive that returns a feed is not read as a listing', async (t) => {
   const requests: string[] = [];
   await using upstream = await new HttpServer((request, response) => {
-    assert.ok(request.url);
-    requests.push(request.url);
-    if (request.url === '/')
+    const url = String(request.url);
+    requests.push(url);
+    if (url === '/')
       response
         .writeHead(200, { 'content-type': 'text/html' })
         .end('<a href="/archive/">Archives</a>');
-    else if (request.url === '/archive/')
+    else if (url === '/archive/')
       response
         .writeHead(200, { 'content-type': 'application/rss+xml' })
         .end('<rss><channel><item><link>/item</link></item></channel></rss>');
@@ -446,11 +446,11 @@ test('an archive that returns a feed is not read as a listing', async (t) => {
 test('links nobody downloads do not use up turns, so listings are not starved behind them', async (t) => {
   const requests: string[] = [];
   await using upstream = await new HttpServer((request, response) => {
-    assert.ok(request.url);
-    requests.push(request.url);
+    const url = String(request.url);
+    requests.push(url);
     response.setHeader('content-type', 'text/html');
-    const page = /^\/m\?page=(\d+)$/.exec(request.url);
-    if (request.url === '/m')
+    const page = /^\/m\?page=(\d+)$/.exec(url);
+    if (url === '/m')
       response.end(
         `<link rel="next" href="/m?page=2"><main>${Array.from({ length: 40 }, (_, index) => `<a href="/tag/${index + 1}">Tag</a>`).join('')}<a href="/search/1">1</a><a href="/search/2">2</a><a href="/search/3">3</a></main>`,
       );
@@ -491,20 +491,20 @@ test('links nobody downloads do not use up turns, so listings are not starved be
 test('new feed pages are handed back before a long archive chain finishes, and the chain still completes', async (t) => {
   const requests: string[] = [];
   await using upstream = await new HttpServer((request, response) => {
-    assert.ok(request.url);
-    requests.push(request.url);
+    const url = String(request.url);
+    requests.push(url);
     response.setHeader('content-type', 'text/html');
-    const archive = /^\/archive\/(\d+)$/.exec(request.url);
-    if (request.url === '/')
+    const archive = /^\/archive\/(\d+)$/.exec(url);
+    if (url === '/')
       response.end(
         '<link rel="alternate" type="application/rss+xml" href="/feed.xml">',
       );
-    else if (request.url === '/feed.xml') {
+    else if (url === '/feed.xml') {
       response.setHeader('content-type', 'application/rss+xml');
       response.end(
         `<rss><channel>${Array.from({ length: 6 }, (_, index) => `<item><link>/new/${index + 1}</link></item>`).join('')}</channel></rss>`,
       );
-    } else if (request.url.startsWith('/new/'))
+    } else if (url.startsWith('/new/'))
       response.end(
         '<main><p>A new article.</p></main><a href="/archive/1">Older posts</a>',
       );
@@ -556,21 +556,20 @@ test('new feed pages are handed back before a long archive chain finishes, and t
 test('archive backfill keeps progressing while many listed pages wait', async (t) => {
   const requests: string[] = [];
   await using upstream = await new HttpServer((request, response) => {
-    assert.ok(request.url);
-    requests.push(request.url);
+    const url = String(request.url);
+    requests.push(url);
     response.setHeader('content-type', 'text/html');
-    const archive = /^\/archive\/(\d+)$/.exec(request.url);
-    if (request.url === '/')
+    const archive = /^\/archive\/(\d+)$/.exec(url);
+    if (url === '/')
       response.end(
         '<link rel="alternate" type="application/rss+xml" href="/feed.xml"><a href="/archive/1">Archives</a>',
       );
-    else if (request.url === '/feed.xml') {
+    else if (url === '/feed.xml') {
       response.setHeader('content-type', 'application/rss+xml');
       response.end(
         `<rss><channel>${Array.from({ length: 30 }, (_, index) => `<item><link>/new/${index + 1}</link></item>`).join('')}</channel></rss>`,
       );
-    } else if (request.url.startsWith('/new/'))
-      response.end('<p>A new article.</p>');
+    } else if (url.startsWith('/new/')) response.end('<p>A new article.</p>');
     else if (archive) {
       const number = Number(archive[1]);
       response.end(
@@ -614,20 +613,20 @@ test('archive backfill keeps progressing while many listed pages wait', async (t
 test('a URL found as an archive and then listed as a page downloads in the page lane', async (t) => {
   const requests: string[] = [];
   await using upstream = await new HttpServer((request, response) => {
-    assert.ok(request.url);
-    requests.push(request.url);
+    const url = String(request.url);
+    requests.push(url);
     response.setHeader('content-type', 'text/html');
-    if (request.url === '/')
+    if (url === '/')
       response.end(
         // The years sit in navigation, so the starting page, a list, does not list them as pages.
         `<link rel="alternate" type="application/rss+xml" href="/feed.xml"><nav>${Array.from({ length: 20 }, (_, index) => `<a href="/${2001 + index}/">${2001 + index}</a>`).join('')}</nav>`,
       );
-    else if (request.url === '/feed.xml') {
+    else if (url === '/feed.xml') {
       response.setHeader('content-type', 'application/rss+xml');
       response.end(
         '<rss><channel><item><link>/2020/</link></item></channel></rss>',
       );
-    } else if (/^\/\d{4}\/$/.test(request.url)) response.end('<p>A year.</p>');
+    } else if (/^\/\d{4}\/$/.test(url)) response.end('<p>A year.</p>');
     else response.writeHead(404).end();
   }).serve(new TcpEndpoint());
   await using clock = new TestClock(t, start);
@@ -661,8 +660,8 @@ test('a URL found as an archive and then listed as a page downloads in the page 
 test('a calendar archive is a real year at the start of the path, so numeric ids and model-year filters are pages', async (t) => {
   const requests: string[] = [];
   await using upstream = await new HttpServer((request, response) => {
-    assert.ok(request.url);
-    requests.push(request.url);
+    const url = String(request.url);
+    requests.push(url);
     response.setHeader('content-type', 'text/html');
     const lists: Record<string, string> = {
       '/': '<main><a href="/2025/Oct/">October</a><a href="/blog/2024/">2024</a><a href="/en/2023/05/">May</a><a href="/products/2048">Helmet</a><a href="/en/search/1001">Bike</a><a href="/en/cars/motorcycles/2022">2022 models</a></main>',
@@ -672,8 +671,8 @@ test('a calendar archive is a real year at the start of the path, so numeric ids
       '/en/cars/motorcycles/2022':
         '<main><a href="/en/search/7">Listed by the filter</a></main>',
     };
-    const list = lists[request.url];
-    if (list === undefined && request.url.endsWith('.xml'))
+    const list = lists[url];
+    if (list === undefined && url.endsWith('.xml'))
       response.writeHead(404).end();
     else response.end(list ?? '<main><p>A page</p></main>');
   }).serve(new TcpEndpoint());

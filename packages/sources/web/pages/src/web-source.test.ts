@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import { setImmediate } from 'node:timers/promises';
 
 import { createClock } from '@sinonjs/fake-timers';
-import { SemaphoreSlim } from '@zukhruf/async';
+import { Latch, SemaphoreSlim } from '@zukhruf/async';
 import { TemporaryFiles } from '@zukhruf/fs';
 import { TcpEndpoint } from '@zukhruf/net';
 import { HttpServer } from '@zukhruf/net/http';
@@ -452,7 +452,10 @@ test('temporary listing and article failures recover in the run after their Retr
       response.writeHead(404).end();
       return;
     }
-    const url = new URL(request.url ?? '/', `http://${request.headers.host}`);
+    const url = new URL(
+      request.url ?? '/',
+      `http://${String(request.headers.host)}`,
+    );
     const retried = requests.includes(url.pathname);
     requests.push(url.pathname);
     if (!retried) {
@@ -512,7 +515,10 @@ test('temporary listing and article failures recover in the run after their Retr
 test('a site that refuses the first connection, as during a short network drop, is stored within one run', async (t) => {
   await using cache = await new TemporaryFiles().directory('web-cache-');
   const site = new HttpServer((request, response) => {
-    const url = new URL(request.url ?? '/', `http://${request.headers.host}`);
+    const url = new URL(
+      request.url ?? '/',
+      `http://${String(request.headers.host)}`,
+    );
     if (url.pathname === '/feed.xml') {
       response.setHeader('content-type', 'application/rss+xml');
       response.end(
@@ -575,7 +581,10 @@ test('a site that refuses the first connection, as during a short network drop, 
 test('a page whose read fails with EADDRNOTAVAIL, as when the Mac sleeps, is tried again and stored within one run', async (t) => {
   await using cache = await new TemporaryFiles().directory('web-cache-');
   await using upstream = await new HttpServer((request, response) => {
-    const url = new URL(request.url ?? '/', `http://${request.headers.host}`);
+    const url = new URL(
+      request.url ?? '/',
+      `http://${String(request.headers.host)}`,
+    );
     if (url.pathname === '/feed.xml') {
       response.setHeader('content-type', 'application/rss+xml');
       response.end(
@@ -649,7 +658,10 @@ test('failed articles do not block later articles or later refreshes', async (t)
       response.writeHead(404).end();
       return;
     }
-    const url = new URL(request.url ?? '/', `http://${request.headers.host}`);
+    const url = new URL(
+      request.url ?? '/',
+      `http://${String(request.headers.host)}`,
+    );
     requests.push(url.pathname);
     if (url.pathname === '/feed.xml') {
       response.setHeader('content-type', 'application/rss+xml');
@@ -676,7 +688,7 @@ test('failed articles do not block later articles or later refreshes', async (t)
   await assert.rejects(first.run(), (error) => {
     assert.ok(error instanceof PipelineError);
     assert.equal(error.results[0]?.count, 2);
-    assert.equal(error.results[0]?.failures.length, 1);
+    assert.equal(error.results[0].failures.length, 1);
     assert.match(error.message, /\/b/);
     return true;
   });
@@ -735,7 +747,10 @@ test('failed URLs survive feed rollover and cancellation during a later retry', 
       response.writeHead(404).end();
       return;
     }
-    const url = new URL(request.url ?? '/', `http://${request.headers.host}`);
+    const url = new URL(
+      request.url ?? '/',
+      `http://${String(request.headers.host)}`,
+    );
     requests.push(url.pathname);
     if (url.pathname === '/feed.json') {
       response.setHeader('content-type', 'application/feed+json');
@@ -776,11 +791,11 @@ test('failed URLs survive feed rollover and cancellation during a later retry', 
   await assert.rejects(first.run(), (error) => {
     assert.ok(error instanceof PipelineError);
     assert.equal(error.results[0]?.count, 2);
-    const failure = error.results[0]?.failures[0];
+    const failure = error.results[0].failures[0];
     assert.deepEqual(failure?.partition, {
       inputUrl: options.streams[0]?.inputs[0],
     });
-    assert.ok(failure?.error instanceof AggregateError);
+    assert.ok(failure.error instanceof AggregateError);
     // The download of /a fails in the crawler; /b downloads but holds no article.
     const errors: unknown[] = failure.error.errors;
     const [download, extraction, ...rest] = errors;
@@ -865,7 +880,10 @@ test('listing, redirect and page requests to one origin start one second apart',
       response.writeHead(404).end();
       return;
     }
-    const url = new URL(request.url ?? '/', `http://${request.headers.host}`);
+    const url = new URL(
+      request.url ?? '/',
+      `http://${String(request.headers.host)}`,
+    );
     requests.push({ path: url.pathname, at: time.performance.now() });
     if (url.pathname === '/feed.xml') {
       response.setHeader('content-type', 'application/rss+xml');
@@ -917,8 +935,8 @@ test('listing, redirect and page requests to one origin start one second apart',
 
 test('cancellation stops a streaming download and queued requests after an article failure', async (t) => {
   await using cache = await new TemporaryFiles().directory('web-cache-');
-  const streaming = Promise.withResolvers<void>();
-  const closed = Promise.withResolvers<void>();
+  const streaming = new Latch();
+  const closed = new Latch();
   const requests: string[] = [];
   await using upstream = await new HttpServer((request, response) => {
     // The site has no robots.txt.
@@ -926,7 +944,10 @@ test('cancellation stops a streaming download and queued requests after an artic
       response.writeHead(404).end();
       return;
     }
-    const url = new URL(request.url ?? '/', `http://${request.headers.host}`);
+    const url = new URL(
+      request.url ?? '/',
+      `http://${String(request.headers.host)}`,
+    );
     requests.push(url.pathname);
     if (url.pathname === '/feed.xml') {
       response.setHeader('content-type', 'application/rss+xml');
@@ -936,10 +957,10 @@ test('cancellation stops a streaming download and queued requests after an artic
     } else if (url.pathname === '/a') {
       response.writeHead(404).end();
     } else if (url.pathname === '/b') {
-      response.once('close', () => closed.resolve());
+      response.once('close', () => closed.open());
       response.writeHead(200, { 'content-type': 'text/html' });
       response.write('<article><p>A download that has not finished');
-      streaming.resolve();
+      streaming.open();
     } else response.writeHead(500).end('This request should never start');
   }).serve(new TcpEndpoint());
   await using database = await new Sqlite().database();
@@ -961,10 +982,10 @@ test('cancellation stops a streaming download and queued requests after an artic
     (error) => error === reason,
   );
   try {
-    await streaming.promise;
+    await streaming.wait();
     controller.abort(reason);
     await stopped;
-    await closed.promise;
+    await closed.wait();
     assert.deepEqual(requests, ['/feed.xml', '/a', '/b']);
   } finally {
     controller.abort(reason);
@@ -975,8 +996,8 @@ test('cancellation stops a streaming download and queued requests after an artic
 test('a slow article holds back later downloads instead of prefetching the feed', async (t) => {
   const time = clock(Date.UTC(2026, 0, 1));
   await using cache = await new TemporaryFiles().directory('web-cache-');
-  const release = Promise.withResolvers<void>();
-  const entered = Promise.withResolvers<void>();
+  const release = new Latch();
+  const entered = new Latch();
   const requests: string[] = [];
   await using upstream = await new HttpServer(async (request, response) => {
     // The site has no robots.txt.
@@ -984,7 +1005,10 @@ test('a slow article holds back later downloads instead of prefetching the feed'
       response.writeHead(404).end();
       return;
     }
-    const url = new URL(request.url ?? '/', `http://${request.headers.host}`);
+    const url = new URL(
+      request.url ?? '/',
+      `http://${String(request.headers.host)}`,
+    );
     if (url.pathname === '/feed.xml') {
       response.setHeader('content-type', 'application/rss+xml');
       response.end(
@@ -993,8 +1017,8 @@ test('a slow article holds back later downloads instead of prefetching the feed'
     } else {
       requests.push(url.pathname);
       if (url.pathname === '/a') {
-        entered.resolve();
-        await release.promise;
+        entered.open();
+        await release.wait();
       }
       response.setHeader('content-type', 'text/html');
       response.end(
@@ -1039,7 +1063,7 @@ test('a slow article holds back later downloads instead of prefetching the feed'
   const controller = new AbortController();
   const running = ingestion.run({ signal: controller.signal });
   try {
-    await ran(entered.promise, time);
+    await ran(entered.wait(), time);
     // Another crawl runs to its end on the same clock, which moves by the
     // delay of an origin between its requests, so a prefetching producer
     // could download the next article meanwhile.
@@ -1049,12 +1073,12 @@ test('a slow article holds back later downloads instead of prefetching the feed'
     assert.equal((await whole)[0]?.count, 2);
     assert.ok(time.fake.now - held >= 2_000);
     assert.deepEqual(requests, ['/a']);
-    release.resolve();
+    release.open();
     await ran(running, time);
     assert.equal((await running)[0]?.count, 6);
     assert.deepEqual(requests, ['/a', '/b', '/c', '/d', '/e', '/f']);
   } finally {
-    release.resolve();
+    release.open();
     controller.abort();
     await running.catch(() => undefined);
   }
@@ -1065,7 +1089,10 @@ test('a completed scan retains successful articles and retries failures on the n
   let failing = true;
   const requests: string[] = [];
   await using upstream = await new HttpServer((request, response) => {
-    const url = new URL(request.url ?? '/', `http://${request.headers.host}`);
+    const url = new URL(
+      request.url ?? '/',
+      `http://${String(request.headers.host)}`,
+    );
     requests.push(url.pathname);
     if (url.pathname === '/feed.json') {
       response.setHeader('content-type', 'application/feed+json');
@@ -1134,8 +1161,8 @@ test('a completed scan retains successful articles and retries failures on the n
 
 test('cancelling an active download preserves committed progress for a new pipeline', async (t) => {
   await using cache = await new TemporaryFiles().directory('web-cache-');
-  const downloading = Promise.withResolvers<void>();
-  const closed = Promise.withResolvers<void>();
+  const downloading = new Latch();
+  const closed = new Latch();
   let blocking = true;
   const requests: string[] = [];
   await using upstream = await new HttpServer((request, response) => {
@@ -1144,7 +1171,10 @@ test('cancelling an active download preserves committed progress for a new pipel
       response.writeHead(404).end();
       return;
     }
-    const url = new URL(request.url ?? '/', `http://${request.headers.host}`);
+    const url = new URL(
+      request.url ?? '/',
+      `http://${String(request.headers.host)}`,
+    );
     requests.push(url.pathname);
     if (url.pathname === '/feed.xml') {
       response.setHeader('content-type', 'application/rss+xml');
@@ -1154,8 +1184,8 @@ test('cancelling an active download preserves committed progress for a new pipel
     } else if (url.pathname === '/b' && blocking) {
       response.writeHead(200, { 'content-type': 'text/html' });
       response.write('<article><p>An incomplete download');
-      response.on('close', () => closed.resolve());
-      downloading.resolve();
+      response.on('close', () => closed.open());
+      downloading.open();
     } else if (url.pathname === '/a' || url.pathname === '/b') {
       response.setHeader('content-type', 'text/html');
       response.end(
@@ -1177,10 +1207,10 @@ test('cancelling an active download preserves committed progress for a new pipel
     (error) => error === reason,
   );
   try {
-    await downloading.promise;
+    await downloading.wait();
     controller.abort(reason);
     await stopped;
-    await closed.promise;
+    await closed.wait();
     assert.equal(
       database.connection
         .prepare('SELECT count(*) AS count FROM articles')
@@ -1213,7 +1243,10 @@ test('chosen websites and feeds persist article metadata, make unchanged reruns 
   await using cache = await new TemporaryFiles().directory('web-cache-');
   let revised = false;
   await using upstream = await new HttpServer((request, response) => {
-    const url = new URL(request.url ?? '/', `http://${request.headers.host}`);
+    const url = new URL(
+      request.url ?? '/',
+      `http://${String(request.headers.host)}`,
+    );
     if (url.pathname === '/') {
       response.setHeader('content-type', 'text/html');
       response.end(
@@ -1335,7 +1368,10 @@ test('feed rollover retains articles and independent inputs keep their own progr
   let failing = true;
   let rolled = false;
   await using upstream = await new HttpServer((request, response) => {
-    const url = new URL(request.url ?? '/', `http://${request.headers.host}`);
+    const url = new URL(
+      request.url ?? '/',
+      `http://${String(request.headers.host)}`,
+    );
     if (url.pathname === '/two.json' && failing) response.writeHead(503).end();
     else if (url.pathname.endsWith('.json')) {
       response.setHeader('content-type', 'application/feed+json');
@@ -1434,7 +1470,10 @@ test('a failed full refresh tries later articles and preserves the last complete
   let failing = false;
   const requests: string[] = [];
   await using upstream = await new HttpServer((request, response) => {
-    const url = new URL(request.url ?? '/', `http://${request.headers.host}`);
+    const url = new URL(
+      request.url ?? '/',
+      `http://${String(request.headers.host)}`,
+    );
     requests.push(url.pathname);
     if (url.pathname === '/sitemap.xml') {
       response.setHeader('content-type', 'application/xml');
@@ -1528,7 +1567,10 @@ test('a watch checks again only when a known URL is due, so by default it does n
       response.writeHead(404).end();
       return;
     }
-    const url = new URL(request.url ?? '/', `http://${request.headers.host}`);
+    const url = new URL(
+      request.url ?? '/',
+      `http://${String(request.headers.host)}`,
+    );
     requests.push(url.pathname);
     if (url.pathname === '/feed.xml') {
       response.setHeader('content-type', 'application/rss+xml');
@@ -1590,7 +1632,10 @@ test('pipeline watching refreshes edited articles and stops when cancelled', asy
   let body =
     'Original observation with enough readable content to keep the article.';
   await using upstream = await new HttpServer((request, response) => {
-    const url = new URL(request.url ?? '/', `http://${request.headers.host}`);
+    const url = new URL(
+      request.url ?? '/',
+      `http://${String(request.headers.host)}`,
+    );
     if (url.pathname === '/feed.xml') {
       response.setHeader('content-type', 'application/rss+xml');
       response.end(
@@ -1728,7 +1773,10 @@ test('a watched web stream with two inputs gets one pass for each due time, also
       response.end('User-agent: *\nCrawl-delay: 0.01\n');
       return;
     }
-    const url = new URL(request.url ?? '/', `http://${request.headers.host}`);
+    const url = new URL(
+      request.url ?? '/',
+      `http://${String(request.headers.host)}`,
+    );
     requests.push(url.pathname);
     await visit(url.pathname);
     if (url.pathname.endsWith('/feed.xml'))
@@ -1840,7 +1888,10 @@ test("a watched full refresh crawls again when its stream's revisit policy makes
       response.writeHead(404).end();
       return;
     }
-    const url = new URL(request.url ?? '/', `http://${request.headers.host}`);
+    const url = new URL(
+      request.url ?? '/',
+      `http://${String(request.headers.host)}`,
+    );
     requests.push(url.pathname);
     if (url.pathname === '/feed.xml')
       response
@@ -2038,7 +2089,10 @@ test('a watched input whose read failed for a reason that is not a page, such as
   await using cache = await new TemporaryFiles().directory('web-cache-');
   let body = 'broken';
   await using upstream = await new HttpServer((request, response) => {
-    const url = new URL(request.url ?? '/', `http://${request.headers.host}`);
+    const url = new URL(
+      request.url ?? '/',
+      `http://${String(request.headers.host)}`,
+    );
     if (url.pathname === '/feed.xml')
       response
         .writeHead(200, { 'content-type': 'application/rss+xml' })
@@ -2110,7 +2164,10 @@ test('a watched input whose read keeps failing is not read again before its star
   const clock = createClock(Date.UTC(2026, 0, 1));
   await using cache = await new TemporaryFiles().directory('web-cache-');
   await using upstream = await new HttpServer((request, response) => {
-    const url = new URL(request.url ?? '/', `http://${request.headers.host}`);
+    const url = new URL(
+      request.url ?? '/',
+      `http://${String(request.headers.host)}`,
+    );
     if (url.pathname === '/feed.xml')
       response
         .writeHead(200, { 'content-type': 'application/rss+xml' })
@@ -2186,7 +2243,10 @@ test('a watched input whose read failed before its crawl began, such as an extra
   const feedAsked: number[] = [];
   await using cache = await new TemporaryFiles().directory('web-cache-');
   await using upstream = await new HttpServer((request, response) => {
-    const url = new URL(request.url ?? '/', `http://${request.headers.host}`);
+    const url = new URL(
+      request.url ?? '/',
+      `http://${String(request.headers.host)}`,
+    );
     if (url.pathname === '/feed.xml') feedAsked.push(clock.now);
     if (url.pathname === '/feed.xml')
       response
@@ -2263,7 +2323,10 @@ test("an article's row keeps the language copies that the page declares, as loca
   // The languages that the sitemap declares copies in.
   let languages = ['en', 'de'];
   await using upstream = await new HttpServer((request, response) => {
-    const url = new URL(request.url ?? '/', `http://${request.headers.host}`);
+    const url = new URL(
+      request.url ?? '/',
+      `http://${String(request.headers.host)}`,
+    );
     const path = (language: string) =>
       language === 'en' ? '/startups' : `/${language}/startups`;
     if (url.pathname === '/sitemap.xml')
@@ -2325,7 +2388,10 @@ test('a page whose last visit failed is a row of the failures stream until a vis
   let status = 403;
   let body = 'c';
   await using upstream = await new HttpServer((request, response) => {
-    const url = new URL(request.url ?? '/', `http://${request.headers.host}`);
+    const url = new URL(
+      request.url ?? '/',
+      `http://${String(request.headers.host)}`,
+    );
     const xml = { 'content-type': 'application/xml' };
     if (url.pathname === '/sitemap.xml')
       response
@@ -2413,7 +2479,10 @@ test('explicit URL patterns restrict article downloads and preserve matching que
       response.writeHead(404).end();
       return;
     }
-    const url = new URL(request.url ?? '/', `http://${request.headers.host}`);
+    const url = new URL(
+      request.url ?? '/',
+      `http://${String(request.headers.host)}`,
+    );
     requests.push(url.pathname + url.search);
     if (url.pathname === '/feed.json') {
       response.setHeader('content-type', 'application/feed+json');
@@ -2431,7 +2500,7 @@ test('explicit URL patterns restrict article downloads and preserve matching que
     } else if (url.pathname === '/articles/report') {
       response.setHeader('content-type', 'text/html');
       response.end(
-        `<article><p>Report edition ${url.searchParams.get('edition')} contains independently published observations.</p></article>`,
+        `<article><p>Report edition ${String(url.searchParams.get('edition'))} contains independently published observations.</p></article>`,
       );
     } else response.writeHead(503).end('Out of scope');
   }).serve(new TcpEndpoint());
@@ -2498,7 +2567,7 @@ test('a category page that matches the URL patterns is stored as a list, beside 
       </ul></article></main></body></html>`);
     else
       response.end(
-        `<html><head><title>${request.url}</title></head><body><article><h1>${request.url}</h1><p>A report on what changed and why it matters.</p></article></body></html>`,
+        `<html><head><title>${String(request.url)}</title></head><body><article><h1>${String(request.url)}</h1><p>A report on what changed and why it matters.</p></article></body></html>`,
       );
   }).serve(new TcpEndpoint());
   await using database = await new Sqlite().database();
@@ -2524,11 +2593,13 @@ test('a category page that matches the URL patterns is stored as a list, beside 
       .prepare('SELECT pageUrl, list FROM articles ORDER BY pageUrl')
       .all()
       .map((row) => ({ ...row })),
-    [
-      ['/news/claude-code', 0],
-      ['/news/features', 1],
-      ['/news/memory', 0],
-    ].map(([path, list]) => ({ pageUrl: `${upstream.origin}${path}`, list })),
+    (
+      [
+        ['/news/claude-code', 0],
+        ['/news/features', 1],
+        ['/news/memory', 0],
+      ] as const
+    ).map(([path, list]) => ({ pageUrl: `${upstream.origin}${path}`, list })),
   );
 });
 
@@ -2594,7 +2665,10 @@ test("a web stream's expand patterns load the program page that the home page of
 test('a Latin-1 article page is stored with its text and leaves nothing to retry', async (t) => {
   await using cache = await new TemporaryFiles().directory('web-cache-');
   await using upstream = await new HttpServer((request, response) => {
-    const url = new URL(request.url ?? '/', `http://${request.headers.host}`);
+    const url = new URL(
+      request.url ?? '/',
+      `http://${String(request.headers.host)}`,
+    );
     if (url.pathname === '/feed.xml') {
       response.setHeader('content-type', 'application/rss+xml');
       response.end(
@@ -2766,7 +2840,10 @@ test('by default an incremental crawl requests a known page again only when it i
       response.writeHead(404).end();
       return;
     }
-    const url = new URL(request.url ?? '/', `http://${request.headers.host}`);
+    const url = new URL(
+      request.url ?? '/',
+      `http://${String(request.headers.host)}`,
+    );
     requests.push(url.pathname);
     if (url.pathname === '/feed.xml') {
       response.setHeader('content-type', 'application/rss+xml');
@@ -2838,7 +2915,10 @@ test('a page that was not due keeps its fingerprint, so once due and unchanged i
       response.writeHead(404).end();
       return;
     }
-    const url = new URL(request.url ?? '/', `http://${request.headers.host}`);
+    const url = new URL(
+      request.url ?? '/',
+      `http://${String(request.headers.host)}`,
+    );
     requests.push(url.pathname);
     if (url.pathname === '/feed.xml') {
       response.setHeader('content-type', 'application/rss+xml');
@@ -2896,7 +2976,10 @@ function twoSections(requests: string[]) {
       response.writeHead(404).end();
       return;
     }
-    const url = new URL(request.url ?? '/', `http://${request.headers.host}`);
+    const url = new URL(
+      request.url ?? '/',
+      `http://${String(request.headers.host)}`,
+    );
     requests.push(url.pathname);
     if (url.pathname === '/sitemap.xml') {
       response.setHeader('content-type', 'application/xml');
@@ -3015,7 +3098,10 @@ test('a host that answers 429 stops the crawl there, keeps the loaded rows, and 
       response.writeHead(404).end();
       return;
     }
-    const url = new URL(request.url ?? '/', `http://${request.headers.host}`);
+    const url = new URL(
+      request.url ?? '/',
+      `http://${String(request.headers.host)}`,
+    );
     requests.push(url.pathname);
     if (url.pathname === '/feed.xml') {
       response.setHeader('content-type', 'application/rss+xml');
@@ -3070,7 +3156,7 @@ test('a host that answers 429 stops the crawl there, keeps the loaded rows, and 
 
   assert.ok(blocked instanceof PipelineError);
   assert.equal(blocked.results[0]?.count, 2);
-  assert.equal(blocked.results[0]?.failures.length, 1);
+  assert.equal(blocked.results[0].failures.length, 1);
   assert.match(blocked.message, new RegExp(`${upstream.origin}.*429`));
   assert.deepEqual(blockedRequests, ['/feed.xml', '/a', '/b', '/c']);
   assert.deepEqual(blockedRows, ['/a', '/b']);
@@ -3092,7 +3178,10 @@ test('a crawl that a block leaves unfinished does not end its scan: the pages it
       response.writeHead(404).end();
       return;
     }
-    const url = new URL(request.url ?? '/', `http://${request.headers.host}`);
+    const url = new URL(
+      request.url ?? '/',
+      `http://${String(request.headers.host)}`,
+    );
     if (url.pathname === '/feed.xml') {
       response.setHeader('content-type', 'application/rss+xml');
       response.end(
@@ -3141,7 +3230,7 @@ test('a crawl that a block leaves unfinished does not end its scan: the pages it
   assert.deepEqual(blockedComplete, [0]);
   // /c and /d download again unchanged, as /a and /b did in the blocked run.
   assert.equal(after[0]?.count, 0);
-  assert.equal(after[0]?.deleted, 0);
+  assert.equal(after[0].deleted, 0);
   assert.deepEqual(complete(), [1]);
 });
 
@@ -3188,7 +3277,10 @@ function twoBlogs(requests: string[], post: () => string) {
       response.writeHead(404).end();
       return;
     }
-    const url = new URL(request.url ?? '/', `http://${request.headers.host}`);
+    const url = new URL(
+      request.url ?? '/',
+      `http://${String(request.headers.host)}`,
+    );
     requests.push(url.pathname);
     const feed = /^\/(news|blog)\/feed\.xml$/.exec(url.pathname)?.[1];
     if (feed !== undefined) {
@@ -3196,7 +3288,7 @@ function twoBlogs(requests: string[], post: () => string) {
       response.end(
         `<rss><channel><item><link>${url.origin}/${feed}/post</link></item></channel></rss>`,
       );
-    } else if (/^\/(news|blog)\/post$/.test(url.pathname)) {
+    } else if (/^\/(?:news|blog)\/post$/.test(url.pathname)) {
       response.setHeader('content-type', 'text/html');
       response.end(`<article><p>${post()}</p></article>`);
     } else response.writeHead(404).end();
@@ -3482,7 +3574,10 @@ test('a web stream whose host gives no inputs yet reads nothing, and a watch cra
       response.writeHead(404).end();
       return;
     }
-    const url = new URL(request.url ?? '/', `http://${request.headers.host}`);
+    const url = new URL(
+      request.url ?? '/',
+      `http://${String(request.headers.host)}`,
+    );
     requests.push(url.pathname);
     if (url.pathname === '/feed.xml') {
       response.setHeader('content-type', 'application/rss+xml');

@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { setImmediate } from 'node:timers/promises';
 import { gzipSync } from 'node:zlib';
 
-import { SemaphoreSlim } from '@zukhruf/async';
+import { Latch, SemaphoreSlim } from '@zukhruf/async';
 import { test } from '@zukhruf/parameterized-test';
 import { waitFor } from '@zukhruf/testing/async';
 import { Msw } from '@zukhruf/testing/msw';
@@ -110,7 +110,7 @@ function google({
   const fetched: string[] = [];
   const waiting = new Set<{
     done: (calls: readonly Call[]) => boolean;
-    resolve: () => void;
+    satisfied: Latch;
   }>();
   const server = new Msw().intercept(
     http.post('https://oauth2.googleapis.com/token', async ({ request }) => {
@@ -143,7 +143,7 @@ function google({
         for (const waiter of waiting)
           if (waiter.done(calls)) {
             waiting.delete(waiter);
-            waiter.resolve();
+            waiter.satisfied.open();
           }
         const answer = await reply(call, request.signal);
         return answer instanceof Response ? answer : Response.json(answer);
@@ -166,9 +166,9 @@ function google({
     // Resolves once the calls received so far satisfy done.
     until(done: (calls: readonly Call[]) => boolean): Promise<void> {
       if (done(calls)) return Promise.resolve();
-      const { promise, resolve } = Promise.withResolvers<void>();
-      waiting.add({ done, resolve });
-      return promise;
+      const satisfied = new Latch();
+      waiting.add({ done, satisfied });
+      return satisfied.wait();
     },
     [Symbol.asyncDispose]: () => server.cleanup(),
   };
@@ -355,7 +355,7 @@ function property({
 const inspected = ({ calls }: Google) =>
   calls
     .filter(({ path }) => path.endsWith('index:inspect'))
-    .map(({ body }) => body.inspectionUrl);
+    .map(({ body }) => String(body.inspectionUrl));
 
 async function inspectionRun(
   source: SearchConsoleSource,
@@ -1331,8 +1331,9 @@ test('inspection covers every sitemap and search URL once, shared by all three s
   await inspectionRun(source, warehouse, ALL_INSPECTIONS);
   assert.equal(inspected(searchConsole).length, 3);
 
-  const rows =
-    await sql`SELECT "inspectionUrl", "inSitemap", "inSearchAnalytics", verdict, "inspectedAt" FROM "urlInspection" ORDER BY "inspectionUrl"`;
+  const rows = await sql<
+    { inspectedAt: Date }[]
+  >`SELECT "inspectionUrl", "inSitemap", "inSearchAnalytics", verdict, "inspectedAt" FROM "urlInspection" ORDER BY "inspectionUrl"`;
   assert.deepEqual(
     rows.map(({ inspectedAt: _, ...row }) => row),
     (
@@ -1349,7 +1350,7 @@ test('inspection covers every sitemap and search URL once, shared by all three s
     })),
   );
   for (const { inspectedAt } of rows) {
-    const when = `inspected during the first run, at ${inspectedAt}`;
+    const when = `inspected during the first run, at ${inspectedAt.toISOString()}`;
     assert.ok(inspectedAt >= started, when);
     assert.ok(inspectedAt <= finished, when);
   }
@@ -2650,7 +2651,7 @@ test(
         signal: t.signal,
       });
       assert.deepEqual(
-        [...new Set(probed.map(({ site }) => site))].toSorted(),
+        [...new Set(probed.map(({ site }) => String(site)))].toSorted(),
         [A, B],
         'every property is probed',
       );
@@ -2975,11 +2976,11 @@ void test.each(unreadableSitemaps, ([label, broken, reason]) =>
     );
     assert.equal(bad?.urlsRead, null, label);
     assert.match(
-      String(bad?.readError),
+      String(bad.readError),
       new RegExp(`^Sitemap ${RegExp.escape(origin)}/\\S+ could not be read`),
       label,
     );
-    assert.match(String(bad?.readError), reason, label);
+    assert.match(String(bad.readError), reason, label);
   }),
 );
 
@@ -3013,13 +3014,13 @@ test(
     const controller = new AbortController();
     // The clock of the process, which says when the watch waits for its next
     // check, the only wait here of more than a day.
-    const sleeping = Promise.withResolvers<void>();
+    const sleeping = new Latch();
     const clock = {
       Date,
       performance,
       setTimeout: (callback: () => void, ms: number) => {
         const timer = globalThis.setTimeout(callback, ms);
-        if (ms > 86_400_000) sleeping.resolve();
+        if (ms > 86_400_000) sleeping.open();
         return timer;
       },
       clearTimeout: globalThis.clearTimeout,
@@ -3040,7 +3041,7 @@ test(
 
     try {
       await watching.next();
-      await sleeping.promise;
+      await sleeping.wait();
       // Node warns in a tick after the timer is made.
       await setImmediate();
 
@@ -3602,8 +3603,8 @@ test('the three inspection streams read together inspect each URL once', async (
     assert.deepEqual(
       [
         ...new Set(
-          (await inspectionRows(warehouse, table)).map(
-            (row) => row.inspectionUrl,
+          (await inspectionRows(warehouse, table)).map((row) =>
+            String(row.inspectionUrl),
           ),
         ),
       ].toSorted(),
@@ -3616,7 +3617,7 @@ test('inspections run concurrently, and a URL Google rejects becomes a row', asy
   let inFlight = 0;
   let peak = 0;
   let answered = 0;
-  const held: (() => void)[] = [];
+  const held: Latch[] = [];
   const pages = Array.from({ length: 7 }, (_, n) => `https://example.com/${n}`);
   const answer = property({
     pages,
@@ -3633,8 +3634,8 @@ test('inspections run concurrently, and a URL Google rejects becomes a row', asy
       // Each answer waits until three inspections, or all that are left, wait
       // for theirs. The latest gets its answer first, so completions arrive
       // out of order.
-      const { promise, resolve } = Promise.withResolvers<void>();
-      held.push(resolve);
+      const turn = new Latch();
+      held.push(turn);
       // An inspection sent beside the third arrives before the first answer.
       await setImmediate();
       while (
@@ -3642,9 +3643,9 @@ test('inspections run concurrently, and a URL Google rejects becomes a row', asy
         held.length >= Math.min(3, pages.length - answered)
       ) {
         answered++;
-        held.pop()?.();
+        held.pop()?.open();
       }
-      await promise;
+      await turn.wait();
       inFlight--;
       return answer(call);
     },

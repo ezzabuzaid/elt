@@ -634,7 +634,7 @@ test("a ProductGroup gives its variants, and its price is the variant's that the
     },
   ]);
   assert.deepEqual(
-    { price: named?.price, availability: named?.availability },
+    { price: named.price, availability: named.availability },
     { price: price('99'), availability: 'InStock' },
     'the variant that the URL names by its id',
   );

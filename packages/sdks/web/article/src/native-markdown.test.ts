@@ -41,7 +41,7 @@ test('the configured extraction order requests native Markdown before HTML and k
     t.signal,
   );
   assert.equal(html?.title, 'HTML version');
-  assert.match(html?.textContent ?? '', /HTML fallback content/);
+  assert.match(html.textContent, /HTML fallback content/);
 });
 
 test('native Markdown with a stylesheet jsdom cannot parse writes nothing to the console', async (t) => {
@@ -182,9 +182,9 @@ void test.each(
         got,
       ).fetch(`${upstream.origin}/start`, t.signal);
       assert.equal(article?.title, 'Native alternative');
-      assert.equal(article?.url, `${upstream.origin}/native/story.md`);
+      assert.equal(article.url, `${upstream.origin}/native/story.md`);
       assert.equal(
-        article?.markdown,
+        article.markdown,
         '# Native alternative\n\nThe publisher-selected representation.',
       );
     }),
@@ -217,8 +217,8 @@ void test.each(['missing', 'empty', 'invalid', 'html'], (alternative) =>
       got,
     ).fetch(`${upstream.origin}/story`, t.signal);
     assert.equal(article?.title, 'Original article');
-    assert.equal(article?.url, `${upstream.origin}/story`);
-    assert.match(article?.textContent ?? '', /complete fallback article/);
+    assert.equal(article.url, `${upstream.origin}/story`);
+    assert.match(article.textContent, /complete fallback article/);
   }),
 );
 
@@ -243,7 +243,7 @@ void test.each(['406', 'empty', 'invalid'], (mode) =>
       got,
     ).fetch(upstream.origin, t.signal);
     assert.equal(article?.title, 'Readable fallback');
-    assert.match(article?.textContent ?? '', /remains readable as HTML/);
+    assert.match(article.textContent, /remains readable as HTML/);
   }),
 );
 
@@ -280,9 +280,9 @@ test('a Markdown request that a site redirects to an HTML app shell, saying Vary
   ).fetch(`${upstream.origin}/`, t.signal);
 
   assert.equal(article?.url, `${upstream.origin}/`);
-  assert.equal(article?.title, 'Linear – The system for product development');
+  assert.equal(article.title, 'Linear – The system for product development');
   assert.match(
-    article?.textContent ?? '',
+    article.textContent,
     /Purpose-built for planning and building products/,
   );
 });
@@ -317,7 +317,7 @@ test('a Markdown request that a site redirects to an HTML app shell, saying Vary
   ).fetch(`${upstream.origin}/startups`, t.signal);
 
   assert.equal(article?.url, `${upstream.origin}/startups`);
-  assert.equal(article?.title, 'Startup program');
+  assert.equal(article.title, 'Startup program');
 });
 
 test('a redirect that Vary says Accept chose but that sends a browser to the same page asks the page once more as a browser, and no more', async (t) => {
@@ -325,7 +325,7 @@ test('a redirect that Vary says Accept chose but that sends a browser to the sam
   const requests: string[] = [];
   await using upstream = await new HttpServer((request, response) => {
     requests.push(
-      `${request.url} ${request.headers.accept?.startsWith('text/markdown') ? 'markdown' : 'html'}`,
+      `${String(request.url)} ${request.headers.accept?.startsWith('text/markdown') ? 'markdown' : 'html'}`,
     );
     if (request.url === '/startups')
       response
@@ -348,7 +348,7 @@ test('a redirect that Vary says Accept chose but that sends a browser to the sam
   ).fetch(`${upstream.origin}/startups`, t.signal);
 
   assert.equal(article?.url, `${upstream.origin}/new/startups`);
-  assert.equal(article?.title, 'Notion for Startups');
+  assert.equal(article.title, 'Notion for Startups');
   assert.deepEqual(requests, [
     '/startups markdown',
     '/new/startups markdown',
@@ -395,7 +395,7 @@ test('a page asked again as a browser after a failed Markdown redirect still pre
 
   assert.equal(article?.title, 'Native guide');
   assert.equal(
-    article?.markdown,
+    article.markdown,
     '# Native guide\n\nThe publisher-selected representation.',
   );
 });
@@ -405,7 +405,7 @@ test('a Markdown request that Accept redirects to Markdown is read as Markdown w
   const requests: string[] = [];
   await using upstream = await new HttpServer((request, response) => {
     const markdown = request.headers.accept?.startsWith('text/markdown');
-    requests.push(`${request.url} ${markdown ? 'markdown' : 'html'}`);
+    requests.push(`${String(request.url)} ${markdown ? 'markdown' : 'html'}`);
     if (request.url === '/docs/mcp' && markdown)
       response
         .writeHead(307, { location: '/docs/mcp.md', vary: 'Accept' })
@@ -511,11 +511,11 @@ test('Markdown files served as plain text retain short linked posts', async (t) 
     got,
   ).fetch(`${upstream.origin}/post.md?edition=2`, t.signal);
   assert.equal(article?.markdown, '[A useful reference](/reference).');
-  assert.match(article?.content ?? '', /useful reference/);
+  assert.match(article.content, /useful reference/);
 });
 
 test('cancellation during an alternate download preserves the reason and does not fall back', async (t) => {
-  const started = Promise.withResolvers<void>();
+  const started: PromiseWithResolvers<void> = Promise.withResolvers();
   const controller = new AbortController();
   const reason = new Error('Stop the alternate download');
   await using upstream = await new HttpServer((request, response) => {

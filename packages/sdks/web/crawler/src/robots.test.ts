@@ -179,11 +179,15 @@ test('two crawls of one read on one website read its one robots.txt download', a
     Promise.all([crawl('https://site.test/'), crawl('https://site.test/home')]),
   );
 
-  for (const result of [first, second])
-    assert.deepEqual(
+  assert.deepEqual(
+    [first, second].map((result) =>
       result.pages.filter((page) => !['/', '/home'].includes(page)).toSorted(),
+    ),
+    [
       ['/a', '/c'],
-    );
+      ['/a', '/c'],
+    ],
+  );
   assert.equal(
     requests.filter((request) => request === '/robots.txt').length,
     1,

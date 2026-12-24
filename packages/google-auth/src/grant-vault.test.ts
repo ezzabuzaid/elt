@@ -67,7 +67,7 @@ test('save makes the grant active for that user only', async () => {
   );
   const active = await vault.active('user-1');
   assert.equal(active?.ref, ref);
-  assert.deepEqual(active?.grant.account, {
+  assert.deepEqual(active.grant.account, {
     email: 'acc-1@acme.example',
     id: 'acc-1',
   });

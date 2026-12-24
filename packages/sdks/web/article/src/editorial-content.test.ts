@@ -101,11 +101,14 @@ test('footer cleanup preserves author metadata without emitting promotional foot
 });
 
 void test.each(
-  ['article', 'main', 'div role="article"', 'div role="main"'],
-  (container) =>
+  [
+    ['article', 'article'],
+    ['main', 'main'],
+    ['div role="article"', 'div'],
+    ['div role="main"', 'div'],
+  ] as const,
+  ([container, tag]) =>
     test(`an incidental entry widget does not replace semantic article content: ${container}`, async (t) => {
-      const tag = container.split(' ')[0];
-
       await using upstream = await new HttpServer((_request, response) => {
         response.setHeader('content-type', 'text/html; charset=utf-8');
         response.end(`<html><head><title>Checking the garden measurements</title></head><body>

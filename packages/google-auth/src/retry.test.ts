@@ -31,7 +31,7 @@ function refusal(status: number, reason: string, retryAfter?: string): Answer {
 function scripted(requests: string[], answers: readonly Answer[]): HttpHandler {
   return (request, response) => {
     const answer = answers[requests.length];
-    requests.push(`${request.method} ${request.url}`);
+    requests.push(`${String(request.method)} ${String(request.url)}`);
     assert.ok(answer, 'a request the script does not answer');
     response.writeHead(answer.status, {
       'content-type': 'application/json',
@@ -218,10 +218,10 @@ test('the fifth refusal is the error, and it counts five attempts', async () => 
   assert.equal(requests.length, 5);
   // The ceiling doubles from 1 s with each attempt.
   assert.equal(waits.length, 4);
-  for (const [index, wait] of waits.entries()) {
-    assert.ok(wait >= 0, `wait ${index}: ${wait}`);
-    assert.ok(wait < 1000 * 2 ** index, `wait ${index}: ${wait}`);
-  }
+  assert.deepEqual(
+    waits.filter((wait, index) => !(wait >= 0 && wait < 1000 * 2 ** index)),
+    [],
+  );
 });
 
 test('an abort during a wait rejects with the reason of the signal', async () => {
@@ -287,7 +287,7 @@ test('a request that got no response is not sent again', async () => {
   const requests: string[] = [];
   const waits: number[] = [];
   await using google = await new HttpServer((request) => {
-    requests.push(`${request.method} ${request.url}`);
+    requests.push(`${String(request.method)} ${String(request.url)}`);
     request.socket.destroy();
   }).serve(new TcpEndpoint());
 

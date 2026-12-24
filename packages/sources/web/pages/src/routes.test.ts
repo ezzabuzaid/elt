@@ -784,6 +784,7 @@ test('a routes stream that stops after the first STATE of a scan of more routes 
   // the home page that a STATE of the routes stream committed.
   const read = async (stops: boolean) => {
     const committed: number[] = [];
+    const failures: string[] = [];
     let pending: number[] = [];
     let stopped = false;
     for await (const message of source.read(
@@ -791,9 +792,9 @@ test('a routes stream that stops after the first STATE of a scan of more routes 
       await checkpoints.resumed(source, catalog),
       { clock: new InstantClock(Date) },
     )) {
-      if (message instanceof StreamStatus)
-        assert.notEqual(message.status, 'FAILED', String(message.error));
-      else if (message.stream !== 'programs_routes') {
+      if (message instanceof StreamStatus) {
+        if (message.status === 'FAILED') failures.push(String(message.error));
+      } else if (message.stream !== 'programs_routes') {
         if ('type' in message && message.type === 'STATE')
           await checkpoints.save(message);
       } else if (stopped) continue;
@@ -815,6 +816,7 @@ test('a routes stream that stops after the first STATE of a scan of more routes 
           pending.push(position);
       }
     }
+    assert.deepEqual(failures, []);
     return committed;
   };
 
@@ -1042,7 +1044,7 @@ test('a failure that the source reports says whether it is a page, so a host can
     if (request.url === '/robots.txt')
       response
         .writeHead(200, { 'content-type': 'text/plain' })
-        .end(`Sitemap: http://${request.headers.host}/broken.xml`);
+        .end(`Sitemap: http://${String(request.headers.host)}/broken.xml`);
     else if (request.url === '/')
       response
         .writeHead(200, { 'content-type': 'text/html' })
@@ -1081,9 +1083,9 @@ test('a failure that the source reports says whether it is a page, so a host can
         return [new URL(reason.url).pathname, reason.page];
       }),
       [
-        ['/startups', true],
         ['/broken.xml', false],
-      ].toSorted(),
+        ['/startups', true],
+      ],
     );
     return true;
   });

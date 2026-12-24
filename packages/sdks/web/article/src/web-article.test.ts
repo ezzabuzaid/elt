@@ -213,7 +213,7 @@ test('extracted HTML removes executable markup without dropping article prose', 
     upstream.origin,
     t.signal,
   );
-  assert.ok(article?.content);
+  assert.ok(article);
   assert.doesNotMatch(
     article.content,
     /onclick|onerror|<script|Replaced by script/,
@@ -226,8 +226,7 @@ test('reading an article never executes its scripts or fetches embedded resource
   const resourceRequests: string[] = [];
   await using upstream = await new HttpServer((request, response) => {
     if (request.url !== '/story') {
-      assert.ok(request.url);
-      resourceRequests.push(request.url);
+      resourceRequests.push(String(request.url));
       response.end();
       return;
     }
@@ -259,7 +258,7 @@ test('reading an article never executes its scripts or fetches embedded resource
 });
 
 test('an injected read deadline closes an unfinished response and preserves the timeout cause', async (t) => {
-  const closed = Promise.withResolvers<void>();
+  const closed: PromiseWithResolvers<void> = Promise.withResolvers();
   let streaming = false;
   await using upstream = await new HttpServer((_request, response) => {
     streaming = true;
@@ -332,7 +331,7 @@ test('HTTP, transport and unsupported content failures identify the failed URL',
           error.url,
           `${upstream.origin}${path === '/redirect' ? '/unavailable' : path}`,
         );
-        assert.ok(error.cause);
+        assert.ok(Error.isError(error.cause));
         return true;
       },
     );
@@ -390,7 +389,7 @@ void test.each(['before', 'headers', 'body'], (phase) =>
 );
 
 test('cancelling a streaming page leaves concurrent and later calls usable on the same reader', async (t) => {
-  const started = Promise.withResolvers<void>();
+  const started: PromiseWithResolvers<void> = Promise.withResolvers();
   const controller = new AbortController();
   const reason = new Error('Stop only the unfinished article');
   await using upstream = await new HttpServer((request, response) => {

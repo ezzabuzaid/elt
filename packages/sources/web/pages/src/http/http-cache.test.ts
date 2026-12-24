@@ -62,8 +62,8 @@ process.stdout.write(JSON.stringify(result.map(row => row.count)));
 test('HTTP resource scope exit cancels a request that waits for its origin, without caller cancellation', async (t) => {
   const requests: string[] = [];
   await using upstream = await new HttpServer((request, response) => {
-    assert.ok(request.url);
-    requests.push(request.url);
+    const url = String(request.url);
+    requests.push(url);
     response.end('ready');
   }).serve(new TcpEndpoint());
   await using directory = await new TemporaryFiles().directory('web-http-');
@@ -293,8 +293,8 @@ test('persistent HTTP cache respects negotiated Markdown and HTML metadata', asy
       .prepare('SELECT markdown, byline, publishedTime FROM articles')
       .get();
     assert.equal(article?.markdown, '# Field report\n\nPublisher Markdown.');
-    assert.equal(article?.byline, 'Lina');
-    assert.equal(article?.publishedTime, date);
+    assert.equal(article.byline, 'Lina');
+    assert.equal(article.publishedTime, date);
     if (expected === 0) date = '2026-10-25';
   }
 });

@@ -329,7 +329,7 @@ test('a page whose connection dropped and then answered 503 counts one refusal, 
     if (pathname === '/robots.txt') response.writeHead(404).end();
     else if (pathname === '/sitemap.xml') {
       response.setHeader('content-type', 'application/xml');
-      response.end(urlset(`http://${request.headers.host}`, ['/a']));
+      response.end(urlset(`http://${String(request.headers.host)}`, ['/a']));
     } else if (attempt === 'drop') request.socket.destroy();
     else if (attempt === 503) response.writeHead(503).end();
     else {
@@ -699,7 +699,7 @@ test('a robots.txt whose connection dropped before Got retried it does not slow 
     else if (pathname === '/robots.txt') response.writeHead(404).end();
     else if (pathname === '/sitemap.xml') {
       response.setHeader('content-type', 'application/xml');
-      response.end(urlset(`http://${request.headers.host}`, ['/a']));
+      response.end(urlset(`http://${String(request.headers.host)}`, ['/a']));
     } else {
       response.setHeader('content-type', 'text/html');
       response.end('<p>A</p>');

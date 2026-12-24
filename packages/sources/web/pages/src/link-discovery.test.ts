@@ -38,25 +38,25 @@ test('ordinary links reach unlisted articles while feed pages and unchanged reru
   const requests: string[] = [];
   let revalidated = 0;
   await using upstream = await new HttpServer((request, response) => {
-    assert.ok(request.url);
-    requests.push(request.url);
-    if (request.url === '/')
+    const url = String(request.url);
+    requests.push(url);
+    if (url === '/')
       response
         .writeHead(200, { 'content-type': 'text/html' })
         .end(
           '<link rel="alternate" type="application/rss+xml" href="/feed.xml"><nav><a href="/topics">Topics</a></nav>',
         );
-    else if (request.url === '/topics')
+    else if (url === '/topics')
       response
         .writeHead(200, { 'content-type': 'text/html' })
         .end('<nav><a href="/articles/listed">A listed article</a></nav>');
-    else if (request.url === '/feed.xml')
+    else if (url === '/feed.xml')
       response
         .writeHead(200, { 'content-type': 'application/rss+xml' })
         .end(
           '<rss><channel><item><link>/articles/listed</link></item></channel></rss>',
         );
-    else if (request.url?.startsWith('/articles/')) {
+    else if (url.startsWith('/articles/')) {
       if (request.headers['if-none-match'] === '"article-v1"') {
         revalidated++;
         response.writeHead(304, { etag: '"article-v1"' }).end();
@@ -68,7 +68,7 @@ test('ordinary links reach unlisted articles while feed pages and unchanged reru
             'cache-control': 'public, max-age=0',
           })
           .end(
-            `<article><p>The published observations for ${request.url} explain the results in full.</p><a href="/articles/hidden">Related</a></article>`,
+            `<article><p>The published observations for ${url} explain the results in full.</p><a href="/articles/hidden">Related</a></article>`,
           );
     } else response.writeHead(404).end();
   }).serve(new TcpEndpoint());
@@ -135,25 +135,25 @@ test('new URLs survive interruption, and only the page in flight and the due URL
   await using cache = await new TemporaryFiles().directory('web-cache-');
   const requests: string[] = [];
   await using upstream = await new HttpServer((request, response) => {
-    assert.ok(request.url);
-    requests.push(request.url);
-    if (request.url === '/')
+    const url = String(request.url);
+    requests.push(url);
+    if (url === '/')
       response
         .writeHead(200, { 'content-type': 'text/html' })
         .end('<link rel="alternate" type="application/rss+xml" href="/feed">');
-    else if (request.url === '/feed')
+    else if (url === '/feed')
       response
         .writeHead(200, { 'content-type': 'application/rss+xml' })
         .end(
           '<rss><channel><item><link>/articles/z</link></item></channel></rss>',
         );
-    else if (request.url === '/articles/z')
+    else if (url === '/articles/z')
       response
         .writeHead(200, { 'content-type': 'text/html' })
         .end(
           '<article><p>The parent contains complete published research observations.</p><a href="/articles/a">Earlier URL</a></article>',
         );
-    else if (request.url === '/articles/a')
+    else if (url === '/articles/a')
       response
         .writeHead(200, { 'content-type': 'text/html' })
         .end(
@@ -241,22 +241,22 @@ test("a read stopped after two pages resumes from the crawl's URL records in the
   const article = (name: string) =>
     `<article><p>The ${name} article contains its own complete published research observations.</p></article>`;
   await using upstream = await new HttpServer((request, response) => {
-    assert.ok(request.url);
-    requests.push(request.url);
-    if (request.url === '/robots.txt')
+    const url = String(request.url);
+    requests.push(url);
+    if (url === '/robots.txt')
       response
         .writeHead(200, { 'content-type': 'text/plain' })
         .end('User-agent: *\nDisallow: /private\n');
-    else if (request.url === '/')
+    else if (url === '/')
       response
         .writeHead(200, { 'content-type': 'text/html' })
         .end(
           '<a href="/articles/a">A</a><a href="/private">Private</a><a href="/articles/b">B</a><a href="/articles/c">C</a>',
         );
-    else if (request.url.startsWith('/articles/'))
+    else if (url.startsWith('/articles/'))
       response
         .writeHead(200, { 'content-type': 'text/html' })
-        .end(article(request.url.slice('/articles/'.length)));
+        .end(article(url.slice('/articles/'.length)));
     else response.writeHead(404).end();
   }).serve(new TcpEndpoint());
   await using database = await new Sqlite().database();
@@ -358,23 +358,23 @@ test('Markdown pages supply links, and feeds declared on crawled pages are read 
   await using cache = await new TemporaryFiles().directory('web-cache-');
   const requests: string[] = [];
   await using upstream = await new HttpServer((request, response) => {
-    assert.ok(request.url);
-    requests.push(request.url);
+    const url = String(request.url);
+    requests.push(url);
     const article = (text: string, head = '') =>
       response
         .writeHead(200, { 'content-type': 'text/html' })
         .end(`${head}<article><p>${text}</p></article>`);
-    if (request.url === '/')
+    if (url === '/')
       response
         .writeHead(200, { 'content-type': 'text/html' })
         .end('<link rel="alternate" type="application/rss+xml" href="/feed">');
-    else if (request.url === '/feed')
+    else if (url === '/feed')
       response
         .writeHead(200, { 'content-type': 'application/rss+xml' })
         .end(
           '<rss><channel><item><link>/articles/native</link></item></channel></rss>',
         );
-    else if (request.url === '/articles/native') {
+    else if (url === '/articles/native') {
       if (request.headers.accept?.startsWith('text/markdown'))
         response
           .writeHead(200, { 'content-type': 'text/markdown' })
@@ -382,17 +382,17 @@ test('Markdown pages supply links, and feeds declared on crawled pages are read 
             '# Published observations\n\nThe complete original research is available in this native Markdown article. See [related research](/articles/extra).',
           );
       else article('The published observations have an HTML companion.');
-    } else if (request.url === '/articles/extra')
+    } else if (url === '/articles/extra')
       article(
         'The linked page supplies another complete published research article.',
         '<link rel="alternate" type="application/feed+json" href="/extra/1">',
       );
-    else if (request.url === '/extra/1' || request.url === '/extra/2')
+    else if (url === '/extra/1' || url === '/extra/2')
       response.writeHead(200, { 'content-type': 'application/feed+json' }).end(
         JSON.stringify({
           version: 'https://jsonfeed.org/version/1.1',
           title: 'Extra',
-          ...(request.url === '/extra/1'
+          ...(url === '/extra/1'
             ? {
                 items: [{ id: 'second', url: '/articles/second' }],
                 next_url: '/extra/2',
@@ -400,12 +400,9 @@ test('Markdown pages supply links, and feeds declared on crawled pages are read 
             : { items: [{ id: 'third', url: '/articles/third' }] }),
         }),
       );
-    else if (
-      request.url === '/articles/second' ||
-      request.url === '/articles/third'
-    )
+    else if (url === '/articles/second' || url === '/articles/third')
       article(
-        `The secondary feed page ${request.url} supplies complete published research.`,
+        `The secondary feed page ${url} supplies complete published research.`,
       );
     else response.writeHead(404).end();
   }).serve(new TcpEndpoint());
@@ -474,15 +471,15 @@ test('an interruption during a long stretch of archive pages keeps the progress 
     reason = new Error('stop during the archive chain');
   let stoppedAt = 0;
   await using upstream = await new HttpServer((request, response) => {
-    assert.ok(request.url);
-    requests.push({ url: request.url, at: time.performance.now() });
+    const url = String(request.url);
+    requests.push({ url, at: time.performance.now() });
     // The stop comes while the sixth archive page downloads.
-    if (request.url === '/archive/6' && !stop.signal.aborted) {
+    if (url === '/archive/6' && !stop.signal.aborted) {
       stoppedAt = time.performance.now();
       stop.abort(reason);
     }
-    const archive = /^\/archive\/(\d+)$/.exec(request.url);
-    if (request.url === '/')
+    const archive = /^\/archive\/(\d+)$/.exec(url);
+    if (url === '/')
       response
         .writeHead(200, { 'content-type': 'text/html' })
         .end('<a href="/archive/1">Archives</a>');
@@ -499,7 +496,7 @@ test('an interruption during a long stretch of archive pages keeps the progress 
               : '<main><a href="/articles/first">The first article</a></main>',
           );
       }, 250);
-    } else if (request.url === '/articles/first')
+    } else if (url === '/articles/first')
       response
         .writeHead(200, { 'content-type': 'text/html' })
         .end(

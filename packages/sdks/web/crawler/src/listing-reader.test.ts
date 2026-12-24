@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { gzipSync } from 'node:zlib';
 
+import { Latch } from '@zukhruf/async';
 import { TcpEndpoint } from '@zukhruf/net';
 import { HttpServer } from '@zukhruf/net/http';
 import { test } from '@zukhruf/parameterized-test';
@@ -794,7 +795,7 @@ void test.each(
       assert.equal(error?.url, failure.url);
       assert.ok(error.error instanceof CrawlError);
       assert.equal(error.error.url, failure.url);
-      assert.ok(error.error.cause);
+      assert.ok(Error.isError(error.error.cause));
       assert.deepEqual(
         pages(entries),
         failure.url === publisherIndex ? [] : [story],
@@ -1275,8 +1276,7 @@ void test.each(['json', 'atom', 'rss'], (format) =>
 test('feeds declared on crawled pages are read completely, and each page is downloaded once', async (t) => {
   const requests: string[] = [];
   await using upstream = await new HttpServer((request, response) => {
-    const path = request.url;
-    assert.ok(path);
+    const path = String(request.url);
     requests.push(path);
     const feed = (body: object, headers: Record<string, string> = {}) =>
       response
@@ -1623,19 +1623,19 @@ test('declared remote feeds contribute pages without expanding the remote origin
 test('cross-origin feeds on crawled pages need a declaration or a feed-path hint', async (t) => {
   const remoteRequests: string[] = [];
   await using remote = await new HttpServer((request, response) => {
-    assert.ok(request.url);
-    remoteRequests.push(request.url);
-    if (request.url === '/feed' || request.url === '/rss/blog/123')
+    const url = String(request.url);
+    remoteRequests.push(url);
+    if (url === '/feed' || url === '/rss/blog/123')
       response
         .writeHead(200, { 'content-type': 'application/rss+xml' })
         .end(
           '<rss><channel><item><link>/published</link></item></channel></rss>',
         );
-    else if (request.url === '/published')
+    else if (url === '/published')
       response
         .writeHead(200, { 'content-type': 'text/html' })
         .end('<a href="/unrelated">Unrelated</a>');
-    else if (request.url === '/robots.txt') response.writeHead(404).end();
+    else if (url === '/robots.txt') response.writeHead(404).end();
     else response.writeHead(503).end();
   }).serve(new TcpEndpoint());
   await using upstream = await new HttpServer((request, response) => {
@@ -1682,8 +1682,8 @@ test('cross-origin feeds on crawled pages need a declaration or a feed-path hint
 });
 
 test('a feed on a crawled page keeps the caller reason on cancellation', async (t) => {
-  const entered = Promise.withResolvers<void>();
-  const closed = Promise.withResolvers<void>();
+  const entered = new Latch();
+  const closed = new Latch();
   await using upstream = await new HttpServer((request, response) => {
     if (request.url === '/')
       response
@@ -1696,8 +1696,8 @@ test('a feed on a crawled page keeps the caller reason on cancellation', async (
           '<link rel="alternate" type="application/rss+xml" href="/slow-feed">',
         );
     else if (request.url === '/slow-feed') {
-      entered.resolve();
-      response.on('close', () => closed.resolve());
+      entered.open();
+      response.on('close', () => closed.open());
     } else response.writeHead(404).end();
   }).serve(new TcpEndpoint());
   await using clock = new TestClock(t, start);
@@ -1716,10 +1716,10 @@ test('a feed on a crawled page keeps the caller reason on cancellation', async (
   );
   try {
     // A crawl that fails before it requests the feed ends the test with its failure.
-    await Promise.race([entered.promise, result]);
+    await Promise.race([entered.wait(), result]);
     stop.abort(reason);
     await assert.rejects(result, (error) => error === reason);
-    await closed.promise;
+    await closed.wait();
   } finally {
     stop.abort(reason);
   }

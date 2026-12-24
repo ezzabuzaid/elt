@@ -205,7 +205,7 @@ test('finish saves the grant, makes it active, and the ticket survives JSON', as
   assert.deepEqual(JSON.parse(JSON.stringify(ticket)), ticket);
   const finished = await c.finish(
     structuredClone(ticket),
-    `${REDIRECT_URI}?code=authorization-code&state=${state}`,
+    `${REDIRECT_URI}?code=authorization-code&state=${String(state)}`,
   );
 
   assert.equal(finished.grant.account.email, 'owner@acme.example');

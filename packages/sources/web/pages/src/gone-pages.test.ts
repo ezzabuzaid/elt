@@ -60,7 +60,10 @@ type Site = { listed: string[]; pages: Record<string, string | number> };
 
 function shop(site: Site) {
   return new HttpServer((request, response) => {
-    const url = new URL(request.url ?? '/', `http://${request.headers.host}`);
+    const url = new URL(
+      request.url ?? '/',
+      `http://${String(request.headers.host)}`,
+    );
     const page = site.pages[url.pathname];
     if (url.pathname === '/sitemap.xml') {
       response.setHeader('content-type', 'application/xml');
@@ -284,11 +287,12 @@ test('a page whose visits fail three times in a row keeps its rows through the f
   site.pages['/p/1'] = 503;
   const rows = [];
 
-  for (const failed of [true, true, false]) {
-    if (failed) await assert.rejects(web.run(), PipelineError);
-    else await web.run();
-    rows.push(web.rows());
-  }
+  await assert.rejects(web.run(), PipelineError);
+  rows.push(web.rows());
+  await assert.rejects(web.run(), PipelineError);
+  rows.push(web.rows());
+  await web.run();
+  rows.push(web.rows());
 
   assert.deepEqual(rows, [
     ['/p/1#a', '/p/2#b'],

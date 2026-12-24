@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
+import { Latch } from '@zukhruf/async';
 import { TestClock } from '@zukhruf/testing/clock';
 import { Msw } from '@zukhruf/testing/msw';
 import got, { HTTPError, type Response } from 'got';
@@ -131,11 +132,12 @@ test('crawls links itself and preserves URL identity, provenance and Got respons
     'https://site.test/docs/one',
   );
   assert.equal(pages[0]?.listingUrl, 'https://site.test/');
-  for (const page of pages) {
-    assert.equal(page.response, responses.get(page.url));
-    assert.equal(page.lastModified, null);
-    assert.ok(page.response.body instanceof Uint8Array);
-  }
+  assert.deepEqual(
+    pages.map((page) => page.lastModified),
+    [null, null, null, null, null, null, null],
+  );
+  assert.ok(pages.every((page) => page.response === responses.get(page.url)));
+  assert.ok(pages.every((page) => page.response.body instanceof Uint8Array));
 });
 
 test('each found URL is requested once for each role it adds, and a redirect is a request of its own, so a target that two URLs reach downloads once', async (t) => {
@@ -303,19 +305,20 @@ test('consumer backpressure and early break stop fetching, and crawls remain iso
     [new LinkReader({ maxDepth: 3, maxPages: 100 })],
     new AdaptiveRevisit(),
   );
-  await clock.until(
-    (async () => {
-      for await (const entry of crawler.crawl(['https://site.test/'], null, {
-        signal: t.signal,
-      })) {
-        if ('progress' in entry || 'deferred' in entry || 'gone' in entry)
-          continue;
-        assert.equal(pageOf(entry).url, 'https://site.test/child');
-        assert.deepEqual(requests, ['/', '/child']);
-        break;
-      }
-    })(),
-  );
+  const firstPage = async () => {
+    for await (const entry of crawler.crawl(['https://site.test/'], null, {
+      signal: t.signal,
+    })) {
+      if ('progress' in entry || 'deferred' in entry || 'gone' in entry)
+        continue;
+      return { requests: [...requests], url: pageOf(entry).url };
+    }
+    return null;
+  };
+  assert.deepEqual(await clock.until(firstPage()), {
+    requests: ['/', '/child'],
+    url: 'https://site.test/child',
+  });
   assert.deepEqual(requests, ['/', '/child']);
   const [first, second] = await clock.until(
     Promise.all([
@@ -343,14 +346,14 @@ test('consumer backpressure and early break stop fetching, and crawls remain iso
 });
 
 test('cancellation interrupts an in-flight request with the exact reason', async (t) => {
-  const entered = Promise.withResolvers<void>();
-  const release = Promise.withResolvers<void>();
+  const entered = new Latch();
+  const release = new Latch();
   await using _server = new Msw().intercept(
     noRobots,
     http.get('https://site.test/slow', async () => {
-      entered.resolve();
+      entered.open();
       // MSW's synthetic Request.signal does not mirror Node request aborts.
-      await release.promise;
+      await release.wait();
       return HttpResponse.html('<p>Stopped</p>');
     }),
   );
@@ -370,7 +373,7 @@ test('cancellation interrupts an in-flight request with the exact reason', async
     ),
   );
   try {
-    await entered.promise;
+    await entered.wait();
     stop.abort(reason);
     await assert.rejects(run, (error) => error === reason);
     await assert.rejects(
@@ -385,7 +388,7 @@ test('cancellation interrupts an in-flight request with the exact reason', async
     );
   } finally {
     stop.abort(reason);
-    release.resolve();
+    release.open();
   }
 });
 
@@ -406,15 +409,17 @@ test('validates readers and starting URLs and accepts an empty crawl', async (t)
     ),
     [],
   );
-  for (const [input, refusal] of [
-    ['relative', { code: 'ERR_INVALID_URL' }],
-    ['file:///etc/hosts', /Expected HTTP\(S\) URL: file:/],
-    ['ftp://site.test/feed', /Expected HTTP\(S\) URL: ftp:/],
-  ] as const)
-    assert.throws(
-      () => crawler.crawl([input], null, { signal: t.signal }),
-      refusal,
-    );
+  const crawl = (input: string) =>
+    crawler.crawl([input], null, { signal: t.signal });
+  assert.throws(() => crawl('relative'), { code: 'ERR_INVALID_URL' });
+  assert.throws(
+    () => crawl('file:///etc/hosts'),
+    /Expected HTTP\(S\) URL: file:/,
+  );
+  assert.throws(
+    () => crawl('ftp://site.test/feed'),
+    /Expected HTTP\(S\) URL: ftp:/,
+  );
 });
 
 test('include hands back only matching pages and never requests non-matching pages beyond the link limits', async (t) => {

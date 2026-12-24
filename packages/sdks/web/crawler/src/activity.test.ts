@@ -67,7 +67,9 @@ class Website {
   serve() {
     return new HttpServer(async (request, response) => {
       this.inFlight++;
-      response.once('close', () => this.inFlight--);
+      response.once('close', () => {
+        this.inFlight--;
+      });
       for (let turn = 0; turn < 50; turn++) await setImmediate();
       const answer = this.#answers[request.url ?? ''];
       if (answer !== undefined) answer(response);
@@ -139,8 +141,9 @@ test('no request of a read is in flight when the clock moves, also while another
 
 test('a redirect of robots.txt that waits for the delay of its origin does not hold the clock', async (t) => {
   const website = new Website({
-    '/robots.txt': (response) =>
-      response.writeHead(302, { location: '/rules.txt' }).end(),
+    '/robots.txt': (response) => {
+      response.writeHead(302, { location: '/rules.txt' }).end();
+    },
   });
   await using site = await website.serve();
   await using clock = new WatchedClock(t, website);

@@ -509,7 +509,7 @@ test('a failure says whether its URL is a page or a document, such as a broken s
     if (request.url === '/robots.txt')
       response
         .writeHead(200, { 'content-type': 'text/plain' })
-        .end(`Sitemap: http://${request.headers.host}/broken.xml`);
+        .end(`Sitemap: http://${String(request.headers.host)}/broken.xml`);
     else if (request.url === '/')
       response
         .writeHead(200, { 'content-type': 'text/html' })
@@ -539,10 +539,13 @@ test('a failure says whether its URL is a page or a document, such as a broken s
   };
   await clock.until(read());
 
-  assert.deepEqual(failures.toSorted(), [
-    ['/broken.xml', false],
-    ['/startups', true],
-  ]);
+  assert.deepEqual(
+    failures.toSorted(([a], [b]) => a.localeCompare(b)),
+    [
+      ['/broken.xml', false],
+      ['/startups', true],
+    ],
+  );
 });
 
 test('a page that LinkReader does not admit in a later crawl gives null for LinkReader, which says that the page names more than its routes', async (t) => {

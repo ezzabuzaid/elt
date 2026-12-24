@@ -99,8 +99,8 @@ test('accepts the canonical Google email scope', async () => {
     [GOOGLE_BIGQUERY_SCOPE],
     { kind: 'initial' },
   );
-  const state = new URL(url).searchParams.get('state');
-  assert.ok(state);
+  const state = new URL(url).searchParams.get('state') ?? '';
+  assert.notEqual(state, '');
 
   await using google = answerGoogle(
     {
@@ -160,7 +160,10 @@ test('a grant without a refresh token is refused', async () => {
   );
 
   await assert.rejects(
-    APP.complete(`${redirectUri}?code=authorization-code&state=${state}`, flow),
+    APP.complete(
+      `${redirectUri}?code=authorization-code&state=${String(state)}`,
+      flow,
+    ),
     /durable authorization/,
   );
 });

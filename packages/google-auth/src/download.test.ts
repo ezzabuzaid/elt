@@ -96,21 +96,33 @@ test('a refusal rejects with the status, reasons and message of Google, and writ
   await using google = await new HttpServer(refuses).serve(new TcpEndpoint());
   await using scratch = await new TemporaryFiles().directory('download-');
 
-  for (const [index, requester] of clients().entries()) {
-    const path = join(scratch.path, `file-${index}.bin`);
+  const outcomes = await Promise.all(
+    clients().map(async (requester, index) => {
+      const path = join(scratch.path, `file-${index}.bin`);
+      const error = await download(
+        requester,
+        { url: `${google.origin}/file` },
+        path,
+      ).then(
+        () => 'the download resolved',
+        (reason: unknown) => reason,
+      );
+      return {
+        message: messageOf(error),
+        reasons: reasonsOf(error),
+        status: statusOf(error),
+        written: existsSync(path),
+      };
+    }),
+  );
 
-    await assert.rejects(
-      download(requester, { url: `${google.origin}/file` }, path),
-      (error: unknown) => {
-        assert.equal(statusOf(error), 403);
-        assert.deepEqual(reasonsOf(error), ['cannotDownloadFile']);
-        assert.equal(messageOf(error), REFUSAL.error.message);
-        return true;
-      },
-    );
-
-    assert.equal(existsSync(path), false, `client ${index}`);
-  }
+  const refusal = {
+    message: REFUSAL.error.message,
+    reasons: ['cannotDownloadFile'],
+    status: 403,
+    written: false,
+  };
+  assert.deepEqual(outcomes, [refusal, refusal]);
 });
 
 test('a refusal whose body is not the JSON of Google keeps its text as the message', async () => {

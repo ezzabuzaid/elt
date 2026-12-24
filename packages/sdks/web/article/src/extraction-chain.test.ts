@@ -138,7 +138,7 @@ test('exhausting the extraction array preserves an empty result without another 
 });
 
 test('extraction failures and cancellation stop the chain and preserve their cause', async (t) => {
-  for (const cancelled of [false, true]) {
+  const failWith = async (cancelled: boolean) => {
     const controller = new AbortController();
     const reason = new Error(
       cancelled ? 'Stop this extraction' : 'Cannot select this article',
@@ -162,18 +162,20 @@ test('extraction failures and cancellation stop the chain and preserve their cau
       [new FailingExtraction(), new HTMLExtraction()],
       got,
     );
-    await assert.rejects(
-      reader.fetch(
-        upstream.origin,
-        AbortSignal.any([controller.signal, t.signal]),
-      ),
-      (error: unknown) => {
-        if (cancelled) return error === reason;
-        assert.ok(error instanceof ArticleError);
-        assert.equal(error.cause, reason);
-        assert.equal(error.url, `${upstream.origin}/`);
-        return true;
-      },
-    );
-  }
+    const error = await reader
+      .fetch(upstream.origin, AbortSignal.any([controller.signal, t.signal]))
+      .then(
+        () => 'the chain gave a result',
+        (failure: unknown) => failure,
+      );
+    return { error, reason, url: `${upstream.origin}/` };
+  };
+
+  const failed = await failWith(false);
+  const cancelled = await failWith(true);
+
+  assert.ok(failed.error instanceof ArticleError);
+  assert.equal(failed.error.cause, failed.reason);
+  assert.equal(failed.error.url, failed.url);
+  assert.equal(cancelled.error, cancelled.reason);
 });

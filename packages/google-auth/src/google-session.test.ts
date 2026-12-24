@@ -186,14 +186,14 @@ function googleAccount() {
       if (!scopes.every((scope) => google.granted.includes(scope)))
         return HttpResponse.json({ error: 'invalid_scope' }, { status: 400 });
       const rotated = google.rotateTo;
-      if (rotated) {
+      if (rotated !== undefined) {
         google.honored = rotated;
         google.rotateTo = undefined;
       }
       return HttpResponse.json({
         access_token: token(scopes),
         expires_in: 3599,
-        ...(rotated && { refresh_token: rotated }),
+        ...(rotated !== undefined && { refresh_token: rotated }),
         scope: scopes.join(' '),
         token_type: 'Bearer',
       });
@@ -239,7 +239,7 @@ function googleAccount() {
   return {
     google,
     // Plays the browser: Google grants exactly what the consent page asks.
-    async openBrowser(url: string) {
+    openBrowser: async (url: string) => {
       google.opened.push(url);
       const consent = new URL(url);
       google.granted = String(consent.searchParams.get('scope')).split(' ');
@@ -281,7 +281,7 @@ test('a session asks Google for a token with only its own scopes, so Health answ
 test('a failed browser opener rejects consent and closes the callback listener', async () => {
   await using scratch = await new TemporaryFiles().directory('gsc-browser-');
   const failure = new Error('Browser unavailable');
-  let redirectUri: string | null = null;
+  const opened: string[] = [];
   await assert.rejects(
     googleSession({
       ...client,
@@ -289,14 +289,17 @@ test('a failed browser opener rejects consent and closes the callback listener',
       clock: globalThis,
       scopes: [GOOGLE_SEARCH_CONSOLE_SCOPE],
       async openBrowser(url) {
-        redirectUri = new URL(url).searchParams.get('redirect_uri');
+        opened.push(url);
         throw failure;
       },
     }),
     (error) => error === failure,
   );
-  assert.ok(redirectUri);
-  await assert.rejects(fetch(redirectUri), refused);
+  const consent = new URL(String(opened[0]));
+  await assert.rejects(
+    fetch(String(consent.searchParams.get('redirect_uri'))),
+    refused,
+  );
 });
 
 test('the first session runs consent and stores the grant; the next reuses it', async () => {

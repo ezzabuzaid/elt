@@ -23,9 +23,9 @@ test('article extraction preserves inline punctuation and preformatted spacing',
   );
   assert.ok(article);
   const content = JSDOM.fragment(article.content);
-  assert.match(content.textContent ?? '', /HKDF-SHA-256/);
-  assert.match(content.textContent ?? '', /1\.44 : 1/);
-  assert.match(content.textContent ?? '', /"Every observation matters\."/);
+  assert.match(content.textContent, /HKDF-SHA-256/);
+  assert.match(content.textContent, /1\.44 : 1/);
+  assert.match(content.textContent, /"Every observation matters\."/);
   assert.equal(
     content.querySelector('pre')?.textContent,
     'if (ready) {\n    record("a  b");\n}',

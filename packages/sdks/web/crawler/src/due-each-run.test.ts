@@ -32,7 +32,7 @@ function website(
   paths: () => Record<string, string | { type: string; body: string }>,
 ) {
   return (request: IncomingMessage, response: ServerResponse) => {
-    log.push(`${request.headers.host} ${request.url}`);
+    log.push(`${String(request.headers.host)} ${String(request.url)}`);
     const answer = paths()[request.url ?? ''];
     if (answer === undefined) response.writeHead(404).end();
     else if (typeof answer === 'string')

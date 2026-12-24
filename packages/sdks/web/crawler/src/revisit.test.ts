@@ -1110,13 +1110,11 @@ test('a run under a new include that stops early leaves the listings it did not 
     include: both,
   });
   // The host stops after the first entry, the index's progress.
-  const progressed = async () => {
-    for await (const entry of stopped) {
-      assert.ok('progress' in entry);
-      break;
-    }
+  const startsWithProgress = async () => {
+    for await (const entry of stopped) return 'progress' in entry;
+    return false;
   };
-  await clock.until(progressed());
+  assert.equal(await clock.until(startsWithProgress()), true);
   const kept = applySnapshot(first.kept, stopped.snapshot());
   await clock.setSystemTime(2 * hour);
 

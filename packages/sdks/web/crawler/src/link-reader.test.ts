@@ -170,10 +170,10 @@ test('Markdown pages contribute their links on the starting origin', async (t) =
 test('feed-only starts do not turn their articles into new link roots', async (t) => {
   const requests: string[] = [];
   await using upstream = await new HttpServer((request, response) => {
-    assert.ok(request.url);
-    requests.push(request.url);
-    if (request.url === '/robots.txt') response.writeHead(404).end();
-    else if (request.url === '/feed')
+    const url = String(request.url);
+    requests.push(url);
+    if (url === '/robots.txt') response.writeHead(404).end();
+    else if (url === '/feed')
       response
         .writeHead(200, { 'content-type': 'application/rss+xml' })
         .end(

@@ -73,7 +73,7 @@ test('one reader isolates redirected encoded articles, empty pages and failed pa
     content.querySelector('a')?.getAttribute('href'),
     `${upstream.origin}/results`,
   );
-  assert.doesNotMatch(content.textContent ?? '', /Browse reports|Subscribe/);
+  assert.doesNotMatch(content.textContent, /Browse reports|Subscribe/);
   assert.strictEqual(second?.status, 'fulfilled');
   assert.ok(second.value);
   assert.equal(second.value.title, 'Second report');

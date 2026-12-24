@@ -267,7 +267,7 @@ test('an origin that answers 429 publishes its block until its Retry-After', asy
 
   assert.equal(blocks.length, 1);
   assert.equal(blocks[0]?.origin, 'https://site.test');
-  assert.ok((blocks[0]?.until ?? 0) >= before + 119_000);
+  assert.ok(blocks[0].until >= before + 119_000);
 });
 
 test('a request that gets no answer publishes its error', async (t) => {
@@ -313,19 +313,23 @@ test('two crawls of one read that run at the same time put their own crawl on ev
 
   await clock.until(Promise.all([onSite, onOther].map(drained)));
 
-  for (const [{ heard: own }, host] of [
-    [onSiteHeard, 'site.test'],
-    [onOtherHeard, 'other.test'],
-  ] as const) {
-    assert.ok(own[0] instanceof CrawlStarted, host);
-    assert.ok(own.at(-1) instanceof CrawlEnded, host);
-    const requested = own.flatMap((message) =>
-      message instanceof CrawlRequested ? [new URL(message.url).host] : [],
-    );
-    assert.ok(requested.length > 0, host);
-    assert.ok(
-      requested.every((requestedHost) => requestedHost === host),
-      requested.join(' '),
-    );
-  }
+  assert.deepEqual(
+    [onSiteHeard, onOtherHeard].map(({ heard }) => ({
+      ended: heard.at(-1) instanceof CrawlEnded,
+      requestedHosts: [
+        ...new Set(
+          heard.flatMap((message) =>
+            message instanceof CrawlRequested
+              ? [new URL(message.url).host]
+              : [],
+          ),
+        ),
+      ],
+      started: heard[0] instanceof CrawlStarted,
+    })),
+    [
+      { ended: true, requestedHosts: ['site.test'], started: true },
+      { ended: true, requestedHosts: ['other.test'], started: true },
+    ],
+  );
 });

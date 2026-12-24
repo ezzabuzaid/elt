@@ -102,7 +102,7 @@ void test.each(['unavailable', 'empty', 'markdown', 'invalid-xhtml'], (mode) =>
 );
 
 test('cancellation during the HTML companion request preserves the original reason', async (t) => {
-  const started = Promise.withResolvers<void>();
+  const started: PromiseWithResolvers<void> = Promise.withResolvers();
   const controller = new AbortController();
   const reason = new Error('Stop the companion download');
   await using upstream = await new HttpServer((request, response) => {

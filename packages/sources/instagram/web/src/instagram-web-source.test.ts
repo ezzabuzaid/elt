@@ -684,7 +684,7 @@ function commentNode(comment: Comment, parent?: string) {
     pk: comment.pk,
     text: comment.text,
     created_at: 1791104429,
-    user: { pk: Number(comment.pk.length), username: `fan${comment.pk}` },
+    user: { pk: comment.pk.length, username: `fan${comment.pk}` },
     comment_like_count: 2,
     ...(parent === undefined ? {} : { parent_comment_id: parent }),
   };
@@ -2221,7 +2221,7 @@ test('a session Instagram no longer accepts fails as the user’s to fix, with t
 
   assert.equal(failed.posts?.[0]?.failureType, 'config');
   assert.match(
-    String(failed.posts?.[0]?.error),
+    String(failed.posts[0].error),
     /sign in to Instagram again in your browser/,
   );
   assert.equal(rows(dir.path, 'SELECT count(*) AS n FROM posts')[0]?.n, 5);
@@ -2285,9 +2285,7 @@ test('a Cookies file that is missing or that the process may not read fails ever
   // chmod stands in for macOS withholding access: SQLite reports CANTOPEN
   // (14) for chmod and for a privacy denial alike.
   await chmod(cookies, 0o000);
-  const denied = await failedRun(run.run()).finally(() =>
-    chmod(cookies, 0o600),
-  );
+  const denied = await failedRun(run.run());
   await rm(cookies);
   const missing = await failedRun(run.run());
 
