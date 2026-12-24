@@ -1548,9 +1548,9 @@ Each source tells its answer in its README. Most sources answer `null`. These an
 - [Slack](../sources/slack/desktop/README.md#watching), [Teams](../sources/microsoft/teams/README.md#watching) and [Mail](../sources/apple/mail/README.md#watching): always the last write of the store.
 - [Wallet](../sources/apple/wallet/README.md#changes-and-deletions): the last iCloud fetch of passd.
 
-### The four clocks
+### The clocks
 
-Four clocks have different meanings:
+Each clock has its own meaning:
 
 - The modification fields of a source record tell of changes in the upstream.
 - `loaded_at` tells of the load that last wrote a row. It is the one column of its own that a SQL destination shows to readers, and a Parquet file has only the columns of the stream: a reader view shows the columns of the stream and `loaded_at`, now and as of a position. The other columns of the destination are internal ([SQLite](../destinations/sqlite/README.md#columns), [Postgres](../destinations/postgresql/README.md#reader-views)).
@@ -1962,6 +1962,7 @@ class Connection<Target extends DestinationTarget> {
     steps: readonly Copy<NoInfer<Target>>[];
   });
   readonly steps: readonly Copy<Target>[];
+  readonly streams: readonly string[]; // the name of each stream that it copies
   configure(catalog: Catalog): {
     readonly configured: readonly ConfiguredCopy<Target>[];
     readonly unconfigured: readonly Unconfigured<Target>[];

@@ -496,7 +496,7 @@ What the relations tell:
 - The status of each copy and the failed partitions let a reader find the streams that succeeded in a partial attempt.
 - The counts are the accepted operations that the pass committed, also deduplication no-ops and deletions of keys that were not there. They are not counts of changed rows or totals.
 - A first failure has no time of success.
-- Coverage is the [configured scope](../../elt/README.md#coverage). Judge freshness by `current_as_of` ([the four clocks](../../elt/README.md#the-four-clocks)).
+- Coverage is the [configured scope](../../elt/README.md#coverage). Judge freshness by `current_as_of` ([the clocks](../../elt/README.md#the-clocks)).
 
 ## Derived status
 
