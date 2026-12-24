@@ -372,8 +372,9 @@ test('every listing of a paginated category is stored with its JSON-LD fields', 
       "SELECT id, title, description, url, type, price, currency, location, imageUrls, condition, availability, publishedAt FROM opensooq_listings WHERE id = '287909010'",
     )
     .get();
+  const imageUrls: unknown = JSON.parse(String(row?.imageUrls));
   assert.deepEqual(
-    { ...row, imageUrls: JSON.parse(String(row?.imageUrls)) },
+    { ...row, imageUrls },
     {
       id: '287909010',
       title: 'TARO RANGER 401cc 287909010',
@@ -557,7 +558,10 @@ test('listings of every real schema.org shape are stored with their mapped field
         'SELECT id, title, description, url, type, price, currency, location, imageUrls, condition, availability, publishedAt FROM opensooq_listings ORDER BY id',
       )
       .all()
-      .map((row) => ({ ...row, imageUrls: JSON.parse(String(row.imageUrls)) })),
+      .map((row) => {
+        const imageUrls: unknown = JSON.parse(String(row.imageUrls));
+        return { ...row, imageUrls };
+      }),
     [
       {
         id: '286825886',

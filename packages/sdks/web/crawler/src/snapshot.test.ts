@@ -80,17 +80,13 @@ function changed({ urls }: CrawlSnapshot) {
   };
 }
 
-// A snapshot as a store keeps it: the memento and each record through JSON.
-function stored({ memento, urls }: CrawlSnapshot): CrawlSnapshot {
-  const json = <T>(value: T): T => JSON.parse(JSON.stringify(value));
+// A saved crawl as a store gives it back: the memento and each record through
+// JSON.
+function stored({ memento, urls }: SavedCrawl): SavedCrawl {
+  const json = (value: unknown): unknown => JSON.parse(JSON.stringify(value));
   return {
     memento: json(memento),
-    urls: {
-      put: new Map(
-        urls.put.entries().map(([url, record]) => [url, json(record)]),
-      ),
-      remove: urls.remove,
-    },
+    urls: new Map(urls.entries().map(([url, record]) => [url, json(record)])),
   };
 }
 
@@ -101,10 +97,10 @@ async function crawled(crawl: Crawl, kept: SavedCrawl | null, stop = Infinity) {
   let saved = kept;
   for await (const entry of crawl) {
     entries.push(described(entry));
-    saved = applySnapshot(saved, stored(crawl.snapshot()));
+    saved = stored(applySnapshot(saved, crawl.snapshot()));
     if (entries.length === stop) break;
   }
-  return { entries, kept: applySnapshot(saved, stored(crawl.snapshot())) };
+  return { entries, kept: stored(applySnapshot(saved, crawl.snapshot())) };
 }
 
 // A home page that links four pages, one of which fails and one of which

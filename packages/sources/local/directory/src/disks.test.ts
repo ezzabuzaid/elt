@@ -106,10 +106,11 @@ async function openLinuxMounts(
     ['-Urm', 'sh', '-c', `${prepare} && echo ready && exec cat`, directory],
     { stdio: ['pipe', 'pipe', 'inherit'] },
   );
-  const [first] = await Promise.race([
+  const answered: unknown[] = await Promise.race([
     once(holder.stdout, 'data'),
     once(holder, 'exit'),
   ]);
+  const [first] = answered;
   assert.equal(String(first), 'ready\n');
   return new LinuxMounts(directory, holder);
 }

@@ -29,6 +29,7 @@ import {
   SQLiteSyncHistory,
   View,
 } from './index.ts';
+import { jsonRows } from './testing/json-rows.ts';
 import { withWarehouse } from './testing/warehouse.ts';
 
 // The upstream of a test source, which the test fills before it reads: a
@@ -199,7 +200,7 @@ async function shell(database: string, sql: string, signal: AbortSignal) {
     ],
     { env: process.env, clock: globalThis },
   ).run({ signal });
-  return stdout === '' ? [] : JSON.parse(stdout);
+  return stdout === '' ? [] : jsonRows(stdout);
 }
 
 test('during a long run, a computed dataset holds the outputs of the rows the first checkpoint committed before the pass ends', async (t) => {
@@ -286,9 +287,7 @@ test('a row that fails during a pass is tried again only by the refresh after th
     await waitFor(
       async () => {
         assert.deepEqual(
-          (await shouts(t.signal)).map(
-            ({ id, status }: { id: string; status: string }) => [id, status],
-          ),
+          (await shouts(t.signal)).map(({ id, status }) => [id, status]),
           [
             ['n1', 'failed'],
             ['n2', 'computed'],

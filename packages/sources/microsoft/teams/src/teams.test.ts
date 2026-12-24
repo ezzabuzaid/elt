@@ -2658,6 +2658,13 @@ test('a call, activity or saved entry gone from the part of its feed the app hol
   );
 });
 
+// The list that a field of a stored object holds, or that a field keeps as JSON.
+function toList(value: unknown): unknown[] {
+  const list: unknown = typeof value === 'string' ? JSON.parse(value) : value;
+  assert.ok(Array.isArray(list));
+  return list;
+}
+
 test('a file the app lists several times in one message loads once for each place in the list', async (t) => {
   const { dir, app, out } = await scratch();
   await using _ = dir;
@@ -2667,7 +2674,7 @@ test('a file the app lists several times in one message loads once for each plac
     chain(
       Object.values(c.messageMap).map((m) => {
         if (m.id !== ids.hello) return m;
-        const [file]: unknown[] = JSON.parse(String(m.properties.files));
+        const [file] = toList(m.properties.files);
         return {
           ...m,
           properties: {
@@ -2762,29 +2769,28 @@ test('a list whose entries repeat an id loads one record for each place in the l
   const base = account();
   const repeated = (m: Message): Message => {
     if (m.id === ids.hello) {
-      const [mention]: unknown[] = JSON.parse(String(m.properties.mentions));
-      const [like] = Array.isArray(m.properties.emotions)
-        ? m.properties.emotions
-        : [];
-      const users = like?.users ?? [];
+      const [mention] = toList(m.properties.mentions);
+      const [like] = toList(m.properties.emotions);
+      const users = toList(Reflect.get(Object(like), 'users'));
       return {
         ...m,
         properties: {
           ...m.properties,
           mentions: JSON.stringify([mention, mention]),
-          emotions: [{ ...like, users: [...users, ...users] }],
+          emotions: [{ ...Object(like), users: [...users, ...users] }],
         },
       };
     }
     if (m.conversationId !== '48:calllogs' || m.id !== ids.groupCall) return m;
-    const log = JSON.parse(String(m.properties['call-log']));
+    const log: unknown = JSON.parse(String(m.properties['call-log']));
+    const participants = toList(Reflect.get(Object(log), 'participantList'));
     return {
       ...m,
       properties: {
         ...m.properties,
         'call-log': JSON.stringify({
-          ...log,
-          participantList: [...log.participantList, log.participantList[0]],
+          ...Object(log),
+          participantList: [...participants, participants[0]],
         }),
       },
     };
@@ -2798,7 +2804,9 @@ test('a list whose entries repeat an id loads one record for each place in the l
       : chain(entries);
   });
   const [meeting] = base.meetings;
+  const attendees = toList(Reflect.get(Object(meeting), 'attendees'));
   const [folder] = base.folders;
+  const conversations = toList(Reflect.get(Object(folder), 'conversations'));
   await app.save({
     ...changing({ ...base, chains }, chat, (conversation) => ({
       ...conversation,
@@ -2813,16 +2821,13 @@ test('a list whose entries repeat an id loads one record for each place in the l
     meetings: [
       {
         ...meeting,
-        attendees: [...Object(meeting).attendees, ...Object(meeting).attendees],
+        attendees: [...attendees, ...attendees],
       },
     ],
     folders: [
       {
         ...folder,
-        conversations: [
-          ...Object(folder).conversations,
-          ...Object(folder).conversations,
-        ],
+        conversations: [...conversations, ...conversations],
       },
     ],
     apps: {
@@ -2940,16 +2945,14 @@ test('a mention whose number the app wrote as its digits loads that number at it
     chain(
       Object.values(c.messageMap).map((m) => {
         if (m.id !== ids.hello) return m;
-        const [mention]: Record<string, unknown>[] = JSON.parse(
-          String(m.properties.mentions),
-        );
+        const [mention] = toList(m.properties.mentions);
         return {
           ...m,
           properties: {
             ...m.properties,
             mentions: JSON.stringify([
-              { ...mention, itemid: '1' },
-              { ...mention, itemid: '0', mri: ada, displayName: 'Ada' },
+              { ...Object(mention), itemid: '1' },
+              { ...Object(mention), itemid: '0', mri: ada, displayName: 'Ada' },
             ]),
           },
         };
@@ -2984,13 +2987,16 @@ test('a mention with no number fails as a shape the reader does not read, and ge
     chain(
       Object.values(c.messageMap).map((m) => {
         if (m.id !== ids.hello) return m;
-        const [mention]: Record<string, unknown>[] = JSON.parse(
-          String(m.properties.mentions),
-        );
-        const { itemid: _itemid, ...rest } = mention ?? {};
+        const [mention] = toList(m.properties.mentions);
         return {
           ...m,
-          properties: { ...m.properties, mentions: JSON.stringify([rest]) },
+          properties: {
+            ...m.properties,
+            // JSON leaves out a field that is undefined.
+            mentions: JSON.stringify([
+              { ...Object(mention), itemid: undefined },
+            ]),
+          },
         };
       }),
     );

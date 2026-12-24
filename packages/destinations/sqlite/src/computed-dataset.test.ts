@@ -51,6 +51,7 @@ import {
   SQLiteSyncHistory,
   View,
 } from './index.ts';
+import { jsonRows } from './testing/json-rows.ts';
 import { withWarehouse } from './testing/warehouse.ts';
 
 // The version of an upstream, which the test moves to make a change.
@@ -236,7 +237,7 @@ async function shell(database: string, sql: string, signal: AbortSignal) {
     ],
     { env: process.env, clock: globalThis },
   ).run({ signal });
-  return { rows: stdout === '' ? [] : JSON.parse(stdout), stderr };
+  return { rows: stdout === '' ? [] : jsonRows(stdout), stderr };
 }
 
 const text = 'SELECT ref, status, content, error FROM file_text ORDER BY ref';
@@ -272,7 +273,7 @@ test('a computed dataset stores the text of each file its input rows name, once 
         "SELECT name FROM catalog WHERE name LIKE 'file_text%' ORDER BY name",
         t.signal,
       )
-    ).map(({ name }: { name: string }) => name),
+    ).map(({ name }) => name),
     [
       'file_text',
       'file_text.content',
@@ -562,7 +563,7 @@ test('under a watch, a file whose parse escalates a failure ends the watch with 
     async () => {
       const [row] = await files.read(status, t.signal);
       assert.notStrictEqual(row, undefined, 'refreshing');
-      assert.notStrictEqual(row.state, 'refreshing');
+      assert.notStrictEqual(row?.state, 'refreshing');
     },
     { signal: AbortSignal.any([t.signal, held.signal]), interval: 10 },
   ).then(() => controller.abort());
@@ -1526,15 +1527,20 @@ test('derived_status gives as_of as the time the last refresh began to read, whi
   await running;
   const [after] = await files.read(status, t.signal);
 
-  assert.equal(whileHeld.state, 'refreshing');
+  assert.equal(whileHeld?.state, 'refreshing');
   assert.equal(typeof whileHeld.refreshing_since, 'string');
   assert.deepEqual(
-    { state: after.state, as_of: after.as_of, since: after.refreshing_since },
+    {
+      state: after?.state,
+      as_of: after?.as_of,
+      since: after?.refreshing_since,
+    },
     { state: 'current', as_of: whileHeld.refreshing_since, since: null },
   );
+  assert.equal(typeof after?.refreshed_at, 'string');
   assert.ok(
-    after.refreshed_at > after.as_of,
-    `refreshed_at ${after.refreshed_at} is not after as_of ${after.as_of}`,
+    String(after?.refreshed_at) > String(after?.as_of),
+    `refreshed_at ${String(after?.refreshed_at)} is not after as_of ${String(after?.as_of)}`,
   );
 });
 
@@ -2322,11 +2328,7 @@ test('the rows of the inputs that the rule stops handling commit in one commit, 
 
   await answers.pipeline.run();
 
-  const rows: {
-    ref: string;
-    version: string;
-    committed_in: number;
-  }[] = await answers.read(
+  const rows = await answers.read(
     'SELECT ref, input_hash, rule, status, error, answer, _elt_row_hash AS version, committed_in FROM raw_answers ORDER BY ref',
     t.signal,
   );

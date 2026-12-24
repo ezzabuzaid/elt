@@ -229,13 +229,22 @@ async function readRows(source: Source, streams: readonly Stream[]) {
   )) {
     if (message instanceof StreamStatus && message.status === 'FAILED')
       throw message.error;
-    if ('data' in message)
+    if ('data' in message) {
+      assert.ok(message.data instanceof Object);
       rows.set(message.stream, [
         ...(rows.get(message.stream) ?? []),
-        Object(message.data),
+        Object.fromEntries<unknown>(Object.entries(message.data)),
       ]);
+    }
   }
   return (stream: Stream) => rows.get(stream.name) ?? [];
+}
+
+// The parts of a key that a stream stores as a JSON array.
+function keyParts(key: unknown): unknown[] {
+  const parts: unknown = JSON.parse(String(key));
+  assert.ok(Array.isArray(parts));
+  return parts;
 }
 
 // The configured stream a full-refresh copy of stream reads.
@@ -456,8 +465,13 @@ class ScratchCalendar implements AsyncDisposable {
       lock.use(await ScratchCalendar.#turn.acquire({ signal: undefined }));
       const transaction = ScratchCalendar.#hold();
       lock.defer(() => transaction.close());
+      const opened: unknown = JSON.parse(
+        await ScratchCalendar.#run('open', {}),
+      );
+      assert.ok(opened instanceof Object);
+      const { id, title } = Object.fromEntries<unknown>(Object.entries(opened));
       const calendar = new ScratchCalendar(
-        JSON.parse(await ScratchCalendar.#run('open', {})),
+        { id: String(id), title: String(title) },
         lock,
       );
       await calendar.#empty();
@@ -507,9 +521,11 @@ class ScratchCalendar implements AsyncDisposable {
 
   // The calendar item identifier of each event, in order.
   async add(...events: readonly ScratchEvent[]): Promise<string[]> {
-    return JSON.parse(
+    const added: unknown = JSON.parse(
       await ScratchCalendar.#run('add', { calendarId: this.id, events }),
     );
+    assert.ok(Array.isArray(added));
+    return added.map(String);
   }
 
   // Renames or moves a nonrecurring event.
@@ -778,7 +794,7 @@ test('Calendar extracts every scalar stream of a calendar on this Mac into SQLit
   using database = open(sqlite.path, { readOnly: true });
   // Every column the stream documents.
   const table = (stream: Stream) => {
-    const columns = Object.keys(Object(stream.jsonSchema.properties));
+    const columns = Object.keys(stream.jsonSchema.properties ?? {});
     return database
       .prepare(
         `SELECT ${columns.map((column) => `"${column}"`).join(', ')} FROM "raw_${stream.name}" ORDER BY rowid`,
@@ -1718,7 +1734,7 @@ test('Calendar keeps the local dates of an all-day series read in a time zone ah
   assert.equal(day.startAt, '2024-12-31T21:00:00.000Z');
   assert.equal(day.occurrenceAt, '2024-12-31T21:00:00.000Z');
   assert.equal(day.occurrenceDate, '2025-01-01');
-  assert.equal(JSON.parse(String(day.id)).at(-1), '2024-12-31T21:00:00.000Z');
+  assert.equal(keyParts(day.id).at(-1), '2024-12-31T21:00:00.000Z');
   // EventKit has no time zone or place for a floating all-day event.
   assert.deepEqual(
     [day.timeZone, day.locationTitle, day.radius],
@@ -3288,7 +3304,9 @@ async function stalledGoogle(answers: ReadonlyMap<string, GoogleAnswer>) {
   });
   server.listen(0, '127.0.0.1');
   await once(server, 'listening');
-  const origin = `http://127.0.0.1:${Object(server.address()).port}`;
+  const address = server.address();
+  assert.ok(address instanceof Object);
+  const origin = `http://127.0.0.1:${address.port}`;
   const requester: GoogleRequester = {
     async request({ url, headers, signal }) {
       const { pathname, search } = new URL(url);
@@ -3442,7 +3460,7 @@ test('Calendar reads as documented views where occurrences keep their own identi
   assert.deepEqual(
     imported
       .read('SELECT "eventId" FROM events ORDER BY "occurrenceAt"')
-      .map(({ eventId }) => JSON.parse(String(eventId)).at(-1)),
+      .map(({ eventId }) => keyParts(eventId).at(-1)),
     [
       '2025-01-01T09:00:00.000Z',
       '2025-01-08T09:00:00.000Z',

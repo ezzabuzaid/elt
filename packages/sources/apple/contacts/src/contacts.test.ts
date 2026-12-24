@@ -2221,7 +2221,10 @@ test('Contacts writes each phone number in E.164, reading one without a country 
     return Object.fromEntries(
       contacts
         .read('SELECT "uniqueId", e164 FROM phone_numbers')
-        .map(({ uniqueId, e164 }) => [uniqueId, e164]),
+        .map(({ uniqueId, e164 }): [string, unknown] => [
+          String(uniqueId),
+          e164,
+        ]),
     );
   };
 

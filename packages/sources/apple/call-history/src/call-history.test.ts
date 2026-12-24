@@ -811,7 +811,7 @@ test('a store without the participant join table fails the participants stream b
     (error) => {
       assert.ok(error instanceof PipelineError);
       assert.equal(error.errors.length, 1);
-      const [cause] = error.errors;
+      const cause: unknown = error.errors[0];
       assert.ok(cause instanceof CallHistorySchemaError);
       assert.match(cause.message, /Z_\*REMOTEPARTICIPANTHANDLES/);
       return true;

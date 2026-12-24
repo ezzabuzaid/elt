@@ -19,11 +19,13 @@ import {
   type PipelineClock,
   PipelineError,
   TargetOwnedError,
+  type WatchEvent,
   passChannels,
 } from '@eltjs/elt';
 import {
   PostgresDestination,
   PostgresSyncHistory,
+  type PostgresTable,
   warehouse as declaration,
   postgresSession,
 } from '@eltjs/elt-postgresql';
@@ -406,10 +408,17 @@ function standingClock(now: number) {
   };
 }
 
+// The outcomes of a watched pass, or the event when it is not one.
+const outcomes = (
+  event: IteratorResult<WatchEvent<PostgresTable>, undefined>,
+) => (event.value?.kind === 'pass' ? event.value.outcomes : event.value);
+
 async function inspectionRows({ sql }: Warehouse, table = 'urlInspection') {
-  return (await sql`SELECT * FROM ${sql(table)} ORDER BY "inspectionUrl"`).map(
-    (row) => ({ ...row }),
-  );
+  return (
+    await sql<
+      Record<string, unknown>[]
+    >`SELECT * FROM ${sql(table)} ORDER BY "inspectionUrl"`
+  ).map((row) => ({ ...row }));
 }
 
 test('Search Console maps positional analytics keys onto its dimensions', async () => {
@@ -1408,7 +1417,7 @@ test(
     const history = query(SITE, 'date', '2024-09-01');
 
     try {
-      assert.deepEqual((await watching.next()).value?.outcomes, [
+      assert.deepEqual(outcomes(await watching.next()), [
         { copy, count: 1, deleted: 0, failures: [], cancelled: false },
       ]);
       assert.deepEqual(reads(searchConsole), [history]);
@@ -1423,7 +1432,7 @@ test(
       });
       assert.ok(probed.length >= 3, `probed ${probed.length} times`);
       clicks = 19;
-      assert.deepEqual((await next).value?.outcomes, [
+      assert.deepEqual(outcomes(await next), [
         { copy, count: 1, deleted: 0, failures: [], cancelled: false },
       ]);
       assert.deepEqual(reads(searchConsole), [history, history]);
@@ -1724,9 +1733,11 @@ test('two properties share tables through one source without deleting each other
   );
   assert.equal(searchConsole.calls.length, asked);
   const sites = async (table: string) =>
-    (await sql`SELECT "siteUrl" FROM ${sql(table)} ORDER BY "siteUrl"`).map(
-      (row) => row.siteUrl,
-    );
+    (
+      await sql<
+        { siteUrl: string }[]
+      >`SELECT "siteUrl" FROM ${sql(table)} ORDER BY "siteUrl"`
+    ).map((row) => row.siteUrl);
   assert.deepEqual(await sites('sitemaps'), [B]);
   assert.deepEqual(await sites('daily'), [A, B]);
   assert.deepEqual(await sites('countries'), [A, B]);
@@ -1866,7 +1877,7 @@ test(
     }).watch({ signal: controller.signal });
 
     try {
-      assert.deepEqual((await watching.next()).value?.outcomes, [
+      assert.deepEqual(outcomes(await watching.next()), [
         { copy, count: 1, deleted: 0, failures: [], cancelled: false },
       ]);
       assert.deepEqual(reads(searchConsole), [
@@ -1987,7 +1998,9 @@ test(
       // A probe that waited on another clock fails its check at the timeout.
       assert.deepEqual(
         (
-          await sql`SELECT error FROM _warehouse.sync_attempts WHERE status IN ('failed', 'partial')`
+          await sql<
+            { error: string | null }[]
+          >`SELECT error FROM _warehouse.sync_attempts WHERE status IN ('failed', 'partial')`
         ).map(({ error }) => error),
         [],
       );
@@ -2048,7 +2061,7 @@ test(
     }).watch({ signal: controller.signal });
 
     try {
-      assert.deepEqual((await watching.next()).value?.outcomes, [
+      assert.deepEqual(outcomes(await watching.next()), [
         { copy, count: 1, deleted: 0, failures: [], cancelled: false },
       ]);
       const polling = watching.next();
@@ -2273,7 +2286,9 @@ test('one source loads every property; a newly listed one backfills while the ot
   ]);
   assert.deepEqual(
     (
-      await sql`SELECT "siteUrl", clicks::int FROM daily ORDER BY "siteUrl"`
+      await sql<
+        { siteUrl: string; clicks: number }[]
+      >`SELECT "siteUrl", clicks::int FROM daily ORDER BY "siteUrl"`
     ).map((row) => [row.siteUrl, row.clicks]),
     [
       [A, 3],
@@ -2282,7 +2297,9 @@ test('one source loads every property; a newly listed one backfills while the ot
   );
   assert.deepEqual(
     (
-      await sql`SELECT "siteUrl", "inspectionUrl", verdict FROM inspection ORDER BY "siteUrl"`
+      await sql<
+        { siteUrl: string; inspectionUrl: string; verdict: string }[]
+      >`SELECT "siteUrl", "inspectionUrl", verdict FROM inspection ORDER BY "siteUrl"`
     ).map((row) => [row.siteUrl, row.inspectionUrl, row.verdict]),
     [
       [A, 'https://a.example/', A],
@@ -2351,9 +2368,11 @@ test('a property without permission is reported by name while the others load an
     admission: new SemaphoreSlim(1),
   });
   const loaded = async () =>
-    (await sql`SELECT DISTINCT "siteUrl" FROM daily ORDER BY "siteUrl"`).map(
-      (row) => row.siteUrl,
-    );
+    (
+      await sql<
+        { siteUrl: string }[]
+      >`SELECT DISTINCT "siteUrl" FROM daily ORDER BY "siteUrl"`
+    ).map((row) => row.siteUrl);
   // Where each property's read of the run after `from` calls starts.
   const starts = (from: number) =>
     searchConsole.calls
@@ -2617,7 +2636,7 @@ test(
     ];
 
     try {
-      assert.deepEqual((await watching.next()).value?.outcomes, [
+      assert.deepEqual(outcomes(await watching.next()), [
         { copy, count: 2, deleted: 0, failures: [], cancelled: false },
       ]);
       assert.deepEqual(reads(searchConsole).toSorted(), histories);
@@ -2636,7 +2655,7 @@ test(
         'every property is probed',
       );
       clicks[B] = 9;
-      assert.deepEqual((await next).value?.outcomes, [
+      assert.deepEqual(outcomes(await next), [
         { copy, count: 2, deleted: 0, failures: [], cancelled: false },
       ]);
       assert.deepEqual(
@@ -2645,7 +2664,9 @@ test(
       );
       assert.deepEqual(
         (
-          await sql`SELECT "siteUrl", clicks::int FROM rows ORDER BY "siteUrl"`
+          await sql<
+            { siteUrl: string; clicks: number }[]
+          >`SELECT "siteUrl", clicks::int FROM rows ORDER BY "siteUrl"`
         ).map((row) => [row.siteUrl, row.clicks]),
         [
           [A, 3],
@@ -2751,7 +2772,9 @@ test(
     ];
     const loaded = async () =>
       (
-        await sql`SELECT "siteUrl", clicks::int FROM rows ORDER BY "siteUrl"`
+        await sql<
+          { siteUrl: string; clicks: number }[]
+        >`SELECT "siteUrl", clicks::int FROM rows ORDER BY "siteUrl"`
       ).map((row) => [row.siteUrl, row.clicks]);
 
     try {
@@ -3383,7 +3406,7 @@ test('the daily quota stops inspection cleanly, and no inspection stream makes a
   assert.deepEqual(inspected(searchConsole), [
     'https://example.com/a',
     'https://example.com/b',
-    ...Array(5).fill('https://example.com/c'),
+    ...Array.from({ length: 5 }, () => 'https://example.com/c'),
   ]);
   assert.deepEqual(
     (await inspectionRows(warehouse)).map((row) => row.inspectionUrl),

@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { setImmediate } from 'node:timers/promises';
 
-import { type TimerId, createClock } from '@sinonjs/fake-timers';
+import { createClock } from '@sinonjs/fake-timers';
 import { SemaphoreSlim } from '@zukhruf/async';
 import { TemporaryFiles } from '@zukhruf/fs';
 import { TcpEndpoint } from '@zukhruf/net';
@@ -52,6 +52,7 @@ import {
 import { ArticleExtractor } from './article-extractor.ts';
 import { WebClient } from './http/web-http.ts';
 import { RecordExtractor } from './record-extractor.ts';
+import { clock } from './testing/crawl-clock.ts';
 import { withWarehouse } from './testing/warehouse.ts';
 import { type WebInput, WebSource, webInput } from './web-source.ts';
 import { WebStream } from './web-stream.ts';
@@ -394,37 +395,6 @@ test('an article that a feed and a sitemap list with and without a trailing slas
   );
   assert.equal((await ingestion.run())[0]?.count, 0);
 });
-
-// The clock of the runs, which the test moves: the waits of an origin take no
-// real time, and the clock moves by the length of each wait, also on a busy
-// machine. A real timer waits whole milliseconds and at least one, so a wait
-// here lasts its length rounded up; a fake timer shorter than a millisecond
-// would end at once, and the crawl would wait for the rest again and again.
-function clock(now: number) {
-  const fake = createClock(now);
-  const timers = new Map<object, TimerId>();
-  return {
-    fake,
-    Date: fake.Date,
-    performance: fake.performance,
-    setTimeout: (callback: () => void, ms: number) => {
-      const timer = {};
-      timers.set(
-        timer,
-        fake.setTimeout(() => {
-          timers.delete(timer);
-          callback();
-        }, Math.ceil(ms)),
-      );
-      return timer;
-    },
-    clearTimeout: (timer: unknown) => {
-      if (!(timer instanceof Object)) return;
-      fake.clearTimeout(timers.get(timer));
-      timers.delete(timer);
-    },
-  };
-}
 
 type Clock = ReturnType<typeof clock>;
 
@@ -812,7 +782,8 @@ test('failed URLs survive feed rollover and cancellation during a later retry', 
     });
     assert.ok(failure?.error instanceof AggregateError);
     // The download of /a fails in the crawler; /b downloads but holds no article.
-    const [download, extraction, ...rest] = failure.error.errors;
+    const errors: unknown[] = failure.error.errors;
+    const [download, extraction, ...rest] = errors;
     assert.deepEqual(rest, []);
     assert.ok(download instanceof CrawlError);
     assert.ok(Error.isError(download.cause));
@@ -3323,7 +3294,9 @@ test("the sync history names each web stream's own inputs as its coverage", asyn
       .all()
       .map(({ stream, selection }) => ({
         stream,
-        inputs: JSON.parse(String(selection)).inputs,
+        inputs: z
+          .object({ inputs: z.unknown() })
+          .parse(JSON.parse(String(selection))).inputs,
       })),
     [
       { stream: 'blog', inputs: [`${upstream.origin}/blog/feed.xml`] },

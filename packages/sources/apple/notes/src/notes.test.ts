@@ -389,7 +389,10 @@ test('Notes reads as documented views that follow edits and deletions', async (t
       .read(
         `SELECT id, "attachmentRef" FROM attachments WHERE id IN ('ATT-FILE', 'ATT-PHOTO')`,
       )
-      .map(({ id, attachmentRef }) => [id, attachmentRef]),
+      .map(({ id, attachmentRef }): [string, unknown] => [
+        String(id),
+        attachmentRef,
+      ]),
   );
   assert.equal(
     await readFile(

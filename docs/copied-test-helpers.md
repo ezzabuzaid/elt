@@ -143,6 +143,33 @@ A clock with the process's timers and high-resolution clock, and a wall time tha
 
 Write no new copy: #6948 decides the one form and moves each of these to it.
 
+## Crawl clock
+
+`clock(now)` gives a clock of `@sinonjs/fake-timers` whose timers wait whole milliseconds, for tests that move the time by the waits of an origin. Its `performance.now()` reads `hrtime()` of the fake clock, because the types of the package give `performance` as `any`.
+
+### Moved to `src/testing/`
+
+- `packages/sources/web/pages`: `src/testing/crawl-clock.ts`, from three places (`link-discovery.test.ts`, `origins.test.ts` and `web-source.test.ts`).
+
+### Copied, two places in the package
+
+- `packages/sdks/web/crawler`: `origins.test.ts` and `slowdown.test.ts`. A third place moves it to `src/testing/`.
+
+Mirror every fix in the three files and name them in the commit.
+
+## JSON object reader
+
+`jsonObject(text)` parses a text and gives the fields of its object as `unknown`, and fails when the text holds no object. A test reads a field without a claim about its type.
+
+| Package                             | File                           | What differs                                                     |
+| ----------------------------------- | ------------------------------ | ---------------------------------------------------------------- |
+| `packages/destinations/sqlite`      | `src/testing/json-rows.ts`     | The source. It also has `jsonRows(text)` for an array of objects |
+| `packages/sources/apple/mail`       | `src/mail.test.ts`             | Takes `unknown`                                                  |
+| `packages/sources/apple/messages`   | `src/messages-source.test.ts`  | Takes `unknown`                                                  |
+| `packages/sources/whatsapp/desktop` | `src/whatsapp-desktop.test.ts` | Takes `unknown`                                                  |
+
+A package exports no test support, so the copies stay. Mirror every fix in each copy and name each file in the commit.
+
 ## App bundle of a Node clone
 
 `app(folder)` writes an app bundle whose main executable is a clone of the test's Node binary. LaunchServices opens it as its own client, so macOS decides a privacy grant for that app and not for the terminal. A copy of an Apple binary such as `/bin/sleep` does not run outside its path (launch constraints, macOS 13), so the clone is of Node.

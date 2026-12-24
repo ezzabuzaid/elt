@@ -5,7 +5,7 @@ import { SemaphoreSlim } from '@zukhruf/async';
 import { waitFor } from '@zukhruf/testing/async';
 import { Msw } from '@zukhruf/testing/msw';
 import { Postgres } from '@zukhruf/testing/postgres';
-import { http } from 'msw';
+import { type PathParams, http } from 'msw';
 import postgres from 'postgres';
 
 import {
@@ -91,6 +91,8 @@ const civilDate = (date: string) => {
   const [year, month, day] = date.split('-').map(Number);
   return { year, month, day };
 };
+type Day = { year: number; month: number; day: number };
+type RollupRequest = { range: { start: { date: Day }; end: { date: Day } } };
 const isoDate = ({
   year,
   month,
@@ -116,86 +118,84 @@ function google(account: Account) {
     http.post('https://oauth2.googleapis.com/token', () =>
       Response.json({ access_token: 'access-token', expires_in: 3600 }),
     ),
-    http.all('https://health.googleapis.com/*', async ({ request }) => {
-      const url = new URL(request.url);
-      requests.push(url);
-      const answered = account.answer?.(url);
-      if (answered) return answered;
-      const path = url.pathname.replace('/v4/', '');
-      const singles: Record<string, Json | undefined> = {
-        // Every account has an identity.
-        'users/me/identity': account.identity ?? {
-          healthUserId: '1',
-          legacyUserId: 'ABC123',
-          name: 'users/me/identity',
-        },
-        'users/me/profile': account.profile,
-        'users/me/settings': account.settings,
-        'users/me/irnProfile': account.irnProfile,
-      };
-      if (path in singles) return Response.json(singles[path] ?? {});
-      if (path === 'users/me/pairedDevices')
-        return Response.json({ pairedDevices: account.devices ?? [] });
-      if (path.endsWith(':exportExerciseTcx')) {
-        const tcx = account.tcx?.[path.replace(':exportExerciseTcx', '')];
-        return Response.json(tcx === undefined ? {} : { tcxData: tcx });
-      }
-      const rollup =
-        /^users\/me\/dataTypes\/([^/]+)\/dataPoints:dailyRollUp$/.exec(path);
-      if (rollup) {
-        const body: {
-          range: {
-            start: { date: { year: number; month: number; day: number } };
-            end: { date: { year: number; month: number; day: number } };
-          };
-        } = JSON.parse(await request.text());
-        const rows = [];
-        for (
-          let at = Date.parse(isoDate(body.range.start.date));
-          at < Date.parse(isoDate(body.range.end.date));
-          at += DAY_MS
-        ) {
-          const date = new Date(at).toISOString().slice(0, 10);
-          const total = account.rollups?.[String(rollup[1])]?.(date);
-          if (total)
-            rows.push({
-              civilEndTime: {
-                date: civilDate(
-                  new Date(at + DAY_MS).toISOString().slice(0, 10),
-                ),
-                time: {},
-              },
-              civilStartTime: { date: civilDate(date), time: {} },
-              ...total,
-            });
+    http.all<PathParams, RollupRequest>(
+      'https://health.googleapis.com/*',
+      async ({ request }) => {
+        const url = new URL(request.url);
+        requests.push(url);
+        const answered = account.answer?.(url);
+        if (answered) return answered;
+        const path = url.pathname.replace('/v4/', '');
+        const singles: Record<string, Json | undefined> = {
+          // Every account has an identity.
+          'users/me/identity': account.identity ?? {
+            healthUserId: '1',
+            legacyUserId: 'ABC123',
+            name: 'users/me/identity',
+          },
+          'users/me/profile': account.profile,
+          'users/me/settings': account.settings,
+          'users/me/irnProfile': account.irnProfile,
+        };
+        if (path in singles) return Response.json(singles[path] ?? {});
+        if (path === 'users/me/pairedDevices')
+          return Response.json({ pairedDevices: account.devices ?? [] });
+        if (path.endsWith(':exportExerciseTcx')) {
+          const tcx = account.tcx?.[path.replace(':exportExerciseTcx', '')];
+          return Response.json(tcx === undefined ? {} : { tcxData: tcx });
         }
-        return Response.json(rows.length ? { rollupDataPoints: rows } : {});
-      }
-      const list = /^users\/me\/dataTypes\/([^/]+)\/dataPoints$/.exec(path);
-      if (!list) return new Response(null, { status: 404 });
-      const type = String(list[1]);
-      let points = account.points?.[type] ?? [];
-      const everyDay = account.everyDay?.[type];
-      if (everyDay) {
-        const since = /\.date >= "(\d{4}-\d\d-\d\d)"/.exec(
-          url.searchParams.get('filter') ?? '',
-        )?.[1];
-        // Without a start, Google keeps answering dates; ten stand for them.
-        const from = Date.parse(since ?? '2026-09-21');
-        points = [];
-        for (let at = Date.parse('2026-10-15'); at >= from; at -= DAY_MS)
-          points.push(everyDay(new Date(at).toISOString().slice(0, 10)));
-      }
-      const offset = Number(url.searchParams.get('pageToken') ?? 0);
-      const page = points.slice(offset, offset + 2);
-      if (page.length === 0) return Response.json({});
-      return Response.json({
-        dataPoints: page,
-        ...(offset + 2 < points.length && {
-          nextPageToken: String(offset + 2),
-        }),
-      });
-    }),
+        const rollup =
+          /^users\/me\/dataTypes\/([^/]+)\/dataPoints:dailyRollUp$/.exec(path);
+        if (rollup) {
+          const body = await request.json();
+          const rows = [];
+          for (
+            let at = Date.parse(isoDate(body.range.start.date));
+            at < Date.parse(isoDate(body.range.end.date));
+            at += DAY_MS
+          ) {
+            const date = new Date(at).toISOString().slice(0, 10);
+            const total = account.rollups?.[String(rollup[1])]?.(date);
+            if (total)
+              rows.push({
+                civilEndTime: {
+                  date: civilDate(
+                    new Date(at + DAY_MS).toISOString().slice(0, 10),
+                  ),
+                  time: {},
+                },
+                civilStartTime: { date: civilDate(date), time: {} },
+                ...total,
+              });
+          }
+          return Response.json(rows.length ? { rollupDataPoints: rows } : {});
+        }
+        const list = /^users\/me\/dataTypes\/([^/]+)\/dataPoints$/.exec(path);
+        if (!list) return new Response(null, { status: 404 });
+        const type = String(list[1]);
+        let points = account.points?.[type] ?? [];
+        const everyDay = account.everyDay?.[type];
+        if (everyDay) {
+          const since = /\.date >= "(\d{4}-\d\d-\d\d)"/.exec(
+            url.searchParams.get('filter') ?? '',
+          )?.[1];
+          // Without a start, Google keeps answering dates; ten stand for them.
+          const from = Date.parse(since ?? '2026-09-21');
+          points = [];
+          for (let at = Date.parse('2026-10-15'); at >= from; at -= DAY_MS)
+            points.push(everyDay(new Date(at).toISOString().slice(0, 10)));
+        }
+        const offset = Number(url.searchParams.get('pageToken') ?? 0);
+        const page = points.slice(offset, offset + 2);
+        if (page.length === 0) return Response.json({});
+        return Response.json({
+          dataPoints: page,
+          ...(offset + 2 < points.length && {
+            nextPageToken: String(offset + 2),
+          }),
+        });
+      },
+    ),
   );
   return { requests, [Symbol.asyncDispose]: () => server.cleanup() };
 }
@@ -248,7 +248,9 @@ function skippingWaits(): PipelineClock {
 }
 
 async function rows(warehouse: Warehouse, table: string, order = '1') {
-  return warehouse.sql.unsafe(`SELECT * FROM "${table}" ORDER BY ${order}`);
+  return warehouse.sql.unsafe<Record<string, unknown>[]>(
+    `SELECT * FROM "${table}" ORDER BY ${order}`,
+  );
 }
 
 const profile = {
@@ -350,7 +352,7 @@ test('every stream loads into a table of its own, and a type the account has no 
 
   await load(warehouse, t.signal, source);
 
-  const tables = await warehouse.sql`
+  const tables = await warehouse.sql<{ table_name: string }[]>`
     SELECT table_name FROM information_schema.tables
     WHERE table_schema = '_warehouse' AND table_name LIKE 'raw\\_%'`;
   assert.deepEqual(
@@ -553,7 +555,7 @@ test('a daily type and the rollups start on the day the user joined, and the rol
 
   const days = async (table: string) =>
     (
-      await warehouse.sql.unsafe(
+      await warehouse.sql.unsafe<{ date: string }[]>(
         `SELECT date::text FROM "${table}" ORDER BY date`,
       )
     ).map(({ date }) => date);
@@ -1072,9 +1074,11 @@ test('watching wakes every stream when a device syncs, and none while nothing mo
   ]);
   // The second pass loaded the sync, not a pass a check made before it.
   assert.deepEqual(
-    [...(await sql`SELECT "lastSyncTime" FROM "pairedDevices"`)].map(
-      ({ lastSyncTime }) => new Date(lastSyncTime).toISOString(),
-    ),
+    [
+      ...(await sql<
+        { lastSyncTime: Date }[]
+      >`SELECT "lastSyncTime" FROM "pairedDevices"`),
+    ].map(({ lastSyncTime }) => new Date(lastSyncTime).toISOString()),
     ['2026-10-15T09:00:00.000Z'],
   );
 });

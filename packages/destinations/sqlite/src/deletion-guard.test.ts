@@ -252,7 +252,7 @@ test("a DELETE whose cursor is not of the cursor field's type fails the run, nam
 
   await assert.rejects(run, (error) => {
     assert.ok(error instanceof PipelineError);
-    const [refused] = error.errors;
+    const refused: unknown = error.errors[0];
     assert.ok(refused instanceof TypeError);
     assert.equal(
       refused.message,

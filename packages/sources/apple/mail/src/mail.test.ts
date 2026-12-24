@@ -442,13 +442,21 @@ const expectedSmtpServers = [
     },
   },
 ];
+// The fields of an object that is kept as JSON.
+function jsonObject(text: unknown): Record<string, unknown> {
+  const value: unknown = JSON.parse(String(text));
+  assert.ok(value instanceof Object, 'the text holds an object');
+  assert.ok(!Array.isArray(value), 'the text holds no list');
+  return Object.fromEntries<unknown>(Object.entries(value));
+}
+
 // Account and SMTP rows as a consumer reads them: properties parsed from JSON.
 function parsedProperties(found: Record<string, unknown>[]) {
   return found
     .map(({ id, identifier, properties }) => ({
       id,
       identifier,
-      properties: JSON.parse(String(properties)),
+      properties: jsonObject(properties),
     }))
     .sort(byId);
 }
@@ -1561,8 +1569,8 @@ test('A property list that Mail writes again after the listing loads as it stand
 
   assertFailed(failed, {});
   assert.deepEqual(
-    values(records, 'mailboxProperties', 'properties').map((properties) =>
-      JSON.parse(String(properties)),
+    values(records, 'mailboxProperties', 'properties').map(
+      (properties): unknown => JSON.parse(String(properties)),
     ),
     [{ written: 'while Mail was open' }],
   );
@@ -2405,14 +2413,19 @@ test('Mail message streams re-read only messages whose files or index attachment
       rows(
         join(dir.path, 'out.sqlite'),
         "SELECT stream ->> '$.copy' AS id, json_group_object(key ->> '$', json(value)) AS groups FROM zukhruf_checkpoint_states WHERE stream ->> '$.copy' IN ('messageFiles','messageHeaders','messageParts','attachments') AND state = 'diff' GROUP BY id ORDER BY id",
-      ).map(({ id, groups }) => [id, JSON.parse(String(groups))]),
+      ).map(({ id, groups }): [string, Record<string, unknown>] => [
+        String(id),
+        jsonObject(groups),
+      ]),
     );
+  const fingerprint = (group: unknown): unknown =>
+    Reflect.get(Object(group), 'fingerprint');
   await run.run();
   const saved = groups();
-  assert.deepEqual(Object.keys(saved.messageHeaders), ['1']);
-  assert.deepEqual(Object.keys(saved.messageFiles), ['1', '2']);
+  assert.deepEqual(Object.keys(saved.messageHeaders ?? {}), ['1']);
+  assert.deepEqual(Object.keys(saved.messageFiles ?? {}), ['1', '2']);
   // Message 2 has no file yet; its indexed attachment is still a group.
-  assert.deepEqual(Object.keys(saved.attachments), ['1', '2']);
+  assert.deepEqual(Object.keys(saved.attachments ?? {}), ['1', '2']);
 
   assert.deepEqual(await changed(), {});
   assert.deepEqual(groups(), saved);
@@ -2430,8 +2443,8 @@ test('Mail message streams re-read only messages whose files or index attachment
     [{ filename: 'renamed.txt' }],
   );
   assert.equal(
-    groups().messageHeaders['1'].fingerprint,
-    saved.messageHeaders['1'].fingerprint,
+    fingerprint(groups().messageHeaders?.['1']),
+    fingerprint(saved.messageHeaders?.['1']),
   );
 
   // A partial download completed under the full name is read again: the

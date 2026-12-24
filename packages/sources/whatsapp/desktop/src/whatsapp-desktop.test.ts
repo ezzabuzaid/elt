@@ -1096,6 +1096,14 @@ async function pipeline(
   });
 }
 
+// The fields of an object that is kept as JSON.
+function jsonObject(text: unknown): Record<string, unknown> {
+  const value: unknown = JSON.parse(String(text));
+  assert.ok(value instanceof Object, 'the text holds an object');
+  assert.ok(!Array.isArray(value), 'the text holds no list');
+  return Object.fromEntries<unknown>(Object.entries(value));
+}
+
 function rows(path: string, sql: string) {
   using db = open(path, { readOnly: true });
   return db
@@ -2685,7 +2693,10 @@ test('compact message scans keep unchanged groups across reopened pipelines and 
       rows(
         join(dir.path, 'out.sqlite'),
         "SELECT stream ->> '$.copy' AS id, json_group_object(key ->> '$', json(value)) AS groups FROM zukhruf_checkpoint_states WHERE state = 'diff' GROUP BY id ORDER BY id",
-      ).map(({ id, groups }) => [String(id), JSON.parse(String(groups))]),
+      ).map(({ id, groups }): [string, Record<string, unknown>] => [
+        String(id),
+        jsonObject(groups),
+      ]),
     );
   const first = await open();
   await first.run();
@@ -2714,11 +2725,15 @@ test('compact message scans keep unchanged groups across reopened pipelines and 
     ),
   );
   const edited = groups();
+  const fingerprint = (group: unknown): unknown =>
+    Reflect.get(Object(group), 'fingerprint');
   for (const name of selected) {
-    assert.deepEqual(Object.keys(edited[name]), Object.keys(saved[name]));
+    const before = saved[name] ?? {};
+    const after = edited[name] ?? {};
+    assert.deepEqual(Object.keys(after), Object.keys(before));
     assert.equal(
-      Object.keys(saved[name]).filter(
-        (key) => edited[name][key].fingerprint !== saved[name][key].fingerprint,
+      Object.keys(before).filter(
+        (key) => fingerprint(after[key]) !== fingerprint(before[key]),
       ).length,
       1,
     );

@@ -369,25 +369,27 @@ function expectedFields(
 ) {
   const notNull = new Map(columns.map(({ name, notNull }) => [name, notNull]));
   return Object.fromEntries(
-    layout(columns, kinds).flatMap(({ name, main, sides }) => {
-      const { type, ...format } = mainField[main];
-      return [
-        [
-          name,
-          {
-            type:
-              notNull.get(name) === true && sides.length === 0
-                ? type
-                : [type, 'null'],
-            ...format,
-          },
-        ],
-        ...sides.map(({ side, field }) => {
-          const { type: sideType, ...sideFormat } = sideField[side];
-          return [field, { type: [sideType, 'null'], ...sideFormat }];
-        }),
-      ];
-    }),
+    layout(columns, kinds).flatMap(
+      ({ name, main, sides }): [string, object][] => {
+        const { type, ...format } = mainField[main];
+        return [
+          [
+            name,
+            {
+              type:
+                notNull.get(name) === true && sides.length === 0
+                  ? type
+                  : [type, 'null'],
+              ...format,
+            },
+          ],
+          ...sides.map(({ side, field }): [string, object] => {
+            const { type: sideType, ...sideFormat } = sideField[side];
+            return [field, { type: [sideType, 'null'], ...sideFormat }];
+          }),
+        ];
+      },
+    ),
   );
 }
 
@@ -541,7 +543,7 @@ async function files(directory: string) {
       (await readdir(directory))
         .filter((name) => name.startsWith('upstream.db'))
         .sort()
-        .map(async (name) => [
+        .map(async (name): Promise<[string, string]> => [
           name,
           name.endsWith('-shm')
             ? 'present'

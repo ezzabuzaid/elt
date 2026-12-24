@@ -186,11 +186,13 @@ async function readRows(source: Source, streams: readonly Stream[]) {
   )) {
     if (message instanceof StreamStatus && message.status === 'FAILED')
       throw message.error;
-    if ('data' in message)
+    if ('data' in message) {
+      assert.ok(message.data instanceof Object);
       rows.set(message.stream, [
         ...(rows.get(message.stream) ?? []),
-        Object(message.data),
+        Object.fromEntries<unknown>(Object.entries(message.data)),
       ]);
+    }
   }
   return (stream: Stream) => rows.get(stream.name) ?? [];
 }
@@ -201,6 +203,14 @@ const configured = (stream: Stream) =>
     syncMode: 'full_refresh',
     destinationSyncMode: 'overwrite',
   });
+
+// The fields of an object that is kept as JSON.
+function jsonObject(text: unknown): Record<string, unknown> {
+  const value: unknown = JSON.parse(String(text));
+  assert.ok(value instanceof Object, 'the text holds an object');
+  assert.ok(!Array.isArray(value), 'the text holds no list');
+  return Object.fromEntries<unknown>(Object.entries(value));
+}
 
 // One read of first then second, with a write committed between them; returns
 // what second read and what a later read sees.
@@ -214,7 +224,7 @@ const acrossStreams = async (
     messages
       .flatMap((message) =>
         'data' in message && message.stream === second.name
-          ? [Reflect.get(Object(message.data), field)]
+          ? [String(Reflect.get(Object(message.data), field))]
           : [],
       )
       .sort();
@@ -1208,8 +1218,8 @@ test('property lists decode as Foundation wrote them', async () => {
     bytes: 'AQID',
     list: [1, 'two'],
   });
-  const { richLinkMetadata, ...archived } = JSON.parse(
-    String(message('m-link')?.payloadData),
+  const { richLinkMetadata, ...archived } = jsonObject(
+    message('m-link')?.payloadData,
   );
   assert.deepEqual(archived, {
     when: '2025-01-02T03:04:05.000Z',
@@ -1218,13 +1228,13 @@ test('property lists decode as Foundation wrote them', async () => {
     bytes: 'YWJj',
     url: 'https://example.com/dir/page',
   });
-  assert.equal(richLinkMetadata.$class, 'LPLinkMetadata');
+  assert.partialDeepStrictEqual(richLinkMetadata, { $class: 'LPLinkMetadata' });
   assert.deepEqual(
     rows(source.linkPreviews).map(({ messageGuid, url, title, metadata }) => ({
       messageGuid,
       url,
       title,
-      class: JSON.parse(String(metadata)).$class,
+      class: jsonObject(metadata).$class,
     })),
     [
       {
@@ -1396,7 +1406,10 @@ test('Messages reads as documented views joined on both handle keys and counted 
   const files = Object.fromEntries(
     messages
       .read(`SELECT guid, "attachmentRef" FROM attachments`)
-      .map(({ guid, attachmentRef }) => [guid, attachmentRef]),
+      .map(({ guid, attachmentRef }): [string, unknown] => [
+        String(guid),
+        attachmentRef,
+      ]),
   );
   assert.equal(
     await readFile(

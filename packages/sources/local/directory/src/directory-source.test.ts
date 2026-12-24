@@ -1167,14 +1167,11 @@ test(
       await passes.next();
       await writeFile(join(folder.path, 'b.md'), '1');
 
-      const { value } = await stepped.until(
-        passes.next(),
-        checkInterval,
-        t.signal,
-      );
+      const next = await stepped.until(passes.next(), checkInterval, t.signal);
 
-      assert.equal(value?.kind, 'pass');
-      assert.equal(value.outcomes[0]?.count, 1);
+      assert.ok(!next.done);
+      assert.strictEqual(next.value.kind, 'pass');
+      assert.equal(next.value.outcomes[0]?.count, 1);
       using database = open(host.destination.path, { readOnly: true });
       const started = database
         .prepare('SELECT max("started_at") AS "at" FROM "sync_status"')
@@ -1204,9 +1201,10 @@ test(
       // made before the watch can start a pass of its own.
       const nextLoad = async () => {
         for (;;) {
-          const { value } = await passes.next();
-          assert.equal(value?.kind, 'pass');
-          const count = value.outcomes[0]?.count ?? 0;
+          const next = await passes.next();
+          assert.ok(!next.done);
+          assert.strictEqual(next.value.kind, 'pass');
+          const count = next.value.outcomes[0]?.count ?? 0;
           if (count > 0) return count;
         }
       };
@@ -1248,11 +1246,13 @@ test('a watch reports a folder that goes away, and loads it again when it comes 
     const back = await stepped.until(passes.next(), checkInterval, t.signal);
 
     assert.ok(goneAt <= 2 * checkInterval, `it took ${goneAt} ms`);
-    assert.equal(gone.value?.kind, 'pass');
+    assert.ok(!gone.done);
+    assert.strictEqual(gone.value.kind, 'pass');
     const [failed] = gone.value.outcomes;
     assert.equal(failed?.deleted, 0);
     assert.ok(failed.failures[0]?.error instanceof DirectoryUnavailableError);
-    assert.equal(back.value?.kind, 'pass');
+    assert.ok(!back.done);
+    assert.strictEqual(back.value.kind, 'pass');
     assert.equal(back.value.outcomes[0]?.count, 1);
     assert.deepEqual(host.files(), [join(disk, 'a.md'), join(disk, 'b.md')]);
   } finally {

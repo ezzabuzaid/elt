@@ -287,7 +287,7 @@ function retrieval(
 
 async function rowsOf(url: string, query: string) {
   await using sql = postgres(url, { max: 1, onnotice: () => {} });
-  return [...(await sql.unsafe(query))];
+  return [...(await sql.unsafe<Record<string, unknown>[]>(query))];
 }
 
 const ids = ({

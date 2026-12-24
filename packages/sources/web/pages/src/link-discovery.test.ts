@@ -3,7 +3,6 @@ import { join } from 'node:path';
 import { test } from 'node:test';
 import { setImmediate } from 'node:timers/promises';
 
-import { type TimerId, createClock } from '@sinonjs/fake-timers';
 import { SemaphoreSlim } from '@zukhruf/async';
 import { TemporaryFiles } from '@zukhruf/fs';
 import { TcpEndpoint } from '@zukhruf/net';
@@ -29,6 +28,7 @@ import {
 } from '@eltjs/sdk-web-crawler';
 
 import { ArticleExtractor } from './article-extractor.ts';
+import { clock } from './testing/crawl-clock.ts';
 import { withWarehouse } from './testing/warehouse.ts';
 import { WebSource } from './web-source.ts';
 import { WebStream } from './web-stream.ts';
@@ -450,37 +450,6 @@ test('Markdown pages supply links, and feeds declared on crawled pages are read 
   assert.equal(requests.filter((url) => url === '/articles/extra').length, 1);
   assert.equal(requests.filter((url) => url === '/extra/2').length, 1);
 });
-
-// The clock of the runs, which the test moves: the waits of an origin take no
-// real time, and the clock moves by the length of each wait, also on a busy
-// machine. A real timer waits whole milliseconds and at least one, so a wait
-// here lasts its length rounded up; a fake timer shorter than a millisecond
-// would end at once, and the crawl would wait for the rest again and again.
-function clock(now: number) {
-  const fake = createClock(now);
-  const timers = new Map<object, TimerId>();
-  return {
-    fake,
-    Date: fake.Date,
-    performance: fake.performance,
-    setTimeout: (callback: () => void, ms: number) => {
-      const timer = {};
-      timers.set(
-        timer,
-        fake.setTimeout(() => {
-          timers.delete(timer);
-          callback();
-        }, Math.ceil(ms)),
-      );
-      return timer;
-    },
-    clearTimeout: (timer: unknown) => {
-      if (!(timer instanceof Object)) return;
-      fake.clearTimeout(timers.get(timer));
-      timers.delete(timer);
-    },
-  };
-}
 
 type Clock = ReturnType<typeof clock>;
 

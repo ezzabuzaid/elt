@@ -392,8 +392,9 @@ const finishedDraft = async (lake: Lake) => {
 const stopBeforeRename = async (lake: Lake, load: Load, commit = 0) => {
   const lines = load.lines()[Symbol.asyncIterator]();
   const tells = async (line: string) => {
-    const { value } = await lines.next();
-    assert.equal(value, line, `the load was not stopped in commit ${commit}`);
+    const next = await lines.next();
+    const told: unknown = next.value;
+    assert.equal(told, line, `the load was not stopped in commit ${commit}`);
   };
   for (let earlier = 0; earlier < commit; earlier += 1) {
     await tells('committing');
@@ -812,12 +813,20 @@ test('a reader in another process counts whole commits only while appends add fi
     .run();
   reader.stdin.end();
   const lines = await Array.fromAsync(reader.lines());
-  const { right, wrong, whole, partial } = JSON.parse(lines.at(-1) ?? '');
+  const told: unknown = JSON.parse(lines.at(-1) ?? '');
+  assert.ok(told instanceof Object);
+  const { right, wrong, whole, partial } = Object.fromEntries<unknown>(
+    Object.entries(told),
+  );
 
-  assert.equal(partial, 0, `${partial} looks found a file that is not whole`);
+  assert.equal(
+    partial,
+    0,
+    `${Number(partial)} looks found a file that is not whole`,
+  );
   assert.equal(whole, commits - 1);
   assert.deepEqual(wrong, []);
-  assert.ok(right >= 2, `${right} right reads`);
+  assert.ok(Number(right) >= 2, `${Number(right)} right reads`);
   assert.equal((await lake.ids()).length, commits * 3000);
 });
 

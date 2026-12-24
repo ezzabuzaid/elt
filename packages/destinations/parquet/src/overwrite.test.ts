@@ -298,15 +298,20 @@ test('a reader in another process always finds the file and counts every row of 
   for (let version = 1; version <= 100; version += 1) await replace(version);
   reader.stdin.end();
   const lines = await Array.fromAsync(reader.lines());
-  const { right, wrong, versions, found, missing } = JSON.parse(
-    lines.at(-1) ?? '',
-  );
+  const told: unknown = JSON.parse(lines.at(-1) ?? '');
+  assert.ok(told instanceof Object);
+  const { right, wrong, versions, found, missing } =
+    Object.fromEntries<unknown>(Object.entries(told));
 
-  assert.equal(missing, 0, `missing ${missing} times, found ${found} times`);
-  assert.ok(found >= 10_000, `found ${found} times`);
+  assert.equal(
+    missing,
+    0,
+    `missing ${Number(missing)} times, found ${Number(found)} times`,
+  );
+  assert.ok(Number(found) >= 10_000, `found ${Number(found)} times`);
   assert.deepEqual(wrong, []);
-  assert.ok(right >= 20, `${right} right reads`);
-  assert.ok(versions >= 5, `reads of ${versions} versions`);
+  assert.ok(Number(right) >= 20, `${Number(right)} right reads`);
+  assert.ok(Number(versions) >= 5, `reads of ${Number(versions)} versions`);
 });
 
 test('an overwrite takes a column that changed its type, a new one and the loss of one', async () => {
@@ -859,10 +864,12 @@ void test.each(
 
 test('a field that is an object outside an array is refused before the source is read', async () => {
   await using scratch = await new TemporaryFiles().directory('elt-parquet-');
-  // The type of a field has no object, so only a schema read as JSON has one.
-  const size: Properties = JSON.parse(
-    '{"size":{"type":"object","properties":{"width":{"type":"number"}}}}',
-  );
+  // A schema that a host reads as JSON can hold an object here, which the type
+  // refuses.
+  const size: Properties = {
+    // @ts-expect-error The type of a field has no object.
+    size: { type: 'object', properties: { width: { type: 'number' } } },
+  };
   const source = new Products({ ...id, ...size }, [
     { id: 1, size: { width: 2 } },
   ]);

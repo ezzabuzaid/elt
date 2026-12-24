@@ -881,7 +881,7 @@ test('a table in a layout this reader does not know fails only the stream that r
     (error) => {
       assert.ok(error instanceof PipelineError);
       assert.equal(error.errors.length, 1);
-      const [cause] = error.errors;
+      const cause: unknown = error.errors[0];
       assert.ok(Error.isError(cause));
       assert.equal(cause.name, 'MissingColumnsError');
       assert.match(cause.message, /ZAUTHORIZATION\.ZOPTIONS/);

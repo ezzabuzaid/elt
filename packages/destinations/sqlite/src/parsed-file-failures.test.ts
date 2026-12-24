@@ -23,6 +23,7 @@ import {
 } from '@eltjs/elt';
 
 import { SQLiteDestination, SQLiteSyncHistory } from './index.ts';
+import { jsonRows } from './testing/json-rows.ts';
 import { withWarehouse } from './testing/warehouse.ts';
 
 // The upstream of the test source, which never changes: a watch reads it
@@ -154,7 +155,7 @@ async function parsedImport(
         ],
         { env: process.env, clock: globalThis },
       ).run({ signal });
-      return JSON.parse(stdout);
+      return jsonRows(stdout);
     },
   };
 }
@@ -185,7 +186,7 @@ test('under a watch, a file whose parse escalates a failure ends the watch with 
     async () => {
       assert.ok(
         (await imported.read(copies, holdingLimit)).some(
-          ({ attempt }: { attempt: string }) => attempt !== 'running',
+          ({ attempt }) => attempt !== 'running',
         ),
         'no pass ended',
       );

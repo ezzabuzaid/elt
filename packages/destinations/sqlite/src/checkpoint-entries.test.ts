@@ -167,7 +167,7 @@ async function valuesOf(
 ): Promise<Record<string, Record<string, unknown>>> {
   return Object.fromEntries(
     await Promise.all(
-      spaces.map(async (space) => [
+      spaces.map(async (space): Promise<[string, Record<string, unknown>]> => [
         space,
         Object.fromEntries(
           await Array.fromAsync(states.state(space, json).entries()),

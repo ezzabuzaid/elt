@@ -45,7 +45,13 @@ function clock(now: number) {
   return {
     fake,
     Date: fake.Date,
-    performance: fake.performance,
+    // fake.performance is any; its now() reads this same time.
+    performance: {
+      now: () => {
+        const [seconds = 0, nanoseconds = 0] = fake.hrtime();
+        return seconds * 1000 + nanoseconds / 1e6;
+      },
+    },
     setTimeout: (callback: () => void, ms: number) => {
       const timer = {};
       timers.set(

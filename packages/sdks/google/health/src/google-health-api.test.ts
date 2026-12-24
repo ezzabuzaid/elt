@@ -3,6 +3,7 @@ import { test } from 'node:test';
 
 import { Msw } from '@zukhruf/testing/msw';
 import { HttpResponse, http } from 'msw';
+import { z } from 'zod';
 
 import { GoogleGrant, GoogleOAuthApp } from '@eltjs/google-auth';
 
@@ -290,7 +291,13 @@ test('an account with no Google Health profile is refused with a typed error tha
 });
 
 // A civil date as the API spells one, and its ISO day.
-type CivilDate = { date?: { year?: number; month?: number; day?: number } };
+const civilDate = z.object({
+  date: z
+    .object({ year: z.number(), month: z.number(), day: z.number() })
+    .partial()
+    .optional(),
+});
+type CivilDate = z.infer<typeof civilDate>;
 const iso = (civil: CivilDate | undefined) =>
   new Date(
     Date.UTC(
@@ -306,10 +313,12 @@ test('a daily rollup over a long range comes back for every day, though each req
   // As live on 2026-10-15: total-calories answers at most 14 days per
   // request, and a request's page must cover its whole range.
   await using health = google(async (request) => {
-    const body: {
-      range: { start: CivilDate; end: CivilDate };
-      pageSize?: number;
-    } = await request.json();
+    const body = z
+      .object({
+        range: z.object({ start: civilDate, end: civilDate }),
+        pageSize: z.number().optional(),
+      })
+      .parse(await request.json());
     const start = Date.parse(iso(body.range.start));
     const days = (Date.parse(iso(body.range.end)) - start) / 86_400_000;
     if (days > 14)

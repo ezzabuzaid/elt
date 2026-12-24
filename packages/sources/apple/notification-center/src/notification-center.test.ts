@@ -508,17 +508,13 @@ test('every Notification Center stream loads the store decoded, and a second run
   );
   // The payload keeps what usernoted stores beyond the named fields, with
   // nested archives decoded where they sit.
-  const payload = JSON.parse(
-    String(
-      rows(
-        out,
-        `SELECT payload FROM notifications WHERE uuid = '${messagesDelivery.uuid}'`,
-      )[0]?.payload,
+  assert.deepEqual(
+    rows(
+      out,
+      `SELECT payload ->> '$.orig' AS orig, payload ->> '$.req.dest' AS dest, payload -> '$.req.uncc' AS uncc FROM notifications WHERE uuid = '${messagesDelivery.uuid}'`,
     ),
+    [{ orig: 2, dest: 15, uncc: '{"identifier":"chat-1"}' }],
   );
-  assert.equal(payload.orig, 2);
-  assert.equal(payload.req.dest, 15);
-  assert.deepEqual(payload.req.uncc, { identifier: 'chat-1' });
   assert.deepEqual(
     rows(out, 'SELECT id, bundleId, badge FROM apps ORDER BY id'),
     [

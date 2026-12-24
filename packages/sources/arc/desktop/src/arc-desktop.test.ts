@@ -916,12 +916,19 @@ test('this Mac’s Arc sidebar loads read-only through the real pipeline', async
 
   // Counted from the file itself, not through the SDK: every item but the
   // containers of the spaces and favorites, and every space.
-  const container = JSON.parse(text).sidebar.containers.find(
-    (entry: { spaces?: unknown }) => entry.spaces !== undefined,
-  );
   const isObject = (value: unknown): value is Record<string, unknown> =>
     typeof value === 'object' && value !== null && !Array.isArray(value);
-  const objects = (list: unknown[]) => list.filter(isObject);
+  const objects = (list: unknown) => {
+    assert.ok(Array.isArray(list));
+    return list.filter(isObject);
+  };
+  const stored: unknown = JSON.parse(text);
+  assert.ok(isObject(stored));
+  assert.ok(isObject(stored.sidebar));
+  const container = objects(stored.sidebar.containers).find(
+    ({ spaces }) => spaces !== undefined,
+  );
+  assert.ok(container);
   const items = objects(container.items).filter(
     ({ data }) => isObject(data) && !('itemContainer' in data),
   ).length;

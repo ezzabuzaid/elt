@@ -235,7 +235,7 @@ void test.each(brokenArchives, ([label, profiles, document, message]) =>
       run.run(),
       (error) => {
         assert.ok(error instanceof PipelineError, label);
-        const [cause] = error.errors;
+        const cause: unknown = error.errors[0];
         assert.ok(cause instanceof DiaArchiveFormatError, label);
         assert.match(cause.message, message, label);
         assert.deepEqual(failureTypes(error), ['system'], label);
@@ -263,7 +263,7 @@ test('an archive read in the middle of a write that is not a rename fails the pa
   await writeFile(diaArchivePath(dir.path), '{"version":2,"contain');
   await assert.rejects(run.run(), (error) => {
     assert.ok(error instanceof PipelineError);
-    const [cause] = error.errors;
+    const cause: unknown = error.errors[0];
     assert.ok(cause instanceof DiaArchiveFormatError);
     assert.match(cause.message, /the file is not JSON/);
     return true;
@@ -328,7 +328,8 @@ test(
     try {
       await assert.rejects(run.run(), (error) => {
         assert.ok(error instanceof PipelineError);
-        const [cause, ...others] = error.errors;
+        const errors: unknown[] = error.errors;
+        const [cause, ...others] = errors;
         assert.deepEqual(others, []);
         assert.ok(cause instanceof StoreUnavailableError);
         assert.equal(cause.message, `Dia's archive at ${path} cannot be read.`);
@@ -357,7 +358,8 @@ test('an archive path that the system cannot read as a file fails as itself, the
 
   await assert.rejects(run.run(), (error) => {
     assert.ok(error instanceof PipelineError);
-    const [cause, ...others] = error.errors;
+    const errors: unknown[] = error.errors;
+    const [cause, ...others] = errors;
     assert.deepEqual(others, []);
     assert.ok(!(cause instanceof StoreUnavailableError));
     assert.ok(Error.isError(cause));
@@ -696,16 +698,16 @@ test('this Mac’s Dia archive loads every archived tab, and a second read write
   );
   // Each profile loads as many tabs as the file lists for it, read here
   // apart from the SDK.
-  const file: {
-    containers: { id: { profile: { _0: string } }; archivedTabs: unknown[] }[];
-  } = JSON.parse(await readFile(diaArchivePath(homedir()), 'utf8'));
-  const listed = new Map<string, number>();
-  for (const { id, archivedTabs } of file.containers)
-    if (archivedTabs.length > 0)
-      listed.set(
-        id.profile._0,
-        (listed.get(id.profile._0) ?? 0) + archivedTabs.length,
-      );
+  using json = open(':memory:');
+  const listed = new Map(
+    json
+      .prepare(
+        `SELECT value ->> '$.id.profile._0' AS profileId, sum(json_array_length(value, '$.archivedTabs')) AS n
+        FROM json_each(?, '$.containers') WHERE json_array_length(value, '$.archivedTabs') > 0 GROUP BY profileId`,
+      )
+      .all(await readFile(diaArchivePath(homedir()), 'utf8'))
+      .map(({ profileId, n }) => [String(profileId), Number(n)]),
+  );
   assert.deepEqual(
     new Map(
       rows(

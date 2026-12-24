@@ -521,7 +521,11 @@ void test.each(
 );
 
 // Each kind of failure a run's copies reported, once.
-function failureTypes(error: PipelineError<Target>): string[] {
+function failureTypes(error: {
+  readonly results: readonly {
+    readonly failures: readonly { readonly failureType: string }[];
+  }[];
+}): string[] {
   return [
     ...new Set(
       error.results.flatMap(({ failures }) =>
@@ -1440,7 +1444,11 @@ test('each image loads with its file, and an image the issuer replaces loads aga
     Object.fromEntries(
       await Promise.all(
         rows(out, 'SELECT passId, path, attachmentRef FROM passImages').map(
-          async ({ passId, path, attachmentRef }) => {
+          async ({
+            passId,
+            path,
+            attachmentRef,
+          }): Promise<[string, Buffer]> => {
             assert.equal(
               typeof attachmentRef,
               'string',

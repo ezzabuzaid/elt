@@ -26,6 +26,7 @@ import {
 } from '@eltjs/elt';
 
 import { SQLiteDestination, SQLiteSyncHistory, View } from './index.ts';
+import { jsonRows } from './testing/json-rows.ts';
 import { withWarehouse } from './testing/warehouse.ts';
 
 // The upstream of a test source, which the test fills before it reads: a
@@ -131,7 +132,7 @@ async function shell(database: string, sql: string, signal: AbortSignal) {
     ],
     { env: process.env, clock: globalThis },
   ).run({ signal });
-  return { rows: stdout === '' ? [] : JSON.parse(stdout), stderr };
+  return { rows: stdout === '' ? [] : jsonRows(stdout), stderr };
 }
 
 const views = (path: string) => {

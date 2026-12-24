@@ -11,6 +11,7 @@ import {
   Connection,
   Copy,
   type CopyConfiguration,
+  type CopyOutcome,
   type LoadedRow,
   Pipeline,
   PipelineError,
@@ -23,6 +24,7 @@ import {
   ComputedDataset,
   SQLiteDestination,
   SQLiteSyncHistory,
+  type SQLiteTable,
   View,
 } from './index.ts';
 import { withWarehouse } from './testing/warehouse.ts';
@@ -153,7 +155,7 @@ const failedCopies = async (run: Promise<unknown>) => {
   assert.ok(error instanceof PipelineError, String(error));
   return error.results
     .filter(({ failures }) => failures.length > 0)
-    .map(({ copy, failures }) => [
+    .map(({ copy, failures }: CopyOutcome<SQLiteTable>) => [
       copy.to.name,
       ...failures.map(({ error }) =>
         Error.isError(error) ? error.message : String(error),

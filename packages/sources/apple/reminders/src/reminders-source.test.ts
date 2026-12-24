@@ -218,11 +218,13 @@ async function readRows(source: Source, streams: readonly Stream[]) {
   )) {
     if (message instanceof StreamStatus && message.status === 'FAILED')
       throw message.error;
-    if ('data' in message)
+    if ('data' in message) {
+      assert.ok(message.data instanceof Object);
       rows.set(message.stream, [
         ...(rows.get(message.stream) ?? []),
-        Object(message.data),
+        Object.fromEntries<unknown>(Object.entries(message.data)),
       ]);
+    }
   }
   return (stream: Stream) => rows.get(stream.name) ?? [];
 }
@@ -456,9 +458,11 @@ class ScratchList implements AsyncDisposable {
 
   // The calendar item identifier of each reminder, in order.
   async add(...reminders: readonly ScratchReminder[]): Promise<string[]> {
-    return JSON.parse(
+    const added: unknown = JSON.parse(
       await ScratchList.#run('add', { listId: this.id, reminders }),
     );
+    assert.ok(Array.isArray(added));
+    return added.map(String);
   }
 
   async rename(itemId: string, title: string): Promise<void> {

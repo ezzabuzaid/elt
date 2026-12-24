@@ -641,7 +641,7 @@ test('a stream that lists every row fails its copy, keeping its checkpoint, when
   await sync(1, false);
   const conflicts = (error: unknown) => {
     assert.ok(error instanceof PipelineError);
-    const [first] = error.errors;
+    const first: unknown = error.errors[0];
     assert.ok(first instanceof StoredRowsRefusedError, String(first));
     assert.equal(first.refusal, 'conflict');
     assert.match(first.message, /UNIQUE constraint failed/);
@@ -685,7 +685,7 @@ test('a host table made again WITHOUT ROWID, which has no rowid for the rebuild 
     .run()
     .then(
       () => assert.fail('the run fails'),
-      (error: unknown) => {
+      (error: unknown): unknown => {
         assert.ok(error instanceof PipelineError);
         return error.errors[0];
       },

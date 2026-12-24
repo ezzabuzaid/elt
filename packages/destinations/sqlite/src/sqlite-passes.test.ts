@@ -17,6 +17,7 @@ import {
   Connection,
   Copy,
   type CopyConfiguration,
+  type CopyOutcome,
   type FailureType,
   Gauge,
   PassFailed,
@@ -36,6 +37,7 @@ import {
   type SQLiteTable,
   readPassStatus,
 } from './index.ts';
+import { jsonRows } from './testing/json-rows.ts';
 import { storedRows } from './testing/stored-rows.ts';
 import { withWarehouse } from './testing/warehouse.ts';
 
@@ -81,7 +83,7 @@ async function shell(database: string, sql: string, signal: AbortSignal) {
     ],
     { env: process.env, clock: globalThis },
   ).run({ signal });
-  return { rows: JSON.parse(stdout), stderr };
+  return { rows: jsonRows(stdout), stderr };
 }
 
 test('a pass and each of its streams read running while it runs and cancelled once it is stopped', async () => {
@@ -526,12 +528,12 @@ test('each recorded failure keeps the causes its error chains, such as why a con
 
   for (const recorded of [streamFailed, openFailed]) {
     assert.equal(recorded.length, 1);
-    assert.equal(recorded[0].error, 'fetch failed');
+    assert.equal(recorded[0]?.error, 'fetch failed');
     assert.match(
-      recorded[0].stacktrace,
+      String(recorded[0].stacktrace),
       /\[cause\]: Error: connect ECONNREFUSED 127\.0\.0\.1:\d+/,
     );
-    assert.match(recorded[0].stacktrace, /code: 'ECONNREFUSED'/);
+    assert.match(String(recorded[0].stacktrace), /code: 'ECONNREFUSED'/);
   }
 });
 
@@ -932,12 +934,12 @@ test('a file that several connections load reads as one pass, which is only as g
   );
   assert.equal(
     denied?.startedAt,
-    deniedRows.map((row: { started_at: string }) => row.started_at).sort()[0],
+    deniedRows.map((row) => String(row.started_at)).sort()[0],
   );
   assert.equal(
     denied?.completedAt,
     deniedRows
-      .map((row: { completed_at: string }) => row.completed_at)
+      .map((row) => String(row.completed_at))
       .sort()
       .at(-1),
   );
@@ -956,12 +958,7 @@ test('a file that several connections load reads as one pass, which is only as g
   );
   assert.equal(
     loaded?.lastSucceededAt,
-    loadedRows
-      .map(
-        (row: { last_successful_sync_at: string }) =>
-          row.last_successful_sync_at,
-      )
-      .sort()[0],
+    loadedRows.map((row) => String(row.last_successful_sync_at)).sort()[0],
   );
   assert.equal(loaded?.currentAsOf, '2026-10-01T00:00:00.000Z');
   assert.equal(during?.state, 'running');
@@ -1282,7 +1279,7 @@ test('a source that cannot describe its streams fails only its own connection: t
 
   assert.ok(error instanceof PipelineError, String(error));
   assert.deepEqual(
-    error.results.map(({ copy, count, failures }) => [
+    error.results.map(({ copy, count, failures }: CopyOutcome<SQLiteTable>) => [
       copy.to.name,
       count,
       failures.map(({ error, failureType }) => [String(error), failureType]),
@@ -1336,7 +1333,7 @@ test('a copy whose stream does not support its sync mode, as a stream whose upst
 
   assert.ok(error instanceof PipelineError, String(error));
   assert.deepEqual(
-    error.results.map(({ copy, count, failures }) => [
+    error.results.map(({ copy, count, failures }: CopyOutcome<SQLiteTable>) => [
       copy.to.name,
       count,
       failures.map(({ error, failureType }) => [String(error), failureType]),

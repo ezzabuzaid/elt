@@ -121,7 +121,7 @@ const acrossStreams = async (
     messages
       .flatMap((message) =>
         'data' in message && message.stream === second.name
-          ? [Reflect.get(Object(message.data), field)]
+          ? [String(Reflect.get(Object(message.data), field))]
           : [],
       )
       .sort();

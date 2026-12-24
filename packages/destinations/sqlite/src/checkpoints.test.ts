@@ -29,6 +29,7 @@ import {
 } from '@eltjs/elt';
 
 import { SQLiteDestination, SQLiteSyncHistory } from './index.ts';
+import { jsonObject } from './testing/json-rows.ts';
 import { storedRows } from './testing/stored-rows.ts';
 import { withWarehouse } from './testing/warehouse.ts';
 
@@ -158,12 +159,12 @@ function notesFile(
       ({ id }) => String(id),
     );
   // The position that the copy's checkpoint committed, as JSON.
-  const position = (): unknown => {
+  const position = () => {
     const [row] = storedRows(
       destination.path,
       'SELECT position FROM zukhruf_checkpoints WHERE position IS NOT NULL',
     );
-    return row === undefined ? undefined : JSON.parse(String(row.position));
+    return row === undefined ? undefined : jsonObject(String(row.position));
   };
   return { destination, pipeline, loaded, position };
 }
@@ -210,7 +211,7 @@ test('a run that a newer run of its copy claimed commits nothing more: its next 
   assert.deepEqual(newer.resumed, [{ read: 1 }]);
   // The older run's b never landed beside the newer run's.
   assert.deepEqual(loaded(), ['a', 'b', 'c']);
-  assert.deepEqual(Reflect.get(Object(position()), 'state'), { read: 3 });
+  assert.deepEqual(position()?.state, { read: 3 });
 });
 
 test('two connections whose copies load one table at once both prepare it, and only the first to commit writes it: the other fails its copy with TargetOwnedError at its commit, leaves no row and no checkpoint, and reads from the start once the table is free', async () => {
@@ -338,7 +339,7 @@ test('a checkpoint commit that fails after the stage merged leaves neither its r
     position: {
       state: { read: 1 },
       reloading: false,
-      declarations: Reflect.get(Object(refused.position), 'declarations'),
+      declarations: refused.position?.declarations,
     },
   });
   assert.deepEqual(source.resumed, [null, { read: 1 }, { read: 1 }]);
@@ -379,7 +380,7 @@ test('a stage merge that fails inside the commit leaves neither its rows nor its
     position: {
       state: { read: 1 },
       reloading: false,
-      declarations: Reflect.get(Object(refused.position), 'declarations'),
+      declarations: refused.position?.declarations,
     },
   });
   assert.deepEqual(source.resumed, [null, { read: 1 }, { read: 1 }]);
@@ -479,8 +480,8 @@ test('a reload commits its checkpoints as reloading until it completes, resumes 
   assert.deepEqual(
     {
       loaded: midway.loaded,
-      state: Reflect.get(Object(midway.position), 'state'),
-      reloading: Reflect.get(Object(midway.position), 'reloading'),
+      state: midway.position?.state,
+      reloading: midway.position?.reloading,
     },
     { loaded: ['a'], state: { read: 2 }, reloading: true },
   );
@@ -488,8 +489,8 @@ test('a reload commits its checkpoints as reloading until it completes, resumes 
   assert.deepEqual(loaded(), ['a', 'b', 'c']);
   assert.deepEqual(
     {
-      state: Reflect.get(Object(position()), 'state'),
-      reloading: Reflect.get(Object(position()), 'reloading'),
+      state: position()?.state,
+      reloading: position()?.reloading,
     },
     { state: { read: 3 }, reloading: false },
   );

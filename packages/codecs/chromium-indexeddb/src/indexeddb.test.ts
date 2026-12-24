@@ -31,7 +31,8 @@ test('a Blob in a record reads back with its bytes and type', async () => {
 
   const [database] = await readIndexedDB(directory);
   const [record] = (await database?.objectStores[0]?.records()) ?? [];
-  const value = new Map(Object.entries(Object(record?.value)));
+  assert.ok(record?.value instanceof Object);
+  const value = new Map<string, unknown>(Object.entries(record.value));
   const icon = value.get('icon');
   const image = value.get('imageBlob');
 
@@ -67,7 +68,8 @@ test('a File in a record reads back with its name, last change, bytes and type',
 
   const [database] = await readIndexedDB(directory);
   const [record] = (await database?.objectStores[0]?.records()) ?? [];
-  const value = new Map(Object.entries(Object(record?.value)));
+  assert.ok(record?.value instanceof Object);
+  const value = new Map<string, unknown>(Object.entries(record.value));
   const attachment = value.get('attachment');
 
   assert.ok(attachment instanceof File);
@@ -170,7 +172,8 @@ test('a Blob in a value that Blink moved to a blob file of its own reads back wi
 
   const [database] = await readIndexedDB(directory);
   const [record] = (await database?.objectStores[0]?.records()) ?? [];
-  const value = new Map(Object.entries(Object(record?.value)));
+  assert.ok(record?.value instanceof Object);
+  const value = new Map<string, unknown>(Object.entries(record.value));
   const avatar = value.get('avatar');
   const draft = value.get('draft');
 

@@ -477,9 +477,10 @@ function instagram(world: World) {
       });
     }
     if (name === 'PolarisStoriesV3HighlightsPageQuery') {
-      const [userId] = Array.isArray(variables.reel_ids)
+      const userIds: unknown[] = Array.isArray(variables.reel_ids)
         ? variables.reel_ids
         : [];
+      const [userId] = userIds;
       const profile = byId(userId);
       const stories = profile?.stories ?? [];
       return Response.json({
@@ -566,9 +567,9 @@ function instagram(world: World) {
           return new HttpResponse(null, { status: 403 });
         if (world.signedOut) return webPage();
         const name = form.get('fb_api_req_friendly_name') ?? '';
-        const variables: Record<string, unknown> = JSON.parse(
-          form.get('variables') ?? '{}',
-        );
+        const sent: unknown = JSON.parse(form.get('variables') ?? '{}');
+        assert.ok(sent instanceof Object);
+        const variables = Object.fromEntries<unknown>(Object.entries(sent));
         if (world.queriesUntilLimit !== undefined) {
           if (world.queriesUntilLimit === 0)
             return new HttpResponse(
@@ -1233,12 +1234,14 @@ test('a page cursor Instagram gives twice fails the profile’s read instead of 
 async function storedFiles(directory: string, sql: string) {
   return Object.fromEntries(
     await Promise.all(
-      rows(directory, sql).map(async ({ key, attachmentRef }) => [
-        String(key),
-        typeof attachmentRef === 'string'
-          ? await readFile(join(directory, 'files', attachmentRef), 'utf8')
-          : null,
-      ]),
+      rows(directory, sql).map(
+        async ({ key, attachmentRef }): Promise<[string, string | null]> => [
+          String(key),
+          typeof attachmentRef === 'string'
+            ? await readFile(join(directory, 'files', attachmentRef), 'utf8')
+            : null,
+        ],
+      ),
     ),
   );
 }

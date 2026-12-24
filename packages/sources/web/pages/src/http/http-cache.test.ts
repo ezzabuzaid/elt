@@ -144,7 +144,10 @@ test('production cache survives process restarts, revalidates fresh responses an
   await using cwd = await new TemporaryFiles().directory('web-cwd-');
   const cachePath = join(directory.path, 'http', 'web-http.sqlite');
   // A run into the file at path, which keeps the copy's checkpoint.
-  async function run(path = database.path, syncMode = 'incremental') {
+  async function run(
+    path = database.path,
+    syncMode = 'incremental',
+  ): Promise<unknown> {
     requests.length = 0;
     const result = await promisify(execFile)(
       process.execPath,

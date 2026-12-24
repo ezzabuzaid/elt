@@ -31,6 +31,7 @@ import {
   Connection,
   Copy,
   CopyConfiguration,
+  type CopyOutcome,
   CopyProgress,
   type DeclaredCopy,
   DerivedDataset,
@@ -162,7 +163,9 @@ test('file storage declarations validate identities and keep parsing separate wi
   const read = new FileRead('reference', stored);
   read.validate(stream);
   assert.equal(stream.file.storage, undefined);
-  assert.equal(JSON.parse(JSON.stringify(read)).storage, storage.identity);
+  assert.partialDeepStrictEqual(JSON.parse(JSON.stringify(read)), {
+    storage: storage.identity,
+  });
   assert.throws(
     () => new FileRead('reference', stored, parser),
     /separate file fields/,
@@ -242,7 +245,9 @@ test('a file field accepts a file name only when its parser does, and a field of
   );
   assert.equal(narrowed.accepts('proposal.docx'), true);
   assert.equal(narrowed.accepts('team photo.jpg'), false);
-  assert.equal(JSON.parse(JSON.stringify(narrowed)).accepting, 'documents');
+  assert.partialDeepStrictEqual(JSON.parse(JSON.stringify(narrowed)), {
+    accepting: 'documents',
+  });
 });
 
 // A parser that picks a format by the extension of a file and names each
@@ -1942,17 +1947,19 @@ test('under a watch, a copy that a newer run of its checkpoint fenced is yielded
     source.version += 1;
     const second = await watching.next();
 
+    assert.ok(!first.done);
     const pass = first.value;
-    assert.strictEqual(pass?.kind, 'pass');
+    assert.strictEqual(pass.kind, 'pass');
     const [left] = pass.outcomes;
     assert.equal(left?.copy.from.name, source.left.name);
-    assert.equal(left?.cancelled, true);
+    assert.equal(left.cancelled, true);
     assert.ok(
-      left?.failures[0]?.error instanceof CheckpointFencedError,
-      String(left?.failures[0]?.error),
+      left.failures[0]?.error instanceof CheckpointFencedError,
+      String(left.failures[0]?.error),
     );
+    assert.ok(!second.done);
     const next = second.value;
-    assert.strictEqual(next?.kind, 'pass');
+    assert.strictEqual(next.kind, 'pass');
     const [right, ...others] = next.outcomes;
     assert.equal(right?.copy.from.name, source.right.name);
     assert.deepEqual(others, []);
@@ -2090,9 +2097,7 @@ test('a checkpoint whose state JSON would not carry exactly fails its stream bef
     // Index 1 of two is never set.
     'a hole in an array': { pages: Object.assign(new Array(2), [1]) },
     'a named field on an array': { pages: Object.assign([1], { last: 1 }) },
-    'an object with no prototype': Object.assign(Object.create(null), {
-      cursor: 1,
-    }),
+    'an object with no prototype': { __proto__: null, cursor: 1 },
     'a symbol key': { cursor: 1, [symbol]: 1 },
   };
 
@@ -2400,7 +2405,7 @@ test('one connection failing leaves the others loaded, and every pass is recorde
 
   assert.ok(error instanceof PipelineError);
   assert.deepEqual(
-    error.results.map(({ copy, count, failures }) => [
+    error.results.map(({ copy, count, failures }: CopyOutcome<NamedTarget>) => [
       copy.to.name,
       count,
       failures.length,
@@ -3386,7 +3391,7 @@ console.log(JSON.stringify({ failed: failures(failed), early, loaded: failures(l
 async function watchRetry(
   scenario: 'early-timers' | 'clock-set-back',
   signal: AbortSignal,
-) {
+): Promise<unknown> {
   const { stdout } = await promisify(execFile)(
     process.execPath,
     ['--input-type=module', '-e', retryWatch],
@@ -3504,10 +3509,12 @@ test('streams whose copies failed for a system reason in one pass share one retr
     retry.callback();
     const loaded = await retried;
 
+    assert.ok(!failed.done);
     assert.deepEqual(outcomes(failed.value), [
       ['left', ['system']],
       ['right', ['system']],
     ]);
+    assert.ok(!loaded.done);
     assert.deepEqual(outcomes(loaded.value), [
       ['left', []],
       ['right', []],
@@ -4622,7 +4629,7 @@ test('a watch whose sync history fails to install for a transient reason install
 
     assert.deepEqual(
       {
-        event: first.value?.kind,
+        event: first.done ? undefined : first.value.kind,
         installs: history.installs,
         // Each wait is drawn from the second half of 10 s and of 30 s.
         waits: waits.map(

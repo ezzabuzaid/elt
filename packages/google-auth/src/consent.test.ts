@@ -200,8 +200,11 @@ test('finish saves the grant, makes it active, and the ticket survives JSON', as
   await using _google = answerGoogle(`openid email ${GOOGLE_ANALYTICS_SCOPE}`);
   const state = new URL(url).searchParams.get('state');
 
+  // A host may keep the ticket as JSON until the callback, which then gets
+  // another object with the same data.
+  assert.deepEqual(JSON.parse(JSON.stringify(ticket)), ticket);
   const finished = await c.finish(
-    JSON.parse(JSON.stringify(ticket)),
+    structuredClone(ticket),
     `${REDIRECT_URI}?code=authorization-code&state=${state}`,
   );
 

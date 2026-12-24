@@ -64,6 +64,7 @@ import {
   type SQLiteTable,
   isReserved,
 } from './index.ts';
+import { jsonRows } from './testing/json-rows.ts';
 import { storedRows } from './testing/stored-rows.ts';
 import { withWarehouse } from './testing/warehouse.ts';
 
@@ -297,9 +298,9 @@ test('a reader with an untrusted schema, as the sqlite3 shell keeps it, reads th
     t.signal,
   );
   assert.equal(stderr, '');
-  const rows = JSON.parse(stdout);
+  const rows = jsonRows(stdout);
   assert.deepEqual(
-    rows.map(({ kind, name }: { kind: string; name: string }) => [kind, name]),
+    rows.map(({ kind, name }) => [kind, name]),
     [
       ['view', 'records'],
       ['column', 'records.id'],
@@ -308,9 +309,11 @@ test('a reader with an untrusted schema, as the sqlite3 shell keeps it, reads th
       ['column', 'stream_status.status'],
     ],
   );
-  const column = (name: string) =>
-    rows.find((row: { name: string }) => row.name === name);
-  assert.match(column('records').description, /Records a person kept\./);
+  const column = (name: string) => rows.find((row) => row.name === name);
+  assert.match(
+    String(column('records')?.description),
+    /Records a person kept\./,
+  );
   assert.deepEqual(
     { ...column('records.name') },
     {
@@ -320,8 +323,8 @@ test('a reader with an untrusted schema, as the sqlite3 shell keeps it, reads th
       description: 'What the person called it.',
     },
   );
-  assert.equal(column('records.loaded_at').data_type, 'timestamp');
-  assert.ok(column('stream_status.status').description);
+  assert.equal(column('records.loaded_at')?.data_type, 'timestamp');
+  assert.ok(column('stream_status.status')?.description);
 });
 
 test('every name is sanitized as Airbyte does, around the names SQLite takes as one, and the catalog names each source field', async (t) => {
@@ -462,18 +465,15 @@ test('every name is sanitized as Airbyte does, around the names SQLite takes as 
     t.signal,
   );
   assert.equal(stderr, '');
+  const columns = jsonRows(stdout);
   const described = new Map(
-    JSON.parse(stdout).map(
-      ({ name, description }: { name: string; description: string }) => [
-        name,
-        description,
-      ],
-    ),
+    columns.map(({ name, description }): [unknown, unknown] => [
+      name,
+      description,
+    ]),
   );
   assert.equal(
-    JSON.parse(stdout).find(
-      ({ name }: { name: string }) => name === 'odd.Order_Items',
-    )?.data_type,
+    columns.find(({ name }) => name === 'odd.Order_Items')?.data_type,
     'text',
   );
   for (const [index, [field, column]] of before.entries())
@@ -1091,7 +1091,13 @@ test('watch loads and checkpoints before yielding, coalesces edits during a load
     changes.emit('check', [source.records]);
     changes.emit('check', [source.records]);
   });
-  assert.deepEqual((await watching.next()).value?.outcomes, [
+  const nextOutcomes = async () => {
+    const next = await watching.next();
+    if (next.done || next.value.kind !== 'pass')
+      assert.fail('the watch gave no pass');
+    return next.value.outcomes;
+  };
+  assert.deepEqual(await nextOutcomes(), [
     { copy, count: 1, deleted: 0, failures: [], cancelled: false },
     { copy: other, count: 1, deleted: 0, failures: [], cancelled: false },
   ]);
@@ -1099,7 +1105,7 @@ test('watch loads and checkpoints before yielding, coalesces edits during a load
   using state = open(destination.path, { readOnly: true });
   const loadedVersion = () =>
     database.prepare('SELECT version FROM records').get()?.version;
-  const savedVersion = () =>
+  const savedVersion = (): unknown =>
     JSON.parse(
       String(
         state
@@ -1111,7 +1117,7 @@ test('watch loads and checkpoints before yielding, coalesces edits during a load
     );
   assert.equal(loadedVersion(), 1);
   assert.deepEqual(savedVersion(), { version: 1 });
-  assert.deepEqual((await watching.next()).value?.outcomes, [
+  assert.deepEqual(await nextOutcomes(), [
     { copy, count: 1, deleted: 0, failures: [], cancelled: false },
   ]);
   assert.equal(loadedVersion(), 2);
@@ -1815,7 +1821,7 @@ test('snapshot diffs load only changes, delete vanished keys and survive replay'
     storedRows(
       statePath,
       `SELECT key FROM zukhruf_checkpoint_states WHERE state = 'snapshot' ORDER BY key`,
-    ).map(({ key }) => JSON.parse(String(key)));
+    ).map(({ key }): unknown => JSON.parse(String(key)));
   // The copy's checkpoint, its position and the values of its map states,
   // kept in a file beside the destination's, or put back from it.
   const kept = join(scratch.path, 'kept.sqlite');
@@ -2646,15 +2652,15 @@ test('an expiring stream keeps the rows its upstream expired and deletes only wh
         `SELECT key FROM zukhruf_checkpoint_states WHERE stream ->> '$.copy' = 'events' AND state = 'snapshot' ORDER BY key`,
       )
       .all()
-      .map(({ key }) => JSON.parse(String(key)));
+      .map(({ key }): unknown => JSON.parse(String(key)));
     // The grouped stream keeps its groups in its diff map state.
     const groups = database
       .prepare(
-        `SELECT value FROM zukhruf_checkpoint_states WHERE stream ->> '$.copy' = 'grouped' AND state = 'diff' ORDER BY key`,
+        `SELECT member.key AS key FROM zukhruf_checkpoint_states AS stored, json_each(stored.value, '$.snapshot') AS member WHERE stored.stream ->> '$.copy' = 'grouped' AND stored.state = 'diff' ORDER BY stored.key, member.id`,
       )
       .all()
-      .map(({ value }) => JSON.parse(String(value)));
-    return [events, groups.flatMap(({ snapshot }) => Object.keys(snapshot))];
+      .map(({ key }) => key);
+    return [events, groups];
   };
   const run = async (horizon: string, groups: Group[]) => {
     scan = { horizon, groups };
@@ -6510,7 +6516,8 @@ async function shapeChanges(
         `SELECT position -> '$.state' AS state FROM zukhruf_checkpoints WHERE position IS NOT NULL`,
       )
       .get();
-    return { state: JSON.parse(String(row?.state)) };
+    const state: unknown = JSON.parse(String(row?.state));
+    return { state };
   };
   return {
     received,
@@ -7134,7 +7141,7 @@ test('a copy that declares its columns from the stream and stores its files keep
       .all()
       .map(({ loaded_at: _, committed_in: __, ...row }) => ({ ...row }));
   };
-  const saved = () => {
+  const saved = (): unknown => {
     using database = open(destination.path, { readOnly: true });
     const row = database
       .prepare(
@@ -7256,7 +7263,7 @@ class CheckedStore extends Gauge<number> implements AsyncDisposable {
   readonly #stream: Stream;
   readonly #checks: ReturnType<typeof on>;
   // The checks that this store has not read yet.
-  readonly #unread: (readonly Stream[])[];
+  readonly #unread: (readonly unknown[])[];
   #version = 0;
 
   constructor(stream: Stream, checks: EventEmitter) {
@@ -7275,11 +7282,14 @@ class CheckedStore extends Gauge<number> implements AsyncDisposable {
 
   // The streams that the next check event names, or none when the watch
   // stopped and disposed this store while the read waited.
-  async #nextCheck(): Promise<readonly Stream[]> {
+  async #nextCheck(): Promise<readonly unknown[]> {
     const next = await this.#checks.next();
     if (next.done) return [];
     // A check event carries the streams that changed.
-    return next.value[0];
+    const emitted: unknown[] = next.value;
+    assert.ok(Array.isArray(emitted[0]));
+    const changed: unknown[] = emitted[0];
+    return changed;
   }
 
   async [Symbol.asyncDispose](): Promise<void> {
@@ -7373,7 +7383,9 @@ test('under a watch, a stream whose change fails to load stays current only as o
     source.checks.emit('check', []);
     await until(() => String(streams().b?.current_as_of) >= checked, t.signal);
 
-    assert.equal(pass.value?.outcomes[0]?.failures.length, 1);
+    assert.ok(!pass.done);
+    assert.strictEqual(pass.value.kind, 'pass');
+    assert.equal(pass.value.outcomes[0]?.failures.length, 1);
     assert.equal(streams().a?.current_as_of, loaded.a?.current_as_of);
     assert.equal(connector(), loaded.a?.current_as_of);
     assert.ok(String(streams().b?.current_as_of) >= checked);
