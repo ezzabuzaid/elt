@@ -27,7 +27,7 @@ type Conversation = {
 
 // A planning meeting and the conversations about it: what the condition
 // matches.
-export type PlanningMeeting = {
+type PlanningMeeting = {
   meeting: Meeting;
   conversations: Conversation[];
 };

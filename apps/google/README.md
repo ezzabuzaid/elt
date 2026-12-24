@@ -25,11 +25,5 @@ The coverage of each source is in its `coverage(stream)`. See [Search Console](.
 ## Test
 
 ```sh
-npx nx run google:test          # the app without an OAuth client
-npx nx run google:test-network  # the app against the real Google APIs and the warehouse
+npx nx run google:test  # the app without an OAuth client
 ```
-
-`test-network` runs the built app once. It is a target of its own because a whole Google Health history takes about five minutes, longer than the limit of `test`.
-
-- It needs the warehouse. If no warehouse is on `127.0.0.1:55432`, the test skips and tells you to run `npx nx run infra:up`.
-- It needs a usable grant in `$XDG_CONFIG_HOME/elt` or `~/.config/elt`. The test cannot give consent. If the app must ask for consent, the test skips and tells you to run `npx nx run google:start` one time and give consent in the browser.

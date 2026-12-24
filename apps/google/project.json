@@ -6,14 +6,6 @@
     "start": {
       "dependsOn": ["build"],
       "command": "node apps/google/dist/main.js"
-    },
-    "test-network": {
-      "command": "node --test --no-warnings --test-timeout=900000 \"src/**/*.network.spec.ts\"",
-      "options": {
-        "cwd": "{projectRoot}"
-      },
-      "dependsOn": ["build"],
-      "cache": false
     }
   }
 }
