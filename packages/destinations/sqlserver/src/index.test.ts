@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { inspect } from 'node:util';
 
-import { SemaphoreSlim } from '@zukhruf/async';
+import { Latch, SemaphoreSlim } from '@zukhruf/async';
 import { CheckpointFencedError } from '@zukhruf/checkpoint';
 import { SchemaDriftError } from '@zukhruf/schema-drift';
 import type { SqlServerQueryable } from '@zukhruf/sql/sqlserver';
@@ -177,17 +177,17 @@ const pipeline = (login: SqlServerLogin, source: Notes) => {
 // until its disposal, which commits it (a copy of `holding` in the tests of
 // sdk-microsoft-sql-server and source-microsoft-sql-server).
 async function holding(dataSource: SqlServerQueryable, text: string) {
-  const ran = Promise.withResolvers<void>();
-  const release = Promise.withResolvers<void>();
+  const ran = new Latch();
+  const release = new Latch();
   const transaction = dataSource.transaction(async (open) => {
     await open.query(text, {});
-    ran.resolve();
-    await release.promise;
+    ran.open();
+    await release.wait();
   });
-  await Promise.race([ran.promise, transaction]);
+  await Promise.race([ran.wait(), transaction]);
   return {
     [Symbol.asyncDispose]: async () => {
-      release.resolve();
+      release.open();
       await transaction;
     },
   };
@@ -481,18 +481,18 @@ test(
     await run(first);
     first.source.upstream.push({ n: 2, text: 'the second note of notes_0' });
     // Each source reads once both passes opened their loads.
-    const opened = Promise.withResolvers<void>();
-    const read = Promise.withResolvers<void>();
+    const opened = new Latch();
+    const read = new Latch();
     let waiting = 0;
     for (const { source } of copies)
       source.waits = async () => {
         waiting += 1;
-        if (waiting === copies.length) opened.resolve();
-        await read.promise;
+        if (waiting === copies.length) opened.open();
+        await read.wait();
       };
 
     const running = run(...copies);
-    await Promise.race([opened.promise, running]);
+    await Promise.race([opened.wait(), running]);
     // A session holds the row of the numbering, so each commit waits for it at
     // its retention, until both commits wait there (platform setup that no
     // operation of the destination gives).
@@ -501,7 +501,7 @@ test(
       holderSource,
       'UPDATE _warehouse._elt_epoch SET min_valid = min_valid',
     );
-    read.resolve();
+    read.open();
     try {
       await waitingIn(admin, "N'retention'", running, t.signal, copies.length);
     } finally {
@@ -554,14 +554,14 @@ test(
     retainer.source.upstream.push({ n: 2, text: 'the second note of notes_0' });
     await run(retainer);
     retainer.source.upstream.push({ n: 3, text: 'the third note of notes_0' });
-    const opened = Promise.withResolvers<void>();
-    const read = Promise.withResolvers<void>();
+    const opened = new Latch();
+    const read = new Latch();
     retainer.source.waits = async () => {
-      opened.resolve();
-      await read.promise;
+      opened.open();
+      await read.wait();
     };
     const retaining = run(retainer);
-    await Promise.race([opened.promise, retaining]);
+    await Promise.race([opened.wait(), retaining]);
     // One session holds the lock that each open of a load takes, and another
     // holds the load of the second pass, which the retention reads after the
     // load of the first pass, until the open has inserted its load and the
@@ -580,7 +580,7 @@ test(
     const opening = run(opener);
     try {
       await waitingIn(admin, 'elt:_warehouse._elt_loads', opening, t.signal);
-      read.resolve();
+      read.open();
       await waitingIn(admin, "N'retention'", retaining, t.signal);
       await opens[Symbol.asyncDispose]();
       await waitingIn(admin, 'INTO @load', opening, t.signal);
@@ -692,15 +692,15 @@ test(
     const [, second] = await positionsOf(warehouse);
     if (first === undefined) throw new Error('the load made no position');
     if (second === undefined) throw new Error('the load made no position');
-    const opened = Promise.withResolvers<void>();
-    const read = Promise.withResolvers<void>();
+    const opened = new Latch();
+    const read = new Latch();
     opener.source.waits = async () => {
-      opened.resolve();
-      await read.promise;
+      opened.open();
+      await read.wait();
     };
     const opening = run(opener);
     try {
-      await Promise.race([opened.promise, opening]);
+      await Promise.race([opened.wait(), opening]);
       now += 1500;
       retainer.source.upstream.push({
         n: 3,
@@ -741,13 +741,11 @@ test(
         ],
       );
       const expired = await warehouse.reading(first);
-      if (!('expired' in expired)) {
-        await expired[Symbol.asyncDispose]();
-        assert.fail(`${first} reads`);
-      }
+      await using _unexpected = 'expired' in expired ? null : expired;
+      assert.ok('expired' in expired, `${first} reads`);
       assert.match(expired.expired, /retention/);
       const reading = await warehouse.reading(second);
-      if ('expired' in reading) assert.fail(reading.expired);
+      assert.ok(!('expired' in reading));
       await using _reading = reading;
       assert.deepEqual(
         await reading.sql.query(
@@ -760,7 +758,7 @@ test(
         ],
       );
     } finally {
-      read.resolve();
+      read.open();
       await opening;
     }
     assert.deepEqual(await admin.query('SELECT text FROM marts.notes_1', {}), [
@@ -876,11 +874,11 @@ test(
     await using database = await scratch();
     const older = new Notes();
     older.upstream = [{ n: 1, text: 'older' }];
-    const reading = Promise.withResolvers<void>();
-    const release = Promise.withResolvers<void>();
+    const reading = new Latch();
+    const release = new Latch();
     older.waits = async () => {
-      reading.resolve();
-      await release.promise;
+      reading.open();
+      await release.wait();
     };
     const first = pipeline(database.login, older)
       .pipeline.run()
@@ -888,11 +886,11 @@ test(
         () => assert.fail('the older run committed'),
         (error: unknown) => error,
       );
-    await reading.promise;
+    await reading.wait();
     const newer = new Notes();
     newer.upstream = [{ n: 1, text: 'newer' }];
     await pipeline(database.login, newer).pipeline.run();
-    release.resolve();
+    release.open();
     const failure = await first;
     const after = new Notes();
     after.upstream = [
@@ -905,8 +903,8 @@ test(
     const [outcome] = failure.results;
     assert.equal(outcome?.cancelled, true);
     assert.ok(
-      outcome?.failures[0]?.error instanceof CheckpointFencedError,
-      inspect(outcome?.failures),
+      outcome.failures[0]?.error instanceof CheckpointFencedError,
+      inspect(outcome.failures),
     );
     assert.deepEqual(
       await database.admin.query(
@@ -958,13 +956,13 @@ test(
     // A run of source waits before its first note, once its copy prepared
     // the table and before it commits, until released.
     const holding = (source: Notes) => {
-      const held = Promise.withResolvers<void>();
-      const release = Promise.withResolvers<void>();
+      const held = new Latch();
+      const release = new Latch();
       source.waits = async () => {
-        held.resolve();
-        await release.promise;
+        held.open();
+        await release.wait();
       };
-      return { held: held.promise, release: release.resolve };
+      return { held: held.wait(), release: () => release.open() };
     };
     const first = new Notes();
     first.upstream = [{ n: 1, text: 'first' }];
@@ -1081,8 +1079,7 @@ test(
     await run.run();
 
     assert.deepEqual(cleared, []);
-    if (!('expired' in expired))
-      assert.fail('the position before the clear expired');
+    assert.ok('expired' in expired, 'the position before the clear expired');
     assert.match(expired.expired, /a clear that forgot the rows of its table/);
     assert.deepEqual(source.states, [null, null]);
     assert.deepEqual(
@@ -1203,11 +1200,11 @@ test(
     await run.run();
     const live = new Notes();
     live.upstream = [...source.upstream, { n: 2, text: 'second' }];
-    const held = Promise.withResolvers<void>();
-    const release = Promise.withResolvers<void>();
+    const held = new Latch();
+    const release = new Latch();
     live.waits = async () => {
-      held.resolve();
-      await release.promise;
+      held.open();
+      await release.wait();
     };
     const running = pipeline(database.login, live)
       .pipeline.run()
@@ -1215,10 +1212,10 @@ test(
         () => assert.fail('the run succeeded'),
         (error: unknown) => error,
       );
-    await held.promise;
+    await held.wait();
 
     await run.clear();
-    release.resolve();
+    release.open();
     const error = await running;
     const cleared = await database.admin.query('SELECT n FROM marts.notes', {});
     await run.run();
@@ -1226,8 +1223,8 @@ test(
     assert.ok(error instanceof PipelineError, String(error));
     assert.equal(error.results[0]?.cancelled, true);
     assert.ok(
-      error.results[0]?.failures[0]?.error instanceof CheckpointFencedError,
-      String(error.results[0]?.failures[0]?.error),
+      error.results[0].failures[0]?.error instanceof CheckpointFencedError,
+      String(error.results[0].failures[0]?.error),
     );
     assert.deepEqual(cleared, []);
     assert.deepEqual(source.states, [null, null]);
@@ -1273,8 +1270,7 @@ test(
     const expired = await warehouse.positions(lost);
     const [epoch] = await positionsOf(warehouse);
 
-    if (!('expired' in expired))
-      assert.fail('the position after the backup expired');
+    assert.ok('expired' in expired, 'the position after the backup expired');
     assert.match(
       expired.expired,
       /is of an earlier numbering: the commits of this database were numbered again since/,
@@ -1650,17 +1646,18 @@ test(
     await run.run();
 
     assert.ok(refused instanceof SchemaDriftError, String(refused));
-    for (const name of [
-      '_warehouse.sync_attempts',
-      '_warehouse._elt_epoch',
-      '_warehouse._elt_files',
-    ])
-      assert.ok(
-        refused.objects.some(
-          (object) => object.name === name && object.drift === 'missing',
-        ),
-        `${name} in ${JSON.stringify(refused.objects)}`,
-      );
+    const missing = refused.objects
+      .filter(({ drift }) => drift === 'missing')
+      .map(({ name }) => name);
+    assert.deepEqual(
+      [
+        '_warehouse.sync_attempts',
+        '_warehouse._elt_epoch',
+        '_warehouse._elt_files',
+      ].filter((name) => !missing.includes(name)),
+      [],
+      `the tables that ${JSON.stringify(refused.objects)} does not name`,
+    );
     assert.deepEqual(schemas, []);
     assert.deepEqual(
       await database.admin.query('SELECT n, text FROM marts.notes', {}),

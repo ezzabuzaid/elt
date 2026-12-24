@@ -83,7 +83,7 @@ test('a role that the host grants reading reads the positions of the database, a
   await pipeline.run();
   const positions = await readings.positions();
   const reading = await readings.reading();
-  if ('expired' in reading) assert.fail(reading.expired);
+  assert.ok(!('expired' in reading));
   await using _reading = reading;
 
   assert.match(refused, /permission denied/);

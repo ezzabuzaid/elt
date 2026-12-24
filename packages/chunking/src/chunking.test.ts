@@ -206,8 +206,8 @@ test('the constructor refuses a maxTokens below 1 or not an integer, an overlapT
     () => sizes(1, 1),
     new RangeError('overlapTokens is at most half of maxTokens 1, not 1.'),
   );
-  assert.doesNotThrow(() => sizes(800, 400));
-  assert.doesNotThrow(() => sizes(1, 0));
+  sizes(800, 400);
+  sizes(1, 0);
 });
 
 test('the rule identity names the package version, the vocabulary and the two sizes, so a change of any of them cuts each text again', async () => {
@@ -286,15 +286,30 @@ test('the parts of a text, merged by their offsets in code points, give back the
       ' The 𝒜𝒷𝒸 letters and the family 👪 wave 👋🏽 at the boat 🛶.  𝟙𝟚𝟛 flags 🏳️‍🌈 fly.\n\n  😀😀😀 The end. ',
   };
 
-  for (const [kind, text] of Object.entries(texts)) {
-    const parts = await chunksOf(sizes(20, 6), text);
+  const cuts = await Promise.all(
+    Object.entries(texts).map(async ([kind, text]) => ({
+      kind,
+      points: Array.from(text),
+      parts: await chunksOf(sizes(20, 6), text),
+    })),
+  );
 
-    assert.ok(parts.length > 1, `${kind}: ${parts.length} parts`);
-    const points = Array.from(text);
-    for (const { text: part, start, end } of parts)
-      assert.equal(points.slice(start, end).join(''), part, kind);
-    assert.equal(mergedByOffsets(parts), text, kind);
-  }
+  assert.deepEqual(
+    cuts.filter(({ parts }) => parts.length < 2).map(({ kind }) => kind),
+    [],
+    'each text is cut',
+  );
+  assert.deepEqual(
+    cuts.map(({ kind, points, parts }) => [
+      kind,
+      parts.map(({ start, end }) => points.slice(start, end).join('')),
+    ]),
+    cuts.map(({ kind, parts }) => [kind, parts.map(({ text }) => text)]),
+  );
+  assert.deepEqual(
+    cuts.map(({ kind, parts }) => [kind, mergedByOffsets(parts)]),
+    Object.entries(texts),
+  );
 });
 
 test('every part counts at most maxTokens tokens with its white space, and its count of tokens is the count of the text it stores', async () => {
@@ -320,15 +335,32 @@ test('every part counts at most maxTokens tokens with its white space, and its c
     },
   ];
 
-  for (const { text, maxTokens, overlapTokens } of texts) {
-    const parts = await chunksOf(sizes(maxTokens, overlapTokens), text);
+  const cuts = await Promise.all(
+    texts.map(async ({ text, maxTokens, overlapTokens }) => ({
+      maxTokens,
+      parts: await chunksOf(sizes(maxTokens, overlapTokens), text),
+    })),
+  );
 
-    assert.ok(parts.length > 2, `${parts.length} parts`);
-    for (const { text: part, tokens } of parts) {
-      assert.equal(tokens, countTokens(part ?? ''), JSON.stringify(part));
-      assert.ok((tokens ?? Infinity) <= maxTokens, JSON.stringify(part));
-    }
-  }
+  assert.deepEqual(
+    cuts.map(({ parts }) => parts.length > 2),
+    [true, true],
+  );
+  assert.deepEqual(
+    cuts.map(({ parts }) => parts.map(({ text, tokens }) => [text, tokens])),
+    cuts.map(({ parts }) =>
+      parts.map(({ text }) => [text, countTokens(text ?? '')]),
+    ),
+  );
+  assert.deepEqual(
+    cuts.flatMap(({ maxTokens, parts }) =>
+      parts.filter(
+        ({ tokens }) => !(tokens !== undefined && tokens <= maxTokens),
+      ),
+    ),
+    [],
+    'the parts that count more than maxTokens',
+  );
 });
 
 test('the first part starts at offset 0 and the last part ends at the length of the text in code points, white space included', async () => {
@@ -341,7 +373,7 @@ test('the first part starts at offset 0 and the last part ends at the length of 
   // An astral code point in the last part makes its end in UTF-16 units one
   // more than in code points.
   assert.ok(parts.at(-1)?.text?.includes('😀'), 'the sizes are as needed');
-  assert.equal(parts[0]?.start, 0);
+  assert.equal(parts[0].start, 0);
   assert.equal(parts.at(-1)?.end, Array.from(text).length);
 });
 
@@ -537,33 +569,60 @@ test('in a long text in several scripts, no chunk counts more than maxTokens, a 
   const chunks = await chunksOf(sizes(maxTokens, overlapTokens), longText);
 
   assert.ok(chunks.length > 10, `${chunks.length} chunks`);
-  for (const { text, tokens, start, end } of chunks) {
-    assert.equal(tokens, countTokens(text ?? ''));
-    assert.ok((tokens ?? Infinity) <= maxTokens, `${tokens} tokens: ${text}`);
-    assert.equal(points.slice(start, end).join(''), text);
-    assert.ok(edges.has(start ?? -1), String(text));
-    assert.ok(edges.has(end ?? -1), String(text));
-  }
-  assert.equal(chunks[0]?.start, 0);
+  assert.deepEqual(
+    chunks.map(({ text, tokens }) => ({ text, tokens })),
+    chunks.map(({ start, end }) => {
+      const text = points.slice(start, end).join('');
+      return { text, tokens: countTokens(text) };
+    }),
+  );
+  assert.deepEqual(
+    chunks.filter(
+      ({ tokens }) => !(tokens !== undefined && tokens <= maxTokens),
+    ),
+    [],
+    'the chunks that count more than maxTokens',
+  );
+  assert.deepEqual(
+    chunks.filter(
+      ({ start, end }) => !(edges.has(start ?? -1) && edges.has(end ?? -1)),
+    ),
+    [],
+    'the chunks that start or end inside a grapheme',
+  );
+  assert.equal(chunks[0].start, 0);
   assert.equal(chunks.at(-1)?.end, points.length);
-  let overlaps = 0;
-  for (const [index, next] of chunks.slice(1).entries()) {
-    const previous = chunks[index];
-    assert.ok((next.start ?? 0) > (previous?.start ?? Infinity));
-    assert.ok(
-      (next.start ?? Infinity) <= (previous?.end ?? 0),
-      'text between two chunks is lost',
-    );
-    const shared = points.slice(next.start, previous?.end).join('');
-    if (shared !== '') {
-      overlaps += 1;
-      assert.ok(
-        countTokens(shared) <= overlapTokens,
-        `the overlap ${JSON.stringify(shared)} counts more than ${overlapTokens}`,
-      );
-    }
-  }
-  assert.ok(overlaps > chunks.length / 2, `${overlaps} overlaps`);
+  const joins = chunks.slice(1).map((next, index) => ({
+    previous: chunks[index],
+    next,
+  }));
+  assert.deepEqual(
+    joins.filter(
+      ({ previous, next }) =>
+        !((next.start ?? 0) > (previous?.start ?? Infinity)),
+    ),
+    [],
+    'the chunks that start no later than the one before',
+  );
+  assert.deepEqual(
+    joins.filter(
+      ({ previous, next }) =>
+        !((next.start ?? Infinity) <= (previous?.end ?? 0)),
+    ),
+    [],
+    'the chunks that lose text before them',
+  );
+  const overlaps = joins
+    .map(({ previous, next }) =>
+      points.slice(next.start, previous?.end).join(''),
+    )
+    .filter((shared) => shared !== '');
+  assert.deepEqual(
+    overlaps.filter((shared) => countTokens(shared) > overlapTokens),
+    [],
+    'the overlaps that count more than overlapTokens',
+  );
+  assert.ok(overlaps.length > chunks.length / 2, `${overlaps.length} overlaps`);
   assert.deepEqual(
     await chunksOf(sizes(maxTokens, overlapTokens), longText),
     chunks,
@@ -700,8 +759,12 @@ test('an edit near the start of a long document gives the first chunk a new text
     })),
   );
   const points = Array.from(`Summary\n${longText}`);
-  for (const { text, start, end } of after)
-    assert.equal(points.slice(Number(start), Number(end)).join(''), text);
+  assert.deepEqual(
+    after.map(({ start, end }) =>
+      points.slice(Number(start), Number(end)).join(''),
+    ),
+    after.map(({ text }) => text),
+  );
   assert.deepEqual(rows('SELECT rule, status FROM chunks'), [
     {
       rule: `@eltjs/chunking@${manifest.version} cl100k_base 40/20`,

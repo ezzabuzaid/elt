@@ -184,9 +184,11 @@ async function replaced(sql: postgres.Sql) {
     SELECT relname AS name FROM pg_class
     WHERE relnamespace = '_warehouse'::regnamespace AND relkind = 'r' AND relname LIKE '\_elt\_history\_%'`;
   assert.equal(names.length, 1, 'the database has one history');
+  const [history] = names;
+  assert.ok(history);
   return (
     await sql.unsafe(
-      `SELECT id, version::int AS version, body FROM _warehouse."${names[0]?.name}" ORDER BY id COLLATE "C", version`,
+      `SELECT id, version::int AS version, body FROM _warehouse."${history.name}" ORDER BY id COLLATE "C", version`,
     )
   ).map((row) => Object.assign({}, row));
 }

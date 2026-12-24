@@ -123,7 +123,7 @@ async function outageDatabase() {
   proxied.hostname = hop.address.address;
   proxied.port = String(hop.address.port);
   proxied.searchParams.set('connect_timeout', '1');
-  const started = Promise.withResolvers<void>();
+  const started = new Latch();
   const source = filesSource();
   const destination = new PostgresDestination({
     url: database.connectionString,
@@ -157,7 +157,7 @@ async function outageDatabase() {
         name: 'measures',
         description: 'The length of the name of each file.',
         from: [target],
-        compute: new Measure(started.resolve),
+        compute: new Measure(() => started.open()),
       }),
     ],
     admission: new SemaphoreSlim(1),
@@ -169,7 +169,7 @@ async function outageDatabase() {
     // of the dataset, open or new, until it refused the first retry too, as
     // the outage of 2026-12-08 did, and then lets them through.
     async outage(signal: AbortSignal) {
-      await untilAborted(started.promise, signal);
+      await untilAborted(started.wait(), signal);
       using _refused = proxy.add(
         new ResetPeer({ stream: 'upstream', timeout: 0 }),
       );

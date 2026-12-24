@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
-import { SemaphoreSlim } from '@zukhruf/async';
+import { Latch, SemaphoreSlim } from '@zukhruf/async';
 import type { SqlServerQueryable } from '@zukhruf/sql/sqlserver';
 import { waitFor } from '@zukhruf/testing/async';
 import { SqlServer } from '@zukhruf/testing/sqlserver';
@@ -69,14 +69,14 @@ class Filled extends Gauge<number> {
 
 // A wait the test ends, and a promise that settles once the read reached it.
 function latch() {
-  const reached = Promise.withResolvers<void>();
-  const released = Promise.withResolvers<void>();
+  const reached = new Latch();
+  const released = new Latch();
   return {
-    reached: reached.promise,
-    release: () => released.resolve(),
+    reached: reached.wait(),
+    release: () => released.open(),
     step: async () => {
-      reached.resolve();
-      await released.promise;
+      reached.open();
+      await released.wait();
     },
   };
 }
@@ -177,17 +177,17 @@ async function sessions(admin: SqlServerQueryable) {
 // until its disposal, which commits it (a copy of `holding` in the tests of
 // sdk-microsoft-sql-server and source-microsoft-sql-server).
 async function holding(dataSource: SqlServerQueryable, text: string) {
-  const ran = Promise.withResolvers<void>();
-  const release = Promise.withResolvers<void>();
+  const ran = new Latch();
+  const release = new Latch();
   const transaction = dataSource.transaction(async (open) => {
     await open.query(text, {});
-    ran.resolve();
-    await release.promise;
+    ran.open();
+    await release.wait();
   });
-  await Promise.race([ran.promise, transaction]);
+  await Promise.race([ran.wait(), transaction]);
   return {
     [Symbol.asyncDispose]: async () => {
-      release.resolve();
+      release.open();
       await transaction;
     },
   };
@@ -313,10 +313,15 @@ test(
       error: null,
       failure_type: null,
     });
-    for (const { status, error, failure_type } of attempts.slice(0, -1)) {
-      assert.deepEqual([status, failure_type], ['failed', 'transient']);
-      assert.doesNotMatch(String(error), /208|_elt_stage_/);
-    }
+    const earlier = attempts.slice(0, -1);
+    assert.deepEqual(
+      earlier.map(({ status, failure_type }) => ({ status, failure_type })),
+      earlier.map(() => ({ status: 'failed', failure_type: 'transient' })),
+    );
+    assert.deepEqual(
+      earlier.filter(({ error }) => /208|_elt_stage_/.test(String(error))),
+      [],
+    );
   },
 );
 

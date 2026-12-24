@@ -230,19 +230,18 @@ test('an integer field that becomes a number widens in place, keeping each value
 
 // The refusal of the first error of a failed run, which must be the evolve's.
 async function refusal(running: Promise<unknown>) {
-  try {
-    await running;
-  } catch (error) {
-    assert.ok(error instanceof PipelineError);
-    const first: unknown = error.errors[0];
-    assert.ok(first instanceof StoredRowsRefusedError, String(first));
-    return {
-      refusal: first.refusal,
-      message: first.message,
-      cause: first.cause,
-    };
-  }
-  assert.fail('the run fails');
+  const error = await running.then(
+    () => assert.fail('the run fails'),
+    (error: unknown) => error,
+  );
+  assert.ok(error instanceof PipelineError);
+  const first: unknown = error.errors[0];
+  assert.ok(first instanceof StoredRowsRefusedError, String(first));
+  return {
+    refusal: first.refusal,
+    message: first.message,
+    cause: first.cause,
+  };
 }
 
 // The SQLSTATE of the PostgresError that caused error.
@@ -718,13 +717,19 @@ test('a reader that holds the table of a stream that lists every row outlasts th
 
   const first = await reader.begin(async (held): Promise<unknown> => {
     await held`SELECT count(*) FROM _warehouse.raw_measures`;
-    try {
-      await sync(url, measures('integer', true), [], 2, states, 'append_dedup');
-    } catch (error) {
-      assert.ok(error instanceof PipelineError);
-      return error.errors[0];
-    }
-    assert.fail('the run fails');
+    const error = await sync(
+      url,
+      measures('integer', true),
+      [],
+      2,
+      states,
+      'append_dedup',
+    ).then(
+      () => assert.fail('the run fails'),
+      (error: unknown) => error,
+    );
+    assert.ok(error instanceof PipelineError);
+    return error.errors[0];
   });
 
   assert.ok(!(first instanceof StoredRowsRefusedError), String(first));

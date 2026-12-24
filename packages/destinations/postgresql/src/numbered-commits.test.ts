@@ -29,6 +29,7 @@ import {
   PostgresSyncHistory,
   type PostgresTable,
 } from './index.ts';
+import { heldStep } from './testing/held-step.ts';
 import { warehouseDatabases } from './testing/warehouse-databases.ts';
 
 const databases = warehouseDatabases(
@@ -161,20 +162,6 @@ const appending = (stream: Stream, destination: PostgresDestination) =>
     cursorField: 'version',
   });
 
-// A wait the test ends, and a promise that settles once the read reached it.
-function latch() {
-  const reached = Promise.withResolvers<void>();
-  const released = Promise.withResolvers<void>();
-  return {
-    reached: reached.promise,
-    release: () => released.resolve(),
-    step: async () => {
-      reached.resolve();
-      await released.promise;
-    },
-  };
-}
-
 // The SQLSTATE of a Postgres error, and any other error as it is.
 const sqlState = (error: unknown) =>
   error instanceof postgres.PostgresError ? error.code : error;
@@ -188,7 +175,10 @@ async function walkable(
   const positions = await destination.positions(after);
   if ('expired' in positions) assert.fail(positions.expired);
   const epochs = new Set(positions.map((position) => position.split(':')[0]));
-  assert.ok(epochs.size <= 1, `positions of two epochs: ${positions}`);
+  assert.ok(
+    epochs.size <= 1,
+    `positions of two epochs: ${positions.join(', ')}`,
+  );
   return positions.map((position) => Number(position.split(':')[1]));
 }
 
@@ -200,7 +190,7 @@ async function position(
   const positions = await destination.positions();
   if ('expired' in positions || positions[0] === undefined)
     assert.fail('the database has no position yet');
-  return `${positions[0].split(':')[0]}:${number}`;
+  return positions[0].replace(/\d+$/, String(number));
 }
 
 // A client of the test's own, ended with the test.
@@ -244,7 +234,7 @@ test('commit numbers rise in the order of the commits across two connections tha
   await using clients = new AsyncDisposableStack();
   const url = database.connectionString;
   const sql = client(url, clients);
-  const wait = latch();
+  const wait = heldStep();
   const a = connector(url, 'a', [notes('a_notes')], {
     a_notes: [
       note('a_notes', 'a1'),
@@ -282,7 +272,7 @@ test('a pass that waits after its first commit shows no position of its load unt
   const url = database.connectionString;
   const sql = client(url, clients);
   const stream = notes('notes');
-  const wait = latch();
+  const wait = heldStep();
   const pass = (steps: readonly Step[]) =>
     run(url, connector(url, 'raw', [stream], { notes: steps }).connection);
   const { destination } = connector(url, 'raw', [stream], {});
@@ -390,7 +380,7 @@ test('a load that a later load of its connection closed cannot commit, so the po
   const sql = client(url, clients);
   const early = notes('early');
   const late = notes('late');
-  const wait = latch();
+  const wait = heldStep();
   const destination = new PostgresDestination({ url });
   const connection = (lateSteps: readonly Step[]) =>
     new Connection({
@@ -570,12 +560,12 @@ test('two connections that commit many times at once lose no commit: each listed
         { number: number }[]
       >`SELECT number FROM _warehouse._elt_commits WHERE number <= ${number} ORDER BY number`
     ).map((row) => row.number);
-  let done = false;
+  const loaders = { running: true };
   const loading = Promise.all([loader('a'), loader('b')]).finally(() => {
-    done = true;
+    loaders.running = false;
   });
   const seen = new Map<number, number[]>();
-  while (!done) {
+  while (loaders.running) {
     const listed = await walkable(destination);
     const newest = listed.at(-1);
     if (newest !== undefined && !seen.has(newest))
@@ -634,19 +624,20 @@ test('a position of another database is expired in a fresh one, which numbers it
   const old = pass(first.connectionString);
   await run(first.connectionString, old.connection);
   const listed = await old.destination.positions();
-  if ('expired' in listed || listed[0] === undefined)
-    assert.fail('the first database listed no position');
+  assert.ok(!('expired' in listed));
+  const [earlier] = listed;
+  assert.notEqual(earlier, undefined, 'the first database listed no position');
   const again = pass(fresh.connectionString);
   await run(fresh.connectionString, again.connection);
 
-  const after = await again.destination.positions(listed[0]);
+  const after = await again.destination.positions(earlier);
   const positions = await again.destination.positions();
 
   assert.ok('expired' in after, JSON.stringify(after));
   assert.ok(!('expired' in positions));
   assert.strictEqual(positions.length, 1);
-  assert.notEqual(positions[0], listed[0]);
-  assert.equal(positions[0]?.split(':')[1], listed[0].split(':')[1]);
+  assert.notEqual(positions[0], earlier);
+  assert.equal(positions[0]?.split(':')[1], earlier?.split(':')[1]);
 });
 
 test('a database that no load numbered has no positions, and a position of it is expired', async () => {
@@ -890,5 +881,5 @@ test('a clear is a commit of its connection, and its number is the first positio
     WHERE c.number > ${Number(loaded)}`;
 
   assert.equal(clear?.connector, 'raw');
-  assert.deepEqual(await walkable(destination), [Number(clear?.number)]);
+  assert.deepEqual(await walkable(destination), [Number(clear.number)]);
 });

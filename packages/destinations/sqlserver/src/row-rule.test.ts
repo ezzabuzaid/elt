@@ -103,9 +103,12 @@ test('a RowRule gets the bigint columns of a loaded table and of a view as numbe
 
   await pipeline.run();
 
-  const rows = await admin.query('SELECT [id] FROM marts.sizes', {});
+  const rows = await admin.query(
+    'SELECT [id] FROM marts.sizes ORDER BY CAST([id] AS int)',
+    {},
+  );
   assert.deepEqual(
-    { sizes, keys: rows.map(({ id }) => id).toSorted() },
+    { sizes, keys: rows.map(({ id }) => id) },
     {
       sizes: new Map([
         [1, 0],
@@ -113,7 +116,7 @@ test('a RowRule gets the bigint columns of a loaded table and of a view as numbe
         [-1, 0],
         [-2, Number.MIN_SAFE_INTEGER],
       ]),
-      keys: ['-1', '-2', '1', '2'],
+      keys: ['-2', '-1', '1', '2'],
     },
   );
 });

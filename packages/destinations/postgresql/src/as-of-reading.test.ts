@@ -27,6 +27,7 @@ import {
   warehouse as declaration,
   postgresSession,
 } from './index.ts';
+import { heldStep } from './testing/held-step.ts';
 import { warehouseDatabases } from './testing/warehouse-databases.ts';
 
 const databases = warehouseDatabases(
@@ -159,20 +160,6 @@ const incremental = (stream: Stream, destination: PostgresDestination) =>
     cursorField: 'version',
   });
 
-// A wait the test ends, and a promise that settles once the read reached it.
-function latch() {
-  const reached = Promise.withResolvers<void>();
-  const released = Promise.withResolvers<void>();
-  return {
-    reached: reached.promise,
-    release: () => released.resolve(),
-    step: async () => {
-      reached.resolve();
-      await released.promise;
-    },
-  };
-}
-
 // A client of the test's own, ended with the test.
 function client(url: string, stack: AsyncDisposableStack): postgres.Sql {
   return stack.use(postgres(url, { max: 1, onnotice: () => {} }));
@@ -254,9 +241,17 @@ async function replaced(sql: postgres.Sql, history?: string) {
   assert.equal(names.length, 1, 'the database has one history');
   return (
     await sql.unsafe<Record<string, unknown>[]>(
-      `SELECT * FROM _warehouse."${names[0]}" ORDER BY 1`,
+      `SELECT * FROM _warehouse."${names.join()}" ORDER BY 1`,
     )
   ).map((row) => ({ ...row }));
+}
+
+// The database as of a position that the test can read, or as of the newest
+// one.
+async function readable(destination: PostgresDestination, position?: string) {
+  const reading = await destination.reading(position);
+  if ('expired' in reading) assert.fail(reading.expired);
+  return reading;
 }
 
 // The rows a query reads as of a position, or as of the newest one.
@@ -265,9 +260,7 @@ async function asOf(
   query: string,
   position?: string,
 ) {
-  const reading = await destination.reading(position);
-  if ('expired' in reading) assert.fail(reading.expired);
-  await using _reading = reading;
+  await using reading = await readable(destination, position);
   return (await reading.sql.unsafe<Record<string, unknown>[]>(query)).map(
     (row) => ({ ...row }),
   );
@@ -294,7 +287,8 @@ test('a reading of a commit inside a pass is refused, as it would show half of t
   // The commit is internal, so only the raw table shows it; this test proves it.
   const [written] =
     await sql`SELECT committed_in FROM _warehouse.raw_notes WHERE id = 'n2'`;
-  const inside = `${before.split(':')[0]}:${written?.committed_in}`;
+  assert.ok(written);
+  const inside = before.replace(/\d+$/, String(written.committed_in));
 
   assert.notEqual(inside, end);
   await assert.rejects(destination.reading(inside), TypeError);
@@ -315,7 +309,7 @@ test('a reading with no position while a pass waits after its first commit reads
   }).run();
   const before = await newest(destination);
   const rows = await asOf(destination, 'SELECT * FROM marts.notes');
-  const wait = latch();
+  const wait = heldStep();
   const second = connection({
     notes: [
       note('notes', 'n1', 2, 'changed'),
@@ -327,9 +321,7 @@ test('a reading with no position while a pass waits after its first commit reads
   await wait.reached;
   try {
     const half = await sql`SELECT id, body FROM marts.notes ORDER BY id`;
-    const reading = await destination.reading();
-    if ('expired' in reading) assert.fail(reading.expired);
-    await using _reading = reading;
+    await using reading = await readable(destination);
 
     const during = await reading.sql`SELECT * FROM marts.notes ORDER BY id`;
 
@@ -359,8 +351,7 @@ test('a reading sees none of the commits made after it opened, and disposing it 
   await connection({
     notes: [note('notes', 'n1', 1), checkpoint('notes', 1)],
   }).run();
-  const reading = await destination.reading();
-  if ('expired' in reading) assert.fail(reading.expired);
+  const reading = await readable(destination);
   const opened = reading.position;
   const sessions = () =>
     sql`SELECT 1 FROM pg_stat_activity WHERE datname = current_database() AND application_name = 'elt-reading'`;
@@ -429,9 +420,7 @@ test("a reader view shows the stream's fields and loaded_at, now and in a readin
   await connection({
     notes: [note('notes', 'n1', 2, 'changed'), checkpoint('notes', 2)],
   }).run();
-  const reading = await destination.reading(before);
-  if ('expired' in reading) assert.fail(reading.expired);
-  await using _reading = reading;
+  await using reading = await readable(destination, before);
   const columns = async (read: postgres.Sql) =>
     (await read`SELECT * FROM marts.notes`).columns.map(({ name }) => name);
 
@@ -458,8 +447,9 @@ test('a reading of a position of an earlier numbering, or past the newest commit
     ).run();
   await run();
   const old = await newest(destination);
-  const [epoch, number] = old.split(':');
-  const past = await destination.reading(`${epoch}:${Number(number) + 1}`);
+  const past = await destination.reading(
+    old.replace(/\d+$/, (number) => String(Number(number) + 1)),
+  );
   await sql`DROP SCHEMA marts, _warehouse CASCADE`;
   // The host applies the declaration to the warehouse made again.
   await declaration.apply(postgresSession(sql), { rows: 'replace' });
@@ -484,22 +474,35 @@ test('a reading below the newest commit fails each read of the sync history view
     notes: [note('notes', 'n2', 1), checkpoint('notes', 2)],
   }).run();
 
-  for (const view of [
-    'sync_attempts',
-    'extraction_coverage',
-    'sync_status',
-    'stream_status',
-  ]) {
-    await assert.rejects(
-      asOf(destination, `SELECT * FROM marts.${view}`, before),
-      /The sync history cannot be read as of a position/,
-      view,
-    );
-    assert.ok(
-      (await asOf(destination, `SELECT * FROM marts.${view}`)).length > 0,
-      view,
-    );
-  }
+  const outcomes = await Promise.all(
+    [
+      'sync_attempts',
+      'extraction_coverage',
+      'sync_status',
+      'stream_status',
+    ].map(async (view) => {
+      const query = `SELECT * FROM marts.${view}`;
+      return {
+        view,
+        before: await asOf(destination, query, before).then(
+          () => 'read',
+          (error: unknown) =>
+            /The sync history cannot be read as of a position/.exec(
+              String(error),
+            )?.[0] ?? String(error),
+        ),
+        newest: (await asOf(destination, query)).length > 0,
+      };
+    }),
+  );
+
+  const refused = 'The sync history cannot be read as of a position';
+  assert.deepEqual(outcomes, [
+    { view: 'sync_attempts', before: refused, newest: true },
+    { view: 'extraction_coverage', before: refused, newest: true },
+    { view: 'sync_status', before: refused, newest: true },
+    { view: 'stream_status', before: refused, newest: true },
+  ]);
 });
 
 test('a deduplicated row whose values changed reads as it was at the position, from a reading that names it and its commit time, and as changed at the newest one, with the commit and the load that changed it', async () => {
@@ -524,9 +527,7 @@ test('a deduplicated row whose values changed reads as it was at the position, f
     notes: [note('notes', 'n1', 2, 'second'), checkpoint('notes', 2)],
   }).run();
   const second = await lastCommit(sql);
-  const reading = await destination.reading(before);
-  if ('expired' in reading) assert.fail(reading.expired);
-  await using _reading = reading;
+  await using reading = await readable(destination, before);
 
   const read = await reading.sql`SELECT * FROM marts.notes ORDER BY id`;
 
@@ -535,7 +536,7 @@ test('a deduplicated row whose values changed reads as it was at the position, f
     reading.at.equals(
       Temporal.Instant.fromEpochMilliseconds(first.committed_at.getTime()),
     ),
-    `${reading.at} is not ${first.committed_at.toISOString()}`,
+    `${reading.at.toString()} is not ${first.committed_at.toISOString()}`,
   );
   assert.deepEqual(
     read.map((row) => ({ ...row })),
@@ -747,14 +748,8 @@ test('a clear empties the target at a position of its own and forgets the rows i
   }).run();
 
   await pipeline.clear();
-  const cleared = await destination.reading();
-  if ('expired' in cleared) assert.fail(cleared.expired);
-  await using _cleared = cleared;
-  const earlier = await destination.reading(before);
-  if (!('expired' in earlier)) {
-    await earlier[Symbol.asyncDispose]();
-    assert.fail('the position before the clear is still readable');
-  }
+  await using cleared = await readable(destination);
+  const expired = await expiredReading(destination, before);
   const [history] = await sql<{ name: string }[]>`
     SELECT format('%I.%I', n.nspname, c.relname) AS name
     FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
@@ -762,9 +757,10 @@ test('a clear empties the target at a position of its own and forgets the rows i
 
   assert.notEqual(cleared.position, before);
   assert.deepEqual([...(await cleared.sql`SELECT * FROM marts.notes`)], []);
-  assert.match(earlier.expired, /a clear that forgot the rows of its table/);
+  assert.match(expired, /a clear that forgot the rows of its table/);
+  assert.ok(history);
   assert.deepEqual(
-    [...(await sql.unsafe(`SELECT count(*)::int AS n FROM ${history?.name}`))],
+    [...(await sql.unsafe(`SELECT count(*)::int AS n FROM ${history.name}`))],
     [{ n: 0 }],
   );
 });
@@ -1590,9 +1586,7 @@ test('a timestamp that the history keeps reads as of the position as the same in
     ],
   }).run();
 
-  const reading = await destination.reading(before);
-  if ('expired' in reading) assert.fail(reading.expired);
-  await using _reading = reading;
+  await using reading = await readable(destination, before);
   await reading.sql.unsafe(`SET DateStyle = 'SQL, DMY'`);
   assert.deepEqual(
     [

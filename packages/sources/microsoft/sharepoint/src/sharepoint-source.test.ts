@@ -376,7 +376,7 @@ function route(world: World, url: URL): Response {
   const byUrl = /^\/sites\/([^/]+):(\/.+)$/.exec(path);
   if (byUrl !== null) {
     const site = world.sites.find(
-      ({ url: siteUrl }) => siteUrl === `https://${byUrl[1]}${byUrl[2]}`,
+      ({ url: siteUrl }) => siteUrl === `https://${byUrl.slice(1).join('')}`,
     );
     if (site === undefined) return refusal(404, 'itemNotFound');
     if (site.refusal !== undefined)
@@ -394,7 +394,7 @@ function route(world: World, url: URL): Response {
     });
   }
   const [, kind = '', first = '', rest = ''] =
-    /^\/(sites|drives)\/([^/]+)(.*)$/.exec(path) ?? [];
+    /^\/(sites|drives)\/([^/]+)(\/.*)?$/.exec(path) ?? [];
   if (kind === 'drives') {
     const drive = world.sites
       .flatMap((site) => site.drives.map((entry) => ({ site, entry })))
@@ -439,7 +439,7 @@ function route(world: World, url: URL): Response {
       return Response.json({
         value: all.slice(offset, end),
         ...(end < all.length && {
-          '@odata.nextLink': `${GRAPH}/drives/${first}/items/${children[1]}/children?$skiptoken=${end}`,
+          '@odata.nextLink': `${GRAPH}/drives/${first}/items/${String(children[1])}/children?$skiptoken=${end}`,
         }),
       });
     }
@@ -523,7 +523,8 @@ function route(world: World, url: URL): Response {
         ],
       },
     });
-  const [, listId = '', items = ''] = /^\/lists\/([^/]+)(.*)$/.exec(rest) ?? [];
+  const [, listId = '', items = ''] =
+    /^\/lists\/([^/]+)(\/.*)?$/.exec(rest) ?? [];
   const list = site.lists.find(({ id }) => id === listId);
   if (list === undefined) return refusal(404, 'itemNotFound');
   if (items === '/columns') return Response.json({ value: list.columns });
@@ -1108,8 +1109,8 @@ test('a site that refuses the app fails only its own partition, as a config fail
   for (const [stream, failures] of Object.entries(failed)) {
     assert.equal(failures.length, 1, stream);
     assert.deepEqual(failures[0]?.partition, { siteUrl: MARKETING });
-    assert.equal(failures[0]?.failureType, 'config');
-    assert.ok(failures[0]?.error instanceof SharePointAccessError);
+    assert.equal(failures[0].failureType, 'config');
+    assert.ok(failures[0].error instanceof SharePointAccessError);
   }
   assert.equal(Object.keys(failed).length, 8);
   assert.deepEqual(column(dir.path, 'SELECT siteUrl FROM sites'), [SALES]);
@@ -1133,11 +1134,8 @@ test('a site URL where SharePoint has no site fails only its own partition, as a
   for (const [stream, failures] of Object.entries(failed)) {
     assert.equal(failures.length, 1, stream);
     assert.deepEqual(failures[0]?.partition, { siteUrl: MARKETING }, stream);
-    assert.equal(failures[0]?.failureType, 'config', stream);
-    assert.ok(
-      failures[0]?.error instanceof SharePointSiteNotFoundError,
-      stream,
-    );
+    assert.equal(failures[0].failureType, 'config', stream);
+    assert.ok(failures[0].error instanceof SharePointSiteNotFoundError, stream);
   }
   assert.deepEqual(
     column(dir.path, 'SELECT DISTINCT siteUrl FROM driveItems'),
@@ -1169,8 +1167,8 @@ test('a site that Graph fails with 500 fails only its own partition, as a system
     const [failure] = failures;
     assert.equal(failures.length, 1, stream);
     assert.deepEqual(failure?.partition, { siteUrl: MARKETING }, stream);
-    assert.equal(failure?.failureType, 'system', stream);
-    assert.ok(failure?.error instanceof GraphError, stream);
+    assert.equal(failure.failureType, 'system', stream);
+    assert.ok(failure.error instanceof GraphError, stream);
     assert.equal(failure.error.status, 500, stream);
   }
   assert.deepEqual(
@@ -1194,7 +1192,7 @@ test('a client secret that Entra ID refuses fails every stream as a config failu
   assert.equal(Object.keys(failed).length, 8);
   for (const [stream, failures] of Object.entries(failed)) {
     assert.equal(failures[0]?.failureType, 'config', stream);
-    assert.ok(failures[0]?.error instanceof SharePointCredentialsError, stream);
+    assert.ok(failures[0].error instanceof SharePointCredentialsError, stream);
   }
   assert.deepEqual(graph.requests(), []);
 });
@@ -1782,9 +1780,9 @@ void test.each(
         missing,
       );
       for (const failures of Object.values(failed)) {
-        assert.deepEqual(failures?.[0]?.partition, { siteUrl: SALES });
-        assert.equal(failures?.[0]?.failureType, 'config');
-        const { error } = failures?.[0] ?? {};
+        assert.deepEqual(failures[0]?.partition, { siteUrl: SALES });
+        assert.equal(failures[0].failureType, 'config');
+        const { error } = failures[0];
         assert.ok(error instanceof SharePointFolderNotFoundError, missing);
         assert.equal(error.url, missing);
       }
@@ -1821,7 +1819,7 @@ test('a scope folder that someone renamed fails its site as a config failure, an
 
   const failure = failed.driveItems?.[0];
   assert.equal(failure?.failureType, 'config');
-  assert.ok(failure?.error instanceof SharePointFolderNotFoundError);
+  assert.ok(failure.error instanceof SharePointFolderNotFoundError);
   assert.equal(failure.error.url, PROPOSALS);
   assert.deepEqual(
     rows(dir.path, 'SELECT itemId FROM driveItems ORDER BY itemId'),

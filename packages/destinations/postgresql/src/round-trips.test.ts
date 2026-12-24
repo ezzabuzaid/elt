@@ -601,7 +601,7 @@ test('a refresh selects only the columns that the rule reads from each input, an
           .runs()
           .flat()
           .filter((text) =>
-            /^SELECT .*FROM "marts"\."(items|notes)"$/.test(text),
+            /^SELECT .*FROM "marts"\."(?:items|notes)"$/.test(text),
           ),
       ),
     ],

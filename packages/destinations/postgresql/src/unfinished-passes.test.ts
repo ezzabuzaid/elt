@@ -23,6 +23,7 @@ import {
 } from '@eltjs/elt';
 
 import { PostgresDestination, PostgresSyncHistory } from './index.ts';
+import { heldStep } from './testing/held-step.ts';
 import { warehouseDatabases } from './testing/warehouse-databases.ts';
 
 const databases = warehouseDatabases(
@@ -90,20 +91,6 @@ function notes(url: string, steps: readonly Step[]) {
     destination,
     steps: [new Copy(source.notes, destination.table('notes'))],
   });
-}
-
-// A wait the test ends, and a promise that settles once the read reached it.
-function latch() {
-  const reached = Promise.withResolvers<void>();
-  const released = Promise.withResolvers<void>();
-  return {
-    reached: reached.promise,
-    release: () => released.resolve(),
-    step: async () => {
-      reached.resolve();
-      await released.promise;
-    },
-  };
 }
 
 function client(url: string, stack: AsyncDisposableStack): postgres.Sql {
@@ -221,7 +208,7 @@ test('an attempt that begins while a pass of its connection runs, as a failed ch
   await using clients = new AsyncDisposableStack();
   const url = database.connectionString;
   const sql = client(url, clients);
-  const wait = latch();
+  const wait = heldStep();
   const connection = notes(url, [
     wait.step,
     { stream: 'notes', data: { id: 'n1' } },

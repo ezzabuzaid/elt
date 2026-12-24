@@ -228,6 +228,10 @@ const ids = ({
   readonly passages: readonly { readonly passage: { readonly id: string } }[];
 }) => passages.map(({ passage }) => passage.id);
 
+// The order of passages by id, by code units, as ids sort.
+const byId = (a: { readonly id: string }, b: { readonly id: string }) =>
+  a.id < b.id ? -1 : 1;
+
 const deploy = task(
   'a',
   'Deploy git branches',
@@ -281,8 +285,8 @@ test(
         first: ids(fused)[0],
         fused: ids(fused).toSorted(),
         metadata: [...(await store.get(['a:0', 'b:0', 'c:0'])).values()]
-          .map(({ id, metadata }) => [id, metadata['category']])
-          .toSorted(),
+          .toSorted(byId)
+          .map(({ id, metadata }) => [id, metadata['category']]),
       },
       {
         best: {
@@ -493,7 +497,7 @@ test(
         };
       }[];
     }) =>
-      result.passages.map(({ passage }) => [
+      result.passages.map(({ passage }): [string, string, unknown] => [
         passage.id,
         passage.text,
         passage.metadata['category'],
@@ -502,11 +506,13 @@ test(
       {
         alpha: brief(await words().retrieve('alpha')),
         bravo: brief(await words().retrieve('bravo')),
-        both: brief(await words().retrieve('words')).toSorted(),
+        both: brief(await words().retrieve('words')).toSorted(([a], [b]) =>
+          a < b ? -1 : 1,
+        ),
         nearest: ids(await meaning.retrieve('bravo words', { topK: 1 })),
         stored: [...passages.values()]
-          .map(({ id, source, text }) => [id, source, text])
-          .toSorted(),
+          .toSorted(byId)
+          .map(({ id, source, text }) => [id, source, text]),
       },
       {
         alpha: [['a:0', 'alpha words', 'lower']],
@@ -585,7 +591,7 @@ test(
       `SELECT [status], [error] FROM marts.docs_chunks WHERE [source] = N'${long}'`,
     );
     assert.equal(failed?.status, 'failed');
-    assert.match(String(failed?.error), /up to 451 characters, more than 450/);
+    assert.match(String(failed.error), /up to 451 characters, more than 450/);
     assert.deepEqual(
       {
         found: ids(await words().retrieve('key')),

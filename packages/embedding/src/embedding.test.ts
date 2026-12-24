@@ -61,12 +61,12 @@ class LetterModel implements EmbeddingModelV4 {
     values,
     abortSignal,
   }: EmbeddingModelV4CallOptions): Promise<EmbeddingModelV4Result> {
-    if (this.hangs(values))
-      await new Promise((_, reject) =>
-        abortSignal?.addEventListener('abort', () =>
-          reject(abortSignal.reason),
-        ),
+    if (this.hangs(values)) {
+      await new Promise<void>((resolve) =>
+        abortSignal?.addEventListener('abort', () => resolve()),
       );
+      abortSignal?.throwIfAborted();
+    }
     if (this.refusing) throw new Error('the model server is down');
     this.calls.push(values);
     const status = this.answer(values);
@@ -540,10 +540,11 @@ test('a call the model never answers fails its rows at the limit, and the next b
   const rows = listings.vectors();
   assert.deepEqual(ms, [120_000]);
   assert.deepEqual(
-    new Set(
-      rows.slice(0, 64).map(({ status, error }) => `${status}: ${error}`),
-    ),
-    new Set(['failed: The model did not answer within 120 s.']),
+    rows.slice(0, 64).map(({ status, error }) => ({ status, error })),
+    Array.from({ length: 64 }, () => ({
+      status: 'failed',
+      error: 'The model did not answer within 120 s.',
+    })),
   );
   assert.equal(rows[64]?.status, 'computed');
   assert.equal(clock.timers.size, 0);

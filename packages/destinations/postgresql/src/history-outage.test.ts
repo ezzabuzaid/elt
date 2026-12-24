@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { test } from 'node:test';
 
-import { SemaphoreSlim } from '@zukhruf/async';
+import { Latch, SemaphoreSlim } from '@zukhruf/async';
 import { Proxy, Timeout, type Toxic, type ToxicStub } from '@zukhruf/chaos';
 import { Server, TcpEndpoint } from '@zukhruf/net';
 import { Postgres } from '@zukhruf/testing/postgres';
@@ -232,9 +232,9 @@ test('under a watch, a check whose sync history cannot be reached is skipped, an
     const first = await watching.next();
     // The stream is unchanged, so the next check is the first that the
     // history records, and it meets the dark link.
-    const gaveUp = Promise.withResolvers<void>();
-    const dark = proxy.add(new Dark(gaveUp.resolve));
-    await gaveUp.promise;
+    const gaveUp = new Latch();
+    const dark = proxy.add(new Dark(() => gaveUp.open()));
+    await gaveUp.wait();
     dark[Symbol.dispose]();
     source.ids = ['n1', 'n2'];
     source.version = 1;

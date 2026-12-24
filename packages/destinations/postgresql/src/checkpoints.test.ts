@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
-import { SemaphoreSlim, untilAborted } from '@zukhruf/async';
+import { Latch, SemaphoreSlim, untilAborted } from '@zukhruf/async';
 import { CheckpointFencedError } from '@zukhruf/checkpoint';
 import { waitFor } from '@zukhruf/testing/async';
 import { Postgres } from '@zukhruf/testing/postgres';
@@ -154,16 +154,16 @@ async function notesDatabase() {
 // A run of source waits after its note at, once its copy prepared the table
 // and before it commits, until released.
 function holding(source: Notes, at: string) {
-  const held = Promise.withResolvers<void>();
-  const release = Promise.withResolvers<void>();
+  const held = new Latch();
+  const release = new Latch();
   source.hold = {
     at,
     wait: async () => {
-      held.resolve();
-      await release.promise;
+      held.open();
+      await release.wait();
     },
   };
-  return { held: held.promise, release: release.resolve };
+  return { held: held.wait(), release: () => release.open() };
 }
 
 // What a run that rejects rejects with.
@@ -190,8 +190,8 @@ test('a run that a newer run of its copy claimed commits nothing more: its next 
   const [outcome] = error.results;
   assert.equal(outcome?.cancelled, true);
   assert.ok(
-    outcome?.failures[0]?.error instanceof CheckpointFencedError,
-    String(outcome?.failures[0]?.error),
+    outcome.failures[0]?.error instanceof CheckpointFencedError,
+    String(outcome.failures[0]?.error),
   );
   assert.deepEqual(newer.resumed, [{ read: 1 }]);
   // The older run's b never landed beside the newer run's.
@@ -330,8 +330,8 @@ test('a clear while a run of the copy is live fences that run, which ends cancel
   assert.ok(error instanceof PipelineError, String(error));
   assert.equal(error.results[0]?.cancelled, true);
   assert.ok(
-    error.results[0]?.failures[0]?.error instanceof CheckpointFencedError,
-    String(error.results[0]?.failures[0]?.error),
+    error.results[0].failures[0]?.error instanceof CheckpointFencedError,
+    String(error.results[0].failures[0]?.error),
   );
   assert.deepEqual(cleared, { loaded: [], position: undefined });
   assert.deepEqual(next.resumed, [null]);

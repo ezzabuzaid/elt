@@ -669,21 +669,20 @@ void test.each(
 );
 
 test('a table rule column that differs from a column of the dataset only in case is its own column, as Postgres keeps the case of a quoted name', () => {
-  assert.doesNotThrow(
-    () =>
-      new ComputedDataset({
-        into: new PostgresDestination({
-          url: 'postgres://localhost/none',
-        }),
-        name: 'pieces',
-        description: 'The pieces of each note.',
-        from: [],
-        compute: new Pieces({
-          output: { Input_Hash: { type: 'text', description: 'Input_Hash' } },
-          place: { SEQ: { type: 'integer', description: 'SEQ' } },
-        }),
-      }),
-  );
+  const dataset = new ComputedDataset({
+    into: new PostgresDestination({
+      url: 'postgres://localhost/none',
+    }),
+    name: 'pieces',
+    description: 'The pieces of each note.',
+    from: [],
+    compute: new Pieces({
+      output: { Input_Hash: { type: 'text', description: 'Input_Hash' } },
+      place: { SEQ: { type: 'integer', description: 'SEQ' } },
+    }),
+  });
+
+  assert.equal(dataset.name, 'pieces');
 });
 
 test('a computed dataset with a table rule refuses a pipeline whose copy makes pieces_parts, before anything is made', async () => {

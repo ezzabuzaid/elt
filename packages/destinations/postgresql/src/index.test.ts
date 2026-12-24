@@ -4,7 +4,7 @@ import { EventEmitter, on } from 'node:events';
 import { readFile, readdir, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 
-import { SemaphoreSlim } from '@zukhruf/async';
+import { Latch, SemaphoreSlim } from '@zukhruf/async';
 import { TemporaryFiles } from '@zukhruf/fs';
 import { TcpEndpoint } from '@zukhruf/net';
 import { HttpServer } from '@zukhruf/net/http';
@@ -273,7 +273,7 @@ test('Postgres stores per-field attachment references and reconciles only the fi
   const [first, unavailable] = await loaded();
   assert.ok(first);
   assert.equal(unavailable?.ref0, null);
-  assert.equal(unavailable?.ref1, null);
+  assert.equal(unavailable.ref1, null);
   for (const i of [0, 1] as const) {
     assert.equal(
       await readFile(join(directories[i], String(first[`ref${i}`])), 'utf8'),
@@ -1902,14 +1902,14 @@ test('a copy commits at each checkpoint, its rows share one loaded_at, and no ch
     sourceDefinedCursor: true,
     supportedSyncModes: ['full_refresh', 'incremental'],
   });
-  const { promise: hold, resolve: release } = Promise.withResolvers<void>();
-  const { promise: held, resolve: holding } = Promise.withResolvers<void>();
+  const held = new Latch();
+  const release = new Latch();
   class Paused extends Messages {
     protected override async *extract() {
       yield { stream: 'items', data: { id: 1 } };
       yield { type: 'STATE' as const, stream: 'items', state: { page: 1 } };
-      holding();
-      await hold;
+      held.open();
+      await release.wait();
       yield { stream: 'items', data: { id: 2 } };
       yield { type: 'STATE' as const, stream: 'items', state: { page: 2 } };
     }
@@ -1938,7 +1938,7 @@ test('a copy commits at each checkpoint, its rows share one loaded_at, and no ch
     admission: new SemaphoreSlim(1),
   }).run();
 
-  await held;
+  await held.wait();
   // The first checkpoint's rows and state are already visible mid-load.
   const midway = {
     rows: (await sql<{ id: string }[]>`SELECT id FROM marts.items`).map(
@@ -1955,7 +1955,7 @@ test('a copy commits at each checkpoint, its rows share one loaded_at, and no ch
       >`SELECT state FROM pg_stat_activity WHERE application_name = 'elt-checkpoints' AND datname = current_database()`
     ).map((row) => row.state),
   };
-  release();
+  release.open();
   await running;
 
   assert.deepEqual(midway, {
@@ -2175,14 +2175,16 @@ const incremental = (id: string) =>
 
 const loaded = async (sql: postgres.Sql, table: string) =>
   (
-    await sql.unsafe(
+    await sql.unsafe<{ id: string; version: number }[]>(
       `SELECT id, version::int FROM marts.${table} ORDER BY id COLLATE "C"`,
     )
   ).map(({ id, version }) => `${id}:${version}`);
 
 const savedStates = async (sql: postgres.Sql) =>
   (
-    await sql`SELECT stream::json ->> 'copy' AS id, (position::json -> 'state')::text AS state FROM _warehouse.zukhruf_checkpoints WHERE position IS NOT NULL ORDER BY id`
+    await sql<
+      { id: string; state: string }[]
+    >`SELECT stream::json ->> 'copy' AS id, (position::json -> 'state')::text AS state FROM _warehouse.zukhruf_checkpoints WHERE position IS NOT NULL ORDER BY id`
   ).map(({ id, state }) => `${id}=${state}`);
 
 test('a stream that fails publishes none of its staged rows while its sibling commits, and a failing overwrite keeps the old table', async () => {
@@ -2288,7 +2290,9 @@ test("a failing partition's flushed rows are discarded while the next partition 
       _state: unknown,
       partition: Partition | null,
     ) {
-      yield* this.play(`${configuration.stream.name}/${partition?.site}`);
+      yield* this.play(
+        `${configuration.stream.name}/${String(partition?.site)}`,
+      );
     }
   }
   const page = (site: string, id: string) => ({
@@ -2335,13 +2339,15 @@ test("a failing partition's flushed rows are discarded while the next partition 
   const [result] = error.results;
   assert.equal(result?.count, 1);
   assert.deepEqual(
-    result?.failures.map(({ partition }) => partition),
+    result.failures.map(({ partition }) => partition),
     [{ site: 'a' }],
   );
   assert.deepEqual(
-    (await sql`SELECT site, id FROM marts.pages`).map(
-      ({ site, id }) => `${site}/${id}`,
-    ),
+    (
+      await sql<
+        { site: string; id: string }[]
+      >`SELECT site, id FROM marts.pages`
+    ).map(({ site, id }) => `${site}/${id}`),
     ['b/1'],
   );
   assert.deepEqual(await savedStates(sql), ['pages={"page":1}']);
@@ -2635,7 +2641,7 @@ test('a key named last merges like its operations applied one at a time', async 
 
   const rows = async (table: string) =>
     (
-      await sql.unsafe(
+      await sql.unsafe<{ last: string; version: number }[]>(
         `SELECT "last", version::int FROM marts.${table} ORDER BY "last" COLLATE "C"`,
       )
     ).map(({ last, version }) => `${last}:${version}`);
@@ -2727,8 +2733,8 @@ test('renamed columns keep their table across runs, and a field added upstream i
   assert.equal(await table(), first);
   const [reloaded] = await view();
   assert.equal(reloaded?.New_Field, 'a:New Field');
-  assert.equal(reloaded?.Order_Items, 'a:Order Items');
-  assert.equal(reloaded?.loaded_at_1, 'a:loaded_at');
+  assert.equal(reloaded.Order_Items, 'a:Order Items');
+  assert.equal(reloaded.loaded_at_1, 'a:loaded_at');
 });
 
 test('a key and cursor past 63 bytes merge under their renamed columns, which the table comment names', async () => {
@@ -2822,7 +2828,7 @@ test('a key and cursor past 63 bytes merge under their renamed columns, which th
 
   const rows = async (table: string) =>
     (
-      await sql.unsafe(
+      await sql.unsafe<{ last: string; part: string; version: number }[]>(
         `SELECT "last", "${column(part)}" AS part, "${column(cursor)}"::int AS version FROM marts.${table} ORDER BY "last" COLLATE "C"`,
       )
     ).map(({ last, part, version }) => `${last}:${part}:${version}`);
@@ -2926,19 +2932,20 @@ test('a checkpoint lost between commit and save replays to the same rows', async
     admission: new SemaphoreSlim(1),
   });
   const names = async () =>
-    (await sql`SELECT id, name FROM marts.items ORDER BY id`).map(
-      ({ id, name }) => `${id}:${name}`,
-    );
+    (
+      await sql<
+        { id: string; name: string }[]
+      >`SELECT id, name FROM marts.items ORDER BY id`
+    ).map(({ id, name }) => `${id}:${name}`);
   source.rows = [
     { id: 'a', name: 'A' },
     { id: 'b', name: 'B' },
     { id: 'c', name: 'C' },
   ];
   // The snapshot of the checkpoint, one row for each key of its map state.
-  const snapshot = async () =>
-    (
-      await sql`SELECT key, value FROM _warehouse.zukhruf_checkpoint_states ORDER BY key`
-    ).map(({ key, value }) => `${key}=${value}`);
+  const snapshot = async () => [
+    ...(await sql`SELECT key, value FROM _warehouse.zukhruf_checkpoint_states ORDER BY key`),
+  ];
   await pipeline.run();
   const [first] = await sql<
     { position: string | null }[]
@@ -3496,31 +3503,28 @@ test("a statement that fails in one stream's merge does not erase a sibling's st
   await sql.unsafe(
     `ALTER TABLE _warehouse.raw_dated ADD CONSTRAINT recent CHECK ("on" >= '2000-01-01')`,
   );
-  const { promise: stagedRows, resolve: rowsStaged } =
-    Promise.withResolvers<void>();
-  const { promise: datedFailed, resolve: failDated } =
-    Promise.withResolvers<void>();
-  const { promise: stagedCommitted, resolve: commitStaged } =
-    Promise.withResolvers<void>();
+  const stagedRows = new Latch();
+  const datedFailed = new Latch();
+  const stagedCommitted = new Latch();
   // staged flushes 1000 rows into its stage; dated's merge then breaks the
   // constraint; only then does staged reach its checkpoint.
   source.scripts = {
     staged: [
       ...flushed('staged', 's'),
       () => {
-        rowsStaged();
-        return datedFailed;
+        stagedRows.open();
+        return datedFailed.wait();
       },
       checkpoint('staged', { page: 1 }),
-      commitStaged,
+      () => stagedCommitted.open(),
     ],
     dated: [
-      () => stagedRows,
+      () => stagedRows.wait(),
       { stream: 'dated', data: { id: 'b', on: '1999-12-31' } },
       checkpoint('dated', { page: 1 }),
       () => {
-        failDated();
-        return stagedCommitted;
+        datedFailed.open();
+        return stagedCommitted.wait();
       },
     ],
   };
@@ -4115,8 +4119,8 @@ test('warehouse records failed partitions and validation errors without fabricat
     }[]
   >`SELECT c.status, c.written_count, c.failures FROM marts.extraction_coverage c JOIN marts.sync_status s ON s.latest_attempt_id = c.attempt_id`;
   assert.equal(invalid?.status, 'failed');
-  assert.equal(invalid?.written_count, null);
-  assert.match(String(invalid?.failures[0]?.error), /stable id/);
+  assert.equal(invalid.written_count, null);
+  assert.match(String(invalid.failures[0]?.error), /stable id/);
 });
 
 test('one pipeline loads each connection into its own target, and a failing connection leaves the other recorded as succeeded', async () => {
@@ -4239,7 +4243,9 @@ test('each watch pass is recorded under its own connection when it completes', a
   }
 
   assert.deepEqual(passes.toSorted(), ['mail', 'mail', 'notes', 'notes']);
-  const attempts = await sql`SELECT connector, status FROM marts.sync_attempts`;
+  const attempts = await sql<
+    { connector: string; status: string }[]
+  >`SELECT connector, status FROM marts.sync_attempts`;
   assert.deepEqual(
     attempts
       .map(({ connector, status }) => `${connector}:${status}`)
@@ -4483,12 +4489,11 @@ test('a reader view shows exactly the loaded columns and their descriptions, fol
     signal: new AbortController().signal,
   });
 
-  await using stage = await load.prepare(
+  await using _stage = await load.prepare(
     new CopyConfiguration(stream, copy.modes, copy.to.fileReads),
     copy.to,
     { writer: copy.writer(source), reloading: false },
   );
-  assert.ok(stage);
   const blocking = await sql`SELECT mode FROM pg_locks
         WHERE relation = 'marts.notes'::regclass AND pid <> pg_backend_pid()
         AND mode = 'AccessExclusiveLock'`;
@@ -4980,7 +4985,9 @@ test('a reset of a partition named by a renamed field replaces only that partiti
   });
   const loaded = async () =>
     (
-      await sql`SELECT "Account_Id" AS account, id FROM marts.items ORDER BY 1, 2`
+      await sql<
+        { account: string; id: string }[]
+      >`SELECT "Account_Id" AS account, id FROM marts.items ORDER BY 1, 2`
     ).map(({ account, id }) => `${account}${id}`);
 
   script = {
@@ -5103,7 +5110,9 @@ test('a reset replaces its partition, or the whole table, at the next commit; a 
   });
   const loaded = async () =>
     (
-      await sql`SELECT 'items' AS stream, account, id FROM marts.items UNION ALL SELECT 'table', account, id FROM marts."table" ORDER BY 1, 2, 3`
+      await sql<
+        { stream: string; account: string; id: string }[]
+      >`SELECT 'items' AS stream, account, id FROM marts.items UNION ALL SELECT 'table', account, id FROM marts."table" ORDER BY 1, 2, 3`
     ).map(({ stream, account, id }) => `${stream} ${account}${id}`);
 
   script = {
@@ -5219,9 +5228,12 @@ test('a stream whose shape changes is evolved in place under its reader view, ke
   const name = { type: 'string', description: 'Name.' } as const;
   const shape = async () =>
     (
-      await sql`SELECT a.attname, format_type(a.atttypid, a.atttypmod) AS type, a.attnotnull, col_description('marts.items'::regclass, a.attnum) AS description FROM pg_attribute a WHERE a.attrelid = 'marts.items'::regclass AND a.attnum > 0 ORDER BY a.attnum`
+      await sql<
+        { attname: string; type: string; description: string | null }[]
+      >`SELECT a.attname, format_type(a.atttypid, a.atttypmod) AS type, a.attnotnull, col_description('marts.items'::regclass, a.attnum) AS description FROM pg_attribute a WHERE a.attrelid = 'marts.items'::regclass AND a.attnum > 0 ORDER BY a.attnum`
     ).map(
-      ({ attname, type, description }) => `${attname} ${type} ${description}`,
+      ({ attname, type, description }) =>
+        `${attname} ${type} ${String(description)}`,
     );
   const nullable = async (column: string) =>
     (
@@ -5421,8 +5433,8 @@ test('a reset reloads into a hidden table: readers keep the old rows until the s
   const pause = Symbol('pause');
   let script: (SourceMessage | Error | typeof pause)[] = [];
   const received: unknown[] = [];
-  const reached = Promise.withResolvers<void>();
-  const gate = Promise.withResolvers<void>();
+  const reached = new Latch();
+  const gate = new Latch();
   class Scripted extends LiveSource {
     override coverage() {
       return { description: 'test', selection: {} };
@@ -5445,8 +5457,8 @@ test('a reset reloads into a hidden table: readers keep the old rows until the s
       for (const step of script) {
         if (Error.isError(step)) throw step;
         if (step === pause) {
-          reached.resolve();
-          await gate.promise;
+          reached.open();
+          await gate.wait();
           continue;
         }
         yield step;
@@ -5494,9 +5506,9 @@ test('a reset reloads into a hidden table: readers keep the old rows until the s
   // see the previous rows.
   script = [reset, row('b1'), state('b1'), pause, row('b2'), state('b')];
   const reloading = pipeline.run();
-  await reached.promise;
+  await reached.wait();
   const during = await visible();
-  gate.resolve();
+  gate.open();
   await reloading;
   assert.deepEqual(during, ['a1', 'a2']);
   assert.deepEqual(await visible(), ['b1', 'b2']);

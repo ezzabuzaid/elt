@@ -299,7 +299,7 @@ test('a role that may use marts only reads a reader view now and as of an earlie
   const [first] = await readings
     .positions()
     .then((positions) => ('expired' in positions ? [] : positions));
-  assert.ok(first);
+  assert.notEqual(first, undefined);
   source.messages = [note('note-2', 'Errands')];
   await pipeline.run();
 

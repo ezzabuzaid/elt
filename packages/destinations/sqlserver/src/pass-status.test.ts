@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
-import { SemaphoreSlim } from '@zukhruf/async';
+import { Latch, SemaphoreSlim } from '@zukhruf/async';
 import { SqlServer } from '@zukhruf/testing/sqlserver';
 
 import {
@@ -158,14 +158,14 @@ const run = (
 
 // A wait the test ends, and a promise that settles once the read reached it.
 function latch() {
-  const reached = Promise.withResolvers<void>();
-  const released = Promise.withResolvers<void>();
+  const reached = new Latch();
+  const released = new Latch();
   return {
-    reached: reached.promise,
-    release: () => released.resolve(),
+    reached: reached.wait(),
+    release: () => released.open(),
     step: async () => {
-      reached.resolve();
-      await released.promise;
+      reached.open();
+      await released.wait();
     },
   };
 }
@@ -208,7 +208,7 @@ test(
     }
 
     assert.equal(during.pass?.state, 'running');
-    assert.equal(during.pass?.completedAt, null);
+    assert.equal(during.pass.completedAt, null);
     assert.deepEqual(
       during.streams.map(({ stream, state, error }) => [stream, state, error]),
       [['notes', 'running', null]],
@@ -280,7 +280,7 @@ test(
       ],
     );
     assert.equal(loaded.pass?.state, 'succeeded');
-    assert.equal(loaded.pass?.error, null);
+    assert.equal(loaded.pass.error, null);
     assert.deepEqual(
       loaded.streams.map(({ stream, state, error }) => [stream, state, error]),
       [
@@ -309,8 +309,8 @@ test(
     const status = await readPassStatus(login);
 
     assert.equal(status.pass?.state, 'failed');
-    assert.equal(status.pass?.failureType, 'config');
-    assert.match(String(status.pass?.error), /keeps no row versions/);
+    assert.equal(status.pass.failureType, 'config');
+    assert.match(status.pass.error, /keeps no row versions/);
   },
 );
 

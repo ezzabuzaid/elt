@@ -80,8 +80,8 @@ async function readOnlyLogin(
 // A transaction that ran text and holds its locks until its disposal, which
 // commits it.
 async function holding(dataSource: MssqlDataSource, text: string) {
-  const ran = Promise.withResolvers<void>();
-  const release = Promise.withResolvers<void>();
+  const ran: PromiseWithResolvers<void> = Promise.withResolvers();
+  const release: PromiseWithResolvers<void> = Promise.withResolvers();
   const transaction = dataSource.transaction(async (open) => {
     await open.query(text, {});
     ran.resolve();
@@ -156,7 +156,7 @@ test('a server that cannot be reached is not reachable, and a login it refuses f
   );
   for (const error of [down, refused]) {
     // The driver's error, kept as the cause, prints with it.
-    assert.ok(error.cause);
+    assert.ok(Error.isError(error.cause));
     assert.doesNotMatch(inspect(error, { depth: Infinity }), /never-printed/);
   }
 });
@@ -554,7 +554,11 @@ test('rowversion reads stop below the oldest open write, so a row still being wr
         reading,
       )) {
         const previous = last;
-        last = String(row.value(stamp));
+        const version = row.value(stamp);
+        last =
+          typeof version === 'string'
+            ? version
+            : assert.fail(`the version is ${inspect(version)}, no string`);
         // A page that does not resume above the last version never ends.
         assert.ok(
           BigInt(last) > BigInt(previous),
@@ -1161,7 +1165,8 @@ test('a connection lost in the middle of a read is closed', async () => {
         `SELECT session_id AS id FROM sys.dm_exec_sessions WHERE QUOTENAME(login_name) = '${reader.user}'`,
         {},
       );
-      for (const { id } of sessions) await admin.query(`KILL ${id}`, {});
+      for (const { id } of sessions)
+        await admin.query(`KILL ${Number(id)}`, {});
     }
     return assert.fail('the read should end when its connection is lost');
   })().catch((error: unknown) => error);

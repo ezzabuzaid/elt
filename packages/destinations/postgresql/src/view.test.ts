@@ -590,7 +590,7 @@ test('a refresh stopped while its statement waits for a lock on a table its view
 
   assert.deepEqual(
     {
-      run: settled?.map(({ count }) => count),
+      run: settled.map(({ count }) => count),
       view: await view(),
       status: await status(),
       transactions: [
@@ -659,7 +659,7 @@ test('a refresh stopped while it waits for the DDL lock of marts settles while t
 
   assert.deepEqual(
     {
-      run: settled?.map(({ count }) => count),
+      run: settled.map(({ count }) => count),
       view: await view(),
       status: await status(),
       transactions: [

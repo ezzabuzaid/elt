@@ -5,7 +5,7 @@ import type { Socket, SocketAddress } from 'node:net';
 import type { TestContext } from 'node:test';
 
 import { createClock } from '@sinonjs/fake-timers';
-import { SemaphoreSlim } from '@zukhruf/async';
+import { Latch, SemaphoreSlim } from '@zukhruf/async';
 import { Proxy, StallAfter, Vanish } from '@zukhruf/chaos';
 import { type Handler, Server, type Serving, TcpEndpoint } from '@zukhruf/net';
 import { test } from '@zukhruf/parameterized-test';
@@ -275,17 +275,17 @@ function signalFailures(source: SqlServerSource) {
 // commits it. A copy is in the tests of @eltjs/sdk-microsoft-sql-server
 // (docs/copied-from-source-microsoft-sql-server.md).
 async function holding(dataSource: MssqlDataSource, text: string) {
-  const ran = Promise.withResolvers<void>();
-  const release = Promise.withResolvers<void>();
+  const ran = new Latch();
+  const release = new Latch();
   const transaction = dataSource.transaction(async (open) => {
     await open.query(text, {});
-    ran.resolve();
-    await release.promise;
+    ran.open();
+    await release.wait();
   });
-  await Promise.race([ran.promise, transaction]);
+  await Promise.race([ran.wait(), transaction]);
   return {
     [Symbol.asyncDispose]: async () => {
-      release.resolve();
+      release.open();
       await transaction;
     },
   };
@@ -800,9 +800,11 @@ test('a rowversion table loads inserts and updates, a row still being written ar
     t.signal,
   );
   const loaded = async () =>
-    (await warehouseSql`SELECT id, kind FROM marts.dbo_events ORDER BY id`).map(
-      ({ id, kind }) => `${id}:${kind}`,
-    );
+    (
+      await warehouseSql<
+        { id: number; kind: string }[]
+      >`SELECT id, kind FROM marts.dbo_events ORDER BY id`
+    ).map(({ id, kind }) => `${id}:${kind}`);
   await sync();
   const writer = clients.use(
     new MssqlDataSource({ connectionString: server.connectionString }),
@@ -859,7 +861,9 @@ test('a keyed table with no change feed writes only the rows that are new or cha
       >`SELECT message FROM marts.dbo_log ORDER BY message`
     ).map(({ message }) => message),
     codes: (
-      await warehouseSql`SELECT code, label FROM marts.dbo_codes ORDER BY code`
+      await warehouseSql<
+        { code: string; label: string }[]
+      >`SELECT code, label FROM marts.dbo_codes ORDER BY code`
     ).map(({ code, label }) => `${code} ${label}`),
   });
   const written = ({ results }: Awaited<ReturnType<typeof sync>>) =>
@@ -1149,13 +1153,13 @@ test('a tracked table the login cannot track falls back to its rowversion or to 
   const plain = catalog.streams.find(({ name }) => name === 'dbo.plain');
   const stamped = catalog.streams.find(({ name }) => name === 'dbo.stamped');
   assert.deepEqual(plain?.supportedSyncModes, ['full_refresh', 'incremental']);
-  assert.equal(plain?.emitsDeletes, true);
+  assert.equal(plain.emitsDeletes, true);
   assert.match(
-    String(plain?.jsonSchema.description),
+    String(plain.jsonSchema.description),
     /Granting the login VIEW CHANGE TRACKING ON \[dbo\]\.\[plain\] would read only changes and deletions/,
   );
   assert.equal(stamped?.sourceDefinedCursor, true);
-  assert.equal(stamped?.emitsDeletes, undefined);
+  assert.equal(stamped.emitsDeletes, undefined);
   const names = async () => ({
     plain: (
       await warehouseSql<{ name: string }[]>`SELECT name FROM marts.dbo_plain`
@@ -1580,7 +1584,9 @@ void test.each(
           lastWritesSent.push([socket, socket.bytesWritten]);
         };
         requests.on('request', onRequest);
-        stalled.defer(() => requests.off('request', onRequest));
+        stalled.defer(() => {
+          requests.off('request', onRequest);
+        });
         const stop = new AbortController();
         const discovery = source.discover({ signal: stop.signal });
         await stall.reached;

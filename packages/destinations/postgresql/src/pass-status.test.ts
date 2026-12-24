@@ -28,6 +28,7 @@ import {
   readPassStatus,
   warehouse,
 } from './index.ts';
+import { heldStep } from './testing/held-step.ts';
 import { warehouseDatabases } from './testing/warehouse-databases.ts';
 
 // The test server: databases of it where the host applied the warehouse
@@ -122,20 +123,6 @@ const run = (url: string, ...connections: Connection<PostgresTable>[]) =>
     admission: new SemaphoreSlim(connections.length),
   }).run();
 
-// A wait the test ends, and a promise that settles once the read reached it.
-function latch() {
-  const reached = Promise.withResolvers<void>();
-  const released = Promise.withResolvers<void>();
-  return {
-    reached: reached.promise,
-    release: () => released.resolve(),
-    step: async () => {
-      reached.resolve();
-      await released.promise;
-    },
-  };
-}
-
 function client(url: string, stack: AsyncDisposableStack): postgres.Sql {
   return stack.use(postgres(url, { max: 1, onnotice: () => {} }));
 }
@@ -155,7 +142,7 @@ test('readPassStatus of a database that no history recorded reads no pass and no
 test('readPassStatus reads a running pass as running, and its streams as running', async () => {
   await using database = await databases.database();
   const url = database.connectionString;
-  const wait = latch();
+  const wait = heldStep();
   const passing = run(
     url,
     connection(url, 'notes', { notes: [wait.step, record('notes', 'n1')] }),
@@ -167,7 +154,7 @@ test('readPassStatus reads a running pass as running, and its streams as running
   await passing;
 
   assert.equal(during.pass?.state, 'running');
-  assert.equal(during.pass?.completedAt, null);
+  assert.equal(during.pass.completedAt, null);
   assert.deepEqual(
     during.streams.map(({ stream, state, error }) => [stream, state, error]),
     [['notes', 'running', null]],
@@ -232,7 +219,7 @@ test('readPassStatus reads the latest passes of several connections as one pass,
     ],
   );
   assert.equal(loaded.pass?.state, 'succeeded');
-  assert.equal(loaded.pass?.error, null);
+  assert.equal(loaded.pass.error, null);
   assert.deepEqual(
     loaded.streams.map(({ stream, state, error }) => [stream, state, error]),
     [

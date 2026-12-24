@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
-import { SemaphoreSlim } from '@zukhruf/async';
+import { Latch, SemaphoreSlim } from '@zukhruf/async';
 import { Proxy, type Toxic, type ToxicStub } from '@zukhruf/chaos';
 import { Server, TcpEndpoint } from '@zukhruf/net';
 import { Postgres } from '@zukhruf/testing/postgres';
@@ -271,11 +271,11 @@ test('a run whose computed dataset reads its input over a link that goes silent 
   const destination = new PostgresDestination({ url: database.url });
   const target = destination.table('files');
   using silences = new DisposableStack();
-  const gaveUp = Promise.withResolvers<void>();
+  const gaveUp = new Latch();
   // The rule reads the rows of the first fetch while the second is not yet
   // sent, so the second meets the silent link.
   const measure = new Measure(() => {
-    silences.use(database.silence(gaveUp.resolve));
+    silences.use(database.silence(() => gaveUp.open()));
   });
   const pipeline = new Pipeline({
     clock: globalThis,
@@ -304,7 +304,7 @@ test('a run whose computed dataset reads its input over a link that goes silent 
   // the run tries the dataset again (5 to 10 s after the failure).
   const [results] = await Promise.all([
     pipeline.run(),
-    gaveUp.promise.then(() => silences.dispose()),
+    gaveUp.wait().then(() => silences.dispose()),
   ]);
 
   assert.deepEqual(

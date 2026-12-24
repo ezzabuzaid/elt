@@ -6,7 +6,7 @@ import { randomUUID } from 'node:crypto';
 import { mkdir, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 
-import { SemaphoreSlim } from '@zukhruf/async';
+import { Latch, SemaphoreSlim } from '@zukhruf/async';
 import { TemporaryFiles } from '@zukhruf/fs';
 import { test } from '@zukhruf/parameterized-test';
 import {
@@ -465,10 +465,10 @@ test('while another model embeds the passages again, a search with the model of 
   // of its first call, and each call of the run after it hangs until the run
   // stops. The search embeds its query with no wait.
   let calls = 0;
-  const hanging = Promise.withResolvers<void>();
+  const hanging = new Latch();
   after.hangs = (values) => {
     if (values.includes('the query') || ++calls < 2) return false;
-    hanging.resolve();
+    hanging.open();
     return true;
   };
   const tasks = tasksPipeline({ url, rows: () => rows, model: after });
@@ -477,7 +477,7 @@ test('while another model embeds the passages again, a search with the model of 
   const running = tasks.pipeline.run({ signal: controller.signal });
   try {
     await Promise.race([
-      hanging.promise,
+      hanging.wait(),
       running.then(() =>
         assert.fail('the run ended before the new model embedded again'),
       ),

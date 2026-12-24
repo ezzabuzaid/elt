@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 
-import { SemaphoreSlim } from '@zukhruf/async';
+import { Latch, SemaphoreSlim } from '@zukhruf/async';
 import { test } from '@zukhruf/parameterized-test';
 import {
   SqlServerError,
@@ -221,30 +221,29 @@ async function typeOf(
 
 // The message of the first error of a failed run.
 async function failure(running: Promise<unknown>): Promise<string> {
-  try {
-    await running;
-  } catch (error) {
-    assert.ok(error instanceof PipelineError, 'the run fails');
-    return String(error.errors[0]);
-  }
-  assert.fail('the run fails');
+  const error = await running.then(
+    () => assert.fail('the run fails'),
+    (error: unknown) => error,
+  );
+  assert.ok(error instanceof PipelineError, 'the run fails');
+  return String(error.errors[0]);
 }
 
 // Runs text in a transaction of dataSource, and holds the transaction open
 // until its disposal, which commits it (a copy of `holding` in the tests of
 // sdk-microsoft-sql-server and source-microsoft-sql-server).
 async function holding(dataSource: SqlServerQueryable, text: string) {
-  const ran = Promise.withResolvers<void>();
-  const release = Promise.withResolvers<void>();
+  const ran = new Latch();
+  const release = new Latch();
   const transaction = dataSource.transaction(async (open) => {
     await open.query(text, {});
-    ran.resolve();
-    await release.promise;
+    ran.open();
+    await release.wait();
   });
-  await Promise.race([ran.promise, transaction]);
+  await Promise.race([ran.wait(), transaction]);
   return {
     [Symbol.asyncDispose]: async () => {
-      release.resolve();
+      release.open();
       await transaction;
     },
   };
@@ -639,19 +638,18 @@ test(
 
 // The refusal of the first error of a failed run, which must be the evolve's.
 async function refusal(running: Promise<unknown>) {
-  try {
-    await running;
-  } catch (error) {
-    assert.ok(error instanceof PipelineError, 'the run fails');
-    const first: unknown = error.errors[0];
-    assert.ok(first instanceof StoredRowsRefusedError, String(first));
-    return {
-      refusal: first.refusal,
-      message: first.message,
-      cause: first.cause,
-    };
-  }
-  assert.fail('the run fails');
+  const error = await running.then(
+    () => assert.fail('the run fails'),
+    (error: unknown) => error,
+  );
+  assert.ok(error instanceof PipelineError, 'the run fails');
+  const first: unknown = error.errors[0];
+  assert.ok(first instanceof StoredRowsRefusedError, String(first));
+  return {
+    refusal: first.refusal,
+    message: first.message,
+    cause: first.cause,
+  };
 }
 
 // The number of the SqlServerError that caused error.

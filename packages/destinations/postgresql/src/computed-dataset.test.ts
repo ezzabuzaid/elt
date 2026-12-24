@@ -471,11 +471,12 @@ test('a file that is slow to read holds only its own place: the text of the file
   const running = files.pipeline.run();
   await waitFor(
     async () => {
-      const [landed] = await sql`
+      const [row] = await sql<{ n: number }[]>`
         SELECT count(*)::int AS n FROM marts.file_text WHERE status = 'computed'`;
+      const landed = row?.n ?? 0;
       assert.ok(
-        (landed?.n ?? 0) >= names.length,
-        `only ${landed?.n} of ${names.length} files landed while slow.txt was read`,
+        landed >= names.length,
+        `only ${landed} of ${names.length} files landed while slow.txt was read`,
       );
     },
     { signal: t.signal },
@@ -649,7 +650,7 @@ test('a refresh stopped while its statement waits for a lock on the dataset tabl
   assert.deepEqual(
     {
       rows: [...(await sql`SELECT ref FROM marts.file_text ORDER BY ref`)],
-      run: settled?.map(({ count }) => count),
+      run: settled.map(({ count }) => count),
       parsed: files.parser().parsed,
       status: await status(),
       open: [
@@ -757,7 +758,7 @@ test('a refresh stopped while it reads a slow view settles before the read ends:
   assert.deepEqual(
     {
       rows: [...(await sql`SELECT ref FROM marts.file_text ORDER BY ref`)],
-      run: settled?.map(({ count }) => count),
+      run: settled.map(({ count }) => count),
       parsed: parser.parsed,
     },
     { rows: [{ ref: 'a.txt' }], run: [2], parsed: ['a.txt'] },
@@ -1431,16 +1432,15 @@ void test.each(
 );
 
 test('a rule output column that differs from the column of the history only in case is its own column, as Postgres keeps the case of a quoted name', () => {
-  assert.doesNotThrow(
-    () =>
-      new ComputedDataset({
-        into: new PostgresDestination({ url: 'postgres://localhost/none' }),
-        name: 'file_text',
-        description: 'The text of each file a row names.',
-        from: [],
-        compute: new NamedColumns(['REPLACED_IN', 'Committed_In']),
-      }),
-  );
+  const dataset = new ComputedDataset({
+    into: new PostgresDestination({ url: 'postgres://localhost/none' }),
+    name: 'file_text',
+    description: 'The text of each file a row names.',
+    from: [],
+    compute: new NamedColumns(['REPLACED_IN', 'Committed_In']),
+  });
+
+  assert.equal(dataset.name, 'file_text');
 });
 
 // Measure keyed by the id of each row, whose input is the ref, so rows that

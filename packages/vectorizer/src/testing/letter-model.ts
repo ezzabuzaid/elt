@@ -27,12 +27,12 @@ export class LetterModel implements EmbeddingModelV4 {
     values,
     abortSignal,
   }: EmbeddingModelV4CallOptions): Promise<EmbeddingModelV4Result> {
-    if (this.hangs(values))
-      await new Promise((_, reject) =>
-        abortSignal?.addEventListener('abort', () =>
-          reject(abortSignal.reason),
-        ),
+    if (this.hangs(values)) {
+      await new Promise<void>((resolve) =>
+        abortSignal?.addEventListener('abort', () => resolve()),
       );
+      abortSignal?.throwIfAborted();
+    }
     this.embedded.push(...values);
     return {
       embeddings: values.map((text) => this.answers.get(text) ?? letters(text)),

@@ -118,9 +118,11 @@ test('a reset of a partition reloads it into a hidden target: readers keep its o
     admission: new SemaphoreSlim(1),
   });
   const loaded = async () =>
-    (await sql`SELECT account, id FROM marts.items ORDER BY account, id`).map(
-      ({ account, id }) => `${account}${id}`,
-    );
+    (
+      await sql<
+        { account: string; id: string }[]
+      >`SELECT account, id FROM marts.items ORDER BY account, id`
+    ).map(({ account, id }) => `${account}${id}`);
   source.script = {
     a: [record('a', '1'), record('a', '2'), state],
     b: [record('b', '1'), state],
@@ -201,9 +203,11 @@ test('a reset of a partition that a failure discards before a commit opens no re
   await pipeline.run();
 
   assert.deepEqual(
-    (await sql`SELECT account, id FROM marts.items ORDER BY account, id`).map(
-      ({ account, id }) => `${account}${id}`,
-    ),
+    (
+      await sql<
+        { account: string; id: string }[]
+      >`SELECT account, id FROM marts.items ORDER BY account, id`
+    ).map(({ account, id }) => `${account}${id}`),
     ['a1', 'a2', 'a4', 'b1', 'b2'],
   );
 });

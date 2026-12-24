@@ -266,8 +266,11 @@ test('a copy stores each file in the database, an empty one too, and the text of
     },
   ]);
   assert.equal(parser.paths.length, 3);
-  for (const path of parser.paths)
-    await assert.rejects(stat(dirname(path)), { code: 'ENOENT' });
+  await Promise.all(
+    parser.paths.map((path) =>
+      assert.rejects(stat(dirname(path)), { code: 'ENOENT' }),
+    ),
+  );
 });
 
 test('a second pipeline with no files folder and a parser of a new identity parses each file again from the database', async () => {
@@ -424,8 +427,12 @@ test('head reads the first bytes of a stored file across its chunks, and no more
   await imported.pipeline.run();
 
   assert.ok(parser.heads.length > 0);
-  for (const head of parser.heads)
-    assert.ok(Buffer.from(head).equals(big.subarray(0, length)));
+  assert.deepEqual(
+    parser.heads.map((head) =>
+      Buffer.from(head).equals(big.subarray(0, length)),
+    ),
+    parser.heads.map(() => true),
+  );
 });
 
 test('a ref that the database does not hold fails only its row, with a message that says to reload the copy that stored it', async () => {

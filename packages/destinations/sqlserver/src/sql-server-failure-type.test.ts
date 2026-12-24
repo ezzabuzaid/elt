@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
+import { Latch } from '@zukhruf/async';
 import { SqlServer } from '@zukhruf/testing/sqlserver';
 
 import { SqlServerDatabase } from '@eltjs/sdk-microsoft-sql-server';
@@ -38,8 +39,8 @@ test('the SQL Server destination calls a server it cannot reach and a deadlock t
   );
   // Each transaction holds the row that the other one then waits for. While
   // the first holds its row, a statement that waits for no lock reads it.
-  const firstHolds = Promise.withResolvers<void>();
-  const secondHolds = Promise.withResolvers<void>();
+  const firstHolds = new Latch();
+  const secondHolds = new Latch();
   let locked: unknown;
   const [victim] = (
     await Promise.allSettled([
@@ -51,14 +52,14 @@ test('the SQL Server destination calls a server it cannot reach and a deadlock t
             {},
           ),
         );
-        firstHolds.resolve();
-        await secondHolds.promise;
+        firstHolds.open();
+        await secondHolds.wait();
         await holding.query('UPDATE notes SET n = 2 WHERE id = 2', {});
       }),
       second.transaction(async (holding) => {
-        await firstHolds.promise;
+        await firstHolds.wait();
         await holding.query('UPDATE notes SET n = 1 WHERE id = 2', {});
-        secondHolds.resolve();
+        secondHolds.open();
         await holding.query('UPDATE notes SET n = 2 WHERE id = 1', {});
       }),
     ])

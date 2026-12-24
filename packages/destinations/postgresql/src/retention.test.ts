@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
-import { SemaphoreSlim } from '@zukhruf/async';
+import { Latch, SemaphoreSlim } from '@zukhruf/async';
 import { Postgres } from '@zukhruf/testing/postgres';
 import postgres from 'postgres';
 
@@ -287,8 +287,8 @@ test('the retention keeps an open load that has no commit yet, and that load com
     url,
     Temporal.Duration.from({ seconds: 1 }),
   );
-  const reached = Promise.withResolvers<void>();
-  const released = Promise.withResolvers<void>();
+  const reached = new Latch();
+  const released = new Latch();
   const stream = notes();
   const drafts = new PostgresDestination({
     url,
@@ -309,8 +309,8 @@ test('the retention keeps an open load that has no commit yet, and that load com
         source: new Scripted([stream], {
           notes: [
             async () => {
-              reached.resolve();
-              await released.promise;
+              reached.open();
+              await released.wait();
             },
             note('d1', 1, 'draft'),
             checkpoint('notes', 1),
@@ -330,7 +330,7 @@ test('the retention keeps an open load that has no commit yet, and that load com
     notes: [note('n1', 2, 'second'), checkpoint('notes', 2)],
   }).run();
   const running = draftPass.run();
-  await reached.promise;
+  await reached.wait();
   const open = (await openDrafts()).map(({ id }) => id);
   elapse({ milliseconds: 1500 });
 
@@ -341,7 +341,7 @@ test('the retention keeps an open load that has no commit yet, and that load com
     (await openDrafts()).map(({ id }) => id),
     open,
   );
-  released.resolve();
+  released.open();
   await running;
   assert.deepEqual(await asOf(drafts, 'SELECT body FROM marts.drafts_notes'), [
     { body: 'draft' },

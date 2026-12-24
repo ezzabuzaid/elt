@@ -7,7 +7,7 @@ import { mkdir, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { setImmediate } from 'node:timers/promises';
 
-import { SemaphoreSlim } from '@zukhruf/async';
+import { Latch, SemaphoreSlim } from '@zukhruf/async';
 import { TemporaryFiles } from '@zukhruf/fs';
 import { test } from '@zukhruf/parameterized-test';
 import {
@@ -825,8 +825,8 @@ test('the context window of a passage of a source cut into many chunks gives the
     ) > 2,
   );
   assert.equal(widened?.passage.text, text);
-  assert.equal(widened?.passage.start, 0);
-  assert.equal(widened?.passage.end, Array.from(text).length);
+  assert.equal(widened.passage.start, 0);
+  assert.equal(widened.passage.end, Array.from(text).length);
 });
 
 test('with no chunking each row is one passage whose end counts code points', async () => {
@@ -1188,10 +1188,10 @@ test('another model embeds the passages again in place: while it embeds, the sta
   // Embedding sends 64 texts in a call, so the second call holds the last 6
   // texts, and it hangs until the run stops.
   let calls = 0;
-  const hanging = Promise.withResolvers<void>();
+  const hanging = new Latch();
   after.hangs = () => {
     if (++calls !== 2) return false;
-    hanging.resolve();
+    hanging.open();
     return true;
   };
   const tasks = tasksPipeline({
@@ -1204,7 +1204,7 @@ test('another model embeds the passages again in place: while it embeds, the sta
   const running = tasks.pipeline.run({ signal: controller.signal });
   try {
     await Promise.race([
-      hanging.promise,
+      hanging.wait(),
       running.then(() =>
         assert.fail('the run ended before the new model embedded again'),
       ),
@@ -1698,16 +1698,18 @@ test('while the parser reads a file, the status view counts it in pending_files'
   }).run();
   // A new text is a new stored file, which the next refresh reads.
   await writeFile(join(folder, 'slow.txt'), 'renew the lease');
-  const reading = Promise.withResolvers<void>();
+  const reading = new Latch();
   // The parser never ends on the new file, until the run stops.
   const hanging = new (class extends TextDocumentParser {
     override async parse(path: string, signal?: AbortSignal) {
       const text = await super.parse(path);
       if (!text?.includes('lease')) return text;
-      reading.resolve();
-      return new Promise<string>((_, reject) =>
-        signal?.addEventListener('abort', () => reject(signal.reason)),
+      reading.open();
+      await new Promise<void>((resolve) =>
+        signal?.addEventListener('abort', () => resolve()),
       );
+      signal?.throwIfAborted();
+      return text;
     }
   })();
   const controller = new AbortController();
@@ -1719,7 +1721,7 @@ test('while the parser reads a file, the status view counts it in pending_files'
   }).run({ signal: controller.signal });
   try {
     await Promise.race([
-      reading.promise,
+      reading.wait(),
       running.then(() => assert.fail('the run ended before the parser read')),
     ]);
     await waitFor(
