@@ -19,6 +19,14 @@ export type ConfigProblem =
       readonly kind: 'not-parquet';
       readonly config: string;
       readonly files: readonly [string, ...string[]];
+    }
+  // In a dataset with no configs in its card: every file of the split that is no
+  // Parquet, when `datasets` can take the format of the split from them.
+  | {
+      readonly kind: 'mixed-formats';
+      readonly config: string;
+      readonly split: string;
+      readonly files: readonly [string, ...string[]];
     };
 
 export type DatasetProblem =
@@ -90,6 +98,8 @@ function describeConfigProblem(problem: ConfigProblem): string {
       return 'has no data file';
     case 'not-parquet':
       return `has files that are no Parquet: ${shownNames(problem.files)}`;
+    case 'mixed-formats':
+      return `has no data_files, and \`datasets\` reads a split by its most common suffix, which is not \`.parquet\` in the split ${JSON.stringify(problem.split)} with ${shownNames(problem.files)}`;
     case 'missing-shard':
       return `has ${JSON.stringify(problem.file)} in the split ${JSON.stringify(problem.split)}, and not the shards ${shownNames(problem.missing.map((number) => String(number).padStart(5, '0')))} of that set`;
   }

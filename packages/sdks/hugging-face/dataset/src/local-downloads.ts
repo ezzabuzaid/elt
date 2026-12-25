@@ -130,7 +130,8 @@ export class LocalDownloads {
   // Empty for a record that `hf` is writing now, which it leaves out too.
   // `hf` replaces a file (file_download.py:1538 of huggingface_hub 2.7.0) before
   // it writes the record (:1551): a pass between the two has new bytes at the old
-  // commit, and the next pass corrects it.
+  // commit. The next pass after the record corrects it. When the download stops
+  // before the record, the folder stays so until the next download.
   async #download(disk: DatasetDisk, entry: string): Promise<Download[]> {
     const text = await disk.ask(() =>
       readFile(join(this.#records, entry), 'utf8'),

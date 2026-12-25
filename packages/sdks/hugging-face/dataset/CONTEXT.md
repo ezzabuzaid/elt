@@ -71,7 +71,7 @@ The files `<name>-NNNNN-of-NNNNN<suffix>` with one name, one count and one suffi
 _Avoid_: Chunks, part files
 
 **Left over**:
-Said of a file to which the search by names gives no split. That search finds the files of a config with no `data_files`, below its `data_dir` or the root. What follows depends on the format (`src/placed-files.ts`, `src/dataset-revision.test.ts`):
+Said of a file to which the search by names gives no split. That search finds the files of a config with no `data_files`, below its `data_dir`, which can be a glob, or the root. What follows depends on the format (`src/placed-files.ts`, `src/dataset-revision.test.ts`):
 
 - A Parquet file that the search looks at refuses the config, with the problem `unplaced-files`.
 - A Parquet file can be **passed over** by its name: a hidden one, one in a folder that starts with `__`, or one with capitals in its suffix, as the rules of `@zukhruf/hugging-face` have it. In a dataset with no card, it refuses the one config `default`, with the same problem. [ADR 0003](./docs/adr/0003-a-left-over-parquet-file-refuses-a-config-with-no-data-files-and-a-left-over-file-of-another-format-is-only-reported.md) says which configs of a card it refuses.
@@ -84,9 +84,10 @@ Said of a file in `undeclared` of a `DatasetRevision`. No resolved config has it
 
 - a data file that the card gives to no config;
 - a file that is left over, also when it refuses its config;
+- a data file of another format that has a split in a dataset with no configs in its card, when `datasets` reads only the Parquet files of each split (`src/inferred-format.ts`);
 - a Parquet file that is passed over (see **Left over**), also when it refuses no config.
 
-The list does not have every file whose rows no config gives. For example, the files of a config with the problem `not-parquet` are in that config, and not in the list.
+The list does not have every file whose rows no config gives. For example, the files of a config with the problem `not-parquet` or `mixed-formats` are in that config, and not in the list.
 
 _Avoid_: Unused, ignored (the SDK names the file)
 

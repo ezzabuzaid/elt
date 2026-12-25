@@ -401,6 +401,263 @@ test('a dataset with no card is refused for the Parquet file and not for the tex
   );
 });
 
+const empty = (names: readonly string[]) =>
+  Object.fromEntries(names.map((name) => [name, '']));
+
+// Breaks when a stray file refuses a dataset that `datasets` loads without it, or
+// is left out with no word. `load_dataset` of 5.2.0 read the same files of each of
+// these folders.
+void test.each<[readonly string[], readonly string[], readonly string[]]>(
+  [
+    [['a.parquet', 'stats.json'], ['train a.parquet'], ['stats.json']],
+    [['a.parquet', 'notes.txt'], ['train a.parquet'], ['notes.txt']],
+    [['a.parquet', 'b.csv'], ['train a.parquet'], ['b.csv']],
+    [
+      ['a.parquet', 'b.parquet', 'c.csv'],
+      ['train a.parquet', 'train b.parquet'],
+      ['c.csv'],
+    ],
+    [
+      ['data/train.parquet', 'data/x.json'],
+      ['train data/train.parquet'],
+      ['data/x.json'],
+    ],
+    [
+      ['a.parquet', 'b.csv', 'c.json'],
+      ['train a.parquet'],
+      ['b.csv', 'c.json'],
+    ],
+    [
+      ['test.csv', 'test.parquet', 'train.csv', 'train.parquet'],
+      ['train train.parquet', 'test test.parquet'],
+      ['test.csv', 'train.csv'],
+    ],
+    [
+      ['logo.png', 'train.json', 'train.parquet'],
+      ['train train.parquet'],
+      ['train.json'],
+    ],
+    [['a.gpq', 'b.gpq', 'c.json'], ['train a.gpq', 'train b.gpq'], ['c.json']],
+    [
+      ['a.parquet', 'metadata.csv', 'x/metadata.csv'],
+      ['train a.parquet'],
+      ['metadata.csv', 'x/metadata.csv'],
+    ],
+    [
+      ['metadata.csv', 'metadata.parquet'],
+      ['train metadata.parquet'],
+      ['metadata.csv'],
+    ],
+    [
+      [
+        'CHANGELOG.md',
+        'LICENSE',
+        'README.md',
+        'a.parquet',
+        'config.json',
+        'stats.json',
+      ],
+      ['train a.parquet'],
+      ['stats.json'],
+    ],
+    [
+      ['.hidden/b.png', '.hidden/c.png', 'a.parquet', 'stats.json'],
+      ['train a.parquet'],
+      ['stats.json'],
+    ],
+  ],
+  ([names, files, left]) =>
+    test(`the Parquet files of ${names.join(', ')} load with no card, and the data files beside them are undeclared`, async () => {
+      await using folder = await written(empty(names));
+
+      const revision = await new DatasetFolder(folder.path).read();
+
+      assert.deepEqual(placed(revision.select()), { default: files });
+      assert.deepEqual(revision.undeclared, left);
+    }),
+);
+
+// Breaks when Parquet files load that `datasets` 5.2.0 does not read, or reads
+// together with a file that is no Parquet: an image and an archive count there too.
+void test.each<
+  [readonly string[], 'mixed-formats' | 'not-parquet', string, string[]]
+>(
+  [
+    [['a.gpq', 'stats.json'], 'mixed-formats', 'train', ['stats.json']],
+    [
+      ['metadata.parquet', 'notes.txt'],
+      'mixed-formats',
+      'train',
+      ['notes.txt'],
+    ],
+    [
+      ['a.parquet', 'b.JPG', 'c.jpg', 'stats.json'],
+      'mixed-formats',
+      'train',
+      ['b.JPG', 'c.jpg', 'stats.json'],
+    ],
+    // Two patterns of the split match the file, so it counts twice.
+    [
+      ['train/a.parquet', 'train/train_x/1.csv'],
+      'mixed-formats',
+      'train',
+      ['train/train_x/1.csv'],
+    ],
+    [['test.csv', 'train.parquet'], 'mixed-formats', 'test', ['test.csv']],
+    [
+      ['test.jpg', 'train.json', 'train.parquet'],
+      'mixed-formats',
+      'test',
+      ['test.jpg'],
+    ],
+    [
+      ['test_LICENSE', 'train.json', 'train.parquet'],
+      'mixed-formats',
+      'test',
+      ['test_LICENSE'],
+    ],
+    [['a.parquet', 'b.zip', 'stats.json'], 'not-parquet', 'train', ['b.zip']],
+    [
+      ['a.parquet', 'b.parquet.json'],
+      'not-parquet',
+      'train',
+      ['b.parquet.json'],
+    ],
+  ],
+  ([names, kind, split, [file = '', ...files]]) =>
+    test(`${names.join(', ')} with no card is refused as ${kind}`, async () => {
+      await using folder = await written(empty(names));
+      const revision = await new DatasetFolder(folder.path).read();
+
+      const named = [file, ...files] as const;
+      assertRefused(
+        () => revision.select(),
+        folder.path,
+        kind === 'mixed-formats'
+          ? { kind, config: 'default', split, files: named }
+          : { kind, config: 'default', files: named },
+        named.map((each) => JSON.stringify(each)).join(', '),
+      );
+      assert.deepEqual(revision.undeclared, []);
+    }),
+);
+
+// Breaks when a file is left out that `datasets` 5.2.0 does not leave out of a
+// config of a card: it reads the file as Parquet there, and fails.
+void test.each(
+  [
+    ['no data_dir', [], 'a.parquet', 'stats.json'],
+    ['a data_dir', ['    data_dir: en'], 'en/a.parquet', 'en/stats.json'],
+  ] as const,
+  ([name, dataDir, parquet, stray]) =>
+    test(`a config of a card with ${name} and no data_files is refused for a file of another format in its split`, async () => {
+      await using folder = await written({
+        'README.md': card('  - config_name: rows', ...dataDir),
+        [parquet]: '',
+        [stray]: '',
+      });
+      const revision = await new DatasetFolder(folder.path).read();
+
+      assertRefused(
+        () => revision.select(),
+        folder.path,
+        { kind: 'not-parquet', config: 'rows', files: [stray] },
+        JSON.stringify(stray),
+      );
+    }),
+);
+
+// Breaks when a file whose split is not sure lets the Parquet files load alone. This
+// one is refused, and `datasets` 5.2.0 loads it.
+test('a file with the name of a split and no suffix keeps the refusal for a stray file', async () => {
+  await using folder = await written(
+    empty(['a.parquet', 'stats.json', 'test']),
+  );
+  const revision = await new DatasetFolder(folder.path).read();
+
+  assertRefused(
+    () => revision.select(),
+    folder.path,
+    { kind: 'not-parquet', config: 'default', files: ['stats.json'] },
+    '"stats.json"',
+  );
+});
+
+// Breaks when a README with no configs counts as a card that has some.
+test('a stray file beside the Parquet file of a card with no configs is undeclared', async () => {
+  await using folder = await written({
+    'README.md': '---\nlicense: mit\n---\n',
+    'a.parquet': '',
+    'stats.json': '',
+  });
+
+  const revision = await new DatasetFolder(folder.path).read();
+
+  assert.deepEqual(placed(revision.select()), { default: ['train a.parquet'] });
+  assert.deepEqual(revision.undeclared, ['stats.json']);
+});
+
+// Breaks when a config is refused for a file in the folder of another one, only
+// since a glob gives that folder.
+void test.each([['.en'], ['.e*']] as const, ([dataDir]) =>
+  test(`a file that is left over below the data_dir ${dataDir} refuses its config, and not the one of the whole dataset`, async () => {
+    await using folder = await written({
+      'README.md': card(
+        '  - config_name: all',
+        '  - config_name: en',
+        `    data_dir: "${dataDir}"`,
+      ),
+      '.en/other.parquet': '',
+      '.en/train.parquet': '',
+      'train.parquet': '',
+    });
+
+    const revision = await new DatasetFolder(folder.path).read();
+
+    assert.deepEqual(placed(revision.select(new ConfigSelection(['all']))), {
+      all: ['train train.parquet'],
+    });
+    assert.deepEqual(revision.undeclared, ['.en/other.parquet']);
+    assertRefused(
+      () => revision.select(new ConfigSelection(['en'])),
+      folder.path,
+      { kind: 'unplaced-files', config: 'en', files: ['.en/other.parquet'] },
+      '".en/other.parquet"',
+    );
+  }),
+);
+
+// Breaks when a Parquet file that `datasets` skips by its name refuses the config
+// of a folder and not the same one of a glob, or one of another folder does.
+void test.each([['en'], ['e*']] as const, ([dataDir]) =>
+  test(`the Parquet files that are passed over below the data_dir ${dataDir} refuse its config, and those outside of it do not`, async () => {
+    await using folder = await written({
+      'README.md': card('  - config_name: en', `    data_dir: "${dataDir}"`),
+      'en/.h/a.parquet': '',
+      'en/test.PARQUET': '',
+      'en/train.parquet': '',
+      'fr/.h/a.parquet': '',
+    });
+    const revision = await new DatasetFolder(folder.path).read();
+
+    assertRefused(
+      () => revision.select(),
+      folder.path,
+      {
+        kind: 'unplaced-files',
+        config: 'en',
+        files: ['en/.h/a.parquet', 'en/test.PARQUET'],
+      },
+      '"en/.h/a.parquet", "en/test.PARQUET"',
+    );
+    assert.deepEqual(revision.undeclared, [
+      'en/.h/a.parquet',
+      'en/test.PARQUET',
+      'fr/.h/a.parquet',
+    ]);
+  }),
+);
+
 // Breaks when a file that one config leaves out is taken from another that names
 // it.
 test('a text file that a config names stays in it when the search of another leaves it out', async () => {
@@ -554,6 +811,16 @@ void test.each<[DatasetProblem, string, Readonly<Record<string, string>>]>(
         'b.csv': '',
         'qrels/dev.jsonl': '',
       },
+    ],
+    [
+      {
+        kind: 'mixed-formats',
+        config: 'default',
+        split: 'train',
+        files: ['b.csv', 'c.csv'],
+      },
+      'which is not `.parquet` in the split "train" with "b.csv", "c.csv"',
+      { 'a.parquet': '', 'b.csv': '', 'c.csv': '' },
     ],
     [
       {

@@ -2,7 +2,7 @@
   "name": "@eltjs/sdk-hugging-face-dataset",
   "version": "0.12.0",
   "private": true,
-  "description": "Finds a Hugging Face dataset that hf download put on this disk: its commit, the files of that commit, the files of each split of each config, and its change signal. It knows nothing of elt.",
+  "description": "Finds a Hugging Face dataset on this disk, which hf download brought or a program wrote: its commit, when it has one, its files, the files of each split of each config, and its change signal. It knows nothing of elt.",
   "license": "Apache-2.0",
   "repository": {
     "type": "git",

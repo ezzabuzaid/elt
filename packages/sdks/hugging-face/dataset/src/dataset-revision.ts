@@ -1,13 +1,10 @@
-import {
-  type ConfigFiles,
-  DatasetCard,
-  RefusedCardError,
-} from '@zukhruf/hugging-face';
+import { DatasetCard, RefusedCardError } from '@zukhruf/hugging-face';
 
 import { ConfigSelection } from './config-selection.ts';
 import type { DatasetListing } from './dataset-listing.ts';
 import type { DatasetReference } from './dataset-reference.ts';
 import { isParquetPath } from './parquet-path.ts';
+import type { PlacedConfig } from './placed-config.ts';
 import { placeFiles } from './placed-files.ts';
 import {
   type ConfigProblem,
@@ -99,7 +96,7 @@ export class DatasetRevision {
     }
   }
 
-  #config(config: ConfigFiles, shards: ShardSets | undefined): RevisionConfig {
+  #config(config: PlacedConfig, shards: ShardSets | undefined): RevisionConfig {
     if (config.kind === 'refused') return config;
     const { name, splits } = config;
     const gaps = Array.from(splits, ([split, paths]) =>

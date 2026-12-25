@@ -1,5 +1,12 @@
 # A left-over Parquet file refuses a config with no `data_files`, and a left-over file of another format is only reported
 
+Superseded in part on 2026-12-25 (#11039) for two points.
+
+- **A `data_dir` that is a glob has the reach of a plain folder.** Beside a config with `data_dir: ".e*"`, a config with no `data_dir` is not refused for `.en/other.parquet`. With `data_dir: "e*"`, `en/.h/a.parquet` and `en/test.PARQUET` refuse the config. The rules of `@zukhruf/hugging-face` say which folders the glob matches, so `*` does not match `.old`. The code is in [`search-area.ts`](../../src/search-area.ts).
+- **In a dataset with no configs in its card, a data file of another format that has a split is only reported too, when `datasets` leaves it out.** `a.parquet` beside `stats.json` loads, and `stats.json` is in `undeclared`. `datasets` 5.2.0 reads each split by its most common suffix, and `.parquet` wins a draw. When another suffix wins a split, or a split has no Parquet file, the config is refused with the new problem `mixed-formats`. From a config of a card, `datasets` leaves no file out: with `stats.json` beside `a.parquet` it failed. So that config is still refused as `not-parquet`. The code is in [`inferred-format.ts`](../../src/inferred-format.ts).
+
+The tests of both points are in [dataset-revision.test.ts](../../src/dataset-revision.test.ts). On 4,000 random folders with no card, `datasets` 5.2.0 and this SDK were compared on 2026-12-25. The second point changed the answer of 93 of them from a refusal to a load, and each one gave the files that `datasets` gives, in the same splits.
+
 Status: Accepted 2026-12-25 (backlog #10078).
 
 Decision-makers: Ezz, for the refusal: Ezz took the recommended option of the paper of #10078, "The patterns of `datasets`, and a refusal when they leave a Parquet file out", with the answer "Go, as on paper (Recommended)" to the question "Do I build the Hugging Face source as it is on paper, with its four recommended choices?". The elt session of #10078, while Ezz was away, for the reach of the refusal (the letter case, the hidden files, the `__` folders, and only a report for another format), from the review and its probes.
