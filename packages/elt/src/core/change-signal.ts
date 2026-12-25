@@ -2,10 +2,11 @@ import type { Gauge } from '@zukhruf/async';
 
 import type { Stream } from './stream.ts';
 
-// A change signal names a gauge, so elt exports the gauge and what its read
-// takes: a source that depends on elt alone builds its signals with the one
-// Gauge class that the pipeline reads.
-export { type Check, Gauge } from '@zukhruf/async';
+// A change signal names a gauge, so elt exports the gauge, the gauge of a
+// target that can be unavailable, and what their reads take: a source that
+// depends on elt alone builds its signals with the one Gauge class that the
+// pipeline reads.
+export { type Check, Gauge, TargetGauge } from '@zukhruf/async';
 
 // What tells a watch that streams changed: a gauge that the watch reads at
 // each check, the streams that it tells about, and how often to read it. The

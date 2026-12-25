@@ -7,12 +7,8 @@ import { isErrno, syncDirectory } from '@zukhruf/fs';
 import type { FileContent } from '../core/file-content.ts';
 import { fileExtension } from '../core/file-extension.ts';
 import { FileStorage, StoredFileMissingError } from '../core/file-storage.ts';
+import { fileSystemFailureType } from '../core/file-system-failure-type.ts';
 import type { FailureType } from '../core/source.ts';
-
-// The codes of a folder that a person must change: one that this process may
-// not write (EACCES, EPERM), or one on a file system that is read-only
-// (EROFS).
-const configCodes = new Set(['EACCES', 'EPERM', 'EROFS']);
 
 export class LocalFiles extends FileStorage {
   readonly directory: string;
@@ -124,15 +120,10 @@ export class LocalFiles extends FileStorage {
     return bytes.subarray(0, bytesRead);
   }
 
-  // An error of the file system with one of configCodes is config; every
-  // other error, such as a full disk, is system.
+  // An error that fileSystemFailureType does not know, such as a full disk, is
+  // system.
   override failureType(error: unknown): FailureType {
-    return Error.isError(error) &&
-      'code' in error &&
-      typeof error.code === 'string' &&
-      configCodes.has(error.code)
-      ? 'config'
-      : 'system';
+    return fileSystemFailureType(error) ?? 'system';
   }
 
   // Each operation opens and closes its own files, so the storage holds

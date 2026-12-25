@@ -176,7 +176,13 @@ export {
   type StateMessage,
   StreamStatus,
 } from './core/source.ts';
-export { type ChangeSignal, type Check, Gauge } from './core/change-signal.ts';
+export { fileSystemFailureType } from './core/file-system-failure-type.ts';
+export {
+  type ChangeSignal,
+  type Check,
+  Gauge,
+  TargetGauge,
+} from './core/change-signal.ts';
 export { Stream, type SyncMode } from './core/stream.ts';
 export { Target, targetFileReads } from './core/target.ts';
 export {
