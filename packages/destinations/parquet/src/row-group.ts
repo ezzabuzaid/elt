@@ -11,8 +11,14 @@ function size(value: EncodedValue | null): number {
   if (typeof value === 'string') return value.length;
   if (value instanceof Uint8Array) return value.byteLength;
   if (value === null || typeof value !== 'object') return 8;
-  return Object.values(value).reduce<number>(
-    (total, item) => total + size(item),
+  if (Array.isArray(value))
+    return value.reduce<number>(
+      (total, item: EncodedValue | null) => total + size(item),
+      8,
+    );
+  // The keys of an open object are data too.
+  return Object.entries(value).reduce(
+    (total, [key, item]) => total + key.length + size(item),
     8,
   );
 }
@@ -51,6 +57,7 @@ export class RowGroup {
     return this.#columns.map(({ column, data }) => ({
       name: column.name,
       data,
+      statistics: column.statistics,
     }));
   }
 }

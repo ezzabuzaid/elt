@@ -2,11 +2,12 @@ import {
   type DeclaredFormat,
   type SchemaColumn,
   type SchemaColumnType,
+  type Shape,
   type Stream,
-  type StructField,
   schemaColumns,
 } from '@eltjs/elt';
 
+import { readable } from './nesting-limit.ts';
 import { ParquetColumn } from './parquet-column.ts';
 import { identifiers } from './parquet-identifiers.ts';
 import { BooleanValue } from './values/boolean-value.ts';
@@ -18,6 +19,7 @@ import { GroupValue } from './values/group-value.ts';
 import { Int64TextValue } from './values/int64-text-value.ts';
 import { IntegerValue } from './values/integer-value.ts';
 import { ListValue } from './values/list-value.ts';
+import { OpenValue } from './values/open-value.ts';
 import type { ParquetValue } from './values/parquet-value.ts';
 import { RealValue } from './values/real-value.ts';
 import { TextValue } from './values/text-value.ts';
@@ -61,48 +63,47 @@ function scalarValue(type: SchemaColumnType): ParquetValue {
   }
 }
 
-// The object that each item of a list is, as the column of each field.
-function groupValue(fields: readonly StructField[]): GroupValue {
-  return new GroupValue(
-    namedColumns(
-      fields.map(({ name, shape, nullable }) => ({
-        field: name,
-        shape,
-        nullable,
-        optional: false,
-      })),
-    ),
-  );
-}
-
-function columnValue({ field, shape }: SchemaColumn): ParquetValue {
-  if (shape.kind === 'scalar') return scalarValue(shape.type);
-  if (shape.kind === 'list' && !shape.itemNullable) {
-    const { item } = shape;
-    if (item.kind === 'scalar') return new ListValue(scalarValue(item.type));
-    if (
-      item.kind === 'struct' &&
-      item.fields.every((part) => part.shape.kind === 'scalar')
-    )
-      return new ListValue(groupValue(item.fields));
+function shapeValue(shape: Shape): ParquetValue {
+  switch (shape.kind) {
+    case 'scalar':
+      return scalarValue(shape.type);
+    case 'list':
+      return new ListValue(shapeValue(shape.item), shape.itemNullable);
+    case 'struct':
+      return new GroupValue(
+        namedColumns(
+          shape.fields.map(({ name, ...part }) => ({
+            field: name,
+            ...part,
+            optional: false,
+          })),
+        ),
+      );
+    case 'open':
+      return new OpenValue(shape);
   }
-  throw new TypeError(
-    `Parquet stores a list of scalars or of objects of scalars; field ${field} is ${shape.spelling}`,
-  );
 }
 
-function namedColumns(
+const namedColumns = (
   columns: readonly SchemaColumn[],
-): readonly ParquetColumn[] {
-  return identifiers
+): readonly ParquetColumn[] =>
+  identifiers
     .columns(columns)
     .map(
       ([column, name]) =>
-        new ParquetColumn(column.field, name, columnValue(column), column),
+        new ParquetColumn(column, name, shapeValue(column.shape)),
     );
-}
 
 // The columns that hold the fields of a stream, in the order of its
 // properties.
-export const parquetColumns = (schema: Stream['jsonSchema']) =>
-  namedColumns(schemaColumns(schema, 'Parquet'));
+export function parquetColumns(
+  schema: Stream['jsonSchema'],
+): readonly ParquetColumn[] {
+  const columns = namedColumns(schemaColumns(schema, 'Parquet'));
+  for (const column of columns)
+    if (!readable(column))
+      throw new TypeError(
+        `Field ${JSON.stringify(column.field)} nests lists and objects deeper than DuckDB reads`,
+      );
+  return columns;
+}

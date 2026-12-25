@@ -8,6 +8,7 @@ import { WriteAheadLog, open } from '@zukhruf/sqlite-open';
 import type { Clearing, PipelineClock } from '@eltjs/elt';
 import { StoredRowsRefusedError } from '@eltjs/elt';
 
+import type { ColumnTypes } from './column-types.ts';
 import type { DraftFile } from './drafts-folder.ts';
 import { FileLog, type PendingFile, type Removal } from './file-log.ts';
 import type { LakeFolder } from './lake-folder.ts';
@@ -29,7 +30,7 @@ const tables = {
   statements: [
     `CREATE TABLE "_elt_writers" ("target" TEXT PRIMARY KEY, "folder" TEXT NOT NULL, "writer" TEXT NOT NULL, "has_files" INTEGER NOT NULL) STRICT`,
     `CREATE TABLE "_elt_numbers" ("target" TEXT PRIMARY KEY, "last" INTEGER NOT NULL) STRICT`,
-    `CREATE TABLE "_elt_columns" ("target" TEXT NOT NULL, "column" TEXT NOT NULL, "type" TEXT NOT NULL, PRIMARY KEY ("target", "column")) STRICT`,
+    `CREATE TABLE "_elt_columns" ("target" TEXT NOT NULL, "column" TEXT NOT NULL, "storage" TEXT NOT NULL, "spelling" TEXT NOT NULL, PRIMARY KEY ("target", "column")) STRICT`,
     // The two tables of FileLog.
     `CREATE TABLE "_elt_pending" ("draft" TEXT PRIMARY KEY, "load" TEXT NOT NULL, "target" TEXT NOT NULL, "folder" TEXT NOT NULL, "file" TEXT NOT NULL) STRICT`,
     `CREATE TABLE "_elt_removals" ("id" INTEGER PRIMARY KEY AUTOINCREMENT, "target" TEXT NOT NULL, "folder" TEXT NOT NULL, "file" TEXT NOT NULL) STRICT`,
@@ -42,7 +43,7 @@ export type TableWrite = {
   readonly table: ParquetTable;
   readonly writer: string;
   readonly stream: string;
-  readonly types: ReadonlyMap<string, string>;
+  readonly types: ColumnTypes;
 };
 
 // A connection to the state file of a lake folder. A commit records what it
@@ -231,17 +232,19 @@ export class LakeState implements Disposable {
     const stored = this.#tables.stored(table);
     stored.refuse(writer);
     if (!stored.holdsRows) return stored;
-    for (const { column, type } of this.database.connection
-      .prepare('SELECT "column", "type" FROM "_elt_columns" WHERE "target" = ?')
+    for (const { column, storage, spelling } of this.database.connection
+      .prepare(
+        'SELECT "column", "storage", "spelling" FROM "_elt_columns" WHERE "target" = ?',
+      )
       .all(table.location)) {
       const next = types.get(String(column));
-      if (next !== undefined && next !== type)
+      if (next !== undefined && next.storage !== storage)
         throw new StoredRowsRefusedError(
           table.name,
           stream,
           'type',
           new TypeError(
-            `column ${String(column)} is ${String(type)} in the files of the table, and ${next} in the stream`,
+            `column ${next.name} is ${String(spelling)} in the table, and is ${next.spelling} in the stream`,
           ),
         );
     }
@@ -276,9 +279,10 @@ export class LakeState implements Disposable {
       )
       .run(target, Math.max(stored.last, fileNumber(file) ?? 0));
     const column = connection.prepare(
-      'INSERT INTO "_elt_columns" ("target", "column", "type") VALUES (?, ?, ?) ON CONFLICT ("target", "column") DO NOTHING',
+      'INSERT INTO "_elt_columns" ("target", "column", "storage", "spelling") VALUES (?, ?, ?, ?) ON CONFLICT ("target", "column") DO NOTHING',
     );
-    for (const [path, type] of write.types) column.run(target, path, type);
+    for (const [key, { storage, spelling }] of write.types)
+      column.run(target, key, storage, spelling);
     this.#log.addPending({ target, folder: stored.folder, file, load, draft });
   }
 }

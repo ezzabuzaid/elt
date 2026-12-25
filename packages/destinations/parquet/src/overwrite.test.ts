@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
-import { chmod, glob, rm } from 'node:fs/promises';
+import { chmod, glob, readFile, rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
+import { inspect } from 'node:util';
 
 import { Latch, SemaphoreSlim } from '@zukhruf/async';
 import { TemporaryFiles } from '@zukhruf/fs';
@@ -465,9 +466,9 @@ void test.each(
     [{ type: 'string' }, ['', 'é 𝄞\n"'], 'VARCHAR', ['', 'é 𝄞\n"']],
     [
       { type: 'integer' },
-      [Number.MAX_SAFE_INTEGER, Number.MIN_SAFE_INTEGER, 0],
+      [Number.MAX_SAFE_INTEGER, Number.MIN_SAFE_INTEGER, 0, 2n ** 63n - 1n],
       'BIGINT',
-      ['9007199254740991', '-9007199254740991', '0'],
+      ['9007199254740991', '-9007199254740991', '0', '9223372036854775807'],
     ],
     [
       { type: 'string', format: 'int64' },
@@ -645,6 +646,155 @@ void test.each(
         '[]',
       ],
     ],
+    [
+      { type: 'array', items: { type: 'number' } },
+      [[2.5e-20, 5e-324, 1.7976931348623157e308], [-1.7976931348623157e308]],
+      'DOUBLE[]',
+      [
+        '[2.5e-20, 5e-324, 1.7976931348623157e+308]',
+        '[-1.7976931348623157e+308]',
+      ],
+    ],
+    [
+      { type: 'array', items: { type: ['string', 'null'] } },
+      [['a', null], [null], []],
+      'VARCHAR[]',
+      ['[a, NULL]', '[NULL]', '[]'],
+    ],
+    [
+      {
+        type: 'array',
+        items: {
+          type: ['array', 'null'],
+          items: { type: ['integer', 'null'] },
+        },
+      },
+      [[[1, null], [], null, [2]], [[]], [null], []],
+      'BIGINT[][]',
+      ['[[1, NULL], [], NULL, [2]]', '[[]]', '[NULL]', '[]'],
+    ],
+    [
+      { type: 'array', items: { type: 'string', contentEncoding: 'base64' } },
+      [['AP9h', ''], []],
+      'BLOB[]',
+      [String.raw`['\\x00\\xFFa', '']`, '[]'],
+    ],
+    [
+      {
+        type: 'object',
+        properties: { city: { type: ['string', 'null'] } },
+        required: ['city'],
+      },
+      [{ city: 'Amman' }, { city: null }],
+      'STRUCT(city VARCHAR)',
+      [`{'city': Amman}`, `{'city': NULL}`],
+    ],
+    [
+      {
+        type: 'object',
+        properties: {
+          geo: {
+            type: ['object', 'null'],
+            properties: {
+              at: { type: 'array', items: { type: 'number' } },
+              code: { type: 'integer' },
+            },
+            required: ['at', 'code'],
+          },
+        },
+        required: ['geo'],
+      },
+      [{ geo: { at: [31.9, 35.9], code: 1 } }, { geo: null }],
+      'STRUCT(geo STRUCT("at" DOUBLE[], code BIGINT))',
+      [`{'geo': {'at': [31.9, 35.9], 'code': 1}}`, `{'geo': NULL}`],
+    ],
+    [
+      {
+        type: 'array',
+        items: {
+          type: ['object', 'null'],
+          properties: {
+            gtin: { type: 'string' },
+            images: { type: ['array', 'null'], items: { type: 'string' } },
+          },
+          required: ['gtin', 'images'],
+        },
+      },
+      [
+        [{ gtin: 'a', images: ['b', 'c'] }, null, { gtin: 'd', images: [] }],
+        [{ gtin: 'e', images: null }],
+      ],
+      'STRUCT(gtin VARCHAR, images VARCHAR[])[]',
+      [
+        `[{'gtin': a, 'images': [b, c]}, NULL, {'gtin': d, 'images': []}]`,
+        `[{'gtin': e, 'images': NULL}]`,
+      ],
+    ],
+    [
+      {
+        type: 'array',
+        items: {
+          type: 'object',
+          properties: {
+            key: { type: 'string' },
+            value: { type: ['integer', 'null'] },
+          },
+          required: ['key', 'value'],
+        },
+      },
+      [
+        [
+          { key: 'width', value: 2 },
+          { key: 'width', value: null },
+        ],
+        [],
+      ],
+      'STRUCT("key" VARCHAR, "value" BIGINT)[]',
+      [`[{'key': width, 'value': 2}, {'key': width, 'value': NULL}]`, '[]'],
+    ],
+    [
+      {
+        type: 'object',
+        properties: {
+          count: { type: 'string', format: 'int64' },
+          price: {
+            type: 'string',
+            format: 'decimal',
+            precision: 38,
+            scale: 10,
+          },
+          sold: { type: 'string', format: 'date-time', precision: 9 },
+          day: { type: 'string', format: 'date' },
+          opens: { type: 'string', format: 'time-local', precision: 6 },
+        },
+        required: ['count', 'price', 'sold', 'day', 'opens'],
+      },
+      [
+        {
+          count: '9007199254740993',
+          price: '1234567890123456789012345678.0123456789',
+          sold: '2026-12-22T10:11:12.123456789Z',
+          day: '0001-01-01',
+          opens: '23:59:59.999999',
+        },
+      ],
+      'STRUCT(count BIGINT, price DECIMAL(38,10), sold TIMESTAMPTZ_NS, "day" DATE, opens TIME)',
+      [
+        `{'count': 9007199254740993, 'price': 1234567890123456789012345678.0123456789, 'sold': '2026-12-22 10:11:12.123456789+00', 'day': 0001-01-01, 'opens': '23:59:59.999999'}`,
+      ],
+    ],
+    [
+      { type: 'object' },
+      [{ b: [1, { c: null }], a: 'é"' }, {}],
+      'JSON',
+      [String.raw`{"a":"é\"","b":[1,{"c":null}]}`, '{}'],
+    ],
+    [
+      { type: 'array', items: { type: ['object', 'null'] } },
+      [[{ a: 1 }, null], []],
+      'JSON[]',
+      ['[{"a":1}, NULL]', '[]'],
+    ],
   ] as const satisfies readonly (readonly [
     FieldSchema,
     readonly unknown[],
@@ -667,7 +817,9 @@ void test.each(
               part:
                 field.type === 'array'
                   ? { ...field, type: ['array', 'null'] }
-                  : { ...field, type: [field.type, 'null'] },
+                  : field.type === 'object'
+                    ? { ...field, type: ['object', 'null'] }
+                    : { ...field, type: [field.type, 'null'] },
             },
             [...values, null].map((value, id) => ({
               id,
@@ -714,19 +866,43 @@ test('each column takes the name of its field under the naming rule of elt', asy
   ]);
 });
 
+const nanoseconds = {
+  type: 'string',
+  format: 'date-time',
+  precision: 9,
+} as const;
+
+// The type of a field, a value, and one with a time that is out of reach.
 void test.each(
-  ['1677-09-21T00:12:43.145224191Z', '2262-04-11T23:47:16.854775808Z'],
-  (at) =>
-    test(`${at}, a time that nanoseconds in 64 bits cannot reach, fails the copy and changes no file`, async () => {
+  [
+    [
+      nanoseconds,
+      '2026-12-22T00:00:00.000000001Z',
+      '1677-09-21T00:12:43.145224191Z',
+    ],
+    [
+      nanoseconds,
+      '2026-12-22T00:00:00.000000001Z',
+      '2262-04-11T23:47:16.854775808Z',
+    ],
+    [
+      { type: 'array', items: nanoseconds },
+      ['2026-12-22T00:00:00.000000001Z'],
+      ['2026-12-22T00:00:00.000000001Z', '2262-04-11T23:47:16.854775808Z'],
+    ],
+    [
+      { type: 'object', properties: { at: nanoseconds }, required: ['at'] },
+      { at: '2026-12-22T00:00:00.000000001Z' },
+      { at: '2262-04-11T23:47:16.854775808Z' },
+    ],
+  ] as const satisfies readonly (readonly [FieldSchema, unknown, unknown])[],
+  ([field, now, at]) =>
+    test(`${JSON.stringify(at)}, whose time nanoseconds in 64 bits cannot reach, fails the copy and changes no file`, async () => {
       await using scratch = await new TemporaryFiles().directory(
         'elt-parquet-',
       );
       const lake = new Lake(scratch.path);
-      const properties: Properties = {
-        ...id,
-        at: { type: 'string', format: 'date-time', precision: 9 },
-      };
-      const now = '2026-12-22T00:00:00.000000001Z';
+      const properties: Properties = { ...id, at: field };
       await lake.pipeline(new Products(properties, [{ id: 1, at: now }])).run();
 
       const errors = await rejection(
@@ -774,10 +950,37 @@ const lines: FieldSchema = {
 
 void test.each(
   [
-    ['name', { name: { type: 'string' } }, {}],
-    ['sku', { lines }, { lines: [{}] }],
-  ] as const satisfies readonly (readonly [string, Properties, object])[],
-  ([field, properties, record]) =>
+    [
+      'name',
+      { name: { type: 'string' } },
+      {},
+      'Record is missing field "name"',
+    ],
+    [
+      'sku',
+      { lines },
+      { lines: [{}] },
+      'Field "lines" requires struct(sku int64)[] (not null)',
+    ],
+    [
+      'city',
+      {
+        address: {
+          type: 'object',
+          properties: { city: { type: ['string', 'null'] } },
+          required: ['city'],
+        },
+      },
+      { address: {} },
+      'Field "address" requires struct(city text?) (not null)',
+    ],
+  ] as const satisfies readonly (readonly [
+    string,
+    Properties,
+    object,
+    string,
+  ])[],
+  ([field, properties, record, refusal]) =>
     test(`a record that leaves out the required field ${field} fails the copy and keeps the old table`, async () => {
       await using scratch = await new TemporaryFiles().directory(
         'elt-parquet-',
@@ -793,45 +996,74 @@ void test.each(
           .run(),
       );
 
-      assert.match(
-        String(errors),
-        new RegExp(`Record is missing field "${field}"`),
-      );
+      assert.ok(String(errors).includes(refusal), String(errors));
       assert.deepEqual(await lake.query('SELECT * FROM products'), [
         { id: '1' },
       ]);
     }),
 );
 
-// A value that each kind of field refuses, and the field that the error names.
+const address: FieldSchema = {
+  type: 'object',
+  properties: {
+    geo: {
+      type: ['object', 'null'],
+      properties: { at: { type: 'array', items: { type: 'number' } } },
+      required: ['at'],
+    },
+  },
+  required: ['geo'],
+};
+
+// A value that each kind of field refuses, and what the error says that the
+// field requires.
 void test.each(
   [
-    [{ type: 'string' }, 5, 'value'],
-    [{ type: 'integer' }, 1.5, 'value'],
-    [{ type: 'string', format: 'int64' }, '9223372036854775808', 'value'],
-    [{ type: 'number' }, '1.5', 'value'],
-    [{ type: 'boolean' }, 'true', 'value'],
-    [{ type: 'string', format: 'date' }, '2026-02-30', 'value'],
-    [{ type: 'string', format: 'date-time' }, '2026-12-22', 'value'],
+    [{ type: 'string' }, 5, 'text'],
+    [{ type: 'integer' }, 1.5, 'an integer of 64 bits'],
+    [
+      { type: 'string', format: 'int64' },
+      '9223372036854775808',
+      'a canonical int64',
+    ],
+    [{ type: 'number' }, '1.5', 'a finite number'],
+    [{ type: 'boolean' }, 'true', 'a boolean'],
+    [{ type: 'string', format: 'date' }, '2026-02-30', 'a canonical date'],
+    [
+      { type: 'string', format: 'date-time' },
+      '2026-12-22',
+      'a canonical date-time',
+    ],
     [
       { type: 'string', format: 'time-local', precision: 6 },
       '24:00:00.000000',
-      'value',
+      'a canonical time-local',
     ],
     [
       { type: 'string', format: 'decimal', precision: 5, scale: 2 },
       '1.5',
-      'value',
+      'a canonical decimal(5,2)',
     ],
-    [{ type: 'string', format: 'decimal' }, '01.5', 'value'],
-    [{ type: 'string', contentEncoding: 'base64' }, 'AP9', 'value'],
-    [{ type: 'array', items: { type: 'string' } }, 'a', 'value'],
-    [{ type: 'array', items: { type: 'string' } }, ['a', 5], 'value'],
-    [lines, [{ sku: '1' }, 5], 'value'],
-    [lines, [{ sku: '1' }, { sku: 'two' }], 'sku'],
+    [{ type: 'string', format: 'decimal' }, '01.5', 'a canonical decimal'],
+    [{ type: 'string', contentEncoding: 'base64' }, 'AP9', 'canonical base64'],
+    [{ type: 'array', items: { type: 'string' } }, 'a', 'text[]'],
+    [{ type: 'array', items: { type: 'string' } }, ['a', 5], 'text[]'],
+    [{ type: 'array', items: { type: 'integer' } }, [5n], 'integer[]'],
+    [lines, [{ sku: '1' }, 5], 'struct(sku int64)[]'],
+    [lines, [{ sku: '1' }, { sku: 'two' }], 'struct(sku int64)[]'],
+    [lines, [{ sku: '1' }, null], 'struct(sku int64)[]'],
+    [lines, [{ sku: '1' }, { sku: '2', price: 5 }], 'struct(sku int64)[]'],
+    [address, 'Amman', 'struct(geo struct(at real[])?)'],
+    [address, { geo: null, zip: '11118' }, 'struct(geo struct(at real[])?)'],
+    [address, { geo: { at: [1], alt: 2 } }, 'struct(geo struct(at real[])?)'],
+    [address, { geo: { at: [1, null] } }, 'struct(geo struct(at real[])?)'],
+    [address, { geo: { at: [-0] } }, 'struct(geo struct(at real[])?)'],
+    [{ type: 'object' }, ['a'], 'json'],
+    [{ type: 'object' }, { at: new Date(0) }, 'json'],
+    [{ type: 'object' }, { a: { b: undefined } }, 'json'],
   ] as const satisfies readonly (readonly [FieldSchema, unknown, string])[],
-  ([field, value, named]) =>
-    test(`${JSON.stringify(value)} in a field of ${JSON.stringify(field)} fails the copy, names ${named} and keeps the old table`, async () => {
+  ([field, value, required]) =>
+    test(`${inspect(value, { breakLength: Infinity })} in a field of ${JSON.stringify(field)} fails the copy, which says that the field requires ${required}, and keeps the old table`, async () => {
       await using scratch = await new TemporaryFiles().directory(
         'elt-parquet-',
       );
@@ -844,41 +1076,335 @@ void test.each(
           .run(),
       );
 
-      assert.match(String(errors), new RegExp(`Field "${named}" requires`));
+      assert.ok(
+        String(errors).includes(
+          `Field "value" requires ${required} (not null)`,
+        ),
+        String(errors),
+      );
       assert.deepEqual(await lake.query('SELECT * FROM products'), [
         { id: '1' },
       ]);
     }),
 );
 
+test('one copy loads every nested field, and a reader takes each part of them with plain SQL', async () => {
+  await using scratch = await new TemporaryFiles().directory('elt-parquet-');
+  const lake = new Lake(scratch.path);
+  const properties: Properties = {
+    ...id,
+    address: {
+      type: 'object',
+      properties: {
+        city: { type: 'string' },
+        phones: { type: 'array', items: { type: 'string', format: 'int64' } },
+        since: { type: 'string', format: 'date-time', precision: 9 },
+      },
+      required: ['city', 'phones', 'since'],
+    },
+    grid: {
+      type: 'array',
+      items: { type: 'array', items: { type: ['integer', 'null'] } },
+    },
+    variants: {
+      type: 'array',
+      items: {
+        type: 'object',
+        properties: {
+          gtin: { type: 'string' },
+          prices: {
+            type: 'array',
+            items: {
+              type: 'string',
+              format: 'decimal',
+              precision: 38,
+              scale: 2,
+            },
+          },
+        },
+        required: ['gtin', 'prices'],
+      },
+    },
+    attributes: {
+      type: 'array',
+      items: {
+        type: 'object',
+        properties: { key: { type: 'string' }, value: { type: 'integer' } },
+        required: ['key', 'value'],
+      },
+    },
+    extra: { type: 'object' },
+    photos: {
+      type: 'array',
+      items: { type: 'string', contentEncoding: 'base64' },
+    },
+  };
+
+  await lake
+    .pipeline(
+      new Products(properties, [
+        {
+          id: 1,
+          address: {
+            city: 'Amman',
+            phones: ['9223372036854775807'],
+            since: '2026-12-22T10:11:12.123456789Z',
+          },
+          grid: [[1, null], []],
+          variants: [
+            { gtin: 'a', prices: [] },
+            {
+              gtin: 'b',
+              prices: ['1.50', '123456789012345678901234567890123456.78'],
+            },
+          ],
+          attributes: [
+            { key: 'width', value: 2 },
+            { key: 'height', value: 3 },
+          ],
+          extra: { owner: { name: 'Sara' } },
+          photos: ['AP9h'],
+        },
+      ]),
+    )
+    .run();
+
+  assert.deepEqual(
+    await lake.query(`
+      SELECT
+        address.city AS city,
+        address.phones[1] AS phone,
+        grid[1] AS numbers,
+        len(grid[2]) AS none,
+        [variant.gtin FOR variant IN variants] AS gtins,
+        variants[2].prices[2] AS price,
+        map_from_entries(attributes)['height'] AS height,
+        extra ->> '$.owner.name' AS owner,
+        address.since::VARCHAR AS since,
+        to_base64(photos[1]) AS photo
+      FROM products`),
+    [
+      {
+        city: 'Amman',
+        phone: '9223372036854775807',
+        numbers: ['1', null],
+        none: '0',
+        gtins: ['a', 'b'],
+        price: '123456789012345678901234567890123456.78',
+        height: '3',
+        owner: 'Sara',
+        since: '2026-12-22 10:11:12.123456789+00',
+        photo: 'AP9h',
+      },
+    ],
+  );
+  assert.deepEqual(
+    await lake.query(
+      'SELECT attribute.key, attribute.value FROM (SELECT unnest(attributes) AS attribute FROM products)',
+    ),
+    [
+      { key: 'width', value: '2' },
+      { key: 'height', value: '3' },
+    ],
+  );
+});
+
+test('an open object keeps every key at every depth, also __proto__, and two that differ only in the order of their keys are the same text', async () => {
+  await using scratch = await new TemporaryFiles().directory('elt-parquet-');
+  const lake = new Lake(scratch.path);
+  const texts = [
+    '{"b":[{"__proto__":{"z":1,"__proto__":2}}],"__proto__":3,"10":4,"9":5}',
+    '{"9":5,"10":4,"__proto__":3,"b":[{"__proto__":{"__proto__":2,"z":1}}]}',
+  ];
+
+  await lake
+    .pipeline(
+      new Products(
+        { ...id, extra: { type: 'object' } },
+        texts.map((text, id) => {
+          const extra: unknown = JSON.parse(text);
+          return { id, extra };
+        }),
+      ),
+    )
+    .run();
+
+  assert.deepEqual(
+    await lake.query(
+      'SELECT id, extra::VARCHAR AS extra FROM products ORDER BY id',
+    ),
+    ['0', '1'].map((id) => ({
+      id,
+      extra:
+        '{"9":5,"10":4,"__proto__":3,"b":[{"__proto__":{"__proto__":2,"z":1}}]}',
+    })),
+  );
+});
+
+test('an open object of 1,000 levels reads back', async () => {
+  await using scratch = await new TemporaryFiles().directory('elt-parquet-');
+  const lake = new Lake(scratch.path);
+  const text = `${'{"a":'.repeat(999)}{}${'}'.repeat(999)}`;
+  const extra: unknown = JSON.parse(text);
+
+  await lake
+    .pipeline(
+      new Products({ ...id, extra: { type: 'object' } }, [{ id: 1, extra }]),
+    )
+    .run();
+
+  assert.deepEqual(
+    await lake.query('SELECT extra::VARCHAR AS extra FROM products'),
+    [{ extra: text }],
+  );
+});
+
+// The type of a field, the value of it that holds an object, and that object in
+// SQL.
 void test.each(
   [
+    [{ type: 'object' }, (extra: object) => extra, 'extra'],
     [
-      'size',
-      {
-        type: 'object',
-        properties: { width: { type: 'number' } },
-        required: ['width'],
-      },
-      'struct(width real)',
+      { type: 'array', items: { type: 'object' } },
+      (extra: object) => [extra],
+      'extra[1]',
     ],
-    ['tags', { type: 'array', items: { type: ['string', 'null'] } }, 'text?[]'],
-  ] as const satisfies readonly (readonly [string, FieldSchema, string])[],
-  ([name, field, spelling]) =>
-    test(`the field ${name}, which is ${spelling}, is refused by name before the source is read`, async () => {
+  ] as const satisfies readonly (readonly [
+    FieldSchema,
+    (extra: object) => unknown,
+    string,
+  ])[],
+  ([field, holding, held]) =>
+    test(`a large open object in a field of ${JSON.stringify(field)} stays out of the footer, which every reader loads first`, async () => {
       await using scratch = await new TemporaryFiles().directory(
         'elt-parquet-',
       );
-      const source = new Products({ ...id, [name]: field }, [{ id: 1 }]);
+      const lake = new Lake(scratch.path);
+      const note = 'x'.repeat(100_000);
 
-      await assert.rejects(
-        async () => new Lake(scratch.path).pipeline(source).run(),
-        {
-          name: 'TypeError',
-          message: `Parquet stores a list of scalars or of objects of scalars; field ${name} is ${spelling}`,
-        },
+      await lake
+        .pipeline(
+          new Products({ ...id, extra: field }, [
+            { id: 1, extra: holding({ note }) },
+          ]),
+        )
+        .run();
+
+      // The file ends with the size of the footer in 4 bytes, and PAR1.
+      const file = await readFile(
+        join(scratch.path, 'products', 'data.parquet'),
       );
-      assert.equal(source.reads, 0);
+      const footer = file.readUInt32LE(file.length - 8);
+      assert.ok(footer < 10_000, `the footer is ${footer} bytes`);
+      assert.deepEqual(
+        await lake.query(`SELECT ${held} ->> '$.note' AS note FROM products`),
+        [{ note }],
+      );
+    }),
+);
+
+test('the keys of open objects count towards the size that ends a row group, so they do not fill the memory', async () => {
+  await using scratch = await new TemporaryFiles().directory('elt-parquet-');
+  const lake = new Lake(scratch.path);
+  const key = 'k'.repeat(1024 * 1024);
+
+  await lake
+    .pipeline(
+      new Products(
+        { ...id, extra: { type: 'object' } },
+        Array.from({ length: 40 }, (_, id) => ({ id, extra: { [key]: id } })),
+      ),
+    )
+    .run();
+
+  assert.deepEqual(
+    await lake.query(
+      `SELECT num_rows, num_row_groups FROM parquet_file_metadata('${scratch.path}/products/*.parquet')`,
+    ),
+    [{ num_rows: '40', num_row_groups: '2' }],
+  );
+});
+
+// How deep DuckDB reads lists and objects around a value of a type.
+void test.each(
+  [
+    [
+      'lists',
+      249,
+      { type: 'string' },
+      'a',
+      (items: FieldSchema): FieldSchema => ({ type: 'array', items }),
+      (item: unknown) => [item],
+    ],
+    // One element of the file more than the case before, and the last that
+    // DuckDB reads.
+    [
+      'lists around an object',
+      249,
+      {
+        type: 'object',
+        properties: { a: { type: 'string' } },
+        required: ['a'],
+      },
+      { a: 'a' },
+      (items: FieldSchema): FieldSchema => ({ type: 'array', items }),
+      (item: unknown) => [item],
+    ],
+    [
+      'lists that may be null',
+      127,
+      { type: ['string', 'null'] },
+      'a',
+      (items: FieldSchema): FieldSchema => ({ type: ['array', 'null'], items }),
+      (item: unknown) => [item],
+    ],
+    [
+      'objects that may be null',
+      254,
+      { type: ['string', 'null'] },
+      'a',
+      (a: FieldSchema): FieldSchema => ({
+        type: ['object', 'null'],
+        properties: { a },
+        required: ['a'],
+      }),
+      (a: unknown) => ({ a }),
+    ],
+  ] as const satisfies readonly (readonly [
+    string,
+    number,
+    FieldSchema,
+    unknown,
+    (field: FieldSchema) => FieldSchema,
+    (value: unknown) => unknown,
+  ])[],
+  ([nested, deepest, innermost, part, field, value]) =>
+    test(`${deepest} levels of ${nested} read back in DuckDB, and one more is refused by the name of the field before the source is read`, async () => {
+      await using scratch = await new TemporaryFiles().directory(
+        'elt-parquet-',
+      );
+      const lake = new Lake(scratch.path);
+      let deep: FieldSchema = innermost;
+      let whole: unknown = part;
+      for (let level = 0; level < deepest; level += 1) {
+        deep = field(deep);
+        whole = value(whole);
+      }
+      const deeper = new Products({ ...id, deep: field(deep) }, []);
+
+      await lake
+        .pipeline(new Products({ ...id, deep }, [{ id: 1, deep: whole }]))
+        .run();
+
+      assert.deepEqual(await lake.query('SELECT deep FROM products'), [
+        { deep: whole },
+      ]);
+      await assert.rejects(async () => lake.pipeline(deeper).run(), {
+        name: 'TypeError',
+        message:
+          'Field "deep" nests lists and objects deeper than DuckDB reads',
+      });
+      assert.equal(deeper.reads, 0);
     }),
 );
 

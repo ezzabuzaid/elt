@@ -1079,63 +1079,213 @@ const lines = (sku: { type: 'integer' | 'string' }): FieldSchema => ({
   items: { type: 'object', properties: { sku }, required: ['sku'] },
 });
 
-// The type of a column, a value, the type that it changes to, and a value.
+const address = (properties: Properties): FieldSchema => ({
+  type: 'object',
+  properties,
+  required: Object.keys(properties),
+});
+
+const list = (items: FieldSchema): FieldSchema => ({ type: 'array', items });
+const city = { type: 'string' } as const;
+
+// The type of a column, a value, the type that it changes to, a value, and how
+// the refusal spells the two types.
 void test.each(
   [
-    [{ type: 'number' }, 1.5, { type: 'string' }, 'a'],
-    [{ type: 'integer' }, 1, { type: 'number' }, 1.5],
-    [decimal(9, 2), '1.50', decimal(9, 3), '1.500'],
-    [decimal(9, 2), '1.50', decimal(8, 2), '1.50'],
+    [{ type: 'number' }, 1.5, { type: 'string' }, 'a', 'real', 'text'],
+    [{ type: 'integer' }, 1, { type: 'number' }, 1.5, 'integer', 'real'],
+    [
+      decimal(9, 2),
+      '1.50',
+      decimal(9, 3),
+      '1.500',
+      'decimal(9,2)',
+      'decimal(9,3)',
+    ],
+    [
+      decimal(9, 2),
+      '1.50',
+      decimal(8, 2),
+      '1.50',
+      'decimal(9,2)',
+      'decimal(8,2)',
+    ],
     [
       at(6),
       '2026-12-22T00:00:00.000000Z',
       { type: 'string', format: 'date-time-local', precision: 6 },
       '2026-12-22T00:00:00.000000',
+      'date-time(6)',
+      'date-time-local(6)',
     ],
     [
       at(6),
       '2026-12-22T00:00:00.000000Z',
       at(9),
       '2026-12-22T00:00:00.000000000Z',
+      'date-time(6)',
+      'date-time(9)',
     ],
     [
       { type: 'string' },
       'a',
-      { type: 'array', items: { type: 'string' } },
+      list({ type: 'string' }),
       ['a'],
+      'text',
+      'text[]',
     ],
     [
-      { type: 'array', items: { type: 'integer' } },
-      [1],
-      { type: 'array', items: { type: 'string' } },
+      list({ type: 'string' }),
       ['a'],
+      { type: 'string' },
+      'a',
+      'text[]',
+      'text',
+    ],
+    [
+      list({ type: 'integer' }),
+      [1],
+      list({ type: 'string' }),
+      ['a'],
+      'integer[]',
+      'text[]',
     ],
     [
       lines({ type: 'integer' }),
       [{ sku: 1 }],
       lines({ type: 'string' }),
       [{ sku: 'a' }],
+      'struct(sku integer)[]',
+      'struct(sku text)[]',
+    ],
+    [
+      list({ type: 'string' }),
+      ['a'],
+      list({ type: ['string', 'null'] }),
+      [null],
+      'text[]',
+      'text?[]',
+    ],
+    [
+      address({ city }),
+      { city: 'a' },
+      address({ city, zip: { type: ['string', 'null'] } }),
+      { city: 'a', zip: null },
+      'struct(city text)',
+      'struct(city text, zip text?)',
+    ],
+    [
+      address({ city, zip: { type: 'string' } }),
+      { city: 'a', zip: 'b' },
+      address({ city }),
+      { city: 'a' },
+      'struct(city text, zip text)',
+      'struct(city text)',
+    ],
+    [
+      list(address({ city })),
+      [{ city: 'a' }],
+      list(address({ city, zip: { type: ['string', 'null'] } })),
+      [{ city: 'a', zip: null }],
+      'struct(city text)[]',
+      'struct(city text, zip text?)[]',
+    ],
+    [
+      list(address({ city, zip: { type: 'string' } })),
+      [{ city: 'a', zip: 'b' }],
+      list(address({ city })),
+      [{ city: 'a' }],
+      'struct(city text, zip text)[]',
+      'struct(city text)[]',
+    ],
+    [
+      address({ city }),
+      { city: 'a' },
+      address({ city: { type: ['string', 'null'] } }),
+      { city: null },
+      'struct(city text)',
+      'struct(city text?)',
+    ],
+    [
+      address({ city }),
+      { city: 'a' },
+      list(address({ city })),
+      [{ city: 'a' }],
+      'struct(city text)',
+      'struct(city text)[]',
+    ],
+    [
+      address({ geo: address({ lat: { type: 'integer' } }) }),
+      { geo: { lat: 1 } },
+      address({ geo: address({ lat: { type: 'number' } }) }),
+      { geo: { lat: 1.5 } },
+      'struct(geo struct(lat integer))',
+      'struct(geo struct(lat real))',
+    ],
+    [
+      address({ city }),
+      { city: 'a' },
+      { type: 'object' },
+      { city: 'a' },
+      'struct(city text)',
+      'json',
+    ],
+    [
+      { type: 'object' },
+      { city: 'a' },
+      { type: 'string' },
+      'a',
+      'json',
+      'text',
+    ],
+    // Two fields that would take one name in the file: the order in which the
+    // stream declares them decides which one gets it.
+    [
+      list(address({ Name: { type: 'string' }, name: { type: 'integer' } })),
+      [{ Name: 'UP', name: 5 }],
+      list(address({ name: { type: 'integer' }, Name: { type: 'string' } })),
+      [{ Name: 'UP', name: 5 }],
+      'struct(Name text, name integer)[] ("name" as name_1)',
+      'struct(Name text, name integer)[] ("Name" as Name_1)',
+    ],
+    [
+      list(address({ Total: { type: 'integer' }, total: { type: 'number' } })),
+      [{ Total: 1, total: 2.5 }],
+      list(address({ total: { type: 'number' }, Total: { type: 'integer' } })),
+      [{ Total: 1, total: 2.5 }],
+      'struct(Total integer, total real)[] ("total" as total_1)',
+      'struct(Total integer, total real)[] ("Total" as Total_1)',
+    ],
+    [
+      address({ geo: address({ 'a-b': city, a_b: city }) }),
+      { geo: { 'a-b': 'dash', a_b: 'under' } },
+      address({ geo: address({ a_b: city, 'a-b': city }) }),
+      { geo: { 'a-b': 'dash', a_b: 'under' } },
+      'struct(geo struct("a-b" text, a_b text)) ("geo"."a-b" as a_b, "geo"."a_b" as a_b_1)',
+      'struct(geo struct("a-b" text, a_b text)) ("geo"."a-b" as a_b_1)',
     ],
   ] as const satisfies readonly (readonly [
     FieldSchema,
     unknown,
     FieldSchema,
     unknown,
+    string,
+    string,
   ])[],
-  ([before, old, after, value]) =>
+  ([before, old, after, value, stored, declared]) =>
     test(`a column of an appended table that changes from ${JSON.stringify(before)} to ${JSON.stringify(after)} is refused before the source is read, also after a run without it, until a clear`, async () => {
       await using scratch = await new TemporaryFiles().directory(
         'elt-parquet-',
       );
       const lake = new Lake(scratch.path);
       const changed = () =>
-        new Events([[], [], [{ id: 3, value }]], {
-          properties: { ...id, value: after },
+        new Events([[], [], [{ id: 3, Value: value }]], {
+          properties: { ...id, Value: after },
         });
       await lake
         .pipeline(
-          new Events([[{ id: 1, value: old }]], {
-            properties: { ...id, value: before },
+          new Events([[{ id: 1, Value: old }]], {
+            properties: { ...id, Value: before },
           }),
         )
         .run();
@@ -1152,7 +1302,12 @@ void test.each(
       for (const error of [refused, again]) {
         assert.ok(error instanceof StoredRowsRefusedError, String(error));
         assert.equal(error.refusal, 'type');
-        assert.match(error.message, /column value/);
+        assert.ok(
+          error.message.includes(
+            `column Value is ${stored} in the table, and is ${declared} in the stream`,
+          ),
+          error.message,
+        );
       }
       assert.deepEqual(next.resumed, []);
       assert.deepEqual(kept, [
@@ -1174,12 +1329,11 @@ test('an added column reads as null for older rows, a removed one for newer rows
   const text = { type: 'string' } as const;
   await lake
     .pipeline(
-      new Events([[{ id: 1, old: 'a', note: 'b', lines: [{ sku: 1 }] }]], {
+      new Events([[{ id: 1, old: 'a', note: 'b' }]], {
         properties: {
           ...id,
           old: text,
           note: text,
-          lines: lines({ type: 'integer' }),
         },
       }),
     )
@@ -1187,46 +1341,105 @@ test('an added column reads as null for older rows, a removed one for newer rows
 
   await lake
     .pipeline(
-      new Events(
-        [[], [{ id: 2, note: null, lines: [{ price: 2 }], sold: 3 }]],
-        {
-          properties: {
-            ...id,
-            note: { type: ['string', 'null'] },
-            lines: {
-              type: 'array',
-              items: {
-                type: 'object',
-                properties: { price: { type: 'integer' } },
-                required: ['price'],
-              },
-            },
-            sold: { type: 'integer' },
-          },
+      new Events([[], [{ id: 2, note: null, sold: 3 }]], {
+        properties: {
+          ...id,
+          note: { type: ['string', 'null'] },
+          sold: { type: 'integer' },
         },
-      ),
+      }),
     )
     .run();
 
   assert.deepEqual(
     await lake.query(
-      'SELECT id::INTEGER AS id, old, note, lines::VARCHAR AS lines, sold::INTEGER AS sold FROM events ORDER BY id',
+      'SELECT id::INTEGER AS id, old, note, sold::INTEGER AS sold FROM events ORDER BY id',
     ),
     [
       {
         id: 1,
         old: 'a',
         note: 'b',
-        lines: `[{'sku': 1, 'price': NULL}]`,
         sold: null,
       },
       {
         id: 2,
         old: null,
         note: null,
-        lines: `[{'sku': NULL, 'price': 2}]`,
         sold: 3,
       },
+    ],
+  );
+});
+
+test('an object whose fields the stream declares in another order, and which may now be null, still appends, and each field keeps its values', async () => {
+  await using scratch = await new TemporaryFiles().directory('elt-parquet-');
+  const lake = new Lake(scratch.path);
+  const text = { type: 'string' } as const;
+  const load = (batches: unknown[][], value: FieldSchema) =>
+    lake.pipeline(new Events(batches, { properties: { ...id, value } })).run();
+  await load(
+    [[{ id: 1, value: { city: 'a', street: 'b' } }]],
+    address({ city: text, street: text }),
+  );
+
+  await load(
+    [
+      [],
+      [
+        { id: 2, value: { street: 'd', city: 'c' } },
+        { id: 3, value: null },
+      ],
+    ],
+    {
+      type: ['object', 'null'],
+      properties: { street: text, city: text },
+      required: ['street', 'city'],
+    },
+  );
+
+  assert.deepEqual(
+    await lake.query(
+      'SELECT value.city AS city, value.street AS street FROM events ORDER BY id',
+    ),
+    [
+      { city: 'a', street: 'b' },
+      { city: 'c', street: 'd' },
+      { city: null, street: null },
+    ],
+  );
+});
+
+test('objects of a list whose fields the stream declares in another order still append, also with fields that the file names in another way, and each field keeps its values', async () => {
+  await using scratch = await new TemporaryFiles().directory('elt-parquet-');
+  const lake = new Lake(scratch.path);
+  const text = { type: 'string' } as const;
+  const integer = { type: 'integer' } as const;
+  const load = (batches: unknown[][], fields: Properties) =>
+    lake
+      .pipeline(
+        new Events(batches, {
+          properties: { ...id, value: list(address(fields)) },
+        }),
+      )
+      .run();
+  await load(
+    [[{ id: 1, value: [{ Name: 'A', name: 'a', 'Unit price': 1 }] }]],
+    { Name: text, name: text, 'Unit price': integer },
+  );
+
+  await load(
+    [[], [{ id: 2, value: [{ 'Unit price': 2, Name: 'B', name: 'b' }] }]],
+    { 'Unit price': integer, Name: text, name: text },
+  );
+
+  assert.deepEqual(
+    await lake.query(
+      'SELECT value[1]."Name" AS upper, value[1].name_1 AS lower, value[1].Unit_price AS price FROM events ORDER BY id',
+    ),
+    [
+      { upper: 'A', lower: 'a', price: '1' },
+      { upper: 'B', lower: 'b', price: '2' },
     ],
   );
 });

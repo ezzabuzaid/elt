@@ -7,7 +7,7 @@ export type EncodedValue =
   | bigint
   | boolean
   | Uint8Array
-  | readonly EncodedValue[]
+  | readonly (EncodedValue | null)[]
   | { readonly [name: string]: EncodedValue | null };
 
 // What a column, an item of a list or a field of a group holds.
