@@ -1,4 +1,4 @@
-import type { FieldSchema, Properties } from '@eltjs/elt';
+import { type FieldSchema, type Properties, freeName } from '@eltjs/elt';
 import {
   type CellKind,
   MalformedText,
@@ -179,7 +179,7 @@ function mainClass(column: SQLiteColumn): Main {
 // A relation's record fields: each column's main field, then its side fields.
 // A column may already hold a side field's name, so the side field takes the
 // next free name: <column>_<class>_1, then _2. Names compare without case, as
-// SQLite compares them. The rule is the SQL Server source's (its ADR 0003).
+// SQLite compares them.
 export class TableFields {
   readonly relation: SQLiteRelation;
   // The stream's key: the table's declared key, or none.
@@ -204,10 +204,9 @@ export class TableFields {
             )
           )
             continue;
-          const base = `${column.name}_${sideClass}`;
-          let field = base;
-          for (let next = 1; taken.has(field.toLowerCase()); next += 1)
-            field = `${base}_${next}`;
+          const field = freeName(`${column.name}_${sideClass}`, (name) =>
+            taken.has(name.toLowerCase()),
+          );
           taken.add(field.toLowerCase());
           named.set(sideClass, field);
         }

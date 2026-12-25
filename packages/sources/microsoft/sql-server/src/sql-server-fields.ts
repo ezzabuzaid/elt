@@ -1,8 +1,9 @@
-import type {
-  FieldSchema,
-  KeyValue,
-  Properties,
-  ScalarSchema,
+import {
+  type FieldSchema,
+  type KeyValue,
+  type Properties,
+  type ScalarSchema,
+  freeName,
 } from '@eltjs/elt';
 import {
   OffsetTimestamp,
@@ -135,10 +136,9 @@ export class TableFields {
     for (const column of table.columns) {
       const added = suffix(column);
       if (added === undefined) continue;
-      const base = `${column.name}${added}`;
-      let name = base;
-      for (let next = 1; taken.has(name.toLowerCase()); next += 1)
-        name = `${base}_${next}`;
+      const name = freeName(`${column.name}${added}`, (each) =>
+        taken.has(each.toLowerCase()),
+      );
       taken.add(name.toLowerCase());
       siblings.set(column, name);
     }
