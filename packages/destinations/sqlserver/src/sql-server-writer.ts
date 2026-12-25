@@ -87,8 +87,8 @@ type Side = {
   readonly rows?: string;
 };
 
-// How long the swap of a reload waits for a reader of the target before the
-// copy fails until its next run.
+// How long the swap of a reload, or a change of shape in place, waits for a
+// reader of the target before the copy fails until its next run.
 const swapTimeout = 3000;
 
 // The numbers of a conversion of a stored value, in the check of
