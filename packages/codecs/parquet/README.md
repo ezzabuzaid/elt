@@ -235,7 +235,7 @@ Output:
 
 ```
 skip orders.csv
-try again later: draft.parquet starts as a Parquet file and has no footer at its end: it is still being written, or it was cut short
+try again later: draft.parquet has no whole Parquet footer at its end: it is still being written, or it was cut short
 not an error of the package: Error: ENOENT: no such file or directory, open 'missing.parquet'
 ```
 

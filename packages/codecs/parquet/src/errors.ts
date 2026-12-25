@@ -14,20 +14,20 @@ export class NotParquetError extends ParquetError {
   constructor(path: string) {
     super(
       path,
-      `${path} is not a Parquet file: its first 4 bytes are not PAR1`,
+      `${path} is not a Parquet file: its first 4 bytes are not PAR1. Select only Parquet files, or remove this one`,
     );
   }
 }
 
-// The start of a Parquet file with no whole footer at its end: a writer has not
-// finished it, or it was cut short.
+// A file that can be the start of a Parquet file, also an empty one, and has no
+// whole footer at its end: a writer has not finished it, or it was cut short.
 export class UnfinishedParquetError extends ParquetError {
   override name = 'UnfinishedParquetError';
 
   constructor(path: string) {
     super(
       path,
-      `${path} starts as a Parquet file and has no footer at its end: it is still being written, or it was cut short`,
+      `${path} has no whole Parquet footer at its end: it is still being written, or it was cut short`,
     );
   }
 }

@@ -313,6 +313,45 @@ void test.each(
     }),
 );
 
+// Breaks when the message says of a file what is not so, such as that an empty
+// one starts as a Parquet file, or does not say what the user can do.
+void test.each(
+  [
+    [
+      'an empty file',
+      () => new Uint8Array(),
+      'has no whole Parquet footer at its end: it is still being written, or it was cut short',
+    ],
+    [
+      'the first 3 bytes alone',
+      () => orders().subarray(0, 3),
+      'has no whole Parquet footer at its end: it is still being written, or it was cut short',
+    ],
+    [
+      'a file that lacks its last byte',
+      () => orders().subarray(0, -1),
+      'has no whole Parquet footer at its end: it is still being written, or it was cut short',
+    ],
+    [
+      'a text file',
+      () => new TextEncoder().encode('id,name\n1,a\n'),
+      'is not a Parquet file: its first 4 bytes are not PAR1. Select only Parquet files, or remove this one',
+    ],
+  ] as const,
+  ([name, bytes, problem]) =>
+    test(`the error of ${name} says what is wrong with it`, async () => {
+      await using scratch = await new TemporaryFiles().directory(
+        'codec-parquet-',
+      );
+      const path = join(scratch.path, 'refused.parquet');
+      await writeFile(path, bytes());
+
+      await assert.rejects(openParquet(path), {
+        message: `${path} ${problem}`,
+      });
+    }),
+);
+
 // Breaks when an encrypted footer, which starts in PARE too, is called no
 // Parquet file.
 test('a file that DuckDB encrypts is refused as encrypted', async () => {
