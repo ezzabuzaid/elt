@@ -6,6 +6,87 @@ The destination gives the contract of [elt-postgresql](../postgresql/README.md):
 
 The words in these documents have one meaning each. See the glossary in [CONTEXT.md](./CONTEXT.md), and the glossary of [elt](../../elt/CONTEXT.md) for the words of all of elt.
 
+## Use it
+
+Install the package with the pipeline of elt:
+
+```sh
+npm install @eltjs/elt @eltjs/elt-sqlserver @zukhruf/async
+```
+
+The database must be SQL Server 2025, Azure SQL Database or Azure SQL Managed Instance, with `READ_COMMITTED_SNAPSHOT` and `ALLOW_SNAPSHOT_ISOLATION` on. The smallest program loads the rows that the host holds, through an `IterableSource` of elt:
+
+```ts
+import { SemaphoreSlim } from '@zukhruf/async';
+
+import { Connection, Copy, IterableSource, Pipeline } from '@eltjs/elt';
+import {
+  SqlServerDestination,
+  SqlServerSyncHistory,
+  connectDestination,
+  warehouse,
+} from '@eltjs/elt-sqlserver';
+
+const login = {
+  server: '127.0.0.1',
+  port: 1433,
+  database: 'warehouse',
+  user: 'sa',
+  password: '…',
+  trustServerCertificate: true, // for SQL Server in Docker
+};
+const destination = new SqlServerDestination({ login });
+// The host applies the warehouse declaration before the first pass.
+{
+  await using dataSource = connectDestination(destination);
+  await warehouse.apply(dataSource, { rows: 'keep' });
+}
+const source = new IterableSource({
+  identity: 'tasks',
+  streams: {
+    tasks: {
+      description: 'The tasks that the host gives.',
+      jsonSchema: {
+        type: 'object',
+        description: 'A task.',
+        properties: {
+          name: { type: 'string', description: 'Name of the task.' },
+          text: { type: 'string', description: 'What the task asks.' },
+        },
+        required: ['name', 'text'],
+      },
+      primaryKey: ['name'],
+      deletions: 'closed-world',
+      snapshot: () => [
+        { name: 'a', text: 'a' },
+        { name: 'b', text: 'b' },
+      ],
+    },
+  },
+});
+
+await new Pipeline({
+  clock: globalThis,
+  history: new SqlServerSyncHistory({ login }),
+  connections: [
+    new Connection({
+      name: 'tasks',
+      source,
+      destination,
+      steps: [
+        new Copy(source.streams.tasks, destination.table('tasks'), {
+          syncMode: 'full_refresh',
+          destinationSyncMode: 'overwrite_dedup',
+        }),
+      ],
+    }),
+  ],
+  admission: new SemaphoreSlim(1),
+}).run();
+```
+
+The run loads the two rows into the raw table `_warehouse.raw_tasks`, and readers query them in the reader view `marts.tasks`. A second run that gets the same rows writes no row (`src/iterable-source.test.ts`).
+
 ## The map
 
 | Now (first release)                                                                                                                                                                                                                                                              | Later                                                                                                                               | Never                                                                                                                                                                  |
@@ -85,132 +166,6 @@ await new Pipeline({
 - The database must be SQL Server 2025 (17.x), Azure SQL Database or Azure SQL Managed Instance with the always-up-to-date policy, because the destination uses the `VECTOR` and `JSON` types. It must keep row versions for readers: `READ_COMMITTED_SNAPSHOT` and `ALLOW_SNAPSHOT_ISOLATION` on ([ADR 0010](./docs/adr/0010-a-reading-sets-its-position-in-the-session-context-and-reads-row-versions.md)). The first load checks both, and fails with the failure type `config` and the `ALTER DATABASE` statement that turns them on.
 - The destination opens a `SqlServerDataSource` of its own for each load. The data source lends a connection for one statement, and holds one connection only inside a transaction. The stages are tables of `_warehouse` named after the load, so each statement of the load can run on any connection of the data source (ADR 0022).
 
-## The API
-
-```ts
-// @eltjs/elt-sqlserver
-type SqlServerLogin = {
-  server: string;
-  port?: number;
-  database: string;
-  user: string;
-  password: string;
-  trustServerCertificate?: boolean;
-};
-
-class SqlServerDestination extends Destination<SqlServerTable, 'sqlserver'> {
-  constructor(options: {
-    login: SqlServerLogin;
-    retention?: Temporal.Duration; // 30 days unless set
-  });
-  readonly retention: Temporal.Duration;
-  table(
-    name: string, // the reader name: marts.<name> over _warehouse.raw_<name>
-    columns?: (c: SqlServerColumns) => SqlServerColumn[],
-  ): SqlServerTable;
-  location(target: SqlServerTable): string; // 'raw_<name>'
-  positions(after?: string): Promise<readonly string[] | { expired: string }>;
-  reading(position?: string): Promise<SqlServerReading | { expired: string }>;
-}
-
-class SqlServerTable {
-  readonly name: string; // the reader name
-  readonly raw: string; // raw_<name>
-}
-
-class View {
-  constructor(options: {
-    into: SqlServerDestination;
-    name: string;
-    description: string;
-    columns: Readonly<Record<string, string>>;
-    sql: string;
-  });
-}
-
-class ComputedDataset<Input> {
-  constructor(
-    options: {
-      into: SqlServerDestination;
-      name: string;
-      description: string;
-      from: readonly (SqlServerTable | View)[];
-      indexes?: readonly SqlServerIndex[]; // of _warehouse.raw_<name>
-    } & (
-      | { compute: Rule<Input, RuleColumns, readonly string[]> }
-      | {
-          compute: TableRule<
-            Input,
-            RuleColumns,
-            RuleColumns,
-            readonly string[]
-          >;
-          partIndexes?: readonly SqlServerIndex[]; // of _warehouse.raw_<name>_parts
-        }
-    ),
-  );
-}
-
-// DatasetIndex and VectorMetric ('cosine' | 'euclidean' | 'dot') are of @eltjs/elt.
-type SqlServerTableIndex = DatasetIndex<'nonclustered', { build: DiskAnn }>;
-// = { type: 'nonclustered'; columns: readonly [string, ...string[]] }
-//   | { type: 'vector'; column: string; metric: VectorMetric; build: DiskAnn }
-// The indexes of a computed dataset: the nonclustered ones only.
-type SqlServerIndex = Exclude<SqlServerTableIndex, { type: 'vector' }>;
-
-type DiskAnn = { method: 'diskann' };
-function diskAnn(): DiskAnn; // SQL Server has no options for the build
-
-// The declared indexes of one table, which reconcile makes or drops in place.
-class TableIndexes {
-  constructor(options: {
-    owner: string; // who declares them, as each refusal names it
-    table: string; // schema-qualified
-    columns: readonly { name: string; type: string }[]; // the SQL Server types
-    indexes: readonly SqlServerTableIndex[];
-  });
-  reconcile(connection: SqlServerQueryable): Promise<void>;
-}
-
-// Removes the view marts.<name> and every view over it, deepest first, in a
-// transaction of its own under the lock of marts. connection is outside any
-// transaction.
-function withdrawView(
-  connection: SqlServerQueryable,
-  name: string,
-): Promise<void>;
-
-class SqlServerSyncHistory {
-  constructor(options: { login: SqlServerLogin });
-}
-
-// Grants the database user or role SELECT on the numbering, and nothing else
-// of _warehouse. The host calls it after each apply of warehouse.
-function grantReading(
-  session: Pick<SqlServerQueryable, 'query'>,
-  role: string,
-): Promise<void>;
-
-// The fixed objects of a warehouse, which the host applies before the first
-// pass: warehouse.apply(dataSource, { rows: 'keep' }).
-const warehouse: SqlServerDeclaration; // of @zukhruf/schema-drift/sqlserver
-const warehouseSchema: '_warehouse';
-
-type SqlServerReading = AsyncDisposable & {
-  readonly sql: SqlServerQueryable; // of @zukhruf/sql/sqlserver: one SNAPSHOT transaction on a connection of its own
-  readonly position: string;
-  readonly at: Temporal.Instant; // when the commit of the position was made
-};
-
-function readPassStatus(login: SqlServerLogin): Promise<{
-  readonly pass: PassStatus | null;
-  readonly streams: readonly StreamPassStatus[];
-}>;
-
-// DerivedStatuses is of @eltjs/elt, exported again here: { complete, datasets }.
-function readDerivedStatus(login: SqlServerLogin): Promise<DerivedStatuses>;
-```
-
 ## What each call does underneath
 
 | Call                                      | What happens                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
@@ -231,28 +186,39 @@ function readDerivedStatus(login: SqlServerLogin): Promise<DerivedStatuses>;
 
 Inferred columns follow the stream schema, as in Postgres, with the types of SQL Server:
 
-| JSON Schema                                     | SQL Server                                                                    |
-| ----------------------------------------------- | ----------------------------------------------------------------------------- |
-| `string`                                        | `NVARCHAR(MAX)`                                                               |
-| `string` + `format: 'date'`                     | `DATE`                                                                        |
-| `string` + `format: 'date-time'`, precision ≤ 7 | `DATETIMEOFFSET(p)`                                                           |
-| `string` + `format: 'date-time-local'`, ≤ 7     | `DATETIME2(p)`                                                                |
-| `string` + `format: 'time-local'`, ≤ 7          | `TIME(p)`                                                                     |
-| any of those three at precision 8–9             | `NVARCHAR(MAX)`, compared with a binary collation                             |
-| `string` + `format: 'int64'`                    | `BIGINT`                                                                      |
-| `string` + `format: 'decimal'`, precision ≤ 38  | `DECIMAL(precision, scale)`, or `NVARCHAR(MAX)` when not declared or above 38 |
-| `string` + `contentEncoding: 'base64'`          | `VARBINARY(MAX)`                                                              |
-| `integer`                                       | `BIGINT`                                                                      |
-| `number`                                        | `FLOAT` (53 bits)                                                             |
-| `boolean`                                       | `BIT`                                                                         |
-| `array`                                         | `JSON`, with `CHECK (ISJSON(column, ARRAY) = 1)`                              |
-| a `vector(n)` column of a rule                  | `VECTOR(n)`, float32, n at most 1,998                                         |
+| JSON Schema                                     | SQL Server                                                                                                      |
+| ----------------------------------------------- | --------------------------------------------------------------------------------------------------------------- |
+| `string`                                        | `NVARCHAR(MAX)`                                                                                                 |
+| `string` + `format: 'date'`                     | `DATE`                                                                                                          |
+| `string` + `format: 'date-time'`, precision ≤ 7 | `DATETIMEOFFSET(p)`                                                                                             |
+| `string` + `format: 'date-time-local'`, ≤ 7     | `DATETIME2(p)`                                                                                                  |
+| `string` + `format: 'time-local'`, ≤ 7          | `TIME(p)`                                                                                                       |
+| any of those three at precision 8–9             | `NVARCHAR(MAX)`, compared with a binary collation                                                               |
+| `string` + `format: 'int64'`                    | `BIGINT`                                                                                                        |
+| `string` + `format: 'decimal'`, precision ≤ 38  | `DECIMAL(precision, scale)`, or `NVARCHAR(MAX)` when not declared or above 38                                   |
+| `string` + `contentEncoding: 'base64'`          | `VARBINARY(MAX)`                                                                                                |
+| `integer`                                       | `BIGINT`                                                                                                        |
+| `number`                                        | `FLOAT` (53 bits)                                                                                               |
+| `boolean`                                       | `BIT`                                                                                                           |
+| `array`, of any items                           | `NVARCHAR(MAX)` that holds one JSON array, with `CHECK (ISJSON(column, ARRAY) = 1)`                             |
+| `object` with `properties` (a struct)           | `NVARCHAR(MAX)` that holds one JSON object with exactly those fields, with `CHECK (ISJSON(column, OBJECT) = 1)` |
+| `object` with no `properties` (an open object)  | `NVARCHAR(MAX)` that holds one JSON object with any keys, with the same `CHECK`                                 |
+| a `vector(n)` column of a rule                  | `VECTOR(n)`, float32, n at most 1,998                                                                           |
 
 - SQL Server keeps time to 100 nanoseconds. Thus the `datetime2(7)` of a SQL Server source loads as `DATETIME2(7)` with no loss. Postgres keeps it as text.
 - A `DATETIMEOFFSET` keeps the offset that the value had. A Postgres `TIMESTAMPTZ` does not. Readers compare two values by their instant in both.
 - `DATE` starts at the year 0001. A value of the year 0000 fails its commit, and the error names the column and the key.
 - Text is `NVARCHAR` (UTF-16), as in the SQL Server destination of Fivetran. A cursor of text compares with the binary order of its UTF-8 bytes, as `COLLATE "C"` does in Postgres: the comparison casts to `VARCHAR(MAX) COLLATE Latin1_General_100_BIN2_UTF8`. The collation of the database applies to the reader's own `WHERE`.
 - `VECTOR` has no comparison operators and cannot be a key column. The row hash counts it, so no SQL compares it ([ADR 0004](./docs/adr/0004-a-key-is-indexed-by-its-hash.md)).
+- A field that is a list, a struct or an open object is one [nested column](./CONTEXT.md), whole, with all that it nests (#10098). It holds canonical JSON text, whose keys are sorted at each depth. SQL Server reads its parts with `JSON_VALUE` and `OPENJSON`. The recipe [Read the lists and objects of a stream with T-SQL](./docs/recipes/read-the-lists-and-objects-of-a-stream.md) gives a full program, and `src/nested-values.test.ts` runs each of these forms:
+  - A field of a struct or of an open object: `JSON_VALUE(address, '$.city')`. Put a key with a space in double quotes: `JSON_VALUE(extra, '$.a."a key"')`.
+  - The items of a list of scalars: `CROSS APPLY OPENJSON(amounts) WITH (v float '$') AS j` gives one row for each item.
+  - The items of a list of structs: `CROSS APPLY OPENJSON(variants) WITH (gtin nvarchar(20) '$.gtin', sizes nvarchar(max) '$.sizes' AS JSON) AS v`. `AS JSON` gives the inner list as text, which a second `OPENJSON(v.sizes)` opens. `OUTER APPLY` keeps an item whose inner list is empty.
+  - Base64 bytes: `BASE64_DECODE(CAST(s.scan AS varchar(max)))`. An `int64` and a `decimal` are the text that the source sent, so give their type in the `WITH`, such as `price decimal(38, 10) '$.price'`.
+- The numbers inside a nested column are the text that JavaScript writes for each, such as `1e+37`. The `json` type is not used, because it stores `2.5e-20` as 0 and refuses `1e37` (#10127). A `float` of SQL Server reads `5e-324` as 0, and the stored text keeps it (`src/nested-values.test.ts`).
+- `marts.catalog` shows the [recorded shape](./CONTEXT.md) of a nested column as its `data_type`, such as `text[]`, `integer?[][]` or `struct(city text, floor integer?)`, where `?` marks a part that may be null. An open object is `json`.
+- A nested column cannot be a key (`src/sql-server-column.ts`). `columns` has no builder for one: take it from `SqlServerColumns.fromSchema(schema)`.
+- SQL Server reads JSON of at most 128 levels of lists and objects. A field that declares more fails when the run configures its copy, after the source gives its catalog, and not in `new Pipeline`. A value of an open object that nests deeper fails its copy when the load writes it. Both errors name the field (`src/nested-values.test.ts`).
 - Explicit columns are `columns.text`, `integer`, `int64`, `real`, `boolean`, `date`, `timestamp`, `localTimestamp(field, precision)` and `blob(field)`, with `.notNull()` and `.primaryKey()`, as in Postgres.
 - Table, view and column names follow the [naming rule](../../elt/README.md#names). SQL Server keeps 128 characters of a name. A longer name keeps its first 119 characters, then `_` and the first 8 hex digits of the SHA-256 of the field or the requested name. The destination compares names without case, as SQLite does, because the default collation of a database does so. It reserves `loaded_at`, `committed_in`, `replaced_in`, `_elt_row`, `_elt_row_hash` and `_elt_key_hash`.
 
@@ -363,15 +329,19 @@ The descriptions of the source become `MS_Description` extended properties of ea
 
 Shape changes:
 
-- When the columns, types or `NOT NULL`s of a stored table do not fit the stream, and the copy does not overwrite, the load evolves the table in place before it reads, in one commit of its own: `ALTER TABLE … ADD` a nullable column, `DROP COLUMN`, and `ALTER COLUMN … type`. Before a conversion, each stored value that is not null must convert back to itself (`TRY_CAST(TRY_CAST(column AS new) AS old) = column` for each row), so `1.5` in `FLOAT` fails the load to `BIGINT` and names the column. A conversion from `NVARCHAR(MAX)` is the parse that the load applies to each new value, so it has no check, and a value that it cannot parse fails the `ALTER`. A failure leaves the table as it was. The `CHECK` of an array column goes before an `ALTER` or a `DROP` of its column, and comes back for a column that is an array after the change. A `CHECK` of the host on the column stays: SQL Server alters or drops no column that a `CHECK` reads, so the evolve fails the copy with error 5074, which names the `CHECK`, where Postgres converts the column under it. `VECTOR` converts only to and from text, so a change of the dimensions of a rule column makes the raw table again.
+- When the columns, types, [recorded shapes](./CONTEXT.md) or `NOT NULL`s of a stored table do not fit the stream, and the copy does not overwrite, the load evolves the table in place before it reads, in one commit of its own: `ALTER TABLE … ADD` a nullable column, `DROP COLUMN`, and `ALTER COLUMN … type`. A column that is `NULL` in every row takes any new type or shape with no conversion: the load drops it and adds it again, with the permissions of the table. Before a conversion, each stored value that is not null must convert back to itself (`TRY_CAST(TRY_CAST(column AS new) AS old) = column` for each row), so `1.5` in `FLOAT` fails the load to `BIGINT` and names the column. A conversion from `NVARCHAR(MAX)` is the parse that the load applies to each new value, so it has no check, and a value that it cannot parse fails the `ALTER`. A failure leaves the table as it was. The load drops its own `CHECK` of a nested column before it drops the column. A `CHECK` of the host on the column stays: SQL Server alters or drops no column that a `CHECK` reads, so the evolve fails the copy with error 5074, which names the `CHECK`, where Postgres converts the column under it. `VECTOR` converts only to and from text, so a change of the dimensions of a rule column makes the raw table again.
+- The evolve never converts a nested column whose shape changed, a scalar that became nested, or a nested column that became a scalar (`src/nested-values.test.ts`, #10098). The type can be `NVARCHAR(MAX)` before and after, so the load compares the declared shape with the recorded shape in `_warehouse._elt_shapes`:
+  - While a row holds a value of the column, the copy fails with a `StoredRowsRefusedError` that gives both shapes, such as `column part is integer[] in the table, and is text[] in the stream`. The rows, the recorded shape and the checkpoint stay. [Clear](../../elt/README.md#target-ownership) the copy to load it again.
+  - When the column is `NULL` in every row, it takes the new shape in place. The rows and the checkpoint stay.
+  - Two kinds of copy load a changed shape with no clear. An overwrite reloads into a hidden table, because it keeps none of the stored rows. A stream that declares `listsEveryRow` reloads from its upstream in the same way, unless its copy loads with `append` (`reloadMode` and `afterRefusal` in elt's `reload-mode.ts`).
 - A row with a value in a column that the evolve drops or converts loses or changes the value, so it is a new version in the commit of the evolve: the history keeps the row as it was, and the row hash of the row becomes `NULL`, which matches no record until a commit writes the row again. A column that the evolve adds is `NULL` in each row, which a row hash does not count, so it makes no new version. An evolve that keeps no row and expires no position takes back its commit row.
-- The history follows the evolve: it takes each new column, nullable, keeps each dropped one, and converts its column for a widening, so each position stays readable. Any other change of type expires each position before the commit of the evolve (see "Commit numbers and positions" below).
+- The history follows the evolve: it takes each new column, nullable, keeps each dropped one, and converts its column for a widening, so each position stays readable. Any other change of type, and each changed shape of a nested column, expires each position before the commit of the evolve, also when the column is `NULL` in every row of the table or when the table dropped the column and a later change adds it back with another shape (see "Commit numbers and positions" below).
 - The stored key hashes cannot be made again from the stored rows. Thus an evolve of a table whose key or key types changed refuses its stored rows, as a value that a new type refuses does, with no change to the table; clear the copy to load it again.
 - A stream that declares `listsEveryRow` ([ADR 0052](../../elt/docs/adr/0052-a-stream-whose-every-sync-lists-every-row-declares-it-so-a-destination-can-load-it-again-from-its-upstream.md)) does not fail on such a refusal, unless its copy loads with `append`, whose table keeps the rows of past syncs that the upstream may no longer hold. When the new type refuses a stored value (a conversion that would change it, a `SqlServerInvalidInputValueError` of `@zukhruf/sql` (8114, 245, 241), error 8115, 257, 529 or 13609, or a `SqlServerCheckConstraintViolationError` (547) from the `CHECK` that the evolve adds to an array column), or the key hashes are of another key, the commit of the evolve rolls back and the load reloads the stream into a hidden table, as an overwrite does. Thus a changed key reloads a listed stream. The checkpoint of every partition resets, so the source sends every row again, and each file again, and when the stream ends with no failure, the hidden table is swapped in. A null under a new `NOT NULL`, a `SqlServerNullConstraintViolationError` (515), fails the copy of every stream, since a reload would meet it again. Any other error of the change refuses no stored row and fails the copy as it is, with its own failure type, such as a lock timeout, a `SqlServerLockTimeoutError` (1222), a deadlock, a `SqlServerTransactionWriteConflictError` (1205), an index or a `CHECK` of the host on a column that the change drops or converts (5074), or a `CHECK` of the host that the evolve's write of a changed row breaks, a `SqlServerCheckConstraintViolationError` (547). A stored table whose rows fit evolves in place and keeps its checkpoint.
 - A change waits at most 3 seconds for readers (`SET LOCK_TIMEOUT 3000`), because `ALTER COLUMN` takes a schema modification lock, which also blocks readers that use row versions. Then it fails the copy until the next run.
 - A reload goes into a hidden table `_elt_next_<hash>`, which readers do not see, and no commit into it keeps a row in the history. The end of the reload gives its rows to the table by difference when the shapes agree, as an overwrite replaces its rows, and swaps it in when they do not. A reload that fails continues at the next run, and a new `RESET` starts it again.
 - A `RESET` of a partition reloads only that partition, as Delta Lake's `replaceWhere` replaces only the rows of its condition ([elt ADR 0024](../../elt/docs/adr/0024-a-reset-of-a-partition-reloads-it-into-a-hidden-target.md)). The rows of the reloaded partitions go to the hidden table, the rows of the others go to the table, and a deletion whose key does not name its partition goes to both. `_warehouse._elt_reloads` keeps the partitions of an open reload, so a run that continues it reloads the same ones. A partition condition compares text in a binary collation, so `a` and `A` are two partitions.
-- The swap is one transaction, and it waits for readers as a change does. It gives the rows of the hidden table the number of the commit, keeps each row of the old table in the history, renames the old table and then the hidden table with `sp_rename`, and drops the old table. The history takes each new column, nullable, and converts its column for a widening. Any other change of the type of a column that the history keeps drops the history and expires each position before the swap, because the history holds one type for each column. The swapped-in table takes the grants of the old one, as Snowflake's `COPY GRANTS` does, and `CREATE OR ALTER VIEW` defines the reader view again over the new columns, with its grants.
+- The swap is one transaction, and it waits for readers as a change does. It gives the rows of the hidden table the number of the commit, keeps each row of the old table in the history, renames the old table and then the hidden table with `sp_rename`, and drops the old table. The history takes each new column, nullable, and converts its column for a widening. Any other change of the type, or a change of the recorded shape, of a column that the history keeps drops the history and expires each position before the swap, because the history holds one type and one shape for each column. The swapped-in table takes the grants of the old one, as Snowflake's `COPY GRANTS` does, and `CREATE OR ALTER VIEW` defines the reader view again over the new columns, with its grants.
 - The views over the table read the new table after the change: SQL Server finds the tables of a view by name, so the destination only runs `sp_refreshview` for each of them. A change that a view `WITH SCHEMABINDING` stops, such as a swap, fails, and the destination names the schema-bound views in its error; an added column goes through. A view whose SQL no longer compiles after the change fails the change, and the error names the view: one that reads a column the change drops (207), passes a converted column to a comparison, an operator or a function that does not take its new type (206, 402, 8116), or reads (209) or lists (4506) a name that an added column now repeats. Any other error of `sp_refreshview`, such as 297 of a login without `ALTER` on the view, fails the change as it is ([ADR 0006](./docs/adr/0006-a-change-of-a-table-refreshes-the-views-over-it.md)).
 
 ## Deduplication
@@ -382,7 +352,7 @@ An `append_dedup` copy keeps one row for each key, as in [elt-postgresql](../pos
 - The rows match by `_elt_key_hash`, the SHA-256 of the JSON array of the key values, with a unique index on it. Thus two keys that differ only in case, such as `A` and `a`, stay two rows ([ADR 0004](./docs/adr/0004-a-key-is-indexed-by-its-hash.md)).
 - A commit first reduces its stage to one operation for each key hash. `replace` applies the operations in the order of the source: only the operations after the last deletion of a key count, a deletion with no record after it removes the key, and the last record wins. `cursor_newer` ranks the records and deletions of a key together by their cursors: the greatest cursor wins, and the first on ties. Thus a record wins over an older deletion of its key, and a deletion wins over the older records before and after it ([elt ADR 0032](../../elt/docs/adr/0032-a-deletion-older-than-the-stored-row-deletes-nothing.md)).
 - Then one statement changes the table and keeps the history: `INSERT INTO <history> SELECT … FROM (MERGE <table> USING <reduced stage> … OUTPUT deleted.*) WHERE committed_in IS NOT NULL` ([ADR 0005](./docs/adr/0005-a-commit-is-one-merge-whose-output-keeps-the-replaced-rows-in-the-history.md)). Under `replace`, a deletion deletes its row, a record after a deletion of its key replaces the row, and another record replaces the row when its row hash differs. Under `cursor_newer`, a deletion deletes its row only when its cursor is greater than the cursor of the row, and a record replaces the row only when its row hash differs and its cursor is greater. Thus on a tie the row stays. Only a record updates a row: a deletion that the guard refuses has nulls and no row hash, so the `UPDATE` clause requires a record. A record of a new key is inserted. An inserted row outputs a `deleted` row of nulls, which the history does not keep.
-- A record with the row hash of the stored row leaves the row, its `loaded_at` and its `committed_in` as they are, and the history keeps nothing. A commit that changes no row takes back its commit row, so it gives no position.
+- A record with the row hash of the stored row leaves the row, its `loaded_at` and its `committed_in` as they are, and the history keeps nothing. A nested value counts in the row hash as its canonical JSON text, so the same object with its keys in another order makes no new version (`src/nested-values.test.ts`). A commit that changes no row takes back its commit row, so it gives no position.
 - A text cursor compares by its UTF-8 bytes: `CONVERT(varchar(max), cursor COLLATE Latin1_General_100_BIN2_UTF8)`, as `COLLATE "C"` does in Postgres. Thus `B` comes before `a`, and `Ａ` (U+FF21) comes before an emoji.
 - The index of the key hash is named after the table, its key and the types of the key (`_elt_key_<hash>`). After a change that gives the copy another key, or a change of the type of a key field, the stored hashes are of the old key values, so the table no longer fits, and the copy fails with no change to the table; clear the copy to load it again.
 - A stored row with a null key or cursor fails the load with `Existing deduplication keys and cursors must be non-null`, as in Postgres.
@@ -396,7 +366,7 @@ How SQL Server is different:
 - A commit number is the `rowversion` of the commit's row in `_elt_commits`, which the commit inserts before it changes a row. `MIN_ACTIVE_ROWVERSION()` gives the lowest number that a transaction still holds, so each number below it is settled: the high-water mark is `MIN_ACTIVE_ROWVERSION() - 1`. No lock and no sequence is necessary ([ADR 0002](./docs/adr/0002-a-commit-number-is-the-rowversion-of-its-commit-row.md)).
 - Numbers are not dense. Writes of other `rowversion` columns of the database and commits that rolled back are gaps, which a reader skips, as in Postgres.
 - A transaction that changes no row deletes its commit row before it commits, so it takes no number that a reader sees.
-- The widenings of SQL Server, which `ALTER COLUMN` converts with no loss: `BIGINT`, `BIT`, `DATE`, `DECIMAL`, `DATETIME2`, `DATETIMEOFFSET` and `TIME` to `NVARCHAR(MAX)`; `BIGINT` to a `DECIMAL(p, s)` with p − s ≥ 19; `DATE` to `DATETIME2`; `DATETIME2`, `DATETIMEOFFSET` and `TIME` to more digits of a second; `DECIMAL(p, s)` to a `DECIMAL(q, t)` with t ≥ s and q − t ≥ p − s. `FLOAT` does not widen to text, because the conversion keeps 6 digits; `VARBINARY` and `JSON` do not either. `BIGINT` does not widen to `FLOAT`, because past 2^53 it loses digits. Any other change of type sets `min_valid`, as in Postgres.
+- The widenings of SQL Server, which `ALTER COLUMN` converts with no loss: `BIGINT`, `BIT`, `DATE`, `DECIMAL`, `DATETIME2`, `DATETIMEOFFSET` and `TIME` to `NVARCHAR(MAX)`; `BIGINT` to a `DECIMAL(p, s)` with p − s ≥ 19; `DATE` to `DATETIME2`; `DATETIME2`, `DATETIMEOFFSET` and `TIME` to more digits of a second; `DECIMAL(p, s)` to a `DECIMAL(q, t)` with t ≥ s and q − t ≥ p − s. `FLOAT` does not widen to text, because the conversion keeps 6 digits; `VARBINARY` does not either. `BIGINT` does not widen to `FLOAT`, because past 2^53 it loses digits. Any other change of type sets `min_valid`, as in Postgres, and so does each changed shape of a nested column, whose type stays `NVARCHAR(MAX)`.
 
 A reading as of a position:
 
@@ -429,9 +399,11 @@ import { SqlServerDatabase } from '@eltjs/sdk-microsoft-sql-server';
 }
 ```
 
-- It holds the schemas `_warehouse` and `marts`; the numbering (`_elt_epoch`, `_elt_loads`, `_elt_commits` and its index); `_elt_writers` and `_elt_reloads`; `_elt_files`; and the tables of the sync history and `derived_status`.
+- It holds the schemas `_warehouse` and `marts`; the numbering (`_elt_epoch`, `_elt_loads`, `_elt_commits` and its index); `_elt_writers` and `_elt_reloads`; `_elt_shapes`, which keeps the [recorded shape](./CONTEXT.md) of each nested column; `_elt_files`; and the tables of the sync history and `derived_status`.
 - A load, a clear, `install()`, the file storage, the refresh of a `View` or a `ComputedDataset`, and `checkpoints()` only check it, and throw `SchemaDriftError`, of the failure type `config`, which names each missing or stale object. The destination runs no DDL on these objects.
 - With `rows: 'keep'`, the apply makes a table of an older shape again and keeps its rows.
+- Thus, in a warehouse that lacks a declared table, such as `_warehouse._elt_shapes`, each load fails with a `SchemaDriftError` that names the table, until the host applies `warehouse`. That apply, with `rows: 'keep'`, keeps the rows of each stream and the sync history (`src/index.test.ts`).
+- The apply makes `_elt_shapes` empty: it records no shape for a list or an object that a table already stores. While a row holds a value of such a column, each load of its copy fails with a `StoredRowsRefusedError`, such as `column part is nvarchar(max) with no recorded shape in the table, and is text[] in the stream`, until you clear the copy (`src/nested-values.test.ts`). No clear is necessary when the column is `NULL` in every row, when the copy overwrites its table, or when the stream declares `listsEveryRow` and its copy does not load with `append`. See "Shape changes" in [Locks and commits](#locks-and-commits).
 - A declaration holds no rows. The first load writes the row of `_elt_epoch`, and a load into a copy of the database, such as one restored from a backup, starts a new epoch.
 - The views of the sync history and the catalog in `marts` are not in the declaration: a SQL Server declaration cannot describe them yet (zukhruf #6949). `install()` publishes them. In the same transaction it records the streams that each connection copies now in `_warehouse.connection_streams`. `stream_status`, and the `current_as_of` of `sync_status`, regard only those streams ([ADR 0055 of elt](../../elt/docs/adr/0055-the-status-of-a-connection-regards-only-the-streams-that-it-copies-now.md)).
 - The tables, views and indexes of each stream, view and computed dataset are not in it either: a load and a refresh make them.
@@ -488,15 +460,6 @@ A package can declare its own kind of derived dataset for a SQL Server database,
 - `marts` and `warehouseSchema` are the names of the two schemas (`'marts'` and `'_warehouse'`). `inMarts(name)` and `inWarehouse(name)` give the quoted, schema-qualified name of a relation in each, for example `[marts].[docs_passages]`.
 - A relation that the kind makes for readers is in `marts`. When the kind has a `qualifiedName` such as `marts.docs_passages`, a `View` after it waits while that relation is missing.
 
-## When something fails
-
-As in [elt-postgresql](../postgresql/README.md#when-something-fails). Also:
-
-- A database with no row versioning for readers fails the first load with the failure type `config`.
-- An engine older than SQL Server 2025 fails the first load with the failure type `config`.
-- A value that a column refuses fails its commit. The error names the column and the key.
-- A vector of other dimensions than its rule column fails its output row, with an error that names both counts. The run and the other rows succeed.
-
 ## Sync history
 
 `SqlServerSyncHistory({ login })` is the sync history of a pipeline that loads into SQL Server, with the tables, views and rules of [elt-postgresql](../postgresql/README.md#sync-history): `_warehouse.sync_attempts`, `extraction_coverage`, `stream_checks`, `connection_streams` and `derived_status`, and the views `sync_attempts`, `extraction_coverage`, `sync_status`, `stream_status`, `derived_status` and `catalog` in `marts`. The host applies the tables with `warehouse` (see [The warehouse](#the-warehouse)); `install()` checks them, then publishes the views with their descriptions and records the streams that each connection copies now, in one transaction. Each attempt has a session of its own that holds a session lock of `sp_getapplock` on the attempt, so the next attempt of its connection finds a pass whose process stopped and records it as `failed` (elt-postgresql ADR 0009). Until that attempt, the views show the pass as `running`; those of elt-postgresql show it as `failed` at once (its ADR 0020, #9885). The `catalog` reads the `MS_Description` extended properties. It lists each view and each base table of `marts` with its columns; `kind` is `view`, `table` or `column`. elt keeps each table of its own in `_warehouse`, so a base table of `marts` is one that its owner keeps for readers, such as the passages and passage vectors of a vectorizer ([ADR 0019](./docs/adr/0019-a-vector-index-is-kept-on-a-base-table-in-marts-by-its-owner.md)); its owner describes it with `MS_Description`. The sync history keeps no row versions, so a session that reads as of a position before the newest commit fails each of its views with error 245 and the message `The sync history cannot be read as of a position: it keeps no row versions`; a reading at the newest commit reads them. `readPassStatus(login)` gives the latest pass of the database and the latest outcome of each stream of each connection, with the name of the connection, as it does for Postgres. It reads them in one statement, so it needs no `SNAPSHOT` transaction, and it reads the failed passes of a database that keeps no row versions.
@@ -509,16 +472,42 @@ As in [elt-postgresql](../postgresql/README.md#derived-status), from elt ADR 002
 
 ## Errors
 
-| Error                                                                                                                          | When                                                                                                                                                        | The caller's next step                                          |
-| ------------------------------------------------------------------------------------------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------- |
-| `TypeError`                                                                                                                    | A declaration that the destination cannot hold, such as a reader name of a relation that the sync history publishes, or a `vector(n)` column with n > 1,998 | Change the declaration                                          |
-| `RangeError`                                                                                                                   | A negative retention                                                                                                                                        | Give a retention of zero or more                                |
-| `TargetOwnedError` of elt                                                                                                      | A second writer of a table                                                                                                                                  | Clear the target with the copy that owns it                     |
-| `DerivedDatasetError` of elt, or `DerivedDatasetsError` for more than one                                                      | A dataset failure, such as SQL or an index that SQL Server refuses. A watch yields it as a `DatasetFailure` and goes on                                     | Fix the SQL of the view or the declared index                   |
-| `SqlServerSetupError`, with the failure type `config`                                                                          | No row versioning for readers, an engine older than SQL Server 2025                                                                                         | Run the `ALTER DATABASE` of the message, or use SQL Server 2025 |
-| `SqlServerAuthenticationFailedError` or `SqlServerDatabaseDoesNotExistError` of `@zukhruf/sql`, with the failure type `config` | A login that the server refuses: wrong credentials, a disabled login, a database that it may not open                                                       | Fix the login                                                   |
-| An error 229, 230, 262, 297 or 300 of SQL Server, with the failure type `config`                                               | A login that may not do what a statement needs, such as `CREATE TABLE` for the checkpoints                                                                  | Grant the login the permission that the message names           |
-| `SchemaDriftError` of `@zukhruf/schema-drift`, with the failure type `config`                                                  | The host did not apply `warehouse`, or applied the declaration of an older version: its `objects` name each missing or stale object                         | Apply `warehouse` (see [The warehouse](#the-warehouse))         |
+| Error                                                                                                                          | When                                                                                                                                                                                                                                                                                                   | The caller's next step                                                     |
+| ------------------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | -------------------------------------------------------------------------- |
+| `TypeError`                                                                                                                    | A declaration that the destination cannot hold, such as a reader name of a relation that the sync history publishes, or a `vector(n)` column with n > 1,998                                                                                                                                            | Change the declaration                                                     |
+| `TypeError`                                                                                                                    | A field that declares more than 128 levels, when the run configures its copy: `Field "part" nests 129 levels, and SQL Server reads JSON of at most 128`                                                                                                                                                | Declare fewer levels, or give the field as text                            |
+| `TypeError`                                                                                                                    | A nested value that does not have its declared shape, such as an object with an undeclared key, a missing key or a value of another type: `Field "part" requires struct(city text) (not null)`. Also a value of an open object that nests deeper than 128 levels. The copy fails                       | Correct the record or the schema of the stream                             |
+| `StoredRowsRefusedError` of `@eltjs/elt`                                                                                       | The stored rows do not fit the new shape of a stream. Its `refusal` is `'type'` when a new type, shape or key refuses them, and `'conflict'` when they break a constraint, such as a new `NOT NULL`. The rows and the checkpoint stay (see "Shape changes" in [Locks and commits](#locks-and-commits)) | Clear the copy to load it again, or change the stream so that the rows fit |
+| `RangeError`                                                                                                                   | A negative retention                                                                                                                                                                                                                                                                                   | Give a retention of zero or more                                           |
+| `TargetOwnedError` of elt                                                                                                      | A second writer of a table                                                                                                                                                                                                                                                                             | Clear the target with the copy that owns it                                |
+| `DerivedDatasetError` of elt, or `DerivedDatasetsError` for more than one                                                      | A dataset failure, such as SQL or an index that SQL Server refuses. A watch yields it as a `DatasetFailure` and goes on                                                                                                                                                                                | Fix the SQL of the view or the declared index                              |
+| `SqlServerSetupError`, with the failure type `config`                                                                          | No row versioning for readers, an engine older than SQL Server 2025                                                                                                                                                                                                                                    | Run the `ALTER DATABASE` of the message, or use SQL Server 2025            |
+| `SqlServerAuthenticationFailedError` or `SqlServerDatabaseDoesNotExistError` of `@zukhruf/sql`, with the failure type `config` | A login that the server refuses: wrong credentials, a disabled login, a database that it may not open                                                                                                                                                                                                  | Fix the login                                                              |
+| An error 229, 230, 262, 297 or 300 of SQL Server, with the failure type `config`                                               | A login that may not do what a statement needs, such as `CREATE TABLE` for the checkpoints                                                                                                                                                                                                             | Grant the login the permission that the message names                      |
+| `SchemaDriftError` of `@zukhruf/schema-drift`, with the failure type `config`                                                  | The host did not apply `warehouse`, or applied the declaration of an older version: its `objects` name each missing or stale object                                                                                                                                                                    | Apply `warehouse` (see [The warehouse](#the-warehouse))                    |
+
+As in [elt-postgresql](../postgresql/README.md#when-something-fails). Also:
+
+- A database with no row versioning for readers fails the first load with the failure type `config`.
+- An engine older than SQL Server 2025 fails the first load with the failure type `config`.
+- A value that a column refuses fails its commit. The error names the column and the key.
+- A vector of other dimensions than its rule column fails its output row, with an error that names both counts. The run and the other rows succeed.
+
+## Who uses it
+
+| Consumer                                  | How                                                                                                                                                                                                                                                                                                                                            | Record                          |
+| ----------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------- |
+| datahub, `packages/semantic-layer/elt`    | `SqlServerDestination`, `View`, the `warehouse` declaration that the host applies, `grantReading` for its own reader login, `diskAnn()` for the DiskANN index of its two `@eltjs/vectorizer` Vectorizers, the history                                                                                                                          | datahub e40e4377                |
+| `@eltjs/vectorizer`, subpath `/sqlserver` | declares its datasets with `ComputedDataset` and `View` (`packages/vectorizer/src/sqlserver/vectorizer.ts`), and keeps its passages and passage vectors as kinds of derived dataset of its own, with `SqlServerDerivedStatus`, `connectDestination` and `TableIndexes` (`packages/vectorizer/src/sqlserver/passages.ts`, `passage-vectors.ts`) | #5401, #5608 (commit 6955ea8c7) |
+
+What this package takes from other packages:
+
+| Package            | What it gives                                                                                                                                                                                                                                                                                                                 |
+| ------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `@eltjs/elt`       | gives the `Destination` port, `Rule` with the `vector` column ([ADR 0007](./docs/adr/0007-a-rule-column-can-be-a-vector-with-a-fixed-number-of-dimensions.md)), and the rules that three destinations share ([ADR 0012](./docs/adr/0012-the-rules-that-the-destinations-share-move-into-elt-before-the-third-destination.md)) |
+| `@eltjs/embedding` | gives `Vector` values of its `dimensions`                                                                                                                                                                                                                                                                                     |
+| `@zukhruf/vectors` | `toSql` and the `VECTOR(n)` type of a column                                                                                                                                                                                                                                                                                  |
+| `@zukhruf/testing` | `SqlServer`, the database of the tests (SQL Server 2025 in Docker; its DiskANN index is a preview that needs an `int` clustered key, so the tests make it on a table with one)                                                                                                                                                |
 
 ## The same concepts in other systems
 
@@ -548,15 +537,211 @@ Checked on 2026-11-19 (Node.js 26.13.0; npm search for `sql server destination`,
 
 `@zukhruf/vectors/sqlserver` is adopted for the vector form (its ADR 0007, "SQL Server gets JSON text with the digits that keep each value").
 
-## Who uses what
+## API
 
-| Package or host                        | What it takes                                                                                                                                                                                                                                                                                                                 |
-| -------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| datahub, `packages/semantic-layer/elt` | `SqlServerDestination`, `View`, the `warehouse` declaration that the host applies, `grantReading` for its own reader login, `diskAnn()` for the DiskANN index of its two `@eltjs/vectorizer` Vectorizers, the history (datahub e40e4377)                                                                                      |
-| `@eltjs/elt`                           | gives the `Destination` port, `Rule` with the `vector` column ([ADR 0007](./docs/adr/0007-a-rule-column-can-be-a-vector-with-a-fixed-number-of-dimensions.md)), and the rules that three destinations share ([ADR 0012](./docs/adr/0012-the-rules-that-the-destinations-share-move-into-elt-before-the-third-destination.md)) |
-| `@eltjs/embedding`                     | gives `Vector` values of its `dimensions`                                                                                                                                                                                                                                                                                     |
-| `@zukhruf/vectors`                     | `toSql` and the `VECTOR(n)` type of a column                                                                                                                                                                                                                                                                                  |
-| `@zukhruf/testing`                     | `SqlServer`, the database of the tests (SQL Server 2025 in Docker; its DiskANN index is a preview that needs an `int` clustered key, so the tests make it on a table with one)                                                                                                                                                |
+```ts
+// @eltjs/elt-sqlserver
+type SqlServerLogin = {
+  server: string;
+  port?: number;
+  database: string;
+  user: string;
+  password: string;
+  trustServerCertificate?: boolean;
+};
+
+class SqlServerDestination extends Destination<SqlServerTable, 'sqlserver'> {
+  constructor(options: {
+    login: SqlServerLogin;
+    retention?: Temporal.Duration; // 30 days unless set
+  });
+  readonly retention: Temporal.Duration;
+  table(
+    name: string, // the reader name: marts.<name> over _warehouse.raw_<name>
+    configure?: (columns: SqlServerColumns) => readonly SqlServerColumn[],
+  ): SqlServerTable;
+  location(target: SqlServerTable): string; // 'raw_<name>'
+  positions(after?: string): Promise<readonly string[] | { expired: string }>;
+  reading(position?: string): Promise<SqlServerReading | { expired: string }>;
+  files(): FileStorage; // of @eltjs/elt, in _warehouse._elt_files; the caller disposes it
+}
+
+class SqlServerTable extends Target {
+  constructor(name: string, columns?: readonly SqlServerColumn[]);
+  readonly name: string; // the reader name
+  readonly raw: string; // raw_<name>
+  readonly columns: readonly SqlServerColumn[]; // empty: inferred from the stream
+}
+
+class SqlServerColumns {
+  static fromSchema(schema: Stream['jsonSchema']): readonly SqlServerColumn[];
+  text(field: string): SqlServerColumn;
+  integer(field: string): SqlServerColumn;
+  int64(field: string): SqlServerColumn; // BIGINT from decimal text
+  real(field: string): SqlServerColumn;
+  boolean(field: string): SqlServerColumn;
+  date(field: string): SqlServerColumn;
+  timestamp(field: string): SqlServerColumn;
+  localTimestamp(field: string, precision: number): SqlServerColumn; // DATETIME2, text past 7
+  blob(field: string): SqlServerColumn;
+}
+
+class SqlServerColumn {
+  readonly field: string; // the field of the record
+  readonly name: string; // the name in the table
+  // A plain kind, a string format, or the shape of a list or an object.
+  // DeclaredFormat and NestedShape are of @eltjs/elt.
+  readonly type:
+    | 'text'
+    | 'integer'
+    | 'real'
+    | 'blob'
+    | 'boolean'
+    | 'date'
+    | 'timestamp'
+    | DeclaredFormat
+    | NestedShape;
+  // The kind of the type; a format gives its own, and a nested column is 'json'.
+  readonly kind:
+    | 'text'
+    | 'integer'
+    | 'int64'
+    | 'real'
+    | 'decimal'
+    | 'boolean'
+    | 'date'
+    | 'timestamp'
+    | 'local_timestamp'
+    | 'local_time'
+    | 'blob'
+    | 'json';
+  readonly nullable: boolean;
+  readonly optional: boolean;
+  readonly isPrimaryKey: boolean;
+  get storageType(): string; // as sys.columns spells it: 'nvarchar(max)', 'decimal(38,10)'
+  primaryKey(): SqlServerColumn;
+  notNull(): SqlServerColumn;
+  from(file: FileReference): SqlServerColumn;
+  parse(parser: DocumentParser): SqlServerColumn;
+}
+
+class View {
+  constructor(options: {
+    into: SqlServerDestination;
+    name: string;
+    description: string;
+    columns: Readonly<Record<string, string>>;
+    sql: string;
+  });
+}
+
+class ComputedDataset<Input> {
+  constructor(
+    options: {
+      into: SqlServerDestination;
+      name: string;
+      description: string;
+      from: readonly (SqlServerTable | View)[];
+      indexes?: readonly SqlServerIndex[]; // of _warehouse.raw_<name>
+    } & (
+      | { compute: Rule<Input, RuleColumns, readonly string[]> }
+      | {
+          compute: TableRule<
+            Input,
+            RuleColumns,
+            RuleColumns,
+            readonly string[]
+          >;
+          partIndexes?: readonly SqlServerIndex[]; // of _warehouse.raw_<name>_parts
+        }
+    ),
+  );
+}
+
+// DatasetIndex and VectorMetric ('cosine' | 'euclidean' | 'dot') are of @eltjs/elt.
+type SqlServerTableIndex = DatasetIndex<'nonclustered', { build: DiskAnn }>;
+// = { type: 'nonclustered'; columns: readonly [string, ...string[]] }
+//   | { type: 'vector'; column: string; metric: VectorMetric; build: DiskAnn }
+// The indexes of a computed dataset: the nonclustered ones only.
+type SqlServerIndex = Exclude<SqlServerTableIndex, { type: 'vector' }>;
+
+type DiskAnn = { method: 'diskann' };
+function diskAnn(): DiskAnn; // SQL Server has no options for the build
+
+// The declared indexes of one table, which reconcile makes or drops in place.
+class TableIndexes {
+  constructor(options: {
+    owner: string; // who declares them, as each refusal names it
+    table: string; // schema-qualified
+    columns: readonly { name: string; type: string }[]; // the SQL Server types
+    indexes: readonly SqlServerTableIndex[];
+  });
+  reconcile(connection: SqlServerQueryable): Promise<void>;
+}
+
+// Removes the view marts.<name> and every view over it, deepest first, in a
+// transaction of its own under the lock of marts. connection is outside any
+// transaction.
+function withdrawView(
+  connection: SqlServerQueryable,
+  name: string,
+): Promise<void>;
+
+class SqlServerSyncHistory {
+  constructor(options: { login: SqlServerLogin });
+}
+
+// Grants the database user or role SELECT on the numbering, and nothing else
+// of _warehouse. The host calls it after each apply of warehouse.
+function grantReading(
+  session: Pick<SqlServerQueryable, 'query'>,
+  role: string,
+): Promise<void>;
+
+// The fixed objects of a warehouse, which the host applies before the first
+// pass: warehouse.apply(dataSource, { rows: 'keep' }).
+const warehouse: SqlServerDeclaration; // of @zukhruf/schema-drift/sqlserver
+
+type SqlServerReading = AsyncDisposable & {
+  readonly sql: SqlServerQueryable; // of @zukhruf/sql/sqlserver: one SNAPSHOT transaction on a connection of its own
+  readonly position: string;
+  readonly at: Temporal.Instant; // when the commit of the position was made
+};
+
+function readPassStatus(login: SqlServerLogin): Promise<{
+  readonly pass: PassStatus | null;
+  readonly streams: readonly StreamPassStatus[];
+}>;
+
+// DerivedStatuses is of @eltjs/elt, exported again here: { complete, datasets }.
+function readDerivedStatus(login: SqlServerLogin): Promise<DerivedStatuses>;
+
+class SqlServerSetupError extends Error {} // failure type config
+
+// For a kind of derived dataset in another package:
+function connectDestination(destination: SqlServerDestination): MssqlDataSource; // of @zukhruf/sql/mssql; the caller disposes it
+function sameDatabase(
+  destination: Destinations<SqlServerTable>[Engine], // a destination of a connection
+  into: SqlServerDestination,
+): boolean;
+class SqlServerDerivedStatus extends DerivedStatus {
+  constructor(
+    queryable: SqlServerQueryable, // outside any transaction
+    dataset: string,
+    kind: 'view' | 'computed',
+    clock: PipelineClock,
+  );
+  settled(transaction: SqlServerQueryable, count: number): Promise<void>;
+  // of DerivedStatus: record(refresh, { signal }), waiting(), refreshing(counts), current({ ...counts, rule }?)
+}
+function rawTable(name: string): string; // raw_<name>, under the naming rule
+function quote(name: string): string; // [name]
+function literal(text: string): string; // N'text'
+const marts = 'marts';
+const warehouseSchema = '_warehouse';
+function inMarts(name: string): string; // [marts].[<name>]
+function inWarehouse(name: string): string; // [_warehouse].[<name>]
+```
 
 ## Ezz's rulings
 
@@ -591,6 +776,7 @@ Each decision above that depends on the behavior of the server has a probe, whos
 
 - [Load a stream into SQL Server and read it as of a position](./docs/recipes/load-a-stream-and-read-it-as-of-a-position.md)
 - [Store files in the database and read their text](./docs/recipes/store-files-in-the-database-and-read-their-text.md)
+- [Read the lists and objects of a stream with T-SQL](./docs/recipes/read-the-lists-and-objects-of-a-stream.md)
 
 ## Decisions
 

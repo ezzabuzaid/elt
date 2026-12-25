@@ -32,12 +32,20 @@ _Avoid_: Reader view (a reader view is the view of one raw table)
 A column that only the SQL of the destination reads: `committed_in`, `_elt_row`, `_elt_row_hash`, `_elt_key_hash`, and `replaced_in` of a history.
 _Avoid_: Hidden column (SQL Server's `HIDDEN` is a property of a period column), system column
 
+**Nested column**:
+The one `NVARCHAR(MAX)` column of a raw table that holds a list, a struct or an open object, as its canonical JSON text; the glossary of [elt](../../elt/CONTEXT.md) defines these words. Its `CHECK` with `ISJSON` accepts only a JSON array for a list, and only a JSON object for a struct or an open object. It cannot be a key ([source](./src/sql-server-column.ts), [test](./src/nested-values.test.ts), #10098).
+_Avoid_: JSON column (the column does not have the type `json` of SQL Server, which stores 2.5e-20 as 0, #10127), array column, child table (the items are not rows)
+
+**Recorded shape**:
+The spelling, as the glossary of [elt](../../elt/CONTEXT.md) defines it, that the destination keeps in `_warehouse._elt_shapes` for each nested column of a raw table, a hidden table or a history, for example `struct(city text, floor integer?)`. `sys.columns` gives the type of a nested column as `nvarchar(max)`, the type of any text, so it cannot tell one shape from another. `marts.catalog` shows the recorded shape as the `data_type` of the column of the reader view ([source](./src/sql-server-shapes.ts), [test](./src/nested-values.test.ts), #10098).
+_Avoid_: Schema version, column type (the type of a nested column is always `NVARCHAR(MAX)`), fingerprint
+
 **Row number**:
 `_elt_row`, the `BIGINT IDENTITY` column that is the clustered key of each raw table and hidden table, also the raw table of a computed dataset. A difference and a reload tell a row apart by it.
 _Avoid_: Row id (SQLite's `rowid`), physical locator (`%%physloc%%`), ctid
 
 **Row hash**:
-`_elt_row_hash`: the SHA-256 of the values of a row, computed when the row is staged. A vector counts by the JSON text that the stage carries. A commit that finds the stored row with the same hash leaves it as it is.
+`_elt_row_hash`: the SHA-256 of the values of a row, computed when the row is staged. A vector counts by the JSON text that the stage carries, and a nested value by its canonical JSON text, so another order of its keys gives the same hash ([source](./src/sql-server-history.ts), [test](./src/nested-values.test.ts)). A commit that finds the stored row with the same hash leaves it as it is.
 _Avoid_: Checksum, `CHECKSUM()` (a 32-bit hash of SQL Server), version
 
 **Key hash**:
@@ -57,7 +65,7 @@ The table `_elt_next_<hash>` that a reload commits into. When the stream ends wi
 _Avoid_: Shadow table, temp table
 
 **Evolve**:
-The change in place of a raw table that no longer has the shape of its stream, when the copy does not overwrite: `ALTER TABLE` adds, drops and converts columns in one commit of the load, and the rows stay.
+The change in place of a raw table that no longer has the shape of its stream, when the copy does not overwrite: `ALTER TABLE` adds, drops and converts columns in one commit of the load, and the rows stay. It never converts a value to, from or between the shapes of nested columns: it makes a column with a changed shape again when no row holds a value of it, and otherwise the stored rows are refused. Then a stream that lists every row reloads, unless its copy appends, and any other copy fails with a `StoredRowsRefusedError` ([source](./src/sql-server-writer.ts), [test](./src/nested-values.test.ts), #10098).
 _Avoid_: Migration, schema drift (the cause of an evolve, not the change)
 
 **Open reload**:
@@ -109,7 +117,7 @@ The table `_elt_history_<hash>` beside a raw table, which keeps each row that a 
 _Avoid_: Temporal table, history table of system versioning, audit log
 
 **Widening**:
-A change of the type of a column that `ALTER COLUMN` converts so that each old value maps to one value of the new type exactly, such as `BIGINT` to `DECIMAL(38, 0)` or to `NVARCHAR(MAX)`. `FLOAT` to `NVARCHAR(MAX)` is not a widening: the conversion keeps 6 digits. The history converts its column for a widening, at an evolve and at a swap, and each position stays readable.
+A change of the type of a column that `ALTER COLUMN` converts so that each old value maps to one value of the new type exactly, such as `BIGINT` to `DECIMAL(38, 0)` or to `NVARCHAR(MAX)`. `FLOAT` to `NVARCHAR(MAX)` is not a widening: the conversion keeps 6 digits. A change of the recorded shape of a column, also from or to a column that has none, is never a widening ([source](./src/sql-server-history.ts), [test](./src/nested-values.test.ts)). The history converts its column for a widening, at an evolve and at a swap, and each position stays readable.
 _Avoid_: Promotion, compatible change
 
 **Min valid**:
