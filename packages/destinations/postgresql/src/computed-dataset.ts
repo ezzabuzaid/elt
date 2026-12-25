@@ -652,7 +652,9 @@ export class ComputedDataset<Input> extends DerivedDataset<PostgresTable> {
   // Makes the tables, their histories and their views, or makes every table
   // again when the stored columns of one differ from its declaration: the
   // history of each keeps each row of its old table, in a commit, and the
-  // views over the old tables read the new ones.
+  // views over the old tables read the new ones. A column whose type changes
+  // other than by a widening, such as a vector of other dimensions, expires
+  // each position before the commit, so that history keeps none of the rows.
   async #declare(
     sql: Transaction,
     commit: () => Promise<number>,

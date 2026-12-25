@@ -568,7 +568,9 @@ export abstract class PostgresWriter extends Writer<'postgres'> {
   // history or its reader view read the swapped-in table, and it keeps the
   // target's privileges.
   // Its rows are new to readers at this commit, and the history keeps every
-  // row of the target it replaces.
+  // row of the target it replaces, unless the change retypes a column that the
+  // history keeps other than by a widening, or changes its shape: each position
+  // before it then expires, and the history keeps none of the rows.
   async #swap(sql: Transaction, committedIn: number): Promise<void> {
     await sql.unsafe(`SET LOCAL lock_timeout = '${swapTimeout}'`);
     await sql.unsafe(`UPDATE ${this.#hidden} SET "committed_in" = $1`, [
@@ -745,22 +747,24 @@ export abstract class PostgresWriter extends Writer<'postgres'> {
   // out of the reader view, a changed type is cast, and NOT NULL and the
   // primary key follow the target's explicit key columns. A kept column that
   // the stream has again shows its values again, or is made again empty when
-  // it has another type or shape, and the history keeps its values. A value of
-  // any other column that will not cast exactly, or rows that repeat a new key,
-  // fail the load, naming the column, and the savepoint leaves the table as it
-  // was, unless afterRefusal reloads the stream from its upstream instead, into
-  // a hidden target that complete() swaps in (ADR 0052).
+  // it has another type or shape. A value of any other column that will not
+  // cast exactly, or rows that repeat a new key, fail the load, naming the
+  // column, and the savepoint leaves the table as it was, unless afterRefusal
+  // reloads the stream from its upstream instead, into a hidden target that
+  // complete() swaps in (ADR 0052).
   // Readers wait for the change as they wait for a swap, and the views that
   // read the target, its history or its reader view read it again after the
   // change.
   // A row with a value in a column that the change makes again or casts loses
   // or changes the value, so it is a new version, in a commit of the load of its
-  // own: the history keeps the row as it was. Its row hash counted the old
-  // value, so it becomes NULL, which matches no record until a commit writes
-  // the row again. A column that the change adds is NULL in each row, which a
-  // row hash does not count, so it makes no new version.
-  // A change of type that the history cannot follow by a widening makes the
-  // change a commit too, which expires each position before it.
+  // own: the history keeps the row as it was, when it can follow the change.
+  // Its row hash counted the old value, so it becomes NULL, which matches no
+  // record until a commit writes the row again. A column that the change adds
+  // is NULL in each row, which a row hash does not count, so it makes no new
+  // version.
+  // A change of type that the history cannot follow by a widening, or a changed
+  // shape of a nested column, makes the change a commit too, which expires each
+  // position before it, so the history keeps none of the rows.
   async #evolve(
     sql: Transaction,
     stage: string,
