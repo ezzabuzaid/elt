@@ -1,12 +1,13 @@
 import { type FileHandle, open, stat } from 'node:fs/promises';
 
-import { isErrno } from '@zukhruf/fs';
+import { isErrno, isPermissionError } from '@zukhruf/fs';
 
 import {
   type FailureType,
   type FileContent,
   FileStorage,
   StoredFileMissingError,
+  fileSystemFailureType,
 } from '@eltjs/elt';
 
 import type { Folder } from './folder.ts';
@@ -53,7 +54,7 @@ export class OriginalFiles extends FileStorage {
   // A file that went away before its save heals at the next listing.
   override failureType(error: unknown): FailureType {
     if (isErrno(error, 'ENOENT')) return 'transient';
-    return isRefusal(error) ? 'config' : 'system';
+    return fileSystemFailureType(error) ?? 'system';
   }
 
   override async flush(): Promise<void> {}
@@ -94,14 +95,10 @@ function missing(path: string, cause: unknown): unknown {
       `${path} was deleted or moved after it was loaded.`,
       { cause },
     );
-  if (isRefusal(cause))
+  if (isPermissionError(cause))
     return new StoredFileMissingError(
       `${path} cannot be read, because this process has no access to it.`,
       { cause },
     );
   return cause;
-}
-
-function isRefusal(error: unknown): boolean {
-  return isErrno(error, 'EACCES') || isErrno(error, 'EPERM');
 }

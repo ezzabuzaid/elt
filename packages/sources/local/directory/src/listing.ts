@@ -3,7 +3,7 @@ import type { BigIntStats, Dirent } from 'node:fs';
 import { access, constants, lstat, readdir } from 'node:fs/promises';
 import { dirname, join, resolve } from 'node:path';
 
-import { isErrno } from '@zukhruf/fs';
+import { isErrno, isPermissionError } from '@zukhruf/fs';
 
 import { DirectoryUnavailableError } from './directory-unavailable-error.ts';
 import { Disks } from './disks.ts';
@@ -295,7 +295,7 @@ async function isReadable(path: string): Promise<boolean> {
     await access(path, constants.R_OK);
     return true;
   } catch (error) {
-    if (isErrno(error, 'EACCES') || isErrno(error, 'EPERM')) return false;
+    if (isPermissionError(error)) return false;
     throw error;
   }
 }

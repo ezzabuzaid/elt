@@ -1,24 +1,34 @@
 import { type FSWatcher, watch } from 'node:fs';
 
+import type { Check } from '@eltjs/elt';
+
+import { FolderPresence } from './folder-presence.ts';
 import type { Folder } from './folder.ts';
+
+export type FolderVersion = readonly [
+  events: number,
+  presence: string | undefined,
+];
 
 // Counts the change events of one folder, over every watcher that it opens.
 export class WatchedFolder implements Disposable {
   readonly #folder: Folder;
+  readonly #presence: FolderPresence;
   #events = 0;
   #state: WatchState;
 
   constructor(folder: Folder) {
     this.#folder = folder;
+    this.#presence = new FolderPresence(folder);
     this.#state = this.#unwatched();
   }
 
   // Watches the folder that is at the path now, so one that comes back, or
   // that takes the place of another, gets a new watcher.
-  async version(): Promise<string> {
-    const presence = await this.#folder.presence();
+  async version(check: Check): Promise<FolderVersion> {
+    const presence = await this.#presence.value(check);
     this.#state = this.#state.at(presence);
-    return `${this.#events}:${presence}`;
+    return [this.#events, presence];
   }
 
   [Symbol.dispose](): void {
@@ -48,7 +58,7 @@ export class WatchedFolder implements Disposable {
 
 interface WatchState {
   // The state for a folder with this presence.
-  at(presence: string): WatchState;
+  at(presence: string | undefined): WatchState;
   close(): void;
 }
 
@@ -59,8 +69,8 @@ class Unwatched implements WatchState {
     this.#open = open;
   }
 
-  at(presence: string): WatchState {
-    return presence === 'unavailable' ? this : this.#open(presence);
+  at(presence: string | undefined): WatchState {
+    return presence === undefined ? this : this.#open(presence);
   }
 
   close(): void {}
@@ -78,7 +88,7 @@ class Opened implements WatchState {
     this.#changed = changed;
   }
 
-  at(presence: string): WatchState {
+  at(presence: string | undefined): WatchState {
     this.#changed();
     return this.#watching.at(presence);
   }
@@ -103,7 +113,7 @@ class Watching implements WatchState {
     this.#unwatched = unwatched;
   }
 
-  at(presence: string): WatchState {
+  at(presence: string | undefined): WatchState {
     if (presence === this.#presence) return this;
     this.close();
     return this.#unwatched().at(presence);
