@@ -90,8 +90,9 @@ export abstract class ParquetSource extends Source<PassTables> {
     for (const [name, table] of await this.tables({ signal })) {
       const files = await table.list({ signal });
       // Also after the first STATE: with no footer the stream would have no
-      // column, and a destination drops the columns that a stream lost before the
-      // pass can find that the folder is away.
+      // column of the files, and the reader view of a SQL destination loses the
+      // columns that a stream lost before the pass can find that the folder is
+      // away.
       if (files.kind === 'scan') refuseEmpty(name, files);
       const { listing } = files;
       const columns = await listing.columns({ signal });
