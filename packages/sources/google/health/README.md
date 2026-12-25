@@ -62,7 +62,7 @@ Google refuses an account with no Google Health profile with `400 ACCOUNT_NOT_LI
 
 Google keeps no change record that a source can read. `list` filters only on when a point occurred. Most points have no id and no update time. Only a public webhook gets deletions. Thus the source reads each stream completely on each run, and the copy loads it with Full Refresh | Overwrite. SQL Server uses the same strategy for tables with no cursor. See [ADR 0001](./docs/adr/0001-each-stream-is-read-completely-on-each-run.md).
 
-Each stream loads into a hidden table. The hidden table replaces the old table when the stream ends with no failure. Thus a failed read keeps the previous rows. An edit or a deletion upstream shows after the next run.
+Each stream commits one time, when it ends with no failure. In a SQL destination, a table that fits the stream stays, and the commit changes only the rows that differ. When the table does not fit, the stream loads into a hidden table, which then replaces the old table. Thus a failed read keeps the previous rows. An edit or a deletion upstream shows after the next run.
 
 The source reads four streams at once through one SDK object. The SDK keeps the requests below 300 each minute for each user, the limit of Google. The daily rollups send about 150 small requests quickly. Without this pacing, they got `429` on 2026-10-15.
 

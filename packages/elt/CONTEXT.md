@@ -197,7 +197,7 @@ A stream, or some of its partitions, starts again in a hidden target of a SQL de
 _Avoid_: Refresh (a refresh is for a derived dataset), backfill
 
 **Hidden target**:
-The target that a reload commits into, which readers cannot see. When the stream ends with no failure, `complete()` of the stage puts it in the place of the target. A reload that fails stays hidden, and the next run continues it from its checkpoint. The destination drops a hidden target that no checkpoint continues ([ADR 0024](./docs/adr/0024-a-reset-of-a-partition-reloads-it-into-a-hidden-target.md)).
+The target that a reload commits into, which readers cannot see. When the stream ends with no failure, `complete()` of the stage ends the reload: a target that fits takes the rows of the hidden target by difference. In a reload of the whole stream, the hidden target takes the place of a target that does not fit or is missing. A reload that fails stays hidden, and the next run continues it from its checkpoint. The destination drops a hidden target that no checkpoint continues ([ADR 0024](./docs/adr/0024-a-reset-of-a-partition-reloads-it-into-a-hidden-target.md)).
 _Avoid_: Shadow table, staging table, temporary table
 
 **Snapshot stream**:
