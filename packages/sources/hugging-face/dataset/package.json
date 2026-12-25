@@ -1,7 +1,6 @@
 {
   "name": "@eltjs/source-hugging-face-dataset",
   "version": "0.12.0",
-  "private": true,
   "description": "An elt source for a Hugging Face dataset on this disk, which hf download brought or a program wrote: each config is a stream, and a run loads only what changed.",
   "license": "Apache-2.0",
   "repository": {
@@ -33,14 +32,17 @@
     "!**/*.tsbuildinfo",
     "!**/*.test.*"
   ],
+  "publishConfig": {
+    "access": "public"
+  },
   "dependencies": {
-    "@eltjs/elt": "*",
-    "@eltjs/sdk-hugging-face-dataset": "*",
-    "@eltjs/sdk-parquet-files": "*",
-    "@eltjs/source-parquet-files": "*"
+    "@eltjs/elt": "^0.12.0",
+    "@eltjs/sdk-hugging-face-dataset": "^0.12.0",
+    "@eltjs/sdk-parquet-files": "^0.12.0",
+    "@eltjs/source-parquet-files": "^0.12.0"
   },
   "devDependencies": {
-    "@eltjs/elt-sqlite": "*",
+    "@eltjs/elt-sqlite": "^0.12.0",
     "@zukhruf/async": "^0.8.794",
     "@zukhruf/fs": "^0.8.794",
     "@zukhruf/parameterized-test": "^0.8.794",

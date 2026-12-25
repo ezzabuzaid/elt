@@ -1,7 +1,6 @@
 {
   "name": "@eltjs/sdk-hugging-face-dataset",
   "version": "0.12.0",
-  "private": true,
   "description": "Finds a Hugging Face dataset on this disk, which hf download brought or a program wrote: its commit, when it has one, its files, the files of each split of each config, and its change signal. It knows nothing of elt.",
   "license": "Apache-2.0",
   "repository": {
@@ -33,8 +32,11 @@
     "!**/*.tsbuildinfo",
     "!**/*.test.*"
   ],
+  "publishConfig": {
+    "access": "public"
+  },
   "dependencies": {
-    "@eltjs/sdk-parquet-files": "*",
+    "@eltjs/sdk-parquet-files": "^0.12.0",
     "@zukhruf/async": "^0.8.794",
     "@zukhruf/fs": "^0.8.794",
     "@zukhruf/hugging-face": "^0.8.794",
