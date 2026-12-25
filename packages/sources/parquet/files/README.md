@@ -151,7 +151,7 @@ new ParquetFilesSource({
 
 - **A glob only includes.** A glob with a `!` at the start, such as `!full/**`, is refused with a `TypeError`. List the folders that you want. The [glob section of the SDK](../../../sdks/parquet/files/README.md#select-the-files-with-globs) has the forms and the other globs that are refused.
 - **Every file that a glob matches must be a Parquet file.** Write `**/*.parquet`, not `**/*`. One `README.md` in the stream fails it.
-- **The source follows symbolic links.** Thus a snapshot folder of the Hugging Face cache, whose files are links, works as a `root`.
+- **The source follows symbolic links.** Thus a snapshot folder of the Hugging Face cache, whose files are links, works as a `root`. Load it only when its download is complete: while `hf download` runs, or after it stopped early, the folder holds only a part of the files, and the source reads a folder as the full current set, so it deletes the rows of each file that is not there.
 - **A stream with no file is an error.** When only one of several globs matches nothing, there is no error. Check a changed glob before you run it: the rows of the files that it now misses are deleted.
 
 ## Read the columns
