@@ -38,6 +38,16 @@ export abstract class Identifiers {
   // The form two names share when the destination takes them for one.
   abstract key(name: string): string;
 
+  // Whether a stored column is the destination's own and not a stream's: one
+  // of ownColumns, or one that starts with _elt_, which no field's name does
+  // and which a destination may leave out of ownColumns for that reason.
+  owns(name: string): boolean {
+    return (
+      /^_elt_/i.test(name) ||
+      this.ownColumns.some((own) => this.key(own) === this.key(name))
+    );
+  }
+
   // Each column with its name, in field order: a sanitized name another
   // field already took is tried again with `_1`, `_2` and so on after the
   // field.

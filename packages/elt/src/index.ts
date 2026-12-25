@@ -188,6 +188,7 @@ export {
   type StoredColumnShape,
   changedShapes,
 } from './core/shapes/changed-shapes.ts';
+export { type KeptColumns, keptColumns } from './core/kept-columns.ts';
 export { FieldShape } from './core/shapes/field-shape.ts';
 export { ListShape } from './core/shapes/list-shape.ts';
 export { OpenShape } from './core/shapes/open-shape.ts';
