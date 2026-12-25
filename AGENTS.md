@@ -45,7 +45,7 @@ When the user says a mechanism should not exist, remove it before you build any 
 
 ## Remove a mechanism through its problem class
 
-When the user asks how to get rid of a mechanism, name the problem class it answers and how software engineering solves that class, with a precedent you read in a textbook or a vendor's source. Then show where the codebase already does it. Do not move the mechanism or compute it in a new way: a derived copy of the same mechanism is not a removal. `storeLayout` went this way: a hash of the DDL in place of the hand-bumped number kept a version stamp, but data that a rerun rebuilds needs no version. The fix compares the stored shape with the declared shape, as the SQLite writer's `#fit` already does for stream tables.
+When the user asks how to get rid of a mechanism, name the problem class it answers and how software engineering solves that class, with a precedent you read in a textbook or a vendor's source. Then show where the codebase already does it. Do not move the mechanism or compute it in a new way: a derived copy of the same mechanism is not a removal. `storeLayout` went this way: a hash of the DDL in place of the hand-bumped number kept a version stamp, but data that a rerun rebuilds needs no version. The fix compares the stored shape with the declared shape, as the SQLite writer's `#defined` already does for stream tables.
 
 ## Restate the user's example before designing
 
