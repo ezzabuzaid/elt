@@ -216,8 +216,32 @@ test('a file that is replaced by a rename while it is open still reads as the ol
 // waits for an unfinished file, and skips one that is not Parquet.
 void test.each(
   [
-    ['an empty file', () => new Uint8Array(), NotParquetError],
-    ['3 bytes', () => new TextEncoder().encode('PAR'), NotParquetError],
+    ['an empty file', () => new Uint8Array(), UnfinishedParquetError],
+    [
+      'the first byte alone',
+      () => orders().subarray(0, 1),
+      UnfinishedParquetError,
+    ],
+    [
+      'the first 3 bytes alone',
+      () => orders().subarray(0, 3),
+      UnfinishedParquetError,
+    ],
+    [
+      'a file of 1 other byte',
+      () => new TextEncoder().encode('i'),
+      NotParquetError,
+    ],
+    [
+      'a file of 3 other bytes',
+      () => new TextEncoder().encode('id\n'),
+      NotParquetError,
+    ],
+    [
+      'a file of 4 other bytes',
+      () => new TextEncoder().encode('id\n1'),
+      NotParquetError,
+    ],
     [
       'a text file',
       () => new TextEncoder().encode('id,name\n1,a\n'.repeat(20)),

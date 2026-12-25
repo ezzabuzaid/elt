@@ -20,8 +20,11 @@ export async function footerBytes(
 ): Promise<Uint8Array> {
   const { byteLength: size } = buffer;
   const head = magic(await buffer.slice(0, Math.min(magicLength, size)));
-  // An encrypted footer puts PARE at both ends of the file, in place of PAR1.
-  if (head !== 'PAR1' && head !== 'PARE') throw new NotParquetError(path);
+  // An encrypted footer puts PARE at both ends of the file, in place of PAR1. A
+  // file that ends within these bytes, or is empty, can be one that a writer has
+  // just begun.
+  if (!['PAR1', 'PARE'].some((start) => start.startsWith(head)))
+    throw new NotParquetError(path);
   const tail = await buffer.slice(Math.max(size - tailLength, 0), size);
   const end = magic(tail.slice(-magicLength));
   if (end === 'PARE') throw new EncryptedParquetError(path, 'its footer');

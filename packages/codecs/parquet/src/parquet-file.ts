@@ -46,8 +46,9 @@ export class ParquetFile implements AsyncDisposable {
   readonly rowCount: number;
   readonly keyValueMetadata: readonly ParquetKeyValue[];
   // The SHA-256, in base64url, of the footer: the metadata of the file, its
-  // length and the magic bytes at the end. Other rows can have the same footer,
-  // when the writer gives no statistics and the sizes are equal.
+  // length and the magic bytes at the end. Other rows of the same sizes can have
+  // the same footer, also with statistics, which give only the smallest and the
+  // largest value of a column.
   readonly footerDigest: string;
   readonly #file: OpenFile;
 
