@@ -38,9 +38,20 @@ export class ProfileFiles extends Gauge<readonly string[]> {
   }
 }
 
+// The path of one store file of each selected profile with its version, which
+// is undefined while the file is unavailable. Each file has a version of its
+// own, so a change to one is seen also while another is unavailable.
+type FileVersions<V extends string | number> = readonly (readonly [
+  path: string,
+  version: V | undefined,
+])[];
+
 // The History of each selected profile and its version: a commit to one, and
 // a profile that gains or loses one, change it.
-export class HistoryGauge extends Gauge<string> implements Disposable {
+export class HistoryGauge
+  extends Gauge<FileVersions<number>>
+  implements Disposable
+{
   readonly #files: ProfileFiles;
   readonly #versions = new DisposableStack();
   readonly #histories = new Map<
@@ -53,10 +64,11 @@ export class HistoryGauge extends Gauge<string> implements Disposable {
     this.#files = files;
   }
 
-  protected async read(check: Check): Promise<string> {
-    return (await this.#files.paths(storeFiles.history, check))
-      .map((path) => `${path}:${this.#version(path).current}`)
-      .join();
+  protected async read(check: Check): Promise<FileVersions<number>> {
+    const paths = await this.#files.paths(storeFiles.history, check);
+    return Promise.all(
+      paths.map(async (path) => [path, await this.#version(path).value(check)]),
+    );
   }
 
   [Symbol.dispose](): void {
@@ -73,9 +85,9 @@ export class HistoryGauge extends Gauge<string> implements Disposable {
   }
 }
 
-// The file stamps of the Bookmarks of each selected profile: a rewrite of
-// one, and a profile that gains or loses one, change them.
-export class BookmarksGauge extends Gauge<string> {
+// The Bookmarks of each selected profile and its file stamp: a rewrite of
+// one, and a profile that gains or loses one, change it.
+export class BookmarksGauge extends Gauge<FileVersions<string>> {
   readonly #files: ProfileFiles;
 
   constructor(files: ProfileFiles) {
@@ -83,8 +95,13 @@ export class BookmarksGauge extends Gauge<string> {
     this.#files = files;
   }
 
-  protected async read(check: Check): Promise<string> {
+  protected async read(check: Check): Promise<FileVersions<string>> {
     const paths = await this.#files.paths(storeFiles.bookmarks, check);
-    return ChromiumBookmarks.version(() => paths).value(check);
+    return Promise.all(
+      paths.map(async (path) => [
+        path,
+        await ChromiumBookmarks.version(() => [path]).value(check),
+      ]),
+    );
   }
 }

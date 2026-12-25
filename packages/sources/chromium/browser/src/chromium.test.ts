@@ -1636,6 +1636,66 @@ test('a Chromium write to the History or Bookmarks of a profile is seen at the n
   );
 });
 
+test('a Chromium Bookmarks file that goes away and comes back is a change each time, and wakes only its store', async (t) => {
+  await using scratch = await new TemporaryFiles().directory('chromium-');
+  const { profile } = await browserFixture(scratch.path, dia);
+  const bookmarks = join(profile('Default'), 'Bookmarks');
+  using stores = storeChecks(
+    new ChromiumSource({ browser: dia, home: scratch.path }),
+    t.signal,
+  );
+  await stores.check();
+
+  await rename(bookmarks, join(scratch.path, 'Bookmarks'));
+  const away = await stores.check();
+  const stillAway = await stores.check();
+  await rename(join(scratch.path, 'Bookmarks'), bookmarks);
+  const back = await stores.check();
+
+  assert.deepEqual(
+    [away, stillAway, back].map(({ historyItems, bookmarks }) => ({
+      historyItems,
+      bookmarks,
+    })),
+    [
+      { historyItems: 'unchanged', bookmarks: 'changed' },
+      { historyItems: 'unchanged', bookmarks: 'unchanged' },
+      { historyItems: 'unchanged', bookmarks: 'changed' },
+    ],
+  );
+});
+
+test('a Chromium write to the Bookmarks of one profile is seen while those of another are kept from this process', async (t) => {
+  if (process.getuid?.() === 0) {
+    t.skip('chmod denies nothing to root');
+    return;
+  }
+  await using scratch = await new TemporaryFiles().directory('chromium-');
+  const { profile } = await browserFixture(scratch.path, dia);
+  using stores = storeChecks(
+    new ChromiumSource({ browser: dia, home: scratch.path }),
+    t.signal,
+  );
+  await stores.check();
+
+  const states: (string | undefined)[] = [];
+  await chmod(profile('Profile 2'), 0o000);
+  try {
+    states.push((await stores.check()).bookmarks);
+    states.push((await stores.check()).bookmarks);
+    await writeJson(
+      join(profile('Default'), 'Bookmarks'),
+      bookmarksFile([work]),
+    );
+    states.push((await stores.check()).bookmarks);
+  } finally {
+    await chmod(profile('Profile 2'), 0o700);
+  }
+  states.push((await stores.check()).bookmarks);
+
+  assert.deepEqual(states, ['changed', 'unchanged', 'changed', 'changed']);
+});
+
 // The times of a closed browser's files, as it left them when it quit.
 async function leftByBrowser(path: string, written: string): Promise<void> {
   await utimes(path, new Date('2026-10-22T09:00:00.000Z'), new Date(written));
