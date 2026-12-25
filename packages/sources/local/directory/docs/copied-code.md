@@ -17,7 +17,15 @@ Code that another package also has, as the Rule of Three asks. Make each fix in 
 
 ## Which folder is at a path
 
-`folderIdentity` of `src/folder-identity.ts`, `stat` of `src/folder.ts` and `#assertSameFolder` of `src/listing.ts` keep the same knowledge as `list` and `#identity` of `packages/sdks/parquet/files/src/parquet-folder.ts`, which is a copy of them: a folder is opened before its listing is trusted, and its identity is its inode and its birth time, so that an empty folder in the place of the last one is not a folder whose files were deleted (ADR 0003). A third place extracts it (backlog #10232).
+`folderIdentity` of `src/folder-identity.ts`, `stat` of `src/folder.ts`, `#device` and `#assertSameFolder` of `src/listing.ts`, and `src/disks.ts` keep the same knowledge as `list` of `src/parquet-folder.ts`, `folderIdentity` of `src/folder-identity.ts`, and `rootIdentity`, `attachedFolders` and `#attached` of `src/linked-file-system.ts` in `packages/sdks/parquet/files`, which are a copy of them: a folder is opened before its listing is trusted, and its identity is its inode and its birth time, so that an empty folder in the place of the last one is not a folder whose files were deleted. Each folder below on another device than the one that holds it has its own identity, so that a disk that goes away takes no rows with it (ADR 0003). `openLinuxMounts` of `src/disks.test.ts` is copied there too. A third place extracts it (backlog #10232).
 
-- Here, each error of the open is an unavailable folder. The SDK takes only `ENOENT`, `ENOTDIR`, `EACCES` and `EPERM` for one, and passes every other error unchanged.
-- Here, the listing has the state of the last pass and compares the identity itself. The SDK gives the identity with each listing, and the source that reads it compares.
+- Here, each error of the open is an unavailable folder. The SDK takes only `ENOENT`, `ENOTDIR`, `ELOOP`, `EACCES` and `EPERM` for one, and passes every other error unchanged.
+- Here, the listing has the state of the last pass and compares the identities itself, and `src/disks.ts` decides which vanished files a disk hides. The SDK gives the identities with each listing, and the source that reads them compares.
+- Here, a listing follows no link. The SDK does, so a folder that a link leads to has an identity too, and each entry says whether a link or another device attaches it: a link that is gone was deleted.
+- Here, a refused folder below, a name that is not UTF-8 and a disk that comes or goes during the pass leave the rest of the pass to go on. In the SDK, each fails the listing, a name that is not UTF-8 only when a glob goes into it or could match it.
+
+## The years that a date-time can have
+
+`firstTime` and `lastTime` of `src/files-stream.ts` keep the same knowledge as `first` and `last` of `src/fields/time-text.ts` in `packages/sources/parquet/files`, which are a copy of them: the date-time format of elt has the years 0000 to 9999. Nothing differs in the bounds. A third place extracts it.
+
+- Here, a file with a time outside them is an unread entry. There, a value outside them is an error that names its file, row and column.
