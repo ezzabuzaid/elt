@@ -742,11 +742,21 @@ test('two lists that change their item type, the first NULL in every row and the
 
 void test.each(
   [
-    { again: 'the same shape', to: list('integer'), value: [2] },
-    { again: 'another shape', to: list('string'), value: ['b'] },
+    {
+      again: 'the same shape has its value in the stored row',
+      to: list('integer'),
+      value: [2],
+      kept: '[1]',
+    },
+    {
+      again: 'another shape is NULL in the stored row',
+      to: list('string'),
+      value: ['b'],
+      kept: null,
+    },
   ],
-  ({ again, to, value }) =>
-    test(`a list that a stream drops and later adds back with ${again} is NULL in the stored row, takes new values, and still reads as it was at the position before the drop`, async () => {
+  ({ again, to, value, kept }) =>
+    test(`a list that a stream loses and later has again with ${again}, takes new values, and still reads as it was at the position before it left`, async () => {
       await using scratch = await new TemporaryFiles().directory('elt-nested-');
       const copy = new OrdersCopy(scratch.path);
       const destination = new SQLiteDestination({ path: copy.path });
@@ -775,7 +785,7 @@ void test.each(
         [{ id: 'a', parts: '[1]' }],
       );
       assert.deepEqual(copy.read('SELECT id, parts FROM orders ORDER BY id'), [
-        { id: 'a', parts: null },
+        { id: 'a', parts: kept },
         { id: 'b', parts: JSON.stringify(value) },
       ]);
       assert.deepEqual(copy.states, [null, { read: 1 }, { read: 2 }]);

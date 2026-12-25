@@ -6578,7 +6578,7 @@ const shape = {
   seenAt: { type: 'string', format: 'date-time', description: 'Seen.' },
 } as const;
 
-test('a stream whose upstream forgets records keeps every row when a field is added, removed or made nullable, and its source resumes from its state', async () => {
+test('a stream whose upstream forgets records keeps every row, and in its raw table every value, when a field is added, removed or made nullable, and its source resumes from its state', async () => {
   await using scratch = await new TemporaryFiles().directory('elt-evolve-');
   const { run, loaded, received, tables, columns, saved } = await shapeChanges(
     scratch.path,
@@ -6612,7 +6612,18 @@ test('a stream whose upstream forgets records keeps every row when a field is ad
     'loaded_at',
     'committed_in',
     '_elt_row_hash',
+    'old',
   ]);
+  assert.deepEqual(
+    storedRows(
+      join(scratch.path, 'items.sqlite'),
+      'SELECT id, old FROM raw_items ORDER BY id',
+    ),
+    [
+      { id: 'a', old: 'x' },
+      { id: 'b', old: null },
+    ],
+  );
   assert.deepEqual(received[1], first);
   assert.equal(
     tables().some((name) => name.startsWith('_elt_next_')),
@@ -7080,7 +7091,7 @@ test('a reset reloads into a hidden table: readers keep the old rows until the s
   ]);
 });
 
-test('a copy that declares its columns from the stream and stores its files keeps its rows, checkpoint and files when a field is added and then removed', async () => {
+test('a copy that declares its columns from the stream and stores its files keeps its rows, checkpoint and files when a field is added and then removed, and the removed field stays in its raw table alone', async () => {
   await using scratch = await new TemporaryFiles().directory('elt-evolve-');
   const files = new LocalFiles({ directory: join(scratch.path, 'files') });
   const destination = withWarehouse(
@@ -7215,6 +7226,20 @@ test('a copy that declares its columns from the stream and stores its files keep
   assert.deepEqual(
     loaded().map(({ id, attachmentRef }) => ({ id, attachmentRef })),
     afterAdded.map(({ id, attachmentRef }) => ({ id, attachmentRef })),
+  );
+  assert.deepEqual(
+    loaded().map((row) => Object.hasOwn(row, 'added')),
+    [false, false],
+  );
+  assert.deepEqual(
+    storedRows(
+      destination.path,
+      'SELECT id, title, added FROM raw_docs ORDER BY id',
+    ),
+    [
+      { id: 'a', title: 'A', added: null },
+      { id: 'b', title: 'B', added: null },
+    ],
   );
   assert.equal((await scopes()).length, 1);
   for (const { attachmentRef } of loaded())

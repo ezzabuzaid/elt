@@ -11,7 +11,9 @@ export type ColumnDescription = {
 
 // Replaces what a relation says about itself and its columns when it differs
 // from what the file holds; a column without a description says nothing, as a
-// Postgres comment set to NULL. A column without a stated type keeps the type
+// Postgres comment set to NULL. A column of the relation that columns does not
+// name, as a raw table keeps one that its stream no longer has, keeps its
+// description and its type. A column without a stated type keeps the type
 // SQLite declares for it, read here because the catalog view cannot: shells
 // keep a schema untrusted, which refuses pragma functions inside views. It
 // reads before each write, since a write statement takes the write lock of
@@ -53,6 +55,9 @@ export function describe(
         dataType ?? declared.get(identifiers.key(column)) ?? null,
         description,
       ]);
+  const named = new Set(
+    Object.keys(columns).map((name) => identifiers.key(name)),
+  );
   const stored = new Map(
     database
       .prepare(
@@ -61,6 +66,15 @@ export function describe(
       .all(relation)
       .map((row) => [String(row.column), row]),
   );
+  for (const [column, { data_type: dataType, description }] of stored) {
+    const key = identifiers.key(column);
+    if (declared.has(key) && !named.has(key))
+      rows.push([
+        column,
+        dataType === null ? null : String(dataType),
+        String(description),
+      ]);
+  }
   if (
     stored.size === rows.length &&
     rows.every(([column, dataType, description]) => {
@@ -81,6 +95,25 @@ export function describe(
   );
   for (const [column, dataType, description] of rows)
     insert.run(relation, column, dataType, description);
+}
+
+// The type recorded for each described column of a relation, by the name as
+// SQLite compares it.
+export function describedTypes(
+  database: DatabaseSync,
+  relation: string,
+): ReadonlyMap<string, string> {
+  return new Map(
+    database
+      .prepare(
+        `SELECT "column", "data_type" FROM ${descriptions} WHERE "relation" = ? AND "data_type" IS NOT NULL`,
+      )
+      .all(relation)
+      .map((row) => [
+        identifiers.key(String(row.column)),
+        String(row.data_type),
+      ]),
+  );
 }
 
 // Describes each view and each of its columns, as the catalog shows them.

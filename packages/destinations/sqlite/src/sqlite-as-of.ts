@@ -32,7 +32,13 @@ import {
   histories,
 } from './sqlite-warehouse.ts';
 
-type Versioned = { readonly target: string; readonly history: string };
+// A table that keeps row versions, with its history and the view that readers
+// query it through, or null while it has none.
+type Versioned = {
+  readonly target: string;
+  readonly history: string;
+  readonly reader: string | null;
+};
 
 // The views give text for each argument that is one.
 const argumentText = (value: SQLInputValue) =>
@@ -210,20 +216,24 @@ export function readable(
 
 // A target as of commit number: its current rows that the commit had made,
 // and the history rows that the commit had made and a later commit replaced,
-// with the columns a reader sees, none of the internal ones. A column
+// with the columns a reader sees: those of its reader view, so neither the
+// internal ones nor one that the stream no longer has. A target without a
+// reader view shows each column but the internal ones. A column
 // that the history lacks reads as NULL there. A guarded select is for a view
 // that outlives the read transaction: each read first checks, in the same
 // statement, that the file still reads the position exactly.
 export function selectAsOf(
   database: DatabaseSync,
-  { target, history }: Versioned,
+  { target, history, reader }: Versioned,
   number: number,
   schema: string,
   guard?: Position,
 ): string {
-  const columns = columnsOf(database, quoteIdentifier(target), schema).filter(
-    (column) => !internalColumns.includes(identifiers.key(column)),
-  );
+  const columns = columnsOf(
+    database,
+    quoteIdentifier(reader ?? target),
+    schema,
+  ).filter((column) => !internalColumns.includes(identifiers.key(column)));
   const kept = new Set(
     columnsOf(database, quoteIdentifier(history), schema).map((column) =>
       identifiers.key(column),
@@ -332,7 +342,8 @@ function refuseQualified(
   }
 }
 
-// Each target with its history, as the file attached as schema records them.
+// Each target with its history, as the file attached as schema records them,
+// and its reader view.
 export function versioned(database: DatabaseSync, schema: string): Versioned[] {
   const file = quoteIdentifier(schema);
   if (
@@ -343,6 +354,12 @@ export function versioned(database: DatabaseSync, schema: string): Versioned[] {
       .get(histories) === undefined
   )
     return [];
+  const readers = new Map(
+    storedViews(database, schema).map(({ name }) => [
+      identifiers.key(rawTable(name)),
+      name,
+    ]),
+  );
   return database
     .prepare(
       `SELECT t."name" AS "target", h."history" FROM ${file}.${quoteIdentifier(histories)} AS h JOIN ${file}.sqlite_schema AS t ON t."type" = 'table' AND lower(t."name") = h."target" JOIN ${file}.sqlite_schema AS k ON k."type" = 'table' AND k."name" = h."history"`,
@@ -351,6 +368,7 @@ export function versioned(database: DatabaseSync, schema: string): Versioned[] {
     .map(({ target, history }) => ({
       target: String(target),
       history: String(history),
+      reader: readers.get(identifiers.key(String(target))) ?? null,
     }));
 }
 

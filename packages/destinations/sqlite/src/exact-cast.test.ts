@@ -563,10 +563,7 @@ test('a stream that drops a column a view of its reader view reads fails its evo
     ).run(),
     (error) => {
       assert.ok(error instanceof PipelineError);
-      assert.match(
-        String(error.errors[0]),
-        /The rebuild breaks the view notes/,
-      );
+      assert.match(String(error.errors[0]), /The evolve breaks the view notes/);
       return true;
     },
   );

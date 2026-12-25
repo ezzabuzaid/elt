@@ -30,13 +30,20 @@ export class SQLiteShapes {
       }));
   }
 
+  // Records the shape of each declared column in place of the one recorded
+  // for it. A column that the stream no longer has keeps its shape with its
+  // values, so both are there when the stream has it again.
   record(database: DatabaseSync, name: string): void {
-    this.forget(database, name);
+    const forget = database.prepare(
+      `DELETE FROM ${shapesTable} WHERE "table" = ? AND "column" = ? COLLATE NOCASE`,
+    );
     const insert = database.prepare(
       `INSERT INTO ${shapesTable} ("table", "column", "shape") VALUES (?, ?, ?)`,
     );
-    for (const { name: column, type } of this.#columns)
+    for (const { name: column, type } of this.#columns) {
+      forget.run(name, column);
       if (type instanceof FieldShape) insert.run(name, column, type.spelling);
+    }
   }
 
   forget(database: DatabaseSync, name: string): void {

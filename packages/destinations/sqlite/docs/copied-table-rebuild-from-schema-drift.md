@@ -16,14 +16,16 @@ The steps are the same:
 2. Turn `legacy_alter_table` on, and rename the stored table to `<name>_<uuid>`. With the pragma on, the views and triggers that name the table keep that name, so they read the new table.
 3. Give `legacy_alter_table` its old value back. SQLite keeps the pragma after a rollback, so this happens in any case.
 4. Create the new table under the name, from its definition.
-5. Copy the rowid and the columns that both tables have. Names compare after `toLowerCase()`. A new column gets its default, and a dropped column is left behind.
+5. Copy the rowid and the columns that both tables have. A new column gets its default.
 6. Drop the old table. Its indexes and triggers go with it.
-7. Fail when a view that compiled before no longer compiles (`#stillCompile`): `The rebuild breaks the view <name>.`
+7. Fail when a view that compiled before no longer compiles (`#stillCompile`): `The evolve breaks the view <name>.`
 
 The order is that of schema-drift, not the order on the SQLite page (create the new table under another name, copy, drop, rename). In schema-drift's order, the copy writes into the table under its own name. Thus a value that the new definition refuses fails with SQLite's text for that table, such as `cannot store TEXT value in INTEGER column raw_items.at`. The writer puts that text into its error, which names the stream. In the order on the SQLite page, the text would name the temporary table. Also, without `legacy_alter_table`, the rename at the end fails when a view names the table: SQLite checks each view after a rename, and finds that the dropped table is gone.
 
 These parts differ:
 
+- **No column is dropped.** Schema-drift makes the new table from the definition alone, so a column that the definition does not have is left behind. The writer adds each column that the stream no longer has at the end of the new table, with its type and with no key, `NOT NULL` or `CHECK`, and copies its values. Thus the new table has every stored column, and the copy has no list of the columns that both tables have. It leaves out only the values of a column that the stream has again as another type or shape. The `data_type` that `_elt_descriptions` holds for the column of the raw table tells the type, because `STRICT` stores a date, an exact decimal and a text as `TEXT`.
+- **The rebuild runs only when the raw table does not fit, or when a column comes back as another type.** A stream that only loses a column, or has it again as it was, gets only a new reader view.
 - **One table, in a savepoint of the writer's transaction.** The writer calls the rebuild for its raw table in a savepoint (a nested `transaction()`) inside the transaction of `prepare`, so a refusal of the stored rows rolls back only the evolve, and the stream can reload in the same transaction. There is no ledger, and no check of which declaration owns the table.
 - **The view checks are apart from the rebuild.** `#keepingViews` finds the compiling views, drops the reader view, runs the change, installs the reader view of the new shape again, and only then checks the views, so a view over the reader view counts too. It wraps `#swap`, the rename that puts a reload's hidden target in the place of the target, in the same way: `The swap breaks the view <name>.` Schema-drift checks the views of its rebuild only.
 - **The pipeline's own views are left out.** A `View` of the pipeline, which `derived_status` records, is not checked: the pipeline publishes it again from its current SQL after the pass. Schema-drift checks every view that compiled.
@@ -34,13 +36,19 @@ These parts differ:
 
 ## The fit check
 
-**`SqliteDeclaration#drift` and `same` → `SQLiteWriter#fit` in `sqlite-writer.ts`.**
+**`SqliteDeclaration#drift` and `same` → `SQLiteWriter#defined` in `sqlite-writer.ts`.**
 
 Both look up the name in `sqlite_schema` with `lower("name") = lower(?)`. A missing name is `missing`. A stored text that is not the `CREATE TABLE` of the definition is `stale`. This comparison of the texts is the copy.
 
 Schema-drift compares the tokens of the two texts, so a change of spaces or comments does not count. The writer compares the texts exactly. The writer makes each raw table and each hidden target from the definition, and a rename keeps the text: SQLite writes the new name as `"<name>"`, as the writer quotes it. A table whose text differs only in spaces or comments is made by another program. It is `stale`, and an evolve rebuilds it. The evolve keeps its rows, unless one holds a value of a list or an object, for which no shape is recorded.
 
-**The comparison of the shapes is not a copy.** The text of a `CREATE TABLE` says only that a column of a list or an object holds JSON. Thus `SQLiteShapes` in `sqlite-shapes.ts` records the shape of each such column in `_elt_shapes`, and `#fit` compares the recorded shapes with the declared ones through `changedShapes` of `@eltjs/elt`. A table with the same text and another shape is also `stale`. A table `fits` only when its text and its shapes are the same. Schema-drift has no such comparison, so a fix of it is not mirrored there.
+**The expected text of the raw table is not a copy.** Schema-drift compares with the text of the definition. The writer does so for a hidden target only. For the raw table, `#rawFit` spells the text in the order of the stored columns: a column of the stream or of the destination by its definition, and a column that the stream no longer has by its name and its type (`SQLiteTable#fitting`). Thus a raw table fits with such a column, and with its columns in any order.
+
+**The comparison of the shapes is not a copy.** The text of a `CREATE TABLE` says only that a column of a list or an object holds JSON. Thus `SQLiteShapes` in `sqlite-shapes.ts` records the shape of each such column in `_elt_shapes`, and `#defined` compares the recorded shapes with the declared ones through `changedShapes` of `@eltjs/elt`. A table with the same text and another shape is also `stale`. A table `fits` only when its text and its shapes are the same. Schema-drift has no such comparison, so a fix of it is not mirrored there.
+
+## The merge clause of a kept column
+
+This clause is not from schema-drift. The merge of elt-sqlite, elt-postgresql and elt-sqlserver sets each column that the stream no longer has to `NULL` in a row that a record replaces. `keptColumns` of `@eltjs/elt` names the columns for all three. The clause itself stays in each destination, because it is one line in the merge statement of each engine: `DO UPDATE SET` in `sqlite-deduplicating-writer.ts` and `postgres-deduplicating-writer.ts`, and the `UPDATE SET` of the `MERGE` in `sql-server-deduplicating-writer.ts`. A fix in one is made in the other two.
 
 ## The other copies of the same file
 

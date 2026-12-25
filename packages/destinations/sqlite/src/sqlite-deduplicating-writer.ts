@@ -1,17 +1,22 @@
 import { hash } from 'node:crypto';
 import type { DatabaseSync, SQLInputValue } from 'node:sqlite';
 
+import { quoteIdentifier } from '@zukhruf/sql/sqlite';
+
 import {
   type CopyConfiguration,
   type Deduplication,
   type DeleteOperation,
   deduplicationColumns,
+  keptColumns,
 } from '@eltjs/elt';
 
+import { columnsOf } from './sqlite-as-of.ts';
 import type { SQLiteColumn } from './sqlite-column.ts';
 import { SQLiteColumns } from './sqlite-columns.ts';
 import type { SQLiteDestination } from './sqlite-destination.ts';
 import type { SQLiteHistory } from './sqlite-history.ts';
+import { identifiers } from './sqlite-identifiers.ts';
 import type { SQLiteTable } from './sqlite-table.ts';
 import { SQLiteWriter, type Stamp, op, seq, version } from './sqlite-writer.ts';
 
@@ -207,7 +212,9 @@ export class SQLiteDeduplicatingWriter extends SQLiteWriter {
   // rejecting out-of-order replay. A stored row with the values of the record
   // that replaces it stays as it is, with its commit and its loaded_at;
   // history keeps each stored row that a DELETE removes or a record with
-  // other values replaces.
+  // other values replaces. A column that the stream no longer has becomes NULL
+  // in a row that a record replaces: its value was of the replaced values, and
+  // the new row hash does not count it.
   protected override merge(
     database: DatabaseSync,
     stage: string,
@@ -234,10 +241,20 @@ export class SQLiteDeduplicatingWriter extends SQLiteWriter {
       `FROM ${stage} AS "_elt_new" JOIN ${into} AS "_elt_old" ON ${this.#same('"_elt_new"', '"_elt_old"')} WHERE "_elt_new".${seq} IN (${accepted}) AND ${replaces('"_elt_new"', '"_elt_old"')}`,
     );
     const columns = this.table.columns.map((column) => column.quotedName);
+    const { kept } = keptColumns(
+      this.table.columns,
+      columnsOf(database, into).map((name) => ({ name })),
+      null,
+      identifiers,
+    );
+    const updates = [
+      ...this.written.map((field) => `${field} = excluded.${field}`),
+      ...kept.map((name) => `${quoteIdentifier(name)} = NULL`),
+    ];
     database
       .prepare(
         `INSERT INTO ${into} AS "_elt_target" (${this.written.join(', ')}) SELECT ${columns.join(', ')}, ?, ?, ${version} FROM ${stage} WHERE ${seq} IN (${accepted}) ORDER BY ${seq} ` +
-          `ON CONFLICT (${this.#conflictTarget}) DO UPDATE SET ${this.written.map((field) => `${field} = excluded.${field}`).join(', ')} WHERE ${replaces('excluded', '"_elt_target"')}`,
+          `ON CONFLICT (${this.#conflictTarget}) DO UPDATE SET ${updates.join(', ')} WHERE ${replaces('excluded', '"_elt_target"')}`,
       )
       .run(loadedAt, committedIn);
   }

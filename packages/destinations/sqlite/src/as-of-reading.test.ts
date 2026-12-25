@@ -1428,7 +1428,7 @@ test('the file in a file storage of a document that a later pass deletes reads w
   );
 });
 
-test('a row that a later pass sends again after its table dropped a column and took it back has the value again, and reads as it was at each position before', async () => {
+test('a column that a table stops declaring and then declares again has its value in a row that no commit wrote meanwhile, also at the position while it was away', async () => {
   await using scratch = await new TemporaryFiles().directory('elt-as-of-');
   const { destination, stream, connection } = notesFile(scratch.path);
   // The replace policy has no cursor guard to refuse a record with the
@@ -1457,7 +1457,7 @@ test('a row that a later pass sends again after its table dropped a column and t
   const first = newest(destination);
   const rows = asOf(destination, 'SELECT * FROM notes');
   await connection({ notes: [checkpoint('notes', 2)] }, copy(false)).run();
-  const dropped = newest(destination);
+  const away = newest(destination);
 
   await connection(
     { notes: [note('notes', 'n1', 1, 'kept'), checkpoint('notes', 3)] },
@@ -1467,8 +1467,9 @@ test('a row that a later pass sends again after its table dropped a column and t
   assert.deepEqual(asOf(destination, 'SELECT id, body FROM notes'), [
     { id: 'n1', body: 'kept' },
   ]);
-  assert.deepEqual(asOf(destination, 'SELECT id, body FROM notes', dropped), [
-    { id: 'n1', body: null },
+  assert.deepEqual(asOf(destination, 'SELECT id, body FROM notes', away), [
+    { id: 'n1', body: 'kept' },
   ]);
+  assert.deepEqual(replaced(destination, 'notes'), []);
   assert.deepEqual(asOf(destination, 'SELECT * FROM notes', first), rows);
 });

@@ -32,6 +32,7 @@ import {
   afterRefusal,
   changedShapes,
   describeTarget,
+  keptColumns,
   readPartitions,
   reloadMode,
   wholeStream,
@@ -39,14 +40,14 @@ import {
 
 import { busyTimeout } from './busy-timeout.ts';
 import type { SQLiteColumn } from './sqlite-column.ts';
-import { describe } from './sqlite-descriptions.ts';
+import { describe, describedTypes } from './sqlite-descriptions.ts';
 import type { SQLiteDestination } from './sqlite-destination.ts';
 import { SQLiteHistory, rowHash } from './sqlite-history.ts';
 import { identifiers } from './sqlite-identifiers.ts';
 import { SQLiteLoad, expire } from './sqlite-loads.ts';
 import { SQLiteReaderView } from './sqlite-reader-view.ts';
 import { SQLiteShapes } from './sqlite-shapes.ts';
-import type { SQLiteTable } from './sqlite-table.ts';
+import type { SQLiteTable, StoredColumn } from './sqlite-table.ts';
 import {
   derivedStatus,
   reloadsTable,
@@ -88,6 +89,11 @@ export const op = '"_elt_op"';
 export const version = '"_elt_row_hash"';
 // The id SQLite gives each row of a table; no column takes the name.
 const rowid = '_rowid_';
+
+// What a column of a data type holds: an int64 is an integer, and each other
+// type is its own.
+const heldType = (dataType: string) =>
+  dataType === 'int64' ? 'integer' : dataType;
 
 // What a commit writes in the destination's own columns of each row that it
 // inserts or updates: when its load began, and its number.
@@ -533,16 +539,19 @@ export abstract class SQLiteWriter extends Writer<'sqlite'> {
     this.#shapes.forget(database, this.#hiddenName);
   }
 
-  // Whether the table stored under the name is the table the stream needs, by
-  // the text SQLite keeps of its CREATE TABLE, which a CHECK alone can change,
-  // and by the shapes of its lists and objects, which that text does not say.
-  #fit(database: DatabaseSync, name: string): StoredFit {
+  // Whether the table stored under the name has the definition, by the text
+  // SQLite keeps of its CREATE TABLE, which a CHECK alone can change, and the
+  // shapes of the stream's lists and objects, which that text does not say.
+  #defined(
+    database: DatabaseSync,
+    name: string,
+    definition: string,
+  ): StoredFit {
     const stored = database
       .prepare('SELECT "sql" FROM sqlite_schema WHERE lower("name") = lower(?)')
       .get(name);
     if (stored === undefined) return 'missing';
-    return stored.sql ===
-      `CREATE TABLE ${this.table.definition(quoteIdentifier(name))}` &&
+    return stored.sql === `CREATE TABLE ${definition}` &&
       changedShapes(
         this.table.columns,
         this.#shapes.stored(database, name),
@@ -552,18 +561,54 @@ export abstract class SQLiteWriter extends Writer<'sqlite'> {
       : 'stale';
   }
 
+  // Whether the raw table is the table the stream needs, with its columns in
+  // any order and with any column that the stream no longer has, as an evolve
+  // keeps it.
+  #rawFit(database: DatabaseSync): StoredFit {
+    const { raw, quotedRaw } = this.table;
+    return this.#defined(
+      database,
+      raw,
+      this.table.fitting(quotedRaw, this.#shapes.stored(database, raw)),
+    );
+  }
+
+  // Whether the target is the one the stream needs: its raw table, and its
+  // reader view, which shows the columns of the stream alone.
+  #targetFit(database: DatabaseSync): StoredFit {
+    const raw = this.#rawFit(database);
+    return raw === 'fits' && !this.#view.fits(database) ? 'stale' : raw;
+  }
+
+  // Whether the hidden target is the one that a reload of the stream makes,
+  // which has no other column.
+  #hiddenFit(database: DatabaseSync): StoredFit {
+    return this.#defined(
+      database,
+      this.#hiddenName,
+      this.table.definition(quoteIdentifier(this.#hiddenName)),
+    );
+  }
+
   // SQLite's ALTER TABLE cannot change the type or the CHECK of a column, so
   // the table is made again, as https://www.sqlite.org/lang_altertable.html
   // (Making Other Kinds Of Table Schema Changes) gives, in the order of
   // @zukhruf/schema-drift (docs/copied-table-rebuild-from-schema-drift.md):
   // the stored table is renamed away, the new definition is made under its
   // name, so a value that the definition refuses fails naming the table, the
-  // columns both have are copied by name with the rowid of each row, and the
-  // old table is dropped. With legacy_alter_table on, the rename leaves each
-  // view that names the table naming the new one; a view that compiled before
-  // and does not now fails the caller's #keepingViews. SQLite keeps the
-  // pragma after a rollback, so its old value comes back in any case.
-  #rebuild(database: DatabaseSync): void {
+  // stored columns are copied by name with the rowid of each row, and the old
+  // table is dropped. The columns of kept, which the stream no longer has, are
+  // in the new table too, and those of emptied, by their keys, are not copied.
+  // With legacy_alter_table on, the rename leaves each view that names the
+  // table naming the new one; a view that compiled before and does not now
+  // fails the caller's #keepingViews. SQLite keeps the pragma after a
+  // rollback, so its old value comes back in any case.
+  #rebuild(
+    database: DatabaseSync,
+    stored: readonly StoredColumn[],
+    kept: readonly string[],
+    emptied: ReadonlySet<string>,
+  ): void {
     const old = `${this.table.raw}_${randomUUID().replaceAll('-', '')}`;
     const legacy = Number(
       database.prepare('PRAGMA legacy_alter_table').get()?.legacy_alter_table,
@@ -577,24 +622,19 @@ export abstract class SQLiteWriter extends Writer<'sqlite'> {
       database.exec(`PRAGMA legacy_alter_table = ${legacy}`);
     }
     database.exec(
-      `CREATE TABLE ${this.table.definition(this.table.quotedRaw)}`,
+      `CREATE TABLE ${this.table.definition(
+        this.table.quotedRaw,
+        stored.filter(({ name }) => kept.includes(name)),
+      )}`,
     );
-    const columns = (table: string) =>
-      database
-        .prepare('SELECT "name" FROM pragma_table_info(?)')
-        .all(table)
-        .map(({ name }) => String(name));
-    const kept = new Set(
-      columns(this.table.raw).map((name) => name.toLowerCase()),
-    );
-    const shared = [
+    const copied = [
       rowid,
-      ...columns(old)
-        .filter((name) => kept.has(name.toLowerCase()))
-        .map(quoteIdentifier),
+      ...stored
+        .filter(({ name }) => !emptied.has(identifiers.key(name)))
+        .map(({ name }) => quoteIdentifier(name)),
     ].join(', ');
     database.exec(
-      `INSERT INTO ${this.table.quotedRaw} (${shared}) SELECT ${shared} FROM ${quoteIdentifier(old)}`,
+      `INSERT INTO ${this.table.quotedRaw} (${copied}) SELECT ${copied} FROM ${quoteIdentifier(old)}`,
     );
     database.exec(`DROP TABLE ${quoteIdentifier(old)}`);
   }
@@ -605,7 +645,7 @@ export abstract class SQLiteWriter extends Writer<'sqlite'> {
   // reader view, so the caller's transaction rolls everything back.
   #keepingViews(
     database: DatabaseSync,
-    change: 'rebuild' | 'swap',
+    change: 'evolve' | 'swap',
     alter: () => void,
   ): void {
     const views = this.#compiling(database);
@@ -641,7 +681,7 @@ export abstract class SQLiteWriter extends Writer<'sqlite'> {
   #stillCompile(
     database: DatabaseSync,
     views: readonly string[],
-    change: 'rebuild' | 'swap',
+    change: 'evolve' | 'swap',
   ): void {
     for (const view of views)
       try {
@@ -683,32 +723,23 @@ export abstract class SQLiteWriter extends Writer<'sqlite'> {
       : selects.join(' UNION ');
   }
 
-  // Keeps in the history, in a commit of its own, each row with a value in a
-  // stored column that the new shape drops or stores as another type: the
-  // row loses or changes the value, so it is a new version. Its row hash
-  // counted the old value, so evolve sets the hash to NULL, which matches no
-  // record until a commit writes the row again. A column that the shape adds
-  // is NULL in each row, which a row hash does not count, so it makes no new
-  // version. Gives the number of the commit, if any.
-  #keepChanged(database: DatabaseSync, load: SQLiteLoad): number | undefined {
-    const declared = new Map([
-      ...this.table.columns.map(
-        (column) => [identifiers.key(column.name), column.storageType] as const,
-      ),
-      ['loaded_at', 'TEXT'],
-      ['committed_in', 'INTEGER'],
-      ['_elt_row_hash', 'TEXT'],
-    ]);
-    const changed = database
-      .prepare('SELECT "name", "type" FROM pragma_table_info(?)')
-      .all(this.table.raw)
-      .filter(
-        ({ name, type }) =>
-          declared.get(identifiers.key(String(name))) !== String(type),
-      )
-      .map(({ name }) => `${quoteIdentifier(String(name))} IS NOT NULL`);
+  // Keeps in the history, in a commit of its own, each row with a value in one
+  // of the columns that the new shape stores as another type or shape: the
+  // rebuild changes or empties the value, so the row is a new version. Its row
+  // hash counted the old value, so evolve sets the hash to NULL, which matches
+  // no record until a commit writes the row again. A column that the shape adds
+  // is NULL in each row, which a row hash does not count, and one that the
+  // stream no longer has keeps its values, so neither makes a new version.
+  // Gives the number of the commit, if any.
+  #keepChanged(
+    database: DatabaseSync,
+    load: SQLiteLoad,
+    changed: readonly SQLiteColumn[],
+  ): number | undefined {
     if (changed.length === 0) return undefined;
-    const rows = changed.join(' OR ');
+    const rows = changed
+      .map(({ quotedName }) => `${quotedName} IS NOT NULL`)
+      .join(' OR ');
     const committedIn = load.commit();
     this.history.keep(
       database,
@@ -726,12 +757,10 @@ export abstract class SQLiteWriter extends Writer<'sqlite'> {
   // Refuses the stored rows when one holds a value of a column whose shape
   // changed, from or to a list or an object: whether the value has the new
   // shape is not checked. A column that is NULL in every row takes any shape.
-  #refuseChangedShape(database: DatabaseSync): void {
-    const changed = changedShapes(
-      this.table.columns,
-      this.#shapes.stored(database, this.table.raw),
-      identifiers,
-    );
+  #refuseChangedShapes(
+    database: DatabaseSync,
+    changed: Iterable<readonly [column: string, difference: string]>,
+  ): void {
     for (const [column, difference] of changed) {
       const storedValue = database
         .prepare(
@@ -748,27 +777,67 @@ export abstract class SQLiteWriter extends Writer<'sqlite'> {
     }
   }
 
-  // Brings a stored table the stream no longer fits to its shape, keeping
-  // every row: the rebuild makes it from the new definition and copies the
-  // columns both have, by name, a column the stream added taking its default
-  // (NULL) and one it dropped left behind. A changed shape of a list or an
-  // object over a stored value of that column, or a value the new definition
-  // refuses, fails the load, naming the column, and the savepoint leaves the
-  // table as it was, unless afterRefusal reloads the stream from its upstream
-  // instead, into a hidden table that complete() swaps in (ADR 0052). The
-  // reader view selects the stored columns, and the mode index can cover a
-  // dropped key, so both are made again for the new shape.
+  // Brings a stored target the stream no longer fits to its shape, keeping
+  // every row and every column: a column the stream added is NULL in each row,
+  // and one it no longer has stays in the raw table with its values, while the
+  // reader view, made again, shows the columns of the stream. A stream that
+  // only lost columns, or that has one again as it was, needs no rebuild. A
+  // column that it has again as another type or shape is emptied: its values
+  // are of the column it lost. SQLite stores a date or an exact decimal as
+  // TEXT too, so the type that the loads recorded tells it, and the declared
+  // one for a column that a host added. A changed shape of a list or an object
+  // over a stored value of a column the stream kept, or a value the new
+  // definition refuses, fails the load, naming the column, and the savepoint
+  // leaves the target as it was, unless afterRefusal reloads the stream from
+  // its upstream instead, into a hidden table that complete() swaps in (ADR
+  // 0052). The mode index goes with the old table, so the rebuild makes it
+  // again.
   #evolve(database: DatabaseSync, load: SQLiteLoad): 'load' | 'reload' {
+    const stored = this.#shapes.stored(database, this.table.raw);
+    const { kept, returning } = keptColumns(
+      this.table.columns,
+      stored,
+      this.#view.stored(database),
+      identifiers,
+    );
+    const reshaped = changedShapes(this.table.columns, stored, identifiers);
+    const types = new Map(
+      stored.map(({ name, type }) => [identifiers.key(name), type]),
+    );
+    const recorded = describedTypes(database, this.table.raw);
+    const retyped = ({ name, storageType, dataType }: SQLiteColumn) => {
+      const key = identifiers.key(name);
+      const type = types.get(key);
+      if (type === undefined) return false;
+      return (
+        type !== storageType ||
+        (returning.has(name) &&
+          heldType(recorded.get(key) ?? type.toLowerCase()) !==
+            heldType(dataType))
+      );
+    };
+    const changed = this.table.columns.filter(
+      (column) => reshaped.has(column.name) || retyped(column),
+    );
+    const emptied = new Set(
+      changed
+        .filter(({ name }) => returning.has(name))
+        .map(({ name }) => identifiers.key(name)),
+    );
     try {
-      this.#refuseChangedShape(database);
+      this.#refuseChangedShapes(
+        database,
+        [...reshaped].filter(([column]) => !returning.has(column)),
+      );
       transaction(
         database,
         () => {
-          this.#keepingViews(database, 'rebuild', () => {
+          this.#keepingViews(database, 'evolve', () => {
+            if (emptied.size === 0 && this.#rawFit(database) === 'fits') return;
             this.dropDedupIndexes(database, null);
-            const changedIn = this.#keepChanged(database, load);
+            const changedIn = this.#keepChanged(database, load, changed);
             try {
-              this.#rebuild(database);
+              this.#rebuild(database, stored, kept, emptied);
             } catch (cause) {
               throw new StoredRowsRefusedError(
                 this.table.quotedRaw,
@@ -847,7 +916,8 @@ export abstract class SQLiteWriter extends Writer<'sqlite'> {
   }
 
   // Replaces the target with the hidden target, whose rows readers see from
-  // this commit on, once the history keeps every row of the target. These
+  // this commit on, once the history keeps every row of the target. The
+  // columns that the stream no longer has go with the old table. These
   // are steps 6 and 7 of https://www.sqlite.org/lang_altertable.html (Making
   // Other Kinds Of Table Schema Changes): drop the table, then rename the new
   // one into its name. Since SQLite 3.25 that rename parses every view to
@@ -878,6 +948,7 @@ export abstract class SQLiteWriter extends Writer<'sqlite'> {
         database.exec(`PRAGMA legacy_alter_table = ${legacy}`);
       }
       this.#shapes.forget(database, this.#hiddenName);
+      this.#shapes.forget(database, this.table.raw);
       this.#shapes.record(database, this.table.raw);
     });
     this.adopt(database);
@@ -919,12 +990,12 @@ export abstract class SQLiteWriter extends Writer<'sqlite'> {
       database,
       () => {
         this.#refuse(database, writer);
-        const target = this.#fit(database, this.table.raw);
+        this.#view.refuse(database);
         let next = reloadMode({
           reloading,
           destinationSyncMode: this.configuration.destinationSyncMode,
-          target,
-          hidden: this.#fit(database, this.#hiddenName),
+          target: this.#targetFit(database),
+          hidden: this.#hiddenFit(database),
         });
         // A hidden target no reload continues is a leftover readers never saw.
         if (next === 'continue') reloads = this.#reloading(database);
@@ -932,7 +1003,6 @@ export abstract class SQLiteWriter extends Writer<'sqlite'> {
           this.#dropHidden(database);
           this.#reloaded(database);
         }
-        if (!open(next)) this.#view.refuse(database, target === 'stale');
         if (next === 'evolve') next = this.#evolve(database, load);
         if (next === 'load' && !this.replaces) this.inspect(database);
         database.exec(`DROP TABLE IF EXISTS ${stage}`);
@@ -1101,7 +1171,7 @@ export abstract class SQLiteWriter extends Writer<'sqlite'> {
               // A target of another shape cannot take the rows of the hidden
               // target in place. A reload of partitions keeps the target's
               // shape: prepare evolves a stored target before it loads.
-              const fits = this.#fit(database, this.table.raw) === 'fits';
+              const fits = this.#targetFit(database) === 'fits';
               if (reloads instanceof SomePartitions && fits)
                 this.#reloadPartitionsInPlace(
                   database,
