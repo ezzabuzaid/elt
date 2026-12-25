@@ -12,8 +12,6 @@ The words in these documents have one meaning each. See the glossary in [CONTEXT
 npm install @eltjs/source-hugging-face-dataset @eltjs/sdk-hugging-face-dataset @eltjs/elt @eltjs/elt-sqlite @zukhruf/async @zukhruf/sqlite-open
 ```
 
-The package is private (`"private": true` in [package.json](./package.json)) and is not on npm yet (#10078). Until then, only a program in this repository can import it.
-
 The package has ES modules only. Its one entry is `@eltjs/source-hugging-face-dataset/hugging-face-dataset-source`. This repository runs it on Node.js 26.
 
 The example needs no download: a program writes the dataset itself. The folder `shop` has a card with two configs, and the config `reviews` has two splits. The program uses [hyparquet-writer](https://www.npmjs.com/package/hyparquet-writer) (`npm install hyparquet-writer`):
@@ -200,7 +198,7 @@ Each stream has these fields, in this order ([src/config-table.ts](./src/config-
 | `row`                    | The place of the row in its file, from 0.                                                                                                                                                   |
 | each column of the files | The value in the file. It is null in the rows of a file that does not have the column. The base says [which field each Parquet type gives](../../parquet/files/README.md#read-the-columns). |
 
-`split`, `file` and `row` are the primary key. **The split is in the key because one file can be in two splits.** Its rows then load one time for each split. With only `file` and `row`, the rows of the two splits would have the same key.
+`split`, `file` and `row` are the primary key. **The split is in the key because one file can be in two splits.** Its rows then load one time for each split. With only `file` and `row`, the rows of the two splits would have the same key ([ADR 0001](./docs/adr/0001-a-config-is-one-stream-and-the-split-of-a-row-is-in-its-key.md)).
 
 - **A column with the name of one of these fields gets the next free name.** A column `split` of the files loads as `split_1`, a column `file` as `file_1`, and a column `row` as `row_1` ([src/hugging-face-dataset-source.test.ts](./src/hugging-face-dataset-source.test.ts)).
 - **A folder name such as `year=2024` gives no field.** Only the card, or the names of the files when the card names none, says which split a file has.
@@ -259,7 +257,7 @@ These texts come after the name and the type of the column ([src/feature-comment
 
 ## Load only what changed
 
-This section is about an incremental copy. On each run, the source reads the list of files and opens the footer of each file of the selected configs. Then it reads the rows of the files that changed ([src/hugging-face-dataset-source.test.ts](./src/hugging-face-dataset-source.test.ts)):
+This section is about an incremental copy. On each run, the source reads the list of files and opens the footer of each file of the selected configs. Then it reads the rows of the files that changed, and writes the rows that differ from those of the last read of the file. The last read can be some runs ago. The table is for a stream whose columns and their types are the same as at that read ([src/hugging-face-dataset-source.test.ts](./src/hugging-face-dataset-source.test.ts)):
 
 | Change                                                                                    | What the run does                                                                                                                         |
 | ----------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------- |
@@ -272,7 +270,7 @@ This section is about an incremental copy. On each run, the source reads the lis
 | A config that is gone                                                                     | Fails for that config, or for every config when `configs` names it, and deletes nothing: see [the limits](#what-the-package-does-not-do). |
 
 - **In a cached dataset, all configs of one pass are of one commit.** The source reads the dataset one time for all its streams, so a branch that moves during the pass cannot mix two commits. In a downloaded folder, `hf` replaces the files in place, so a pass during a download can load rows of two commits ([limits of the SDK](../../../sdks/hugging-face/dataset/README.md#what-the-package-does-not-do)). A written folder has no commit.
-- **The base has more cases**, such as a new column or a wider type: see [Load only what changed](../../parquet/files/README.md#load-only-what-changed) there.
+- **A change of the columns can write rows of a file that did not change.** The run reads such a file again when another file gives a column of it another type or another field name ([the base](../../parquet/files/src/stream-fields.ts)). A column that only other files have does not make the run read it, when the columns of the file keep their types and field names. But the next read of the file, such as after another modification time, writes its rows when the stream has other column names than at the last read. The base has [the cases of a new column and a wider type](../../parquet/files/README.md#load-only-what-changed).
 
 ## Know which rows a run deletes
 
@@ -346,7 +344,7 @@ The [failure type](../../../elt/README.md#failure-types) says what helps. elt tr
 - **It does not delete the rows of a config that is gone.** When the card loses a config that a `Copy` names, the result depends on `configs`, and no row is deleted ([src/hugging-face-dataset-source.test.ts](./src/hugging-face-dataset-source.test.ts)):
   - With `configs` left out, a run fails for that copy with `Unknown stream: <name>` (#11026), and the other configs load. In a watch that already runs, the copy fails with a `ParquetFilesChangedError`.
   - When `configs` names the config, a run fails for every stream with a `RefusedDatasetError`. A watch that already runs does the same.
-- **A watch finds a new column or a new config only when it starts.** A changed file with a new column fails its config with a `ParquetFilesChangedError`, and the other configs go on. Start a new watch, or do a run, to load it (#10387). A new config gives no error and no rows. Add a `Copy` for it and start again.
+- **A watch finds a new column or a new config only when it starts.** A changed file with a new column fails its config with a `ParquetFilesChangedError`, and the other configs go on. An incremental copy can already have loaded a part of the rows before the failure ([ADR 0001](./docs/adr/0001-a-config-is-one-stream-and-the-split-of-a-row-is-in-its-key.md#consequences)). Start a new watch, or do a run, to load it (#10387). A new config gives no error and no rows. Add a `Copy` for it and start again.
 - **It does not download.** It reads only what is on the disk. When a command can repair the dataset, the error of the SDK has the `hf download` command.
 - **It reads only Parquet files.** The source loads the rows of Parquet files. The SDK says which files [refuse a dataset](../../../sdks/hugging-face/dataset/README.md#a-refused-dataset), which are [only reported](../../../sdks/hugging-face/dataset/README.md#read-the-configs), and [what else it does not take](../../../sdks/hugging-face/dataset/README.md#what-the-package-does-not-do).
 
@@ -387,4 +385,5 @@ interface HuggingFaceDatasetSourceOptions {
 
 **Decisions**
 
+- [ADR 0001](./docs/adr/0001-a-config-is-one-stream-and-the-split-of-a-row-is-in-its-key.md): a config is one stream, and the split of a row is in its key.
 - [ADR 0002](./docs/adr/0002-a-class-label-column-keeps-its-numbers-and-its-names-go-into-the-description.md): a class label column keeps its numbers, and its names go into the description.

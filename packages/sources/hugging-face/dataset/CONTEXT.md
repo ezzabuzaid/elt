@@ -11,7 +11,7 @@ What the host calls the dataset, in the option `name`. The identity of the sourc
 _Avoid_: Repository (the option of a `CachedDataset` that says where the dataset is), path
 
 **Config stream**:
-The stream of one config, with the rows of each of its splits, under the name of the config (`src/hugging-face-dataset-source.test.ts`). The source gives one for each config, or only for those in the option `configs`. The [table](../../parquet/files/CONTEXT.md#the-stream) of the stream is a `ConfigTable`, which extends the `ListedTable` of the base (`src/config-table.ts`).
+The stream of one config, with the rows of each of its splits ([ADR 0001](./docs/adr/0001-a-config-is-one-stream-and-the-split-of-a-row-is-in-its-key.md)), under the name of the config (`src/hugging-face-dataset-source.test.ts`). The source gives one for each config, or only for those in the option `configs`. The [table](../../parquet/files/CONTEXT.md#the-stream) of the stream is a `ConfigTable`, which extends the `ListedTable` of the base (`src/config-table.ts`).
 _Avoid_: Config table (that is the set of files, and not their rows), split stream, dataset stream (a dataset can have many)
 
 **Written folder stream**:
