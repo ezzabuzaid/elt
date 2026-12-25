@@ -1,48 +1,25 @@
 import {
   Int64Format,
   LocalTimestampFormat,
-  type SchemaColumn,
   type Stream,
   schemaColumns,
 } from '@eltjs/elt';
 
-import { SQLiteColumn, type SQLiteColumnType } from './sqlite-column.ts';
-
-// The type of a column and whether the column is an array of it.
-function columnType({ field, shape }: SchemaColumn): {
-  readonly type: SQLiteColumnType;
-  readonly array: boolean;
-} {
-  if (shape.kind === 'scalar') return { type: shape.type, array: false };
-  if (shape.kind === 'list' && !shape.itemNullable) {
-    const { item } = shape;
-    if (item.kind === 'scalar') return { type: item.type, array: true };
-    if (
-      item.kind === 'struct' &&
-      item.fields.every((part) => part.shape.kind === 'scalar')
-    )
-      return { type: 'object', array: true };
-  }
-  throw new TypeError(
-    `SQLite stores a list of scalars or of objects of scalars; field ${field} is ${shape.spelling}`,
-  );
-}
+import { SQLiteColumn } from './sqlite-column.ts';
 
 // SQLite column declarations are independent of a source or connection.
 export class SQLiteColumns {
-  // Scalars, and arrays of scalars or of objects as JSON arrays in TEXT.
-  // String formats keep their kind, as in Postgres.
+  // A string format keeps its kind, as in Postgres, and a list or an object is
+  // the canonical JSON text of its shape.
   static fromSchema(schema: Stream['jsonSchema']): readonly SQLiteColumn[] {
-    return schemaColumns(schema, 'SQLite').map((column) => {
-      const { field, nullable, optional } = column;
-      const { type, array } = columnType(column);
-      return new SQLiteColumn(field, type, {
-        nullable,
-        optional,
-        primaryKey: false,
-        array,
-      });
-    });
+    return schemaColumns(schema, 'SQLite').map(
+      ({ field, shape, nullable, optional }) =>
+        new SQLiteColumn(field, shape.kind === 'scalar' ? shape.type : shape, {
+          nullable,
+          optional,
+          primaryKey: false,
+        }),
+    );
   }
 
   text(field: string): SQLiteColumn {

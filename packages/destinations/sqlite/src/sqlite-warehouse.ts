@@ -37,6 +37,9 @@ export const numberingTables = new SqliteDeclaration(
 // of each open reload.
 export const writersTable = '"_elt_writers"';
 export const reloadsTable = '"_elt_reloads"';
+// The spelling of the shape of each list and object column of each table that
+// a writer made.
+export const shapesTable = '"_elt_shapes"';
 // The chunks of the files of the copies: a rowid table, as SQLite advises for
 // rows as large as a chunk.
 export const filesTable = '"_elt_files"';
@@ -207,8 +210,8 @@ export const catalog = new SqliteDeclaration(
 /**
  * The objects of a destination's file whose shape no stream decides: the
  * numbering of the commits, the tables of the writers, of the reloads, of the
- * files and of the histories, the catalog, and the sync history with
- * derived_status and its views. The checkpoint store of @zukhruf/checkpoint
+ * shapes, of the files and of the histories, the catalog, and the sync history
+ * with derived_status and its views. The checkpoint store of @zukhruf/checkpoint
  * makes its own tables in the file at its first operation. The host applies
  * it to the file before the first load and again after each upgrade, with
  * rows: 'keep' to keep the history: `warehouse.apply(open(path), { rows:
@@ -223,6 +226,7 @@ export const warehouse = new SqliteDeclaration(
     ...numberingTables.statements,
     `CREATE TABLE ${writersTable} ("target" TEXT PRIMARY KEY, "writer" TEXT NOT NULL) STRICT`,
     `CREATE TABLE ${reloadsTable} ("target" TEXT PRIMARY KEY, "partitions" TEXT NOT NULL) STRICT`,
+    `CREATE TABLE ${shapesTable} ("table" TEXT NOT NULL COLLATE NOCASE, "column" TEXT NOT NULL COLLATE NOCASE, "shape" TEXT NOT NULL, PRIMARY KEY ("table", "column")) STRICT`,
     `CREATE TABLE ${filesTable} ("scope" TEXT NOT NULL, "name" TEXT NOT NULL, "n" INTEGER NOT NULL, "bytes" BLOB NOT NULL, PRIMARY KEY ("scope", "name", "n")) STRICT`,
     `CREATE TABLE ${quoteIdentifier(histories)} ("target" TEXT PRIMARY KEY, "history" TEXT NOT NULL) STRICT`,
     ...catalog.statements,

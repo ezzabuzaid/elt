@@ -18,12 +18,17 @@ class SQLiteIdentifiers extends Identifiers {
   protected readonly maxBytes = Infinity;
   protected readonly ownColumns = ['loaded_at', ...internalColumns];
 
+  constructor() {
+    super();
+    Object.freeze(this);
+  }
+
   key(name: string): string {
     return name.replaceAll(/[A-Z]/g, (letter) => letter.toLowerCase());
   }
 }
 
-export const identifiers = Object.freeze(new SQLiteIdentifiers());
+export const identifiers = new SQLiteIdentifiers();
 
 // The table that keeps the rows of the reader relation name, beside it in the
 // same file (ADR 0010): raw_<name>, under the naming rule of every relation.

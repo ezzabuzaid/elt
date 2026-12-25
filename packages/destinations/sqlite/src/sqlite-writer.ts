@@ -30,6 +30,7 @@ import {
   TargetOwnedError,
   Writer,
   afterRefusal,
+  changedShapes,
   describeTarget,
   readPartitions,
   reloadMode,
@@ -44,6 +45,7 @@ import { SQLiteHistory, rowHash } from './sqlite-history.ts';
 import { identifiers } from './sqlite-identifiers.ts';
 import { SQLiteLoad, expire } from './sqlite-loads.ts';
 import { SQLiteReaderView } from './sqlite-reader-view.ts';
+import { SQLiteShapes } from './sqlite-shapes.ts';
 import type { SQLiteTable } from './sqlite-table.ts';
 import {
   derivedStatus,
@@ -111,6 +113,7 @@ export abstract class SQLiteWriter extends Writer<'sqlite'> {
   readonly table: SQLiteTable;
   // Where the target keeps the rows that its commits replace or remove.
   readonly history: SQLiteHistory;
+  readonly #shapes: SQLiteShapes;
   readonly #view: SQLiteReaderView;
   readonly #description: TargetDescription;
 
@@ -124,6 +127,7 @@ export abstract class SQLiteWriter extends Writer<'sqlite'> {
     this.destination = destination;
     this.table = table;
     this.history = new SQLiteHistory(table);
+    this.#shapes = new SQLiteShapes(table);
     this.#view = new SQLiteReaderView(table, this.shown);
     this.#description = describeTarget(configuration, table.columns);
     const { missing } = this.#description;
@@ -383,9 +387,7 @@ export abstract class SQLiteWriter extends Writer<'sqlite'> {
         transaction.exec(`DELETE FROM ${this.table.quotedRaw}`);
         expire(transaction, cleared, 'clear');
         // Clearing a copy also abandons the reload it left open.
-        transaction.exec(
-          `DROP TABLE IF EXISTS ${quoteIdentifier(this.#hiddenName)}`,
-        );
+        this.#dropHidden(transaction);
         this.#reloaded(transaction);
       }
       transaction
@@ -439,11 +441,13 @@ export abstract class SQLiteWriter extends Writer<'sqlite'> {
     this.#view.describe(database, this.#description.table, described(shown));
   }
 
-  // The target as its first commit makes it: its owner, the table, its
-  // history, the index its mode owns, its reader view and its descriptions.
+  // The target as its first commit makes it: its owner, the table, the shapes
+  // of its columns, its history, the index its mode owns, its reader view and
+  // its descriptions.
   #create(database: DatabaseSync, writer: string, replacing: boolean): void {
     this.own(database, writer);
     database.exec(this.table.createTableSQL);
+    this.#shapes.record(database, this.table.raw);
     this.history.create(database, this.written);
     this.initialize(database, replacing);
     this.#view.install(database);
@@ -524,15 +528,26 @@ export abstract class SQLiteWriter extends Writer<'sqlite'> {
     return `_elt_next_${this.hash}`;
   }
 
+  #dropHidden(database: DatabaseSync): void {
+    database.exec(`DROP TABLE IF EXISTS ${quoteIdentifier(this.#hiddenName)}`);
+    this.#shapes.forget(database, this.#hiddenName);
+  }
+
   // Whether the table stored under the name is the table the stream needs, by
-  // the text SQLite keeps of its CREATE TABLE, which a CHECK alone can change.
+  // the text SQLite keeps of its CREATE TABLE, which a CHECK alone can change,
+  // and by the shapes of its lists and objects, which that text does not say.
   #fit(database: DatabaseSync, name: string): StoredFit {
     const stored = database
       .prepare('SELECT "sql" FROM sqlite_schema WHERE lower("name") = lower(?)')
       .get(name);
     if (stored === undefined) return 'missing';
     return stored.sql ===
-      `CREATE TABLE ${this.table.definition(quoteIdentifier(name))}`
+      `CREATE TABLE ${this.table.definition(quoteIdentifier(name))}` &&
+      changedShapes(
+        this.table.columns,
+        this.#shapes.stored(database, name),
+        identifiers,
+      ).size === 0
       ? 'fits'
       : 'stale';
   }
@@ -708,17 +723,44 @@ export abstract class SQLiteWriter extends Writer<'sqlite'> {
     return committedIn;
   }
 
+  // Refuses the stored rows when one holds a value of a column whose shape
+  // changed, from or to a list or an object: whether the value has the new
+  // shape is not checked. A column that is NULL in every row takes any shape.
+  #refuseChangedShape(database: DatabaseSync): void {
+    const changed = changedShapes(
+      this.table.columns,
+      this.#shapes.stored(database, this.table.raw),
+      identifiers,
+    );
+    for (const [column, difference] of changed) {
+      const storedValue = database
+        .prepare(
+          `SELECT 1 FROM ${this.table.quotedRaw} WHERE ${quoteIdentifier(column)} IS NOT NULL LIMIT 1`,
+        )
+        .get();
+      if (storedValue !== undefined)
+        throw new StoredRowsRefusedError(
+          this.table.quotedRaw,
+          this.stream.name,
+          'type',
+          new TypeError(difference),
+        );
+    }
+  }
+
   // Brings a stored table the stream no longer fits to its shape, keeping
   // every row: the rebuild makes it from the new definition and copies the
   // columns both have, by name, a column the stream added taking its default
-  // (NULL) and one it dropped left behind. A value the new definition refuses
-  // fails the load, naming the column, and the savepoint leaves the table as
-  // it was, unless afterRefusal reloads the stream from its upstream instead,
-  // into a hidden table that complete() swaps in (ADR 0052). The reader view
-  // selects the stored columns, and the mode index can cover a dropped key,
-  // so both are made again for the new shape.
+  // (NULL) and one it dropped left behind. A changed shape of a list or an
+  // object over a stored value of that column, or a value the new definition
+  // refuses, fails the load, naming the column, and the savepoint leaves the
+  // table as it was, unless afterRefusal reloads the stream from its upstream
+  // instead, into a hidden table that complete() swaps in (ADR 0052). The
+  // reader view selects the stored columns, and the mode index can cover a
+  // dropped key, so both are made again for the new shape.
   #evolve(database: DatabaseSync, load: SQLiteLoad): 'load' | 'reload' {
     try {
+      this.#refuseChangedShape(database);
       transaction(
         database,
         () => {
@@ -735,6 +777,7 @@ export abstract class SQLiteWriter extends Writer<'sqlite'> {
                 cause,
               );
             }
+            this.#shapes.record(database, this.table.raw);
             if (changedIn !== undefined)
               database
                 .prepare(
@@ -775,7 +818,7 @@ export abstract class SQLiteWriter extends Writer<'sqlite'> {
         `INSERT INTO ${this.table.quotedRaw} (${this.written.join(', ')}) SELECT ${this.table.columns.map((column) => column.quotedName).join(', ')}, "loaded_at", ?, ${version} FROM ${hidden} WHERE ${rowid} IN (${this.#unmatched(reloaded, target)}) ORDER BY ${rowid}`,
       )
       .run(committedIn);
-    database.exec(`DROP TABLE ${hidden}`);
+    this.#dropHidden(database);
   }
 
   // Gives a completed reload of some partitions their rows of the hidden
@@ -834,6 +877,8 @@ export abstract class SQLiteWriter extends Writer<'sqlite'> {
       } finally {
         database.exec(`PRAGMA legacy_alter_table = ${legacy}`);
       }
+      this.#shapes.forget(database, this.#hiddenName);
+      this.#shapes.record(database, this.table.raw);
     });
     this.adopt(database);
   }
@@ -884,7 +929,7 @@ export abstract class SQLiteWriter extends Writer<'sqlite'> {
         // A hidden target no reload continues is a leftover readers never saw.
         if (next === 'continue') reloads = this.#reloading(database);
         else {
-          database.exec(`DROP TABLE IF EXISTS ${hidden}`);
+          this.#dropHidden(database);
           this.#reloaded(database);
         }
         if (!open(next)) this.#view.refuse(database, target === 'stale');
@@ -980,8 +1025,9 @@ export abstract class SQLiteWriter extends Writer<'sqlite'> {
             () => {
               const committedIn = load.commit();
               if (mode === 'reload') {
-                database.exec(`DROP TABLE IF EXISTS ${hidden}`);
+                this.#dropHidden(database);
                 database.exec(`CREATE TABLE ${this.table.definition(hidden)}`);
+                this.#shapes.record(database, this.#hiddenName);
                 this.build(database, hidden);
               }
               if (open(mode)) this.#reload(database, reloads);

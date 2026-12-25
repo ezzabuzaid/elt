@@ -6,6 +6,7 @@ import { SemaphoreSlim } from '@zukhruf/async';
 import { TemporaryFiles } from '@zukhruf/fs';
 import { test } from '@zukhruf/parameterized-test';
 import { SchemaDriftError } from '@zukhruf/schema-drift';
+import { SqliteDeclaration } from '@zukhruf/schema-drift/sqlite';
 import { open } from '@zukhruf/sqlite-open';
 
 import {
@@ -141,6 +142,7 @@ test('a pass into a file where the host applied nothing fails with SchemaDriftEr
     { name: '_elt_commits_load', kind: 'index', drift: 'missing' },
     { name: '_elt_writers', kind: 'table', drift: 'missing' },
     { name: '_elt_reloads', kind: 'table', drift: 'missing' },
+    { name: '_elt_shapes', kind: 'table', drift: 'missing' },
     { name: '_elt_files', kind: 'table', drift: 'missing' },
     { name: '_elt_histories', kind: 'table', drift: 'missing' },
     { name: '_elt_descriptions', kind: 'table', drift: 'missing' },
@@ -161,6 +163,44 @@ test('a pass into a file where the host applied nothing fails with SchemaDriftEr
   assert.deepEqual(storedRows(destination.path, 'SELECT id FROM notes'), [
     { id: 'a' },
   ]);
+});
+
+test('a loaded file of a version without the table of the shapes refuses each load until the host applies the warehouse again, which keeps the rows and the sync history', async () => {
+  await using scratch = await new TemporaryFiles().directory('elt-warehouse-');
+  const destination = withWarehouse(
+    new SQLiteDestination({ path: join(scratch.path, 'data.sqlite') }),
+  );
+  await notesPipeline(destination, ['a']).run();
+  {
+    using database = open(destination.path);
+    new SqliteDeclaration(
+      warehouse.statements.filter(
+        (statement) => !statement.startsWith('CREATE TABLE "_elt_shapes"'),
+      ),
+      { name: '@eltjs/elt-sqlite/warehouse' },
+    ).apply(database, { rows: 'keep' });
+  }
+
+  const refused = await refusal(notesPipeline(destination, ['b']).run());
+  {
+    using database = open(destination.path);
+    warehouse.apply(database, { rows: 'keep' });
+  }
+  const kept = [
+    storedRows(destination.path, 'SELECT id FROM notes'),
+    storedRows(destination.path, 'SELECT status FROM sync_attempts'),
+  ];
+  await notesPipeline(destination, ['b']).run();
+
+  assert.ok(refused instanceof SchemaDriftError, String(refused));
+  assert.deepEqual(refused.objects, [
+    { name: '_elt_shapes', kind: 'table', drift: 'missing' },
+  ]);
+  assert.deepEqual(kept, [[{ id: 'a' }], [{ status: 'succeeded' }]]);
+  assert.deepEqual(
+    storedRows(destination.path, 'SELECT id FROM notes ORDER BY id'),
+    [{ id: 'a' }, { id: 'b' }],
+  );
 });
 
 // Each way into the file that only checks the warehouse, and how it is

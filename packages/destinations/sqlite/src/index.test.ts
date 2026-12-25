@@ -32,7 +32,6 @@ import {
   CopyConfiguration,
   DocumentParser,
   type FailureType,
-  type FieldSchema,
   type FileContent,
   Gauge,
   LocalFiles,
@@ -505,99 +504,6 @@ test('every name is sanitized as Airbyte does, around the names SQLite takes as 
   assert.equal(reloaded.LOADED_AT_1, 'a:LOADED_AT');
 });
 
-void test.each(
-  [
-    [
-      'address',
-      {
-        type: 'object',
-        description: 'Where it goes.',
-        properties: { city: { type: 'string', description: 'The city.' } },
-        required: ['city'],
-      },
-      'struct(city text)',
-    ],
-    [
-      'tags',
-      {
-        type: 'array',
-        description: 'Tags.',
-        items: { type: ['string', 'null'] },
-      },
-      'text?[]',
-    ],
-  ] as const satisfies readonly (readonly [string, FieldSchema, string])[],
-  ([name, field, spelling]) =>
-    test(`the field ${name}, which is ${spelling}, is refused by name before the source is read`, async () => {
-      class OrderSource extends LiveSource {
-        readonly identity = 'orders';
-        readonly orders: Stream;
-        protected readonly catalog: Catalog;
-        reads = 0;
-
-        constructor(properties: Properties) {
-          super();
-          this.orders = new Stream({
-            name: 'orders',
-            jsonSchema: {
-              type: 'object',
-              description: 'One order.',
-              properties,
-              required: Object.keys(properties),
-            },
-            supportedSyncModes: ['full_refresh'],
-          });
-          this.catalog = new Catalog([this.orders]);
-        }
-
-        override coverage() {
-          return { description: 'test', selection: {} };
-        }
-
-        protected override async open() {
-          return new AsyncDisposableStack();
-        }
-
-        override changeSignals(streams: readonly Stream[]) {
-          return filled(streams);
-        }
-
-        protected override async *extract(configuration: CopyConfiguration) {
-          this.reads += 1;
-          yield { stream: configuration.stream.name, data: {} };
-        }
-      }
-
-      await using scratch = await new TemporaryFiles().directory('elt-orders-');
-      const source = new OrderSource({ [name]: field });
-      const destination = withWarehouse(
-        new SQLiteDestination({ path: join(scratch.path, 'orders.sqlite') }),
-      );
-
-      await assert.rejects(
-        async () =>
-          new Pipeline({
-            clock: globalThis,
-            history: new SQLiteSyncHistory(),
-            connections: [
-              new Connection({
-                name: 'orders',
-                source,
-                destination,
-                steps: [new Copy(source.orders, destination.table('orders'))],
-              }),
-            ],
-            admission: new SemaphoreSlim(1),
-          }).run(),
-        {
-          name: 'TypeError',
-          message: `SQLite stores a list of scalars or of objects of scalars; field ${name} is ${spelling}`,
-        },
-      );
-      assert.equal(source.reads, 0);
-    }),
-);
-
 test('array fields load as JSON arrays that SQLite checks and reads element by element', async () => {
   class ListSource extends LiveSource {
     override coverage() {
@@ -706,47 +612,70 @@ test('array fields load as JSON arrays that SQLite checks and reads element by e
 test('an array element of the wrong type fails its copy for each item type a stream declares, also when it is almost of that type', async () => {
   // Each item type, with an element that a looser check would take.
   const cases = [
-    { items: { type: 'string' }, element: 1, kind: 'text' },
-    { items: { type: 'integer' }, element: 1.5, kind: 'integer' },
-    { items: { type: 'number' }, element: '1', kind: 'real' },
-    { items: { type: 'boolean' }, element: 1, kind: 'boolean' },
+    {
+      items: { type: 'string' },
+      element: 1,
+      kind: 'text',
+      requires: 'text[]',
+    },
+    {
+      items: { type: 'integer' },
+      element: 1.5,
+      kind: 'integer',
+      requires: 'integer[]',
+    },
+    {
+      items: { type: 'number' },
+      element: '1',
+      kind: 'real',
+      requires: 'real[]',
+    },
+    {
+      items: { type: 'boolean' },
+      element: 1,
+      kind: 'boolean',
+      requires: 'boolean[]',
+    },
     {
       items: { type: 'string', format: 'date' },
       element: '2026-02-30',
       kind: 'date',
+      requires: 'date[]',
     },
     {
       items: { type: 'string', format: 'date-time' },
       element: '2026-11-02',
       kind: 'timestamp',
+      requires: 'date-time(3)[]',
     },
     {
       items: { type: 'string', format: 'int64' },
       element: '1.5',
       kind: 'int64',
+      requires: 'int64[]',
     },
   ] as const;
-  const streams = cases.map(
-    ({ kind, items }) =>
-      new Stream({
-        name: kind,
-        jsonSchema: {
-          description: 'One test record.',
-          type: 'object',
-          properties: {
-            id: { description: 'Id of the record.', type: 'string' },
-            values: {
-              description: 'Values of the record.',
-              type: 'array',
-              items,
-            },
+  const declared = cases.map(({ kind, items, requires }) => ({
+    requires,
+    stream: new Stream({
+      name: kind,
+      jsonSchema: {
+        description: 'One test record.',
+        type: 'object',
+        properties: {
+          id: { description: 'Id of the record.', type: 'string' },
+          values: {
+            description: 'Values of the record.',
+            type: 'array',
+            items,
           },
-          required: ['id', 'values'],
         },
-        primaryKey: ['id'],
-        supportedSyncModes: ['full_refresh'],
-      }),
-  );
+        required: ['id', 'values'],
+      },
+      primaryKey: ['id'],
+      supportedSyncModes: ['full_refresh'],
+    }),
+  }));
   // A source that validates nothing, so the destination is the last check.
   class ListSource extends LiveSource {
     override coverage() {
@@ -758,7 +687,9 @@ test('an array element of the wrong type fails its copy for each item type a str
     }
 
     readonly identity = 'lists';
-    protected readonly catalog = new Catalog(streams);
+    protected readonly catalog = new Catalog(
+      declared.map(({ stream }) => stream),
+    );
 
     override changeSignals(streams: readonly Stream[]) {
       return filled(streams);
@@ -782,7 +713,7 @@ test('an array element of the wrong type fails its copy for each item type a str
     }),
   );
 
-  for (const stream of streams)
+  for (const { stream, requires } of declared)
     await assert.rejects(
       new Pipeline({
         clock: globalThis,
@@ -797,8 +728,15 @@ test('an array element of the wrong type fails its copy for each item type a str
         ],
         admission: new SemaphoreSlim(1),
       }).run(),
-      new RegExp(`Field "values" requires an array of ${stream.name} `),
-      stream.name,
+      (error) => {
+        assert.ok(
+          String(error).includes(
+            `Field "values" requires ${requires} (not null)`,
+          ),
+          String(error),
+        );
+        return true;
+      },
     );
 });
 
@@ -908,7 +846,7 @@ test('an array of objects loads as a JSON array of objects, which SQLite reads f
   );
 });
 
-test('an array item whose field is not a scalar fails its copy', async () => {
+test('an array item with an object in a text field fails its copy', async () => {
   // A source that validates nothing, so the destination is the last check.
   class PageSource extends LiveSource {
     override coverage() {
@@ -984,7 +922,7 @@ test('an array item whose field is not a scalar fails its copy', async () => {
       ],
       admission: new SemaphoreSlim(1),
     }).run(),
-    /Field "copies" requires an array of object/,
+    /Field "copies" requires struct\(language text, url text\)\[\] \(not null\)/,
   );
 });
 

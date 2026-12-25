@@ -2,8 +2,13 @@ import type { SQLInputValue } from 'node:sqlite';
 
 import { quoteIdentifier } from '@zukhruf/sql/sqlite';
 
-import type { DeclaredFormat, DocumentParser, FileReference } from '@eltjs/elt';
-import { FileRead, isCalendarDate, isTimestamp } from '@eltjs/elt';
+import type {
+  DeclaredFormat,
+  DocumentParser,
+  FileReference,
+  NestedShape,
+} from '@eltjs/elt';
+import { FieldShape, FileRead, isCalendarDate, isTimestamp } from '@eltjs/elt';
 
 // STRICT tables accept only these types, so dates and times are their
 // canonical ISO text, which sorts in time order, and exact decimals are text.
@@ -19,8 +24,8 @@ const storageTypes = {
   timestamp: 'TEXT',
   local_timestamp: 'TEXT',
   local_time: 'TEXT',
-  // An object of scalar fields, only as an item of an array column.
-  object: 'TEXT',
+  // A list or an object, as its canonical JSON text.
+  json: 'TEXT',
 } as const;
 
 type Kind = keyof typeof storageTypes;
@@ -36,17 +41,10 @@ const formatKinds = {
   base64: 'blob',
 } as const satisfies Record<DeclaredFormat['name'], Kind>;
 
-// The kinds a column holds without a format. The other kinds hold text that
-// only a format can check, so a column gets them from its format.
+// The kinds a column holds without a format or a shape. The other kinds hold
+// text that only a format or a shape can check, so a column gets them from it.
 type PlainKind =
-  | 'text'
-  | 'integer'
-  | 'real'
-  | 'blob'
-  | 'boolean'
-  | 'date'
-  | 'timestamp'
-  | 'object';
+  'text' | 'integer' | 'real' | 'blob' | 'boolean' | 'date' | 'timestamp';
 const plainKinds: ReadonlySet<string> = new Set<PlainKind>([
   'text',
   'integer',
@@ -55,12 +53,11 @@ const plainKinds: ReadonlySet<string> = new Set<PlainKind>([
   'boolean',
   'date',
   'timestamp',
-  'object',
 ]);
 
-// What a column holds: a kind of its own, or a string format, which decides
-// the kind.
-export type SQLiteColumnType = PlainKind | DeclaredFormat;
+// What a column holds: a kind of its own, a string format, which decides the
+// kind, or the shape of a list or an object.
+export type SQLiteColumnType = PlainKind | DeclaredFormat | NestedShape;
 
 // GLOB for a fraction of a second with exactly this many digits.
 const fraction = (precision: number) =>
@@ -110,8 +107,6 @@ export class SQLiteColumn {
   readonly isPrimaryKey: boolean;
   readonly nullable: boolean;
   readonly optional: boolean;
-  // An array of kind, stored as a JSON array in TEXT.
-  readonly array: boolean;
   readonly fileRead?: FileRead;
 
   constructor(
@@ -121,7 +116,6 @@ export class SQLiteColumn {
       nullable: boolean;
       optional: boolean;
       primaryKey: boolean;
-      array?: boolean;
       fileRead?: FileRead;
       name?: string;
     },
@@ -131,12 +125,11 @@ export class SQLiteColumn {
     if (typeof type === 'string' && !plainKinds.has(type))
       throw new TypeError('Unsupported SQLite column type');
     this.type = type;
-    const kind = typeof type === 'string' ? type : formatKinds[type.name];
-    this.array = options.array ?? false;
-    if (this.array && (kind === 'blob' || options.primaryKey))
-      throw new TypeError(
-        'Array columns hold scalar values or objects and cannot be keys',
-      );
+    if (typeof type === 'string') this.kind = type;
+    else if (type instanceof FieldShape) this.kind = 'json';
+    else this.kind = formatKinds[type.name];
+    if (this.kind === 'json' && options.primaryKey)
+      throw new TypeError('A list or an object cannot be a key');
     this.fileRead = options.fileRead;
     if (
       this.fileRead !== undefined &&
@@ -145,7 +138,6 @@ export class SQLiteColumn {
       throw new TypeError('Column file read must match its field');
     this.field = field;
     this.name = options.name ?? field;
-    this.kind = kind;
     this.isPrimaryKey = options.primaryKey;
     this.nullable = !options.primaryKey && options.nullable;
     this.optional = !options.primaryKey && options.optional;
@@ -157,7 +149,6 @@ export class SQLiteColumn {
       nullable: false,
       optional: false,
       primaryKey: true,
-      array: this.array,
       fileRead: this.fileRead,
       name: this.name,
     });
@@ -168,14 +159,13 @@ export class SQLiteColumn {
       nullable: false,
       optional: false,
       primaryKey: this.isPrimaryKey,
-      array: this.array,
       fileRead: this.fileRead,
       name: this.name,
     });
   }
 
   from(file: FileReference): SQLiteColumn {
-    if (this.array || this.kind !== 'text')
+    if (this.kind !== 'text')
       throw new TypeError(
         'Files require a TEXT column of parsed text or stored references',
       );
@@ -208,7 +198,6 @@ export class SQLiteColumn {
       nullable: this.nullable,
       optional: this.optional,
       primaryKey: this.isPrimaryKey,
-      array: this.array,
       fileRead: this.fileRead,
       name,
     });
@@ -219,7 +208,6 @@ export class SQLiteColumn {
   }
 
   get storageType(): string {
-    if (this.array) return 'TEXT';
     return storageTypes[this.kind];
   }
 
@@ -232,15 +220,13 @@ export class SQLiteColumn {
   }
 
   // The column's type as readers see it in the catalog.
+  // A list or an object has the spelling of its shape, and a scalar its kind
+  // with the precision and scale its format declares, as SQL writes them; a
+  // timestamp of milliseconds is the plain kind.
   get dataType(): string {
-    return this.array ? `${this.#typeName}[]` : this.#typeName;
-  }
-
-  // The kind with the precision and scale its format declares, as SQL writes
-  // them; a timestamp of milliseconds is the plain kind.
-  get #typeName(): string {
     const { type } = this;
     if (typeof type === 'string') return type;
+    if (type instanceof FieldShape) return type.spelling;
     switch (type.name) {
       case 'date-time':
         return type.precision === 3
@@ -258,18 +244,21 @@ export class SQLiteColumn {
     }
   }
 
+  // A CHECK that keeps the value of the column canonical, or its JSON a list or
+  // an object, as its shape is.
+  get #check(): string {
+    const { type } = this;
+    if (typeof type === 'string') return canonical(type, this.quotedName);
+    if (type instanceof FieldShape)
+      return ` CHECK (json_valid(${this.quotedName}) AND json_type(${this.quotedName}) = '${type.kind === 'list' ? 'array' : 'object'}')`;
+    return canonical(this.kind, this.quotedName, type);
+  }
+
   get definition(): string {
-    const check = this.array
-      ? ` CHECK (json_valid(${this.quotedName}) AND json_type(${this.quotedName}) = 'array')`
-      : canonical(
-          this.kind,
-          this.quotedName,
-          typeof this.type === 'string' ? undefined : this.type,
-        );
     // A field the stream requires stays nullable in storage: rows loaded
     // before it was added have no value for it. Records are still checked for
     // it when they are written (encode).
-    return `${this.quotedName} ${this.storageType}${this.isPrimaryKey ? ' PRIMARY KEY NOT NULL' : ''}${check}`;
+    return `${this.quotedName} ${this.storageType}${this.isPrimaryKey ? ' PRIMARY KEY NOT NULL' : ''}${this.#check}`;
   }
 
   encode(record: unknown): SQLInputValue {
@@ -286,14 +275,10 @@ export class SQLiteColumn {
     const value: unknown = Reflect.get(record, this.field);
     if (value === null && this.nullable) return null;
     const { type } = this;
-    if (this.array) {
-      if (
-        Array.isArray(value) &&
-        value.every((element) => this.#element(element))
-      )
-        return JSON.stringify(value);
+    if (type instanceof FieldShape) {
+      if (type.accepts(value)) return type.json(value, this.field);
       throw new TypeError(
-        `Field ${JSON.stringify(this.field)} requires an array of ${this.kind}${this.nullable ? ' or null' : ' (not null)'}`,
+        `Field ${JSON.stringify(this.field)} requires ${type.spelling}${this.nullable ? ' or null' : ' (not null)'}`,
       );
     }
     if (typeof type !== 'string') {
@@ -333,48 +318,9 @@ export class SQLiteColumn {
         break;
       case 'blob':
         if (value instanceof Uint8Array) return value;
-        break;
-      // An object is only an array's item, which the array branch encodes.
-      case 'object':
     }
     throw new TypeError(
       `Field ${JSON.stringify(this.field)} requires ${this.kind}${this.nullable ? ' or null' : ' (not null)'}`,
     );
-  }
-
-  // Whether a JSON array element keeps this kind's value exactly.
-  #element(value: unknown): boolean {
-    const { type } = this;
-    if (typeof type !== 'string')
-      return typeof value === 'string' && type.accepts(value);
-    switch (type) {
-      case 'text':
-        return typeof value === 'string';
-      case 'boolean':
-        return typeof value === 'boolean';
-      case 'integer':
-        return Number.isSafeInteger(value);
-      case 'real':
-        return typeof value === 'number' && Number.isFinite(value);
-      case 'date':
-        return isCalendarDate(value);
-      case 'timestamp':
-        return isTimestamp(value);
-      case 'object':
-        return (
-          value !== null &&
-          typeof value === 'object' &&
-          !Array.isArray(value) &&
-          Object.values(value).every(
-            (field) =>
-              field === null ||
-              typeof field === 'string' ||
-              typeof field === 'boolean' ||
-              (typeof field === 'number' && Number.isFinite(field)),
-          )
-        );
-      default:
-        return false;
-    }
   }
 }
