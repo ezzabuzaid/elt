@@ -2,7 +2,7 @@
   "name": "@eltjs/source-hugging-face-dataset",
   "version": "0.12.0",
   "private": true,
-  "description": "An elt source for a Hugging Face dataset that hf download put on this disk: each config is a stream, and a run loads only what a new revision changed.",
+  "description": "An elt source for a Hugging Face dataset on this disk, which hf download brought or a program wrote: each config is a stream, and a run loads only what changed.",
   "license": "Apache-2.0",
   "repository": {
     "type": "git",
