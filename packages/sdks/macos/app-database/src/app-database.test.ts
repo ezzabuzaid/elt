@@ -4,6 +4,7 @@ import { chmod, mkdir } from 'node:fs/promises';
 import { join } from 'node:path';
 import { test } from 'node:test';
 
+import { ChangeWatcher, type Outcome } from '@zukhruf/async';
 import { TemporaryFiles } from '@zukhruf/fs';
 import {
   DataVersion,
@@ -43,6 +44,34 @@ function database(): AppDatabase {
 function created(path: string): void {
   using db = open(path, { journal: new RollbackJournal() });
   db.exec('CREATE TABLE item (id INTEGER PRIMARY KEY, title TEXT)');
+}
+
+// The outcome of each check of version, after the step for that check: a
+// Check cannot be built outside a watch, so the version is read through one.
+async function checked(
+  version: AppDatabaseVersion,
+  steps: readonly (() => void)[],
+): Promise<Outcome[]> {
+  const stop = new AbortController();
+  const checks = new ChangeWatcher([version], {
+    interval: 5,
+    timeout: 1000,
+    clock: globalThis,
+  }).watch(stop.signal);
+  try {
+    const outcomes: Outcome[] = [];
+    for (const step of steps) {
+      step();
+      const { value } = await checks.next();
+      const outcome = value?.get(version);
+      assert.ok(outcome);
+      outcomes.push(outcome);
+    }
+    return outcomes;
+  } finally {
+    stop.abort();
+    await checks.return();
+  }
 }
 
 test('a snapshot of a store that is not there is the SDK unavailable error, caused by the package one', async () => {
@@ -224,21 +253,28 @@ test('a store that lacks a column the reader reads is the package missing-column
   );
 });
 
-test('the version of a store that is not there reads as unavailable, and as a version once the owner creates the store', async () => {
+test('a store that is not there is a change that does not fail the watch, and the store its owner creates is a change again', async () => {
   await using dir = await new TemporaryFiles().directory('app-database-');
   const path = join(dir.path, 'store.sqlite');
   using version = database().version(path);
 
-  const before = version.current;
-  created(path);
-  const after = version.current;
+  const outcomes = await checked(version, [
+    () => {},
+    () => {},
+    () => created(path),
+    () => {},
+  ]);
 
-  assert.equal(before, 'unavailable');
-  assert.equal(typeof after, 'number');
+  assert.deepEqual(outcomes, [
+    { state: 'changed' },
+    { state: 'unchanged' },
+    { state: 'changed' },
+    { state: 'unchanged' },
+  ]);
 });
 
 test(
-  'the version of a store the owner replaced with a file this process cannot open reads as unavailable, and as a version again once a readable store is back',
+  'a store the owner replaced with a file this process cannot open is a change that does not fail the watch, and a readable store is a change again',
   {
     // chmod denies nothing on Windows, and nothing to root.
     skip: process.platform === 'win32' || process.getuid?.() === 0,
@@ -247,56 +283,72 @@ test(
     await using dir = await new TemporaryFiles().directory('app-database-');
     const path = join(dir.path, 'store.sqlite');
     created(path);
-    using version = database().version(path);
-    const opened = version.current;
     const denied = join(dir.path, 'denied.sqlite');
     created(denied);
     await chmod(denied, 0o000);
     const readable = join(dir.path, 'readable.sqlite');
     created(readable);
+    using version = database().version(path);
 
-    renameSync(denied, path);
-    const replaced = version.current;
-    renameSync(readable, path);
-    const back = version.current;
+    const outcomes = await checked(version, [
+      () => {},
+      () => renameSync(denied, path),
+      () => {},
+      () => renameSync(readable, path),
+      () => {},
+    ]);
 
-    assert.equal(typeof opened, 'number');
-    assert.equal(replaced, 'unavailable');
-    assert.equal(typeof back, 'number');
+    assert.deepEqual(outcomes, [
+      { state: 'changed' },
+      { state: 'changed' },
+      { state: 'unchanged' },
+      { state: 'changed' },
+      { state: 'unchanged' },
+    ]);
   },
 );
 
-test('a version whose first read of an opened store fails closes that store, and the next read opens it again', () => {
+test('a version closes a store whose first read fails, and an open store that becomes unavailable, and the next read opens it again', async () => {
   // SQLite gives no way to fail data_version just after an open, so each open
   // reads a database that DataVersion takes in place of a file. The first
-  // fails its second observation, the read of the version.
+  // fails its second observation, the read of the version. The second is read
+  // twice, and then it is one that this process cannot open.
+  const failure = new Error('disk I/O error');
+  const unavailable = new VersionUnavailableError('store.sqlite', failure);
   let opened = 0;
   let closed = 0;
-  const open = () => {
+  const version = new AppDatabaseVersion(() => {
     opened += 1;
     let observations = 0;
     return new DataVersion('store.sqlite', {
       observe: () => {
         observations += 1;
-        if (opened === 1 && observations === 2)
-          throw new Error('disk I/O error');
+        if (opened === 1 && observations === 2) throw failure;
+        if (opened === 2 && observations === 4) throw unavailable;
         return 'observed';
       },
       [Symbol.dispose]: () => {
         closed += 1;
       },
     });
-  };
-  const version = new AppDatabaseVersion(open);
+  });
 
-  assert.throws(() => version.current, { message: 'disk I/O error' });
-  const closedAfterFailure = closed;
-  const next = version.current;
+  const closedBefore: number[] = [];
+  const step = () => {
+    closedBefore.push(closed);
+  };
+  const outcomes = await checked(version, [step, step, step, step, step]);
   version[Symbol.dispose]();
 
-  assert.equal(closedAfterFailure, 1);
-  assert.equal(next, 0);
-  assert.deepEqual({ opened, closed }, { opened: 2, closed: 2 });
+  assert.deepEqual(outcomes, [
+    { state: 'failed', error: failure },
+    { state: 'changed' },
+    { state: 'unchanged' },
+    { state: 'changed' },
+    { state: 'changed' },
+  ]);
+  assert.deepEqual(closedBefore, [0, 1, 1, 1, 2]);
+  assert.deepEqual({ opened, closed }, { opened: 3, closed: 3 });
 });
 
 test('the last write of a store that is not there is the SDK unavailable error', async () => {

@@ -1,6 +1,6 @@
 import { type FSWatcher, watch } from 'node:fs';
 
-import { Gauge } from '@zukhruf/async';
+import { type Check, Gauge } from '@zukhruf/async';
 
 import type { AppDatabaseVersion } from '@eltjs/sdk-macos-app-database';
 
@@ -29,7 +29,7 @@ export class MailVersion extends Gauge<string> implements Disposable {
     this.#state = this.#closed();
   }
 
-  protected async read(): Promise<string> {
+  protected async read(check: Check): Promise<string> {
     const reading = this.#state;
     // The errno of a failed watch is a system failure, which the next check
     // reads again (elt ADR 0020).
@@ -37,7 +37,7 @@ export class MailVersion extends Gauge<string> implements Disposable {
       this.#state = this.#closed();
       throw reading.error;
     }
-    const { value, state } = await reading.read();
+    const { value, state } = await reading.read(check);
     // A change watcher abandons a read at a stop or a timeout, and the read
     // goes on. When another state took over meanwhile, the watch that this
     // read opened closes.
@@ -62,7 +62,7 @@ export class MailVersion extends Gauge<string> implements Disposable {
 type VersionRead = { readonly value: string; readonly state: VersionState };
 
 interface VersionState extends Disposable {
-  read(): Promise<VersionRead>;
+  read(check: Check): Promise<VersionRead>;
 }
 
 // Nothing is open: the read finds the current version folder, then watches
@@ -82,7 +82,7 @@ class Closed implements VersionState {
     this.#failed = failed;
   }
 
-  async read(): Promise<VersionRead> {
+  async read(check: Check): Promise<VersionRead> {
     const directory = await this.#directory.read();
     // An index that fails its first read closes the watch, and the next read
     // tries again.
@@ -94,9 +94,9 @@ class Closed implements VersionState {
         this.#failed,
       ),
     );
-    const value = watching.value;
+    const read = await watching.read(check);
     opened.move();
-    return { value, state: watching };
+    return read;
   }
 
   // Nothing is open.
@@ -120,12 +120,9 @@ class Watching implements VersionState {
     this.#watcher.on('error', failed);
   }
 
-  get value(): string {
-    return `${this.#index.current}:${this.#events}`;
-  }
-
-  async read(): Promise<VersionRead> {
-    return { value: this.value, state: this };
+  async read(check: Check): Promise<VersionRead> {
+    const index = await this.#index.value(check);
+    return { value: JSON.stringify([index, this.#events]), state: this };
   }
 
   [Symbol.dispose](): void {

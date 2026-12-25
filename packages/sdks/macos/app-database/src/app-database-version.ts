@@ -1,16 +1,14 @@
-import { Gauge } from '@zukhruf/async';
+import { TargetGauge } from '@zukhruf/async';
 import {
   type DataVersion,
   UnavailableError,
 } from '@zukhruf/sqlite-data-version';
 
 // What a change watcher reads of one store of an app. It opens the database
-// at its first read, and again after the store was unavailable: a store that
-// is not there, or that this process cannot open, reads as unavailable. Its
-// appearance is thus a change, and the read of its streams reports why (elt
-// ADR 0020).
+// at its first read, and again after the store was unavailable: not there, or
+// replaced by its owner with one that this process cannot open.
 export class AppDatabaseVersion
-  extends Gauge<number | 'unavailable'>
+  extends TargetGauge<number>
   implements Disposable
 {
   #state: VersionState;
@@ -21,14 +19,19 @@ export class AppDatabaseVersion
     this.#state = new Closed(open);
   }
 
-  get current(): number | 'unavailable' {
-    const { value, state } = this.#state.read();
-    this.#state = state;
-    return value;
+  protected async readTarget(): Promise<number> {
+    try {
+      const opened = this.#state.read();
+      this.#state = opened;
+      return opened.current;
+    } catch (error) {
+      this.#state = this.#state.after(error);
+      throw error;
+    }
   }
 
-  protected async read(): Promise<number | 'unavailable'> {
-    return this.current;
+  protected unavailable(error: unknown): boolean {
+    return error instanceof UnavailableError;
   }
 
   [Symbol.dispose](): void {
@@ -36,16 +39,14 @@ export class AppDatabaseVersion
   }
 }
 
-type VersionRead = {
-  readonly value: number | 'unavailable';
-  readonly state: VersionState;
-};
-
 interface VersionState extends Disposable {
-  read(): VersionRead;
+  read(): Opened;
+  // The state after a read that failed with the error.
+  after(error: unknown): VersionState;
 }
 
-// Each read tries to open the database; the first that can reads it open.
+// Each read tries to open the database. One that fails its first read closes,
+// and the next read opens it again.
 class Closed implements VersionState {
   readonly #open: () => DataVersion;
 
@@ -53,46 +54,42 @@ class Closed implements VersionState {
     this.#open = open;
   }
 
-  read(): VersionRead {
-    // A database that fails its first read closes, and the next read opens
-    // it again.
-    using opened = new DisposableStack();
-    let version: DataVersion;
-    try {
-      version = opened.use(this.#open());
-    } catch (error) {
-      if (error instanceof UnavailableError)
-        return { value: 'unavailable', state: this };
-      throw error;
-    }
-    const read = new Opened(this.#open, version).read();
-    opened.move();
-    return read;
+  read(): Opened {
+    using opening = new DisposableStack();
+    const opened = new Opened(this.#open, opening.use(this.#open()));
+    opening.move();
+    return opened;
+  }
+
+  after(): this {
+    return this;
   }
 
   // Nothing is open.
   [Symbol.dispose](): void {}
 }
 
-// A store that the owner replaced with one this process cannot open is
-// unavailable again, until a readable one is back.
+// One reading of the open database. When the owner replaced it with one that
+// this process cannot open, it closes and the next read opens it again.
 class Opened implements VersionState {
+  readonly current: number;
   readonly #open: () => DataVersion;
   readonly #version: DataVersion;
 
   constructor(open: () => DataVersion, version: DataVersion) {
     this.#open = open;
     this.#version = version;
+    this.current = version.current;
   }
 
-  read(): VersionRead {
-    try {
-      return { value: this.#version.current, state: this };
-    } catch (error) {
-      if (!(error instanceof UnavailableError)) throw error;
-      this.#version[Symbol.dispose]();
-      return { value: 'unavailable', state: new Closed(this.#open) };
-    }
+  read(): Opened {
+    return new Opened(this.#open, this.#version);
+  }
+
+  after(error: unknown): VersionState {
+    if (!(error instanceof UnavailableError)) return this;
+    this.#version[Symbol.dispose]();
+    return new Closed(this.#open);
   }
 
   [Symbol.dispose](): void {

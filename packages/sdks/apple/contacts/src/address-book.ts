@@ -1,7 +1,7 @@
 import { type Dirent, readdirSync } from 'node:fs';
 import { join } from 'node:path';
 
-import { Gauge } from '@zukhruf/async';
+import { type Check, Gauge } from '@zukhruf/async';
 import { UnavailableError } from '@zukhruf/sqlite-data-version';
 
 import {
@@ -82,7 +82,7 @@ export class AddressBookVersion extends Gauge<string> implements Disposable {
     this.directory = directory;
   }
 
-  protected async read(): Promise<string> {
+  protected async read(check: Check): Promise<string> {
     const paths = storeDirectories(this.directory).map(({ directory }) =>
       join(directory, storeFile),
     );
@@ -91,16 +91,19 @@ export class AddressBookVersion extends Gauge<string> implements Disposable {
         version[Symbol.dispose]();
         this.#stores.delete(path);
       }
-    return JSON.stringify(
-      paths.map((path) => {
+    // The reads start together, before this read first waits: a watch that
+    // stops meanwhile disposes every version they opened.
+    const versions = await Promise.all(
+      paths.map(async (path) => {
         let version = this.#stores.get(path);
         if (version === undefined) {
           version = appDatabase.version(path);
           this.#stores.set(path, version);
         }
-        return [path, version.current];
+        return [path, await version.value(check)];
       }),
     );
+    return JSON.stringify(versions);
   }
 
   [Symbol.dispose](): void {

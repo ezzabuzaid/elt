@@ -1,7 +1,7 @@
 import { type Dirent, readdirSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 
-import { Gauge } from '@zukhruf/async';
+import { type Check, Gauge } from '@zukhruf/async';
 
 import type {
   AppDatabaseVersion,
@@ -49,14 +49,19 @@ export class SafariHistoryVersion extends Gauge<string> implements Disposable {
     this.#location = location;
   }
 
-  protected async read(): Promise<string> {
+  protected async read(check: Check): Promise<string> {
     const paths = historyFiles(this.#location);
     for (const [path, version] of this.#databases)
       if (!paths.includes(path)) {
         version[Symbol.dispose]();
         this.#databases.delete(path);
       }
-    return paths.map((path) => this.#version(path)).join(',');
+    // The reads start together, before this read first waits: a watch that
+    // stops meanwhile disposes every version they opened.
+    const versions = await Promise.all(
+      paths.map((path) => this.#version(path).value(check)),
+    );
+    return versions.join(',');
   }
 
   [Symbol.dispose](): void {
@@ -64,12 +69,12 @@ export class SafariHistoryVersion extends Gauge<string> implements Disposable {
     this.#databases.clear();
   }
 
-  #version(path: string): number | 'unavailable' {
+  #version(path: string): AppDatabaseVersion {
     let version = this.#databases.get(path);
     if (version === undefined) {
       version = appDatabase.version(path);
       this.#databases.set(path, version);
     }
-    return version.current;
+    return version;
   }
 }

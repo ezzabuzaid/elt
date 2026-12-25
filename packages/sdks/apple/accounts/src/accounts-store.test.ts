@@ -6,6 +6,7 @@ import { join } from 'node:path';
 import type { DatabaseSync } from 'node:sqlite';
 import { test } from 'node:test';
 
+import { ChangeWatcher } from '@zukhruf/async';
 import { TemporaryFiles } from '@zukhruf/fs';
 import { RollbackJournal, open } from '@zukhruf/sqlite-open';
 import { MissingColumnsError } from '@zukhruf/sqlite-snapshot';
@@ -494,15 +495,28 @@ test('a store that is not there fails with StoreUnavailableError, saying so and 
 test('the store version changes when another connection commits', async () => {
   await using scratch = await ScratchAccountsStore.create();
   using version = new AccountsStore(scratch.path).version();
-  const before = version.current;
+  const stop = new AbortController();
+  const checks = new ChangeWatcher([version], {
+    interval: 5,
+    timeout: 1000,
+    clock: globalThis,
+  }).watch(stop.signal);
+  try {
+    await checks.next();
+    const { value: idle } = await checks.next();
+    await scratch.account({
+      pk: 1,
+      identifier: 'ACCOUNT',
+      type: 'com.apple.account.IMAP',
+    });
+    const { value: committed } = await checks.next();
 
-  await scratch.account({
-    pk: 1,
-    identifier: 'ACCOUNT',
-    type: 'com.apple.account.IMAP',
-  });
-
-  assert.notEqual(version.current, before);
+    assert.deepEqual(idle?.get(version), { state: 'unchanged' });
+    assert.deepEqual(committed?.get(version), { state: 'changed' });
+  } finally {
+    stop.abort();
+    await checks.return();
+  }
 });
 
 test('a table in a layout this reader does not know fails only its own reads, and accounts still read from the same snapshot', async () => {
