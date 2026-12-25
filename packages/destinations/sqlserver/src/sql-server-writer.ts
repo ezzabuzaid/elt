@@ -750,17 +750,17 @@ export abstract class SqlServerWriter extends Writer<'sqlserver'> {
   // swapTimeout, as a swap does: a reader that holds the table fails the copy
   // until the next run, and the transaction leaves the table as it was. A row
   // with a value in a column that the change converts or makes again changes
-  // or loses the value, so it is a new version: the history keeps the row as
-  // it was, and its row hash becomes NULL, which matches no record until a
-  // commit writes the row again. A column that the change adds is NULL in each
-  // row, which a row hash does not count. The history follows the new shape; a
-  // change of type that is not a widening expires each position before the
-  // commit. A commit that kept no row and expired no position takes back its
-  // commit row. The key hashes cannot be made again from the stored rows, so a
-  // table whose key index is of another key refuses its stored rows' type. A
-  // refusal fails the copy, unless afterRefusal reloads the stream from its
-  // upstream instead, into a hidden target that complete() swaps in (ADR
-  // 0052).
+  // or loses the value, so it is a new version, and its row hash becomes NULL,
+  // which matches no record until a commit writes the row again. The history
+  // keeps the row as it was and follows the new shape, unless a change of type
+  // is not a widening or a nested column changes its shape: the history then
+  // keeps no row, and each position before the commit expires. A column that
+  // the change adds is NULL in each row, which a row hash does not count. A
+  // commit that kept no row and expired no position takes back its commit row.
+  // The key hashes cannot be made again from the stored rows, so a table whose
+  // key index is of another key refuses its stored rows' type. A refusal fails
+  // the copy, unless afterRefusal reloads the stream from its upstream
+  // instead, into a hidden target that complete() swaps in (ADR 0052).
   async #evolve(
     load: SqlServerLoad,
     stage: string,
