@@ -41,10 +41,10 @@
   },
   "devDependencies": {
     "@eltjs/elt-sqlite": "*",
-    "@zukhruf/async": "^0.8.790",
-    "@zukhruf/fs": "^0.8.790",
-    "@zukhruf/parameterized-test": "^0.8.790",
-    "@zukhruf/sqlite-open": "^0.8.790",
+    "@zukhruf/async": "^0.8.794",
+    "@zukhruf/fs": "^0.8.794",
+    "@zukhruf/parameterized-test": "^0.8.794",
+    "@zukhruf/sqlite-open": "^0.8.794",
     "hyparquet-writer": "^0.18.12"
   }
 }
