@@ -3,8 +3,10 @@ import { quoteIdentifier } from '@zukhruf/sql/postgres';
 import {
   type DeclaredFormat,
   type DocumentParser,
+  FieldShape,
   FileRead,
   type FileReference,
+  type NestedShape,
   isCalendarDate,
   isTimestamp,
 } from '@eltjs/elt';
@@ -23,8 +25,8 @@ const storageTypes = {
   local_timestamp: 'TIMESTAMP',
   local_time: 'TIME',
   blob: 'BYTEA',
-  // An object of scalar fields, only as an item of an array column.
-  object: 'JSONB',
+  // A list, a struct or an open object, whole.
+  json: 'JSONB',
 } as const;
 
 type Kind = keyof typeof storageTypes;
@@ -42,7 +44,7 @@ const dataTypes = {
   local_timestamp: 'timestamp without time zone',
   local_time: 'time without time zone',
   blob: 'bytea',
-  object: 'jsonb',
+  json: 'jsonb',
 } as const satisfies Record<Kind, string>;
 
 // The kind that stores each string format; base64 text loads as its bytes.
@@ -59,14 +61,7 @@ const formatKinds = {
 // The kinds a column holds without a format. The other kinds hold text that
 // only a format can check, so a column gets them from its format.
 type PlainKind =
-  | 'text'
-  | 'integer'
-  | 'real'
-  | 'blob'
-  | 'boolean'
-  | 'date'
-  | 'timestamp'
-  | 'object';
+  'text' | 'integer' | 'real' | 'blob' | 'boolean' | 'date' | 'timestamp';
 const plainKinds: ReadonlySet<string> = new Set<PlainKind>([
   'text',
   'integer',
@@ -75,26 +70,18 @@ const plainKinds: ReadonlySet<string> = new Set<PlainKind>([
   'boolean',
   'date',
   'timestamp',
-  'object',
 ]);
 
-// What a column holds: a kind of its own, or a string format, which decides
-// the kind.
-export type PostgresColumnType = PlainKind | DeclaredFormat;
+// What a column holds: a kind of its own, a string format, which decides the
+// kind, or the shape of a nested value, which is one jsonb value.
+export type PostgresColumnType = PlainKind | DeclaredFormat | NestedShape;
 
 // Postgres keeps time to the microsecond.
 const finestPrecision = 6;
 
-// An object item of an array column: its scalar fields.
-type EncodedObject = Readonly<Record<string, string | number | boolean | null>>;
-
-// A value the batch insert can carry through JSON and cast back to the column type.
-export type EncodedValue =
-  | string
-  | number
-  | boolean
-  | null
-  | readonly (string | number | boolean | EncodedObject)[];
+// A value the batch insert can carry through JSON and cast back to the column
+// type. A nested value is its JSON text.
+export type EncodedValue = string | number | boolean | null;
 
 // ISO years count astronomically, so year 0000 is 1 BC, which Postgres spells
 // as year 0001 with a BC suffix; every other year reads the same in both.
@@ -112,8 +99,6 @@ export class PostgresColumn {
   readonly isPrimaryKey: boolean;
   readonly nullable: boolean;
   readonly optional: boolean;
-  // An array of kind, stored as a native Postgres array of that type.
-  readonly array: boolean;
   readonly fileRead?: FileRead;
 
   constructor(
@@ -123,7 +108,6 @@ export class PostgresColumn {
       nullable: boolean;
       optional: boolean;
       primaryKey: boolean;
-      array?: boolean;
       fileRead?: FileRead;
       name?: string;
     },
@@ -133,12 +117,11 @@ export class PostgresColumn {
     if (typeof type === 'string' && !plainKinds.has(type))
       throw new TypeError('Unsupported Postgres column type');
     this.type = type;
-    const kind = typeof type === 'string' ? type : formatKinds[type.name];
-    this.array = options.array ?? false;
-    if (this.array && (kind === 'blob' || options.primaryKey))
-      throw new TypeError(
-        'Array columns hold scalar values or objects and cannot be keys',
-      );
+    if (typeof type === 'string') this.kind = type;
+    else if (type instanceof FieldShape) this.kind = 'json';
+    else this.kind = formatKinds[type.name];
+    if (this.kind === 'json' && options.primaryKey)
+      throw new TypeError('A nested column cannot be a key');
     this.fileRead = options.fileRead;
     if (
       this.fileRead !== undefined &&
@@ -147,7 +130,6 @@ export class PostgresColumn {
       throw new TypeError('Column file read must match its field');
     this.field = field;
     this.name = options.name ?? field;
-    this.kind = kind;
     this.isPrimaryKey = options.primaryKey;
     this.nullable = !options.primaryKey && options.nullable;
     this.optional = !options.primaryKey && options.optional;
@@ -159,7 +141,6 @@ export class PostgresColumn {
       nullable: false,
       optional: false,
       primaryKey: true,
-      array: this.array,
       fileRead: this.fileRead,
       name: this.name,
     });
@@ -170,14 +151,13 @@ export class PostgresColumn {
       nullable: false,
       optional: false,
       primaryKey: this.isPrimaryKey,
-      array: this.array,
       fileRead: this.fileRead,
       name: this.name,
     });
   }
 
   from(file: FileReference): PostgresColumn {
-    if (this.array || this.kind !== 'text')
+    if (this.kind !== 'text')
       throw new TypeError(
         'Files require a TEXT column of parsed text or stored references',
       );
@@ -210,7 +190,6 @@ export class PostgresColumn {
       nullable: this.nullable,
       optional: this.optional,
       primaryKey: this.isPrimaryKey,
-      array: this.array,
       fileRead: this.fileRead,
       name,
     });
@@ -220,46 +199,40 @@ export class PostgresColumn {
     return quoteIdentifier(this.name);
   }
 
+  get #format(): DeclaredFormat | null {
+    const { type } = this;
+    return typeof type !== 'string' && 'name' in type ? type : null;
+  }
+
   // A time finer than microseconds keeps its exact text, which sorts in time
   // order under the "C" collation, since its values share one width.
   get #exactText(): boolean {
-    const { type } = this;
+    const format = this.#format;
     return (
-      typeof type !== 'string' &&
-      (type.name === 'date-time' ||
-        type.name === 'date-time-local' ||
-        type.name === 'time-local') &&
-      type.precision > finestPrecision
+      (format?.name === 'date-time' ||
+        format?.name === 'date-time-local' ||
+        format?.name === 'time-local') &&
+      format.precision > finestPrecision
     );
   }
 
-  // The type of one value, with the precision and scale a decimal declares.
-  get #scalarType(): string {
-    const { type } = this;
+  // The type of the column, with the precision and scale a decimal declares.
+  get storageType(): string {
+    const format = this.#format;
     if (this.#exactText) return 'TEXT';
-    if (
-      typeof type !== 'string' &&
-      type.name === 'decimal' &&
-      type.precision !== undefined
-    )
-      return `NUMERIC(${[type.precision, type.scale ?? []].join(', ')})`;
+    if (format?.name === 'decimal' && format.precision !== undefined)
+      return `NUMERIC(${[format.precision, format.scale ?? []].join(', ')})`;
     return storageTypes[this.kind];
   }
 
-  get storageType(): string {
-    return `${this.#scalarType}${this.array ? '[]' : ''}`;
-  }
-
   get dataType(): string {
-    if (this.array) return 'ARRAY';
     return this.#exactText ? 'text' : dataTypes[this.kind];
   }
 
-  // This column's value read back from element index of a JSON batch row. An
-  // array's elements are cast one by one, in order; a JSON null stays NULL.
+  // This column's value read back from element index of a JSON batch row. A
+  // JSON null is NULL.
   valueFrom(row: string, index: number): string {
-    if (!this.array) return `(${row}->>${index})::${this.storageType}`;
-    return `CASE WHEN json_typeof(${row}->${index}) = 'array' THEN ARRAY(SELECT element.value::${this.#scalarType} FROM json_array_elements_text(${row}->${index}) WITH ORDINALITY AS element (value, position) ORDER BY element.position) END`;
+    return `(${row}->>${index})::${this.storageType}`;
   }
 
   // A field the stream requires stays nullable in storage: rows loaded before
@@ -282,51 +255,23 @@ export class PostgresColumn {
     }
     const value: unknown = Reflect.get(record, this.field);
     if (value === null && this.nullable) return null;
-    if (this.array) {
-      if (Array.isArray(value)) {
-        const elements = value.map((element) => this.#element(element));
-        if (elements.every((element) => element !== undefined)) return elements;
-      }
-      throw new TypeError(
-        `Field ${JSON.stringify(this.field)} requires an array of ${this.kind}${this.nullable ? ' or null' : ' (not null)'}`,
-      );
-    }
-    const encoded = this.#scalar(value);
+    const encoded = this.#encoded(value);
     if (encoded !== undefined) return encoded;
+    const expected =
+      this.type instanceof FieldShape ? this.type.spelling : this.kind;
     throw new TypeError(
-      `Field ${JSON.stringify(this.field)} requires ${this.kind}${this.nullable ? ' or null' : ' (not null)'}`,
+      `Field ${JSON.stringify(this.field)} requires ${expected}${this.nullable ? ' or null' : ' (not null)'}`,
     );
   }
 
-  // One element of an array in its batch encoding: an object item as its
-  // fields, any other as its scalar; undefined when the kind rejects it.
-  #element(
-    value: unknown,
-  ): string | number | boolean | EncodedObject | undefined {
-    if (this.kind !== 'object') return this.#scalar(value);
-    return value !== null &&
-      typeof value === 'object' &&
-      !Array.isArray(value) &&
-      Object.values(value).every(
-        (field) =>
-          field === null ||
-          typeof field === 'string' ||
-          typeof field === 'boolean' ||
-          (typeof field === 'number' && Number.isFinite(field)),
-      )
-      ? Object.fromEntries(
-          Object.entries(value).map(([key, field]) => [
-            storedText(key),
-            typeof field === 'string' ? storedText(field) : field,
-          ]),
-        )
-      : undefined;
-  }
-
-  // One scalar in its batch encoding, or undefined when the kind rejects it.
-  #scalar(value: unknown): string | number | boolean | undefined {
+  // A value in its batch encoding, or undefined when the type rejects it.
+  #encoded(value: unknown): string | number | boolean | undefined {
     const { type } = this;
     if (typeof type !== 'string') {
+      if (type instanceof FieldShape)
+        return type.accepts(value)
+          ? type.json(value, this.field, storedText)
+          : undefined;
       if (typeof value !== 'string' || !type.accepts(value)) return undefined;
       switch (type.name) {
         case 'base64':
@@ -368,8 +313,6 @@ export class PostgresColumn {
       case 'blob':
         if (value instanceof Uint8Array) return `\\x${value.toHex()}`;
         break;
-      // An object is only an array's item, which #element encodes.
-      case 'object':
     }
     return undefined;
   }

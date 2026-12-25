@@ -21,7 +21,6 @@ import {
   Copy,
   CopyConfiguration,
   DocumentParser,
-  type FieldSchema,
   Gauge,
   LocalFiles,
   type Partition,
@@ -2980,70 +2979,7 @@ test('a checkpoint lost between commit and save replays to the same rows', async
   );
 });
 
-void test.each(
-  [
-    [
-      'address',
-      {
-        type: 'object',
-        description: 'Where it goes.',
-        properties: { city: { type: 'string', description: 'The city.' } },
-        required: ['city'],
-      },
-      'struct(city text)',
-    ],
-    [
-      'tags',
-      {
-        type: 'array',
-        description: 'Tags.',
-        items: { type: ['string', 'null'] },
-      },
-      'text?[]',
-    ],
-  ] as const satisfies readonly (readonly [string, FieldSchema, string])[],
-  ([name, field, spelling]) =>
-    test(`the field ${name}, which is ${spelling}, is refused by name before the source is read`, async () => {
-      await using database = await databases.database();
-      const url = database.connectionString;
-      const destination = new PostgresDestination({ url });
-      const orders = new Stream({
-        name: 'orders',
-        jsonSchema: {
-          type: 'object',
-          description: 'One order.',
-          properties: { [name]: field },
-          required: [name],
-        },
-        supportedSyncModes: ['full_refresh'],
-      });
-      const source = new Messages(orders);
-
-      await assert.rejects(
-        async () =>
-          new Pipeline({
-            clock: globalThis,
-            history: new PostgresSyncHistory({ url }),
-            connections: [
-              new Connection({
-                name: 'orders',
-                source,
-                destination,
-                steps: [new Copy(orders, destination.table('orders'))],
-              }),
-            ],
-            admission: new SemaphoreSlim(1),
-          }).run(),
-        {
-          name: 'TypeError',
-          message: `Postgres stores a list of scalars or of objects of scalars; field ${name} is ${spelling}`,
-        },
-      );
-      assert.equal(source.extracted, 0);
-    }),
-);
-
-test('array fields load as native arrays of their item type, in order, and an unchanged snapshot writes nothing', async () => {
+test('list fields load as one jsonb column each, their items in order, and an unchanged snapshot writes nothing', async () => {
   await using database = await databases.database();
   await using clients = new AsyncDisposableStack();
   const sql = clients.adopt(
@@ -3158,73 +3094,52 @@ test('array fields load as native arrays of their item type, in order, and an un
   assert.deepEqual([first?.count, unchanged?.count, changed?.count], [2, 0, 1]);
   assert.deepEqual(
     (
-      await sql`SELECT column_name, data_type, udt_name, is_nullable FROM information_schema.columns WHERE table_schema = '_warehouse' AND table_name = 'raw_lists' AND data_type = 'ARRAY' ORDER BY ordinal_position`
+      await sql`SELECT column_name, data_type, is_nullable FROM information_schema.columns WHERE table_schema = '_warehouse' AND table_name = 'raw_lists' AND column_name NOT IN ('id', 'loaded_at', 'committed_in', '_elt_row_hash') ORDER BY ordinal_position`
     ).map((column) => ({ ...column })),
-    [
-      {
-        column_name: 'counts',
-        data_type: 'ARRAY',
-        udt_name: '_int8',
-        is_nullable: 'YES',
-      },
-      {
-        column_name: 'words',
-        data_type: 'ARRAY',
-        udt_name: '_text',
-        is_nullable: 'YES',
-      },
-      {
-        column_name: 'ratios',
-        data_type: 'ARRAY',
-        udt_name: '_float8',
-        is_nullable: 'YES',
-      },
-      {
-        column_name: 'flags',
-        data_type: 'ARRAY',
-        udt_name: '_bool',
-        is_nullable: 'YES',
-      },
-      {
-        column_name: 'days',
-        data_type: 'ARRAY',
-        udt_name: '_date',
-        is_nullable: 'YES',
-      },
-      {
-        column_name: 'times',
-        data_type: 'ARRAY',
-        udt_name: '_timestamptz',
-        is_nullable: 'YES',
-      },
-    ],
+    ['counts', 'words', 'ratios', 'flags', 'days', 'times'].map((name) => ({
+      column_name: name,
+      data_type: 'jsonb',
+      is_nullable: 'YES',
+    })),
   );
   assert.deepEqual(
     (
-      await sql`SELECT id, counts::text, words::text, ratios::text, flags::text,
-        days[1] = DATE '0001-03-01 BC' AS year_zero, days[2]::text AS leap_day,
-        times[1] = TIMESTAMPTZ '2025-01-02T03:04:05.006Z' AS instant,
-        cardinality(times) AS times
+      await sql`SELECT id,
+        (SELECT sum(item::bigint)::int FROM jsonb_array_elements_text(counts) AS item) AS total,
+        ARRAY(SELECT item::bigint::text FROM jsonb_array_elements_text(counts) WITH ORDINALITY AS i (item, n) ORDER BY n) AS counts,
+        ARRAY(SELECT item FROM jsonb_array_elements_text(words) WITH ORDINALITY AS i (item, n) ORDER BY n) AS words,
+        words ? 'a' AS has_a,
+        ARRAY(SELECT item::float8 FROM jsonb_array_elements_text(ratios) WITH ORDINALITY AS i (item, n) ORDER BY n) AS ratios,
+        ARRAY(SELECT item::boolean FROM jsonb_array_elements_text(flags) WITH ORDINALITY AS i (item, n) ORDER BY n) AS flags,
+        days->>0 AS year_zero, (days->>1)::date::text AS leap_day,
+        (times->>0)::timestamptz = TIMESTAMPTZ '2025-01-02T03:04:05.006Z' AS instant,
+        jsonb_array_length(times) AS times
         FROM marts.lists ORDER BY id`
     ).map((row) => ({ ...row })),
     [
       {
         id: 'a',
-        counts: '{3,1}',
-        words: '{b,a,b}',
-        ratios: '{0.5,-2}',
-        flags: '{t,f}',
-        year_zero: true,
+        total: 4,
+        counts: ['3', '1'],
+        words: ['b', 'a', 'b'],
+        has_a: true,
+        ratios: [0.5, -2],
+        flags: [true, false],
+        // The text that was sent. The date input of Postgres takes no year
+        // 0000, so no reader can cast this item to a date.
+        year_zero: '0000-03-01',
         leap_day: '2024-02-29',
         instant: true,
         times: 1,
       },
       {
         id: 'b',
-        counts: '{}',
-        words: null,
-        ratios: '{}',
-        flags: '{}',
+        total: null,
+        counts: [],
+        words: [],
+        has_a: null,
+        ratios: [],
+        flags: [],
         year_zero: null,
         leap_day: null,
         instant: null,
@@ -3232,9 +3147,24 @@ test('array fields load as native arrays of their item type, in order, and an un
       },
     ],
   );
+  // A list that is NULL gives the same rows above as an empty one.
+  const kinds = {
+    counts: 'array',
+    words: 'array',
+    ratios: 'array',
+    flags: 'array',
+    days: 'array',
+    times: 'array',
+  };
+  assert.deepEqual(
+    [
+      ...(await sql`SELECT jsonb_typeof(counts) AS counts, jsonb_typeof(words) AS words, jsonb_typeof(ratios) AS ratios, jsonb_typeof(flags) AS flags, jsonb_typeof(days) AS days, jsonb_typeof(times) AS times FROM marts.lists ORDER BY id`),
+    ],
+    [kinds, { ...kinds, words: null }],
+  );
 });
 
-test('an array of objects loads as a jsonb array, each object with its fields, in order', async () => {
+test('a list of objects loads as one jsonb column, each object with its fields, in order', async () => {
   await using database = await databases.database();
   await using clients = new AsyncDisposableStack();
   const sql = clients.adopt(
@@ -3320,14 +3250,14 @@ test('an array of objects loads as a jsonb array, each object with its fields, i
   assert.deepEqual(
     (
       await sql<
-        { udt_name: string }[]
-      >`SELECT udt_name FROM information_schema.columns WHERE table_schema = '_warehouse' AND table_name = 'raw_pages' AND column_name = 'copies'`
-    ).map(({ udt_name }) => udt_name),
-    ['_jsonb'],
+        { data_type: string }[]
+      >`SELECT data_type FROM information_schema.columns WHERE table_schema = '_warehouse' AND table_name = 'raw_pages' AND column_name = 'copies'`
+    ).map(({ data_type }) => data_type),
+    ['jsonb'],
   );
   assert.deepEqual(
     (
-      await sql`SELECT id, (SELECT string_agg(copy->>'language' || ' ' || (copy->>'url'), ', ' ORDER BY position) FROM unnest(copies) WITH ORDINALITY AS item (copy, position)) AS copies FROM marts.pages ORDER BY id`
+      await sql`SELECT id, (SELECT string_agg(copy->>'language' || ' ' || (copy->>'url'), ', ' ORDER BY position) FROM jsonb_array_elements(copies) WITH ORDINALITY AS item (copy, position)) AS copies FROM marts.pages ORDER BY id`
     ).map((row) => ({ ...row })),
     [
       {
@@ -3339,7 +3269,7 @@ test('an array of objects loads as a jsonb array, each object with its fields, i
   );
 });
 
-test('an array item whose field is not a scalar fails its copy', async () => {
+test('a list item whose field has another shape than its schema declares fails its copy', async () => {
   await using database = await databases.database();
   const pages = new Stream({
     name: 'pages',
@@ -3411,38 +3341,43 @@ test('an array item whose field is not a scalar fails its copy', async () => {
       ],
       admission: new SemaphoreSlim(1),
     }).run(),
-    /Field "copies" requires an array of object/,
+    /Field "copies" requires struct\(language text, url text\)\[\] \(not null\)/,
   );
 });
 
-test('an array element of the wrong type fails its copy for each item type a stream declares, also when it is almost of that type', async () => {
+test('a list item of the wrong type fails its copy for each item type a stream declares, also when it is almost of that type', async () => {
   await using database = await databases.database();
   // Each item type, with an element that a looser check would take.
   const cases = [
-    { items: { type: 'string' }, element: 1, kind: 'text' },
-    { items: { type: 'integer' }, element: 1.5, kind: 'integer' },
-    { items: { type: 'number' }, element: '1', kind: 'real' },
-    { items: { type: 'boolean' }, element: 1, kind: 'boolean' },
+    { items: { type: 'string' }, element: 1, spelling: 'text[]' },
+    { items: { type: 'integer' }, element: 1.5, spelling: 'integer[]' },
+    { items: { type: 'number' }, element: '1', spelling: 'real[]' },
+    { items: { type: 'boolean' }, element: 1, spelling: 'boolean[]' },
     {
       items: { type: 'string', format: 'date' },
       element: '2026-02-30',
-      kind: 'date',
+      spelling: 'date[]',
     },
     {
       items: { type: 'string', format: 'date-time' },
       element: '2026-11-02',
-      kind: 'timestamp',
+      spelling: 'date-time(3)[]',
     },
     {
       items: { type: 'string', format: 'int64' },
       element: '1.5',
-      kind: 'int64',
+      spelling: 'int64[]',
+    },
+    {
+      items: { type: 'string', contentEncoding: 'base64' },
+      element: 'AAE',
+      spelling: 'base64[]',
     },
   ] as const;
   const streams = cases.map(
-    ({ kind, items }) =>
+    ({ items }, index) =>
       new Stream({
-        name: kind,
+        name: `case_${index}`,
         jsonSchema: {
           type: 'object',
           description: 'A test record.',
@@ -3469,7 +3404,7 @@ test('an array element of the wrong type fails its copy for each item type a str
       states: PartitionStates,
     ) {
       const { element } =
-        cases.find(({ kind }) => kind === configuration.stream.name) ?? {};
+        cases[streams.indexOf(configuration.stream)] ?? assert.fail();
       yield* diffSnapshot(
         configuration,
         [{ id: 'a', values: [element] }],
@@ -3483,7 +3418,7 @@ test('an array element of the wrong type fails its copy for each item type a str
     url: database.connectionString,
   });
 
-  for (const stream of streams)
+  for (const [index, stream] of streams.entries())
     await assert.rejects(
       new Pipeline({
         clock: globalThis,
@@ -3504,8 +3439,9 @@ test('an array element of the wrong type fails its copy for each item type a str
         ],
         admission: new SemaphoreSlim(1),
       }).run(),
-      new RegExp(`Field "values" requires an array of ${stream.name} `),
-      stream.name,
+      {
+        message: `The following copies did not load completely: ${stream.name}: Field "values" requires ${String(cases[index]?.spelling)} (not null)`,
+      },
     );
 });
 
@@ -4842,13 +4778,13 @@ test('string formats load exactly: microsecond times typed, finer ones as text t
       'exact text  ',
       'clock time without time zone  ',
       'bytes bytea  ',
-      'ids ARRAY  ',
+      'ids jsonb  ',
       'committed_in integer 32 0',
       '_elt_row_hash text  ',
     ],
   );
   assert.deepEqual(
-    await sql`SELECT id::text, version, amount::text, ratio::text, to_char(at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS at, to_char(local, 'YYYY-MM-DD"T"HH24:MI:SS.MS') AS local, exact, clock::text, encode(bytes, 'base64') AS bytes, ids::text[] AS ids FROM marts.ledger ORDER BY id DESC`.then(
+    await sql`SELECT id::text, version, amount::text, ratio::text, to_char(at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS at, to_char(local, 'YYYY-MM-DD"T"HH24:MI:SS.MS') AS local, exact, clock::text, encode(bytes, 'base64') AS bytes, ids FROM marts.ledger ORDER BY id DESC`.then(
       (loaded) => loaded.map((row) => ({ ...row })),
     ),
     [

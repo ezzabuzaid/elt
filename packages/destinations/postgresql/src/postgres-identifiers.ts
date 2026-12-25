@@ -20,14 +20,22 @@ class PostgresIdentifiers extends Identifiers {
     'ctid',
   ];
 
+  constructor() {
+    super();
+    Object.freeze(this);
+  }
+
   // Quoted identifiers are case-sensitive.
   key(name: string): string {
     return name;
   }
 }
 
-export const identifiers = Object.freeze(new PostgresIdentifiers());
+export const identifiers = new PostgresIdentifiers();
 
 // The table in _warehouse that keeps the rows of the reader relation name:
 // raw_<name>, under the naming rule of every relation (ADR 0010).
 export const rawTable = (name: string) => identifiers.relation(`raw_${name}`);
+
+// How the name of the history of a target begins.
+export const historyPrefix = '_elt_history_';

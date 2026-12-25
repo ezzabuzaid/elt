@@ -1,8 +1,4 @@
-import {
-  type FailureType,
-  readerCatalog,
-  syncHistoryRelations,
-} from '@eltjs/elt';
+import { type FailureType, syncHistoryRelations } from '@eltjs/elt';
 
 import { literal } from './identifier.ts';
 import { marts, warehouse } from './postgres-schemas.ts';
@@ -165,21 +161,3 @@ export const syncHistoryViews: readonly PostgresView[] = Object.values(
     : relation.description,
   query: `SELECT * FROM (${queries[relation.name]}) AS "history" WHERE (SELECT ${unversioned}())`,
 }));
-
-// Lists what readers of marts query, its views, from the comments every load
-// and publication writes there. A table that a person makes in marts is not
-// for readers, as in the catalog of elt-sqlite.
-export const catalog: PostgresView = {
-  ...readerCatalog,
-  query: `SELECT 'view' AS kind, c.relname::text AS name, NULL::text AS data_type,
-      obj_description(c.oid, 'pg_class') AS description
-    FROM pg_class c
-    WHERE c.relnamespace = '${marts}'::regnamespace AND c.relkind = 'v'
-    UNION ALL
-    SELECT 'column', c.relname || '.' || a.attname,
-      format_type(a.atttypid, a.atttypmod), col_description(c.oid, a.attnum)
-    FROM pg_class c
-    JOIN pg_attribute a ON a.attrelid = c.oid AND a.attnum > 0 AND NOT a.attisdropped
-    WHERE c.relnamespace = '${marts}'::regnamespace AND c.relkind = 'v'
-    ORDER BY 2`,
-};

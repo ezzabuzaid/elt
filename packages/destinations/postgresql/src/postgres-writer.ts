@@ -19,6 +19,7 @@ import {
   TargetOwnedError,
   Writer,
   afterRefusal,
+  changedShapes,
   describeTarget,
   errorMessage,
   readPartitions,
@@ -45,6 +46,7 @@ import {
   rowHash,
   version,
 } from './postgres-history.ts';
+import { identifiers } from './postgres-identifiers.ts';
 import type { PostgresLoad, Transaction } from './postgres-load.ts';
 import { commitOnce, expireBefore, takenNumber } from './postgres-numbering.ts';
 import { TargetReaderView, type ViewReading } from './postgres-reader-view.ts';
@@ -55,6 +57,7 @@ import {
   type Statement,
   fixedText,
 } from './postgres-session.ts';
+import { forgetShapes, recordShapes, renameShapes } from './postgres-shapes.ts';
 import type { PostgresTable } from './postgres-table.ts';
 import {
   warehouse as declaration,
@@ -222,8 +225,21 @@ export abstract class PostgresWriter extends Writer<'postgres'> {
     return `${this.table.columns.map((column) => column.quotedName).join(', ')}, '${Temporal.Instant.from(loadedAt).toString()}'::timestamptz, ${Math.trunc(committedIn)}, ${version}`;
   }
 
+  // A value whose text is past V8's longest string fails its stream, naming
+  // its column and the record's key.
   protected encode(record: unknown): EncodedValue[] {
-    return this.table.columns.map((column) => column.encode(record));
+    return this.table.columns.map((column) => {
+      try {
+        return column.encode(record);
+      } catch (cause) {
+        if (!(cause instanceof RangeError)) throw cause;
+        throw this.#tooLarge(
+          record,
+          `the text of its value in column ${column.name} is longer than Node.js can hold in one string`,
+          { cause },
+        );
+      }
+    });
   }
 
   // The stage row of a deletion. Only a load that identifies rows by key can
@@ -368,6 +384,7 @@ export abstract class PostgresWriter extends Writer<'postgres'> {
     return [
       [
         `CREATE TABLE IF NOT EXISTS ${this.#tableSQL(this.qualifiedName)}`,
+        ...recordShapes(this.table.raw, found.columns),
         ...this.initialize(replacing, found.indexes),
         ...history,
         found.comments,
@@ -465,7 +482,8 @@ export abstract class PostgresWriter extends Writer<'postgres'> {
         await queryable.query(this.#history.expiry, []);
       }
       // Clearing a copy also abandons the reload it left open.
-      await queryable.query(`DROP TABLE IF EXISTS ${this.#hidden}`, []);
+      for (const statement of this.#droppingHidden)
+        await queryable.query(statement, []);
       await queryable.query(endReload, [this.table.raw]);
       await queryable.query(`DELETE FROM ${writersTable} WHERE "target" = $1`, [
         this.table.raw,
@@ -501,14 +519,22 @@ export abstract class PostgresWriter extends Writer<'postgres'> {
     });
     const largestSize = Math.max(...sizes);
     const largest = columns[sizes.indexOf(largestSize)];
+    throw this.#tooLarge(
+      record,
+      `its largest value, in column ${String(largest?.name)}, is ${largestSize} bytes, and Postgres takes at most 1 GB in one message`,
+    );
+  }
+
+  #tooLarge(record: unknown, why: string, options?: ErrorOptions): RangeError {
     const key = Object.fromEntries(
       this.stream.primaryKey.map((field) => [
         field,
         Reflect.get(Object(record), field),
       ]),
     );
-    throw new RangeError(
-      `A record of ${this.qualifiedName} with key ${JSON.stringify(key)} is too large to stage: its largest value, in column ${String(largest?.name)}, is ${largestSize} bytes, and Postgres takes at most 1 GB in one message`,
+    return new RangeError(
+      `A record of ${this.qualifiedName} with key ${JSON.stringify(key)} is too large to stage: ${why}`,
+      options,
     );
   }
 
@@ -519,6 +545,13 @@ export abstract class PostgresWriter extends Writer<'postgres'> {
 
   get #hidden(): string {
     return inWarehouse(this.#hiddenName);
+  }
+
+  get #droppingHidden(): readonly string[] {
+    return [
+      `DROP TABLE IF EXISTS ${this.#hidden}`,
+      forgetShapes(this.#hiddenName),
+    ];
   }
 
   // Swaps a completed reload's hidden target in last, when the target no
@@ -549,7 +582,10 @@ export abstract class PostgresWriter extends Writer<'postgres'> {
         );
       await sql.unsafe(`DROP TABLE IF EXISTS ${this.qualifiedName}`);
       await sql.unsafe(
-        `ALTER TABLE ${this.#hidden} RENAME TO ${this.table.quotedRaw}`,
+        [
+          `ALTER TABLE ${this.#hidden} RENAME TO ${this.table.quotedRaw}`,
+          ...renameShapes(this.#hiddenName, this.table.raw),
+        ].join('; '),
       );
       await this.adopt(sql);
       await this.#describe(sql, async () => committedIn);
@@ -588,7 +624,7 @@ export abstract class PostgresWriter extends Writer<'postgres'> {
       `INSERT INTO ${this.qualifiedName} (${this.written.join(', ')}) SELECT ${this.table.columns.map((column) => column.quotedName).join(', ')}, "loaded_at", $1::integer, ${version} FROM ${this.#hidden} WHERE ctid IN (${this.#unmatched(reloaded, target)}) ORDER BY ctid`,
       [committedIn],
     );
-    await sql.unsafe(`DROP TABLE ${this.#hidden}`);
+    await sql.unsafe(this.#droppingHidden.join('; '));
   }
 
   // Gives a completed reload of some partitions their rows of the hidden
@@ -615,6 +651,47 @@ export abstract class PostgresWriter extends Writer<'postgres'> {
     await sql.unsafe(`DROP TABLE pg_temp.${scoped}`);
   }
 
+  // Gives a stored column the type and the shape that the stream declares. A
+  // column with no stored value takes any, as after a clear, and also when
+  // Postgres has no cast between the two types.
+  // A stored value of a changed shape is never converted, since a struct has
+  // exactly its declared fields, so no stored value fits a struct that gained
+  // one. difference says how the shape changed, when it did.
+  async #retype(
+    sql: Transaction,
+    column: PostgresColumn,
+    existing: StoredColumn,
+    type: string,
+    difference: string | undefined,
+  ): Promise<void> {
+    const { quotedName: name } = column;
+    const rowsWithValue = await sql.unsafe(
+      `SELECT 1 FROM ${this.qualifiedName} WHERE ${name} IS NOT NULL LIMIT 1`,
+    );
+    const holdsValue = rowsWithValue.length > 0;
+    if (holdsValue && difference !== undefined)
+      throw new StoredRowsRefusedError(
+        this.qualifiedName,
+        this.stream.name,
+        'type',
+        new TypeError(difference),
+      );
+    if (existing.type === type) return;
+    if (holdsValue) await this.#refuseInexactCast(sql, column, existing.type);
+    try {
+      await sql.unsafe(
+        `ALTER TABLE ${this.qualifiedName} ALTER COLUMN ${name} TYPE ${type} USING ${holdsValue ? name : 'NULL'}::${type}`,
+      );
+    } catch (cause) {
+      throw new StoredRowsRefusedError(
+        this.qualifiedName,
+        this.stream.name,
+        refusalOf(cause),
+        cause,
+      );
+    }
+  }
+
   // Refuses a cast of column from its stored type from that would change a
   // stored value, such as double precision 1.5 to bigint 2, before the ALTER,
   // as a STRICT SQLite table refuses it: each value that is not null must
@@ -626,7 +703,7 @@ export abstract class PostgresWriter extends Writer<'postgres'> {
     column: PostgresColumn,
     from: string,
   ): Promise<void> {
-    if (from === 'text' || from === 'text[]') return;
+    if (from === 'text') return;
     const { quotedName: name, storageType: to } = column;
     let changes: unknown[];
     try {
@@ -723,11 +800,12 @@ export abstract class PostgresWriter extends Writer<'postgres'> {
         column,
       ]),
     );
-    const types = new Map(
-      (await storedColumns(sql, `pg_temp.${stage}`)).map(({ name, type }) => [
-        name,
-        type,
-      ]),
+    const staged = await storedColumns(sql, `pg_temp.${stage}`);
+    const types = new Map(staged.map(({ name, type }) => [name, type]));
+    const differences = changedShapes(
+      this.table.columns,
+      stored.values(),
+      identifiers,
     );
     const kept = new Set(['loaded_at', 'committed_in', '_elt_row_hash']);
     const declared = new Set(this.table.columns.map(({ name }) => name));
@@ -773,21 +851,9 @@ export abstract class PostgresWriter extends Writer<'postgres'> {
             );
             continue;
           }
-          if (existing.type !== type) {
-            await this.#refuseInexactCast(sql, column, existing.type);
-            try {
-              await sql.unsafe(
-                `ALTER TABLE ${this.qualifiedName} ALTER COLUMN ${column.quotedName} TYPE ${type} USING ${column.quotedName}::${type}`,
-              );
-            } catch (cause) {
-              throw new StoredRowsRefusedError(
-                this.qualifiedName,
-                this.stream.name,
-                refusalOf(cause),
-                cause,
-              );
-            }
-          }
+          const difference = differences.get(column.name);
+          if (existing.type !== type || difference !== undefined)
+            await this.#retype(sql, column, existing, type, difference);
           if (existing.required !== column.isPrimaryKey)
             await sql.unsafe(
               `ALTER TABLE ${this.qualifiedName} ALTER COLUMN ${column.quotedName} ${column.isPrimaryKey ? 'SET' : 'DROP'} NOT NULL`,
@@ -798,6 +864,12 @@ export abstract class PostgresWriter extends Writer<'postgres'> {
             await sql.unsafe(
               `ALTER TABLE ${this.qualifiedName} DROP COLUMN ${quoteIdentifier(name)}`,
             );
+        await sql.unsafe(
+          [
+            forgetShapes(this.table.raw),
+            ...recordShapes(this.table.raw, fitting(this.table, staged)),
+          ].join('; '),
+        );
         if (rekeyed && key.length > 0)
           await sql.unsafe(
             `ALTER TABLE ${this.qualifiedName} ADD PRIMARY KEY (${key.map(({ quotedName }) => quotedName).join(', ')})`,
@@ -977,7 +1049,7 @@ export abstract class PostgresWriter extends Writer<'postgres'> {
       if (decided === 'continue') reloads = this.#reloading(reloadRows);
       else if (hidden !== 'missing' || reloadRows.length > 0)
         await Promise.all([
-          sql.unsafe(`DROP TABLE IF EXISTS ${this.#hidden}`),
+          sql.unsafe(this.#droppingHidden.join('; ')),
           this.#reloaded(sql),
         ]);
       if (decided === 'evolve') {
@@ -1142,8 +1214,13 @@ export abstract class PostgresWriter extends Writer<'postgres'> {
             return followed;
           });
           if (mode === 'reload') {
-            await sql.unsafe(`DROP TABLE IF EXISTS ${this.#hidden}`);
-            await sql.unsafe(`CREATE TABLE ${this.#tableSQL(this.#hidden)}`);
+            await sql.unsafe(this.#droppingHidden.join('; '));
+            await sql.unsafe(
+              [
+                `CREATE TABLE ${this.#tableSQL(this.#hidden)}`,
+                ...recordShapes(this.#hiddenName, found.columns),
+              ].join('; '),
+            );
             await this.build(sql, this.#hidden);
           }
           if (open()) await this.#reload(sql, reloads);

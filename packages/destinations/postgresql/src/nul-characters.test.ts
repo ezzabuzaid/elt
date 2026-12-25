@@ -156,7 +156,7 @@ test('a computed output whose text and error hold a NUL character is stored with
   );
 });
 
-test('a stream row whose text field and object items hold a NUL character in a value or a key loads without it', async () => {
+test('a stream row whose text field, and whose strings and keys three levels down in a nested field, hold a NUL character loads without it', async () => {
   await using database = await databases.database();
   await using clients = new AsyncDisposableStack();
   const url = database.connectionString;
@@ -178,9 +178,17 @@ test('a stream row whose text field and object items hold a NUL character in a v
               items: {
                 type: 'object',
                 properties: {
-                  language: { type: 'string', description: 'The language.' },
+                  languages: {
+                    type: 'array',
+                    description: 'The languages.',
+                    items: { type: 'string' },
+                  },
+                  metadata: {
+                    type: 'object',
+                    description: 'What the page says of the copy.',
+                  },
                 },
-                required: ['language'],
+                required: ['languages', 'metadata'],
               },
             },
           },
@@ -191,7 +199,7 @@ test('a stream row whose text field and object items hold a NUL character in a v
           {
             id: '1',
             title: 'a\0b',
-            copies: [{ language: 'e\0n', 'no\0te': 'x\0y' }],
+            copies: [{ languages: ['e\0n'], metadata: { 'no\0te': ['x\0y'] } }],
           },
         ],
       },
@@ -214,9 +222,13 @@ test('a stream row whose text field and object items hold a NUL character in a v
   }).run();
 
   assert.deepEqual(
+    [...(await sql`SELECT id, title, copies FROM marts.pages`)],
     [
-      ...(await sql`SELECT id, title, to_jsonb(copies)::text AS copies FROM marts.pages`),
+      {
+        id: '1',
+        title: 'ab',
+        copies: [{ languages: ['en'], metadata: { note: ['xy'] } }],
+      },
     ],
-    [{ id: '1', title: 'ab', copies: '[{"note": "xy", "language": "en"}]' }],
   );
 });

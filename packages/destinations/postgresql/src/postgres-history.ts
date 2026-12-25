@@ -5,24 +5,26 @@ import { quoteIdentifier } from '@zukhruf/sql/postgres';
 import { literal } from './identifier.ts';
 import type { EncodedValue } from './postgres-column.ts';
 import { type StoredColumn, storedColumns } from './postgres-fit.ts';
+import { historyPrefix } from './postgres-identifiers.ts';
 import { epochs, expiring } from './postgres-numbering.ts';
 import { inWarehouse } from './postgres-schemas.ts';
 import type { Queries, Statement } from './postgres-session.ts';
+import { recordShapes } from './postgres-shapes.ts';
 
 export const version = '"_elt_row_hash"';
 
-// The rows of a target that commits replaced or removed, each with the
-// number of the commit that did, as a SQL Server temporal table keeps them
-// beside its current table. Each column has the type of the target's column
-// of the same name, and changes its type when the target's does; a column
-// that the target drops stays, with its last type. Its name is the first 40
-// hex digits of the SHA-256 of the target's qualified name, so whoever names
-// a target names its history.
+// The rows of a target that commits replaced or removed, each with the number
+// of the commit that did, as a SQL Server temporal table keeps them beside its
+// current table. Each column has the type and the shape of the target's column
+// of the same name, and changes them when the target's does; a column that the
+// target drops stays, with its last type. Its name is the first 40 hex digits
+// of the SHA-256 of the target's qualified name, so whoever names a target
+// names its history.
 export class TargetHistory {
   readonly name: string;
 
   constructor(target: string) {
-    this.name = `_elt_history_${hash('sha256', target).slice(0, 40)}`;
+    this.name = `${historyPrefix}${hash('sha256', target).slice(0, 40)}`;
   }
 
   get qualifiedName(): string {
@@ -39,12 +41,20 @@ export class TargetHistory {
     target: string,
     change: () => Promise<number>,
   ): Promise<FollowedHistory> {
-    const columns = await storedColumns(sql, target);
-    const [, history] = await Promise.all([
-      sql.unsafe(this.#creating(columns).join('; ')),
+    const [columns, history] = await Promise.all([
+      storedColumns(sql, target),
       storedColumns(sql, this.qualifiedName),
     ]);
-    await this.#follow(sql, columns, history, change);
+    const kept = history.length === 0 ? columns : history;
+    await sql.unsafe(
+      [
+        ...this.#creating(columns, history),
+        ...(rewrites(columns, kept)
+          ? this.#expiring(String(Math.trunc(await change())))
+          : []),
+        ...this.#altering(columns, kept),
+      ].join('; '),
+    );
     // The history now has each of the target's columns with its type, so a
     // follow in the same transaction would change nothing and expire
     // nothing: a keep after it copies.
@@ -68,7 +78,7 @@ export class TargetHistory {
       history.length === 0 ? columns : history,
       changedIn,
     );
-    return [[...this.#creating(columns), ...statements], followed];
+    return [[...this.#creating(columns, history), ...statements], followed];
   }
 
   // The history as it follows the target's shape in the commit changedIn,
@@ -104,7 +114,7 @@ export class TargetHistory {
     history: readonly StoredColumn[],
     changedIn: string,
   ): [string[], FollowedHistory] {
-    const rewritten = this.#rewrites(columns, history);
+    const rewritten = rewrites(columns, history);
     return [
       [
         ...(rewritten ? this.#expiring(changedIn) : []),
@@ -114,45 +124,18 @@ export class TargetHistory {
     ];
   }
 
-  #creating(columns: readonly StoredColumn[]): string[] {
+  // The statements that make the history when it does not exist, in the shape
+  // of a target of the columns columns. history has the columns it stored
+  // before, none when it did not exist.
+  #creating(
+    columns: readonly StoredColumn[],
+    history: readonly StoredColumn[],
+  ): string[] {
     return [
       `CREATE TABLE IF NOT EXISTS ${this.qualifiedName} (${[...columns.map(({ name, type }) => `${quoteIdentifier(name)} ${type}`), '"replaced_in" INTEGER NOT NULL'].join(', ')})`,
       `CREATE INDEX IF NOT EXISTS ${quoteIdentifier(`${this.name}_replaced`)} ON ${this.qualifiedName} ("replaced_in")`,
+      ...(history.length === 0 ? recordShapes(this.name, columns) : []),
     ];
-  }
-
-  // Takes each of the target's columns that the history does not have, and
-  // the type of each target column whose type it does not have. A widening
-  // casts the kept values, so each position still reads. Any other change of
-  // type acts as a rewrite in the commit of the change: each position before
-  // it expires, and the rows that only those positions read go before the
-  // cast, so no kept value blocks it. Only a change takes a lock, so a commit
-  // that changes no shape waits for no reader. Gives whether the change
-  // expired the positions before it.
-  async #follow(
-    sql: Queries,
-    columns: readonly StoredColumn[],
-    history: readonly StoredColumn[],
-    change: () => Promise<number>,
-  ): Promise<boolean> {
-    const rewritten = this.#rewrites(columns, history);
-    const statements = [
-      ...(rewritten ? this.#expiring(String(Math.trunc(await change()))) : []),
-      ...this.#altering(columns, history),
-    ];
-    if (statements.length > 0) await sql.unsafe(statements.join('; '));
-    return rewritten;
-  }
-
-  #rewrites(
-    columns: readonly StoredColumn[],
-    history: readonly StoredColumn[],
-  ): boolean {
-    const kept = new Map(history.map(({ name, type }) => [name, type]));
-    return columns.some(({ name, type }) => {
-      const had = kept.get(name);
-      return had !== undefined && had !== type && !widens(had, type);
-    });
   }
 
   // Expires each position before the commit changedIn, and the rows that
@@ -164,24 +147,38 @@ export class TargetHistory {
     ];
   }
 
+  // Takes each of the target's columns that the history does not have, and
+  // the type and the shape of each target column that differs in it. A
+  // widening casts the kept values, so each position still reads. Any other
+  // change acts as a rewrite in the commit of the change: each position before
+  // it expires, and the rows that only those positions read, which are all the
+  // rows, go before the column changes, so it takes its type with no cast.
+  // Only a change takes a lock, so a commit that changes no shape waits for no
+  // reader.
   #altering(
     columns: readonly StoredColumn[],
     history: readonly StoredColumn[],
   ): string[] {
-    const kept = new Map(history.map(({ name, type }) => [name, type]));
-    return columns.flatMap(({ name, type }) => {
-      const column = quoteIdentifier(name);
-      const had = kept.get(name);
-      if (had === undefined)
-        return [
-          `ALTER TABLE ${this.qualifiedName} ADD COLUMN ${column} ${type}`,
-        ];
-      if (had !== type)
-        return [
-          `ALTER TABLE ${this.qualifiedName} ALTER COLUMN ${column} TYPE ${type} USING ${column}::${type}`,
-        ];
-      return [];
+    const kept = new Map(history.map((column) => [column.name, column]));
+    const changed = columns.filter((column) => {
+      const had = kept.get(column.name);
+      return had?.type !== column.type || had.shape !== column.shape;
     });
+    return [
+      ...changed.flatMap((target) => {
+        const column = quoteIdentifier(target.name);
+        const had = kept.get(target.name);
+        if (had === undefined)
+          return [
+            `ALTER TABLE ${this.qualifiedName} ADD COLUMN ${column} ${target.type}`,
+          ];
+        if (had.type === target.type) return [];
+        return [
+          `ALTER TABLE ${this.qualifiedName} ALTER COLUMN ${column} TYPE ${target.type} USING ${widens(had, target) ? column : 'NULL'}::${target.type}`,
+        ];
+      }),
+      ...recordShapes(this.name, changed),
+    ];
   }
 
   // The history after it follows the target's shape, in commit replacedIn.
@@ -310,22 +307,38 @@ export class FollowedHistory {
   }
 }
 
-// Whether a change of a column from type from to type to maps each old value
-// to one value of the new type exactly, with no loss: a widening. Table
+// Whether a history of the columns history cannot follow a target of the
+// columns columns by widenings alone.
+function rewrites(
+  columns: readonly StoredColumn[],
+  history: readonly StoredColumn[],
+): boolean {
+  const kept = new Map(history.map((column) => [column.name, column]));
+  return columns.some((column) => {
+    const had = kept.get(column.name);
+    return had !== undefined && !widens(had, column);
+  });
+}
+
+// Whether a change of a column from from to to, if it is one, maps each old
+// value to one value of the new type exactly, with no loss: a widening. Table
 // formats that change a column's type in place allow only these, and read
 // the past with its own schema, which one Postgres view cannot: Delta Lake's
 // type widening (byte to short to int to long, float to double, decimal
 // precision up, date to timestamp_ntz), Iceberg's promotions (int to long,
 // float to double, decimal precision up), BigQuery's change to a less
 // restrictive type, and Snowflake's longer VARCHAR and larger NUMBER. Every
-// value has an exact text form, so each type widens to text, and an array
-// widens when its item does. bigint does not widen to double precision: past
-// 2^53 it loses digits, and Databricks refuses long to double too.
-function widens(from: string, to: string): boolean {
-  if (to === 'text') return true;
-  if (from.endsWith('[]') && to.endsWith('[]'))
-    return widens(from.slice(0, -2), to.slice(0, -2));
-  return widenings.get(from) === to;
+// scalar has an exact text form, so each scalar type widens to text. bigint
+// does not widen to double precision: past 2^53 it loses digits, and
+// Databricks refuses long to double too. No shape widens to another, since a
+// struct has exactly its declared fields.
+function widens(from: StoredColumn, to: StoredColumn): boolean {
+  if (from.shape !== to.shape) return false;
+  return (
+    from.type === to.type ||
+    to.type === 'text' ||
+    widenings.get(from.type) === to.type
+  );
 }
 
 // The widenings between the types the destination declares, as Postgres

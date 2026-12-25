@@ -1,30 +1,39 @@
-import type { StoredFit } from '@eltjs/elt';
+import {
+  FieldShape,
+  type StoredColumnShape,
+  type StoredFit,
+  changedShapes,
+} from '@eltjs/elt';
 
+import { identifiers } from './postgres-identifiers.ts';
 import type { Transaction } from './postgres-load.ts';
 import { fixedText } from './postgres-session.ts';
 import type { PostgresTable } from './postgres-table.ts';
+import { shapesTable } from './postgres-warehouse.ts';
 
-// A column a relation stores, with its type as Postgres spells it and
-// whether it is NOT NULL.
-export type StoredColumn = {
-  readonly name: string;
-  readonly type: string;
-  readonly required: boolean;
-};
+// A column a relation stores, with its type as Postgres spells it, the shape
+// that _warehouse records of it, and whether it is NOT NULL. A nested column
+// whose shape is not recorded has none, so it fits no stream.
+export type StoredColumn = StoredColumnShape & { readonly required: boolean };
 
+// In the order of the relation's columns.
 export function storedColumns(
   sql: Pick<Transaction, 'unsafe'>,
   relation: string,
 ) {
   return sql.unsafe<StoredColumn[]>(
-    'SELECT attname AS name, format_type(atttypid, atttypmod) AS type, attnotnull AS required FROM pg_attribute WHERE attrelid = to_regclass($1) AND attnum > 0 AND NOT attisdropped',
+    `SELECT a.attname AS name, format_type(a.atttypid, a.atttypmod) AS type, s."shape", a.attnotnull AS required
+       FROM pg_attribute a JOIN pg_class c ON c.oid = a.attrelid
+       LEFT JOIN ${shapesTable} s ON a.atttypid = 'jsonb'::regtype AND s."table" = c.relname AND s."column" = a.attname
+       WHERE a.attrelid = to_regclass($1) AND a.attnum > 0 AND NOT a.attisdropped
+       ORDER BY a.attnum`,
     [relation],
     fixedText,
   );
 }
 
-// Whether a stored table has the columns, types and NOT NULL the stream
-// needs. The stage is built from the same column declarations, so Postgres
+// Whether a stored table has the columns, types, shapes and NOT NULL the
+// stream needs. The stage is built from the same column declarations, so Postgres
 // spells both alike.
 export async function storedFit(
   sql: Transaction,
@@ -47,9 +56,11 @@ export function fit(
   staged: readonly StoredColumn[],
 ): StoredFit {
   if (stored.length === 0) return 'missing';
+  if (changedShapes(target.columns, stored, identifiers).size > 0)
+    return 'stale';
   const spelled = (columns: readonly StoredColumn[]) =>
     columns
-      .map(({ name, type, required }) => `${name} ${type} ${String(required)}`)
+      .map(({ name, type, required }) => JSON.stringify([name, type, required]))
       .sort()
       .join('\0');
   return spelled(fitting(target, staged)) === spelled(stored)
@@ -58,7 +69,7 @@ export function fit(
 }
 
 // The columns a table that fits the stream stores, given the columns of its
-// stage, which has each of the stream's.
+// stage, which has each of the stream's, with its type and no shape.
 export function fitting(
   target: PostgresTable,
   staged: readonly StoredColumn[],
@@ -69,10 +80,20 @@ export function fitting(
       const type = types.get(column.name);
       if (type === undefined)
         throw new TypeError(`The stage has no column ${column.name}`);
-      return { name: column.name, type, required: column.isPrimaryKey };
+      return {
+        name: column.name,
+        type,
+        shape: column.type instanceof FieldShape ? column.type.spelling : null,
+        required: column.isPrimaryKey,
+      };
     }),
-    { name: 'loaded_at', type: 'timestamp with time zone', required: true },
-    { name: 'committed_in', type: 'integer', required: true },
-    { name: '_elt_row_hash', type: 'text', required: false },
+    {
+      name: 'loaded_at',
+      type: 'timestamp with time zone',
+      shape: null,
+      required: true,
+    },
+    { name: 'committed_in', type: 'integer', shape: null, required: true },
+    { name: '_elt_row_hash', type: 'text', shape: null, required: false },
   ];
 }

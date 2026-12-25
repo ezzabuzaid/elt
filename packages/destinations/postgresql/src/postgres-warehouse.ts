@@ -1,8 +1,11 @@
 import { PostgresDeclaration } from '@zukhruf/schema-drift/postgres';
 import { quoteIdentifier } from '@zukhruf/sql/postgres';
 
+import { readerCatalog } from '@eltjs/elt';
+
 import { literal } from './identifier.ts';
 import { derivedStatus } from './postgres-derived-status.ts';
+import { historyPrefix } from './postgres-identifiers.ts';
 import { commits, epochs, loads, numbers } from './postgres-numbering.ts';
 import {
   inMarts,
@@ -12,20 +15,53 @@ import {
 } from './postgres-schemas.ts';
 import {
   attempts,
-  catalog,
   checks,
   connectionStreams,
   coverage,
   syncHistoryViews,
   unversioned,
 } from './postgres-sync-history-schema.ts';
+import type { PostgresView } from './postgres-views.ts';
 
-// The tables in _warehouse where each writer keeps the owner of its target
-// and the partitions of its open reload.
+// The tables in _warehouse where each writer keeps the owner of its target,
+// the partitions of its open reload, and the shape of each nested column, as
+// its spelling, in one row for each table that has the column: a target, its
+// hidden target and its history. Postgres has one type for every nested value,
+// jsonb, so its own catalog cannot tell one shape from another.
 export const writersTable = inWarehouse('_elt_writers');
 export const reloadsTable = inWarehouse('_elt_reloads');
+export const shapesTable = inWarehouse('_elt_shapes');
 // The chunks of the files of the copies (ADR 0010).
 export const filesTable = inWarehouse('_elt_files');
+
+// The shape of the column a of the reader view c: NULL for a scalar. A reader
+// view is the one view that reads the history of its target, whose columns
+// have the target's shapes, so a view that a host builds over the tables shows
+// no shape that its own expressions may have changed.
+const readerShape = `(SELECT s."shape" FROM pg_rewrite r
+      JOIN pg_depend d ON d.classid = 'pg_rewrite'::regclass AND d.objid = r.oid AND d.refclassid = 'pg_class'::regclass
+      JOIN pg_class t ON t.oid = d.refobjid AND t.relnamespace = '${schema}'::regnamespace AND starts_with(t.relname, '${historyPrefix}')
+      JOIN ${shapesTable} s ON s."table" = t.relname AND s."column" = a.attname
+      WHERE r.ev_class = c.oid LIMIT 1)`;
+
+// Lists what readers of marts query, its views, from the comments every load
+// and publication writes there, and with the shape of each nested column,
+// which the engine calls jsonb. A table that a person makes in marts is not
+// for readers, as in the catalog of elt-sqlite.
+const catalog: PostgresView = {
+  ...readerCatalog,
+  query: `SELECT 'view' AS kind, c.relname::text AS name, NULL::text AS data_type,
+      obj_description(c.oid, 'pg_class') AS description
+    FROM pg_class c
+    WHERE c.relnamespace = '${marts}'::regnamespace AND c.relkind = 'v'
+    UNION ALL
+    SELECT 'column', c.relname || '.' || a.attname,
+      coalesce(${readerShape}, format_type(a.atttypid, a.atttypmod)), col_description(c.oid, a.attnum)
+    FROM pg_class c
+    JOIN pg_attribute a ON a.attrelid = c.oid AND a.attnum > 0 AND NOT a.attisdropped
+    WHERE c.relnamespace = '${marts}'::regnamespace AND c.relkind = 'v'
+    ORDER BY 2`,
+};
 
 // The views of marts that every warehouse has, the sync history and the
 // catalog, in the order of their dependencies: each view, then the comments
@@ -122,6 +158,7 @@ export const warehouse = new PostgresDeclaration(
     `CREATE INDEX "_elt_commits_load" ON ${commits} ("load", "number")`,
     `CREATE TABLE ${writersTable} ("target" TEXT PRIMARY KEY, "writer" TEXT NOT NULL)`,
     `CREATE TABLE ${reloadsTable} ("target" TEXT PRIMARY KEY, "partitions" TEXT NOT NULL)`,
+    `CREATE TABLE ${shapesTable} ("table" TEXT NOT NULL, "column" TEXT NOT NULL, "shape" TEXT NOT NULL, PRIMARY KEY ("table", "column"))`,
     `CREATE TABLE ${filesTable} ("scope" TEXT NOT NULL, "name" TEXT NOT NULL, "n" BIGINT NOT NULL, "bytes" BYTEA NOT NULL, PRIMARY KEY ("scope", "name", "n"))`,
     `CREATE SCHEMA ${marts}`,
     ...warehouseViews,
