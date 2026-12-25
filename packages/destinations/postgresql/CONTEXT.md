@@ -17,15 +17,26 @@ The name that a host gives to `table`, for example `search_console_sitemaps`. It
 _Avoid_: Target name, table name
 
 **Raw table**:
-The table that a copy loads, `_warehouse.raw_<name>` for the reader name `<name>`, for example `_warehouse.raw_search_console_sitemaps`. Readers do not query it.
+The table that a copy loads, `_warehouse.raw_<name>` for the reader name `<name>`, for example `_warehouse.raw_search_console_sitemaps`. It can hold kept columns beside the columns of the stream. Readers do not query it.
 _Avoid_: Staging table, source table
 
 **Nested column**:
 The one column of a raw table that holds a list, a struct or an open object, whole; the glossary of [elt](../../elt/CONTEXT.md) defines these words. Its type is `jsonb` ([test](./src/nested-values.test.ts)), and it cannot be a key ([source](./src/postgres-column.ts), #10098).
 _Avoid_: Array column (no column of a raw table has a Postgres array type), child table (the items are not rows)
 
+**Kept column**:
+A column that a raw table stores and its stream no longer has, as the glossary of [elt](../../elt/CONTEXT.md) defines it with "Returning column". In Postgres:
+
+- It is nullable, because a load removes its `NOT NULL`, and it is not in the reader view or in `marts.catalog`.
+- A row that a load writes again has `NULL` there, and the history keeps the value that the row had.
+- It leaves the raw table when a reload swaps a new table in, for example in an overwrite whose stream lost the column.
+- An ordinary column that a host adds to the raw table is also a kept column. A generated or identity column is not, because Postgres computes its value ([source](./src/postgres-fit.ts)).
+
+The evidence is in the [tests of kept columns](./src/kept-columns.test.ts) (#10386).
+_Avoid_: Dropped column (the raw table still stores it), internal column (the destination's own)
+
 **Reader view**:
-The view `marts.<name>` that a load keeps of its raw table, for example `marts.search_console_sitemaps`. Each copy has one. It shows the external schema of the stream, its columns and `loaded_at`, with their comments. The internal columns `committed_in`, `_elt_row_hash` and `replaced_in` are for the SQL of the destination only.
+The view `marts.<name>` that a load keeps of its raw table, for example `marts.search_console_sitemaps`. Each copy has one. It shows the external schema of the stream, its columns and `loaded_at`, with their comments. When the columns of the stream change, a load makes the view again, so it never shows a kept column ([test](./src/kept-columns.test.ts), #10386). The internal columns `committed_in`, `_elt_row_hash` and `replaced_in` are for the SQL of the destination only.
 _Avoid_: Mart (a mart is the schema `marts`), view (a view is a derived dataset)
 
 **View**:
