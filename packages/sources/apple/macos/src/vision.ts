@@ -3,6 +3,7 @@ import { type Worker, WorkerUnavailableError } from '@zukhruf/pool';
 import {
   Command,
   Coprocess,
+  type End,
   ProcessEndedError,
   StartError,
 } from '@zukhruf/process';
@@ -91,9 +92,11 @@ export class VisionWorker implements Worker<VisionRead, VisionText> {
   }
 
   // The end of the helper, or the StartError of a helper that did not start.
-  async exited(): Promise<ProcessEndedError | StartError> {
+  async exited(): Promise<End | StartError> {
     try {
-      return await (await this.#helper.wait()).exited();
+      return await (
+        await this.#helper.wait()
+      ).process.exited;
     } catch (error) {
       if (error instanceof StartError) return error;
       throw error;

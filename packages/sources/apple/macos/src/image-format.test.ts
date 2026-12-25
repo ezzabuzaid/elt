@@ -706,7 +706,7 @@ test(
       const reading = worker.run({ path });
       await worker.close();
       assert.deepEqual(await reading, { text: 'Meet tomorrow' });
-      assert.match((await worker.exited()).message, /ended \(exit code 0\)/);
+      assert.deepEqual(await worker.exited(), { exitCode: 0 });
     } finally {
       worker.kill();
     }

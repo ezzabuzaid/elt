@@ -5,8 +5,8 @@ import type { Worker } from '@zukhruf/pool';
 import {
   Command,
   Coprocess,
+  type End,
   ExitError,
-  type ProcessEndedError,
   StartError,
 } from '@zukhruf/process';
 import { z } from 'zod';
@@ -68,9 +68,11 @@ export class TranscriptionWorker implements Worker<
   }
 
   // The end of the engine, or the StartError of an engine that did not start.
-  async exited(): Promise<ProcessEndedError | StartError> {
+  async exited(): Promise<End | StartError> {
     try {
-      return await (await this.#engine.wait()).exited();
+      return await (
+        await this.#engine.wait()
+      ).process.exited;
     } catch (error) {
       if (error instanceof StartError) return error;
       throw error;
