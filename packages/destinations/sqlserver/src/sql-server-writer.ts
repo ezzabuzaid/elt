@@ -26,6 +26,7 @@ import {
   changedShapes,
   describeTarget,
   errorMessage,
+  keptColumns,
   readPartitions,
   reloadMode,
   wholeStream,
@@ -38,8 +39,10 @@ import { refreshDependents } from './sql-server-dependents.ts';
 import { TargetDescriptions } from './sql-server-descriptions.ts';
 import {
   type StoredColumn,
+  hiddenFit,
+  shownColumns,
   storedColumns,
-  storedFit,
+  targetFit,
 } from './sql-server-fit.ts';
 import { TargetHistory, rowHash } from './sql-server-history.ts';
 import { identifiers, quote } from './sql-server-identifiers.ts';
@@ -102,7 +105,7 @@ const typeRefusals: ReadonlySet<number> = new Set([8115, 257, 529]);
 // raised, or an error that refuses no stored row, such as a TypeError that
 // names a view, a reader that holds the table past swapTimeout (1222), a
 // deadlock (1205) or an index or a CHECK of the host on a column that the
-// change drops or converts (5074).
+// change converts or makes again (5074).
 const refusalOf = (cause: unknown): 'type' | 'conflict' => {
   if (cause instanceof SqlServerInvalidInputValueError) return 'type';
   if (cause instanceof SqlServerNullConstraintViolationError) return 'conflict';
@@ -111,15 +114,19 @@ const refusalOf = (cause: unknown): 'type' | 'conflict' => {
   throw cause;
 };
 
-// The columns of a raw table that the destination writes for itself, which no
-// stream declares.
-const internalColumns: ReadonlySet<string> = new Set([
-  '_elt_row',
-  'loaded_at',
-  'committed_in',
-  '_elt_row_hash',
-  '_elt_key_hash',
-]);
+// The columns that a table stores, in order, each by the form of its name that
+// SQL Server compares, so a field whose name changes only its case finds its
+// column.
+const columnsByKey = async (
+  connection: SqlServerQueryable,
+  table: string,
+): Promise<ReadonlyMap<string, StoredColumn>> =>
+  new Map(
+    (await storedColumns(connection, table)).map((column) => [
+      identifiers.key(column.name),
+      column,
+    ]),
+  );
 
 // Loads a stream into its raw table: what each mode shares, the claim of the
 // target, the stage of each commit, and the clear. Each mode merges the stage
@@ -163,7 +170,7 @@ export abstract class SqlServerWriter extends Writer<'sqlserver'> {
       table.name,
       this.qualifiedName,
       this.history.qualifiedName,
-      [...table.columns.map(({ name }) => name), 'loaded_at'],
+      shownColumns(table),
       new TargetDescriptions(description.table, description.columns),
     );
   }
@@ -277,7 +284,7 @@ export abstract class SqlServerWriter extends Writer<'sqlserver'> {
        SELECT @@ROWCOUNT AS [rows];`,
       writtenParameters(written),
     );
-    return removed > 0 || entered?.rows !== 0;
+    return removed || entered?.rows !== 0;
   }
 
   protected encode(record: unknown): EncodedValue[] {
@@ -526,14 +533,16 @@ export abstract class SqlServerWriter extends Writer<'sqlserver'> {
       { ...parameters, committed: String(committedIn) },
     );
     await this.#dropHidden(connection);
-    return removed > 0 || entered?.rows !== 0;
+    return removed || entered?.rows !== 0;
   }
 
   // The permissions of the target, and of each of its columns that the
   // stream still has, as the statements that give them to the table that
   // takes its place.
   async #grants(connection: SqlServerQueryable): Promise<string[]> {
-    const names = new Set(this.table.columns.map(({ name }) => name));
+    const names = new Set(
+      this.table.columns.map(({ name }) => identifiers.key(name)),
+    );
     const rows = await connection.query(
       `SELECT p.[state_desc], p.[permission_name], USER_NAME(p.[grantee_principal_id]) AS [grantee], COL_NAME(p.[major_id], p.[minor_id]) AS [column]
        FROM sys.database_permissions AS p WHERE p.[class] = 1 AND p.[major_id] = OBJECT_ID(@table)`,
@@ -544,7 +553,8 @@ export abstract class SqlServerWriter extends Writer<'sqlserver'> {
       const on =
         this.qualifiedName +
         (typeof column === 'string' ? ` (${quote(column)})` : '');
-      if (typeof column === 'string' && !names.has(column)) return [];
+      if (typeof column === 'string' && !names.has(identifiers.key(column)))
+        return [];
       const state = String(state_desc);
       return [
         state === 'GRANT_WITH_GRANT_OPTION'
@@ -592,18 +602,17 @@ export abstract class SqlServerWriter extends Writer<'sqlserver'> {
         const replacing = target?.made === 1;
         const grants = replacing ? await this.#grants(connection) : [];
         if (replacing) {
+          await this.history.keep(
+            connection,
+            committedIn,
+            this.qualifiedName,
+            `SELECT * FROM ${this.qualifiedName}`,
+            {},
+          );
           if (
             (await this.history.follow(connection, this.#hidden)) === 'retyped'
           )
             await expireBefore(connection, committedIn, 'type');
-          else
-            await this.history.keep(
-              connection,
-              committedIn,
-              this.qualifiedName,
-              `SELECT * FROM ${this.qualifiedName}`,
-              {},
-            );
           await connection.query('EXEC sp_rename @table, @replaced', {
             table: this.qualifiedName,
             replaced: this.#replacedName,
@@ -686,9 +695,9 @@ export abstract class SqlServerWriter extends Writer<'sqlserver'> {
     return held.length > 0;
   }
 
-  // Makes a column that holds no value again, with its permissions. It has
-  // nothing to convert, and SQL Server alters no column between some types,
-  // such as text and bytes, even in a table that a clear emptied.
+  // Makes a column again, empty, with its permissions. It has nothing to
+  // convert, and SQL Server alters no column between some types, such as text
+  // and bytes, even in a table that a clear emptied.
   async #remake(
     connection: SqlServerQueryable,
     column: SqlServerColumn,
@@ -729,25 +738,29 @@ export abstract class SqlServerWriter extends Writer<'sqlserver'> {
 
   // Brings a stored table that the stream no longer fits to its shape in
   // place, keeping every row, as elt-postgresql does: a column that the
-  // stream adds enters nullable, one that it drops goes, and a changed type
-  // converts with ALTER COLUMN, after the check that the conversion keeps
+  // stream adds enters nullable, one that the stream no longer has stays with
+  // its values, nullable, and only the reader view loses it, and a changed
+  // type converts with ALTER COLUMN, after the check that the conversion keeps
   // each value. A column that holds a value changes to, from or between nested
   // shapes only by a load from the upstream: no stored value is read to see
-  // whether it fits. The change is one commit of its own, which waits for
-  // readers at most swapTimeout, as a swap does: a reader that holds the table
-  // fails the copy until the next run, and the transaction leaves the table as it
-  // was. A row with a value in a column that the change drops or converts
-  // loses or changes the value, so it is a new version: the history keeps
-  // the row as it was, and its row hash becomes NULL, which matches no
-  // record until a commit writes the row again. A column that the change
-  // adds is NULL in each row, which a row hash does not count. The history
-  // follows the new shape; a change of type that is not a widening expires
-  // each position before the commit. A commit that kept no row and expired
-  // no position takes back its commit row. The key hashes cannot be made
-  // again from the stored rows, so a table whose key index is of another key
-  // refuses its stored rows' type. A refusal fails the copy, unless
-  // afterRefusal reloads the stream from its upstream instead, into a hidden
-  // target that complete() swaps in (ADR 0052).
+  // whether it fits. A column that the stream has again shows its values
+  // again, or is made again empty when its type or shape is another: they are
+  // not of the stream's field, so nothing converts and nothing is refused. The
+  // change is one commit of its own, which waits for readers at most
+  // swapTimeout, as a swap does: a reader that holds the table fails the copy
+  // until the next run, and the transaction leaves the table as it was. A row
+  // with a value in a column that the change converts or makes again changes
+  // or loses the value, so it is a new version: the history keeps the row as
+  // it was, and its row hash becomes NULL, which matches no record until a
+  // commit writes the row again. A column that the change adds is NULL in each
+  // row, which a row hash does not count. The history follows the new shape; a
+  // change of type that is not a widening expires each position before the
+  // commit. A commit that kept no row and expired no position takes back its
+  // commit row. The key hashes cannot be made again from the stored rows, so a
+  // table whose key index is of another key refuses its stored rows' type. A
+  // refusal fails the copy, unless afterRefusal reloads the stream from its
+  // upstream instead, into a hidden target that complete() swaps in (ADR
+  // 0052).
   async #evolve(
     load: SqlServerLoad,
     stage: string,
@@ -792,35 +805,23 @@ export abstract class SqlServerWriter extends Writer<'sqlserver'> {
       );
     await load.commit(async (transaction, committedIn) => {
       const connection = waitingAtMost(swapTimeout, transaction);
-      const stored = new Map(
-        (await storedColumns(connection, this.qualifiedName)).map((column) => [
-          column.name,
-          column,
-        ]),
-      );
-      const types = new Map(
-        (await storedColumns(connection, stage)).map(({ name, type }) => [
-          name,
-          type,
-        ]),
-      );
-      const changed = [...stored.values()]
+      const evolution = await this.#evolution(connection, stage);
+      const changed = evolution.columns
         .filter(
-          ({ name, type }) =>
-            !internalColumns.has(name) && types.get(name) !== type,
+          ({ retyped, returning, difference }) =>
+            retyped || (returning && difference !== undefined),
         )
-        .map(({ name }) => `${quote(name)} IS NOT NULL`)
+        .map(({ column }) => `${column.quotedName} IS NOT NULL`)
         .join(' OR ');
-      const kept =
-        changed === ''
-          ? 0
-          : await this.history.keep(
-              connection,
-              committedIn,
-              this.qualifiedName,
-              `UPDATE ${this.qualifiedName} SET [committed_in] = CAST(@committed AS bigint), [loaded_at] = CAST(@loaded AS datetimeoffset(3)), ${version} = NULL OUTPUT deleted.* WHERE ${changed}`,
-              writtenParameters({ loadedAt: load.loadedAt, committedIn }),
-            );
+      const replaced =
+        changed !== '' &&
+        (await this.history.keep(
+          connection,
+          committedIn,
+          this.qualifiedName,
+          `UPDATE ${this.qualifiedName} SET [committed_in] = CAST(@committed AS bigint), [loaded_at] = CAST(@loaded AS datetimeoffset(3)), ${version} = NULL OUTPUT deleted.* WHERE ${changed}`,
+          writtenParameters({ loadedAt: load.loadedAt, committedIn }),
+        ));
       let retyped = false;
       const isRetyped = () => retyped;
       // refreshDependents fails with a TypeError that names a view that
@@ -839,7 +840,7 @@ export abstract class SqlServerWriter extends Writer<'sqlserver'> {
             changed: this.qualifiedName,
           },
           async () => {
-            await this.#alter(connection, stored, types);
+            await this.#alter(connection, evolution);
             retyped =
               (await this.history.follow(connection, this.qualifiedName)) ===
               'retyped';
@@ -862,33 +863,66 @@ export abstract class SqlServerWriter extends Writer<'sqlserver'> {
           cause,
         );
       }
-      if (kept === 0 && !isRetyped())
+      if (!replaced && !isRetyped())
         await forgetCommit(connection, committedIn);
     });
   }
 
-  // The ALTER statements of #evolve, from the stored columns and the types
-  // that the stage spells for the stream's columns, and the new shapes.
-  async #alter(
+  // How the target compares with the stream, whose types the stage spells,
+  // read before the reader view, which tells a column that comes back, is
+  // defined again.
+  async #evolution(
     connection: SqlServerQueryable,
-    stored: ReadonlyMap<string, StoredColumn>,
-    types: ReadonlyMap<string, string>,
-  ): Promise<void> {
-    const alter = (statement: string) =>
-      connection.query(`ALTER TABLE ${this.qualifiedName} ${statement}`, {});
+    stage: string,
+  ): Promise<Evolution> {
+    const stored = await columnsByKey(connection, this.qualifiedName);
+    const staged = await columnsByKey(connection, stage);
+    const { kept, returning } = keptColumns(
+      this.table.columns,
+      stored.values(),
+      await this.#view.shown(connection),
+      identifiers,
+    );
     const reshaped = changedShapes(
       this.table.columns,
       stored.values(),
       identifiers,
     );
-    for (const column of this.table.columns) {
-      const existing = stored.get(column.name);
+    return {
+      columns: this.table.columns.map((column) => {
+        const key = identifiers.key(column.name);
+        const existing = stored.get(key);
+        return {
+          column,
+          existing,
+          retyped:
+            existing !== undefined && existing.type !== staged.get(key)?.type,
+          difference: reshaped.get(column.name),
+          returning: returning.has(column.name),
+        };
+      }),
+      kept: [...stored.values()].filter(({ name }) => kept.includes(name)),
+    };
+  }
+
+  // The ALTER statements of #evolve, and the new shapes.
+  async #alter(
+    connection: SqlServerQueryable,
+    evolution: Evolution,
+  ): Promise<void> {
+    const alter = (statement: string) =>
+      connection.query(`ALTER TABLE ${this.qualifiedName} ${statement}`, {});
+    for (const {
+      column,
+      existing,
+      retyped,
+      difference,
+      returning,
+    } of evolution.columns) {
       if (existing === undefined) {
         await alter(`ADD ${column.definition}`);
         continue;
       }
-      const retyped = existing.type !== types.get(column.name);
-      const difference = reshaped.get(column.name);
       if (
         !retyped &&
         difference === undefined &&
@@ -897,9 +931,11 @@ export abstract class SqlServerWriter extends Writer<'sqlserver'> {
         continue;
       if (
         (retyped || difference !== undefined) &&
-        !(await this.#holdsValue(connection, column))
+        (returning || !(await this.#holdsValue(connection, column)))
       ) {
-        await this.#remake(connection, column);
+        // Under its stored name, which the history has too: a name that
+        // differs only in case would enter the history as a second column.
+        await this.#remake(connection, column.named(existing.name));
         continue;
       }
       if (difference !== undefined)
@@ -915,13 +951,12 @@ export abstract class SqlServerWriter extends Writer<'sqlserver'> {
         `ALTER COLUMN ${column.quotedName} ${column.storageType} ${column.isPrimaryKey ? 'NOT NULL' : 'NULL'}`,
       );
     }
-    const declared = new Set(this.table.columns.map(({ name }) => name));
-    for (const name of stored.keys())
-      if (!declared.has(name) && !internalColumns.has(name)) {
-        await this.#dropChecks(connection, name);
-        await alter(`DROP COLUMN ${quote(name)}`);
-      }
-    await recordShapes(connection, this.table.raw, this.#shapes);
+    for (const { name, type, required } of evolution.kept)
+      if (required) await alter(`ALTER COLUMN ${quote(name)} ${type} NULL`);
+    await recordShapes(connection, this.table.raw, [
+      ...this.#shapes,
+      ...evolution.kept,
+    ]);
   }
 
   // The field's values in each of the tables, a qualified name each: while
@@ -938,8 +973,8 @@ export abstract class SqlServerWriter extends Writer<'sqlserver'> {
       if (column === undefined)
         throw new TypeError(`Unknown target field: ${field}`);
       for (const name of tables()) {
-        const stored = await storedColumns(connection, name);
-        if (!stored.some((stored) => stored.name === column.name)) continue;
+        const stored = await columnsByKey(connection, name);
+        if (!stored.has(identifiers.key(column.name))) continue;
         for (const row of await connection.query(
           `SELECT ${column.quotedName} AS [value] FROM ${name}`,
           {},
@@ -1035,20 +1070,24 @@ export abstract class SqlServerWriter extends Writer<'sqlserver'> {
     // What an open reload reloads; the whole stream until a RESET of a
     // partition opens one.
     let reloads: Reloads = wholeStream;
-    const fit = (inside: SqlServerQueryable, table: string) =>
-      storedFit(inside, this.table, {
-        table,
-        stage,
-        keyIndex: this.#keyIndex,
-      });
+    const compared = { stage, keyIndex: this.#keyIndex };
+    const fit = async (inside: SqlServerQueryable) =>
+      targetFit(
+        inside,
+        this.table,
+        { ...compared, table: this.qualifiedName },
+        await this.#view.shown(inside),
+      );
     let mode: ReloadMode = await connection.transaction(async (connection) => {
       await this.#refuse(connection, writer);
-      const target = await fit(connection, this.qualifiedName);
       const decided = reloadMode({
         reloading,
         destinationSyncMode: this.configuration.destinationSyncMode,
-        target,
-        hidden: await fit(connection, this.#hidden),
+        target: await fit(connection),
+        hidden: await hiddenFit(connection, this.table, {
+          ...compared,
+          table: this.#hidden,
+        }),
       });
       // A hidden target no reload continues is a leftover readers never saw.
       if (decided === 'continue') reloads = await this.#reloading(connection);
@@ -1056,7 +1095,7 @@ export abstract class SqlServerWriter extends Writer<'sqlserver'> {
         await this.#dropHidden(connection);
         await this.#reloaded(connection);
       }
-      await this.#view.refuse(connection, target === 'stale');
+      await this.#view.refuse(connection);
       if (decided === 'load' && !this.replaces) await this.inspect(connection);
       return decided;
     });
@@ -1160,8 +1199,9 @@ export abstract class SqlServerWriter extends Writer<'sqlserver'> {
     };
     // The first commit claims the target: it owns the hidden target of a
     // reload, or makes the table and the reader view, and the made table is a
-    // change even with no row; or it finds the table made. A commit of a made
-    // target that no reader sees change takes back its commit row.
+    // change even with no row; or it finds the table made, and makes a reader
+    // view that a host dropped again. A commit of a made target that no reader
+    // sees change takes back its commit row.
     const unclaimed = (): Claim => {
       if (open())
         return {
@@ -1175,7 +1215,11 @@ export abstract class SqlServerWriter extends Writer<'sqlserver'> {
           changedNone: async () => {},
           replaces: this.replaces,
         };
-      return { ...claimed, replaces: this.replaces };
+      return {
+        claim: (connection) => this.#view.describe(connection),
+        changedNone: forgetCommit,
+        replaces: this.replaces,
+      };
     };
     const claimed: Claim = {
       claim: async () => {},
@@ -1267,7 +1311,7 @@ export abstract class SqlServerWriter extends Writer<'sqlserver'> {
                   into(),
                   rows,
                   parameters,
-                )) > 0 || changed;
+                )) || changed;
           }
           changed =
             (await merge(
@@ -1298,7 +1342,7 @@ export abstract class SqlServerWriter extends Writer<'sqlserver'> {
           connection: SqlServerQueryable,
           committedIn: number,
         ) => {
-          const target = await fit(connection, this.qualifiedName);
+          const target = await fit(connection);
           // A reload of partitions keeps the target's shape: a load whose
           // stored target no longer fits refuses it in prepare.
           let changed = true;
@@ -1355,6 +1399,24 @@ type Claim = {
     committedIn: number,
   ) => Promise<void>;
   readonly replaces: boolean;
+};
+
+// How a stored target compares with the stream: each column that the stream
+// declares, and the columns that the target stores and the stream no longer
+// has.
+type Evolution = {
+  readonly columns: readonly {
+    readonly column: SqlServerColumn;
+    // The column as the target stores it, or undefined when the stream adds it.
+    readonly existing: StoredColumn | undefined;
+    // Stored with another type.
+    readonly retyped: boolean;
+    // How the stored shape differs, in a sentence, when it does.
+    readonly difference: string | undefined;
+    // The stream did not have the column, and has it again.
+    readonly returning: boolean;
+  }[];
+  readonly kept: readonly StoredColumn[];
 };
 
 // The rows of some partitions as a condition, the rows that name none of

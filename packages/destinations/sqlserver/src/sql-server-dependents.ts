@@ -21,12 +21,13 @@ const compileNumbers = new Set([206, 207, 209, 402, 4506, 8116]);
 // view that reads one of them, directly or through other views, the
 // shallowest first, so a view over * shows the new columns (ADR 0006).
 // sql_expression_dependencies keeps a dependency by name, so it finds the
-// views of a table that took the name of another. A view that the change no
-// longer fits, or one WITH SCHEMABINDING that stops it, fails the change with
-// an error that names the view; the caller's transaction then keeps the
-// tables as they were. Each root names a relation of the database; views
-// skips the ones that change makes again itself. The views WITH
-// SCHEMABINDING are read before the change: XACT_ABORT ON rolls the
+// views of a table that took the name of another. A table with a computed
+// column depends on itself there, which the walk skips, or it would never end.
+// A view that the change no longer fits, or one WITH SCHEMABINDING that stops
+// it, fails the change with an error that names the view; the caller's
+// transaction then keeps the tables as they were. Each root names a relation
+// of the database; views skips the ones that change makes again itself. The
+// views WITH SCHEMABINDING are read before the change: XACT_ABORT ON rolls the
 // transaction back at the error, and @zukhruf/sql then refuses each later
 // statement of the transaction with that error.
 export async function refreshDependents(
@@ -58,10 +59,10 @@ export async function refreshDependents(
   const readers = await connection.query(
     `WITH [readers] AS (
        SELECT d.[referencing_id] AS [id], 1 AS [depth] FROM sys.sql_expression_dependencies AS d
-       WHERE d.[referenced_id] IN (SELECT OBJECT_ID([value]) FROM OPENJSON(@roots))
+       WHERE d.[referenced_id] IN (SELECT OBJECT_ID([value]) FROM OPENJSON(@roots)) AND d.[referencing_id] <> d.[referenced_id]
        UNION ALL
        SELECT d.[referencing_id], r.[depth] + 1 FROM [readers] AS r
-       JOIN sys.sql_expression_dependencies AS d ON d.[referenced_id] = r.[id]
+       JOIN sys.sql_expression_dependencies AS d ON d.[referenced_id] = r.[id] AND d.[referencing_id] <> d.[referenced_id]
      )
      SELECT QUOTENAME(OBJECT_SCHEMA_NAME([id])) + N'.' + QUOTENAME(OBJECT_NAME([id])) AS [view]
      FROM [readers]

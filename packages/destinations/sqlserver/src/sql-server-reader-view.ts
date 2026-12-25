@@ -43,33 +43,43 @@ export class TargetReaderView {
     return inMarts(this.#name);
   }
 
-  // Refuses, before anything is read, a reader view this load did not make:
-  // not a view, or a view of other columns or another table. A stale
-  // target's view still shows the stored columns, which evolving it replaces.
-  async refuse(connection: SqlServerQueryable, stale: boolean): Promise<void> {
+  // The columns that the stored view shows, in order, or null when no view is
+  // stored.
+  async shown(
+    connection: SqlServerQueryable,
+  ): Promise<readonly string[] | null> {
+    const columns = await connection.query(
+      `SELECT c.[name] FROM sys.columns AS c WHERE c.[object_id] = OBJECT_ID(@view, N'V') ORDER BY c.[column_id]`,
+      { view: this.qualifiedName },
+    );
+    return columns.length === 0
+      ? null
+      : columns.map(({ name }) => String(name));
+  }
+
+  // Refuses, before anything is read, a relation of the view's name that no
+  // load made: not a view, a view that does not read exactly the target and
+  // its history, the two that #define reads, or one that shows a column that
+  // the target does not store. So a view that a host made over the target
+  // alone is not taken for the reader view, which tells the columns that come
+  // back. Any other view is the reader view of an older shape of the stream,
+  // which the evolve or the swap of the stale target defines again.
+  async refuse(connection: SqlServerQueryable): Promise<void> {
     const view = this.qualifiedName;
     const [existing] = await connection.query(
       `SELECT o.[type],
-         (SELECT c.[name] FROM sys.columns AS c WHERE c.[object_id] = o.[object_id] ORDER BY c.[column_id] FOR JSON PATH) AS [columns],
-         IIF(EXISTS (SELECT 1 FROM sys.sql_expression_dependencies AS d WHERE d.[referencing_id] = o.[object_id] AND d.[referenced_id] = OBJECT_ID(@target)), 1, 0) AS [reads]
+         IIF(EXISTS (SELECT c.[name] FROM sys.columns AS c WHERE c.[object_id] = o.[object_id] EXCEPT SELECT r.[name] FROM sys.columns AS r WHERE r.[object_id] = OBJECT_ID(@target)), 1, 0) AS [strays],
+         (SELECT COUNT(DISTINCT d.[referenced_id]) FROM sys.sql_expression_dependencies AS d WHERE d.[referencing_id] = o.[object_id] AND d.[referenced_id] IN (OBJECT_ID(@target), OBJECT_ID(@history))) AS [reads],
+         IIF(EXISTS (SELECT 1 FROM sys.sql_expression_dependencies AS d WHERE d.[referencing_id] = o.[object_id] AND (d.[referenced_id] IS NULL OR d.[referenced_id] NOT IN (OBJECT_ID(@target), OBJECT_ID(@history)))), 1, 0) AS [others]
        FROM sys.objects AS o WHERE o.[object_id] = OBJECT_ID(@view)`,
-      { view, target: this.#target },
+      { view, target: this.#target, history: this.#history },
     );
     if (existing === undefined) return;
-    const columns: unknown = JSON.parse(
-      typeof existing.columns === 'string' ? existing.columns : '[]',
-    );
-    const named = Array.isArray(columns)
-      ? columns.map((column: unknown) =>
-          typeof column === 'object' && column !== null && 'name' in column
-            ? String(column.name)
-            : '',
-        )
-      : [];
     if (
       String(existing.type).trim() !== 'V' ||
-      existing.reads !== 1 ||
-      (!stale && named.join('\0') !== this.#columns.join('\0'))
+      existing.reads !== 2 ||
+      existing.others !== 0 ||
+      existing.strays !== 0
     )
       throw new TypeError(
         `${view} is not a view of exactly ${this.#target}; drop it or reset the warehouse`,
@@ -87,8 +97,10 @@ export class TargetReaderView {
     await this.#descriptions.write(connection, 'VIEW', marts, this.#name);
   }
 
-  // Defined again over a target that took the place of another, whose
-  // columns it then shows, with its grants and the views over it kept.
+  // Defined again with the stream's columns, over a target that evolved or
+  // that took the place of another, with its grants and the views over it
+  // kept. A column that the stream no longer has stays in the target and
+  // leaves the view.
   async replace(connection: SqlServerQueryable): Promise<void> {
     await this.#define(connection, 'CREATE OR ALTER');
     await this.#descriptions.write(connection, 'VIEW', marts, this.#name);

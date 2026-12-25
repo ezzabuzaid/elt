@@ -881,23 +881,25 @@ void test.each(
     {
       again: 'the same shape',
       to: list(integer),
-      then: 'still reads its value at the position before the drop, which only the history holds',
+      then: 'still reads its value, now and at the position before the drop',
       before: [{ id: 'a', part: '[1]' }],
+      now: '[1]',
     },
     {
       again: 'another shape',
       to: list(text),
-      then: 'expires the position before the drop',
+      then: 'has no value in the row stored before, and expires the position before the drop',
       before: 'expired',
+      now: null,
     },
   ],
-  ({ again, to, then, before }) =>
+  ({ again, to, then, before, now }) =>
     test(
       `a list field that a stream drops and later adds back with ${again} ${then}`,
       { skip: emulation },
       async () => {
         await using database = await scratch();
-        const { login } = database;
+        const { login, admin } = database;
         await orders(login, {
           properties: { part: list(integer) },
           records: [{ id: 'a', part: [1] }],
@@ -911,6 +913,16 @@ void test.each(
           number: 3,
         }).run();
 
+        assert.deepEqual(
+          await admin.query(
+            'SELECT id, part FROM marts.orders ORDER BY id',
+            {},
+          ),
+          [
+            { id: 'a', part: now },
+            { id: 'b', part: '[]' },
+          ],
+        );
         const read = await new SqlServerDestination({ login }).reading(
           position,
         );

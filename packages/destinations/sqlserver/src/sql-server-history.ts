@@ -4,8 +4,8 @@ import type { SqlServerQueryable } from '@zukhruf/sql/sqlserver';
 
 import type { EncodedValue } from './sql-server-column.ts';
 import { type StoredColumn, storedColumns } from './sql-server-fit.ts';
-import { quote } from './sql-server-identifiers.ts';
-import { minValid } from './sql-server-numbering.ts';
+import { identifiers, quote } from './sql-server-identifiers.ts';
+import { expireBefore, minValid } from './sql-server-numbering.ts';
 import { inWarehouse } from './sql-server-schemas.ts';
 import { forgetShapes, recordShapes } from './sql-server-shapes.ts';
 
@@ -28,9 +28,7 @@ export class TargetHistory {
 
   // Made with the target, with the target's columns, none NOT NULL.
   async create(connection: SqlServerQueryable, target: string): Promise<void> {
-    const columns = (await storedColumns(connection, target)).filter(
-      ({ name }) => name !== '_elt_row',
-    );
+    const columns = await keptOf(connection, target);
     const [history] = await connection.query(
       `DECLARE @existed int = IIF(OBJECT_ID(@history, N'U') IS NULL, 0, 1);
        IF @existed = 0
@@ -48,7 +46,8 @@ export class TargetHistory {
   // Takes the shape of table, the target as a change of shape leaves it or
   // the table that is to replace it: each column that table adds enters,
   // nullable, a column that table drops stays, and a column that a widening
-  // changes takes the new type, which keeps each value. The history holds
+  // changes takes the new type, which keeps each value. A column whose name
+  // changes only its case is the same column to SQL Server. The history holds
   // one type for each column, and one shape for a nested one, so when table
   // changes one that it keeps in another way, it drops itself and gives
   // 'retyped': the caller then expires each position before the change, which
@@ -57,18 +56,23 @@ export class TargetHistory {
     connection: SqlServerQueryable,
     table: string,
   ): Promise<'follows' | 'retyped'> {
+    return this.#take(connection, await keptOf(connection, table));
+  }
+
+  // Takes the shape of a table of the columns next.
+  async #take(
+    connection: SqlServerQueryable,
+    next: readonly StoredColumn[],
+  ): Promise<'follows' | 'retyped'> {
     const kept = new Map(
       (await storedColumns(connection, this.qualifiedName)).map((column) => [
-        column.name,
+        identifiers.key(column.name),
         column,
       ]),
     );
     if (kept.size === 0) return 'follows';
-    const next = (await storedColumns(connection, table)).filter(
-      ({ name }) => name !== '_elt_row',
-    );
     const changed = next.flatMap((to) => {
-      const from = kept.get(to.name);
+      const from = kept.get(identifiers.key(to.name));
       return from !== undefined &&
         (from.type !== to.type || from.shape !== to.shape)
         ? [{ from, to }]
@@ -79,42 +83,51 @@ export class TargetHistory {
       await forgetShapes(connection, this.name);
       return 'retyped';
     }
-    for (const { to } of changed)
+    for (const { from, to } of changed)
       await connection.query(
-        `ALTER TABLE ${this.qualifiedName} ALTER COLUMN ${quote(to.name)} ${to.type} NULL`,
+        `ALTER TABLE ${this.qualifiedName} ALTER COLUMN ${quote(from.name)} ${to.type} NULL`,
         {},
       );
-    const added = next.filter(({ name }) => !kept.has(name));
+    const added = next.filter(({ name }) => !kept.has(identifiers.key(name)));
     if (added.length > 0)
       await connection.query(
         `ALTER TABLE ${this.qualifiedName} ADD ${added.map(({ name, type }) => `${quote(name)} ${type} NULL`).join(', ')}`,
         {},
       );
-    if (changed.length > 0 || added.length > 0)
+    if (changed.length > 0 || added.length > 0) {
+      const names = new Set(next.map(({ name }) => identifiers.key(name)));
       await recordShapes(connection, this.name, [
         ...kept
           .values()
-          .filter(({ name }) => !next.some((column) => column.name === name)),
+          .filter(({ name }) => !names.has(identifiers.key(name))),
         ...next,
       ]);
+    }
     return 'follows';
   }
 
   // Runs changes, a statement that changes or removes rows of target and
   // outputs deleted.*, and keeps each row it output that target stored, as
   // replaced in commit replacedIn, in the same statement (ADR 0005). An
-  // insert outputs a deleted row of nulls, which it does not keep. Gives how
-  // many rows it kept.
+  // insert outputs a deleted row of nulls, which it does not keep. The
+  // history first follows target, to which a host can add a column between two
+  // loads. When a host changed a type that the history cannot follow, each
+  // position before the commit expires. Gives whether it kept a row or expired
+  // a position, so whether the commit must keep its number.
   async keep(
     connection: SqlServerQueryable,
     replacedIn: number,
     target: string,
     changes: string,
     params: Readonly<Record<string, string>>,
-  ): Promise<number> {
-    const columns = (await storedColumns(connection, target))
-      .filter(({ name }) => name !== '_elt_row')
-      .map(({ name }) => quote(name));
+  ): Promise<boolean> {
+    const stored = await keptOf(connection, target);
+    const retyped = (await this.#take(connection, stored)) === 'retyped';
+    if (retyped) {
+      await expireBefore(connection, replacedIn, 'type');
+      await this.create(connection, target);
+    }
+    const columns = stored.map(({ name }) => quote(name));
     const [kept] = await connection.query(
       `INSERT INTO ${this.qualifiedName} (${[...columns, '[replaced_in]'].join(', ')})
        SELECT ${[...columns.map((column) => `[_elt_old].${column}`), 'CAST(@replacedIn AS bigint)'].join(', ')}
@@ -122,19 +135,19 @@ export class TargetHistory {
        SELECT @@ROWCOUNT AS [kept];`,
       { ...params, replacedIn: String(replacedIn) },
     );
-    return Number(kept?.kept);
+    return retyped || Number(kept?.kept) > 0;
   }
 
   // Deletes the rows of target that where selects, in commit replacedIn, and
   // keeps them in the same statement. where is a condition over the columns
-  // of target. Gives how many rows it kept.
+  // of target. Gives what keep gives.
   remove(
     connection: SqlServerQueryable,
     replacedIn: number,
     target: string,
     where: string,
     params: Readonly<Record<string, string>>,
-  ): Promise<number> {
+  ): Promise<boolean> {
     return this.keep(
       connection,
       replacedIn,
@@ -156,6 +169,15 @@ export class TargetHistory {
     );
   }
 }
+
+// The columns of table that its history keeps: all but the row number.
+const keptOf = async (
+  connection: SqlServerQueryable,
+  table: string,
+): Promise<readonly StoredColumn[]> =>
+  (await storedColumns(connection, table)).filter(
+    ({ name }) => name !== '_elt_row',
+  );
 
 // Whether a history that holds the values of from holds them as the column to:
 // a value of one shape is none of another, nor of a scalar.

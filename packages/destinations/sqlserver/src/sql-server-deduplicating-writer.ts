@@ -5,12 +5,15 @@ import {
   type Deduplication,
   type DeleteOperation,
   deduplicationColumns,
+  keptColumns,
 } from '@eltjs/elt';
 import type { SqlServerDatabase } from '@eltjs/sdk-microsoft-sql-server';
 
 import type { EncodedValue, SqlServerColumn } from './sql-server-column.ts';
 import { SqlServerColumns } from './sql-server-columns.ts';
+import { storedColumns } from './sql-server-fit.ts';
 import type { TargetHistory } from './sql-server-history.ts';
+import { identifiers, quote } from './sql-server-identifiers.ts';
 import type { SqlServerTable } from './sql-server-table.ts';
 import {
   SqlServerWriter,
@@ -114,8 +117,10 @@ export class SqlServerDeduplicatingWriter extends SqlServerWriter {
   // updates: a deletion that its guard refuses has null values and no row
   // hash, and must leave the row as it is. A record of a new key enters, and
   // a record with the stored row's values leaves the row, its commit and its
-  // loaded_at as they are. A hidden target has no history: no reader saw its
-  // rows.
+  // loaded_at as they are. An update empties each column that the target
+  // keeps and the stream no longer has, which the record does not hold: the
+  // row hash that the row then stores counts every value of the row. A hidden
+  // target has no history: no reader saw its rows.
   protected override async merge(
     connection: SqlServerQueryable,
     stage: string,
@@ -135,12 +140,24 @@ export class SqlServerDeduplicatingWriter extends SqlServerWriter {
         ? `([_elt_new].[_elt_last] IS NOT NULL OR ${differs})`
         : `${differs} AND ${newer}`;
     const staged = this.staged('[_elt_new]');
+    const emptied = keptColumns(
+      this.table.columns,
+      await storedColumns(connection, into),
+      null,
+      identifiers,
+    ).kept;
+    const assignments = [
+      ...this.written.flatMap((column, index) =>
+        column === keyHash ? [] : [`${column} = ${String(staged[index])}`],
+      ),
+      ...emptied.map((name) => `${quote(name)} = NULL`),
+    ];
     const parameters = writtenParameters(written);
     const merge = `MERGE ${into} AS [_elt_target]
        USING (${this.#reduced(stage)}) AS [_elt_new] ON [_elt_target].${keyHash} = [_elt_new].${keyHash}
        WHEN MATCHED AND [_elt_new].${op} = 'D'${deletes} THEN DELETE
        WHEN MATCHED AND [_elt_new].${op} = 'R' AND ${updates} THEN
-         UPDATE SET ${this.written.flatMap((column, index) => (column === keyHash ? [] : [`${column} = ${String(staged[index])}`])).join(', ')}
+         UPDATE SET ${assignments.join(', ')}
        WHEN NOT MATCHED BY TARGET AND [_elt_new].${op} = 'R' THEN
          INSERT (${this.written.join(', ')}) VALUES (${staged.join(', ')})`;
     if (history === null) {
@@ -159,7 +176,7 @@ export class SqlServerDeduplicatingWriter extends SqlServerWriter {
        OUTPUT deleted.*`,
       parameters,
     );
-    if (kept > 0) return true;
+    if (kept) return true;
     // A commit that kept no row changed one only if it inserted a key.
     const [inserted] = await connection.query(
       `SELECT IIF(EXISTS (SELECT 1 FROM ${stage} AS [_elt_staged] JOIN ${into} AS [_elt_target] ON [_elt_target].${keyHash} = [_elt_staged].${keyHash} WHERE [_elt_target].[committed_in] = CAST(@committed AS bigint)), 1, 0) AS [inserted]`,

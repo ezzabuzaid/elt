@@ -320,7 +320,7 @@ test(
 );
 
 test(
-  'an integer field that becomes a string widens in place and its history widens with it and keeps the rows that the change converts, so a dropped field that a later change adds back reads as it was as of each position before the drop',
+  'an integer field that becomes a string widens in place and its history widens with it and keeps the rows that the change converts, so a field that the stream drops and later has again reads as it was now and as of each position before the drop',
   { skip: emulation },
   async () => {
     await using database = await scratch();
@@ -376,7 +376,7 @@ test(
         first: [{ id: 'a', amount: '7', note: 'first' }],
         second: [{ id: 'a', amount: '8', note: 'second' }],
         now: [
-          { id: 'a', amount: '8', note: null },
+          { id: 'a', amount: '8', note: 'second' },
           { id: 'b', amount: 'x', note: null },
         ],
       },
@@ -385,7 +385,7 @@ test(
 );
 
 test(
-  'a field that the stream adds enters the stored table, null in the stored rows, and an array field that it drops goes, keeping the rows, the checkpoint and the positions',
+  'a field that the stream adds enters the stored table, null in the stored rows, and an array field that it drops stays in the table with its values and leaves the reader view, keeping the rows, the checkpoint and the positions',
   { skip: emulation },
   async () => {
     await using database = await scratch();
@@ -409,7 +409,14 @@ test(
 
     assert.deepEqual(
       {
-        tags: await typeOf(database.admin, 'tags'),
+        tags: await database.admin.query(
+          'SELECT id, tags FROM _warehouse.raw_measures ORDER BY id',
+          {},
+        ),
+        view: await database.admin.query(
+          `SELECT name FROM sys.columns WHERE object_id = OBJECT_ID(N'marts.measures') ORDER BY column_id`,
+          {},
+        ),
         rows: await database.admin.query(
           'SELECT id, size FROM marts.measures ORDER BY id',
           {},
@@ -422,7 +429,11 @@ test(
         ),
       },
       {
-        tags: undefined,
+        tags: [
+          { id: 'a', tags: '["x"]' },
+          { id: 'b', tags: null },
+        ],
+        view: [{ name: 'id' }, { name: 'size' }, { name: 'loaded_at' }],
         rows: [
           { id: 'a', size: null },
           { id: 'b', size: '4' },
@@ -973,7 +984,7 @@ test(
 );
 
 test(
-  'a host index on a column that a stream which lists every row drops fails the copy with the error of the drop, no refusal of its rows, and the table stays as it was',
+  'a host index on a column that a stream drops stays with the column, and the copy loads',
   { skip: emulation },
   async () => {
     await using database = await scratch();
@@ -983,32 +994,42 @@ test(
       records: [{ id: 'a', amount: 7, rank: 1 }],
       number: 1,
       states,
-      listed: true,
+      listed: false,
     });
     await database.admin.query(
       'CREATE INDEX [by_rank] ON _warehouse.raw_measures ([rank])',
       {},
     );
 
-    const first = await run(database.login, {
+    await run(database.login, {
       properties: { amount: { type: 'integer' } },
-      records: [],
+      records: [{ id: 'b', amount: 8 }],
       number: 2,
       states,
-      listed: true,
-    }).then(
-      () => assert.fail('the run fails'),
-      (error: unknown): unknown => {
-        assert.ok(error instanceof PipelineError);
-        return error.errors[0];
+      listed: false,
+    });
+
+    assert.deepEqual(
+      {
+        indexes: await database.admin.query(
+          `SELECT COL_NAME(object_id, column_id) AS [column] FROM sys.index_columns WHERE object_id = OBJECT_ID(N'_warehouse.raw_measures') AND index_id = INDEXPROPERTY(object_id, N'by_rank', 'IndexID')`,
+          {},
+        ),
+        rows: await database.admin.query(
+          'SELECT id, amount, rank FROM _warehouse.raw_measures ORDER BY id',
+          {},
+        ),
+        states,
+      },
+      {
+        indexes: [{ column: 'rank' }],
+        rows: [
+          { id: 'a', amount: '7', rank: '1' },
+          { id: 'b', amount: '8', rank: null },
+        ],
+        states: [null, { run: 1 }],
       },
     );
-
-    assert.ok(first instanceof SqlServerError, String(first));
-    assert.ok(!(first instanceof StoredRowsRefusedError), String(first));
-    assert.match(first.message, /by_rank/);
-    assert.equal(await typeOf(database.admin, 'rank'), 'bigint');
-    assert.deepEqual(states, [null]);
   },
 );
 
@@ -1386,7 +1407,7 @@ test(
 );
 
 test(
-  'a stream that lists every row and drops a column a host view over its table reads fails its copy with an error that names the view, keeping its rows and checkpoint',
+  'a stream that drops a column a host view over its table reads loads its copy, and the host view still reads the values of the column',
   { skip: emulation },
   async () => {
     await using database = await scratch();
@@ -1396,42 +1417,30 @@ test(
       records: [{ id: 'a', amount: '7', note: 'x' }],
       number: 1,
       states,
-      listed: true,
+      listed: false,
     });
     await database.admin.query(
       'CREATE VIEW dbo.notes AS SELECT note FROM _warehouse.raw_measures',
       {},
     );
 
-    const message = await failure(
-      run(database.login, {
-        properties: { amount: { type: 'string' } },
-        records: [],
-        number: 2,
-        states,
-        listed: true,
-      }),
-    );
-    const rows = await database.admin.query(
-      'SELECT id, amount, note FROM _warehouse.raw_measures',
-      {},
-    );
     await run(database.login, {
-      properties: { amount: { type: 'string' }, note: { type: 'string' } },
-      records: [],
-      number: 3,
+      properties: { amount: { type: 'string' } },
+      records: [{ id: 'b', amount: '8' }],
+      number: 2,
       states,
-      listed: true,
+      listed: false,
     });
 
-    assert.match(message, /\[dbo\]\.\[notes\] reads/);
-    assert.match(message, /does not fit its change/);
     assert.deepEqual(
-      { rows, states },
       {
-        rows: [{ id: 'a', amount: '7', note: 'x' }],
-        states: [null, { run: 1 }],
+        notes: await database.admin.query(
+          'SELECT note FROM dbo.notes ORDER BY note DESC',
+          {},
+        ),
+        states,
       },
+      { notes: [{ note: 'x' }, { note: null }], states: [null, { run: 1 }] },
     );
   },
 );
