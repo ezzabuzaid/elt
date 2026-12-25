@@ -245,7 +245,9 @@ yield { type: 'DELETE', stream: 'notes', key: { id: 'n1' }, cursor: 7 };
 A stream that emits deletions can also send `{ type: 'RESET', stream }`. It sends it when the upstream cannot tell what changed since the checkpoint, for example when its change history expired. The stream then starts again in a hidden target:
 
 - What the stream emits after the reset commits into the hidden target. Its checkpoints also go there.
-- Readers see the earlier rows until the stream ends with no failure. Then the hidden target takes the place of the target.
+- Readers see the earlier rows until the stream ends with no failure. After a reset of the whole stream, the end depends on whether the target fits the stream. A target fits when it stores each field as the stream and the copy declare it, each [kept column](#shape-changes) can be NULL, and its reader view, if there is one, shows exactly the fields of the stream and `loaded_at` ([`StoredFit`](./src/core/reload-mode.ts)). In SQL Server, a target with a key also needs the index of the hash of that key ([source](../destinations/sqlserver/src/sql-server-fit.ts)).
+  - A target that fits takes the rows of the hidden target by difference: a row that the reload has again stays, each other row goes, and each new row enters. The target keeps its kept columns. This is the usual end, because the `append_dedup` copy of such a stream evolves a target that does not fit before it reads, unless a reload is open.
+  - When the target does not fit, or there is no target yet, the hidden target takes its place. It has only the columns of the stream, so no kept column stays. For example, a run fails during the reload, and then the stream loses a field: the next run starts the reload again, in a hidden target of the new shape.
 - A reload that fails stays hidden. The engine saves with each checkpoint whether a reload is open, so the next run resumes the reload from its last checkpoint.
 - The destination drops a hidden target that no checkpoint continues. A new reset starts the reload again.
 - For a partitioned stream, a reset applies only to the partition that the source reads. The partition starts again in the hidden target, and the other partitions load into the target as before: readers see the earlier rows of the partition until the stream ends with no failure, and the new rows of the other partitions at each commit. Then the rows of the partition are replaced by difference, as Delta Lake's `replaceWhere` replaces only the rows that its condition selects. The destination records the partitions that a reload reloads, beside the hidden target, so a resumed reload continues them. A deletion whose key does not name its partition applies to the target and the hidden target. See [ADR 0024](./docs/adr/0024-a-reset-of-a-partition-reloads-it-into-a-hidden-target.md).
@@ -271,7 +273,10 @@ The shape of a stream is its fields and their types, and its declarations. The f
   - A column that is NULL in every stored row takes any new shape, and the rows and the checkpoint stay. The tests are in `nested-values.test.ts` of [SQLite](../destinations/sqlite/src/nested-values.test.ts), [Postgres](../destinations/postgresql/src/nested-values.test.ts) and [SQL Server](../destinations/sqlserver/src/nested-values.test.ts).
   - The Parquet destination changes no file that it wrote. An added or a removed column shows only in the files after it, and an `append` takes only some changes of the type of a column, such as `integer` to `int64`: [its README](../destinations/parquet/README.md#errors) lists them, and any other change fails with the same error ([its ADR 0005](../destinations/parquet/docs/adr/0005-each-file-keeps-the-columns-it-was-written-with.md)).
   - Rows that the upstream does not hold now stay. Examples are notifications that the upstream forgot, or activity that expired.
-- **An overwrite** (`overwrite` or `overwrite_dedup`) replaces all rows in all cases. The Parquet destination writes a new file and renames it over the old one. In a SQL destination the stored target thus reloads into a [hidden target](#resets) of the new shape. The hidden target takes the place of the target when the stream ends. It has only the columns of the stream, so no kept column stays. The truncate syncs of Airbyte also [load a new table](https://github.com/airbytehq/airbyte/blob/f847ad015360face1837f5a77c64325f104157f0/airbyte-cdk/bulk/core/load/src/main/kotlin/io/airbyte/cdk/load/table/directload/DirectLoadTableStreamLoader.kt#L222-L246), and they do not alter a table that holds the rows of an earlier sync.
+- **An overwrite** (`overwrite` or `overwrite_dedup`) that ends with no failure leaves only the rows of its extraction, in each destination. What happens to a kept column depends on the destination:
+  - The Parquet destination, which takes only `overwrite`, writes a new file with the columns of the stream and renames it over the old one. It keeps no old file, so no old column stays ([its ADR 0001](../destinations/parquet/docs/adr/0001-an-overwritten-table-is-one-file-that-a-rename-replaces.md)).
+  - In a SQL destination, a stored target that [fits the stream](#resets) stays, and the overwrite changes its rows by difference. A kept column stays too, for example one that an earlier `append_dedup` load kept.
+  - In a SQL destination, a stored target that does not fit the stream, for example because its reader view still shows a field that the stream lost, reloads into a [hidden target](#resets) of the new shape. The hidden target takes the place of the target when the stream ends. It has only the columns of the stream, so no kept column stays. The truncate syncs of Airbyte also [load a new table](https://github.com/airbytehq/airbyte/blob/f847ad015360face1837f5a77c64325f104157f0/airbyte-cdk/bulk/core/load/src/main/kotlin/io/airbyte/cdk/load/table/directload/DirectLoadTableStreamLoader.kt#L222-L246), and they do not alter a table that holds the rows of an earlier sync.
 - **A new field gets values from the source**, because the copy resumes from its checkpoint:
   - A snapshot diff emits again each record whose fields changed, because its fingerprint changed.
   - A cursor source whose cursor does not see a new column must record in its state the fields that it read. When a field is added, it reads all rows again, as the [SQL Server source](../sources/microsoft/sql-server/README.md) does. Airbyte leaves this to a [backfill](https://github.com/airbytehq/airbyte-platform/blob/090c5e993543735758a60184546fe87354af3d32/airbyte-commons-worker/src/main/kotlin/io/airbyte/workers/helper/BackfillHelper.kt#L100) setting that clears the state.
@@ -1128,7 +1133,7 @@ For a different storage, extend the exported `FileStorage`:
 - A rule reads a stored file only through its storage: `DocumentText` disposes each opened file after its parse. `LocalFiles` gives its own path, and its dispose does nothing. A database file storage gives a temporary copy, and its dispose removes it. A storage that leaves the originals in place gives the original. See [ADR 0030](./docs/adr/0030-a-rule-reads-a-stored-file-through-its-storage.md).
 - A ref that `LocalFiles` does not hold throws a `StoredFileMissingError` that names the folder and the ref, and tells you to reload the copy that stored the file.
 - `DocumentText` keeps the text of a file that its storage does not hold now, such as a file on an unplugged disk, while the parser is the same. With a new parser, or with no text to keep, the row fails with the message of the storage. A computed dataset over a `View` cannot tell that the parser is the same, so there the row fails when the parser reads `head` to identify the file. See [ADR 0053](./docs/adr/0053-a-computed-refresh-keeps-an-output-whose-input-its-rule-cannot-identify-now.md).
-- `LocalFiles` calls an error of the file system `config` when a person must change the folder: `EACCES` and `EPERM` (this process may not write it) and `EROFS` (a read-only file system). Each other error is `system`.
+- `LocalFiles` calls an error of the file system `config` when a person must change the folder: `EACCES` and `EPERM` (this process may not write it) and `EROFS` (a read-only file system). Each other error is `system`. It asks the exported [`fileSystemFailureType`](#failure-types), which a file storage of your own can also call.
 
 ### Read plain text
 
@@ -1311,6 +1316,7 @@ A custom source:
 - It implements `coverage(stream): ExtractionCoverage`, what a pass over the stream asks the upstream for (see [coverage](#coverage)).
 - The base `Source` owns `discover({ signal })` and `validate()`. `discover` gives its catalog; a source whose streams are known only after I/O, such as the tables of a database, overrides it and stops when `signal` aborts. Before it extracts, `validate` refuses each configuration whose stream is not the same object as the stream of that name in its catalog. The schema of a stream shapes the destination, so it refuses a different stream with the same name. A copy only names its stream, and the pipeline configures it with the source's own object ([ADR 0048](./docs/adr/0048-a-copy-names-its-stream-and-the-pipeline-discovers-each-source-at-the-start-of-each-run-within-a-limit.md)).
 - Add rules of the source, such as a cursor field that it requires, in `validateExtraction()`.
+- When its upstream can be unavailable, such as a folder on a disk that a person unplugs, its gauge can extend `TargetGauge`, a `Gauge` of `@zukhruf/async` that elt exports. `readTarget(check)` reads the value. `unavailable(error)` tells whether an error of that read means that the target is not there, or that the system keeps it from this process. The gauge then reads `undefined` and does not fail, so a target that goes away is a change, and its return is another one. Each change starts a pass, whose read can throw the reason. An error for which `unavailable` gives `false` fails the gauge for that check. `FolderPresence` of `source-local-directory` is [an example](../sources/local/directory/src/folder-presence.ts).
 - A gauge that holds a native resource, such as a connection or a helper process, is `Disposable` or `AsyncDisposable`. The pipeline disposes it when the watch stops. A read that throws fails that gauge for that check.
 - `Stream` stays immutable metadata. The load goes through `Source.read`, `Copy` and the writers of the destination.
 
@@ -1567,6 +1573,7 @@ Each failure tells whose it is to fix, as the `failure_type` of Airbyte does (`A
 - A source lists in `configErrors` the error classes that mean `config`. The default `failureType` returns `config` for an instance of a listed class and `system` for each other error. Thus a source that lists nothing calls each failure `system`.
 - The Apple sources list the `*UnavailableError` of their SDKs (the macOS access that the store of the app needs). SQL Server lists a refused login, a denied permission, and an address whose database `DB_NAME()` spells in another way.
 - A source overrides `failureType` to type an error class `transient`, which `configErrors` cannot express: Apple Mail's `MailChangingError` (Mail rewrote a file during the read), Google Health's rate limit and SQL Server's lost session. A source that decides from more than the class overrides it too. Search Console maps a `401` or `403` from Google.
+- `fileSystemFailureType(error)` gives the failure type that the code of a file-system error gives alone: `config` for `EACCES`, `EPERM` and `EROFS`, and `undefined` for each other error, such as `ENOENT`. For `undefined`, the side that raised the error decides, so its `failureType` returns `fileSystemFailureType(error) ?? 'system'`, or another type of its own in place of `'system'` ([test](./src/file-system-failure-type.test.ts), [ADR 0058](./docs/adr/0058-the-code-of-a-file-system-error-gives-its-failure-type-in-one-function-that-elt-exports.md)).
 - `sync_attempts` and `sync_status` hold the `failure_type` of the pass: `config` when any failure is `config`, else `system` when any failure is `system`, `transient` for a pass whose failures are all `transient`, and NULL after success, while it runs, or when it was cancelled. Each entry of `extraction_coverage.failures` holds its own.
 - The error of a `config` failure tells what the user can change. The `*UnavailableError` of an Apple store names the macOS access it needs and the client macOS charges for it (`@zukhruf/tcc`). A [watch](#watch-for-changes) loads again only a stream that failed for a `system` or a `transient` reason.
 
@@ -2223,12 +2230,20 @@ type ExtractionCoverage = {
   readonly selection: { readonly [field: string]: JsonValue };
 };
 type FailureType = 'config' | 'system' | 'transient';
+function fileSystemFailureType(error: unknown): FailureType | undefined; // config for EACCES, EPERM and EROFS
 type ChangeSignal = {
   readonly gauge: Gauge; // Gauge and Check of @zukhruf/async
   readonly streams: readonly Stream[];
   readonly interval: number;
   readonly timeout: number;
 };
+// Of @zukhruf/async, as Value is: reads undefined while its target is unavailable
+abstract class TargetGauge<V extends Exclude<Value, undefined>> extends Gauge<
+  V | undefined
+> {
+  protected abstract readTarget(check: Check): Promise<V>;
+  protected abstract unavailable(error: unknown): boolean;
+}
 
 class Catalog {
   constructor(streams: Iterable<Stream>);
@@ -3037,6 +3052,7 @@ One use case each, with a full program that you can run:
 - [ADR 0055](./docs/adr/0055-the-status-of-a-connection-regards-only-the-streams-that-it-copies-now.md): the status of a connection regards only the streams that it copies now.
 - [ADR 0056](./docs/adr/0056-each-pass-that-starts-ends-once-also-when-its-history-cannot-record-it.md): each pass that starts ends once, also when its history cannot record it.
 - [ADR 0057](./docs/adr/0057-a-field-schema-is-recursive-a-struct-has-exactly-its-declared-keys-and-a-changed-inner-shape-refuses-the-stored-rows.md): a field schema is recursive, a struct has exactly its declared keys, and a changed inner shape refuses the stored rows.
+- [ADR 0058](./docs/adr/0058-the-code-of-a-file-system-error-gives-its-failure-type-in-one-function-that-elt-exports.md): the code of a file-system error gives its failure type in one function that elt exports.
 
 ## Development
 
@@ -3061,7 +3077,7 @@ src/core/
   source.ts             Source: read, partitionsOf, coverage, currentAsOf, changeSignals, failureType
   catalog.ts            Catalog: the streams of a source
   clock.ts              PipelineClock
-  change-signal.ts      ChangeSignal: a gauge, the streams that it tells about, and its interval and timeout
+  change-signal.ts      ChangeSignal: a gauge, the streams that it tells about, and its interval and timeout; Gauge, TargetGauge and Check of @zukhruf/async
   signal-watch.ts       the checks of the change signals of a connection in a watch
   pass-channels.ts      passChannels and the messages of a pass
   interleave.ts         reads several streams at the same time
@@ -3105,6 +3121,7 @@ src/core/
   text-document-parser.ts  TextDocumentParser: the parser of UTF-8 text
   position.ts           Position, Numbering and the rules of positions that each destination applies
   raised-failure.ts     an error with the failure type that its side gave
+  file-system-failure-type.ts  fileSystemFailureType: the failure type that the code of a file-system error gives
   escalated-failure.ts  EscalatedFailure
   formats/              the string formats
 src/storage/

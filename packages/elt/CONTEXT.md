@@ -193,7 +193,7 @@ A column that the stream declares and the target stores, but that the stored rea
 _Avoid_: New column (the target does not store it yet), kept column (the stream does not have it)
 
 **Reload**:
-A stream starts again in a hidden target. The hidden target takes the place of the target when the stream ends with no failure.
+A stream, or some of its partitions, starts again in a hidden target of a SQL destination. When the stream ends with no failure and the target fits the stream, the reloaded rows replace the earlier ones in the target by difference: a row that did not change stays. In a reload of the whole stream, a target that does not fit is swapped for the hidden target; a reload of some partitions never swaps, and fails instead ([SQLite](../destinations/sqlite/src/sqlite-writer.ts), [Postgres](../destinations/postgresql/src/postgres-writer.ts), [SQL Server](../destinations/sqlserver/src/sql-server-writer.ts)).
 _Avoid_: Refresh (a refresh is for a derived dataset), backfill
 
 **Hidden target**:
@@ -233,8 +233,12 @@ One look of a watch at its upstream. A check that finds no change makes the unch
 _Avoid_: Poll, heartbeat
 
 **Gauge**:
-A value that a change signal reads at a moment, for example the `data_version` of a SQLite file, as the `Gauge` of `@zukhruf/async` that elt exports. `value(check)` reads it at most one time in a check. A changed value tells the watch that its streams changed. A gauge opens what it reads in its first read, and a gauge that holds a native resource is disposable, so the pipeline disposes it when the watch stops ([ADR 0020](./docs/adr/0020-a-source-gives-its-change-signals-and-a-failed-signal-fails-only-its-streams.md)).
+A value that a change signal reads at a moment, for example the `data_version` of a SQLite file, as the `Gauge` of `@zukhruf/async` that elt exports. `value(check)` reads it at most one time in a check. A changed value tells the watch that its streams changed. A gauge opens what it reads in its first read, and a gauge that holds a native resource is disposable, so the pipeline disposes it when the watch stops ([ADR 0020](./docs/adr/0020-a-source-gives-its-change-signals-and-a-failed-signal-fails-only-its-streams.md)). A gauge of something that can be unavailable is a target gauge.
 _Avoid_: Probe, version (a version is a row of a table or of its history), watcher
+
+**Target gauge**:
+A gauge of something that can be unavailable, such as a folder that a person can remove, as the `TargetGauge` of `@zukhruf/async` that elt exports (#10397). It reads `undefined` while its subclass calls the error of the read unavailable, so a folder that goes away or comes back is a changed value; any other error fails the gauge. Its target is what the gauge reads, not the target that a copy loads ([example](../sources/local/directory/src/folder-presence.ts)).
+_Avoid_: Store gauge (what it reads is not always a store), optional gauge, health check (a health check does not read a value)
 
 **Change signal**:
 A gauge that a watch reads at each check, the streams that it tells about, and the interval and timeout of its checks. A source declares its change signals, and a failed change signal fails only its streams.
@@ -253,7 +257,7 @@ What a source says a pass over one stream asks the upstream for, from its config
 _Avoid_: Range, completeness
 
 **Failure type**:
-Whose a failure is to fix: `config` when only the user can fix it, `transient` when it heals by itself on a later try, such as a lost connection, and `system` for each other failure, most often a bug ([ADR 0043](./docs/adr/0043-a-transient-failure-is-retried-by-run-and-by-a-watch-and-a-system-failure-fails-at-once.md)).
+Whose a failure is to fix: `config` when only the user can fix it, `transient` when it heals by itself on a later try, such as a lost connection, and `system` for each other failure, most often a bug ([ADR 0043](./docs/adr/0043-a-transient-failure-is-retried-by-run-and-by-a-watch-and-a-system-failure-fails-at-once.md)). `fileSystemFailureType(error)` gives `config` for a file-system error with the code `EACCES`, `EPERM` or `EROFS`, and `undefined` for every other error, whose type the caller decides ([ADR 0058](./docs/adr/0058-the-code-of-a-file-system-error-gives-its-failure-type-in-one-function-that-elt-exports.md), [test](./src/file-system-failure-type.test.ts)).
 _Avoid_: Error class, severity
 
 **Stored file**:
