@@ -335,7 +335,7 @@ Shape changes:
   - When the column is `NULL` in every row, it takes the new shape in place. The rows and the checkpoint stay.
   - A [returning column](#kept-columns) with another type or shape starts empty, so no stored value refuses it (`src/kept-columns.test.ts`).
   - Two kinds of copy load a changed shape with no clear. An overwrite reloads into a hidden table, because it keeps none of the stored rows. A stream that declares `listsEveryRow` reloads from its upstream in the same way, unless its copy loads with `append` (`reloadMode` and `afterRefusal` in elt's `reload-mode.ts`).
-- A row with a value in a column that the evolve converts or makes again changes or loses the value, so it is a new version in the commit of the evolve: the history keeps the row as it was, and the row hash of the row becomes `NULL`, which matches no record until a commit writes the row again. A column that the evolve adds is `NULL` in each row, which a row hash does not count, so it makes no new version. A column that leaves the stream keeps its values in the raw table, so it makes no new version either. An evolve that keeps no row and expires no position takes back its commit row.
+- A row with a value in a column that the evolve converts or makes again changes or loses the value, so it is a new version in the commit of the evolve. When the history can follow the evolve (see the next item), because each change of type is a [widening](./CONTEXT.md) and no nested column changes its shape, it keeps the row as it was. Otherwise the commit expires each position before it, so no position reads the row as it was (runs on SQL Server 2025, 17.0.5065.9). The row hash of the row becomes `NULL`, which matches no record until a commit writes the row again. Under `cursor_newer`, an `append_dedup` load with no open reload writes it again only for a record with a greater cursor (runs on the same server). A column that the evolve adds is `NULL` in each row, which a row hash does not count, so it makes no new version. A column that leaves the stream keeps its values in the raw table, so it makes no new version either. An evolve that keeps no row and expires no position takes back its commit row.
 - The history follows the evolve: it takes each new column, nullable, has each [kept column](#kept-columns), and converts its column for a widening, so each position stays readable. A column that the table loses, in the swap of a reload or by hand, stays in the history. Any other change of type, and each changed shape of a nested column, expires each position before the commit of the evolve. This is so also when the column is `NULL` in every row of the table, when it is a returning column, or when the table lost the column and a later change adds it back with another type or shape (see "Commit numbers and positions" below).
 - The stored key hashes cannot be made again from the stored rows. Thus an evolve of a table whose key or key types changed refuses its stored rows, as a value that a new type refuses does, with no change to the table; clear the copy to load it again.
 - A stream that declares `listsEveryRow` ([ADR 0052](../../elt/docs/adr/0052-a-stream-whose-every-sync-lists-every-row-declares-it-so-a-destination-can-load-it-again-from-its-upstream.md)) does not fail on such a refusal, unless its copy loads with `append`, whose table keeps the rows of past syncs that the upstream may no longer hold. When the new type refuses a stored value (a conversion that would change it, a `SqlServerInvalidInputValueError` of `@zukhruf/sql` (8114, 245, 241), or error 8115, 257 or 529), a row holds a value of a column that never left the stream and whose nested shape changed, or the key hashes are of another key, the commit of the evolve rolls back and the load reloads the stream into a hidden table, as an overwrite does. Thus a changed key reloads a listed stream. The checkpoint of every partition resets, so the source sends every row again, and each file again, and when the stream ends with no failure, the hidden table is swapped in. A null under a new `NOT NULL`, a `SqlServerNullConstraintViolationError` (515), fails the copy of every stream, since a reload would meet it again. Any other error of the change refuses no stored row and fails the copy as it is, with its own failure type, such as a lock timeout, a `SqlServerLockTimeoutError` (1222), a deadlock, a `SqlServerTransactionWriteConflictError` (1205), an index or a `CHECK` of the host on a column that the change converts or makes again (5074), or a `CHECK` of the host that the evolve's write of a changed row breaks, a `SqlServerCheckConstraintViolationError` (547). A stored table whose rows fit evolves in place and keeps its checkpoint.
@@ -386,18 +386,23 @@ The limits, which runs on the same server showed:
 
 The raw table keeps a column until a swap leaves it behind or a person removes it. Remove it after a load has made the reader view without the column, and while no pass runs, because a running load can still name the column in its next statement ([source](./src/sql-server-deduplicating-writer.ts)).
 
-Before the `DROP COLUMN`, set `_elt_row_hash` to `NULL` in each row that holds a value of the column. A row that no load wrote again keeps a [row hash](./CONTEXT.md) that counts the removed value, so if the column comes back and the source sends the same row, an `append_dedup` load skips the row, and the column stays `NULL` in it.
+Before the `DROP COLUMN`, set `_elt_row_hash` to `NULL` in each row that holds a value of the column. Without this `UPDATE`, the [row hash](./CONTEXT.md) of a row can still count the removed value when the column comes back. When the source then sends the same row, with no deletion of its key, an `append_dedup` load that swaps no table in skips the row, and the column stays `NULL` in it.
 
-Drop each `CHECK` and each index of a host on the column first, because SQL Server [drops no column that one of them uses](https://learn.microsoft.com/en-us/sql/t-sql/statements/alter-table-transact-sql):
+First drop each `CHECK` and each index of a host on the column, because SQL Server [drops no column that one of them uses](https://learn.microsoft.com/en-us/sql/t-sql/statements/alter-table-transact-sql), and each view `WITH SCHEMABINDING` that reads it. Each of them fails the `DROP COLUMN` with error 5074 (runs). Run the two statements in one transaction:
 
 ```sql
+BEGIN TRANSACTION;
 UPDATE _warehouse.raw_items SET _elt_row_hash = NULL WHERE note IS NOT NULL;
 ALTER TABLE _warehouse.raw_items DROP COLUMN note;
+COMMIT;
 ```
+
+When SQL Server refuses the `DROP COLUMN`, it rolls back the transaction, also with `XACT_ABORT` off (runs with error 5074, and with the lock timeout 1222). Without the transaction, the `UPDATE` stays. It loses no value. But when the column comes back and the source sends a row whose row hash is still `NULL`, an `append_dedup` load with `replace` writes the row as a new version, also when no value changed (a run).
 
 A [nested column](./CONTEXT.md) has a `CHECK` with `ISJSON`, and SQL Server gives the `CHECK` its name. While it is there, `DROP COLUMN` fails with error 5074. Drop the `CHECK` first. The subquery takes only one `CHECK` on the column, so it fails while a `CHECK` of a host is there too:
 
 ```sql
+BEGIN TRANSACTION;
 UPDATE _warehouse.raw_items SET _elt_row_hash = NULL WHERE parts IS NOT NULL;
 DECLARE @drop nvarchar(max) = (
   SELECT N'ALTER TABLE _warehouse.raw_items DROP CONSTRAINT ' + QUOTENAME(k.name)
@@ -407,14 +412,27 @@ DECLARE @drop nvarchar(max) = (
 );
 EXEC sp_executesql @drop;
 ALTER TABLE _warehouse.raw_items DROP COLUMN parts;
+COMMIT;
 ```
 
-A run of an `append_dedup` copy showed what follows:
+The next load succeeds, and the column can come back later. A stored row then holds `NULL` in the column until a load writes the value again. With the `UPDATE`, these loads write it (runs):
 
-- The next load succeeds, and the column can come back later, empty.
-- When the column came back and the source sent the rows again with their old values, the load wrote the values again. Without the `UPDATE`, the column stayed `NULL` in them.
-- The history keeps its own column with the values that it holds. A row that no load wrote again since the column left loses its value at each position too, because only the raw table held it.
-- Postgres refuses the statement while the reader view still shows the column, but SQL Server does not. Each read of the reader view then fails with error 207, and the next load refuses the view (see [Reader views](#reader-views)). Drop the view, and the next load makes it again.
+- **An overwrite, or a reload after a `RESET`**, for each row that it loads, with each dedup policy. A reload of a partition covers only the rows of that partition.
+- **`append_dedup` with `replace`**, in a row that no open reload covers: when the source sends the row again.
+- **`append_dedup` with `cursor_newer`**, in a stored row that no open reload covers: only when the source sends the row with a greater cursor. With the same cursor, the column stays `NULL` in the row, also when another value differs. `cursor_newer` is the default for a stream that does not define its own cursor.
+- **`append`** adds a row for each record, with its value. The column stays `NULL` in the rows that the table already stores, with and without the `UPDATE`.
+
+Without the `UPDATE`, the same loads write the value, but not in a stored row whose row hash still counts the removed value and is the same as the hash of the record. That row stays as it is, with `NULL` in the column (runs). The stored hash does not count the removed value when a load wrote the row while the column was away, or when the hash is `NULL` after an evolve of another column (see "Shape changes" above).
+
+In two cases, the load writes the value also when the two hashes are the same (runs):
+
+- **The load swaps a table in**, so it keeps no stored row. Examples are an overwrite that is the first load with the column again, and a reload of the whole stream that opened while the column was away and is still open when the column comes back. That reload starts again.
+- **A deletion of the key comes before the record** in an `append_dedup` copy, and no open reload covers the row. Under `replace`, the two can be in one commit. With each dedup policy, a deletion that an earlier commit applied removed the row, so the record enters as a new row.
+
+Also know these facts:
+
+- **The values that only the raw table held are gone**, also for earlier positions. The history keeps its own column with the values that it holds. When the column is back, a valid position before the removal reads the old value of a row only when a commit after that position and before the removal replaced or deleted the row, because the history then holds the row with the value. The commit can be one of a load, or of an evolve that converted another column of the row (see "Shape changes" above). In each other row the position reads `NULL`: for example, in a row that no commit replaced or deleted before the removal, and at a position between the last commit that replaced the row and the removal (runs with `append_dedup`, with each dedup policy, and for the evolve also with `append`, all with and without the `UPDATE`).
+- **SQL Server does not refuse the `DROP COLUMN`** while the reader view still shows the column, but Postgres does. Each read of the reader view then fails with error 207, and the next load refuses the view. Drop the view, and the next load makes it again, with the exception that [Reader views](#reader-views) gives.
 
 ## Deduplication
 
