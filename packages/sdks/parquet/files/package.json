@@ -1,7 +1,7 @@
 {
   "name": "@eltjs/sdk-parquet-files",
   "version": "0.12.0",
-  "description": "Reads a folder of Parquet files that another program wrote: the files that globs give, a fingerprint of each, their merged columns and its change signal. It knows nothing of elt.",
+  "description": "Reads a folder of Parquet files that another program wrote, with no knowledge of elt: the files that globs or a manifest give, a fingerprint of each, their merged columns and its change signal.",
   "license": "Apache-2.0",
   "repository": {
     "type": "git",
