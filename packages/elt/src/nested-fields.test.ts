@@ -4,10 +4,13 @@ import { test } from '@zukhruf/parameterized-test';
 
 import {
   type FieldSchema,
+  Identifiers,
   type JsonValue,
   type ScalarSchema,
   type SchemaRecord,
   Stream,
+  changedShapes,
+  declaredFormat,
   schemaColumns,
   validateRecords,
 } from './index.ts';
@@ -331,7 +334,7 @@ void test.each(
       });
       const [column] = schemaColumns(stream.jsonSchema, 'Test');
       let value: unknown = 'a';
-      for (let level = 0; level < (column?.shape.depth ?? 0); level++)
+      for (let level = 0; level < (column?.shape.declaredLevels ?? 0); level++)
         value = kind === 'lists' ? [value] : { a: value };
 
       assert.ok(column?.shape.spelling.endsWith(end));
@@ -680,7 +683,7 @@ function declaredShape(field: FieldSchema) {
   return column.shape;
 }
 
-test('the columns of a schema give each field its shape: its spelling, its depth and whether it may be null or absent', () => {
+test('the columns of a schema give each field its shape: its spelling, the levels it declares and whether it may be null or absent', () => {
   const columns = schemaColumns(
     {
       type: 'object',
@@ -709,7 +712,7 @@ test('the columns of a schema give each field its shape: its spelling, its depth
       field,
       shape.kind,
       shape.spelling,
-      shape.depth,
+      shape.declaredLevels,
       nullable,
       optional,
     ]),
@@ -740,7 +743,7 @@ test('the columns of a schema give each field its shape: its spelling, its depth
         false,
         true,
       ],
-      ['extra', 'open', 'json', undefined, false, true],
+      ['extra', 'open', 'json', 1, false, true],
       [
         'exact',
         'struct',
@@ -749,9 +752,32 @@ test('the columns of a schema give each field its shape: its spelling, its depth
         false,
         true,
       ],
-      ['blobs', 'list', 'struct("a, b" json)[][]', undefined, false, true],
+      ['blobs', 'list', 'struct("a, b" json)[][]', 4, false, true],
       ['amount', 'scalar', 'decimal', 0, false, true],
     ],
+  );
+});
+
+test('an object declares one level more than its deepest field, also when a field beside it is an open object', () => {
+  const lists: FieldSchema = {
+    type: 'array',
+    items: { type: 'array', items: { type: 'string' } },
+  };
+  const open: FieldSchema = { type: 'object' };
+  const levels = (fields: Record<string, FieldSchema>) =>
+    declaredShape({
+      type: 'object',
+      properties: fields,
+      required: Object.keys(fields),
+    }).declaredLevels;
+
+  assert.deepEqual(
+    [
+      levels({ id: { type: 'string' }, open }),
+      levels({ lists, open }),
+      levels({ open, lists }),
+    ],
+    [2, 3, 3],
   );
 });
 
@@ -1034,4 +1060,178 @@ test('a stream checks records against the schema it was made with, after its sou
     () => validateRecords(stream, [{ id: 'x', kind: 'b' }], 'Test'),
     { name: 'TypeError', message: 'Test returned invalid orders.kind' },
   );
+});
+class ExactIdentifiers extends Identifiers {
+  protected readonly maxBytes = Infinity;
+  protected readonly ownColumns = [];
+
+  key(name: string): string {
+    return name;
+  }
+}
+
+// A store that takes parts and Parts for one name, as SQLite and SQL Server do.
+class FoldingIdentifiers extends ExactIdentifiers {
+  override key(name: string): string {
+    return name.toLowerCase();
+  }
+}
+
+const exactNames = new ExactIdentifiers();
+const texts = declaredShape({ type: 'array', items: { type: 'string' } });
+const integers = declaredShape({ type: 'array', items: { type: 'integer' } });
+const decimal = declaredFormat({
+  type: 'string',
+  format: 'decimal',
+  precision: 19,
+  scale: 4,
+});
+assert.ok(decimal);
+
+void test.each(
+  [
+    {
+      name: 'a list whose items change type',
+      type: texts,
+      stored: { type: 'TEXT', shape: 'integer[]' },
+      sentence:
+        'column parts is integer[] in the table, and is text[] in the stream',
+    },
+    {
+      name: 'a list that becomes an open object',
+      type: declaredShape({ type: 'object' }),
+      stored: { type: 'jsonb', shape: 'text[]' },
+      sentence:
+        'column parts is text[] in the table, and is json in the stream',
+    },
+    {
+      name: 'a list over a column with no recorded shape',
+      type: texts,
+      stored: { type: 'nvarchar(max)', shape: null },
+      sentence:
+        'column parts is nvarchar(max) with no recorded shape in the table, and is text[] in the stream',
+    },
+    {
+      name: 'a scalar kind over a stored list',
+      type: 'text',
+      stored: { type: 'TEXT', shape: 'text[]' },
+      sentence:
+        'column parts is text[] in the table, and is text in the stream',
+    },
+    {
+      name: 'a scalar of a format over a stored list',
+      type: decimal,
+      stored: { type: 'TEXT', shape: 'text[]' },
+      sentence:
+        'column parts is text[] in the table, and is decimal(19,4) in the stream',
+    },
+    {
+      name: 'the shape of a scalar over a stored list',
+      type: declaredShape({ type: 'integer' }),
+      stored: { type: 'TEXT', shape: 'text[]' },
+      sentence:
+        'column parts is text[] in the table, and is integer in the stream',
+    },
+  ],
+  ({ name, type, stored, sentence }) =>
+    test(`${name} is a changed shape, and the sentence says both sides`, () => {
+      const changed = changedShapes(
+        [{ name: 'parts', type }],
+        [{ name: 'parts', ...stored }],
+        exactNames,
+      );
+
+      assert.deepEqual([...changed], [['parts', sentence]]);
+    }),
+);
+
+test('a list of the recorded shape, a scalar with no recorded shape and a column of one side only are no changed shapes', () => {
+  const changed = changedShapes(
+    [
+      { name: 'parts', type: texts },
+      { name: 'title', type: 'text' },
+      { name: 'amount', type: decimal },
+      { name: 'count', type: declaredShape({ type: 'integer' }) },
+      { name: 'added', type: integers },
+    ],
+    [
+      { name: 'parts', type: 'TEXT', shape: 'text[]' },
+      { name: 'title', type: 'TEXT', shape: null },
+      { name: 'amount', type: 'REAL', shape: null },
+      { name: 'count', type: 'TEXT', shape: null },
+      { name: 'dropped', type: 'TEXT', shape: 'text[]' },
+    ],
+    exactNames,
+  );
+
+  assert.deepEqual([...changed], []);
+});
+
+test('every changed shape is given, in the order of the declared columns', () => {
+  const changed = changedShapes(
+    [
+      { name: 'tags', type: texts },
+      { name: 'same', type: texts },
+      { name: 'counts', type: integers },
+    ],
+    [
+      { name: 'counts', type: 'jsonb', shape: 'text[]' },
+      { name: 'same', type: 'jsonb', shape: 'text[]' },
+      { name: 'tags', type: 'text', shape: null },
+    ],
+    exactNames,
+  );
+
+  assert.deepEqual(
+    [...changed],
+    [
+      [
+        'tags',
+        'column tags is text with no recorded shape in the table, and is text[] in the stream',
+      ],
+      [
+        'counts',
+        'column counts is text[] in the table, and is integer[] in the stream',
+      ],
+    ],
+  );
+});
+
+test('a column name with a quote, a space and a letter outside ASCII stands in the sentence as it is', () => {
+  const name = `the "Größe" of 'it'`;
+
+  const changed = changedShapes(
+    [{ name, type: texts }],
+    [{ name, type: 'TEXT', shape: 'integer[]' }],
+    exactNames,
+  );
+
+  assert.deepEqual(
+    [...changed],
+    [
+      [
+        name,
+        `column the "Größe" of 'it' is integer[] in the table, and is text[] in the stream`,
+      ],
+    ],
+  );
+});
+
+test('two names are one column when the destination takes them for one, and the declared name is given', () => {
+  const declared = [{ name: 'Parts', type: texts }];
+  const stored = [{ name: 'parts', type: 'TEXT', shape: 'integer[]' }];
+
+  const folded = changedShapes(declared, stored, new FoldingIdentifiers());
+  const apart = changedShapes(declared, stored, exactNames);
+
+  assert.deepEqual(
+    [...folded],
+    [
+      [
+        'Parts',
+        'column Parts is integer[] in the table, and is text[] in the stream',
+      ],
+    ],
+  );
+  assert.deepEqual([...apart], []);
 });

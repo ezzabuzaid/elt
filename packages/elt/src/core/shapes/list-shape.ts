@@ -18,9 +18,8 @@ export class ListShape extends FieldShape {
     return `${partSpelling(this.item, this.itemNullable)}[]`;
   }
 
-  get depth(): number | undefined {
-    const { depth } = this.item;
-    return depth === undefined ? undefined : depth + 1;
+  get declaredLevels(): number {
+    return this.item.declaredLevels + 1;
   }
 
   // The iterator gives a hole of a sparse array as undefined, which no item

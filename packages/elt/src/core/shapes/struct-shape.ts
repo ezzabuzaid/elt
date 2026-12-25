@@ -34,14 +34,9 @@ export class StructShape extends FieldShape {
     return `struct(${fields.join(', ')})`;
   }
 
-  get depth(): number | undefined {
-    let deepest = 0;
-    for (const { shape } of this.fields) {
-      const { depth } = shape;
-      if (depth === undefined) return undefined;
-      deepest = Math.max(deepest, depth);
-    }
-    return deepest + 1;
+  get declaredLevels(): number {
+    const levels = this.fields.map(({ shape }) => shape.declaredLevels);
+    return Math.max(0, ...levels) + 1;
   }
 
   accepts(value: unknown, levels = maxNesting): boolean {

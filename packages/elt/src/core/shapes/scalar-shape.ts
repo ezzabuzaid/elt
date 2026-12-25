@@ -8,7 +8,7 @@ export type SchemaColumnType =
 
 export class ScalarShape extends FieldShape {
   readonly kind = 'scalar';
-  readonly depth = 0;
+  readonly declaredLevels = 0;
   readonly type: SchemaColumnType;
 
   constructor(type: SchemaColumnType) {

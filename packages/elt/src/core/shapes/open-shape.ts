@@ -6,7 +6,7 @@ import { maxNesting, nestsWithin } from './nesting.ts';
 export class OpenShape extends FieldShape {
   readonly kind = 'open';
   readonly spelling = 'json';
-  readonly depth = undefined;
+  readonly declaredLevels = 1;
 
   constructor() {
     super();

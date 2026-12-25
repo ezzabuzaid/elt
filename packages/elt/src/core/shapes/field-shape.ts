@@ -57,10 +57,11 @@ export abstract class FieldShape {
   // json. The fields of a struct are sorted by name. A ? follows an item or a
   // struct field that may be null: text?[], struct(floor integer?).
   abstract readonly spelling: string;
-  // Levels of JSON nesting: 0 of a scalar, one more than its deepest part of a
-  // list or a struct, and undefined when an open object has a part of any
-  // depth.
-  abstract readonly depth: number | undefined;
+  // How many levels of lists and objects it declares: 0 of a scalar, 1 of an
+  // open object, whose values may nest deeper, and one more than its deepest
+  // part of a list or a struct. A store that reads fewer levels cannot hold
+  // each value of it.
+  abstract readonly declaredLevels: number;
 
   // Whether a value that is not null has this shape and nests at most so many
   // levels, of which each list or struct around it has taken one.
