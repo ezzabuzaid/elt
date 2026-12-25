@@ -45,14 +45,14 @@ export function folderState({
 // Throws for a listing with no file, when no STATE says whether files were there
 // before: they can be away with their disk.
 export function refuseEmpty(
-  { root }: ParquetFolder,
+  { root, globs }: ParquetFolder,
   stream: string,
   { files }: ParquetListing,
 ): void {
   if (files.length === 0)
     throw new ParquetFolderUnavailableError(
       root,
-      `no file in it matches the globs of the stream ${JSON.stringify(stream)}`,
+      `no file in it matched the globs ${JSON.stringify(globs)} of the stream ${JSON.stringify(stream)}. Check the globs, and that the disk of the folder is mounted`,
     );
 }
 

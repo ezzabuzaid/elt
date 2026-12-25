@@ -74,6 +74,11 @@ export class ParquetFilesSource extends Source {
 
   constructor({ name, root, streams }: ParquetFilesSourceOptions) {
     super();
+    // No compiler checked the options of a host in JavaScript or from JSON.
+    if (typeof root !== 'string')
+      throw new TypeError(
+        `The root of the source ${JSON.stringify(name)} is ${JSON.stringify(root)}, and has to be the absolute path of a folder, as a string`,
+      );
     this.identity = `parquet:${name}`;
     this.#files = new Map(
       Object.entries(streams).map(([stream, { globs }]) => [

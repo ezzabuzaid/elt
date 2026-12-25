@@ -12,7 +12,8 @@ export class UnstorableValue extends Error {
 // What a stream declares for one type that the files of a folder have together,
 // and how it reads each value of a file into it.
 export abstract class Field {
-  // What a value is, for the descriptions of the stream.
+  // What a value is, for the descriptions of the stream, and not how a record
+  // spells it: a destination stores base64 as the bytes.
   abstract readonly meaning: string;
 
   abstract schema(nullable: boolean): FieldSchema;

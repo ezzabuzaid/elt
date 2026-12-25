@@ -18,6 +18,11 @@ export class SelectedFiles {
   readonly #folder: ParquetFolder;
 
   constructor(name: string, options: ParquetFolderOptions) {
+    // No compiler checked the options of a host in JavaScript or from JSON.
+    if (!isListOfTexts(options.globs))
+      throw new TypeError(
+        `The globs of the stream ${JSON.stringify(name)} are ${JSON.stringify(options.globs)}, and have to be a list of one or more strings, such as ["*.parquet"]`,
+      );
     this.#name = name;
     this.#options = options;
     this.#folder = new ParquetFolder(options);
@@ -57,4 +62,12 @@ export class SelectedFiles {
       timeout: minute,
     };
   }
+}
+
+function isListOfTexts(value: unknown): boolean {
+  return (
+    Array.isArray(value) &&
+    value.length > 0 &&
+    value.every((item) => typeof item === 'string')
+  );
 }

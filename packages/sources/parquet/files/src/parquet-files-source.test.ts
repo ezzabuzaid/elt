@@ -745,13 +745,78 @@ test('the folders of a partitioned set are columns of text', async () => {
   ]);
 });
 
-// Breaks when one of two values for one name is dropped with no error.
+// Breaks when a user cannot tell from the error which globs to look at.
+test('a stream with no file fails by its name, its folder and its globs', async (t) => {
+  await using exports = await exported();
+
+  const { failures } = await firstPass(exports.pipeline(), t.signal);
+
+  const [failure] = failures;
+  assert.ok(failure?.error instanceof ParquetFolderUnavailableError);
+  assert.equal(
+    failure.error.message,
+    `The folder of Parquet files at "${exports.root}" is unavailable: no file in it matched the globs ["**/*.parquet"] of the stream "orders". Check the globs, and that the disk of the folder is mounted`,
+  );
+  assert.equal(failure.failureType, 'config');
+});
+
+// Breaks when options that no compiler checked fail as a defect of the source, or
+// take a text for a list of its characters.
 void test.each(
   [
-    ['a partition folder', 'year=2024/a.parquet', 'year'],
-    ['the key of a row', 'a.parquet', 'row'],
+    [
+      'globs that are a text',
+      '{"name":"shop","root":"/exports","streams":{"orders":{"globs":"*.parquet"}}}',
+      'The globs of the stream "orders" are "*.parquet", and have to be a list of one or more strings, such as ["*.parquet"]',
+    ],
+    [
+      'globs that are not given',
+      '{"name":"shop","root":"/exports","streams":{"orders":{}}}',
+      'The globs of the stream "orders" are undefined, and have to be a list of one or more strings, such as ["*.parquet"]',
+    ],
+    [
+      'an empty list of globs',
+      '{"name":"shop","root":"/exports","streams":{"items":{"globs":["*"]},"orders":{"globs":[]}}}',
+      'The globs of the stream "orders" are [], and have to be a list of one or more strings, such as ["*.parquet"]',
+    ],
+    [
+      'a glob that is a number',
+      '{"name":"shop","root":"/exports","streams":{"orders":{"globs":["*",1]}}}',
+      'The globs of the stream "orders" are ["*",1], and have to be a list of one or more strings, such as ["*.parquet"]',
+    ],
+    [
+      'a root that is a list',
+      '{"name":"shop","root":["/exports"],"streams":{"orders":{"globs":["*"]}}}',
+      'The root of the source "shop" is ["/exports"], and has to be the absolute path of a folder, as a string',
+    ],
   ] as const,
-  ([name, file, column]) =>
+  ([name, options, message]) =>
+    test(`${name} from a file of JSON is refused by name`, () => {
+      assert.throws(
+        () => Reflect.construct(ParquetFilesSource, [JSON.parse(options)]),
+        { name: 'TypeError', message },
+      );
+    }),
+);
+
+// Breaks when one of two values for one name is dropped with no error, or when
+// the error does not say what the user can do.
+void test.each(
+  [
+    [
+      'a partition folder',
+      'year=2024/a.parquet',
+      'year',
+      'The stream "orders" has two fields named "year": its files have a column of that name, and their folders are named "year=…". Rename the column or the folders',
+    ],
+    [
+      'the key of a row',
+      'a.parquet',
+      'row',
+      'The stream "orders" has two fields named "row": its files or their folders give one, and the key of a row has one. A column or a folder key named "row" cannot load into this stream: rename it, or select only files without it',
+    ],
+  ] as const,
+  ([name, file, column, message]) =>
     test(`a column of the files with the name of ${name} is refused by name`, async (t) => {
       await using exports = await exported();
       await exports.write(file, `SELECT 1999 AS "${column}"`);
@@ -762,6 +827,7 @@ void test.each(
       const [failure] = failures;
       assert.ok(failure?.error instanceof TakenParquetNameError);
       assert.equal(failure.error.field, column);
+      assert.equal(failure.error.message, message);
       assert.equal(failure.failureType, 'config');
     }),
 );

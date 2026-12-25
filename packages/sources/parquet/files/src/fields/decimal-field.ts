@@ -18,7 +18,7 @@ export class DecimalField extends Field {
     super();
     this.#precision = precision;
     this.#scale = scale;
-    this.meaning = `a decimal of ${precision} digits, ${scale} of them after the point, as text`;
+    this.meaning = `a decimal of ${precision} digits, ${scale} of them after the point`;
   }
 
   schema(nullable: boolean) {

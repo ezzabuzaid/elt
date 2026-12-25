@@ -19,7 +19,7 @@ export class BytesField extends Field {
   constructor(type: BytesType) {
     super();
     this.#type = type;
-    this.meaning = `${content(type)}, as base64`;
+    this.meaning = content(type);
   }
 
   schema(nullable: boolean) {

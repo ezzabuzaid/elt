@@ -63,7 +63,7 @@ export class StreamFields {
       throw new TakenParquetNameError(
         stream,
         clash,
-        `its files have a column of that name, and their folders are named "${clash}=…"`,
+        `its files have a column of that name, and their folders are named "${clash}=…". Rename the column or the folders`,
       );
     const names = [...merged.map(({ name }) => name), ...partitionKeys];
     const taken = names.find((name) => Object.hasOwn(keyFields, name));
@@ -71,7 +71,7 @@ export class StreamFields {
       throw new TakenParquetNameError(
         stream,
         taken,
-        'its files or their folders give one, and the key of a row has one',
+        `its files or their folders give one, and the key of a row has one. A column or a folder key named ${JSON.stringify(taken)} cannot load into this stream: rename it, or select only files without it`,
       );
     this.#stream = stream;
     this.#members = declaredMembers(merged);

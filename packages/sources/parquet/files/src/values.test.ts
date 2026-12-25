@@ -491,6 +491,39 @@ void test.each(
     }),
 );
 
+// Breaks when a description says how a record spells a value, such as bytes as
+// base64: a destination stores the bytes, and a reader of the catalog would
+// decode them.
+void test.each(
+  [
+    ['bytes', `'a'::BLOB`, 'bytes'],
+    ['an int64', '1::BIGINT', 'an integer of 64 bits'],
+    ['a uint64', '1::UBIGINT', 'an unsigned integer of 64 bits'],
+    [
+      'a decimal',
+      '1::DECIMAL(9,4)',
+      'a decimal of 9 digits, 4 of them after the point',
+    ],
+  ] as const,
+  ([name, expression, meaning]) =>
+    test(`the description of ${name} says what the value is`, async (t) => {
+      await using folder = await directory();
+      await value(expression)(join(folder.path, 'a.parquet'));
+      const source = new ParquetFilesSource({
+        name: 'files',
+        root: folder.path,
+        streams: { rows: { globs: ['*.parquet'] } },
+      });
+
+      const catalog = await source.discover({ signal: t.signal });
+
+      assert.equal(
+        catalog.get('rows').jsonSchema.properties?.v?.description,
+        `The column v of the files: ${meaning}.`,
+      );
+    }),
+);
+
 // Breaks when the values of a file are read as the united type, and not as its
 // own: a count of milliseconds then loads as one of nanoseconds.
 test('files with narrower types load into the united ones with no loss', async () => {

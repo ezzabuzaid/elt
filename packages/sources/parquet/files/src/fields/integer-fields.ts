@@ -38,8 +38,8 @@ export class TextIntegerField extends Field {
     super();
     this.#type = type;
     this.meaning = type.signed
-      ? 'an integer of 64 bits, as text'
-      : 'an unsigned integer of 64 bits, as text';
+      ? 'an integer of 64 bits'
+      : 'an unsigned integer of 64 bits';
   }
 
   schema(nullable: boolean) {
