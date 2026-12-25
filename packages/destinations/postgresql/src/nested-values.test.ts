@@ -1050,19 +1050,21 @@ void test.each(
   [
     {
       again:
-        'the same shape keeps the position before the drop, whose value only the history holds',
+        'the same shape has its values, and keeps the position before it left',
       type: 'integer',
       old: [{ id: 'a', part: [1] }],
+      part: [1],
     },
     {
       again:
-        'another shape expires the position before the drop, whose value has the old shape',
+        'another shape is empty in the stored rows, and expires the position before it left, whose value has the old shape',
       type: 'string',
       old: expiredByType,
+      part: null,
     },
   ] as const,
-  ({ again, type, old }) =>
-    test(`a list that a stream drops and later adds back with ${again}`, async () => {
+  ({ again, type, old, part }) =>
+    test(`a list that a stream loses and later has again with ${again}`, async () => {
       await using database = await databases.database();
       await using clients = new AsyncDisposableStack();
       const url = database.connectionString;
@@ -1083,7 +1085,7 @@ void test.each(
 
       assert.deepEqual(await itemsAt(destination, before), old);
       assert.deepEqual(await partsNow(sql), [
-        { id: 'a', part: null },
+        { id: 'a', part },
         { id: 'b', part: [] },
       ]);
     }),

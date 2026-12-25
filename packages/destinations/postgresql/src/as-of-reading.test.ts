@@ -1027,7 +1027,7 @@ test('a reload of a table that keeps its shape changes it in place, so an index 
   );
 });
 
-test('a stream whose field changes type, or that drops a field, evolves the table in a commit of its own, and the rows it changed read as they were as of the position before it', async () => {
+test('a stream whose field changes type evolves the table in a commit of its own, and the rows it changed read as they were as of the position before it, while a field that it loses in the same change stays in the raw table', async () => {
   await using database = await databases.database();
   await using clients = new AsyncDisposableStack();
   const sql = client(database.connectionString, clients);
@@ -1042,7 +1042,7 @@ test('a stream whose field changes type, or that drops a field, evolves the tabl
   }).run();
   const before = await newest(destination);
   const rows = await asOf(destination, 'SELECT * FROM marts.notes ORDER BY id');
-  // The version is now text, and the body is gone.
+  // The version is now text, and the stream has no body.
   const evolved = new Stream({
     name: 'notes',
     jsonSchema: {
@@ -1070,8 +1070,10 @@ test('a stream whose field changes type, or that drops a field, evolves the tabl
       ],
     })
     .run();
-  const changed = await sql`
-    SELECT id, committed_in FROM _warehouse.raw_notes ORDER BY id`;
+  const changed = await sql<
+    { id: string; body: string | null; committed_in: number }[]
+  >`
+    SELECT id, body, committed_in FROM _warehouse.raw_notes ORDER BY id`;
 
   assert.equal(
     changed[0]?.committed_in,
@@ -1081,6 +1083,14 @@ test('a stream whose field changes type, or that drops a field, evolves the tabl
   assert.ok(
     Number(changed[0]?.committed_in) < Number(changed[2]?.committed_in),
     'the evolve commits before the merge',
+  );
+  assert.deepEqual(
+    changed.map(({ id, body }) => ({ id, body })),
+    [
+      { id: 'n1', body: 'kept' },
+      { id: 'n2', body: null },
+      { id: 'n3', body: null },
+    ],
   );
   assert.deepEqual(
     (await replaced(sql)).map(({ id, body }) => ({ id, body })),
@@ -1212,7 +1222,7 @@ test('two targets keep a history of their own each, and each reads as of the pos
   );
 });
 
-test('a field that a change of shape drops, and a later one adds back, takes its value again from the next record that brings it', async () => {
+test('a field that the stream loses for one pass, and has again in the next, has its value with no record that brings it, and a record that brings it changes nothing', async () => {
   await using database = await databases.database();
   await using clients = new AsyncDisposableStack();
   const sql = client(database.connectionString, clients);
@@ -1253,15 +1263,23 @@ test('a field that a change of shape drops, and a later one adds back, takes its
     checkpoint('notes', 2),
   ]);
 
-  await pass(notes(), [note('notes', 'n1', 1, 'kept'), checkpoint('notes', 3)]);
+  const loaded = async () => [
+    ...(await sql<
+      { id: string; body: string | null; loaded_at: Date }[]
+    >`SELECT id, body, loaded_at FROM marts.notes ORDER BY id`),
+  ];
+  await pass(notes(), [checkpoint('notes', 3)]);
+  const back = await loaded();
+  await pass(notes(), [note('notes', 'n1', 1, 'kept'), checkpoint('notes', 4)]);
 
   assert.deepEqual(
-    [...(await sql`SELECT id, body FROM marts.notes ORDER BY id`)],
+    back.map(({ id, body }) => ({ id, body })),
     [
       { id: 'n1', body: 'kept' },
       { id: 'n2', body: null },
     ],
   );
+  assert.deepEqual(await loaded(), back);
 });
 
 // Notes with one more field, size, of the schema a test gives it, or with no
@@ -1418,7 +1436,7 @@ test('a field that moves from number to integer, which does not keep each old va
   );
 });
 
-test('a field that a change of shape drops, and a later one adds back with a type that does not keep each old value, expires each position before it comes back', async () => {
+test('a field that the stream loses, and has again with a type that does not keep each old value, is empty in the stored rows and expires each position before it comes back', async () => {
   await using database = await databases.database();
   const url = database.connectionString;
   const { destination, connection } = warehouse(
@@ -1440,7 +1458,7 @@ test('a field that a change of shape drops, and a later one adds back with a typ
       ],
     })
     .run();
-  const dropped = await newest(destination);
+  const away = await newest(destination);
 
   await warehouse(
     url,
@@ -1455,7 +1473,7 @@ test('a field that a change of shape drops, and a later one adds back with a typ
     .run();
 
   assert.match(await expiredReading(destination, before), typeChange);
-  assert.match(await expiredReading(destination, dropped), typeChange);
+  assert.match(await expiredReading(destination, away), typeChange);
   assert.deepEqual(
     await asOf(destination, 'SELECT id, size FROM marts.notes ORDER BY id'),
     [
@@ -1466,7 +1484,7 @@ test('a field that a change of shape drops, and a later one adds back with a typ
   );
 });
 
-test('a field that a change of shape drops, and a later one adds back as a string, which keeps each old value, reads as of the position before the drop', async () => {
+test('a field that the stream loses, and has again as a string, which keeps each old value, is empty in the stored rows and reads as of the position before it left', async () => {
   await using database = await databases.database();
   const url = database.connectionString;
   const { destination, connection } = warehouse(
@@ -1508,6 +1526,14 @@ test('a field that a change of shape drops, and a later one adds back as a strin
       before,
     ),
     [{ id: 'n1', size: '1.5' }],
+  );
+  assert.deepEqual(
+    await asOf(destination, 'SELECT id, size FROM marts.notes ORDER BY id'),
+    [
+      { id: 'n1', size: null },
+      { id: 'n2', size: null },
+      { id: 'n3', size: 'L' },
+    ],
   );
 });
 

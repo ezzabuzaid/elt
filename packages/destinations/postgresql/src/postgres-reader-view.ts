@@ -49,24 +49,35 @@ export class TargetReaderView {
       `SELECT c.relkind,
          ARRAY(SELECT attname::text FROM pg_attribute
            WHERE attrelid = c.oid AND attnum > 0 AND NOT attisdropped ORDER BY attnum) AS columns,
-         EXISTS (SELECT 1 FROM pg_rewrite r JOIN pg_depend d
-           ON d.classid = 'pg_rewrite'::regclass AND d.objid = r.oid
-           WHERE r.ev_class = c.oid AND d.refobjid = to_regclass($2)) AS reads
+         ARRAY(SELECT DISTINCT d.refobjid FROM pg_rewrite r JOIN pg_depend d
+           ON d.classid = 'pg_rewrite'::regclass AND d.objid = r.oid AND d.refclassid = 'pg_class'::regclass
+           WHERE r.ev_class = c.oid AND d.refobjid <> c.oid ORDER BY d.refobjid)
+           = ARRAY(SELECT own::oid FROM unnest(ARRAY[to_regclass($2), to_regclass($3)]) AS own ORDER BY own::oid) AS "own"
        FROM pg_class c WHERE c.oid = to_regclass($1)`,
-      [this.qualifiedName, this.#target],
+      [this.qualifiedName, this.#target, this.#history],
       fixedText,
     );
   }
 
-  // Refuses, before anything is read, a reader view this load did not make:
-  // not a view, or a view of other columns or another table. A stale
-  // target's view still shows the stored columns, which evolving it replaces.
-  refuse([existing]: readonly ExistingView[], stale: boolean): void {
+  // Refuses, before anything is read, a relation that no load made: not a
+  // view, a view that reads other relations than described's does, which are
+  // the target and its history, or one that shows a column that the target,
+  // whose columns are stored, does not store. Postgres rewrites the text of a
+  // view, so what the view reads tells whose it is: a host's view over the
+  // target alone is refused, as taking its columns for the stream's would
+  // empty the others. Any other view is the reader view, of the stream's
+  // columns or of those it had before, which evolving the target replaces.
+  refuse(
+    [existing]: readonly ExistingView[],
+    stored: readonly { readonly name: string }[],
+  ): void {
     if (existing === undefined) return;
     if (
       existing.relkind !== 'v' ||
-      !existing.reads ||
-      (!stale && existing.columns.join('\0') !== this.#columns.join('\0'))
+      !existing.own ||
+      !existing.columns.every((shown) =>
+        stored.some(({ name }) => name === shown),
+      )
     )
       throw new TypeError(
         `${this.qualifiedName} is not a view of exactly ${this.#target}; drop it or reset the warehouse`,
@@ -117,7 +128,8 @@ export class TargetReaderView {
 type ExistingView = {
   readonly relkind: string;
   readonly columns: string[];
-  readonly reads: boolean;
+  // Whether it reads exactly the target and its history.
+  readonly own: boolean;
 };
 
 export type ViewReading = {

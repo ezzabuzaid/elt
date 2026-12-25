@@ -159,7 +159,7 @@ test('a reload that swaps a table in keeps the views of others over it, their ow
   );
 });
 
-test('a shape change in place keeps the views of others that still fit it, and fails, naming the view, when one reads a column it drops', async () => {
+test('a shape change in place keeps the views of others that still fit it, and fails, naming the view, when one reads a column of the reader view that the stream lost, but not when one reads it of the raw table, which keeps it', async () => {
   await using database = await databases.database();
   await using clients = new AsyncDisposableStack();
   const url = database.connectionString;
@@ -224,11 +224,22 @@ test('a shape change in place keeps the views of others that still fit it, and f
     run(),
     /reports\.titles reads "_warehouse"\."raw_notes" and does not fit its change: column "?title"? does not exist/,
   );
+  const refused = [
+    ...(await sql`SELECT title FROM reports.titles ORDER BY title`),
+  ];
+  await sql.unsafe(`
+    DROP VIEW reports.titles;
+    CREATE VIEW reports.raw_titles AS SELECT id, title FROM _warehouse.raw_notes;
+  `);
+  await run();
 
   assert.deepEqual(
     {
       widened,
-      kept: [...(await sql`SELECT title FROM reports.titles ORDER BY title`)],
+      refused,
+      kept: [
+        ...(await sql`SELECT id, title FROM reports.raw_titles ORDER BY id`),
+      ],
     },
     {
       widened: {
@@ -238,7 +249,12 @@ test('a shape change in place keeps the views of others that still fit it, and f
         ],
         titles: [{ title: 'a' }, { title: 'b' }],
       },
-      kept: [{ title: 'a' }, { title: 'b' }],
+      refused: [{ title: 'a' }, { title: 'b' }],
+      kept: [
+        { id: '1', title: 'a' },
+        { id: '2', title: 'b' },
+        { id: '3', title: null },
+      ],
     },
   );
 });

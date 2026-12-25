@@ -180,13 +180,17 @@ export class PostgresDeduplicatingWriter extends PostgresWriter {
   // records that #accepted keeps are upserted, with the guard, if any,
   // rejecting out-of-order replay. The history keeps each row that a DELETE
   // removes or an accepted record replaces; a record with the stored row's
-  // values leaves the row, its commit and its loaded_at as they are.
+  // values leaves the row, its commit and its loaded_at as they are. A row
+  // that a record replaces takes null in each kept column: its new row hash
+  // does not count the old value, so a later record that has the column again,
+  // as null, would match the hash and leave the old value there.
   protected override merge(
     sql: Transaction,
     stage: string,
     written: Written,
     into: string,
     history: FollowedHistory | null,
+    kept: readonly string[],
   ): Statement[] {
     const keys = this.keys.map((column) => column.quotedName);
     const deletions = this.#deletions(stage);
@@ -207,7 +211,7 @@ export class PostgresDeduplicatingWriter extends PostgresWriter {
       ) ?? []),
       sql.unsafe(
         `INSERT INTO ${into} AS "_elt_target" (${this.written.join(', ')}) SELECT ${this.staged(written)} FROM ${stage} WHERE ${seq} IN (${accepted}) ORDER BY ${seq} ` +
-          `ON CONFLICT (${keys.join(', ')}) DO UPDATE SET ${this.written.map((field) => `${field} = excluded.${field}`).join(', ')} WHERE ${this.#replaces('excluded', '"_elt_target"')}`,
+          `ON CONFLICT (${keys.join(', ')}) DO UPDATE SET ${[...this.written.map((field) => `${field} = excluded.${field}`), ...kept.map((name) => `${quoteIdentifier(name)} = NULL`)].join(', ')} WHERE ${this.#replaces('excluded', '"_elt_target"')}`,
       ),
     ];
   }

@@ -22,6 +22,7 @@ import {
   changedShapes,
   describeTarget,
   errorMessage,
+  keptColumns,
   readPartitions,
   reloadMode,
   wholeStream,
@@ -34,10 +35,12 @@ import { boundedCursor } from './postgres-cursor.ts';
 import { rebindDependents } from './postgres-dependents.ts';
 import {
   type StoredColumn,
-  fit,
   fitting,
+  hiddenFit,
+  shownColumns,
   storedColumns,
   storedFit,
+  targetFit,
 } from './postgres-fit.ts';
 import {
   type FollowedHistory,
@@ -169,7 +172,7 @@ export abstract class PostgresWriter extends Writer<'postgres'> {
       table.name,
       this.qualifiedName,
       this.#history.qualifiedName,
-      [...table.columns.map(({ name }) => name), 'loaded_at'],
+      shownColumns(table),
       new TargetComments(description.table, description.columns),
     );
   }
@@ -263,14 +266,17 @@ export abstract class PostgresWriter extends Writer<'postgres'> {
   // reload; every row of a run shares its loaded_at, and each row names the
   // commit that wrote it. history keeps the rows of the target that the
   // merge replaces or removes, as it follows the target in the commit; it is
-  // null for a hidden target, whose rows no reader saw. Gives the
-  // statements unsent, so the commit sends them with its others.
+  // null for a hidden target, whose rows no reader saw. kept names the
+  // columns that into stores and the stream no longer has: a row that the
+  // merge writes has null there. Gives the statements unsent, so the commit
+  // sends them with its others.
   protected merge(
     sql: Transaction,
     stage: string,
     written: Written,
     into: string,
     _history: FollowedHistory | null,
+    _kept: readonly string[],
   ): Statement[] {
     return [
       sql.unsafe(
@@ -377,7 +383,7 @@ export abstract class PostgresWriter extends Writer<'postgres'> {
   #claim(found: Found, replacing: boolean): [string, FollowedHistory] {
     const [history, followed] = this.#history.claimed(
       this.qualifiedName,
-      found.columns,
+      [...found.columns, ...found.kept],
       found.history,
       takenNumber,
     );
@@ -734,17 +740,20 @@ export abstract class PostgresWriter extends Writer<'postgres'> {
 
   // Brings a stored table the stream no longer fits to its shape in place,
   // keeping every row, as Airbyte's Postgres destination does: a column the
-  // stream added is added nullable, one it dropped is dropped, a changed type
-  // is cast, and NOT NULL and the primary key follow the target's explicit
-  // key columns. A value that will not cast exactly, or rows that repeat a
-  // new key, fail the load, naming the column, and the savepoint leaves the
-  // table as it was, unless afterRefusal reloads the stream from its upstream
-  // instead, into a hidden target that complete() swaps in (ADR 0052).
+  // stream added is added nullable, one it no longer has stays, nullable and
+  // out of the reader view, a changed type is cast, and NOT NULL and the
+  // primary key follow the target's explicit key columns. A kept column that
+  // the stream has again shows its values again, or is made again empty when
+  // it has another type or shape, and the history keeps its values. A value of
+  // any other column that will not cast exactly, or rows that repeat a new key,
+  // fail the load, naming the column, and the savepoint leaves the table as it
+  // was, unless afterRefusal reloads the stream from its upstream instead, into
+  // a hidden target that complete() swaps in (ADR 0052).
   // Readers wait for the change as they wait for a swap, and the views that
   // read the target, its history or its reader view read it again after the
   // change.
-  // A row with a value in a column that the change drops or casts loses or
-  // changes the value, so it is a new version, in a commit of the load of its
+  // A row with a value in a column that the change makes again or casts loses
+  // or changes the value, so it is a new version, in a commit of the load of its
   // own: the history keeps the row as it was. Its row hash counted the old
   // value, so it becomes NULL, which matches no record until a commit writes
   // the row again. A column that the change adds is NULL in each row, which a
@@ -755,10 +764,11 @@ export abstract class PostgresWriter extends Writer<'postgres'> {
     sql: Transaction,
     stage: string,
     load: PostgresLoad,
+    shown: readonly string[] | null,
   ): Promise<'load' | 'reload'> {
     await sql.unsafe('SAVEPOINT elt_evolve');
     try {
-      await this.#change(sql, stage, load);
+      await this.#change(sql, stage, load, shown);
       await sql.unsafe('RELEASE SAVEPOINT elt_evolve');
       return 'load';
     } catch (error) {
@@ -774,11 +784,13 @@ export abstract class PostgresWriter extends Writer<'postgres'> {
   }
 
   // The change of #evolve, which fails with a StoredRowsRefusedError when the
-  // stored rows do not fit it.
+  // stored rows do not fit it. shown is the columns of the stored reader view,
+  // or null when none is stored.
   async #change(
     sql: Transaction,
     stage: string,
     load: PostgresLoad,
+    shown: readonly string[] | null,
   ): Promise<void> {
     let changedIn: number | undefined;
     const change = async () => (changedIn ??= await load.number(sql));
@@ -807,14 +819,23 @@ export abstract class PostgresWriter extends Writer<'postgres'> {
       stored.values(),
       identifiers,
     );
-    const kept = new Set(['loaded_at', 'committed_in', '_elt_row_hash']);
-    const declared = new Set(this.table.columns.map(({ name }) => name));
-    const changed = [...stored.values()]
-      .filter(
-        ({ name, type }) =>
-          !kept.has(name) && (!declared.has(name) || types.get(name) !== type),
-      )
-      .map(({ name }) => `${quoteIdentifier(name)} IS NOT NULL`)
+    const { kept, returning } = keptColumns(
+      this.table.columns,
+      stored.values(),
+      shown,
+      identifiers,
+    );
+    const retyped = this.table.columns.filter(({ name }) => {
+      const existing = stored.get(name);
+      return existing !== undefined && existing.type !== types.get(name);
+    });
+    const remade = this.table.columns.filter(
+      (column) =>
+        returning.has(column.name) &&
+        (retyped.includes(column) || differences.has(column.name)),
+    );
+    const changed = [...new Set([...retyped, ...remade])]
+      .map(({ quotedName }) => `${quotedName} IS NOT NULL`)
       .join(' OR ');
     await rebindDependents(sql, this.#readable, async () => {
       await this.#view.drop(sql);
@@ -837,13 +858,23 @@ export abstract class PostgresWriter extends Writer<'postgres'> {
           await sql.unsafe(
             `ALTER TABLE ${this.qualifiedName} DROP CONSTRAINT ${quoteIdentifier(constraint.conname)}`,
           );
+        for (const name of kept)
+          if (stored.get(name)?.required === true)
+            await sql.unsafe(
+              `ALTER TABLE ${this.qualifiedName} ALTER COLUMN ${quoteIdentifier(name)} DROP NOT NULL`,
+            );
         for (const column of this.table.columns) {
-          kept.add(column.name);
           const type = types.get(column.name);
           if (type === undefined)
             throw new TypeError(
               `The stage of ${this.qualifiedName} has no column ${column.name}`,
             );
+          if (remade.includes(column)) {
+            await sql.unsafe(
+              `ALTER TABLE ${this.qualifiedName} DROP COLUMN ${column.quotedName}`,
+            );
+            stored.delete(column.name);
+          }
           const existing = stored.get(column.name);
           if (existing === undefined) {
             await sql.unsafe(
@@ -859,16 +890,8 @@ export abstract class PostgresWriter extends Writer<'postgres'> {
               `ALTER TABLE ${this.qualifiedName} ALTER COLUMN ${column.quotedName} ${column.isPrimaryKey ? 'SET' : 'DROP'} NOT NULL`,
             );
         }
-        for (const name of stored.keys())
-          if (!kept.has(name))
-            await sql.unsafe(
-              `ALTER TABLE ${this.qualifiedName} DROP COLUMN ${quoteIdentifier(name)}`,
-            );
         await sql.unsafe(
-          [
-            forgetShapes(this.table.raw),
-            ...recordShapes(this.table.raw, fitting(this.table, staged)),
-          ].join('; '),
+          recordShapes(this.table.raw, fitting(this.table, staged)).join('; '),
         );
         if (rekeyed && key.length > 0)
           await sql.unsafe(
@@ -1028,16 +1051,24 @@ export abstract class PostgresWriter extends Writer<'postgres'> {
         this.#view.commenting(sql),
       ]);
       this.#refuse(owner, writer);
+      this.#view.refuse(view, stored);
+      const shown = view[0]?.columns ?? null;
+      const { kept } = keptColumns(
+        this.table.columns,
+        stored,
+        shown,
+        identifiers,
+      );
       found = {
         columns: fitting(this.table, staged),
+        kept: stored.filter(({ name }) => kept.includes(name)),
         history,
         indexes: indexes.map(({ indexname }) => indexname),
         comments,
         view: { exists: view.length > 0, comments: viewComments },
       };
-      const target = fit(this.table, stored, staged);
-      const hidden = fit(this.table, storedHidden, staged);
-      this.#view.refuse(view, target === 'stale');
+      const target = targetFit(this.table, stored, staged, shown);
+      const hidden = hiddenFit(this.table, storedHidden, staged);
       let decided = reloadMode({
         reloading,
         destinationSyncMode: this.configuration.destinationSyncMode,
@@ -1053,9 +1084,9 @@ export abstract class PostgresWriter extends Writer<'postgres'> {
           this.#reloaded(sql),
         ]);
       if (decided === 'evolve') {
-        decided = await this.#evolve(sql, stage, load);
+        decided = await this.#evolve(sql, stage, load, shown);
         // An evolve made the history follow the target, made the view again
-        // and dropped the indexes of the columns it dropped.
+        // and dropped the indexes of the columns it made again.
         if (decided === 'load') {
           const [history, indexes] = await Promise.all([
             storedColumns(sql, this.#history.qualifiedName),
@@ -1080,6 +1111,8 @@ export abstract class PostgresWriter extends Writer<'postgres'> {
     };
     const open = () => mode === 'reload' || mode === 'continue';
     const into = () => (open() ? this.#hidden : this.qualifiedName);
+    // The columns that only the target stores: a hidden target has none.
+    const kept = () => found.kept.map(({ name }) => name);
     const { columns } = this.table;
     // One JSON parameter per batch, cast back per column: no bind-parameter
     // limit. It is sent typed text (oid 25), the type its cast gives it, so
@@ -1256,13 +1289,27 @@ export abstract class PostgresWriter extends Writer<'postgres'> {
                 `DELETE FROM ${stage} WHERE (${within}) IS TRUE`,
                 values,
               ),
-              ...this.merge(sql, stage, written, this.qualifiedName, target),
-              ...this.merge(sql, reloadStage, written, this.#hidden, null),
+              ...this.merge(
+                sql,
+                stage,
+                written,
+                this.qualifiedName,
+                target,
+                kept(),
+              ),
+              ...this.merge(sql, reloadStage, written, this.#hidden, null, []),
               sql.unsafe(`TRUNCATE ${reloadStage}`),
             );
           } else
             statements.push(
-              ...this.merge(sql, stage, written, into(), history),
+              ...this.merge(
+                sql,
+                stage,
+                written,
+                into(),
+                history,
+                open() ? [] : kept(),
+              ),
             );
           return [
             ...statements,
@@ -1308,6 +1355,7 @@ export abstract class PostgresWriter extends Writer<'postgres'> {
             this.table,
             this.qualifiedName,
             stage,
+            this.#view,
           );
           // A reload of partitions keeps the target's shape: prepare evolves
           // a stored target before it loads.
@@ -1356,11 +1404,12 @@ export abstract class PostgresWriter extends Writer<'postgres'> {
 }
 
 // What prepare found that the first commit creates or adopts the target
-// from: the columns of a target that fits, the columns the history stored,
-// the library's dedup indexes on the target, the target's comments, and the
-// reader view.
+// from: the columns that the stream needs, the columns that the target stores
+// and the stream no longer has, the columns the history stored, the library's
+// dedup indexes on the target, the target's comments, and the reader view.
 type Found = {
   readonly columns: readonly StoredColumn[];
+  readonly kept: readonly StoredColumn[];
   readonly history: readonly StoredColumn[];
   readonly indexes: readonly string[];
   readonly comments: string;

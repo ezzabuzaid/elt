@@ -740,7 +740,7 @@ test('a reader that holds the table of a stream that lists every row outlasts th
   assert.deepEqual(states, [null]);
 });
 
-test('a host foreign key on a column that a stream which lists every row drops fails the copy with the error of the drop, no refusal of its rows, and the table stays as it was', async () => {
+test('a host foreign key on a column that a stream which lists every row loses does not fail the copy, and once the column comes back as another type it fails the copy with the error of the drop, no refusal of its rows, and the table stays as it was', async () => {
   await using database = await databases.database();
   const url = database.connectionString;
   await using sql = postgres(url, { max: 1, onnotice: () => {} });
@@ -756,14 +756,26 @@ test('a host foreign key on a column that a stream which lists every row drops f
   await sql`ALTER TABLE _warehouse.raw_measures ADD CONSTRAINT notes_once UNIQUE (note)`;
   await sql`CREATE TABLE public.noted (note text REFERENCES _warehouse.raw_measures (note))`;
 
-  const first = await sync(
-    url,
-    measures('number', true),
-    [],
-    2,
-    states,
-    'append_dedup',
-  ).then(
+  await sync(url, measures('number', true), [], 2, states, 'append_dedup');
+  const counted = new Stream({
+    name: 'measures',
+    jsonSchema: {
+      type: 'object',
+      description: 'Measures.',
+      properties: {
+        id: { type: 'string', description: 'Measure id.' },
+        amount: { type: 'number', description: 'Measured amount.' },
+        note: { type: 'integer', description: 'Its note.' },
+      },
+      required: ['id', 'amount'],
+    },
+    primaryKey: ['id'],
+    supportedSyncModes: ['full_refresh', 'incremental'],
+    sourceDefinedCursor: true,
+    emitsDeletes: true,
+    listsEveryRow: true,
+  });
+  const first = await sync(url, counted, [], 3, states, 'append_dedup').then(
     () => assert.fail('the run fails'),
     (error: unknown): unknown => {
       assert.ok(error instanceof PipelineError);
@@ -779,5 +791,5 @@ test('a host foreign key on a column that a stream which lists every row drops f
     })),
     [{ note: 'x' }],
   );
-  assert.deepEqual(states, [null]);
+  assert.deepEqual(states, [null, { run: 1 }]);
 });

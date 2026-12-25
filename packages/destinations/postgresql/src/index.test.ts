@@ -5288,8 +5288,8 @@ test('a stream whose shape changes is evolved in place under its reader view, ke
   assert.equal((await loaded()).length, 3);
 
   // A reader that holds the view outlasts the change's wait; the next run
-  // evolves the table, dropping the fields the stream removed, and keeps
-  // every row.
+  // evolves the table, whose reader view leaves out the fields the stream
+  // removed, and keeps every row and every column.
   {
     await using reader = postgres(database.connectionString, {
       max: 1,
@@ -5313,7 +5313,15 @@ test('a stream whose shape changes is evolved in place under its reader view, ke
         { attname: string }[]
       >`SELECT attname FROM pg_attribute WHERE attrelid = '_warehouse.raw_items'::regclass AND attnum > 0 AND NOT attisdropped ORDER BY attnum`
     ).map(({ attname }) => attname),
-    ['id', 'name', 'loaded_at', 'committed_in', '_elt_row_hash'],
+    [
+      'id',
+      'name',
+      'loaded_at',
+      'committed_in',
+      '_elt_row_hash',
+      'size',
+      'note',
+    ],
   );
   await pipeline({ id, name, size }, []).clear();
   await run({ id, name, size }, [{ id: '4', name: 'four', size: 4 }]);
