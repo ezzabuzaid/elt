@@ -12,8 +12,6 @@ The words in these documents have one meaning each. See the glossary in [CONTEXT
 npm install @eltjs/sdk-hugging-face-dataset
 ```
 
-The package is not on npm yet (#10078).
-
 The package has ES modules only. This repository runs it on Node.js 26.
 
 This command puts one commit of the public dataset [mbpp](https://huggingface.co/datasets/google-research-datasets/mbpp) into the hub cache:
@@ -753,4 +751,4 @@ class DatasetUnavailableError extends Error {}
 
 **Copied code**
 
-- [Code copied between packages](./docs/copied-code.md): the layout of the hub cache, the name of a shard, and the rule for a root.
+- [Code copied between packages](./docs/copied-code.md): the layout of the hub cache, the name of a shard, two file names that `datasets` ignores, and the rule for a root.
