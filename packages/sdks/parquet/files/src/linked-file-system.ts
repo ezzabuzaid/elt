@@ -57,7 +57,7 @@ export class LinkedFileSystem {
   }
 
   // What `read` finds in a walk of its own, and the folders that it was in. A walk
-  // keeps each answer of the disk, so each call makes another one.
+  // keeps what the disk said of each folder, so each call makes another one.
   //
   // Throws a ParquetFolderUnavailableError when another folder took the place of
   // the root or of an attached folder meanwhile: what `read` did not find can then
