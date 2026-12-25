@@ -86,6 +86,7 @@ export {
 export { Int64Format } from './core/formats/int64-format.ts';
 export { LocalTimestampFormat } from './core/formats/local-timestamp-format.ts';
 export { isTimestamp } from './core/formats/timestamp-format.ts';
+export { freeName } from './core/free-name.ts';
 export { Identifiers } from './core/identifiers.ts';
 export { lossless, wellFormed } from './core/lossless-json.ts';
 export { type Partition, readPartitions } from './core/partition.ts';

@@ -1,6 +1,7 @@
 import { hash } from 'node:crypto';
 
 import { syncHistoryRelations } from '../state/sync-history-relations.ts';
+import { freeName } from './free-name.ts';
 import { readerCatalog } from './reader-relation.ts';
 
 // The relations that a destination publishes for readers under a fixed name:
@@ -55,11 +56,11 @@ export abstract class Identifiers {
     columns: readonly Column[],
   ): readonly (readonly [Column, string])[] {
     const taken = new Set(this.ownColumns.map((name) => this.key(name)));
+    const named = (field: string) => this.#fit(sanitize(field), field);
     return columns.map((column) => {
-      const { field } = column;
-      let name = this.#fit(sanitize(field), field);
-      for (let suffix = 1; taken.has(this.key(name)); suffix += 1)
-        name = this.#fit(sanitize(`${field}_${suffix}`), `${field}_${suffix}`);
+      const name = named(
+        freeName(column.field, (field) => taken.has(this.key(named(field)))),
+      );
       taken.add(this.key(name));
       return [column, name] as const;
     });

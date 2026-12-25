@@ -2899,6 +2899,12 @@ abstract class Identifiers {
   relation(name: string): string;
   reader(name: string): string;
 }
+// The name itself when it is free, or else the first of <name>_1, <name>_2 and so on
+// for which isTaken gives false. The caller knows which names are equal: SQLite and SQL
+// Server compare them without case, and Parquet compares them with case.
+// Identifiers.columns uses it, and so do the SQLite, SQL Server and Parquet sources for
+// the names of their fields.
+function freeName(name: string, isTaken: (name: string) => boolean): string;
 type ReaderRelation = {
   readonly name: string;
   readonly description: string;
@@ -3105,6 +3111,7 @@ src/core/
   partition.ts          Partition, and the checks of the partitions of a stream
   copy-position.ts      what a checkpoint holds for one partition
   lossless-json.ts      lossless and wellFormed: the checks of a value that is stored as JSON
+  free-name.ts          freeName: a name, or the next free one when it is taken
   identifiers.ts        Identifiers: the naming rule, the name of a reader view, and which columns are the destination's own
   target.ts             Target, and targetFileReads: the checks of the columns a host declares
   schema-columns.ts     schemaColumns and requireDescribed: the columns of a stream's JSON Schema
