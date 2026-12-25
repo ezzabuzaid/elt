@@ -55,7 +55,7 @@ The Postgres image runs the scripts in `infra/init` one time, when it makes the 
 - `02-marts.sh` runs `infra/init/marts/contract.sql` in the `warehouse` database. The contract revokes `PUBLIC` access to the database and to `public`, gives `agent_reader` `CONNECT`, makes `marts` owned by `warehouse`, gives `agent_reader` `USAGE` on `marts`, and sets default privileges so that each table and view that the `warehouse` role makes in `marts` is readable by `agent_reader`.
 - No application code grants access to `marts`. A host whose readings run as `agent_reader` calls `grantReading(postgresSession(sql), 'agent_reader')` of elt-postgresql after it applies the warehouse declaration, which grants it the commit numbering in `_warehouse` and nothing else of it (`apps/proactive/src/main.ts`).
 - To apply a changed contract, make the volume again with `npx nx run infra:reset`.
-- The host makes `catalog` and the other views of the sync history when it applies the warehouse declaration of elt-postgresql. elt-postgresql makes each reader view with its table, at the first commit of the stream. A later commit does not replace it.
+- The host makes `catalog` and the other views of the sync history when it applies the warehouse declaration of elt-postgresql. elt-postgresql makes each reader view with its table, at the first commit of the stream. A load whose table and view fit the stream does not replace the view. When the columns of the stream change, a load makes the view again (see [reader views](../packages/destinations/postgresql/README.md#reader-views)).
 
 ### Read the warehouse
 
