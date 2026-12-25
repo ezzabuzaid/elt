@@ -68,7 +68,7 @@ An incremental pass saves it for a scan and for a manifest, but compares only a 
 _Avoid_: Snapshot (elt uses it for the rows of the last scan), listing (the folder state names no file)
 
 **Replaced folder**:
-A root or an attached folder that had files in the last pass, and that is now gone or is another folder with no files. An example is the empty mount point of a disk that is not mounted. Its files can be away with their disk, so the pass fails with `ParquetFolderUnavailableError` and deletes no row. An attached folder whose link was deleted is not a replaced folder: its rows are deleted (`src/folder-state.ts`, `src/parquet-files-source.test.ts`).
+The root or an attached folder that had files by the last folder state, when an incremental pass over a scan takes these files for files that can be away with their disk. An example is the empty mount point of a disk that is not mounted. The pass then fails with `ParquetFolderUnavailableError` and deletes no row (`src/folder-state.ts`). It can also do so when no file is away. The README has [the cases](./README.md#know-which-rows-a-run-deletes), and [the case of new globs that leave out a mounted disk](./README.md#what-the-package-does-not-do).
 _Avoid_: Empty folder (the same folder can lose its files), deleted folder, moved folder (a folder that moves keeps its folder identity)
 
 ### The values

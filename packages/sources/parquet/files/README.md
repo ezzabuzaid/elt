@@ -241,15 +241,17 @@ The rest of this section is about a scan. In both sync modes, a run whose scan f
 
 An incremental copy also saves the folder state in each [STATE](../../../elt/README.md#checkpoints): the identity of the root, whether the root had files of its own, and each linked folder and each mounted disk below it that had files. A pass over a manifest saves it too, so a scan that follows under the same stream name has something to compare with. The next pass over a scan compares, and does this ([src/folder-state.ts](./src/folder-state.ts), [src/parquet-files-source.test.ts](./src/parquet-files-source.test.ts), [src/parquet-source.test.ts](./src/parquet-source.test.ts)):
 
-| What happened                                                               | What the pass does                                                                                            |
-| --------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------- |
-| A file was deleted, and other files stay                                    | Deletes its rows.                                                                                             |
-| A file was renamed or moved in the folder                                   | Deletes its rows and loads them under the new `file`.                                                         |
-| A symbolic link to a folder was deleted                                     | Deletes the rows of the files behind it.                                                                      |
-| The root is missing, or an empty folder is in its place                     | Fails and deletes nothing.                                                                                    |
-| A link leads to nothing, or to an empty folder in the place of the last one | Fails and deletes nothing.                                                                                    |
-| A disk that was mounted below the root is away                              | Fails and deletes nothing. Readers can [miss a column](#what-the-package-does-not-do) until the disk is back. |
-| The system does not let the process read a folder or a file                 | Fails and deletes nothing.                                                                                    |
+| What happened                                                                                                                  | What the pass does                                                                                            |
+| ------------------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------- |
+| A file was deleted, and other files stay                                                                                       | Deletes its rows.                                                                                             |
+| A file was renamed or moved in the folder                                                                                      | Deletes its rows and loads them under the new `file`.                                                         |
+| A symbolic link to a folder was deleted, and a glob still matches another file                                                 | Deletes the rows of the files behind it. The next row has one exception.                                      |
+| The same, but a mounted disk below the linked folder had files, and a plain folder with a file is now in the place of the link | Fails and deletes nothing, although the link was deleted.                                                     |
+| A symbolic link to a folder was deleted, and no glob matches a file any more                                                   | A run fails and deletes nothing. A watch that already loaded the files deletes their rows (#10391).           |
+| The root is missing, or an empty folder is in its place                                                                        | Fails and deletes nothing.                                                                                    |
+| A link that a glob goes into leads to nothing, or to an empty folder in the place of the last one                              | Fails and deletes nothing.                                                                                    |
+| A disk that was mounted below the root is away                                                                                 | Fails and deletes nothing. Readers can [miss a column](#what-the-package-does-not-do) until the disk is back. |
+| The system does not let the process read a folder or a file                                                                    | Fails and deletes nothing.                                                                                    |
 
 The failure is a `ParquetFolderUnavailableError`, or the `EACCES` error of the system for a file. To continue, bring the folder back. When its files are gone for good, clear the copy with `pipeline.clear([copy])` and run again.
 
