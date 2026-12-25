@@ -13,15 +13,27 @@ The journal of the SQLite file. SQLite adds each commit to the `-wal` file, and 
 _Avoid_: WAL mode, journal mode
 
 **Raw table**:
-The table that a copy loads, `raw_<name>` for the reader view `<name>`, for example `raw_documents`. The destination names it from the reader name, in the same file as the reader view.
+The table that a copy loads, `raw_<name>` for the reader view `<name>`, for example `raw_documents`. The destination names it from the reader name, in the same file as the reader view. It can hold kept columns beside the columns of the stream.
 _Avoid_: Staging table, source table
+
+**Kept column**:
+A column that a raw table stores and its stream no longer has, as the glossary of [elt](../../elt/CONTEXT.md) defines it with "Returning column". In SQLite:
+
+- An evolve keeps its type and its values, removes its `NOT NULL`, `CHECK` and key, and takes it out of the reader view and the catalog.
+- A row that a load inserts has `NULL` there, and so does a row that a record replaces. The history takes the replaced row with the value that it had.
+- A swap leaves it behind, for example in an overwrite whose reader view still shows the column. An overwrite of a raw table that fits the stream, with its reader view, swaps nothing and keeps it.
+- An evolve empties a returning column of another type or shape, and gives one of the same type and shape its stored values again. An integer and a 64-bit integer count as the same type.
+- An ordinary column that a host adds to the raw table is also a kept column. A generated column is not, because SQLite computes its value.
+
+The evidence is in the [tests of kept columns](./src/kept-columns.test.ts) and the [writer](./src/sqlite-writer.ts) (#10386).
+_Avoid_: Dropped column (the raw table still stores it), internal column (the destination's own)
 
 **Nested column**:
 The one `TEXT` column of a raw table that holds a list, a struct or an open object, as its canonical JSON text; the glossary of [elt](../../elt/CONTEXT.md) defines these words. Its `CHECK` accepts only a JSON array for a list, and only a JSON object for a struct or an open object. It cannot be a key ([source](./src/sqlite-column.ts), [test](./src/nested-values.test.ts)).
 _Avoid_: JSON column (SQLite has no JSON type), array column, child table (the items are not rows)
 
 **Reader view**:
-The view that a copy makes over its raw table, for example `documents`. The host gives its name, the reader name, to `table`. Each copy has one. Readers query it. It shows the external schema of the stream.
+The view that a copy makes over its raw table, for example `documents`. The host gives its name, the reader name, to `table`. Each copy has one. Readers query it. It shows the external schema of the stream. When the columns of the stream change, an evolve or a swap makes the view again, and the new view shows no kept column ([test](./src/kept-columns.test.ts), #10386).
 _Avoid_: View (a `View` is a derived dataset)
 
 **External schema**:
@@ -29,7 +41,7 @@ The columns that a reader sees of a stream: its columns and `loaded_at`, or the 
 _Avoid_: Public columns, visible columns
 
 **Catalog**:
-The view `catalog` that lists each table, view and column of the SQLite file, with its description. Its declaration, `catalog`, holds the view and `_elt_descriptions`; the warehouse declaration holds it, and a file that only takes published views applies it alone.
+The view `catalog` that lists each described view of the SQLite file and its described columns. It lists no table ([source](./src/sqlite-warehouse.ts)). Its declaration, `catalog`, holds the view and `_elt_descriptions`; the warehouse declaration holds it, and a file that only takes published views applies it alone.
 _Avoid_: Schema, metadata
 
 **View**:
@@ -65,11 +77,11 @@ The `TEMP` table where one stream keeps its operations until its next commit. On
 _Avoid_: Buffer, batch, staging table (a stage is not in the SQLite file)
 
 **Hidden table**:
-The table `_elt_next_<hash>` that a reload commits into. When the stream ends with no failure, the raw table takes its rows by difference. The hidden table takes the place of a raw table of a different shape.
+The table `_elt_next_<hash>` that a reload commits into. When the stream ends with no failure, a raw table that fits the stream takes its rows by difference, also when it has kept columns. In a reload of the whole stream, the hidden table takes the place of a raw table that does not fit, or whose reader view shows other columns ([source](./src/sqlite-writer.ts)).
 _Avoid_: Shadow table, temp table
 
 **Recorded shape**:
-The spelling, as the glossary of [elt](../../elt/CONTEXT.md) defines it, that the destination keeps in `_elt_shapes` for each nested column of a raw table or a hidden table, for example `struct(city text)`. The `CREATE TABLE` text says only that such a column holds a JSON array or object, so the destination records the shape in the transaction that makes the table. When the recorded shape is missing or is not the declared one, the stored rows are refused only if one of them holds a value of that column ([source](./src/sqlite-shapes.ts), [test](./src/nested-values.test.ts), #10098).
+The spelling, as the glossary of [elt](../../elt/CONTEXT.md) defines it, that the destination keeps in `_elt_shapes` for each nested column of a raw table or a hidden table, for example `struct(city text)`. The `CREATE TABLE` text says only that such a column holds a JSON array or object, so the destination records the shape in the transaction that makes the table. A kept column keeps its recorded shape. When the recorded shape is missing or is not the declared one, an evolve empties a returning column; for any other column, it refuses the stored rows only if one of them holds a value of that column ([source](./src/sqlite-shapes.ts), [test](./src/nested-values.test.ts), [test of kept columns](./src/kept-columns.test.ts), #10098, #10386).
 _Avoid_: Schema version, column type (the type of a nested column is always `TEXT`), fingerprint
 
 **Checkpoint tables**:
@@ -93,7 +105,7 @@ _Avoid_: Generation, version
 _Avoid_: Offset, cursor (eca keeps a cursor), checkpoint
 
 **Row hash**:
-`_elt_row_hash`: the SHA-256 of the values of the columns of a row, an internal column. It is null in a row that lost or changed a value when its table evolved, until a commit writes the row again. A deduplicating load that finds a stored row with the same row hash leaves that row as it is, and so does a difference.
+`_elt_row_hash`: the SHA-256 of the values of the columns of a row, an internal column. An evolve that changes the storage type of a column, or that empties a returning column, sets it to null in each row that had a value there, until a commit writes the row again. An evolve that only loses a column changes no row hash: the hash of a row last written with a value there still counts that value ([source](./src/sqlite-writer.ts)). A deduplicating load that finds a stored row with the same row hash leaves that row as it is, and so does a difference.
 _Avoid_: Checksum, version, input hash (a computed dataset keeps an input hash)
 
 **Difference**:
@@ -101,11 +113,11 @@ How an overwrite or a reload replaces the rows of a raw table. It compares the r
 _Avoid_: Diff, merge (a commit merges the stage), sync
 
 **History**:
-The table `_elt_history_<hash>` that keeps the rows of a raw table that commits changed or removed. Each row has `replaced_in`, an internal column, the number of the commit that changed or removed it. The file of a row of the history stays, in the SQLite file and in a file storage.
+The table `_elt_history_<hash>` that keeps the rows of a raw table that commits changed or removed. Each row has `replaced_in`, an internal column, the number of the commit that changed or removed it, and the values that it had in the kept columns ([test](./src/kept-columns.test.ts)). The file of a row of the history stays, in the SQLite file and in a file storage.
 _Avoid_: Audit log, archive, changelog
 
 **Reading**:
-A read-only connection to the SQLite file as of one position. Each raw table, reader view and view shows the rows that the commit of the position left, with the external schema. The sync history cannot be read in it.
+A read-only connection to the SQLite file as of one position. Each raw table, reader view and view shows the rows that the commit of the position left. A raw table and its reader view show the columns that the reader view has when the reading opens, also at an older position ([source](./src/sqlite-as-of.ts)). The sync history cannot be read in it.
 _Avoid_: Snapshot (SQLite gives each read transaction a snapshot), time travel, version
 
 **Views of a position**:
