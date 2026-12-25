@@ -1,5 +1,7 @@
 # A transient failure is retried by run() and by a watch, and a system failure fails at once
 
+Superseded in part on 2026-12-25 (#10386) for where a lock timeout is set. elt-postgresql and elt-sqlserver set it on the swap of a rebuilt target and also on a change of the shape of a target in place, as both already did when this decision was made. The rule stays: a lock timeout (55P03, and error 1222 of SQL Server) is `system`, so `run()` does not try the copy again, and the next run does.
+
 Status: Accepted 2026-12-09 (backlog #3187, fix 3 of #7647).
 
 Updated 2026-12-18 (#7560): the upkeep that this decision names beside the change signals is gone (ADR 0021 is superseded), and with it the upkeep test that the confirmation cites; the rule holds for the change signals, and elt's index.test.ts keeps the change-signal test.
