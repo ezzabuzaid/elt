@@ -96,11 +96,12 @@ A file is in the listing when one of the `globs` matches its path. The tests com
 
 A listing goes through symbolic links to files and to folders. It does not go into a link that leads back to a folder that it came through, so a loop ends. A folder that a glob names and that is not there has no files, and is no error.
 
-`new ParquetFolder` throws a `TypeError` for a glob that could leave files out with no error ([src/expanded-globs.ts](./src/expanded-globs.ts)). These are examples:
+`new ParquetFolder` throws a `TypeError` for a glob that could, with no error, leave files out or list files that you want to exclude ([src/expanded-globs.ts](./src/expanded-globs.ts)). These are examples:
 
 - **A glob with an empty, `.` or `..` part**, such as `./*.parquet`, `/a.parquet`, `data/` or `{.,data}/*.parquet`. Write the glob from the root down: `*.parquet`.
 - **A glob with a `\`.** Put the character after it in brackets, and write `/` between folders.
 - **A glob with a `{` that gives no alternatives**, such as `{2024}/*.parquet`. Write `?` for a `{` in a name.
+- **A glob with a `!` at the start**, also in an alternative of a brace, such as `!full/**` or `{*.parquet,!full/**}`. It excludes nothing, because a glob only includes. List the folders that you want, such as `data/**/*.parquet`, and write `?` for a `!` in a name. A `!` in another place, such as `[!d]*/*.parquet` or `a!b.parquet`, and a group such as `!(data)/*.parquet` are valid ([src/listing.test.ts](./src/listing.test.ts)).
 - **A glob with a group that has no end or has a `/` in it**, such as `@(data/2024|x)/*.parquet`.
 - **A glob of more than 1,000 characters, or whose braces stand for more than 1,000 globs.** Use `*`, or a glob for each folder.
 
@@ -443,6 +444,7 @@ not a Parquet file: orders.csv
 class ParquetFolder {
   constructor(options: ParquetFolderOptions);
   readonly root: string;
+  readonly globs: readonly [string, ...string[]];
   list(options?: { readonly signal?: AbortSignal }): Promise<ParquetListing>;
 }
 
