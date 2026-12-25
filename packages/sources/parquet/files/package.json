@@ -40,16 +40,16 @@
     "@eltjs/codec-parquet": "*",
     "@eltjs/elt": "*",
     "@eltjs/sdk-parquet-files": "*",
-    "@zukhruf/fs": "^0.8.763"
+    "@zukhruf/fs": "^0.8.770"
   },
   "devDependencies": {
     "@eltjs/elt-parquet": "*",
     "@eltjs/elt-sqlite": "*",
     "@sinonjs/fake-timers": "15.4.0",
-    "@zukhruf/async": "^0.8.763",
-    "@zukhruf/parameterized-test": "^0.8.763",
-    "@zukhruf/sqlite-open": "^0.8.763",
-    "@zukhruf/testing": "^0.8.763",
+    "@zukhruf/async": "^0.8.770",
+    "@zukhruf/parameterized-test": "^0.8.770",
+    "@zukhruf/sqlite-open": "^0.8.770",
+    "@zukhruf/testing": "^0.8.770",
     "hyparquet-writer": "^0.18.12"
   }
 }
