@@ -10,7 +10,7 @@ import { ParquetColumnConflictError, ParquetFolder } from './index.ts';
 // The one test of this file, since the tests of a file share its process and
 // run at the same time: another test would open files between the counts.
 //
-// Breaks when a listing, an open that is stopped, or a read of the columns
+// Breaks when a listing, one that is stopped, an open that is stopped, or a read of the columns
 // keeps a handle.
 test('nothing leaves a handle behind', async () => {
   const file = (type: 'INT32' | 'STRING', value: number | string) =>
@@ -36,6 +36,14 @@ test('nothing leaves a handle behind', async () => {
     globs: ['*.parquet'],
   }).list();
   assert.equal(await descriptors(), before, 'after a listing');
+
+  await assert.rejects(
+    new ParquetFolder({ root: folder.path, globs: ['*.parquet'] }).list({
+      signal: AbortSignal.abort(),
+    }),
+    { name: 'AbortError' },
+  );
+  assert.equal(await descriptors(), before, 'after a listing that is stopped');
 
   const [first] = listing.files;
   assert.ok(first);

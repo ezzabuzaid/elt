@@ -1,24 +1,31 @@
 import assert from 'node:assert/strict';
-import { rename, rm, utimes, writeFile } from 'node:fs/promises';
+import { rename, rm, symlink, utimes, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 
-import { ChangeWatcher, type Outcome } from '@zukhruf/async';
-import { TemporaryFiles } from '@zukhruf/fs';
+import { ChangeWatcher, type Check, Gauge, type Outcome } from '@zukhruf/async';
+import { TemporaryFiles, isErrno } from '@zukhruf/fs';
 import { test } from '@zukhruf/parameterized-test';
 
-import {
-  ParquetFolder,
-  ParquetFolderUnavailableError,
-  ParquetFolderVersion,
-} from './index.ts';
+import { ParquetFolder, ParquetFolderVersion } from './index.ts';
 
-// The outcome of each check, after the step for that check: a Check cannot be
-// built outside a watch, so the version is read through one.
+class KeptVersions extends ParquetFolderVersion {
+  readonly values: string[] = [];
+
+  protected override async read(check: Check): Promise<string> {
+    const value = await super.read(check);
+    this.values.push(value);
+    return value;
+  }
+}
+
+// The outcome of each check, after the step for that check, and the versions
+// that the checks read: a Check cannot be built outside a watch, so the version
+// is read through one.
 async function checked(
   root: string,
   steps: readonly (() => Promise<void>)[],
-): Promise<Outcome[]> {
-  const version = new ParquetFolderVersion(
+): Promise<{ outcomes: Outcome[]; values: string[] }> {
+  const version = new KeptVersions(
     new ParquetFolder({ root, globs: ['**/*.parquet'] }),
   );
   const stop = new AbortController();
@@ -36,10 +43,20 @@ async function checked(
       assert.ok(outcome);
       outcomes.push(outcome);
     }
-    return outcomes;
+    return { outcomes, values: version.values };
   } finally {
     stop.abort();
     await checks.return();
+  }
+}
+
+// Keeps the checks that a watch gives it, which have the signal of the watch.
+class KeptChecks extends Gauge<number> {
+  readonly checks: Check[] = [];
+
+  protected async read(check: Check): Promise<number> {
+    this.checks.push(check);
+    return 0;
   }
 }
 
@@ -92,7 +109,7 @@ void test.each<[string, (root: string) => Promise<void>]>(
     test(`the version changes when ${name}, and only then`, async () => {
       await using folder = await exported();
 
-      const outcomes = await checked(folder.root, [
+      const { outcomes } = await checked(folder.root, [
         nothing,
         nothing,
         () => change(folder.root),
@@ -110,7 +127,7 @@ void test.each<[string, (root: string) => Promise<void>]>(
 test('the version does not change for a file that no glob matches', async () => {
   await using folder = await exported();
 
-  const outcomes = await checked(folder.root, [
+  const { outcomes } = await checked(folder.root, [
     nothing,
     () => writeFile(join(folder.root, '_SUCCESS'), ''),
   ]);
@@ -121,24 +138,114 @@ test('the version does not change for a file that no glob matches', async () => 
   );
 });
 
-// Breaks when a root that goes away reads as one with no files, or when the
-// gauge does not heal.
-test('a check fails while the root is away, and the next one reads it again', async () => {
+// Breaks when a folder that is away fails the gauge, which stops a watch for
+// good, or when the files that are back with it start no pass.
+void test.each<
+  [string, (root: string) => Promise<void>, (root: string) => Promise<void>]
+>(
+  [
+    [
+      'the root is away',
+      (root) => rename(root, `${root}-away`),
+      (root) => rename(`${root}-away`, root),
+    ],
+    [
+      'a link below the root leads to nothing',
+      (root) => symlink(join(root, 'gone'), join(root, 'c.parquet')),
+      (root) => rm(join(root, 'c.parquet')),
+    ],
+  ],
+  ([name, leave, comeBack]) =>
+    test(`the version changes when ${name}, and is the first one again after it`, async () => {
+      await using folder = await exported();
+
+      const { outcomes, values } = await checked(folder.root, [
+        nothing,
+        () => leave(folder.root),
+        nothing,
+        () => comeBack(folder.root),
+      ]);
+
+      assert.deepEqual(
+        outcomes.map(({ state }) => state),
+        ['changed', 'changed', 'unchanged', 'changed'],
+      );
+      assert.equal(values[3], values[0]);
+    }),
+);
+
+// Breaks when a root that is away reads as one with no files.
+test('the version of a root that is away is not that of an empty one', async () => {
   await using folder = await exported();
   const away = `${folder.root}-away`;
 
-  const outcomes = await checked(folder.root, [
-    nothing,
+  const { outcomes } = await checked(folder.root, [
+    async () => {
+      await rm(join(folder.root, 'a.parquet'));
+      await rm(join(folder.root, '2024/b.parquet'));
+    },
     () => rename(folder.root, away),
     () => rename(away, folder.root),
   ]);
 
   assert.deepEqual(
     outcomes.map(({ state }) => state),
-    ['changed', 'failed', 'unchanged'],
+    ['changed', 'changed', 'changed'],
   );
+});
+
+// Breaks when the gauge reads the folder before a watch asks for it: a host that
+// starts while the disk is away would then not start.
+test('a gauge of a root that is not there is made, and changes when the root appears', async () => {
+  await using folder = await exported();
+  const away = `${folder.root}-away`;
+  await rename(folder.root, away);
+
+  const { outcomes } = await checked(folder.root, [
+    nothing,
+    () => rename(away, folder.root),
+  ]);
+
+  assert.deepEqual(
+    outcomes.map(({ state }) => state),
+    ['changed', 'changed'],
+  );
+});
+
+// Breaks when every error reads as a folder that is away: the system refuses a
+// name of 300 characters, which no wait heals.
+test('a check fails with an error that is not of a folder that is away', async () => {
+  await using folder = await exported();
+
+  const { outcomes } = await checked(join(folder.root, 'x'.repeat(300)), [
+    nothing,
+  ]);
+
   const errors = outcomes.flatMap((outcome) =>
     outcome.state === 'failed' ? [outcome.error] : [],
   );
-  assert.ok(errors[0] instanceof ParquetFolderUnavailableError);
+  assert.ok(isErrno(errors[0], 'ENAMETOOLONG'));
+});
+
+// Breaks when a watch that ended waits for the walk of a large folder.
+test('a read stops with the watch that asks for it', async () => {
+  await using folder = await exported();
+  const kept = new KeptChecks();
+  const stop = new AbortController();
+  const checks = new ChangeWatcher([kept], {
+    interval: 1,
+    timeout: 60_000,
+    clock: globalThis,
+  }).watch(stop.signal);
+  await checks.next();
+  stop.abort();
+  await checks.return();
+  const [check] = kept.checks;
+  assert.ok(check);
+
+  const version = new ParquetFolderVersion(
+    new ParquetFolder({ root: folder.root, globs: ['**/*.parquet'] }),
+  );
+
+  await assert.rejects(version.value(check), { name: 'AbortError' });
 });

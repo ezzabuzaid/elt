@@ -21,9 +21,9 @@ const directory = (files: Record<string, Uint8Array> = {}) =>
 const list = (root: string): Promise<ParquetListing> =>
   new ParquetFolder({ root, globs: ['**/*.parquet'] }).list();
 
-// The values of each file, in the order of the keys.
-const values = ({ files }: ParquetListing) =>
-  files.map(({ partition }) => [...partition.values()]);
+// The keys of each file with their values, in the order of its path.
+const partitions = ({ files }: ParquetListing) =>
+  files.map(({ partition }) => [...partition]);
 
 // Breaks when the columns that a partitioned export has only in its folder names
 // are lost, when 01 becomes 1, when a null becomes a text, or when a character
@@ -45,10 +45,22 @@ test('the folders that DuckDB partitions by give the keys, and each file its val
   const listing = await list(root);
 
   assert.deepEqual(listing.partitionKeys, ['year', 'm', 'the city']);
-  assert.deepEqual(values(listing), [
-    ['2024', '01', 'a=b/c 100% é'],
-    ['2024', '02', ''],
-    ['2025', '01', null],
+  assert.deepEqual(partitions(listing), [
+    [
+      ['year', '2024'],
+      ['m', '01'],
+      ['the city', 'a=b/c 100% é'],
+    ],
+    [
+      ['year', '2024'],
+      ['m', '02'],
+      ['the city', ''],
+    ],
+    [
+      ['year', '2025'],
+      ['m', '01'],
+      ['the city', null],
+    ],
   ]);
   const { merged, clashes } = await listing.columns();
   assert.deepEqual(
@@ -70,7 +82,11 @@ test('a value is all that is after the first =, and a % that escapes nothing sta
   const listing = await list(folder.path);
 
   assert.deepEqual(listing.partitionKeys, ['k']);
-  assert.deepEqual(values(listing), [['%FF'], ['100%'], ['a=b']]);
+  assert.deepEqual(partitions(listing), [
+    [['k', '%FF']],
+    [['k', '100%']],
+    [['k', 'a=b']],
+  ]);
 });
 
 // Breaks when a file gets no value for a key that others have, or when a folder
@@ -97,7 +113,7 @@ void test.each<[string, readonly [string, ...string[]]]>(
       assert.equal(listing.files.length, paths.length);
       assert.deepEqual(listing.partitionKeys, []);
       assert.deepEqual(
-        values(listing),
+        partitions(listing),
         paths.map(() => []),
       );
     }),
@@ -119,8 +135,14 @@ test('a partition key that a file has as a column too is a clash', async () => {
     merged.map(({ name }) => name),
     ['id', 'M', 'year'],
   );
-  assert.deepEqual(values(listing), [
-    ['2024', '01'],
-    ['2025', '01'],
+  assert.deepEqual(partitions(listing), [
+    [
+      ['year', '2024'],
+      ['m', '01'],
+    ],
+    [
+      ['year', '2025'],
+      ['m', '01'],
+    ],
   ]);
 });

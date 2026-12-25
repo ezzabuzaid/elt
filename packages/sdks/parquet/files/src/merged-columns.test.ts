@@ -13,7 +13,7 @@ import type { ParquetField, ParquetType } from '@eltjs/codec-parquet';
 import {
   ParquetColumnConflictError,
   ParquetFolder,
-  type ParquetFolderColumns,
+  type ParquetTypeInFile,
   RepeatedParquetColumnError,
 } from './index.ts';
 
@@ -80,6 +80,43 @@ const required =
       ),
     );
 
+// A file with the variant `v`, of which the writer shreds a part into columns of
+// the shape.
+const shredded =
+  (expression: string, shape: string): Write =>
+  async (path) => {
+    await using database = await new DuckDB().database();
+    await database.connection.run(
+      `COPY (SELECT ${expression}::VARIANT AS v) TO '${path}' (FORMAT parquet, SHREDDING {v: '${shape}'})`,
+    );
+  };
+
+interface Conflict {
+  readonly name: string;
+  readonly files: readonly [Write, Write];
+  readonly columnPath: readonly string[];
+  // That of each file.
+  readonly types: readonly [ParquetType, ParquetType];
+}
+
+// The two files in each order, since the first type picks how the types merge.
+const inBothOrders = (
+  name: string,
+  one: Write,
+  other: Write,
+  columnPath: readonly string[],
+  oneType: ParquetType,
+  otherType: ParquetType,
+): Conflict[] => [
+  { name, files: [one, other], columnPath, types: [oneType, otherType] },
+  {
+    name: `${name}, the other way round,`,
+    files: [other, one],
+    columnPath,
+    types: [otherType, oneType],
+  },
+];
+
 const integer = (bitWidth: 8 | 16 | 32, signed = true): ParquetType => ({
   kind: 'integer',
   physical: { name: 'INT32' },
@@ -123,6 +160,8 @@ const time = (unit: 'micros' | 'nanos'): ParquetType => ({
   unit,
   isAdjustedToUTC: true,
 });
+const date: ParquetType = { kind: 'date', physical: { name: 'INT32' } };
+const bytes: ParquetType = { kind: 'bytes', physical: { name: 'BYTE_ARRAY' } };
 const text: ParquetType = { kind: 'string', physical: { name: 'BYTE_ARRAY' } };
 
 const nullable = (name: string, type: ParquetType): ParquetField => ({
@@ -138,6 +177,10 @@ const utcTime = (unit: 'MILLIS' | 'MICROS' | 'NANOS') =>
   });
 const fixedBytes = (type_length: number) =>
   element({ type: 'FIXED_LEN_BYTE_ARRAY', type_length });
+const optionalInteger = element({
+  type: 'INT32',
+  repetition_type: 'OPTIONAL',
+});
 // Required, so nothing but its type says that it has nulls.
 const onlyNulls = element({
   type: 'INT32',
@@ -191,6 +234,20 @@ void test.each<[string, Write, Write, ParquetType]>(
       value('1::DECIMAL(5,3)'),
       decimal('INT32', 6, 3),
     ],
+    // The most digits that an INT32 and an INT64 hold, and one more of each.
+    ...(
+      [
+        [8, 'INT32'],
+        [9, 'INT64'],
+        [17, 'INT64'],
+        [18, 'BYTE_ARRAY'],
+      ] as const
+    ).map(([digits, stored]): [string, Write, Write, ParquetType] => [
+      `DECIMAL(${digits},0) and DECIMAL(${digits},1), of ${digits + 1} digits,`,
+      value(`1::DECIMAL(${digits},0)`),
+      value(`1::DECIMAL(${digits},1)`),
+      decimal(stored, digits + 1, 1),
+    ]),
     [
       'DECIMAL(38,0) and DECIMAL(38,38), of more digits than DuckDB has',
       value('1::DECIMAL(38,0)'),
@@ -215,7 +272,7 @@ void test.each<[string, Write, Write, ParquetType]>(
       'bytes of a fixed length and of another',
       fixedBytes(4),
       fixedBytes(8),
-      { kind: 'bytes', physical: { name: 'BYTE_ARRAY' } },
+      bytes,
     ],
     [
       'a list of INT32 and of INT64',
@@ -286,133 +343,246 @@ test('a column of only nulls takes the type of the others, and is nullable', asy
   ]);
 });
 
+// Breaks when the first file alone says whether a column has nulls.
+void test.each<[string, Write, Write]>(
+  [
+    ['the first', element({ type: 'INT32' }), optionalInteger],
+    ['the last', optionalInteger, element({ type: 'INT32' })],
+  ],
+  ([name, one, other]) =>
+    test(`a column that only ${name} file requires is nullable`, async () => {
+      assert.deepEqual((await mergeFiles([one, other])).merged, [
+        nullable('v', integer(32)),
+      ]);
+    }),
+);
+
 // Breaks when a value would be rounded, cut or read as another thing, or when
 // the error does not say which files to look at.
-void test.each<[string, Write, Write, string, [string, string]]>(
+void test.each<Conflict>(
   [
-    [
+    ...inBothOrders(
       // DuckDB with union_by_name reads 9007199254740993 as 9007199254740992.
       'INT64 and DOUBLE',
       value('9007199254740993::BIGINT'),
       value('0.5::DOUBLE'),
-      'v',
-      ['integer', 'float'],
-    ],
-    [
+      ['v'],
+      int64,
+      double,
+    ),
+    ...inBothOrders(
       'an integer and a text',
       value('1::INTEGER'),
       value("'1'"),
-      'v',
-      ['integer', 'string'],
-    ],
-    [
+      ['v'],
+      integer(32),
+      text,
+    ),
+    ...inBothOrders(
       'an integer and a decimal',
       value('1::INTEGER'),
       value('1::DECIMAL(18,0)'),
-      'v',
-      ['integer', 'decimal'],
-    ],
-    [
+      ['v'],
+      integer(32),
+      decimal('INT64', 18, 0),
+    ),
+    ...inBothOrders(
       'UINT64 and INT8',
       value('1::UBIGINT'),
       value('1::TINYINT'),
-      'v',
-      ['integer', 'integer'],
-    ],
-    [
+      ['v'],
+      uint64,
+      integer(8),
+    ),
+    ...inBothOrders(
       'a text and bytes',
       value("'a'"),
       value("'a'::BLOB"),
-      'v',
-      ['string', 'bytes'],
-    ],
-    [
+      ['v'],
+      text,
+      bytes,
+    ),
+    ...inBothOrders(
       'a time in UTC and a local one',
       value("'2024-01-01'::TIMESTAMP"),
       value("'2024-01-01'::TIMESTAMPTZ"),
-      'v',
-      ['timestamp', 'timestamp'],
-    ],
-    [
+      ['v'],
+      timestamp('micros'),
+      timestamp('micros', true),
+    ),
+    ...inBothOrders(
       'a date and a timestamp',
       value("'2024-01-01'::DATE"),
       value("'2024-01-01'::TIMESTAMP"),
-      'v',
-      ['date', 'timestamp'],
-    ],
-    [
+      ['v'],
+      date,
+      timestamp('micros'),
+    ),
+    ...inBothOrders(
       'a value and a list of it',
       value('1::INTEGER'),
       value('[1::INTEGER]'),
-      'v',
-      ['integer', 'list'],
-    ],
-    [
+      ['v'],
+      integer(32),
+      { kind: 'list', element: nullable('element', integer(32)) },
+    ),
+    ...inBothOrders(
       'the items of two lists',
       value('[1::INTEGER]'),
       value("['a']"),
-      'v.element',
-      ['integer', 'string'],
-    ],
-    [
+      ['v', 'element'],
+      integer(32),
+      text,
+    ),
+    ...inBothOrders(
+      'the keys of two maps',
+      value('MAP {1::INTEGER: 1}'),
+      value("MAP {'a': 1}"),
+      ['v', 'key'],
+      integer(32),
+      text,
+    ),
+    ...inBothOrders(
       'a field of the groups in two lists',
       value("[{'id': 1, 'price': 1::BIGINT}]"),
       value("[{'id': 1, 'price': 1::DOUBLE}]"),
-      'v.element.price',
-      ['integer', 'float'],
-    ],
+      ['v', 'element', 'price'],
+      int64,
+      double,
+    ),
   ],
-  ([name, one, other, column, kinds]) =>
+  ({ name, files, columnPath, types: [one, other] }) =>
     test(`${name} have no such type, and the error names the column, the types and the files`, async () => {
-      await assert.rejects(mergeFiles([one, other]), (error) => {
-        assert.ok(error instanceof ParquetColumnConflictError);
-        assert.equal(error.column, column);
-        assert.deepEqual(
-          error.types
-            .toSorted((a, b) => a.file.localeCompare(b.file))
-            .map(({ file, type }) => [file, type.kind]),
-          [
-            ['0.parquet', kinds[0]],
-            ['1.parquet', kinds[1]],
-          ],
-        );
-        assert.match(error.message, /0\.parquet/);
-        assert.match(error.message, /1\.parquet/);
-        return true;
+      await assertConflict(files, (error) => {
+        assert.deepEqual(error.columnPath, columnPath);
+        assert.deepEqual(error.types.toSorted(byFile), [
+          { file: '0.parquet', type: one },
+          { file: '1.parquet', type: other },
+        ]);
+        for (const part of [
+          `"${columnPath.join('.')}"`,
+          `kind: '${one.kind}'`,
+          `kind: '${other.kind}'`,
+          '"0.parquet"',
+          '"1.parquet"',
+        ])
+          assert.ok(
+            error.message.includes(part),
+            `${part} in ${error.message}`,
+          );
       });
     }),
 );
 
-// Breaks when the error blames the first file, or gives a merged type that no
-// file has.
-test('the error of three files names the two that conflict', async () => {
-  await assert.rejects(
-    mergeFiles([
-      value('1::UINTEGER'),
-      value('1::TINYINT'),
-      value('1::UBIGINT'),
-    ]),
-    (error) => {
-      assert.ok(error instanceof ParquetColumnConflictError);
-      assert.deepEqual(
-        error.types.toSorted((a, b) => a.file.localeCompare(b.file)),
-        [
-          { file: '1.parquet', type: integer(8) },
-          { file: '2.parquet', type: uint64 },
-        ],
-      );
-      return true;
-    },
-  );
+// Breaks when a caller that leaves out a column that conflicts leaves out
+// another one.
+void test.each<[string, Write, Write, readonly string[]]>(
+  [
+    [
+      'column with a dot in its name',
+      query(`SELECT 1::INTEGER AS "a.b"`),
+      query(`SELECT 'x' AS "a.b"`),
+      ['a.b'],
+    ],
+    [
+      'field of a group',
+      query("SELECT {'b': 1::INTEGER} AS a"),
+      query("SELECT {'b': 'x'} AS a"),
+      ['a', 'b'],
+    ],
+  ],
+  ([name, one, other, columnPath]) =>
+    test(`the error gives the names of a ${name} one by one`, async () => {
+      await assertConflict([one, other], (error) => {
+        assert.deepEqual(error.columnPath, columnPath);
+      });
+    }),
+);
+
+// Breaks when the fields of two variants are united: of the first pair, the `b`
+// of one file is in its bytes, and a reader of the united type takes it for
+// missing.
+void test.each<[string, Write, Write]>(
+  [
+    [
+      'of which the second file shreds a field more',
+      shredded("{'a': 1, 'b': 2}", 'STRUCT(a INTEGER)'),
+      shredded("{'a': 1, 'b': 2}", 'STRUCT(a INTEGER, b INTEGER)'),
+    ],
+    [
+      'of which the first file shreds a field more',
+      shredded("{'a': 1, 'b': 2}", 'STRUCT(a INTEGER, b INTEGER)'),
+      shredded("{'a': 1, 'b': 2}", 'STRUCT(a INTEGER)'),
+    ],
+    [
+      'whose values are numbers in one file and texts in the other',
+      value('1::VARIANT'),
+      value("'x'::VARIANT"),
+    ],
+  ],
+  ([name, one, other]) =>
+    test(`two variants ${name} are refused as the column`, async () => {
+      await assertConflict([one, other], ({ columnPath, types }) => {
+        assert.deepEqual(columnPath, ['v']);
+        assert.deepEqual(
+          types.toSorted(byFile).map(({ file, type }) => [file, type.kind]),
+          [
+            ['0.parquet', 'variant'],
+            ['1.parquet', 'variant'],
+          ],
+        );
+      });
+    }),
+);
+
+// Breaks when each file with a variant is refused.
+test('two variants of one type keep it', async () => {
+  const { merged, byFile: files } = await mergeFiles([
+    shredded("{'a': 1}", 'STRUCT(a INTEGER)'),
+    shredded("{'a': 2}", 'STRUCT(a INTEGER)'),
+  ]);
+
+  assert.equal(merged[0]?.type.kind, 'variant');
+  assert.deepEqual(merged, files.get('1.parquet')?.columns);
 });
 
-// Breaks when the columns are united by place, when a column that a later file
-// dropped is lost, or when only a sample of the files is read: Airbyte reads the
-// 10 newest, and a column that only an older one has is in none of its rows.
+// Breaks when the error blames the first file, or gives a merged type that no
+// file has.
+void test.each<
+  [string, readonly Write[], readonly [ParquetTypeInFile, ParquetTypeInFile]]
+>(
+  [
+    [
+      'whose last two cannot be one integer',
+      [value('1::UINTEGER'), value('1::TINYINT'), value('1::UBIGINT')],
+      [
+        { file: '1.parquet', type: integer(8) },
+        { file: '2.parquet', type: uint64 },
+      ],
+    ],
+    [
+      'whose last one is of another kind',
+      [value('1::TINYINT'), value('1::INTEGER'), value("'1'")],
+      [
+        { file: '0.parquet', type: integer(8) },
+        { file: '2.parquet', type: text },
+      ],
+    ],
+  ],
+  ([name, files, conflicting]) =>
+    test(`the error of three files ${name} names the two that conflict`, async () => {
+      await assertConflict(files, ({ types }) => {
+        assert.deepEqual(types.toSorted(byFile), conflicting);
+      });
+    }),
+);
+
+// Breaks when the columns are united by place, or when a column that a later
+// file dropped is lost.
 test('the columns are united by name, and one that a file lacks is nullable', async () => {
-  const { merged, byFile }: ParquetFolderColumns = await mergeFiles([
+  const { merged, byFile: files } = await mergeFiles([
     required('id', 'legacy'),
-    ...Array.from({ length: 8 }, () => required('id', 'total')),
+    required('id', 'total'),
     required('total', 'id'),
   ]);
 
@@ -421,9 +591,10 @@ test('the columns are united by name, and one that a file lacks is nullable', as
     nullable('legacy', integer(32)),
     nullable('total', integer(32)),
   ]);
-  assert.equal(byFile.size, 10);
   assert.deepEqual(
-    byFile.get('9.parquet')?.map((column) => [column.name, column.nullable]),
+    files
+      .get('2.parquet')
+      ?.columns.map((column) => [column.name, column.nullable]),
     [
       ['total', false],
       ['id', false],
@@ -431,10 +602,40 @@ test('the columns are united by name, and one that a file lacks is nullable', as
   );
 });
 
+// Breaks when only a sample of the files is read: Airbyte reads the 10 newest,
+// and a column that only an older one has is in none of its rows. The file in the
+// middle of 21 is in no 10 from either end.
+test('a column that only one of many files has is merged', async () => {
+  await using folder = await directory();
+  const names = Array.from(
+    { length: 21 },
+    (_, place) => `${String(place).padStart(2, '0')}.parquet`,
+  );
+  for (const [place, name] of names.entries())
+    await required(
+      'id',
+      ...(place === 0 ? ['oldest'] : []),
+      ...(place === 10 ? ['middle'] : []),
+    )(join(folder.path, name));
+  const listing = await new ParquetFolder({
+    root: folder.path,
+    globs: ['*.parquet'],
+  }).list();
+
+  const { merged, byFile: files } = await listing.columns();
+
+  assert.deepEqual(merged, [
+    { name: 'id', nullable: false, type: integer(32) },
+    nullable('oldest', integer(32)),
+    nullable('middle', integer(32)),
+  ]);
+  assert.deepEqual([...files.keys()], names);
+});
+
 // Breaks when a caller cannot see that a value of a file has another type than
 // the merged column.
 test('each file keeps its own type beside the merged one', async () => {
-  const { merged, byFile } = await mergeFiles([
+  const { merged, byFile: files } = await mergeFiles([
     value('1::INTEGER'),
     value('1::BIGINT'),
   ]);
@@ -444,7 +645,7 @@ test('each file keeps its own type beside the merged one', async () => {
     [int64],
   );
   assert.deepEqual(
-    [...byFile].map(([file, columns]) => [
+    [...files].map(([file, { columns }]) => [
       file,
       columns.map(({ type }) => type),
     ]),
@@ -468,13 +669,13 @@ test('a partition key is no merged column', async () => {
     globs: ['**/*.parquet'],
   }).list();
 
-  const { merged, byFile } = await listing.columns();
+  const { merged, byFile: files } = await listing.columns();
 
   assert.deepEqual(
     merged.map(({ name }) => name),
     ['id'],
   );
-  assert.deepEqual([...byFile.keys()], ['year=2024/a.parquet']);
+  assert.deepEqual([...files.keys()], ['year=2024/a.parquet']);
 });
 
 // Breaks when one of two columns with one name is lost.
@@ -497,6 +698,22 @@ test('a folder with no files has no columns', async () => {
     clashes: [],
   });
 });
+
+// Asserts that the columns of a folder with the files have no merged type.
+async function assertConflict(
+  files: readonly Write[],
+  check: (error: ParquetColumnConflictError) => void,
+): Promise<void> {
+  await assert.rejects(mergeFiles(files), (error) => {
+    assert.ok(error instanceof ParquetColumnConflictError, String(error));
+    check(error);
+    return true;
+  });
+}
+
+function byFile(a: ParquetTypeInFile, b: ParquetTypeInFile): number {
+  return a.file.localeCompare(b.file);
+}
 
 // The order of the fields of a group is that of the files, which the table reads
 // in both orders.

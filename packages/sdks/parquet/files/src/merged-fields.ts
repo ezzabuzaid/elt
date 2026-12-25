@@ -4,6 +4,7 @@ import type { ParquetField, ParquetType } from '@eltjs/codec-parquet';
 
 import {
   ParquetColumnConflictError,
+  type ParquetColumnPath,
   type ParquetTypeInFile,
 } from './parquet-column-errors.ts';
 
@@ -21,11 +22,11 @@ type Kind = ParquetType['kind'];
 type TypeOf<K extends Kind> = Extract<ParquetType, { kind: K }>;
 
 // The fields of every file, united by name in the order of first appearance. A
-// field that a file does not have is null in its rows. `above` has the names of
-// the values that hold the fields.
+// field that a file does not have is null in its rows. `holder` is the value that
+// has the fields, and undefined for the columns of the files.
 export function mergedFields(
   files: readonly FieldsInFile[],
-  above: readonly string[] = [],
+  holder?: ParquetColumnPath,
 ): ParquetField[] {
   const byName = new Map<string, [FieldInFile, ...FieldInFile[]]>();
   for (const { file, fields } of files)
@@ -35,7 +36,7 @@ export function mergedFields(
       else same.push({ file, field });
     }
   return [...byName.values()].map(([first, ...others]) => {
-    const field = mergedField(first, others, above);
+    const field = mergedField(first, others, holder);
     return others.length + 1 < files.length
       ? { ...field, nullable: true }
       : field;
@@ -45,7 +46,7 @@ export function mergedFields(
 function mergedField(
   first: FieldInFile,
   others: readonly FieldInFile[],
-  above: readonly string[],
+  holder: ParquetColumnPath | undefined,
 ): ParquetField {
   const all = [first, ...others];
   const { name } = first.field;
@@ -61,7 +62,11 @@ function mergedField(
     type:
       firstTyped === undefined
         ? first.field.type
-        : new ColumnTypes(firstTyped, othersTyped, [...above, name]).merged(),
+        : new ColumnTypes(
+            firstTyped,
+            othersTyped,
+            holder === undefined ? [name] : [...holder, name],
+          ).merged(),
   };
 }
 
@@ -70,13 +75,12 @@ function mergedField(
 class ColumnTypes {
   readonly #first: ParquetTypeInFile;
   readonly #others: readonly ParquetTypeInFile[];
-  // The names from the column down to the value.
-  readonly #place: readonly string[];
+  readonly #place: ParquetColumnPath;
 
   constructor(
     first: ParquetTypeInFile,
     others: readonly ParquetTypeInFile[],
-    place: readonly string[],
+    place: ParquetColumnPath,
   ) {
     this.#first = first;
     this.#others = others;
@@ -127,17 +131,21 @@ class ColumnTypes {
           value: this.#member('map', type, (map) => map.value),
         };
       case 'group':
-      case 'variant':
         return {
-          kind: type.kind,
+          kind: 'group',
           fields: mergedFields(
-            this.#allOfKind(type.kind).map(({ file, type: { fields } }) => ({
+            this.#allOfKind('group').map(({ file, type: { fields } }) => ({
               file,
               fields,
             })),
             this.#place,
           ),
         };
+      // Two variants of different types are here too. Their fields are not those
+      // of a group: a field that one file shreds into `typed_value` is in the
+      // `value` of another, and the format lets each file shred in its own way. A
+      // reader of united fields would miss the one that is in `value`.
+      // https://github.com/apache/parquet-format/blob/master/VariantShredding.md
       default:
         throw this.#conflict(this.#first, different);
     }
@@ -225,7 +233,7 @@ class ColumnTypes {
     one: ParquetTypeInFile,
     other: ParquetTypeInFile,
   ): ParquetColumnConflictError {
-    return new ParquetColumnConflictError(this.#place.join('.'), [one, other]);
+    return new ParquetColumnConflictError(this.#place, [one, other]);
   }
 }
 

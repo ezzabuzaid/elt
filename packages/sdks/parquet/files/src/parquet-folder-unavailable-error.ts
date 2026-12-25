@@ -1,6 +1,8 @@
 // The folder cannot be read whole, so what a listing of it lacks says nothing
-// of what is gone: it is missing, refused, not a folder, or changed its
-// identity while it was listed, or a link in it leads to nothing.
+// of what is gone. The root is missing, refused or not a folder, or gave its
+// place to another folder during the listing. Or a glob reached something below
+// it that is as bad: a refused folder, a link that leads to nothing, a disk that
+// went away, or a name that is not UTF-8.
 export class ParquetFolderUnavailableError extends Error {
   override readonly name = 'ParquetFolderUnavailableError';
   readonly root: string;

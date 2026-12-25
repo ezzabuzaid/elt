@@ -12,7 +12,6 @@ interface Written {
   readonly ids?: readonly number[];
   // The metadata of the writer, which only the footer has.
   readonly batch?: string;
-  readonly statistics?: boolean;
   // Bytes between the rows and the footer, which nothing in the footer counts.
   readonly padding?: number;
   // Seconds since 1970.
@@ -22,20 +21,13 @@ interface Written {
 // Writes the one file of the folder, and gives the size of it.
 async function write(
   root: string,
-  {
-    ids = [1],
-    batch = 'a',
-    statistics = true,
-    padding = 0,
-    time = 1_700_000_000,
-  }: Written,
+  { ids = [1], batch = 'a', padding = 0, time = 1_700_000_000 }: Written,
 ): Promise<number> {
   const path = join(root, 'orders.parquet');
   const file = Buffer.from(
     parquetWriteBuffer({
       columnData: [{ name: 'id', type: 'INT32', data: [...ids] }],
       codec: 'UNCOMPRESSED',
-      statistics,
       kvMetadata: [{ key: 'batch', value: batch }],
     }),
   );
@@ -86,6 +78,8 @@ void test.each(
   [
     ['size', { padding: 1 }, false],
     ['modification time', { time: 1_600_000_000 }, true],
+    // Two writes in one second.
+    ['fraction of its time', { time: 1_700_000_000.5 }, true],
     ['footer', { batch: 'b' }, true],
   ] as const,
   ([part, rewrite, sameSize]) =>
@@ -100,14 +94,34 @@ void test.each(
     }),
 );
 
-// The limit that the comment of the fingerprint states. Breaks when it is no
+// The limit that the comment of the fingerprint states, with the statistics that
+// a writer gives by default: they have only 1 and 9. Breaks when the limit is no
 // longer there, so that the comment is wrong.
-test('the fingerprint does not see other rows of the same size, time and footer', async () => {
+test('limit: a rewrite that keeps the size and the time, and changes a value that is not the smallest or the largest, keeps the fingerprint', async () => {
   await using folder = await directory();
-  await write(folder.path, { ids: [1], statistics: false });
+  const size = await write(folder.path, { ids: [1, 5, 9] });
   const before = await fingerprint(folder.path);
 
-  await write(folder.path, { ids: [2], statistics: false });
+  assert.equal(await write(folder.path, { ids: [1, 6, 9] }), size);
 
   assert.equal(await fingerprint(folder.path), before);
+});
+
+// Breaks when a source cannot see that the file it opens is not the one whose
+// columns it was given.
+test('the columns of a file come with its fingerprint, which a file that is replaced after them does not have', async () => {
+  await using folder = await directory();
+  await write(folder.path, {});
+  const listing = await new ParquetFolder({
+    root: folder.path,
+    globs: ['**'],
+  }).list();
+
+  const { byFile } = await listing.columns();
+  const before = await fingerprint(folder.path);
+  await write(folder.path, { batch: 'b' });
+
+  const given = byFile.get('orders.parquet')?.fingerprint;
+  assert.equal(given, before);
+  assert.notEqual(given, await fingerprint(folder.path));
 });

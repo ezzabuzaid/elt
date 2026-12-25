@@ -9,23 +9,26 @@ export interface ParquetTypeInFile {
   readonly type: ParquetType;
 }
 
+// The names from a column down to a value in it: `['items', 'element', 'price']`.
+// A name can have a dot, so a text of them cannot be split again.
+export type ParquetColumnPath = readonly [string, ...string[]];
+
 // Two files give one column two types, and no type holds every value of both.
 export class ParquetColumnConflictError extends Error {
   override readonly name = 'ParquetColumnConflictError';
-  // The names from the column down to the value whose types differ, joined by a
-  // dot: `items.element.price`.
-  readonly column: string;
+  // Of the value whose types differ.
+  readonly columnPath: ParquetColumnPath;
   readonly types: readonly [ParquetTypeInFile, ParquetTypeInFile];
 
   constructor(
-    column: string,
+    columnPath: ParquetColumnPath,
     types: readonly [ParquetTypeInFile, ParquetTypeInFile],
   ) {
     const [one, other] = types;
     super(
-      `No type holds every value of the column ${JSON.stringify(column)}: it is ${described(one)} and ${described(other)}`,
+      `No type holds every value of the column ${JSON.stringify(columnPath.join('.'))}: it is ${described(one)} and ${described(other)}`,
     );
-    this.column = column;
+    this.columnPath = columnPath;
     this.types = types;
   }
 }

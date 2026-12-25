@@ -1,80 +1,81 @@
-import { opendir, stat } from 'node:fs/promises';
-import { isAbsolute, resolve } from 'node:path';
+import { isAbsolute, resolve, sep } from 'node:path';
 
-import { glob, isErrno } from '@zukhruf/fs';
+import { glob } from '@zukhruf/fs';
 
+import { expandedGlobs } from './expanded-globs.ts';
 import { LinkedFileSystem } from './linked-file-system.ts';
 import { ParquetFolderUnavailableError } from './parquet-folder-unavailable-error.ts';
 import { ParquetListing } from './parquet-listing.ts';
 
 export interface ParquetFolderOptions {
-  // An absolute path.
+  // An absolute path with no `..`.
   readonly root: string;
-  // Relative to the root, as path.posix.matchesGlob of Node reads them.
+  // Relative to the root, as path.posix.matchesGlob of Node reads them, with no
+  // empty, `.` or `..` part, also in an alternative of a brace or of a group. A
+  // `\` escapes nothing and is refused: `[*]` is a `*` in a name. So is a `{` that
+  // gives no alternatives: `?` finds one in a name. Each has at most 1,000
+  // characters, and its braces stand for at most 1,000 globs.
   readonly globs: readonly [string, ...string[]];
 }
-
-const refusals = ['ENOENT', 'ENOTDIR', 'EACCES', 'EPERM'];
 
 // A folder on the local disk that holds Parquet files another program wrote.
 export class ParquetFolder {
   readonly root: string;
-  readonly #globs: readonly string[];
+  // With no braces: for a part with one, the glob of @zukhruf/fs goes into every
+  // folder, also where the pattern matches nothing.
+  readonly #globs: ReadonlySet<string>;
 
   constructor({ root, globs }: ParquetFolderOptions) {
     if (!isAbsolute(root))
       throw new TypeError(
         `The folder ${JSON.stringify(root)} is not an absolute path`,
       );
+    // The system goes up from where a link before it leads, and `resolve` from
+    // where the link is.
+    if (root.split(sep).includes('..'))
+      throw new TypeError(
+        `The folder ${JSON.stringify(root)} has a ".." part: write the path of the folder itself`,
+      );
     this.root = resolve(root);
-    this.#globs = globs;
+    this.#globs = new Set(globs.flatMap(expandedGlobs));
   }
 
   // Every file that a glob matches, once, also through symbolic links. Throws a
   // ParquetFolderUnavailableError for a folder that it cannot read whole, since
-  // a caller deletes what a listing lacks.
-  async list(): Promise<ParquetListing> {
-    const identity = await this.#identity();
-    const paths = await this.#matchedFiles();
+  // a caller deletes what a listing lacks. The signal stops it with its reason.
+  async list({
+    signal,
+  }: { readonly signal?: AbortSignal } = {}): Promise<ParquetListing> {
+    const fileSystem = new LinkedFileSystem(this.root, signal);
+    const identity = await fileSystem.rootIdentity();
+    const paths = await this.#matchedFiles(fileSystem);
     // The glob takes a root that went away meanwhile for one with no files.
-    if ((await this.#identity()) !== identity)
+    if ((await fileSystem.rootIdentity()) !== identity)
       throw new ParquetFolderUnavailableError(
         this.root,
         'another folder took its place while it was listed',
       );
-    return new ParquetListing(identity, this.root, paths);
+    return new ParquetListing(
+      this.root,
+      identity,
+      await fileSystem.attachedFolders(),
+      paths,
+    );
   }
 
   // In the byte order of their paths.
-  async #matchedFiles(): Promise<string[]> {
-    const fileSystem = new LinkedFileSystem(this.root);
-    const matched = await Promise.all(
-      this.#globs.map((pattern) => glob(fileSystem, pattern)),
-    );
+  async #matchedFiles(fileSystem: LinkedFileSystem): Promise<string[]> {
+    const matched = new Set<string>();
+    // One after the other: each finds the folders that the last ones read.
+    for (const pattern of this.#globs)
+      for (const path of await glob(fileSystem, pattern)) matched.add(path);
     const files = await Promise.all(
-      [...new Set(matched.flat())].map(async (path) =>
+      Array.from(matched, async (path) =>
         (await fileSystem.isFile(path)) ? [path] : [],
       ),
     );
     return files
       .flat()
       .sort((a, b) => Buffer.compare(Buffer.from(a), Buffer.from(b)));
-  }
-
-  // A new folder can get the inode of a deleted one, and the roots of two disks
-  // can have one inode, so the birth time is beside it. The open tells of a
-  // folder that stat finds and no read may list.
-  async #identity(): Promise<string> {
-    try {
-      await using _opened = await opendir(this.root);
-      const { ino, birthtimeNs } = await stat(this.root, { bigint: true });
-      return `${ino}:${birthtimeNs}`;
-    } catch (cause) {
-      if (Error.isError(cause) && refusals.some((code) => isErrno(cause, code)))
-        throw new ParquetFolderUnavailableError(this.root, cause.message, {
-          cause,
-        });
-      throw cause;
-    }
   }
 }

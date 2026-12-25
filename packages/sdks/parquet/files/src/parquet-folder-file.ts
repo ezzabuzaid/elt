@@ -47,8 +47,9 @@ export class OpenParquetFolderFile implements AsyncDisposable {
   // Another one when the content of the file is another. It has no device, inode
   // or change time, since a plain copy of the folder changes those. It does not
   // see a rewrite that keeps the size, the modification time and every byte of
-  // the footer, which takes a writer that gives no statistics and something that
-  // sets the time back.
+  // the footer. Statistics do not close that: they have the smallest and the
+  // largest value of a column, so a value that is neither can change. The time
+  // stays when a tool sets a fixed one, or when the file system rounds it.
   readonly fingerprint: string;
 
   constructor(parquet: ParquetFile, fingerprint: string) {
